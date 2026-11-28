@@ -3574,12 +3574,14 @@ def s23_hvac_ton_allowance():
     rooms = [{'w': 240, 'h': 600}, {'w': 120, 'h': 120}]
     MaterialEstimator()._calc_hvac_stub(report, rooms, EstimatorSettings(ceiling_ht_ft=8))
     unit = [ln for ln in report.lines if 'ton' in ln.description.lower()][0]
-    # 1000 + 100 = 1100 sqft → 2 tons. Two rooms → 2 supplies, 1 return.
+    # 1000 + 100 = 1100 sqft → 2 tons. Supplies (qb-r5 item 8): 1 per room
+    # +1 per full 200 sqft over 200 → 1000 sqft room 5 + 100 sqft room 1 = 6.
+    # Two rooms → 1 return.
     assert '2 ton' in unit.description, unit.description
     supply = [ln for ln in report.lines if 'Supply register' in ln.description][0]
     ret = [ln for ln in report.lines if 'Return air' in ln.description][0]
     assert supply.description.startswith('Allowance')
-    assert int(supply.qty) == 2 and int(ret.qty) == 1
+    assert int(supply.qty) == 6 and int(ret.qty) == 1
 
 
 def s23_electrical_outlet_allowance():

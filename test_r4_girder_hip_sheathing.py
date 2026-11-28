@@ -56,8 +56,8 @@ def _block(text, header):
 
 def test_snap_ties_have_a_unit_and_spacing():
     text = wren().render_list()
-    assert '\n768 snap ties 8" wall\n' in text
-    assert '768-snap' not in text
+    assert '\n460 snap ties 8" wall\n' in text     # r5: 12" x 24" layout
+    assert '460-snap' not in text
     ln = _lines(wren(), 'snap tie')[0]
     assert ln.unit == 'each' and ln.category == 'Concrete & Footings'
 
@@ -73,12 +73,15 @@ def test_house_girder_is_one_group_named_girder():
     assert sorted((ln.description, int(ln.qty)) for ln in g) == [
         ("2-ply 2x10 girder × 16'", 4), ("2-ply 2x10 girder × 8'", 2)]
     assert len({ln.subsection for ln in g}) == 1
-    floor = _block(rep.render_list(), 'Floor')
-    assert floor[1] == ("Girder (1 × 2-ply 2x10, 40 ft run, each ply "
-                        "16' + 16' + 8', splices over posts)"), floor
-    assert floor[2:6] == ['2-2x10x8 2-ply girder', '4-2x10x16 2-ply girder',
+    # r5 item 9: the girder detail is the Floor section note; Girder and
+    # Joists and subfloor are plain sub-headers, Metal style.
+    text = rep.render_list()
+    assert ("\nFloor (girder: 1 × 2-ply 2x10, 40 ft run, each ply "
+            "16' + 16' + 8', splices over posts)\n\nGirder\n") in text, text
+    floor = _block(text, 'Girder')
+    assert floor[1:5] == ['2-2x10x8 2-ply girder', '4-2x10x16 2-ply girder',
                           '30-2x10x8 blocking at girder', '10-4x4x8 post'], floor
-    assert '\n\nJoists and subfloor\n' in rep.render_list()
+    assert '\n\nJoists and subfloor\n' in text
     assert _lines(rep, 'blocking at girder') and _lines(rep, 'nails (girder plies)')
 
 
@@ -98,9 +101,11 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
     hips = _lines(rep, 'hip rafter')
     assert sorted((ln.description, int(ln.qty)) for ln in hips) == [
         ("2x8 hip rafter × 20'", 4), ("2x8 hip rafter × 24'", 4)]
-    # House 28x40: ridge L - W = 12 ft. Garage 24x24: hips meet, no ridge.
+    # r5 item 10: the drawn roof outlines. House roof 27x38: ridge 11 ft
+    # (one 12' board). Garage roof 22x23: a 1 ft ridge (one 8' board).
     ridge = _lines(rep, 'ridge board')
-    assert [(ln.description, int(ln.qty)) for ln in ridge] == [("2x8 ridge board × 12'", 1)]
+    assert sorted((ln.description, int(ln.qty)) for ln in ridge) == [
+        ("2x8 ridge board × 12'", 1), ("2x8 ridge board × 8'", 1)]
     # Jacks: 16" o.c. from each corner, both sides of each of 4 hips.
     # House run 13.5 ft -> 10 per side (80); garage run 11 ft -> 8 per side (64).
     jacks = _lines(rep, 'jack rafter')
@@ -109,11 +114,13 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
     assert '80 jacks: 10 per side' in jnotes and '64 jacks: 8 per side' in jnotes, jnotes
     total = sum(int(ln.qty) for ln in jacks)
     assert 144 * 1.1 <= total <= 144 * 1.1 + len(jacks), total   # +10% waste per stock
-    # Commons: 10 each side along the 12 ft ridge + 2 kings; garage 4 kings.
+    # Commons: 9 each side along the 11 ft ridge + 2 kings (was 22 on the
+    # 28x40 walls); garage 1 each side + 2 kings.
     commons = [ln for ln in _lines(rep, 'rafter ×')
                if 'hip' not in ln.description and 'jack' not in ln.description]
     notes = ' '.join(ln.notes for ln in commons)
-    assert '22 commons' in notes and '4 commons' in notes, notes
+    assert '20 commons' in notes and '4 commons' in notes, notes
+    assert 'L 38 - W 27' in ' '.join(ln.notes for ln in ridge)
     assert not _lines(rep, 'outrigger')
 
 
