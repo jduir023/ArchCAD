@@ -443,7 +443,7 @@ def check_guards(report, items: list[dict], settings) -> None:
         height, basis = _surface_height_in(surf, settings)
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
-                       f'Walking surface ~{height:.0f}" above grade ({basis})',
+                       f'Walking surface {_fmt_in(height)} above grade ({basis})',
                        f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}"',
                        'not required', 'OK')
             continue
@@ -452,7 +452,7 @@ def check_guards(report, items: list[dict], settings) -> None:
             oc = 5.5 if mode in ('rails_55', 'rails_5.5') else 4.0
             gap = oc - BALUSTER_WIDTH_IN
             report.add('Guard height R312.1.2', loc,
-                       f'Walking surface ~{height:.0f}" above grade ({basis}); '
+                       f'Walking surface {_fmt_in(height)} above grade ({basis}); '
                        'guard top from the rail takeoff',
                        f'≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}',
                        f'{_fmt_in(RAIL_TOP_IN)} rail top (takeoff)',
@@ -467,16 +467,23 @@ def check_guards(report, items: list[dict], settings) -> None:
 
         near = [g for g in guard_syms
                 if _rects_touch(surf['rect'], _rect(g), _NEAR_TOL_IN)]
+        ht = _fmt_in(height)
         if near:
-            prov = 'guardrail symbol drawn; height and openings not modeled'
+            # A guard is present; its height and openings are not in the plan.
+            report.add('Guard R312.1.1', loc,
+                       f'Walking surface {ht} above grade ({basis}) needs a '
+                       'guard on open sides (R312.1.2 height)',
+                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                       'guardrail symbol drawn; height and openings not modeled',
+                       'WARN')
         else:
-            # Not modeled is not the same as missing (Wren int-r1 M): WARN.
-            prov = 'guard not modeled (no guard symbol; wall mode, no rail takeoff)'
-        report.add('Guard R312.1.1', loc,
-                   f'Walking surface ~{height:.0f}" above grade ({basis}) needs a '
-                   'guard on open sides (R312.1.2 height)',
-                   f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
-                   prov, 'WARN')
+            # No guard at all on a walking surface more than 30" up (R312.1.1).
+            report.add('Guard R312.1.1', loc,
+                       f'Walking surface {ht} above grade ({basis}) needs a '
+                       'guard on open sides (R312.1.2 height)',
+                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                       'none drawn; wall mode, no rail takeoff',
+                       'ERROR')
 
 
 # ── R310 Emergency escape openings ───────────────────────────────────────────
@@ -632,11 +639,11 @@ def _merge_collinear(segs: list[tuple]) -> list[tuple]:
     return result
 
 
-def _required_bolts(items: list[dict]) -> tuple[int, int, float, str]:
+def _required_bolts(items: list[dict], settings=None) -> tuple[int, int, float, str]:
     """(strict, once_per_corner, lf, basis) for story-1 exterior walls.
 
     Story 1 sits on the sill plate whether the foundation is a crawl wall or
-    the top of a basement wall. Falls back to the room outline with no walls.
+    the top of a basement wall. Falls back to the enclosed 1st-floor outline (MaterialEstimator._rect_union on foot_rooms) when no story-1 exterior walls are drawn.
 
     strict           R403.1.6: every plate piece has its own bolts within 12"
                      of each end, so a corner takes one bolt per plate.
@@ -663,14 +670,36 @@ def _required_bolts(items: list[dict]) -> tuple[int, int, float, str]:
                 ends[key] = ends.get(key, 0) + 1
         shared = sum(c - 1 for c in ends.values() if c > 1)
         return total, max(0, total - shared), lf, 'exterior walls'
-    rooms = [d for d in items if d.get('type') == 'room' and _story_of(d) == 1]
+    rooms = [d for d in items if d.get('type') == 'room']
     if not rooms:
         return 0, 0, 0.0, ''
-    xs = [_f(r['x']) for r in rooms] + [_f(r['x']) + _f(r['w']) for r in rooms]
-    ys = [_f(r['y']) for r in rooms] + [_f(r['y']) + _f(r['h']) for r in rooms]
-    w_ft, l_ft = (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
-    strict = anchor_bolts_for_plate(w_ft) * 2 + anchor_bolts_for_plate(l_ft) * 2
-    return strict, max(0, strict - 4), 2 * (w_ft + l_ft), 'room outline'
+    # Same enclosed 1st-floor outline the takeoff uses (house + garage,
+    # no porch or deck): MaterialEstimator._building_model / _rect_union.
+    # Do not use the bounding box around every story-1 room.
+    from estimator import MaterialEstimator, EstimatorSettings
+    est = MaterialEstimator()
+    if settings is None:
+        settings = EstimatorSettings()
+    classify = str(getattr(settings, 'building_type', 'building') or 'building') == 'building'
+    n_stories = MaterialEstimator._stories_count(settings)
+    walls_all = [d for d in items if d.get('type') == 'wall']
+    foot = est._building_model(rooms, walls_all, classify, n_stories)['foot_rooms']
+    if not foot:
+        return 0, 0, 0.0, ''
+    _area, perim, edges = MaterialEstimator._rect_union(foot)
+    if not edges:
+        return 0, 0, 0.0, ''
+    total, ends = 0, {}
+    for a, b in edges:
+        length_ft = math.hypot(b[0] - a[0], b[1] - a[1]) / 12.0
+        if length_ft <= 0:
+            continue
+        total += anchor_bolts_for_plate(length_ft)
+        for px, py in (a, b):
+            key = (int(round(px / 2.0)), int(round(py / 2.0)))
+            ends[key] = ends.get(key, 0) + 1
+    shared = sum(c - 1 for c in ends.values() if c > 1)
+    return total, max(0, total - shared), perim, 'enclosed room outline'
 
 
 def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
@@ -678,7 +707,7 @@ def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -
     btype = str(getattr(settings, 'building_type', '') or '')
     if ftype not in _BOLTED_FOUNDATIONS or btype in _DECKISH + _OPEN_STRUCTURES:
         return
-    need, once, lf, basis = _required_bolts(items)
+    need, once, lf, basis = _required_bolts(items, settings)
     if need <= 0:
         return
     req = (f'≥ {need} × 1/2" bolts (one per plate end), ≤ {ANCHOR_BOLT_MAX_SPACING_FT:g} ft o.c., '
@@ -921,6 +950,41 @@ def post_tributary_ft2(posts: list[dict], items: list[dict]) -> list:
 
 
 # ── R802.4.1 rafter runs from the drawn roofs (Wren int-r1 P) ────────────────
+
+
+_RAFTER_TAKEOFF_RE = re.compile(r'(\d+x\d+)\s+rafter', re.IGNORECASE)
+
+
+def rafter_size_from_takeoff_lines(lines) -> str | None:
+    """Nominal size on a takeoff line such as "2x12 rafter x 20'", or None."""
+    if not lines:
+        return None
+    found = []
+    for ln in lines:
+        desc = str(getattr(ln, 'description', '') or '')
+        low = desc.lower()
+        if 'rafter' not in low or 'collar' in low or 'truss' in low:
+            continue
+        m = _RAFTER_TAKEOFF_RE.search(desc)
+        if m:
+            found.append(m.group(1).lower())
+    if not found:
+        return None
+    order = ['2x4', '2x6', '2x8', '2x10', '2x12', '2x12+']
+    return min(found, key=lambda sz: order.index(sz) if sz in order else -1)
+
+
+def takeoff_rafter_size(items, settings) -> str | None:
+    """Run the material takeoff (unchanged) and return the rafter size it ordered."""
+    import copy
+    try:
+        from estimator import MaterialEstimator
+        report = MaterialEstimator().run(copy.deepcopy(items), copy.deepcopy(settings))
+    except Exception:
+        _log.exception('rafter takeoff size failed')
+        return None
+    return rafter_size_from_takeoff_lines(report.lines)
+
 
 def rafter_runs(items: list[dict]) -> list[tuple]:
     """[(location, run_ft, basis)] for stick rafters.
