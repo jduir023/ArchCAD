@@ -7,7 +7,7 @@ from PyQt6.QtCore import Qt
 from tests._offscreen import app
 from items import RoomItem
 
-SPAN_REQ = "2021 IRC R802.4.1(1), 20 psf roof live load, SP#2"
+SPAN_REQ = "2021 IRC R802.4.1(1), 20 psf roof live load, SP #2"
 GUARD_REQ = 'guard ≥ 36" (deck 55.5" above grade), openings < 4"'
 
 
@@ -31,7 +31,7 @@ def test_cq_r9_span_tables_row_matches_corrected_rafter_table():
     assert "40 psf live" not in notes[0].check
     assert "R802.4.1(1)" in notes[0].check
     assert "roof live" in notes[0].check
-    assert "SP#2" in notes[0].check
+    assert "SP #2" in notes[0].check
     tbl = w._code_table
     found = False
     for r in range(tbl.rowCount()):

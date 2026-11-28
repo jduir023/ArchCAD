@@ -141,9 +141,11 @@ def span_table_note(ky: dict) -> str:
             and same('deck_live_psf', TABLE_DECK_LIVE_PSF)
             and same('dead_load_psf', TABLE_DEAD_PSF)):
         return ''
+    species = str(ky.get('lumber_species') or 'SP').strip() or 'SP'
+    grade = f'{species} #2'
     return (
         'Span tables stay the published IRC numbers '
-        '(2021 IRC R802.4.1(1), 20 psf roof live load, SP#2). '
+        f'(2021 IRC R802.4.1(1), 20 psf roof live load, {grade}). '
         'Check this load against the local code.'
     )
 

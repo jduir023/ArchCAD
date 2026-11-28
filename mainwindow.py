@@ -125,6 +125,16 @@ def parse_lumber_species(raw, default: str = LUMBER_SPECIES_DEFAULT):
     return default, f"Unknown lumber species '{text}'; using {default}."
 
 
+def lumber_species_grade(species=None) -> str:
+    """Published-table grade label, e.g. 'SP #2' or 'SPF #2'."""
+    key, _ = parse_lumber_species(species)
+    return f'{key} #2'
+
+
+def _plain_hyphens(text) -> str:
+    """Display-only: turn em/en dashes into ASCII hyphens."""
+    return (text or '').replace('\u2014', '-').replace('\u2013', '-')
+
 
 def about_text() -> str:
     from app_defaults import DISCLAIMER
@@ -2334,6 +2344,19 @@ class MainWindow(QMainWindow):
         lf.addLayout(lfm)
         pvl.addWidget(self._prop_line_frame)
 
+        # — Wall bearing —
+        self._prop_bearing_frame = QFrame()
+        bf = QVBoxLayout(self._prop_bearing_frame)
+        bf.setContentsMargins(0, 0, 0, 0); bf.setSpacing(3)
+        bf.addWidget(_sec('Wall'))
+        self._prop_bearing = QCheckBox('Load-bearing')
+        self._prop_bearing.setTristate(True)
+        self._prop_bearing.setToolTip(
+            'Partial = let the estimator decide from the plan. '
+            'Checked = bearing. Unchecked = non-bearing.')
+        bf.addWidget(self._prop_bearing)
+        pvl.addWidget(self._prop_bearing_frame)
+
         # — Text —
         self._prop_text_frame = QFrame()
         tf = QVBoxLayout(self._prop_text_frame)
@@ -2383,6 +2406,7 @@ class MainWindow(QMainWindow):
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
         self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
+        self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
@@ -2392,6 +2416,7 @@ class MainWindow(QMainWindow):
         self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
         self._prop_line_frame.setVisible(False)
+        self._prop_bearing_frame.setVisible(False)
         self._prop_rotation_frame.setVisible(False)
 
     def _build_layers_page(self):
@@ -2756,12 +2781,30 @@ class MainWindow(QMainWindow):
         self._est_pb_siding_row    = _row('🧱  Wall cladding:',  self._est_pb_siding)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
         self._est_pb_slab_row      = _row('🪨  Floor:',          self._est_pb_slab)
+        # Band board, hole diameter, and bags/hole: empty/0 = per supplier/PE.
+        self._est_pb_band_size = QComboBox()
+        self._est_pb_band_size.addItem('Per supplier/PE', '')
+        for sz in ('2x8', '2x10', '2x12', '2x14'):
+            self._est_pb_band_size.addItem(sz, sz)
+        self._est_pb_band_size.setCurrentIndex(0)
+        self._est_pb_band_size.setToolTip(
+            'Skirt/band board size. Leave at Per supplier/PE unless the drawing specifies one.')
+        self._est_pb_hole_dia = _dsb(0.0, 0, 36, 1, 1, ' in')
+        self._est_pb_hole_dia.setToolTip(
+            'Auger hole diameter in inches. 0 means per supplier/PE.')
+        self._est_pb_bags = _dsb(0.0, 0, 40, 1, 1, '')
+        self._est_pb_bags.setToolTip(
+            'Concrete bags per hole. 0 means per supplier/PE.')
+        self._est_pb_band_row = _row('🪵  Band board:', self._est_pb_band_size)
+        self._est_pb_hole_row = _row('⭕  Hole diameter:', self._est_pb_hole_dia)
+        self._est_pb_bags_row = _row('🎒  Bags per hole:', self._est_pb_bags)
         for r in (self._est_pb_col_size_row, self._est_pb_col_sp_row,
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_skirt_row,
-                  self._est_pb_slab_row):
+                  self._est_pb_slab_row,      self._est_pb_band_row,
+                  self._est_pb_hole_row,      self._est_pb_bags_row):
             self._est_sec_pb.add_widget(r)
 
         # ── Open Structure settings (pergola / carport / gazebo / porch) ─────
@@ -3267,7 +3310,7 @@ class MainWindow(QMainWindow):
         self._est_find = QLineEdit()
         self._est_find.setPlaceholderText('Filter items...')
         self._est_find.textChanged.connect(
-            lambda _t: self._est_filter_results(self._est_cat_combo.currentText()))
+            lambda _t: self._est_filter_results(self._est_current_category()))
         self._est_chip_host = QWidget()
         self._est_chip_lay = _FlowLayout(self._est_chip_host, 6)
         self._est_chip_lay.setContentsMargins(0, 0, 0, 0)
@@ -3303,6 +3346,12 @@ class MainWindow(QMainWindow):
         self._est_chip_scroll.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         mat_lay.addWidget(self._est_chip_scroll)
+        self._est_warnings = QLabel('')
+        self._est_warnings.setObjectName('est_warnings')
+        self._est_warnings.setWordWrap(True)
+        self._est_warnings.setStyleSheet('color: #e0a040;')
+        self._est_warnings.hide()
+        mat_lay.addWidget(self._est_warnings)
         self._est_table.setMinimumHeight(80)
         list_page = QWidget()
         list_lay = QVBoxLayout(list_page)
@@ -3598,24 +3647,30 @@ class MainWindow(QMainWindow):
         if report is not None:
             for line in report.lines:
                 counts[line.category] = counts.get(line.category, 0) + 1
-        names = [self._est_cat_combo.itemText(i)
-                 for i in range(self._est_cat_combo.count())]
+        names = []
+        for i in range(self._est_cat_combo.count()):
+            key = self._est_cat_combo.itemData(i)
+            disp = self._est_cat_combo.itemText(i)
+            if not key:
+                key = 'All' if disp == 'All' else disp
+            names.append((disp, key))
         if not names:
-            names = ['All']
-        for name in names:
-            count = len(report.lines) if report is not None and name == 'All' else counts.get(name, 0)
-            label = (f'{name}  {count}' if name != 'All' or report is not None else name)
-            if name == 'All' and report is not None:
+            names = [('All', 'All')]
+        for disp, key in names:
+            count = (len(report.lines) if report is not None and key == 'All'
+                     else counts.get(key, 0))
+            label = (f'{disp}  {count}' if key != 'All' or report is not None else disp)
+            if key == 'All' and report is not None:
                 label = f'All  {len(report.lines)}'
             chip = QPushButton(_qt_amp(label))
             chip.setObjectName('est_chip')
             chip.setCheckable(True)
             chip.setCursor(Qt.CursorShape.PointingHandCursor)
             chip.clicked.connect(
-                lambda _c=False, n=name: self._est_cat_combo.setCurrentText(n))
+                lambda _c=False, k=key: self._est_select_category(k))
             self._est_chip_group.addButton(chip)
             self._est_chip_lay.addWidget(chip)
-            if name == 'All':
+            if key == 'All':
                 chip.setChecked(True)
         n = len(report.lines) if report is not None else 0
         btn = self._est_rail_btns.get('results')
@@ -3756,6 +3811,7 @@ class MainWindow(QMainWindow):
             pb_wall_cladding    = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
             pb_skirt_type       = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
             pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
+            **self._est_optional_settings_kwargs(),
         )
 
         # Collect scene items — auto-detect sections from drawn rooms first
@@ -3854,24 +3910,48 @@ class MainWindow(QMainWindow):
         apply_prices(report)
         self._estimator_report = report
 
-        # Populate category drop-down
-        cats = ['All'] + report.categories()
+        # Populate category drop-down (hyphenated display, real key in itemData)
         self._est_cat_combo.blockSignals(True)
         self._est_cat_combo.clear()
-        self._est_cat_combo.addItems(cats)
+        self._est_cat_combo.addItem('All', 'All')
+        for cat in report.categories():
+            self._est_cat_combo.addItem(_plain_hyphens(cat), cat)
         self._est_cat_combo.blockSignals(False)
-        self._est_cat_combo.setCurrentText('All')
+        self._est_cat_combo.setCurrentIndex(0)
 
         self._est_refresh_job_blurb()
         self._est_refresh_preset_blurb()
         self._est_filter_results('All')
         self._est_rebuild_result_chips()
+        self._est_refresh_warnings()
         self._est_refresh_room_summary()
         self._est_mark_selected_rooms(self._canvas.scene().selectedItems())
+
+    def _est_current_category(self) -> str:
+        combo = getattr(self, '_est_cat_combo', None)
+        if combo is None:
+            return 'All'
+        data = combo.currentData()
+        if data:
+            return str(data)
+        return combo.currentText() or 'All'
+
+    def _est_select_category(self, key: str) -> None:
+        combo = self._est_cat_combo
+        idx = combo.findData(key)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        else:
+            combo.setCurrentText(key)
 
     def _est_filter_results(self, category: str):
         if self._estimator_report is None:
             return
+        combo = getattr(self, '_est_cat_combo', None)
+        if combo is not None:
+            data = combo.currentData()
+            if data:
+                category = data
         lines = self._estimator_report.filtered(category)
         query = ''
         find = getattr(self, '_est_find', None)
@@ -3934,13 +4014,18 @@ class MainWindow(QMainWindow):
         else:
             text = report.to_plain_text()
         blurb = getattr(self, '_est_job_text', '')
-        if blurb and text.startswith('DennCad — Material Estimate\n'):
-            text = text.replace(
-                'DennCad — Material Estimate\n',
-                f'DennCad — Material Estimate\n{blurb}\n',
-                1)
+        title = 'DennCad - Material Estimate\n'
+        if blurb and text.startswith(title):
+            text = text.replace(title, f'{title}{blurb}\n', 1)
         elif blurb and getattr(report, 'list_style', ''):
             text = (blurb.rstrip() + '\n\n' + text) if text else blurb.rstrip() + '\n'
+        warns = self._est_warnings_text()
+        if warns:
+            if text.startswith(title):
+                first, rest = text.split('\n', 1)
+                text = first + '\n' + warns + rest
+            else:
+                text = warns + text
         return text
 
     def _est_filtered_owner_list(self, report, query: str) -> str:
@@ -3997,7 +4082,7 @@ class MainWindow(QMainWindow):
                 hrow = tbl.rowCount()
                 tbl.insertRow(hrow)
                 tbl.setRowHeight(hrow, 22)
-                label = QTableWidgetItem(f'  {current_cat}')
+                label = QTableWidgetItem(f'  {_plain_hyphens(current_cat)}')
                 label.setFont(bold)
                 label.setForeground(header_fg)
                 label.setBackground(header_bg)
@@ -4013,7 +4098,7 @@ class MainWindow(QMainWindow):
             row = tbl.rowCount()
             tbl.insertRow(row)
             tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(ln.description))
+            tbl.setItem(row, 0, QTableWidgetItem(_plain_hyphens(ln.description)))
             qty_item = QTableWidgetItem(ln.qty_str())
             qty_item.setTextAlignment(Qt.AlignmentFlag.AlignRight |
                                       Qt.AlignmentFlag.AlignVCenter)
@@ -4041,6 +4126,9 @@ class MainWindow(QMainWindow):
             blurb = getattr(self, '_est_job_text', '')
             if blurb:
                 f.write(blurb + '\n\n')
+            warns = self._est_warnings_text()
+            if warns:
+                f.write(warns + '\n')
             f.write(self._estimator_report.to_csv())
 
     def _est_export_list(self):
@@ -4195,7 +4283,8 @@ class MainWindow(QMainWindow):
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_skirt_row,
-                  self._est_pb_slab_row):
+                  self._est_pb_slab_row,      self._est_pb_band_row,
+                  self._est_pb_hole_row,      self._est_pb_bags_row):
             r.setVisible(is_pb)
 
         # ── Open Structure fields ────────────────────────────────────────
@@ -4551,6 +4640,9 @@ class MainWindow(QMainWindow):
                                      pb_skirt_label.get(v, 'Pressure-treated skirt board')),
             'pb_floor_type':     lambda v: self._est_pb_slab.setCurrentText(
                                      pb_floor_label.get(v, 'Gravel floor')),
+            'pb_band_size':      lambda v: self._est_set_pb_band_size(v),
+            'pb_hole_dia_in':    lambda v: self._est_set_pb_hole_dia(v),
+            'pb_bags_per_hole':  lambda v: self._est_set_pb_bags(v),
         }
         deferred = []
         for k, v in p.items():
@@ -5453,6 +5545,7 @@ class MainWindow(QMainWindow):
             self._est_wind_speed,
             self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
+            self._est_pb_hole_dia, self._est_pb_bags,
         )
         combos = (
             self._est_stock, self._est_concrete_supply,
@@ -5469,7 +5562,7 @@ class MainWindow(QMainWindow):
             self._est_os_rafter_sp, self._est_os_roof, self._est_pb_col_size,
             self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
             self._est_pb_roof_type, self._est_pb_siding, self._est_pb_skirt,
-            self._est_pb_slab,
+            self._est_pb_slab, self._est_pb_band_size,
         )
         checks = (
             self._est_chk_substructure, self._est_chk_decking, self._est_chk_walls,
@@ -6055,6 +6148,81 @@ class MainWindow(QMainWindow):
         species, _warn = parse_lumber_species(v)
         self._est_pick_data(self._est_lumber_species, species)
 
+    def _est_pb_band_size_value(self) -> str:
+        data = self._est_pb_band_size.currentData()
+        return '' if data is None else str(data).strip()
+
+    def _est_set_pb_band_size(self, v) -> None:
+        val = '' if v is None else str(v).strip()
+        if val.lower() in ('', 'per supplier/pe', 'auto', 'none'):
+            val = ''
+        idx = self._est_pb_band_size.findData(val)
+        if idx < 0:
+            if val:
+                self._est_pb_band_size.addItem(val, val)
+                idx = self._est_pb_band_size.findData(val)
+            else:
+                idx = 0
+        self._est_pb_band_size.setCurrentIndex(max(0, idx))
+
+    def _est_pb_hole_dia_value(self) -> float:
+        try:
+            n = float(self._est_pb_hole_dia.value())
+        except (TypeError, ValueError):
+            n = 0.0
+        return n if n > 0 else 0.0
+
+    def _est_set_pb_hole_dia(self, v) -> None:
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            n = 0.0
+        self._est_pb_hole_dia.setValue(n if n > 0 else 0.0)
+
+    def _est_pb_bags_value(self) -> float:
+        try:
+            n = float(self._est_pb_bags.value())
+        except (TypeError, ValueError):
+            n = 0.0
+        return n if n > 0 else 0.0
+
+    def _est_set_pb_bags(self, v) -> None:
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            n = 0.0
+        self._est_pb_bags.setValue(n if n > 0 else 0.0)
+
+    def _est_optional_settings_kwargs(self) -> dict:
+        """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
+        extra = {
+            'pb_band_size': self._est_pb_band_size_value(),
+            'pb_hole_dia_in': self._est_pb_hole_dia_value(),
+            'pb_bags_per_hole': self._est_pb_bags_value(),
+        }
+        fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
+        return {k: v for k, v in extra.items() if k in fields}
+
+    def _est_warnings_text(self) -> str:
+        report = getattr(self, '_estimator_report', None)
+        warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        if not warns:
+            return ''
+        return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
+
+    def _est_refresh_warnings(self) -> None:
+        lab = getattr(self, '_est_warnings', None)
+        if lab is None:
+            return
+        report = getattr(self, '_estimator_report', None)
+        warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        if warns:
+            lab.setText('\n'.join(str(w) for w in warns))
+            lab.show()
+        else:
+            lab.clear()
+            lab.hide()
+
     def _est_emit_load_warnings(self, warnings: list[str]) -> None:
         self._est_load_warnings = list(warnings)
         if not warnings:
@@ -6075,6 +6243,9 @@ class MainWindow(QMainWindow):
             self._est_set_wind_speed(WIND_SPEED_DEFAULT)
             self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
             self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
+            self._est_set_pb_band_size('')
+            self._est_set_pb_hole_dia(0.0)
+            self._est_set_pb_bags(0.0)
             self._est_load_warnings = []
         finally:
             self._est_loading = was
@@ -6094,6 +6265,9 @@ class MainWindow(QMainWindow):
             est['wind_speed_mph'] = self._est_wind_speed_value()
             est['wind_exposure'] = self._est_wind_exposure_value()
             est['lumber_species'] = self._est_lumber_species_value()
+            est['pb_band_size'] = self._est_pb_band_size_value()
+            est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
+            est['pb_bags_per_hole'] = self._est_pb_bags_value()
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -6106,6 +6280,7 @@ class MainWindow(QMainWindow):
         warnings: list[str] = []
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
         species = LUMBER_SPECIES_DEFAULT
+        band, hole, bags = '', 0.0, 0.0
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -6127,6 +6302,18 @@ class MainWindow(QMainWindow):
                     species, warn = parse_lumber_species(est.get('lumber_species'))
                     if warn:
                         warnings.append(warn)
+                if 'pb_band_size' in est:
+                    band = est.get('pb_band_size') or ''
+                if 'pb_hole_dia_in' in est:
+                    try:
+                        hole = float(est.get('pb_hole_dia_in') or 0)
+                    except (TypeError, ValueError):
+                        hole = 0.0
+                if 'pb_bags_per_hole' in est:
+                    try:
+                        bags = float(est.get('pb_bags_per_hole') or 0)
+                    except (TypeError, ValueError):
+                        bags = 0.0
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -6137,6 +6324,9 @@ class MainWindow(QMainWindow):
             self._est_set_wind_speed(wind_mph)
             self._est_set_wind_exposure(expo)
             self._est_set_lumber_species(species)
+            self._est_set_pb_band_size(band)
+            self._est_set_pb_hole_dia(hole)
+            self._est_set_pb_bags(bags)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -6363,6 +6553,7 @@ class MainWindow(QMainWindow):
             pb_wall_cladding   = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
             pb_skirt_type      = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
             pb_floor_type      = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
+            **self._est_optional_settings_kwargs(),
             include_substructure = self._est_chk_substructure.isChecked(),
             include_decking    = self._est_chk_decking.isChecked(),
             include_walls      = self._est_chk_walls.isChecked(),
@@ -6440,9 +6631,10 @@ class MainWindow(QMainWindow):
         from app_defaults import span_table_note
         note = span_table_note(ky)
         if note:
+            grade = lumber_species_grade(ky.get('lumber_species'))
             report.add(
                 'Span tables', 'loads', note,
-                '2021 IRC R802.4.1(1), 20 psf roof live load, SP#2',
+                f'2021 IRC R802.4.1(1), 20 psf roof live load, {grade}',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
@@ -6638,6 +6830,7 @@ class MainWindow(QMainWindow):
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
                 self._prop_line_frame.setVisible(False)
+                self._prop_bearing_frame.setVisible(False)
                 self._prop_rotation_frame.setVisible(False)
                 self._btn_lock.setText('\U0001f513  Lock')
                 self._btn_lock.setEnabled(False)
@@ -6748,6 +6941,18 @@ class MainWindow(QMainWindow):
                 else:
                     self._prop_line_frame.setVisible(False)
 
+                if isinstance(item, _WallItem):
+                    flag = getattr(item, 'bearing', None)
+                    if flag is True:
+                        self._prop_bearing.setCheckState(Qt.CheckState.Checked)
+                    elif flag is False:
+                        self._prop_bearing.setCheckState(Qt.CheckState.Unchecked)
+                    else:
+                        self._prop_bearing.setCheckState(Qt.CheckState.PartiallyChecked)
+                    self._prop_bearing_frame.setVisible(True)
+                else:
+                    self._prop_bearing_frame.setVisible(False)
+
                 # Text
                 if isinstance(item, TextItem):
                     self._prop_text_edit.setText(item.text)
@@ -6776,6 +6981,7 @@ class MainWindow(QMainWindow):
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
                 self._prop_line_frame.setVisible(False)
+                self._prop_bearing_frame.setVisible(False)
                 self._prop_rotation_frame.setVisible(False)
 
                 # Lock button
@@ -7741,6 +7947,34 @@ class MainWindow(QMainWindow):
         _a()
         self._canvas._undo_stack.push(_PropCmd('Cased opening header', _a, _r))
 
+    def _prop_commit_bearing(self, state: int):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import WallItem as _WallItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _WallItem):
+            return
+        item = items[0]
+        if state in (Qt.CheckState.Checked, 2):
+            new = True
+        elif state in (Qt.CheckState.Unchecked, 0):
+            new = False
+        else:
+            new = None
+        old = getattr(item, 'bearing', None)
+        if old is new:
+            return
+        def _a(it=item, v=new):
+            it.bearing = v
+            it.update()
+        def _r(it=item, v=old):
+            it.bearing = v
+            it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Wall bearing', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
+
     def _on_joist_sp_changed(self, idx: int):
         self._canvas._joist_spacing = _JOIST_SP_IN[idx] if idx < len(_JOIST_SP_IN) else 16
 
@@ -8184,10 +8418,13 @@ class MainWindow(QMainWindow):
         self._est_job_text = ''
         if hasattr(self, '_est_job'):
             self._est_job.setText('')
+        if hasattr(self, '_est_warnings'):
+            self._est_warnings.clear()
+            self._est_warnings.hide()
         if hasattr(self, '_est_cat_combo'):
             self._est_cat_combo.blockSignals(True)
             self._est_cat_combo.clear()
-            self._est_cat_combo.addItem('All')
+            self._est_cat_combo.addItem('All', 'All')
             self._est_cat_combo.setCurrentIndex(0)
             self._est_cat_combo.blockSignals(False)
         self._est_rebuild_result_chips()
