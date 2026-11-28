@@ -421,6 +421,120 @@ FIREBLOCK_MAX_HORIZONTAL_FT: float = 10.0
 # trusses at 24" o.c. or less may be toe-nailed per Table R602.3(1).
 UPLIFT_TOENAIL_MAX_LB: float = 200.0
 
+# Table R802.11 - rafter or truss uplift connection forces from wind (ASD),
+# pounds per connection. Source: 2021 International Residential Code, Table
+# R802.11 (UpCodes, up.codes/s/roof-tie-uplift-resistance; cross-checked against
+# the ICC 2021 IRC Essentials slide and two published readings of the table).
+# Each row is a roof span; the 10 values are, for 110, 115, 120, 130 and 140 mph
+# ultimate design wind speed, (roof pitch < 5:12, roof pitch >= 5:12).
+# Footnotes: a) max 33 ft mean roof height; Exposure D reads the Exposure C block
+# at the next higher tabulated speed; b) includes 15 psf roof + ceiling dead load;
+# c) overhang limited to 24 in; d) x0.75 permitted away from building corners
+# (NOT taken here); e) x0.70 permitted on 5:12+ hips (NOT taken); f) wall
+# connections; g) linear interpolation between tabulated spans and wind speeds
+# is permitted; h) 12 in o.c. values may be read as plf.
+UPLIFT_TABLE_SOURCE: str = "2021 IRC Table R802.11"
+UPLIFT_WIND_SPEEDS_MPH: tuple = (110, 115, 120, 130, 140)
+UPLIFT_SPANS_FT: tuple = (12, 18, 24, 28, 32, 36, 42, 48)
+UPLIFT_SPACINGS_IN: tuple = (12, 16, 24)
+UPLIFT_MAX_OVERHANG_IN: float = 24.0
+UPLIFT_MAX_MEAN_ROOF_HT_FT: float = 33.0
+UPLIFT_PITCH_SPLIT: int = 5          # columns are < 5:12 and >= 5:12
+# No design wind speed or exposure is stored in the project. When the ky dict
+# has no 'wind_speed_mph' (ultimate design wind speed) or 'wind_exposure'
+# ('B'/'C'/'D'), the check uses these and says they were assumed.
+UPLIFT_DEFAULT_WIND_MPH: float = 115.0
+UPLIFT_DEFAULT_EXPOSURE: str = 'B'
+
+# {exposure: {spacing_in: {span_ft: (110<5, 110>=5, 115<5, 115>=5, ... 140>=5)}}}
+UPLIFT_TABLE: dict = {
+    'B': {
+        12: {
+            12: (48, 43, 59, 53, 70, 64, 95, 88, 122, 113),
+            18: (59, 52, 74, 66, 89, 81, 122, 112, 157, 146),
+            24: (71, 62, 89, 79, 108, 98, 149, 137, 192, 178),
+            28: (79, 69, 99, 88, 121, 109, 167, 153, 216, 200),
+            32: (86, 75, 109, 97, 134, 120, 185, 170, 240, 222),
+            36: (94, 82, 120, 106, 146, 132, 203, 186, 264, 244),
+            42: (106, 92, 135, 120, 166, 149, 230, 211, 300, 278),
+            48: (118, 102, 151, 134, 185, 166, 258, 236, 336, 311),
+        },
+        16: {
+            12: (64, 57, 78, 70, 93, 85, 126, 117, 162, 150),
+            18: (78, 69, 98, 88, 118, 108, 162, 149, 209, 194),
+            24: (94, 82, 118, 105, 144, 130, 198, 182, 255, 237),
+            28: (105, 92, 132, 117, 161, 145, 222, 203, 287, 266),
+            32: (114, 100, 145, 129, 178, 160, 246, 226, 319, 295),
+            36: (125, 109, 160, 141, 194, 176, 270, 247, 351, 325),
+            42: (141, 122, 180, 160, 221, 198, 306, 281, 399, 370),
+            48: (157, 136, 201, 178, 246, 221, 343, 314, 447, 414),
+        },
+        24: {
+            12: (96, 86, 118, 106, 140, 128, 190, 176, 244, 226),
+            18: (118, 104, 148, 132, 178, 162, 244, 224, 314, 292),
+            24: (142, 124, 178, 158, 216, 196, 298, 274, 384, 356),
+            28: (158, 138, 198, 176, 242, 218, 334, 306, 432, 400),
+            32: (172, 150, 218, 194, 268, 240, 370, 340, 480, 444),
+            36: (188, 164, 240, 212, 292, 264, 406, 372, 528, 488),
+            42: (212, 184, 270, 240, 332, 298, 460, 422, 600, 556),
+            48: (236, 204, 302, 268, 370, 332, 516, 472, 672, 622),
+        },
+    },
+    'C': {
+        12: {
+            12: (95, 88, 110, 102, 126, 118, 161, 151, 198, 186),
+            18: (121, 111, 141, 131, 163, 151, 208, 195, 257, 242),
+            24: (148, 136, 173, 160, 200, 185, 256, 239, 317, 298),
+            28: (166, 152, 195, 179, 225, 208, 289, 269, 358, 335),
+            32: (184, 168, 216, 199, 249, 231, 321, 299, 398, 373),
+            36: (202, 185, 237, 219, 274, 254, 353, 329, 438, 411),
+            42: (229, 210, 269, 248, 312, 289, 402, 375, 499, 468),
+            48: (256, 234, 302, 278, 349, 323, 450, 420, 560, 524),
+        },
+        16: {
+            12: (126, 117, 146, 136, 168, 157, 214, 201, 263, 247),
+            18: (161, 148, 188, 174, 217, 201, 277, 259, 342, 322),
+            24: (197, 181, 230, 213, 266, 246, 340, 318, 422, 396),
+            28: (221, 202, 259, 238, 299, 277, 384, 358, 476, 446),
+            32: (245, 223, 287, 265, 331, 307, 427, 398, 529, 496),
+            36: (269, 246, 315, 291, 364, 338, 469, 438, 583, 547),
+            42: (305, 279, 358, 330, 415, 384, 535, 499, 664, 622),
+            48: (340, 311, 402, 370, 464, 430, 599, 559, 745, 697),
+        },
+        24: {
+            12: (190, 176, 220, 204, 252, 236, 322, 302, 396, 372),
+            18: (242, 222, 282, 262, 326, 302, 416, 390, 514, 484),
+            24: (296, 272, 346, 320, 400, 370, 512, 478, 634, 596),
+            28: (332, 304, 390, 358, 450, 416, 578, 538, 716, 670),
+            32: (368, 336, 432, 398, 498, 462, 642, 598, 796, 746),
+            36: (404, 370, 474, 438, 548, 508, 706, 658, 876, 822),
+            42: (458, 420, 538, 496, 624, 578, 804, 750, 998, 936),
+            48: (512, 468, 604, 556, 698, 646, 900, 840, 1120, 1048),
+        },
+    },
+}
+
+
+# Connector allowable uplift. Capacity is only taken from a product the takeoff
+# names, and only for the nails the takeoff orders. Anything else is "unknown".
+# Simpson Strong-Tie Wood Construction Connectors C-C-2021 (p.277, updated
+# 07/01/22), H/TSP table, load duration 160 (wind/seismic, no further increase).
+# H2.5A with 0.131" x 1-1/2" nails: DF/SP 625 lb, SPF/HF 540 lb, Southern pine
+# 635 lb (note 7). H2.5A on a 2x4 truss bottom chord, five 0.131" x 1-1/2" nails
+# in the double top plate + three in the lowest flange holes: 260 lb DF/SP/SPF
+# (note 14). The 700/615 lb figures need 0.131" x 2-1/2" nails. The 535 lb figure
+# seen in the 2017-18 catalog is that catalog's SPF/HF value and is superseded.
+TIE_UPLIFT_CAPACITY_LB: dict = {
+    'h2.5a': {
+        'model': 'H2.5A',
+        'maker': 'Simpson Strong-Tie',
+        'source': 'Simpson Strong-Tie C-C-2021 p.277 (updated 07/01/22), allowable uplift at 160%',
+        'truss_2x4_chord': 260,            # note 14
+        'rafter_1_5in_nails': {'DF/SP': 625, 'SPF/HF': 540, 'Southern pine': 635},
+        'nail': '0.131" x 1-1/2"',
+    },
+}
+
 
 def stair_risers(total_rise_in: float) -> int:
     """Fewest risers that keep each one at or under R311.7.5.1."""

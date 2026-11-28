@@ -44,6 +44,10 @@ from code_tables import (
     STUD_MAX_HEIGHT_BEARING_FT,
     FIREBLOCK_MAX_HORIZONTAL_FT,
     UPLIFT_TOENAIL_MAX_LB,
+    UPLIFT_TABLE, UPLIFT_TABLE_SOURCE, UPLIFT_WIND_SPEEDS_MPH, UPLIFT_SPANS_FT,
+    UPLIFT_SPACINGS_IN, UPLIFT_MAX_OVERHANG_IN, UPLIFT_MAX_MEAN_ROOF_HT_FT,
+    UPLIFT_PITCH_SPLIT, UPLIFT_DEFAULT_WIND_MPH, UPLIFT_DEFAULT_EXPOSURE,
+    TIE_UPLIFT_CAPACITY_LB,
     stair_risers, stair_min_run_in, anchor_bolts_for_plate, stud_max_spacing,
 )
 
@@ -61,6 +65,11 @@ _log = logging.getLogger(__name__)
 #       / 'truss bottom-chord lumber' (not web lumber, which is commons only).
 #       If those notes are not usable: floor(eave_ft * 12 / truss_spacing_in) + 1
 #       per roof mass, the same formula as MaterialEstimator._calc_trusses.
+#   Roof tie product (category 'Roof Framing', same lines as the tie count):
+#       model token 'h2.5a' (code_tables.TIE_UPLIFT_CAPACITY_LB). Any other tie
+#       model is 'tie capacity unknown'.
+#   Tie nails (category 'Roof Framing'): 'nail' AND ('connector' OR 'teco')
+#       AND '1-1/2' - the capacity only holds for 0.131" x 1-1/2" nails.
 #   Stair handrail (FIXTURE_MATERIALS[fixture_type] descriptions): 'handrail'.
 _TAKEOFF_CAT_CONC = 'Concrete & Footings'
 _TAKEOFF_CAT_ROOF = 'Roof Framing'
@@ -95,7 +104,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_anchor_bolts(report, items, settings, lazy)
     check_studs(report, items, settings)
     check_fireblocking(report, items, settings)
-    check_uplift(report, items, settings, lazy)
+    check_uplift(report, items, settings, lazy, ky)
 
 
 def add_truss_roof_row(report, settings, span_ft: float) -> None:
@@ -896,15 +905,15 @@ def _site_built_truss_count_from_lines(roof: list) -> int:
     return 0
 
 
-def _site_built_truss_count_from_geometry(items: list[dict], settings) -> int:
-    """floor(eave_ft * 12 / spacing) + 1 per roof mass (_calc_trusses)."""
-    sp = _f(getattr(settings, 'truss_spacing_in', 24.0), 24.0)
-    if sp <= 0:
-        sp = 24.0
+def _roof_masses_ft(items: list[dict], settings) -> list[tuple[float, float]]:
+    """[(span_ft, eave_ft)] per roof the takeoff frames (MaterialEstimator).
+
+    Mirrors the estimator: one box over the enclosed footprint, or one per
+    house / garage mass when each fills a rectangle. Span is the X extent.
+    """
     rooms = [d for d in items if d.get('type') == 'room']
     if not rooms:
-        return 0
-    eaves: list[float] = []
+        return []
     try:
         from estimator import MaterialEstimator, EstimatorSettings
         est = MaterialEstimator()
@@ -916,22 +925,277 @@ def _site_built_truss_count_from_geometry(items: list[dict], settings) -> int:
         walls_all = [d for d in items if d.get('type') == 'wall']
         foot = est._building_model(rooms, walls_all, classify, n_stories)['foot_rooms']
         use = foot or rooms
-        masses = est._roof_masses(use, True)
-        if masses:
-            eaves = [float(m['h']) / 12.0 for m in masses]
-        else:
-            _span, eave = MaterialEstimator._plan_span(use)
-            eaves = [eave]
+        masses = est._roof_masses(use, classify)
+        if len(masses) > 1:
+            return [(float(m['w']) / 12.0, float(m['h']) / 12.0) for m in masses]
+        span, eave = MaterialEstimator._plan_span(use)
+        return [(span, eave)]
     except Exception:
+        _log.exception('IRC code checks: roof masses could not be read')
         enclosed = [r for r in rooms
                     if not _DECK_LABEL_RE.search(str(r.get('label', '') or ''))]
         use = enclosed or rooms
+        xs = [r['x'] for r in use] + [r['x'] + r['w'] for r in use]
         ys = [r['y'] for r in use] + [r['y'] + r['h'] for r in use]
-        eaves = [(max(ys) - min(ys)) / 12.0]
-    return sum(int(math.floor(eave * 12.0 / sp)) + 1 for eave in eaves if eave > 0)
+        return [((max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0)]
 
 
-def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
+def _site_built_truss_count_from_geometry(items: list[dict], settings) -> int:
+    """floor(eave_ft * 12 / spacing) + 1 per roof mass (_calc_trusses)."""
+    sp = _f(getattr(settings, 'truss_spacing_in', 24.0), 24.0)
+    if sp <= 0:
+        sp = 24.0
+    return sum(int(math.floor(eave * 12.0 / sp)) + 1
+               for _span, eave in _roof_masses_ft(items, settings) if eave > 0)
+
+
+# ?? R802.11 Table R802.11 uplift demand and tie capacity ?????????????????????
+
+def _interp(x: float, xs: tuple, ys: list) -> float:
+    """Linear interpolation inside xs (xs ascending); x must be within range."""
+    for i in range(len(xs) - 1):
+        if xs[i] <= x <= xs[i + 1]:
+            if xs[i + 1] == xs[i]:
+                return float(ys[i])
+            t = (x - xs[i]) / (xs[i + 1] - xs[i])
+            return ys[i] + t * (ys[i + 1] - ys[i])
+    return float(ys[-1])
+
+
+def uplift_demand_lb(exposure: str, wind_mph: float, span_ft: float,
+                     spacing_in: float, pitch_in12: float):
+    """(demand_lb, reason, interpolated). Demand is None when the table does not cover it.
+
+    2021 IRC Table R802.11, pounds per connection (ASD). Footnote g allows
+    linear interpolation between tabulated spans and wind speeds only; roof
+    pitch and spacing are columns and groups, never interpolated. The 0.75
+    (away from corners) and 0.70 (hip) reductions are permitted but not taken.
+    """
+    expo = str(exposure or '').strip().upper()[:1]
+    if expo not in ('B', 'C', 'D'):
+        return None, f'Exposure {exposure or "?"} is not B, C or D', False
+    speeds = UPLIFT_WIND_SPEEDS_MPH
+    use_expo, use_speed = ('C' if expo == 'D' else expo), float(wind_mph)
+    if expo == 'D':
+        higher = [s for s in speeds if s > use_speed]
+        if not higher:
+            return None, f'Exposure D at {wind_mph:g} mph is past the table', False
+        use_speed = float(higher[0])      # footnote a: next highest tabulated speed
+    if use_speed < speeds[0] or use_speed > speeds[-1]:
+        return None, (f'{wind_mph:g} mph is outside the table '
+                      f'({speeds[0]}-{speeds[-1]} mph)'), False
+    if span_ft < UPLIFT_SPANS_FT[0] or span_ft > UPLIFT_SPANS_FT[-1]:
+        return None, (f'{span_ft:.1f} ft span is outside the table '
+                      f'({UPLIFT_SPANS_FT[0]}-{UPLIFT_SPANS_FT[-1]} ft)'), False
+    spacing = next((s for s in UPLIFT_SPACINGS_IN if abs(s - spacing_in) < 0.05), None)
+    if spacing is None:
+        return None, (f'{spacing_in:g}" o.c. is not a tabulated spacing '
+                      f'({"/".join(str(s) for s in UPLIFT_SPACINGS_IN)}")'), False
+    rows = UPLIFT_TABLE[use_expo][spacing]
+    steep = 1 if pitch_in12 >= UPLIFT_PITCH_SPLIT else 0
+    spans = tuple(sorted(rows))
+    per_speed = []
+    for i in range(len(speeds)):
+        col = [rows[sp][2 * i + steep] for sp in spans]
+        per_speed.append(_interp(span_ft, spans, col))
+    value = _interp(use_speed, tuple(float(s) for s in speeds), per_speed)
+    interpolated = (span_ft not in spans) or (use_speed not in speeds)
+    return int(math.ceil(value - 1e-9)), '', interpolated
+
+
+def _wind_inputs(ky) -> tuple[float, str, list[str]]:
+    """(Vult mph, exposure, [what was assumed]) from the ky dict."""
+    ky = ky or {}
+    assumed: list[str] = []
+    speed = ky.get('wind_speed_mph')
+    try:
+        speed = float(speed)
+    except (TypeError, ValueError):
+        speed = None
+    if speed is None or speed <= 0:
+        speed = UPLIFT_DEFAULT_WIND_MPH
+        assumed.append('wind speed')
+    expo = str(ky.get('wind_exposure') or '').strip().upper()[:1]
+    if not expo:
+        expo = UPLIFT_DEFAULT_EXPOSURE
+        assumed.append('exposure')
+    return speed, expo, assumed
+
+
+def _mean_roof_height_ft(settings, span_ft: float, pitch: float) -> float | None:
+    """Rough mean roof height above grade: eave height plus half the rise."""
+    try:
+        n = max(1, int(_f(getattr(settings, 'num_stories', 1), 1) or 1))
+        eave_in = first_floor_above_grade_in(settings) + n * story_rise_in(settings)
+        return eave_in / 12.0 + (span_ft / 2.0) * (pitch / 12.0) / 2.0
+    except Exception:
+        return None
+
+
+def _tie_capacity(roof: list, member: str, chord: str):
+    """(capacity_lb | None, provided_text, basis) for the ties the takeoff orders.
+
+    Capacity comes only from a mapped product (TIE_UPLIFT_CAPACITY_LB) and only
+    for the nail the takeoff orders. Any unmapped tie or missing nail is None.
+    """
+    def has(ln, *subs):
+        d = str(ln.description).lower()
+        return any(s in d for s in subs)
+
+    tie_lines = [ln for ln in roof if has(ln, 'hurricane', 'truss clip', 'rafter tie')]
+    if not tie_lines:
+        return None, 'no ties in takeoff', ''
+    nails_ok = any(has(ln, 'nail') and has(ln, 'connector', 'teco')
+                   and has(ln, '1-1/2', '1 1/2', '1\u00bd') for ln in roof)
+    caps: list[tuple[int, str, str]] = []
+    for ln in tie_lines:
+        desc = str(ln.description).lower()
+        key = next((k for k in TIE_UPLIFT_CAPACITY_LB
+                    if re.search(r'(?<![a-z0-9])' + re.escape(k) + r'(?![a-z0-9])', desc)),
+                   None)
+        if key is None:
+            return None, f'tie capacity unknown ({str(ln.description).strip()})', ''
+        spec = TIE_UPLIFT_CAPACITY_LB[key]
+        if not nails_ok:
+            return None, (f'tie capacity unknown ({spec["model"]}; connector nails '
+                          f'{spec["nail"]} not in takeoff)'), ''
+        if member == 'truss':
+            if chord != '2x4':
+                return None, (f'tie capacity unknown ({spec["model"]} on a {chord} '
+                              f'bottom chord is not in the catalog note)'), ''
+            cap = int(spec['truss_2x4_chord'])
+            basis = (f'2x4 truss bottom chord, {spec["nail"]} nails, 160%, '
+                     f'{spec["maker"]} C-C-2021')
+        else:
+            vals = spec['rafter_1_5in_nails']
+            cap = int(min(vals.values()))
+            low = min(vals, key=vals.get)
+            basis = (f'{spec["nail"]} nails, lowest of DF/SP, SPF/HF, Southern pine '
+                     f'({low}), 160%, {spec["maker"]} C-C-2021')
+        caps.append((cap, str(spec['model']), basis))
+    cap, model, basis = min(caps, key=lambda c: c[0])
+    return cap, f'{model} {cap} lb ({basis})', basis
+
+
+def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
+    """Table R802.11 force per connection vs the tie capacity in the takeoff.
+
+    Returns (check, required, provided, severity) or None when no row applies.
+    ERROR needs the wind inputs to come from the project (ky) and the tie
+    capacity to be a mapped catalog value; assumed inputs cap the row at WARN.
+    """
+    if truss and ties == 0:
+        return None            # the connector count row is already an ERROR
+    masses = _roof_masses_ft(items, settings)
+    if not masses:
+        return None
+    wind, expo, assumed = _wind_inputs(ky)
+    confident = not assumed
+    pitch = _f(getattr(settings, 'roof_pitch', 4), 4)
+    if truss:
+        spacing = _f(getattr(settings, 'truss_spacing_in', 24.0), 24.0)
+    else:
+        spacing = _f(getattr(settings, 'rafter_spacing', 16), 16)
+    overhang_in = _f(getattr(settings, 'rafter_overhang_ft', 1.5), 1.5) * 12.0
+    pitch_txt = '\u2265 5:12' if pitch >= UPLIFT_PITCH_SPLIT else '< 5:12'
+    where = 'R802.11.1 truss' if truss else 'R802.11.2 rafter'
+    ass_txt = ''
+    if assumed:
+        ass_txt = ('; ' + ' and '.join(assumed) + ' assumed, not in the project '
+                   f'(ky wind_speed_mph / wind_exposure; assumed {wind:g} mph, Exp {expo})')
+    dead = ('table includes 15 psf roof + ceiling dead load; 0.75 away-from-corner and '
+            '0.70 hip reductions not taken')
+
+    evals = []
+    for span, _eave in masses:
+        chord = ''
+        if truss:
+            chord = (str(getattr(settings, 'truss_chord', '') or '')
+                     or ('2x6' if span > 32 else '2x4'))
+        reason = ''
+        if overhang_in > UPLIFT_MAX_OVERHANG_IN + 0.05:
+            reason = (f'{overhang_in:.0f}" overhang is past the {UPLIFT_MAX_OVERHANG_IN:g}" '
+                      'limit (footnote c)')
+        else:
+            mh = _mean_roof_height_ft(settings, span, pitch)
+            if mh is not None and mh > UPLIFT_MAX_MEAN_ROOF_HT_FT:
+                reason = (f'mean roof height about {mh:.0f} ft is past '
+                          f'{UPLIFT_MAX_MEAN_ROOF_HT_FT:g} ft (footnote a)')
+        if reason:
+            demand, interp = None, False
+        else:
+            demand, reason, interp = uplift_demand_lb(expo, wind, span, spacing, pitch)
+        evals.append({'span': span, 'chord': chord, 'demand': demand,
+                      'why': reason, 'interp': interp})
+
+    bad = next((e for e in evals if e['demand'] is None), None)
+    if bad is not None:
+        return (f'Tie capacity vs Table R802.11 uplift ({where}): the table does not cover '
+                f'this roof ({bad["why"]}). Needs an engineered uplift connection (truss '
+                f'design drawings or accepted engineering practice){ass_txt}',
+                f'engineered ({bad["why"]})',
+                f'{ties} ties in takeoff', 'WARN')
+
+    for e in evals:
+        if ties > 0:
+            e['cap'], e['ptxt'], _basis = _tie_capacity(
+                roof, 'truss' if truss else 'rafter', e['chord'])
+        else:
+            e['cap'], e['ptxt'] = None, 'no ties in takeoff'
+
+    gov = max(evals, key=lambda e: e['demand'])
+    other_txt = ''.join(f'; {e["span"]:g} ft roof needs {e["demand"]} lb'
+                        for e in evals if e is not gov)
+    v_txt = f'{wind:g} mph' + (' (assumed)' if 'wind speed' in assumed else '')
+    e_txt = f'Exp {expo}' + (' (assumed)' if 'exposure' in assumed else '')
+
+    def req_text(e):
+        return (f'uplift \u2265 {e["demand"]} lb per connection (Table R802.11, {v_txt}, '
+                f'{e_txt}, {e["span"]:g} ft span, {spacing:g}" o.c., {pitch_txt} pitch)')
+
+    def interp_txt(e):
+        return ' (interpolated, footnote g)' if e['interp'] else ''
+
+    if ties == 0:
+        # No connector ordered. Toe-nailing is allowed when the table force is
+        # 200 lb or less (R802.11 exception 1); otherwise a rated tie is needed.
+        if gov['demand'] <= UPLIFT_TOENAIL_MAX_LB:
+            return (f'Table R802.11 force {gov["demand"]} lb{interp_txt(gov)} is within the '
+                    f'{UPLIFT_TOENAIL_MAX_LB:g} lb toe-nail exception (R802.11 exception 1), '
+                    f'so Table R602.3(1) toe-nailing is allowed; {dead}{ass_txt}{other_txt}',
+                    req_text(gov), 'toe-nail per Table R602.3(1); no connector in takeoff',
+                    'OK' if confident else 'WARN')
+        return (f'Table R802.11 force {gov["demand"]} lb{interp_txt(gov)} exceeds the '
+                f'{UPLIFT_TOENAIL_MAX_LB:g} lb toe-nail exception and the takeoff orders no '
+                f'connector ({where}); {dead}{ass_txt}{other_txt}',
+                req_text(gov), 'no connectors in takeoff',
+                'ERROR' if confident else 'WARN')
+
+    unk = next((e for e in evals if e['cap'] is None), None)
+    if unk is not None:
+        return (f'Tie capacity vs Table R802.11 uplift ({where}): force {unk["demand"]} lb'
+                f'{interp_txt(unk)} per connection for the {unk["span"]:g} ft roof; '
+                f'{unk["ptxt"]}. Capacity is not assumed; {dead}{ass_txt}{other_txt}',
+                req_text(unk), unk['ptxt'], 'WARN')
+
+    cap_ok = all(e['cap'] >= e['demand'] for e in evals)
+    # Show the roof with the least margin when one is short, else the highest force.
+    show = gov if cap_ok else min(evals, key=lambda e: e['cap'] - e['demand'])
+    if cap_ok:
+        verdict, sev = ('tie allowable uplift meets the table force',
+                        'OK' if confident else 'WARN')
+    else:
+        verdict, sev = ('tie allowable uplift is below the table force',
+                        'ERROR' if confident else 'WARN')
+    check = f'{verdict} per connection ({where}, allowable wind/160%); {dead}'
+    if truss:
+        check += '; truss design drawings govern R802.11.1'
+    return (f'{check}{interp_txt(show)}{ass_txt}{other_txt}',
+            req_text(show), show['ptxt'], sev)
+
+
+def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
+                 ky: dict | None = None) -> None:
     if not getattr(settings, 'include_roof', False):
         return
     btype = str(getattr(settings, 'building_type', '') or '')
@@ -957,6 +1221,8 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
 
     ties = sum(int(math.ceil(_f(ln.qty))) for ln in roof
                if _has(ln, 'hurricane', 'truss clip', 'rafter tie'))
+    cap_row = _uplift_capacity(items, settings, ky, roof, truss, ties)
+    cap_elem = 'Roof uplift capacity R802.11'
     if truss:
         source = ''
         if _truss_source_is_site_built(settings):
@@ -976,29 +1242,44 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
                        f'no truss lines; takeoff {ties} ties', 'WARN')
             return
         need = members * 2
-        # Count is verified, capacity is not, so the best this row can be is WARN.
         provided = f'takeoff {ties} ties for {members} trusses'
         if source:
             provided = f'{provided} ({source})'
+        # The count is verified here. Capacity vs demand is the next row.
         report.add('Roof uplift R802.11.1', 'roof',
-                   f'Truss-to-plate connector at each bearing; {note}',
-                   f'≥ {need} connectors (2 per truss)',
+                   'Truss-to-plate connector count at each bearing; capacity vs '
+                   'Table R802.11 is the Roof uplift capacity row',
+                   f'\u2265 {need} connectors (2 per truss)',
                    provided,
-                   'ERROR' if ties < need else 'WARN')
-    else:
-        if ties > 0:
-            report.add('Roof uplift R802.11.1', 'roof',
-                       f'Rafter-to-plate connectors in the takeoff; {note}',
-                       'connector at each rafter bearing',
-                       f'takeoff {ties} ties', 'WARN')
-        else:
-            report.add('Roof uplift R802.11.1', 'roof',
-                       f'No rafter-to-plate connectors in the takeoff. Toe-nailing '
-                       f'(Table R602.3(1)) is allowed only where Table R802.11 '
-                       f'uplift is ≤ {UPLIFT_TOENAIL_MAX_LB:g} lb; {note}',
-                       'connectors where uplift > 200 lb',
-                       'none in takeoff', 'WARN')
+                   'ERROR' if ties < need else 'OK')
+        if cap_row is not None:
+            report.add(cap_elem, 'roof', *cap_row)
+        return
 
+    # Stick-built rafters: the takeoff carries no per-rafter count to check.
+    cap_sev = cap_row[3] if cap_row is not None else 'WARN'
+    if ties > 0:
+        report.add('Roof uplift R802.11.1', 'roof',
+                   'Rafter-to-plate connectors in the takeoff; the count per '
+                   'rafter is not checked, capacity is the Roof uplift capacity row',
+                   'connector at each rafter bearing',
+                   f'takeoff {ties} ties', 'WARN')
+    elif cap_sev == 'OK':
+        report.add('Roof uplift R802.11.1', 'roof',
+                   f'No rafter-to-plate connectors in the takeoff; Table R802.11 uplift is '
+                   f'\u2264 {UPLIFT_TOENAIL_MAX_LB:g} lb so toe-nailing (Table R602.3(1)) is '
+                   f'allowed (R802.11 exception 1); see the Roof uplift capacity row',
+                   'connectors where uplift > 200 lb', 'none in takeoff (not required)', 'OK')
+    else:
+        report.add('Roof uplift R802.11.1', 'roof',
+                   f'No rafter-to-plate connectors in the takeoff. Toe-nailing '
+                   f'(Table R602.3(1)) is allowed only where Table R802.11 '
+                   f'uplift is \u2264 {UPLIFT_TOENAIL_MAX_LB:g} lb; see the Roof uplift '
+                   f'capacity row for the table force',
+                   'connectors where uplift > 200 lb',
+                   'none in takeoff', 'ERROR' if cap_sev == 'ERROR' else 'WARN')
+    if cap_row is not None:
+        report.add(cap_elem, 'roof', *cap_row)
 
 
 # ── R507.3.1 tributary area from drawn posts (Wren int-r1 L) ─────────────────
