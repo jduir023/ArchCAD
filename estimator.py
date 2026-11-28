@@ -998,7 +998,20 @@ def render_material_list(report) -> str:
                 out.extend(_labelled(l for l in lines if l.subsection == s))
         else:
             out.extend(_labelled(lines))
+    out.extend(_warning_lines(report, bool(out)))
     return _hyphens('\n'.join(out) + '\n')
+
+
+WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
+
+
+def _warning_lines(report, gap: bool = True) -> list[str]:
+    """report.warnings as a list block (GC N1): a header and one plain
+    sentence per line. Nothing when the drawing raised no warnings."""
+    msgs = [str(m) for m in (getattr(report, 'warnings', None) or [])]
+    if not msgs:
+        return []
+    return ([''] if gap else []) + [WARNINGS_HEADER] + msgs
 
 
 _HOUSE_REST = {'Floor': 'Joists and subfloor'}
@@ -1157,6 +1170,11 @@ class MaterialReport:
                     f'{labor:.2f}' if labor else '',
                 ]
             w.writerow(row)
+        for msg in self.warnings:
+            warn = [''] * len(header)
+            warn[0] = 'Warning'
+            warn[1] = str(msg)
+            w.writerow(warn)
         note = [''] * len(header)
         note[0] = 'Note'
         note[1] = DISCLAIMER
@@ -1199,6 +1217,11 @@ class MaterialReport:
             lines.append(f'Unit-price extension  ${extension:,.2f}')
             if labor_total:
                 lines.append(f'Labor at ${rate:.2f}/hr  ${labor_total:,.2f}')
+        if self.warnings:
+            lines.append('')
+            lines.append(WARNINGS_HEADER)
+            lines.append('-' * len(WARNINGS_HEADER))
+            lines.extend(f'  {m}' for m in self.warnings)
         return _hyphens('\n'.join(lines))
 
 

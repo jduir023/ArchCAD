@@ -230,7 +230,10 @@ def test_only_headers_are_non_count_lines():
     rep = wren()
     secs = {s for s, _, _ in rep.list_sections()}
     subs = {'Girder', 'Joists and subfloor'}
-    for chunk in rep.render_list().strip('\n').split('\n\n'):
+    # The drawing-warnings block (qb-r8, GC N1) is last and is not material.
+    body, _, warn = rep.render_list().partition('\n\n' + E.WARNINGS_HEADER + '\n')
+    assert warn.strip('\n').split('\n') == list(rep.warnings)
+    for chunk in body.strip('\n').split('\n\n'):
         lines = chunk.split('\n')
         head = re.sub(r' \(.*\)$', '', lines[0])
         assert head in secs or head in subs, lines[0]

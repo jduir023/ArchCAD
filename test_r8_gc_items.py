@@ -61,3 +61,22 @@ def test_wall_drawn_twice_matches_single_draw_for_every_trade():
     assert int(_q(two, 'batt insulation (r-13)')) == 25
     assert two.warnings == ['Wall (0, 0)-(384, 0) is drawn 2 times; counted once.']
     assert not one.warnings
+
+
+# -- item 4: drawing warnings in the list text and the CSV --------------------
+
+def test_warnings_in_list_text_plain_text_and_csv():
+    import csv
+    import io
+    two = _house(RECT + [W(0, 0, 384, 0)])
+    msg = 'Wall (0, 0)-(384, 0) is drawn 2 times; counted once.'
+    lst = two.render_list()
+    assert lst.rstrip('\n').endswith(E.WARNINGS_HEADER + '\n' + msg)
+    assert E.WARNINGS_HEADER in two.to_plain_text() and msg in two.to_plain_text()
+    rows = list(csv.reader(io.StringIO(two.to_csv())))
+    assert ['Warning', msg, '', '', ''] in rows
+    assert rows[-1][0] == 'Note'                  # disclaimer stays last
+    one = _house(RECT)
+    assert E.WARNINGS_HEADER not in one.render_list()
+    assert E.WARNINGS_HEADER not in one.to_plain_text()
+    assert not any(r and r[0] == 'Warning' for r in csv.reader(io.StringIO(one.to_csv())))
