@@ -15,7 +15,8 @@ from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
 from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
                          validate_door_style, preset_for)
-from metal_palette import WallFinish, color_name, CLADDING
+from metal_palette import (WallFinish, color_name, CLADDING, WAINSCOT_TYPES,
+                           STONE_STYLES)
 from wall_finish import finish_from_wall_dict
 
 # ── Rotation undo command (used by _RotatableMixin) ───────────────────────────
@@ -700,6 +701,14 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 text += f"\n  {CLADDING.get(f.cladding, f.cladding)}"
             if f.color:
                 text += f"\n  Color {color_name(f.color) or f.color}"
+            if f.wainscot and f.wainscot != 'none':
+                text += f"\n  {WAINSCOT_TYPES.get(f.wainscot, f.wainscot)}"
+                if f.wainscot_height_in:
+                    text += f" {_ft(float(f.wainscot_height_in) / 12)}"
+                if f.wainscot_color:
+                    text += f", {color_name(f.wainscot_color) or f.wainscot_color}"
+            if f.stone_style:
+                text += f"\n  {STONE_STYLES.get(f.stone_style, f.stone_style)}"
         return text
 
     def type_thickness_in(self) -> float:

@@ -2605,6 +2605,39 @@ class MainWindow(QMainWindow):
         self._prop_wfin_form.addRow('Thickness:', self._prop_wthick)
         self._prop_wfin_form.addRow('Color:', self._prop_wcolor)
         self._prop_wfin_form.addRow('Cladding:', self._prop_wclad)
+        # Wainscot (port item 5): metal panel or stone veneer along the base.
+        from metal_palette import WAINSCOT_TYPES as _WT, STONE_STYLES as _SS
+        self._prop_wwain = QComboBox()
+        for _k, _lab in _WT.items():
+            self._prop_wwain.addItem(_lab, _k)
+        self._prop_wwain.setFixedWidth(170)
+        self._prop_wwain_h = QDoubleSpinBox()
+        self._prop_wwain_h.setRange(6.0, 180.0)
+        self._prop_wwain_h.setSingleStep(1.0)
+        self._prop_wwain_h.setDecimals(0)
+        self._prop_wwain_h.setSuffix('"')
+        self._prop_wwain_h.setValue(36.0)
+        self._prop_wwain_h.setFixedWidth(170)
+        self._prop_wwain_h.setToolTip('Wainscot height from the bottom of the wall.')
+        self._prop_wwain_c = QComboBox()
+        self._prop_wwain_c.addItem('Same as wall', None)
+        for _name, _hex in _MC:
+            _pm = QPixmap(14, 14)
+            _pm.fill(QColor(_hex))
+            self._prop_wwain_c.addItem(QIcon(_pm), _name, _hex)
+        self._prop_wwain_c.setFixedWidth(170)
+        self._prop_wstone = QComboBox()
+        self._prop_wstone.addItem('Not set', None)
+        for _k, _lab in _SS.items():
+            self._prop_wstone.addItem(_lab, _k)
+        self._prop_wstone.setFixedWidth(170)
+        self._prop_wwain_h_lbl = QLabel('Wainscot ht:')
+        self._prop_wwain_c_lbl = QLabel('Wainscot color:')
+        self._prop_wstone_lbl = QLabel('Stone:')
+        self._prop_wfin_form.addRow('Wainscot:', self._prop_wwain)
+        self._prop_wfin_form.addRow(self._prop_wwain_h_lbl, self._prop_wwain_h)
+        self._prop_wfin_form.addRow(self._prop_wwain_c_lbl, self._prop_wwain_c)
+        self._prop_wfin_form.addRow(self._prop_wstone_lbl, self._prop_wstone)
         wfl.addLayout(self._prop_wfin_form)
         pvl.addWidget(self._prop_wfin_frame)
         self._port_prop_frames.append(self._prop_wfin_frame)
@@ -2776,6 +2809,10 @@ class MainWindow(QMainWindow):
         self._prop_wthick.valueChanged.connect(self._prop_commit_wall_finish)
         self._prop_wcolor.currentIndexChanged.connect(self._prop_commit_wall_finish)
         self._prop_wclad.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain_h.valueChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain_c.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wstone.currentIndexChanged.connect(self._prop_commit_wall_finish)
         self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
@@ -7465,8 +7502,8 @@ class MainWindow(QMainWindow):
         self._fill_prop_door_style(item)
         self._fill_prop_wall_finish(item)
 
-    # Cladding choices offered for a wall (metal added with item 5).
-    _PORT_CLADDING_KEYS = ('siding', 'stone', 'concrete', 'plain')
+    # Cladding choices offered for a wall (metal panel siding: item 5).
+    _PORT_CLADDING_KEYS = ('metal', 'siding', 'stone', 'concrete', 'plain')
 
     def _fill_cladding_combo(self):
         from metal_palette import CLADDING as _CL
@@ -7503,17 +7540,52 @@ class MainWindow(QMainWindow):
         self._prop_wfin_frame.setVisible(True)
 
     def _fill_prop_wall_finish_extra(self, item):
-        """Hook for later finish rows (wainscot, item 5)."""
+        """Wainscot rows (port item 5). Called with _props_updating set."""
+        f = item.finish
+        top = max(12.0, float(item.height_in or 96.0) - 6.0)
+        self._prop_wwain_h.setMaximum(top)
+        self._prop_wwain.setCurrentIndex(max(0, self._prop_wwain.findData(f.wainscot or 'none')))
+        if f.wainscot_height_in is not None:
+            self._prop_wwain_h.setValue(float(f.wainscot_height_in))
+        else:
+            self._prop_wwain_h.setValue(min(36.0, top))
+        i = self._prop_wwain_c.findData(f.wainscot_color) if f.wainscot_color else 0
+        self._prop_wwain_c.setCurrentIndex(max(0, i))
+        i = self._prop_wstone.findData(f.stone_style) if f.stone_style else 0
+        self._prop_wstone.setCurrentIndex(max(0, i))
+        self._sync_wainscot_rows(f)
+
+    def _sync_wainscot_rows(self, f):
+        on = bool(f.wainscot and f.wainscot != 'none')
+        for w in (self._prop_wwain_h, self._prop_wwain_h_lbl):
+            w.setVisible(on)
+        for w in (self._prop_wwain_c, self._prop_wwain_c_lbl):
+            w.setVisible(f.wainscot == 'metal')
+        stone = f.wainscot == 'stone' or f.cladding == 'stone'
+        for w in (self._prop_wstone, self._prop_wstone_lbl):
+            w.setVisible(stone)
 
     def _wall_finish_from_props(self, item):
         import dataclasses
         t = float(self._prop_wthick.value())
         thick = None if t <= self._prop_wthick.minimum() + 1e-6 else max(2.0, t)
-        return dataclasses.replace(
+        from wall_finish import finish_from_wall_dict
+        wain = self._prop_wwain.currentData() or 'none'
+        f = dataclasses.replace(
             item.finish,
             thickness_in=thick,
             color=self._prop_wcolor.currentData() or None,
-            cladding=self._prop_wclad.currentData() or None)
+            cladding=self._prop_wclad.currentData() or None,
+            wainscot=wain,
+            wainscot_height_in=(float(self._prop_wwain_h.value())
+                                if wain != 'none' else None),
+            wainscot_color=(self._prop_wwain_c.currentData() or None
+                            if wain == 'metal' else None),
+            stone_style=(self._prop_wstone.currentData() or None
+                         if (wain == 'stone' or self._prop_wclad.currentData() == 'stone')
+                         else None))
+        # Same rules as loading a file (height kept inside the wall).
+        return finish_from_wall_dict(f.to_dict(), float(item.height_in or 96.0))
 
     def _prop_commit_wall_finish(self, *_):
         if self._props_updating:
@@ -7536,6 +7608,7 @@ class MainWindow(QMainWindow):
 
         _a()
         self._canvas._undo_stack.push(_PropCmd('Wall finish', _a, _r))
+        self._sync_wainscot_rows(item.finish)
         if hasattr(self, '_prop_info') and hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
 
