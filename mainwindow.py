@@ -4854,13 +4854,26 @@ class MainWindow(QMainWindow):
         self._est_job.setToolTip(text)
 
     def _est_get_sections(self) -> list[dict]:
-        """Return section list from current UI rows."""
-        return [
-            {'label': r['label'].text() or f'Section {i+1}',
-             'width_ft':  r['w'].value(),
-             'length_ft': r['l'].value()}
-            for i, r in enumerate(self._est_sections_rows)
-        ]
+        """Return section list from current UI rows.
+
+        A row linked to a drawn room carries that room's story (0 is
+        basement; it is not coerced with ``or 1``). QB's estimator FAIL 6
+        can read ``story`` in place of a name-based upstairs guess. The
+        extra key is ignored by the current estimator.
+        """
+        from items import parse_story
+        out = []
+        for i, r in enumerate(self._est_sections_rows):
+            sec = {
+                'label': r['label'].text() or f'Section {i+1}',
+                'width_ft':  r['w'].value(),
+                'length_ft': r['l'].value(),
+            }
+            room = self._est_room_by_id(r.get('source_id'))
+            if room is not None and hasattr(room, 'story'):
+                sec['story'] = parse_story(getattr(room, 'story', 1), 1)
+            out.append(sec)
+        return out
 
     # ── Drawing ↔ dimensions / materials ─────────────────────────────────────
 
@@ -7422,20 +7435,56 @@ class MainWindow(QMainWindow):
             self._est_cat_combo.blockSignals(False)
         self._est_rebuild_result_chips()
 
+    def _confirm_save_discard_cancel(self, action: str) -> bool:
+        """Ask Save/Discard/Cancel when the drawing has unsaved changes.
+
+        Used by File > New, File > Open, Sample open, and would be used by
+        a recent-files opener if one is added. Returns True if it is OK to
+        proceed (nothing to save, or the user saved or discarded).
+        """
+        if self._canvas._undo_stack.isClean():
+            return True
+        r = QMessageBox.question(
+            self, 'Unsaved Changes',
+            f'You have unsaved changes. Save before {action}?',
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if r == QMessageBox.StandardButton.Save:
+            if not self._canvas.save_project():
+                return False
+            self._sync_title()
+            return True
+        if r == QMessageBox.StandardButton.Discard:
+            return True
+        return False
+
     def _act_new(self):
-        if QMessageBox.question(
-                self, 'New Project', 'Start a new project? Unsaved changes will be lost.',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        ) == QMessageBox.StandardButton.Yes:
-            self._canvas.new_project()
-            self._clear_estimate_results()
-            self._sheet_blank = False
-            self._refresh_sheet_start()
-            self._canvas.centerOn(0, 0)
-            self.setWindowTitle('DennCad  —  Untitled')
+        if not self._confirm_save_discard_cancel('starting a new project'):
+            return
+        self._canvas.new_project()
+        self._clear_estimate_results()
+        self._sheet_blank = False
+        self._refresh_sheet_start()
+        self._canvas.centerOn(0, 0)
+        self.setWindowTitle('DennCad  —  Untitled')
 
     def _act_open(self):
+        if not self._confirm_save_discard_cancel('opening a project'):
+            return
         if self._canvas.open_project():
+            self._clear_estimate_results()
+            self._sync_title()
+            self._refresh_sheet_start()
+
+    def _open_recent(self, path: str):
+        """Open a recent project after the same unsaved-changes prompt as Open."""
+        if not path:
+            return
+        if not self._confirm_save_discard_cancel('opening a project'):
+            return
+        if self._canvas.open_project(str(path)):
             self._clear_estimate_results()
             self._sync_title()
             self._refresh_sheet_start()
@@ -7446,6 +7495,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, 'Sample projects',
                 f'{filename} is not in the samples folder next to DennCad.')
+            return
+        if not self._confirm_save_discard_cancel('opening a sample project'):
             return
         if self._canvas.open_project(str(path)):
             self._clear_estimate_results()
@@ -7593,22 +7644,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # Skip the prompt for never-shown windows (headless tests).
-        if self.isVisible() and not self._canvas._undo_stack.isClean():
-            r = QMessageBox.question(
-                self, 'Unsaved Changes',
-                'You have unsaved changes. Save before closing?',
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save)
-            if r == QMessageBox.StandardButton.Save:
-                if not self._canvas.save_project():
-                    event.ignore()
-                    return
-                self._sync_title()
-            elif r == QMessageBox.StandardButton.Cancel:
-                event.ignore()
-                return
+        if self.isVisible() and not self._confirm_save_discard_cancel('closing'):
+            event.ignore()
+            return
         event.accept()
 
     def _sync_title(self):
