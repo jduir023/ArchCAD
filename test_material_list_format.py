@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '0a0b27eb6e1340a273d943886d4a4e6f2a1d585ae706ec12bb29adb9ed24bb29',  # 280 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_fixture': '5571be3b751095115a64fbf1f31e7b1007b4e6d9611cc6fe71fd6aba501526ed',  # 222 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_entered': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_entered_story': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'kyle2_concrete_wall': '41b2af000a96a793191e2cdb133cc0ebc55536816c3a166f64ae4982e950b7dc',  # 107 lines, qb-r11: upper-floor girder posts on every foundation get a BC cap and a post base on the floor framing (kyle2 16 caps + 16 bases, no extra footings)
-    'kyle2_footer_block': 'b4c317e24f9c2252bc1d69906bf0dd4df74561aeb1df6cffbbd80667bc467ae8',  # 104 lines, qb-r11: upper-floor girder posts on every foundation get a BC cap and a post base on the floor framing (kyle2 16 caps + 16 bases, no extra footings)
-    'kyle2_slab': 'ef5330d8d7a5a3bf1efb6f7a81ffc7e1051d317ba193375f8fb0a3f5189d3da7',  # 74 lines, qb-r11: upper-floor girder posts on every foundation get a BC cap and a post base on the floor framing (kyle2 16 caps + 16 bases, no extra footings)
+    'wren_acad': '4f50c1f288b7cc939e35978e6fb451e1363ec13e0ddcd3bcd1ef0b6e887fab05',  # 280 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'wren_fixture': 'f21f08c2e4d85dde9359cbc4e9d4dff82a7f7ffac7a7c8d171701e2536f39abd',  # 222 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'wren_entered': '56850d1562d3561461f3c930cda751be2ebb3f7725f06be3306b6c9351835656',  # 233 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'wren_entered_story': '56850d1562d3561461f3c930cda751be2ebb3f7725f06be3306b6c9351835656',  # 233 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'kyle2_concrete_wall': 'dc1491f08ac56c5dc339d64cfd5fe170e803300cdb74f727425fc8f4f00c1c75',  # 106 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'kyle2_footer_block': 'c2155aa2feea93843d39c9d3d3de0a8f137ceb820f9c9c77a955fc16d9fca62b',  # 103 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'kyle2_slab': '6e899569be3a4b1faf3bacbd5d7c5ff0ea2fd19171ab0fc69ed44fc8a3bb5228',  # 73 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
+    'deck': '2525c4de04e2f27905c8214784e1b618d5b52d542e603fe179e3d8664ac0c848',  # 55 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
-    'garage': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
-    'shed': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
+    'garage': '3443da59b345fc6c6d7cb4c3dda0fd8a861d4776ab9dd43b577957874cb3243b',  # 69 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'shed': '3443da59b345fc6c6d7cb4c3dda0fd8a861d4776ab9dd43b577957874cb3243b',  # 69 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
 }
 
 

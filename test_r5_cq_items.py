@@ -275,9 +275,12 @@ def test_cased_opening_framing_and_casing_not_a_door():
     cased = MaterialEstimator().run(_items() + [_cased(48)], _settings())
     # Not a door anywhere: schedule, locksets, hinges, door casing, totals.
     assert _door_bits(cased) == _door_bits(plain)
-    # Header by the door rule (_header_spec): 48" → doubled 2x6.
+    # Header by the door rule on the rough opening (qb-r12): the 48" cased
+    # opening is a 49" RO, past the 4 ft row of _header_spec: doubled 2x8
+    # (it was 2x6 on the bare 48"). Wren's drawn opening is on an interior
+    # bearing wall, so the R602.7(1) exterior table does not apply.
     hdr = _lines(cased, 'header', '(cased opening)')
-    assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x6 header')
+    assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')
     # Kings and jacks by the door rule (_opening_trimmers): 2 + 2 up to
     # 3'-6"; a 48" opening gets 4 kings + 2 jacks, like a 48" door.
     assert E._opening_trimmers(36) == (2, 2) and E._opening_trimmers(48) == (4, 2)
@@ -377,7 +380,7 @@ def test_owner_label_lines_and_wording():
     text = site.render_list()
     for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
                     ('Gusset plates', '26-1/2" plywood'),
-                    ('Header spacer', '11-1/2" plywood'),   # r10 item 11: was 19
+                    ('Header spacer', '9-1/2" plywood'),    # r12 R602.7(1): was 11 (r10), 19
                     ('Lag screws', '10-1/2"x4" ledger'),         # r6: 11x16 deck room
                     ('Carriage bolts', '18-1/2"x8" guard post'),
                     ('Angle stops', '3-1/2"'),

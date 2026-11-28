@@ -1469,6 +1469,10 @@ class EstimatorSettings:
     # | 'carport' | 'gazebo' | 'porch' | 'lean_to'
     building_type:       str   = 'building'
     num_stories:         int   = 1           # story multiplier for walls/finishes
+    # Ground snow load (psf) for the exterior header table, IRC R602.7(1).
+    # 0 = not set: the table's 30 psf column (it is also the floor for any
+    # lower load, per the table's own note).
+    ground_snow_psf:     float = 0.0
 
     # Open-structure specifics (pergola / carport / gazebo / porch / lean-to)
     os_post_size:        str   = '6x6'       # post timber size
@@ -1544,6 +1548,94 @@ def _opening_trimmers(opening_in: float) -> tuple[int, int]:
     if ft <= 12.0:
         return 4, 6
     return 6, 6
+
+
+# ── Exterior bearing-wall headers: IRC 2021 Table R602.7(1) (qb-r12) ──────────
+#
+# "Girder spans and header spans for exterior bearing walls" (No. 2 Douglas
+# fir-larch, hem-fir, Southern pine, spruce-pine-fir). The table lives in
+# code_tables.py (HEADER_R602_7_1, header_span_r602_7_1); this file imports
+# it and holds no table values.
+#   - Building width is the roof span (perpendicular to the ridge). The table
+#     interpolates between its 12 / 24 / 36 ft columns; a building narrower
+#     than 12 ft uses the 12 ft column; past 36 ft the table has no value.
+#   - Ground snow 30 psf unless the job sets one; under 30 uses the 30 psf
+#     column and a load between two columns steps UP to the next column.
+#     Past 70 psf the table has no value.
+#   - Load row: "roof_ceiling" for a wall under the roof, "..._1_clear_floor"
+#     with one floor above, "..._2_clear_floors" with two. The clear-span
+#     rows are the conservative ones (center-bearing rows allow more span).
+#   - The spans assume the header top is laterally braced (table note).
+_R602_7_1_ORDER = ((2, '2x6'), (2, '2x8'), (2, '2x10'), (2, '2x12'), (3, '2x12'))
+_R602_7_1_LOAD_ROW = {0: 'roof_ceiling', 1: 'roof_ceiling_1_clear_floor',
+                      2: 'roof_ceiling_2_clear_floors'}
+_R602_7_1_LOAD_NAME = {
+    'roof_ceiling': 'roof and ceiling',
+    'roof_ceiling_1_clear_floor': 'roof, ceiling and one clear-span floor',
+    'roof_ceiling_2_clear_floors': 'roof, ceiling and two clear-span floors',
+}
+
+
+def _lvl_header_spec(opening_in: float, why: str) -> tuple[str, int, str]:
+    """Engineered LVL for a rough opening the dimensional rows of
+    R602.7(1) do not cover. The LVL depth ladder is the estimator's own
+    (not from R602.7); the LVL maker's span table or a PE sets the size."""
+    ft = opening_in / 12
+    if ft <= 10:
+        mem, plies = '1-3/4x9-1/4 LVL', 2
+    elif ft <= 12:
+        mem, plies = '1-3/4x11-7/8 LVL', 2
+    elif ft <= 16:
+        mem, plies = '1-3/4x14 LVL', 3
+    else:
+        mem, plies = '1-3/4x16 LVL', 3
+    return (mem, plies,
+            f'({plies})-ply LVL; {why}; size per LVL maker span table or PE')
+
+
+def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
+                          floors_above: int, allow_3ply: bool
+                          ) -> tuple[str, int, str]:
+    """(member, piece_count, note) for a header in an exterior bearing wall.
+
+    opening_in is the rough opening. The smallest dimensional header of
+    IRC R602.7(1) whose span covers it is used: 2-2x6, 2-2x8, 2-2x10,
+    2-2x12, then 3-2x12 (not in a 2x4 wall). Past that, or where the table
+    has no value (over 36 ft wide, over 70 psf, three floors up), an LVL."""
+    from code_tables import header_span_r602_7_1
+    row = _R602_7_1_LOAD_ROW.get(int(floors_above))
+    snow = float(snow_psf)
+    width = max(12.0, float(width_ft))
+    if snow > 70:
+        return _lvl_header_spec(
+            opening_in, f'ground snow {snow:g} psf is past the '
+                        f'R602.7(1) table (70 psf)')
+    if row is None:
+        return _lvl_header_spec(
+            opening_in, f'{int(floors_above)} floors above is past the '
+                        f'R602.7(1) table (two floors)')
+    if width > 36.0 + 1e-9:
+        return _lvl_header_spec(
+            opening_in, f'{width:g} ft wide is past the R602.7(1) table (36 ft)')
+    snow_col = 30 if snow <= 30 else 50 if snow <= 50 else 70
+    for plies, size in _R602_7_1_ORDER:
+        if plies == 3 and not allow_3ply:
+            continue
+        cell = header_span_r602_7_1(size, plies, width, snow, row)
+        if cell is None:
+            continue
+        span, nj = cell
+        if opening_in <= span + 1e-9:
+            word = 'doubled' if plies == 2 else 'tripled'
+            return (size, plies,
+                    f'{word} {size} (R602.7(1): {snow_col} psf, '
+                    f'{width:g} ft wide, {_R602_7_1_LOAD_NAME[row]}, '
+                    f"spans {int(span) // 12}'-{int(span) % 12}\", "
+                    f"{nj} jack{'' if nj == 1 else 's'} a side)")
+    return _lvl_header_spec(
+        opening_in, f'{opening_in:g}" RO is past the longest dimensional '
+                    f'header in R602.7(1) ({snow_col} psf, {width:g} ft wide, '
+                    f'{_R602_7_1_LOAD_NAME[row]})')
 
 
 # Estimator siding list. ``viewer`` is the 3D paint profile. Names describe
@@ -2467,6 +2559,20 @@ class MaterialEstimator:
             band_sf = 0.0
             if enclosed and not drawn_only:
                 band_sf = float(self._shell_outline(model, settings)[2])
+            # Roof footprints for the exterior header table (R602.7(1)):
+            # drawn rooms only. Walls with no rooms use their own outline.
+            self._rw_boxes = []
+            self._rw_roofs = [d for d in scene_items
+                              if d.get('type') == 'roof']
+            if any(not r.get('_synth') for r in foot_rooms):
+                _ms = self._roof_masses(foot_rooms, classify)
+                if not _ms:
+                    _bx = [self._box(r) for r in foot_rooms]
+                    _ms = [{'x': min(b[0] for b in _bx), 'y': min(b[1] for b in _bx),
+                            'w': max(b[2] for b in _bx) - min(b[0] for b in _bx),
+                            'h': max(b[3] for b in _bx) - min(b[1] for b in _bx)}]
+                self._rw_boxes = [(m['x'], m['y'], m['x'] + m['w'], m['y'] + m['h'])
+                                  for m in _ms]
             self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings,
                              band_sqft=band_sf, cased=cased_m)
         floor_jf = house_jf if classify else joistfills
@@ -5208,6 +5314,74 @@ class MaterialEstimator:
     # Rough opening allowance over the unit width, 1/2 in shim each side.
     _RO_SHIM_IN = 1.0
 
+    def _roof_span_ft(self, d: dict, walls: list[dict]) -> float:
+        """Building width for IRC R602.7(1) at an opening: the roof span
+        across the ridge. A drawn roof piece over the opening gives it;
+        else the short side of the roof footprint (the drawn rooms, house
+        and garage each their own, or the outline of the exterior walls)."""
+        ends = self._opening_ends(d)
+        if ends:
+            px = (ends[0][0] + ends[1][0]) / 2.0
+            py = (ends[0][1] + ends[1][1]) / 2.0
+        else:
+            px = py = None
+
+        def _dist(b):
+            dx = max(b[0] - px, 0.0, px - b[2])
+            dy = max(b[1] - py, 0.0, py - b[3])
+            return math.hypot(dx, dy)
+
+        # A drawn roof piece over the opening: its span across the ridge,
+        # the same span Code Check uses for rafters (code_checks_irc).
+        best = None
+        for rf in (getattr(self, '_rw_roofs', None) or []):
+            b = self._box(rf)
+            span = abs(float(rf.get('h') or 0)) if rf.get('ridge') == 'x' \
+                else abs(float(rf.get('w') or 0))
+            if span < 12 or px is None or _dist(b) > 24.0:
+                continue
+            key = (_dist(b), -span)
+            if best is None or key < best[0]:
+                best = (key, span)
+        if best is not None:
+            return best[1] / 12.0
+        boxes = list(getattr(self, '_rw_boxes', None) or [])
+        if not boxes:
+            pts = [p for w in (self._exterior_walls(walls) or walls)
+                   for p in self._wall_pts(w)]
+            if not pts:
+                return 0.0
+            boxes = [(min(p[0] for p in pts), min(p[1] for p in pts),
+                      max(p[0] for p in pts), max(p[1] for p in pts))]
+        if len(boxes) > 1:
+            if px is not None:
+                boxes = [min(boxes, key=_dist)]
+            else:
+                boxes = [max(boxes, key=lambda b: min(b[2] - b[0], b[3] - b[1]))]
+        b = boxes[0]
+        # No roof drawn: the short side, as Code Check does for rafters.
+        return min(b[2] - b[0], b[3] - b[1]) / 12.0
+
+    def _opening_header(self, d: dict, unit_in: float, walls: list[dict],
+                        settings: EstimatorSettings, top_floor: int,
+                        ext_ids: set, wall_sz: str) -> tuple[str, int, str]:
+        """Header for a bearing-wall opening, by rough opening (unit + 1 in).
+        Exterior walls follow IRC R602.7(1) (building width, ground snow,
+        floors above) and go to an LVL past the table. A bearing wall inside
+        keeps the rough-opening span rows (_header_spec)."""
+        ro_in = unit_in + self._RO_SHIM_IN
+        host = self._opening_host(d, walls)
+        if host is not None and id(host) not in ext_ids:
+            return _header_spec(ro_in)
+        width = self._roof_span_ft(d, walls)
+        if width <= 0:
+            width = float(getattr(settings, 'building_width_ft', 0) or 0)
+        snow = float(getattr(settings, 'ground_snow_psf', 0) or 0) or 30.0
+        story = self._story_of(d)
+        floors = max(0, int(top_floor) - max(1, story))
+        return _exterior_header_spec(ro_in, width, snow, floors,
+                                     wall_sz != '2x4')
+
     def _header_len_in(self, unit_in: float) -> float:
         """Header length for a unit width: the rough opening (unit + 1 in)
         plus 1-1/2 in of bearing per jack at each end. A 72 in unit with 2
@@ -5317,7 +5491,7 @@ class MaterialEstimator:
                 nonbearing.add(id(o))
         kings = jacks = cripples = 0
         # King / jack rows by rough opening, unit + 1" (qb-r10, GC item 13).
-        # A cased opening is drawn at its framed opening already.
+        # A cased opening takes the same 1 in rough-opening allowance (qb-r12).
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
             king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
@@ -5338,7 +5512,7 @@ class MaterialEstimator:
             # Framed like a door: the same king / jack rule, cripples over
             # the header only (no sill).
             ow = _cased_wh(co)[0]
-            king, jack = _opening_trimmers(ow)
+            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             if id(co) in nonbearing:
                 king, jack = 2, 2
             kings += king
@@ -5377,6 +5551,7 @@ class MaterialEstimator:
         # opening too (qb-r10): a 72" unit is a 73" RO, past the 6 ft 2x8 row.
         ro = self._RO_SHIM_IN
         spacers = 0
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
         for d in doors:
             opening_in, _ = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
@@ -5386,7 +5561,8 @@ class MaterialEstimator:
                            f'{int(opening_in)}" opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            size, plies, note = _header_spec(opening_in + ro)
+            size, plies, note = self._opening_header(
+                d, opening_in, walls, settings, top_floor, ext_ids, sz)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
@@ -5398,7 +5574,8 @@ class MaterialEstimator:
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
-            size, plies, note = _header_spec(opening_in + ro)
+            size, plies, note = self._opening_header(
+                wn, opening_in, walls, settings, top_floor, ext_ids, sz)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
@@ -5417,11 +5594,15 @@ class MaterialEstimator:
                            f'{int(opening_in)}" cased opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            size, plies, note = _header_spec(opening_in)
-            stock = sched.round_up(self._ft(opening_in) + 0.5)
+            # Same rough opening and header rule as a door (qb-r12).
+            size, plies, note = self._opening_header(
+                co, opening_in, walls, settings, top_floor, ext_ids, sz)
+            hdr_in = self._header_len_in(opening_in)
+            stock = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (cased opening)',
                        plies, 'pcs',
-                       f'{int(opening_in)}" cased opening (no door) → {note}')
+                       f'{int(opening_in)}" cased opening (no door) → {note}; '
+                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
         if spacers:

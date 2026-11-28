@@ -115,15 +115,18 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
 # -- b) item 13 ---------------------------------------------------------------
 
 def test_trimmer_rows_and_header_by_rough_opening():
-    # _header_spec rows (ft of RO): <=4 2x6, <=6 2x8, <=8 2x10, <=10 (2)-ply
-    # 1-3/4x9-1/4 LVL. _opening_trimmers rows (ft of RO): <=3.5 (2,2),
-    # <=5 (4,2), <=8 (4,4), <=12 (4,6). RO = unit + 1".
-    for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" = 3.08 ft
-                           (42, '2x6', (4, 2)),          # 43" = 3.58 ft > 3.5
-                           (48, '2x8', (4, 2)),          # 49" = 4.08 ft > 4
-                           (60, '2x8', (4, 4)),          # 61" = 5.08 ft: >5 trim, <=6 hdr
-                           (72, '2x10', (4, 4)),         # 73" = 6.08 ft > 6
-                           (96, '1-3/4x9-1/4 LVL', (4, 6))):   # 97" = 8.08 ft > 8
+    # _opening_trimmers rows (ft of RO): <=3.5 (2,2), <=5 (4,2), <=8 (4,4),
+    # <=12 (4,6). RO = unit + 1". The house here is 32 x 24 ft, one story:
+    # the header is IRC R602.7(1) (qb-r12), building width 24 ft (the short
+    # side), 30 psf, roof and ceiling: 2-2x6 55", 2-2x8 69", 2-2x10 82",
+    # 2-2x12 97" (code_tables.header_span_r602_7_1). Was the _header_spec
+    # rows, which still size interior bearing walls (test_r12_items).
+    for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" RO <= 55"
+                           (42, '2x6', (4, 2)),          # 43" <= 55"
+                           (48, '2x6', (4, 2)),          # 49" <= 55"
+                           (60, '2x8', (4, 4)),          # 61" > 55", <= 69"
+                           (72, '2x10', (4, 4)),         # 73" > 69", <= 82"
+                           (96, '2x12', (4, 6))):        # 97" > 82", <= 97"
         rep = MaterialEstimator().run(
             [dict(w) for w in RECT] + [dict(ROOM), dict(DOOR),
              dict(type='window', x1=24, y1=288, x2=24 + unit, y2=288)],
