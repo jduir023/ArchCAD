@@ -1,0 +1,391 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad round 7 (CQ, Nov 28 2026 1:54 AM) on top of int-r7 b824acd, from
+GC's estimator audit of int-r6 (FIX-LIST-for-CodeQueen-2026-11-28).
+
+1) Corner bead per outside drywall corner, not per wall.
+2) Siding corner posts on the building's corners (every floor), plus an
+   inside corner post at a re-entrant corner.
+3) A wall drawn twice is one wall, with a warning.
+4) Crossing (+) walls are two wall-Ts.
+5) Corner 3 studs, free end 1, a wall-T keeps the layout stud.
+6) Snap at half the wall thickness + 1"; near misses and overruns warn.
+7) Openings in a non-bearing partition get non-bearing framing.
+8) Pole barn: posts round up, girts by the real bay, bands both faces,
+   gable cut sheets + 4 extra, post holes, knee braces.
+9) 10% waste where it was missing, except metal roof sheets.
+Held (switch only, behaviour unchanged): pole barn header girts under
+6 ft, sills per window, metal roof sheet waste.
+
+Run:  python test_r7_cq_items.py   (or: python -m pytest test_r7_cq_items.py)
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import estimator as E  # noqa: E402
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+import test_material_list_format as F  # noqa: E402
+import test_takeoff_accuracy as T  # noqa: E402
+
+M = MaterialEstimator()
+
+
+def W(x1, y1, x2, y2, **k):
+    return dict(type='wall', x1=x1, y1=y1, x2=x2, y2=y2, **k)
+
+
+RECT = [W(0, 0, 384, 0), W(384, 0, 384, 288), W(384, 288, 0, 288), W(0, 288, 0, 0)]
+
+
+def _j(walls, **kw):
+    return M._wall_junctions(walls, 16, **kw)
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+_WREN = None
+
+
+def wren():
+    global _WREN
+    if _WREN is None:
+        _WREN = F.wren_report()
+    return _WREN
+
+
+# ── 1) corner bead ───────────────────────────────────────────────────────────
+
+def test_corner_bead_counts_outside_drywall_corners():
+    bead = _lines(wren(), 'corner bead')
+    # 8 free partition ends x 2 + 5 interior corners = 21, + 10% → 24.
+    assert len(bead) == 1 and int(bead[0].qty) == 24, bead
+    assert '21 outside drywall corners' in bead[0].notes
+    # A plain 4-wall box has only inside corners: no bead.
+    box = MaterialEstimator().run([dict(w) for w in RECT], EstimatorSettings(
+        include_drywall=True, ceiling_ht_ft=8))
+    assert not _lines(box, 'corner bead')
+    # One free-standing partition end: 2 bead corners.
+    part = MaterialEstimator().run([dict(w) for w in RECT] + [W(192, 0, 192, 144)],
+                                   EstimatorSettings(include_drywall=True,
+                                                     ceiling_ht_ft=8, waste_pct=0))
+    assert int(_q(part, 'corner bead')) == 2
+
+
+# ── 2) siding corner posts ───────────────────────────────────────────────────
+
+def test_siding_corner_posts_are_building_corners_only():
+    out = _lines(wren(), 'outside corner post')
+    inn = _lines(wren(), 'inside corner post')
+    # 1st floor L (house + garage) 5 outside + 2nd floor box 4 = 9, + 10%.
+    assert len(out) == 1 and int(out[0].qty) == 10, out
+    assert '9 outside building corners' in out[0].notes
+    # The re-entrant house/garage corner: 1 inside post, + 10% rounds up.
+    assert len(inn) == 1 and int(inn[0].qty) == 2 and '1 inside corner' in inn[0].notes
+    # Partitions do not add corner posts.
+    s = dict(include_siding=True, ceiling_ht_ft=8, waste_pct=0)
+    a = MaterialEstimator().run([dict(w) for w in RECT], EstimatorSettings(**s))
+    b = MaterialEstimator().run([dict(w) for w in RECT] + [W(192, 0, 192, 288)],
+                                EstimatorSettings(**s))
+    assert int(_q(a, 'outside corner post')) == 4 == int(_q(b, 'outside corner post'))
+
+
+def test_union_corners_of_an_l():
+    rooms = [{'type': 'room', 'x': 0, 'y': 0, 'w': 240, 'h': 480},
+             {'type': 'room', 'x': 240, 'y': 0, 'w': 240, 'h': 240}]
+    assert M._union_corners(rooms) == (5, 1)
+    assert M._union_corners(rooms[:1]) == (4, 0)
+
+
+# ── 3) duplicate walls ───────────────────────────────────────────────────────
+
+def test_a_wall_drawn_twice_is_one_wall_and_warns():
+    one, two = _j(RECT), _j(RECT + [W(0, 0, 384, 0)])
+    for k in ('field', 'ext_corners', 'tees', 'ends', 'copies'):
+        assert one[k] == two[k], k
+    assert any('drawn 2 times' in m for m in two['warnings'])
+    s = dict(include_walls=True, waste_pct=0)
+    rep = MaterialEstimator().run([dict(w) for w in RECT + [W(0, 0, 384, 0)]],
+                                  EstimatorSettings(**s))
+    plain = MaterialEstimator().run([dict(w) for w in RECT], EstimatorSettings(**s))
+    assert _q(rep, 'stud ×') == _q(plain, 'stud ×')
+    assert any('drawn 2 times' in m for m in rep.warnings)
+    # The same wall listed again for an undrawn upper floor is a copy of
+    # the plan (counted twice), not a duplicate.
+    j = _j(RECT * 2)
+    assert j['copies'] == 2 and not j['warnings']
+
+
+# ── 4) crossings ─────────────────────────────────────────────────────────────
+
+def test_crossing_walls_are_two_tees():
+    plus = _j(RECT + [W(192, 0, 192, 288), W(0, 144, 384, 144)])
+    assert plus['crossings'] == 1 and plus['tees'] == 4 + 2
+    free = _j(RECT + [W(192, 48, 192, 240), W(48, 144, 336, 144)])
+    assert free['crossings'] == 1 and free['tees'] == 2 and free['ends'] == 4
+    # Two partitions meeting one through wall from both sides: 2 Ts there.
+    both = _j(RECT + [W(192, 0, 192, 288), W(0, 144, 192, 144), W(192, 144, 384, 144)])
+    assert both['tees'] == 2 + 2 + 2
+    # Wren's 1st floor partitions cross at (12, 48).
+    stud = _lines(wren(), 'stud ×')[0]
+    assert '42 at wall-T (3 studs each)' in stud.notes, stud.notes
+
+
+# ── 5) corner 3, end 1, T keeps the layout stud ──────────────────────────────
+
+def test_stud_packages():
+    a = _j(RECT)
+    assert (a['field'], a['ext_corners']) == (80, 4)
+    assert M._STUDS_CORNER == 3 and M._STUDS_END == 1 and M._STUDS_TEE == 3
+    # A T at mid-wall keeps the layout: the field is every wall's own field.
+    t = _j(RECT + [W(192, 0, 192, 288)])
+    assert t['field'] == 80 + 17 and t['tees'] == 2
+    # A straight splice keeps its layout stud: same studs as one wall.
+    split = _j([W(0, 0, 192, 0), W(192, 0, 384, 0)] + RECT[1:])
+    tot = lambda j: (j['field'] + 3 * (j['ext_corners'] + j['int_corners'] + j['tees'])  # noqa: E731
+                     + j['ends'] + j['splices'])
+    assert split['splices'] == 1 and tot(split) == tot(a) == 92
+    stud = _lines(wren(), 'stud ×')[0]
+    # 334 field + 27 corners + 15 interior corners + 42 T + 8 ends + 60 king
+    # + 56 jack = 542, + 10% → 597 (GC as drawn).
+    assert int(stud.qty) == 597, stud
+    assert stud.notes.startswith('334 field + 27 at exterior corners (3 studs each) + '
+                                 '15 at interior corners (3 studs each)'), stud.notes
+    assert '8 at ends (1 stud each)' in stud.notes
+
+
+# ── 6) snap tolerance ────────────────────────────────────────────────────────
+
+def test_snap_is_half_the_wall_plus_an_inch_and_near_misses_warn():
+    thick = [dict(w, wall_type='exterior_8') for w in RECT]
+    j = _j(thick + [W(192, 3.6, 192, 288)])       # to the face of a 2x8 wall
+    assert j['tees'] == 2 and j['ends'] == 0 and not j['warnings']
+    gap = _j(RECT + [W(192, 4, 192, 288)])         # 4" short of a 2x4 wall
+    assert gap['ends'] == 1 and any('stops 4" short' in m for m in gap['warnings'])
+    over = _j([W(-6, 0, 390, 0), W(384, -6, 384, 294), W(390, 288, -6, 288),
+               W(0, 294, 0, -6)])
+    assert over['ext_corners'] == 4 and over['ends'] == 0
+    assert any('runs 6" past' in m for m in over['warnings'])
+    warns = [m for m in wren().warnings if 'short of the next wall' in m]
+    assert len(warns) == 5 and all('12" short' in m for m in warns), warns
+
+
+# ── 7) non-bearing partitions ────────────────────────────────────────────────
+
+TWO = [{'type': 'room', 'x': 0, 'y': 0, 'w': 240, 'h': 240, 'label': 'Living'},
+       {'type': 'room', 'x': 240, 'y': 0, 'w': 240, 'h': 240, 'label': 'Bedroom'},
+       {'type': 'door', 'x': 240, 'y': 120, 'width': 32, 'height': 80}]
+
+
+def _one_story(**kw):
+    return T._settings([], num_stories=1, **kw)
+
+
+def test_door_in_a_top_floor_partition_under_trusses_is_non_bearing():
+    rep = MaterialEstimator().run([dict(i) for i in TWO], _one_story())
+    flat = _lines(rep, 'flat header', 'non-bearing')
+    assert len(flat) == 1 and int(flat[0].qty) == 1, flat
+    assert not _lines(rep, 'header', '(door)', '2x6')
+    stick = MaterialEstimator().run([dict(i) for i in TWO], _one_story(roof_framing='stick'))
+    assert not _lines(stick, 'flat header') and _lines(stick, '2x6 header', '(door)')
+    marked = [dict(i) for i in TWO] + [W(240, 0, 240, 240, bearing=True)]
+    w = M._opening_host(TWO[2], marked[-1:])
+    assert M._wall_is_bearing(w, 1, _one_story())
+    # Wren: the interior doors are under the 2nd floor: left bearing.
+    assert not _lines(wren(), 'flat header')
+
+
+# ── 8) pole barn ─────────────────────────────────────────────────────────────
+
+def _barn(**kw):
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'},
+             {'type': 'door', 'x': 60, 'y': 0, 'width': 36, 'height': 80},
+             {'type': 'door', 'x': 180, 'y': 0, 'width': 144, 'height': 120},
+             {'type': 'window', 'x1': 0, 'y1': 120, 'x2': 0, 'y2': 156, 'height': 36}]
+    s = dict(building_type='pole_barn', pb_col_height_ft=16, pb_col_spacing_ft=8,
+             pb_truss_spacing_ft=8, include_roofing=True,
+             building_sections=[{'label': 'Barn', 'width_ft': 30, 'length_ft': 40}])
+    s.update(kw)
+    return MaterialEstimator().run(items, EstimatorSettings(**s))
+
+
+def test_pole_barn_posts_round_up_and_girts_follow_the_bay():
+    rep = _barn()
+    assert int(_q(rep, 'column ×')) == 18          # 2x6 + 2x5 - 4
+    girts = _lines(rep, '2x4 ×', 'lumber')
+    assert [ln.description for ln in girts] == ["2x4 × 8' lumber"]
+    assert 'one per bay' in girts[0].notes
+
+
+def test_pole_barn_bands_both_faces():
+    rep = _barn()
+    bands = _lines(rep, 'band (truss carrier)')
+    assert bands and all('size per supplier/pe' in ln.notes.lower() for ln in bands)
+    assert all(ln.section == 'Bands' for ln in bands)
+    # 4 runs of 40 ft (2 eave walls x 2 faces), splices on the 8 ft posts.
+    got = {ln.description: int(ln.qty) for ln in bands}
+    assert got == {"Band (truss carrier) × 8'": 5, "Band (truss carrier) × 16'": 9}, got
+    assert '160 lf' in bands[0].notes
+    sized = _barn(pb_band_size='2x12')
+    assert "\n9-2x12x16\n" in sized.render_list()
+
+
+def test_pole_barn_wall_metal_gables_and_extra_sheets():
+    rep = _barn()
+    full = _lines(rep, 'metal wall panel (3')
+    assert int(full[0].qty) == 51 and '47 full-height + 4 extra' in full[0].notes
+    cuts = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable cut')}
+    assert cuts == {f'Metal wall panel, gable cut × {n}"': 4 for n in (60, 48, 36, 24, 12)}
+    text = rep.render_list()
+    assert '\n51@204"\n4@60"\n' in text
+
+
+def test_pole_barn_post_holes_and_knee_braces():
+    rep = _barn()
+    holes = _lines(rep, 'post hole concrete')
+    assert int(holes[0].qty) == 18 and 'supplier/PE' in holes[0].notes
+    knee = _lines(rep, 'knee brace')
+    assert int(knee[0].qty) == 12 and knee[0].section == 'Bracing'
+    bags = _barn(pb_hole_dia_in=24, pb_bags_per_hole=6)
+    text = bags.render_list()
+    assert '6-80lb bags per 24" hole x18' in text and '108-80lb bags total' in text
+    low = _barn(pb_col_height_ft=10)
+    assert not _lines(low, 'knee brace')
+
+
+def test_pole_barn_header_switch_is_off():
+    assert M._PB_GIRT_HEADERS is False
+    rep = _barn()
+    assert _lines(rep, '2x6 header', '(door)') and _lines(rep, '2x6 header', '(window)')
+    assert _lines(rep, '2x12 header', 'sandwich')
+    E.MaterialEstimator._PB_GIRT_HEADERS = True
+    try:
+        on = _barn()
+    finally:
+        E.MaterialEstimator._PB_GIRT_HEADERS = False
+    assert _lines(on, 'header girt', '(door)') and _lines(on, 'header girt', '(window)')
+    assert not _lines(on, '2x6 header') and _lines(on, '2x12 header', 'sandwich')
+
+
+# ── 9) waste ─────────────────────────────────────────────────────────────────
+
+def test_waste_on_trim_trades():
+    rep = wren()
+    for subs, net in ((('j-channel',), 582 / 12), (('vinyl starter',), 316 / 12),
+                      (('drip edge',), 192 / 10), (('housewrap / tyvek',), 2528 / 900)):
+        ln = _lines(rep, *subs)[0]
+        assert int(ln.qty) == M._waste_pcs(net, 10), (subs, ln.qty)
+        assert '10% waste' in ln.notes
+    assert '10% waste' in _lines(rep, 'ridge cap shingles')[0].notes
+    assert '10% waste' in _lines(rep, 'starter strip shingle')[0].notes
+
+
+def test_metal_roof_sheets_keep_no_waste_until_switched():
+    assert M._METAL_ROOF_SHEET_WASTE_PCT == 0
+    assert int(_q(_barn(), 'metal roofing (')) == 28
+    E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
+    try:
+        assert int(_q(_barn(), 'metal roofing (')) == 31
+    finally:
+        E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
+
+
+def test_one_rough_sill_per_window_unchanged():
+    assert M._SILLS_PER_WINDOW == 1
+    assert int(_q(wren(), 'rough sill')) == 9
+
+
+# ── Wren's add-ons via CQ (2:11 AM): a) hyphens, b) symbol order, c) deck boards
+
+_DASH = ('\u2013', '\u2014')
+
+
+def _outputs(rep):
+    return {'list': rep.render_list(), 'csv': rep.to_csv(), 'text': rep.to_plain_text()}
+
+
+def test_a_no_en_or_em_dash_in_any_estimator_output():
+    reps = list(F._scenarios()) + [('barn_sample', _barn())]
+    bad = []
+    for name, rep in reps:
+        for kind, text in _outputs(rep).items():
+            for ch in _DASH:
+                if ch in text:
+                    bad.append((name, kind, hex(ord(ch)), text.count(ch)))
+    assert not bad, bad
+    # Only the output is cleaned: the report lines keep their names, so the
+    # category keys and the 'Allowance ' lines other code matches still work.
+    ent = T.entered_report(False)
+    assert any(ln.description.startswith('Allowance \u2014 ') for ln in ent.lines)
+    assert 'Allowance - ' in ent.to_plain_text()
+    assert _barn().to_plain_text().startswith('DennCad - Material Estimate\n')
+
+
+def test_a_owner_list_style_kept():
+    text = wren().render_list()
+    assert 'Anchor bolts\n' in text and '1/2"x10"' in text
+    for line in text.splitlines():
+        assert not line.startswith(('\u2013', '\u2014'))
+
+
+def _wren_items():
+    import json
+    with open(T.ACAD, encoding='utf-8') as fh:
+        return json.load(fh)['items']
+
+
+def test_b_drawn_symbol_block_in_a_fixed_order_reversed_scene():
+    import random
+    items = _wren_items()
+    run = lambda its: MaterialEstimator().run([dict(i) for i in its],
+                                              T._settings(T._sections(False)))
+    a = run(items)
+    b = run(list(reversed(items)))
+    sh = list(items)
+    random.Random(7).shuffle(sh)
+    c = run(sh)
+    for kind in ('list', 'csv', 'text'):
+        assert _outputs(a)[kind] == _outputs(b)[kind] == _outputs(c)[kind], kind
+    ffe = [ln.description for ln in a.lines if ln.category.startswith('Furnishings')]
+    assert ffe and ffe == [ln.description for ln in b.lines
+                           if ln.category.startswith('Furnishings')]
+
+
+def test_c_deck_boards_same_stock_on_both_paths():
+    def boards(rep):
+        return [(ln.description, ln.qty) for ln in rep.lines if 'Deck board' in ln.description]
+    drawn, entered = boards(T.drawing_report()), boards(T.entered_report(False))
+    assert drawn == entered == [('Rear Deck: Deck board (5.5" wide) \u00d7 12\'', 36)], (drawn, entered)
+    assert boards(T.entered_report(True)) == drawn
+    # The entered deck sits on the back of the house, on a ledger, as drawn.
+    led = [ln.description for ln in T.entered_report(False).lines if 'ledger \u00d7' in ln.description]
+    assert led == ["Rear Deck: PT 2x12 ledger \u00d7 12'"], led
+
+
+def test_c_one_board_length_picker():
+    sched = E.LumberSchedule([8, 10, 12, 14, 16])
+    pick = MaterialEstimator._deck_board_stock
+    assert (pick(sched, 11), pick(sched, 16), pick(sched, 27)) == (12, 16, 16)
+
+
+if __name__ == '__main__':
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith('test_') and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f'  PASS  {name}')
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f'  FAIL  {name}\n        {exc!r}')
+    print(f'\n  {len(tests) - failed}/{len(tests)} passed')
+    sys.exit(1 if failed else 0)

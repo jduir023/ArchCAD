@@ -285,7 +285,10 @@ def test_pole_barn_list_is_unchanged():
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}],
         EstimatorSettings(building_type='pole_barn'))
     got = hashlib.sha256(rep.render_list().encode('utf-8')).hexdigest()
-    assert got == 'a82828583b381ee82e040d11986f662f9999e610e4f485851db2da7dc09529ec'
+    # Re-pinned in r7 (denncad-qb-r7), deliberately: bands both faces, knee
+    # braces, post holes, gable cut sheets and 4 extra full wall sheets
+    # (GC audit items 21-24). Was a82828583b381ee8...29ec (40 lines).
+    assert got == 'f0c2d8d7654c901047d7b5213e042168d9d0e94c3f490be2e94c042cea747a82'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

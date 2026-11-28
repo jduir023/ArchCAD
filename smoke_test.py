@@ -2573,7 +2573,8 @@ def s21_second_floor_on_slab():
 def s21_corners_and_wall_t():
     r = _E(_wrect(20, 20), **_only('walls', waste_pct=0))
     stud = _find(r, 'stud ×')
-    assert stud and '16 at exterior corners (4 studs each)' in stud.notes
+    # r7 (GC audit item 5): a corner is 3 studs (two ends + drywall nailer).
+    assert stud and '12 at exterior corners (3 studs each)' in stud.notes
     part = {'type': 'wall', 'x1': 120, 'y1': 0, 'x2': 120, 'y2': 120}
     r2 = _E(_wrect(20, 20) + [part], **_only('walls', waste_pct=0))
     stud2 = _find(r2, 'stud ×')
@@ -2831,7 +2832,7 @@ for _name, _fn in [
     ('F02 TJI floor uses a 1-3/4 OSB rim',         s21_tji_osb_rim),
     ('F03 floor trusses at 24 in are 9 on 12x20',  s21_floor_truss_24),
     ('F04 second floor on a slab, first floor empty', s21_second_floor_on_slab),
-    ('F05 corners are 4 studs, a wall-T is 3',     s21_corners_and_wall_t),
+    ('F05 corners are 3 studs, a wall-T is 3',     s21_corners_and_wall_t),
     ('F06 window header, sill, kings, cripples',   s21_window_rough_opening),
     ('F07 R-15 walls and blow-in attic bags',      s21_insulation_r15_and_blowin),
     ('F08 vinyl board and batten',                 s21_vinyl_board_and_batten),
@@ -3147,7 +3148,9 @@ def s23_selection_open_structure_uses_the_footprint():
     barn = MaterialEstimator().run(bay, EstimatorSettings(
         building_type='pole_barn', drawn_only=True, building_sections=wide,
         pb_col_spacing_ft=10))
-    assert _s23_qty(barn, 'column ×') == 6
+    # r7 (GC audit item 23): a 12 ft wall at 10 ft spacing is 2 bays, so
+    # 3 posts a side: 2 x 3 + 2 x 3 - 4 = 8 (was floor(): 6, a 12 ft bay).
+    assert _s23_qty(barn, 'column ×') == 8
 
 
 def s23_hip_note_when_depth_is_short():
@@ -3382,7 +3385,7 @@ def s23_materials_csv_and_clipboard():
     assert csv_text.startswith('Category,Description,Qty,Unit,Notes')
     assert 'stud' in csv_text.lower()
     plain = r.to_plain_text()
-    assert plain.startswith('DennCad — Material Estimate')
+    assert plain.startswith('DennCad - Material Estimate')
     w = MainWindow()
     w._estimator_report = r
     w._est_job_text = ''
@@ -4440,7 +4443,7 @@ def s26_material_report_carries_disclaimer():
     report.add('Framing', 'Stud 2x4', 10, 'pcs', '')
     text = report.to_plain_text()
     csv_text = report.to_csv()
-    assert text.startswith('DennCad — Material Estimate')
+    assert text.startswith('DennCad - Material Estimate')
     assert 'guides only' in text.lower()
     assert csv_text.startswith('Category,Description,Qty,Unit,Notes')
     assert 'Unit price' not in csv_text.splitlines()[0]
