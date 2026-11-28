@@ -24,6 +24,7 @@ Sections covered:
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
 import re
@@ -48,6 +49,7 @@ from code_tables import (
     UPLIFT_SPACINGS_IN, UPLIFT_MAX_OVERHANG_IN, UPLIFT_MAX_MEAN_ROOF_HT_FT,
     UPLIFT_PITCH_SPLIT, UPLIFT_DEFAULT_WIND_MPH, UPLIFT_DEFAULT_EXPOSURE,
     TIE_UPLIFT_CAPACITY_LB,
+    LUMBER_SPECIES_NAMES, normalize_species,
     stair_risers, stair_min_run_in, anchor_bolts_for_plate, stud_max_spacing,
 )
 
@@ -85,6 +87,68 @@ _BEDROOM_RE = re.compile(r'bed|bdrm|\bbr\s*\d*\b|sleep|nursery', re.IGNORECASE)
 _NOT_BEDROOM_RE = re.compile(r'bath|closet|w\.?i\.?c|laundry|hall', re.IGNORECASE)
 
 
+# ── Order-independent scene order and lumber species ─────────────────────────
+
+def _num(v) -> float:
+    try:
+        return round(float(v), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _canon_key(d: dict) -> tuple:
+    """Sort key that does not depend on scene order.
+
+    Same idea as QB's room sort in the estimator (_rooms_from_sections._canon):
+    enclosed before open, porch before deck, larger first, then label and
+    position, and the item's own values as the last tie-break.
+    """
+    label = str(d.get('label', '') or '')
+    low = label.lower()
+    try:
+        from estimator import MaterialEstimator
+        kind = MaterialEstimator._room_kind(d, True)
+    except Exception:
+        kind = ('open' if _DECK_LABEL_RE.search(label)
+                else 'garage' if 'garage' in low else 'conditioned')
+    rank = {'conditioned': 0, 'garage': 1, 'open': 2}.get(kind, 1)
+    open_rank = (0 if 'porch' in low else 1) if kind == 'open' else 0
+    w, h = abs(_num(d.get('w'))), abs(_num(d.get('h')))
+    x = d.get('x', d.get('x1'))
+    y = d.get('y', d.get('y1'))
+    return (str(d.get('type', '')), rank, open_rank, -round(w * h, 2), low,
+            _num(x), _num(y), _num(d.get('x2')), _num(d.get('y2')),
+            round(w, 2), round(h, 2), str(d.get('_story', '')),
+            str(d.get('fixture_type', '')),
+            json.dumps({k: v for k, v in d.items() if k != 'id'},
+                       sort_keys=True, default=str))
+
+
+def canonical_order(items) -> list[dict]:
+    """The items in one fixed order, whatever order the scene gave them.
+
+    Rows named by position in a list ('stair 1', 'bay 2', 'post 3', 'roof 1',
+    'door 2') are numbered from this order, so the same drawing always gets
+    the same row names.
+    """
+    return sorted(items or [], key=_canon_key)
+
+
+def species_basis(ky) -> tuple[str | None, str]:
+    """(species or None, text for the row) from ky['lumber_species'].
+
+    SP, DF-L, HF or SPF. Missing or unrecognised reads the most conservative
+    column of the span table and the row says so.
+    """
+    raw = (ky or {}).get('lumber_species')
+    sp = normalize_species(raw)
+    if sp:
+        return sp, f'{LUMBER_SPECIES_NAMES[sp]} No. 2'
+    why = ('lumber species not set' if raw in (None, '')
+           else f'lumber species "{raw}" not recognised')
+    return None, f'most conservative of SP / DF-L / HF / SPF No. 2 ({why})'
+
+
 # ── Public entry point ───────────────────────────────────────────────────────
 
 def run_irc_checks(report, scene_items: list[dict], settings,
@@ -95,7 +159,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     to read what the estimator orders (anchor bolts, roof ties), the
     estimator is run once on copies of the items and settings.
     """
-    items = list(scene_items or [])
+    items = canonical_order(scene_items)
     lazy = _Takeoff(items, settings, takeoff)
 
     check_stairs(report, items, settings)
@@ -286,7 +350,7 @@ def check_stairs(report, items: list[dict], settings) -> None:
         _log.exception('IRC code checks: FIXTURE_MATERIALS import failed')
         _fx_mat = {}
 
-    for idx, st in enumerate(stairs):
+    for idx, st in enumerate(canonical_order(stairs)):
         loc = f'stair {idx + 1}'
         kind = STAIR_FIXTURE_KINDS[st['fixture_type']]
         w, h = _f(st.get('w')), _f(st.get('h'))
@@ -419,7 +483,7 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
         out.append({'label': label, 'rect': r, 'story': _story_of(rm),
                     'posts': _has_posts(r)})
     n_fill = 0
-    for jf in items:
+    for jf in canonical_order(items):
         if jf.get('type') != 'joist_fill':
             continue
         r = _rect(jf)
@@ -434,14 +498,20 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
     return out
 
 
-def _surface_height_in(surf: dict, settings) -> tuple[float, str]:
-    """(height above grade, basis) for a deck surface."""
+def _surface_height_in(surf: dict, settings) -> tuple[float, str, bool]:
+    """(height above grade, basis, assumed) for a deck surface.
+
+    Height is known when posts are drawn at the surface, or the project is a
+    deck/porch and uses the entered post + beam + joist + board height.
+    Otherwise the first-floor level is assumed, not entered or drawn.
+    """
     above = max(0, surf['story'] - 1) * story_rise_in(settings)
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
     if surf['posts'] or deckish:
-        return deck_height_in(settings) + above, 'post + beam + joist + board'
+        return (deck_height_in(settings) + above,
+                'post + beam + joist + board', False)
     return (first_floor_above_grade_in(settings) + above,
-            'assumed at the first-floor level')
+            'assumed at the first-floor level', True)
 
 
 def check_guards(report, items: list[dict], settings) -> None:
@@ -454,9 +524,10 @@ def check_guards(report, items: list[dict], settings) -> None:
 
     for surf in decks:
         loc = surf['label']
-        height, basis = _surface_height_in(surf, settings)
+        height, basis, assumed = _surface_height_in(surf, settings)
         ht = _fmt_in(height)
         deck = f'(deck {ht} above grade)'
+        assumed_req = f'height assumed {ht} - enter porch height'
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
                        f'Walking surface {ht} above grade ({basis})',
@@ -494,13 +565,24 @@ def check_guards(report, items: list[dict], settings) -> None:
                        'guardrail symbol drawn; height and openings not modeled',
                        'WARN')
         else:
-            # No guard at all on a walking surface more than 30" up (R312.1.1).
-            report.add('Guard R312.1.1', loc,
-                       f'Walking surface {ht} above grade ({basis}) needs a '
-                       'guard on open sides (R312.1.2 height)',
-                       req,
-                       'none drawn',
-                       'ERROR')
+            # No guard on a walking surface more than 30" up (R312.1.1).
+            # An assumed height (not entered or drawn) is a WARN: enter the
+            # porch height. ERROR only when the height is known.
+            if assumed:
+                report.add('Guard R312.1.1', loc,
+                           f'Walking surface {ht} above grade ({basis}) needs a '
+                           'guard on open sides (R312.1.2 height); height is '
+                           'assumed, not entered or drawn',
+                           assumed_req,
+                           'none drawn',
+                           'WARN')
+            else:
+                report.add('Guard R312.1.1', loc,
+                           f'Walking surface {ht} above grade ({basis}) needs a '
+                           'guard on open sides (R312.1.2 height)',
+                           req,
+                           'none drawn',
+                           'ERROR')
 
 
 # ── R310 Emergency escape openings ───────────────────────────────────────────
@@ -1130,11 +1212,14 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
 
     bad = next((e for e in evals if e['demand'] is None), None)
     if bad is not None:
+        # Past Table R802.11 (wind, span, spacing, overhang, height): the table
+        # gives no force, so a prescriptive tie cannot be shown to work. That is
+        # an ERROR; with the wind speed or exposure assumed it stays a WARN.
         return (f'Tie capacity vs Table R802.11 uplift ({where}): the table does not cover '
                 f'this roof ({bad["why"]}). Needs an engineered uplift connection (truss '
                 f'design drawings or accepted engineering practice){ass_txt}',
-                f'engineered ({bad["why"]})',
-                f'{ties} ties in takeoff', 'WARN')
+                f'outside R802.11 table, engineered connection required ({bad["why"]})',
+                f'{ties} ties in takeoff', 'ERROR' if confident else 'WARN')
 
     for e in evals:
         if ties > 0:
@@ -1387,7 +1472,7 @@ def rafter_runs(items: list[dict]) -> list[tuple]:
     'x'), split at ridge_at (center by default); the longer side governs.
     No roofs drawn: each non-deck room's short side / 2. Never the envelope.
     """
-    roofs = [d for d in items if d.get('type') == 'roof']
+    roofs = canonical_order([d for d in items if d.get('type') == 'roof'])
     out = []
     for idx, rf in enumerate(roofs):
         w, h = abs(_f(rf.get('w'))), abs(_f(rf.get('h')))
@@ -1409,7 +1494,7 @@ def rafter_runs(items: list[dict]) -> list[tuple]:
                     f'{span / 12.0:.1f} ft roof span'))
     if out:
         return out
-    for rm in items:
+    for rm in canonical_order(items):
         if rm.get('type') != 'room':
             continue
         label = str(rm.get('label', '') or '')

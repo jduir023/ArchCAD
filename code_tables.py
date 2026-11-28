@@ -21,11 +21,108 @@ KY_DEFAULTS: dict = {
     "soil_bearing_psf": 1500, # conservative default (lb/ft²)
 }
 
-# ── Deck joist spans — IRC Table R507.6  ─────────────────────────────────────
-# Southern Pine #2, 40 psf LL, no cantilever
-# {joist_size: {spacing_in: max_span_ft_decimal}}
-# Spans rounded down to nearest 0.1 ft for safety
+# ── Lumber species ───────────────────────────────────────────────────────────
+# The project setting ky['lumber_species'] is one of SP, DF-L, HF, SPF.
+# Every span table below is keyed by species. A species that is missing or
+# not recognised reads the most conservative column (smallest span per cell).
 
+LUMBER_SPECIES: tuple = ('SP', 'DF-L', 'HF', 'SPF')
+LUMBER_SPECIES_NAMES: dict = {
+    'SP': 'Southern pine',
+    'DF-L': 'Douglas fir-larch',
+    'HF': 'Hem-fir',
+    'SPF': 'Spruce-pine-fir',
+}
+_SPECIES_ALIASES: dict = {
+    'sp': 'SP', 'syp': 'SP', 'southern pine': 'SP', 'southern yellow pine': 'SP',
+    'df-l': 'DF-L', 'dfl': 'DF-L', 'df': 'DF-L', 'douglas fir': 'DF-L',
+    'douglas fir-larch': 'DF-L', 'douglas fir larch': 'DF-L',
+    'hf': 'HF', 'hem-fir': 'HF', 'hem fir': 'HF', 'hemfir': 'HF',
+    'spf': 'SPF', 'spruce-pine-fir': 'SPF', 'spruce pine fir': 'SPF',
+}
+
+
+def normalize_species(value) -> str | None:
+    """'SP' | 'DF-L' | 'HF' | 'SPF', or None when missing or not recognised."""
+    if value is None:
+        return None
+    text = ' '.join(str(value).replace('_', ' ').strip().lower().split())
+    if not text:
+        return None
+    return _SPECIES_ALIASES.get(text) or _SPECIES_ALIASES.get(text.replace(' ', '-'))
+
+
+def ft_in_to_ft(text: str) -> float:
+    """'9-11' (ft-in) -> feet rounded DOWN to 0.01 ft: 9.91."""
+    ft, inch = str(text).split('-')
+    total_in = int(ft) * 12 + int(inch)
+    return (total_in * 100 // 12) / 100.0
+
+
+def ft_in_to_in(text: str) -> float:
+    """'3-4' (ft-in) -> inches: 40."""
+    ft, inch = str(text).split('-')
+    return float(int(ft) * 12 + int(inch))
+
+
+def _build_span_table(rows: dict, keys: tuple) -> dict:
+    """{size: (ft-in, ...)} + spacing keys -> {size: {spacing: feet}}."""
+    return {size: {k: ft_in_to_ft(v) for k, v in zip(keys, vals)}
+            for size, vals in rows.items()}
+
+
+def conservative_span_table(by_species: dict) -> dict:
+    """Smallest span per size and spacing across every species in the table."""
+    out: dict = {}
+    for tab in by_species.values():
+        for size, cols in tab.items():
+            dst = out.setdefault(size, {})
+            for k, v in cols.items():
+                dst[k] = min(v, dst.get(k, v))
+    return out
+
+
+def span_table_for(by_species: dict, species) -> dict:
+    """The table for one species, or the most conservative one when the
+    species is missing or not recognised."""
+    sp = normalize_species(species)
+    if sp is not None and sp in by_species:
+        return by_species[sp]
+    return conservative_span_table(by_species)
+
+
+# ── Deck joist spans — IRC Table R507.6 (2021) ───────────────────────────────
+# 40 psf live load row, No. 2 grade, wet service, L/360 at the main span,
+# no cantilever. Southern pine has its own row; Douglas fir-larch, Hem-fir and
+# Spruce-pine-fir share one row. Spacing 12, 16, 24 in. o.c. (ft-in below,
+# stored as feet rounded down to 0.01).
+# {joist_size: {spacing_in: max_span_ft_decimal}}
+
+_DECK_JOIST_FTIN_SP = {
+    "2x6":  ('9-11', '9-0',  '7-7'),
+    "2x8":  ('13-1', '11-10', '9-8'),
+    "2x10": ('16-2', '14-0', '11-5'),
+    "2x12": ('18-0', '16-6', '13-6'),
+}
+_DECK_JOIST_FTIN_DFHFSPF = {
+    "2x6":  ('9-6',  '8-4',  '6-10'),
+    "2x8":  ('12-6', '11-1', '9-1'),
+    "2x10": ('15-8', '13-7', '11-1'),
+    "2x12": ('18-0', '15-9', '12-10'),
+}
+_DECK_KEYS = (12, 16, 24)
+
+DECK_JOIST_SPANS_BY_SPECIES: dict = {
+    'SP':   _build_span_table(_DECK_JOIST_FTIN_SP, _DECK_KEYS),
+    'DF-L': _build_span_table(_DECK_JOIST_FTIN_DFHFSPF, _DECK_KEYS),
+    'HF':   _build_span_table(_DECK_JOIST_FTIN_DFHFSPF, _DECK_KEYS),
+    'SPF':  _build_span_table(_DECK_JOIST_FTIN_DFHFSPF, _DECK_KEYS),
+}
+# LEGACY Southern pine table the takeoff (MaterialEstimator) sizes deck joists
+# from; kept unchanged so takeoff lines do not move. It was rounded to 0.1 ft
+# and a few cells are up to 0.04 ft above the exact ft-in value (2x6 @ 24 in.
+# 7.6 vs 7-7; 2x8 @ 12 in. 13.1 vs 13-1; 2x10 @ 12 in. 16.2 vs 16-2). The Code
+# Check reads DECK_JOIST_SPANS_BY_SPECIES instead.
 DECK_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x6":  {12: 9.9,  16: 9.0,  24: 7.6},
     "2x8":  {12: 13.1, 16: 11.8, 24: 9.7},
@@ -33,8 +130,117 @@ DECK_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x12": {12: 18.0, 16: 16.5, 24: 13.5},
 }
 
-# Maximum deck joist cantilever (IRC R507.6 Table footnote d) — Southern Pine #2
-# keyed by joist_size, values in inches, 40 psf LL, backspan >= 3× cantilever
+# ── Deck joist cantilevers — IRC Table R507.6 (2021), 40 psf live load ────────
+# Maximum cantilever (inches) by joist back span (4, 6, 8, 10, 12, 14, 16, 18 ft).
+# None is NP (not permitted). No. 2 grade, wet service, L/Δ = 180 at the
+# cantilever with a 220 lb point load at the end (footnotes a, b, d). Southern
+# pine has its own row; Douglas fir-larch, Hem-fir and Spruce-pine-fir share
+# one row (footnote e, incising factor included). Interpolation is allowed;
+# extrapolation is not (footnote g, item 7). AWC DCA6 is not used: this IRC
+# table already covers SP, DF-L, HF and SPF at 40 psf LL.
+# Source: 2021 IRC Table R507.6 (UpCodes, Virginia Residential Code 2021 ch. 5).
+
+DECK_JOIST_CANTILEVER_BACKSPANS_FT: tuple = (4, 6, 8, 10, 12, 14, 16, 18)
+_DECK_CANT_FTIN = {
+    'SP': {
+        "2x6":  ('1-0', '1-6', '1-5', None, None, None, None, None),
+        "2x8":  ('1-0', '1-6', '2-0', '2-6', '2-3', None, None, None),
+        "2x10": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-4', '3-4', None),
+        "2x12": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '4-0', '4-1'),
+    },
+    'DF-L': {
+        "2x6":  ('1-0', '1-6', '1-4', None, None, None, None, None),
+        "2x8":  ('1-0', '1-6', '2-0', '2-3', '2-0', None, None, None),
+        "2x10": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-3', None, None),
+        "2x12": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '3-11', '3-11'),
+    },
+}
+_DECK_CANT_FTIN['HF'] = _DECK_CANT_FTIN['SPF'] = _DECK_CANT_FTIN['DF-L']
+
+
+def _build_cantilever_table(rows: dict) -> dict:
+    out: dict = {}
+    for size, vals in rows.items():
+        out[size] = {
+            k: (None if v is None else ft_in_to_in(v))
+            for k, v in zip(DECK_JOIST_CANTILEVER_BACKSPANS_FT, vals)
+        }
+    return out
+
+
+DECK_JOIST_CANTILEVER_BY_SPECIES: dict = {
+    sp: _build_cantilever_table(rows) for sp, rows in _DECK_CANT_FTIN.items()
+}
+
+
+def conservative_cantilever_table(by_species: dict) -> dict:
+    """Smallest permitted cantilever per size and back span; NP if any is NP."""
+    out: dict = {}
+    for tab in by_species.values():
+        for size, cols in tab.items():
+            dst = out.setdefault(size, {})
+            for k, v in cols.items():
+                if k not in dst:
+                    dst[k] = v
+                elif v is None or dst[k] is None:
+                    dst[k] = None
+                else:
+                    dst[k] = min(v, dst[k])
+    return out
+
+
+def cantilever_table_for(species) -> dict:
+    """Table R507.6 40 psf cantilevers for one species, or the conservative one."""
+    sp = normalize_species(species)
+    if sp is not None and sp in DECK_JOIST_CANTILEVER_BY_SPECIES:
+        return DECK_JOIST_CANTILEVER_BY_SPECIES[sp]
+    return conservative_cantilever_table(DECK_JOIST_CANTILEVER_BY_SPECIES)
+
+
+def _cantilever_at(cols: dict, backspan_ft: float) -> float | None:
+    """Inches at this back span, interpolated; None if NP or past the table."""
+    if backspan_ft <= 0:
+        return None
+    for k, v in cols.items():
+        if abs(float(k) - backspan_ft) < 1e-9:
+            return v
+    numeric = sorted((float(k), v) for k, v in cols.items() if v is not None)
+    if not numeric:
+        return None
+    keys = [k for k, _ in numeric]
+    if backspan_ft < keys[0] - 1e-9 or backspan_ft > keys[-1] + 1e-9:
+        return None
+    lo = max(k for k in keys if k <= backspan_ft + 1e-9)
+    hi = min(k for k in keys if k >= backspan_ft - 1e-9)
+    for k, v in cols.items():
+        if lo < float(k) < hi and v is None:
+            return None
+    by = dict(numeric)
+    if abs(hi - lo) < 1e-12:
+        return by[lo]
+    t = (backspan_ft - lo) / (hi - lo)
+    return by[lo] + t * (by[hi] - by[lo])
+
+
+def max_deck_cantilever_in(joist_size: str, backspan_ft: float,
+                           species=None) -> float | None:
+    """Max deck-joist cantilever in inches from Table R507.6 (40 psf LL).
+
+    species is SP, DF-L, HF or SPF; None (or anything not recognised) reads
+    the most conservative column. Returns None when the table says NP or the
+    back span is outside the tabulated range (no extrapolation)."""
+    book = cantilever_table_for(species)
+    cols = book.get(joist_size)
+    if not cols:
+        return None
+    return _cantilever_at(cols, backspan_ft)
+
+
+# LEGACY single cap the takeoff (MaterialEstimator._add_cantilever) uses,
+# Southern Pine, inches. Kept unchanged so takeoff lines and pinned digests
+# do not move. It is not the full R507.6 back-span table (2x6 and 2x8 are
+# below the row maximum; 2x12 is 4-0 not 4-1; it does not tighten short
+# back spans). The Code Check reads DECK_JOIST_CANTILEVER_BY_SPECIES instead.
 DECK_JOIST_CANTILEVER: dict[str, float] = {
     "2x6":  12.0,
     "2x8":  24.0,
@@ -42,9 +248,46 @@ DECK_JOIST_CANTILEVER: dict[str, float] = {
     "2x12": 48.0,
 }
 
-# ── Floor joist spans — IRC Table R502.3.1(2) ────────────────────────────────
-# Living areas, 40 psf LL, 10 psf DL
-# Southern Pine #2 and Spruce-Pine-Fir #2 columns combined (conservative/SYP #2)
+# ── Floor joist spans — IRC Table R502.3.1(2) (2021) ─────────────────────────
+# Residential living areas, 40 psf live load, 10 psf dead load, L/360,
+# No. 2 grade. Keys 12, 16, 19 (= 19.2), 24 in. o.c. By species (ft-in below).
+
+_FLOOR_KEYS = (12, 16, 19, 24)
+_FLOOR_JOIST_FTIN = {
+    'DF-L': {
+        "2x6":  ('10-9', '9-9', '9-2', '8-3'),
+        "2x8":  ('14-2', '12-9', '11-8', '10-5'),
+        "2x10": ('18-0', '15-7', '14-3', '12-9'),
+        "2x12": ('20-11', '18-1', '16-6', '14-9'),
+    },
+    'HF': {
+        "2x6":  ('10-0', '9-1', '8-7', '7-11'),
+        "2x8":  ('13-2', '12-0', '11-3', '10-2'),
+        "2x10": ('16-10', '15-2', '13-10', '12-5'),
+        "2x12": ('20-4', '17-7', '16-1', '14-4'),
+    },
+    'SP': {
+        "2x6":  ('10-3', '9-4', '8-6', '7-7'),
+        "2x8":  ('13-6', '11-10', '10-10', '9-8'),
+        "2x10": ('16-2', '14-0', '12-10', '11-5'),
+        "2x12": ('19-1', '16-6', '15-1', '13-6'),
+    },
+    'SPF': {
+        "2x6":  ('10-3', '9-4', '8-9', '8-1'),
+        "2x8":  ('13-6', '12-3', '11-6', '10-3'),
+        "2x10": ('17-3', '15-5', '14-1', '12-7'),
+        "2x12": ('20-7', '17-10', '16-3', '14-7'),
+    },
+}
+FLOOR_JOIST_SPANS_BY_SPECIES: dict = {
+    sp: _build_span_table(rows, _FLOOR_KEYS) for sp, rows in _FLOOR_JOIST_FTIN.items()
+}
+
+# LEGACY floor table, kept unchanged because the takeoff and the dock presets
+# size floor joists from it (min_floor_joist with no species). Its values do
+# NOT match any No. 2 column of Table R502.3.1(2): they equal the Douglas
+# fir-larch Select Structural column (2x6 @ 12 in. = 11-4, 2x8 15-0, 2x10
+# 19-1, 2x12 23-3). The Code Check uses FLOOR_JOIST_SPANS_BY_SPECIES instead.
 
 FLOOR_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x6":  {12: 11.4, 16: 10.4, 19: 9.9,  24: 9.0},
@@ -83,14 +326,52 @@ DECK_BEAM_SPANS: dict[str, dict[int, float]] = {
 # 26 ft); stored as 26.0 so a run past 26 ft is 2x12+.
 # {rafter_size: {spacing_in: max_rafter_span_ft_horizontal}}
 
-RAFTER_SPANS: dict[str, dict[int, float]] = {
-    # 12"          16"           19.2"          24"            (ft-in)
-    "2x4":  {12: 10.33, 16: 9.00,  19: 8.16,  24: 7.33},   # 10-4, 9-0, 8-2, 7-4
-    "2x6":  {12: 15.58, 16: 13.50, 19: 12.25, 24: 11.00},  # 15-7, 13-6, 12-3, 11-0
-    "2x8":  {12: 19.66, 16: 17.08, 19: 15.58, 24: 13.91},  # 19-8, 17-1, 15-7, 13-11
-    "2x10": {12: 23.41, 16: 20.25, 19: 18.50, 24: 16.50},  # 23-5, 20-3, 18-6, 16-6
-    "2x12": {12: 26.00, 16: 23.83, 19: 21.75, 24: 19.50},  # Note b, 23-10, 21-9, 19-6
+_RAFTER_FTIN = {
+    # (2x4, 2x6, 2x8, 2x10, 2x12) at 12, 16, 19.2, 24 in. o.c.; Note b -> 26-0
+    'SP': {
+        12: ('10-4', '15-7', '19-8', '23-5', '26-0'),
+        16: ('9-0',  '13-6', '17-1', '20-3', '23-10'),
+        19: ('8-2',  '12-3', '15-7', '18-6', '21-9'),
+        24: ('7-4',  '11-0', '13-11', '16-6', '19-6'),
+    },
+    'DF-L': {
+        12: ('10-10', '16-10', '21-4', '26-0', '26-0'),
+        16: ('9-10', '14-7', '18-5', '22-6', '26-0'),
+        19: ('9-1',  '13-3', '16-10', '20-7', '23-10'),
+        24: ('8-2',  '11-11', '15-1', '18-5', '21-4'),
+    },
+    'HF': {
+        12: ('10-1', '15-11', '20-8', '25-3', '26-0'),
+        16: ('9-2',  '14-2', '17-11', '21-11', '25-5'),
+        19: ('8-8',  '12-11', '16-4', '20-0', '23-2'),
+        24: ('7-11', '11-7', '14-8', '17-10', '20-9'),
+    },
+    'SPF': {
+        12: ('10-4', '16-3', '21-0', '25-8', '26-0'),
+        16: ('9-5',  '14-4', '18-2', '22-3', '25-9'),
+        19: ('8-10', '13-1', '16-7', '20-3', '23-6'),
+        24: ('8-0',  '11-9', '14-10', '18-2', '21-0'),
+    },
 }
+
+
+def _build_rafter_tables() -> dict:
+    sizes = ("2x4", "2x6", "2x8", "2x10", "2x12")
+    out: dict = {}
+    for sp, by_spacing in _RAFTER_FTIN.items():
+        tab: dict = {s: {} for s in sizes}
+        for spacing, vals in by_spacing.items():
+            for size, v in zip(sizes, vals):
+                tab[size][spacing] = ft_in_to_ft(v)
+        out[sp] = tab
+    return out
+
+
+# Table R802.4.1(1), No. 2 grade, 10 psf dead load, 20 psf roof live load,
+# ceiling not attached, L/180.
+RAFTER_SPANS_BY_SPECIES: dict = _build_rafter_tables()
+# The takeoff sizes rafters for Southern pine.
+RAFTER_SPANS: dict[str, dict[int, float]] = RAFTER_SPANS_BY_SPECIES['SP']
 
 # ── Footing sizes — IRC Table R507.3.1  ──────────────────────────────────────
 # 1500 psf soil bearing, 40 psf live + snow load
@@ -166,29 +447,43 @@ def _spacing_covered(table: dict[int, float], spacing_in: float) -> int | None:
     return _nearest_spacing(table, spacing_in)
 
 
-def min_deck_joist(span_ft: float, spacing_in: float) -> str:
-    """Return the smallest IRC-compliant deck joist size for span/spacing.
-    Returns '2x12+' if span or spacing exceeds all table values."""
-    for size in ("2x6", "2x8", "2x10", "2x12"):
-        table = DECK_JOIST_SPANS[size]
+def _min_size(book: dict, sizes: tuple, span_ft: float, spacing_in: float) -> str:
+    for size in sizes:
+        table = book[size]
         key = _spacing_covered(table, spacing_in)
         if key is None:
             return "2x12+"
         if table[key] >= span_ft:
             return size
-    return "2x12+"  # exceeds tables — engineer required
+    return "2x12+"  # exceeds tables: engineer required
 
 
-def min_floor_joist(span_ft: float, spacing_in: float) -> str:
-    """Return the smallest IRC-compliant floor joist size for span/spacing."""
-    for size in ("2x6", "2x8", "2x10", "2x12"):
-        table = FLOOR_JOIST_SPANS[size]
-        key = _spacing_covered(table, spacing_in)
-        if key is None:
-            return "2x12+"
-        if table[key] >= span_ft:
-            return size
-    return "2x12+"
+def min_deck_joist(span_ft: float, spacing_in: float, species='legacy') -> str:
+    """Smallest deck joist size for span/spacing.
+
+    species='legacy' (the default) reads DECK_JOIST_SPANS, the Southern pine
+    table the takeoff and presets were built on. Any other value reads Table
+    R507.6 for that species: SP, DF-L, HF or SPF (None, or anything not
+    recognised, reads the most conservative column).
+    Returns '2x12+' if the span or spacing is past the table."""
+    if isinstance(species, str) and species == 'legacy':
+        book = DECK_JOIST_SPANS
+    else:
+        book = span_table_for(DECK_JOIST_SPANS_BY_SPECIES, species)
+    return _min_size(book, ("2x6", "2x8", "2x10", "2x12"), span_ft, spacing_in)
+
+
+def min_floor_joist(span_ft: float, spacing_in: float, species='legacy') -> str:
+    """Smallest floor joist size for span/spacing.
+
+    species='legacy' (the default) reads FLOOR_JOIST_SPANS, the table the
+    takeoff and presets were built on. Any other value reads Table
+    R502.3.1(2) No. 2 for that species (None = most conservative)."""
+    if isinstance(species, str) and species == 'legacy':
+        book = FLOOR_JOIST_SPANS
+    else:
+        book = span_table_for(FLOOR_JOIST_SPANS_BY_SPECIES, species)
+    return _min_size(book, ("2x6", "2x8", "2x10", "2x12"), span_ft, spacing_in)
 
 
 def min_deck_beam(joist_span_ft: float, beam_span_ft: float) -> str:
@@ -208,16 +503,12 @@ def min_deck_beam(joist_span_ft: float, beam_span_ft: float) -> str:
     return "3-2x12+"
 
 
-def min_rafter(span_ft: float, spacing_in: float) -> str:
-    """Return smallest IRC-compliant rafter size for given horizontal span/spacing."""
-    for size in ("2x4", "2x6", "2x8", "2x10", "2x12"):
-        table = RAFTER_SPANS[size]
-        key = _spacing_covered(table, spacing_in)
-        if key is None:
-            return "2x12+"
-        if table[key] >= span_ft:
-            return size
-    return "2x12+"
+def min_rafter(span_ft: float, spacing_in: float, species='SP') -> str:
+    """Smallest IRC R802.4.1(1) rafter size for horizontal span/spacing.
+
+    species is SP, DF-L, HF or SPF; None reads the most conservative column."""
+    book = span_table_for(RAFTER_SPANS_BY_SPECIES, species)
+    return _min_size(book, ("2x4", "2x6", "2x8", "2x10", "2x12"), span_ft, spacing_in)
 
 
 def min_footing_dia(trib_area_ft2: float) -> int:

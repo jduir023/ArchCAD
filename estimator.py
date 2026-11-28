@@ -7104,6 +7104,13 @@ class CodeChecker:
 
         report = CodeReport()
 
+        # One order whatever the scene gave: 'bay 2', 'post 3', 'door 1' name
+        # the same member every run (CQ r8 item 3). Lumber species comes from
+        # ky['lumber_species']; missing reads the most conservative column.
+        from code_checks_irc import canonical_order, species_basis
+        scene_items = canonical_order(scene_items)
+        species, sp_txt = species_basis(ky)
+
         joistfills = [d for d in scene_items if d.get('type') == 'joist_fill']
         posts      = [d for d in scene_items if d.get('type') == 'post']
         walls      = [d for d in scene_items if d.get('type') == 'wall']
@@ -7111,13 +7118,14 @@ class CodeChecker:
         windows    = [d for d in scene_items if d.get('type') == 'window']
         rooms      = [d for d in scene_items if d.get('type') == 'room']
 
-        self._check_joists(report, joistfills, settings)
+        self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)
-        self._check_cantilevers(report, joistfills, settings)
+        self._check_cantilevers(report, joistfills, settings, species, sp_txt)
         self._check_footings(report, joistfills, posts, settings, ky, scene_items)
         self._check_posts(report, joistfills, posts, settings)
-        self._check_beams(report, joistfills, settings)
-        self._check_rafters(report, rooms, walls, settings, ky, scene_items)
+        self._check_beams(report, joistfills, settings, species)
+        self._check_rafters(report, rooms, walls, settings, ky, scene_items,
+                            species, sp_txt)
         self._check_headers(report, walls, doors, windows, settings)
 
         # IRC stairs, egress, guards, anchor bolts, studs, fireblocking,
@@ -7137,8 +7145,13 @@ class CodeChecker:
 
     def _check_joists(self, report: CodeReport,
                       joistfills: list[dict],
-                      settings: EstimatorSettings):
-        """Check each JoistFillItem span against IRC joist span tables."""
+                      settings: EstimatorSettings,
+                      species: str | None = None,
+                      sp_txt: str = ''):
+        """Check each JoistFillItem span against IRC joist span tables.
+
+        Deck joists read Table R507.6 and floor joists Table R502.3.1(2), both
+        by lumber species (None = most conservative species)."""
         for idx, jf in enumerate(joistfills):
             loc = f'bay {idx + 1}'
             span_in, _bay, spacing = MaterialEstimator._joist_span_bay(jf)
@@ -7147,8 +7160,9 @@ class CodeChecker:
 
             deckish = settings.building_type in (
                 'deck', 'porch', 'gazebo', 'pergola', 'lean_to', 'carport')
-            required = (min_deck_joist(span_ft, spacing) if deckish
-                        else min_floor_joist(span_ft, spacing))
+            required = (min_deck_joist(span_ft, spacing, species) if deckish
+                        else min_floor_joist(span_ft, spacing, species))
+            table_name = 'IRC R507.6' if deckish else 'IRC R502.3.1(2)'
             provided = joist_size
 
             def _nom(s):
@@ -7163,6 +7177,8 @@ class CodeChecker:
 
             report.add(
                 'Joist Fill', loc,
+                f'Joist size for {span_ft:.1f} ft span @ {spacing}" o.c. '
+                f'({table_name}, {sp_txt})' if sp_txt else
                 f'Joist size for {span_ft:.1f} ft span @ {spacing}" o.c.',
                 required, provided, sev,
                 auto_fixable=False,  # size upgrade requires user decision
@@ -7203,24 +7219,44 @@ class CodeChecker:
 
     def _check_cantilevers(self, report: CodeReport,
                            joistfills: list[dict],
-                           settings: EstimatorSettings):
-        """Floor cantilevers use IRC R502.3.3. Decks use the R507.6 cap."""
+                           settings: EstimatorSettings,
+                           species: str | None = None,
+                           sp_txt: str = ''):
+        """Floor cantilevers use IRC R502.3.3. Decks use Table R507.6."""
+        from code_tables import max_deck_cantilever_in
         deckish = settings.building_type in (
             'deck', 'porch', 'gazebo', 'pergola', 'lean_to', 'carport')
         for idx, jf in enumerate(joistfills):
             loc = f'bay {idx + 1}'
-            cantilever_in = jf.get('cantilever_in', 0)
+            cantilever_in = jf.get('cantilever_in', 0) or 0
+            try:
+                cantilever_in = float(cantilever_in)
+            except (TypeError, ValueError):
+                cantilever_in = 0.0
             if cantilever_in <= 0:
                 continue
             joist_size = jf.get('joist_size', settings.joist_size)
             if deckish:
-                max_cant_in = float(DECK_JOIST_CANTILEVER.get(joist_size, 12.0))
-                rule = 'IRC R507.6'
+                span_in, _bay, _sp = MaterialEstimator._joist_span_bay(jf)
+                if span_in > cantilever_in + 1e-9:
+                    backspan_ft = (span_in - cantilever_in) / 12.0
+                else:
+                    backspan_ft = span_in / 12.0
+                max_cant_in = max_deck_cantilever_in(
+                    joist_size, backspan_ft, species)
+                note = f', {sp_txt}' if sp_txt else ''
+                rule = (f'IRC R507.6, {backspan_ft:.1f} ft backspan{note}')
+                if max_cant_in is None:
+                    report.add('Cantilever', loc,
+                               f'Max cantilever for {joist_size} ({rule})',
+                               'not permitted (Table R507.6)',
+                               f'{cantilever_in:.2f}"', 'ERROR')
+                    continue
             else:
                 max_cant_in = max_cantilever(joist_size)
                 rule = 'IRC R502.3.3'
 
-            if cantilever_in <= max_cant_in:
+            if cantilever_in <= max_cant_in + 1e-9:
                 report.add('Cantilever', loc,
                            f'Max cantilever for {joist_size} ({rule})',
                            f'{max_cant_in:.2f}"', f'{cantilever_in:.2f}"', 'OK')
@@ -7353,7 +7389,8 @@ class CodeChecker:
 
     def _check_beams(self, report: CodeReport,
                      joistfills: list[dict],
-                     settings: EstimatorSettings):
+                     settings: EstimatorSettings,
+                     species: str | None = None):
         """Check mid-span beam requirements where joist span exceeds single-piece max."""
         for idx, jf in enumerate(joistfills):
             loc = f'bay {idx + 1}'
@@ -7365,7 +7402,12 @@ class CodeChecker:
             from code_tables import _spacing_covered
             deckish = settings.building_type in (
                 'deck', 'porch', 'gazebo', 'pergola', 'lean_to', 'carport')
-            book = DECK_JOIST_SPANS if deckish else FLOOR_JOIST_SPANS
+            from code_tables import (DECK_JOIST_SPANS_BY_SPECIES,
+                                     FLOOR_JOIST_SPANS_BY_SPECIES,
+                                     span_table_for)
+            book = span_table_for(
+                DECK_JOIST_SPANS_BY_SPECIES if deckish
+                else FLOOR_JOIST_SPANS_BY_SPECIES, species)
             sz_table = book.get(joist_size, {})
             if sz_table:
                 key = _spacing_covered(sz_table, spacing)
@@ -7402,8 +7444,12 @@ class CodeChecker:
                        walls: list[dict],
                        settings: EstimatorSettings,
                        ky: dict,
-                       scene_items: list[dict] | None = None):
-        """Rafter size from the real roof runs, and the eave overhang."""
+                       scene_items: list[dict] | None = None,
+                       species: str | None = None,
+                       sp_txt: str = ''):
+        """Rafter size from the real roof runs, and the eave overhang.
+
+        Table R802.4.1(1) by lumber species (None = most conservative)."""
         if not settings.include_roof:
             return   # skip if roof framing not selected
 
@@ -7428,7 +7474,7 @@ class CodeChecker:
             ordered = takeoff_rafter_size(
                 scene_items if scene_items is not None else rooms, settings)
             for loc, run_ft, basis in runs:
-                size_req = min_rafter(run_ft, rafter_spacing)
+                size_req = min_rafter(run_ft, rafter_spacing, species)
                 if not ordered:
                     size_prov = 'not in takeoff'
                     sev = 'ERROR' if size_req == '2x12+' else 'WARN'
@@ -7449,7 +7495,8 @@ class CodeChecker:
                         sev = 'OK'
                 report.add('Rafter', loc,
                            f'Rafter size for {run_ft:.1f} ft run ({basis}) '
-                           f'@ {rafter_spacing}" o.c. (IRC R802.4.1)',
+                           f'@ {rafter_spacing}" o.c. (IRC R802.4.1(1)'
+                           + (f', {sp_txt})' if sp_txt else ')'),
                            size_req, size_prov, sev)
 
         member = 'Truss' if is_truss else 'Rafter'
