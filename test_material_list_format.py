@@ -265,11 +265,13 @@ def test_pole_barn_run_uses_pole_barn_order():
 # threshold (deck/garage/shed post footings 2.04 cu yd now ready-mix).
 # Pole barn, pergola, carport, gazebo, porch and kyle2 footer_block / slab
 # unchanged.
+# Round 6 (denncad-qb-r6): house deck framed from the deck room (11x16),
+# not the joist fill; one stock piece for a short deck run. Wren only.
 PINNED_DIGESTS = {
-    'wren_acad': '251f2dd571efa8ad19579624fd75ed1938e49fce98929eb5b6bd1f316102def2',  # 291 lines, r5
-    'wren_fixture': '92b2f817e364eb4856c95b2925ec7d18e541761f1693a8e7dab5bb2f11312305',  # 233 lines, r5
-    'wren_entered': '03832cc7ac8e4223cdc1edfa380aaddeedee4be75572b45a461a07e6f7e73862',  # 227 lines, r5
-    'wren_entered_story': '03832cc7ac8e4223cdc1edfa380aaddeedee4be75572b45a461a07e6f7e73862',  # 227 lines, r5
+    'wren_acad': '65c6ea94e190749af2846358eea2b82b06b2c5d6f021feaf48ce7b4741f5ec30',  # 291 lines, r6
+    'wren_fixture': '5b6199f441b491970f82d018238c08f68840411eefc3d3f15e397fc64b5afd09',  # 233 lines, r6
+    'wren_entered': 'fb9784c119860f7e6e727b8145369e075084e62b692a88f067d4b5f31740d0aa',  # 225 lines, r6
+    'wren_entered_story': 'fb9784c119860f7e6e727b8145369e075084e62b692a88f067d4b5f31740d0aa',  # 225 lines, r6
     'kyle2_concrete_wall': '674bf328f52e208e8893ed17defed5088f5a871cee2b17651ba69d0f19dff6be',  # 97 lines, r5
     'kyle2_footer_block': '362cc420fedee73155cf4e220c687c40b9ebc73f18f8f310d1201e75be7274f6',  # 94 lines, r4
     'kyle2_slab': 'b8b036a9bb098328eb5f028237a60a02a203e23ae957c7236f1db7e337cc1df3',  # 73 lines, r4

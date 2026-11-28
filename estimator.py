@@ -778,6 +778,7 @@ def _house_words(fmt: str, sec: str) -> str:
         body = rx.sub(rpl, body)
     body = re.sub(r'\s*\([^)]*\)', '', body)          # estimator notes
     body = body.replace(' — ', ' ').replace('—', ' ').replace('×', 'x')
+    body = body.replace('–', '-')          # drawn symbols: 'stair - straight'
     body = re.sub(r'(?i)\bsimpson\s+', '', body)
     um = re.match(r'^\{q\} ([a-z]+) $', lead)
     if um and um.group(1) not in ('cu', 'sq', 'lf', 'gal', 'sqft', 'allowance'):
@@ -1255,6 +1256,17 @@ def describe_estimate(width_ft: float, length_ft: float, kind: str,
             index[base] = len(groups)
             groups.append([base, 0])
         groups[index[base]][1] += 1
+    # Fixed order, never the drawing's (CQ r6): rooms inside first, then
+    # porches and decks; ties by name.
+    _ROOM_ORDER = ('bedroom', 'bath', 'kitchen', 'living', 'dining', 'family',
+                   'office', 'den', 'laundry', 'utility', 'mud', 'closet',
+                   'hall', 'foyer', 'loft', 'bonus', 'sunroom', 'porch',
+                   'deck', 'patio')
+
+    def _rank(base):
+        return next((i for i, w in enumerate(_ROOM_ORDER) if w in base),
+                    len(_ROOM_ORDER) - 3.5)
+    groups.sort(key=lambda g: (_rank(g[0]), g[0]))
     room_bits = []
     for base, n in groups:
         if n == 1:
@@ -2892,6 +2904,18 @@ class MaterialEstimator:
             if sec.get('kind'):
                 d['_kind'] = sec.get('kind')
             rows.append(d)
+        # One plan whatever order the rows were entered in (CQ r6): heated
+        # rows first (largest first), then the other enclosed rows (garage),
+        # then the open ones (porch before deck); ties by name and size.
+        # The stacking below and the upstairs guess both walk this order.
+        def _canon(d):
+            k = self._room_kind(d, classify)
+            lab = str(d.get('label', '') or '').lower()
+            open_rank = (0 if 'porch' in lab else 1) if k == 'open' else 0
+            return ({'conditioned': 0, 'open': 2}.get(k, 1), open_rank,
+                    -d['w'] * d['h'], lab, d['w'], d['h'],
+                    str(d.get('_story', '')), str(d.get('_kind', '')))
+        rows.sort(key=_canon)
         # No story on any row of a multi-story house: a row named like a room
         # (bedroom, bath, loft...) that fits on the largest heated row is a
         # room upstairs, not more footprint.
@@ -3411,13 +3435,9 @@ class MaterialEstimator:
         first = True
         # A house floor carries a girder; a deck or porch a cantilever beam.
         beam_name = 'girder' if house_floor else 'cantilever beam'
-        run_ft = bay_in / 12.0
-        pieces = ' + '.join(f"{st}'" for st, c in sorted(
-            sched.fill_run(run_ft).items(), reverse=True) for _ in range(c))
-        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize(),
-                'section_note': f'{prefix}girder: {n_beams} × {plies}-ply {member}, '
-                                f'{run_ft:.0f} ft run, each ply {pieces}, '
-                                f'splices over posts'}
+        # The girder's size and bays are in its report notes; the list
+        # carries a plain 'Girder' sub-header only (CQ r6).
+        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize()}
                if house_floor else {})
         for stock_len, count in sorted(counts.items()):
             report.add(cat_l, f'{prefix}{plies}-ply {member} {beam_name} × {stock_len}\'',
@@ -3835,9 +3855,18 @@ class MaterialEstimator:
         from code_tables import (min_deck_joist, min_deck_beam,
                                  DECK_JOIST_SPANS, deck_footing_dia_in)
         cat = self.CAT_DECKS
+
+        def _run(ft):
+            # A run that one stock length covers is one piece (an 11 ft
+            # ledger is one 12', not 10' + 8').
+            if ft <= max(sched._stock):
+                return {sched.round_up(ft): 1}
+            return sched.fill_run(ft)
         label = str(room.get('label') or 'Deck').strip()
         pre = f'{label}: '
-        geo = fills[0] if fills else room
+        # Framing and boards both from the deck room as drawn (CQ r6); the
+        # joist fill only gives the joist spacing.
+        geo = room
         x0, y0, x1, y1 = self._box(geo)
         rx0, ry0, rx1, ry1 = self._box(room)
         W, H = x1 - x0, y1 - y0
@@ -3875,7 +3904,7 @@ class MaterialEstimator:
 
         if framing:
             if ledger_axis:
-                for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+                for stock, cnt in sorted(_run(L_ft).items()):
                     report.add(cat, f'{pre}PT {joist} ledger × {stock}\'', cnt, 'pcs',
                                'Bolted to the house rim (IRC R507.9)')
                 report.add(cat, f'{pre}1/2" × 4" ledger lag screw', math.ceil(L_ft * 12 / 15) + 1,
@@ -3887,7 +3916,7 @@ class MaterialEstimator:
                        math.ceil(n_joists * (1 + waste / 100)), 'pcs',
                        f'{n_joists} joists @ {sp:.0f}" o.c. spanning {span_ft:.1f} ft '
                        f'(IRC R507.6, max {DECK_JOIST_SPANS.get(joist, {}).get(int(sp), 0)} ft)')
-            for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+            for stock, cnt in sorted(_run(L_ft).items()):
                 report.add(cat, f'{pre}PT {joist} rim joist × {stock}\'', cnt, 'pcs',
                            'Outer rim')
             # Beam on posts: the widest post spacing the beam table allows.
@@ -3898,7 +3927,7 @@ class MaterialEstimator:
                     spec, post_sp = trial, float(try_sp)
                     break
             plies, member = self._split_beam(spec)
-            for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+            for stock, cnt in sorted(_run(L_ft).items()):
                 report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
                            cnt * plies * beams, 'pcs',
                            f'{spec} dropped beam, posts ≤ {post_sp:.0f} ft (IRC R507.5)')
@@ -3944,7 +3973,7 @@ class MaterialEstimator:
                            f'{guard_lf:.0f} lf of 36" guard, posts ≤ 6 ft (IRC R312.1)')
                 rails: dict[int, int] = {}
                 for sd in sides:
-                    for stock, cnt in sched.fill_run(sd).items():
+                    for stock, cnt in _run(sd).items():
                         rails[stock] = rails.get(stock, 0) + cnt
                 for stock, cnt in sorted(rails.items()):
                     report.add(cat, f'{pre}PT 2x4 guard rail × {stock}\'', cnt * 2, 'pcs',
@@ -4554,15 +4583,17 @@ class MaterialEstimator:
     def _add_concrete(self, report: MaterialReport, ready_desc: str,
                       cuft: float, settings: EstimatorSettings, note: str,
                       bag_desc: str = '80 lb concrete bags',
-                      small_default: bool = False, category: str | None = None):
+                      small_default: bool = False, category: str | None = None,
+                      **list_overrides):
         """One concrete line: ready-mix cu yd or 80 lb bags, per the setting."""
         cat = category or self.CAT_CONC
         cuyd = cuft / 27.0
         if self._use_ready_mix(settings, cuyd, small_default):
-            report.add(cat, ready_desc, round(cuyd, 2), 'cu yd', note)
+            report.add(cat, ready_desc, round(cuyd, 2), 'cu yd', note, **list_overrides)
         else:
             report.add(cat, bag_desc, math.ceil(cuft / 0.60), 'bags',
-                       f'{note}  ({cuyd:.2f} cu yd, 0.60 cu ft per bag)')
+                       f'{note}  ({cuyd:.2f} cu yd, 0.60 cu ft per bag)',
+                       **list_overrides)
 
     def _calc_concrete(self, report: MaterialReport,
                        post_count: int,
@@ -4588,12 +4619,13 @@ class MaterialEstimator:
             self._add_concrete(report, 'Post footing concrete (ready-mix)',
                                total_cuft, settings,
                                f'{total_cuft:.1f} cu ft total  ({post_count} footings)',
-                               small_default=True)
+                               small_default=True, section='Footings')
 
             rebar_len_ft = (depth_ft + 1) * 2 * post_count
             report.add(self.CAT_CONC, '#4 rebar (10 ft lengths)',
                        math.ceil(rebar_len_ft / 10), 'each',
-                       f'{rebar_len_ft:.0f} lf total, 2 per footing')
+                       f'{rebar_len_ft:.0f} lf total, 2 per footing',
+                       section='Footings')
 
             base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
             report.add(self.CAT_CONC, f'{base_model} post base', post_count, 'each')
@@ -5853,7 +5885,8 @@ class MaterialEstimator:
             2 * (self._ft(r['w']) + self._ft(r['h'])) for r in rooms
         )
         door_openings_lf = sum(d.get('width', 36) / 12 for d in doors)
-        door_openings_lf += sum(_cased_wh(c)[0] / 12 for c in cased)
+        # A cased opening breaks the baseboard on both faces (CQ r6).
+        door_openings_lf += sum(2 * _cased_wh(c)[0] / 12 for c in cased)
         base_lf = max(0, total_perim_lf - door_openings_lf)
 
         report.add(self.CAT_TRIM, 'Baseboard (3.5", 16 ft length)',
