@@ -5598,6 +5598,28 @@ class MaterialEstimator:
                    * self._wall_height_in(w, settings) / 12.0
                    for w in walls)
 
+
+    def _stud_stock_for_height(self, height_ft, sched, n_plates: int) -> int:
+        """Next purchasable stock length for a stud cut from this wall height."""
+        return sched.round_up(float(height_ft) - (n_plates * 1.5 / 12.0))
+
+    def _wall_stud_stock(self, w: dict, settings, sched, n_plates: int) -> int:
+        """Stock length for one wall: its own height_in, else the ceiling."""
+        return self._stud_stock_for_height(
+            self._wall_height_in(w, settings) / 12.0, sched, n_plates)
+
+    @staticmethod
+    def _stud_count_note(field, corner_studs, int_corner_studs, tee_studs,
+                         end_studs, kings, jacks, waste) -> str:
+        return (
+            f'{field} field + {corner_studs} at exterior corners '
+            f'(3 studs each) + '
+            + (f'{int_corner_studs} at interior corners (3 studs each) + '
+               if int_corner_studs else '')
+            + f'{tee_studs} at wall-T (3 studs each) + '
+            f'{end_studs} at ends (1 stud each) + {kings} king + {jacks} jack '
+            f'(+{waste:.0f}% waste)')
+
     def _copy_wall_keys(self, dest: list[dict], src: list[dict],
                         keys: tuple) -> None:
         """Copy set keys from a src wall onto a dest wall it lies on."""
@@ -6375,10 +6397,27 @@ class MaterialEstimator:
                            count, 'pcs',
                            f'{total_lf:.0f} lf run (+{waste:.0f}% waste)')
 
-        # Stud cut: ceiling height minus bottom plate + top plate(s)
+        # Stud cut: each wall's own height_in, else the building ceiling,
+        # minus bottom plate + top plate(s). The next stock length in
+        # sched (default 8, 10, 12, 16) is ordered; mixed heights are
+        # separate lines. No height_in (or height at the ceiling) keeps
+        # the same single line as before.
         n_plates = 1 + max(1, pc)
-        stud_cut_ft = ht_ft - (n_plates * 1.5 / 12)
-        stud_stock  = sched.round_up(stud_cut_ft)
+        ceiling_stock = self._stud_stock_for_height(ht_ft, sched, n_plates)
+
+        def _stock_of(w):
+            return self._wall_stud_stock(w, settings, sched, n_plates)
+
+        def _empty_grp():
+            return dict(field=0, corner_studs=0, int_corner_studs=0,
+                        tee_studs=0, end_studs=0, kings=0, jacks=0)
+
+        stud_groups: dict = {}
+
+        def _grp(stock):
+            if stock not in stud_groups:
+                stud_groups[stock] = _empty_grp()
+            return stud_groups[stock]
 
         # Ends are the corner, wall-T, or splice package. Field studs are
         # the ones between those ends. An opening removes the studs it
@@ -6405,6 +6444,31 @@ class MaterialEstimator:
             for msg in j['warnings']:
                 if msg not in report.warnings:
                     report.warnings.append(msg)
+            sizes = _ctx['sizes'] if _ctx is not None else None
+            for w in j['unique']:
+                if sizes is not None and sizes.get(id(w), sz) != sz:
+                    continue
+                _grp(_stock_of(w))['field'] += (
+                    max(0, math.ceil(self._wall_len_ft(w) * 12.0 / ss) - 1) * c)
+            for kind, n, arms in j['detail']:
+                if sizes is not None:
+                    owner = max((sizes.get(id(a), '2x4') for a in arms),
+                                key=lambda s: self._STUD_DEPTH_IN.get(s, 3.5))
+                    if owner != sz:
+                        continue
+                    arms = [a for a in arms if sizes.get(id(a), sz) == sz] or arms
+                st = max(_stock_of(a) for a in arms)
+                g = _grp(st)
+                if kind == 'ext':
+                    g['corner_studs'] += n * self._STUDS_CORNER * c
+                elif kind == 'int':
+                    g['int_corner_studs'] += n * self._STUDS_CORNER * c
+                elif kind == 'tee':
+                    g['tee_studs'] += n * self._STUDS_TEE * c
+                elif kind == 'end':
+                    g['end_studs'] += n * self._STUDS_END * c
+                elif kind == 'splice':
+                    g['end_studs'] += n * self._STUDS_SPLICE * c
         # Openings in a non-bearing partition: one king and one jack each
         # side to hang the door, a flat 2x head, no R602.7 header
         # (CQ r7, GC audit item 12).
@@ -6424,6 +6488,20 @@ class MaterialEstimator:
         # max(the R602.7(1) NJ, that same row) (qb-r12), and the table NJ
         # applies only to exterior bearing openings (qb-r13). A cased
         # opening takes the same 1 in rough-opening allowance (qb-r12).
+
+        def _opening_stock(opening):
+            host = self._opening_host(opening, walls_all)
+            if host is not None:
+                return _stock_of(host)
+            return ceiling_stock
+
+        def _take_field(opening, ow):
+            nonlocal field
+            red = max(0, math.floor(ow / ss) - 1)
+            field = max(0, field - red)
+            g = _grp(_opening_stock(opening))
+            g['field'] = max(0, g['field'] - red)
+
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
@@ -6435,7 +6513,10 @@ class MaterialEstimator:
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
-            field = max(0, field - max(0, math.floor(ow / ss) - 1))
+            _take_field(d, ow)
+            g = _grp(_opening_stock(d))
+            g['kings'] += king
+            g['jacks'] += jack
             cripples += math.ceil(ow / ss)
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
@@ -6445,7 +6526,10 @@ class MaterialEstimator:
             king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
-            field = max(0, field - max(0, math.floor(ow / ss) - 1))
+            _take_field(wn, ow)
+            g = _grp(_opening_stock(wn))
+            g['kings'] += king
+            g['jacks'] += jack
             cripples += math.ceil(ow / ss) * 2
         for co in cased:
             # Framed like a door: the same king / jack rule, cripples over
@@ -6460,21 +6544,44 @@ class MaterialEstimator:
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
-            field = max(0, field - max(0, math.floor(ow / ss) - 1))
+            _take_field(co, ow)
+            g = _grp(_opening_stock(co))
+            g['kings'] += king
+            g['jacks'] += jack
             cripples += math.ceil(ow / ss)
 
         total_studs = (field + corner_studs + int_corner_studs + tee_studs
                        + end_studs + kings + jacks)
-        adj_studs = int(math.ceil(total_studs * (1 + waste / 100)))
-        report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
-                   adj_studs, 'pcs',
-                   f'{field} field + {corner_studs} at exterior corners '
-                   f'(3 studs each) + '
-                   + (f'{int_corner_studs} at interior corners (3 studs each) + '
-                      if int_corner_studs else '')
-                   + f'{tee_studs} at wall-T (3 studs each) + '
-                   f'{end_studs} at ends (1 stud each) + {kings} king + {jacks} jack '
-                   f'(+{waste:.0f}% waste)')
+        live_groups = {st: g for st, g in stud_groups.items()
+                       if (g['field'] + g['corner_studs'] + g['int_corner_studs']
+                           + g['tee_studs'] + g['end_studs'] + g['kings']
+                           + g['jacks']) > 0}
+        if len(live_groups) <= 1:
+            stud_stock = (next(iter(live_groups)) if live_groups
+                          else ceiling_stock)
+            adj_studs = int(math.ceil(total_studs * (1 + waste / 100)))
+            if total_studs or adj_studs:
+                report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
+                           adj_studs, 'pcs',
+                           self._stud_count_note(
+                               field, corner_studs, int_corner_studs, tee_studs,
+                               end_studs, kings, jacks, waste))
+        else:
+            adj_studs = 0
+            for stud_stock in sorted(live_groups):
+                g = live_groups[stud_stock]
+                tot = (g['field'] + g['corner_studs'] + g['int_corner_studs']
+                       + g['tee_studs'] + g['end_studs'] + g['kings']
+                       + g['jacks'])
+                adj = int(math.ceil(tot * (1 + waste / 100)))
+                adj_studs += adj
+                report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
+                           adj, 'pcs',
+                           self._stud_count_note(
+                               g['field'], g['corner_studs'],
+                               g['int_corner_studs'], g['tee_studs'],
+                               g['end_studs'], g['kings'], g['jacks'], waste))
+
         if cripples:
             report.add(self.CAT_WALL, f'{sz} cripple',
                        cripples, 'pcs',
@@ -7610,11 +7717,18 @@ class MaterialEstimator:
             # walls, both on a partition and on the house-to-garage wall
             # (1/2" gypsum on the garage side, IRC R302.6).
             faces_of = {'ext': 1, 'ext_unc': 0, 'sep': 2, 'int': 2}
-            wall_area = sum(self._wall_len_ft(w) * faces_of.get(w.get('_wkind'), 2)
-                            for w in walls) * ht
+            wall_area = sum(
+                self._wall_len_ft(w) * faces_of.get(w.get('_wkind'), 2)
+                * self._wall_height_in(w, settings) / 12.0
+                for w in walls)
         else:
             # One face on the shell, both faces on a partition.
-            wall_area = (ext_lf + 2.0 * int_lf) * ht
+            ext_ids = {id(w) for w in ext}
+            wall_area = sum(
+                self._wall_len_ft(w)
+                * (1.0 if id(w) in ext_ids else 2.0)
+                * self._wall_height_in(w, settings) / 12.0
+                for w in walls)
         # Subtract openings so this trade does not double-count empty air.
         # A partition opening cuts two faces. An exterior opening cuts one.
         for opening in list(doors) + list(windows) + list(cased):
@@ -7674,12 +7788,37 @@ class MaterialEstimator:
             j = self._wall_junctions(by_story[key], settings.stud_spacing)
             bead_corners += (2 * j['ends'] + j['int_corners']) * j['copies']
         if bead_corners:
-            per = math.ceil(ht / 8 - 1e-9)
-            corner_bead = math.ceil(bead_corners * per * (1 + waste / 100) - 1e-9)
+            # Each corner uses the height of the walls that meet there
+            # (height_in, else the ceiling). 8 ft stock, stacked.
+            raw_bead = 0.0
+            bead_hts = []
+            for key in sorted(by_story):
+                j = self._wall_junctions(by_story[key], settings.stud_spacing)
+                c = j['copies']
+                for kind, n, arms in j['detail']:
+                    if kind == 'end':
+                        # Both faces of a free wall end take bead (same as
+                        # the bead_corners ×2 rule).
+                        h = self._wall_height_in(arms[0], settings) / 12.0
+                        raw_bead += 2 * n * c * math.ceil(h / 8 - 1e-9)
+                    elif kind == 'int':
+                        h = max(self._wall_height_in(a, settings) / 12.0
+                                for a in arms)
+                        raw_bead += n * c * math.ceil(h / 8 - 1e-9)
+                    else:
+                        continue
+                    bead_hts.append(h)
+            if not bead_hts:
+                raw_bead = bead_corners * math.ceil(ht / 8 - 1e-9)
+                bead_hts = [ht]
+            corner_bead = math.ceil(raw_bead * (1 + waste / 100) - 1e-9)
+            uniq = {round(h, 6) for h in bead_hts}
+            ht_txt = (f'{next(iter(uniq)):.0f} ft' if len(uniq) == 1
+                      else 'per wall height')
             report.add(self.CAT_DW, 'Metal corner bead (8 ft)',
                        corner_bead, 'each',
                        f'{bead_corners} outside drywall corners (free wall ends '
-                       f'x2 + interior corners) × {ht:.0f} ft + {waste:.0f}% waste')
+                       f'x2 + interior corners) × {ht_txt} + {waste:.0f}% waste')
 
         # Drywall screws: 1 lb per 500 sqft (1-5/8" coarse)
         dw_screws_lbs = math.ceil(total_area / 500)
@@ -7710,7 +7849,9 @@ class MaterialEstimator:
             ext_walls = [w for w in walls if w.get('_wkind') in self._ENVELOPE_KINDS]
         else:
             ext_walls = self._exterior_walls(walls)
-        wall_area    = sum(self._wall_len_ft(w) for w in ext_walls) * ht
+        wall_area    = sum(self._wall_len_ft(w)
+                           * self._wall_height_in(w, settings) / 12.0
+                           for w in ext_walls)
         waste        = settings.waste_pct
 
         if ceiling_area <= 0 and wall_area <= 0:
@@ -7980,7 +8121,15 @@ class MaterialEstimator:
             report.add(self.CAT_EXT, 'Vinyl starter strip (12 ft length)',
                        self._waste_pcs(total_lf / 12, waste), 'each',
                        f'{total_lf:.0f} lf wall base + {waste:.0f}% waste')
-            per = math.ceil(ht / 10 - 1e-9)
+            # Vinyl posts are 10 ft stock, stacked: ceil(height / 10).
+            # Each wall's own height_in, else the building ceiling. When
+            # heights mix, the tallest wall on the shell is used (no
+            # per-corner geometry on the shell path).
+            post_ht = ht
+            if area_walls:
+                post_ht = max(self._wall_height_in(w, settings) / 12.0
+                              for w in area_walls)
+            per = math.ceil(post_ht / 10 - 1e-9)
             if out_corners:
                 net = out_corners * per
                 qty = self._waste_pcs(net, waste)

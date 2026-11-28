@@ -465,6 +465,32 @@ def test_height_in_survives_walls_rebuilt_from_rooms():
     assert sq(tall, 'housewrap') - sq(base, 'housewrap') == 64
 
 
+
+
+def test_nine_ft_wall_gets_a_nine_ft_class_stud_and_scales_drywall_and_insulation():
+    # 9 ft walls: stud cut is 8.625 ft, next stock is 10 ft. Drywall and
+    # insulation scale with height. Ceiling drywall stays on the floor area.
+    base = run()
+    tall = run(walls=rect(s=dict(height_in=108), e=dict(height_in=108),
+                          n=dict(height_in=108), w=dict(height_in=108)))
+    assert qty(base, 'stud × 8') > 0 and qty(base, 'stud × 10') == 0
+    assert qty(tall, 'stud × 8') == 0
+    assert qty(tall, 'stud × 10') == qty(base, 'stud × 8')
+    def sq(rep, *subs):
+        import re
+        return int(re.search(r'(\d+) sqft', named(rep, *subs)[0].notes).group(1))
+    # 32+24+32+24 = 112 lf of exterior wall, one face: +1 ft = +112 sqft.
+    assert sq(tall, 'drywall walls') - sq(base, 'drywall walls') == 112
+    assert named(tall, 'drywall ceiling')[0].qty == named(base, 'drywall ceiling')[0].qty
+    assert sq(tall, 'Batt insulation') - sq(base, 'Batt insulation') == 112
+
+
+def test_mixed_wall_heights_group_studs_by_stock_length():
+    mixed = run(walls=rect(e=dict(height_in=108)))
+    assert named(mixed, 'stud × 8') and named(mixed, 'stud × 10')
+    assert qty(mixed, 'stud × 8') + qty(mixed, 'stud × 10') >= qty(run(), 'stud × 8')
+
+
 def test_thickness_on_a_wall_outside_the_outline_is_warned_not_framed():
     # When rooms rebuild the outline, a wall outside it is not framed (that
     # is the existing path, and framing it would change old drawings that
