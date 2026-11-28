@@ -1588,7 +1588,7 @@ def s17_multi_section_synthesis():
     multi = EstimatorSettings(
         building_sections=[
             {'label': 'Main',   'width_ft': 24.0, 'length_ft': 32.0},
-            {'label': 'Garage', 'width_ft': 20.0, 'length_ft': 22.0},
+            {'label': 'Addition', 'width_ft': 20.0, 'length_ft': 22.0},
         ],
         include_flooring=True, include_drywall=True,
     )
@@ -3543,7 +3543,7 @@ def s23_rulers_paint():
 
 
 def s23_concrete_slab_formula():
-    """20×30 ft, 4 in slab, #4 at 18 in, anchors at 6 ft with corners once."""
+    """20×30 ft, 4 in slab, #4 at 18 in, anchors per sill plate (ends 12 in, 6 ft o.c.)."""
     report = MaterialReport()
     room = [{'x': 0, 'y': 0, 'w': 240, 'h': 360}]
     settings = EstimatorSettings(foundation_type='slab', footing_depth_in=24)
@@ -3553,8 +3553,8 @@ def s23_concrete_slab_formula():
     rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()][0]
     assert int(rebar.qty) == 85, rebar.qty
     bolts = [ln for ln in report.lines if 'anchor bolt' in ln.description.lower()][0]
-    # 20 ft wall: 5 bolts. 30 ft wall: 6. Shared corners once → 18.
-    assert int(bolts.qty) == 18, bolts.qty
+    # Per plate, max(2, ceil((L-2)/6)+1): 20 ft plate 4, 30 ft plate 6 → 20.
+    assert int(bolts.qty) == 20, bolts.qty
 
 
 def s23_plumbing_bath_allowance():
