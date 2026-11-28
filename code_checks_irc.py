@@ -498,14 +498,20 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
     return out
 
 
-def _surface_height_in(surf: dict, settings) -> tuple[float, str]:
-    """(height above grade, basis) for a deck surface."""
+def _surface_height_in(surf: dict, settings) -> tuple[float, str, bool]:
+    """(height above grade, basis, assumed) for a deck surface.
+
+    Height is known when posts are drawn at the surface, or the project is a
+    deck/porch and uses the entered post + beam + joist + board height.
+    Otherwise the first-floor level is assumed, not entered or drawn.
+    """
     above = max(0, surf['story'] - 1) * story_rise_in(settings)
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
     if surf['posts'] or deckish:
-        return deck_height_in(settings) + above, 'post + beam + joist + board'
+        return (deck_height_in(settings) + above,
+                'post + beam + joist + board', False)
     return (first_floor_above_grade_in(settings) + above,
-            'assumed at the first-floor level')
+            'assumed at the first-floor level', True)
 
 
 def check_guards(report, items: list[dict], settings) -> None:
@@ -518,9 +524,10 @@ def check_guards(report, items: list[dict], settings) -> None:
 
     for surf in decks:
         loc = surf['label']
-        height, basis = _surface_height_in(surf, settings)
+        height, basis, assumed = _surface_height_in(surf, settings)
         ht = _fmt_in(height)
         deck = f'(deck {ht} above grade)'
+        assumed_req = f'height assumed {ht} - enter porch height'
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
                        f'Walking surface {ht} above grade ({basis})',
@@ -558,13 +565,24 @@ def check_guards(report, items: list[dict], settings) -> None:
                        'guardrail symbol drawn; height and openings not modeled',
                        'WARN')
         else:
-            # No guard at all on a walking surface more than 30" up (R312.1.1).
-            report.add('Guard R312.1.1', loc,
-                       f'Walking surface {ht} above grade ({basis}) needs a '
-                       'guard on open sides (R312.1.2 height)',
-                       req,
-                       'none drawn',
-                       'ERROR')
+            # No guard on a walking surface more than 30" up (R312.1.1).
+            # An assumed height (not entered or drawn) is a WARN: enter the
+            # porch height. ERROR only when the height is known.
+            if assumed:
+                report.add('Guard R312.1.1', loc,
+                           f'Walking surface {ht} above grade ({basis}) needs a '
+                           'guard on open sides (R312.1.2 height); height is '
+                           'assumed, not entered or drawn',
+                           assumed_req,
+                           'none drawn',
+                           'WARN')
+            else:
+                report.add('Guard R312.1.1', loc,
+                           f'Walking surface {ht} above grade ({basis}) needs a '
+                           'guard on open sides (R312.1.2 height)',
+                           req,
+                           'none drawn',
+                           'ERROR')
 
 
 # ── R310 Emergency escape openings ───────────────────────────────────────────
