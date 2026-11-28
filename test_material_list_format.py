@@ -278,10 +278,10 @@ def test_pole_barn_run_uses_pole_barn_order():
 # and ridge cap; pole barn posts round up, bands, knee braces, post holes,
 # gable cut sheets + 4 extra. Pergola, carport and gazebo unchanged.
 PINNED_DIGESTS = {
-    'wren_acad': '184c83a6f18fdb0345ae4715fcb26734d9ff36358f60c59a2a7c34dac39653c3',  # 292 lines, r8 item 13 header RO length (notes)
-    'wren_fixture': 'fdb43e82ae0897e246266f6909df2b084f4632e51957b104a55338b728948e0a',  # 234 lines, r8 item 13 header RO length (notes)
-    'wren_entered': '3285a41b2721f41e7425b7336c064a5cf5f9aaa2e108dd54a731ba304f7ecb79',  # 229 lines, r8 item 13 header RO length (notes)
-    'wren_entered_story': '3285a41b2721f41e7425b7336c064a5cf5f9aaa2e108dd54a731ba304f7ecb79',  # 229 lines, r8 item 13 header RO length (notes)
+    'wren_acad': '57a42b366cebfcedec0be8a9a43289ea617295094bfc4548975e20452064116f',  # 292 lines, r8 item 16 casing per face
+    'wren_fixture': '9db30ec34bdf2fbf10d87c522566274398b4e7e02ab98c58bb2edca54ee3ec7a',  # 234 lines, r8 item 16 casing per face
+    'wren_entered': '9b39745e5cfffa4d17e4c9ed460aa4ddd817e6fcefd797616212590c7cfe6672',  # 229 lines, r8 item 16 casing per face
+    'wren_entered_story': '9b39745e5cfffa4d17e4c9ed460aa4ddd817e6fcefd797616212590c7cfe6672',  # 229 lines, r8 item 16 casing per face
     'kyle2_concrete_wall': '8edf63c983bac0d9ea8627fff44ebfa03365c7758c6050cc13d767e752396972',  # 101 lines, r8 item 13 header RO length (notes)
     'kyle2_footer_block': '2f9d16a4972b8404cd2df95a22beafcc0e3a7de94d0cf05bf252dbd39c01aade',  # 98 lines, r8 item 13 header RO length (notes)
     'kyle2_slab': 'd6dd8a682462d067edfe8c5850f0260c82f72bfdb4b6a0d94b3131061d16c37f',  # 73 lines, r8 item 13 header RO length (notes)

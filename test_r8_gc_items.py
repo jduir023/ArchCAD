@@ -181,3 +181,21 @@ def test_hip_ridge_cap_counts_the_hips_and_one_eave_length():
     # A gable is unchanged: ridge only.
     s.truss_type = 'common'
     assert M._hip_roof_edges([dict(type='room', x=0, y=0, w=288, h=432)], s) is None
+
+
+# -- item 16: door casing per face ---------------------------------------------
+
+def test_door_casing_interior_two_faces_exterior_inside_face():
+    import test_material_list_format as F
+    cas = _lines(F.wren_report(), 'door casing')[0]
+    # GC: about 18 pieces (was 11 from 10 x 17 lf).
+    assert int(cas.qty) == 18, cas
+    assert cas.notes.startswith('259 lf: 4 interior doors both faces + 6 exterior '
+                                'doors inside face'), cas.notes
+    # One exterior 36x80 door: (2 x 82 + 41) / 12 = 17.1 lf, one face.
+    one = _house(RECT, waste_pct=0)
+    assert _lines(one, 'door casing')[0].notes.startswith('17 lf: 0 interior doors')
+    # The same door on a partition: both faces, 34.2 lf.
+    part = _house(RECT + [W(192, 0, 192, 288)], waste_pct=0,
+                  extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
+    assert _lines(part, 'door casing')[0].notes.startswith('51 lf: 1 interior doors both')

@@ -2489,8 +2489,11 @@ class MaterialEstimator:
             self._calc_roofing(report, foot_rooms, settings,
                                roofs=[d for d in scene_items if d.get('type') == 'roof'])
         if want_trim:
-            self._calc_interior_trim(report, finish_rooms, doors_m, windows_m, settings,
-                                     cased=cased_m)
+            self._calc_interior_trim(
+                report, finish_rooms, doors_m, windows_m, settings, cased=cased_m,
+                walls=walls_m,
+                garage=any(self._room_kind(r, True) == 'garage'
+                           for r in model.get('ground_enc') or []))
         if want_plumb:
             self._calc_plumbing_stub(report, finish_rooms, settings,
                                      fixtures=fixtures)
@@ -2746,15 +2749,7 @@ class MaterialEstimator:
 
         # Exterior locksets: doors on an outside wall (or the garage wall).
         if dwin and doors:
-            kinds = ('ext', 'ext_unc', 'sep')
-            ext_walls = [w for w in walls if w.get('_wkind') in kinds] \
-                if any('_wkind' in w for w in walls) else self._exterior_walls(walls)
-            placed = any(float(d.get('x', 0) or 0) or float(d.get('y', 0) or 0) for d in doors)
-            if placed and ext_walls:
-                n_ext = sum(1 for d in doors if self._opening_is_exterior(d, ext_walls))
-            else:
-                n_ext = min(len(doors), 2 + (1 if garages else 0))
-            n_ext = max(1, min(n_ext, len(doors)))
+            n_ext = sum(self._exterior_door_flags(doors, walls, bool(garages)))
             add('Exterior entry lockset + deadbolt', n_ext, 'each',
                 f'{n_ext} exterior doors (IRC R311.2 egress door included)')
             for ln in report.lines:
@@ -2763,6 +2758,27 @@ class MaterialEstimator:
                     ln.notes = 'Interior doors (passage / privacy)'
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _exterior_door_flags(self, doors: list[dict], walls: list[dict],
+                             garage: bool = False) -> list[bool]:
+        """One flag per door: True when it is an exterior door (on an
+        outside wall or the house-to-garage wall). Doors never placed on the
+        plan: the first 2 (3 with a garage) are exterior. At least one door
+        is always exterior. The lockset, threshold and casing rule."""
+        if not doors:
+            return []
+        kinds = ('ext', 'ext_unc', 'sep')
+        ext_walls = [w for w in walls if w.get('_wkind') in kinds] \
+            if any('_wkind' in w for w in walls) else self._exterior_walls(walls)
+        placed = any(float(d.get('x', 0) or 0) or float(d.get('y', 0) or 0) for d in doors)
+        if placed and ext_walls:
+            flags = [self._opening_is_exterior(d, ext_walls) for d in doors]
+        else:
+            n = min(len(doors), 2 + (1 if garage else 0))
+            flags = [i < n for i in range(len(doors))]
+        if not any(flags):
+            flags[0] = True
+        return flags
 
     @staticmethod
     def _waste(qty: float, pct: float) -> float:
@@ -6616,7 +6632,10 @@ class MaterialEstimator:
                             doors: list[dict],
                             windows: list[dict],
                             settings: EstimatorSettings,
-                            cased: list[dict] | tuple = ()):
+                            cased: list[dict] | tuple = (),
+                            walls: list[dict] | tuple = (),
+                            garage: bool = False):
+        ext_flags = self._exterior_door_flags(list(doors), list(walls), garage)
         # Baseboard: room perimeter minus door widths
         total_perim_lf = sum(
             2 * (self._ft(r['w']) + self._ft(r['h'])) for r in rooms
@@ -6636,12 +6655,20 @@ class MaterialEstimator:
                    self._waste_pcs(base_lf / 16, waste), 'each',
                    f'{base_lf:.0f} lf, +{waste:.0f}% waste')
 
-        # Door casing: ~17 lf per door (2 jamb sides + header, each side)
+        # Door casing per face: 2 legs (door height + 2") and a head (width
+        # + 5"). Interior doors are cased both faces; an exterior door only
+        # inside, the outside is the unit's brickmould (GC item 16).
+        door_casing_lf = 0.0
         if doors:
-            door_casing_lf = len(doors) * 17
+            n_ext = sum(ext_flags)
+            for d, ext in zip(doors, ext_flags):
+                w_in, h_in = self._opening_wh(d, default_h=80)
+                door_casing_lf += (1 if ext else 2) * (2 * (h_in + 2) + w_in + 5) / 12.0
             report.add(self.CAT_TRIM, 'Door casing (16 ft length)',
                        self._waste_pcs(door_casing_lf / 16, waste), 'each',
-                       f'{len(doors)} doors × 17 lf each (both sides), +{waste:.0f}% waste')
+                       f'{door_casing_lf:.0f} lf: {len(doors) - n_ext} interior doors both '
+                       f'faces + {n_ext} exterior doors inside face, 2 legs + head, '
+                       f'+{waste:.0f}% waste')
             report.add(self.CAT_TRIM, 'Door threshold / sill',
                        len(doors), 'each')
 
@@ -6676,7 +6703,7 @@ class MaterialEstimator:
             cased_lf += jamb_lf
 
         # Trim nails / finish nails
-        total_trim_lf = base_lf + (len(doors) * 17 if doors else 0) + (len(windows) * 10 if windows else 0)
+        total_trim_lf = base_lf + door_casing_lf + (len(windows) * 10 if windows else 0)
         total_trim_lf += cased_lf
         report.add(self.CAT_TRIM, 'Finish nails 2" (1 lb box)',
                    max(1, math.ceil(total_trim_lf / 200)), 'lbs',
