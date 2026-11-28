@@ -2303,6 +2303,13 @@ class MaterialEstimator:
             if merged is not None:
                 walls = merged
                 walls_derived = True
+        # Openings off every wall (drawn or from the rooms), or overlapping
+        # on one wall: warn only (GC item 11). Both stay in the take-off
+        # until Wren decides which one is real.
+        if walls and not drawn_only:
+            for msg in self._opening_warnings(doors + windows, walls):
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
         # Floor framing: drawn joist fills under the house stay; a joist fill
         # inside a porch or deck is that deck's framing, not house subfloor.
         # A conditioned 1st-floor room with no joist fill under it gets one.
@@ -4866,6 +4873,91 @@ class MaterialEstimator:
             if dist <= best_d:
                 best, best_d = w, dist
         return best
+
+    @staticmethod
+    def _opening_ends(d: dict):
+        """The two ends of a placed door or window, in plan inches, or None
+        when it was never placed. A door sits at its hinge point and runs
+        its width along its rotation; a window is drawn x1,y1 to x2,y2."""
+        if 'x1' in d and 'x2' in d:
+            a = (float(d.get('x1') or 0), float(d.get('y1') or 0))
+            b = (float(d.get('x2') or 0), float(d.get('y2') or 0))
+        else:
+            if d.get('x') is None and d.get('y') is None:
+                return None
+            a = (float(d.get('x') or 0), float(d.get('y') or 0))
+            r = math.radians(float(d.get('rotation') or 0))
+            wd = float(d.get('width') or 36)
+            b = (a[0] + wd * math.cos(r), a[1] + wd * math.sin(r))
+        if a == (0.0, 0.0) and b[1] == 0.0 and 'x1' not in d:
+            return None              # entered on the form, never placed
+        return a, b
+
+    @staticmethod
+    def _opening_name(d: dict) -> str:
+        if d.get('type') == 'door':
+            return f'Door {float(d.get("width") or 36):g}"'
+        a = (float(d.get('x1') or 0), float(d.get('y1') or 0))
+        b = (float(d.get('x2') or 0), float(d.get('y2') or 0))
+        return f'Window {math.hypot(b[0] - a[0], b[1] - a[1]):g}"'
+
+    def _opening_warnings(self, openings: list[dict], walls: list[dict],
+                          tol: float = 18.0) -> list[str]:
+        """Plain warnings for doors and windows that are not along a wall on
+        their own floor (both ends within 18" of it) and for two openings
+        that overlap on the same wall by more than 1". Nothing is removed
+        or re-framed (GC item 11: Wren decides what the drawing means)."""
+        msgs: list[str] = []
+        on_wall: dict = {}
+        for d in openings:
+            ends = self._opening_ends(d)
+            if ends is None:
+                continue
+            (ax, ay), (bx, by) = ends
+            story = self._story_of(d)
+            mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+            host, best = None, None
+            touch = False
+            for w in walls:
+                if self._story_of(w) != story:
+                    continue
+                pa, pb = self._wall_pts(w)
+                da = self._dist_point_seg(ax, ay, pa, pb)
+                db = self._dist_point_seg(bx, by, pa, pb)
+                touch = touch or min(da, db) <= tol
+                if da <= tol and db <= tol:
+                    dm = self._dist_point_seg(mx, my, pa, pb)
+                    if best is None or dm < best:
+                        host, best = w, dm
+            if host is None:
+                where = (f'only one end is on a wall on floor {story}' if touch
+                         else f'no wall on floor {story} within 18"')
+                msgs.append(f'{self._opening_name(d)} at ({ax:g}, {ay:g})-({bx:g}, {by:g}) '
+                            f'is not along a wall ({where}); still counted.')
+                continue
+            p, q = self._wall_pts(host)
+            ln = math.hypot(q[0] - p[0], q[1] - p[1])
+            if ln < 1:
+                continue
+            ux, uy = (q[0] - p[0]) / ln, (q[1] - p[1]) / ln
+            t1 = (ax - p[0]) * ux + (ay - p[1]) * uy
+            t2 = (bx - p[0]) * ux + (by - p[1]) * uy
+            on_wall.setdefault(id(host), (host, []))[1].append(
+                (min(t1, t2), max(t1, t2), d))
+        for host, spans in on_wall.values():
+            spans.sort(key=lambda s: (s[0], s[1]))
+            (x1, y1), (x2, y2) = self._wall_pts(host)
+            for i in range(len(spans)):
+                for j in range(i + 1, len(spans)):
+                    a0, a1, da = spans[i]
+                    b0, b1, db = spans[j]
+                    if b0 >= a1 - 1.0:
+                        break
+                    over = min(a1, b1) - b0
+                    msgs.append(f'{self._opening_name(da)} and {self._opening_name(db)} '
+                                f'overlap {over:g}" on wall ({x1:g}, {y1:g})-'
+                                f'({x2:g}, {y2:g}); both counted.')
+        return msgs
 
     def _wall_is_bearing(self, w: dict | None, top_floor: int,
                          settings: EstimatorSettings) -> bool:

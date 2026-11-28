@@ -112,3 +112,29 @@ def test_barn_trusses_ceil_plus_one():
                           building_length_ft=42, pb_truss_spacing_ft=8.0)
     rep = MaterialEstimator().run([], s)
     assert int(_q(rep, 'prefab roof truss')) == 7          # GC N3: was 6 (8.4 ft bays)
+
+
+# -- item 11: openings off a wall or overlapping warn (nothing removed) -------
+
+def test_openings_off_a_wall_or_overlapping_warn_and_stay_counted():
+    import test_material_list_format as F
+    rep = F.wren_report()
+    w = rep.warnings
+    # GC item 11: three nested rear doors, a window run perpendicular to the
+    # west wall, a window inside the garage, a door with no story drawn
+    # against a 2nd-floor wall.
+    assert 'Door 72" and Door 24" overlap 24" on wall (-180, 336)-(156, 336); both counted.' in w
+    assert 'Door 72" and Door 30" overlap 12" on wall (-180, 336)-(156, 336); both counted.' in w
+    assert any(m.startswith('Window 72" at (-180, 96)-(-108, 96) is not along a wall') for m in w)
+    assert any(m.startswith('Window 72" at (156, 96)-(228, 96) is not along a wall') for m in w)
+    assert any(m.startswith('Door 32" at (96, 192)-(128, 192) is not along a wall') for m in w)
+    # Warn only: the overlapping doors are all still framed and ordered.
+    assert sum(1 for d in rep.lines if 'door' in d.description.lower()) > 0
+    clean = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=96, y2=0)])
+    assert not clean.warnings
+    off = _house(RECT, extra=[dict(type='window', x1=60, y1=120, x2=96, y2=120),
+                              dict(type='door', x=190, y=0, width=36, height=80)])
+    assert off.warnings == [
+        'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
+        'within 18"); still counted.',
+        'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); both counted.']
