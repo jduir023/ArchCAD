@@ -145,7 +145,7 @@ def test_ribbon_style_offers_preset_and_new_doors_take_it():
     win = MainWindow()
     try:
         c = win._canvas
-        assert c._door_width == 36 and c._door_style == 'interior'
+        assert c._door_width == 32 and c._door_style == 'interior'
         i = win._cmb_door_style.findData('overhead')
         win._cmb_door_style.setCurrentIndex(i)
         assert c._door_style == 'overhead'

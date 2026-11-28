@@ -66,7 +66,7 @@ def test_c_first_interior_pick_offers_32_inches():
     win = MainWindow()
     try:
         cv = win._canvas
-        assert cv._door_width == 36 and cv._door_style == 'interior'
+        assert cv._door_width == 32 and cv._door_style == 'interior'
         win._cmb_door_style.activated.emit(win._cmb_door_style.findData('interior'))
         assert (cv._door_width, cv._door_height) == (32, 80.0)
         # A width picked afterwards is kept.

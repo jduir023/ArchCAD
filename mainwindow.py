@@ -1713,6 +1713,8 @@ class MainWindow(QMainWindow):
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
         self._canvas.status_notice.connect(self._on_canvas_notice)
+        self._canvas._undo_stack.indexChanged.connect(self._on_host_notice_stack)
+        self._notice_undo_index = None
         self._canvas._undo_stack.indexChanged.connect(
             self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
@@ -2017,7 +2019,7 @@ class MainWindow(QMainWindow):
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl",
                                   "10'-0\"  OHD"])
-        self._cmb_door.setCurrentIndex(3)
+        self._cmb_door.setCurrentIndex(2)   # 2'-8" (32"), Interior default
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
         # Door style (port item 6): picking a style offers its preset size.
@@ -6720,12 +6722,23 @@ class MainWindow(QMainWindow):
         return ('Some wall finishes / door styles are not yet in the material list '
                 f'({", ".join(bits)}). Check those walls and doors by hand.')
 
+    def _sync_port_notice(self) -> str:
+        """Put the finishes/styles notice on the report so render_material_list
+        includes it, without editing estimator.py. Returns the notice or ''."""
+        report = getattr(self, '_estimator_report', None)
+        msg = self._port_finish_notice() if report is not None else ''
+        if report is None:
+            return msg
+        marker = 'Some wall finishes / door styles are not yet in the material list'
+        report.warnings = [w for w in (report.warnings or []) if marker not in str(w)]
+        if msg:
+            report.warnings.append(msg)
+        return msg
+
     def _est_warnings_text(self) -> str:
         report = getattr(self, '_estimator_report', None)
+        self._sync_port_notice()
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
-        notice = self._port_finish_notice() if report is not None else ''
-        if notice:
-            warns.append(notice)
         if not warns:
             return ''
         return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
@@ -6734,11 +6747,9 @@ class MainWindow(QMainWindow):
         lab = getattr(self, '_est_warnings', None)
         if lab is None:
             return
+        self._sync_port_notice()
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
-        notice = self._port_finish_notice() if report is not None else ''
-        if notice:
-            warns.append(notice)
         if warns:
             lab.setText('\n'.join(str(w) for w in warns))
             lab.show()
@@ -7560,6 +7571,17 @@ class MainWindow(QMainWindow):
         status = getattr(self, '_status', None)
         if status is not None and text:
             status.showMessage(text, 12000)
+            self._notice_undo_index = self._canvas._undo_stack.index()
+
+    def _on_host_notice_stack(self, idx: int):
+        """Clear a hosting status-bar notice once the command is undone."""
+        mark = getattr(self, '_notice_undo_index', None)
+        if mark is None or idx == mark:
+            return
+        status = getattr(self, '_status', None)
+        if status is not None:
+            status.clearMessage()
+        self._notice_undo_index = None
 
     def _hide_port_frames(self):
         for frame in getattr(self, '_port_prop_frames', []):

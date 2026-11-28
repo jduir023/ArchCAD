@@ -748,15 +748,53 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         return [op.host_state() for op in self.hosted_openings()]
 
     def sync_hosted_openings(self) -> None:
-        """Move hosted doors and windows with this wall (or detach if too short)."""
+        """Move hosted doors and windows with this wall (or detach if too short).
+
+        Openings that were detached because this wall got too short are
+        put back at their stored offset when they fit again.
+        """
         if self.scene() is None or self.parentItem() is not None:
             return
         ops = self.hosted_openings()
-        if not ops:
+        detached = []
+        if ops:
+            geom = self.host_geom()
+            for op in ops:
+                op.apply_host_pose(geom, detached=detached)
+            if detached:
+                n = len(detached)
+                word = 'opening' if n == 1 else 'openings'
+                detached[0]._host_notice(
+                    f'{n} {word} detached: the wall is shorter than they are. '
+                    'Lengthen the wall to put them back.')
+        self.rehost_detached_openings()
+
+    def rehost_detached_openings(self) -> None:
+        """Bind openings that still remember this wall, if their offset fits."""
+        from wall_hosting import MIN_WALL_LEN_IN
+        sc = self.scene()
+        if sc is None:
             return
         geom = self.host_geom()
-        for op in ops:
-            op.apply_host_pose(geom)
+        if geom.length < MIN_WALL_LEN_IN:
+            return
+        for it in list(sc.items()):
+            if not isinstance(it, (DoorItem, WindowItem)) or it.parentItem() is not None:
+                continue
+            last = getattr(it, '_host_last', None)
+            if not last or last[0] != self.item_id or it.wall_id:
+                continue
+            wid, off, flip, pref = last
+            want = pref if pref is not None else off
+            w = it._host_width()
+            if want < -1e-6 or want + w > geom.length + 1e-6:
+                continue
+            it.wall_id = wid
+            it.offset_in = float(want)
+            it._host_flip = bool(flip)
+            it._host_pref = None
+            it._host_last = None
+            it.apply_host_pose(geom)
 
     def setLine(self, *args):
         super().setLine(*args)
@@ -825,13 +863,20 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             else:
                 col = QColor(self._STONE_MARK.get(f.stone_style or '', '#8a7a66'))
                 style = Qt.PenStyle.DotLine
+            q = 3.0 if f.cladding and f.cladding != 'plain' else 0.0
+            a = QPointF(p1.x() + nx * q, p1.y() + ny * q)
+            b = QPointF(p2.x() + nx * q, p2.y() + ny * q)
+            # Light halo so dashes stay visible on the dark canvas.
+            halo = QPen(QColor(255, 255, 255, 220), 4, Qt.PenStyle.SolidLine)
+            halo.setCosmetic(True)
+            halo.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(halo)
+            painter.drawLine(QLineF(a, b))
             pen = QPen(col, 2, style)
             pen.setCosmetic(True)
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.setPen(pen)
-            q = 3.0 if f.cladding and f.cladding != 'plain' else 0.0
-            painter.drawLine(QLineF(p1.x() + nx * q, p1.y() + ny * q,
-                                    p2.x() + nx * q, p2.y() + ny * q))
+            painter.drawLine(QLineF(a, b))
         painter.restore()
 
     def cased_opening_gaps(self) -> list[tuple[float, float]]:
@@ -956,6 +1001,7 @@ class _HostedOpeningMixin:
         self._host_syncing = False
         self._host_rigid = False      # True while a move command carries it with its wall
         self._host_pref = None        # offset wanted before a shorter wall clamped it
+        self._host_last = None        # (wall_id, offset, flip, pref) after a too-short detach
 
     def _host_notice(self, text: str) -> None:
         """Tell the owner something about hosting (status bar), if a view listens."""
@@ -1003,7 +1049,13 @@ class _HostedOpeningMixin:
         self._host_flip = bool(flipped)
         self._host_pref = None
 
-    def detach_from_wall(self) -> None:
+    def detach_from_wall(self, remember: bool = False) -> None:
+        last = (self.wall_id, float(self.offset_in), bool(self._host_flip),
+                self._host_pref)
+        if remember and self.wall_id:
+            self._host_last = last
+        else:
+            self._host_last = None
         self.wall_id = None
         self.offset_in = 0.0
         self._host_flip = False
@@ -1011,20 +1063,26 @@ class _HostedOpeningMixin:
 
     def host_state(self):
         return (self, self.wall_id, float(self.offset_in), bool(self._host_flip),
-                self._pose_state(), self._host_pref)
+                self._pose_state(), self._host_pref,
+                getattr(self, '_host_last', None))
 
     def restore_host_state(self, state) -> None:
         _it, wid, off, flip, pose = state[:5]
         self.wall_id, self.offset_in, self._host_flip = wid, off, flip
         self._host_pref = state[5] if len(state) > 5 else None
+        self._host_last = state[6] if len(state) > 6 else None
         self._host_syncing = True
         try:
             self._restore_pose_state(pose)
         finally:
             self._host_syncing = False
 
-    def apply_host_pose(self, geom=None) -> None:
-        """Re-seat on the host wall after it moved or changed length."""
+    def apply_host_pose(self, geom=None, detached=None) -> None:
+        """Re-seat on the host wall after it moved or changed length.
+
+        If the wall is too short the opening stays put, remembers its offset,
+        and is appended to `detached` (or announced alone when that is None).
+        """
         from wall_hosting import MIN_WALL_LEN_IN, clamp_offset_flush, hosted_pose
         if not self.wall_id:
             return
@@ -1035,11 +1093,14 @@ class _HostedOpeningMixin:
             geom = wall.host_geom()
         w = self._host_width()
         if geom.length < MIN_WALL_LEN_IN or geom.length + 1e-6 < w:
-            kind = 'Door' if getattr(self, 'item_type', '') == 'door' else 'Window'
-            self.detach_from_wall()       # wall too short: stay at the last pose
-            self._host_notice(
-                f'{kind} {w:g}" no longer fits its wall ({geom.length:g}" long) '
-                'and was detached. Lengthen the wall and place it again.')
+            self.detach_from_wall(remember=True)
+            if detached is not None:
+                detached.append(self)
+            else:
+                kind = 'Door' if getattr(self, 'item_type', '') == 'door' else 'Window'
+                self._host_notice(
+                    f'{kind} {w:g}" no longer fits its wall ({geom.length:g}" long) '
+                    'and was detached. Lengthen the wall to put it back.')
             return
         # A wall that got shorter clamps the opening in; remember where it was
         # so the same spot comes back when the wall grows again.
