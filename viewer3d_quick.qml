@@ -38,8 +38,8 @@ Item {
             antialiasingQuality: SceneEnvironment.High
             specularAAEnabled: true
             aoEnabled: true
-            aoStrength: 55
-            aoDistance: 28
+            aoStrength: 85
+            aoDistance: 40
             aoSoftness: 45
             aoSampleRate: 3
             aoDither: true
@@ -66,7 +66,7 @@ Item {
             shadowMapQuality: Light.ShadowMapQualityVeryHigh
             softShadowQuality: Light.PCF16
             pcfFactor: 2.0
-            shadowFactor: 78
+            shadowFactor: 92
             shadowBias: 6
             shadowMapFar: 8000
             ambientColor: "#000000"

@@ -392,10 +392,17 @@ def _add(faces, verts, material, lift=1, detail=None, rgb=None):
     n = len(verts)
     span = 0.0
     for i in range(n):
-        a = np.asarray(verts[i], float)
-        b = np.asarray(verts[(i + 1) % n], float)
-        c = np.asarray(verts[(i + 2) % n], float)
-        span = max(span, float(np.linalg.norm(np.cross(b - a, c - a))))
+        # Plain floats: same test as norm(cross(b - a, c - a)), ~10x faster.
+        a = verts[i]
+        b = verts[(i + 1) % n]
+        c = verts[(i + 2) % n]
+        a0, a1, a2 = float(a[0]), float(a[1]), float(a[2])
+        ux, uy, uz = float(b[0]) - a0, float(b[1]) - a1, float(b[2]) - a2
+        vx, vy, vz = float(c[0]) - a0, float(c[1]) - a1, float(c[2]) - a2
+        cx = uy * vz - uz * vy
+        cy = uz * vx - ux * vz
+        cz = ux * vy - uy * vx
+        span = max(span, math.sqrt(cx * cx + cy * cy + cz * cz))
         if span >= 0.2:
             break
     if span < 0.2:
@@ -6143,6 +6150,41 @@ class Viewer3DDialog(QDialog):
                  deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
                  items=None, renderer='quick'):
         super().__init__(parent)
+        self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+                    stories, siding, deck, deck_depth_in, items, renderer)
+
+    def reload(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
+               rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
+               deck_depth_in=DEFAULT_DECK_DEPTH_IN, items=None, renderer='quick'):
+        """Show a new drawing in this same window.
+
+        Every control and the view are rebuilt exactly as a new dialog would
+        build them; only the top-level window (and with it the GPU device and
+        its compiled shader pipelines) is kept, so Quick 3D opens in well
+        under a second instead of compiling everything again.
+        """
+        old_view = getattr(self, '_view', None)
+        rel = getattr(old_view, 'release', None)
+        if rel is not None:
+            rel()
+        self._view = None
+        self._hint = None
+        # Old controls and view are hidden now and deleted on a later event
+        # loop turn, so the new view is up before the old scene is torn down.
+        for ch in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            ch.hide()
+            ch.deleteLater()
+        lay = self.layout()
+        if lay is not None:
+            from PyQt6 import sip
+            while lay.count():
+                lay.takeAt(0)
+            sip.delete(lay)
+        self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+                    stories, siding, deck, deck_depth_in, items, renderer)
+
+    def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+               stories, siding, deck, deck_depth_in, items, renderer):
         self.setWindowTitle('DennCad 3D')
         self.renderer_kind = 'classic'
         self.renderer_note = ''

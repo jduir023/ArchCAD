@@ -260,7 +260,8 @@ class MaterialResolver:
         kind, _, arg = key.partition(':')
         if kind == 'glass':
             # Dark, reflective insulated glass (no interiors are modelled).
-            return MaterialSpec(key, '#2f4554', roughness=0.02, metalness=0.0, opacity=0.62,
+            # Slight blue-green tint; the sky probe gives the reflection.
+            return MaterialSpec(key, '#2e4d57', roughness=0.02, metalness=0.0, opacity=0.7,
                                 blend=True, specular=1.0, clearcoat=1.0)
         if kind == 'grass':
             return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.95,
@@ -341,6 +342,9 @@ class MaterialResolver:
         if kind == 'bark':
             return MaterialSpec(key, arg, roughness=0.95, albedo='grain', tile=(12.0, 36.0),
                                 specular=0.2)
+        if kind == 'gutter':
+            return MaterialSpec(key, arg, roughness=0.35, metalness=0.2, specular=0.6,
+                                clearcoat=0.3)
         if kind == 'enamel':
             return MaterialSpec(key, arg, roughness=0.3, metalness=0.1, specular=0.6)
         return MaterialSpec(key, arg or '#888888', roughness=0.8, specular=0.35)
@@ -822,6 +826,9 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     hi = [-1e18, -1e18, -1e18]
     drawn = 0
     ground = None
+    fascias = []          # eave fascia faces -> gutters + downspouts
+    garages = {}          # garage door uid -> points -> driveway
+    entries = {}          # entry door uid -> points -> front walk
 
     def put(uid, part, key, vs, n, matname):
         spec = res.spec(key)
@@ -877,6 +884,16 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             part = mat
         uid = -1 if uid is None else int(uid)
         drawn += 1
+        if mat == 'fascia':
+            zs = [p[2] for p in vs]
+            if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
+                fascias.append((vs, n))
+        elif mat == 'door':
+            det = fc.get('detail') or ''
+            if det in ('garage', 'garage_panel'):
+                garages.setdefault(uid, []).extend(vs)
+            elif det.startswith('leaf_entry'):
+                entries.setdefault(uid, []).extend(vs)
         if mat != 'ground':
             for p in vs:
                 for k in range(3):
@@ -914,11 +931,141 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
+    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res)
     keys = {m.material for m in meshes}
     if ground is not None:
         keys.add(ground['key'])
     mats = {k: res.specs[k] for k in keys}
     return Scene(meshes, mats, c, r, len(faces), drawn, ground)
+
+
+def _prism(bucket, pts_lo, z0, z1, tile, mat):
+    """Closed vertical prism over a 4-point plan outline."""
+    top = [(p[0], p[1], z1) for p in pts_lo]
+    bot = [(p[0], p[1], z0) for p in reversed(pts_lo)]
+    for poly in (top, bot):
+        nn = _normal(poly)
+        if nn is not None:
+            _emit(bucket, poly, nn, tile, mat)
+    for i in range(4):
+        p, q = pts_lo[i], pts_lo[(i + 1) % 4]
+        side = [(p[0], p[1], z0), (q[0], q[1], z0), (q[0], q[1], z1), (p[0], p[1], z1)]
+        nn = _normal(side)
+        if nn is not None:
+            _emit(bucket, side, nn, tile, mat)
+
+
+def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res):
+    """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
+    on eave fascias, a driveway in front of garage doors and a walk in front
+    of entry doors."""
+    if lo[0] > hi[0]:
+        return
+    cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+    gz = ground['z'] if ground is not None else lo[2]
+
+    def out_dir(pts, n):
+        mx = sum(p[0] for p in pts) / len(pts)
+        my = sum(p[1] for p in pts) / len(pts)
+        h = math.hypot(n[0], n[1]) or 1.0
+        ux, uy = n[0] / h, n[1] / h
+        if (mx - cx) * ux + (my - cy) * uy < 0:
+            ux, uy = -ux, -uy
+        return ux, uy, mx, my
+
+    def add(key, part, bucket):
+        if bucket.idx:
+            arr = np.asarray(bucket.rows, np.float32)
+            meshes.append(MeshSpec(-1, part, key, arr, np.asarray(bucket.idx, np.uint32),
+                                   tuple(arr[:, 0:3].min(axis=0).tolist()),
+                                   tuple(arr[:, 0:3].max(axis=0).tolist()), bucket.faces))
+
+    trim = _hexn(res.pal.get('trim'), '#ffffff')
+    gkey = f'gutter:{trim}'
+    res.spec(gkey)
+    gb = _Bucket()
+    for vs, n in fascias[:400]:
+        ux, uy, _mx, _my = out_dir(vs, n)
+        z1 = max(p[2] for p in vs)
+        # Fascia run along its plan direction (perpendicular to the normal).
+        tx, ty = -uy, ux
+        ss = [p[0] * tx + p[1] * ty for p in vs]
+        s0, s1 = min(ss), max(ss)
+        if s1 - s0 < 24.0:
+            continue
+        o = max(vs, key=lambda p: p[0] * ux + p[1] * uy)
+        off = o[0] * ux + o[1] * uy
+        def P(s, d):
+            return (tx * s + ux * (off + d), ty * s + uy * (off + d))
+        # K-style gutter, 5 in wide x 4.5 in tall, top 1 in under the fascia top.
+        _prism(gb, [P(s0, 0.0), P(s1, 0.0), P(s1, 5.0), P(s0, 5.0)], z1 - 5.5, z1 - 1.0,
+               (48.0, 48.0), 'trim')
+        if z1 - gz > 48.0:
+            for s in (s0 + 3.0, s1 - 6.0):
+                _prism(gb, [P(s, 1.0), P(s + 3.0, 1.0), P(s + 3.0, 3.0), P(s, 3.0)],
+                       gz, z1 - 5.5, (48.0, 48.0), 'trim')
+    add(gkey, 'gutter', gb)
+
+    ckey = f"concrete:{_hexn(res.pal.get('porch'), '#bdb8ae')}"
+    res.spec(ckey)
+    cb = _Bucket()
+    for group, width_pad, length in ((garages, 24.0, 240.0), (entries, None, 120.0)):
+        for _uid, pts in list(group.items())[:12]:
+            z0 = min(p[2] for p in pts)
+            if z0 - gz > 24.0:
+                continue                      # raised floor: no slab at grade
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            if max(xs) - min(xs) > max(ys) - min(ys):
+                n = (0.0, 1.0)
+                w0, w1 = min(xs), max(xs)
+            else:
+                n = (1.0, 0.0)
+                w0, w1 = min(ys), max(ys)
+            ux, uy, mx, my = out_dir(pts, n)
+            if width_pad is None:             # 42 in walk centred on the door
+                mid = (w0 + w1) / 2.0
+                w0, w1 = mid - 21.0, mid + 21.0
+            else:
+                w0, w1 = w0 - width_pad / 2.0, w1 + width_pad / 2.0
+            base = mx * ux + my * uy
+            tx, ty = -uy, ux
+            # Plan point: along the wall (t) and outward (d) from the door face.
+            def Q(t, d):
+                if abs(ux) > 0.5:
+                    return (base * ux + d * ux, t)
+                return (t, base * uy + d * uy)
+            pts4 = [Q(w0, 0.0), Q(w1, 0.0), Q(w1, length), Q(w0, length)]
+            _prism(cb, pts4, gz, gz + 0.75, (72.0, 72.0), 'porch')
+    add(ckey, 'site', cb)
+
+
+def warmup_faces():
+    """Small face list with every Quick 3D material kind, for the start-up
+    warm-up render (compiles the shader pipelines before the first open)."""
+    def quad(x, m, **kw):
+        f = {'v': [(x, 0.0, 0.0), (x + 40.0, 0.0, 0.0), (x + 40.0, 0.0, 60.0), (x, 0.0, 60.0)], 'm': m}
+        f.update(kw)
+        return f
+    faces = [{'v': [(-200.0, -200.0, 0.0), (1400.0, -200.0, 0.0), (1400.0, 200.0, 0.0),
+                    (-200.0, 200.0, 0.0)], 'm': 'ground'}]
+    kinds = [
+        ('wall_ext', {'side': 'ext', 'ext_wall': True}),
+        ('wall_ext', {'side': 'ext', 'ext_wall': True,
+                      'finish': {'cladding': 'metal', 'color': '#36564a', 'wainscot': 'stone'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'stone'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'concrete'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'plain'}}),
+        ('wall_ext', {'side': 'ext', 'ext_wall': True, 'finish': {'wainscot': 'metal'}}),
+        ('roof', {}), ('roof', {'detail': 'metal'}), ('glass', {}), ('door', {}),
+        ('door', {'detail': 'garage'}), ('door', {'detail': 'leaf_storefront'}),
+        ('trim', {}), ('trim', {'detail': 'hardware'}), ('fascia', {}), ('foundation', {}),
+        ('deck', {}), ('floor', {}), ('stud', {}), ('tree', {}), ('trunk', {}),
+        ('appliance', {}), ('wall_int', {}), ('ceiling', {}),
+    ]
+    for i, (m, kw) in enumerate(kinds):
+        faces.append(quad(i * 50.0, m, **kw))
+    return faces
 
 
 def camera_params(cam, w, h):

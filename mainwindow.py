@@ -5526,6 +5526,73 @@ class MainWindow(QMainWindow):
             dlg.close()
             self._act_show_3d()
 
+    def _reusable_3d_dialog(self):
+        """The existing 3D window, closed, ready for reload(); None if none.
+
+        One 3D window is kept for the session. A new top-level window means
+        a new GPU device and recompiling every shader pipeline (~2-3 s with
+        the GUI frozen), so it is reused instead of recreated.
+        """
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return None
+        try:
+            if dlg.isVisible() and dlg.pos().x() > -10000:
+                dlg.close()
+            if dlg.pos().x() < -10000:          # the off-screen warm-up window
+                dlg.hide()
+                g = self.frameGeometry()
+                dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+            return dlg
+        except RuntimeError:
+            self._viewer3d_dialog = None
+            return None
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, '_3d_prewarm_queued', False):
+            self._3d_prewarm_queued = True
+            QTimer.singleShot(250, self._prewarm_3d)
+
+    def _prewarm_3d(self):
+        """Open the 3D window once, off screen, right after start-up.
+
+        It renders a small scene with every material kind, so the GPU device
+        exists and the shader pipelines are compiled before the first real
+        3D open. Skipped for Classic 3D, offscreen runs and missing Quick 3D.
+        """
+        if getattr(self, '_viewer3d_dialog', None) is not None or self._3d_renderer_pref() != 'quick':
+            return
+        try:
+            from viewer3d_quick import quick_available, warmup_faces
+            if not quick_available()[0]:
+                return
+            from viewer3d import Viewer3DDialog
+            dlg = Viewer3DDialog(warmup_faces(), self, renderer='quick')
+            if dlg.renderer_kind != 'quick':
+                dlg.deleteLater()
+                return
+            dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            dlg.move(-32000, -32000)
+            dlg.show()
+            self._viewer3d_dialog = dlg
+            state = {'n': 0}
+
+            def check():
+                try:
+                    if self._viewer3d_dialog is not dlg or dlg.pos().x() > -10000:
+                        return
+                    state['n'] += 1
+                    if dlg._view.frame_count() >= 2 or state['n'] > 100:
+                        dlg.hide()
+                        return
+                    QTimer.singleShot(30, check)
+                except RuntimeError:
+                    pass
+            QTimer.singleShot(30, check)
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D warm-up failed')
+
     def _retire_3d_dialog(self):
         """Close and delete the previous 3D window before a new one opens.
 
@@ -5578,7 +5645,6 @@ class MainWindow(QMainWindow):
                 'Draw a room, a wall, or a roof first,\n'
                 'then open the 3D view.')
             return
-        self._retire_3d_dialog()
         set_roof = any(
             d.get('type') == 'roof' and (
                 d.get('ridge') == 'x'
@@ -5615,12 +5681,17 @@ class MainWindow(QMainWindow):
             faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
                 open_style, foundation=foundation, stories=story_levels,
                 deck=deck_side, deck_depth_in=deck_depth, rich=rich)
-        dlg = Viewer3DDialog(
-            faces, self, wall_height_in=wall_h, roof_pitch=pitch,
-            roof_style=open_style, rebuild=rebuild, foundation=foundation,
-            stories=story_levels, siding=self._est_viewer_siding(),
-            deck=deck_side, deck_depth_in=deck_depth,
-            items=item_dicts, renderer=renderer if rich else 'classic')
+        kw = dict(wall_height_in=wall_h, roof_pitch=pitch,
+                  roof_style=open_style, rebuild=rebuild, foundation=foundation,
+                  stories=story_levels, siding=self._est_viewer_siding(),
+                  deck=deck_side, deck_depth_in=deck_depth,
+                  items=item_dicts, renderer=renderer if rich else 'classic')
+        dlg = self._reusable_3d_dialog()
+        if dlg is not None:
+            # Same window, fresh controls and view: keeps the GPU pipelines.
+            dlg.reload(faces, **kw)
+        else:
+            dlg = Viewer3DDialog(faces, self, **kw)
         self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
         picked = getattr(dlg._view, 'picked', None)
         if picked is not None:
