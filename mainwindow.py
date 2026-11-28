@@ -5839,7 +5839,8 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
                            WindowItem as _WinItem, WallItem as _WallItem,
-                           PostItem as _PostItem, JoistFillItem as _JoistItem)
+                           PostItem as _PostItem, JoistFillItem as _JoistItem,
+                           DimensionItem as _DimItem)
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
@@ -5934,11 +5935,16 @@ class MainWindow(QMainWindow):
 
                 # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
+                import math as _mlen
                 if isinstance(item, (_LineItem, _WallItem)):
                     ln = item.line()
                     p  = item.pos()
                     L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                                 p.x() + ln.x2(), p.y() + ln.y2()).length()
+                    self._prop_line_length.setText(_ft_fn(L / 12))
+                    self._prop_line_frame.setVisible(True)
+                elif isinstance(item, _DimItem):
+                    L = _mlen.hypot(item.dx, item.dy)
                     self._prop_line_length.setText(_ft_fn(L / 12))
                     self._prop_line_frame.setVisible(True)
                 else:
@@ -6413,33 +6419,54 @@ class MainWindow(QMainWindow):
     def _prop_commit_line_length(self):
         if self._props_updating:
             return
-        from items import LineItem as _LineItem, WallItem as _WallItem, _LineResizeCmd
+        from items import (LineItem as _LineItem, WallItem as _WallItem,
+                           DimensionItem as _DimItem, _LineResizeCmd,
+                           _GeomResizeCmd, _ft as _ft_fn)
+        import math
         items = self._canvas.scene().selectedItems()
-        if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem)):
+        if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem, _DimItem)):
             return
         item  = items[0]
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
         if new_inches is None or new_inches <= 0:
-            # restore display to current value
-            from items import _ft as _ft_fn
-            ln = item.line()
-            p  = item.pos()
-            L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
-                        p.x() + ln.x2(), p.y() + ln.y2()).length()
+            if isinstance(item, _DimItem):
+                L = math.hypot(item.dx, item.dy)
+            else:
+                ln = item.line()
+                p  = item.pos()
+                L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
+                            p.x() + ln.x2(), p.y() + ln.y2()).length()
             self._prop_line_length.setText(_ft_fn(L / 12))
+            return
+        if isinstance(item, _DimItem):
+            old_L = math.hypot(item.dx, item.dy)
+            if old_L < 0.1:
+                return
+            if abs(old_L - new_inches) > 0.01:
+                scale = new_inches / old_L
+                old = item._geom_state()
+                new = dict(old)
+                new['dx'] = item.dx * scale
+                new['dy'] = item.dy * scale
+                item._apply_geom(new)
+                self._canvas._undo_stack.push(
+                    _GeomResizeCmd(item, old, new, 'Resize dimension'))
+                self._props_updating = True
+                self._prop_line_length.setText(_ft_fn(new_inches / 12))
+                self._props_updating = False
+                if hasattr(item, 'info_str'):
+                    self._prop_info.setText(item.info_str())
             return
         old_ln = QLineF(item.line())
         # Direction: keep p1 fixed, move p2
         angle  = old_ln.angle()            # degrees from +x axis
-        import math
         rad    = math.radians(angle)
         dx     = math.cos(rad) * new_inches
         dy     = -math.sin(rad) * new_inches   # Qt y-axis is flipped
         new_ln = QLineF(old_ln.p1(), old_ln.p1() + QPointF(dx, dy))
         if abs(new_ln.length() - old_ln.length()) > 0.01:
             self._canvas._undo_stack.push(_LineResizeCmd(item, old_ln, new_ln))
-            from items import _ft as _ft_fn
             self._props_updating = True
             self._prop_line_length.setText(_ft_fn(new_inches / 12))
             self._props_updating = False

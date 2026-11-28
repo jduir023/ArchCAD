@@ -803,112 +803,6 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
                 f"  {_ft(w_in / 12)} wide")
 
 
-# ── Dimension ─────────────────────────────────────────────────────────────────
-
-class DimensionItem(_SelectableMixin, QGraphicsItem):
-    item_type = 'dimension'
-
-    def __init__(self, dx: float = 120, dy: float = 0, offset: float = 24):
-        QGraphicsItem.__init__(self)
-        self._setup_base()
-        self.dx     = float(dx)      # end point relative to item pos
-        self.dy     = float(dy)
-        self.offset = float(offset)  # perpendicular offset (inches)
-
-    def boundingRect(self) -> QRectF:
-        L = math.hypot(self.dx, self.dy)
-        if L < 0.1:
-            return QRectF(-30, -30, 60, 60)
-        ux, uy = -self.dy / L, self.dx / L
-        off    = abs(self.offset) + 30
-        xs = [0, self.dx,
-              ux * off, -ux * off,
-              self.dx + ux * off, self.dx - ux * off]
-        ys = [0, self.dy,
-              uy * off, -uy * off,
-              self.dy + uy * off, self.dy - uy * off]
-        m  = 20
-        return QRectF(min(xs) - m, min(ys) - m,
-                      max(xs) - min(xs) + m * 2,
-                      max(ys) - min(ys) + m * 2)
-
-    def paint(self, painter, option, widget=None):
-        L = math.hypot(self.dx, self.dy)
-        if L < 0.1:
-            return
-        col = _ink(self.isSelected())
-        pen = QPen(col, 1)
-        pen.setCosmetic(True)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        # Perpendicular unit vector (offset direction)
-        ux, uy = -self.dy / L, self.dx / L
-        ox, oy = ux * self.offset, uy * self.offset
-
-        # Dimension line endpoints
-        e1x, e1y = ox,             oy
-        e2x, e2y = self.dx + ox,   self.dy + oy
-        overshoot, gap = 8, 3
-
-        # Extension lines
-        painter.drawLine(QLineF(ux * gap,              uy * gap,
-                                e1x + ux * overshoot,  e1y + uy * overshoot))
-        painter.drawLine(QLineF(self.dx + ux * gap,    self.dy + uy * gap,
-                                e2x + ux * overshoot,  e2y + uy * overshoot))
-        # Dimension line
-        painter.drawLine(QLineF(e1x, e1y, e2x, e2y))
-
-        # Tick marks (along the measured direction)
-        tick = 5
-        tx   = self.dx / L * tick
-        ty   = self.dy / L * tick
-        painter.drawLine(QLineF(e1x - tx, e1y - ty, e1x + tx, e1y + ty))
-        painter.drawLine(QLineF(e2x - tx, e2y - ty, e2x + tx, e2y + ty))
-
-        # Label
-        label     = _ft(L / 12)
-        mid_x     = (e1x + e2x) / 2
-        mid_y     = (e1y + e2y) / 2
-        angle_deg = math.degrees(math.atan2(self.dy, self.dx))
-        if angle_deg > 90 or angle_deg <= -90:
-            angle_deg += 180
-
-        painter.save()
-        painter.translate(mid_x, mid_y)
-        painter.rotate(angle_deg)
-        font = QFont('Arial')
-        font.setPixelSize(9)
-        painter.setFont(font)
-        fm  = QFontMetricsF(font)
-        tw  = fm.horizontalAdvance(label)
-        painter.fillRect(QRectF(-tw / 2 - 2, -14, tw + 4, 12), _LBL_BG)
-        painter.setPen(_LBL_PEN)
-        painter.drawText(QPointF(-tw / 2, -4), label)
-        painter.restore()
-
-    def to_dict(self) -> dict:
-        p = self.pos()
-        return {
-            'type':   self.item_type,
-            'id':     self.item_id,
-            'x1':     p.x(),           'y1': p.y(),
-            'x2':     p.x() + self.dx, 'y2': p.y() + self.dy,
-            'offset': self.offset,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict) -> 'DimensionItem':
-        item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('offset', 24))
-        item.item_id = d['id']
-        item.setPos(d['x1'], d['y1'])
-        return item
-
-    def info_str(self) -> str:
-        return f"Dimension\n  {_ft(math.hypot(self.dx, self.dy) / 12)}"
-
-
-
 # ── Shared resize handles (Post, JoistFill, Dimension) ────────────────────────
 
 _RESIZE_MIN = 1.5  # inches
@@ -1027,6 +921,141 @@ class _ResizeHandlesMixin:
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+
+# ── Dimension ─────────────────────────────────────────────────────────────────
+
+class DimensionItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
+    item_type = 'dimension'
+
+    def __init__(self, dx: float = 120, dy: float = 0, offset: float = 24):
+        QGraphicsItem.__init__(self)
+        self._setup_base()
+        self._resize_setup()
+        self.dx     = float(dx)      # end point relative to item pos
+        self.dy     = float(dy)
+        self.offset = float(offset)  # perpendicular offset (inches)
+
+    def boundingRect(self) -> QRectF:
+        L = math.hypot(self.dx, self.dy)
+        pad = self._handle_pad()
+        if L < 0.1:
+            return QRectF(-30 - pad, -30 - pad, 60 + pad * 2, 60 + pad * 2)
+        ux, uy = -self.dy / L, self.dx / L
+        off    = abs(self.offset) + 30
+        xs = [0, self.dx,
+              ux * off, -ux * off,
+              self.dx + ux * off, self.dx - ux * off]
+        ys = [0, self.dy,
+              uy * off, -uy * off,
+              self.dy + uy * off, self.dy - uy * off]
+        m  = 20
+        return QRectF(min(xs) - m, min(ys) - m,
+                      max(xs) - min(xs) + m * 2,
+                      max(ys) - min(ys) + m * 2)
+
+    def _handle_points(self):
+        return [QPointF(0, 0), QPointF(self.dx, self.dy)]
+
+    def _geom_state(self) -> dict:
+        p = self.pos()
+        return {'x': p.x(), 'y': p.y(), 'dx': float(self.dx), 'dy': float(self.dy)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.dx = float(state['dx'])
+        self.dy = float(state['dy'])
+        self.setPos(state['x'], state['y'])
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        if idx == 1:
+            p = self.pos()
+            p2x, p2y = p.x() + self.dx, p.y() + self.dy
+            spt = self.mapToScene(local_pos)
+            self.setPos(spt)
+            self.dx = p2x - spt.x()
+            self.dy = p2y - spt.y()
+        else:
+            self.dx = float(local_pos.x())
+            self.dy = float(local_pos.y())
+
+    def paint(self, painter, option, widget=None):
+        L = math.hypot(self.dx, self.dy)
+        if L < 0.1:
+            return
+        col = _ink(self.isSelected())
+        pen = QPen(col, 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Perpendicular unit vector (offset direction)
+        ux, uy = -self.dy / L, self.dx / L
+        ox, oy = ux * self.offset, uy * self.offset
+
+        # Dimension line endpoints
+        e1x, e1y = ox,             oy
+        e2x, e2y = self.dx + ox,   self.dy + oy
+        overshoot, gap = 8, 3
+
+        # Extension lines
+        painter.drawLine(QLineF(ux * gap,              uy * gap,
+                                e1x + ux * overshoot,  e1y + uy * overshoot))
+        painter.drawLine(QLineF(self.dx + ux * gap,    self.dy + uy * gap,
+                                e2x + ux * overshoot,  e2y + uy * overshoot))
+        # Dimension line
+        painter.drawLine(QLineF(e1x, e1y, e2x, e2y))
+
+        # Tick marks (along the measured direction)
+        tick = 5
+        tx   = self.dx / L * tick
+        ty   = self.dy / L * tick
+        painter.drawLine(QLineF(e1x - tx, e1y - ty, e1x + tx, e1y + ty))
+        painter.drawLine(QLineF(e2x - tx, e2y - ty, e2x + tx, e2y + ty))
+
+        # Label
+        label     = _ft(L / 12)
+        mid_x     = (e1x + e2x) / 2
+        mid_y     = (e1y + e2y) / 2
+        angle_deg = math.degrees(math.atan2(self.dy, self.dx))
+        if angle_deg > 90 or angle_deg <= -90:
+            angle_deg += 180
+
+        painter.save()
+        painter.translate(mid_x, mid_y)
+        painter.rotate(angle_deg)
+        font = QFont('Arial')
+        font.setPixelSize(9)
+        painter.setFont(font)
+        fm  = QFontMetricsF(font)
+        tw  = fm.horizontalAdvance(label)
+        painter.fillRect(QRectF(-tw / 2 - 2, -14, tw + 4, 12), _LBL_BG)
+        painter.setPen(_LBL_PEN)
+        painter.drawText(QPointF(-tw / 2, -4), label)
+        painter.restore()
+        self._paint_handles(painter)
+
+    def to_dict(self) -> dict:
+        p = self.pos()
+        return {
+            'type':   self.item_type,
+            'id':     self.item_id,
+            'x1':     p.x(),           'y1': p.y(),
+            'x2':     p.x() + self.dx, 'y2': p.y() + self.dy,
+            'offset': self.offset,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'DimensionItem':
+        item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('offset', 24))
+        item.item_id = d['id']
+        item.setPos(d['x1'], d['y1'])
+        return item
+
+    def info_str(self) -> str:
+        return f"Dimension\n  {_ft(math.hypot(self.dx, self.dy) / 12)}"
+
 
 
 # ── Post (structural column) ──────────────────────────────────────────────────
