@@ -19,6 +19,31 @@ from metal_palette import (WallFinish, color_name, CLADDING, WAINSCOT_TYPES,
                            STONE_STYLES)
 from wall_finish import finish_from_wall_dict
 
+# ── Combined detach notice ────────────────────────────────────────────────────
+# An edit that can shorten several walls at once (a room resize) collects every
+# detached opening here and shows one total afterward, not one notice per wall.
+_DETACH_SINKS: list = []
+
+
+class collect_detached:
+    """Context manager: openings detached inside it are listed, not announced."""
+
+    def __enter__(self) -> list:
+        self.gone: list = []
+        _DETACH_SINKS.append(self.gone)
+        return self.gone
+
+    def __exit__(self, *exc) -> bool:
+        _DETACH_SINKS.remove(self.gone)
+        return False
+
+
+def detach_notice_text(n: int) -> str:
+    word = 'opening' if n == 1 else 'openings'
+    return (f'{n} {word} detached: the wall is shorter than they are. '
+            'Lengthen the wall to put them back.')
+
+
 # ── Rotation undo command (used by _RotatableMixin) ───────────────────────────
 
 class _RotateItemCmd(QUndoCommand):
@@ -762,11 +787,11 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             for op in ops:
                 op.apply_host_pose(geom, detached=detached)
             if detached:
-                n = len(detached)
-                word = 'opening' if n == 1 else 'openings'
-                detached[0]._host_notice(
-                    f'{n} {word} detached: the wall is shorter than they are. '
-                    'Lengthen the wall to put them back.')
+                if _DETACH_SINKS:
+                    _DETACH_SINKS[-1].extend(
+                        d for d in detached if d not in _DETACH_SINKS[-1])
+                else:
+                    detached[0]._host_notice(detach_notice_text(len(detached)))
         self.rehost_detached_openings()
 
     def rehost_detached_openings(self) -> None:
@@ -1096,6 +1121,9 @@ class _HostedOpeningMixin:
             self.detach_from_wall(remember=True)
             if detached is not None:
                 detached.append(self)
+            elif _DETACH_SINKS:
+                if self not in _DETACH_SINKS[-1]:
+                    _DETACH_SINKS[-1].append(self)
             else:
                 kind = 'Door' if getattr(self, 'item_type', '') == 'door' else 'Window'
                 self._host_notice(
