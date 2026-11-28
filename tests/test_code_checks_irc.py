@@ -801,3 +801,52 @@ def test_auto_draw_picks_up_auto_fix_warn_blocking():
     n = eng.run(canvas, _Rep([_Iss(auto_fixable=False, auto_fix=True)]),
                 EstimatorSettings())
     assert len(seen) == 1 and seen[0].auto_fix is True
+
+# ?? R403.1.6 fallback uses the takeoff outline, not the room bounding box ??
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_TEST_HOUSE = os.path.join(_ROOT, 'test_data', 'wren-test-house-20261127.acad')
+_KYLE2 = os.path.join(_ROOT, 'kyle2.acad')
+
+
+def _load_acad(path):
+    import json
+    return json.load(open(path, encoding='utf-8'))['items']
+
+
+def test_room_outline_excludes_porch_and_deck_uses_union():
+    # Same shape as the Wren test house, rooms only: Main 28x40 + Garage 24x24
+    # share a 24 ft wall (184 lf, 6 plates -> 38 bolts). Porch and deck must
+    # not inflate that to the 52x66 bounding box (236 lf, 44 bolts).
+    items = [_room(-180, -144, 336, 480, 'Main'),
+             _room(156, -144, 288, 288, 'Garage'),
+             _room(-168, -264, 180, 120, 'Front Porch'),
+             _room(-168, 336, 132, 192, 'Rear Deck'),
+             _room(-168, 144, 156, 192, 'Bedroom 1', story=2)]
+    strict, once, lf, basis = irc._required_bolts(items)
+    assert basis == 'enclosed room outline'
+    assert round(lf) == 184
+    assert strict == 38
+    assert once == 32          # 6 plates, 6 shared corners
+
+
+def test_test_house_bolts_agree_with_takeoff_38_ok():
+    assert os.path.isfile(_TEST_HOUSE), _TEST_HOUSE
+    items = _load_acad(_TEST_HOUSE)
+    report = _run(items, foundation_type='concrete_wall')
+    row = _rows(report, 'Anchor bolts R403.1.6')[0]
+    assert row.severity == 'OK'
+    assert row.required.startswith('≥ 38 ')
+    assert 'takeoff 38' in row.provided
+    assert '184 lf' in row.check
+
+
+def test_kyle2_bolts_agree_with_takeoff_66_ok():
+    assert os.path.isfile(_KYLE2), _KYLE2
+    items = _load_acad(_KYLE2)
+    report = _run(items, foundation_type='concrete_wall')
+    row = _rows(report, 'Anchor bolts R403.1.6')[0]
+    assert row.severity == 'OK'
+    assert row.required.startswith('≥ 66 ')
+    assert 'takeoff 66' in row.provided
+    assert '350 lf' in row.check
