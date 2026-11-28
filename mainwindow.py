@@ -1804,6 +1804,15 @@ class MainWindow(QMainWindow):
             a = QAction(lbl, self); a.setShortcut(key)
             a.triggered.connect(slot); vm.addAction(a)
         vm.addSeparator()
+        # Port item 2: rooms found from the walls (derived, not saved; off by default).
+        self._act_room_dims = QAction('&Room dimensions', self)
+        self._act_room_dims.setCheckable(True)
+        self._act_room_dims.setChecked(False)
+        self._act_room_dims.setToolTip(
+            'Show clear-inside area and side lengths of rooms closed by walls.')
+        self._act_room_dims.toggled.connect(self._canvas.set_show_room_dims)
+        vm.addAction(self._act_room_dims)
+        vm.addSeparator()
         a3d = QAction('🧊  &3D View…', self)
         a3d.setShortcut('Ctrl+3')
         a3d.triggered.connect(self._act_show_3d)

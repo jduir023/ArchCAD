@@ -18,7 +18,7 @@ from PyQt6.QtCore  import (
     Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
 )
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
-                           QUndoStack, QUndoCommand)
+                           QUndoStack, QUndoCommand, QPolygonF)
 
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    CasedOpeningItem, is_cased_catalog_key, cased_width_from_catalog,
@@ -363,6 +363,8 @@ class CADCanvas(QGraphicsView):
         self._door_width      = 36    # inches
         self._door_height     = 80    # inches (style presets may change it)
         self._door_style      = 'interior'   # port item 6
+        self._show_room_dims  = False   # port item 2: detected-room overlay (off)
+        self._room_cache      = None    # (signature, rooms)
         self._door_swing      = 'left'
         self._door_direction  = 'in'
         self._opening_kind    = 'door'  # 'door' or 'cased'
@@ -577,6 +579,131 @@ class CADCanvas(QGraphicsView):
             return f"{sign}{total // 12}'-{total % 12:02d}\""
         scale_str = f'  [{self.scale_ratio}:1 scale]'
         return f"X: {_fi(pt.x())}   Y: {_fi(pt.y())}{scale_str}"
+
+    # ── Detected rooms (port item 2, room_detect.py) ───────────────────────────
+
+    def set_show_room_dims(self, on: bool) -> None:
+        """Show clear-inside room areas and side lengths found from the walls.
+
+        Derived only: nothing is added to the scene or saved.
+        """
+        self._show_room_dims = bool(on)
+        self._room_cache = None
+        self.viewport().update()
+
+    def _room_wall_segs(self):
+        from room_detect import WallSeg
+        segs = []
+        for it in self.scene().items():
+            if not isinstance(it, WallItem) or not it.isVisible():
+                continue
+            ln = it.line()
+            a = it.mapToScene(ln.p1())
+            b = it.mapToScene(ln.p2())
+            if QLineF(a, b).length() < 0.5:
+                continue
+            segs.append(WallSeg(
+                id=str(it.item_id),
+                a=(round(a.x(), 4), round(a.y(), 4)),
+                b=(round(b.x(), 4), round(b.y(), 4)),
+                t=float(it.thickness_in()),
+                story=parse_story(getattr(it, 'story', 1), 1)))
+        segs.sort(key=lambda w: w.id)
+        return segs
+
+    def detected_rooms(self) -> list:
+        """Rooms found from the visible walls, all stories, cached per geometry."""
+        from room_detect import detect_by_story
+        segs = self._room_wall_segs()
+        sig = tuple((w.id, w.a, w.b, w.t, w.story) for w in segs)
+        if self._room_cache is not None and self._room_cache[0] == sig:
+            return self._room_cache[1]
+        rooms = []
+        try:
+            for _story, det in sorted(detect_by_story(segs).items()):
+                rooms.extend(det.rooms)
+        except Exception:
+            rooms = []
+        self._room_cache = (sig, rooms)
+        return rooms
+
+    @staticmethod
+    def _room_label_point(points):
+        n = len(points)
+        a = cx = cy = 0.0
+        for i in range(n):
+            x0, y0 = points[i]
+            x1, y1 = points[(i + 1) % n]
+            cr = x0 * y1 - x1 * y0
+            a += cr
+            cx += (x0 + x1) * cr
+            cy += (y0 + y1) * cr
+        if abs(a) > 1e-9:
+            cx, cy = cx / (3 * a), cy / (3 * a)
+        else:
+            cx = sum(p[0] for p in points) / n
+            cy = sum(p[1] for p in points) / n
+
+        def inside(px, py):
+            c = False
+            for i in range(n):
+                (ax, ay), (bx, by) = points[i], points[(i + 1) % n]
+                if (ay > py) != (by > py) and px < (bx - ax) * (py - ay) / ((by - ay) or 1e-18) + ax:
+                    c = not c
+            return c
+
+        if inside(cx, cy):
+            return cx, cy
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        best, best_d = (cx, cy), -1.0
+        for i in range(1, 12):
+            for j in range(1, 12):
+                px = min(xs) + (max(xs) - min(xs)) * i / 12
+                py = min(ys) + (max(ys) - min(ys)) * j / 12
+                if not inside(px, py):
+                    continue
+                d = min(math.hypot(px - x, py - y) for x, y in points)
+                if d > best_d:
+                    best, best_d = (px, py), d
+        return best
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        if not getattr(self, '_show_room_dims', False):
+            return
+        from items import _lbl
+        from room_detect import format_ft_in
+        rooms = self.detected_rooms()
+        if not rooms:
+            return
+        painter.save()
+        pen = QPen(QColor('#7fd4a0'), 0, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(QColor(127, 212, 160, 28))
+        for r in rooms:
+            poly = QPolygonF([QPointF(x, y) for x, y in r.points])
+            if not poly.boundingRect().intersects(rect):
+                continue
+            painter.drawPolygon(poly)
+        for r in rooms:
+            n = len(r.points)
+            if n < 3:
+                continue
+            cx, cy = self._room_label_point(r.points)
+            _lbl(painter, f'{r.area_sqft:,.0f} sq ft', cx, cy)
+            for s in r.sides:
+                (ax, ay), (bx, by) = s.inner_a, s.inner_b
+                L = math.hypot(bx - ax, by - ay)
+                if L < 24:
+                    continue
+                mx, my = (ax + bx) / 2, (ay + by) / 2
+                # Nudge the tag toward the room center so it clears the wall.
+                dx, dy = cx - mx, cy - my
+                d = math.hypot(dx, dy) or 1.0
+                k = min(10.0, d / 2)
+                _lbl(painter, format_ft_in(L), mx + dx / d * k, my + dy / d * k + 4)
+        painter.restore()
 
     # ── Grid ──────────────────────────────────────────────────────────────────
 
