@@ -354,6 +354,9 @@ EGRESS_MIN_AREA_GRADE_SF: float = 5.0   # R310.2.1 exception, grade floor / belo
 EGRESS_MIN_HEIGHT_IN: float = 24.0      # R310.2.1 net clear height
 EGRESS_MIN_WIDTH_IN: float = 20.0       # R310.2.1 net clear width
 EGRESS_MAX_SILL_IN: float = 44.0        # R310.2.2 sill above the floor
+GRADE_FLOOR_MAX_SILL_IN: float = 44.0   # R202 grade floor opening: sill ≤ 44" above/below grade
+BASEMENT_STORY: int = 0                 # story 0 is the basement (below grade)
+BASEMENT_EERO_EXEMPT_SF: float = 200.0  # R310.1 exception: mechanical-only basement ≤ 200 sf
 
 # ── R403.1.6 Foundation anchorage ────────────────────────────────────────────
 ANCHOR_BOLT_DIA_IN: float = 0.5         # 1/2" diameter
@@ -370,14 +373,19 @@ STUD_MAX_SPACING_BEARING: dict[str, dict[int, int | None]] = {
     '2x4': {0: 24, 1: 16, 2: None},
     '2x6': {0: 24, 1: 24, 2: 16},
 }
+# Table R602.3(5) laterally unsupported height. Taller bearing studs are
+# allowed by R602.3.1 (Table R602.3(6)) or engineering, so the checker WARNs
+# above this height instead of failing it.
 STUD_MAX_HEIGHT_BEARING_FT: dict[str, float] = {   # laterally unsupported height
     '2x4': 10.0,
     '2x6': 10.0,
 }
 
 # ── R302.11 / R602.8 Fireblocking ────────────────────────────────────────────
-FIREBLOCK_MAX_VERTICAL_FT: float = 10.0   # R302.11 item 1.1, ceiling/floor levels
-FIREBLOCK_MAX_HORIZONTAL_FT: float = 10.0  # R302.11 item 1.2
+# R302.11 item 1.1: fireblock stud walls vertically at ceiling and floor levels.
+# R302.11 item 1.2: fireblocks placed horizontally at intervals ≤ 10 ft, so a
+# stud cavity taller than 10 ft needs an intermediate horizontal fireblock row.
+FIREBLOCK_MAX_HORIZONTAL_FT: float = 10.0
 
 # ── R802.11 Roof tie-down ────────────────────────────────────────────────────
 # R802.11.1: where Table R802.11 uplift does not exceed 200 lb, rafters or
@@ -400,12 +408,18 @@ def stair_min_run_in(total_rise_in: float) -> float:
 
 
 def anchor_bolts_for_plate(length_ft: float) -> int:
-    """R403.1.6 count on one plate: ends within 12", 6 ft max between, min 2."""
+    """R403.1.6 count on one plate: ends within 12", 6 ft max between, min 2.
+
+    The end bolts may sit up to 12" in from each end, so only the length
+    between them, L - 2 ft, has to be split into 6 ft gaps. A 6 or 8 ft plate
+    needs 2 bolts, a 14 ft plate 3, a 28 ft plate 6.
+    """
     import math
     if length_ft <= 0:
         return 0
-    return max(ANCHOR_BOLT_MIN_PER_PLATE,
-               math.ceil(length_ft / ANCHOR_BOLT_MAX_SPACING_FT) + 1)
+    between_ft = max(0.0, length_ft - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
+    gaps = math.ceil(between_ft / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)
+    return max(ANCHOR_BOLT_MIN_PER_PLATE, gaps + 1)
 
 
 def stud_max_spacing(stud_size: str, floors_above: int) -> int | None:

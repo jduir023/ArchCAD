@@ -109,17 +109,26 @@ def test_no_stairs_no_stair_rows():
 
 # ── R311.7.8 handrails ───────────────────────────────────────────────────────
 
-def test_handrail_symbol_next_to_stair_is_ok():
+def test_handrail_symbol_next_to_stair_warns_height_unverified():
     rail = {'type': 'fixture', 'id': 'h1', 'fixture_type': 'st_handrail',
             'x': 36, 'y': 0, 'w': 3, 'h': 120, 'rotation': 0}
     report = _run([_stair(), rail])
-    assert _rows(report, 'Handrail R311.7.8')[0].severity == 'OK'
+    row = _rows(report, 'Handrail R311.7.8')[0]
+    assert row.severity == 'WARN' and 'symbol drawn' in row.provided
 
 
-def test_handrail_from_stair_takeoff_is_ok():
+def test_handrail_from_stair_takeoff_warns_height_unverified():
     report = _run([_stair('stairs_straight', 36, 132)])
     row = _rows(report, 'Handrail R311.7.8')[0]
-    assert row.severity == 'OK' and 'takeoff' in row.provided
+    assert row.severity == 'WARN' and 'takeoff' in row.provided
+
+
+def test_stair_without_size_warns_not_defaulted():
+    st = {'type': 'fixture', 'id': 'sx', 'fixture_type': 'st_straight', 'x': 0, 'y': 0}
+    report = _run([st])
+    row = _rows(report, 'Stair R311.7')
+    assert len(row) == 1 and row[0].severity == 'WARN'
+    assert not _rows(report, 'Stair width')
 
 
 def test_missing_handrail_warns():
@@ -187,6 +196,80 @@ def test_bedroom_big_window_warns_to_verify_net_clear_and_sill():
     assert row.severity == 'WARN' and 'verify' in row.provided
 
 
+def test_window_without_height_warns_not_defaulted():
+    win = {'type': 'window', 'id': 'wn', 'x1': 40, 'y1': 0, 'x2': 76, 'y2': 0}
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 3'), win])
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'WARN' and 'height not in drawing' in row.provided
+
+
+# 30" x 26" rough opening = 5.4 sf: under 5.7, over 5.0.
+_WIN_54 = (40, 0, 70, 0, 26)
+
+
+def test_grade_floor_bedroom_uses_5_sf():
+    # Slab: story-1 floor is at grade, so R310.2.1's 5.0 sf exception applies.
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1'), _window(*_WIN_54)],
+                  foundation_type='slab')
+    row = _rows(report, 'Egress R310.2')[0]
+    assert row.severity == 'WARN', row
+    assert '5 sf' in row.required and 'grade floor' in row.required
+    assert 'only as a grade-floor opening' in row.provided
+
+
+def test_raised_first_floor_bedroom_uses_5_7_sf():
+    # Posts 3 ft + beam + joist puts the floor > 44" up: not a grade-floor opening.
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1'), _window(*_WIN_54)],
+                  foundation_type='posts', post_height_ft=3.0)
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'ERROR' and '5.7 sf' in row.required
+
+
+def test_second_floor_bedroom_uses_5_7_sf():
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 2', story=2), _window(*_WIN_54)],
+                  foundation_type='slab')
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'ERROR' and '5.7 sf' in row.required
+
+
+def test_basement_bedroom_story_0_is_below_grade_5_sf():
+    room = _room(0, 0, 144, 144, 'Bedroom 4')
+    room['_story'] = 0            # story 0 must not be coerced to 1
+    win = dict(zip(('x1', 'y1', 'x2', 'y2', 'height'), _WIN_54))
+    win.update(type='window', id='bw', _story=0)
+    report = _run([room, win], foundation_type='concrete_wall')
+    row = _rows(report, 'Egress R310.2')[0]
+    assert row.severity == 'WARN' and 'below grade' in row.required
+    assert irc._story_of(room) == 0
+
+
+def test_basement_story_0_without_window_is_error_over_200_sf():
+    room = _room(0, 0, 240, 240, 'Basement')
+    room['_story'] = 0
+    report = _run([room], foundation_type='concrete_wall')
+    row = _rows(report, 'Basement egress R310.1')
+    assert len(row) == 1 and row[0].severity == 'ERROR'
+    assert 'below grade' in row[0].required
+
+
+def test_small_mechanical_basement_only_warns():
+    room = _room(0, 0, 120, 120, 'Mech')      # 100 sf, R310.1 exception range
+    room['_story'] = 0
+    report = _run([room], foundation_type='concrete_wall')
+    assert _rows(report, 'Basement egress R310.1')[0].severity == 'WARN'
+
+
+def test_basement_walls_raise_story_count_and_warn_if_wood():
+    walls = _box_walls(0, 0, 240, 240)
+    base = [dict(w, _story=0, id=w['id'] + 'b') for w in walls]
+    report = _run(walls + base, stud_size='2x4', stud_spacing=16, num_stories=2)
+    rows = _rows(report, 'Studs R602.3(5)')
+    by_loc = {r.location: r for r in rows}
+    assert by_loc['bearing walls, story 1'].severity == 'OK'
+    assert by_loc['basement walls'].severity == 'WARN'   # 2x4 under two floors
+    assert irc._stories(walls + base, EstimatorSettings(num_stories=2)) == 3
+
+
 def test_bath_is_not_a_bedroom():
     report = _run([_room(0, 0, 96, 96, 'Bedroom bath')])
     assert not _rows(report, 'Egress')
@@ -198,6 +281,10 @@ def test_anchor_bolt_plate_count():
     assert anchor_bolts_for_plate(28) == 6
     assert anchor_bolts_for_plate(40) == 8
     assert anchor_bolts_for_plate(3) == 2
+    assert anchor_bolts_for_plate(6) == 2     # ends within 12": 4 ft between
+    assert anchor_bolts_for_plate(8) == 2     # 6 ft between end bolts
+    assert anchor_bolts_for_plate(8.5) == 3
+    assert anchor_bolts_for_plate(14) == 3
 
 
 def test_anchor_bolts_poured_wall_ok():
@@ -221,7 +308,7 @@ def test_notched_outline_needs_more_bolts_than_its_box():
              _wall(1392, 600, 0, 600), _wall(0, 600, 0, 0)]
     need, lf, basis = irc._required_bolts(walls)
     assert basis == 'exterior walls' and round(lf) == 350
-    assert need == 62
+    assert need == 58
 
 
 def test_anchor_bolts_short_takeoff_is_error():
@@ -256,11 +343,13 @@ def test_2x4_at_16_two_story_ok_and_2x6_at_24_ok():
                  'Studs R602.3(5)')[0].severity == 'OK'
 
 
-def test_tall_walls_fail_height_and_fireblocking():
+def test_tall_walls_warn_height_and_fail_fireblocking():
     items = _box_walls(0, 0, 240, 240)
-    report = _run(items, ceiling_ht_ft=12.0)
-    assert _rows(report, 'Stud height R602.3(5)')[0].severity == 'ERROR'
-    assert _rows(report, 'Fireblocking R602.8')[0].severity == 'ERROR'
+    for size in ('2x4', '2x6'):
+        report = _run(items, ceiling_ht_ft=12.0, stud_size=size)
+        # R602.3.1 / Table R602.3(6) can allow it: WARN, never a false ERROR.
+        assert _rows(report, 'Stud height R602.3(5)')[0].severity == 'WARN'
+        assert _rows(report, 'Fireblocking R602.8')[0].severity == 'ERROR'
 
 
 def test_normal_walls_fireblocking_ok():
@@ -278,10 +367,48 @@ def test_rail_mode_has_no_stud_rows():
 _HOUSE = [_room(0, 0, 336, 480, 'Living')]
 
 
-def test_truss_roof_has_ties_at_each_bearing():
+def test_truss_roof_ties_counted_but_capacity_unverified_warns():
     report = _run(_HOUSE, include_roof=True, roof_framing='truss', truss_type='hip')
     row = _rows(report, 'Roof uplift R802.11.1')
-    assert len(row) == 1 and row[0].severity == 'OK'
+    assert len(row) == 1 and row[0].severity == 'WARN'
+    assert 'not checked' in row[0].check
+
+
+def test_truss_roof_with_no_truss_lines_warns():
+    from estimator import MaterialReport
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE, EstimatorSettings(include_roof=True, roof_framing='truss'),
+                       KY_DEFAULTS.copy(), takeoff=MaterialReport())
+    row = _rows(report, 'Roof uplift R802.11.1')
+    assert len(row) == 1 and row[0].severity == 'WARN' and 'no truss lines' in row[0].provided
+
+
+def test_takeoff_failure_is_logged_and_reported(monkeypatch, caplog):
+    import estimator
+
+    def boom(self, items, settings):
+        raise RuntimeError('takeoff exploded')
+    monkeypatch.setattr(estimator.MaterialEstimator, 'run', boom)
+    items = [_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480)
+    with caplog.at_level('ERROR'):
+        report = _run(items, foundation_type='concrete_wall', include_roof=True,
+                      roof_framing='truss')
+    assert any(r.exc_info for r in caplog.records), 'traceback was not logged'
+    for prefix in ('Anchor bolts R403.1.6', 'Roof uplift R802.11.1'):
+        row = _rows(report, prefix)[0]
+        assert row.severity == 'WARN' and 'takeoff exploded' in row.provided
+
+
+def test_hook_failure_is_logged_with_traceback(monkeypatch, caplog):
+    def boom(*a, **k):
+        raise ValueError('irc exploded')
+    monkeypatch.setattr(irc, 'run_irc_checks', boom)
+    with caplog.at_level('ERROR'):
+        report = _run(_deck())
+    assert any(r.exc_info for r in caplog.records), 'traceback was not logged'
+    row = _rows(report, 'IRC checks')[0]
+    assert row.severity == 'WARN' and 'irc exploded' in row.provided
+    assert _rows(report, 'Joist Fill')           # the older rows still ran
 
 
 def test_stick_roof_without_ties_warns():

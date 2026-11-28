@@ -4422,9 +4422,11 @@ class CodeChecker:
         try:
             from code_checks_irc import run_irc_checks
             run_irc_checks(report, scene_items, settings, ky)
-        except Exception as exc:   # keep the older rows if it fails
-            report.add('IRC checks', 'engine', 'IRC checks did not run',
-                       'run', f'error: {exc}', 'WARN')
+        except Exception as exc:   # keep the older rows; log the traceback
+            import logging
+            logging.getLogger(__name__).exception('IRC code checks failed')
+            report.add('IRC checks', 'engine', 'IRC checks did not run (see log)',
+                       'run', f'error: {type(exc).__name__}: {exc}', 'WARN')
 
         return report
 
