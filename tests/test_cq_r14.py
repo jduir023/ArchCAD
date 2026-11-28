@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from mainwindow import (
-    DECK_HEIGHT_RANGE_ERR,
+    deck_height_range_err,
     GROUND_SNOW_DEFAULT,
     GROUND_SNOW_MAX,
     GROUND_SNOW_MIN,
@@ -74,9 +74,9 @@ def test_cq_r14_junk_over_stored_height_is_not_deleted():
 
 def test_cq_r14_height_over_20_ft_is_rejected():
     inches, err = parse_deck_height_in("48")
-    assert inches is None and err == DECK_HEIGHT_RANGE_ERR
+    assert inches is None and err == deck_height_range_err("48")
     inches, err = parse_deck_height_in("400")
-    assert inches is None and err == DECK_HEIGHT_RANGE_ERR
+    assert inches is None and err == deck_height_range_err("400")
     inches, err = parse_deck_height_in("20")
     assert inches == 240.0 and err is None
     inches, err = parse_deck_height_in('240"')
@@ -99,7 +99,7 @@ def test_cq_r14_height_over_20_ft_is_rejected():
             assert porch.to_dict()["deck_height_in"] == porch.deck_height_in
             assert w._prop_deck_height.text() == raw
             assert _is_error_style(w._prop_deck_height)
-            assert (w._status.currentMessage() or "") == DECK_HEIGHT_RANGE_ERR
+            assert (w._status.currentMessage() or "") == deck_height_range_err(raw)
             assert w._canvas._undo_stack.count() == before
     finally:
         _close(qapp, w)

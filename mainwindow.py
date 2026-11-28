@@ -237,7 +237,15 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
 
 _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
-DECK_HEIGHT_RANGE_ERR = 'over 20 ft, enter feet-inches like 4\'6"'
+DECK_HEIGHT_RANGE_ERR = (
+    'Porch height "{0}" is over 20 ft; enter feet-inches like 4\'6"'
+)
+
+
+def deck_height_range_err(typed) -> str:
+    """Status text when a typed porch/deck height is over 20 ft."""
+    raw = '' if typed is None else str(typed).strip()
+    return DECK_HEIGHT_RANGE_ERR.format(raw)
 
 
 def parse_deck_height_in(text):
@@ -247,7 +255,7 @@ def parse_deck_height_in(text):
       blank        -> (None, None)  omit the key
       valid        -> (float, None)
       unparsable   -> (None, msg)
-      over 20 ft   -> (None, DECK_HEIGHT_RANGE_ERR)
+      over 20 ft   -> (None, deck_height_range_err(typed))
     A typed 0 returns (0.0, None).
     """
     import math
@@ -274,7 +282,7 @@ def parse_deck_height_in(text):
         if inches is None or inches < 0 or not math.isfinite(inches):
             return None, err
         if inches > DECK_HEIGHT_MAX_IN:
-            return None, DECK_HEIGHT_RANGE_ERR
+            return None, deck_height_range_err(raw)
         return float(inches), None
 
     m = re.fullmatch(
@@ -2723,7 +2731,7 @@ class MainWindow(QMainWindow):
 
         self._est_row_focus = _RoomFocusFilter(self)
 
-        def _row(label_txt, widget, ww=280):
+        def _row(label_txt, widget, ww=280, wrap=False):
             row = QWidget()
             row.setObjectName('est_form_row')
             hl = QHBoxLayout(row)
@@ -2732,6 +2740,8 @@ class MainWindow(QMainWindow):
             lb = QLabel(_est_plain(label_txt))
             lb.setObjectName('est_form_lbl')
             lb.setFixedWidth(104)
+            if wrap:
+                lb.setWordWrap(True)
             hl.addWidget(lb)
             widget.setMinimumHeight(26)
             widget.setSizePolicy(QSizePolicy.Policy.Expanding,
@@ -2968,7 +2978,10 @@ class MainWindow(QMainWindow):
         self._est_ground_snow.setSuffix(' psf')
         self._est_ground_snow.setToolTip(GROUND_SNOW_TIP)
         self._est_ground_snow_row = _row(
-            'Ground snow load (psf):', self._est_ground_snow)
+            'Ground snow load (psf):', self._est_ground_snow, wrap=True)
+        self._est_ground_snow_lbl = self._est_ground_snow_row.findChild(
+            QLabel, 'est_form_lbl')
+        self._est_ground_snow_lbl.setToolTip(GROUND_SNOW_TIP)
         self._est_lumber_species_row = _row('🪵  Lumber species:', self._est_lumber_species)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
@@ -7398,7 +7411,8 @@ class MainWindow(QMainWindow):
         if status is not None:
             cur = status.currentMessage() or ''
             if (cur.startswith('Cannot read deck height')
-                    or cur.startswith('over 20 ft')):
+                    or cur.startswith('over 20 ft')
+                    or cur.startswith('Porch height "')):
                 status.clearMessage()
 
     def _fill_prop_deck_height(self, item):
