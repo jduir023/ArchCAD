@@ -12,6 +12,12 @@ from PyQt6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem
 from PyQt6.QtCore    import Qt, QRectF, QLineF, QPointF
 from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
                               QPolygonF, QFont, QFontMetricsF, QUndoCommand)
+from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
+                         DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
+                         validate_door_style, preset_for)
+from metal_palette import (WallFinish, color_name, CLADDING, WAINSCOT_TYPES,
+                           STONE_STYLES)
+from wall_finish import finish_from_wall_dict
 
 # ── Rotation undo command (used by _RotatableMixin) ───────────────────────────
 
@@ -569,6 +575,13 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
 
 # ── Wall (thick line) ─────────────────────────────────────────────────────────
 
+# Keys a v3 wall dict may carry for its finish (metal_palette.WallFinish),
+# plus the Plan Studio spellings validate_wall_finish accepts.
+_WALL_FINISH_KEYS = ('cladding', 'material', 'color', 'thickness_in', 'thickness',
+                     'wainscot', 'baseType', 'wainscot_height_in', 'baseHeight',
+                     'wainscot_color', 'baseColor', 'stone_style', 'stoneStyle')
+
+
 class WallItem(_SelectableMixin, QGraphicsLineItem):
     item_type = 'wall'
 
@@ -582,10 +595,34 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         self.elev_in = None           # base of the wall; None is story × ceiling
         self.height_in = None         # None uses the building ceiling
         self.bearing = None           # None = unset (estimator default); True/False explicit
+        self.finish = WallFinish()    # port item 4: thickness/color/cladding overrides
         self._apply_pen()
 
+    # ── per-wall finish (port item 4) ─────────────────────────────────────────
+
+    def type_color(self) -> QColor:
+        return WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[2]
+
+    def plan_color(self) -> QColor:
+        """Wall-type color unless a palette color is set on this wall."""
+        c = getattr(self, 'finish', None)
+        if c is not None and c.color:
+            return QColor(c.color)
+        return self.type_color()
+
+    def set_finish(self, finish) -> None:
+        self.prepareGeometryChange()
+        self.finish = finish if finish is not None else WallFinish()
+        self._apply_pen()
+        self.update()
+        sc = self.scene()
+        if sc is not None:
+            for it in sc.items():
+                if isinstance(it, CasedOpeningItem):
+                    it.sync_host_thickness()
+
     def _apply_pen(self):
-        _, thickness, color = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
+        thickness, color = self.thickness_in(), self.plan_color()
         pen = QPen(color, thickness)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -612,6 +649,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             d['height_in'] = float(self.height_in)
         if self.bearing is not None:
             d['bearing'] = bool(self.bearing)
+        d.update(self.finish.to_dict())   # only set fields; none by default
         return d
 
     @classmethod
@@ -631,6 +669,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 setattr(item, attr, None)
         flag = d.get('bearing', d.get('load_bearing'))
         item.bearing = flag if isinstance(flag, bool) else None
+        if any(k in d for k in _WALL_FINISH_KEYS):
+            item.set_finish(finish_from_wall_dict(d, float(item.height_in or 96.0)))
         return item
 
     # ── info string ───────────────────────────────────────────────────────────
@@ -653,14 +693,146 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             text += "\n  Load-bearing"
         elif self.bearing is False:
             text += "\n  Non-bearing"
+        f = getattr(self, 'finish', None)
+        if f is not None:
+            if f.thickness_in is not None:
+                text += f"\n  Thickness {f.thickness_in:g}\""
+            if f.cladding:
+                text += f"\n  {CLADDING.get(f.cladding, f.cladding)}"
+            if f.color:
+                text += f"\n  Color {color_name(f.color) or f.color}"
+            if f.wainscot and f.wainscot != 'none':
+                text += f"\n  {WAINSCOT_TYPES.get(f.wainscot, f.wainscot)}"
+                if f.wainscot_height_in:
+                    text += f" {_ft(float(f.wainscot_height_in) / 12)}"
+                if f.wainscot_color:
+                    text += f", {color_name(f.wainscot_color) or f.wainscot_color}"
+            if f.stone_style:
+                text += f"\n  {STONE_STYLES.get(f.stone_style, f.stone_style)}"
         return text
 
-    def thickness_in(self) -> float:
+    def type_thickness_in(self) -> float:
         return float(WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[1])
+
+    def thickness_in(self) -> float:
+        f = getattr(self, 'finish', None)
+        if f is not None and f.thickness_in is not None:
+            return float(f.thickness_in)
+        return self.type_thickness_in()
+
+    # ── hosted doors and windows (wall_hosting.py) ───────────────────────────
+
+    def scene_line(self) -> tuple[float, float, float, float]:
+        ln = self.line()
+        p = self.pos()
+        return (p.x() + ln.x1(), p.y() + ln.y1(), p.x() + ln.x2(), p.y() + ln.y2())
+
+    def host_geom(self):
+        from wall_hosting import WallGeom
+        x1, y1, x2, y2 = self.scene_line()
+        return WallGeom(id=self.item_id, x1=x1, y1=y1, x2=x2, y2=y2,
+                        height_in=float(self.height_in or 96.0),
+                        thickness_in=self.thickness_in(),
+                        story=parse_story(self.story, 1))
+
+    def hosted_openings(self) -> list:
+        sc = self.scene()
+        if sc is None:
+            return []
+        return [it for it in sc.items()
+                if isinstance(it, (DoorItem, WindowItem))
+                and getattr(it, 'wall_id', None) == self.item_id
+                and it.parentItem() is None]
+
+    def hosted_states(self) -> list:
+        return [op.host_state() for op in self.hosted_openings()]
+
+    def sync_hosted_openings(self) -> None:
+        """Move hosted doors and windows with this wall (or detach if too short)."""
+        if self.scene() is None or self.parentItem() is not None:
+            return
+        ops = self.hosted_openings()
+        if not ops:
+            return
+        geom = self.host_geom()
+        for op in ops:
+            op.apply_host_pose(geom)
+
+    def setLine(self, *args):
+        super().setLine(*args)
+        self.sync_hosted_openings()
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self.sync_hosted_openings()
+        return super().itemChange(change, value)
 
     def boundingRect(self) -> QRectF:
         """Expand base rect to include the dimension label drawn above the line."""
+        if self.has_finish_marks():
+            # Cladding/wainscot lines sit just outside the wall face.
+            m = self.thickness_in() / 2.0 + 14.0
+            return super().boundingRect().adjusted(-m, -max(30.0, m), m, m)
         return super().boundingRect().adjusted(-4, -30, 4, 4)
+
+    # ── plan marks for cladding / wainscot (port items 4-5) ──────────────────
+
+    _CLAD_MARK = {'metal': '#8fa3ad', 'siding': '#d9c9a3', 'stone': '#9a8f80',
+                  'concrete': '#a8a8a8'}
+    _STONE_MARK = {'limestone': '#b5b5a8', 'fieldstone': '#8a7a66', 'sandstone': '#c9a46a'}
+
+    def has_finish_marks(self) -> bool:
+        f = getattr(self, 'finish', None)
+        if f is None:
+            return False
+        return bool((f.cladding and f.cladding != 'plain')
+                    or (f.wainscot and f.wainscot != 'none'))
+
+    def outward_normal(self):
+        """Unit vector for the outer face: away from the detected rooms, else
+        the left side of the wall as drawn."""
+        sc = self.scene()
+        if sc is not None:
+            for v in sc.views():
+                fn = getattr(v, 'wall_outward', None)
+                if fn is not None:
+                    n = fn(self.item_id)
+                    if n is not None:
+                        return n
+                    break
+        ln = self.line()
+        L = ln.length() or 1.0
+        return (ln.dy() / L, -ln.dx() / L)
+
+    def _paint_finish_marks(self, painter, ln, thickness):
+        f = self.finish
+        nx, ny = self.outward_normal()
+        off = thickness / 2.0 + 3.0
+        p1 = QPointF(ln.x1() + nx * off, ln.y1() + ny * off)
+        p2 = QPointF(ln.x2() + nx * off, ln.y2() + ny * off)
+        painter.save()
+        if f.cladding and f.cladding != 'plain':
+            col = QColor(f.color) if f.color else QColor(self._CLAD_MARK.get(f.cladding, '#cccccc'))
+            pen = QPen(col, 2)
+            pen.setCosmetic(True)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            painter.drawLine(QLineF(p1, p2))
+        if f.wainscot and f.wainscot != 'none':
+            if f.wainscot == 'metal':
+                col = QColor(f.wainscot_color) if f.wainscot_color else QColor('#8fa3ad')
+                style = Qt.PenStyle.DashLine
+            else:
+                col = QColor(self._STONE_MARK.get(f.stone_style or '', '#8a7a66'))
+                style = Qt.PenStyle.DotLine
+            pen = QPen(col, 2, style)
+            pen.setCosmetic(True)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            q = 3.0 if f.cladding and f.cladding != 'plain' else 0.0
+            painter.drawLine(QLineF(p1.x() + nx * q, p1.y() + ny * q,
+                                    p2.x() + nx * q, p2.y() + ny * q))
+        painter.restore()
 
     def cased_opening_gaps(self) -> list[tuple[float, float]]:
         """Intervals (s0, s1) along this wall, in inches, that a cased opening cuts."""
@@ -712,7 +884,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         return merged
 
     def paint(self, painter, option, widget=None):
-        _, thickness, color = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
+        thickness, color = self.thickness_in(), self.plan_color()
         ink = _ink(self.isSelected()) if PRINT_MODE or self.isSelected() else color
         ln = self.line()
         x1, y1, x2, y2 = ln.x1(), ln.y1(), ln.x2(), ln.y2()
@@ -751,14 +923,179 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 painter.drawLine(QLineF(
                     x1 + ux * s0, y1 + uy * s0,
                     x1 + ux * s1, y1 + uy * s1))
+        if length > 1 and self.has_finish_marks():
+            self._paint_finish_marks(painter, ln, thickness)
         mx = (x1 + x2) / 2
         my = (y1 + y2) / 2
         _lbl(painter, _ft(length / 12 if length else ln.length() / 12), mx, my - 6)
 
 
+# ── Wall-hosted openings (port of Premier Plan Studio, wall_hosting.py) ──────
+
+def _scene_wall(scene, wall_id):
+    if scene is None or not wall_id:
+        return None
+    for it in scene.items():
+        if isinstance(it, WallItem) and it.item_id == wall_id:
+            return it
+    return None
+
+
+class _HostedOpeningMixin:
+    """wall_id + offset_in for a door or window that follows its wall.
+
+    offset_in is inches from the wall start to the near end of the opening.
+    _host_flip is True when the item faces against the wall direction (a door
+    turned 180 degrees); it is derived from the pose, not saved.
+    """
+
+    def _host_init(self):
+        self.wall_id = None
+        self.offset_in = 0.0
+        self._host_flip = False
+        self._host_syncing = False
+        self._host_rigid = False      # True while a move command carries it with its wall
+        self._host_pref = None        # offset wanted before a shorter wall clamped it
+
+    def _host_notice(self, text: str) -> None:
+        """Tell the owner something about hosting (status bar), if a view listens."""
+        sc = self.scene()
+        if sc is None:
+            return
+        for v in sc.views():
+            sig = getattr(v, 'status_notice', None)
+            if sig is not None:
+                sig.emit(text)
+                break
+
+    # subclasses: _host_width(), _host_angle(), _set_host_pose(pose)
+
+    @property
+    def hosted(self) -> bool:
+        return bool(self.wall_id)
+
+    def host_wall(self):
+        return _scene_wall(self.scene(), self.wall_id)
+
+    def _host_obj(self):
+        from wall_hosting import OpeningHost
+        return OpeningHost(id=self.item_id, kind=self.item_type,
+                           width_in=self._host_width(), height_in=80.0,
+                           wall_id=self.wall_id, offset_in=float(self.offset_in))
+
+    def host_to_dict(self, d: dict) -> dict:
+        if self.wall_id:
+            d['wall_id'] = self.wall_id
+            d['offset_in'] = float(self.offset_in)
+        return d
+
+    def host_from_dict(self, d: dict) -> None:
+        wid = d.get('wall_id')
+        self.wall_id = str(wid) if wid else None
+        try:
+            self.offset_in = float(d.get('offset_in', 0) or 0)
+        except (TypeError, ValueError):
+            self.offset_in = 0.0
+
+    def bind_to_wall(self, wall, offset_in: float, flipped: bool = False) -> None:
+        self.wall_id = wall.item_id
+        self.offset_in = float(offset_in)
+        self._host_flip = bool(flipped)
+        self._host_pref = None
+
+    def detach_from_wall(self) -> None:
+        self.wall_id = None
+        self.offset_in = 0.0
+        self._host_flip = False
+        self._host_pref = None
+
+    def host_state(self):
+        return (self, self.wall_id, float(self.offset_in), bool(self._host_flip),
+                self._pose_state(), self._host_pref)
+
+    def restore_host_state(self, state) -> None:
+        _it, wid, off, flip, pose = state[:5]
+        self.wall_id, self.offset_in, self._host_flip = wid, off, flip
+        self._host_pref = state[5] if len(state) > 5 else None
+        self._host_syncing = True
+        try:
+            self._restore_pose_state(pose)
+        finally:
+            self._host_syncing = False
+
+    def apply_host_pose(self, geom=None) -> None:
+        """Re-seat on the host wall after it moved or changed length."""
+        from wall_hosting import MIN_WALL_LEN_IN, clamp_offset_flush, hosted_pose
+        if not self.wall_id:
+            return
+        if geom is None:
+            wall = self.host_wall()
+            if wall is None:
+                return
+            geom = wall.host_geom()
+        w = self._host_width()
+        if geom.length < MIN_WALL_LEN_IN or geom.length + 1e-6 < w:
+            kind = 'Door' if getattr(self, 'item_type', '') == 'door' else 'Window'
+            self.detach_from_wall()       # wall too short: stay at the last pose
+            self._host_notice(
+                f'{kind} {w:g}" no longer fits its wall ({geom.length:g}" long) '
+                'and was detached. Lengthen the wall and place it again.')
+            return
+        # A wall that got shorter clamps the opening in; remember where it was
+        # so the same spot comes back when the wall grows again.
+        want = self._host_pref if self._host_pref is not None else float(self.offset_in)
+        fit = clamp_offset_flush(geom.length, w, want)
+        self._host_pref = want if abs(fit - want) > 1e-6 else None
+        self.offset_in = fit
+        pose = hosted_pose(self._host_obj(), geom, self._host_flip)
+        self._host_syncing = True
+        try:
+            self._set_host_pose(pose)
+        finally:
+            self._host_syncing = False
+
+    def refresh_host_from_pose(self) -> None:
+        """Recompute flip and offset_in from where the item is now."""
+        from wall_hosting import aligned_with, is_flipped, offset_from_origin
+        wall = self.host_wall()
+        if wall is None or self.parentItem() is not None:
+            return
+        geom = wall.host_geom()
+        ang = self._host_angle()
+        if not aligned_with(ang, geom):
+            self.detach_from_wall()
+            return
+        self._host_flip = is_flipped(ang, geom)
+        p = self.pos()
+        self.offset_in = offset_from_origin(geom, p.x(), p.y(),
+                                            self._host_width(), self._host_flip)
+
+    def _host_item_change(self, change, value):
+        """Slide a hosted opening along its wall instead of leaving it."""
+        if (change == QGraphicsItem.GraphicsItemChange.ItemPositionChange
+                and self.wall_id and not self._host_syncing
+                and not self._host_rigid
+                and self.parentItem() is None):
+            wall = self.host_wall()
+            # Moved together with its own wall (both selected): carry it
+            # rigidly. Projecting here would depend on which moved first.
+            if wall is not None and self.isSelected() and wall.isSelected():
+                return value
+            if wall is not None:
+                from wall_hosting import hosted_pose, offset_from_origin
+                self._host_pref = None
+                geom = wall.host_geom()
+                w = self._host_width()
+                self.offset_in = offset_from_origin(
+                    geom, value.x(), value.y(), w, self._host_flip)
+                pose = hosted_pose(self._host_obj(), geom, self._host_flip)
+                return QPointF(pose['x'], pose['y'])
+        return value
+
+
 # ── Door ─────────────────────────────────────────────────────────────────────
 
-class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
+class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphicsItem):
     item_type     = 'door'
     DEFAULT_WIDTH = 36   # 3 ft
 
@@ -770,6 +1107,60 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         self._rot_setup()
         self.door_width  = float(width)
         self.door_height = float(height)   # rough-opening height (in)
+        self._host_init()
+        # Port item 6: style / swing hand / in-out (defaults paint as before).
+        self.door_style = DEFAULT_STYLE
+        self.swing      = DEFAULT_SWING
+        self.direction  = DEFAULT_DIRECTION
+
+    # ── door style (port item 6) ──────────────────────────────────────────────
+
+    def style_obj(self) -> DoorStyle:
+        return DoorStyle(self.door_style, self.swing, self.direction)
+
+    def set_style(self, style=None, swing=None, direction=None) -> None:
+        s = validate_door_style({
+            'door_style': self.door_style if style is None else style,
+            'swing': self.swing if swing is None else swing,
+            'direction': self.direction if direction is None else direction,
+        })
+        self.prepareGeometryChange()
+        self.door_style, self.swing, self.direction = s.style, s.swing, s.direction
+        self.update()
+
+    def style_state(self):
+        return (self.door_style, self.swing, self.direction)
+
+    def restore_style_state(self, st) -> None:
+        self.set_style(*st)
+
+    # ── wall hosting ──────────────────────────────────────────────────────────
+
+    def _host_width(self) -> float:
+        return float(self.door_width)
+
+    def _host_angle(self) -> float:
+        return float(self.rotation())
+
+    def _pose_state(self):
+        return (QPointF(self.pos()), float(self.rotation()))
+
+    def _restore_pose_state(self, pose) -> None:
+        self.setPos(pose[0])
+        self.setRotation(pose[1])
+
+    def _set_host_pose(self, pose: dict) -> None:
+        self.setPos(pose['x'], pose['y'])
+        if abs(((self.rotation() - pose['angle_deg']) + 180.0) % 360.0 - 180.0) > 1e-6:
+            self.setRotation(pose['angle_deg'])
+
+    def itemChange(self, change, value):
+        value = self._host_item_change(change, value)
+        if (change == QGraphicsItem.GraphicsItemChange.ItemRotationHasChanged
+                and self.wall_id and not self._host_syncing):
+            self.refresh_host_from_pose()
+            self.apply_host_pose()
+        return super().itemChange(change, value)
 
     # ── rotation handle positions ─────────────────────────────────────────────
 
@@ -785,7 +1176,11 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         jl    = 8   # jamb tick half-length
         extra = self._ROT_OFFSET + self._ROT_R + 4
         # left=-8 covers hinge jamb; right=w+12 covers labels; bottom=28 covers jamb+labels
-        return QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
+        r = QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
+        if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out':
+            # Swing drawn on the other side of the wall.
+            r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        return r
 
     def paint(self, painter, option, widget=None):
         w   = self.door_width
@@ -804,29 +1199,86 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         painter.drawLine(QLineF(0, -depth / 2, 0,  depth / 2))
         painter.drawLine(QLineF(w, -depth / 2, w,  depth / 2))
 
-        # Closed swing: leaf drawn to the open (90°) position + full quarter
-        # arc back to the latch jamb, forming a clean closed quarter-circle.
-        painter.drawLine(QLineF(0, 0, 0, -w))                 # door leaf
-        path = QPainterPath()
-        path.moveTo(0, -w)
-        path.arcTo(QRectF(-w, -w, 2 * w, 2 * w), 90, -90)     # (0,−w) → (w,0)
-        painter.drawPath(path)
-
-        # Hinge dot
-        painter.drawEllipse(QRectF(-3, -3, 6, 6))
-
-        # Labels: feet inside the swing, inches at the opening dimension.
+        style = getattr(self, 'door_style', DEFAULT_STYLE)
+        out = getattr(self, 'direction', DEFAULT_DIRECTION) == 'out'
+        side = 1.0 if out else -1.0          # -1 = swing above the wall line
         in_str = f'{int(w)}"'
         ft_str = _ft(w / 12)
-        _lbl(painter, ft_str, w / 2, -w / 2)            # feet — inside the swing
-        _lbl(painter, in_str, w / 2,  depth / 2 + 12)   # inches — below the opening
+
+        if style == 'overhead':
+            # Overhead garage door: dashed panel track into the room, no arc.
+            dash = QPen(col, 1, Qt.PenStyle.DashLine)
+            dash.setCosmetic(True)
+            painter.setPen(dash)
+            run = min(w, 96.0)
+            painter.drawRect(QRectF(0, min(side * depth / 2, side * run),
+                                    w, abs(run - depth / 2)))
+            painter.setPen(pen)
+            _lbl(painter, ft_str, w / 2, side * run / 2)
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
+        elif style == 'open':
+            # Open passage: jambs only, no leaf.
+            _lbl(painter, ft_str, w / 2, side * (depth / 2 + 12))
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
+        else:
+            painter.save()
+            # Right-hand swing mirrors the hinge to the far jamb; 'out'
+            # mirrors the swing to the other side of the wall.
+            if getattr(self, 'swing', DEFAULT_SWING) == 'right':
+                painter.translate(w, 0)
+                painter.scale(-1, 1)
+            if out:
+                painter.scale(1, -1)
+            leaves = ((0.0, w),) if style != 'storefront' else ((0.0, w / 2), (w, -w / 2))
+            for hx, lw in leaves:
+                # Closed swing: leaf drawn to the open (90°) position + full
+                # quarter arc back to the latch jamb.
+                a = abs(lw)
+                if style == 'entry':
+                    # Solid exterior door: heavy slab so it reads apart from
+                    # an interior door (same size, thin leaf).
+                    heavy = QPen(col, 4)
+                    heavy.setCosmetic(True)
+                    painter.setPen(heavy)
+                    painter.drawLine(QLineF(hx, 0, hx, -a))
+                    painter.setPen(pen)
+                else:
+                    painter.drawLine(QLineF(hx, 0, hx, -a))             # door leaf
+                if style in ('glass', 'storefront'):
+                    thin = QPen(col, 1)
+                    thin.setCosmetic(True)
+                    painter.setPen(thin)
+                    painter.drawLine(QLineF(hx + (2 if lw > 0 else -2), 0,
+                                            hx + (2 if lw > 0 else -2), -a))
+                    painter.setPen(pen)
+                path = QPainterPath()
+                path.moveTo(hx, -a)
+                if lw > 0:
+                    path.arcTo(QRectF(hx - a, -a, 2 * a, 2 * a), 90, -90)
+                else:
+                    path.arcTo(QRectF(hx - a, -a, 2 * a, 2 * a), 90, 90)
+                painter.drawPath(path)
+                # Hinge dot
+                painter.drawEllipse(QRectF(hx - 3, -3, 6, 6))
+            if style == 'entry':
+                # Threshold across the opening.
+                thin = QPen(col, 1)
+                thin.setCosmetic(True)
+                painter.setPen(thin)
+                painter.drawLine(QLineF(0, 0, w, 0))
+                painter.setPen(pen)
+            painter.restore()
+
+            # Labels: feet inside the swing, inches at the opening dimension.
+            _lbl(painter, ft_str, w / 2, side * w / 2)            # feet — inside the swing
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))  # inches — across the opening
 
         # Rotation handle (only when selected)
         self._draw_rot_handle(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type':     self.item_type,
             'id':       self.item_id,
             'x':        p.x(), 'y': p.y(),
@@ -834,6 +1286,8 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
             'height':   self.door_height,
             'rotation': self.rotation(),
         }
+        d.update(self.style_obj().to_dict())   # omits defaults
+        return self.host_to_dict(d)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'DoorItem':
@@ -841,10 +1295,16 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         item.item_id = d['id']
         item.setPos(d['x'], d['y'])
         item.setRotation(d.get('rotation', 0))
+        s = validate_door_style(d)
+        item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
+        item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
-        return (f"Door\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
+        head = 'Door'
+        if self.door_style != DEFAULT_STYLE:
+            head = DOOR_STYLES.get(self.door_style, 'Door')
+        return (f"{head}\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
                 f"  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0")
 
 
@@ -1028,7 +1488,7 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
 
 # ── Window ────────────────────────────────────────────────────────────────────
 
-class WindowItem(_SelectableMixin, QGraphicsItem):
+class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'window'
     DEPTH     = 6    # wall thickness (inches)
     _TAB      = 14   # selection-tab leader length off the corner (inches)
@@ -1039,6 +1499,35 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
         self.dx = float(dx)
         self.dy = float(dy)
         self.win_height = float(height)   # rough-opening height (in)
+        self._host_init()
+
+    # ── wall hosting ──────────────────────────────────────────────────────────
+
+    def _host_width(self) -> float:
+        return math.hypot(self.dx, self.dy)
+
+    def _host_angle(self) -> float:
+        return math.degrees(math.atan2(self.dy, self.dx))
+
+    def _pose_state(self):
+        return (QPointF(self.pos()), float(self.dx), float(self.dy))
+
+    def _restore_pose_state(self, pose) -> None:
+        self.prepareGeometryChange()
+        self.dx, self.dy = pose[1], pose[2]
+        self.setPos(pose[0])
+        self.update()
+
+    def _set_host_pose(self, pose: dict) -> None:
+        self.setPos(pose['x'], pose['y'])
+        if abs(self.dx - pose['dx']) > 1e-6 or abs(self.dy - pose['dy']) > 1e-6:
+            self.prepareGeometryChange()
+            self.dx, self.dy = pose['dx'], pose['dy']
+            self.update()
+
+    def itemChange(self, change, value):
+        value = self._host_item_change(change, value)
+        return super().itemChange(change, value)
 
     def _corners(self):
         L = math.hypot(self.dx, self.dy)
@@ -1129,19 +1618,21 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type': self.item_type,
             'id':   self.item_id,
             'x1':   p.x(),           'y1': p.y(),
             'x2':   p.x() + self.dx, 'y2': p.y() + self.dy,
             'height': self.win_height,
         }
+        return self.host_to_dict(d)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'WindowItem':
         item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('height', 36))
         item.item_id = d['id']
         item.setPos(d['x1'], d['y1'])
+        item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
@@ -1689,8 +2180,15 @@ class _LineResizeCmd(QUndoCommand):
         self._item = item
         self._old  = old_ln
         self._new  = new_ln
+        # A wall resize moves its hosted doors/windows; undo puts them back.
+        states = getattr(item, 'hosted_states', None)
+        self._hosted = states() if callable(states) else []
 
-    def undo(self): self._item.setLine(self._old)
+    def undo(self):
+        self._item.setLine(self._old)
+        for state in self._hosted:
+            state[0].restore_host_state(state)
+
     def redo(self): self._item.setLine(self._new)
 
 

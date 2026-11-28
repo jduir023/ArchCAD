@@ -484,11 +484,18 @@ def _op(width_in, height_in, qty=1):
 class _GeomSnapCmd(QUndoCommand):
     """Undo one geometry edit. The new state is already applied."""
 
-    def __init__(self, apply_fn, pairs, text='Edit drawing'):
+    def __init__(self, apply_fn, pairs, text='Edit drawing', host=None):
         super().__init__(text)
         self._apply_fn = apply_fn
         self._pairs = pairs
+        self._host = host or []    # (opening, state before, state after)
         self._first = True
+
+    def _restore_hosts(self, which: int):
+        # Walls re-seat their openings while they change length, and clamp
+        # them; put wall_id, offset and pose back exactly as recorded.
+        for row in self._host:
+            row[0].restore_host_state(row[which])
 
     def redo(self):
         if self._first:
@@ -496,10 +503,12 @@ class _GeomSnapCmd(QUndoCommand):
             return
         for item, _before, after in self._pairs:
             self._apply_fn(item, after)
+        self._restore_hosts(2)
 
     def undo(self):
         for item, before, _after in self._pairs:
             self._apply_fn(item, before)
+        self._restore_hosts(1)
 
 
 def _fmt_wh(w_in, h_in) -> str:
@@ -973,7 +982,7 @@ _PRESETS = {
 }
 
 _SNAP_IN     = [3, 6, 12, 24]
-_DOOR_W_IN   = [24, 30, 32, 36, 42, 72]
+_DOOR_W_IN   = [24, 30, 32, 36, 42, 72, 120]
 _CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
 _WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
@@ -1703,6 +1712,7 @@ class MainWindow(QMainWindow):
         # Wire signals
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas.status_notice.connect(self._on_canvas_notice)
         self._canvas._undo_stack.indexChanged.connect(
             self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
@@ -1803,6 +1813,15 @@ class MainWindow(QMainWindow):
         ]:
             a = QAction(lbl, self); a.setShortcut(key)
             a.triggered.connect(slot); vm.addAction(a)
+        vm.addSeparator()
+        # Port item 2: rooms found from the walls (derived, not saved; off by default).
+        self._act_room_dims = QAction('&Room dimensions', self)
+        self._act_room_dims.setCheckable(True)
+        self._act_room_dims.setChecked(False)
+        self._act_room_dims.setToolTip(
+            'Show clear-inside area and side lengths of rooms closed by walls.')
+        self._act_room_dims.toggled.connect(self._canvas.set_show_room_dims)
+        vm.addAction(self._act_room_dims)
         vm.addSeparator()
         a3d = QAction('🧊  &3D View…', self)
         a3d.setShortcut('Ctrl+3')
@@ -1996,10 +2015,24 @@ class MainWindow(QMainWindow):
         self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
-                                  "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl"])
+                                  "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl",
+                                  "10'-0\"  OHD"])
         self._cmb_door.setCurrentIndex(3)
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
+        # Door style (port item 6): picking a style offers its preset size.
+        from door_styles import DOOR_STYLES as _DS
+        self._cmb_door_style = QComboBox()
+        for _k, _lab in _DS.items():
+            self._cmb_door_style.addItem(_lab, _k)
+        self._cmb_door_style.setFixedWidth(170)
+        self._cmb_door_style.setToolTip(
+            'Door style. Picking a style sets its usual size; '
+            'change the width after if you need another size.')
+        self._cmb_door_style.currentIndexChanged.connect(self._on_door_style_changed)
+        # Picking the style that is already showing (the first Interior pick)
+        # should still offer its size.
+        self._cmb_door_style.activated.connect(self._on_door_style_changed)
         self._cmb_cased = QComboBox()
         self._cmb_cased.addItems([
             "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
@@ -2018,7 +2051,7 @@ class MainWindow(QMainWindow):
         self._spn_cased.setVisible(False)
         self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
         self._grp_door = _grp(
-            'Opening', self._cmb_opening_kind, self._cmb_door,
+            'Opening', self._cmb_opening_kind, self._cmb_door_style, self._cmb_door,
             self._cmb_cased, self._spn_cased)
         lay.addWidget(self._grp_door)
         lay.addWidget(_sep())
@@ -2508,6 +2541,129 @@ class MainWindow(QMainWindow):
         cf.addWidget(self._prop_cased_thick)
         pvl.addWidget(self._prop_cased_frame)
 
+        # — Wall host: a door or window that follows its wall (port item 1) —
+        self._port_prop_frames = []
+        self._prop_host_frame = QFrame()
+        hfl = QVBoxLayout(self._prop_host_frame)
+        hfl.setContentsMargins(0, 0, 0, 0)
+        hfl.setSpacing(3)
+        hfl.addWidget(_sec('Wall host'))
+        self._prop_host_info = QLabel('')
+        self._prop_host_info.setWordWrap(True)
+        hfl.addWidget(self._prop_host_info)
+        hform = QFormLayout()
+        hform.setSpacing(3)
+        self._prop_host_offset = _FeetBox()
+        self._prop_host_offset.setToolTip(
+            'Distance from the start of the wall to the near edge of the opening. '
+            'Dragging the opening slides it along the wall.')
+        hform.addRow('Offset:', self._prop_host_offset)
+        hfl.addLayout(hform)
+        self._prop_host_detach = QPushButton('Detach from wall')
+        self._prop_host_detach.setToolTip(
+            'Stop following the wall. The opening stays where it is.')
+        hfl.addWidget(self._prop_host_detach)
+        pvl.addWidget(self._prop_host_frame)
+        self._port_prop_frames.append(self._prop_host_frame)
+
+        # — Door style / swing / direction (port item 6) —
+        from door_styles import DOOR_STYLES as _DS2, SWINGS as _SW, DIRECTIONS as _DR
+        self._prop_dstyle_frame = QFrame()
+        dsl = QVBoxLayout(self._prop_dstyle_frame)
+        dsl.setContentsMargins(0, 0, 0, 0)
+        dsl.setSpacing(3)
+        dsl.addWidget(_sec('Door style'))
+        dsf = QFormLayout()
+        dsf.setSpacing(3)
+        self._prop_dstyle = QComboBox()
+        for _k, _lab in _DS2.items():
+            self._prop_dstyle.addItem(_lab, _k)
+        self._prop_dswing = QComboBox()
+        for _k, _lab in _SW.items():
+            self._prop_dswing.addItem(_lab, _k)
+        self._prop_ddir = QComboBox()
+        for _k, _lab in _DR.items():
+            self._prop_ddir.addItem(_lab, _k)
+        for _c in (self._prop_dstyle, self._prop_dswing, self._prop_ddir):
+            _c.setFixedWidth(170)
+        self._prop_dstyle.setToolTip('Style only. The door size stays as set.')
+        self._prop_dswing_lbl = QLabel('Swing:')
+        self._prop_ddir_lbl = QLabel('Opens:')
+        dsf.addRow('Style:', self._prop_dstyle)
+        dsf.addRow(self._prop_dswing_lbl, self._prop_dswing)
+        dsf.addRow(self._prop_ddir_lbl, self._prop_ddir)
+        dsl.addLayout(dsf)
+        pvl.addWidget(self._prop_dstyle_frame)
+        self._port_prop_frames.append(self._prop_dstyle_frame)
+
+        # — Wall finish: thickness / color / cladding (port item 4) —
+        from metal_palette import METAL_COLORS as _MC
+        self._prop_wfin_frame = QFrame()
+        wfl = QVBoxLayout(self._prop_wfin_frame)
+        wfl.setContentsMargins(0, 0, 0, 0)
+        wfl.setSpacing(3)
+        wfl.addWidget(_sec('Wall finish'))
+        self._prop_wfin_form = QFormLayout()
+        self._prop_wfin_form.setSpacing(3)
+        self._prop_wthick = QDoubleSpinBox()
+        self._prop_wthick.setRange(1.5, 24.0)
+        self._prop_wthick.setSingleStep(0.5)
+        self._prop_wthick.setDecimals(1)
+        self._prop_wthick.setSuffix('"')
+        self._prop_wthick.setSpecialValueText('Wall type')
+        self._prop_wthick.setFixedWidth(170)
+        self._prop_wthick.setToolTip(
+            'Thickness of this wall only. Lowest setting uses the wall type.')
+        self._prop_wcolor = QComboBox()
+        self._prop_wcolor.addItem('Wall type color', None)
+        for _name, _hex in _MC:
+            _pm = QPixmap(14, 14)
+            _pm.fill(QColor(_hex))
+            self._prop_wcolor.addItem(QIcon(_pm), _name, _hex)
+        self._prop_wcolor.setFixedWidth(170)
+        self._prop_wclad = QComboBox()
+        self._prop_wclad.setFixedWidth(170)
+        self._fill_cladding_combo()
+        self._prop_wfin_form.addRow('Thickness:', self._prop_wthick)
+        self._prop_wfin_form.addRow('Color:', self._prop_wcolor)
+        self._prop_wfin_form.addRow('Cladding:', self._prop_wclad)
+        # Wainscot (port item 5): metal panel or stone veneer along the base.
+        from metal_palette import WAINSCOT_TYPES as _WT, STONE_STYLES as _SS
+        self._prop_wwain = QComboBox()
+        for _k, _lab in _WT.items():
+            self._prop_wwain.addItem(_lab, _k)
+        self._prop_wwain.setFixedWidth(170)
+        self._prop_wwain_h = QDoubleSpinBox()
+        self._prop_wwain_h.setRange(6.0, 180.0)
+        self._prop_wwain_h.setSingleStep(1.0)
+        self._prop_wwain_h.setDecimals(0)
+        self._prop_wwain_h.setSuffix('"')
+        self._prop_wwain_h.setValue(36.0)
+        self._prop_wwain_h.setFixedWidth(170)
+        self._prop_wwain_h.setToolTip('Wainscot height from the bottom of the wall.')
+        self._prop_wwain_c = QComboBox()
+        self._prop_wwain_c.addItem('Same as wall', None)
+        for _name, _hex in _MC:
+            _pm = QPixmap(14, 14)
+            _pm.fill(QColor(_hex))
+            self._prop_wwain_c.addItem(QIcon(_pm), _name, _hex)
+        self._prop_wwain_c.setFixedWidth(170)
+        self._prop_wstone = QComboBox()
+        self._prop_wstone.addItem('Not set', None)
+        for _k, _lab in _SS.items():
+            self._prop_wstone.addItem(_lab, _k)
+        self._prop_wstone.setFixedWidth(170)
+        self._prop_wwain_h_lbl = QLabel('Wainscot ht:')
+        self._prop_wwain_c_lbl = QLabel('Wainscot color:')
+        self._prop_wstone_lbl = QLabel('Stone:')
+        self._prop_wfin_form.addRow('Wainscot:', self._prop_wwain)
+        self._prop_wfin_form.addRow(self._prop_wwain_h_lbl, self._prop_wwain_h)
+        self._prop_wfin_form.addRow(self._prop_wwain_c_lbl, self._prop_wwain_c)
+        self._prop_wfin_form.addRow(self._prop_wstone_lbl, self._prop_wstone)
+        wfl.addLayout(self._prop_wfin_form)
+        pvl.addWidget(self._prop_wfin_frame)
+        self._port_prop_frames.append(self._prop_wfin_frame)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -2667,12 +2823,25 @@ class MainWindow(QMainWindow):
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
         self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
+        self._prop_host_offset.editingFinished.connect(self._prop_commit_host_offset)
+        self._prop_host_detach.clicked.connect(self._prop_host_detach_clicked)
+        self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_wthick.valueChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wcolor.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wclad.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain_h.valueChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wwain_c.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wstone.currentIndexChanged.connect(self._prop_commit_wall_finish)
         self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
         self._prop_size_frame.setVisible(False)
         self._prop_cased_frame.setVisible(False)
+        self._hide_port_frames()
         self._prop_pitch_frame.setVisible(False)
         self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
@@ -5137,6 +5306,7 @@ class MainWindow(QMainWindow):
             scene.addItem(it)               # _AddCmd expects it already in scene
             stack.push(_AddCmd(scene, it))
         stack.endMacro()
+        self._canvas.bind_openings_in_place(items)
         self._canvas.zoom_fit()
         self._refresh_sheet_start()
 
@@ -6135,15 +6305,27 @@ class MainWindow(QMainWindow):
             return
         tol = 2.0
         pairs = []
-        for it in self._est_plan_items():
+        from items import DoorItem as _D, WindowItem as _W
+        plan = self._est_plan_items()
+        # Openings on a wall follow it by their offset (kept as is while it
+        # still fits). Their wall_id/offset/pose are recorded for undo.
+        hosted = [it for it in plan
+                  if isinstance(it, (_D, _W)) and it.wall_id
+                  and it.parentItem() is None and it.host_wall() is not None]
+        hosted_ids = {id(it) for it in hosted}
+        before_hs = {id(it): it.host_state() for it in hosted}
+        for it in plan:
+            if id(it) in hosted_ids:
+                continue
             before = self._geom_snap(it)
             after = self._geom_moved_edge(
                 it, before, box.right(), box.bottom(), dx, dy, tol, it is room)
             self._geom_apply(it, after)
             pairs.append((it, before, after))
-        if pairs:
+        host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
+        if pairs or host:
             self._canvas._undo_stack.push(
-                _GeomSnapCmd(self._geom_apply, pairs, 'Resize room'))
+                _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
 
     def _item_box(self, it) -> QRectF:
         from items import RoomItem, WallItem, LineItem, WindowItem, ShapeItem, JoistFillItem
@@ -6517,9 +6699,33 @@ class MainWindow(QMainWindow):
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
 
+    def _port_finish_notice(self) -> str:
+        """Owner notice when the drawing uses wall finishes or door styles that
+        the material list does not read yet. Empty for ordinary drawings."""
+        from items import WallItem as _W, DoorItem as _D
+        from metal_palette import WallFinish
+        walls = doors = 0
+        for it in self._canvas.scene().items():
+            if isinstance(it, _W) and it.finish != WallFinish():
+                walls += 1
+            elif isinstance(it, _D) and it.door_style != 'interior':
+                doors += 1
+        if not (walls or doors):
+            return ''
+        bits = []
+        if walls:
+            bits.append(f'{walls} wall(s) with a finish')
+        if doors:
+            bits.append(f'{doors} door(s) with a style')
+        return ('Some wall finishes / door styles are not yet in the material list '
+                f'({", ".join(bits)}). Check those walls and doors by hand.')
+
     def _est_warnings_text(self) -> str:
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        notice = self._port_finish_notice() if report is not None else ''
+        if notice:
+            warns.append(notice)
         if not warns:
             return ''
         return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
@@ -6530,6 +6736,9 @@ class MainWindow(QMainWindow):
             return
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        notice = self._port_finish_notice() if report is not None else ''
+        if notice:
+            warns.append(notice)
         if warns:
             lab.setText('\n'.join(str(w) for w in warns))
             lab.show()
@@ -7171,6 +7380,7 @@ class MainWindow(QMainWindow):
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -7196,6 +7406,7 @@ class MainWindow(QMainWindow):
                 # Size
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
                 if isinstance(item, RoomItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
@@ -7254,6 +7465,7 @@ class MainWindow(QMainWindow):
                 else:
                     self._prop_size_frame.setVisible(False)
 
+                self._fill_port_frames(item)
                 self._fill_prop_elev(item)
 
                 # Rotation
@@ -7322,6 +7534,10 @@ class MainWindow(QMainWindow):
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
+                if all(isinstance(it, _WallItem) for it in items):
+                    # Port item 4: one finish for every selected wall.
+                    self._fill_prop_wall_finish_walls(list(items))
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -7337,6 +7553,313 @@ class MainWindow(QMainWindow):
             self._props_updating = False
             if hasattr(self, '_est_mark_selected_rooms'):
                 self._est_mark_selected_rooms(items)
+
+    # ── Premier Plan Studio port: Properties frames ──────────────────────────
+
+    def _on_canvas_notice(self, text: str):
+        status = getattr(self, '_status', None)
+        if status is not None and text:
+            status.showMessage(text, 12000)
+
+    def _hide_port_frames(self):
+        for frame in getattr(self, '_port_prop_frames', []):
+            frame.setVisible(False)
+
+    def _fill_port_frames(self, item):
+        self._hide_port_frames()
+        self._fill_prop_host(item)
+        self._fill_prop_door_style(item)
+        self._fill_prop_wall_finish(item)
+
+    # Cladding choices offered for a wall (metal panel siding: item 5).
+    _PORT_CLADDING_KEYS = ('metal', 'siding', 'stone', 'concrete', 'plain')
+
+    def _fill_cladding_combo(self):
+        from metal_palette import CLADDING as _CL
+        self._prop_wclad.clear()
+        self._prop_wclad.addItem('Not set', None)
+        for k in self._PORT_CLADDING_KEYS:
+            self._prop_wclad.addItem(_CL[k], k)
+
+    _WFIN_MIXED = '__mixed__'
+
+    def _fill_prop_wall_finish(self, item):
+        from items import WallItem as _WI
+        if isinstance(item, _WI):
+            self._fill_prop_wall_finish_walls([item])
+
+    def _set_combo_mixed(self, combo, mixed: bool):
+        """Add or drop a '(mixed)' entry that shows walls disagreeing."""
+        i = combo.findData(self._WFIN_MIXED)
+        if mixed and i < 0:
+            combo.addItem('(mixed)', self._WFIN_MIXED)
+            i = combo.count() - 1
+        elif not mixed and i >= 0:
+            combo.removeItem(i)
+            return
+        if mixed:
+            combo.setCurrentIndex(i)
+
+    def _fill_prop_wall_finish_walls(self, walls):
+        """Show the finish of one wall, or of several (fields that differ show
+        '(mixed)' and are left alone unless the owner changes them)."""
+        from metal_palette import CLADDING as _CL
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            fins = [w.finish for w in walls]
+            tops = [max(12.0, float(w.height_in or 96.0) - 6.0) for w in walls]
+
+            def same(vals):
+                return all(v == vals[0] for v in vals)
+
+            th = [f.thickness_in for f in fins]
+            tt = [w.type_thickness_in() for w in walls]
+            self._prop_wthick.setSpecialValueText(
+                f'Wall type ({tt[0]:g}")' if same(tt) else 'Wall type')
+            mixed_t = not same(th)
+            if mixed_t:
+                self._prop_wthick.setSpecialValueText('(mixed)')
+            self._prop_wthick.setValue(
+                float(th[0]) if (th[0] is not None and not mixed_t)
+                else self._prop_wthick.minimum())
+
+            def fill(combo, vals, none_index=0, extra=None):
+                self._set_combo_mixed(combo, False)
+                if not same(vals):
+                    self._set_combo_mixed(combo, True)
+                    return
+                v = vals[0]
+                i = combo.findData(v) if v else none_index
+                if i < 0 and v:
+                    combo.addItem((extra or {}).get(v, v), v)
+                    i = combo.count() - 1
+                combo.setCurrentIndex(max(0, i))
+
+            fill(self._prop_wcolor, [f.color for f in fins])
+            fill(self._prop_wclad, [f.cladding for f in fins], extra=_CL)
+            self._prop_wwain_h.setMaximum(min(tops))
+            fill(self._prop_wwain, [f.wainscot or 'none' for f in fins])
+            hs = [f.wainscot_height_in for f in fins]
+            self._prop_wwain_h.setValue(
+                float(hs[0]) if (hs[0] is not None and same(hs))
+                else min(36.0, min(tops)))
+            fill(self._prop_wwain_c, [f.wainscot_color for f in fins])
+            fill(self._prop_wstone, [f.stone_style for f in fins])
+            self._sync_wainscot_rows(walls)
+            self._wfin_shown = self._wfin_read()
+        finally:
+            self._props_updating = prev
+        self._prop_wfin_frame.setVisible(True)
+
+    def _fill_prop_wall_finish_extra(self, item):
+        """Kept for callers of the single-wall fill."""
+        self._sync_wainscot_rows([item])
+
+    def _sync_wainscot_rows(self, walls):
+        if not isinstance(walls, (list, tuple)):
+            walls = [walls]
+        wain = [w.finish.wainscot or 'none' for w in walls]
+        clad = [w.finish.cladding for w in walls]
+        cur_w = self._prop_wwain.currentData()
+        any_wain = (cur_w not in (None, 'none', self._WFIN_MIXED)
+                    or (cur_w == self._WFIN_MIXED and any(x != 'none' for x in wain)))
+        metal = (cur_w == 'metal'
+                 or (cur_w == self._WFIN_MIXED and 'metal' in wain))
+        stone = (cur_w == 'stone' or self._prop_wclad.currentData() == 'stone'
+                 or (cur_w == self._WFIN_MIXED and 'stone' in wain)
+                 or (self._prop_wclad.currentData() == self._WFIN_MIXED and 'stone' in clad))
+        for w in (self._prop_wwain_h, self._prop_wwain_h_lbl):
+            w.setVisible(any_wain)
+        for w in (self._prop_wwain_c, self._prop_wwain_c_lbl):
+            w.setVisible(metal)
+        for w in (self._prop_wstone, self._prop_wstone_lbl):
+            w.setVisible(stone)
+
+    def _wfin_read(self) -> dict:
+        t = float(self._prop_wthick.value())
+        return {
+            'thickness_in': (None if t <= self._prop_wthick.minimum() + 1e-6
+                             else max(2.0, t)),
+            'color': self._prop_wcolor.currentData() or None,
+            'cladding': self._prop_wclad.currentData() or None,
+            'wainscot': self._prop_wwain.currentData() or 'none',
+            'wainscot_height_in': float(self._prop_wwain_h.value()),
+            'wainscot_color': self._prop_wwain_c.currentData() or None,
+            'stone_style': self._prop_wstone.currentData() or None,
+        }
+
+    def _wall_finish_from_props(self, item, changed=None):
+        """The wall's finish with the changed fields applied. `changed`
+        defaults to every field (single wall)."""
+        import dataclasses
+        from wall_finish import finish_from_wall_dict
+        cur = self._wfin_read()
+        if changed is None:
+            changed = set(cur)
+        upd = {k: cur[k] for k in changed if cur[k] != self._WFIN_MIXED}
+        f = dataclasses.replace(item.finish, **upd)
+        if f.wainscot == 'none':
+            f = dataclasses.replace(f, wainscot_height_in=None, wainscot_color=None)
+        elif f.wainscot != 'metal':
+            f = dataclasses.replace(f, wainscot_color=None)
+        if not (f.wainscot == 'stone' or f.cladding == 'stone'):
+            f = dataclasses.replace(f, stone_style=None)
+        # Same rules as loading a file (height kept inside the wall).
+        return finish_from_wall_dict(f.to_dict(), float(item.height_in or 96.0))
+
+    def _prop_commit_wall_finish(self, *_):
+        if self._props_updating:
+            return
+        from items import WallItem as _WI
+        walls = list(self._canvas.scene().selectedItems())
+        if not walls or not all(isinstance(w, _WI) for w in walls):
+            return
+        cur = self._wfin_read()
+        shown = getattr(self, '_wfin_shown', None) or {}
+        changed = {k for k in cur if cur[k] != shown.get(k)}
+        if not changed:
+            return
+        rows = []
+        for w in walls:
+            new = self._wall_finish_from_props(w, changed)
+            if new != w.finish:
+                rows.append((w, w.finish, new))
+        if not rows:
+            self._wfin_shown = cur
+            return
+
+        def _a(r=rows):
+            for w, _o, n in r:
+                w.set_finish(n)
+
+        def _r(r=rows):
+            for w, o, _n in r:
+                w.set_finish(o)
+
+        _a()
+        text = 'Wall finish' if len(rows) == 1 else f'Wall finish ({len(rows)} walls)'
+        self._canvas._undo_stack.push(_PropCmd(text, _a, _r))
+        self._wfin_shown = cur
+        self._sync_wainscot_rows(walls)
+        if len(walls) == 1 and hasattr(self, '_prop_info'):
+            self._prop_info.setText(walls[0].info_str())
+
+    def _fill_prop_door_style(self, item):
+        from items import DoorItem as _D
+        if not isinstance(item, _D):
+            return
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            for combo, val in ((self._prop_dstyle, item.door_style),
+                               (self._prop_dswing, item.swing),
+                               (self._prop_ddir, item.direction)):
+                i = combo.findData(val)
+                combo.setCurrentIndex(max(0, i))
+        finally:
+            self._props_updating = prev
+        swing = item.style_obj().has_swing
+        for w in (self._prop_dswing, self._prop_dswing_lbl):
+            w.setVisible(swing)
+        # Overhead has a track side (in/out) but no hinge hand.
+        for w in (self._prop_ddir, self._prop_ddir_lbl):
+            w.setVisible(item.door_style != 'open')
+        self._prop_dstyle_frame.setVisible(True)
+
+    def _prop_commit_door_style(self, *_):
+        if self._props_updating:
+            return
+        from items import DoorItem as _D
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _D):
+            return
+        item = items[0]
+        new = (self._prop_dstyle.currentData() or 'interior',
+               self._prop_dswing.currentData() or 'left',
+               self._prop_ddir.currentData() or 'in')
+        old = item.style_state()
+        if new == old:
+            return
+
+        def _a(it=item, st=new):
+            it.restore_style_state(st)
+
+        def _r(it=item, st=old):
+            it.restore_style_state(st)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Door style', _a, _r))
+        self._fill_prop_door_style(item)
+
+    def _fill_prop_host(self, item):
+        from items import DoorItem as _D, WindowItem as _W, _ft as _ft_fn
+        if not isinstance(item, (_D, _W)):
+            return
+        if item.wall_id and item.host_wall() is not None:
+            wall = item.host_wall()
+            x1, y1, x2, y2 = wall.scene_line()
+            import math as _m
+            self._prop_host_info.setText(
+                f'Follows a {_ft_fn(_m.hypot(x2 - x1, y2 - y1) / 12)} wall')
+            self._prop_host_offset.setValue(float(item.offset_in))
+            self._prop_host_offset.setEnabled(True)
+            self._prop_host_detach.setEnabled(True)
+        else:
+            self._prop_host_info.setText(
+                'Not on a wall. Place it on a wall to make it follow the wall.')
+            self._prop_host_offset.setValue(0.0)
+            self._prop_host_offset.setEnabled(False)
+            self._prop_host_detach.setEnabled(False)
+        self._prop_host_frame.setVisible(True)
+
+    def _selected_hosted_opening(self):
+        from items import DoorItem as _D, WindowItem as _W
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], (_D, _W)):
+            return None
+        return items[0] if items[0].wall_id else None
+
+    def _prop_commit_host_offset(self):
+        if self._props_updating:
+            return
+        item = self._selected_hosted_opening()
+        if item is None:
+            return
+        new = float(self._prop_host_offset.value())
+        if abs(new - float(item.offset_in)) < 1e-6:
+            return
+        before = item.host_state()
+
+        def _a(it=item, off=new):
+            it.offset_in = off
+            it._host_pref = None
+            it.apply_host_pose()
+
+        def _r(it=item, hs=before):
+            it.restore_host_state(hs)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Slide opening', _a, _r))
+        self._props_updating = True
+        self._prop_host_offset.setValue(float(item.offset_in))
+        self._props_updating = False
+
+    def _prop_host_detach_clicked(self):
+        item = self._selected_hosted_opening()
+        if item is None:
+            return
+        before = item.host_state()
+
+        def _a(it=item):
+            it.detach_from_wall()
+
+        def _r(it=item, hs=before):
+            it.restore_host_state(hs)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Detach from wall', _a, _r))
+        self._on_selection_changed([item])
 
     def _prop_commit_xy(self):
         if self._props_updating:
@@ -7697,10 +8220,14 @@ class MainWindow(QMainWindow):
         elif isinstance(item, _DoorItem):
             ow, oh = item.door_width, item.door_height
             if ow != nw or oh != nh:
+                host = item.host_state()
                 def _a(it=item, nw=nw, nh=nh):
                     it.prepareGeometryChange(); it.door_width = nw; it.door_height = nh; it.update()
-                def _r(it=item, ow=ow, oh=oh):
+                    if it.wall_id:
+                        it.refresh_host_from_pose(); it.apply_host_pose()
+                def _r(it=item, ow=ow, oh=oh, hs=host):
                     it.prepareGeometryChange(); it.door_width = ow; it.door_height = oh; it.update()
+                    it.restore_host_state(hs)
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize door', _a, _r))
         elif isinstance(item, _CasedItem):
@@ -7727,10 +8254,14 @@ class MainWindow(QMainWindow):
                 else:
                     ndx, ndy = item.dx / old_len * nw, item.dy / old_len * nw
                 odx, ody = item.dx, item.dy
+                host = item.host_state()
                 def _a(it=item, dx=ndx, dy=ndy, h=nh):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
-                def _r(it=item, dx=odx, dy=ody, h=oh):
+                    if it.wall_id:
+                        it.refresh_host_from_pose(); it.apply_host_pose()
+                def _r(it=item, dx=odx, dy=ody, h=oh, hs=host):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
+                    it.restore_host_state(hs)
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
         elif isinstance(item, _PostItem):
@@ -8342,10 +8873,25 @@ class MainWindow(QMainWindow):
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
 
+    def _on_door_style_changed(self, idx: int):
+        from door_styles import preset_for
+        style = self._cmb_door_style.itemData(idx) or 'interior'
+        self._canvas._door_style = style
+        w, h = preset_for(style)
+        self._canvas._door_height = h
+        if int(w) in _DOOR_W_IN:
+            if self._cmb_door.currentIndex() == _DOOR_W_IN.index(int(w)):
+                self._on_door_width_changed(self._cmb_door.currentIndex())
+            else:
+                self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(int(w)))
+        else:
+            self._canvas._door_width = w
+
     def _on_opening_kind_changed(self, idx: int):
         cased = idx == 1
         self._canvas._opening_kind = 'cased' if cased else 'door'
         self._cmb_door.setVisible(not cased)
+        self._cmb_door_style.setVisible(not cased)
         self._cmb_cased.setVisible(cased)
         if cased:
             self._on_cased_width_changed(self._cmb_cased.currentIndex())

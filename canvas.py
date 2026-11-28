@@ -18,7 +18,7 @@ from PyQt6.QtCore  import (
     Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
 )
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
-                           QUndoStack, QUndoCommand)
+                           QUndoStack, QUndoCommand, QPolygonF)
 
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    CasedOpeningItem, is_cased_catalog_key, cased_width_from_catalog,
@@ -242,12 +242,33 @@ class _MoveCmd(QUndoCommand):
     def __init__(self, data, parent=None):
         super().__init__(f'Move {len(data)} item(s)', parent)
         self._data = data
+        # Doors/windows moved together with their own wall go rigidly with it.
+        # Their wall_id, offset and flip cannot change in such a move, so keep
+        # them and put them back after every redo/undo, whatever the order.
+        wall_ids = {it.item_id for it, _o, _n in data if isinstance(it, WallItem)}
+        self._rigid = []
+        for it, _o, _n in data:
+            if (isinstance(it, (DoorItem, WindowItem)) and it.wall_id
+                    and it.wall_id in wall_ids and it.parentItem() is None):
+                self._rigid.append((it, it.wall_id, float(it.offset_in),
+                                    bool(it._host_flip), it._host_pref))
+
+    def _run(self, forward: bool):
+        for it, *_r in self._rigid:
+            it._host_rigid = True
+        try:
+            for item, old, new in self._data:
+                item.setPos(new if forward else old)
+        finally:
+            for it, wid, off, flip, pref in self._rigid:
+                it._host_rigid = False
+                it.wall_id, it.offset_in, it._host_flip, it._host_pref = wid, off, flip, pref
 
     def undo(self):
-        for item, old, _ in self._data: item.setPos(old)
+        self._run(False)
 
     def redo(self):
-        for item, _, new in self._data: item.setPos(new)
+        self._run(True)
 
 
 class _GroupCmd(QUndoCommand):
@@ -338,6 +359,7 @@ def _foundation_from_project(data) -> str | None:
 
 
 class CADCanvas(QGraphicsView):
+    status_notice = pyqtSignal(str)   # short message for the status bar
 
     status_message    = pyqtSignal(str)
     selection_changed = pyqtSignal(list)    # list[QGraphicsItem]
@@ -361,6 +383,12 @@ class CADCanvas(QGraphicsView):
         self.project_path  = None    # currently open file
         # ── tool parameters (set by mainwindow) ───────────────────────────────
         self._door_width      = 36    # inches
+        self._door_height     = 80    # inches (style presets may change it)
+        self._door_style      = 'interior'   # port item 6
+        self._show_room_dims  = False   # port item 2: detected-room overlay (off)
+        self._room_cache      = None    # (signature, rooms)
+        self._door_swing      = 'left'
+        self._door_direction  = 'in'
         self._opening_kind    = 'door'  # 'door' or 'cased'
         self._window_width    = 36    # inches
         self._joist_spacing   = 16.0  # inches o.c.
@@ -504,6 +532,9 @@ class CADCanvas(QGraphicsView):
         start = max(0.0, min(start, max(0.0, length - width)))
         hx = x1 + ux * start
         hy = y1 + uy * start
+        hosted = isinstance(item, (DoorItem, WindowItem))
+        if hosted:
+            item.detach_from_wall()       # re-seat below; no slide on the old host
         if isinstance(item, (DoorItem, CasedOpeningItem)):
             item.setPos(hx, hy)
             item.setRotation(math.degrees(math.atan2(uy, ux)))
@@ -519,6 +550,43 @@ class CADCanvas(QGraphicsView):
             item.dy = uy * width
             item.prepareGeometryChange()
             item.update()
+        wall = hit[7] if len(hit) > 7 else None
+        if hosted and wall is not None:
+            # Wall-hosted (wall_hosting.py): the opening now follows this wall.
+            item.bind_to_wall(wall, start, False)
+
+    def bind_openings_in_place(self, items=None) -> int:
+        """Host free doors/windows that already sit on a wall, without moving them.
+
+        Openings loaded with a wall_id keep it if that wall exists and still
+        lines up; otherwise they are left free. Returns how many were bound.
+        """
+        from wall_hosting import OpeningHost, aligned_with, bind_in_place, is_flipped
+        sc = self.scene()
+        walls = [w for w in sc.items()
+                 if isinstance(w, WallItem) and w.parentItem() is None
+                 and w is not self._preview]
+        by_id = {w.item_id: w for w in walls}
+        geoms = [w.host_geom() for w in walls]
+        pool = sc.items() if items is None else items
+        bound = 0
+        for op in pool:
+            if not isinstance(op, (DoorItem, WindowItem)) or op.parentItem() is not None:
+                continue
+            if op.wall_id:
+                wall = by_id.get(op.wall_id)
+                geom = wall.host_geom() if wall is not None else None
+                if geom is None or not aligned_with(op._host_angle(), geom):
+                    op.detach_from_wall()
+                else:
+                    op._host_flip = is_flipped(op._host_angle(), geom)
+                continue
+            res = bind_in_place(OpeningHost.from_item_dict(op.to_dict()), geoms)
+            if res:
+                host, flipped = res
+                op.bind_to_wall(by_id[host.wall_id], host.offset_in, flipped)
+                bound += 1
+        return bound
 
     def _snap_pt(self, pt: QPointF) -> QPointF:
         if not self._snap_enabled:
@@ -533,6 +601,194 @@ class CADCanvas(QGraphicsView):
             return f"{sign}{total // 12}'-{total % 12:02d}\""
         scale_str = f'  [{self.scale_ratio}:1 scale]'
         return f"X: {_fi(pt.x())}   Y: {_fi(pt.y())}{scale_str}"
+
+    # ── Detected rooms (port item 2, room_detect.py) ───────────────────────────
+
+    def set_show_room_dims(self, on: bool) -> None:
+        """Show clear-inside room areas and side lengths found from the walls.
+
+        Derived only: nothing is added to the scene or saved.
+        """
+        self._show_room_dims = bool(on)
+        self._room_cache = None
+        self.viewport().update()
+
+    def _room_wall_segs(self):
+        from room_detect import WallSeg
+        segs = []
+        for it in self.scene().items():
+            if not isinstance(it, WallItem) or not it.isVisible():
+                continue
+            ln = it.line()
+            a = it.mapToScene(ln.p1())
+            b = it.mapToScene(ln.p2())
+            if QLineF(a, b).length() < 0.5:
+                continue
+            segs.append(WallSeg(
+                id=str(it.item_id),
+                a=(round(a.x(), 4), round(a.y(), 4)),
+                b=(round(b.x(), 4), round(b.y(), 4)),
+                t=float(it.thickness_in()),
+                story=parse_story(getattr(it, 'story', 1), 1)))
+        segs.sort(key=lambda w: w.id)
+        return segs
+
+    MIN_LABEL_ROOM_SQFT = 10.0   # smaller closed loops (closets, slivers) get no tags
+
+    def _detect(self):
+        """(rooms, outward-by-wall-id) found from the visible walls, cached per geometry."""
+        from room_detect import detect_by_story
+        segs = self._room_wall_segs()
+        sig = tuple((w.id, w.a, w.b, w.t, w.story) for w in segs)
+        if self._room_cache is not None and self._room_cache[0] == sig:
+            return self._room_cache[1], self._room_cache[2]
+        rooms, outward = [], {}
+        try:
+            for _story, det in sorted(detect_by_story(segs).items()):
+                rooms.extend(det.rooms)
+                for run in det.exterior:
+                    ox, oy = outward.get(run.wall_id, (0.0, 0.0))
+                    outward[run.wall_id] = (ox + run.outward[0] * run.length_in,
+                                            oy + run.outward[1] * run.length_in)
+        except Exception:
+            rooms, outward = [], {}
+        self._room_cache = (sig, rooms, outward)
+        return rooms, outward
+
+    def detected_rooms(self) -> list:
+        """Rooms found from the visible walls, all stories, cached per geometry."""
+        return self._detect()[0]
+
+    def wall_outward(self, wall_id):
+        """Unit normal pointing away from the building for a wall, or None."""
+        ox, oy = self._detect()[1].get(str(wall_id), (0.0, 0.0))
+        n = math.hypot(ox, oy)
+        return (ox / n, oy / n) if n > 1e-6 else None
+
+    @staticmethod
+    def _room_label_point(points):
+        n = len(points)
+        a = cx = cy = 0.0
+        for i in range(n):
+            x0, y0 = points[i]
+            x1, y1 = points[(i + 1) % n]
+            cr = x0 * y1 - x1 * y0
+            a += cr
+            cx += (x0 + x1) * cr
+            cy += (y0 + y1) * cr
+        if abs(a) > 1e-9:
+            cx, cy = cx / (3 * a), cy / (3 * a)
+        else:
+            cx = sum(p[0] for p in points) / n
+            cy = sum(p[1] for p in points) / n
+
+        def inside(px, py):
+            c = False
+            for i in range(n):
+                (ax, ay), (bx, by) = points[i], points[(i + 1) % n]
+                if (ay > py) != (by > py) and px < (bx - ax) * (py - ay) / ((by - ay) or 1e-18) + ax:
+                    c = not c
+            return c
+
+        if inside(cx, cy):
+            return cx, cy
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        best, best_d = (cx, cy), -1.0
+        for i in range(1, 12):
+            for j in range(1, 12):
+                px = min(xs) + (max(xs) - min(xs)) * i / 12
+                py = min(ys) + (max(ys) - min(ys)) * j / 12
+                if not inside(px, py):
+                    continue
+                d = min(math.hypot(px - x, py - y) for x, y in points)
+                if d > best_d:
+                    best, best_d = (px, py), d
+        return best
+
+    @staticmethod
+    def _tag_rect(text, cx, cy):
+        """Where items._lbl puts a tag: centred on cx, text baseline at cy."""
+        w = len(text) * 5.2 + 8
+        return QRectF(cx - w / 2, cy - 12, w, 14)
+
+    def room_label_plan(self):
+        """[(text, cx, cy)] for the room overlay with no two tags overlapping.
+
+        Rooms under MIN_LABEL_ROOM_SQFT get none. Side tags sit inside their
+        room, pushed away from the wall until clear of the other tags and of
+        the walls' own length tags.
+        """
+        from room_detect import format_ft_in
+        from items import _ft
+        rooms = [r for r in self.detected_rooms()
+                 if r.area_sqft >= self.MIN_LABEL_ROOM_SQFT and len(r.points) >= 3]
+        taken = []
+        for it in self.scene().items():
+            if isinstance(it, WallItem) and it.isVisible():
+                x1, y1, x2, y2 = it.scene_line()
+                ln = math.hypot(x2 - x1, y2 - y1)
+                if ln > 1:
+                    taken.append(self._tag_rect(_ft(ln / 12), (x1 + x2) / 2,
+                                                (y1 + y2) / 2 - 6))
+        plan = []
+
+        def put(text, cx, cy, tries=((0, 0),)):
+            for dx, dy in tries:
+                r = self._tag_rect(text, cx + dx, cy + dy)
+                if not any(r.intersects(t) for t in taken):
+                    taken.append(r)
+                    plan.append((text, cx + dx, cy + dy))
+                    return True
+            return False
+
+        for r in sorted(rooms, key=lambda r: -r.area_sqft):
+            cx, cy = self._room_label_point(r.points)
+            put(f'{r.area_sqft:,.0f} sq ft', cx, cy,
+                ((0, 0), (0, 14), (0, -14), (0, 28), (0, -28)))
+        for r in rooms:
+            cx, cy = self._room_label_point(r.points)
+            for s in r.sides:
+                (ax, ay), (bx, by) = s.inner_a, s.inner_b
+                L = math.hypot(bx - ax, by - ay)
+                if L < 24:
+                    continue
+                mx, my = (ax + bx) / 2, (ay + by) / 2
+                dx, dy = cx - mx, cy - my
+                d = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / d, dy / d
+                text = format_ft_in(L)
+                tw = len(text) * 5.2 + 8
+                tries = []
+                for k in (10, 24, 38):
+                    # Push farther in along the room's inward direction; a
+                    # vertical side needs half the tag width to clear the wall.
+                    step = min(k + abs(ux) * tw / 2, d)
+                    tries.append((ux * step, uy * step + 4))
+                put(text, mx, my, tries)
+        return plan
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        if not getattr(self, '_show_room_dims', False):
+            return
+        from items import _lbl
+        rooms = [r for r in self.detected_rooms()
+                 if r.area_sqft >= self.MIN_LABEL_ROOM_SQFT]
+        if not rooms:
+            return
+        painter.save()
+        pen = QPen(QColor('#7fd4a0'), 0, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(QColor(127, 212, 160, 28))
+        for r in rooms:
+            poly = QPolygonF([QPointF(x, y) for x, y in r.points])
+            if not poly.boundingRect().intersects(rect):
+                continue
+            painter.drawPolygon(poly)
+        for text, cx, cy in self.room_label_plan():
+            _lbl(painter, text, cx, cy)
+        painter.restore()
 
     # ── Grid ──────────────────────────────────────────────────────────────────
 
@@ -658,7 +914,12 @@ class CADCanvas(QGraphicsView):
                 if getattr(self, '_opening_kind', 'door') == 'cased':
                     self._preview = CasedOpeningItem(self._door_width)
                 else:
-                    self._preview = DoorItem(self._door_width)
+                    self._preview = DoorItem(self._door_width,
+                                             getattr(self, '_door_height', 80))
+                    self._preview.set_style(
+                        getattr(self, '_door_style', 'interior'),
+                        getattr(self, '_door_swing', 'left'),
+                        getattr(self, '_door_direction', 'in'))
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
@@ -801,6 +1062,8 @@ class CADCanvas(QGraphicsView):
                 if hit:
                     self._place_opening_on_wall(self._preview, hit, width)
                 else:
+                    if isinstance(self._preview, DoorItem):
+                        self._preview.detach_from_wall()
                     dx = pt.x() - self._draw_start.x()
                     dy = pt.y() - self._draw_start.y()
                     if math.hypot(dx, dy) > 1:
@@ -813,6 +1076,7 @@ class CADCanvas(QGraphicsView):
                     self._place_opening_on_wall(
                         self._preview, hit, float(self._window_width))
                 else:
+                    self._preview.detach_from_wall()
                     # Keep the preset width; drag only sets direction/angle
                     dx = pt.x() - self._draw_start.x()
                     dy = pt.y() - self._draw_start.y()
@@ -1150,7 +1414,16 @@ class CADCanvas(QGraphicsView):
         """Remove selected items via the undo stack."""
         items = list(self.scene().selectedItems())
         if items:
+            left = 0
+            gone = {id(i) for i in items}
+            for it in items:
+                if isinstance(it, WallItem):
+                    left += sum(1 for op in it.hosted_openings() if id(op) not in gone)
             self._undo_stack.push(_DeleteCmd(self.scene(), items))
+            if left:
+                self.status_notice.emit(
+                    f'{left} door/window opening(s) were on the deleted wall and '
+                    'now float free. Undo puts the wall and openings back.')
 
     def _rotate_selection(self, delta: float):
         """Rotate selected Door/Fixture/Window items by delta degrees (undoable)."""
@@ -1166,8 +1439,13 @@ class CADCanvas(QGraphicsView):
             if isinstance(item, (DoorItem, FixtureItem, CasedOpeningItem)):
                 old = item.rotation()
                 new = (old + delta) % 360.0
+                host = item.host_state() if isinstance(item, DoorItem) else None
                 def _a(it=item, a=new):  it.setRotation(a)
-                def _r(it=item, a=old):  it.setRotation(a)
+                def _r(it=item, a=old, hs=host):
+                    if hs is not None:
+                        it.restore_host_state(hs)
+                    else:
+                        it.setRotation(a)
                 _a()
                 self._undo_stack.push(_PropCmd('Rotate', _a, _r))
             else:  # WindowItem
@@ -1178,10 +1456,14 @@ class CADCanvas(QGraphicsView):
                 rad = _math.atan2(old_dy, old_dx) + _math.radians(delta)
                 new_dx = L * _math.cos(rad)
                 new_dy = L * _math.sin(rad)
+                host = item.host_state()
                 def _a(it=item, dx=new_dx, dy=new_dy):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.update()
-                def _r(it=item, dx=old_dx, dy=old_dy):
-                    it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.update()
+                    if it.wall_id:
+                        it.refresh_host_from_pose()
+                        it.apply_host_pose()
+                def _r(it=item, hs=host):
+                    it.restore_host_state(hs)
                 _a()
                 self._undo_stack.push(_PropCmd('Rotate', _a, _r))
         self._undo_stack.endMacro()
@@ -1220,6 +1502,9 @@ class CADCanvas(QGraphicsView):
             FixtureItem.item_type:   FixtureItem,
         }
         new_items = []
+        # A pasted wall gets a fresh id; pasted doors/windows follow it.
+        wall_ids = {d.get('id'): str(uuid.uuid4()) for d in dicts
+                    if d.get('type') == WallItem.item_type and d.get('id')}
         self._undo_stack.beginMacro(f'Paste {len(dicts)} item(s)')
         for d in dicts:
             if d.get('type') == GroupItem.item_type:
@@ -1239,13 +1524,21 @@ class CADCanvas(QGraphicsView):
             cls = loaders.get(d.get('type'))
             if cls:
                 dc = self._offset_dict(d, offset_x, offset_y)
+                if dc.get('wall_id'):
+                    if dc['wall_id'] in wall_ids:
+                        dc['wall_id'] = wall_ids[dc['wall_id']]
+                    else:
+                        dc.pop('wall_id', None)
+                        dc.pop('offset_in', None)
                 item = cls.from_dict(dc)
-                item.item_id    = str(uuid.uuid4())   # fresh id
+                item.item_id    = wall_ids.get(d.get('id')) if cls is WallItem else None
+                item.item_id    = item.item_id or str(uuid.uuid4())   # fresh id
                 item._layer_idx = dc.get('layer_idx', 0)
                 self.scene().addItem(item)
                 self._undo_stack.push(_AddCmd(self.scene(), item))
                 new_items.append(item)
         self._undo_stack.endMacro()
+        self.bind_openings_in_place(new_items)
         # Select only pasted items
         for i in self.scene().items():
             i.setSelected(False)
@@ -1428,7 +1721,8 @@ class CADCanvas(QGraphicsView):
                 d['layer_idx'] = getattr(item, '_layer_idx', 0)
                 items_data.append(d)
         project = {
-            'version':      2,
+            'version':      3,
+            'schema':       'denncad-v3-hosted-openings',
             'scale_ratio':  self.scale_ratio,
             'paper_w':      self._paper_phys_w,
             'paper_h':      self._paper_phys_h,
@@ -1510,6 +1804,8 @@ class CADCanvas(QGraphicsView):
                     item = cls.from_dict(d)
                     item._layer_idx = d.get('layer_idx', 0)
                     self.scene().addItem(item)
+        # Wall-hosted openings: keep saved hosts, bind old free ones in place.
+        self.bind_openings_in_place()
         # Apply visibility and lock from restored layers (and the plan-floor filter).
         for item in self.scene().items():
             idx = getattr(item, '_layer_idx', 0)
