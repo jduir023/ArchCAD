@@ -69,7 +69,7 @@ def test_cq_r19_classifier_keeps_h_series_and_hurricane_tie():
     cases = [
         ("Use an H1 tie", None),
         ("Install H2.5A at each joist", None),
-        ("H10 or equal at both bearings", None),
+        ("H10 or equal at both truss bearings", None),
         ("Hurricane ties per IRC R802.11 for uplift", None),
         ("One per joist at the beam", "H2.5A joist-to-beam tie"),
     ]

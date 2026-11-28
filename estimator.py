@@ -1080,12 +1080,40 @@ _HEADER_LVL_RE = re.compile(
     r'|\d[\d./]*"\s+opening\s*(?:→|->)'
     r'|header\s+in\s+a\s+\d+x\d+\s+wall)'
 )
-# Simpson H-series hurricane ties (H1, H2.5A, H10, ...). Word
-# boundaries keep this off header sizes (2x10 header, 79" header),
-# HDU holdowns (H then a letter), and plywood H-clips (no digit).
-_HURRICANE_TIE_RE = re.compile(
-    r'(?i)(?:\bH\d+(?:\.\d+)?A?\b|\bhurricane\s+ties?\b)'
+# Simpson H-series hurricane ties (H1, H2.5A, H10, ...). A bare
+# H-number is not enough: it must sit as its own token (not glued to
+# letters or hyphens, e.g. SKU-H1-BOX), must not be a height or other
+# dimension (H10" , H10 in, H10 x 12), and the note or item name must
+# also carry tie context (tie, hurricane, uplift, rafter, truss, joist
+# or beam). The phrase 'hurricane tie' still counts on its own.
+# HDU holdowns (H then a letter) and plywood H-clips (no digit) stay off.
+_INCH_MARKS = '"' + "'" + "\u2032\u2033\u201d\u2019\u00b4"
+_H_SERIES_RE = re.compile(
+    r'(?ix)'
+    r'(?<![\w-])'          # not glued to a letter, digit, or hyphen
+    r'H\d+(?:\.\d+)?A?'
+    r'(?![\w-])'           # or glued afterward (SKU-H1-BOX)
+    r'(?![' + re.escape(_INCH_MARKS) + r'])'
+    r'(?!\s*(?:'
+    r'[' + re.escape(_INCH_MARKS) + r']'
+    r'|in(?:ch(?:es)?)?\b|mm\b|cm\b|ft\b'
+    r'|[x\u00d7]\s*\d'
+    r'))'
 )
+_HURRICANE_TIE_PHRASE_RE = re.compile(r'(?i)\bhurricane\s+ties?\b')
+_TIE_CONTEXT_RE = re.compile(
+    r'(?i)\b(?:ties?|hurricane|uplift|rafters?|truss(?:es)?|joists?|beams?)\b'
+)
+
+
+def _hurricane_tie_rule(text) -> bool:
+    """KEEP a Simpson H-series or 'hurricane tie' note with tie context."""
+    raw = str(text or '')
+    if _HURRICANE_TIE_PHRASE_RE.search(raw):
+        return True
+    if not _H_SERIES_RE.search(raw):
+        return False
+    return bool(_TIE_CONTEXT_RE.search(raw))
 
 
 def _per_supplier_with_context(text) -> bool:
@@ -1108,7 +1136,7 @@ CODE_ENGINEERING_NOTE_RULES = (
     ('ky_footing', _KY_FOOTING_RE),
     ('middle_beam', _MIDDLE_BEAM_RE),
     ('header_or_lvl', _HEADER_LVL_RE),
-    ('hurricane_tie', _HURRICANE_TIE_RE),
+    ('hurricane_tie', _hurricane_tie_rule),
 )
 
 
@@ -1137,7 +1165,10 @@ def is_code_or_engineering_note(text, item=None) -> bool:
     past the table, the KY footing note, a middle-beam note, header-table
     / LVL notes, or an uplift-connector note named by type (Simpson H-series
     hurricane ties such as H1, H2.5A, H10, or the phrase 'hurricane tie').
-    The H-series / 'hurricane tie' rule also looks at the item description,
+    An H-series token is ignored if it is a height or other dimension, or is
+    glued to letters or hyphens, and it needs tie context (tie, hurricane,
+    uplift, rafter, truss, joist or beam) in the note or item name. The
+    H-series / 'hurricane tie' rule also looks at the item description,
     which is where those names usually appear. Other rules see only the note
     text, so a routine note on a header item is not kept just because the
     description says 'header'. Routine allowance, quantity and bare
@@ -8608,7 +8639,8 @@ class MaterialEstimator:
         # Hardware
         report.add(CAT_HW, 'Post cap / beam connector', n_posts, 'each')
         n_rafters = rafter_count + len(common_lengths) + len(jack_lengths)
-        report.add(CAT_HW, 'Hurricane tie (rafters)', n_rafters, 'each')
+        report.add(CAT_HW, 'Hurricane tie (rafters)', n_rafters, 'each',
+                   '1 per rafter at each bearing')
         report.add(CAT_HW, '3" structural screws',
                    math.ceil((n_rafters * 6 + rail_lf) / 100) * 100, 'each')
 

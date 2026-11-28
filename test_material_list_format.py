@@ -295,7 +295,7 @@ PINNED_DIGESTS = {
     'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
-    'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
+    'gazebo': 'e096f578f3f162515fe8a84a28432efcf0aae2b20bf15f12c18b965f7cf41bde',  # 21 lines, cq-r20 gazebo hurricane-tie note
     'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
     'garage': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
     'shed': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
