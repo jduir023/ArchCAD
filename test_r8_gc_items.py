@@ -1,0 +1,63 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-r8 (CQ, Nov 28 2026 3:00 AM) on top of 208e96e, from GC's
+recheck of int8 (RECHECK-int8-2026-11-28) and his fix list.
+
+Run:  python -m pytest test_r8_gc_items.py
+"""
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import estimator as E  # noqa: E402
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+
+M = MaterialEstimator()
+
+
+def W(x1, y1, x2, y2, **k):
+    return dict(type='wall', x1=x1, y1=y1, x2=x2, y2=y2, **k)
+
+
+RECT = [W(0, 0, 384, 0), W(384, 0, 384, 288), W(384, 288, 0, 288), W(0, 288, 0, 0)]
+ROOM = dict(type='room', x=0, y=0, w=384, h=288, label='Living')
+FRONT_DOOR = dict(type='door', x=180, y=0, width=36, height=80)
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+def _house(walls, extra=(), **kw):
+    s = dict(include_drywall=True, include_insulation=True, include_siding=True,
+             include_trim=True, include_finish=True)
+    s.update(kw)
+    items = [dict(w) for w in walls] + [dict(ROOM), dict(FRONT_DOOR)]
+    items += [dict(x) for x in extra]
+    return MaterialEstimator().run(items, EstimatorSettings(**s))
+
+
+def _rows(rep):
+    return [(ln.category, ln.description, ln.qty, ln.unit, ln.notes)
+            for ln in rep.lines]
+
+
+# -- item 3: a wall drawn twice is deduped once, up front ---------------------
+
+def test_wall_drawn_twice_matches_single_draw_for_every_trade():
+    one = _house(RECT)
+    two = _house(RECT + [W(384, 0, 0, 0)])      # front wall again, reversed
+    assert _rows(two) == _rows(one)
+    # Before: plates 16' 7 -> 9, OSB 35 -> 43, drywall 29 -> 38, R-13 25 -> 32.
+    assert int(_q(two, 'osb wall sheathing')) == 35
+    assert int(_q(two, 'drywall walls')) == 29
+    assert int(_q(two, 'batt insulation (r-13)')) == 25
+    assert two.warnings == ['Wall (0, 0)-(384, 0) is drawn 2 times; counted once.']
+    assert not one.warnings

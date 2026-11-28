@@ -2182,6 +2182,12 @@ class MaterialEstimator:
         joistfills   = [d for d in scene_items if d.get('type') == 'joist_fill']
         posts_placed = [d for d in scene_items if d.get('type') == 'post']
         walls        = [d for d in scene_items if d.get('type') == 'wall']
+        # A wall drawn twice is one wall for every trade (GC item 3 / N2):
+        # plates, sheathing, drywall, insulation, paint, siding and studs.
+        walls, dup_msgs = self._dedupe_walls(walls)
+        for msg in dup_msgs:
+            if msg not in report.warnings:
+                report.warnings.append(msg)
         doors        = [d for d in scene_items if d.get('type') == 'door']
         windows      = [d for d in scene_items if d.get('type') == 'window']
         rooms        = [d for d in scene_items if d.get('type') == 'room']
@@ -4540,6 +4546,30 @@ class MaterialEstimator:
     def _wall_thick_in(self, w: dict, stud_depth: float = 3.5) -> float:
         t = self._WALL_THICK_IN.get(str(w.get('wall_type') or ''))
         return float(t) if t else stud_depth + 1.0
+
+    def _dedupe_walls(self, walls: list[dict]) -> tuple[list[dict], list[str]]:
+        """Drop walls drawn twice on the same floor (same ends, either
+        direction, to the inch). The first one drawn stays. Returns the walls
+        and one warning per doubled wall."""
+        seen: dict = {}
+        out: list[dict] = []
+        times: dict = {}
+        for w in walls:
+            a, b = self._wall_pts(w)
+            key = (self._story_of(w), tuple(sorted((
+                (round(a[0]), round(a[1])), (round(b[0]), round(b[1]))))))
+            if key in seen and seen[key] is not w:
+                times[key] = times.get(key, 1) + 1
+                continue
+            if key not in seen:
+                seen[key] = w
+                out.append(w)
+        msgs = []
+        for key, n in times.items():
+            (x1, y1), (x2, y2) = key[1]
+            msgs.append(f'Wall ({x1}, {y1})-({x2}, {y2}) is drawn {n} times; '
+                        f'counted once.')
+        return out, msgs
 
     def _wall_junctions(self, walls: list[dict], spacing: float,
                         stud_depth: float = 3.5) -> dict:
