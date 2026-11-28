@@ -1044,14 +1044,17 @@ _HOUSE_REST = {'Floor': 'Joists and subfloor'}
 
 
 def _labelled(lines) -> list[str]:
-    """Display lines, each fractional-size line under its material label
-    (owner style: 'Anchor bolts' above '38-1/2"x10" with nut and washer')."""
+    """Display lines under their material label (owner style: 'Anchor bolts'
+    above the size lines). A label that covers more than one length is
+    printed once, then every length under it."""
     out: list[str] = []
+    prev = None
     for l in lines:
-        lab = getattr(l, 'list_label', '')
-        if lab:
+        lab = getattr(l, 'list_label', '') or ''
+        if lab and lab != prev:
             out.append(lab)
         out.append(l.display)
+        prev = lab
     return out
 
 
@@ -1632,6 +1635,55 @@ def _jacks_both_ends(opening_in: float, nj_per_end=None) -> tuple[int, int]:
     return king, jack
 
 
+# Interior bearing-wall headers: IRC 2021 Table R602.7(2), via
+# code_tables.max_girder_span_in (no copy of the table). "One floor only"
+# and "Two floors" rows; widths 12 / 24 / 36 ft, interpolated; under 12 ft
+# uses the 12 ft column; over 36 ft is an LVL. Used for cased openings in
+# interior bearing walls (qb-r13). A top-floor interior bearing wall
+# (floors_above 0) uses the one-floor row, labelled preliminary.
+_R602_7_2_ORDER = (
+    (2, '2x4'), (2, '2x6'), (2, '2x8'), (2, '2x10'), (2, '2x12'),
+    (3, '2x8'), (3, '2x10'), (3, '2x12'),
+    (4, '2x8'), (4, '2x10'), (4, '2x12'),
+)
+_PRELIMINARY_PE = 'preliminary, verify with the building department or a PE'
+
+
+def _interior_header_spec(opening_in: float, width_ft: float, floors: int,
+                          allow_3ply: bool) -> tuple[str, int, str, None]:
+    """(member, piece_count, note, NJ=None) for a header in an interior
+    bearing wall, looked up in IRC 2021 Table R602.7(2)."""
+    from code_tables import max_girder_span_in
+    width = max(12.0, float(width_ft))
+    floors_n = 1 if int(floors) <= 1 else 2
+    why_floors = 'one floor' if floors_n == 1 else 'two floors'
+    if int(floors) >= 3 or width > 36.0 + 1e-9:
+        why = (f'{int(floors)} floors is past IRC 2021 Table R602.7(2)'
+               if int(floors) >= 3
+               else f'{width:g} ft wide is past IRC 2021 Table R602.7(2) (36 ft)')
+        mem, plies, note, nj = _lvl_header_spec(opening_in, why)
+        return mem, plies, f'{note}; {_PRELIMINARY_PE}', None
+    for plies, size in _R602_7_2_ORDER:
+        if plies >= 3 and not allow_3ply:
+            continue
+        span = max_girder_span_in(plies, size, width, floors_n)
+        if span is None:
+            continue
+        if opening_in <= span + 1e-9:
+            word = {2: 'doubled', 3: 'tripled', 4: 'quadrupled'}[plies]
+            ft, inches = divmod(int(span), 12)
+            span_txt = "%d'-%d\"" % (ft, inches)
+            return (size, plies,
+                    f'{word} {size} (IRC 2021 Table R602.7(2): {width:g} ft wide, '
+                    f'{why_floors}, spans {span_txt}; {_PRELIMINARY_PE})',
+                    None)
+    mem, plies, note, nj = _lvl_header_spec(
+        opening_in,
+        f'{opening_in:g}" RO is past the longest dimensional header in '
+        f'IRC 2021 Table R602.7(2) ({width:g} ft wide, {why_floors})')
+    return mem, plies, f'{note}; {_PRELIMINARY_PE}', None
+
+
 def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
                           floors_above: int, allow_3ply: bool
                           ) -> tuple[str, int, str, int | None]:
@@ -1652,14 +1704,14 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
     if snow > 70:
         return _lvl_header_spec(
             opening_in, f'ground snow {snow:g} psf is past the '
-                        f'R602.7(1) table (70 psf)')
+                        f'IRC 2021 Table R602.7(1) (70 psf)')
     if row is None:
         return _lvl_header_spec(
             opening_in, f'{int(floors_above)} floors above is past the '
-                        f'R602.7(1) table (two floors)')
+                        f'IRC 2021 Table R602.7(1) (two floors)')
     if width > 36.0 + 1e-9:
         return _lvl_header_spec(
-            opening_in, f'{width:g} ft wide is past the R602.7(1) table (36 ft)')
+            opening_in, f'{width:g} ft wide is past IRC 2021 Table R602.7(1) (36 ft)')
     snow_col = 30 if snow <= 30 else 50 if snow <= 50 else 70
     last_nj = None
     for plies, size in _R602_7_1_ORDER:
@@ -1673,14 +1725,14 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
         if opening_in <= span + 1e-9:
             word = 'doubled' if plies == 2 else 'tripled'
             return (size, plies,
-                    f'{word} {size} (R602.7(1): {snow_col} psf, '
+                    f'{word} {size} (IRC 2021 Table R602.7(1): {snow_col} psf, '
                     f'{width:g} ft wide, {_R602_7_1_LOAD_NAME[row]}, '
                     f"spans {int(span) // 12}'-{int(span) % 12}\", "
                     f"{nj} jack{'' if nj == 1 else 's'} a side)",
                     nj)
     return _lvl_header_spec(
         opening_in, f'{opening_in:g}" RO is past the longest dimensional '
-                    f'header in R602.7(1) ({snow_col} psf, {width:g} ft wide, '
+                    f'header in IRC 2021 Table R602.7(1) ({snow_col} psf, {width:g} ft wide, '
                     f'{_R602_7_1_LOAD_NAME[row]})', last_nj)
 
 
@@ -2453,17 +2505,15 @@ class MaterialEstimator:
                 walls_derived = True
         # Openings off every wall (drawn or from the rooms), or overlapping
         # on one wall: warned and not framed (CQ r10, GC item 11). They stay
-        # in the drawing; the take-off leaves them out.
+        # in the drawing. Framing (kings, jacks, header, cripples) is skipped;
+        # the unit, hardware and casing are still listed (qb-r13).
         had_doors, had_windows = bool(doors), bool(windows)
+        unframed: set = set()
         if walls and not drawn_only:
-            unframed: set = set()
             for msg in self._opening_warnings(doors + windows, walls,
                                               skip=unframed):
                 if msg not in report.warnings:
                     report.warnings.append(msg)
-            if unframed:
-                doors = [d for d in doors if id(d) not in unframed]
-                windows = [d for d in windows if id(d) not in unframed]
         # Floor framing: drawn joist fills under the house stay; a joist fill
         # inside a porch or deck is that deck's framing, not house subfloor.
         # A conditioned 1st-floor room with no joist fill under it gets one.
@@ -2519,6 +2569,11 @@ class MaterialEstimator:
                 windows = [self._unplaced_opening('window', {})
                            for _ in range(settings.window_count)]
 
+        # Framing skips unframed openings; units use the full lists (qb-r13).
+        # Bound here so schedule-synthesized openings are included.
+        framed_doors = [d for d in doors if id(d) not in unframed]
+        framed_windows = [d for d in windows if id(d) not in unframed]
+
         # Per-floor take-off.
         # Per-floor take-off. When the upper floor is drawn (rooms or walls
         # tagged with a story) the drawing already holds every floor, so
@@ -2526,11 +2581,14 @@ class MaterialEstimator:
         # floor's walls and openings. Foundation and roof are counted once.
         if model['explicit_upper'] or walls_layered:
             walls_m, doors_m, windows_m = walls, doors, windows
+            framed_doors_m, framed_windows_m = framed_doors, framed_windows
             cased_m = cased
         else:
             walls_m   = walls   * n_stories
             doors_m   = doors   * n_stories
             windows_m = windows * n_stories
+            framed_doors_m   = framed_doors   * n_stories
+            framed_windows_m = framed_windows * n_stories
             cased_m   = cased   * n_stories
         if walls_derived:
             walls_m = walls   # already one set of walls per floor
@@ -2615,8 +2673,8 @@ class MaterialEstimator:
                             'h': max(b[3] for b in _bx) - min(b[1] for b in _bx)}]
                 self._rw_boxes = [(m['x'], m['y'], m['x'] + m['w'], m['y'] + m['h'])
                                   for m in _ms]
-            self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings,
-                             band_sqft=band_sf, cased=cased_m)
+            self._calc_walls(report, sched, walls_m, framed_doors_m, framed_windows_m,
+                             settings, band_sqft=band_sf, cased=cased_m)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
             post_count = (self._count_posts(floor_jf, house_posts, settings)
@@ -3010,6 +3068,19 @@ class MaterialEstimator:
     def _waste_pcs(net: float, pct: float) -> int:
         """Order count: the net count plus the waste, rounded up."""
         return int(math.ceil(net * (1 + pct / 100) - 1e-9))
+
+    @staticmethod
+    def _rounded_waste_note(stem: str, net: float, pct: float, qty: int) -> str:
+        """If waste rounds a small count up, show the net so the ordered
+        qty is not read as a miscount (GC int8 N5 / qb-r13)."""
+        if qty > net + 1e-9:
+            if abs(net - round(net)) < 1e-6:
+                net_txt = str(int(round(net)))
+            else:
+                net_txt = f'{net:.2f}'.rstrip('0').rstrip('.')
+            return (f'{stem}, net {net_txt}, rounded up to {qty} '
+                    f'with {pct:.0f}% waste')
+        return f'{stem} + {pct:.0f}% waste'
 
     @staticmethod
     def _ft(inches: float) -> float:
@@ -4568,6 +4639,14 @@ class MaterialEstimator:
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{n_posts} drawn posts ({per_beam} per beam by the beam '
                            f'table), {height_ft:.1f} ft above grade (IRC R507.4)')
+                need = per_beam * beams
+                if n_posts < need:
+                    msg = (f'{n_posts} drawn deck posts; the beam table wants {need} '
+                           f'({per_beam} per beam × {beams} beams). '
+                           f'Count is the {n_posts} drawn posts.')
+                    if msg not in report.warnings:
+                        report.warnings.append(msg)
+
             else:
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
@@ -5393,9 +5472,9 @@ class MaterialEstimator:
         that overlap on the same wall by more than 1".
 
         Those openings are not framed (CQ r10, GC item 11): ``skip`` gets
-        the id() of each one to leave out of the take-off (no kings, jacks,
-        header, cripples, casing or unit). Nothing is removed from the
-        drawing. Of an overlapping pair, the one framed is the first along
+        the id() of each one so kings, jacks, header and cripples are left
+        out. The unit, hardware and casing are still listed (qb-r13).
+        Nothing is removed from the drawing. Of an overlapping pair, the one framed is the first along
         the wall from its start point (then the wider, then drawing order);
         a later one that overlaps any framed opening there is skipped."""
         msgs: list[str] = []
@@ -5511,6 +5590,14 @@ class MaterialEstimator:
 
     _WIDE_BUILDING_NOTE = (
         'building width over 36 ft: headers sized as LVL; verify with supplier/PE')
+    # Official KY sources (read 2026-11-28): DHBC "Notice on Kentucky Building
+    # and Residential Codes" (https://dhbc.ky.gov/newstatic_info.aspx?static_id=328)
+    # and 815 KAR 7:125 (https://apps.legislature.ky.gov/Law/kar/titles/815/007/125/):
+    # Kentucky adopted the 2018 KRC, based on the 2015 IRC with Kentucky
+    # amendments. The 2018 KRC Third Edition, August 2024 (eff. 12-3-2024)
+    # still sits on the 2015 IRC.
+    _KY_JURISDICTION_NOTE = (
+        'KY enforces the 2018 KRC (2015 IRC basis); confirm with the local building official.')
 
     def _maybe_wide_building_note(self, report, d, walls, settings) -> None:
         """One list note when an exterior bearing header sits on a roof
@@ -5524,17 +5611,25 @@ class MaterialEstimator:
         if width > 36.0 + 1e-9:
             report.warnings.append(note)
 
+    def _maybe_jurisdiction_note(self, report) -> None:
+        note = self._KY_JURISDICTION_NOTE
+        if note not in report.warnings:
+            report.warnings.append(note)
+
     def _opening_header(self, d: dict, unit_in: float, walls: list[dict],
                         settings: EstimatorSettings, top_floor: int,
                         ext_ids: set, wall_sz: str, *,
-                        role: str | None = None
+                        role: str | None = None,
+                        interior_table: bool = False
                         ) -> tuple[str, int, str, int | None]:
         """Header for a bearing-wall opening, by rough opening (unit + 1 in).
-        Exterior walls follow IRC R602.7(1) (building width, ground snow,
-        floors above) and go to an LVL past the table. A bearing wall inside
-        keeps the rough-opening span rows (_header_spec). Table NJ is applied
-        only to exterior bearing openings (qb-r13). The 4th value is the
-        table NJ (jacks per end) or None."""
+        Exterior walls follow IRC 2021 Table R602.7(1) (building width,
+        ground snow, floors above) and go to an LVL past the table. A
+        cased opening in an interior bearing wall uses IRC 2021 Table
+        R602.7(2) (qb-r13). Other interior bearing openings keep the
+        rough-opening rows (_header_spec). Table NJ is applied only to
+        exterior bearing openings (qb-r13). The 4th value is the table
+        NJ (jacks per end) or None."""
         ro_in = unit_in + self._RO_SHIM_IN
         if role is None:
             if not d.get('_unplaced'):
@@ -5545,14 +5640,17 @@ class MaterialEstimator:
                     role = 'ext'
             if role is None:
                 role = self._opening_own_role(d) or 'ext'
-        if role != 'ext':
-            return (*_header_spec(ro_in), None)
         width = self._roof_span_ft(d, walls)
         if width <= 0:
             width = float(getattr(settings, 'building_width_ft', 0) or 0)
-        snow = float(getattr(settings, 'ground_snow_psf', 0) or 0) or 30.0
         story = self._story_of(d)
         floors = max(0, int(top_floor) - max(1, story))
+        if role != 'ext':
+            if interior_table:
+                return _interior_header_spec(ro_in, width, floors,
+                                             wall_sz != '2x4')
+            return (*_header_spec(ro_in), None)
+        snow = float(getattr(settings, 'ground_snow_psf', 0) or 0) or 30.0
         return _exterior_header_spec(ro_in, width, snow, floors,
                                      wall_sz != '2x4')
 
@@ -5703,7 +5801,7 @@ class MaterialEstimator:
             else:
                 nj = self._opening_header(
                     co, ow, walls, settings, top_floor, ext_ids, sz,
-                    role=roles.get(id(co)))[3]
+                    role=roles.get(id(co)), interior_table=True)[3]
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
@@ -5754,6 +5852,7 @@ class MaterialEstimator:
                 d, opening_in, walls, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(d)))
             self._maybe_wide_building_note(report, d, walls, settings)
+            self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
@@ -5769,6 +5868,7 @@ class MaterialEstimator:
                 wn, opening_in, walls, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(wn)))
             self._maybe_wide_building_note(report, wn, walls, settings)
+            self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
@@ -5787,11 +5887,13 @@ class MaterialEstimator:
                            f'{int(opening_in)}" cased opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            # Same rough opening and header rule as a door (qb-r12).
+            # Interior bearing cased openings: IRC 2021 Table R602.7(2)
+            # (qb-r13). Exterior cased openings stay on R602.7(1).
             size, plies, note, nj = self._opening_header(
                 co, opening_in, walls, settings, top_floor, ext_ids, sz,
-                role=roles.get(id(co)))
+                role=roles.get(id(co)), interior_table=True)
             self._maybe_wide_building_note(report, co, walls, settings)
+            self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (cased opening)',
@@ -7130,14 +7232,21 @@ class MaterialEstimator:
                        f'{total_lf:.0f} lf wall base + {waste:.0f}% waste')
             per = math.ceil(ht / 10 - 1e-9)
             if out_corners:
+                net = out_corners * per
+                qty = self._waste_pcs(net, waste)
                 report.add(self.CAT_EXT, 'Outside corner post (10 ft)',
-                           self._waste_pcs(out_corners * per, waste), 'each',
-                           f'{out_corners} outside building corners (every floor) '
-                           f'+ {waste:.0f}% waste')
+                           qty, 'each',
+                           self._rounded_waste_note(
+                               f'{out_corners} outside building corners (every floor)',
+                               net, waste, qty))
             if in_corners:
+                net = in_corners * per
+                qty = self._waste_pcs(net, waste)
                 report.add(self.CAT_EXT, 'Inside corner post (10 ft)',
-                           self._waste_pcs(in_corners * per, waste), 'each',
-                           f'{in_corners} inside corner (house/garage) + {waste:.0f}% waste')
+                           qty, 'each',
+                           self._rounded_waste_note(
+                               f'{in_corners} inside corner (house/garage)',
+                               net, waste, qty))
         elif family == 'hardie':
             if 'batten' in choice['id']:
                 label = 'Fiber cement (Hardie) board and batten (sqft)'
@@ -7167,10 +7276,16 @@ class MaterialEstimator:
 
         # Housewrap: same as gross wall area (no opening deductions needed)
         gross_area = total_lf * ht
-        hw_rolls = self._waste_pcs(gross_area / 900, waste)   # 900 sqft roll
+        hw_net = gross_area / 900   # 900 sqft roll
+        hw_with_waste = hw_net * (1 + waste / 100)
+        hw_rolls = max(1, self._waste_pcs(hw_net, waste))
+        # N5: show the pre-ceil amount with waste (e.g. 3.09 -> 4 rolls).
+        hw_note = (f'{gross_area:.0f} sqft gross wall area, net {hw_with_waste:.2f} '
+                   f'rolls, rounded up to {hw_rolls} with {waste:.0f}% waste'
+                   if hw_rolls > hw_with_waste + 1e-9
+                   else f'{gross_area:.0f} sqft gross wall area + {waste:.0f}% waste')
         report.add(self.CAT_EXT, 'Housewrap / Tyvek (900 sqft roll)',
-                   max(1, hw_rolls), 'rolls',
-                   f'{gross_area:.0f} sqft gross wall area + {waste:.0f}% waste')
+                   hw_rolls, 'rolls', hw_note)
         hw_tape_rolls = self._waste_pcs(gross_area / 500, waste)
         report.add(self.CAT_EXT, 'Housewrap seam tape (164 ft roll)',
                    max(1, hw_tape_rolls), 'rolls')

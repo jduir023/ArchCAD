@@ -275,12 +275,12 @@ def test_cased_opening_framing_and_casing_not_a_door():
     cased = MaterialEstimator().run(_items() + [_cased(48)], _settings())
     # Not a door anywhere: schedule, locksets, hinges, door casing, totals.
     assert _door_bits(cased) == _door_bits(plain)
-    # Header by the door rule on the rough opening (qb-r12): the 48" cased
-    # opening is a 49" RO, past the 4 ft row of _header_spec: doubled 2x8
-    # (it was 2x6 on the bare 48"). Wren's drawn opening is on an interior
-    # bearing wall, so the R602.7(1) exterior table does not apply.
+    # qb-r13: interior bearing cased openings use IRC 2021 Table R602.7(2)
+    # (Wren ~28 ft wide, one floor). 49" RO: doubled 2x8, preliminary.
     hdr = _lines(cased, 'header', '(cased opening)')
     assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')
+    assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes
+    assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
     # Kings and jacks by the door rule (_opening_trimmers): 2 + 2 up to
     # 3'-6"; a 48" opening gets 4 kings + 2 jacks, like a 48" door.
     assert E._opening_trimmers(36) == (2, 2) and E._opening_trimmers(48) == (4, 2)
@@ -339,10 +339,10 @@ def test_cased_opening_comes_off_the_wall_drywall_both_faces():
     a0, n0 = _dw_area(plain)
     a1, n1 = _dw_area(cased)
     # 48" x 80" = 26.7 sqft, both faces of the partition: 53 sqft less.
-    # qb-r10 item 11: 8 unframed openings no longer come off: 4624 -> 4773.
-    assert (a0, n0) == (4773, 165) and (a1, n1) == (4720, 163), (a0, n0, a1, n1)
+    # qb-r13: unframed openings still come off the drywall (units stay listed).
+    assert (a0, n0) == (4624, 159) and (a1, n1) == (4570, 158), (a0, n0, a1, n1)
     tall = MaterialEstimator().run(_items() + [dict(co, height_in=96)], _settings())
-    assert _dw_area(tall)[0] == 4709                     # 2 x 48 x 96 / 144 = 64
+    assert _dw_area(tall)[0] == 4560                     # 2 x 48 x 96 / 144 = 64
     assert _door_bits(cased) == _door_bits(plain)
 
 
