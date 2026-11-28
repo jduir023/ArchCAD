@@ -434,11 +434,16 @@ def test_rail_mode_has_no_stud_rows():
 _HOUSE = [_room(0, 0, 336, 480, 'Living')]
 
 
-def test_truss_roof_ties_counted_but_capacity_unverified_warns():
+def test_truss_roof_ties_counted_and_capacity_row_follows():
+    # The count row is verified (OK). Capacity vs Table R802.11 is its own row,
+    # WARN here because the project carries no design wind speed or exposure.
     report = _run(_HOUSE, include_roof=True, roof_framing='truss', truss_type='hip')
     row = _rows(report, 'Roof uplift R802.11.1')
-    assert len(row) == 1 and row[0].severity == 'WARN'
-    assert 'not checked' in row[0].check
+    assert len(row) == 1 and row[0].severity == 'OK'
+    assert 'Roof uplift capacity row' in row[0].check
+    cap = _rows(report, 'Roof uplift capacity R802.11')
+    assert len(cap) == 1 and cap[0].severity == 'WARN'
+    assert '(assumed)' in cap[0].required
 
 
 def test_truss_roof_with_no_truss_lines_warns():
@@ -496,14 +501,14 @@ def _roof_takeoff(*rows):
     return take
 
 
-def _uplift(items, takeoff, **kw):
+def _uplift(items, takeoff, ky=None, **kw):
     report = CodeReport()
     irc.run_irc_checks(report, items, EstimatorSettings(include_roof=True, **kw),
-                       KY_DEFAULTS.copy(), takeoff=takeoff)
+                       ky if ky is not None else KY_DEFAULTS.copy(), takeoff=takeoff)
     return _rows(report, 'Roof uplift R802.11.1')
 
 
-def test_bought_trusses_ties_sufficient_warns():
+def test_bought_trusses_ties_sufficient_count_is_ok():
     # 19 common + 2 gable-end = 21; 42 ties meet the 2-per-truss count.
     take = _roof_takeoff(
         ("28' Fink (common W) roof truss (6/12, 2x4 chords)", 19, 'each', ''),
@@ -511,7 +516,7 @@ def test_bought_trusses_ties_sufficient_warns():
         ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss'),
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='bought')[0]
-    assert row.severity == 'WARN'
+    assert row.severity == 'OK'
     assert row.required.startswith('≥ 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses'
     assert 'site-built' not in row.provided and 'spacing' not in row.provided
@@ -545,7 +550,7 @@ def test_site_built_trusses_ties_sufficient_from_chord_notes():
         ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss'),
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built')[0]
-    assert row.severity == 'WARN'
+    assert row.severity == 'OK'
     assert row.required.startswith('≥ 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses (site-built chord notes)'
 
@@ -572,7 +577,7 @@ def test_site_built_trusses_fallback_roof_length_when_no_notes():
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built',
                   truss_spacing_in=24)[0]
-    assert row.severity == 'WARN'
+    assert row.severity == 'OK'
     assert row.required.startswith('≥ 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses (roof length / spacing + 1)'
 
@@ -1052,3 +1057,270 @@ def test_rafter_spans_match_irc_2021_table_r802_4_1_1():
     assert min_rafter(11.0, 24) == "2x6"
     assert min_rafter(13.5, 24) == "2x8"
     assert min_rafter(19.51, 24) == "2x12+"
+
+# ?? R802.11 capacity vs demand (2021 IRC Table R802.11, Simpson H2.5A) ???????
+
+_WIND_115_B = dict(KY_DEFAULTS, wind_speed_mph=115, wind_exposure='B')
+_NAILS = ('Teco / connector nails 1-1/2" (per lb)', 7, 'lbs', '~8 nails per connector')
+_H25A = ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss')
+
+
+def _cap_takeoff(tie=_H25A, nails=_NAILS, count=21):
+    """A bought-truss takeoff for the 28 x 40 ft _HOUSE: 21 trusses at 24 in."""
+    rows = [("28' Fink (common W) roof truss (4/12, 2x4 chords)", 19, 'each', ''),
+            ("28' gable-end truss (4/12, 2x4 vertical web)", 2, 'each', '')]
+    if tie is not None:
+        rows.append((tie[0], count * 2, tie[2], tie[3]))
+    if nails is not None:
+        rows.append(nails)
+    return _roof_takeoff(*rows)
+
+
+def _cap(items, take, ky=None, **kw):
+    report = CodeReport()
+    irc.run_irc_checks(report, items, EstimatorSettings(include_roof=True, **kw),
+                       ky if ky is not None else KY_DEFAULTS.copy(), takeoff=take)
+    return _rows(report, 'Roof uplift capacity R802.11')
+
+
+def test_table_r802_11_matches_published_2021_irc_values():
+    # Independent cells read from 2021 IRC Table R802.11 (UpCodes) and checked
+    # against the ICC 2021 IRC Essentials slide and two published readings.
+    from code_tables import UPLIFT_TABLE
+    B, C = UPLIFT_TABLE['B'], UPLIFT_TABLE['C']
+    # (exposure, spacing, span) -> (110<5,110>=5,115<5,115>=5,120<5,120>=5,130<5,130>=5,140<5,140>=5)
+    assert B[24][28] == (158, 138, 198, 176, 242, 218, 334, 306, 432, 400)
+    assert B[24][32][2:4] == (218, 194) and B[24][36][2:4] == (240, 212)
+    assert B[12][12] == (48, 43, 59, 53, 70, 64, 95, 88, 122, 113)
+    assert B[16][24][4:6] == (144, 130)
+    assert C[24][28] == (332, 304, 390, 358, 450, 416, 578, 538, 716, 670)
+    assert C[16][24][6:8] == (340, 318) and C[16][48][8:10] == (745, 697)
+    assert C[12][48] == (256, 234, 302, 278, 349, 323, 450, 420, 560, 524)
+    assert C[24][48][8:10] == (1120, 1048)
+    for expo in (B, C):
+        assert sorted(expo) == [12, 16, 24]
+        for rows in expo.values():
+            assert sorted(rows) == [12, 18, 24, 28, 32, 36, 42, 48]
+            assert all(len(v) == 10 for v in rows.values())
+
+
+def test_uplift_demand_reads_table_and_interpolates_only_between_columns():
+    d = irc.uplift_demand_lb
+    assert d('B', 115, 28, 24, 4)[0] == 198 and d('B', 115, 28, 24, 5)[0] == 176
+    assert d('B', 115, 28, 24, 12)[0] == 176          # >= 5:12 column
+    assert d('C', 120, 28, 24, 5)[0] == 416
+    # span between 18 and 24 ft at 115 mph, >= 5:12: 132 + (2/6)(158-132) = 140.7
+    lb, why, interp = d('B', 115, 20, 24, 5)
+    assert lb == 141 and interp and not why
+    # wind between 115 and 120 at 28 ft, 24 in, < 5:12: (198 + 242) / 2 = 220
+    assert d('B', 117.5, 28, 24, 4)[0] == 220
+    # Exposure D reads Exposure C at the next higher tabulated speed
+    assert d('D', 115, 28, 24, 5)[0] == d('C', 120, 28, 24, 5)[0] == 416
+    # outside the table: no number
+    for args in (('B', 105, 28, 24, 4), ('B', 150, 28, 24, 4), ('B', 115, 10, 24, 4),
+                 ('B', 115, 60, 24, 4), ('B', 115, 28, 19.2, 4), ('A', 115, 28, 24, 4),
+                 ('D', 140, 28, 24, 4)):
+        lb, why, _ = d(*args)
+        assert lb is None and why, args
+
+
+def test_tie_capacity_table_values_are_simpson_c_c_2021():
+    from code_tables import TIE_UPLIFT_CAPACITY_LB
+    h = TIE_UPLIFT_CAPACITY_LB['h2.5a']
+    assert h['truss_2x4_chord'] == 260
+    assert h['rafter_1_5in_nails'] == {'DF/SP': 625, 'SPF/HF': 540, 'Southern pine': 635}
+    assert 'C-C-2021' in h['source']
+
+
+def test_capacity_ok_when_tie_meets_demand_and_wind_is_from_the_project():
+    # 28 ft, 24 in o.c., < 5:12, 115 mph B: 198 lb. H2.5A on a 2x4 chord: 260 lb.
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=24)
+    assert len(rows) == 1 and rows[0].severity == 'OK'
+    assert rows[0].required == ('uplift \u2265 198 lb per connection (Table R802.11, '
+                                '115 mph, Exp B, 28 ft span, 24" o.c., < 5:12 pitch)')
+    assert rows[0].provided.startswith('H2.5A 260 lb (2x4 truss bottom chord')
+    assert 'R802.11.1' in rows[0].check
+
+
+def test_capacity_under_demand_is_error_with_numbers():
+    ky = dict(_WIND_115_B, wind_speed_mph=130)           # 334 lb > 260 lb
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'ERROR'
+    assert 'uplift \u2265 334 lb per connection' in rows[0].required
+    assert '130 mph' in rows[0].required and '28 ft span' in rows[0].required
+    assert rows[0].provided.startswith('H2.5A 260 lb')
+    ky = dict(_WIND_115_B, wind_exposure='C')            # 390 lb > 260 lb
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'ERROR' and '390 lb' in rows[0].required
+
+
+def test_capacity_with_assumed_wind_is_warn_and_says_so():
+    rows = _cap(_HOUSE, _cap_takeoff(), roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN'
+    assert '115 mph (assumed)' in rows[0].required and 'Exp B (assumed)' in rows[0].required
+    assert 'assumed' in rows[0].check
+    # Only the speed is supplied: the exposure is still assumed.
+    ky = dict(KY_DEFAULTS, wind_speed_mph=115)
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN'
+    assert 'Exp B (assumed)' in rows[0].required and '115 mph,' in rows[0].required
+    # An under-capacity tie with assumed wind is a WARN, not an ERROR.
+    ky = dict(KY_DEFAULTS, wind_speed_mph=130)
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN' and '334 lb' in rows[0].required
+
+
+def test_capacity_unknown_product_is_warn_with_demand_shown():
+    take = _cap_takeoff(tie=('Hurricane tie / truss clip (Acme X9 strap)', 42, 'each', ''))
+    rows = _cap(_HOUSE, take, ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN'
+    assert 'tie capacity unknown' in rows[0].provided and 'Acme X9' in rows[0].provided
+    assert 'uplift \u2265 198 lb per connection' in rows[0].required
+    # A different Simpson model (stainless) is not H2.5A either.
+    take = _cap_takeoff(tie=('Hurricane tie / truss clip (Simpson H2.5ASS)', 42, 'each', ''))
+    rows = _cap(_HOUSE, take, ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN' and 'tie capacity unknown' in rows[0].provided
+
+
+def test_capacity_unknown_without_the_connector_nails_in_takeoff():
+    rows = _cap(_HOUSE, _cap_takeoff(nails=None), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=24)
+    assert rows[0].severity == 'WARN' and 'tie capacity unknown' in rows[0].provided
+    assert 'nails' in rows[0].provided
+
+
+def test_capacity_unknown_on_a_2x6_bottom_chord():
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=24, truss_chord='2x6')
+    assert rows[0].severity == 'WARN' and 'tie capacity unknown' in rows[0].provided
+    assert '2x6' in rows[0].provided
+
+
+def test_capacity_out_of_table_is_warn_engineered():
+    # 150 mph is past the table (110-140 mph).
+    ky = dict(_WIND_115_B, wind_speed_mph=150)
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN'
+    assert rows[0].required.startswith('engineered (') and '150 mph' in rows[0].required
+    # 19.2 in o.c. is not a tabulated spacing; the table has 12, 16 and 24.
+    rows = _cap(_HOUSE, _cap_takeoff(count=26), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=19.2)
+    assert rows[0].severity == 'WARN' and 'engineered' in rows[0].required
+    assert '19.2" o.c.' in rows[0].required
+    # Overhang past 24 in (footnote c).
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=24, rafter_overhang_ft=3.0)
+    assert rows[0].severity == 'WARN' and 'overhang' in rows[0].required
+    # Span under 12 ft.
+    small = [_room(0, 0, 10 * 12, 20 * 12, 'Shed')]
+    rows = _cap(small, _roof_takeoff(('10\' Fink roof truss', 11, 'each', ''),
+                                    _H25A, _NAILS),
+                ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'WARN' and 'engineered' in rows[0].required
+
+
+def test_capacity_site_built_uses_same_demand_as_bought():
+    times = '\u00d7'
+    site = _roof_takeoff(
+        ('Truss bottom-chord lumber (2x4) \u2014 board feet', 150, 'bd ft',
+         f"28'0\" {times} 21 trusses"),
+        _H25A, _NAILS)
+    for take, src in ((_cap_takeoff(), 'bought'), (site, 'site_built')):
+        report = CodeReport()
+        irc.run_irc_checks(report, _HOUSE,
+                           EstimatorSettings(include_roof=True, roof_framing='truss',
+                                             truss_spacing_in=24, truss_source=src),
+                           _WIND_115_B, takeoff=take)
+        count = _rows(report, 'Roof uplift R802.11.1')[0]
+        cap = _rows(report, 'Roof uplift capacity R802.11')[0]
+        assert count.severity == 'OK', (src, count)
+        assert cap.severity == 'OK' and 'uplift \u2265 198 lb' in cap.required, (src, cap)
+
+
+def test_capacity_short_tie_count_still_errors_and_shows_capacity():
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE,
+                       EstimatorSettings(include_roof=True, roof_framing='truss',
+                                         truss_spacing_in=24),
+                       _WIND_115_B, takeoff=_cap_takeoff(count=10))
+    assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'ERROR'
+    assert _rows(report, 'Roof uplift capacity R802.11')[0].severity == 'OK'
+
+
+def test_capacity_two_roofs_use_the_governing_span():
+    # House 28 ft + garage 24 ft: the 28 ft roof governs (198 lb); 24 ft is 178 lb.
+    items = [_room(0, 0, 336, 480, 'Living'), _room(336, 0, 288, 288, 'Garage')]
+    rows = _cap(items, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
+                truss_spacing_in=24)
+    assert rows[0].severity == 'OK'
+    assert '198 lb' in rows[0].required and '28 ft span' in rows[0].required
+    assert '24 ft roof needs 178 lb' in rows[0].check
+
+
+def test_stick_roof_no_ties_toenail_exception_ok_only_with_project_wind():
+    # 198 lb <= 200 lb: toe-nailing is allowed (R802.11 exception 1).
+    take = _roof_takeoff(('2x8 rafter x 16\'', 20, 'pcs', ''))
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE,
+                       EstimatorSettings(include_roof=True, roof_framing='stick',
+                                         rafter_spacing=24),
+                       _WIND_115_B, takeoff=take)
+    assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'OK'
+    cap = _rows(report, 'Roof uplift capacity R802.11')[0]
+    assert cap.severity == 'OK' and 'uplift \u2265 198 lb' in cap.required
+    assert 'toe-nail' in cap.provided
+    # Same roof, wind assumed: WARN on both rows.
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE,
+                       EstimatorSettings(include_roof=True, roof_framing='stick',
+                                         rafter_spacing=24),
+                       KY_DEFAULTS.copy(), takeoff=take)
+    assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'WARN'
+    assert _rows(report, 'Roof uplift capacity R802.11')[0].severity == 'WARN'
+
+
+def test_stick_roof_no_ties_over_200_lb_is_error_with_project_wind():
+    ky = dict(_WIND_115_B, wind_speed_mph=130)           # 334 lb > 200 lb
+    take = _roof_takeoff(('2x8 rafter x 16\'', 20, 'pcs', ''))
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE,
+                       EstimatorSettings(include_roof=True, roof_framing='stick',
+                                         rafter_spacing=24),
+                       ky, takeoff=take)
+    cap = _rows(report, 'Roof uplift capacity R802.11')[0]
+    assert cap.severity == 'ERROR' and 'uplift \u2265 334 lb' in cap.required
+    assert cap.provided == 'no connectors in takeoff'
+    assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'ERROR'
+
+
+def test_stick_roof_with_h25a_ties_uses_lowest_published_species_value():
+    # 0.131 x 1-1/2 nails: DF/SP 625, SPF/HF 540, Southern pine 635 -> 540 lb.
+    take = _roof_takeoff(('Hurricane tie (Simpson H2.5A)', 40, 'each', ''), _NAILS)
+    ky = dict(_WIND_115_B, wind_speed_mph=130)           # 334 lb < 540 lb
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE,
+                       EstimatorSettings(include_roof=True, roof_framing='stick',
+                                         rafter_spacing=24), ky, takeoff=take)
+    cap = _rows(report, 'Roof uplift capacity R802.11')[0]
+    assert cap.severity == 'OK' and cap.provided.startswith('H2.5A 540 lb')
+    assert 'R802.11.2' in cap.check
+
+
+def test_test_house_truss_capacity_row_both_sources():
+    items = _load_acad(_TEST_HOUSE)
+    for src in ('bought', 'site_built'):
+        for ky, sev in ((KY_DEFAULTS.copy(), 'WARN'), (_WIND_115_B, 'OK')):
+            report = _run_ky(items, ky, include_roof=True, roof_framing='truss',
+                             truss_source=src, truss_spacing_in=24)
+            count = _rows(report, 'Roof uplift R802.11.1')[0]
+            cap = _rows(report, 'Roof uplift capacity R802.11')[0]
+            assert count.severity == 'OK' and 'for 34 trusses' in count.provided
+            assert cap.severity == sev, (src, cap)
+            assert 'uplift \u2265 198 lb per connection' in cap.required
+            assert cap.provided.startswith('H2.5A 260 lb')
+            assert '24 ft roof needs 178 lb' in cap.check
+
+
+def _run_ky(items, ky, **kw) -> CodeReport:
+    return CodeChecker().run(items, EstimatorSettings(**kw), ky)
