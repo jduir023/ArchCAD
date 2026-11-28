@@ -5838,7 +5838,8 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
-                           WindowItem as _WinItem, WallItem as _WallItem)
+                           WindowItem as _WinItem, WallItem as _WallItem,
+                           PostItem as _PostItem)
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
@@ -5904,6 +5905,10 @@ class MainWindow(QMainWindow):
                     import math as _mwin
                     self._prop_w.setValue(round(_mwin.hypot(item.dx, item.dy), 2))
                     self._prop_h.setValue(item.win_height)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _PostItem):
+                    self._prop_w.setValue(item.post_size)
+                    self._prop_h.setValue(item.post_size)
                     self._prop_size_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
@@ -6165,7 +6170,7 @@ class MainWindow(QMainWindow):
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
@@ -6227,6 +6232,25 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
+        elif isinstance(item, _PostItem):
+            old = float(item.post_size)
+            if abs(nw - old) > 1e-6:
+                new = max(1.5, float(nw))
+            elif abs(nh - old) > 1e-6:
+                new = max(1.5, float(nh))
+            else:
+                new = old
+            if abs(new - old) > 1e-6:
+                def _a(it=item, sz=new):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                def _r(it=item, sz=old):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize post', _a, _r))
+                self._props_updating = True
+                self._prop_w.setValue(new)
+                self._prop_h.setValue(new)
+                self._props_updating = False
         if hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
 

@@ -908,19 +908,157 @@ class DimensionItem(_SelectableMixin, QGraphicsItem):
         return f"Dimension\n  {_ft(math.hypot(self.dx, self.dy) / 12)}"
 
 
+
+# ── Shared resize handles (Post, JoistFill, Dimension) ────────────────────────
+
+_RESIZE_MIN = 1.5  # inches
+
+
+class _GeomResizeCmd(QUndoCommand):
+    """Undoable geometry change for Post, JoistFill, or Dimension."""
+
+    def __init__(self, item, old_state, new_state, label='Resize', parent=None):
+        super().__init__(label, parent)
+        self._item = item
+        self._old = dict(old_state)
+        self._new = dict(new_state)
+
+    def undo(self):
+        self._item._apply_geom(self._old)
+
+    def redo(self):
+        self._item._apply_geom(self._new)
+
+
+class _ResizeHandlesMixin:
+    """Corner or endpoint handles, same idea as LineItem._drag_handle."""
+
+    def _resize_setup(self):
+        self._drag_handle = 0
+        self._geom_before = None
+        self.setAcceptHoverEvents(True)
+
+    def _handle_r(self) -> float:
+        """Handle radius in local units, about 7 screen pixels."""
+        if self.scene() and self.scene().views():
+            m11 = max(0.01, self.scene().views()[0].transform().m11())
+        else:
+            m11 = 2.0
+        return 7.0 / m11
+
+    def _handle_pad(self) -> float:
+        return max(self._handle_r() * 2.0, 8.0)
+
+    def _handle_points(self):
+        raise NotImplementedError
+
+    def _geom_state(self) -> dict:
+        raise NotImplementedError
+
+    def _apply_geom(self, state: dict):
+        raise NotImplementedError
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        raise NotImplementedError
+
+    def _paint_handles(self, painter):
+        if not self.isSelected() or PRINT_MODE:
+            return
+        r = self._handle_r()
+        hp = QPen(QColor('#ff6600'), 1.5)
+        hp.setCosmetic(True)
+        painter.save()
+        painter.setPen(hp)
+        painter.setBrush(QBrush(QColor('#ff9933')))
+        for pt in self._handle_points():
+            painter.drawEllipse(pt, r, r)
+        painter.restore()
+
+    def _hit_handle(self, local_pos: QPointF) -> int:
+        r = self._handle_r() * 1.8
+        best_i, best_d = 0, r + 1
+        for i, pt in enumerate(self._handle_points(), start=1):
+            d = (local_pos - pt).manhattanLength()
+            if d <= r and d < best_d:
+                best_i, best_d = i, d
+        return best_i
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.isSelected()
+                and not getattr(self, '_locked', False)):
+            hit = self._hit_handle(event.pos())
+            if hit:
+                self._drag_handle = hit
+                self._geom_before = self._geom_state()
+                event.accept()
+                return
+        self._drag_handle = 0
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_handle:
+            pt = event.pos()
+            if self.scene() and self.scene().views():
+                view = self.scene().views()[0]
+                if getattr(view, '_snap_enabled', False):
+                    spt = self.mapToScene(pt)
+                    spt = QPointF(round(spt.x()), round(spt.y()))
+                    pt = self.mapFromScene(spt)
+            self.prepareGeometryChange()
+            self._resize_from_handle(self._drag_handle, pt)
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_handle and event.button() == Qt.MouseButton.LeftButton:
+            old = self._geom_before
+            new = self._geom_state()
+            if old and old != new:
+                if self.scene() and self.scene().views():
+                    view = self.scene().views()[0]
+                    if hasattr(view, '_undo_stack'):
+                        view._undo_stack.push(
+                            _GeomResizeCmd(self, old, new))
+            self._drag_handle = 0
+            self._geom_before = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 # ── Post (structural column) ──────────────────────────────────────────────────
 
-class PostItem(_SelectableMixin, QGraphicsItem):
+class PostItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'post'
 
     def __init__(self, size: float = 3.5):
         QGraphicsItem.__init__(self)
         self._setup_base()
+        self._resize_setup()
         self.post_size = float(size)
 
     def boundingRect(self) -> QRectF:
-        s, m = self.post_size, 4
+        s, m = self.post_size, max(4, self._handle_pad())
         return QRectF(-s / 2 - m, -s / 2 - m, s + m * 2, s + m * 2 + 20)
+
+    def _handle_points(self):
+        s = self.post_size / 2.0
+        return [QPointF(-s, -s), QPointF(s, -s), QPointF(s, s), QPointF(-s, s)]
+
+    def _geom_state(self) -> dict:
+        return {'post_size': float(self.post_size)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.post_size = max(_RESIZE_MIN, float(state['post_size']))
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        half = max(abs(local_pos.x()), abs(local_pos.y()), _RESIZE_MIN / 2.0)
+        self.post_size = max(_RESIZE_MIN, half * 2.0)
 
     def paint(self, painter, option, widget=None):
         s   = self.post_size
@@ -938,6 +1076,7 @@ class PostItem(_SelectableMixin, QGraphicsItem):
         painter.drawLine(QLineF(-s / 2, -s / 2,  s / 2,  s / 2))
         painter.drawLine(QLineF( s / 2, -s / 2, -s / 2,  s / 2))
         _lbl(painter, f'{s}"', 0, s / 2 + 10)
+        self._paint_handles(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()
