@@ -158,7 +158,10 @@ def test_stud_packages():
     # qb-r10 item 11: 346 field + 27 corners + 15 interior corners + 42 T +
     # 8 ends + 36 king + 34 jack = 508, + 10% → 559 (was 334 field, 60 king,
     # 56 jack = 542 → 597 before the 8 bad openings went unframed).
-    assert int(stud.qty) == 559, stud
+    # qb-r10 item 13 (rows by RO): the 42" door (43" RO > 3'-6") gets 2 more
+    # kings and the 60" window (61" RO > 5 ft) 2 more jacks: 38 + 36 → 512,
+    # + 10% → 564.
+    assert int(stud.qty) == 564, stud
     assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes

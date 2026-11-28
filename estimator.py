@@ -5195,9 +5195,10 @@ class MaterialEstimator:
         """Header length for a unit width: the rough opening (unit + 1 in)
         plus 1-1/2 in of bearing per jack at each end. A 72 in unit with 2
         jacks a side: 73 + 4 x 1.5 = 79 in (GC item 13). The jack count is
-        the unit-width row, as for the trimmer studs."""
-        jack = _opening_trimmers(unit_in)[1]
-        return unit_in + self._RO_SHIM_IN + jack * 1.5
+        the rough-opening row, as for the trimmer studs (qb-r10)."""
+        ro_in = unit_in + self._RO_SHIM_IN
+        jack = _opening_trimmers(ro_in)[1]
+        return ro_in + jack * 1.5
 
     def _wall_is_bearing(self, w: dict | None, top_floor: int,
                          settings: EstimatorSettings) -> bool:
@@ -5298,9 +5299,11 @@ class MaterialEstimator:
                                          top_floor, settings):
                 nonbearing.add(id(o))
         kings = jacks = cripples = 0
+        # King / jack rows by rough opening, unit + 1" (qb-r10, GC item 13).
+        # A cased opening is drawn at its framed opening already.
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
-            king, jack = _opening_trimmers(ow)
+            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             if id(d) in nonbearing:
                 king, jack = 2, 2
             kings += king
@@ -5309,7 +5312,7 @@ class MaterialEstimator:
             cripples += math.ceil(ow / ss)
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
-            king, jack = _opening_trimmers(ow)
+            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             kings += king
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
@@ -5353,8 +5356,8 @@ class MaterialEstimator:
         # Headers sized per opening — dimensional to 8 ft, LVL for wider spans.
         # Header length runs the rough opening (the unit plus 1/2 in each
         # side for shimming) plus 1-1/2 in of bearing per jack at each end
-        # (GC item 13). Header size and the king/jack rows still follow the
-        # unit width until the table row is confirmed (GC: official / PE).
+        # (GC item 13). Header size and the king/jack rows follow the rough
+        # opening too (qb-r10): a 72" unit is a 73" RO, past the 6 ft 2x8 row.
         ro = self._RO_SHIM_IN
         spacers = 0
         for d in doors:
@@ -5366,7 +5369,7 @@ class MaterialEstimator:
                            f'{int(opening_in)}" opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            size, plies, note = _header_spec(opening_in)
+            size, plies, note = _header_spec(opening_in + ro)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
@@ -5378,7 +5381,7 @@ class MaterialEstimator:
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
-            size, plies, note = _header_spec(opening_in)
+            size, plies, note = _header_spec(opening_in + ro)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',

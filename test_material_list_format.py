@@ -284,10 +284,10 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'c9cb738cf2508ac041005a0a8d6ec2e7eb24bd0cb01e60f89b8adbd67195eb96',  # 276 lines, qb-r10 item 11: 8 openings off a wall or overlapping are warned and not framed (Wren kings/jacks 60/56 -> 36/34)
-    'wren_fixture': '225c50bc86807156e333a2cd7b1258b6cfe705e2829f527a9fb05562a0dc1996',  # 218 lines, qb-r10 item 11: 8 openings off a wall or overlapping are warned and not framed (Wren kings/jacks 60/56 -> 36/34)
-    'wren_entered': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
-    'wren_entered_story': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
+    'wren_acad': 'b5f93ff389dce25427c86841892da3cdac92868a154719b1989b54e3c95bc597',  # 276 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
+    'wren_fixture': '9a6fb236dc3ea6d48da90812c8b5f1b26e750daf4aba41a8e034030428dd1104',  # 218 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
+    'wren_entered': 'c1baa8b6959c80149a68b97c03d851015c71ef854753445d1ab0ceb52dd7edc6',  # 229 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
+    'wren_entered_story': 'c1baa8b6959c80149a68b97c03d851015c71ef854753445d1ab0ceb52dd7edc6',  # 229 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
     'kyle2_concrete_wall': '55ebe538752de37a968566f59fb8d135b8c092a173afe4685448e369d8a95274',  # 101 lines, r9 crawl girder post footings
     'kyle2_footer_block': '680390afe2534bdfa798269abb25b383c5f7a00f1d98a0b00e53cd9b74d9b12c',  # 98 lines, r9 crawl girder post footings
     'kyle2_slab': 'c88d39b228551c4c0589ee5ba875df4331b0a5dde014c127348446c33432a006',  # 71 lines, r8 Wren E girders by Table R602.7(2)

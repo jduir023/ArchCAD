@@ -103,8 +103,39 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
     #   72" x 3 (73" RO <= 8 ft): 4 + 4 each -> 12 + 12
     #   30" window (31" RO): 2 + 2
     #   kings 6 + 4 + 12 + 2 = 24, jacks 6 + 2 + 12 + 2 = 22.
-    # Before: 60 kings, 56 jacks. After: 36 kings, 34 jacks.
+    # Before: 60 kings, 56 jacks. After a): 36 kings, 34 jacks.
+    # After b) (rows by RO) the framed 42" door and 60" window move up a row:
+    # 38 kings, 36 jacks (see test_trimmer_rows_and_header_by_rough_opening).
     stud = _lines(F.wren_report(), 'stud ×')[0]
-    assert '+ 36 king + 34 jack' in stud.notes, stud.notes
+    assert '+ 38 king + 36 jack' in stud.notes, stud.notes
     w = F.wren_report().warnings
     assert sum(1 for m in w if m.endswith('not framed.')) == 8
+
+
+# -- b) item 13 ---------------------------------------------------------------
+
+def test_trimmer_rows_and_header_by_rough_opening():
+    # _header_spec rows (ft of RO): <=4 2x6, <=6 2x8, <=8 2x10, <=10 (2)-ply
+    # 1-3/4x9-1/4 LVL. _opening_trimmers rows (ft of RO): <=3.5 (2,2),
+    # <=5 (4,2), <=8 (4,4), <=12 (4,6). RO = unit + 1".
+    for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" = 3.08 ft
+                           (42, '2x6', (4, 2)),          # 43" = 3.58 ft > 3.5
+                           (48, '2x8', (4, 2)),          # 49" = 4.08 ft > 4
+                           (60, '2x8', (4, 4)),          # 61" = 5.08 ft: >5 trim, <=6 hdr
+                           (72, '2x10', (4, 4)),         # 73" = 6.08 ft > 6
+                           (96, '1-3/4x9-1/4 LVL', (4, 6))):   # 97" = 8.08 ft > 8
+        rep = MaterialEstimator().run(
+            [dict(w) for w in RECT] + [dict(ROOM), dict(DOOR),
+             dict(type='window', x1=24, y1=288, x2=24 + unit, y2=288)],
+            EstimatorSettings())
+        hdr = _lines(rep, 'header ×', '(window)')[0]
+        assert hdr.description.startswith(size + ' header'), (unit, hdr)
+        stud = _lines(rep, 'stud ×')[0]
+        # + the 36" front door (37" RO): 2 kings, 2 jacks.
+        k, j = kj[0] + 2, kj[1] + 2
+        assert f'+ {k} king + {j} jack' in stud.notes, (unit, stud.notes)
+    # Header length: RO + 1-1/2" per jack; 60" unit, 2 jacks a side now:
+    # 61 + 4 x 1.5 = 67" (was 64" on the unit-width row).
+    est = MaterialEstimator()
+    assert est._header_len_in(60) == 67.0
+    assert est._header_len_in(96) == 97 + 6 * 1.5

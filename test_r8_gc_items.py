@@ -157,10 +157,10 @@ def test_header_length_runs_the_rough_opening_plus_jack_bearing():
     hdr = _lines(rep, 'header ×', '(window)')[0]
     assert "× 10' (window)" in hdr.description, hdr
     assert hdr.notes.endswith('91" RO, 97" header'), hdr.notes
-    # Size and trimmer rows still follow the unit width (table row is an
-    # official / PE call): 72" is still the doubled 2x8 row.
+    # qb-r10 item 13: size and trimmer rows follow the rough opening: a 72"
+    # unit is a 73" RO, past the 6 ft doubled 2x8 row -> doubled 2x10 (<= 8 ft).
     six = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=132, y2=0)])
-    assert _lines(six, 'header ×', '(window)')[0].description == "2x8 header × 8' (window)"
+    assert _lines(six, 'header ×', '(window)')[0].description == "2x10 header × 8' (window)"
 
 
 # -- item 15: hip ridge cap = ridge + hips; one eave length -------------------
