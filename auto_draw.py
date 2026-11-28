@@ -163,7 +163,7 @@ class AutoDrawEngine:
             else:
                 y = y0 + h * t
                 line_item = LineItem(x0, y, x0 + w, y, color='#8B4513')
-            line_item.setToolTip('Blocking — auto-draw (IRC R502.7)')
+            line_item.setToolTip('Blocking - auto-draw (IRC R502.7)')
             scene.addItem(line_item)
             added.append(line_item)
 
@@ -205,7 +205,7 @@ class AutoDrawEngine:
         pen.setCosmetic(True)
         beam_item.setPen(pen)
         beam_item.setToolTip(
-            f'Beam — auto-draw: {issue.required} required (IRC R507.5)')
+            f'Beam - auto-draw: {issue.required} required (IRC R507.5)')
         scene.addItem(beam_item)
 
         row = state_for(jf)

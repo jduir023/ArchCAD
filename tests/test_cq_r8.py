@@ -129,7 +129,7 @@ def test_cq_r8_preset_blurb_follows_current_drawing():
     assert WREN.is_file(), WREN
     assert w._canvas.open_project(str(WREN))
     qapp.processEvents()
-    w._est_bldg_type.setCurrentText("House — Two Story")
+    w._est_bldg_type.setCurrentText("House - Two Story")
     qapp.processEvents()
     text = w._est_preset_desc.text()
     assert "28x40 two-story house + 24x24 garage" in text, text
