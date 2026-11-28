@@ -14,7 +14,8 @@ DennCad round 5 (CQ, Nov 28 2026 12:01 AM) on top of int-r5 e804cc6.
 10) Hip commons used the building, not the drawn roof outline.
 11) Cased opening (interior opening, no door): framing and casing.
 Follow-ups: site-built board feet unit first; cased openings off the drywall;
-no count runs into a fractional size ('26 gusset plates 1/2" plywood').
+fractional sizes in the owner's count-size style under a material label
+('Anchor bolts' over '38-1/2"x10" with nut and washer').
 
 Run:  python test_r5_cq_items.py   (or: python -m pytest test_r5_cq_items.py)
 """
@@ -233,7 +234,10 @@ def test_only_headers_are_non_count_lines():
         lines = chunk.split('\n')
         head = re.sub(r' \(.*\)$', '', lines[0])
         assert head in secs or head in subs, lines[0]
-        for ln in lines[1:]:
+        for i, ln in enumerate(lines[1:], 1):
+            # A material label line (owner style) sits right above its line.
+            if ln in _LABELS and i + 1 < len(lines) and _COUNT_FRACTION.match(lines[i + 1]):
+                continue
             assert re.match(r'^\d', ln), (lines[0], ln)
 
 
@@ -336,7 +340,7 @@ def test_cased_opening_comes_off_the_wall_drywall_both_faces():
 
 
 
-# ── r5 follow-up (12:18 AM): no count runs into a fractional size ──────────
+# ── r5 follow-up (owner, 12:23 AM): his count-size style + a label above ──
 
 def _all_scenarios():
     import test_material_list_format as F
@@ -347,27 +351,63 @@ def _all_scenarios():
         [dict(i) for i in T.WREN_HOUSE], _settings(roof_framing='stick'))
 
 
-def test_no_count_runs_into_a_fraction_in_any_rendered_list():
-    bad = []
+_COUNT_FRACTION = re.compile(r'^\d+-(?:\d+-)?\d+/\d+')
+_LABELS = {lab for _rx, lab, _r in E._FRAC_LABELS}
+
+
+def test_every_count_fraction_line_has_a_label_above_it():
+    found, bad = 0, []
     for name, rep in _all_scenarios():
-        for ln in rep.render_list().split('\n'):
-            if re.match(r'^\d+-\d+/\d+', ln) or re.match(r'^\d+-\d+-\d+/\d+', ln):
-                bad.append((name, ln))
-    assert not bad, bad
+        lines = rep.render_list().split('\n')
+        for i, ln in enumerate(lines):
+            if _COUNT_FRACTION.match(ln) and rep.style() != 'pole_barn':
+                found += 1
+                above = lines[i - 1] if i else ''
+                if not above or re.match(r'^\d', above) or above not in _LABELS:
+                    bad.append((name, above, ln))
+    assert found >= 21 and not bad, bad
 
 
-def test_fraction_lines_read_count_item_size():
+def test_owner_label_lines_and_wording():
     site = MaterialEstimator().run(_items(), _settings(truss_source='site_built'))
     text = site.render_list()
-    for want in ('26 gusset plates 1/2" plywood', '38 anchor bolt 1/2"x10"',
-                 '19 header spacer 1/2" plywood', '1 P-trap assembly 1-1/2"',
-                 '9 ledger lag screw 1/2"x4"', '14 guard post carriage bolts 1/2"x8"'):
-        assert '\n' + want + '\n' in text, want
-    # Whole sizes keep the owner's count-size-length style.
-    assert '\n64-2x10x16 joist\n' in text
-    assert E._frac_last('{q}-1/2"x4" ledger lag screw 16" o.c.') == \
-        '{q} ledger lag screw 1/2"x4" 16" o.c.'
-    assert E._frac_last('{q}-6x6x22 treated') == '{q}-6x6x22 treated'
+    for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
+                    ('Gusset plates', '26-1/2" plywood'),
+                    ('Header spacer', '19-1/2" plywood'),
+                    ('Lag screws', '9-1/2"x4" ledger'),
+                    ('Carriage bolts', '14-1/2"x8" guard post'),
+                    ('Angle stops', '3-1/2"'),
+                    ('Supply lines', '2-3/8" braided'),
+                    ('Supply lines', '1-3/8" toilet'),
+                    ('P-trap', '1-1-1/2" assembly'),
+                    ('Ball valve', '1-3/4"')):
+        assert f'\n{lab}\n{ln}\n' in text, (lab, ln)
+    # Whole sizes keep count-size-length with no label (22-6x6x22 style).
+    assert '\nJoists and subfloor\n64-2x10x16 joist\n' in text
+    assert E._frac_label('{q}-6x6x22 treated') == ('{q}-6x6x22 treated', '')
+    # Report descriptions are untouched: Prince's 'anchor' + '1/2"' match.
+    anchors = [ln for ln in site.lines if ln.category == 'Concrete & Footings'
+               and 'anchor' in ln.description.lower() and '1/2"' in ln.description]
+    assert anchors and int(anchors[0].qty) == 38
+
+
+def test_checker_still_reads_the_anchor_bolts():
+    import code_checks_irc as C
+
+    class _Rows:
+        def __init__(self):
+            self.rows = []
+
+        def add(self, *a, **k):
+            self.rows.append(a)
+    items = _items()
+    st = _settings()
+    rep = MaterialEstimator().run(copy.deepcopy(items), copy.deepcopy(st))
+    rows = _Rows()
+    C.check_anchor_bolts(rows, items, st, C._Takeoff(items, st, rep))
+    text = ' '.join(str(x) for r in rows.rows for x in r)
+    assert rows.rows and '38' in text, rows.rows
+    assert 'could not be read' not in text.lower()
 
 
 if __name__ == '__main__':

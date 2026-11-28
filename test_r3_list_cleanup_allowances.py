@@ -77,15 +77,22 @@ def test_concrete_is_ready_mix_or_bags_never_both():
 
 # ── Deck section ─────────────────────────────────────────────────────────────
 
+def _sec_lines(rep, name):
+    return next((lines for sec, _n, lines in rep.list_sections() if sec == name), [])
+
+
 def test_deck_has_its_own_section():
     disp = _section(wren(), 'Deck')
-    blob = '\n'.join(disp)
+    # Owner (r5): a fractional-size line sits under its material label
+    # ('Lag screws' over '9-1/2"x4" ledger'), so read the labels too.
+    blob = '\n'.join([ln.list_label for ln in _sec_lines(wren(), 'Deck')
+                      if ln.list_label] + disp).lower()
     for word in ('ledger', 'lag screw', 'deck joist', 'rim joist', 'beam',
                  'post', 'footing', 'post base', 'joist hanger', 'guard post',
                  'guard rail', 'rail cap', 'baluster', 'deck board',
                  'deck screws'):
         assert word in blob, (word, disp)
-    assert 'rear deck' not in blob.lower()
+    assert 'rear deck' not in blob
     assert disp[0].endswith('treated ledger'), disp
     # Joists sized from the deck span table, footings from the tributary load.
     assert any(re.match(r"^10-2x10x12 treated deck joist$", d) for d in disp), disp
@@ -228,8 +235,8 @@ def test_owner_style_wording():
     items = [l for l in text.splitlines() if l[:1].isdigit()]
     assert not [l for l in items if '(' in l], [l for l in items if '(' in l]
     assert 'Rear Deck' not in text and '—' not in text
-    # r5: count, item, then the fractional size (no '38-1/2"' mixed number).
-    assert '\nSill\n38 anchor bolt 1/2"x10"\n' in text
+    # Owner (r5): his count-size style under a material label line.
+    assert '\nSill\nAnchor bolts\n38-1/2"x10" with nut and washer\n' in text
 
 
 def test_section_order_follows_the_sample():

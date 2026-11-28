@@ -103,6 +103,8 @@ class ReportLine:
     key: str = ''
     display: str = ''
     display_fmt: str = field(default='', repr=False, compare=False)
+    # House list: material label line printed above this line (owner style).
+    list_label: str = field(default='', repr=False, compare=False)
     list_count: bool = field(default=True, repr=False, compare=False)
     list_overrides: dict = field(default_factory=dict, repr=False, compare=False)
 
@@ -215,26 +217,48 @@ _SINGULAR_RX = re.compile(r'^1 (' + '|'.join(_SINGULAR_UNITS) + r')\b')
 
 
 _FRAC_LEAD = re.compile(
-    r'^\{q\}-((?:\d+-)?\d+/\d+"(?:\s*x\s*\d+(?:[.-]\d+)?(?:/\d+)?")?)'
-    r'(?:\s+(plywood|OSB|PVC|CPVC|PEX|ABS|copper))?\s+(.+)$')
-_OC_TAIL = re.compile(r'^(.*?)(\s+\d+(?:\.\d+)?" o\.c\.)$')
+    r'^\{q\}-((?:\d+-)?\d+/\d+"(?:\s*x\s*\d+(?:[.-]\d+)?(?:/\d+)?")?)\s*(.*)$')
+# Owner (Nov 28, 12:23 AM): keep his 'count-size' style and put the
+# material on a label line above it, as his template does ('Carriage bolts'
+# over '53-1/2"x10" with nut and washer'). Item text after the size drops
+# the noun the label already names. First match wins; anything else with a
+# fractional size is labelled with its own words.
+_FRAC_LABELS = (
+    (r'j-bolt anchor', 'Anchor bolts', 'J-bolt with nut and washer'),
+    (r'anchor bolt', 'Anchor bolts', 'with nut and washer'),
+    (r'plywood header spacer', 'Header spacer', 'plywood'),
+    (r'plywood gusset plates?', 'Gusset plates', 'plywood'),
+    (r'guard post carriage bolts?', 'Carriage bolts', 'guard post'),
+    (r'carriage bolts?', 'Carriage bolts', 'with nut and washer'),
+    (r'ledger lag screws?(.*)', 'Lag screws', r'ledger\1'),
+    (r'ledger lag bolts?(.*)', 'Lag bolts', r'ledger\1'),
+    (r'p-trap assembly', 'P-trap', 'assembly'),
+    (r'angle stop valves?', 'Angle stops', ''),
+    (r'ball valves?', 'Ball valve', ''),
+    (r'flex water connectors?', 'Water heater connectors', 'flex'),
+    (r'braided supply lines?', 'Supply lines', 'braided'),
+    (r'toilet supply lines?', 'Supply lines', 'toilet'),
+)
 
 
-def _frac_last(fmt: str) -> str:
-    """House list: a count must not run into a fractional size ('26-1/2"
-    plywood gusset plates' reads as 26 1/2). Count, item, then the size:
-    '26 gusset plates 1/2" plywood'. Whole sizes (22-6x6x22) are untouched."""
+def _frac_label(fmt: str) -> tuple[str, str]:
+    """(display_fmt, label) for a house list line whose count runs into a
+    fractional size: the owner's '38-1/2"x10" with nut and washer' under an
+    'Anchor bolts' label line. Other lines come back unchanged, label ''."""
     m = _FRAC_LEAD.match(fmt)
     if not m:
-        return fmt
+        return fmt, ''
     size = re.sub(r'\s*x\s*', 'x', m.group(1))
-    if m.group(2):
-        size += ' ' + m.group(2)
-    item, tail = m.group(3), ''
-    t = _OC_TAIL.match(item)
-    if t:
-        item, tail = t.group(1), t.group(2)
-    return f'{{q}} {item} {size}{tail}'
+    rest = m.group(2).strip()
+    label = ''
+    for rx, lab, rpl in _FRAC_LABELS:
+        k = re.fullmatch(rx, rest, re.I)
+        if k:
+            label, rest = lab, k.expand(rpl).strip()
+            break
+    if not label:
+        label = (rest[:1].upper() + rest[1:]) if rest else 'Item'
+    return '{q}-' + size + (f' {rest}' if rest else ''), label
 
 
 def _qfill(fmt: str, q: float, count: bool, style: str = 'house') -> str:
@@ -447,22 +471,25 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     def finish(display_fmt: str) -> dict:
         if style != 'pole_barn' and 'display' not in ov:
             display_fmt = _house_words(display_fmt, sec)
+        label = ''
         if style != 'pole_barn':
-            display_fmt = _frac_last(display_fmt)
+            display_fmt, label = _frac_label(display_fmt)
         disp = _qfill(display_fmt, lq, count, style)
-        key = _slug(sec, sub, display_fmt.replace('{q}', '#'))
+        key = _slug(sec, sub, label + ' ' + display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
                    section_note=SECTION_NOTES.get(sec, '') if style == 'pole_barn' else '',
                    list_qty=lq, size=size, length_ft=length_ft,
                    length_in=length_in, use_note=use, profile=profile,
-                   key=key, display=disp, display_fmt=display_fmt)
+                   key=key, display=disp, display_fmt=display_fmt,
+                   list_label=label)
         for k in LIST_FIELDS:
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
         if 'display' in ov and '{q}' in str(ov['display']):
             ovd = str(ov['display'])
-            out['display'] = _qfill(ovd if style == 'pole_barn' else _frac_last(ovd),
-                                    lq, count, style)
+            if style != 'pole_barn':
+                ovd, out['list_label'] = _frac_label(ovd)
+            out['display'] = _qfill(ovd, lq, count, style)
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out
@@ -945,13 +972,25 @@ def render_material_list(report) -> str:
             for s in subs:
                 out.append('')
                 out.append(s or _HOUSE_REST.get(sec, 'Other'))
-                out.extend(l.display for l in lines if l.subsection == s)
+                out.extend(_labelled(l for l in lines if l.subsection == s))
         else:
-            out.extend(l.display for l in lines)
+            out.extend(_labelled(lines))
     return '\n'.join(out) + '\n'
 
 
 _HOUSE_REST = {'Floor': 'Joists and subfloor'}
+
+
+def _labelled(lines) -> list[str]:
+    """Display lines, each fractional-size line under its material label
+    (owner style: 'Anchor bolts' above '38-1/2"x10" with nut and washer')."""
+    out: list[str] = []
+    for l in lines:
+        lab = getattr(l, 'list_label', '')
+        if lab:
+            out.append(lab)
+        out.append(l.display)
+    return out
 
 
 from code_tables import anchor_bolts_for_plate  # single copy; see code_tables
