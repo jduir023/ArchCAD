@@ -633,21 +633,37 @@ class CADCanvas(QGraphicsView):
         segs.sort(key=lambda w: w.id)
         return segs
 
-    def detected_rooms(self) -> list:
-        """Rooms found from the visible walls, all stories, cached per geometry."""
+    MIN_LABEL_ROOM_SQFT = 10.0   # smaller closed loops (closets, slivers) get no tags
+
+    def _detect(self):
+        """(rooms, outward-by-wall-id) found from the visible walls, cached per geometry."""
         from room_detect import detect_by_story
         segs = self._room_wall_segs()
         sig = tuple((w.id, w.a, w.b, w.t, w.story) for w in segs)
         if self._room_cache is not None and self._room_cache[0] == sig:
-            return self._room_cache[1]
-        rooms = []
+            return self._room_cache[1], self._room_cache[2]
+        rooms, outward = [], {}
         try:
             for _story, det in sorted(detect_by_story(segs).items()):
                 rooms.extend(det.rooms)
+                for run in det.exterior:
+                    ox, oy = outward.get(run.wall_id, (0.0, 0.0))
+                    outward[run.wall_id] = (ox + run.outward[0] * run.length_in,
+                                            oy + run.outward[1] * run.length_in)
         except Exception:
-            rooms = []
-        self._room_cache = (sig, rooms)
-        return rooms
+            rooms, outward = [], {}
+        self._room_cache = (sig, rooms, outward)
+        return rooms, outward
+
+    def detected_rooms(self) -> list:
+        """Rooms found from the visible walls, all stories, cached per geometry."""
+        return self._detect()[0]
+
+    def wall_outward(self, wall_id):
+        """Unit normal pointing away from the building for a wall, or None."""
+        ox, oy = self._detect()[1].get(str(wall_id), (0.0, 0.0))
+        n = math.hypot(ox, oy)
+        return (ox / n, oy / n) if n > 1e-6 else None
 
     @staticmethod
     def _room_label_point(points):
@@ -690,13 +706,75 @@ class CADCanvas(QGraphicsView):
                     best, best_d = (px, py), d
         return best
 
+    @staticmethod
+    def _tag_rect(text, cx, cy):
+        """Where items._lbl puts a tag: centred on cx, text baseline at cy."""
+        w = len(text) * 5.2 + 8
+        return QRectF(cx - w / 2, cy - 12, w, 14)
+
+    def room_label_plan(self):
+        """[(text, cx, cy)] for the room overlay with no two tags overlapping.
+
+        Rooms under MIN_LABEL_ROOM_SQFT get none. Side tags sit inside their
+        room, pushed away from the wall until clear of the other tags and of
+        the walls' own length tags.
+        """
+        from room_detect import format_ft_in
+        from items import _ft
+        rooms = [r for r in self.detected_rooms()
+                 if r.area_sqft >= self.MIN_LABEL_ROOM_SQFT and len(r.points) >= 3]
+        taken = []
+        for it in self.scene().items():
+            if isinstance(it, WallItem) and it.isVisible():
+                x1, y1, x2, y2 = it.scene_line()
+                ln = math.hypot(x2 - x1, y2 - y1)
+                if ln > 1:
+                    taken.append(self._tag_rect(_ft(ln / 12), (x1 + x2) / 2,
+                                                (y1 + y2) / 2 - 6))
+        plan = []
+
+        def put(text, cx, cy, tries=((0, 0),)):
+            for dx, dy in tries:
+                r = self._tag_rect(text, cx + dx, cy + dy)
+                if not any(r.intersects(t) for t in taken):
+                    taken.append(r)
+                    plan.append((text, cx + dx, cy + dy))
+                    return True
+            return False
+
+        for r in sorted(rooms, key=lambda r: -r.area_sqft):
+            cx, cy = self._room_label_point(r.points)
+            put(f'{r.area_sqft:,.0f} sq ft', cx, cy,
+                ((0, 0), (0, 14), (0, -14), (0, 28), (0, -28)))
+        for r in rooms:
+            cx, cy = self._room_label_point(r.points)
+            for s in r.sides:
+                (ax, ay), (bx, by) = s.inner_a, s.inner_b
+                L = math.hypot(bx - ax, by - ay)
+                if L < 24:
+                    continue
+                mx, my = (ax + bx) / 2, (ay + by) / 2
+                dx, dy = cx - mx, cy - my
+                d = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / d, dy / d
+                text = format_ft_in(L)
+                tw = len(text) * 5.2 + 8
+                tries = []
+                for k in (10, 24, 38):
+                    # Push farther in along the room's inward direction; a
+                    # vertical side needs half the tag width to clear the wall.
+                    step = min(k + abs(ux) * tw / 2, d)
+                    tries.append((ux * step, uy * step + 4))
+                put(text, mx, my, tries)
+        return plan
+
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
         if not getattr(self, '_show_room_dims', False):
             return
         from items import _lbl
-        from room_detect import format_ft_in
-        rooms = self.detected_rooms()
+        rooms = [r for r in self.detected_rooms()
+                 if r.area_sqft >= self.MIN_LABEL_ROOM_SQFT]
         if not rooms:
             return
         painter.save()
@@ -708,23 +786,8 @@ class CADCanvas(QGraphicsView):
             if not poly.boundingRect().intersects(rect):
                 continue
             painter.drawPolygon(poly)
-        for r in rooms:
-            n = len(r.points)
-            if n < 3:
-                continue
-            cx, cy = self._room_label_point(r.points)
-            _lbl(painter, f'{r.area_sqft:,.0f} sq ft', cx, cy)
-            for s in r.sides:
-                (ax, ay), (bx, by) = s.inner_a, s.inner_b
-                L = math.hypot(bx - ax, by - ay)
-                if L < 24:
-                    continue
-                mx, my = (ax + bx) / 2, (ay + by) / 2
-                # Nudge the tag toward the room center so it clears the wall.
-                dx, dy = cx - mx, cy - my
-                d = math.hypot(dx, dy) or 1.0
-                k = min(10.0, d / 2)
-                _lbl(painter, format_ft_in(L), mx + dx / d * k, my + dy / d * k + 4)
+        for text, cx, cy in self.room_label_plan():
+            _lbl(painter, text, cx, cy)
         painter.restore()
 
     # ── Grid ──────────────────────────────────────────────────────────────────

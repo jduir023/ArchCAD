@@ -2030,6 +2030,9 @@ class MainWindow(QMainWindow):
             'Door style. Picking a style sets its usual size; '
             'change the width after if you need another size.')
         self._cmb_door_style.currentIndexChanged.connect(self._on_door_style_changed)
+        # Picking the style that is already showing (the first Interior pick)
+        # should still offer its size.
+        self._cmb_door_style.activated.connect(self._on_door_style_changed)
         self._cmb_cased = QComboBox()
         self._cmb_cased.addItems([
             "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
@@ -6696,9 +6699,33 @@ class MainWindow(QMainWindow):
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
 
+    def _port_finish_notice(self) -> str:
+        """Owner notice when the drawing uses wall finishes or door styles that
+        the material list does not read yet. Empty for ordinary drawings."""
+        from items import WallItem as _W, DoorItem as _D
+        from metal_palette import WallFinish
+        walls = doors = 0
+        for it in self._canvas.scene().items():
+            if isinstance(it, _W) and it.finish != WallFinish():
+                walls += 1
+            elif isinstance(it, _D) and it.door_style != 'interior':
+                doors += 1
+        if not (walls or doors):
+            return ''
+        bits = []
+        if walls:
+            bits.append(f'{walls} wall(s) with a finish')
+        if doors:
+            bits.append(f'{doors} door(s) with a style')
+        return ('Some wall finishes / door styles are not yet in the material list '
+                f'({", ".join(bits)}). Check those walls and doors by hand.')
+
     def _est_warnings_text(self) -> str:
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        notice = self._port_finish_notice() if report is not None else ''
+        if notice:
+            warns.append(notice)
         if not warns:
             return ''
         return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
@@ -6709,6 +6736,9 @@ class MainWindow(QMainWindow):
             return
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        notice = self._port_finish_notice() if report is not None else ''
+        if notice:
+            warns.append(notice)
         if warns:
             lab.setText('\n'.join(str(w) for w in warns))
             lab.show()
@@ -7505,6 +7535,9 @@ class MainWindow(QMainWindow):
                 self._prop_size_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
                 self._hide_port_frames()
+                if all(isinstance(it, _WallItem) for it in items):
+                    # Port item 4: one finish for every selected wall.
+                    self._fill_prop_wall_finish_walls(list(items))
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -7548,78 +7581,130 @@ class MainWindow(QMainWindow):
         for k in self._PORT_CLADDING_KEYS:
             self._prop_wclad.addItem(_CL[k], k)
 
+    _WFIN_MIXED = '__mixed__'
+
     def _fill_prop_wall_finish(self, item):
         from items import WallItem as _WI
-        if not isinstance(item, _WI):
+        if isinstance(item, _WI):
+            self._fill_prop_wall_finish_walls([item])
+
+    def _set_combo_mixed(self, combo, mixed: bool):
+        """Add or drop a '(mixed)' entry that shows walls disagreeing."""
+        i = combo.findData(self._WFIN_MIXED)
+        if mixed and i < 0:
+            combo.addItem('(mixed)', self._WFIN_MIXED)
+            i = combo.count() - 1
+        elif not mixed and i >= 0:
+            combo.removeItem(i)
             return
-        f = item.finish
+        if mixed:
+            combo.setCurrentIndex(i)
+
+    def _fill_prop_wall_finish_walls(self, walls):
+        """Show the finish of one wall, or of several (fields that differ show
+        '(mixed)' and are left alone unless the owner changes them)."""
+        from metal_palette import CLADDING as _CL
         prev = self._props_updating
         self._props_updating = True
         try:
+            fins = [w.finish for w in walls]
+            tops = [max(12.0, float(w.height_in or 96.0) - 6.0) for w in walls]
+
+            def same(vals):
+                return all(v == vals[0] for v in vals)
+
+            th = [f.thickness_in for f in fins]
+            tt = [w.type_thickness_in() for w in walls]
             self._prop_wthick.setSpecialValueText(
-                f'Wall type ({item.type_thickness_in():g}")')
+                f'Wall type ({tt[0]:g}")' if same(tt) else 'Wall type')
+            mixed_t = not same(th)
+            if mixed_t:
+                self._prop_wthick.setSpecialValueText('(mixed)')
             self._prop_wthick.setValue(
-                float(f.thickness_in) if f.thickness_in is not None
+                float(th[0]) if (th[0] is not None and not mixed_t)
                 else self._prop_wthick.minimum())
-            i = self._prop_wcolor.findData(f.color) if f.color else 0
-            self._prop_wcolor.setCurrentIndex(max(0, i))
-            i = self._prop_wclad.findData(f.cladding) if f.cladding else 0
-            if i < 0 and f.cladding:
-                # Loaded from a file with a cladding this build does not offer.
-                from metal_palette import CLADDING as _CL
-                self._prop_wclad.addItem(_CL.get(f.cladding, f.cladding), f.cladding)
-                i = self._prop_wclad.count() - 1
-            self._prop_wclad.setCurrentIndex(max(0, i))
-            self._fill_prop_wall_finish_extra(item)
+
+            def fill(combo, vals, none_index=0, extra=None):
+                self._set_combo_mixed(combo, False)
+                if not same(vals):
+                    self._set_combo_mixed(combo, True)
+                    return
+                v = vals[0]
+                i = combo.findData(v) if v else none_index
+                if i < 0 and v:
+                    combo.addItem((extra or {}).get(v, v), v)
+                    i = combo.count() - 1
+                combo.setCurrentIndex(max(0, i))
+
+            fill(self._prop_wcolor, [f.color for f in fins])
+            fill(self._prop_wclad, [f.cladding for f in fins], extra=_CL)
+            self._prop_wwain_h.setMaximum(min(tops))
+            fill(self._prop_wwain, [f.wainscot or 'none' for f in fins])
+            hs = [f.wainscot_height_in for f in fins]
+            self._prop_wwain_h.setValue(
+                float(hs[0]) if (hs[0] is not None and same(hs))
+                else min(36.0, min(tops)))
+            fill(self._prop_wwain_c, [f.wainscot_color for f in fins])
+            fill(self._prop_wstone, [f.stone_style for f in fins])
+            self._sync_wainscot_rows(walls)
+            self._wfin_shown = self._wfin_read()
         finally:
             self._props_updating = prev
         self._prop_wfin_frame.setVisible(True)
 
     def _fill_prop_wall_finish_extra(self, item):
-        """Wainscot rows (port item 5). Called with _props_updating set."""
-        f = item.finish
-        top = max(12.0, float(item.height_in or 96.0) - 6.0)
-        self._prop_wwain_h.setMaximum(top)
-        self._prop_wwain.setCurrentIndex(max(0, self._prop_wwain.findData(f.wainscot or 'none')))
-        if f.wainscot_height_in is not None:
-            self._prop_wwain_h.setValue(float(f.wainscot_height_in))
-        else:
-            self._prop_wwain_h.setValue(min(36.0, top))
-        i = self._prop_wwain_c.findData(f.wainscot_color) if f.wainscot_color else 0
-        self._prop_wwain_c.setCurrentIndex(max(0, i))
-        i = self._prop_wstone.findData(f.stone_style) if f.stone_style else 0
-        self._prop_wstone.setCurrentIndex(max(0, i))
-        self._sync_wainscot_rows(f)
+        """Kept for callers of the single-wall fill."""
+        self._sync_wainscot_rows([item])
 
-    def _sync_wainscot_rows(self, f):
-        on = bool(f.wainscot and f.wainscot != 'none')
+    def _sync_wainscot_rows(self, walls):
+        if not isinstance(walls, (list, tuple)):
+            walls = [walls]
+        wain = [w.finish.wainscot or 'none' for w in walls]
+        clad = [w.finish.cladding for w in walls]
+        cur_w = self._prop_wwain.currentData()
+        any_wain = (cur_w not in (None, 'none', self._WFIN_MIXED)
+                    or (cur_w == self._WFIN_MIXED and any(x != 'none' for x in wain)))
+        metal = (cur_w == 'metal'
+                 or (cur_w == self._WFIN_MIXED and 'metal' in wain))
+        stone = (cur_w == 'stone' or self._prop_wclad.currentData() == 'stone'
+                 or (cur_w == self._WFIN_MIXED and 'stone' in wain)
+                 or (self._prop_wclad.currentData() == self._WFIN_MIXED and 'stone' in clad))
         for w in (self._prop_wwain_h, self._prop_wwain_h_lbl):
-            w.setVisible(on)
+            w.setVisible(any_wain)
         for w in (self._prop_wwain_c, self._prop_wwain_c_lbl):
-            w.setVisible(f.wainscot == 'metal')
-        stone = f.wainscot == 'stone' or f.cladding == 'stone'
+            w.setVisible(metal)
         for w in (self._prop_wstone, self._prop_wstone_lbl):
             w.setVisible(stone)
 
-    def _wall_finish_from_props(self, item):
-        import dataclasses
+    def _wfin_read(self) -> dict:
         t = float(self._prop_wthick.value())
-        thick = None if t <= self._prop_wthick.minimum() + 1e-6 else max(2.0, t)
+        return {
+            'thickness_in': (None if t <= self._prop_wthick.minimum() + 1e-6
+                             else max(2.0, t)),
+            'color': self._prop_wcolor.currentData() or None,
+            'cladding': self._prop_wclad.currentData() or None,
+            'wainscot': self._prop_wwain.currentData() or 'none',
+            'wainscot_height_in': float(self._prop_wwain_h.value()),
+            'wainscot_color': self._prop_wwain_c.currentData() or None,
+            'stone_style': self._prop_wstone.currentData() or None,
+        }
+
+    def _wall_finish_from_props(self, item, changed=None):
+        """The wall's finish with the changed fields applied. `changed`
+        defaults to every field (single wall)."""
+        import dataclasses
         from wall_finish import finish_from_wall_dict
-        wain = self._prop_wwain.currentData() or 'none'
-        f = dataclasses.replace(
-            item.finish,
-            thickness_in=thick,
-            color=self._prop_wcolor.currentData() or None,
-            cladding=self._prop_wclad.currentData() or None,
-            wainscot=wain,
-            wainscot_height_in=(float(self._prop_wwain_h.value())
-                                if wain != 'none' else None),
-            wainscot_color=(self._prop_wwain_c.currentData() or None
-                            if wain == 'metal' else None),
-            stone_style=(self._prop_wstone.currentData() or None
-                         if (wain == 'stone' or self._prop_wclad.currentData() == 'stone')
-                         else None))
+        cur = self._wfin_read()
+        if changed is None:
+            changed = set(cur)
+        upd = {k: cur[k] for k in changed if cur[k] != self._WFIN_MIXED}
+        f = dataclasses.replace(item.finish, **upd)
+        if f.wainscot == 'none':
+            f = dataclasses.replace(f, wainscot_height_in=None, wainscot_color=None)
+        elif f.wainscot != 'metal':
+            f = dataclasses.replace(f, wainscot_color=None)
+        if not (f.wainscot == 'stone' or f.cladding == 'stone'):
+            f = dataclasses.replace(f, stone_style=None)
         # Same rules as loading a file (height kept inside the wall).
         return finish_from_wall_dict(f.to_dict(), float(item.height_in or 96.0))
 
@@ -7627,26 +7712,38 @@ class MainWindow(QMainWindow):
         if self._props_updating:
             return
         from items import WallItem as _WI
-        items = self._canvas.scene().selectedItems()
-        if len(items) != 1 or not isinstance(items[0], _WI):
+        walls = list(self._canvas.scene().selectedItems())
+        if not walls or not all(isinstance(w, _WI) for w in walls):
             return
-        item = items[0]
-        old = item.finish
-        new = self._wall_finish_from_props(item)
-        if new == old:
+        cur = self._wfin_read()
+        shown = getattr(self, '_wfin_shown', None) or {}
+        changed = {k for k in cur if cur[k] != shown.get(k)}
+        if not changed:
+            return
+        rows = []
+        for w in walls:
+            new = self._wall_finish_from_props(w, changed)
+            if new != w.finish:
+                rows.append((w, w.finish, new))
+        if not rows:
+            self._wfin_shown = cur
             return
 
-        def _a(it=item, f=new):
-            it.set_finish(f)
+        def _a(r=rows):
+            for w, _o, n in r:
+                w.set_finish(n)
 
-        def _r(it=item, f=old):
-            it.set_finish(f)
+        def _r(r=rows):
+            for w, o, _n in r:
+                w.set_finish(o)
 
         _a()
-        self._canvas._undo_stack.push(_PropCmd('Wall finish', _a, _r))
-        self._sync_wainscot_rows(item.finish)
-        if hasattr(self, '_prop_info') and hasattr(item, 'info_str'):
-            self._prop_info.setText(item.info_str())
+        text = 'Wall finish' if len(rows) == 1 else f'Wall finish ({len(rows)} walls)'
+        self._canvas._undo_stack.push(_PropCmd(text, _a, _r))
+        self._wfin_shown = cur
+        self._sync_wainscot_rows(walls)
+        if len(walls) == 1 and hasattr(self, '_prop_info'):
+            self._prop_info.setText(walls[0].info_str())
 
     def _fill_prop_door_style(self, item):
         from items import DoorItem as _D

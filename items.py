@@ -769,7 +769,70 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
 
     def boundingRect(self) -> QRectF:
         """Expand base rect to include the dimension label drawn above the line."""
+        if self.has_finish_marks():
+            # Cladding/wainscot lines sit just outside the wall face.
+            m = self.thickness_in() / 2.0 + 14.0
+            return super().boundingRect().adjusted(-m, -max(30.0, m), m, m)
         return super().boundingRect().adjusted(-4, -30, 4, 4)
+
+    # ── plan marks for cladding / wainscot (port items 4-5) ──────────────────
+
+    _CLAD_MARK = {'metal': '#8fa3ad', 'siding': '#d9c9a3', 'stone': '#9a8f80',
+                  'concrete': '#a8a8a8'}
+    _STONE_MARK = {'limestone': '#b5b5a8', 'fieldstone': '#8a7a66', 'sandstone': '#c9a46a'}
+
+    def has_finish_marks(self) -> bool:
+        f = getattr(self, 'finish', None)
+        if f is None:
+            return False
+        return bool((f.cladding and f.cladding != 'plain')
+                    or (f.wainscot and f.wainscot != 'none'))
+
+    def outward_normal(self):
+        """Unit vector for the outer face: away from the detected rooms, else
+        the left side of the wall as drawn."""
+        sc = self.scene()
+        if sc is not None:
+            for v in sc.views():
+                fn = getattr(v, 'wall_outward', None)
+                if fn is not None:
+                    n = fn(self.item_id)
+                    if n is not None:
+                        return n
+                    break
+        ln = self.line()
+        L = ln.length() or 1.0
+        return (ln.dy() / L, -ln.dx() / L)
+
+    def _paint_finish_marks(self, painter, ln, thickness):
+        f = self.finish
+        nx, ny = self.outward_normal()
+        off = thickness / 2.0 + 3.0
+        p1 = QPointF(ln.x1() + nx * off, ln.y1() + ny * off)
+        p2 = QPointF(ln.x2() + nx * off, ln.y2() + ny * off)
+        painter.save()
+        if f.cladding and f.cladding != 'plain':
+            col = QColor(f.color) if f.color else QColor(self._CLAD_MARK.get(f.cladding, '#cccccc'))
+            pen = QPen(col, 2)
+            pen.setCosmetic(True)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            painter.drawLine(QLineF(p1, p2))
+        if f.wainscot and f.wainscot != 'none':
+            if f.wainscot == 'metal':
+                col = QColor(f.wainscot_color) if f.wainscot_color else QColor('#8fa3ad')
+                style = Qt.PenStyle.DashLine
+            else:
+                col = QColor(self._STONE_MARK.get(f.stone_style or '', '#8a7a66'))
+                style = Qt.PenStyle.DotLine
+            pen = QPen(col, 2, style)
+            pen.setCosmetic(True)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            q = 3.0 if f.cladding and f.cladding != 'plain' else 0.0
+            painter.drawLine(QLineF(p1.x() + nx * q, p1.y() + ny * q,
+                                    p2.x() + nx * q, p2.y() + ny * q))
+        painter.restore()
 
     def cased_opening_gaps(self) -> list[tuple[float, float]]:
         """Intervals (s0, s1) along this wall, in inches, that a cased opening cuts."""
@@ -860,6 +923,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 painter.drawLine(QLineF(
                     x1 + ux * s0, y1 + uy * s0,
                     x1 + ux * s1, y1 + uy * s1))
+        if length > 1 and self.has_finish_marks():
+            self._paint_finish_marks(painter, ln, thickness)
         mx = (x1 + x2) / 2
         my = (y1 + y2) / 2
         _lbl(painter, _ft(length / 12 if length else ln.length() / 12), mx, my - 6)
@@ -1169,7 +1234,16 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                 # Closed swing: leaf drawn to the open (90°) position + full
                 # quarter arc back to the latch jamb.
                 a = abs(lw)
-                painter.drawLine(QLineF(hx, 0, hx, -a))                 # door leaf
+                if style == 'entry':
+                    # Solid exterior door: heavy slab so it reads apart from
+                    # an interior door (same size, thin leaf).
+                    heavy = QPen(col, 4)
+                    heavy.setCosmetic(True)
+                    painter.setPen(heavy)
+                    painter.drawLine(QLineF(hx, 0, hx, -a))
+                    painter.setPen(pen)
+                else:
+                    painter.drawLine(QLineF(hx, 0, hx, -a))             # door leaf
                 if style in ('glass', 'storefront'):
                     thin = QPen(col, 1)
                     thin.setCosmetic(True)
@@ -1186,6 +1260,13 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                 painter.drawPath(path)
                 # Hinge dot
                 painter.drawEllipse(QRectF(hx - 3, -3, 6, 6))
+            if style == 'entry':
+                # Threshold across the opening.
+                thin = QPen(col, 1)
+                thin.setCosmetic(True)
+                painter.setPen(thin)
+                painter.drawLine(QLineF(0, 0, w, 0))
+                painter.setPen(pen)
             painter.restore()
 
             # Labels: feet inside the swing, inches at the opening dimension.
