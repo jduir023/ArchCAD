@@ -291,7 +291,7 @@ PINNED_DIGESTS = {
     'kyle2_concrete_wall': '61d4ce5ae947206236fa5c57abd742e0b3a923f60104b177be1275ce01cc28d6',  # 101 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
     'kyle2_footer_block': '858bf6ef6144f5528d610386b89da3ed2b793fefa2c314d08704e239cee2ac73',  # 98 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
     'kyle2_slab': '94b5e5a21fb3041c3cd9bf66794264757f238445a9da34b6ade284568e511051',  # 71 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'pole_barn': 'd5e9da4a0d9e5da1ed2fa199ddcb594b7f2878bc23c05b5f5591978911d70ab5',  # 26 lines, r8 Wren D full-length gable sheets + 2 spares
+    'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1

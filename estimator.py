@@ -7822,17 +7822,22 @@ class MaterialEstimator:
             sidewall_posts += 2 * cols_long
 
             # Girts (horizontal wall nailers between columns), cut to the
-            # real bay on each wall.
+            # real bay on each wall. Rows above the skirt board / bottom
+            # nailer at the girt spacing, the top row at the wall top. On the
+            # eave walls the truss-carrier band is that top row, so they get
+            # one row less; the end walls keep it (Wren int-r9: 30x40x16 at
+            # 48" o.c. is 3 rows on the eaves, 4 on the ends).
             girt_rows  = math.ceil(col_ht / girt_sp)
+            eave_rows  = max(girt_rows - 1, 0)
             perim_ft   = 2 * (W + L)
             total_perim_ft += perim_ft
             bay_long  = L / max(cols_long - 1, 1)
             bay_short = W / max(cols_short - 1, 1)
-            for bay, n_bays in ((bay_long, 2 * (cols_long - 1)),
-                                (bay_short, 2 * (cols_short - 1))):
+            for bay, n_bays, rows in ((bay_long, 2 * (cols_long - 1), eave_rows),
+                                      (bay_short, 2 * (cols_short - 1), girt_rows)):
                 key = round(bay, 3)
-                girt_bays[key] = girt_bays.get(key, 0) + n_bays * girt_rows
-                total_girt_lf += n_bays * girt_rows * bay * (1 + waste / 100)
+                girt_bays[key] = girt_bays.get(key, 0) + n_bays * rows
+                total_girt_lf += n_bays * rows * bay * (1 + waste / 100)
             # Bands: a full run on the inside and the outside face of the
             # posts on both eave walls, where the trusses bear.
             band_runs.extend([(L, bay_long)] * 4)
@@ -7880,7 +7885,10 @@ class MaterialEstimator:
         self._add_lumber_summary(report, sched, CAT_GIRT, girt_size,
                                  girt_pieces,
                                  f'{settings.pb_girt_spacing_in:.0f}" o.c. horizontal wall nailers, '
-                                 f'one per bay  ({total_girt_lf:.0f} lf + {waste:.0f}% waste)')
+                                 f'one per bay: {max(math.ceil(col_ht / girt_sp) - 1, 0)} rows on '
+                                 f'the eave walls (the band is the top row), '
+                                 f'{math.ceil(col_ht / girt_sp)} on the end walls  '
+                                 f'({total_girt_lf:.0f} lf + {waste:.0f}% waste)')
 
         # ── Bands (truss carriers) ────────────────────────────────────────────
         # Owner 11/27: a full run on both faces of the posts. The size is the

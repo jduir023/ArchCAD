@@ -183,3 +183,36 @@ def test_cased_opening_flat_jamb_takes_10_pct_waste():
     three = MaterialEstimator().run(
         R5._items() + [R5._cased(48, x=i * 10) for i in range(3)], R5._settings())
     assert int(_lines(three, 'cased opening flat jamb')[0].qty) == 4
+
+
+# -- girts: eave walls one row less (Wren int-r9) ---------------------------
+
+def _girts(rep):
+    return [ln for ln in rep.lines if ln.category == 'Pole Barn – Girts & Framing'
+            and ln.description.startswith('2x4 ×')]
+
+
+def test_eave_walls_get_one_girt_row_less_than_end_walls():
+    # Wren's plain barn (test_r8_wren_items.PB_KW): 30 x 40, 12 ft walls,
+    # posts 8 ft o.c., girts 36" o.c. Rows: ceil(12 / 3) = 4 above the PT
+    # skirt board, the top one at the wall top. Eave walls (40 ft, trusses
+    # bear there): the truss-carrier band is the top row -> 3 rows. End
+    # walls (30 ft): 4 rows.
+    #   Eave: 40 / 8 = 5 bays of 8 ft x 2 walls x 3 rows = 30 girts.
+    #   End:  ceil(30 / 8) = 4 bays of 7.5 ft x 2 walls x 4 rows = 32 girts.
+    #   +10% per bay length: ceil(33.0) = 33 + ceil(35.2) = 36 -> 69 x 8 ft.
+    # Was 4 rows all round: 40 + 32 = 72 -> 44 + 36 = 80.
+    import test_r8_wren_items as R8
+    ln = _girts(R8._plain())
+    assert len(ln) == 1 and ln[0].description == "2x4 × 8' lumber", ln
+    assert int(ln[0].qty) == 33 + 36 == 69
+    # lf: (30 x 8 + 32 x 7.5) x 1.1 = 528.
+    assert ln[0].notes == ('36" o.c. horizontal wall nailers, one per bay: 3 rows on the '
+                           'eave walls (the band is the top row), 4 on the end walls  '
+                           '(528 lf + 10% waste)')
+    # 16 ft walls at 36": ceil(16 / 3) = 6 rows; eaves 5, ends 6.
+    # 10 bays x 5 = 50 -> 55, 8 bays x 6 = 48 -> 53: 108 (was 66 + 53 = 119).
+    rep = MaterialEstimator().run([], EstimatorSettings(
+        building_type='pole_barn', building_width_ft=30, building_length_ft=40,
+        pb_col_height_ft=16, pb_col_spacing_ft=8, pb_girt_spacing_in=36))
+    assert int(_girts(rep)[0].qty) == 55 + 53 == 108
