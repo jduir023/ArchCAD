@@ -255,3 +255,13 @@ def test_pole_barn_headers_stay_as_built():
     assert "2x10 header × 8' (garage door, sandwich)" in hdr
     assert "2x12 header × 16' (garage door, sandwich)" in hdr
     assert "2x6 header × 8' (door)" in hdr and "2x6 header × 8' (window)" in hdr
+
+
+# -- _plan_span of nothing --------------------------------------------------------
+
+def test_plan_span_of_no_rooms_is_zero_not_a_crash():
+    assert MaterialEstimator._plan_span([]) == (0.0, 0.0)
+    walls_only = [W(0, 0, 240, 0), W(240, 0, 240, 240), W(240, 240, 0, 240),
+                  W(0, 240, 0, 0)]
+    from estimator import CodeChecker, KY_DEFAULTS
+    CodeChecker().run(walls_only, EstimatorSettings(), KY_DEFAULTS.copy())

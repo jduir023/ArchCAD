@@ -2980,6 +2980,8 @@ class MaterialEstimator:
         Width, the X extent, is the front wall, so the rafters span it.
         The ridge and the eaves run the depth, the Y extent.
         """
+        if not rooms:
+            return 0.0, 0.0       # walls but no rooms: max() of nothing raised
         xs = [r['x'] for r in rooms] + [r['x'] + r['w'] for r in rooms]
         ys = [r['y'] for r in rooms] + [r['y'] + r['h'] for r in rooms]
         return (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
