@@ -2599,6 +2599,21 @@ class MainWindow(QMainWindow):
             'Trusses: Manufactured / Site-built')
         self._est_concrete_supply_row = _row('🪣  Concrete:', self._est_concrete_supply)
         self._est_truss_source_row = _row('🔺  Trusses:', self._est_truss_source)
+        _WIND_TIP = 'Per IRC Fig. R301.2(5)A; confirm with local building dept.'
+        self._est_wind_speed = QSpinBox()
+        self._est_wind_speed.setRange(85, 200)
+        self._est_wind_speed.setValue(115)
+        self._est_wind_speed.setSingleStep(5)
+        self._est_wind_speed.setSuffix(' mph')
+        self._est_wind_speed.setToolTip(_WIND_TIP)
+        self._est_wind_exposure = _combo_data([
+            ('B', 'B'),
+            ('C', 'C'),
+            ('D', 'D'),
+        ], 'B')
+        self._est_wind_exposure.setToolTip(_WIND_TIP)
+        self._est_wind_speed_row = _row('💨  Design wind:', self._est_wind_speed)
+        self._est_wind_exposure_row = _row('💨  Wind exposure:', self._est_wind_exposure)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
         self._est_post_sy_row  = _row('↕️  Post space Y:', self._est_post_sy)
@@ -2608,6 +2623,8 @@ class MainWindow(QMainWindow):
         self._est_sec_substructure.add_widget(self._est_fdn_row)
         self._est_sec_substructure.add_widget(self._est_concrete_supply_row)
         self._est_sec_substructure.add_widget(self._est_truss_source_row)
+        self._est_sec_substructure.add_widget(self._est_wind_speed_row)
+        self._est_sec_substructure.add_widget(self._est_wind_exposure_row)
         self._est_sec_substructure.add_widget(self._est_post_sx_row)
         self._est_sec_substructure.add_widget(self._est_post_sy_row)
         self._est_sec_substructure.add_widget(self._est_post_ht_row)
@@ -4057,6 +4074,7 @@ class MainWindow(QMainWindow):
         # ── Standard substructure (joists / posts / foundation) ───────────
         for w in (self._est_sec_substructure, self._est_fdn_row,
                   self._est_concrete_supply_row, self._est_truss_source_row,
+                  self._est_wind_speed_row, self._est_wind_exposure_row,
                   self._est_post_sx_row, self._est_post_sy_row,
                   self._est_post_ht_row):
             w.setVisible(std_sub)
@@ -4407,6 +4425,8 @@ class MainWindow(QMainWindow):
             'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
             'concrete_supply':   lambda v: self._est_set_concrete_supply(v),
             'truss_source':      lambda v: self._est_set_truss_source(v),
+            'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
+            'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
                                      'R-15' if '15' in str(v) else 'R-13'),
@@ -5344,12 +5364,13 @@ class MainWindow(QMainWindow):
             self._est_waste, self._est_crawl_ht, self._est_post_sx,
             self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
             self._est_ftg_depth, self._est_brd_width, self._est_rafter_overhang,
+            self._est_wind_speed,
             self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
         )
         combos = (
             self._est_stock, self._est_concrete_supply,
-            self._est_truss_source, self._est_joist_sz,
+            self._est_truss_source, self._est_wind_exposure, self._est_joist_sz,
             self._est_deck_type, self._est_surface_mode, self._est_rail_cap,
             self._est_stud_sp,
             self._est_stud_sz, self._est_plates, self._est_roof_system,
@@ -5874,6 +5895,8 @@ class MainWindow(QMainWindow):
             ky['soil_bearing_psf'] = soil_map[soil_label]
         if frost_label in frost_map:
             ky['frost_depth_in'] = frost_map[frost_label]
+        ky['wind_speed_mph'] = self._est_wind_speed_value()
+        ky['wind_exposure'] = self._est_wind_exposure_value()
         return ky
 
     def _collect_item_dicts(self) -> list[dict]:
@@ -5920,13 +5943,39 @@ class MainWindow(QMainWindow):
         if v in ('bought', 'site_built'):
             self._est_pick_data(self._est_truss_source, v)
 
+    def _est_wind_speed_value(self) -> int:
+        try:
+            v = int(round(float(self._est_wind_speed.value())))
+        except (TypeError, ValueError):
+            return 115
+        return v if 85 <= v <= 200 else 115
+
+    def _est_wind_exposure_value(self) -> str:
+        v = str(self._est_wind_exposure.currentData() or '').strip().upper()[:1]
+        return v if v in ('B', 'C', 'D') else 'B'
+
+    def _est_set_wind_speed(self, v):
+        try:
+            n = int(round(float(v)))
+        except (TypeError, ValueError):
+            return
+        if 85 <= n <= 200:
+            self._est_wind_speed.setValue(n)
+
+    def _est_set_wind_exposure(self, v):
+        letter = str(v or '').strip().upper()[:1]
+        if letter in ('B', 'C', 'D'):
+            self._est_pick_data(self._est_wind_exposure, letter)
+
     def _est_reset_supply_defaults(self):
-        'EstimatorSettings defaults: concrete auto, manufactured trusses.'
+        'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B.'
         was = getattr(self, '_est_loading', False)
         self._est_loading = True
         try:
             self._est_set_concrete_supply('auto')
             self._est_set_truss_source('bought')
+            self._est_set_wind_speed(115)
+            self._est_set_wind_exposure('B')
         finally:
             self._est_loading = was
 
@@ -5942,6 +5991,8 @@ class MainWindow(QMainWindow):
             est = dict(data.get('estimator') or {})
             est['concrete_supply'] = self._est_concrete_supply_value()
             est['truss_source'] = self._est_truss_source_value()
+            est['wind_speed_mph'] = self._est_wind_speed_value()
+            est['wind_exposure'] = self._est_wind_exposure_value()
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -5951,6 +6002,7 @@ class MainWindow(QMainWindow):
     def _est_read_settings_from_file(self, path: str) -> None:
         import json
         supply, source = 'auto', 'bought'
+        wind_mph, expo = 115, 'B'
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -5960,6 +6012,15 @@ class MainWindow(QMainWindow):
                     supply = est['concrete_supply']
                 if est.get('truss_source') in ('bought', 'site_built'):
                     source = est['truss_source']
+                try:
+                    n = int(round(float(est.get('wind_speed_mph'))))
+                except (TypeError, ValueError):
+                    n = None
+                if n is not None and 85 <= n <= 200:
+                    wind_mph = n
+                letter = str(est.get('wind_exposure') or '').strip().upper()[:1]
+                if letter in ('B', 'C', 'D'):
+                    expo = letter
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -5967,11 +6028,13 @@ class MainWindow(QMainWindow):
         try:
             self._est_set_concrete_supply(supply)
             self._est_set_truss_source(source)
+            self._est_set_wind_speed(wind_mph)
+            self._est_set_wind_exposure(expo)
         finally:
             self._est_loading = was
 
     def _est_install_settings_io(self):
-        'Persist concrete_supply and truss_source in the .acad file.'
+        'Persist concrete, truss, and design-wind settings in the .acad file.'
         canvas = self._canvas
         if getattr(canvas, '_int4_est_io', False):
             return
