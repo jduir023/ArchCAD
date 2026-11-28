@@ -5,6 +5,7 @@ Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 """
 
 import math
+import re
 import uuid
 from PyQt6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem,
                              QGraphicsItemGroup, QStyleOptionGraphicsItem)
@@ -270,6 +271,14 @@ def write_story(d: dict, story) -> None:
 
 # ── Room (rectangle) ──────────────────────────────────────────────────────────
 
+_DECK_PORCH_RE = re.compile(r'deck|porch|balcony', re.IGNORECASE)
+
+
+def is_deck_or_porch_label(label) -> bool:
+    """True when a room label is a deck, porch, or balcony (Code Check)."""
+    return bool(_DECK_PORCH_RE.search(str(label or '')))
+
+
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
     item_type = 'room'
 
@@ -281,6 +290,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.roof_pitch = None        # None follows the building pitch
         self.story = 1
         self.elev_in = None           # floor elevation; None is story × ceiling
+        self.deck_height_in = None    # walking-surface height; None/blank = unknown
         pen = QPen(ROOM_BORDER, ROOM_BW)
         pen.setCosmetic(True)
         self.setPen(pen)
@@ -305,6 +315,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
+        if self.deck_height_in is not None:
+            d['deck_height_in'] = float(self.deck_height_in)
         return d
 
     @classmethod
@@ -326,6 +338,14 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             item.elev_in = float(elev) if elev not in (None, '', 0, 0.0) else None
         except (TypeError, ValueError):
             item.elev_in = None
+        raw_dh = d.get('deck_height_in')
+        if raw_dh in (None, ''):
+            item.deck_height_in = None
+        else:
+            try:
+                item.deck_height_in = float(raw_dh)
+            except (TypeError, ValueError):
+                item.deck_height_in = None
         item.setPos(d['x'], d['y'])
         return item
 
@@ -341,6 +361,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             text += f"\n  {stamp}"
         if self.elev_in:
             text += f"\n  Floor {_ft(float(self.elev_in) / 12)}"
+        if self.deck_height_in is not None:
+            text += f"\n  Deck height {_ft(float(self.deck_height_in) / 12)}"
         if self.roof_pitch:
             text += f"\n  Roof {int(round(float(self.roof_pitch)))}/12"
         return text
