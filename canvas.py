@@ -312,7 +312,7 @@ class _PropCmd(QUndoCommand):
         self._apply()
 
 
-FOUNDATION_KEYS = ('slab', 'crawl', 'piers', 'grade', 'basement')
+FOUNDATION_KEYS = ('slab', 'crawl', 'poured', 'piers', 'grade', 'basement')
 
 
 def _items_have_basement(items) -> bool:

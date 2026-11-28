@@ -959,6 +959,11 @@ class _EstimatorDock(_PanelDock):
         self.setObjectName('estimator_dock')
 
 
+def _qt_amp(text) -> str:
+    """Escape '&' so QAbstractButton / QAction show a literal ampersand."""
+    return str(text).replace('&', '&&')
+
+
 def _est_plain(txt: str) -> str:
     """Drop emoji from a form label. Ampersands become the word 'and'."""
     keep = set("×—–°'\"/()%.,+-")
@@ -3399,9 +3404,10 @@ class MainWindow(QMainWindow):
             names = ['All']
         for name in names:
             count = len(report.lines) if report is not None and name == 'All' else counts.get(name, 0)
-            chip = QPushButton(f'{name}  {count}' if name != 'All' or report is not None else name)
+            label = (f'{name}  {count}' if name != 'All' or report is not None else name)
             if name == 'All' and report is not None:
-                chip.setText(f'All  {len(report.lines)}')
+                label = f'All  {len(report.lines)}'
+            chip = QPushButton(_qt_amp(label))
             chip.setObjectName('est_chip')
             chip.setCheckable(True)
             chip.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -4536,7 +4542,7 @@ class MainWindow(QMainWindow):
             'Posts (6x6)': 'piers',
             'Footer & CMU Block': 'crawl',
             'Concrete Pad (Slab)': 'slab',
-            'Poured Concrete Wall': 'crawl',
+            'Poured Concrete Wall': 'poured',
         }
         if foundation is None:
             from canvas import FOUNDATION_KEYS, _items_have_basement
@@ -7508,7 +7514,7 @@ class MainWindow(QMainWindow):
             # Move to Layer submenu
             lm = menu.addMenu('Move to &Layer')
             for i, layer in enumerate(self._canvas.get_layers()):
-                lm.addAction(layer['name']).triggered.connect(
+                lm.addAction(_qt_amp(layer['name'])).triggered.connect(
                     lambda _, idx=i: self._move_selected_to_layer(idx))
             menu.addSeparator()
 
