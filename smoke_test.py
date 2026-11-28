@@ -2576,7 +2576,14 @@ def s21_second_floor_on_slab():
     for d in descs:
         if 'joist' in d.lower():
             assert d.startswith('Second floor'), d
-    assert not any('post ×' in d or 'post x' in d.lower() for d in descs)
+    # qb-r11: a 16 ft joist span needs girders; the upper-floor girder posts
+    # are listed on a slab too (base + cap on the floor framing, no footing).
+    # The first floor stays empty: no unprefixed posts, no footings.
+    assert any('girder post ×' in d for d in descs)
+    assert not any(('post ×' in d or 'post x' in d.lower()) and 'girder' not in d
+                   for d in descs)
+    assert not any(s in d.lower() for d in descs
+                   for s in ('sonotube', 'footing concrete', 'j-bolt', 'rebar'))
 
 def s21_corners_and_wall_t():
     r = _E(_wrect(20, 20), **_only('walls', waste_pct=0))
