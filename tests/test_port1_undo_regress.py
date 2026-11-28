@@ -238,7 +238,7 @@ def test_b_status_notices_for_detach_and_wall_delete():
     walls, ops = build(c)
     walls['left'].setLine(0, 30, 0, 0)        # 30" wall, 36" windows
     assert ops['win_l1'].wall_id is None
-    assert any('no longer fits' in m for m in msgs)
+    assert any('2 openings detached' in m for m in msgs)
     msgs.clear()
     c.scene().clearSelection()
     walls['right'].setSelected(True)

@@ -501,14 +501,18 @@ class _GeomSnapCmd(QUndoCommand):
         if self._first:
             self._first = False
             return
-        for item, _before, after in self._pairs:
-            self._apply_fn(item, after)
-        self._restore_hosts(2)
+        from items import collect_detached
+        with collect_detached():
+            for item, _before, after in self._pairs:
+                self._apply_fn(item, after)
+            self._restore_hosts(2)
 
     def undo(self):
-        for item, before, _after in self._pairs:
-            self._apply_fn(item, before)
-        self._restore_hosts(1)
+        from items import collect_detached
+        with collect_detached():
+            for item, before, _after in self._pairs:
+                self._apply_fn(item, before)
+            self._restore_hosts(1)
 
 
 def _fmt_wh(w_in, h_in) -> str:
@@ -1713,6 +1717,8 @@ class MainWindow(QMainWindow):
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
         self._canvas.status_notice.connect(self._on_canvas_notice)
+        self._canvas._undo_stack.indexChanged.connect(self._on_host_notice_stack)
+        self._notice_undo_index = None
         self._canvas._undo_stack.indexChanged.connect(
             self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
@@ -2017,7 +2023,7 @@ class MainWindow(QMainWindow):
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl",
                                   "10'-0\"  OHD"])
-        self._cmb_door.setCurrentIndex(3)
+        self._cmb_door.setCurrentIndex(2)   # 2'-8" (32"), Interior default
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
         # Door style (port item 6): picking a style offers its preset size.
@@ -6314,18 +6320,24 @@ class MainWindow(QMainWindow):
                   and it.parentItem() is None and it.host_wall() is not None]
         hosted_ids = {id(it) for it in hosted}
         before_hs = {id(it): it.host_state() for it in hosted}
-        for it in plan:
-            if id(it) in hosted_ids:
-                continue
-            before = self._geom_snap(it)
-            after = self._geom_moved_edge(
-                it, before, box.right(), box.bottom(), dx, dy, tol, it is room)
-            self._geom_apply(it, after)
-            pairs.append((it, before, after))
+        from items import collect_detached, detach_notice_text
+        # Several walls can shorten at once: count the detached openings
+        # across all of them and show one total after the command is pushed.
+        with collect_detached() as gone:
+            for it in plan:
+                if id(it) in hosted_ids:
+                    continue
+                before = self._geom_snap(it)
+                after = self._geom_moved_edge(
+                    it, before, box.right(), box.bottom(), dx, dy, tol, it is room)
+                self._geom_apply(it, after)
+                pairs.append((it, before, after))
         host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
         if pairs or host:
             self._canvas._undo_stack.push(
                 _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
+            if gone:
+                self._canvas.status_notice.emit(detach_notice_text(len(gone)))
 
     def _item_box(self, it) -> QRectF:
         from items import RoomItem, WallItem, LineItem, WindowItem, ShapeItem, JoistFillItem
@@ -6699,17 +6711,35 @@ class MainWindow(QMainWindow):
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
 
-    def _port_finish_notice(self) -> str:
-        """Owner notice when the drawing uses wall finishes or door styles that
-        the material list does not read yet. Empty for ordinary drawings."""
-        from items import WallItem as _W, DoorItem as _D
+    @staticmethod
+    def _finish_not_in_list(fin, pole_barn: bool) -> bool:
+        """True when this wall finish still has a part the material list does
+        not read. The house list reads thickness_in, metal cladding (with its
+        color) and metal / stone wainscot; door styles are read on every
+        path. A pole barn list reads none of the per-wall finish keys."""
         from metal_palette import WallFinish
+        if fin == WallFinish():
+            return False
+        if pole_barn:
+            return True
+        if fin.cladding in ('stone', 'concrete', 'plain'):
+            return True
+        if fin.color and fin.cladding != 'metal':
+            return True            # a color on a wall that is not metal panel
+        if fin.wainscot not in ('none', 'metal', 'stone'):
+            return True
+        return False
+
+    def _port_finish_notice(self) -> str:
+        """Owner notice when the drawing uses wall finishes that the material
+        list does not read yet. Empty for ordinary drawings."""
+        from items import WallItem as _W
+        report = getattr(self, '_estimator_report', None)
+        pole_barn = getattr(report, 'list_style', '') == 'pole_barn'
         walls = doors = 0
         for it in self._canvas.scene().items():
-            if isinstance(it, _W) and it.finish != WallFinish():
+            if isinstance(it, _W) and self._finish_not_in_list(it.finish, pole_barn):
                 walls += 1
-            elif isinstance(it, _D) and it.door_style != 'interior':
-                doors += 1
         if not (walls or doors):
             return ''
         bits = []
@@ -6720,12 +6750,23 @@ class MainWindow(QMainWindow):
         return ('Some wall finishes / door styles are not yet in the material list '
                 f'({", ".join(bits)}). Check those walls and doors by hand.')
 
+    def _sync_port_notice(self) -> str:
+        """Put the finishes/styles notice on the report so render_material_list
+        includes it, without editing estimator.py. Returns the notice or ''."""
+        report = getattr(self, '_estimator_report', None)
+        msg = self._port_finish_notice() if report is not None else ''
+        if report is None:
+            return msg
+        marker = 'Some wall finishes / door styles are not yet in the material list'
+        report.warnings = [w for w in (report.warnings or []) if marker not in str(w)]
+        if msg:
+            report.warnings.append(msg)
+        return msg
+
     def _est_warnings_text(self) -> str:
         report = getattr(self, '_estimator_report', None)
+        self._sync_port_notice()
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
-        notice = self._port_finish_notice() if report is not None else ''
-        if notice:
-            warns.append(notice)
         if not warns:
             return ''
         return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
@@ -6734,11 +6775,9 @@ class MainWindow(QMainWindow):
         lab = getattr(self, '_est_warnings', None)
         if lab is None:
             return
+        self._sync_port_notice()
         report = getattr(self, '_estimator_report', None)
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
-        notice = self._port_finish_notice() if report is not None else ''
-        if notice:
-            warns.append(notice)
         if warns:
             lab.setText('\n'.join(str(w) for w in warns))
             lab.show()
@@ -7560,6 +7599,24 @@ class MainWindow(QMainWindow):
         status = getattr(self, '_status', None)
         if status is not None and text:
             status.showMessage(text, 12000)
+            stack = self._canvas._undo_stack
+            mark = stack.index()
+            settling = getattr(stack, 'settling', None)
+            if callable(settling) and settling():
+                # Raised while a command is being pushed: the index is about
+                # to move up by one, and that move must not wipe the notice.
+                mark += 1
+            self._notice_undo_index = mark
+
+    def _on_host_notice_stack(self, idx: int):
+        """Clear a hosting status-bar notice once the command is undone."""
+        mark = getattr(self, '_notice_undo_index', None)
+        if mark is None or idx == mark:
+            return
+        status = getattr(self, '_status', None)
+        if status is not None:
+            status.clearMessage()
+        self._notice_undo_index = None
 
     def _hide_port_frames(self):
         for frame in getattr(self, '_port_prop_frames', []):

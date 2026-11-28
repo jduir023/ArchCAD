@@ -113,6 +113,10 @@ def test_wall_shorter_than_opening_detaches_it():
     w.setLine(QLineF(0, 0, 30, 0))
     assert d.wall_id is None
     assert d.pos().x() == 82.0                 # stays at its last pose
+    w.setLine(QLineF(0, 0, 100, 0))            # 82+36 does not fit yet
+    assert d.wall_id is None
+    w.setLine(QLineF(0, 0, 240, 0))            # fits at the stored offset
+    assert d.wall_id == w.item_id and d.offset_in == 82.0 and d.pos().x() == 82.0
 
 
 def test_door_turned_180_keeps_its_swing_side_when_wall_moves():
@@ -127,15 +131,19 @@ def test_door_turned_180_keeps_its_swing_side_when_wall_moves():
     assert (d.pos().x(), d.pos().y()) == (82.0, 60.0)
 
 
-def test_rotating_off_the_wall_detaches_and_undo_rehosts():
+def test_rotating_a_hosted_door_flips_swing_instead_of_detaching():
     c = _canvas()
     w = _wall(c)
     d = _place(c, DoorItem(36), 100, 0, 36)
     d.setSelected(True)
     c._rotate_selection(90)
-    assert d.wall_id is None
+    assert d.wall_id == w.item_id and d.swing == 'right' and abs(d.rotation()) < 1e-6
+    c._rotate_selection(-90)
+    assert d.swing == 'right' and d.direction == 'out'
     c._undo_stack.undo()
-    assert d.wall_id == w.item_id and abs(d.rotation()) < 1e-6
+    assert d.style_state() == ('interior', 'right', 'in')
+    c._undo_stack.undo()
+    assert d.style_state() == ('interior', 'left', 'in') and d.wall_id == w.item_id
 
 
 def test_paste_wall_and_door_rehosts_on_the_copy():
