@@ -288,7 +288,8 @@ def test_pole_barn_list_is_unchanged():
     # Re-pinned in r7 (denncad-qb-r7), deliberately: bands both faces, knee
     # braces, post holes, gable cut sheets and 4 extra full wall sheets
     # (GC audit items 21-24). Was a82828583b381ee8...29ec (40 lines).
-    assert got == 'f0c2d8d7654c901047d7b5213e042168d9d0e94c3f490be2e94c042cea747a82'
+    # r8 item 5 trim waste, trusses ceil+1: was f0c2d8d7654c9010... .
+    assert got == 'bcca742c58b0dbbe1269557919a8dc07333ca7fc249c1d6e697236cb8df2fb78'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

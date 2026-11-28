@@ -6465,19 +6465,22 @@ class MaterialEstimator:
         door_openings_lf += sum(2 * _cased_wh(c)[0] / 12 for c in cased)
         base_lf = max(0, total_perim_lf - door_openings_lf)
 
+        # Trim waste (GC item 20 / N6): settings.waste_pct on every trim
+        # line, after the lineal feet.
+        waste = float(settings.waste_pct)
         report.add(self.CAT_TRIM, 'Baseboard (3.5", 16 ft length)',
-                   math.ceil(base_lf / 16), 'each',
-                   f'{base_lf:.0f} lf (perimeter minus doors)')
+                   self._waste_pcs(base_lf / 16, waste), 'each',
+                   f'{base_lf:.0f} lf (perimeter minus doors), +{waste:.0f}% waste')
         report.add(self.CAT_TRIM, 'Base shoe molding (16 ft length)',
-                   math.ceil(base_lf / 16), 'each',
-                   f'{base_lf:.0f} lf')
+                   self._waste_pcs(base_lf / 16, waste), 'each',
+                   f'{base_lf:.0f} lf, +{waste:.0f}% waste')
 
         # Door casing: ~17 lf per door (2 jamb sides + header, each side)
         if doors:
             door_casing_lf = len(doors) * 17
             report.add(self.CAT_TRIM, 'Door casing (16 ft length)',
-                       math.ceil(door_casing_lf / 16), 'each',
-                       f'{len(doors)} doors × 17 lf each (both sides)')
+                       self._waste_pcs(door_casing_lf / 16, waste), 'each',
+                       f'{len(doors)} doors × 17 lf each (both sides), +{waste:.0f}% waste')
             report.add(self.CAT_TRIM, 'Door threshold / sill',
                        len(doors), 'each')
 
@@ -6485,8 +6488,8 @@ class MaterialEstimator:
         if windows:
             win_casing_lf = len(windows) * 10
             report.add(self.CAT_TRIM, 'Window casing (16 ft length)',
-                       math.ceil(win_casing_lf / 16), 'each',
-                       f'{len(windows)} windows × 10 lf each')
+                       self._waste_pcs(win_casing_lf / 16, waste), 'each',
+                       f'{len(windows)} windows × 10 lf each, +{waste:.0f}% waste')
             report.add(self.CAT_TRIM, 'Window stool & apron (8 ft length)',
                        len(windows), 'each')
 
@@ -6502,9 +6505,9 @@ class MaterialEstimator:
                 jamb_lf += (2 * h + w) / 12.0
                 widest = max(widest, t)
             report.add(self.CAT_TRIM, 'Cased opening casing (16 ft length)',
-                       math.ceil(cased_lf / 16), 'each',
+                       self._waste_pcs(cased_lf / 16, waste), 'each',
                        f'{len(cased)} cased openings, {cased_lf:.0f} lf: both faces, '
-                       f'2 legs + head each (no door)')
+                       f'2 legs + head each (no door), +{waste:.0f}% waste')
             report.add(self.CAT_TRIM, f'Cased opening flat jamb {widest:g}" wide (16 ft length)',
                        math.ceil(jamb_lf / 16), 'each',
                        f'{jamb_lf:.0f} lf: 2 legs + head per opening, '
@@ -6898,17 +6901,21 @@ class MaterialEstimator:
                                  [8.0] * math.ceil(purlin_lf / 8),
                                  f'{purlin_lf:.0f} lf roof purlins')
 
-        # Metal roofing — 3 ft sheets, both slopes, no waste on the sheet count
+        # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
+        # _add_metal_roof). Metal trim gets the job waste (GC item 20).
+        waste = settings.waste_pct
         for eave_ft, slope_in, slopes in metal_jobs:
             self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
         report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
                    math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
         report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
-                   math.ceil(ridge_lf / 10), 'each', f'{ridge_lf:.0f} lf ridge')
+                   self._waste_pcs(ridge_lf / 10, waste), 'each',
+                   f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
         report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
                    math.ceil(ridge_lf * 2 / 4), 'each')
         report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
-                   math.ceil((ridge_lf * 2) / 10), 'each')
+                   self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                   f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
 
         # Slab
         if settings.include_concrete:
@@ -7339,8 +7346,9 @@ class MaterialEstimator:
             band_runs.extend([(L, bay_long)] * 4)
             gable_spans.append(W)
 
-            # Trusses: one at each truss spacing along the length
-            sec_trusses = math.floor(L / truss_sp) + 1
+            # Trusses: no bay wider than the truss spacing (ceil + 1, same
+            # as the posts; GC N3: 42 ft at 8 ft is 7 trusses, not 6).
+            sec_trusses = math.ceil(L / truss_sp - 1e-9) + 1
             total_truss_count += sec_trusses
             total_truss_width = max(total_truss_width, W)  # span of widest section
 
@@ -7498,10 +7506,11 @@ class MaterialEstimator:
                            f'Gable ends: 3 ft sheets cut to the rake ({pitch}/12)')
             report.add(CAT_CLAD, 'Metal wall screws w/ neoprene washer (250-ct box)',
                        int(math.ceil(net_wall_sf / 200)), 'boxes', '~1 screw per sqft at girts')
+            corner_raw = int(math.ceil(total_cols / (math.ceil(total_perim_ft / col_sp)) * 4
+                                       * col_ht / 10 + 0.5))
             report.add(CAT_CLAD, 'Corner trim (metal, 10 ft)',
-                       int(math.ceil(total_cols / (math.ceil(total_perim_ft / col_sp)) * 4
-                                     * col_ht / 10 + 0.5)),
-                       'pcs', '4 corners × wall height')
+                       self._waste_pcs(corner_raw, waste),
+                       'pcs', f'4 corners × wall height, +{waste:.0f}% waste')
         elif settings.pb_wall_cladding == 'board_batten':
             report.add(CAT_CLAD, '1×6 board (board & batten siding)',
                        int(math.ceil(net_wall_sf / 4)), 'pcs @ 8\'',

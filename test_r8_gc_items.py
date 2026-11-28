@@ -80,3 +80,35 @@ def test_warnings_in_list_text_plain_text_and_csv():
     assert E.WARNINGS_HEADER not in one.render_list()
     assert E.WARNINGS_HEADER not in one.to_plain_text()
     assert not any(r and r[0] == 'Warning' for r in csv.reader(io.StringIO(one.to_csv())))
+
+
+# -- item 5: trim waste, trusses ceil + 1 -------------------------------------
+
+def _barn_default():
+    return MaterialEstimator().run(
+        [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}],
+        EstimatorSettings(building_type='pole_barn'))
+
+
+def test_trim_lines_carry_ten_pct_waste():
+    rep = _house(RECT, waste_pct=10)
+    flat = _house(RECT, waste_pct=0)
+    for name in ('baseboard', 'base shoe', 'door casing'):
+        assert '+10% waste' in _lines(rep, name)[0].notes, name
+    for name in ('baseboard', 'base shoe'):      # 109 lf: 7 -> 8 pieces
+        assert (int(_q(flat, name)), int(_q(rep, name))) == (7, 8), name
+    car = MaterialEstimator().run(
+        [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'C'}],
+        EstimatorSettings(building_type='carport'))
+    assert int(_q(car, 'rake + eave trim')) == math.ceil(66 / 10 * 1.1) == 8   # was 7
+    assert int(_q(_barn_default(), 'corner trim (metal')) == 7                  # was 6
+
+
+def test_barn_trusses_ceil_plus_one():
+    rep = _barn_default()                      # 30 ft long at 4 ft o.c.
+    assert int(_q(rep, 'prefab roof truss')) == math.ceil(30 / 4) + 1 == 9   # was 8
+    assert int(_q(rep, 'truss-to-column bracket')) == 18                      # was 16
+    s = EstimatorSettings(building_type='pole_barn', building_width_ft=30,
+                          building_length_ft=42, pb_truss_spacing_ft=8.0)
+    rep = MaterialEstimator().run([], s)
+    assert int(_q(rep, 'prefab roof truss')) == 7          # GC N3: was 6 (8.4 ft bays)
