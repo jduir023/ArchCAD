@@ -89,6 +89,28 @@ class ReportLine:
     notes: str = ''
     unit_price: float = 0.0
     labor_hours: float = 0.0
+    # Material list fields (owner's format). Filled by MaterialReport.add;
+    # see list_fields() / render_material_list().
+    section: str = ''
+    subsection: str = ''
+    section_note: str = ''
+    list_qty: float = 0.0
+    size: str = ''
+    length_ft: float = 0.0
+    length_in: float = 0.0
+    use_note: str = ''
+    profile: str = ''
+    key: str = ''
+    display: str = ''
+    display_fmt: str = field(default='', repr=False, compare=False)
+    list_count: bool = field(default=True, repr=False, compare=False)
+    list_overrides: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def refresh_list_fields(self, style: str = 'house') -> None:
+        vals = list_fields(self.category, self.description, self.qty,
+                           self.unit, self.notes, style, self.list_overrides)
+        for k, v in vals.items():
+            setattr(self, k, v)
 
     def qty_str(self) -> str:
         if self.unit in ('pcs', 'bags', 'rolls', 'each', 'sheets', 'set',
@@ -96,6 +118,435 @@ class ReportLine:
                          'section', 'ref', 'note', 'allowance'):
             return str(int(math.ceil(self.qty)))
         return f'{self.qty:.1f}'
+
+
+# ── Material list format (owner template, Nov 27 2026) ────────────────────────
+# Every ReportLine also carries list fields in the owner's own layout. The
+# description, qty, unit and notes are untouched (checker substrings, CSV).
+
+POLE_BARN_SECTIONS = [
+    'Posts', 'Skirt', 'Girts', 'Bands', 'Purlins', 'Bracing', 'Trusses',
+    'Concrete', 'Metal', 'Drip edge', 'Ridge cap', 'Fascia', 'Rake',
+    'Corners', 'Base trim', 'Jmold', 'OH door trim', 'Soffit', 'Closures',
+    'Screws', 'Butyl', 'Sealant', 'Carriage bolts', 'Hurricane ties', 'Nails',
+    'Doors', 'Windows', 'Hardware', 'Other',
+]
+HOUSE_SECTIONS = [
+    'Footings', 'Foundation', 'Sill', 'Floor', 'Walls', 'Roof', 'Sheathing',
+    'Roofing', 'Siding/trim', 'Doors/windows', 'Fasteners',
+    # Inside, after the shell is dried in:
+    'Stairs', 'Plumbing', 'Electrical', 'HVAC', 'Insulation', 'Drywall',
+    'Flooring', 'Interior trim', 'Cabinets & fixtures', 'Furnishings', 'Site',
+    'Other',
+]
+METAL_SUBSECTIONS = ['Walls', 'Roof']
+SECTION_NOTES = {
+    'Bands': 'trusses sit on these. Full run interior and exterior.',
+}
+LIST_FIELDS = ('section', 'subsection', 'section_note', 'list_qty', 'size',
+               'length_ft', 'length_in', 'use_note', 'profile', 'key',
+               'display')
+_PB_TRIM = ('Drip edge', 'Ridge cap', 'Fascia', 'Rake', 'Base trim', 'Jmold',
+            'OH door trim', 'Soffit')
+_PB_SECTION_WORDS = {
+    'Posts': ('columns?', 'posts?'), 'Skirt': ('skirt', 'boards?'),
+    'Girts': ('girts?',), 'Bands': ('bands?', 'boards?'),
+    'Purlins': ('purlins?',), 'Bracing': ('braces?', 'bracing'),
+    'Doors': ('doors?',), 'Windows': ('windows?',),
+}
+_LIST_SKIP_UNITS = ('note', 'ref')
+_COUNT_UNITS = {'pcs', 'bags', 'rolls', 'each', 'sheets', 'set', 'tube', 'box',
+                'boxes', 'pairs', 'bundles', 'squares', 'section', 'ref',
+                'note', 'allowance', 'tubes'}
+_FASTENER_RE = re.compile(
+    r'\b(nails?|screws?|spikes?|hurricane|truss clip|hangers?|connectors?|'
+    r'lag|bolts?|staples?|ties?)\b', re.I)
+
+
+def _is_count(unit: str) -> bool:
+    u = (unit or '').strip().lower()
+    return u.split(' ')[0] in _COUNT_UNITS if u else True
+
+
+def _num(q: float, count: bool) -> str:
+    if count:
+        return str(int(math.ceil(round(float(q), 6))))
+    s = f'{float(q):.1f}'
+    return s[:-2] if s.endswith('.0') else s
+
+
+def _ft_str(ft: float) -> str:
+    """10.5 → 10'6\"   12 → 12'."""
+    inches = int(round(float(ft) * 12))
+    f, i = divmod(inches, 12)
+    return f"{f}'" + (f'{i}"' if i else '')
+
+
+def _opening_str(w_in: float, h_in: float) -> str:
+    """Door/window size the way the owner writes it: 3x3, 3-0x6-8."""
+    def part(v):
+        f, i = divmod(int(round(v)), 12)
+        return f, i
+    (wf, wi), (hf, hi) = part(w_in), part(h_in)
+    if wi == 0 and hi == 0:
+        return f'{wf}x{hf}'
+    return f'{wf}-{wi}x{hf}-{hi}'
+
+
+def _slug(*parts) -> str:
+    s = '|'.join(str(p) for p in parts).lower()
+    return re.sub(r'[^a-z0-9|/."\'@-]+', '-', s).strip('-')
+
+
+def list_section(category: str, description: str, style: str):
+    """(section, subsection) for one line in the given list style."""
+    c, d = category or '', (description or '').lower()
+    if style == 'pole_barn':
+        if 'hurricane' in d or re.search(r'truss[- ]to[- ]', d) or 'h2.5' in d:
+            return 'Hurricane ties', ''
+        if 'carriage bolt' in d:
+            return 'Carriage bolts', ''
+        if re.search(r'\bnails?\b|\bspikes?\b', d):
+            return 'Nails', ''
+        rules = (('screw', 'Screws'),
+                 ('butyl', 'Butyl'), ('sealant', 'Sealant'), ('caulk', 'Sealant'),
+                 ('closure', 'Closures'), ('soffit', 'Soffit'),
+                 ('overhead door trim', 'OH door trim'),
+                 ('oh door trim', 'OH door trim'), ('j-mold', 'Jmold'),
+                 ('jmold', 'Jmold'), ('j-channel', 'Jmold'),
+                 ('base trim', 'Base trim'), ('corner', 'Corners'),
+                 ('rake', 'Rake'), ('fascia', 'Fascia'),
+                 ('ridge cap', 'Ridge cap'), ('drip edge', 'Drip edge'))
+        for word, sec in rules:
+            if word in d:
+                return sec, ''
+        if 'panel' in d and ('metal' in d or 'Cladding' in c):
+            return 'Metal', ('Roof' if 'roof' in d else 'Walls')
+        if 'bracket' in d or 'lag bolt' in d:
+            return 'Hardware', ''
+        if 'door' in d:
+            return 'Doors', ''
+        if 'window' in d:
+            return 'Windows', ''
+        for words, sec in ((('concrete', 'bag', 'gravel', 'crushed stone',
+                             'ready-mix'), 'Concrete'),
+                           (('truss',), 'Trusses'),
+                           (('brac', 'knee'), 'Bracing'),
+                           (('purlin', 'ridge board'), 'Purlins'),
+                           (('band', 'header', 'carrier'), 'Bands'),
+                           (('girt', 'nailer'), 'Girts'),
+                           (('skirt', 'splash'), 'Skirt'),
+                           (('column', 'post', 'uplift'), 'Posts')):
+            if any(w in d for w in words):
+                return sec, ''
+        if 'Girt' in c:
+            return 'Girts', ''
+        if 'Hardware' in c:
+            return 'Hardware', ''
+        return 'Other', ''
+
+    structural = ('Substructure', 'Decking / Subfloor', 'Wall / Rail Framing',
+                  'Structural Hardware', 'Roof Framing', 'Exterior Finish',
+                  'Roofing Materials', 'Concrete & Footings')
+    if ('anchor' in d and '1/2"' in d and 'post base' not in d
+            and 'wet concrete' not in d):
+        return 'Sill', ''
+    if any(w in d for w in ('mudsill', 'sill plate', 'sill seal', 'sill gasket')):
+        return 'Sill', ''
+    if c == 'Concrete & Footings':
+        if any(w in d for w in ('footing', 'ftg', 'pier', 'sonotube', 'tube form')):
+            return 'Footings', ''
+        if _FASTENER_RE.search(d):
+            return 'Fasteners', ''
+        return 'Foundation', ''
+    if c.startswith('Stairs'):
+        return 'Stairs', ''
+    if c in structural and _FASTENER_RE.search(d):
+        return 'Fasteners', ''
+    if c == 'Finish & Paint':
+        # Exterior paint and caulk go with the siding; the rest is the
+        # interior finish (drywall, mud, tape, primer, wall paint).
+        return ('Siding/trim', '') if 'exterior' in d else ('Drywall', '')
+    if c in ('Wall / Rail Framing', 'Roof Framing', 'Exterior Finish') and (
+            'sheathing' in d or 'osb' in d or 'housewrap' in d or 'tyvek' in d
+            or 'seam tape' in d):
+        return 'Sheathing', ''
+    table = (('Substructure', 'Floor'), ('Decking / Subfloor', 'Floor'),
+             ('Wall / Rail Framing', 'Walls'), ('Structural Hardware', 'Fasteners'),
+             ('Roof Framing', 'Roof'), ('Roofing Materials', 'Roofing'),
+             ('Exterior Finish', 'Siding/trim'), ('Finish & Paint', 'Siding/trim'),
+             ('Doors & Windows', 'Doors/windows'), ('Doors', 'Doors/windows'),
+             ('Windows', 'Doors/windows'), ('Insulation', 'Insulation'),
+             ('Drywall', 'Drywall'), ('Drywall & Finishing', 'Drywall'),
+             ('Flooring', 'Flooring'),
+             ('Interior Trim', 'Interior trim'))
+    for cat, sec in table:
+        if c == cat:
+            return sec, ''
+    for pre, sec in (('Plumbing', 'Plumbing'), ('Electrical', 'Electrical'),
+                     ('Low Voltage', 'Electrical'), ('Fire & Life', 'Electrical'),
+                     ('Security', 'Electrical'), ('HVAC', 'HVAC'),
+                     ('Kitchen', 'Cabinets & fixtures'),
+                     ('Laundry', 'Cabinets & fixtures'),
+                     ('Bath', 'Cabinets & fixtures'),
+                     ('Masonry', 'Cabinets & fixtures'),
+                     ('Furniture', 'Furnishings'), ('Furnishings', 'Furnishings'),
+                     ('Recreation', 'Furnishings'), ('Commercial', 'Furnishings'),
+                     ('Site', 'Site'), ('Vehicles', 'Site')):
+        if c.startswith(pre):
+            return sec, ''
+    # Pergola / carport / gazebo / porch: 'Carport – Roof Framing' etc.
+    tail = c.split('–')[-1].lower()
+    if _FASTENER_RE.search(d) or 'hardware' in tail:
+        return 'Fasteners', ''
+    for word, sec in (('footing', 'Footings'), ('slab', 'Foundation'),
+                      ('roofing', 'Roofing'), ('roof', 'Roof'),
+                      ('floor', 'Floor'), ('deck', 'Floor'), ('rail', 'Walls'),
+                      ('beam', 'Roof'), ('finish', 'Siding/trim')):
+        if word in tail:
+            return sec, ''
+    return 'Other', ''
+
+
+def _clean_use(text: str) -> str:
+    t = re.sub(r'\([^)]*\)', ' ', text)
+    t = re.sub(r'\bpressure[- ]treated\b|\bPT\b', 'treated', t)
+    t = re.sub(r'\b(lumber|stock)\b', ' ', t, flags=re.I)
+    t = t.replace('×', ' ').replace(' x ', ' ')
+    return re.sub(r'\s+', ' ', t).strip(' -—,:').lower()
+
+
+def list_fields(category: str, description: str, qty: float, unit: str,
+                notes: str = '', style: str = 'house',
+                overrides: dict | None = None) -> dict:
+    """Structured list fields plus the display string for one line."""
+    ov = dict(overrides or {})
+    desc = description or ''
+    d = desc.lower()
+    sec, sub = list_section(category, desc, style)
+    sec = ov.get('section', sec)
+    sub = ov.get('subsection', sub)
+    count = _is_count(unit)
+    lq = float(qty)
+    size = ''
+    length_ft = 0.0
+    length_in = 0.0
+    use = ''
+    profile = ''
+    parens = re.findall(r'\(([^)]*)\)', desc)
+
+    # Length: "× 28'", "pcs @ 8'", "(10 ft section)", "10'6\"", "12ft"
+    m = (re.search(r"[×x]\s*(\d+(?:\.\d+)?)'(?!\d)", desc)
+         or re.search(r"@\s*(\d+(?:\.\d+)?)'", unit or ''))
+    if m:
+        length_ft = float(m.group(1))
+    else:
+        m = re.search(r"(\d+)'(\d+)\"", desc)
+        if m:
+            length_ft = int(m.group(1)) + int(m.group(2)) / 12.0
+        else:
+            m = re.search(r'(\d+(?:\.\d+)?)\s*(?:ft|foot)\b', desc)
+            if m:
+                length_ft = float(m.group(1))
+    for p in parens:
+        if any(w in p.lower() for w in ('face', 'lip', 'profile', 'rib', 'gauge')):
+            profile = p.strip()
+
+    def finish(display_fmt: str) -> dict:
+        disp = display_fmt.replace('{q}', _num(lq, count))
+        key = _slug(sec, sub, display_fmt.replace('{q}', '#'))
+        out = dict(section=sec, subsection=sub,
+                   section_note=SECTION_NOTES.get(sec, '') if style == 'pole_barn' else '',
+                   list_qty=lq, size=size, length_ft=length_ft,
+                   length_in=length_in, use_note=use, profile=profile,
+                   key=key, display=disp, display_fmt=display_fmt)
+        for k in LIST_FIELDS:
+            if k in ov and k not in ('section', 'subsection'):
+                out[k] = ov[k]
+        if 'section_note' in ov:
+            out['section_note'] = ov['section_note']
+        return out
+
+    if 'display' in ov:
+        return finish(ov['display'].replace('{q}', '{q}'))
+
+    pb = style == 'pole_barn'
+    is_fast = bool(_FASTENER_RE.search(d))
+    # Trusses: "5-30' 4/12", "2-end wall trusses"
+    if ('truss' in d and not is_fast and 'bracket' not in d
+            and (sec in ('Trusses', 'Roof') or 'Roof' in category)):
+        m = re.search(r"span\s*(\d+)'", d) or re.search(r"(\d+)'\s*[a-z -]*truss", d)
+        span = m.group(1) if m else ''
+        pitch = re.search(r'(\d+/12)', d)
+        if span:
+            length_ft = float(span)
+        if 'gable' in d or 'end wall' in d or 'end-wall' in d:
+            use = 'end wall trusses'
+            lead = ' '.join(x for x in (f"{span}'" if span else '',
+                                        pitch.group(1) if pitch and span else '') if x)
+            return finish('{q}-' + (lead + ' ' if lead else '') + use)
+        use = 'hip' if 'hip' in d else ''
+        body = ' '.join(x for x in (f"{span}'" if span else '',
+                                    pitch.group(1) if pitch else '', use) if x)
+        return finish('{q}-' + (body or _clean_use(desc)))
+
+    if sec == 'Metal':
+        m = (re.search(r'(\d+(?:\.\d+)?)"', desc.split('×')[-1])
+             or re.search(r"(\d+(?:\.\d+)?)' tall", desc))
+        if m:
+            length_in = float(m.group(1)) * (12 if "'" in m.group(0) else 1)
+            n = int(length_in) if float(length_in).is_integer() else length_in
+            return finish('{q}@' + f'{n}"')
+
+    if pb and sec == 'Corners':
+        m = re.search(r'(\d+(?:\.\d+)?)"', desc)
+        size = (m.group(1) + '"') if m else ''
+        bits = ['{q}-' + (size + ' ' if size else '') + 'corner']
+        if length_ft:
+            bits.append(_ft_str(length_ft))
+        return finish(' '.join(bits))
+
+    if pb and sec in _PB_TRIM and length_ft:
+        rest = _clean_use(re.sub(r"\d+'\d+\"|\d+(?:\.\d+)?\s*(?:ft|foot)\b", ' ', desc))
+        for w in (sec.lower(), 'trim', 'panel', 'section', 'length', 'metal', 'piece'):
+            rest = re.sub(rf'\b{re.escape(w)}\b', ' ', rest)
+        use = re.sub(r'\s+', ' ', rest).strip()
+        if sec == 'Soffit':
+            n = int(length_ft) if float(length_ft).is_integer() else length_ft
+            return finish('{q}@' + f'{n}ft' + (f' {use}' if use else ''))
+        return finish('{q}@' + _ft_str(length_ft) + (f'  {profile}' if profile else ''))
+
+    if pb and sec == 'Closures':
+        return finish('{q}')
+
+    if pb and sec == 'Screws':
+        m = re.search(r'(\d+)-ct', d)
+        if m and not (unit or '').startswith('each'):
+            lq = float(qty) * int(m.group(1))
+            count = True
+        w = re.search(r'\b(roof|wall|lap|trim|stitch)\b', d)
+        use = w.group(1) if w else 'screws'
+        return finish('{q}-' + use)
+
+    if pb and sec == 'Butyl':
+        n = int(length_ft) if float(length_ft).is_integer() else length_ft
+        return finish('{q}-' + (f'{n}ft rolls' if length_ft else 'rolls'))
+
+    if pb and sec == 'Sealant':
+        return finish('{q} tubes')
+
+    if re.search(r'\bnails?\b|\bspikes?\b', d):
+        m = re.search(r'(\d+(?:\.\d+)?)\s*lb\b', d)
+        lbs = None
+        if (unit or '').lower().startswith('lb'):
+            lbs = float(qty)
+        elif m and (unit or '').lower() in ('box', 'boxes'):
+            lbs = float(qty) * float(m.group(1))
+        sz = re.search(r'\b(\d+d)\b', d) or re.search(r'(\d+(?:-\d+/\d+)?(?:/\d+)?)"', desc)
+        size = sz.group(1) + ('' if sz.group(1).endswith('d') else '"') if sz else ''
+        hdg = 'HDG' if any(w in d for w in ('hot-dip', 'hdg', 'galvanized')) else ''
+        if lbs is not None:
+            lq, count = lbs, False
+            if not hdg:
+                rest = _clean_use(re.sub(r'\b\d+d\b|\d[\d\-/]*"', ' ', desc))
+                rest = re.sub(r'\b(nails?|box|\d+ lb)\b', ' ', rest)
+                use = re.sub(r'\s+', ' ', rest).strip()
+            else:
+                use = hdg
+            return finish('{q}lb ' + ' '.join(x for x in (size, use) if x))
+        use = _clean_use(desc)
+        return finish('{q}-' + use)
+
+    if 'carriage bolt' in d or (pb and sec in ('Hurricane ties', 'Carriage bolts')):
+        m = re.search(r'(\d+(?:/\d+)?)"\s*[×x]\s*(\d+(?:/\d+)?)"', desc)
+        if m:
+            size = f'{m.group(1)}"x{m.group(2)}"'
+        if sec == 'Hurricane ties':
+            m2 = re.search(r'(\w+)[- ]to[- ](\w+)', d)
+            use = f'{m2.group(1)} to {m2.group(2)}' if m2 else _clean_use(desc)
+            return finish('{q}-' + use)
+        rest = desc
+        if m:
+            rest = rest.replace(m.group(0), ' ')
+        rest = re.sub(r'(?i)carriage bolts?', ' ', rest)
+        use = re.sub(r'\s+', ' ', rest).strip(' ,-')
+        return finish('{q}-' + ' '.join(x for x in (size, use) if x))
+
+    # Doors and windows: "2-14x14 overhead", "1-3-0x6-8 prehung steel", "6-3x3"
+    lumber_len = bool(length_ft and re.search(r"[×x]\s*\d+(?:\.\d+)?'(?!\d)", desc))
+    if sec in ('Doors', 'Windows', 'Doors/windows') and not lumber_len:
+        m = re.search(r'(\d+(?:\.\d+)?)"\s*[×x]\s*(\d+(?:\.\d+)?)"', desc)
+        mf = re.search(r"\b(\d+)\s*[×x]\s*(\d+)\b(?!\")", desc)
+        if m:
+            size = _opening_str(float(m.group(1)), float(m.group(2)))
+            rest = desc.replace(m.group(0), ' ')
+        elif mf and 'door' in d or mf and 'window' in d:
+            size = f'{mf.group(1)}x{mf.group(2)}'
+            rest = desc.replace(mf.group(0), ' ')
+        else:
+            rest = None
+        if rest is not None:
+            rest = _clean_use(rest)
+            rest = re.sub(r'\b(unit|window|pre-hung door|door)\b', lambda k: {
+                'pre-hung door': 'prehung', 'unit': ''}.get(k.group(0), ''), rest)
+            use = re.sub(r'\s+', ' ', rest).strip()
+            if sec == 'Doors/windows' and not pb:
+                use = (use + ' ' if use else '') + ('door' if 'door' in d else 'window')
+            return finish('{q}-' + size + (f' {use}' if use else ''))
+
+    # Lumber: "22-6x6x22 treated"
+    m = re.search(r'\b(\d+)\s*[x×]\s*(\d+)\b(?![\"\'])', desc)
+    if m and length_ft and count:
+        size = f'{m.group(1)}x{m.group(2)}'
+        rest = desc.replace(m.group(0), ' ', 1)
+        rest = re.sub(r"[×x]\s*\d+(?:\.\d+)?'", ' ', rest)
+        rest = re.sub(r'\(\s*\d+(?:\.\d+)?\s*(?:ft|foot)[^)]*\)', ' ', rest)
+        use = _clean_use(rest)
+        if pb:
+            # The section already names the piece (Posts, Girts, Bands...).
+            for w in _PB_SECTION_WORDS.get(sec, ()):
+                use = re.sub(rf'\b{w}\b', ' ', use)
+            use = re.sub(r'\s+', ' ', use).strip()
+        if 'treated' in use.split():
+            use = ' '.join(['treated'] + [w for w in use.split() if w != 'treated'])
+        n = int(length_ft) if float(length_ft).is_integer() else length_ft
+        return finish('{q}-' + f'{size}x{n}' + (f' {use}' if use else ''))
+
+    # Pieces sold by length (trim, drip edge, J-channel): "17@16' baseboard"
+    if count and length_ft and parens and any(
+            re.search(r'\d+\s*(?:ft|foot)\b', p) for p in parens):
+        prof = [x.strip() for p in parens for x in p.split(',')
+                if x.strip() and not re.search(r'\d+\s*(?:ft|foot)\b', x)]
+        profile = profile or ', '.join(prof)
+        use = _clean_use(desc)
+        return finish('{q}@' + _ft_str(length_ft) + (f' {use}' if use else '')
+                      + (f'  {profile}' if profile else ''))
+
+    if count:
+        return finish('{q}-' + desc)
+    return finish('{q} ' + (unit or '') + ' ' + desc)
+
+
+def render_material_list(report) -> str:
+    """The full plain-text list in the owner's layout: a header line per
+    section (with its note in parentheses), its lines, a blank line between
+    sections; Metal carries Walls / Roof sub-headers."""
+    out: list[str] = []
+    for sec, note, lines in report.list_sections():
+        if out:
+            out.append('')
+        out.append(f'{sec} ({note})' if note else sec)
+        if sec == 'Metal':
+            subs = [s for s in METAL_SUBSECTIONS if any(l.subsection == s for l in lines)]
+            subs += [s for s in dict.fromkeys(l.subsection for l in lines) if s not in subs]
+            for s in subs:
+                out.append('')
+                if s:
+                    out.append(s)
+                out.extend(l.display for l in lines if l.subsection == s)
+        else:
+            out.extend(l.display for l in lines)
+    return '\n'.join(out) + '\n'
 
 
 def anchor_bolts_for_plate(length_ft: float) -> int:
@@ -111,11 +562,57 @@ def anchor_bolts_for_plate(length_ft: float) -> int:
 @dataclass
 class MaterialReport:
     lines: list[ReportLine] = field(default_factory=list)
+    list_style: str = ''   # 'pole_barn' or 'house'; '' = from the categories
 
     def add(self, category: str, description: str, qty: float,
-            unit: str, notes: str = ''):
+            unit: str, notes: str = '', **list_overrides):
+        """list_overrides: any of LIST_FIELDS, to set a list field directly."""
+        bad = set(list_overrides) - set(LIST_FIELDS)
+        if bad:
+            raise TypeError(f'unknown list field(s): {sorted(bad)}')
         if qty > 0:
-            self.lines.append(ReportLine(category, description, qty, unit, notes))
+            ln = ReportLine(category, description, qty, unit, notes)
+            ln.list_overrides = dict(list_overrides)
+            ln.refresh_list_fields(self._style_for(category))
+            self.lines.append(ln)
+
+    def _style_for(self, category: str) -> str:
+        if self.list_style:
+            return self.list_style
+        return 'pole_barn' if str(category).startswith('Pole Barn') else 'house'
+
+    def style(self) -> str:
+        if self.list_style:
+            return self.list_style
+        return ('pole_barn' if any(str(ln.category).startswith('Pole Barn')
+                                   for ln in self.lines) else 'house')
+
+    def list_sections(self) -> list[tuple[str, str, list[ReportLine]]]:
+        """(section, section_note, lines) in build order for this report's
+        style. Lines with the same key are summed into one list line."""
+        style = self.style()
+        order = POLE_BARN_SECTIONS if style == 'pole_barn' else HOUSE_SECTIONS
+        groups: dict[str, list[ReportLine]] = {}
+        for ln in self.lines:
+            ln.refresh_list_fields(style)
+            if (str(ln.unit).lower() in _LIST_SKIP_UNITS
+                    or 'total deck area' in ln.description.lower()):
+                continue   # informational lines, not something to order
+            bucket = groups.setdefault(ln.section, [])
+            same = next((o for o in bucket if o.key == ln.key), None)
+            if same is None:
+                bucket.append(replace(ln))
+            else:
+                same.list_qty = same.list_qty + ln.list_qty
+                same.display = same.display_fmt.replace(
+                    '{q}', _num(same.list_qty, same.list_count))
+        names = [s for s in order if s in groups]
+        names += [s for s in groups if s not in names]
+        return [(s, groups[s][0].section_note if groups[s] else
+                 SECTION_NOTES.get(s, ''), groups[s]) for s in names]
+
+    def render_list(self) -> str:
+        return render_material_list(self)
 
     def categories(self) -> list[str]:
         seen: list[str] = []
@@ -1079,6 +1576,8 @@ class MaterialEstimator:
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
         report  = MaterialReport()
+        report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
+                             else 'house')
         sched   = LumberSchedule(settings.stock_lengths_ft)
         btype   = settings.building_type
         is_deck = btype == 'deck'
@@ -1756,6 +2255,7 @@ class MaterialEstimator:
                 report.add(ln.category, ln.description, ln.qty, ln.unit, ln.notes)
             else:
                 same.qty = same.qty + ln.qty
+                same.refresh_list_fields(report._style_for(same.category))
                 if ln.notes and ln.notes != same.notes:
                     same.notes = f'{same.notes}; {ln.notes}' if same.notes else ln.notes
 
