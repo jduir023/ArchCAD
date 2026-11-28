@@ -623,24 +623,105 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             text += f"\n  Height {_ft(float(self.height_in) / 12)}"
         return text
 
+    def thickness_in(self) -> float:
+        return float(WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[1])
+
     def boundingRect(self) -> QRectF:
         """Expand base rect to include the dimension label drawn above the line."""
         return super().boundingRect().adjusted(-4, -30, 4, 4)
 
-    def paint(self, painter, option, widget=None):
-        if PRINT_MODE:
-            _, thickness, _ = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
-            pen = QPen(_ink(self.isSelected()), thickness)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.drawLine(self.line())
-        else:
-            super().paint(painter, option, widget)
+    def cased_opening_gaps(self) -> list[tuple[float, float]]:
+        """Intervals (s0, s1) along this wall, in inches, that a cased opening cuts."""
+        sc = self.scene()
+        if sc is None:
+            return []
         ln = self.line()
-        mx = (ln.x1() + ln.x2()) / 2
-        my = (ln.y1() + ln.y2()) / 2
-        _lbl(painter, _ft(ln.length() / 12), mx, my - 6)
+        pos = self.pos()
+        x1 = pos.x() + ln.x1()
+        y1 = pos.y() + ln.y1()
+        x2 = pos.x() + ln.x2()
+        y2 = pos.y() + ln.y2()
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length < 1:
+            return []
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        nx, ny = -uy, ux
+        reach = self.thickness_in() / 2.0 + 8.0
+        gaps: list[tuple[float, float]] = []
+        for it in sc.items():
+            if not isinstance(it, CasedOpeningItem):
+                continue
+            w = float(it.width_in)
+            ang = math.radians(it.rotation())
+            op = it.pos()
+            p0x, p0y = op.x(), op.y()
+            p1x = p0x + w * math.cos(ang)
+            p1y = p0y + w * math.sin(ang)
+            mx, my = (p0x + p1x) / 2.0, (p0y + p1y) / 2.0
+            if abs((mx - x1) * nx + (my - y1) * ny) > reach:
+                continue
+            s0 = (p0x - x1) * ux + (p0y - y1) * uy
+            s1 = (p1x - x1) * ux + (p1y - y1) * uy
+            if s0 > s1:
+                s0, s1 = s1, s0
+            if s1 < 0.5 or s0 > length - 0.5:
+                continue
+            gaps.append((max(0.0, s0), min(length, s1)))
+        if not gaps:
+            return []
+        gaps.sort()
+        merged = [gaps[0]]
+        for a, b in gaps[1:]:
+            pa, pb = merged[-1]
+            if a <= pb + 0.5:
+                merged[-1] = (pa, max(pb, b))
+            else:
+                merged.append((a, b))
+        return merged
+
+    def paint(self, painter, option, widget=None):
+        _, thickness, color = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
+        ink = _ink(self.isSelected()) if PRINT_MODE or self.isSelected() else color
+        ln = self.line()
+        x1, y1, x2, y2 = ln.x1(), ln.y1(), ln.x2(), ln.y2()
+        length = ln.length()
+        gaps = self.cased_opening_gaps() if length > 1 else []
+        if not gaps:
+            if PRINT_MODE:
+                pen = QPen(ink, thickness)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.drawLine(ln)
+            else:
+                super().paint(painter, option, widget)
+        else:
+            ux, uy = (x2 - x1) / length, (y2 - y1) / length
+            segs = []
+            cursor = 0.0
+            for a, b in gaps:
+                if a > cursor + 0.05:
+                    segs.append((cursor, a))
+                cursor = max(cursor, b)
+            if length - cursor > 0.05:
+                segs.append((cursor, length))
+            for s0, s1 in segs:
+                pen = QPen(ink, thickness)
+                # Square ends at the jamb so the wall fill stops in the opening.
+                cap = Qt.PenCapStyle.FlatCap
+                if s0 <= 0.05 and s1 >= length - 0.05:
+                    cap = Qt.PenCapStyle.RoundCap
+                elif s0 <= 0.05:
+                    cap = Qt.PenCapStyle.FlatCap
+                pen.setCapStyle(cap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.drawLine(QLineF(
+                    x1 + ux * s0, y1 + uy * s0,
+                    x1 + ux * s1, y1 + uy * s1))
+        mx = (x1 + x2) / 2
+        my = (y1 + y2) / 2
+        _lbl(painter, _ft(length / 12 if length else ln.length() / 12), mx, my - 6)
 
 
 # ── Door ─────────────────────────────────────────────────────────────────────
@@ -733,6 +814,184 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
     def info_str(self) -> str:
         return (f"Door\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
                 f"  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0")
+
+
+
+# ── Cased opening (no door slab) ─────────────────────────────────────────────
+
+CASED_WIDTHS = (24, 30, 32, 36, 48, 60, 72, 96)
+CASED_WIDTH_MIN = 24
+CASED_WIDTH_MAX = 96
+CASED_CASING_OUTSET = 2.0  # inches past each wall face
+
+
+def clamp_cased_width(width_in: float) -> float:
+    return max(CASED_WIDTH_MIN, min(CASED_WIDTH_MAX, float(width_in)))
+
+
+def cased_opening_label(width_in: float) -> str:
+    """Single plan label, e.g. 3'-0\" CO."""
+    total = int(round(abs(float(width_in))))
+    ft, inch = divmod(total, 12)
+    return f"{ft}'-{inch}\" CO"
+
+
+def cased_width_from_catalog(key: str, default: float = 36) -> float:
+    if not key:
+        return default
+    if key == 'o_cased_custom' or not str(key).startswith('o_cased_'):
+        return clamp_cased_width(default)
+    try:
+        return clamp_cased_width(int(str(key).rsplit('_', 1)[-1]))
+    except ValueError:
+        return clamp_cased_width(default)
+
+
+def is_cased_catalog_key(key: str) -> bool:
+    return bool(key) and str(key).startswith('o_cased_')
+
+
+class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
+    """Interior cased opening: wall break, jamb ticks, optional header, no leaf."""
+
+    item_type = 'cased_opening'
+    DEFAULT_WIDTH = 36
+    DEFAULT_THICKNESS = 4.0
+    DEFAULT_HEIGHT = 80  # 3D rough-opening height; not a plan dimension
+
+    def __init__(self, width_in: float = 36, wall_thickness_in: float = 4.0,
+                 show_header: bool = True, height_in: float = 80):
+        QGraphicsItem.__init__(self)
+        self._setup_base()
+        self.width_in = clamp_cased_width(width_in)
+        self.wall_thickness_in = max(1.0, float(wall_thickness_in) or self.DEFAULT_THICKNESS)
+        self.show_header = bool(show_header)
+        self.height_in = float(height_in) or self.DEFAULT_HEIGHT
+        self.setZValue(1)
+
+    def sync_host_thickness(self) -> None:
+        """Refresh wall_thickness_in from the nearest host wall, if any."""
+        wall = self.host_wall()
+        if wall is None:
+            return
+        t = wall.thickness_in()
+        if abs(t - self.wall_thickness_in) > 0.05:
+            self.prepareGeometryChange()
+            self.wall_thickness_in = t
+
+    def host_wall(self):
+        sc = self.scene()
+        if sc is None:
+            return None
+        w = float(self.width_in)
+        ang = math.radians(self.rotation())
+        op = self.pos()
+        mx = op.x() + 0.5 * w * math.cos(ang)
+        my = op.y() + 0.5 * w * math.sin(ang)
+        best, best_d = None, 1e9
+        for it in sc.items():
+            if not isinstance(it, WallItem):
+                continue
+            ln = it.line()
+            p = it.pos()
+            x1, y1 = p.x() + ln.x1(), p.y() + ln.y1()
+            x2, y2 = p.x() + ln.x2(), p.y() + ln.y2()
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy)
+            if length < 6:
+                continue
+            t = ((mx - x1) * dx + (my - y1) * dy) / (length * length)
+            t = max(0.0, min(1.0, t))
+            qx, qy = x1 + t * dx, y1 + t * dy
+            dist = math.hypot(mx - qx, my - qy)
+            if dist < best_d and dist <= it.thickness_in() / 2.0 + 8.0:
+                best, best_d = it, dist
+        return best
+
+    def _refresh_host_walls(self) -> None:
+        self.sync_host_thickness()
+        sc = self.scene()
+        if sc is None:
+            return
+        for it in sc.items():
+            if isinstance(it, WallItem):
+                it.update()
+
+    def itemChange(self, change, value):
+        watched = (
+            QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemRotationHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged,
+        )
+        if change in watched:
+            self._refresh_host_walls()
+        return super().itemChange(change, value)
+
+    def boundingRect(self) -> QRectF:
+        t = self.wall_thickness_in
+        outset = t / 2.0 + CASED_CASING_OUTSET
+        w = self.width_in
+        return QRectF(-4, -(outset + 4), w + 8, 2 * outset + 28)
+
+    def paint(self, painter, option, widget=None):
+        self.sync_host_thickness()
+        w = self.width_in
+        t = self.wall_thickness_in
+        casing = CASED_CASING_OUTSET
+        half = t / 2.0
+        col = _ink(self.isSelected())
+
+        # Jamb / casing ticks: span the host wall and a short casing outset.
+        # Cosmetic so the ticks keep a minimum pixel width at every zoom.
+        tick = QPen(col, 2)
+        tick.setCosmetic(True)
+        painter.setPen(tick)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        y0, y1 = -(half + casing), half + casing
+        painter.drawLine(QLineF(0, y0, 0, y1))
+        painter.drawLine(QLineF(w, y0, w, y1))
+
+        if self.show_header:
+            hp = QPen(col, 1)
+            hp.setCosmetic(True)
+            hp.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(hp)
+            painter.drawLine(QLineF(0, 0, w, 0))
+
+        _lbl(painter, cased_opening_label(w), w / 2.0, half + casing + 12)
+
+    def to_dict(self) -> dict:
+        p = self.pos()
+        return {
+            'type': self.item_type,
+            'id': self.item_id,
+            'x': p.x(),
+            'y': p.y(),
+            'rotation': self.rotation(),
+            'width_in': self.width_in,
+            'wall_thickness_in': self.wall_thickness_in,
+            'show_header': bool(self.show_header),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'CasedOpeningItem':
+        item = cls(
+            d.get('width_in', d.get('width', cls.DEFAULT_WIDTH)),
+            d.get('wall_thickness_in', cls.DEFAULT_THICKNESS),
+            d.get('show_header', True),
+            d.get('height_in', cls.DEFAULT_HEIGHT),
+        )
+        item.item_id = d.get('id', item.item_id)
+        item.setPos(d.get('x', 0), d.get('y', 0))
+        item.setRotation(d.get('rotation', 0))
+        return item
+
+    def info_str(self) -> str:
+        hdr = 'header on' if self.show_header else 'header off'
+        return (
+            f"Cased opening\n  {cased_opening_label(self.width_in)}\n"
+            f"  Wall {self.wall_thickness_in:g}\" thick\n  {hdr}"
+        )
 
 
 # ── Window ────────────────────────────────────────────────────────────────────

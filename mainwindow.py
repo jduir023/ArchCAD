@@ -637,6 +637,7 @@ _PRESETS = {
 
 _SNAP_IN     = [3, 6, 12, 24]
 _DOOR_W_IN   = [24, 30, 32, 36, 42, 72]
+_CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
 _WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
 _POST_SIZES  = [3.5, 5.5, 7.5]
@@ -1652,13 +1653,36 @@ class MainWindow(QMainWindow):
         lay.addWidget(_sep())
 
         # Door width
+        self._cmb_opening_kind = QComboBox()
+        self._cmb_opening_kind.addItems(['Door', 'Opening – Cased'])
+        self._cmb_opening_kind.setFixedWidth(130)
+        self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl"])
         self._cmb_door.setCurrentIndex(3)
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
-        self._grp_door = _grp('Door Width', self._cmb_door)
+        self._cmb_cased = QComboBox()
+        self._cmb_cased.addItems([
+            "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
+            "4'-0\"  (48\")", "5'-0\"  (60\")", "6'-0\"  (72\")", "8'-0\"  (96\")",
+            'Custom',
+        ])
+        self._cmb_cased.setCurrentIndex(3)
+        self._cmb_cased.setFixedWidth(130)
+        self._cmb_cased.setVisible(False)
+        self._cmb_cased.currentIndexChanged.connect(self._on_cased_width_changed)
+        self._spn_cased = QSpinBox()
+        self._spn_cased.setRange(24, 96)
+        self._spn_cased.setSuffix('"')
+        self._spn_cased.setValue(36)
+        self._spn_cased.setFixedWidth(72)
+        self._spn_cased.setVisible(False)
+        self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
+        self._grp_door = _grp(
+            'Opening', self._cmb_opening_kind, self._cmb_door,
+            self._cmb_cased, self._spn_cased)
         lay.addWidget(self._grp_door)
         lay.addWidget(_sep())
 
@@ -2015,7 +2039,14 @@ class MainWindow(QMainWindow):
         vl.addWidget(self._fixture_panel)
 
         def _on_fixture_selected(key: str):
+            from items import is_cased_catalog_key, cased_width_from_catalog
             self._canvas._fixture_type = key
+            if is_cased_catalog_key(key):
+                self._canvas._opening_kind = 'cased'
+                self._canvas._door_width = cased_width_from_catalog(
+                    key, self._canvas._door_width)
+            else:
+                self._canvas._opening_kind = 'door'
             self._set_tool(TOOL_FIXTURE)
 
         self._fixture_panel.fixture_selected.connect(_on_fixture_selected)
@@ -2125,6 +2156,20 @@ class MainWindow(QMainWindow):
         sfm.addRow('H:', self._prop_h)
         sf.addLayout(sfm)
         pvl.addWidget(self._prop_size_frame)
+
+        # — Cased opening —
+        self._prop_cased_frame = QFrame()
+        cf = QVBoxLayout(self._prop_cased_frame)
+        cf.setContentsMargins(0, 0, 0, 0)
+        cf.setSpacing(3)
+        cf.addWidget(_sec('Cased opening'))
+        self._prop_show_header = QCheckBox('Show header')
+        self._prop_show_header.setChecked(True)
+        cf.addWidget(self._prop_show_header)
+        self._prop_cased_thick = QLabel('')
+        self._prop_cased_thick.setWordWrap(True)
+        cf.addWidget(self._prop_cased_thick)
+        pvl.addWidget(self._prop_cased_frame)
 
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
@@ -2262,10 +2307,12 @@ class MainWindow(QMainWindow):
         self._prop_ridge.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
+        self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
         self._prop_size_frame.setVisible(False)
+        self._prop_cased_frame.setVisible(False)
         self._prop_pitch_frame.setVisible(False)
         self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
@@ -6398,6 +6445,7 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
+                           CasedOpeningItem as _CasedItem,
                            WindowItem as _WinItem, WallItem as _WallItem,
                            PostItem as _PostItem, JoistFillItem as _JoistItem,
                            DimensionItem as _DimItem)
@@ -6408,6 +6456,7 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('No selection')
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -6431,6 +6480,7 @@ class MainWindow(QMainWindow):
 
                 # Size
                 self._prop_pitch_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 if isinstance(item, RoomItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
@@ -6475,6 +6525,17 @@ class MainWindow(QMainWindow):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
                     self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _CasedItem):
+                    self._prop_w.setValue(item.width_in)
+                    self._prop_h.setValue(item.wall_thickness_in)
+                    self._prop_size_frame.setVisible(True)
+                    self._prop_show_header.blockSignals(True)
+                    self._prop_show_header.setChecked(bool(item.show_header))
+                    self._prop_show_header.blockSignals(False)
+                    self._prop_cased_thick.setText(
+                        f'Wall thickness {item.wall_thickness_in:g}" '
+                        '(from the host wall)')
+                    self._prop_cased_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
 
@@ -6482,8 +6543,8 @@ class MainWindow(QMainWindow):
 
                 # Rotation
                 import math as _math
-                from items import DoorItem as _DoorItem, WindowItem as _WinItem
-                if isinstance(item, (_DoorItem, _FixItem)):
+                from items import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
+                if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
                     self._prop_rotation.setValue(item.rotation())
                     self._prop_rotation_frame.setVisible(True)
                 elif isinstance(item, _WinItem):
@@ -6533,6 +6594,7 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('\n'.join(lines))
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -6772,7 +6834,7 @@ class MainWindow(QMainWindow):
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, CasedOpeningItem as _CasedItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
@@ -6818,6 +6880,20 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.door_width = ow; it.door_height = oh; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize door', _a, _r))
+        elif isinstance(item, _CasedItem):
+            from items import clamp_cased_width
+            nw = clamp_cased_width(nw)
+            ow = item.width_in
+            if ow != nw:
+                def _a(it=item, nw=nw):
+                    it.prepareGeometryChange(); it.width_in = nw; it._refresh_host_walls(); it.update()
+                def _r(it=item, ow=ow):
+                    it.prepareGeometryChange(); it.width_in = ow; it._refresh_host_walls(); it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize cased opening', _a, _r))
+                self._prop_w.blockSignals(True)
+                self._prop_w.setValue(nw)
+                self._prop_w.blockSignals(False)
         elif isinstance(item, _WinItem):
             import math as _mw
             old_len = _mw.hypot(item.dx, item.dy)
@@ -6903,14 +6979,14 @@ class MainWindow(QMainWindow):
         if self._props_updating:
             return
         import math as _math
-        from items    import DoorItem as _DoorItem, WindowItem as _WinItem
+        from items    import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
             return
         item  = items[0]
         angle = self._prop_rotation.value()
-        if isinstance(item, (_DoorItem, _FixItem)):
+        if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
             if old != angle:
                 def _a(it=item, a=angle): it.setRotation(a)
@@ -7442,6 +7518,51 @@ class MainWindow(QMainWindow):
 
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
+
+    def _on_opening_kind_changed(self, idx: int):
+        cased = idx == 1
+        self._canvas._opening_kind = 'cased' if cased else 'door'
+        self._cmb_door.setVisible(not cased)
+        self._cmb_cased.setVisible(cased)
+        if cased:
+            self._on_cased_width_changed(self._cmb_cased.currentIndex())
+        else:
+            self._spn_cased.setVisible(False)
+            self._on_door_width_changed(self._cmb_door.currentIndex())
+
+    def _on_cased_width_changed(self, idx: int):
+        custom = idx >= len(_CASED_W_IN)
+        self._spn_cased.setVisible(custom)
+        if custom:
+            self._canvas._door_width = self._spn_cased.value()
+        else:
+            self._canvas._door_width = _CASED_W_IN[idx] if idx < len(_CASED_W_IN) else 36
+            self._spn_cased.blockSignals(True)
+            self._spn_cased.setValue(int(self._canvas._door_width))
+            self._spn_cased.blockSignals(False)
+
+    def _on_cased_custom_changed(self, value: int):
+        if self._cmb_opening_kind.currentIndex() == 1:
+            self._canvas._door_width = value
+
+    def _prop_commit_cased_header(self, checked: bool):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import CasedOpeningItem as _CasedItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _CasedItem):
+            return
+        item = items[0]
+        old = bool(item.show_header)
+        new = bool(checked)
+        if old == new:
+            return
+        def _a(it=item, v=new):
+            it.show_header = v; it.update()
+        def _r(it=item, v=old):
+            it.show_header = v; it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Cased opening header', _a, _r))
 
     def _on_joist_sp_changed(self, idx: int):
         self._canvas._joist_spacing = _JOIST_SP_IN[idx] if idx < len(_JOIST_SP_IN) else 16

@@ -45,6 +45,11 @@ def rows():
         ('d_rollup',    'Roll-Up Door',           DR, 120, 10, 'box', 'ROLL'),
         ('d_gate',      'Gate',                   DR, 48, 6, 'box', 'GATE'),
     ]
+    for wd in (24, 30, 32, 36, 48, 60, 72, 96):
+        R.append((f'o_cased_{wd}', f'Opening – Cased {wd}"', DR, wd, 8,
+                  'cased_opening', 'CO'))
+    R.append(('o_cased_custom', 'Opening – Cased (Custom)', DR, 36, 8,
+              'cased_opening', 'CO'))
 
     # ── Windows ───────────────────────────────────────────────────────────────
     for wd in (24, 30, 36, 48):
