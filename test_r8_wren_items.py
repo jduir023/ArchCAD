@@ -118,3 +118,46 @@ def test_a_size_row_with_no_drawn_room_is_kept():
     secs = [dict(label='A', width_ft=30, length_ft=28.8),
             dict(label='X', width_ft=12, length_ft=12)]
     assert m._pb_outline_sections(secs, PB_ROOMS) == secs
+
+
+# -- B) kyle2: the floor surface does not depend on the foundation ------------
+# Cause found (no estimator change needed): kyle2 has no deck room.  Its
+# "deck boards" are the house's own first floor, priced as deck boards
+# only because the bare EstimatorSettings() default is
+# decking_type='deck_board'.  The live dock sends decking_type='plywood'
+# (building_type 'building', foundation 'posts'), so the same floor is
+# priced as Advantech subfloor and no deck boards show, for every
+# foundation.  Slab has no framed first floor, so it has neither.
+
+def _kyle2(**kw):
+    with open(os.path.join(HERE, 'kyle2.acad'), encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    return MaterialEstimator().run([dict(i) for i in items],
+                                   EstimatorSettings(**kw))
+
+
+def _rows_of(rep, sub):
+    return sorted((ln.description, float(ln.qty)) for ln in _lines(rep, sub))
+
+
+FRAMED = ('posts', 'footer_block', 'concrete_wall')
+
+
+def test_kyle2_deck_boards_same_for_every_framed_foundation():
+    # Default settings (decking_type 'deck_board', foundation 'posts').
+    ref = _rows_of(_kyle2(), 'deck board')
+    assert ref, 'kyle2 default settings list deck boards'
+    for fd in FRAMED:
+        assert _rows_of(_kyle2(foundation_type=fd), 'deck board') == ref, fd
+    # Slab: no framed first floor, so no first-floor surface at all.
+    assert _rows_of(_kyle2(foundation_type='slab'), 'deck board') == []
+
+
+def test_kyle2_dock_defaults_use_subfloor_for_every_foundation():
+    dock = dict(building_type='building', decking_type='plywood')
+    ref = _rows_of(_kyle2(foundation_type='posts', **dock), 'subfloor sheet')
+    assert ref, 'dock defaults list the first-floor subfloor'
+    for fd in FRAMED:
+        rep = _kyle2(foundation_type=fd, **dock)
+        assert _rows_of(rep, 'deck board') == [], fd
+        assert _rows_of(rep, 'subfloor sheet') == ref, fd
