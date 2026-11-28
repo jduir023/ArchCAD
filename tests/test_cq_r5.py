@@ -26,13 +26,14 @@ def test_cq_r5_live_unsaved_basement_auto_selects_foundation():
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
     assert fdn == "basement", fdn
 
-    # Opening the 3D dialog remembers that auto-select as the session choice.
+    # Opening the 3D dialog shows Basement but does not stamp that
+    # auto-select as an explicit/saved key (cq-r8).
     w._act_show_3d()
     qapp.processEvents()
     dlg = w._viewer3d_dialog
     assert dlg is not None
     assert dlg._fdn.currentData() == "basement"
-    assert w._canvas._project_foundation == "basement"
+    assert w._canvas._project_foundation is None
     dlg.close()
     qapp.processEvents()
 

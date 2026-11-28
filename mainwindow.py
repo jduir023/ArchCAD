@@ -3681,6 +3681,7 @@ class MainWindow(QMainWindow):
         self._est_cat_combo.setCurrentText('All')
 
         self._est_refresh_job_blurb()
+        self._est_refresh_preset_blurb()
         self._est_filter_results('All')
         self._est_rebuild_result_chips()
         self._est_refresh_room_summary()
@@ -4000,6 +4001,8 @@ class MainWindow(QMainWindow):
             self._est_foundation.addItems(opts)
             self._est_foundation.setCurrentText(cur if cur in opts else opts[0])
             self._est_foundation.blockSignals(False)
+            if cur not in opts:
+                self._canvas._project_foundation = None
 
         # ── Pole Barn fields ─────────────────────────────────────────────
         self._est_sec_pb.setVisible(is_pb)
@@ -4103,15 +4106,85 @@ class MainWindow(QMainWindow):
         self._est_preset_sel.blockSignals(True)
         self._est_preset_sel.clear()
         self._est_preset_sel.addItems([lbl for lbl, _ in self._est_cur_presets])
+        for i, (_lbl, preset) in enumerate(self._est_cur_presets):
+            tip = (preset or {}).get('_desc', '')
+            if tip:
+                self._est_preset_sel.setItemData(
+                    i, tip, Qt.ItemDataRole.ToolTipRole)
         self._est_preset_sel.blockSignals(False)
         self._est_preset_sel.setCurrentIndex(0)
         self._est_on_preset_sel_changed(0)
 
     def _est_on_preset_sel_changed(self, idx: int):
-        """Show the selected preset's spec summary."""
-        presets = getattr(self, '_est_cur_presets', [])
-        if 0 <= idx < len(presets):
-            self._est_preset_desc.setText(presets[idx][1].get('_desc', ''))
+        """Keep the hint in sync with the current drawing and settings."""
+        self._est_refresh_preset_blurb()
+
+    def _est_refresh_preset_blurb(self):
+        """Show current plan/settings in the preset hint, not a stale preset desc.
+
+        Canned preset dimensions (for example 116x50, walls 9 ft) stay on the
+        preset item tooltip so Load still previews them, but the visible hint
+        follows the drawing and the estimator widgets.
+        """
+        label = getattr(self, '_est_preset_desc', None)
+        if label is None:
+            return
+        from estimator import describe_footprint
+        from items import RoomItem, parse_story
+        parts = []
+        kind_map = {
+            'House — Single Story': 'house',
+            'House — Two Story': 'two-story house',
+            'Cabin': 'cabin',
+            'Tiny Home': 'tiny home',
+            'Workshop': 'workshop',
+            'Sunroom': 'sunroom',
+            'Garage — Detached': 'garage',
+            'Garage — Attached': 'garage',
+            'Shed': 'shed',
+            'Barn (Pole Barn)': 'pole barn',
+            'Deck': 'deck',
+            'Covered Porch': 'porch',
+            'Lean-To': 'lean-to',
+            'Pergola': 'pergola',
+            'Carport': 'carport',
+            'Gazebo': 'gazebo',
+        }
+        btype = self._est_bldg_type.currentText() if hasattr(self, '_est_bldg_type') else ''
+        kind = kind_map.get(btype, 'building')
+        rooms = []
+        if hasattr(self, '_est_plan_items'):
+            rooms = [it.to_dict() for it in self._est_plan_items()
+                     if isinstance(it, RoomItem)]
+        if kind == 'house' and any(
+                parse_story(d.get('_story', 1), 1) >= 2 for d in rooms):
+            kind = 'two-story house'
+        if rooms:
+            fp = describe_footprint(rooms, kind)
+            if fp:
+                parts.append(fp)
+        key = _PROJECT_TYPE_KEY.get(btype, 'building')
+        if key == 'pole_barn' and hasattr(self, '_est_pb_col_ht'):
+            parts.append(f"walls {self._est_pb_col_ht.value():g} ft")
+        elif key in _OPEN_STRUCT_KEYS and hasattr(self, '_est_os_post_ht'):
+            parts.append(f"posts {self._est_os_post_ht.value():g} ft")
+        elif hasattr(self, '_est_ceil_ht'):
+            parts.append(f"walls {self._est_ceil_ht.value():g} ft")
+        fdn_row = getattr(self, '_est_fdn_row', None)
+        if hasattr(self, '_est_foundation') and (fdn_row is None or not fdn_row.isHidden()):
+            fdn = self._est_foundation.currentText().strip()
+            if fdn:
+                parts.append(fdn)
+        pitch_row = getattr(self, '_est_pitch_row', None)
+        if hasattr(self, '_est_pitch') and (pitch_row is None or not pitch_row.isHidden()):
+            pitch = self._est_pitch.currentText().strip()
+            if pitch:
+                parts.append(f"{pitch} roof")
+        oh_row = getattr(self, '_est_overhang_row', None)
+        if hasattr(self, '_est_rafter_overhang') and (oh_row is None or not oh_row.isHidden()):
+            oh = self._est_rafter_overhang.value()
+            parts.append(f"overhang {oh:g} in")
+        label.setText(' · '.join(parts))
 
     def _est_set_presets_enabled(self, on: bool):
         """Show or hide the preset picker. The drawing and settings stay as they are."""
@@ -4571,8 +4644,8 @@ class MainWindow(QMainWindow):
             from canvas import FOUNDATION_KEYS, _items_have_basement
             saved = getattr(self._canvas, '_project_foundation', None)
             if saved in FOUNDATION_KEYS:
-                # An explicit user or saved choice wins, even if the plan
-                # also has basement items.
+                # A real 3D combo choice, or the file's saved key, wins.
+                # First 3D open does not stamp an auto/estimator pick here.
                 foundation = saved
             elif _items_have_basement(dicts):
                 # First 3D open of a live (including unsaved) model with
@@ -4715,7 +4788,6 @@ class MainWindow(QMainWindow):
             items=item_dicts)
         self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
         dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
-        self._remember_3d_foundation()
         dlg.show()
 
     # ── Doors & Windows schedule ───────────────────────────────────
@@ -4975,6 +5047,7 @@ class MainWindow(QMainWindow):
         """Name the building, openings, rooms, and exterior finishes on the list."""
         if not hasattr(self, '_est_job'):
             return
+        self._est_refresh_preset_blurb()
         from estimator import describe_estimate, describe_footprint
         from items import RoomItem, parse_story
         rows = getattr(self, '_est_sections_rows', [])
@@ -5156,6 +5229,19 @@ class MainWindow(QMainWindow):
             lambda it=room, v=new, r=row: _write(it, v, r),
             lambda it=room, v=old, r=row: _write(it, v, r)))
 
+    def _est_on_foundation_changed(self, *_):
+        """Estimator foundation changes update 3D on the next open/refresh.
+
+        A prior auto-pick or 3D/session key must not outrank the new combo
+        value. An explicit 3D choice is remembered only when the user
+        changes the 3D Foundation combo, and a file's saved key is used
+        until this combo changes.
+        """
+        if hasattr(self, '_canvas'):
+            self._canvas._project_foundation = None
+        self._est_refresh_preset_blurb()
+        self._est_on_materials_changed()
+
     def _est_on_materials_changed(self, *_):
         """Retake the materials list and refresh an open 3D view."""
         if not getattr(self, '_est_ready', False):
@@ -5163,6 +5249,7 @@ class MainWindow(QMainWindow):
         if self._est_loading or self._est_syncing:
             return
         self._act_calculate_materials()
+        self._est_refresh_preset_blurb()
         self._sync_open_3d(reset=False)
 
     def _est_wire_live_sync(self):
@@ -5176,7 +5263,7 @@ class MainWindow(QMainWindow):
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
         )
         combos = (
-            self._est_stock, self._est_foundation, self._est_concrete_supply,
+            self._est_stock, self._est_concrete_supply,
             self._est_truss_source, self._est_joist_sz,
             self._est_deck_type, self._est_surface_mode, self._est_rail_cap,
             self._est_stud_sp,
@@ -5204,6 +5291,8 @@ class MainWindow(QMainWindow):
             spin.valueChanged.connect(poke)
         for combo in combos:
             combo.currentTextChanged.connect(poke)
+        self._est_foundation.currentTextChanged.connect(
+            self._est_on_foundation_changed)
         for chk in checks:
             chk.toggled.connect(poke)
 
@@ -5815,11 +5904,13 @@ class MainWindow(QMainWindow):
             ok = orig_open(path)
             if ok:
                 self._est_read_settings_from_file(canvas.project_path)
+                self._est_refresh_preset_blurb()
             return ok
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
             self._est_reset_supply_defaults()
+            self._est_refresh_preset_blurb()
             return result
 
         canvas.save_project = save_project
