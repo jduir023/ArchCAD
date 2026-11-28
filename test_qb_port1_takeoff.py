@@ -373,7 +373,10 @@ def test_wainscot_reduces_the_building_siding():
     def sq(rep):
         import re
         return int(re.search(r'(\d+) sqft', named(rep, 'vinyl siding')[0].notes).group(1))
-    assert sq(r) == sq(base) - 96          # 32 lf * 3 ft
+    # 32 lf * 3 ft, less nothing twice: the 36" door on that wall is already
+    # out of the siding, so its 3 ft x 3 ft below the wainscot top (9 sqft)
+    # comes back (qb-port1c; it was 864 when that 9 sqft left twice).
+    assert sq(r) == sq(base) - 96 + 9
     assert qty(r, 'vinyl siding') == qty(base, 'vinyl siding') - 1
 
 
@@ -592,6 +595,164 @@ def test_thickness_outside_the_outline_is_framed_when_the_drawn_walls_are_the_wa
     assert qty(r, '2x6 stud') > 0
     assert qty(r, '2x6 bottom plate') > 0
     assert [w for w in r.warnings if w not in base.warnings] == []
+
+
+# -- qb-port1c: open outlines, corner posts, short walls, wainscot overlap ------
+
+def _sq(rep, *subs):
+    import re
+    return int(re.search(r'(\d+) sqft', named(rep, *subs)[0].notes).group(1))
+
+
+def run_no_room(walls, **kw):
+    """Drawn walls with no room: the outline is the entered size (20 x 30 ft)."""
+    kw.setdefault('num_stories', 1)
+    kw.setdefault('building_type', 'building')
+    items = [dict(w) for w in walls]
+    return MaterialEstimator().run(items, T._settings([], **kw))
+
+
+def test_open_outline_without_rooms_siding_and_wrap_use_each_walls_height():
+    # Three drawn walls, no room. The 24 ft east wall at 120" is 2 ft over
+    # the ceiling: +48 sqft, in siding, sheathing and housewrap as well as in
+    # insulation and drywall (it used to move only those two).
+    base = run_no_room(rect()[:3])
+    tall = run_no_room(rect(e=dict(height_in=120))[:3])
+    assert _sq(tall, 'Batt insulation') - _sq(base, 'Batt insulation') == 48
+    assert _sq(tall, 'vinyl siding') - _sq(base, 'vinyl siding') == 48
+    assert _sq(tall, 'wall sheathing') - _sq(base, 'wall sheathing') == 48
+    assert _sq(tall, 'housewrap') - _sq(base, 'housewrap') == 48
+    # A short wall takes area off the same way.
+    low = run_no_room(rect(e=dict(height_in=84))[:3])
+    assert _sq(low, 'vinyl siding') - _sq(base, 'vinyl siding') == -24
+    assert _sq(low, 'housewrap') - _sq(base, 'housewrap') == -24
+
+
+def test_open_outline_at_the_ceiling_height_is_unchanged():
+    base = run_no_room(rect()[:3])
+    same = run_no_room(rect(s=dict(height_in=96), e=dict(height_in=96))[:3])
+    assert rows(same) == rows(base)
+
+
+def test_corner_posts_are_as_tall_as_their_own_walls():
+    # East wall 12 ft (144"), others 8 ft. Posts are 10 ft stock, stacked:
+    # the two corners on the east wall take 2, the other two take 1.
+    # Net 6 (was 8 with the tallest wall at every corner, 9 posts), +10% = 7.
+    base = run()
+    tall = run(walls=rect(e=dict(height_in=144)))
+    assert qty(base, 'outside corner post') == 5         # 4 x 1 + 10%, as before
+    line = named(tall, 'outside corner post')[0]
+    assert line.qty == 7
+    assert 'net 6' in line.notes
+    # Every wall at 12 ft: all four corners take 2.
+    allt = run(walls=rect(s=dict(height_in=144), e=dict(height_in=144),
+                          n=dict(height_in=144), w=dict(height_in=144)))
+    assert named(allt, 'outside corner post')[0].qty == 9     # net 8 + 10%
+
+
+def test_corner_posts_on_the_open_outline_follow_each_corner():
+    # No room: the outline is 20 x 30 ft and the west wall (full edge) is 12 ft.
+    # Its two corners take 2 posts, the other two take 1: net 6.
+    base = run_no_room(rect()[:3] + [W(0, 360, 0, 0)])
+    west = run_no_room([W(0, 0, 240, 0), W(240, 0, 240, 360),
+                        W(240, 360, 0, 360), W(0, 360, 0, 0, height_in=144)])
+    assert named(base, 'outside corner post')[0].qty == 5     # net 4 + 10%
+    line = named(west, 'outside corner post')[0]
+    assert line.qty == 7 and 'net 6' in line.notes
+
+
+def test_short_drawn_wall_height_covers_only_its_own_length():
+    # North room edge is 32 ft. A drawn 16 ft wall on it at 144" adds
+    # 16 lf x 4 ft = 64 sqft (it used to add 128, the whole edge).
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    half = dict(type='wall', x1=0, y1=288, x2=192, y2=288)
+    base = MaterialEstimator().run(items + [dict(half)], s)
+    tall = MaterialEstimator().run(items + [dict(half, height_in=144)], s)
+    for subs in (('vinyl siding',), ('wall sheathing',), ('housewrap',),
+                 ('batt insulation',)):
+        assert _sq(tall, *subs) - _sq(base, *subs) == 64, subs
+    # The plates are the same 112 lf run; only the studs change stock.
+    assert qty(tall, 'bottom plate') >= qty(base, 'bottom plate')
+    assert named(tall, 'stud × 12') and not named(base, 'stud × 12')
+
+
+def test_two_short_walls_with_two_heights_split_the_edge_without_double_counting():
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    a = dict(type='wall', x1=0, y1=288, x2=192, y2=288, height_in=120)
+    b = dict(type='wall', x1=192, y1=288, x2=384, y2=288, height_in=108)
+    base = MaterialEstimator().run(items, s)
+    two = MaterialEstimator().run(items + [a, b], s)
+    # 16 lf x 2 ft + 16 lf x 1 ft = 48 sqft, not 32 x 2 or 32 x 3.
+    assert _sq(two, 'vinyl siding') - _sq(base, 'vinyl siding') == 48
+    assert _sq(two, 'housewrap') - _sq(base, 'housewrap') == 48
+    # Drawn in the other order: same list.
+    rev = MaterialEstimator().run(items + [b, a], s)
+    assert digest(rev) == digest(two)
+
+
+def test_short_wall_at_the_whole_edge_still_sets_the_whole_edge():
+    # The covering wall within 6" of both ends is the whole edge, as before.
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    near = dict(type='wall', x1=3, y1=288, x2=381, y2=288, height_in=120)
+    base = MaterialEstimator().run(items, s)
+    r = MaterialEstimator().run(items + [near], s)
+    assert _sq(r, 'vinyl siding') - _sq(base, 'vinyl siding') == 64
+
+
+def test_thick_walls_give_a_2x6_line_only_from_5_5_in():
+    # Item 4: a 2x6 stud or plate line comes from a wall of 5.5" or more
+    # (the owner rule), never from a junction or a default.
+    def lines(rep):
+        return [ln.description for ln in rep.lines
+                if '2x6' in ln.description
+                and ('stud' in ln.description or 'plate' in ln.description)]
+    thin = dict(thickness_in=5.4)
+    assert lines(run(walls=rect(s=thin, e=thin, n=thin, w=thin))) == []
+    assert lines(run(walls=rect(e=dict(height_in=108, wainscot='stone',
+                                       stone_style='sandstone',
+                                       wainscot_height_in=36)))) == []
+    assert lines(run(walls=rect(n=dict(thickness_in=5.5))))
+    half = dict(type='wall', x1=0, y1=288, x2=192, y2=288, thickness_in=6.0)
+    s = T._settings([], num_stories=1, building_type='building')
+    r = MaterialEstimator().run([dict(ROOM), dict(WINDOW), dict(DOOR), half], s)
+    assert lines(r)
+
+
+def test_wainscot_does_not_take_a_door_or_window_off_the_siding_twice():
+    # 36" wainscot on the north wall (32 lf = 96 sqft out). The window there
+    # is 36" x 36" with no sill given: the code's own default sill is 0, so
+    # its 9 sqft is inside the wainscot band and comes back once.
+    wain = dict(wainscot='stone', stone_style='sandstone', wainscot_height_in=36)
+    plain = run()
+    nosill = run(walls=rect(n=wain))
+    assert _sq(nosill, 'vinyl siding') == _sq(plain, 'vinyl siding') - 96 + 9
+    # Sill 24": 12" of the window is under the wainscot top: 3 sqft back.
+    items_walls = rect(n=wain)
+    s24 = MaterialEstimator().run(
+        [dict(w) for w in items_walls] + [dict(ROOM), dict(WINDOW, sill_in=24),
+                                          dict(DOOR)], T._settings(
+            [], num_stories=1, building_type='building'))
+    assert _sq(s24, 'vinyl siding') == _sq(plain, 'vinyl siding') - 96 + 3
+    # Sill at or above the wainscot top: nothing back.
+    s36 = MaterialEstimator().run(
+        [dict(w) for w in items_walls] + [dict(ROOM), dict(WINDOW, sill_in=36),
+                                          dict(DOOR)], T._settings(
+            [], num_stories=1, building_type='building'))
+    assert _sq(s36, 'vinyl siding') == _sq(plain, 'vinyl siding') - 96
+    # A door is on the floor: 36" x 36" = 9 sqft back on its own wall.
+    door_wall = run(walls=rect(s=wain))
+    assert _sq(door_wall, 'vinyl siding') == _sq(plain, 'vinyl siding') - 96 + 9
+
+
+def test_metal_clad_wall_wainscot_still_does_not_touch_the_building_siding():
+    clad = dict(cladding='metal', color=LIGHT_STONE)
+    a = run(walls=rect(s=clad))
+    b = run(walls=rect(s=dict(clad, wainscot='metal', wainscot_height_in=36,
+                              wainscot_color=CHARCOAL)))
+    assert _sq(a, 'vinyl siding') == _sq(b, 'vinyl siding')
 
 
 def test_crlf_in_this_file_and_the_estimator():

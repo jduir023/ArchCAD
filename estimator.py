@@ -3952,9 +3952,10 @@ class MaterialEstimator:
             boxes.extend(self._box(r) for r in rooms)
         out = list(derived)
         # A drawn wall that is the room's own wall keeps its port1 finish
-        # keys and its own height on the rebuilt wall (qb-port1 / qb-port1b).
-        # None of these keys on an old drawing.
-        copy_keys = self._FINISH_KEYS + ('height_in',)
+        # keys on the rebuilt wall (qb-port1). Its height_in applies only to
+        # the length it covers (qb-port1c). None of these keys on an old
+        # drawing.
+        copy_keys = self._FINISH_KEYS
         for w in drawn:
             if any(k in w for k in copy_keys):
                 for i, d in enumerate(out):
@@ -3962,6 +3963,7 @@ class MaterialEstimator:
                             and self._seg_covers(d, w)):
                         out[i] = dict(d, **{k: w[k] for k in copy_keys
                                             if k in w})
+        out = self._apply_drawn_heights(out, drawn)
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
                 continue
@@ -5624,16 +5626,82 @@ class MaterialEstimator:
             f'{end_studs} at ends (1 stud each) + {kings} king + {jacks} jack '
             f'(+{waste:.0f}% waste)')
 
-    def _copy_wall_keys(self, dest: list[dict], src: list[dict],
-                        keys: tuple) -> None:
-        """Copy set keys from a src wall onto a dest wall it lies on."""
-        for w in src:
-            take = {k: w[k] for k in keys if k in w}
-            if not take:
+    @staticmethod
+    def _wall_height_key(w: dict):
+        """The wall's own usable height_in (inches), or None when it has none."""
+        try:
+            h = float(w.get('height_in') or 0)
+        except (TypeError, ValueError):
+            return None
+        return h if h > 0 else None
+
+    def _wall_span_on(self, d: dict, w: dict):
+        """(start, end, length) in inches of wall w along wall d, measured
+        from d's first end. Within 6" of an end counts as that end."""
+        (ax, ay), (bx, by) = self._wall_pts(d)
+        length = math.hypot(bx - ax, by - ay)
+        if length < 1e-9:
+            return 0.0, 0.0, 0.0
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        p, q = self._wall_pts(w)
+        lo, hi = sorted(((p[0] - ax) * ux + (p[1] - ay) * uy,
+                         (q[0] - ax) * ux + (q[1] - ay) * uy))
+        tol = 6.0
+        start = 0.0 if lo <= tol else min(lo, length)
+        end = length if hi >= length - tol else max(hi, 0.0)
+        return start, end, length
+
+    def _apply_drawn_heights(self, dest: list[dict],
+                             drawn: list[dict]) -> list[dict]:
+        """Walls rebuilt from rooms, with each drawn wall's height_in on the
+        length that wall covers (qb-port1c). A drawn wall that runs the whole
+        room edge sets the edge, as before. A shorter one splits the edge
+        into pieces: its own length at its height, the rest at the ceiling.
+        Every inch of the edge is in exactly one piece, so nothing counts
+        twice. No height_in on a drawn wall: dest comes back untouched."""
+        tall = [w for w in drawn if self._wall_height_key(w) is not None]
+        if not tall:
+            return dest
+        out: list[dict] = []
+        for d in dest:
+            if d.get('_allow') or self._wall_height_key(d) is not None:
+                out.append(d)
                 continue
-            for i, d in enumerate(dest):
-                if not any(k in d for k in take) and self._seg_covers(d, w):
-                    dest[i] = dict(d, **take)
+            spans = []
+            length = 0.0
+            for w in tall:
+                if self._seg_covers(d, w):
+                    s0, e0, length = self._wall_span_on(d, w)
+                    if e0 - s0 >= 1.0:
+                        spans.append((s0, e0, self._wall_height_key(w)))
+            if not spans:
+                out.append(d)
+                continue
+            cuts = sorted({0.0, length} | {c for s0, e0, _h in spans
+                                           for c in (s0, e0)})
+            pieces: list = []
+            for a, b in zip(cuts, cuts[1:]):
+                if b - a < 1e-6:
+                    continue
+                mid = (a + b) / 2.0
+                h = next((hh for s0, e0, hh in spans if s0 <= mid <= e0), None)
+                if pieces and pieces[-1][2] == h:
+                    pieces[-1][1] = b
+                else:
+                    pieces.append([a, b, h])
+            if len(pieces) == 1:
+                h = pieces[0][2]
+                out.append(dict(d, height_in=h) if h is not None else d)
+                continue
+            (ax, ay), (bx, by) = self._wall_pts(d)
+            ux, uy = (bx - ax) / length, (by - ay) / length
+            for a, b, h in pieces:
+                piece = dict(d, x1=ax + ux * a, y1=ay + uy * a,
+                             x2=ax + ux * b, y2=ay + uy * b)
+                if h is not None:
+                    piece['height_in'] = h
+                out.append(piece)
+        return out
 
     def _unframed_thick_walls(self, drawn: list[dict],
                               merged: list[dict]) -> int:
@@ -8052,23 +8120,47 @@ class MaterialEstimator:
         # Corner posts go on the building's own corners, one per corner per
         # floor; an inside (re-entrant) corner gets an inside corner post.
         # Partitions are not corners (CQ r7, GC audit item 2).
+        corner_hts = None        # (outside, inside) corner heights, inches
         if shell and len(shell) > 3:
             out_corners, in_corners = shell[3]
         else:
             out_corners = in_corners = 0
+            out_hts: list = []
             by_story: dict = {}
             for w in walls:
                 by_story.setdefault(self._story_of(w), []).append(w)
             for key in sorted(by_story):
                 j = self._wall_junctions(by_story[key], settings.stud_spacing)
                 out_corners += j['ext_corners'] * j['copies']
+                # Each corner post is as tall as the walls that meet there.
+                for kind, n, arms in j['detail']:
+                    if kind == 'ext':
+                        h = max(self._wall_height_in(a, settings) for a in arms)
+                        out_hts.extend([h] * (n * j['copies']))
+            corner_hts = (out_hts, [])
         # ``shell`` is (lf, outline walls) of the full envelope, every floor.
         # A partly drawn wall set does not shrink the siding order.
+        height_extra = 0.0
         if shell and shell[0] > total_lf + 0.5:
             total_lf = float(shell[0])
             ext = list(ext) + list(shell[1])
             area_walls = [dict(w) for w in shell[1]]
-            self._copy_wall_keys(area_walls, walls, ('height_in',))
+            # A drawn wall's height_in covers its own length of the outline
+            # (qb-port1c), not the whole edge it sits on.
+            area_walls = self._apply_drawn_heights(area_walls, walls)
+            if not any(not r.get('_synth') for r in rooms):
+                # No drawn rooms: the outline is the entered size and the drawn
+                # walls are partial. A drawn exterior wall that is not on that
+                # outline still has its own height: its length at (height_in
+                # minus the ceiling) is added, so siding, sheathing and
+                # housewrap move with insulation and drywall.
+                base_h = self._wall_height_in({}, settings)
+                for w in ext:
+                    hk = self._wall_height_key(w)
+                    if hk is None or any(self._seg_covers(sw, w)
+                                         for sw in area_walls):
+                        continue
+                    height_extra += self._wall_len_ft(w) * (hk - base_h) / 12.0
         else:
             area_walls = list(ext)
         band = float(shell[2]) if shell and len(shell) > 2 else 0.0
@@ -8076,6 +8168,8 @@ class MaterialEstimator:
         # so an old drawing stays byte-identical.
         wall_area = self._walls_area_sqft(area_walls, settings) + band
         wrap_area = self._walls_area_sqft(area_walls, settings)
+        wall_area += height_extra
+        wrap_area += height_extra
 
         # Only openings that sit on the shell come out of the siding.
         # A bedroom door does not reduce the siding order.
@@ -8104,6 +8198,12 @@ class MaterialEstimator:
             area_walls, settings, skip_ids=self._metal_clad_ids(walls, settings))
         if wain_area:
             wall_area -= wain_area
+            # An opening under the wainscot top is already out of the wainscot
+            # band's wall, so its overlap comes back once (qb-port1c).
+            wall_area += self._wainscot_opening_overlap_sqft(
+                area_walls, [(d, 80) for d in ext_doors]
+                + [(x, 36) for x in ext_windows], settings,
+                skip_ids=self._metal_clad_ids(walls, settings))
         wall_area = max(0.0, wall_area)
         self._add_overhead_door_trim(report, doors, ext, settings)
         if wall_area <= 0:
@@ -8143,30 +8243,41 @@ class MaterialEstimator:
             report.add(self.CAT_EXT, 'Vinyl starter strip (12 ft length)',
                        self._waste_pcs(total_lf / 12, waste), 'each',
                        f'{total_lf:.0f} lf wall base + {waste:.0f}% waste')
-            # Vinyl posts are 10 ft stock, stacked: ceil(height / 10).
-            # Each wall's own height_in, else the building ceiling. When
-            # heights mix, the tallest wall on the shell is used (no
-            # per-corner geometry on the shell path).
-            post_ht = ht
-            if area_walls:
-                post_ht = max(self._wall_height_in(w, settings) / 12.0
-                              for w in area_walls)
-            per = math.ceil(post_ht / 10 - 1e-9)
+            # Vinyl posts are 10 ft stock, stacked: ceil(height / 10). Each
+            # corner takes the height of the walls that meet there (qb-port1c);
+            # no height_in anywhere keeps the building ceiling at every corner.
+            if corner_hts is None:
+                corner_hts = self._shell_corner_heights(
+                    area_walls, rooms, out_corners, in_corners, settings)
+            out_hts, in_hts = corner_hts
+
+            def _posts(hts):
+                return [math.ceil(h / 12.0 / 10 - 1e-9) for h in hts]
+
+            def _post_note(n, label, per):
+                return (f'{n} {label}'
+                        if len(set(per)) <= 1 else
+                        f'{n} {label}, each post as tall as its own walls')
             if out_corners:
-                net = out_corners * per
+                per = _posts(out_hts)
+                net = sum(per)
                 qty = self._waste_pcs(net, waste)
                 report.add(self.CAT_EXT, 'Outside corner post (10 ft)',
                            qty, 'each',
                            self._rounded_waste_note(
-                               f'{out_corners} outside building corners (every floor)',
+                               _post_note(out_corners,
+                                          'outside building corners (every floor)',
+                                          per),
                                net, waste, qty))
             if in_corners:
-                net = in_corners * per
+                per = _posts(in_hts)
+                net = sum(per)
                 qty = self._waste_pcs(net, waste)
                 report.add(self.CAT_EXT, 'Inside corner post (10 ft)',
                            qty, 'each',
                            self._rounded_waste_note(
-                               f'{in_corners} inside corner (house/garage)',
+                               _post_note(in_corners,
+                                          'inside corner (house/garage)', per),
                                net, waste, qty))
         elif family == 'hardie':
             if 'batten' in choice['id']:
@@ -8196,6 +8307,85 @@ class MaterialEstimator:
                        f'{wall_area:.0f} sqft + {waste:.0f}% waste')
 
         self._siding_housewrap(report, wrap_area, waste)
+
+    def _shell_corner_heights(self, walls: list[dict], rooms: list[dict],
+                              out_n: int, in_n: int, settings):
+        """Heights (inches) of the outside and inside corners of the shell
+        outline: at each corner the taller of the walls that meet there.
+        The corner counts stay those of the outline; heights are fitted to
+        them (padded with the ceiling, or the shortest dropped)."""
+        base = self._wall_height_in({}, settings)
+        if not any(self._wall_height_key(w) is not None for w in walls):
+            return [base] * out_n, [base] * in_n
+        pts: dict = {}
+        for w in walls:
+            (ax, ay), (bx, by) = self._wall_pts(w)
+            if abs(ay - by) < 0.5 and abs(ax - bx) >= 0.5:
+                axis = 'h'
+            elif abs(ax - bx) < 0.5 and abs(ay - by) >= 0.5:
+                axis = 'v'
+            else:
+                continue
+            h = self._wall_height_in(w, settings)
+            for p in ((ax, ay), (bx, by)):
+                pts.setdefault((round(p[0]), round(p[1])),
+                               {'h': [], 'v': []})[axis].append(h)
+        boxes = []
+        for r in rooms:
+            x0, y0, x1, y1 = self._box(r)
+            if x1 - x0 > 0.5 and y1 - y0 > 0.5:
+                boxes.append((x0, y0, x1, y1))
+
+        def inside(px, py):
+            return any(b[0] < px < b[2] and b[1] < py < b[3] for b in boxes)
+
+        e = 0.25
+        out_h: list = []
+        in_h: list = []
+        for (px, py), arms in pts.items():
+            k = sum((inside(px - e, py - e), inside(px + e, py - e),
+                     inside(px + e, py + e), inside(px - e, py + e)))
+            hh = sorted(arms['h'], reverse=True)
+            vv = sorted(arms['v'], reverse=True)
+            for a, b in zip(hh, vv):
+                (in_h if k == 3 else out_h).append(max(a, b))
+
+        def fit(hts, n):
+            hts = sorted(hts, reverse=True)[:n]
+            return hts + [base] * (n - len(hts))
+        return fit(out_h, out_n), fit(in_h, in_n)
+
+    def _wainscot_opening_overlap_sqft(self, walls: list[dict], openings,
+                                       settings, skip_ids=None) -> float:
+        """Sqft of openings (door or window, with the default height to use)
+        that lie inside the wainscot band of the wall they sit on. A wall's
+        wainscot is taken off the siding as length x wainscot height, and an
+        opening's full area is taken off as well, so the part of an opening
+        below the wainscot top would leave the order twice. The opening
+        starts at its sill_in (the wall-hosting default, 0 when the opening
+        has none) and is cut off at the wainscot top."""
+        from wall_hosting import opening_from_dict
+        skip = skip_ids or set()
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        total = 0.0
+        for o, default_h in openings:
+            if o.get('_unplaced'):
+                continue
+            host = self._opening_host(o, walls)
+            if host is None or id(host) in skip or id(host) not in ext_ids:
+                continue
+            fin = self._wall_finish(host, settings)
+            if fin is None or fin.wainscot not in ('metal', 'stone'):
+                continue
+            w_in, h_in = self._opening_wh(o, default_h=default_h)
+            try:
+                sill = max(0.0, float(opening_from_dict(o).sill_in))
+            except (TypeError, ValueError):
+                sill = 0.0
+            top = min(sill + h_in, float(fin.wainscot_height_in or 0))
+            if top > sill:
+                total += self._ft(w_in) * self._ft(top - sill)
+        return total
 
     def _siding_housewrap(self, report: MaterialReport, gross_area: float,
                           waste: float):
