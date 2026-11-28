@@ -206,6 +206,8 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
 
 
 _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
+DECK_HEIGHT_MAX_IN = 240.0
+DECK_HEIGHT_RANGE_ERR = 'over 20 ft, enter feet-inches like 4\'6"'
 
 
 def parse_deck_height_in(text):
@@ -215,6 +217,7 @@ def parse_deck_height_in(text):
       blank        -> (None, None)  omit the key
       valid        -> (float, None)
       unparsable   -> (None, msg)
+      over 20 ft   -> (None, DECK_HEIGHT_RANGE_ERR)
     A typed 0 returns (0.0, None).
     """
     import math
@@ -240,6 +243,8 @@ def parse_deck_height_in(text):
     def _ok(inches):
         if inches is None or inches < 0 or not math.isfinite(inches):
             return None, err
+        if inches > DECK_HEIGHT_MAX_IN:
+            return None, DECK_HEIGHT_RANGE_ERR
         return float(inches), None
 
     m = re.fullmatch(
@@ -796,31 +801,31 @@ _EST_PRESET_GROUPS = [
     ]),
     ('🏡  Floor Plans - 1 Story (auto-draw)', [
         _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
-                'Tiny Home — Studio 14×24'),
+                'Tiny Home - Studio 14×24'),
         _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
-                'Cabin 1BR/1BA — 16×24'),
+                'Cabin 1BR/1BA - 16×24'),
         _preset('1-bedroom cabin', _P_floorplan('cabin_1br', 20, 28),
-                'Cabin 1BR/1BA — 20×28'),
+                'Cabin 1BR/1BA - 20×28'),
         _preset('2-bedroom, 1-bath house', _P_floorplan('ranch_24x40', 24, 40),
-                'House 2BR/1BA — 24×40'),
+                'House 2BR/1BA - 24×40'),
         _preset('2-bedroom, 2-bath house', _P_floorplan('h_2br2ba', 26, 44),
-                'House 2BR/2BA — 26×44'),
+                'House 2BR/2BA - 26×44'),
         _preset('3-bedroom, 2-bath house', _P_floorplan('ranch_28x48', 28, 48),
-                'House 3BR/2BA — 28×48'),
+                'House 3BR/2BA - 28×48'),
         _preset('Wide 3-bedroom, 2-bath house', _P_floorplan('ranch_32x54', 32, 54),
-                'House 3BR/2BA — 32×54'),
+                'House 3BR/2BA - 32×54'),
         _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
-                'House 4BR/2BA — 36×60'),
+                'House 4BR/2BA - 36×60'),
     ]),
     ('🏢  Floor Plans - 2 Story (auto-draw)', [
         _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
-                'House 3BR/2.5BA — 26×40'),
+                'House 3BR/2.5BA - 26×40'),
         _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
-                'House 3BR/2.5BA — 28×44'),
+                'House 3BR/2.5BA - 28×44'),
         _preset('4-bedroom two-story house', _P_floorplan_2s('ts_32x44', 32, 44),
-                'House 4BR/2.5BA — 32×44'),
+                'House 4BR/2.5BA - 32×44'),
         _preset('Wide 4-bedroom two-story house', _P_floorplan_2s('ts_36x48', 36, 48),
-                'House 4BR/2.5BA — 36×48'),
+                'House 4BR/2.5BA - 36×48'),
     ]),
     ('🚪  Room Templates', [
         _preset('Master suite', _P_room('room_master'), 'Master Suite 16×16'),
@@ -7331,7 +7336,8 @@ class MainWindow(QMainWindow):
         status = getattr(self, '_status', None)
         if status is not None:
             cur = status.currentMessage() or ''
-            if cur.startswith('Cannot read deck height'):
+            if (cur.startswith('Cannot read deck height')
+                    or cur.startswith('over 20 ft')):
                 status.clearMessage()
 
     def _fill_prop_deck_height(self, item):
@@ -7368,9 +7374,11 @@ class MainWindow(QMainWindow):
         item = items[0]
         new, err = parse_deck_height_in(self._prop_deck_height.text())
         self._set_deck_height_field_error(err)
-        old = getattr(item, 'deck_height_in', None)
         if err:
-            new = None
+            # Leave the stored value alone. Keep the typed text and the
+            # red border so the operator can fix it; do not push undo.
+            return
+        old = getattr(item, 'deck_height_in', None)
         if old == new or (old is None and new is None):
             if not err:
                 self._props_updating = True
@@ -7399,8 +7407,6 @@ class MainWindow(QMainWindow):
         self._canvas._undo_stack.push(_PropCmd('Deck height', _a, _r))
         if hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
-        if err:
-            return
         self._props_updating = True
         try:
             self._fill_prop_deck_height(item)
