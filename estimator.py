@@ -3863,17 +3863,20 @@ class MaterialEstimator:
                      settings: EstimatorSettings) -> int:
         """Total post count: grid-derived + explicitly placed."""
         grid_posts: set[tuple] = set()
+        for jf in joistfills:
+            grid_posts |= self._grid_post_points(jf, settings)
+        return len(grid_posts) + len(posts_placed)
+
+    def _grid_post_points(self, jf: dict, settings: EstimatorSettings) -> set:
+        """The post grid of one floor region as plan points (to the inch).
+        A point on the shared edge of two regions is one post (CQ r9): the
+        post line and the footings count the same set."""
         sp_x = settings.post_spacing_x_ft * 12
         sp_y = settings.post_spacing_y_ft * 12
-        for jf in joistfills:
-            w, h = jf['w'], jf['h']
-            xs = self._grid_positions(w, sp_x)
-            ys = self._grid_positions(h, sp_y)
-            ox, oy = jf.get('x', 0), jf.get('y', 0)
-            for x in xs:
-                for y in ys:
-                    grid_posts.add((round(ox + x), round(oy + y)))
-        return len(grid_posts) + len(posts_placed)
+        xs = self._grid_positions(jf['w'], sp_x)
+        ys = self._grid_positions(jf['h'], sp_y)
+        ox, oy = jf.get('x', 0), jf.get('y', 0)
+        return {(round(ox + x), round(oy + y)) for x in xs for y in ys}
 
     @staticmethod
     def _grid_positions(span: float, spacing: float) -> list[float]:
@@ -3965,6 +3968,7 @@ class MaterialEstimator:
         band_lengths: list[float] = []
         block_lengths: list[float] = []
         total_posts = 0
+        grid_pts: set = set()
         sp_x = settings.post_spacing_x_ft * 12
         sp_y = settings.post_spacing_y_ft * 12
         crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
@@ -4015,13 +4019,12 @@ class MaterialEstimator:
                     total_posts += beam_posts
                     self._girder_footing_posts += beam_posts
                 else:
-                    xs = self._grid_positions(w, sp_x)
-                    ys = self._grid_positions(h, sp_y)
-                    total_posts += len(xs) * len(ys)
+                    # Distinct grid points: a shared region edge is one post.
+                    grid_pts |= self._grid_post_points(jf, settings)
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
         if with_posts:
-            total_posts += len(posts_placed)
+            total_posts += len(grid_pts) + len(posts_placed)
 
         if system == 'tji':
             jname = '11-7/8" TJI joist'
@@ -4088,6 +4091,7 @@ class MaterialEstimator:
         all_band_lengths:  list[float] = []
         all_block_lengths: list[float] = []
         total_post_count = 0
+        grid_pts: set = set()
         crawl_house = (settings.building_type not in ('deck', 'porch')
                        and settings.foundation_type in ('footer_block', 'concrete_wall'))
 
@@ -4136,13 +4140,13 @@ class MaterialEstimator:
                 total_post_count += beam_posts
                 self._girder_footing_posts += beam_posts
                 continue
-            # Post grid for this fill region, plus any posts added where a
-            # house girder's posts were tightened (Table R602.7(2)).
-            xs = self._grid_positions(w, sp_x)
-            ys = self._grid_positions(h, sp_y)
-            total_post_count += len(xs) * len(ys)
+            # Post grid for this fill region (distinct points: a shared
+            # region edge is one post, as the footings count it), plus any
+            # posts added where a house girder's posts were tightened.
+            grid_pts |= self._grid_post_points(jf, settings)
             if beam_posts:
                 total_post_count += getattr(self, '_girder_added_posts', 0)
+        total_post_count += len(grid_pts)
 
         # Add explicitly placed PostItems
         total_post_count += len(posts_placed)

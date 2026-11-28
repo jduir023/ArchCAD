@@ -77,10 +77,11 @@ def test_kyle2_crawl_bagged_is_bags_per_hole_plus_a_total():
 
 
 def test_kyle2_posts_and_slab_keep_their_own_footings():
-    # Posts: 136 posts on the 8 ft grid (shared region edges listed twice),
-    # 134 distinct footings, as before qb-r9; no girder post footing.
+    # Posts: 134 distinct grid posts on 134 footings (the post line counted
+    # the 2 shared region-edge points twice, 136, until qb-r9 fix 1; see
+    # test_r9_posts_once.py); no girder post footing.
     rep = _kyle2(foundation_type='posts')
-    assert int(_q(rep, 'post ×')) == 136
+    assert int(_q(rep, 'post ×')) == 134
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
     assert not _lines(rep, 'girder post')
     slab = _kyle2(foundation_type='slab')
