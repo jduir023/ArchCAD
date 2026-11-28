@@ -2482,26 +2482,22 @@ class MaterialEstimator:
         # cannot inflate stud counts when that trade is isolated off).
         if not drawn_only and not had_doors and want_dwin:
             if settings.door_specs:
-                doors = [{'type': 'door', 'x': 0, 'y': 0,
-                          'width': float(s.get('width_in', 36)),
-                          'height': float(s.get('height_in', 80))}
+                doors = [self._unplaced_opening('door', s)
                          for s in settings.door_specs
                          for _ in range(int(s.get('qty', 1)))]
             else:
-                doors = [{'type': 'door', 'x': 0, 'y': 0, 'width': 36, 'height': 80}
+                doors = [self._unplaced_opening('door', {})
                          for _ in range(settings.door_count)]
         if not drawn_only and not had_windows and want_dwin:
             if settings.window_specs:
-                windows = [{'type': 'window', 'x1': 0, 'y1': 0,
-                            'x2': float(s.get('width_in', 36)), 'y2': 0,
-                            'height': float(s.get('height_in', 36))}
+                windows = [self._unplaced_opening('window', s)
                            for s in settings.window_specs
                            for _ in range(int(s.get('qty', 1)))]
             else:
-                windows = [{'type': 'window', 'x1': 0, 'y1': 0,
-                            'x2': 36, 'y2': 0, 'height': 36}
+                windows = [self._unplaced_opening('window', {})
                            for _ in range(settings.window_count)]
 
+        # Per-floor take-off.
         # Per-floor take-off. When the upper floor is drawn (rooms or walls
         # tagged with a story) the drawing already holds every floor, so
         # nothing is copied. Only an undrawn upper floor repeats the 1st
@@ -5203,7 +5199,107 @@ class MaterialEstimator:
         int_lf = sum(self._wall_len_ft(w) for w in interior)
         return ext, interior, ext_lf, int_lf
 
+    @staticmethod
+    def _unplaced_opening(kind: str, spec: dict) -> dict:
+        """A door or window from the entered schedule: sizes only, no plan
+        position. wall_type / exterior on the spec is kept when present."""
+        spec = spec or {}
+        if kind == 'door':
+            d = {'type': 'door', 'x': 0, 'y': 0,
+                 'width': float(spec.get('width_in', 36) or 36),
+                 'height': float(spec.get('height_in', 80) or 80),
+                 '_unplaced': True}
+        else:
+            w = float(spec.get('width_in', 36) or 36)
+            d = {'type': 'window', 'x1': 0, 'y1': 0, 'x2': w, 'y2': 0,
+                 'height': float(spec.get('height_in', 36) or 36),
+                 '_unplaced': True}
+        wt = spec.get('wall_type') or spec.get('on_wall')
+        if wt:
+            d['wall_type'] = wt
+        if 'exterior' in spec:
+            d['exterior'] = bool(spec['exterior'])
+        return d
+
+    def _opening_is_placed(self, d: dict) -> bool:
+        """False for form-entered / schedule openings with no plan position."""
+        if d.get('_unplaced'):
+            return False
+        return self._opening_ends(d) is not None
+
+    def _opening_own_role(self, d: dict) -> str:
+        """'ext' or 'int' from the opening's own wall type, else ''."""
+        if isinstance(d.get('exterior'), bool):
+            return 'ext' if d['exterior'] else 'int'
+        wt = str(d.get('wall_type') or d.get('on_wall') or d.get('_wkind') or '')
+        wt = wt.lower().strip()
+        if wt in ('exterior', 'exterior_6', 'exterior_8', 'ext', 'ext_unc',
+                  'structural', 'outside'):
+            return 'ext'
+        if wt in ('interior', 'int', 'partition', 'inside'):
+            return 'int'
+        return ''
+
+    def _host_wall_role(self, host: dict | None, walls: list[dict]) -> str:
+        """'ext' or 'int' from a host wall, else ''."""
+        if host is None:
+            return ''
+        kind = host.get('_wkind')
+        if kind in self._EXTERIOR_KINDS:
+            return 'ext'
+        if kind is not None:
+            return 'int'
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        return 'ext' if id(host) in ext_ids else 'int'
+
+    def _opening_unit_width(self, d: dict) -> float:
+        if d.get('type') == CASED_OPENING_KEYS['type'] or 'wall_thickness_in' in d:
+            return _cased_wh(d)[0]
+        if d.get('type') == 'door' or ('width' in d and 'x2' not in d):
+            return self._opening_wh(d, default_h=80)[0]
+        return self._opening_wh(d)[0]
+
+    def _opening_wall_roles(self, openings: list[dict],
+                            walls: list[dict]) -> dict:
+        """id(opening) -> 'ext' or 'int'.
+
+        Use the opening's own wall type when it is known; a placed opening
+        takes its host wall. Unplaced (entered-schedule) openings are split
+        in proportion to the entered walls' exterior vs interior length;
+        the widest fill the exterior share so the answer does not depend
+        on entry order. (qb-r13)
+        """
+        known: dict = {}
+        unknown: list = []
+        for d in openings:
+            own = self._opening_own_role(d)
+            if own:
+                known[id(d)] = own
+                continue
+            if self._opening_is_placed(d):
+                role = self._host_wall_role(self._opening_host(d, walls), walls)
+                if role:
+                    known[id(d)] = role
+                    continue
+            unknown.append(d)
+        if unknown:
+            stories = {self._story_of(d) for d in unknown}
+            pool = [w for w in walls if self._story_of(w) in stories] or list(walls)
+            _ext, _intw, ext_lf, int_lf = self._split_walls(pool)
+            total = ext_lf + int_lf
+            n = len(unknown)
+            n_ext = n if total <= 1e-9 else int(round(n * ext_lf / total))
+            n_ext = max(0, min(n, n_ext))
+            ranked = sorted(range(n), key=lambda i: (
+                -self._opening_unit_width(unknown[i]),
+                i))
+            ext_set = set(ranked[:n_ext])
+            for i, d in enumerate(unknown):
+                known[id(d)] = 'ext' if i in ext_set else 'int'
+        return known
+
     def _opening_is_exterior(self, d: dict, ext_walls: list[dict],
+
                              tol: float = 18.0) -> bool:
         """True when the opening sits on an exterior wall."""
         if d.get('type') == 'door' or ('width' in d and 'x2' not in d):
@@ -5283,7 +5379,7 @@ class MaterialEstimator:
             skip = set()
         for idx, d in enumerate(openings):
             ends = self._opening_ends(d)
-            if ends is None:
+            if ends is None or d.get('_unplaced'):
                 continue
             (ax, ay), (bx, by) = ends
             story = self._story_of(d)
@@ -5405,16 +5501,26 @@ class MaterialEstimator:
 
     def _opening_header(self, d: dict, unit_in: float, walls: list[dict],
                         settings: EstimatorSettings, top_floor: int,
-                        ext_ids: set, wall_sz: str
+                        ext_ids: set, wall_sz: str, *,
+                        role: str | None = None
                         ) -> tuple[str, int, str, int | None]:
         """Header for a bearing-wall opening, by rough opening (unit + 1 in).
         Exterior walls follow IRC R602.7(1) (building width, ground snow,
         floors above) and go to an LVL past the table. A bearing wall inside
-        keeps the rough-opening span rows (_header_spec). The 4th value is
-        the table NJ (jacks per end) or None."""
+        keeps the rough-opening span rows (_header_spec). Table NJ is applied
+        only to exterior bearing openings (qb-r13). The 4th value is the
+        table NJ (jacks per end) or None."""
         ro_in = unit_in + self._RO_SHIM_IN
-        host = self._opening_host(d, walls)
-        if host is not None and id(host) not in ext_ids:
+        if role is None:
+            if self._opening_is_placed(d):
+                host = self._opening_host(d, walls)
+                if host is not None and id(host) not in ext_ids:
+                    return (*_header_spec(ro_in), None)
+                if host is not None:
+                    role = 'ext'
+            if role is None:
+                role = self._opening_own_role(d) or 'ext'
+        if role != 'ext':
             return (*_header_spec(ro_in), None)
         width = self._roof_span_ft(d, walls)
         if width <= 0:
@@ -5533,17 +5639,21 @@ class MaterialEstimator:
                                          top_floor, settings):
                 nonbearing.add(id(o))
         ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        roles = self._opening_wall_roles(list(doors) + list(windows) + list(cased),
+                                         walls)
         kings = jacks = cripples = 0
         # Kings by the r10 rough-opening row (unit + 1"). Jacks per side are
-        # max(the R602.7(1) NJ, that same row) (qb-r12). A cased opening
-        # takes the same 1 in rough-opening allowance (qb-r12).
+        # max(the R602.7(1) NJ, that same row) (qb-r12), and the table NJ
+        # applies only to exterior bearing openings (qb-r13). A cased
+        # opening takes the same 1 in rough-opening allowance (qb-r12).
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
                 king, jack = 2, 2
             else:
                 nj = self._opening_header(
-                    d, ow, walls, settings, top_floor, ext_ids, sz)[3]
+                    d, ow, walls, settings, top_floor, ext_ids, sz,
+                    role=roles.get(id(d)))[3]
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
@@ -5552,7 +5662,8 @@ class MaterialEstimator:
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
             nj = self._opening_header(
-                wn, ow, walls, settings, top_floor, ext_ids, sz)[3]
+                wn, ow, walls, settings, top_floor, ext_ids, sz,
+                role=roles.get(id(wn)))[3]
             king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
@@ -5566,7 +5677,8 @@ class MaterialEstimator:
                 king, jack = 2, 2
             else:
                 nj = self._opening_header(
-                    co, ow, walls, settings, top_floor, ext_ids, sz)[3]
+                    co, ow, walls, settings, top_floor, ext_ids, sz,
+                    role=roles.get(id(co)))[3]
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
@@ -5614,7 +5726,8 @@ class MaterialEstimator:
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             size, plies, note, nj = self._opening_header(
-                d, opening_in, walls, settings, top_floor, ext_ids, sz)
+                d, opening_in, walls, settings, top_floor, ext_ids, sz,
+                role=roles.get(id(d)))
             self._maybe_wide_building_note(report, d, walls, settings)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
@@ -5628,7 +5741,8 @@ class MaterialEstimator:
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
             size, plies, note, nj = self._opening_header(
-                wn, opening_in, walls, settings, top_floor, ext_ids, sz)
+                wn, opening_in, walls, settings, top_floor, ext_ids, sz,
+                role=roles.get(id(wn)))
             self._maybe_wide_building_note(report, wn, walls, settings)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
@@ -5650,7 +5764,8 @@ class MaterialEstimator:
                 continue
             # Same rough opening and header rule as a door (qb-r12).
             size, plies, note, nj = self._opening_header(
-                co, opening_in, walls, settings, top_floor, ext_ids, sz)
+                co, opening_in, walls, settings, top_floor, ext_ids, sz,
+                role=roles.get(id(co)))
             self._maybe_wide_building_note(report, co, walls, settings)
             hdr_in = self._header_len_in(opening_in, nj)
             stock = sched.round_up(self._ft(hdr_in))
