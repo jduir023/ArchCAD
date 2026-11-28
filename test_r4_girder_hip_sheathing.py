@@ -82,7 +82,7 @@ def test_house_girder_is_one_group_named_girder():
     assert 'Floor (' not in text
     floor = _block(text, 'Girder')
     assert floor[1:5] == ['3-2x12x8 3-ply girder', '6-2x12x16 3-ply girder',
-                          '30-2x10x8 blocking at girder', '10-4x4x8 post'], floor
+                          '30-2x10x8 blocking at girder', '6-4x4x8 post'], floor  # qb-r9: deck posts off
     assert '\n\nJoists and subfloor\n' in text
     assert _lines(rep, 'blocking at girder') and _lines(rep, 'nails (girder plies)')
 

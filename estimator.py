@@ -2178,6 +2178,8 @@ class MaterialEstimator:
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')
+        # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
+        self._girder_footing_posts = 0
         # Scene order never changes the report (Wren r7): same dicts, fixed order.
         scene_items = sorted(scene_items or [], key=_scene_key)
         sched   = LumberSchedule(settings.stock_lengths_ft)
@@ -2392,12 +2394,25 @@ class MaterialEstimator:
         if walls_derived:
             walls_m = walls   # already one set of walls per floor
 
+        # Drawn posts at a deck drawn with the house are that deck's posts
+        # (its own line and footings), not the house's (CQ r9, Wren house).
+        house_posts = posts_placed
+        deck_posts: dict = {}
+        if classify and not drawn_only and want_sub:
+            for room in model['open_rooms']:
+                if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
+                    continue
+                mine = [p for p in house_posts if self._post_at_room(p, room)]
+                if mine:
+                    deck_posts[id(room)] = mine
+                    house_posts = [p for p in house_posts
+                                   if not any(p is m for m in mine)]
         if want_sub:
             # A house floor is the house joists only; a deck is its own
             # section below (ledger, joists, beam, posts, footings, guard).
             self._calc_substructure(report, sched,
                                     house_jf if classify else joistfills,
-                                    posts_placed, settings)
+                                    house_posts, settings)
         if want_decking:
             self._calc_decking(report, sched, house_jf, settings)
             if not classify:
@@ -2417,7 +2432,8 @@ class MaterialEstimator:
                 mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
                 self._calc_house_deck(report, sched, room, mine,
                                       model['ground_enc'], settings,
-                                      framing=want_sub, boards=want_decking)
+                                      framing=want_sub, boards=want_decking,
+                                      drawn_posts=deck_posts.get(id(room), []))
         # Upper floors get their own joists, rim, and Advantech even on a slab.
         # The first floor stays empty when the foundation is a slab. Each
         # upper floor is the rooms drawn on it, else the 1st-floor house.
@@ -2447,11 +2463,11 @@ class MaterialEstimator:
                              band_sqft=band_sf, cased=cased_m)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
-            post_count = (self._count_posts(floor_jf, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, house_posts, settings)
                           if settings.foundation_type == 'posts' else 0)
             self._calc_concrete(report, post_count, foot_rooms, settings)
         if want_hw:
-            post_count = (self._count_posts(floor_jf, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, house_posts, settings)
                           if settings.foundation_type == 'posts' else 0)
             # A house floor on a foundation wall or slab bears on the sill:
             # no joist hangers or joist ties. A deck's hardware is in its
@@ -2543,6 +2559,11 @@ class MaterialEstimator:
                 total += float(m.group(1))
         if total < READY_MIX_MIN_CUYD:
             return
+        # By truck, the girder post 'bags per hole' line has nothing to say.
+        report.lines[:] = [ln for ln in report.lines
+                           if not (ln.unit == 'bags'
+                                   and ln.description.startswith('80lb bags per ')
+                                   and 'girder post hole' in ln.description)]
         for ln in report.lines:
             d = ln.description
             m = re.search(r'\(([\d.]+) cu yd, 0\.60 cu ft per bag\)', ln.notes or '')
@@ -3676,13 +3697,6 @@ class MaterialEstimator:
                            f'{plies}-ply {member}'), **sub)
             first = False
         self._girder_added_posts = max(0, extra_posts)
-        if extra_posts > 0:
-            report.add(self.CAT_CONC, f'{prefix}Girder post footing (added posts)',
-                       extra_posts, 'each',
-                       f'{place}: {extra_posts} posts added where the girder posts '
-                       f'were tightened from {drawn_sp:g} ft to {post_sp:g} ft '
-                       f'(Table R602.7(2) maximum). One footing each; size per the '
-                       f'footing design (supplier/PE).')
         if spacing <= 0:
             spacing = 16.0
         num_interior = max(0, math.ceil(bay_in / spacing) - 1)
@@ -3714,6 +3728,10 @@ class MaterialEstimator:
                        (num_interior + 2) * n_beams, 'each',
                        'One tie where each joist crosses the beam.')
         return n_beams * n_posts
+
+    # First-floor crawl girder posts awaiting footings; reset by run() and
+    # read by _girder_post_footings (CQ r9).
+    _girder_footing_posts = 0
 
     # House floor girders, smallest first (lumber cross-section), up to
     # 3-ply 2x12 (CQ r8 Wren E).
@@ -3749,7 +3767,7 @@ class MaterialEstimator:
                 f' No girder up to 3-ply 2x12 spans the drawn {drawn_sp_ft:g} ft '
                 f'post spacing at a {table_w:.1f} ft table width (3-ply 2x12 max '
                 f'{inch // 12}\'-{inch % 12}"), so the posts are tightened to '
-                f'{sp:g} ft and the added posts get footings.')
+                f'{sp:g} ft; every girder post gets a footing.')
 
     def _deck_cantilever(self, span_in: float, n_beams: int, joist_size: str,
                          settings: EstimatorSettings):
@@ -3859,17 +3877,29 @@ class MaterialEstimator:
                      settings: EstimatorSettings) -> int:
         """Total post count: grid-derived + explicitly placed."""
         grid_posts: set[tuple] = set()
+        for jf in joistfills:
+            grid_posts |= self._grid_post_points(jf, settings)
+        return len(grid_posts) + len(posts_placed)
+
+    def _post_at_room(self, post: dict, room: dict, tol: float = 24.0) -> bool:
+        """A drawn post at or within ``tol`` inches of a room's outline."""
+        try:
+            px, py = float(post.get('x', 0)), float(post.get('y', 0))
+        except (TypeError, ValueError):
+            return False
+        x0, y0, x1, y1 = self._box(room)
+        return x0 - tol <= px <= x1 + tol and y0 - tol <= py <= y1 + tol
+
+    def _grid_post_points(self, jf: dict, settings: EstimatorSettings) -> set:
+        """The post grid of one floor region as plan points (to the inch).
+        A point on the shared edge of two regions is one post (CQ r9): the
+        post line and the footings count the same set."""
         sp_x = settings.post_spacing_x_ft * 12
         sp_y = settings.post_spacing_y_ft * 12
-        for jf in joistfills:
-            w, h = jf['w'], jf['h']
-            xs = self._grid_positions(w, sp_x)
-            ys = self._grid_positions(h, sp_y)
-            ox, oy = jf.get('x', 0), jf.get('y', 0)
-            for x in xs:
-                for y in ys:
-                    grid_posts.add((round(ox + x), round(oy + y)))
-        return len(grid_posts) + len(posts_placed)
+        xs = self._grid_positions(jf['w'], sp_x)
+        ys = self._grid_positions(jf['h'], sp_y)
+        ox, oy = jf.get('x', 0), jf.get('y', 0)
+        return {(round(ox + x), round(oy + y)) for x in xs for y in ys}
 
     @staticmethod
     def _grid_positions(span: float, spacing: float) -> list[float]:
@@ -3961,6 +3991,7 @@ class MaterialEstimator:
         band_lengths: list[float] = []
         block_lengths: list[float] = []
         total_posts = 0
+        grid_pts: set = set()
         sp_x = settings.post_spacing_x_ft * 12
         sp_y = settings.post_spacing_y_ft * 12
         crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
@@ -4006,16 +4037,17 @@ class MaterialEstimator:
             if with_posts:
                 if crawl:
                     # Crawl space: posts stand under the girders only; the
-                    # foundation wall carries the perimeter.
+                    # foundation wall carries the perimeter. Each one gets a
+                    # footing (_girder_post_footings), tightened ones included.
                     total_posts += beam_posts
+                    self._girder_footing_posts += beam_posts
                 else:
-                    xs = self._grid_positions(w, sp_x)
-                    ys = self._grid_positions(h, sp_y)
-                    total_posts += len(xs) * len(ys)
+                    # Distinct grid points: a shared region edge is one post.
+                    grid_pts |= self._grid_post_points(jf, settings)
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
         if with_posts:
-            total_posts += len(posts_placed)
+            total_posts += len(grid_pts) + len(posts_placed)
 
         if system == 'tji':
             jname = '11-7/8" TJI joist'
@@ -4082,6 +4114,9 @@ class MaterialEstimator:
         all_band_lengths:  list[float] = []
         all_block_lengths: list[float] = []
         total_post_count = 0
+        grid_pts: set = set()
+        crawl_house = (settings.building_type not in ('deck', 'porch')
+                       and settings.foundation_type in ('footer_block', 'concrete_wall'))
 
         from code_tables import blocking_rows_required
 
@@ -4121,13 +4156,20 @@ class MaterialEstimator:
                                              if float(w) <= float(h)
                                              else settings.post_spacing_x_ft))
 
-            # Post grid for this fill region, plus any posts added where a
-            # house girder's posts were tightened (Table R602.7(2)).
-            xs = self._grid_positions(w, sp_x)
-            ys = self._grid_positions(h, sp_y)
-            total_post_count += len(xs) * len(ys)
+            if crawl_house:
+                # Crawl space: the foundation wall carries the perimeter;
+                # posts stand under the girders only (as the 2x10 floor
+                # package does), each on a footing (CQ r9).
+                total_post_count += beam_posts
+                self._girder_footing_posts += beam_posts
+                continue
+            # Post grid for this fill region (distinct points: a shared
+            # region edge is one post, as the footings count it), plus any
+            # posts added where a house girder's posts were tightened.
+            grid_pts |= self._grid_post_points(jf, settings)
             if beam_posts:
                 total_post_count += getattr(self, '_girder_added_posts', 0)
+        total_post_count += len(grid_pts)
 
         # Add explicitly placed PostItems
         total_post_count += len(posts_placed)
@@ -4254,7 +4296,7 @@ class MaterialEstimator:
     def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
                          room: dict, fills: list[dict], house_rooms: list[dict],
                          settings: EstimatorSettings, framing: bool = True,
-                         boards: bool = True):
+                         boards: bool = True, drawn_posts: list | None = None):
         """A deck drawn with the house: ledger, joists, beam, posts, footings,
         boards, screws and guard, all under the Deck section.
 
@@ -4345,8 +4387,17 @@ class MaterialEstimator:
             per_beam = max(2, math.ceil(L_ft / post_sp) + 1)
             n_posts = per_beam * beams
             pstock = sched.round_up(height_ft + 0.5)
-            report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
-                       f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
+            if drawn_posts:
+                # Drawn posts are the deck's posts (CQ r9); each gets a
+                # footing. Footing size stays on the R507.5 layout's
+                # tributary area below (the larger area per post).
+                n_posts = len(drawn_posts)
+                report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
+                           f'{n_posts} drawn posts ({per_beam} per beam by the beam '
+                           f'table), {height_ft:.1f} ft above grade (IRC R507.4)')
+            else:
+                report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
+                           f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
             # Footings: diameter from the tributary area (IRC R507.3.1).
             trib = (span_ft / (2 * beams)) * (L_ft / max(1, per_beam - 1))
             dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
@@ -5432,6 +5483,8 @@ class MaterialEstimator:
                        post_count, 'each')
 
         else:
+            if ftype in ('footer_block', 'concrete_wall'):
+                self._girder_post_footings(report, settings)
             # ── Building footprint from rooms ─────────────────────────────────
             if not rooms:
                 return
@@ -5663,6 +5716,46 @@ class MaterialEstimator:
                            max(1, math.ceil(perim_ft * 0.5 / 27)), 'cu yd',
                            'Around perimeter drain tile')
 
+
+    def _girder_post_footings(self, report: MaterialReport,
+                              settings: EstimatorSettings):
+        """One footing per first-floor crawl girder post (CQ r9), posts added
+        by tightening included once (they are in the girder post count).
+
+        Same size and pour rules as the pier footings on a posts foundation:
+        settings.footing_dia_in tube form, settings.footing_depth_in deep,
+        0.60 cu ft per 80 lb bag. Bagged: bags per hole for that hole size
+        plus a total; READY_MIX_MIN_CUYD by truck (_use_ready_mix, then the
+        job total in _one_concrete_supply)."""
+        n = int(getattr(self, '_girder_footing_posts', 0) or 0)
+        if n <= 0:
+            return
+        dia_in = settings.footing_dia_in
+        depth_ft = settings.footing_depth_in / 12.0
+        dia_ft = dia_in / 12.0
+        each_cuft = math.pi * (dia_ft / 2) ** 2 * depth_ft
+        per_hole = math.ceil(each_cuft / 0.60 - 1e-9)
+        total_cuft = each_cuft * n
+        cuyd = total_cuft / 27.0
+        report.add(self.CAT_CONC,
+                   f'Girder post {dia_in}" dia. Sonotube tube form (4 ft section)',
+                   math.ceil(depth_ft / 4) * n, 'each',
+                   f'{n} girder post footings × {depth_ft:.1f} ft depth',
+                   section='Footings')
+        note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
+                f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
+        if self._use_ready_mix(settings, cuyd, True):
+            report.add(self.CAT_CONC, 'Girder post footing concrete (ready-mix)',
+                       round(cuyd, 2), 'cu yd', note, section='Footings')
+            return
+        report.add(self.CAT_CONC, f'80lb bags per {dia_in}" girder post hole x{n}',
+                   per_hole, 'bags',
+                   f'Girder post footing: {each_cuft:.2f} cu ft per hole / 0.60 cu ft '
+                   f'per bag', section='Footings')
+        report.add(self.CAT_CONC, 'Girder post footing concrete 80 lb bags',
+                   per_hole * n, 'bags',
+                   f'{note}; {per_hole} bags per hole x {n}  ({cuyd:.2f} cu yd, '
+                   f'0.60 cu ft per bag)', section='Footings')
 
     # ── Phase 1.9 — Structural Hardware ──────────────────────────────────────
 

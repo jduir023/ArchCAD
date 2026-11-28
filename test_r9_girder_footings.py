@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-r9 (CQ, Nov 28 2026 3:47 AM) on top of 39b9bdf: every first-floor
+crawl girder post gets a footing, tightened posts included once.
+
+Size and pour reuse the posts-foundation pier footing: settings.footing_dia_in
+(12") tube form, settings.footing_depth_in (42" = 3.5 ft) deep, 0.60 cu ft
+per 80 lb bag, READY_MIX_MIN_CUYD (1.0 cu yd) by truck.  One hole:
+pi x (1 ft / 2)^2 x 3.5 ft = 2.749 cu ft -> 2.749 / 0.60 = 4.58 -> 5 bags.
+
+Foundations:
+  footer_block, concrete_wall: girder posts only (the wall carries the
+      perimeter), one footing line set for all of them.
+  posts: no first-floor girder (the post grid carries the floor); the grid
+      posts keep their own pier footings, unchanged.
+  slab: no first-floor girder, no posts; unchanged.
+
+Run:  python -m pytest test_r9_girder_footings.py
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+def _kyle2(**kw):
+    with open(os.path.join(HERE, 'kyle2.acad'), encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    return MaterialEstimator().run([dict(i) for i in items], EstimatorSettings(**kw))
+
+
+# kyle2 first floor: Left and Right wing 30 x 50 ft, Center 56 x 41 ft.
+# Each joist span is over 8 ft, so 2 girders per area (Wren E sizes).
+# Girders run the long side, posts every 8 ft along them:
+#   wings 50 ft: 0, 8, ... 48, 50 = 8 posts per girder x 2 = 16, x 2 wings = 32
+#   center 56 ft: 0, 8, ... 56 = 8 posts per girder x 2 = 16
+#   = 48 girder posts, 48 footings, 48 tube forms (3.5 ft / 4 ft = 1 each).
+# Concrete: 48 x 2.749 = 131.9 cu ft = 4.89 cu yd (ready-mix, over 1 cu yd);
+# bagged: 5 bags per hole x 48 = 240 bags.
+
+def test_kyle2_crawl_girder_posts_each_get_one_footing():
+    for fd in ('footer_block', 'concrete_wall'):
+        for fs in ('', '2x10'):
+            rep = _kyle2(foundation_type=fd, floor_system=fs)
+            assert int(_q(rep, 'post ×')) == 48, (fd, fs)
+            assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
+            conc = _lines(rep, 'girder post footing concrete')
+            assert [(c.description, c.qty, c.unit) for c in conc] == [
+                ('Girder post footing concrete (ready-mix)', 4.89, 'cu yd')], conc
+            assert '2.75 cu ft each, 131.9 cu ft total' in conc[0].notes
+            assert not _lines(rep, 'footing (added posts)')
+
+
+def test_kyle2_crawl_bagged_is_bags_per_hole_plus_a_total():
+    rep = _kyle2(foundation_type='footer_block', concrete_supply='bags')
+    per = _lines(rep, '80lb bags per 12" girder post hole x48')
+    assert [int(p.qty) for p in per] == [5]
+    total = _lines(rep, 'girder post footing concrete 80 lb bags')
+    assert [int(t.qty) for t in total] == [240]
+    # Ready-mix forced: one cu yd line, no per-hole line.
+    rm = _kyle2(foundation_type='footer_block', concrete_supply='ready_mix')
+    assert not _lines(rm, 'girder post hole')
+    assert _q(rm, 'girder post footing concrete (ready-mix)') == 4.89
+
+
+def test_kyle2_posts_and_slab_keep_their_own_footings():
+    # Posts: 134 distinct grid posts on 134 footings (the post line counted
+    # the 2 shared region-edge points twice, 136, until qb-r9 fix 1; see
+    # test_r9_posts_once.py); no girder post footing.
+    rep = _kyle2(foundation_type='posts')
+    assert int(_q(rep, 'post ×')) == 134
+    assert int(_q(rep, '12" dia. sonotube tube form')) == 134
+    assert not _lines(rep, 'girder post')
+    slab = _kyle2(foundation_type='slab')
+    assert not _lines(slab, 'girder post') and not _lines(slab, 'post ×')
+
+
+# 41 x 60 ft room on a block crawl: 2 girders along the 60 ft side.
+#   posts drawn at 8 ft: 3-ply 2x12 spans (max 9'-0"), 0, 8, ... 56, 60 =
+#       9 per girder x 2 = 18 posts, 18 footings; 18 x 2.749 = 49.5 cu ft =
+#       1.83 cu yd.
+#   posts drawn at 10 ft: tightened to 9 ft, 0, 9, ... 54, 60 = 8 per girder
+#       (7 at 10 ft + 1 added) x 2 = 16 posts, 16 footings (the 2 added are
+#       in the 16 once); 16 x 2.749 = 44.0 cu ft = 1.63 cu yd.
+TIGHT = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 492, 'h': 720,
+          'label': 'Main'}]
+
+
+def _tight(sp, **kw):
+    return MaterialEstimator().run([dict(i) for i in TIGHT], EstimatorSettings(
+        foundation_type='footer_block', building_type='building', num_stories=1,
+        post_spacing_x_ft=sp, post_spacing_y_ft=sp, **kw))
+
+
+def test_tightened_posts_are_footed_once():
+    for sp, n, cuyd in ((8, 18, 1.83), (10, 16, 1.63)):
+        rep = _tight(sp)
+        assert int(_q(rep, 'post ×')) == n, sp
+        assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == n, sp
+        assert _q(rep, 'girder post footing concrete (ready-mix)') == cuyd, sp
+        assert len(_lines(rep, 'girder post', 'concrete')) == 1
+        assert not _lines(rep, 'footing (added posts)')
+    note = _lines(_tight(10), '3-ply 2x12 girder')[0].notes
+    assert 'tightened to 9 ft; every girder post gets a footing' in note
+    bags = _tight(10, concrete_supply='bags')
+    assert int(_q(bags, '80lb bags per 12" girder post hole x16')) == 5
+    assert int(_q(bags, 'girder post footing concrete 80 lb bags')) == 80
