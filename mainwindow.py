@@ -49,6 +49,81 @@ from floorplan import (
     program_footprint as _fp_footprint,
 )
 from pathlib import Path
+import logging
+import re
+
+_log = logging.getLogger(__name__)
+
+WIND_SPEED_MIN = 85
+WIND_SPEED_MAX = 200
+WIND_SPEED_DEFAULT = 115
+WIND_EXPOSURES = ('B', 'C', 'D')
+WIND_EXPOSURE_DEFAULT = 'B'
+LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
+LUMBER_SPECIES_DEFAULT = 'SP'
+WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
+
+
+def parse_wind_speed(raw, default: int = WIND_SPEED_DEFAULT):
+    """(mph, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default, f'Wind speed {raw!r} is not a number; using {default} mph.'
+    if n < WIND_SPEED_MIN:
+        return WIND_SPEED_MIN, (
+            f'Wind speed {n} mph is below {WIND_SPEED_MIN}; '
+            f'using {WIND_SPEED_MIN} mph.')
+    if n > WIND_SPEED_MAX:
+        return WIND_SPEED_MAX, (
+            f'Wind speed {n} mph is above {WIND_SPEED_MAX}; '
+            f'using {WIND_SPEED_MAX} mph.')
+    return n, None
+
+
+def parse_wind_exposure(raw, default: str = WIND_EXPOSURE_DEFAULT):
+    """(B/C/D, warning_or_None).
+
+    Exact B/C/D is accepted with no warning. Any other string is mapped only
+    when a single exposure letter is unambiguous (e.g. 'Exp C'). Values like
+    'Coastal' are not first-letter-matched to C; they fall back to B.
+    """
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    upper = text.upper()
+    if upper in WIND_EXPOSURES:
+        return upper, None
+    named = re.fullmatch(r'(?:EXPOSURE|EXP\.? )\s*([BCD])', upper)
+    if named:
+        letter = named.group(1)
+        return letter, f"Wind exposure '{text}' mapped to {letter}."
+    letters = set(re.findall(r'(?<![A-Z0-9])([BCD])(?![A-Z0-9])', upper))
+    if len(letters) == 1:
+        letter = next(iter(letters))
+        return letter, f"Wind exposure '{text}' mapped to {letter}."
+    return default, f"Unknown wind exposure '{text}'; using {default}."
+
+
+def parse_lumber_species(raw, default: str = LUMBER_SPECIES_DEFAULT):
+    """(SP/DF-L/HF/SPF, warning_or_None). Missing/blank uses default."""
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    key = re.sub(r'\s*#\s*2\s*$', '', text, flags=re.I).strip().upper()
+    key = re.sub(r'\s+', '', key.replace('_', '-'))
+    aliases = {
+        'SP': 'SP',
+        'DF-L': 'DF-L', 'DFL': 'DF-L', 'DF': 'DF-L',
+        'HF': 'HF',
+        'SPF': 'SPF',
+    }
+    if key in aliases:
+        return aliases[key], None
+    return default, f"Unknown lumber species '{text}'; using {default}."
+
 
 
 def about_text() -> str:
@@ -2599,21 +2674,29 @@ class MainWindow(QMainWindow):
             'Trusses: Manufactured / Site-built')
         self._est_concrete_supply_row = _row('🪣  Concrete:', self._est_concrete_supply)
         self._est_truss_source_row = _row('🔺  Trusses:', self._est_truss_source)
-        _WIND_TIP = 'Per IRC Fig. R301.2(5)A; confirm with local building dept.'
         self._est_wind_speed = QSpinBox()
-        self._est_wind_speed.setRange(85, 200)
-        self._est_wind_speed.setValue(115)
+        self._est_wind_speed.setRange(WIND_SPEED_MIN, WIND_SPEED_MAX)
+        self._est_wind_speed.setValue(WIND_SPEED_DEFAULT)
         self._est_wind_speed.setSingleStep(5)
         self._est_wind_speed.setSuffix(' mph')
-        self._est_wind_speed.setToolTip(_WIND_TIP)
+        self._est_wind_speed.setToolTip(WIND_TIP)
         self._est_wind_exposure = _combo_data([
             ('B', 'B'),
             ('C', 'C'),
             ('D', 'D'),
-        ], 'B')
-        self._est_wind_exposure.setToolTip(_WIND_TIP)
+        ], WIND_EXPOSURE_DEFAULT)
+        self._est_wind_exposure.setToolTip(WIND_TIP)
+        self._est_lumber_species = _combo_data([
+            ('SP #2', 'SP'),
+            ('DF-L #2', 'DF-L'),
+            ('HF #2', 'HF'),
+            ('SPF #2', 'SPF'),
+        ], LUMBER_SPECIES_DEFAULT)
+        self._est_lumber_species.setToolTip(
+            'Framing lumber species and grade used by the code checks.')
         self._est_wind_speed_row = _row('💨  Design wind:', self._est_wind_speed)
         self._est_wind_exposure_row = _row('💨  Wind exposure:', self._est_wind_exposure)
+        self._est_lumber_species_row = _row('🪵  Lumber species:', self._est_lumber_species)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
         self._est_post_sy_row  = _row('↕️  Post space Y:', self._est_post_sy)
@@ -2625,6 +2708,7 @@ class MainWindow(QMainWindow):
         self._est_sec_substructure.add_widget(self._est_truss_source_row)
         self._est_sec_substructure.add_widget(self._est_wind_speed_row)
         self._est_sec_substructure.add_widget(self._est_wind_exposure_row)
+        self._est_sec_substructure.add_widget(self._est_lumber_species_row)
         self._est_sec_substructure.add_widget(self._est_post_sx_row)
         self._est_sec_substructure.add_widget(self._est_post_sy_row)
         self._est_sec_substructure.add_widget(self._est_post_ht_row)
@@ -4075,6 +4159,7 @@ class MainWindow(QMainWindow):
         for w in (self._est_sec_substructure, self._est_fdn_row,
                   self._est_concrete_supply_row, self._est_truss_source_row,
                   self._est_wind_speed_row, self._est_wind_exposure_row,
+                  self._est_lumber_species_row,
                   self._est_post_sx_row, self._est_post_sy_row,
                   self._est_post_ht_row):
             w.setVisible(std_sub)
@@ -4427,6 +4512,7 @@ class MainWindow(QMainWindow):
             'truss_source':      lambda v: self._est_set_truss_source(v),
             'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
             'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
+            'lumber_species':    lambda v: self._est_set_lumber_species(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
                                      'R-15' if '15' in str(v) else 'R-13'),
@@ -5370,7 +5456,8 @@ class MainWindow(QMainWindow):
         )
         combos = (
             self._est_stock, self._est_concrete_supply,
-            self._est_truss_source, self._est_wind_exposure, self._est_joist_sz,
+            self._est_truss_source, self._est_wind_exposure,
+            self._est_lumber_species, self._est_joist_sz,
             self._est_deck_type, self._est_surface_mode, self._est_rail_cap,
             self._est_stud_sp,
             self._est_stud_sz, self._est_plates, self._est_roof_system,
@@ -5897,6 +5984,7 @@ class MainWindow(QMainWindow):
             ky['frost_depth_in'] = frost_map[frost_label]
         ky['wind_speed_mph'] = self._est_wind_speed_value()
         ky['wind_exposure'] = self._est_wind_exposure_value()
+        ky['lumber_species'] = self._est_lumber_species_value()
         return ky
 
     def _collect_item_dicts(self) -> list[dict]:
@@ -5944,38 +6032,50 @@ class MainWindow(QMainWindow):
             self._est_pick_data(self._est_truss_source, v)
 
     def _est_wind_speed_value(self) -> int:
-        try:
-            v = int(round(float(self._est_wind_speed.value())))
-        except (TypeError, ValueError):
-            return 115
-        return v if 85 <= v <= 200 else 115
+        n, _warn = parse_wind_speed(self._est_wind_speed.value())
+        return n
 
     def _est_wind_exposure_value(self) -> str:
-        v = str(self._est_wind_exposure.currentData() or '').strip().upper()[:1]
-        return v if v in ('B', 'C', 'D') else 'B'
+        v, _warn = parse_wind_exposure(self._est_wind_exposure.currentData())
+        return v
+
+    def _est_lumber_species_value(self) -> str:
+        v, _warn = parse_lumber_species(self._est_lumber_species.currentData())
+        return v
 
     def _est_set_wind_speed(self, v):
-        try:
-            n = int(round(float(v)))
-        except (TypeError, ValueError):
-            return
-        if 85 <= n <= 200:
-            self._est_wind_speed.setValue(n)
+        n, _warn = parse_wind_speed(v)
+        self._est_wind_speed.setValue(n)
 
     def _est_set_wind_exposure(self, v):
-        letter = str(v or '').strip().upper()[:1]
-        if letter in ('B', 'C', 'D'):
-            self._est_pick_data(self._est_wind_exposure, letter)
+        letter, _warn = parse_wind_exposure(v)
+        self._est_pick_data(self._est_wind_exposure, letter)
+
+    def _est_set_lumber_species(self, v):
+        species, _warn = parse_lumber_species(v)
+        self._est_pick_data(self._est_lumber_species, species)
+
+    def _est_emit_load_warnings(self, warnings: list[str]) -> None:
+        self._est_load_warnings = list(warnings)
+        if not warnings:
+            return
+        line = ' '.join(warnings)
+        _log.warning(line)
+        status = getattr(self, '_status', None)
+        if status is not None:
+            status.showMessage(line)
 
     def _est_reset_supply_defaults(self):
-        'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B.'
+        'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B, SP #2.'
         was = getattr(self, '_est_loading', False)
         self._est_loading = True
         try:
             self._est_set_concrete_supply('auto')
             self._est_set_truss_source('bought')
-            self._est_set_wind_speed(115)
-            self._est_set_wind_exposure('B')
+            self._est_set_wind_speed(WIND_SPEED_DEFAULT)
+            self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
+            self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
+            self._est_load_warnings = []
         finally:
             self._est_loading = was
 
@@ -5993,6 +6093,7 @@ class MainWindow(QMainWindow):
             est['truss_source'] = self._est_truss_source_value()
             est['wind_speed_mph'] = self._est_wind_speed_value()
             est['wind_exposure'] = self._est_wind_exposure_value()
+            est['lumber_species'] = self._est_lumber_species_value()
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -6002,7 +6103,9 @@ class MainWindow(QMainWindow):
     def _est_read_settings_from_file(self, path: str) -> None:
         import json
         supply, source = 'auto', 'bought'
-        wind_mph, expo = 115, 'B'
+        warnings: list[str] = []
+        wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
+        species = LUMBER_SPECIES_DEFAULT
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -6012,15 +6115,18 @@ class MainWindow(QMainWindow):
                     supply = est['concrete_supply']
                 if est.get('truss_source') in ('bought', 'site_built'):
                     source = est['truss_source']
-                try:
-                    n = int(round(float(est.get('wind_speed_mph'))))
-                except (TypeError, ValueError):
-                    n = None
-                if n is not None and 85 <= n <= 200:
-                    wind_mph = n
-                letter = str(est.get('wind_exposure') or '').strip().upper()[:1]
-                if letter in ('B', 'C', 'D'):
-                    expo = letter
+                if 'wind_speed_mph' in est:
+                    wind_mph, warn = parse_wind_speed(est.get('wind_speed_mph'))
+                    if warn:
+                        warnings.append(warn)
+                if 'wind_exposure' in est:
+                    expo, warn = parse_wind_exposure(est.get('wind_exposure'))
+                    if warn:
+                        warnings.append(warn)
+                if 'lumber_species' in est:
+                    species, warn = parse_lumber_species(est.get('lumber_species'))
+                    if warn:
+                        warnings.append(warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -6030,8 +6136,10 @@ class MainWindow(QMainWindow):
             self._est_set_truss_source(source)
             self._est_set_wind_speed(wind_mph)
             self._est_set_wind_exposure(expo)
+            self._est_set_lumber_species(species)
         finally:
             self._est_loading = was
+        self._est_emit_load_warnings(warnings)
 
     def _est_install_settings_io(self):
         'Persist concrete, truss, and design-wind settings in the .acad file.'
@@ -6339,6 +6447,12 @@ class MainWindow(QMainWindow):
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
                  f"dead {ky.get('dead_load_psf')} psf"),
+                'WARN')
+        for warn in getattr(self, '_est_load_warnings', []) or []:
+            report.add(
+                'Project settings', 'loaded file', warn,
+                'A recognized design-wind or lumber-species value',
+                warn,
                 'WARN')
         self._code_report = report
 
