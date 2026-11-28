@@ -342,7 +342,7 @@ def test_porch_guard_depends_on_the_foundation_setting(foundation, sev):
     assert 'assumed at the first-floor level' in row.check
     if sev == 'WARN':
         assert row.required.startswith('height assumed ') and row.required.endswith(
-            ' - enter porch height')
+            ' - set Deck height in the room properties')
         assert 'none drawn' in row.provided
     else:
         assert row.provided == 'not required'
@@ -352,12 +352,12 @@ def test_assumed_porch_height_uses_the_actual_value_in_the_text():
     # Posts foundation, default post/beam/joist: 54.5" assumed first-floor level.
     row = _rows(_run(_porch_scene(), foundation_type='posts'), 'Guard R312.1.1')[0]
     assert row.severity == 'WARN'
-    assert row.required == 'height assumed 54.5" - enter porch height'
+    assert row.required == 'height assumed 54.5" - set Deck height in the room properties'
     # Footer and block: crawl 30" + 2x10 floor (9.25 + 0.75) = 40".
     row = _rows(_run(_porch_scene(), foundation_type='footer_block',
                      joist_size='2x10'), 'Guard R312.1.1')[0]
     assert row.severity == 'WARN'
-    assert row.required == 'height assumed 40" - enter porch height'
+    assert row.required == 'height assumed 40" - set Deck height in the room properties'
 
 
 def test_known_deck_height_without_a_guard_stays_error():

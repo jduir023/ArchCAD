@@ -208,7 +208,8 @@ def test_nails_and_screws_by_weight():
                     and not re.search(r'lag|bolt|connector', d)):
                 assert re.match(r'^\d+lb ', d), (sec, d)
     assert '74lb 16d sinkers' in _section(rep, 'Fasteners')
-    assert '2lb 10d HDG' in _section(rep, 'Fasteners')
+    # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
+    assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
 
 def test_every_line_has_a_unit_and_shows_it():
@@ -247,7 +248,8 @@ def test_section_order_follows_the_sample():
                         "2-28' 6/12 hip girder trusses", "2-24' 6/12 hip girder trusses"], roof
     floor = _section(rep, 'Floor')
     # r4 item 2: girder, its blocking and its posts first (own group), then joists.
-    assert floor[0].endswith('2-ply girder') and floor[1].endswith('2-ply girder'), floor
+    # r8 Wren E: 3-ply 2x12 girder (Table R602.7(2), 14 ft bays at 8 ft posts).
+    assert floor[0].endswith('3-ply girder') and floor[1].endswith('3-ply girder'), floor
     assert 'blocking at girder' in floor[2] and 'post' in floor[3], floor
     assert floor[4].endswith(' joist'), floor
 
@@ -288,7 +290,11 @@ def test_pole_barn_list_is_unchanged():
     # Re-pinned in r7 (denncad-qb-r7), deliberately: bands both faces, knee
     # braces, post holes, gable cut sheets and 4 extra full wall sheets
     # (GC audit items 21-24). Was a82828583b381ee8...29ec (40 lines).
-    assert got == 'f0c2d8d7654c901047d7b5213e042168d9d0e94c3f490be2e94c042cea747a82'
+    # r8 item 5 trim waste, trusses ceil+1: was f0c2d8d7654c9010... .
+    # r8 item 26 barn trim pieces: was bcca742c58b0dbbe... .
+    # r8 item 27 no barn ridge board: was 0bf6a11ebbdb9342... .
+    # r8 Wren D full-length gable sheets + 2 spares: was 11a0c24558dd7e8b... .
+    assert got == 'a200fbb001a507d9fb2787df71ca8164c105ff1ad78e16eac9849d19f7ae648c'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

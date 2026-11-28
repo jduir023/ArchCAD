@@ -12,7 +12,8 @@ GC's estimator audit of int-r6 (FIX-LIST-for-CodeQueen-2026-11-28).
 6) Snap at half the wall thickness + 1"; near misses and overruns warn.
 7) Openings in a non-bearing partition get non-bearing framing.
 8) Pole barn: posts round up, girts by the real bay, bands both faces,
-   gable cut sheets + 4 extra, post holes, knee braces.
+   gable cut sheets + 4 extra (r8: full-length gable sheets + 2 spares),
+   post holes, knee braces.
 9) 10% waste where it was missing, except metal roof sheets.
 Held (switch only, behaviour unchanged): pole barn header girts under
 6 ft, sills per window, metal roof sheet waste.
@@ -240,12 +241,18 @@ def test_pole_barn_bands_both_faces():
 
 def test_pole_barn_wall_metal_gables_and_extra_sheets():
     rep = _barn()
+    # r8 (owner's pick 11/28 3:32 AM CT): eave walls 2 x ceil(40 / 3) = 28
+    # full-height, gable-end sheets full length (204" + rise), 2 spares.
     full = _lines(rep, 'metal wall panel (3')
-    assert int(full[0].qty) == 51 and '47 full-height + 4 extra' in full[0].notes
-    cuts = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable cut')}
-    assert cuts == {f'Metal wall panel, gable cut × {n}"': 4 for n in (60, 48, 36, 24, 12)}
+    assert int(full[0].qty) == 28 and '28 full-height sheets' in full[0].notes
+    ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
+    assert ends == {f'Metal wall panel, gable end × {204 + n}"': 4
+                    for n in (60, 48, 36, 24, 12)}
+    assert not _lines(rep, 'gable cut')
+    spare = _lines(rep, 'wall panel, spare')
+    assert int(spare[0].qty) == 2 and 'spares' in spare[0].notes.lower()
     text = rep.render_list()
-    assert '\n51@204"\n4@60"\n' in text
+    assert '\n30@204"\n4@264"\n4@252"\n4@240"\n4@228"\n4@216"\n' in text
 
 
 def test_pole_barn_post_holes_and_knee_braces():
@@ -288,14 +295,26 @@ def test_waste_on_trim_trades():
     assert '10% waste' in _lines(rep, 'starter strip shingle')[0].notes
 
 
-def test_metal_roof_sheets_keep_no_waste_until_switched():
-    assert M._METAL_ROOF_SHEET_WASTE_PCT == 0
-    assert int(_q(_barn(), 'metal roofing (')) == 28
-    E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
+def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
+    # Owner, Nov 28 2026 2:41 AM CT: 10% waste on metal roof sheets.
+    import math
+    assert M._METAL_ROOF_SHEET_WASTE_PCT == 10
+    ln = _lines(_barn(), 'metal roofing (')[0]
+    # 43 ft eave (40 + 2 x 1.5 ft rake overhang, GC item 25): 15 per slope.
+    assert '(15-sheets @ 210")' in ln.description
+    assert int(ln.qty) == math.ceil(30 * 1.10) == 33
+    assert '43 ft eave' in ln.notes
+    assert '10% waste' in ln.notes
+    # Rounded up to whole sheets: 2 slopes x 10 = 20 -> 22; 1 slope x 7 -> 8.
+    for eave, slopes, want in ((30, 2, 22), (20, 1, 8), (3, 1, 2)):
+        rep = E.MaterialReport()
+        M._add_metal_roof(rep, 'Roofing', eave, 120.0, slopes)
+        assert rep.lines[0].qty == want, (eave, slopes, rep.lines[0].qty)
+    E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
     try:
-        assert int(_q(_barn(), 'metal roofing (')) == 31
+        assert int(_q(_barn(), 'metal roofing (')) == 30
     finally:
-        E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
+        E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
 
 
 def test_one_rough_sill_per_window_unchanged():

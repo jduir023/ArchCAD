@@ -248,7 +248,8 @@ def test_pole_barn_run_uses_pole_barn_order():
     # r7: bands (both faces of the posts) sit between girts and purlins,
     # as in the owner's template.
     assert names[:5] == ['Posts', 'Skirt', 'Girts', 'Bands', 'Purlins'], names
-    assert "8-20' 4/12" in rep.render_list().split('\n')
+    # qb-r8 (GC N3): ceil(30 / 4) + 1 = 9 trusses, no bay over 4 ft (was 8).
+    assert "9-20' 4/12" in rep.render_list().split('\n')
 
 
 # sha256 of category|description|repr(qty)|unit|notes per line. Pinned at the
@@ -276,22 +277,25 @@ def test_pole_barn_run_uses_pole_barn_order():
 # 10% waste on J-channel, starter, housewrap, drip edge, starter shingles
 # and ridge cap; pole barn posts round up, bands, knee braces, post holes,
 # gable cut sheets + 4 extra. Pergola, carport and gazebo unchanged.
+# Round 8 Wren D (owner's pick 11/28 3:32 AM CT): pole barn gable-end wall
+# sheets ordered full length (eave panel + rise), eave walls per wall run,
+# 2 spare full-height sheets (was 4 extra). Pole barn only.
 PINNED_DIGESTS = {
-    'wren_acad': '0d0dd4ecb5447054aafab7aaff1acf20b75262438b387df3e40ee4a26d4a76b0',  # 292 lines, r7 a-c
-    'wren_fixture': '8b513b32b2f3c2cf0f8d1b435833ef50542aa5d0fe167120c877547cc630f6b4',  # 234 lines, r7 a-c
-    'wren_entered': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
-    'wren_entered_story': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
-    'kyle2_concrete_wall': 'd0cb10101c9867096723e80a99f1908a28814f025095a8337c6bb6025938c7e5',  # 101 lines, r7 SP #2 girders
-    'kyle2_footer_block': '542345b390c4cab2ed50a4c23836d5c2917c0c167d23b244df13afebc5f34a7e',  # 98 lines, r7 SP #2 girders
-    'kyle2_slab': 'bb7c18a74585cf43c96858e3bfaeb3022da839f0cffab029088167cd0bc3ac6a',  # 73 lines, r7
-    'pole_barn': 'c6caeae22412208504726e91c454265f26a9fdbd28d3fca9b1ba07c22882ad33',  # 25 lines, r7
-    'deck': '051a8e1eab69c13a28fc062c1591de16f1ce6d33ec71e1690ffb08ddc7413b30',  # 57 lines, r7 R507.6 cantilever
+    'wren_acad': 'b61a92e0541242ad87cef53b218473e3db769a18beb90efded024015030b6daf',  # 290 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_fixture': 'bad3f57aa69398eade020f266168427985017f908ff81cacd189c166baf8d259',  # 232 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_entered': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_entered_story': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_concrete_wall': '804556ddd8aa748af3119faa7f7a762259cd57f6d452a171916555e88058ac56',  # 99 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_footer_block': 'f7c4dfd5e223f1bc3ffc974ae598dba30cb8072037073412b2ede3c68842a239',  # 96 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_slab': 'c88d39b228551c4c0589ee5ba875df4331b0a5dde014c127348446c33432a006',  # 71 lines, r8 Wren E girders by Table R602.7(2)
+    'pole_barn': 'd5e9da4a0d9e5da1ed2fa199ddcb594b7f2878bc23c05b5f5591978911d70ab5',  # 26 lines, r8 Wren D full-length gable sheets + 2 spares
+    'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
-    'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
+    'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
-    'garage': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
-    'shed': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
+    'garage': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
+    'shed': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
 }
 
 

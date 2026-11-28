@@ -1818,7 +1818,8 @@ def s17_rail_framing_and_truss_spacing():
     assert '4 ft o.c. (48")' in commons[0].notes, commons[0].notes
 
 def s17_metal_roof_sheets():
-    """20x30 gable, 4/12, 1.5 ft overhang → 10 sheets per slope at 147 in."""
+    """20x30 gable, 4/12, 1.5 ft overhang → 10 sheets per slope at 147 in,
+    20 + 10% waste = 22 to order (owner, r8)."""
     room = [{'type': 'room', 'x': 0, 'y': 0, 'w': 20 * 12, 'h': 30 * 12}]
     settings = EstimatorSettings(
         roofing_type='metal', roof_pitch=4, rafter_overhang_ft=1.5,
@@ -1832,7 +1833,7 @@ def s17_metal_roof_sheets():
     assert len(metal) == 1, metal
     ln = metal[0]
     assert '(10-sheets @ 147")' in ln.description, ln.description
-    assert int(ln.qty) == 20, ln.qty
+    assert int(ln.qty) == 22, ln.qty
     assert '2 slopes' in ln.notes and '30 ft eave' in ln.notes
     assert any('underlayment' in ln.description.lower() for ln in report.lines)
 
@@ -2883,7 +2884,7 @@ def s22_metal_eave_is_the_depth():
     line = _find(r, 'metal roofing')
     assert line and '10-sheets' in line.description, line.description if line else None
     assert '30 ft eave' in (line.notes or '')
-    assert float(line.qty) == 20
+    assert float(line.qty) == 22   # 2 x 10 + 10% sheet waste (owner, r8)
 
 
 def s22_partition_is_not_sided():
@@ -4454,7 +4455,7 @@ def s26_code_report_carries_disclaimer():
     report = CodeReport()
     report.add('Joist', 'bay 1', 'span', '2x10', '2x8', 'OK')
     text = report.to_plain_text()
-    assert text.startswith('DennCad — Code Compliance Report')
+    assert text.startswith('DennCad - Code Compliance Report')
     assert 'guides only' in text.lower()
     lines = report.to_csv().strip().splitlines()
     assert lines[0].startswith('Element')

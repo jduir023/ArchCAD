@@ -326,7 +326,7 @@ def test_anchor_bolts_poured_wall_ok():
     assert len(row) == 1
     # Strict: 6+8+6+8 = 28 (corners count per plate). QB's takeoff now
     # orders the same per-plate count, so the check is OK.
-    assert row[0].required.startswith('≥ 28 ')
+    assert row[0].required.startswith('>= 28 ')
     assert row[0].severity == 'OK'
     assert 'takeoff 28' in row[0].provided
 
@@ -517,7 +517,7 @@ def test_bought_trusses_ties_sufficient_count_is_ok():
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='bought')[0]
     assert row.severity == 'OK'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses'
     assert 'site-built' not in row.provided and 'spacing' not in row.provided
 
@@ -530,7 +530,7 @@ def test_bought_trusses_ties_short_is_error():
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='bought')[0]
     assert row.severity == 'ERROR'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert row.provided == 'takeoff 40 ties for 21 trusses'
 
 
@@ -551,7 +551,7 @@ def test_site_built_trusses_ties_sufficient_from_chord_notes():
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built')[0]
     assert row.severity == 'OK'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses (site-built chord notes)'
 
 
@@ -564,7 +564,7 @@ def test_site_built_trusses_ties_short_is_error():
     )
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built')[0]
     assert row.severity == 'ERROR'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert row.provided == 'takeoff 20 ties for 21 trusses (site-built chord notes)'
 
 
@@ -578,7 +578,7 @@ def test_site_built_trusses_fallback_roof_length_when_no_notes():
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built',
                   truss_spacing_in=24)[0]
     assert row.severity == 'OK'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert row.provided == 'takeoff 42 ties for 21 trusses (roof length / spacing + 1)'
 
 
@@ -589,7 +589,7 @@ def test_site_built_trusses_fallback_short_ties_is_error():
     row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built',
                   truss_spacing_in=24)[0]
     assert row.severity == 'ERROR'
-    assert row.required.startswith('≥ 42 ')
+    assert row.required.startswith('>= 42 ')
     assert '10 ties for 21 trusses' in row.provided
     assert 'roof length / spacing + 1' in row.provided
 
@@ -702,7 +702,7 @@ def test_footing_trib_from_drawn_posts():
     assert len(dia) == 4
     for row in dia:
         assert row.severity == 'ERROR'
-        assert row.required == '17.2"' and '48 ft' in row.check
+        assert row.required == '17.2"' and '48 sq ft' in row.check
         assert 'from drawn posts' in row.check
 
 
@@ -728,7 +728,7 @@ def test_lone_post_falls_back_to_settings_spacing():
     report = _run(items, post_spacing_x_ft=8.0, post_spacing_y_ft=6.0,
                   footing_dia_in=24, footing_depth_in=30)
     row = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check][0]
-    assert 'settings post spacing' in row.check and '48 ft' in row.check
+    assert 'settings post spacing' in row.check and '48 sq ft' in row.check
 
 
 def test_footing_past_160_sf_warns_engineered():
@@ -964,7 +964,7 @@ def test_test_house_bolts_agree_with_takeoff_38_ok():
     report = _run(items, foundation_type='concrete_wall')
     row = _rows(report, 'Anchor bolts R403.1.6')[0]
     assert row.severity == 'OK'
-    assert row.required.startswith('≥ 38 ')
+    assert row.required.startswith('>= 38 ')
     assert 'takeoff 38' in row.provided
     assert '184 lf' in row.check
 
@@ -975,7 +975,7 @@ def test_kyle2_bolts_agree_with_takeoff_66_ok():
     report = _run(items, foundation_type='concrete_wall')
     row = _rows(report, 'Anchor bolts R403.1.6')[0]
     assert row.severity == 'OK'
-    assert row.required.startswith('≥ 66 ')
+    assert row.required.startswith('>= 66 ')
     assert 'takeoff 66' in row.provided
     assert '350 lf' in row.check
 
@@ -1137,7 +1137,7 @@ def test_capacity_ok_when_tie_meets_demand_and_wind_is_from_the_project():
     rows = _cap(_HOUSE, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
                 truss_spacing_in=24)
     assert len(rows) == 1 and rows[0].severity == 'OK'
-    assert rows[0].required == ('uplift \u2265 198 lb per connection (Table R802.11, '
+    assert rows[0].required == ('uplift >= 198 lb per connection (Table R802.11, '
                                 '115 mph, Exp B, 28 ft span, 24" o.c., < 5:12 pitch)')
     assert rows[0].provided.startswith('H2.5A 260 lb (2x4 truss bottom chord')
     assert 'R802.11.1' in rows[0].check
@@ -1147,7 +1147,7 @@ def test_capacity_under_demand_is_error_with_numbers():
     ky = dict(_WIND_115_B, wind_speed_mph=130)           # 334 lb > 260 lb
     rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
     assert rows[0].severity == 'ERROR'
-    assert 'uplift \u2265 334 lb per connection' in rows[0].required
+    assert 'uplift >= 334 lb per connection' in rows[0].required
     assert '130 mph' in rows[0].required and '28 ft span' in rows[0].required
     assert rows[0].provided.startswith('H2.5A 260 lb')
     ky = dict(_WIND_115_B, wind_exposure='C')            # 390 lb > 260 lb
@@ -1176,7 +1176,7 @@ def test_capacity_unknown_product_is_warn_with_demand_shown():
     rows = _cap(_HOUSE, take, ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
     assert rows[0].severity == 'WARN'
     assert 'tie capacity unknown' in rows[0].provided and 'Acme X9' in rows[0].provided
-    assert 'uplift \u2265 198 lb per connection' in rows[0].required
+    assert 'uplift >= 198 lb per connection' in rows[0].required
     # A different Simpson model (stainless) is not H2.5A either.
     take = _cap_takeoff(tie=('Hurricane tie / truss clip (Simpson H2.5ASS)', 42, 'each', ''))
     rows = _cap(_HOUSE, take, ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
@@ -1259,7 +1259,7 @@ def test_capacity_site_built_uses_same_demand_as_bought():
         count = _rows(report, 'Roof uplift R802.11.1')[0]
         cap = _rows(report, 'Roof uplift capacity R802.11')[0]
         assert count.severity == 'OK', (src, count)
-        assert cap.severity == 'OK' and 'uplift \u2265 198 lb' in cap.required, (src, cap)
+        assert cap.severity == 'OK' and 'uplift >= 198 lb' in cap.required, (src, cap)
 
 
 def test_capacity_short_tie_count_still_errors_and_shows_capacity():
@@ -1292,7 +1292,7 @@ def test_stick_roof_no_ties_toenail_exception_ok_only_with_project_wind():
                        _WIND_115_B, takeoff=take)
     assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'OK'
     cap = _rows(report, 'Roof uplift capacity R802.11')[0]
-    assert cap.severity == 'OK' and 'uplift \u2265 198 lb' in cap.required
+    assert cap.severity == 'OK' and 'uplift >= 198 lb' in cap.required
     assert 'toe-nail' in cap.provided
     # Same roof, wind assumed: WARN on both rows.
     report = CodeReport()
@@ -1313,7 +1313,7 @@ def test_stick_roof_no_ties_over_200_lb_is_error_with_project_wind():
                                          rafter_spacing=24),
                        ky, takeoff=take)
     cap = _rows(report, 'Roof uplift capacity R802.11')[0]
-    assert cap.severity == 'ERROR' and 'uplift \u2265 334 lb' in cap.required
+    assert cap.severity == 'ERROR' and 'uplift >= 334 lb' in cap.required
     assert cap.provided == 'no connectors in takeoff'
     assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'ERROR'
 
@@ -1341,7 +1341,7 @@ def test_test_house_truss_capacity_row_both_sources():
             cap = _rows(report, 'Roof uplift capacity R802.11')[0]
             assert count.severity == 'OK' and 'for 34 trusses' in count.provided
             assert cap.severity == sev, (src, cap)
-            assert 'uplift \u2265 198 lb per connection' in cap.required
+            assert 'uplift >= 198 lb per connection' in cap.required
             assert cap.provided.startswith('H2.5A 260 lb')
             assert '24 ft roof needs 178 lb' in cap.check
 
