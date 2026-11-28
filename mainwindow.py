@@ -1703,9 +1703,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(_sep())
 
         self._cmb_elev_story = QComboBox()
-        self._cmb_elev_story.addItems(['1st floor', '2nd floor'])
-        self._cmb_elev_story.setFixedWidth(100)
-        self._cmb_elev_story.setToolTip('Floor this room, wall, or roof sits on.')
+        from items import STORY_LABELS as _STORY_LABELS
+        self._cmb_elev_story.addItems(list(_STORY_LABELS))
+        self._cmb_elev_story.setFixedWidth(110)
+        self._cmb_elev_story.setToolTip(
+            'Floor this room, wall, or roof sits on. Basement is below the 1st floor.')
         self._elev_floor = _FeetBox()
         self._elev_floor.setFixedWidth(72)
         self._elev_floor.setToolTip(
@@ -2088,7 +2090,8 @@ class MainWindow(QMainWindow):
         evf.setSpacing(3)
         self._prop_story = QComboBox()
         self._prop_story.setFixedWidth(148)
-        self._prop_story.addItems(['1st floor', '2nd floor'])
+        from items import STORY_LABELS as _STORY_LABELS_PROP
+        self._prop_story.addItems(list(_STORY_LABELS_PROP))
         self._prop_elev = _FeetBox()
         self._prop_elev_lbl = QLabel('Floor:')
         self._prop_elev_h = _FeetBox()
@@ -4349,7 +4352,8 @@ class MainWindow(QMainWindow):
         item_stories = 1
         for d in dicts:
             try:
-                item_stories = max(item_stories, int(d.get('_story', 1) or 1))
+                from items import parse_story as _parse_story
+                item_stories = max(item_stories, _parse_story(d.get('_story', 1), 1))
             except (TypeError, ValueError):
                 pass
         if stories is None:
@@ -6102,8 +6106,9 @@ class MainWindow(QMainWindow):
         if not isinstance(item, (RoomItem, WallItem, RoofItem)):
             self._prop_elev_frame.setVisible(False)
             return
-        story = int(getattr(item, 'story', 1) or 1)
-        self._prop_story.setCurrentIndex(1 if story >= 2 else 0)
+        from items import parse_story, story_to_index
+        story = parse_story(getattr(item, 'story', 1), 1)
+        self._prop_story.setCurrentIndex(story_to_index(story))
         if isinstance(item, RoomItem):
             self._prop_elev_lbl.setText('Floor:')
             self._prop_elev.setValue(float(item.elev_in or 0))
@@ -6133,13 +6138,13 @@ class MainWindow(QMainWindow):
     def _prop_commit_elev(self, *_):
         if self._props_updating:
             return
-        from items import RoomItem, RoofItem, WallItem
+        from items import RoomItem, RoofItem, WallItem, parse_story, index_to_story
         items = self._canvas.scene().selectedItems()
         if len(items) != 1 or not isinstance(items[0], (RoomItem, WallItem, RoofItem)):
             return
         item = items[0]
         old = (
-            int(getattr(item, 'story', 1) or 1),
+            parse_story(getattr(item, 'story', 1), 1),
             getattr(item, 'elev_in', None),
             getattr(item, 'height_in', None),
             getattr(item, 'plate_in', None),
@@ -6148,7 +6153,7 @@ class MainWindow(QMainWindow):
             getattr(item, 'ridge_at', None),
             getattr(item, 'overhang_in', None),
         )
-        story = 2 if self._prop_story.currentIndex() == 1 else 1
+        story = index_to_story(self._prop_story.currentIndex())
         elev = self._prop_elev.value()
         height = self._prop_elev_h.value()
         ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
@@ -6170,14 +6175,14 @@ class MainWindow(QMainWindow):
         elif isinstance(item, WallItem):
             new = (
                 story,
-                elev if elev > 0.5 or story > 1 else None,
+                elev if elev > 0.5 or story != 1 else None,
                 height if height > 1.0 else None,
                 None, None, 'y', None, None,
             )
         else:
             new = (
                 story,
-                elev if elev > 0.5 or story > 1 else None,
+                elev if elev > 0.5 or story != 1 else None,
                 None, None, None, 'y', None, None,
             )
         if new == old:
@@ -6738,7 +6743,8 @@ class MainWindow(QMainWindow):
 
     def _on_elev_changed(self, *_):
         c = self._canvas
-        c._elev_story = 2 if self._cmb_elev_story.currentIndex() == 1 else 1
+        from items import index_to_story as _idx_story
+        c._elev_story = _idx_story(self._cmb_elev_story.currentIndex())
         c._elev_floor_in = self._elev_floor.value()
         c._elev_wall_in = self._elev_wall.value()
         c._elev_plate_in = self._elev_plate.value()

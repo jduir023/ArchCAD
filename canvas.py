@@ -19,7 +19,7 @@ from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    DimensionItem, PostItem, JoistFillItem,
                    ShapeItem, LineItem, TextItem, GroupItem,
-                   set_print_mode)
+                   set_print_mode, parse_story)
 from fixtures import FixtureItem
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -386,12 +386,12 @@ class CADCanvas(QGraphicsView):
 
     def _apply_draw_elev(self, item):
         """Stamp the Design-tab elevation onto a room, wall, or roof."""
-        story = int(getattr(self, '_elev_story', 1) or 1)
+        story = parse_story(getattr(self, '_elev_story', 1), 1)
         if hasattr(item, 'story'):
             item.story = story
         floor = float(getattr(self, '_elev_floor_in', 0) or 0)
         if hasattr(item, 'elev_in'):
-            item.elev_in = floor if (floor > 0.5 or story > 1) else None
+            item.elev_in = floor if (floor > 0.5 or story != 1) else None
         kind = getattr(item, 'item_type', '')
         if kind == 'wall':
             ht = float(getattr(self, '_elev_wall_in', 0) or 0)

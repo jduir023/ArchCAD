@@ -223,6 +223,50 @@ class _SelectableMixin:
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
 
 
+
+# ── Story helpers (1st floor=1, 2nd floor=2, Basement=0) ──────────────────────
+# Combo order keeps 1st/2nd as indexes 0 and 1 so existing tests stay valid.
+
+STORY_LABELS = ('1st floor', '2nd floor', 'Basement')
+
+
+def parse_story(value, default=1) -> int:
+    """Read a story number. 0 is basement. Missing or invalid use default."""
+    if value is None or value == '':
+        return int(default)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def story_to_index(story) -> int:
+    return {1: 0, 2: 1, 0: 2}.get(parse_story(story, 1), 0)
+
+
+def index_to_story(idx) -> int:
+    try:
+        return {0: 1, 1: 2, 2: 0}.get(int(idx), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def story_stamp(story):
+    """Label for the Properties heading, or None on the default 1st floor."""
+    s = parse_story(story, 1)
+    if s == 1:
+        return None
+    if s == 0:
+        return 'Story Basement'
+    return f'Story {s}'
+
+
+def write_story(d: dict, story) -> None:
+    s = parse_story(story, 1)
+    if s != 1:
+        d['_story'] = s
+
+
 # ── Room (rectangle) ──────────────────────────────────────────────────────────
 
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
@@ -257,8 +301,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         }
         if self.roof_pitch:
             d['roof_pitch'] = self.roof_pitch
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
         return d
@@ -274,7 +317,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         except (TypeError, ValueError):
             item.roof_pitch = None
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         try:
@@ -292,8 +335,9 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         w = r.width()  / 12
         h = r.height() / 12
         text = f"Room\n  {_ft(w)} × {_ft(h)}"
-        if int(self.story or 1) > 1:
-            text += f"\n  Story {int(self.story)}"
+        stamp = story_stamp(self.story)
+        if stamp:
+            text += f"\n  {stamp}"
         if self.elev_in:
             text += f"\n  Floor {_ft(float(self.elev_in) / 12)}"
         if self.roof_pitch:
@@ -366,8 +410,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             'label': self.label,
             'pitch': int(self.pitch),
         }
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.plate_in:
             d['plate_in'] = float(self.plate_in)
         if self.peak_in:
@@ -386,7 +429,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         item.item_id = d['id']
         item.label   = d.get('label', '')
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         item.ridge = 'x' if d.get('ridge') == 'x' else 'y'
@@ -428,8 +471,9 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         w = r.width()  / 12
         h = r.height() / 12
         lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {int(self.pitch)}/12"]
-        if int(self.story or 1) > 1:
-            lines.append(f"  Story {int(self.story)}")
+        stamp = story_stamp(self.story)
+        if stamp:
+            lines.append(f"  {stamp}")
         if self.plate_in:
             lines.append(f"  Plate {_ft(float(self.plate_in) / 12)}")
         peak = self.peak_inches()
@@ -525,8 +569,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             'y2':        p.y() + ln.y2(),
             'wall_type': self.wall_type,
         }
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
         if self.height_in:
@@ -539,7 +582,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                    wall_type=d.get('wall_type', 'interior'))
         item.item_id = d['id']
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         for attr, key in (('elev_in', 'elev_in'), ('height_in', 'height_in')):
@@ -559,8 +602,9 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                         p.x() + ln.x2(), p.y() + ln.y2()).length()
         label  = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[0]
         text = f"Wall ({label})\n  {_ft(length / 12)} long"
-        if int(self.story or 1) > 1:
-            text += f"\n  Story {int(self.story)}"
+        stamp = story_stamp(self.story)
+        if stamp:
+            text += f"\n  {stamp}"
         if self.elev_in:
             text += f"\n  Base {_ft(float(self.elev_in) / 12)}"
         if self.height_in:
