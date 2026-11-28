@@ -503,6 +503,164 @@ def min_deck_beam(joist_span_ft: float, beam_span_ft: float) -> str:
     return "3-2x12+"
 
 
+# -- IRC 2021 Table R507.5(1): deck beam spans, 40 psf live load (r11) ---------
+# 2021 R507.5 sends wood deck beams to Tables R507.5(1) through R507.5(4).
+# This is the 40 psf live-load table, R507.5(1). Tables R507.5(2)/(3)/(4) are
+# the 50/60/70 psf ground-snow tables and are not stored here.
+#
+# Source: 2021 IRC chapter 5, Table R507.5(1), as published at
+#   https://up.codes/viewer/virginia/irc-2021/chapter/5/floors
+# (read 2026-11-28; every value below was parsed from that text, 36 rows x 7
+# joist-span columns) and cross-read against joistspan.com/deck-beams
+# (2021 IRC Table R507.5(1)): 252 cells, no differences. Nothing was left
+# out of the 40 psf table.
+#
+# Layout: each row is (plies, size) -> max beam span in inches at effective
+# joist spans 6, 8, 10, 12, 14, 16 and 18 ft. Three species groups: Southern
+# pine; Douglas fir-larch / hem-fir / spruce-pine-fir (one shared row, table
+# note g, incising factor included); and Redwood / Western cedars / Ponderosa
+# pine / Red pine (table note h, incising factor not included). No. 2 grade,
+# wet service factor included, dead load 10 psf, L/delta = 360 at the main
+# span. Table note 1: interpolation is permitted, extrapolation is not.
+#
+# DECK_BEAM_SPANS / min_deck_beam above are a separate, legacy table used by
+# the takeoff. They do not match Table R507.5(1) (see tests/test_cp_r11.py)
+# and are left unchanged.
+DECK_BEAM_R507_5_JOIST_FT = (6, 8, 10, 12, 14, 16, 18)
+DECK_BEAM_R507_5_SPANS_IN = {
+    'SP': {
+        (1, '2x6'): (55, 48, 43, 39, 36, 34, 32),  # 4-7 4-0 3-7 3-3 3-0 2-10 2-8
+        (1, '2x8'): (71, 61, 55, 50, 46, 43, 41),  # 5-11 5-1 4-7 4-2 3-10 3-7 3-5
+        (1, '2x10'): (84, 72, 65, 59, 55, 51, 48),  # 7-0 6-0 5-5 4-11 4-7 4-3 4-0
+        (1, '2x12'): (99, 85, 76, 70, 65, 60, 57),  # 8-3 7-1 6-4 5-10 5-5 5-0 4-9
+        (2, '2x6'): (83, 71, 64, 58, 54, 51, 48),  # 6-11 5-11 5-4 4-10 4-6 4-3 4-0
+        (2, '2x8'): (105, 91, 81, 74, 69, 64, 60),  # 8-9 7-7 6-9 6-2 5-9 5-4 5-0
+        (2, '2x10'): (124, 108, 96, 88, 81, 76, 72),  # 10-4 9-0 8-0 7-4 6-9 6-4 6-0
+        (2, '2x12'): (146, 127, 113, 103, 96, 89, 84),  # 12-2 10-7 9-5 8-7 8-0 7-5 7-0
+        (3, '2x6'): (102, 89, 80, 73, 68, 63, 59),  # 8-6 7-5 6-8 6-1 5-8 5-3 4-11
+        (3, '2x8'): (131, 114, 102, 93, 86, 80, 76),  # 10-11 9-6 8-6 7-9 7-2 6-8 6-4
+        (3, '2x10'): (156, 134, 120, 110, 102, 95, 90),  # 13-0 11-2 10-0 9-2 8-6 7-11 7-6
+        (3, '2x12'): (183, 159, 142, 129, 120, 112, 106),  # 15-3 13-3 11-10 10-9 10-0 9-4 8-10
+    },
+    'DF-L/HF/SPF': {
+        (1, '2x6'): (49, 42, 36, 32, 29, 27, 25),  # 4-1 3-6 3-0 2-8 2-5 2-3 2-1
+        (1, '2x8'): (66, 56, 48, 42, 38, 35, 33),  # 5-6 4-8 4-0 3-6 3-2 2-11 2-9
+        (1, '2x10'): (80, 70, 61, 54, 49, 45, 42),  # 6-8 5-10 5-1 4-6 4-1 3-9 3-6
+        (1, '2x12'): (93, 81, 72, 66, 60, 45, 42),  # 7-9 6-9 6-0 5-6 5-0 3-9 3-6
+        (2, '2x6'): (73, 63, 57, 52, 47, 43, 39),  # 6-1 5-3 4-9 4-4 3-11 3-7 3-3
+        (2, '2x8'): (98, 85, 76, 69, 62, 56, 52),  # 8-2 7-1 6-4 5-9 5-2 4-8 4-4
+        (2, '2x10'): (120, 103, 93, 84, 78, 72, 66),  # 10-0 8-7 7-9 7-0 6-6 6-0 5-6
+        (2, '2x12'): (139, 120, 107, 98, 91, 85, 80),  # 11-7 10-0 8-11 8-2 7-7 7-1 6-8
+        (3, '2x6'): (92, 80, 72, 66, 61, 57, 54),  # 7-8 6-8 6-0 5-6 5-1 4-9 4-6
+        (3, '2x8'): (123, 106, 95, 87, 80, 75, 71),  # 10-3 8-10 7-11 7-3 6-8 6-3 5-11
+        (3, '2x10'): (150, 130, 116, 106, 98, 92, 86),  # 12-6 10-10 9-8 8-10 8-2 7-8 7-2
+        (3, '2x12'): (174, 151, 135, 123, 114, 107, 101),  # 14-6 12-7 11-3 10-3 9-6 8-11 8-5
+    },
+    'RW': {
+        (1, '2x6'): (50, 43, 37, 33, 30, 27, 26),  # 4-2 3-7 3-1 2-9 2-6 2-3 2-2
+        (1, '2x8'): (64, 55, 49, 43, 39, 36, 34),  # 5-4 4-7 4-1 3-7 3-3 3-0 2-10
+        (1, '2x10'): (78, 67, 60, 55, 50, 46, 43),  # 6-6 5-7 5-0 4-7 4-2 3-10 3-7
+        (1, '2x12'): (90, 78, 70, 64, 59, 55, 52),  # 7-6 6-6 5-10 5-4 4-11 4-7 4-4
+        (2, '2x6'): (74, 64, 58, 53, 48, 44, 40),  # 6-2 5-4 4-10 4-5 4-0 3-8 3-4
+        (2, '2x8'): (94, 82, 73, 67, 62, 58, 53),  # 7-10 6-10 6-1 5-7 5-2 4-10 4-5
+        (2, '2x10'): (115, 100, 89, 81, 75, 70, 66),  # 9-7 8-4 7-5 6-9 6-3 5-10 5-6
+        (2, '2x12'): (133, 116, 103, 94, 87, 82, 77),  # 11-1 9-8 8-7 7-10 7-3 6-10 6-5
+        (3, '2x6'): (92, 81, 72, 66, 61, 57, 54),  # 7-8 6-9 6-0 5-6 5-1 4-9 4-6
+        (3, '2x8'): (118, 102, 91, 83, 77, 72, 68),  # 9-10 8-6 7-7 6-11 6-5 6-0 5-8
+        (3, '2x10'): (144, 125, 112, 102, 94, 88, 83),  # 12-0 10-5 9-4 8-6 7-10 7-4 6-11
+        (3, '2x12'): (167, 145, 129, 118, 109, 102, 97),  # 13-11 12-1 10-9 9-10 9-1 8-6 8-1
+    },
+}
+
+# Redwood-group aliases are local to this table; normalize_species still
+# returns only SP, DF-L, HF or SPF.
+_DECK_BEAM_RW_ALIASES = {
+    'redwood', 'rw',
+    'western cedar', 'western cedars', 'western red cedar', 'western red cedars',
+    'wrc', 'cedar', 'wr-c', 'wrc cedar',
+    'ponderosa', 'ponderosa pine', 'pp',
+    'red pine', 'rp',
+}
+
+
+def _deck_beam_species_group(species) -> str | None:
+    """Table R507.5 species group, or None when the species is unknown."""
+    sp = normalize_species(species)
+    if sp == 'SP':
+        return 'SP'
+    if sp in ('DF-L', 'HF', 'SPF'):
+        return 'DF-L/HF/SPF'
+    if species is None:
+        return None
+    text = ' '.join(str(species).replace('_', ' ').strip().lower().split())
+    if text in _DECK_BEAM_RW_ALIASES or text.replace(' ', '-') in _DECK_BEAM_RW_ALIASES:
+        return 'RW'
+    return None
+
+
+def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None) -> float | None:
+    """2021 IRC Table R507.5(1): maximum deck beam span in feet, or None.
+
+    40 psf live load, No. 2 grade, wet service. Example, two 2x10s of
+    Southern pine at a 16 ft effective joist span (table value 6-4):
+
+        >>> max_deck_beam_span_ft('2x10', 2, 16, 'SP') == 6 + 4 / 12
+        True
+
+    size            '2x6' ... '2x12' (the lumber). '2-2x10' is also accepted.
+    plies           1, 2 or 3.
+    joist_span_ft   effective deck joist span, 6 to 18 ft. Interpolated
+                    linearly between the tabulated 6/8/10/12/14/16/18 ft
+                    columns (Table R507.5(1) note 1). Outside 6-18, or a
+                    non-number, returns None (no extrapolation).
+    species         SP, DF-L, HF or SPF (same aliases as normalize_species).
+                    DF-L, HF and SPF share one table row. Redwood, Western
+                    red cedar, Ponderosa pine and Red pine read the third
+                    group. None, or anything not recognised, reads the most
+                    conservative value (the shortest span of the three
+                    groups at each column, then interpolated).
+
+    None also means the size or ply count is not in the table.
+    """
+    import math
+    try:
+        plies_i = int(plies)
+        j = float(joist_span_ft)
+        sz = str(size).strip().lower()
+        if '-' in sz:                      # accept '2-2x10' as well
+            left, right = sz.split('-', 1)
+            sz = right
+            if left.isdigit() and int(left) != plies_i:
+                # Conflicting ply count in the size string: not a table row.
+                return None
+        rows = DECK_BEAM_R507_5_SPANS_IN
+        group = _deck_beam_species_group(species)
+        key = (plies_i, sz)
+        xs = DECK_BEAM_R507_5_JOIST_FT
+        if group is None:
+            # Most conservative: shortest span of every group, per column.
+            if not all(key in tab for tab in rows.values()):
+                return None
+            spans = tuple(min(tab[key][i] for tab in rows.values())
+                          for i in range(len(xs)))
+        else:
+            spans = rows[group].get(key)
+    except (TypeError, ValueError):
+        return None
+    if spans is None or not math.isfinite(j):
+        return None
+    if j < xs[0] - 1e-9 or j > xs[-1] + 1e-9:
+        return None
+    for i, x in enumerate(xs):
+        if abs(j - x) <= 1e-9:
+            return spans[i] / 12.0
+        if j < x:
+            lo, hi = xs[i - 1], x
+            s0, s1 = spans[i - 1], spans[i]
+            return (s0 + (s1 - s0) * (j - lo) / (hi - lo)) / 12.0
+    return spans[-1] / 12.0
+
+
 def min_rafter(span_ft: float, spacing_in: float, species='SP') -> str:
     """Smallest IRC R802.4.1(1) rafter size for horizontal span/spacing.
 
