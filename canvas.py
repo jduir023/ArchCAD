@@ -504,6 +504,9 @@ class CADCanvas(QGraphicsView):
         start = max(0.0, min(start, max(0.0, length - width)))
         hx = x1 + ux * start
         hy = y1 + uy * start
+        hosted = isinstance(item, (DoorItem, WindowItem))
+        if hosted:
+            item.detach_from_wall()       # re-seat below; no slide on the old host
         if isinstance(item, (DoorItem, CasedOpeningItem)):
             item.setPos(hx, hy)
             item.setRotation(math.degrees(math.atan2(uy, ux)))
@@ -519,6 +522,43 @@ class CADCanvas(QGraphicsView):
             item.dy = uy * width
             item.prepareGeometryChange()
             item.update()
+        wall = hit[7] if len(hit) > 7 else None
+        if hosted and wall is not None:
+            # Wall-hosted (wall_hosting.py): the opening now follows this wall.
+            item.bind_to_wall(wall, start, False)
+
+    def bind_openings_in_place(self, items=None) -> int:
+        """Host free doors/windows that already sit on a wall, without moving them.
+
+        Openings loaded with a wall_id keep it if that wall exists and still
+        lines up; otherwise they are left free. Returns how many were bound.
+        """
+        from wall_hosting import OpeningHost, aligned_with, bind_in_place, is_flipped
+        sc = self.scene()
+        walls = [w for w in sc.items()
+                 if isinstance(w, WallItem) and w.parentItem() is None
+                 and w is not self._preview]
+        by_id = {w.item_id: w for w in walls}
+        geoms = [w.host_geom() for w in walls]
+        pool = sc.items() if items is None else items
+        bound = 0
+        for op in pool:
+            if not isinstance(op, (DoorItem, WindowItem)) or op.parentItem() is not None:
+                continue
+            if op.wall_id:
+                wall = by_id.get(op.wall_id)
+                geom = wall.host_geom() if wall is not None else None
+                if geom is None or not aligned_with(op._host_angle(), geom):
+                    op.detach_from_wall()
+                else:
+                    op._host_flip = is_flipped(op._host_angle(), geom)
+                continue
+            res = bind_in_place(OpeningHost.from_item_dict(op.to_dict()), geoms)
+            if res:
+                host, flipped = res
+                op.bind_to_wall(by_id[host.wall_id], host.offset_in, flipped)
+                bound += 1
+        return bound
 
     def _snap_pt(self, pt: QPointF) -> QPointF:
         if not self._snap_enabled:
@@ -801,6 +841,8 @@ class CADCanvas(QGraphicsView):
                 if hit:
                     self._place_opening_on_wall(self._preview, hit, width)
                 else:
+                    if isinstance(self._preview, DoorItem):
+                        self._preview.detach_from_wall()
                     dx = pt.x() - self._draw_start.x()
                     dy = pt.y() - self._draw_start.y()
                     if math.hypot(dx, dy) > 1:
@@ -813,6 +855,7 @@ class CADCanvas(QGraphicsView):
                     self._place_opening_on_wall(
                         self._preview, hit, float(self._window_width))
                 else:
+                    self._preview.detach_from_wall()
                     # Keep the preset width; drag only sets direction/angle
                     dx = pt.x() - self._draw_start.x()
                     dy = pt.y() - self._draw_start.y()
@@ -1166,8 +1209,13 @@ class CADCanvas(QGraphicsView):
             if isinstance(item, (DoorItem, FixtureItem, CasedOpeningItem)):
                 old = item.rotation()
                 new = (old + delta) % 360.0
+                host = item.host_state() if isinstance(item, DoorItem) else None
                 def _a(it=item, a=new):  it.setRotation(a)
-                def _r(it=item, a=old):  it.setRotation(a)
+                def _r(it=item, a=old, hs=host):
+                    if hs is not None:
+                        it.restore_host_state(hs)
+                    else:
+                        it.setRotation(a)
                 _a()
                 self._undo_stack.push(_PropCmd('Rotate', _a, _r))
             else:  # WindowItem
@@ -1178,10 +1226,14 @@ class CADCanvas(QGraphicsView):
                 rad = _math.atan2(old_dy, old_dx) + _math.radians(delta)
                 new_dx = L * _math.cos(rad)
                 new_dy = L * _math.sin(rad)
+                host = item.host_state()
                 def _a(it=item, dx=new_dx, dy=new_dy):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.update()
-                def _r(it=item, dx=old_dx, dy=old_dy):
-                    it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.update()
+                    if it.wall_id:
+                        it.refresh_host_from_pose()
+                        it.apply_host_pose()
+                def _r(it=item, hs=host):
+                    it.restore_host_state(hs)
                 _a()
                 self._undo_stack.push(_PropCmd('Rotate', _a, _r))
         self._undo_stack.endMacro()
@@ -1220,6 +1272,9 @@ class CADCanvas(QGraphicsView):
             FixtureItem.item_type:   FixtureItem,
         }
         new_items = []
+        # A pasted wall gets a fresh id; pasted doors/windows follow it.
+        wall_ids = {d.get('id'): str(uuid.uuid4()) for d in dicts
+                    if d.get('type') == WallItem.item_type and d.get('id')}
         self._undo_stack.beginMacro(f'Paste {len(dicts)} item(s)')
         for d in dicts:
             if d.get('type') == GroupItem.item_type:
@@ -1239,13 +1294,21 @@ class CADCanvas(QGraphicsView):
             cls = loaders.get(d.get('type'))
             if cls:
                 dc = self._offset_dict(d, offset_x, offset_y)
+                if dc.get('wall_id'):
+                    if dc['wall_id'] in wall_ids:
+                        dc['wall_id'] = wall_ids[dc['wall_id']]
+                    else:
+                        dc.pop('wall_id', None)
+                        dc.pop('offset_in', None)
                 item = cls.from_dict(dc)
-                item.item_id    = str(uuid.uuid4())   # fresh id
+                item.item_id    = wall_ids.get(d.get('id')) if cls is WallItem else None
+                item.item_id    = item.item_id or str(uuid.uuid4())   # fresh id
                 item._layer_idx = dc.get('layer_idx', 0)
                 self.scene().addItem(item)
                 self._undo_stack.push(_AddCmd(self.scene(), item))
                 new_items.append(item)
         self._undo_stack.endMacro()
+        self.bind_openings_in_place(new_items)
         # Select only pasted items
         for i in self.scene().items():
             i.setSelected(False)
@@ -1428,7 +1491,8 @@ class CADCanvas(QGraphicsView):
                 d['layer_idx'] = getattr(item, '_layer_idx', 0)
                 items_data.append(d)
         project = {
-            'version':      2,
+            'version':      3,
+            'schema':       'denncad-v3-hosted-openings',
             'scale_ratio':  self.scale_ratio,
             'paper_w':      self._paper_phys_w,
             'paper_h':      self._paper_phys_h,
@@ -1510,6 +1574,8 @@ class CADCanvas(QGraphicsView):
                     item = cls.from_dict(d)
                     item._layer_idx = d.get('layer_idx', 0)
                     self.scene().addItem(item)
+        # Wall-hosted openings: keep saved hosts, bind old free ones in place.
+        self.bind_openings_in_place()
         # Apply visibility and lock from restored layers (and the plan-floor filter).
         for item in self.scene().items():
             idx = getattr(item, '_layer_idx', 0)

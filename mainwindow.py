@@ -2508,6 +2508,31 @@ class MainWindow(QMainWindow):
         cf.addWidget(self._prop_cased_thick)
         pvl.addWidget(self._prop_cased_frame)
 
+        # — Wall host: a door or window that follows its wall (port item 1) —
+        self._port_prop_frames = []
+        self._prop_host_frame = QFrame()
+        hfl = QVBoxLayout(self._prop_host_frame)
+        hfl.setContentsMargins(0, 0, 0, 0)
+        hfl.setSpacing(3)
+        hfl.addWidget(_sec('Wall host'))
+        self._prop_host_info = QLabel('')
+        self._prop_host_info.setWordWrap(True)
+        hfl.addWidget(self._prop_host_info)
+        hform = QFormLayout()
+        hform.setSpacing(3)
+        self._prop_host_offset = _FeetBox()
+        self._prop_host_offset.setToolTip(
+            'Distance from the start of the wall to the near edge of the opening. '
+            'Dragging the opening slides it along the wall.')
+        hform.addRow('Offset:', self._prop_host_offset)
+        hfl.addLayout(hform)
+        self._prop_host_detach = QPushButton('Detach from wall')
+        self._prop_host_detach.setToolTip(
+            'Stop following the wall. The opening stays where it is.')
+        hfl.addWidget(self._prop_host_detach)
+        pvl.addWidget(self._prop_host_frame)
+        self._port_prop_frames.append(self._prop_host_frame)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -2667,12 +2692,15 @@ class MainWindow(QMainWindow):
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
         self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
+        self._prop_host_offset.editingFinished.connect(self._prop_commit_host_offset)
+        self._prop_host_detach.clicked.connect(self._prop_host_detach_clicked)
         self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
         self._prop_size_frame.setVisible(False)
         self._prop_cased_frame.setVisible(False)
+        self._hide_port_frames()
         self._prop_pitch_frame.setVisible(False)
         self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
@@ -5137,6 +5165,7 @@ class MainWindow(QMainWindow):
             scene.addItem(it)               # _AddCmd expects it already in scene
             stack.push(_AddCmd(scene, it))
         stack.endMacro()
+        self._canvas.bind_openings_in_place(items)
         self._canvas.zoom_fit()
         self._refresh_sheet_start()
 
@@ -7171,6 +7200,7 @@ class MainWindow(QMainWindow):
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -7196,6 +7226,7 @@ class MainWindow(QMainWindow):
                 # Size
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
                 if isinstance(item, RoomItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
@@ -7254,6 +7285,7 @@ class MainWindow(QMainWindow):
                 else:
                     self._prop_size_frame.setVisible(False)
 
+                self._fill_port_frames(item)
                 self._fill_prop_elev(item)
 
                 # Rotation
@@ -7322,6 +7354,7 @@ class MainWindow(QMainWindow):
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
                 self._prop_cased_frame.setVisible(False)
+                self._hide_port_frames()
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -7337,6 +7370,84 @@ class MainWindow(QMainWindow):
             self._props_updating = False
             if hasattr(self, '_est_mark_selected_rooms'):
                 self._est_mark_selected_rooms(items)
+
+    # ── Premier Plan Studio port: Properties frames ──────────────────────────
+
+    def _hide_port_frames(self):
+        for frame in getattr(self, '_port_prop_frames', []):
+            frame.setVisible(False)
+
+    def _fill_port_frames(self, item):
+        self._hide_port_frames()
+        self._fill_prop_host(item)
+
+    def _fill_prop_host(self, item):
+        from items import DoorItem as _D, WindowItem as _W, _ft as _ft_fn
+        if not isinstance(item, (_D, _W)):
+            return
+        if item.wall_id and item.host_wall() is not None:
+            wall = item.host_wall()
+            x1, y1, x2, y2 = wall.scene_line()
+            import math as _m
+            self._prop_host_info.setText(
+                f'Follows a {_ft_fn(_m.hypot(x2 - x1, y2 - y1) / 12)} wall')
+            self._prop_host_offset.setValue(float(item.offset_in))
+            self._prop_host_offset.setEnabled(True)
+            self._prop_host_detach.setEnabled(True)
+        else:
+            self._prop_host_info.setText(
+                'Not on a wall. Place it on a wall to make it follow the wall.')
+            self._prop_host_offset.setValue(0.0)
+            self._prop_host_offset.setEnabled(False)
+            self._prop_host_detach.setEnabled(False)
+        self._prop_host_frame.setVisible(True)
+
+    def _selected_hosted_opening(self):
+        from items import DoorItem as _D, WindowItem as _W
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], (_D, _W)):
+            return None
+        return items[0] if items[0].wall_id else None
+
+    def _prop_commit_host_offset(self):
+        if self._props_updating:
+            return
+        item = self._selected_hosted_opening()
+        if item is None:
+            return
+        new = float(self._prop_host_offset.value())
+        if abs(new - float(item.offset_in)) < 1e-6:
+            return
+        before = item.host_state()
+
+        def _a(it=item, off=new):
+            it.offset_in = off
+            it.apply_host_pose()
+
+        def _r(it=item, hs=before):
+            it.restore_host_state(hs)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Slide opening', _a, _r))
+        self._props_updating = True
+        self._prop_host_offset.setValue(float(item.offset_in))
+        self._props_updating = False
+
+    def _prop_host_detach_clicked(self):
+        item = self._selected_hosted_opening()
+        if item is None:
+            return
+        before = item.host_state()
+
+        def _a(it=item):
+            it.detach_from_wall()
+
+        def _r(it=item, hs=before):
+            it.restore_host_state(hs)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Detach from wall', _a, _r))
+        self._on_selection_changed([item])
 
     def _prop_commit_xy(self):
         if self._props_updating:
@@ -7697,10 +7808,14 @@ class MainWindow(QMainWindow):
         elif isinstance(item, _DoorItem):
             ow, oh = item.door_width, item.door_height
             if ow != nw or oh != nh:
+                host = item.host_state()
                 def _a(it=item, nw=nw, nh=nh):
                     it.prepareGeometryChange(); it.door_width = nw; it.door_height = nh; it.update()
-                def _r(it=item, ow=ow, oh=oh):
+                    if it.wall_id:
+                        it.refresh_host_from_pose(); it.apply_host_pose()
+                def _r(it=item, ow=ow, oh=oh, hs=host):
                     it.prepareGeometryChange(); it.door_width = ow; it.door_height = oh; it.update()
+                    it.restore_host_state(hs)
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize door', _a, _r))
         elif isinstance(item, _CasedItem):
@@ -7727,10 +7842,14 @@ class MainWindow(QMainWindow):
                 else:
                     ndx, ndy = item.dx / old_len * nw, item.dy / old_len * nw
                 odx, ody = item.dx, item.dy
+                host = item.host_state()
                 def _a(it=item, dx=ndx, dy=ndy, h=nh):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
-                def _r(it=item, dx=odx, dy=ody, h=oh):
+                    if it.wall_id:
+                        it.refresh_host_from_pose(); it.apply_host_pose()
+                def _r(it=item, dx=odx, dy=ody, h=oh, hs=host):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
+                    it.restore_host_state(hs)
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
         elif isinstance(item, _PostItem):

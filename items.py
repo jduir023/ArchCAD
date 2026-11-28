@@ -658,6 +658,53 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
     def thickness_in(self) -> float:
         return float(WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[1])
 
+    # ── hosted doors and windows (wall_hosting.py) ───────────────────────────
+
+    def scene_line(self) -> tuple[float, float, float, float]:
+        ln = self.line()
+        p = self.pos()
+        return (p.x() + ln.x1(), p.y() + ln.y1(), p.x() + ln.x2(), p.y() + ln.y2())
+
+    def host_geom(self):
+        from wall_hosting import WallGeom
+        x1, y1, x2, y2 = self.scene_line()
+        return WallGeom(id=self.item_id, x1=x1, y1=y1, x2=x2, y2=y2,
+                        height_in=float(self.height_in or 96.0),
+                        thickness_in=self.thickness_in(),
+                        story=parse_story(self.story, 1))
+
+    def hosted_openings(self) -> list:
+        sc = self.scene()
+        if sc is None:
+            return []
+        return [it for it in sc.items()
+                if isinstance(it, (DoorItem, WindowItem))
+                and getattr(it, 'wall_id', None) == self.item_id
+                and it.parentItem() is None]
+
+    def hosted_states(self) -> list:
+        return [op.host_state() for op in self.hosted_openings()]
+
+    def sync_hosted_openings(self) -> None:
+        """Move hosted doors and windows with this wall (or detach if too short)."""
+        if self.scene() is None or self.parentItem() is not None:
+            return
+        ops = self.hosted_openings()
+        if not ops:
+            return
+        geom = self.host_geom()
+        for op in ops:
+            op.apply_host_pose(geom)
+
+    def setLine(self, *args):
+        super().setLine(*args)
+        self.sync_hosted_openings()
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self.sync_hosted_openings()
+        return super().itemChange(change, value)
+
     def boundingRect(self) -> QRectF:
         """Expand base rect to include the dimension label drawn above the line."""
         return super().boundingRect().adjusted(-4, -30, 4, 4)
@@ -756,9 +803,141 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         _lbl(painter, _ft(length / 12 if length else ln.length() / 12), mx, my - 6)
 
 
+# ── Wall-hosted openings (port of Premier Plan Studio, wall_hosting.py) ──────
+
+def _scene_wall(scene, wall_id):
+    if scene is None or not wall_id:
+        return None
+    for it in scene.items():
+        if isinstance(it, WallItem) and it.item_id == wall_id:
+            return it
+    return None
+
+
+class _HostedOpeningMixin:
+    """wall_id + offset_in for a door or window that follows its wall.
+
+    offset_in is inches from the wall start to the near end of the opening.
+    _host_flip is True when the item faces against the wall direction (a door
+    turned 180 degrees); it is derived from the pose, not saved.
+    """
+
+    def _host_init(self):
+        self.wall_id = None
+        self.offset_in = 0.0
+        self._host_flip = False
+        self._host_syncing = False
+
+    # subclasses: _host_width(), _host_angle(), _set_host_pose(pose)
+
+    @property
+    def hosted(self) -> bool:
+        return bool(self.wall_id)
+
+    def host_wall(self):
+        return _scene_wall(self.scene(), self.wall_id)
+
+    def _host_obj(self):
+        from wall_hosting import OpeningHost
+        return OpeningHost(id=self.item_id, kind=self.item_type,
+                           width_in=self._host_width(), height_in=80.0,
+                           wall_id=self.wall_id, offset_in=float(self.offset_in))
+
+    def host_to_dict(self, d: dict) -> dict:
+        if self.wall_id:
+            d['wall_id'] = self.wall_id
+            d['offset_in'] = float(self.offset_in)
+        return d
+
+    def host_from_dict(self, d: dict) -> None:
+        wid = d.get('wall_id')
+        self.wall_id = str(wid) if wid else None
+        try:
+            self.offset_in = float(d.get('offset_in', 0) or 0)
+        except (TypeError, ValueError):
+            self.offset_in = 0.0
+
+    def bind_to_wall(self, wall, offset_in: float, flipped: bool = False) -> None:
+        self.wall_id = wall.item_id
+        self.offset_in = float(offset_in)
+        self._host_flip = bool(flipped)
+
+    def detach_from_wall(self) -> None:
+        self.wall_id = None
+        self.offset_in = 0.0
+        self._host_flip = False
+
+    def host_state(self):
+        return (self, self.wall_id, float(self.offset_in), bool(self._host_flip),
+                self._pose_state())
+
+    def restore_host_state(self, state) -> None:
+        _it, wid, off, flip, pose = state
+        self.wall_id, self.offset_in, self._host_flip = wid, off, flip
+        self._host_syncing = True
+        try:
+            self._restore_pose_state(pose)
+        finally:
+            self._host_syncing = False
+
+    def apply_host_pose(self, geom=None) -> None:
+        """Re-seat on the host wall after it moved or changed length."""
+        from wall_hosting import MIN_WALL_LEN_IN, clamp_offset_flush, hosted_pose
+        if not self.wall_id:
+            return
+        if geom is None:
+            wall = self.host_wall()
+            if wall is None:
+                return
+            geom = wall.host_geom()
+        w = self._host_width()
+        if geom.length < MIN_WALL_LEN_IN or geom.length + 1e-6 < w:
+            self.detach_from_wall()       # wall too short: stay at the last pose
+            return
+        self.offset_in = clamp_offset_flush(geom.length, w, self.offset_in)
+        pose = hosted_pose(self._host_obj(), geom, self._host_flip)
+        self._host_syncing = True
+        try:
+            self._set_host_pose(pose)
+        finally:
+            self._host_syncing = False
+
+    def refresh_host_from_pose(self) -> None:
+        """Recompute flip and offset_in from where the item is now."""
+        from wall_hosting import aligned_with, is_flipped, offset_from_origin
+        wall = self.host_wall()
+        if wall is None or self.parentItem() is not None:
+            return
+        geom = wall.host_geom()
+        ang = self._host_angle()
+        if not aligned_with(ang, geom):
+            self.detach_from_wall()
+            return
+        self._host_flip = is_flipped(ang, geom)
+        p = self.pos()
+        self.offset_in = offset_from_origin(geom, p.x(), p.y(),
+                                            self._host_width(), self._host_flip)
+
+    def _host_item_change(self, change, value):
+        """Slide a hosted opening along its wall instead of leaving it."""
+        if (change == QGraphicsItem.GraphicsItemChange.ItemPositionChange
+                and self.wall_id and not self._host_syncing
+                and self.parentItem() is None):
+            wall = self.host_wall()
+            if wall is not None:
+                from wall_hosting import hosted_pose, offset_from_origin
+                geom = wall.host_geom()
+                w = self._host_width()
+                self.offset_in = offset_from_origin(
+                    geom, value.x(), value.y(), w, self._host_flip)
+                pose = hosted_pose(self._host_obj(), geom, self._host_flip)
+                return QPointF(pose['x'], pose['y'])
+        return value
+
+
 # ── Door ─────────────────────────────────────────────────────────────────────
 
-class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
+class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphicsItem):
     item_type     = 'door'
     DEFAULT_WIDTH = 36   # 3 ft
 
@@ -770,6 +949,35 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         self._rot_setup()
         self.door_width  = float(width)
         self.door_height = float(height)   # rough-opening height (in)
+        self._host_init()
+
+    # ── wall hosting ──────────────────────────────────────────────────────────
+
+    def _host_width(self) -> float:
+        return float(self.door_width)
+
+    def _host_angle(self) -> float:
+        return float(self.rotation())
+
+    def _pose_state(self):
+        return (QPointF(self.pos()), float(self.rotation()))
+
+    def _restore_pose_state(self, pose) -> None:
+        self.setPos(pose[0])
+        self.setRotation(pose[1])
+
+    def _set_host_pose(self, pose: dict) -> None:
+        self.setPos(pose['x'], pose['y'])
+        if abs(((self.rotation() - pose['angle_deg']) + 180.0) % 360.0 - 180.0) > 1e-6:
+            self.setRotation(pose['angle_deg'])
+
+    def itemChange(self, change, value):
+        value = self._host_item_change(change, value)
+        if (change == QGraphicsItem.GraphicsItemChange.ItemRotationHasChanged
+                and self.wall_id and not self._host_syncing):
+            self.refresh_host_from_pose()
+            self.apply_host_pose()
+        return super().itemChange(change, value)
 
     # ── rotation handle positions ─────────────────────────────────────────────
 
@@ -826,7 +1034,7 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type':     self.item_type,
             'id':       self.item_id,
             'x':        p.x(), 'y': p.y(),
@@ -834,6 +1042,7 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
             'height':   self.door_height,
             'rotation': self.rotation(),
         }
+        return self.host_to_dict(d)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'DoorItem':
@@ -841,6 +1050,7 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         item.item_id = d['id']
         item.setPos(d['x'], d['y'])
         item.setRotation(d.get('rotation', 0))
+        item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
@@ -1028,7 +1238,7 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
 
 # ── Window ────────────────────────────────────────────────────────────────────
 
-class WindowItem(_SelectableMixin, QGraphicsItem):
+class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'window'
     DEPTH     = 6    # wall thickness (inches)
     _TAB      = 14   # selection-tab leader length off the corner (inches)
@@ -1039,6 +1249,35 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
         self.dx = float(dx)
         self.dy = float(dy)
         self.win_height = float(height)   # rough-opening height (in)
+        self._host_init()
+
+    # ── wall hosting ──────────────────────────────────────────────────────────
+
+    def _host_width(self) -> float:
+        return math.hypot(self.dx, self.dy)
+
+    def _host_angle(self) -> float:
+        return math.degrees(math.atan2(self.dy, self.dx))
+
+    def _pose_state(self):
+        return (QPointF(self.pos()), float(self.dx), float(self.dy))
+
+    def _restore_pose_state(self, pose) -> None:
+        self.prepareGeometryChange()
+        self.dx, self.dy = pose[1], pose[2]
+        self.setPos(pose[0])
+        self.update()
+
+    def _set_host_pose(self, pose: dict) -> None:
+        self.setPos(pose['x'], pose['y'])
+        if abs(self.dx - pose['dx']) > 1e-6 or abs(self.dy - pose['dy']) > 1e-6:
+            self.prepareGeometryChange()
+            self.dx, self.dy = pose['dx'], pose['dy']
+            self.update()
+
+    def itemChange(self, change, value):
+        value = self._host_item_change(change, value)
+        return super().itemChange(change, value)
 
     def _corners(self):
         L = math.hypot(self.dx, self.dy)
@@ -1129,19 +1368,21 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type': self.item_type,
             'id':   self.item_id,
             'x1':   p.x(),           'y1': p.y(),
             'x2':   p.x() + self.dx, 'y2': p.y() + self.dy,
             'height': self.win_height,
         }
+        return self.host_to_dict(d)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'WindowItem':
         item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('height', 36))
         item.item_id = d['id']
         item.setPos(d['x1'], d['y1'])
+        item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
@@ -1689,8 +1930,15 @@ class _LineResizeCmd(QUndoCommand):
         self._item = item
         self._old  = old_ln
         self._new  = new_ln
+        # A wall resize moves its hosted doors/windows; undo puts them back.
+        states = getattr(item, 'hosted_states', None)
+        self._hosted = states() if callable(states) else []
 
-    def undo(self): self._item.setLine(self._old)
+    def undo(self):
+        self._item.setLine(self._old)
+        for state in self._hosted:
+            state[0].restore_host_state(state)
+
     def redo(self): self._item.setLine(self._new)
 
 
