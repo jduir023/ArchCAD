@@ -6,7 +6,8 @@ Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 
 import math
 import uuid
-from PyQt6.QtWidgets import QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem, QGraphicsItemGroup
+from PyQt6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem,
+                             QGraphicsItemGroup, QStyleOptionGraphicsItem)
 from PyQt6.QtCore    import Qt, QRectF, QLineF, QPointF
 from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
                               QPolygonF, QFont, QFontMetricsF, QUndoCommand)
@@ -1963,9 +1964,29 @@ _LBL_BG    = QColor(20, 28, 42, 210)
 _LBL_PEN   = QPen(QColor('#ffffff'), 0)
 
 
+# Hide compact plan labels below this many device pixels per scene inch.
+# Default canvas zoom is 2 px/in; print / PDF / PNG paper mode always keeps labels.
+LBL_MIN_LOD = 1.0
+
+
+def _paint_lod(painter) -> float:
+    """Device pixels per scene unit, from the painter's world transform."""
+    return float(QStyleOptionGraphicsItem.levelOfDetailFromTransform(
+        painter.worldTransform()))
+
+
+def _lbl_visible(painter) -> bool:
+    """True when a plan label should be drawn at the current view scale."""
+    return PRINT_MODE or _paint_lod(painter) >= LBL_MIN_LOD
+
+
 def _lbl(painter, text: str, cx: float, cy: float) -> None:
     """Draw a compact dimension tag centred at (cx, cy) in scene coords.
-    Uses painter.fontMetrics() so sizes are always in the current scene-unit space."""
+    Uses painter.fontMetrics() so sizes are always in the current scene-unit space.
+    Hidden when the view is zoomed out below LBL_MIN_LOD, except in print mode.
+    The opening or room symbol is drawn by the item and stays visible."""
+    if not _lbl_visible(painter):
+        return
     global _LBL_FONT
     if _LBL_FONT is None:
         _LBL_FONT = QFont('Arial')
