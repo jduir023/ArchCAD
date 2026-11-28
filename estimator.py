@@ -1400,6 +1400,11 @@ class EstimatorSettings:
     beam_size:         str    = '3x10'
     # Floor joist spans (IRC R502.3.1(2), No. 2): SP, DF-L, HF or SPF.
     lumber_species:    str    = 'SP'
+    # When True, pick a 1- or 2-ply beam with more posts if the table
+    # allows; 3-ply is used only when no 2-ply fits. Default False
+    # keeps fewest posts first (a 3-ply can win). CQ adds the Settings
+    # checkbox; this is the estimator param only.
+    prefer_2ply_beams: bool   = False
 
     # Decking
     decking_type:      str    = 'deck_board'   # 'deck_board' | 'plywood'
@@ -3853,13 +3858,15 @@ class MaterialEstimator:
         return max(3, math.ceil(float(beam_len_ft) / float(post_sp_ft)) + 1)
 
     def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
-                              snow_psf=0.0):
+                              snow_psf=0.0, prefer_2ply=False):
         """Size a dropped deck beam from IRC 2021 Table R507.5(1).
 
         Returns (spec, post_sp_ft, column, note, is_pe). Looks the joist
         span up at the next table column, not interpolated. Snow over
         40 psf, or a span past the table, is a supplier/PE note.
         Picks the fewest posts (minimum 3), then the smallest member.
+        When prefer_2ply is true, 1- and 2-ply members are tried first
+        (more posts if needed) and 3-ply is used only if no 2-ply fits.
         Beam overhangs, if used, stay ≤ 1/4 of the adjacent post span.
         """
         from code_tables import (max_deck_beam_span_ft,
@@ -3901,12 +3908,15 @@ class MaterialEstimator:
             # that adjacent span (_max_beam_overhang_ft).
             if float(beam_len_ft) / max(n - 1, 1) > post_sp + 1e-9:
                 continue
-            cand = (n, plies, _depth(size), f'{plies}-{size}', post_sp)
+            # Default: fewest posts, then fewest plies, then shallowest.
+            # prefer_2ply: keep 1- and 2-ply ahead of any 3-ply.
+            tier = 1 if (prefer_2ply and plies >= 3) else 0
+            cand = (tier, n, plies, _depth(size), f'{plies}-{size}', post_sp)
             if best is None or cand < best:
                 best = cand
         if best is None:
             return ('', None, col, pe, True)
-        n, plies, _d, spec, post_sp = best
+        _tier, n, plies, _d, spec, post_sp = best
         sp_txt = self._lumber_species_label(species)
         note = (f"Max post spacing {self._ft_in_hyphen(post_sp)} per "
                 f"IRC 2021 Table R507.5(1), {sp_txt} No.2, 40 psf, "
@@ -3917,6 +3927,21 @@ class MaterialEstimator:
     def _lumber_species_label(species) -> str:
         from code_tables import normalize_species
         return normalize_species(species) or 'conservative'
+
+    @staticmethod
+    def _middle_beam_design_span_ft(span_ft, n_beams, cant_ft,
+                                    last_bay_ft=8.0) -> float:
+        """Joist span for a middle dropped beam: the sum of the two
+        adjoining bays. The last bay is the 8 ft back span already used
+        by _deck_cantilever when there is more than one beam."""
+        if int(n_beams) < 2:
+            return max(1.0, float(span_ft) - float(cant_ft))
+        last_bay = float(last_bay_ft)
+        remain = max(0.0, float(span_ft) - float(cant_ft) - last_bay)
+        front_bay = remain / max(1, int(n_beams) - 1)
+        if int(n_beams) >= 3:
+            return max(1.0, max(front_bay + front_bay, front_bay + last_bay))
+        return max(1.0, front_bay + last_bay)
 
     def _add_cantilever(self, report: MaterialReport, sched: LumberSchedule,
                         span_in: float, bay_in: float, spacing: float,
@@ -3950,8 +3975,18 @@ class MaterialEstimator:
         if house_floor:
             # A house floor girder carries the joist bay on each side of it.
             design_span = max(1.0, span_ft / (n_beams + 1))
+        elif n_beams == 1:
+            design_span = max(1.0, (span_in - cant_in) / 12.0)
         else:
-            design_span = max(1.0, (span_in - cant_in) / 12.0) if n_beams == 1 else 8.0
+            # Middle beam: sum of the adjoining joist spans (not a flat 8.0).
+            # That load is outside Table R507.5 (single span of joists).
+            design_span = self._middle_beam_design_span_ft(
+                span_ft, n_beams, cant_in / 12.0, back_ft)
+        both_sides_note = ''
+        if is_deck and n_beams >= 2:
+            both_sides_note = (
+                'beam carries joists from both sides: outside Table '
+                'R507.5, supplier/PE to confirm')
         girder_extra = ''
         extra_posts = 0
         beam_note = ''
@@ -3971,10 +4006,18 @@ class MaterialEstimator:
         else:
             snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
             species = self._lumber_species(settings)
+            prefer_2ply = bool(getattr(settings, 'prefer_2ply_beams', False))
             spec, post_sp, col, beam_note, is_pe = self._deck_beam_from_table(
-                design_span, bay_in / 12.0, species, snow)
+                design_span, bay_in / 12.0, species, snow,
+                prefer_2ply=prefer_2ply)
             if is_pe:
                 spec = spec or 'built-up'
+            pe_warn = beam_note if is_pe else ''
+            if both_sides_note:
+                beam_note = ((beam_note + ' ') if beam_note else '') + both_sides_note
+            for msg in (pe_warn, both_sides_note):
+                if msg and msg not in report.warnings:
+                    report.warnings.append(msg)
         plies, member = self._split_beam(spec)
         counts: dict[int, int] = {}
         for _ in range(plies * n_beams):
@@ -4065,6 +4108,17 @@ class MaterialEstimator:
             report.add(cat_h, 'Hurricane tie at cantilever beam (Simpson H2.5A)',
                        (num_interior + 2) * n_beams, 'each',
                        'One tie where each joist crosses the beam.')
+            self._last_deck_beam_plies = max(
+                getattr(self, '_last_deck_beam_plies', 0),
+                plies if (not is_pe and plies >= 3) else 0)
+            if not is_pe and plies >= 3:
+                n_caps = n_posts * n_beams
+                report.add(cat_h, 'Simpson ABU66 post base', n_caps, 'each')
+                report.add(cat_h,
+                           'Simpson post-to-beam cap (3-ply on 6x6)',
+                           n_caps, 'each',
+                           '3-ply beam (4-1/2"): 6x6 post and cap, full '
+                           'bearing for each ply (R507.5.1)')
         return n_beams * n_posts
 
     # First-floor crawl girder posts awaiting footings; reset by run() and
@@ -4466,6 +4520,7 @@ class MaterialEstimator:
         all_block_lengths: list[float] = []
         total_post_count = 0
         grid_pts: set = set()
+        self._last_deck_beam_plies = 0
         crawl_house = (settings.building_type not in ('deck', 'porch')
                        and settings.foundation_type in ('footer_block', 'concrete_wall'))
 
@@ -4528,6 +4583,11 @@ class MaterialEstimator:
         # Post lumber: height + 6 in min below grade (footing)
         post_len_ft = post_ht_ft + 0.5   # 6 in below grade
         post_size = settings.post_size   # '4x4' or '6x6'
+        # 3-ply (or more) deck/porch beam: 6x6 so each ply has full
+        # bearing (IRC R507.5.1). House girders keep settings.post_size.
+        if (settings.building_type in ('deck', 'porch')
+                and getattr(self, '_last_deck_beam_plies', 0) >= 3):
+            post_size = '6x6'
 
         waste = settings.waste_pct
 
@@ -4727,19 +4787,27 @@ class MaterialEstimator:
             # Beam on posts: Table R507.5(1) at the next joist-span column.
             snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
             species = self._lumber_species(settings)
+            prefer_2ply = bool(getattr(settings, 'prefer_2ply_beams', False))
             spec, post_sp, col, beam_note, is_pe = self._deck_beam_from_table(
-                span_ft, L_ft, species, snow)
+                span_ft, L_ft, species, snow, prefer_2ply=prefer_2ply)
+            plies = 0
             if is_pe:
                 for stock, cnt in sorted(_run(L_ft).items()):
                     report.add(cat, f'{pre}PT dropped beam × {stock}\'',
                                cnt * beams, 'pcs', beam_note)
                 per_beam = 3
+                if beam_note and beam_note not in report.warnings:
+                    report.warnings.append(beam_note)
             else:
                 plies, member = self._split_beam(spec)
                 for stock, cnt in sorted(_run(L_ft).items()):
                     report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
                                cnt * plies * beams, 'pcs', beam_note)
                 per_beam = self._posts_per_beam(L_ft, post_sp)
+                if plies >= 3:
+                    # 3-ply is 4-1/2" wide: 6x6 post and cap, full bearing
+                    # for each ply (IRC R507.5.1). Independent of height.
+                    post = '6x6'
             n_posts = per_beam * beams
             pstock = sched.round_up(height_ft + 0.5)
             if drawn_posts:
@@ -4762,7 +4830,9 @@ class MaterialEstimator:
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
             # Footings: diameter from the tributary area (IRC R507.3.1).
-            trib = (span_ft / (2 * beams)) * (L_ft / max(1, per_beam - 1))
+            # Each beam carries joists from one side over the full joist
+            # span, so do not divide by the beam count again.
+            trib = (span_ft / 2.0) * (L_ft / max(1, per_beam - 1))
             dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
             dia = max(float(settings.footing_dia_in), 2 * math.ceil(dia / 2))
             depth_ft = settings.footing_depth_in / 12.0
@@ -4776,7 +4846,13 @@ class MaterialEstimator:
                                small_default=True, category=cat)
             base = 'ABU66' if post == '6x6' else 'ABU44'
             report.add(cat, f'{pre}Simpson {base} post base', n_posts, 'each')
-            report.add(cat, f'{pre}Simpson BCS post-to-beam cap', n_posts, 'each')
+            if plies >= 3:
+                report.add(cat, f'{pre}Simpson post-to-beam cap (3-ply on 6x6)',
+                           n_posts, 'each',
+                           '3-ply beam (4-1/2"): 6x6 post and cap, full '
+                           'bearing for each ply (R507.5.1)')
+            else:
+                report.add(cat, f'{pre}Simpson BCS post-to-beam cap', n_posts, 'each')
             if ledger_axis:
                 report.add(cat, f'{pre}Simpson LUS{joist.split("x")[1]}0 joist hanger'
                            if joist in ('2x6', '2x8') else
@@ -9423,8 +9499,10 @@ class CodeChecker:
                 half_span_ft  = span_ft / 2.0
                 beam_span_ft  = bay_in / 12.0
                 snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
+                prefer_2ply = bool(getattr(settings, 'prefer_2ply_beams', False))
                 spec, post_sp, _col, _note, is_pe = MaterialEstimator()._deck_beam_from_table(
-                    half_span_ft, beam_span_ft, species, snow)
+                    half_span_ft, beam_span_ft, species, snow,
+                    prefer_2ply=prefer_2ply)
                 # Past the table (or snow over 40): same sentinel auto-draw
                 # already stores, so one beam is drawn and not stacked.
                 if (is_pe or not spec or post_sp is None
