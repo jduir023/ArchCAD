@@ -1724,6 +1724,19 @@ class MainWindow(QMainWindow):
         self._grp_elev = _grp(
             'Elevation', self._cmb_elev_story, self._elev_floor, self._elev_wall)
         lay.addWidget(self._grp_elev)
+        self._cmb_plan_floor = QComboBox()
+        self._cmb_plan_floor.addItem('All floors')
+        from items import index_to_story as _idx_to_story
+        for i, lab in enumerate(_STORY_LABELS):
+            self._cmb_plan_floor.addItem(lab, _idx_to_story(i))
+        self._cmb_plan_floor.setFixedWidth(110)
+        self._cmb_plan_floor.setToolTip(
+            'Floors shown on the plan. All floors keeps every storey visible '
+            'and a repeat click cycles a stack; a single floor hides the '
+            'others and is preferred at the click point.')
+        self._cmb_plan_floor.currentIndexChanged.connect(self._on_plan_floor_changed)
+        self._grp_plan_floor = _grp('Show', self._cmb_plan_floor)
+        lay.addWidget(self._grp_plan_floor)
         lay.addWidget(_sep())
 
         # Selection actions
@@ -4351,7 +4364,11 @@ class MainWindow(QMainWindow):
             'Poured Concrete Wall': 'crawl',
         }
         if foundation is None:
-            foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
+            saved = getattr(self._canvas, '_project_foundation', None)
+            if saved in ('slab', 'crawl', 'piers', 'grade', 'basement'):
+                foundation = saved
+            else:
+                foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
         has_upper = any(d.get('_upper_ref') for d in dicts)
         item_stories = 1
         for d in dicts:
@@ -4418,9 +4435,21 @@ class MainWindow(QMainWindow):
                 dlg._deck_depth.setCurrentIndex(zidx)
             dlg._deck.blockSignals(False)
             dlg._deck_depth.blockSignals(False)
+        try:
+            dlg.set_story_items(self._scene_dicts_for_3d())
+        except Exception:
+            pass
         dlg._refresh()
         if reset:
             dlg._view.reset_view()
+
+    def _remember_3d_foundation(self, *_):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        key = dlg._fdn.currentData()
+        if key:
+            self._canvas._project_foundation = key
 
     def _plan_deck_choice(self):
         """(side, depth_in) when a deck is drawn against a building."""
@@ -4471,8 +4500,11 @@ class MainWindow(QMainWindow):
             faces, self, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=open_style, rebuild=rebuild, foundation=foundation,
             stories=story_levels, siding=self._est_viewer_siding(),
-            deck=deck_side, deck_depth_in=deck_depth)
+            deck=deck_side, deck_depth_in=deck_depth,
+            items=item_dicts)
         self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
+        dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
+        self._remember_3d_foundation()
         dlg.show()
 
     # ── Doors & Windows schedule ───────────────────────────────────
@@ -6768,6 +6800,14 @@ class MainWindow(QMainWindow):
         if isinstance(prev, RoofItem):
             prev.pitch = n
             prev.update()
+
+    def _on_plan_floor_changed(self, *_):
+        want = self._cmb_plan_floor.currentData()
+        if want is None or want == '':
+            want = None
+        else:
+            want = int(want)
+        self._canvas.set_plan_floor(want)
 
     def _on_elev_story_changed(self, idx: int):
         if idx == 1 and self._elev_floor.value() < 1.0:

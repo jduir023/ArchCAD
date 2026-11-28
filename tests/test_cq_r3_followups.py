@@ -194,7 +194,8 @@ def test_cq_r3_stacked_basement_room_selectable_and_storey_count():
     from mainwindow import MainWindow
     from items import RoomItem
     from viewer3d import (
-        build_model, FOUNDATIONS, _storey_count, DEFAULT_BASEMENT_H,
+        build_model, FOUNDATIONS, _storey_count, story_count_from_items,
+        DEFAULT_BASEMENT_H,
     )
 
     # Foundation menu includes Basement.
@@ -219,17 +220,18 @@ def test_cq_r3_stacked_basement_room_selectable_and_storey_count():
 
     # Top-first stack, as QGraphicsView.items returns.
     stack = [first, basement]
-    w._canvas._elev_story = 0
+    w._canvas.set_plan_floor(0)
     pick = w._canvas._pick_stacked_item(stack)
     assert pick is basement, pick
 
-    w._canvas._elev_story = 1
+    w._canvas.set_plan_floor(1)
     pick = w._canvas._pick_stacked_item(stack)
     assert pick is first, pick
 
+    w._canvas.set_plan_floor(None)
     first.setSelected(True)
     basement.setSelected(False)
-    # Cycle to the next room in the stack regardless of active floor.
+    # All floors: a repeat click cycles to the next room in the stack.
     pick = w._canvas._pick_stacked_item(stack)
     assert pick is basement, pick
 
@@ -247,11 +249,17 @@ def test_cq_r3_stacked_basement_room_selectable_and_storey_count():
     assert _storey_count(faces_fdn) == 2
 
     # Header counts basement + first floor as 2 storeys, slab-only as 1.
-    faces_both = build_model(first_only + [_room(0, 0, 240, 180, 0)],
-                             include_roof=False, foundation="slab")
-    assert _storey_count(faces_both) == 2
+    # Count comes from plan items (basement only if _story 0 exists).
+    both_items = first_only + [_room(0, 0, 240, 180, 0)]
+    faces_both = build_model(both_items, include_roof=False, foundation="slab")
+    assert story_count_from_items(both_items) == 2
+    assert _storey_count(faces_both, both_items) == 2
     faces_slab = build_model(first_only, include_roof=False, foundation="slab")
-    assert _storey_count(faces_slab) == 1
+    assert story_count_from_items(first_only) == 1
+    assert _storey_count(faces_slab, first_only) == 1
+    # Foundation > Basement without _story 0 items is still 1 storey.
+    assert story_count_from_items(first_only) == 1
+    assert _storey_count(faces_fdn, first_only) == 1
 
     w.close()
     qapp.processEvents()

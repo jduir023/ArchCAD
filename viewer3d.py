@@ -5405,31 +5405,73 @@ def render_model_png(faces, path, w=960, h=680, az=0.85, el=0.58,
     return path
 
 
-def _storey_count(faces) -> int:
-    """Storeys shown in the 3D header, including a real basement.
+_STORY_ITEM_TYPES = {
+    'room', 'wall', 'door', 'window', 'post', 'joist_fill', 'roof',
+    'fixture', 'shape',
+}
 
-    Lift 0 is used for both a drawn/synthetic basement and a grade slab, so
-    a basement is counted only when a non-foundation building face sits
-    clearly below grade. A slab or crawl alone stays '1 storey'.
+
+def story_count_from_items(items) -> int:
+    """Distinct plan stories actually present.
+
+    A missing _story is the 1st floor. Basement counts only when an item
+    carries _story 0. This is not max(story)+1 and ignores 3D roof lifts.
     """
-    skip = ('ground', 'roof', 'gable', 'fascia', 'soffit', 'ridge', 'parapet')
-    max_lift = 1
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ not in _STORY_ITEM_TYPES:
+            kids = d.get('children')
+            if kids:
+                found.update(_stories_in_items(kids))
+            continue
+        found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return max(1, len(found))
+
+
+def _stories_in_items(items):
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ in _STORY_ITEM_TYPES:
+            found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return found
+
+
+def _storey_count(faces=None, items=None) -> int:
+    """Storeys shown in the 3D header.
+
+    Prefer the plan items: count distinct stories, and count a basement
+    only if _story 0 items exist. A two-storey plan (1st + 2nd) is 2, not
+    3, even when roof framing uses a higher lift.
+    """
+    if items is not None:
+        return story_count_from_items(items)
+    # Face fallback (no items): unique wall/floor lifts, never max(lift)+1.
+    count_mats = ('wall', 'wall_ext', 'wall_int', 'siding', 'floor', 'ceiling')
+    lifts = set()
     has_basement = False
     for f in faces or ():
         m = f.get('m')
-        if m in skip:
+        if m not in count_mats:
             continue
-        lift = int(f.get('lift', 1) or 1)
-        if lift > max_lift:
-            max_lift = lift
-        if m == 'foundation':
-            continue
+        lift = int(f.get('lift', 1) or 0)
         zs = [pt[2] for pt in f.get('v') or ()]
         if zs and min(zs) < -12.0:
             has_basement = True
+            continue
+        if lift >= 1:
+            lifts.add(lift)
+    n = len(lifts)
     if has_basement:
-        return max_lift + 1
-    return max_lift
+        n += 1
+    return max(1, n)
 
 
 class Viewer3DWidget(QWidget):
@@ -5446,6 +5488,7 @@ class Viewer3DWidget(QWidget):
         self.setMinimumSize(640, 460)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._faces: list[dict] = []
+        self._story_items: list[dict] = []
         self._colors = dict(COLOR_PRESETS[DEFAULT_PRESET])
         self._siding_id = DEFAULT_SIDING
         self._wall_hex = None
@@ -5481,12 +5524,18 @@ class Viewer3DWidget(QWidget):
         self._btn = None
         self._dragged = False
 
-    def set_model(self, faces, reset=True):
+    def set_model(self, faces, reset=True, items=None):
         self._faces = faces
+        if items is not None:
+            self._story_items = list(items)
         if reset:
             self.reset_view()
         else:
             self.update()
+
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self.update()
 
     def set_colors(self, colors):
         self._colors = dict(colors)
@@ -5701,7 +5750,7 @@ class Viewer3DWidget(QWidget):
                 'section': self._section, 'roof_off': self._roof_off}
 
     def _hud(self):
-        levels = _storey_count(self._faces)
+        levels = _storey_count(self._faces, getattr(self, '_story_items', None) or None)
         mode = 'Interior' if self._mode == 'interior' else 'Exterior'
         if self._cutaway:
             mode += ' · cutaway'
@@ -5917,7 +5966,8 @@ class Viewer3DDialog(QDialog):
     def __init__(self, faces, parent=None, wall_height_in=96.0,
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
-                 deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN):
+                 deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
+                 items=None):
         super().__init__(parent)
         self.setWindowTitle('DennCad 3D')
         self.resize(1180, 820)
@@ -6086,7 +6136,8 @@ class Viewer3DDialog(QDialog):
 
         self._view = Viewer3DWidget(self)
         self._view.menu_requested.connect(self._show_menu)
-        self._view.set_model(faces)
+        self._story_items = list(items or ())
+        self._view.set_model(faces, items=self._story_items)
         self._view.set_preset_name(self._preset.currentText())
         self._view.set_roof_style(self._roof_style)
         self._view.set_foundation_name(self._fdn.currentText())
@@ -6485,6 +6536,10 @@ class Viewer3DDialog(QDialog):
     def _on_walk(self, on):
         self._view.set_walk(on)
 
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self._view.set_story_items(self._story_items)
+
     def _refresh(self):
         if self._rebuild is None:
             return
@@ -6510,7 +6565,7 @@ class Viewer3DDialog(QDialog):
                 except TypeError:
                     faces = self._rebuild(style)
         if faces is not None:
-            self._view.set_model(faces, reset=False)
+            self._view.set_model(faces, reset=False, items=getattr(self, '_story_items', None))
             self._view.set_roof_style(style)
             self._view.set_foundation_name(self._fdn.currentText())
 
