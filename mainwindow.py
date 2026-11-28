@@ -63,6 +63,36 @@ LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
 LUMBER_SPECIES_DEFAULT = 'SP'
 WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
 
+GROUND_SNOW_MIN = 0
+GROUND_SNOW_MAX = 300
+GROUND_SNOW_DEFAULT = 30
+GROUND_SNOW_TIP = (
+    'Ground snow load for your area, from your building department '
+    '(2021 IRC Table R301.2(1)/Figure R301.2(6)). '
+    'Headers over 70 psf are sized as LVL.'
+)
+
+
+def parse_ground_snow(raw, default: int = GROUND_SNOW_DEFAULT):
+    """(psf, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default, (
+            f'Ground snow load {raw!r} is not a number; using {default} psf.')
+    if n < GROUND_SNOW_MIN:
+        return GROUND_SNOW_MIN, (
+            f'Ground snow load {n} psf is below {GROUND_SNOW_MIN}; '
+            f'using {GROUND_SNOW_MIN} psf.')
+    if n > GROUND_SNOW_MAX:
+        return GROUND_SNOW_MAX, (
+            f'Ground snow load {n} psf is above {GROUND_SNOW_MAX}; '
+            f'using {GROUND_SNOW_MAX} psf.')
+    return n, None
+
+
 
 def parse_wind_speed(raw, default: int = WIND_SPEED_DEFAULT):
     """(mph, warning_or_None). Missing/blank uses default with no warning."""
@@ -206,6 +236,16 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
 
 
 _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
+DECK_HEIGHT_MAX_IN = 240.0
+DECK_HEIGHT_RANGE_ERR = (
+    'Porch height "{0}" is over 20 ft; enter feet-inches like 4\'6"'
+)
+
+
+def deck_height_range_err(typed) -> str:
+    """Status text when a typed porch/deck height is over 20 ft."""
+    raw = '' if typed is None else str(typed).strip()
+    return DECK_HEIGHT_RANGE_ERR.format(raw)
 
 
 def parse_deck_height_in(text):
@@ -215,6 +255,7 @@ def parse_deck_height_in(text):
       blank        -> (None, None)  omit the key
       valid        -> (float, None)
       unparsable   -> (None, msg)
+      over 20 ft   -> (None, deck_height_range_err(typed))
     A typed 0 returns (0.0, None).
     """
     import math
@@ -240,6 +281,8 @@ def parse_deck_height_in(text):
     def _ok(inches):
         if inches is None or inches < 0 or not math.isfinite(inches):
             return None, err
+        if inches > DECK_HEIGHT_MAX_IN:
+            return None, deck_height_range_err(raw)
         return float(inches), None
 
     m = re.fullmatch(
@@ -796,31 +839,31 @@ _EST_PRESET_GROUPS = [
     ]),
     ('🏡  Floor Plans - 1 Story (auto-draw)', [
         _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
-                'Tiny Home — Studio 14×24'),
+                'Tiny Home - Studio 14×24'),
         _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
-                'Cabin 1BR/1BA — 16×24'),
+                'Cabin 1BR/1BA - 16×24'),
         _preset('1-bedroom cabin', _P_floorplan('cabin_1br', 20, 28),
-                'Cabin 1BR/1BA — 20×28'),
+                'Cabin 1BR/1BA - 20×28'),
         _preset('2-bedroom, 1-bath house', _P_floorplan('ranch_24x40', 24, 40),
-                'House 2BR/1BA — 24×40'),
+                'House 2BR/1BA - 24×40'),
         _preset('2-bedroom, 2-bath house', _P_floorplan('h_2br2ba', 26, 44),
-                'House 2BR/2BA — 26×44'),
+                'House 2BR/2BA - 26×44'),
         _preset('3-bedroom, 2-bath house', _P_floorplan('ranch_28x48', 28, 48),
-                'House 3BR/2BA — 28×48'),
+                'House 3BR/2BA - 28×48'),
         _preset('Wide 3-bedroom, 2-bath house', _P_floorplan('ranch_32x54', 32, 54),
-                'House 3BR/2BA — 32×54'),
+                'House 3BR/2BA - 32×54'),
         _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
-                'House 4BR/2BA — 36×60'),
+                'House 4BR/2BA - 36×60'),
     ]),
     ('🏢  Floor Plans - 2 Story (auto-draw)', [
         _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
-                'House 3BR/2.5BA — 26×40'),
+                'House 3BR/2.5BA - 26×40'),
         _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
-                'House 3BR/2.5BA — 28×44'),
+                'House 3BR/2.5BA - 28×44'),
         _preset('4-bedroom two-story house', _P_floorplan_2s('ts_32x44', 32, 44),
-                'House 4BR/2.5BA — 32×44'),
+                'House 4BR/2.5BA - 32×44'),
         _preset('Wide 4-bedroom two-story house', _P_floorplan_2s('ts_36x48', 36, 48),
-                'House 4BR/2.5BA — 36×48'),
+                'House 4BR/2.5BA - 36×48'),
     ]),
     ('🚪  Room Templates', [
         _preset('Master suite', _P_room('room_master'), 'Master Suite 16×16'),
@@ -2688,7 +2731,7 @@ class MainWindow(QMainWindow):
 
         self._est_row_focus = _RoomFocusFilter(self)
 
-        def _row(label_txt, widget, ww=280):
+        def _row(label_txt, widget, ww=280, wrap=False):
             row = QWidget()
             row.setObjectName('est_form_row')
             hl = QHBoxLayout(row)
@@ -2697,6 +2740,8 @@ class MainWindow(QMainWindow):
             lb = QLabel(_est_plain(label_txt))
             lb.setObjectName('est_form_lbl')
             lb.setFixedWidth(104)
+            if wrap:
+                lb.setWordWrap(True)
             hl.addWidget(lb)
             widget.setMinimumHeight(26)
             widget.setSizePolicy(QSizePolicy.Policy.Expanding,
@@ -2926,6 +2971,17 @@ class MainWindow(QMainWindow):
             'Framing lumber species and grade used by the code checks.')
         self._est_wind_speed_row = _row('💨  Design wind:', self._est_wind_speed)
         self._est_wind_exposure_row = _row('💨  Wind exposure:', self._est_wind_exposure)
+        self._est_ground_snow = QSpinBox()
+        self._est_ground_snow.setRange(GROUND_SNOW_MIN, GROUND_SNOW_MAX)
+        self._est_ground_snow.setValue(GROUND_SNOW_DEFAULT)
+        self._est_ground_snow.setSingleStep(5)
+        self._est_ground_snow.setSuffix(' psf')
+        self._est_ground_snow.setToolTip(GROUND_SNOW_TIP)
+        self._est_ground_snow_row = _row(
+            'Ground snow load (psf):', self._est_ground_snow, wrap=True)
+        self._est_ground_snow_lbl = self._est_ground_snow_row.findChild(
+            QLabel, 'est_form_lbl')
+        self._est_ground_snow_lbl.setToolTip(GROUND_SNOW_TIP)
         self._est_lumber_species_row = _row('🪵  Lumber species:', self._est_lumber_species)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
@@ -2938,6 +2994,7 @@ class MainWindow(QMainWindow):
         self._est_sec_substructure.add_widget(self._est_truss_source_row)
         self._est_sec_substructure.add_widget(self._est_wind_speed_row)
         self._est_sec_substructure.add_widget(self._est_wind_exposure_row)
+        self._est_sec_substructure.add_widget(self._est_ground_snow_row)
         self._est_sec_substructure.add_widget(self._est_lumber_species_row)
         self._est_sec_substructure.add_widget(self._est_post_sx_row)
         self._est_sec_substructure.add_widget(self._est_post_sy_row)
@@ -4018,6 +4075,7 @@ class MainWindow(QMainWindow):
             pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
             **self._est_optional_settings_kwargs(),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -4452,6 +4510,7 @@ class MainWindow(QMainWindow):
         for w in (self._est_sec_substructure, self._est_fdn_row,
                   self._est_concrete_supply_row, self._est_truss_source_row,
                   self._est_wind_speed_row, self._est_wind_exposure_row,
+                  self._est_ground_snow_row,
                   self._est_lumber_species_row,
                   self._est_post_sx_row, self._est_post_sy_row,
                   self._est_post_ht_row):
@@ -4806,6 +4865,7 @@ class MainWindow(QMainWindow):
             'truss_source':      lambda v: self._est_set_truss_source(v),
             'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
             'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
+            'ground_snow_psf':   lambda v: self._est_set_ground_snow(v),
             'lumber_species':    lambda v: self._est_set_lumber_species(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
@@ -5747,7 +5807,7 @@ class MainWindow(QMainWindow):
             self._est_waste, self._est_crawl_ht, self._est_post_sx,
             self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
             self._est_ftg_depth, self._est_brd_width, self._est_rafter_overhang,
-            self._est_wind_speed,
+            self._est_wind_speed, self._est_ground_snow,
             self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
             self._est_pb_hole_dia, self._est_pb_bags,
@@ -6345,6 +6405,14 @@ class MainWindow(QMainWindow):
         n, _warn = parse_wind_speed(v)
         self._est_wind_speed.setValue(n)
 
+    def _est_ground_snow_value(self) -> int:
+        n, _warn = parse_ground_snow(self._est_ground_snow.value())
+        return n
+
+    def _est_set_ground_snow(self, v):
+        n, _warn = parse_ground_snow(v)
+        self._est_ground_snow.setValue(n)
+
     def _est_set_wind_exposure(self, v):
         letter, _warn = parse_wind_exposure(v)
         self._est_pick_data(self._est_wind_exposure, letter)
@@ -6405,6 +6473,7 @@ class MainWindow(QMainWindow):
             'pb_band_size': self._est_pb_band_size_value(),
             'pb_hole_dia_in': self._est_pb_hole_dia_value(),
             'pb_bags_per_hole': self._est_pb_bags_value(),
+            'ground_snow_psf': float(self._est_ground_snow_value()),
         }
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
@@ -6450,6 +6519,7 @@ class MainWindow(QMainWindow):
             self._est_set_truss_source('bought')
             self._est_set_wind_speed(WIND_SPEED_DEFAULT)
             self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
+            self._est_set_ground_snow(GROUND_SNOW_DEFAULT)
             self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
@@ -6472,6 +6542,7 @@ class MainWindow(QMainWindow):
             est['truss_source'] = self._est_truss_source_value()
             est['wind_speed_mph'] = self._est_wind_speed_value()
             est['wind_exposure'] = self._est_wind_exposure_value()
+            est['ground_snow_psf'] = self._est_ground_snow_value()
             est['lumber_species'] = self._est_lumber_species_value()
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
@@ -6488,6 +6559,7 @@ class MainWindow(QMainWindow):
         warnings: list[str] = []
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
         species = LUMBER_SPECIES_DEFAULT
+        snow = GROUND_SNOW_DEFAULT
         band, hole, bags = '', 0.0, 0.0
         if path:
             try:
@@ -6504,6 +6576,10 @@ class MainWindow(QMainWindow):
                         warnings.append(warn)
                 if 'wind_exposure' in est:
                     expo, warn = parse_wind_exposure(est.get('wind_exposure'))
+                    if warn:
+                        warnings.append(warn)
+                if 'ground_snow_psf' in est:
+                    snow, warn = parse_ground_snow(est.get('ground_snow_psf'))
                     if warn:
                         warnings.append(warn)
                 if 'lumber_species' in est:
@@ -6542,6 +6618,7 @@ class MainWindow(QMainWindow):
             self._est_set_truss_source(source)
             self._est_set_wind_speed(wind_mph)
             self._est_set_wind_exposure(expo)
+            self._est_set_ground_snow(snow)
             self._est_set_lumber_species(species)
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
@@ -6715,7 +6792,7 @@ class MainWindow(QMainWindow):
         pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
         pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
         d_specs, w_specs = self._est_get_openings()
-        return EstimatorSettings(
+        settings = EstimatorSettings(
             post_spacing_x_ft  = self._est_post_sx.value(),
             post_spacing_y_ft  = self._est_post_sy.value(),
             post_height_ft     = self._est_post_ht.value(),
@@ -6799,6 +6876,8 @@ class MainWindow(QMainWindow):
             wall_insul         = self._est_insul_fields()[2],
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
+        return settings
 
     def _act_run_code_check(self):
         self._run_code_check(show_summary=True)
@@ -7331,7 +7410,9 @@ class MainWindow(QMainWindow):
         status = getattr(self, '_status', None)
         if status is not None:
             cur = status.currentMessage() or ''
-            if cur.startswith('Cannot read deck height'):
+            if (cur.startswith('Cannot read deck height')
+                    or cur.startswith('over 20 ft')
+                    or cur.startswith('Porch height "')):
                 status.clearMessage()
 
     def _fill_prop_deck_height(self, item):
@@ -7368,9 +7449,11 @@ class MainWindow(QMainWindow):
         item = items[0]
         new, err = parse_deck_height_in(self._prop_deck_height.text())
         self._set_deck_height_field_error(err)
-        old = getattr(item, 'deck_height_in', None)
         if err:
-            new = None
+            # Leave the stored value alone. Keep the typed text and the
+            # red border so the operator can fix it; do not push undo.
+            return
+        old = getattr(item, 'deck_height_in', None)
         if old == new or (old is None and new is None):
             if not err:
                 self._props_updating = True
@@ -7399,8 +7482,6 @@ class MainWindow(QMainWindow):
         self._canvas._undo_stack.push(_PropCmd('Deck height', _a, _r))
         if hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
-        if err:
-            return
         self._props_updating = True
         try:
             self._fill_prop_deck_height(item)
