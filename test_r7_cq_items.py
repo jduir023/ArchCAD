@@ -293,8 +293,10 @@ def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
     import math
     assert M._METAL_ROOF_SHEET_WASTE_PCT == 10
     ln = _lines(_barn(), 'metal roofing (')[0]
-    assert '(14-sheets' in ln.description          # 14 per slope, exact
-    assert int(ln.qty) == math.ceil(28 * 1.10) == 31
+    # 43 ft eave (40 + 2 x 1.5 ft rake overhang, GC item 25): 15 per slope.
+    assert '(15-sheets @ 210")' in ln.description
+    assert int(ln.qty) == math.ceil(30 * 1.10) == 33
+    assert '43 ft eave' in ln.notes
     assert '10% waste' in ln.notes
     # Rounded up to whole sheets: 2 slopes x 10 = 20 -> 22; 1 slope x 7 -> 8.
     for eave, slopes, want in ((30, 2, 22), (20, 1, 8), (3, 1, 2)):
@@ -303,7 +305,7 @@ def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
         assert rep.lines[0].qty == want, (eave, slopes, rep.lines[0].qty)
     E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
     try:
-        assert int(_q(_barn(), 'metal roofing (')) == 28
+        assert int(_q(_barn(), 'metal roofing (')) == 30
     finally:
         E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
 

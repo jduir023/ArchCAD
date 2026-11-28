@@ -7390,13 +7390,14 @@ class MaterialEstimator:
         if not settings.include_roofing:
             pass
         elif settings.pb_roof_cladding == 'metal':
-            # 3 ft coverage across each eave. Length is eave to peak + 1.5 in.
-            # No waste and no rake overhang added into the sheet count.
+            # 3 ft coverage across each eave, rake overhang included at both
+            # ends (L + 2 x overhang, GC item 25). Length is eave to peak
+            # + 1.5 in. Sheet waste is added in _add_metal_roof.
             for sec in sections:
                 W = sec.get('width_ft', settings.building_width_ft)
                 L = sec.get('length_ft', settings.building_length_ft)
                 slope_in = (W / 2.0 + overhang_ft) * slope_factor * 12.0
-                self._add_metal_roof(report, CAT_CLAD, L, slope_in, 2)
+                self._add_metal_roof(report, CAT_CLAD, L + 2 * overhang_ft, slope_in, 2)
             report.add(CAT_CLAD, 'Metal roofing screws w/ neoprene washer (250-ct box)',
                        int(math.ceil(total_roof_sf / 150)), 'boxes',
                        '~1 screw per sqft at purlins')
