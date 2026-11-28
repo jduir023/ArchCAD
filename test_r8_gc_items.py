@@ -138,3 +138,21 @@ def test_openings_off_a_wall_or_overlapping_warn_and_stay_counted():
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
         'within 18"); still counted.',
         'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); both counted.']
+
+
+# -- item 13: header length from the rough opening ----------------------------
+
+def test_header_length_runs_the_rough_opening_plus_jack_bearing():
+    assert M._RO_SHIM_IN == 1.0
+    # GC: a 72" unit with 2 jacks each end needs 79" of header, not 78".
+    assert M._header_len_in(72) == 79.0
+    assert M._header_len_in(36) == 36 + 1 + 3.0
+    # A 90" window: 91" RO + 2 x 2 x 1.5 = 97" > 8 ft (was 96" on 8 ft).
+    rep = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=150, y2=0)])
+    hdr = _lines(rep, 'header ×', '(window)')[0]
+    assert "× 10' (window)" in hdr.description, hdr
+    assert hdr.notes.endswith('91" RO, 97" header'), hdr.notes
+    # Size and trimmer rows still follow the unit width (table row is an
+    # official / PE call): 72" is still the doubled 2x8 row.
+    six = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=132, y2=0)])
+    assert _lines(six, 'header ×', '(window)')[0].description == "2x8 header × 8' (window)"

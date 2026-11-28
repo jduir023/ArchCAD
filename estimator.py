@@ -4959,6 +4959,17 @@ class MaterialEstimator:
                                 f'({x2:g}, {y2:g}); both counted.')
         return msgs
 
+    # Rough opening allowance over the unit width, 1/2 in shim each side.
+    _RO_SHIM_IN = 1.0
+
+    def _header_len_in(self, unit_in: float) -> float:
+        """Header length for a unit width: the rough opening (unit + 1 in)
+        plus 1-1/2 in of bearing per jack at each end. A 72 in unit with 2
+        jacks a side: 73 + 4 x 1.5 = 79 in (GC item 13). The jack count is
+        the unit-width row, as for the trimmer studs."""
+        jack = _opening_trimmers(unit_in)[1]
+        return unit_in + self._RO_SHIM_IN + jack * 1.5
+
     def _wall_is_bearing(self, w: dict | None, top_floor: int,
                          settings: EstimatorSettings) -> bool:
         """True unless the wall is known not to carry load.
@@ -5111,9 +5122,11 @@ class MaterialEstimator:
                        else f'{n_sill} rough sills per window')
 
         # Headers sized per opening — dimensional to 8 ft, LVL for wider spans.
-        # Rough opening is the unit size plus about 1/2 in each side for
-        # shimming. The header length already includes that 6 in. Header
-        # size still follows the unit width.
+        # Header length runs the rough opening (the unit plus 1/2 in each
+        # side for shimming) plus 1-1/2 in of bearing per jack at each end
+        # (GC item 13). Header size and the king/jack rows still follow the
+        # unit width until the table row is confirmed (GC: official / PE).
+        ro = self._RO_SHIM_IN
         spacers = 0
         for d in doors:
             opening_in, _ = self._opening_wh(d, default_h=80)
@@ -5125,22 +5138,24 @@ class MaterialEstimator:
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             size, plies, note = _header_spec(opening_in)
-            hdr_ft = self._ft(opening_in) + 0.5
-            stock  = sched.round_up(hdr_ft)
+            hdr_in = self._header_len_in(opening_in)
+            stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
                        plies, 'pcs',
-                       f'{int(opening_in)}" opening → {note}')
+                       f'{int(opening_in)}" opening → {note}; '
+                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
             size, plies, note = _header_spec(opening_in)
-            hdr_ft = self._ft(opening_in) + 0.5
-            stock  = sched.round_up(hdr_ft)
+            hdr_in = self._header_len_in(opening_in)
+            stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
                        plies, 'pcs',
-                       f'{int(opening_in)}" opening → {note}')
+                       f'{int(opening_in)}" opening → {note}; '
+                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
         for co in cased:
