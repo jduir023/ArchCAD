@@ -376,6 +376,58 @@ def test_c_one_board_length_picker():
     assert (pick(sched, 11), pick(sched, 16), pick(sched, 27)) == (12, 16, 16)
 
 
+# ── CQ 2:20 AM: no deck board longer than the longest stock length ──────────
+
+_BOARD = __import__('re').compile(r"Deck board \(.*\) \u00d7 (\d+)'")
+
+
+def _board_lens(rep):
+    return [int(m.group(1)) for ln in rep.lines
+            for m in [_BOARD.search(ln.description)] if m]
+
+
+def test_no_deck_board_longer_than_20_ft_in_any_scenario():
+    top = max(E.EstimatorSettings().stock_lengths_ft)
+    bad = []
+    for name, rep in list(F._scenarios()) + [('barn_sample', _barn())]:
+        for n in _board_lens(rep):
+            if n > 20 or n > top:
+                bad.append((name, n))
+    assert not bad, bad
+
+
+def test_long_deck_runs_break_over_joists_and_stagger():
+    for stocks in ([8, 10, 12, 16], [8, 10, 12, 16, 20]):
+        sched = E.LumberSchedule(stocks)
+        a = MaterialEstimator._deck_board_row(sched._stock, 504, 16)
+        ja = [sum(c for _s, c in a[:i + 1]) for i in range(len(a) - 1)]
+        b = MaterialEstimator._deck_board_row(sched._stock, 504, 16, frozenset(ja))
+        jb = [sum(c for _s, c in b[:i + 1]) for i in range(len(b) - 1)]
+        for row, joints in ((a, ja), (b, jb)):
+            assert all(S <= max(stocks) and c <= S * 12 for S, c in row)
+            assert abs(sum(c for _s, c in row) - 504) < 0.1      # covers the run
+            assert all(j % 16 == 0 for j in joints)              # joints on joists
+            assert sum(S * 12 for S, _c in row) - 504 < 48       # under 4 ft off-cut a row
+        assert ja and jb and not set(ja) & set(jb)               # staggered
+    assert 20 in [S for S, _c in a]
+
+
+def test_kyle2_deck_boards_split_with_butt_joint_joists():
+    import json
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kyle2.acad'),
+              encoding='utf-8') as fh:
+        k = json.load(fh)['items']
+    rep = MaterialEstimator().run([dict(i) for i in k],
+                                  EstimatorSettings(foundation_type='concrete_wall'))
+    boards = [(n, ln.qty) for ln in rep.lines
+              for n in _board_lens(type('R', (), {'lines': [ln]})())]
+    assert boards and max(n for n, _q in boards) <= 16, boards
+    need = 12710
+    have = sum(n * q for n, q in boards)
+    assert need <= have <= need * 1.05, have
+    assert _lines(rep, 'butt-joint joist')
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith('test_') and callable(f)]

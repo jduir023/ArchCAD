@@ -3950,6 +3950,73 @@ class MaterialEstimator:
         top = max(sched._stock)
         return sched.round_up(run_ft) if run_ft <= top else top
 
+    @staticmethod
+    def _deck_board_row(stocks_ft, run_in: float, sp_in: float,
+                        banned: frozenset = frozenset()):
+        """One row of deck boards over a run longer than any stock (CQ r7):
+        [(stock_ft, cut_in), ...] whose butt joints all land on a joist
+        (a multiple of the joist spacing from the start) and that wastes the
+        least; then fewest pieces. ``banned`` joints are taken by the row
+        beside it, so the two rows stagger. None if no row fits."""
+        run = round(float(run_in), 1)
+        sp = float(sp_in) if sp_in and sp_in > 0 else 16.0
+        stocks = sorted({int(x) for x in stocks_ft}, reverse=True)
+        memo: dict = {}
+
+        def best(p: float):
+            if p in memo:
+                return memo[p]
+            rem = round(run - p, 1)
+            opts = []
+            for S in stocks:
+                L = S * 12.0
+                if L >= rem - 1e-6:
+                    opts.append(((round(L - rem, 1), 1), ((S, rem),)))
+                    continue
+                k = int(L // sp + 1e-9)
+                for kk in range(k, 0, -1):
+                    c = round(kk * sp, 1)
+                    q = round(p + c, 1)
+                    if q >= run - 1e-6 or q in banned:
+                        continue
+                    sub = best(q)
+                    if sub is None:
+                        continue
+                    (w, n), seq = sub
+                    opts.append(((round(w + L - c, 1), n + 1), ((S, c),) + seq))
+            memo[p] = min(opts) if opts else None
+            return memo[p]
+        got = best(0.0)
+        return list(got[1]) if got else None
+
+    @classmethod
+    def _deck_board_runs(cls, sched: LumberSchedule, run_in: float, sp_in: float,
+                         rows: int) -> dict:
+        """Board pieces for ``rows`` rows over one run. A run a stock length
+        covers is one board per row. A longer run is cut into stock pieces
+        that break over joists, rows alternating two layouts (A, B) so the
+        butt joints stagger (CQ r7). Returns stock counts, the joint
+        positions (inches from the start) and a plain note."""
+        run_ft = run_in / 12.0
+        if run_ft <= max(sched._stock) + 1e-6:
+            b = cls._deck_board_stock(sched, run_ft)
+            return {'counts': {b: rows}, 'joints': [], 'per_row_joints': 0.0, 'note': ''}
+        a = cls._deck_board_row(sched._stock, run_in, sp_in) or []
+        ja = [round(sum(c for _s, c in a[:i + 1]), 1) for i in range(len(a) - 1)]
+        b = cls._deck_board_row(sched._stock, run_in, sp_in, frozenset(ja)) or a
+        jb = [round(sum(c for _s, c in b[:i + 1]), 1) for i in range(len(b) - 1)]
+        na, nb = (rows + 1) // 2, rows // 2
+        counts: dict = {}
+        for row, n in ((a, na), (b, nb)):
+            for S, _c in row:
+                counts[S] = counts.get(S, 0) + n
+        lay = lambda r: '+'.join(f"{S}'" for S, _c in r)
+        note = (f'{rows} rows over a {run_ft:.1f} ft run: rows alternate '
+                f'{lay(a)} / {lay(b)}, butt joints on joists and staggered')
+        per_row = (len(ja) * na + len(jb) * nb) / rows if rows else 0.0
+        return {'counts': counts, 'joints': sorted(set(ja) | set(jb)),
+                'per_row_joints': per_row, 'note': note}
+
     def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
                          room: dict, fills: list[dict], house_rooms: list[dict],
                          settings: EstimatorSettings, framing: bool = True,
@@ -4110,12 +4177,26 @@ class MaterialEstimator:
             run_ft = run_in / 12.0
             bw_ft = (settings.deck_board_width or 5.5) / 12.0
             lf = area * (1 + waste / 100) / bw_ft
-            bstock = self._deck_board_stock(sched, run_ft)
-            nboards = math.ceil(lf / bstock)
-            report.add(cat, f'{pre}Deck board ({settings.deck_board_width:.1f}" wide) × {bstock}\'',
-                       nboards, 'pcs', f'{area:.0f} sqft deck room, {lf:.0f} lf needed '
-                                       f'(+{waste:.0f}% waste)')
-            screws = nboards * n_joists * 2
+            if run_ft <= max(sched._stock):
+                bstock = self._deck_board_stock(sched, run_ft)
+                nboards = math.ceil(lf / bstock)
+                report.add(cat, f'{pre}Deck board ({settings.deck_board_width:.1f}" wide) × {bstock}\'',
+                           nboards, 'pcs', f'{area:.0f} sqft deck room, {lf:.0f} lf needed '
+                                           f'(+{waste:.0f}% waste)')
+                screws = nboards * n_joists * 2
+            else:
+                # Longer than any stock: pieces that break over joists (CQ r7).
+                nrows = math.ceil(lf / run_ft)
+                runs = self._deck_board_runs(sched, run_in, sp, nrows)
+                for bstock, cnt in sorted(runs['counts'].items(), reverse=True):
+                    report.add(cat, f'{pre}Deck board ({settings.deck_board_width:.1f}" wide) × {bstock}\'',
+                               cnt, 'pcs', f'{area:.0f} sqft deck room, {lf:.0f} lf needed '
+                                           f'(+{waste:.0f}% waste); {runs["note"]}')
+                if runs['joints'] and framing:
+                    report.add(cat, f'{pre}PT {joist} butt-joint joist × {sched.round_up(span_ft)}\'',
+                               len(runs['joints']), 'pcs',
+                               'Doubled joist under each row of board butt joints')
+                screws = round(nrows * (n_joists + runs['per_row_joints']) * 2)
             report.add(cat, f'{pre}3" deck screws (exterior)',
                        math.ceil(screws / 50) * 50, 'each',
                        '2 per joist per board, rounded to nearest 50')
@@ -4168,6 +4249,7 @@ class MaterialEstimator:
             linear_ft_needed = area_w / bw_ft
             # Assume one stock board length runs full span; pick dominant span
             dominant_span_ft = 16
+            jf = None
             if joistfills:
                 # The dominant span: the largest fill, never the first drawn
                 # (Wren r7: scene order must not pick the board length).
@@ -4177,18 +4259,44 @@ class MaterialEstimator:
                 sp = jf.get('spacing', 16)
                 dominant_span_ft = sched.round_up(
                     self._ft(jf['w'] if jf.get('direction', 'h') == 'v' else jf['h']))
-            boards = math.ceil(linear_ft_needed / dominant_span_ft)
-            report.add(self.CAT_DECK,
-                       f'{prefix}Deck board ({settings.deck_board_width:.1f}" wide)'
-                       f' × {dominant_span_ft}\'',
-                       boards, 'pcs',
-                       f'{linear_ft_needed:.0f} lf needed (+{waste:.0f}% waste)')
             # Screws: 2 per board per joist crossing (rims + interior)
             total_joists = 0
-            for jf in joistfills:
-                _span, bay, sp = self._joist_span_bay(jf)
+            for fill in joistfills:
+                _span, bay, sp = self._joist_span_bay(fill)
                 total_joists += max(0, math.ceil(bay / sp) - 1) + 2
-            screws = boards * max(total_joists, 1) * 2
+            if dominant_span_ft <= max(sched._stock) or jf is None:
+                dominant_span_ft = self._deck_board_stock(sched, dominant_span_ft)
+                boards = math.ceil(linear_ft_needed / dominant_span_ft)
+                report.add(self.CAT_DECK,
+                           f'{prefix}Deck board ({settings.deck_board_width:.1f}" wide)'
+                           f' × {dominant_span_ft}\'',
+                           boards, 'pcs',
+                           f'{linear_ft_needed:.0f} lf needed (+{waste:.0f}% waste)')
+                screws = boards * max(total_joists, 1) * 2
+            else:
+                # No board longer than the longest stock (CQ r7): the boards
+                # run across the joists (along the bay) in pieces that break
+                # over joists, butt joints staggered row to row.
+                j_span, j_bay, j_sp = self._joist_span_bay(jf)
+                nrows = math.ceil(linear_ft_needed / (j_bay / 12.0))
+                runs = self._deck_board_runs(sched, j_bay, j_sp, nrows)
+                for bstock, cnt in sorted(runs['counts'].items(), reverse=True):
+                    report.add(self.CAT_DECK,
+                               f'{prefix}Deck board ({settings.deck_board_width:.1f}" wide)'
+                               f' × {bstock}\'', cnt, 'pcs',
+                               f'{linear_ft_needed:.0f} lf needed (+{waste:.0f}% waste); '
+                               f'{runs["note"]}')
+                if runs['joints']:
+                    jl = self._ft(j_span)
+                    for stock, cnt in sorted((sched.fill_run(jl) if jl > max(sched._stock)
+                                              else {sched.round_up(jl): 1}).items()):
+                        report.add(self.CAT_DECK,
+                                   f'{prefix}Butt-joint joist × {stock}\'',
+                                   cnt * len(runs['joints']), 'pcs',
+                                   'Doubled joist under each row of board butt joints '
+                                   '(size to match the floor joists)')
+                screws = round(nrows * (max(total_joists, 1)
+                                        + runs['per_row_joints']) * 2)
             report.add(self.CAT_DECK, f'{prefix}3" deck screws (exterior)',
                        math.ceil(screws / 50) * 50, 'each',
                        '2 per joist per board, rounded to nearest 50')

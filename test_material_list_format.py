@@ -281,17 +281,17 @@ PINNED_DIGESTS = {
     'wren_fixture': '8b513b32b2f3c2cf0f8d1b435833ef50542aa5d0fe167120c877547cc630f6b4',  # 234 lines, r7 a-c
     'wren_entered': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
     'wren_entered_story': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
-    'kyle2_concrete_wall': '711cdf667b970a9070bccdf870c7adcf1a1b8f1e5cf436473cbf003eb1e49854',  # 97 lines, r7 a-c
-    'kyle2_footer_block': '9e1ab09d25e768a638b336ef1ba05d0a352b279f8e37c9a996738294607a2189',  # 94 lines, r7 a-c
+    'kyle2_concrete_wall': '7c9311d2eaac76408a3df94617a2dc16bfaf60df58bbf4ef7efcc03acb6fe0e3',  # 101 lines, r7 deck boards
+    'kyle2_footer_block': 'd98d1bbacc898c7809749c22f52fada34bb6e84f65ba4b7683e0fa9f95b9e001',  # 98 lines, r7 deck boards
     'kyle2_slab': 'bb7c18a74585cf43c96858e3bfaeb3022da839f0cffab029088167cd0bc3ac6a',  # 73 lines, r7
     'pole_barn': 'c6caeae22412208504726e91c454265f26a9fdbd28d3fca9b1ba07c22882ad33',  # 25 lines, r7
-    'deck': '8981cad204422afc99510b5b15e73cd70c9d9b7761e5699e551c85bcd13b9342',  # 52 lines, r7
+    'deck': '81c5a6bde941c66bfe9a497f3e57c364c024413e376b9701157ce90202c5d88a',  # 57 lines, r7 deck boards
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': '5ba012ef6955ecd9d962fb56d52c86d8fb41cc4fa08294d9d92a917769e491d1',  # 25 lines, r7
-    'garage': 'a238d2e9b1293d72538a8318ca0fa02b80edba70cf5976d07f3e73a280792e96',  # 66 lines, r7
-    'shed': 'a238d2e9b1293d72538a8318ca0fa02b80edba70cf5976d07f3e73a280792e96',  # 66 lines, r7
+    'garage': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
+    'shed': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
 }
 
 
