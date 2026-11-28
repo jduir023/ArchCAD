@@ -42,26 +42,19 @@ def test_cq_r16_prefer_2ply_default_round_trip_and_passthrough():
         assert w._est_prefer_2ply_beams.text() == "Prefer 2-ply beams (more posts)"
         assert "2-ply" in (w._est_prefer_2ply_beams.toolTip() or "")
 
+        # int-r16: qb-r15 defines EstimatorSettings.prefer_2ply_beams;
+        # the checkbox must reach that field.
+        assert _field_present()
         extra = w._est_optional_settings_kwargs()
-        if _field_present():
-            assert extra.get("prefer_2ply_beams") is False
-        else:
-            assert "prefer_2ply_beams" not in extra
-
+        assert extra.get("prefer_2ply_beams") is False
         settings = w._build_est_settings()
-        if _field_present():
-            assert getattr(settings, "prefer_2ply_beams") is False
-        else:
-            assert not hasattr(settings, "prefer_2ply_beams")
+        assert settings.prefer_2ply_beams is False
 
         w._est_set_prefer_2ply_beams(True)
         qapp.processEvents()
         assert w._est_prefer_2ply_beams_value() is True
         settings = w._build_est_settings()
-        if _field_present():
-            assert getattr(settings, "prefer_2ply_beams") is True
-        else:
-            assert not hasattr(settings, "prefer_2ply_beams")
+        assert settings.prefer_2ply_beams is True
 
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "pref.acad"
