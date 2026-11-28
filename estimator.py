@@ -178,6 +178,51 @@ def _num(q: float, count: bool) -> str:
     return s[:-2] if s.endswith('.0') else s
 
 
+# Cased opening (CQ r5 item 11): an interior wall opening with no door,
+# hosted on a wall like a door. Field names in ONE place; CQ confirms the
+# final names when the item lands in the canvas.
+CASED_OPENING_KEYS = {
+    'type': 'cased_opening',        # item 'type'
+    'width': 'width_in',            # opening width, inches
+    'wall': 'wall_thickness_in',    # wall thickness, inches (jamb width)
+    'height': 'height_in',          # optional; default CASED_OPENING_HEIGHT_IN
+}
+CASED_OPENING_HEIGHT_IN = 80.0
+CASED_OPENING_WIDTH_IN = 36.0
+
+
+def _cased_wh(d: dict) -> tuple[float, float, float]:
+    """(width_in, height_in, wall_thickness_in) of a cased opening dict."""
+    k = CASED_OPENING_KEYS
+    w = float(d.get(k['width']) or CASED_OPENING_WIDTH_IN)
+    h = float(d.get(k['height']) or CASED_OPENING_HEIGHT_IN)
+    t = float(d.get(k['wall']) or 4.5)
+    return w, h, t
+
+
+SUPPLY_REGISTER_RULE = ('1 per room, +1 per full 200 sqft over 200; kitchen +1; '
+                        'every room, bath and kitchen at least 1')
+READY_MIX_MIN_CUYD = 1.0    # auto concrete: job total at/over this comes by truck
+
+_SINGULAR_UNITS = {
+    'sets': 'set', 'tubes': 'tube', 'sections': 'section', 'boxes': 'box',
+    'rolls': 'roll', 'bags': 'bag', 'sheets': 'sheet', 'pairs': 'pair',
+    'bundles': 'bundle', 'squares': 'square', 'buckets': 'bucket',
+    'kits': 'kit', 'cans': 'can', 'pails': 'pail', 'packs': 'pack',
+    'coils': 'coil', 'spools': 'spool', 'lengths': 'length', 'pieces': 'piece',
+    'tubs': 'tub', 'cartons': 'carton', 'gallons': 'gallon', 'lbs': 'lb'}
+_SINGULAR_RX = re.compile(r'^1 (' + '|'.join(_SINGULAR_UNITS) + r')\b')
+
+
+def _qfill(fmt: str, q: float, count: bool, style: str = 'house') -> str:
+    """A display format with its quantity filled in; on a house list a
+    quantity of 1 takes the singular unit ('1 set', not '1 sets')."""
+    out = fmt.replace('{q}', _num(q, count))
+    if style != 'pole_barn':
+        out = _SINGULAR_RX.sub(lambda m: '1 ' + _SINGULAR_UNITS[m.group(1)], out)
+    return out
+
+
 def _ft_str(ft: float) -> str:
     """10.5 → 10'6\"   12 → 12'."""
     inches = int(round(float(ft) * 12))
@@ -379,7 +424,7 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     def finish(display_fmt: str) -> dict:
         if style != 'pole_barn' and 'display' not in ov:
             display_fmt = _house_words(display_fmt, sec)
-        disp = display_fmt.replace('{q}', _num(lq, count))
+        disp = _qfill(display_fmt, lq, count, style)
         key = _slug(sec, sub, display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
                    section_note=SECTION_NOTES.get(sec, '') if style == 'pole_barn' else '',
@@ -390,11 +435,18 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
         if 'display' in ov and '{q}' in str(ov['display']):
-            out['display'] = str(ov['display']).replace('{q}', _num(lq, count))
+            out['display'] = _qfill(str(ov['display']), lq, count, style)
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out
 
+    if style != 'pole_barn' and 'display' not in ov and str(unit).strip().lower() == 'bd ft':
+        # Board feet, unit first: '773 bd ft 2x4 truss top chord'.
+        bsz = re.search(r'\((\d+x\d+)\)', desc)
+        name = re.sub(r'\([^)]*\)', ' ', desc)
+        name = re.sub(r'(?i)—\s*board feet|\blumber\b', ' ', name).replace('-', ' ')
+        name = re.sub(r'\s+', ' ', name).strip(' ,—').lower()
+        ov['display'] = '{q} bd ft ' + (f'{bsz.group(1)} ' if bsz else '') + name
     if 'display' in ov:
         return finish(ov['display'].replace('{q}', '{q}'))
 
@@ -644,6 +696,7 @@ _PAREN_KEEP = (
     (re.compile(r'\((\d)\s*[x×]\s*(\d)(?: ft)? (?:sheet|panel)\)'), r'\1x\2'),
     (re.compile(r'\(Simpson ([A-Z0-9.]+)[^)]*\)'), r'\1'),
     (re.compile(r'\((\d+(?:\.\d+)?\s*gal) (?:bucket|tank)\)'), r'\1'),
+    (re.compile(r'\((\d+(?:\.\d+)?\s*ton\b[^)]*)\)'), r'\1'),
     (re.compile(r'\((\d+(?:\.\d+)?"[^)]*?)\)'), r'\1'),
     (re.compile(r'\((\d+(?:/\d+)?" [A-Z]+)\)'), r'\1'),
     (re.compile(r'\((R-\d+)\)'), r'\1'),
@@ -699,7 +752,9 @@ _HOUSE_RANK = {
               ('bridging', 5), ('adhesive', 8), ('subfloor', 7), ('screw', 9),
               ('rim', 3), ('band', 3), ('joist', 2), ('post', 6),
               ('girder', 0), ('beam', 0)),
-    'Roof': (('hip rafter', 4.3), ('jack rafter', 4.6), ('girder', 2), ('jack', 3),
+    'Roof': (('top-chord', 0.1), ('bottom-chord', 0.2), ('web lumber', 0.3),
+             ('adhesive', 0.5), ('gusset', 0.4),
+             ('hip rafter', 4.3), ('jack rafter', 4.6), ('girder', 2), ('jack', 3),
              ('step-down', 3), ('gable', 1),
              ('end wall', 1), ('truss clip', 12), ('bracing', 10),
              ('brace', 10), ('truss', 0), ('rafter', 4), ('ridge', 5),
@@ -716,18 +771,108 @@ _HOUSE_RANK = {
              ('baluster', 17), ('carriage', 18), ('2-1/2"', 19),
              ('beam', 5), ('tube', 7), ('concrete', 8), ('post', 6),
              ('board', 20), ('screw', 21)),
-    'Foundation': (('garage', 9), ('form', 4), ('snap tie', 5),
+    'Foundation': (('garage', 9), ('release', 6), ('form', 4), ('snap tie', 5),
                    ('release', 6), ('damp', 7), ('drain', 8), ('rebar', 3),
                    ('mesh', 2), ('gravel', 2), ('vapor', 2), ('concrete', 0),
                    ('slab', 0)),
 }
 
 
+_HOUSE_RANK.update({
+    'Footings': (('concrete', 0), ('rebar', 1), ('tube', 2), ('form', 2),
+                 ('gravel', 3)),
+    'Sill': (('anchor', 0), ('mudsill', 1), ('sill plate', 1), ('gasket', 2),
+             ('sill seal', 2), ('termite', 3)),
+    'Sheathing': (('roof sheathing', 2), ('h-clip', 3), ('wall sheathing', 0),
+                  ('sheathing', 1), ('house wrap', 4), ('housewrap', 4),
+                  ('wrap', 4), ('tape', 5), ('cap', 6)),
+    'Roofing': (('drip edge', 0), ('ice', 1), ('underlayment', 2),
+                ('felt', 2), ('starter', 3), ('ridge cap', 5), ('hip', 5),
+                ('shingle', 4), ('metal roof', 4), ('panel', 4), ('ridge vent', 6),
+                ('vent', 6), ('step', 7), ('kick', 8), ('flashing', 9),
+                ('boot', 10), ('nail', 11), ('sealant', 12), ('cement', 12)),
+    'Siding/trim': (('starter', 0), ('j-channel', 2), ('corner', 3),
+                    ('siding', 1), ('soffit', 4), ('trim', 5), ('caulk', 6),
+                    ('paint', 7)),
+    'Gutters & soffit': (('sub-fascia', 0), ('fascia', 1), ('f-channel', 2),
+                         ('soffit', 3), ('hanger', 5), ('end cap', 6),
+                         ('outlet', 6), ('downspout', 7), ('elbow', 8),
+                         ('gutter', 4)),
+    'Doors/windows': (('overhead', 1), ('garage door', 1), ('opener', 2),
+                      ('lockset', 4), ('deadbolt', 4), ('lever', 5),
+                      ('passage', 5), ('privacy', 5), ('knob', 5), ('hinge', 6),
+                      ('stop', 7), ('threshold', 8), ('window lock', 12),
+                      ('window', 10), ('door', 0)),
+    'Fasteners': (('roof sheathing', 6), ('roofing', 7), ('10d', 0),
+                  ('subfloor', 1), ('16d', 2), ('sinker', 2), ('framing', 2),
+                  ('8d', 3), ('sheathing', 3), ('hurricane', 4),
+                  ('truss clip', 4), ('teco', 5), ('connector', 5),
+                  ('joist hanger', 5), ('hanger', 5), ('screw', 8), ('nail', 9)),
+    'Stairs': (('stringer', 0), ('tread', 1), ('riser', 2), ('handrail', 3),
+               ('bracket', 4), ('baluster', 5), ('newel', 6), ('screw', 7),
+               ('adhesive', 8), ('stair', 9)),
+    'Plumbing': (('sewer', 0), ('cleanout', 1), ('drain pipe', 2), ('dwv', 3),
+                 ('vent pipe', 4), ('boot', 5), ('fitting', 6),
+                 ('main shutoff', 7), ('pex', 8), ('crimp', 9),
+                 ('t&p', 12), ('water heater', 11), ('expansion', 13),
+                 ('flex water', 13), ('tub', 20), ('shower', 20),
+                 ('toilet', 21), ('wax', 22), ('closet', 23),
+                 ('lavatory', 24), ('vanity', 24), ('kitchen sink', 25),
+                 ('sink', 25), ('faucet', 26), ('basket', 27),
+                 ('angle stop', 28), ('supply line', 29), ('p-trap', 30),
+                 ('trap', 30), ('putty', 31), ('caulk', 32), ('valve', 10),
+                 ('vent', 4), ('shutoff', 7)),
+    'Electrical': (('smoke', 10), ('alarm', 10), ('wire connector', 13),
+                   ('wire nut', 13), ('circuit', 1), ('panel', 0), ('breaker', 1),
+                   ('nm-b', 2), ('wire', 2), ('cable', 2), ('staple', 3),
+                   ('cover plate', 7), ('box', 4),
+                   ('receptacle', 5), ('outlet', 5), ('gfci', 5), ('switch', 6),
+                   ('dimmer', 6), ('plate', 7),
+                   ('light', 8), ('fixture', 8), ('fan', 9), ('smoke', 10),
+                   ('alarm', 10), ('data', 11), ('camera', 12), ('connector', 13),
+                   ('wire nut', 13)),
+    'HVAC': (('hvac unit', 0), ('furnace', 0), ('disconnect', 1), ('plenum', 2),
+             ('air handler', 2), ('insulation wrap', 5), ('wrap', 5),
+             ('takeoff', 4), ('collar', 4), ('boot', 4), ('flexible duct', 3),
+             ('flex', 3), ('duct', 3), ('supply register', 6), ('register', 6),
+             ('return', 7), ('grille', 7), ('thermostat', 8), ('exhaust', 9),
+             ('range hood', 9)),
+    'Insulation': (('rim', 0), ('foam', 0), ('attic', 4), ('blow', 4),
+                   ('ceiling', 4), ('wall', 1), ('batt', 1), ('vapor', 2),
+                   ('baffle', 3)),
+    'Drywall': (('ceiling', 1), ('screw', 2), ('tape', 3), ('compound', 4),
+                ('mud', 4), ('bead', 5), ('walls', 0)),
+    'Paint': (('exterior primer', 0), ('exterior', 1), ('drywall primer', 2),
+              ('primer', 2), ('ceiling', 4), ('trim', 5), ('wall', 3),
+              ('paint', 3), ('caulk', 6), ('roller', 7), ('tape', 8)),
+    'Flooring': (('underlayment', 0), ('pad', 0), ('transition', 2),
+                 ('threshold', 2), ('flooring', 1), ('tile', 1), ('carpet', 1),
+                 ('grout', 3), ('thinset', 3)),
+    'Interior trim': (('door casing', 0), ('casing', 1), ('jamb', 1),
+                      ('threshold', 2), ('stool', 3), ('apron', 3), ('base shoe', 5),
+                      ('baseboard', 4), ('base', 4), ('nail', 6), ('caulk', 7)),
+    'Cabinets & fixtures': (('base cabinet', 0), ('kitchen base', 0),
+                            ('wall cabinet', 1), ('countertop', 2),
+                            ('vanity', 3), ('range', 5), ('refrigerator', 5),
+                            ('dishwasher', 5), ('washer', 6), ('dryer', 6),
+                            ('towel', 7), ('mirror', 7), ('fireplace', 8),
+                            ('chimney', 8), ('hearth', 8), ('mantel', 8)),
+})
+
+
+def _natural(text: str) -> tuple:
+    """Sort key with numbers in number order: '2-0x6-8' before '16-0x7'.
+    A leading '{q}' quantity is ignored."""
+    t = str(text or '').replace('{q}', '').lower()
+    return tuple((0, float(p), '') if re.fullmatch(r'\d+(?:\.\d+)?', p) else (1, 0.0, p)
+                 for p in re.split(r'(\d+(?:\.\d+)?)', t) if p)
+
+
 def _house_rank(sec: str, ln) -> tuple:
     words = _HOUSE_RANK.get(sec)
-    if not words:
-        return (0, 0, 0.0)
     d = ln.description.lower()
+    if not words:
+        return (1 if d.startswith('second floor') else 0, 50, 0.0)
     upper = 1 if d.startswith('second floor') else 0
     rank = next((r for w, r in words if w in d), 50)
     length = float(ln.length_ft or 0)
@@ -745,7 +890,7 @@ def _one_opening_style(lines) -> None:
         if m:
             l.display_fmt = rx.sub(lambda k: f'{k.group(1)}{k.group(2)}-0x{k.group(3)}-0',
                                    l.display_fmt)
-            l.display = l.display_fmt.replace('{q}', _num(l.list_qty, l.list_count))
+            l.display = _qfill(l.display_fmt, l.list_qty, l.list_count)
 
 
 def render_material_list(report) -> str:
@@ -766,12 +911,12 @@ def render_material_list(report) -> str:
                     out.append(s)
                 out.extend(l.display for l in lines if l.subsection == s)
         elif any(l.subsection for l in lines):
-            # House: a named group (the floor girder) under its own header,
-            # then the rest of the section under the section's own words.
+            # House: same layout as Metal's Walls / Roof. A blank line and a
+            # plain sub-header per group (Girder, then Joists and subfloor);
+            # the girder's size and splices are in the section note above.
             subs = list(dict.fromkeys(l.subsection for l in lines))
-            for i, s in enumerate(subs):
-                if i:
-                    out.append('')
+            for s in subs:
+                out.append('')
                 out.append(s or _HOUSE_REST.get(sec, 'Other'))
                 out.extend(l.display for l in lines if l.subsection == s)
         else:
@@ -832,15 +977,16 @@ class MaterialReport:
                 bucket.append(replace(ln))
             else:
                 same.list_qty = same.list_qty + ln.list_qty
-                same.display = same.display_fmt.replace(
-                    '{q}', _num(same.list_qty, same.list_count))
+                same.display = _qfill(same.display_fmt, same.list_qty,
+                                      same.list_count, style)
         if style != 'pole_barn':
             for sec, bucket in groups.items():
                 if sec == 'Doors/windows':
                     _one_opening_style(bucket)
-                if sec in _HOUSE_RANK:
-                    idx = {id(o): i for i, o in enumerate(bucket)}
-                    bucket.sort(key=lambda o: (_house_rank(sec, o), idx[id(o)]))
+                # Fixed build order, never scene order: rank word, then
+                # length, then the line's own words (natural number order).
+                bucket.sort(key=lambda o: (_house_rank(sec, o), _natural(o.display_fmt),
+                                           o.unit, o.description))
                 if sec == 'Floor':
                     girders = [o.subsection for o in bucket if o.subsection]
                     if girders:
@@ -852,14 +998,18 @@ class MaterialReport:
                                 o.subsection = first
                         g_order = list(dict.fromkeys(o.subsection for o in bucket
                                                      if o.subsection))
-                        idx = {id(o): i for i, o in enumerate(bucket)}
                         bucket.sort(key=lambda o: (
                             g_order.index(o.subsection) if o.subsection else len(g_order),
-                            idx[id(o)]))
+                            _house_rank(sec, o), _natural(o.display_fmt),
+                            o.unit, o.description))
         names = [s for s in order if s in groups]
         names += [s for s in groups if s not in names]
-        return [(s, groups[s][0].section_note if groups[s] else
-                 SECTION_NOTES.get(s, ''), groups[s]) for s in names]
+        if style == 'pole_barn':
+            return [(s, groups[s][0].section_note if groups[s] else
+                     SECTION_NOTES.get(s, ''), groups[s]) for s in names]
+        return [(s, '; '.join(dict.fromkeys(o.section_note for o in groups[s]
+                                            if o.section_note)), groups[s])
+                for s in names]
 
     def render_list(self) -> str:
         return render_material_list(self)
@@ -1112,8 +1262,9 @@ class EstimatorSettings:
     # Concrete / footings
     footing_dia_in:    int    = 12        # inches (tube form)
     footing_depth_in:  int    = 42        # inches
-    # How concrete is bought: 'auto' (ready-mix from 1 cu yd up, bags below;
-    # post footings in bags), 'ready_mix', or 'bags'. One or the other is
+    # How concrete is bought: 'auto' (one rule for every pour: job total
+    # 1 cu yd and up by ready-mix truck, below that 80 lb bags), 'ready_mix',
+    # or 'bags'. One or the other is
     # listed, never both.
     concrete_supply:   str    = 'auto'
     # 'bought' trusses come plated from the truss plant: no chord/web lumber,
@@ -1915,6 +2066,10 @@ class MaterialEstimator:
         windows      = [d for d in scene_items if d.get('type') == 'window']
         rooms        = [d for d in scene_items if d.get('type') == 'room']
         fixtures     = [d for d in scene_items if d.get('type') == 'fixture']
+        # Cased openings are framed and trimmed but are not doors: never in
+        # the door schedule, lockset count or door totals.
+        cased        = [d for d in scene_items
+                        if d.get('type') == CASED_OPENING_KEYS['type']]
 
         # Fixtures are real materials for EVERY structure type — take them off
         # first so a drawn toilet, outlet, furnace, etc. is never dropped.
@@ -2065,10 +2220,12 @@ class MaterialEstimator:
         # floor's walls and openings. Foundation and roof are counted once.
         if model['explicit_upper'] or walls_layered:
             walls_m, doors_m, windows_m = walls, doors, windows
+            cased_m = cased
         else:
             walls_m   = walls   * n_stories
             doors_m   = doors   * n_stories
             windows_m = windows * n_stories
+            cased_m   = cased   * n_stories
         if walls_derived:
             walls_m = walls   # already one set of walls per floor
 
@@ -2124,7 +2281,7 @@ class MaterialEstimator:
             if enclosed and not drawn_only:
                 band_sf = float(self._shell_outline(model, settings)[2])
             self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings,
-                             band_sqft=band_sf)
+                             band_sqft=band_sf, cased=cased_m)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
             post_count = (self._count_posts(floor_jf, posts_placed, settings)
@@ -2158,7 +2315,8 @@ class MaterialEstimator:
         if want_elec:
             self._calc_electrical_stub(report, finish_rooms, walls_m, doors_m, settings)
         if want_dw:
-            self._calc_drywall(report, finish_rooms, walls_m, doors_m, windows_m, settings)
+            self._calc_drywall(report, finish_rooms, walls_m, doors_m, windows_m, settings,
+                               cased=cased_m)
         if want_insul:
             # Wall batts scale per floor; attic/ceiling insulation stays single.
             self._calc_insulation(report, ground_cond or finish_rooms, walls_m, settings)
@@ -2174,7 +2332,8 @@ class MaterialEstimator:
         if want_roofing:
             self._calc_roofing(report, foot_rooms, settings)
         if want_trim:
-            self._calc_interior_trim(report, finish_rooms, doors_m, windows_m, settings)
+            self._calc_interior_trim(report, finish_rooms, doors_m, windows_m, settings,
+                                     cased=cased_m)
         if want_plumb:
             self._calc_plumbing_stub(report, finish_rooms, settings,
                                      fixtures=fixtures)
@@ -2198,12 +2357,23 @@ class MaterialEstimator:
 
     @staticmethod
     def _one_concrete_supply(report: MaterialReport, settings: EstimatorSettings):
-        """Ready-mix OR bags for the whole job, never both: on 'auto', once
-        any pour comes by truck, the small bagged pours (deck footings) ride
-        the same truck."""
+        """Ready-mix OR bags for the whole job, never both. On 'auto' the
+        one rule is the job total (every pour together, one truck): from
+        READY_MIX_MIN_CUYD (1.0 cu yd) up every pour is ready-mix, below it
+        every pour is 80 lb bags. Each pour already follows the same 1.0 cu yd
+        rule on its own, so only bagged pours ever need moving to the truck."""
         mode = str(getattr(settings, 'concrete_supply', 'auto') or 'auto').lower()
-        if mode != 'auto' or not any('ready-mix' in ln.description.lower()
-                                     for ln in report.lines):
+        if mode != 'auto':
+            return
+        total = 0.0
+        for ln in report.lines:
+            d = ln.description.lower()
+            m = re.search(r'\(([\d.]+) cu yd, 0\.60 cu ft per bag\)', ln.notes or '')
+            if ln.unit == 'cu yd' and 'ready-mix' in d:
+                total += float(ln.qty)
+            elif ln.unit == 'bags' and '80 lb' in d and 'concrete' in d and m:
+                total += float(m.group(1))
+        if total < READY_MIX_MIN_CUYD:
             return
         for ln in report.lines:
             d = ln.description
@@ -2215,7 +2385,8 @@ class MaterialEstimator:
                 ln.qty = round(float(m.group(1)), 2)
                 ln.unit = 'cu yd'
                 ln.notes = ln.notes.replace(m.group(0), '').rstrip() + \
-                    '  Same truck as the main pour (one supply per job).'
+                    (f'  Job total {total:.2f} cu yd is over {READY_MIX_MIN_CUYD:g} '
+                     f'cu yd: every pour by ready-mix truck (one supply per job).')
                 ln.refresh_list_fields(report._style_for(ln.category))
 
     def _dedupe_drawn(self, report: MaterialReport, bedrooms: int, levels: int):
@@ -3177,9 +3348,10 @@ class MaterialEstimator:
         run_ft = bay_in / 12.0
         pieces = ' + '.join(f"{st}'" for st, c in sorted(
             sched.fill_run(run_ft).items(), reverse=True) for _ in range(c))
-        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize()
-                + f' ({n_beams} × {plies}-ply {member}, {run_ft:.0f} ft run, '
-                  f'each ply {pieces}, splices over posts)'}
+        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize(),
+                'section_note': f'{prefix}girder: {n_beams} × {plies}-ply {member}, '
+                                f'{run_ft:.0f} ft run, each ply {pieces}, '
+                                f'splices over posts'}
                if house_floor else {})
         for stock_len, count in sorted(counts.items()):
             report.add(cat_l, f'{prefix}{plies}-ply {member} {beam_name} × {stock_len}\'',
@@ -3720,12 +3892,25 @@ class MaterialEstimator:
                            math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4, 'each', '')
 
         if boards:
+            # Boards cover the deck room as drawn, not just the joist fill
+            # (CQ r5): they run along the ledger, across the joists.
+            rW, rH = rx1 - rx0, ry1 - ry0
+            if ledger_axis == 'x':
+                run_in = rW
+            elif ledger_axis == 'y':
+                run_in = rH
+            else:
+                run_in = rW if ledger_in == W else rH
+            area = rW * rH / 144.0
+            run_ft = run_in / 12.0
             bw_ft = (settings.deck_board_width or 5.5) / 12.0
             lf = area * (1 + waste / 100) / bw_ft
-            bstock = sched.round_up(L_ft) if L_ft <= max(sched._stock) else max(sched._stock)
+            bstock = (sched.round_up(run_ft) if run_ft <= max(sched._stock)
+                      else max(sched._stock))
             nboards = math.ceil(lf / bstock)
             report.add(cat, f'{pre}Deck board ({settings.deck_board_width:.1f}" wide) × {bstock}\'',
-                       nboards, 'pcs', f'{lf:.0f} lf needed (+{waste:.0f}% waste)')
+                       nboards, 'pcs', f'{area:.0f} sqft deck room, {lf:.0f} lf needed '
+                                       f'(+{waste:.0f}% waste)')
             screws = nboards * n_joists * 2
             report.add(cat, f'{pre}3" deck screws (exterior)',
                        math.ceil(screws / 50) * 50, 'each',
@@ -4125,7 +4310,8 @@ class MaterialEstimator:
                     doors: list[dict],
                     windows: list[dict],
                     settings: EstimatorSettings,
-                    band_sqft: float = 0.0):
+                    band_sqft: float = 0.0,
+                    cased: list[dict] | tuple = ()):
 
         if not walls:
             return
@@ -4190,6 +4376,15 @@ class MaterialEstimator:
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
             cripples += math.ceil(ow / ss) * 2
+        for co in cased:
+            # Framed like a door: the same king / jack rule, cripples over
+            # the header only (no sill).
+            ow = _cased_wh(co)[0]
+            king, jack = _opening_trimmers(ow)
+            kings += king
+            jacks += jack
+            field = max(0, field - max(0, math.floor(ow / ss) - 1))
+            cripples += math.ceil(ow / ss)
 
         total_studs = field + corner_studs + tee_studs + end_studs + kings + jacks
         adj_studs = int(math.ceil(total_studs * (1 + waste / 100)))
@@ -4234,6 +4429,15 @@ class MaterialEstimator:
                        f'{int(opening_in)}" opening → {note}')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
+        for co in cased:
+            opening_in = _cased_wh(co)[0]
+            size, plies, note = _header_spec(opening_in)
+            stock = sched.round_up(self._ft(opening_in) + 0.5)
+            report.add(self.CAT_WALL, f'{size} header × {stock}\' (cased opening)',
+                       plies, 'pcs',
+                       f'{int(opening_in)}" cased opening (no door) → {note}')
+            if sz == '2x4' and str(size).startswith('2x'):
+                spacers += 1
         if spacers:
             report.add(self.CAT_WALL, '1/2" plywood header spacer',
                        spacers, 'pcs',
@@ -4276,7 +4480,10 @@ class MaterialEstimator:
             return True
         if mode in ('bags', 'bag', 'self_mix', 'self-mix'):
             return False
-        return (not small_default) and cuyd >= 1.0
+        # Auto: one rule for every pour, READY_MIX_MIN_CUYD (1.0 cu yd)
+        # and up by truck, below it 80 lb bags; _one_concrete_supply then
+        # applies the same rule to the job total so it is one or the other.
+        return cuyd >= READY_MIX_MIN_CUYD
 
     def _add_concrete(self, report: MaterialReport, ready_desc: str,
                       cuft: float, settings: EstimatorSettings, note: str,
@@ -4518,9 +4725,15 @@ class MaterialEstimator:
                 report.add(self.CAT_CONC, 'Concrete form panel — rental (sqft)',
                            math.ceil(form_sqft), 'sqft',
                            f'{perim_ft:.0f} lf × {wall_ht_ft:.1f} ft × 2 faces')
-                report.add(self.CAT_CONC, 'Snap tie, 8" wall (1 per 2 sqft of form)',
-                           math.ceil(form_sqft / 2), 'each',
-                           f'{form_sqft:.0f} sqft of form ÷ 2')
+                # One tie through both faces on a 12" x 24" grid: a column
+                # every 24" along the wall, a row every 12" up it (CQ r5).
+                tie_cols = math.ceil(perim_ft / 2.0 - 1e-9)
+                tie_rows = math.ceil(wall_ht_ft / 1.0 - 1e-9)
+                report.add(self.CAT_CONC, 'Snap tie, 8" wall (12" x 24" layout)',
+                           tie_cols * tie_rows, 'each',
+                           f'{tie_cols} columns at 24" o.c. along {perim_ft:.0f} lf × '
+                           f'{tie_rows} rows at 12" up {wall_ht_ft:.1f} ft '
+                           f'({form_sqft / 2:.0f} sqft per face)')
                 report.add(self.CAT_CONC, 'Form release agent (1 gal per 400 sqft)',
                            max(1, math.ceil(form_sqft / 400)), 'gal')
 
@@ -4605,9 +4818,20 @@ class MaterialEstimator:
 
         Same run as the Code Check rafter row (code_checks_irc.rafter_runs):
         the drawn roof's span across its ridge, split at the ridge."""
-        if not roofs or not rooms:
+        best = self._drawn_roof_item(rooms, roofs)
+        if best is None:
             return None
         from code_checks_irc import rafter_runs
+        runs = rafter_runs([best])
+        if not runs:
+            return None
+        _loc, run_ft, basis = runs[0]
+        return run_ft, f'drawn roof, {basis}'
+
+    def _drawn_roof_item(self, rooms: list[dict], roofs: list[dict] | None):
+        """The drawn roof piece that covers most of these rooms, or None."""
+        if not roofs or not rooms:
+            return None
         x0 = min(self._box(r)[0] for r in rooms)
         y0 = min(self._box(r)[1] for r in rooms)
         x1 = max(self._box(r)[2] for r in rooms)
@@ -4618,13 +4842,7 @@ class MaterialEstimator:
             ov = max(0.0, min(x1, bx1) - max(x0, bx0)) * max(0.0, min(y1, by1) - max(y0, by0))
             if ov > best_area:
                 best, best_area = rf, ov
-        if best is None:
-            return None
-        runs = rafter_runs([best])
-        if not runs:
-            return None
-        _loc, run_ft, basis = runs[0]
-        return run_ft, f'drawn roof, {basis}'
+        return best
 
     @staticmethod
     def _stick_roof_is_hip(settings: EstimatorSettings, roofs) -> bool:
@@ -4719,7 +4937,9 @@ class MaterialEstimator:
         # Ridge board only for the hip ridge, L - W, same depth as the hips.
         if ridge_ft > 0:
             ridge_sz = hip_sz.split('x')[-1]
-            for stock, count in sorted(sched.fill_run(ridge_ft).items()):
+            pieces = ({sched.round_up(ridge_ft): 1} if ridge_ft <= max(sched._stock)
+                      else sched.fill_run(ridge_ft))
+            for stock, count in sorted(pieces.items()):
                 report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
                            count, 'pcs', f'{ridge_ft:.1f} lf hip ridge (L {L:.0f} - W {W:.0f})')
             pairs = per_side
@@ -4767,7 +4987,15 @@ class MaterialEstimator:
             if self._stick_roof_is_hip(settings, roofs):
                 # Hip roof: hip rafters, jacks, commons on the ridge
                 # section only, and a ridge board only L - W long.
-                self._calc_hip_rafters(report, sched, span_ft, eave_ft, r_run,
+                # The hip's W x L is the drawn roof piece's own outline when
+                # one is drawn (CQ r5: 27x38, not the 28x40 walls).
+                h_span, h_eave = span_ft, eave_ft
+                rf = self._drawn_roof_item(rooms, roofs)
+                if rf is not None:
+                    bx0, by0, bx1, by1 = self._box(rf)
+                    if bx1 - bx0 > 12 and by1 - by0 > 12:
+                        h_span, h_eave = (bx1 - bx0) / 12.0, (by1 - by0) / 12.0
+                self._calc_hip_rafters(report, sched, h_span, h_eave, r_run,
                                        basis, member, size, settings)
             else:
                 rafter_stock = sched.round_up(slope_len_ft)
@@ -4859,8 +5087,14 @@ class MaterialEstimator:
         geom = (f'{_fi(overall_ft)} overall ht · {heel_in:.1f}" heel · '
                 f'{oh_in}" overhang · TC {_fi(tc_len_ft)} · BC {_fi(bc_len_ft)}')
 
+        site_built = str(getattr(settings, 'truss_source', 'bought')
+                         or 'bought').lower().startswith('site')
+        # Bought trusses are listed as truss units. Site-built trusses are
+        # the chord / web lumber and gussets below, so the units are not
+        # listed as well (CQ r5): the unit lines go to a scratch report.
+        units = MaterialReport() if site_built else report
         if common:
-            report.add(self.CAT_ROOF,
+            units.add(self.CAT_ROOF,
                        f"{int(round(span))}' {label} roof truss ({pitch}/12, {chord} chords)",
                        common, 'each',
                        f'{sp_label} over {bldg_l_ft:.0f} ft — {geom}')
@@ -4868,23 +5102,21 @@ class MaterialEstimator:
         if gable_ends and hip:
             # A hip roof has no gable ends: each end is a hip girder truss
             # that carries a step-down / jack set from the truss plant.
-            report.add(self.CAT_ROOF,
+            units.add(self.CAT_ROOF,
                        f"{int(round(span))}' hip girder roof truss ({pitch}/12, multi-ply)",
                        gable_ends, 'each',
                        'One at each hip end; carries the hip jacks. Ply count per the truss design.')
-            report.add(self.CAT_ROOF,
+            units.add(self.CAT_ROOF,
                        f"Hip jack / step-down set ({int(round(span))}' span, {pitch}/12)",
                        gable_ends, 'set',
                        'One per hip end: step-down hips, end jacks and corner jacks, '
                        'from the truss plant with the girder')
         elif gable_ends:
-            report.add(self.CAT_ROOF,
+            units.add(self.CAT_ROOF,
                        f"{int(round(span))}' gable-end truss ({pitch}/12, {chord} vertical web)",
                        gable_ends, 'each',
                        f'One at each end wall — {oh_in}" rake overhang via lookouts')
 
-        site_built = str(getattr(settings, 'truss_source', 'bought')
-                         or 'bought').lower().startswith('site')
         # ── On-site build: chord + web board-feet ─────────────────────────
         bf_per_ft = (2 * (6 if chord.endswith('x6') else 4)) / 12.0   # bd-ft per lineal ft
         web_pct   = {'king_post': 0.20, 'mono': 0.20, 'queen': 0.35, 'fink': 0.45,
@@ -5043,7 +5275,8 @@ class MaterialEstimator:
                       walls: list[dict],
                       doors: list[dict],
                       windows: list[dict],
-                      settings: EstimatorSettings):
+                      settings: EstimatorSettings,
+                      cased: list[dict] | tuple = ()):
         ht     = settings.ceiling_ht_ft
         waste  = settings.waste_pct
 
@@ -5061,9 +5294,12 @@ class MaterialEstimator:
             wall_area = (ext_lf + 2.0 * int_lf) * ht
         # Subtract openings so this trade does not double-count empty air.
         # A partition opening cuts two faces. An exterior opening cuts one.
-        for opening in list(doors) + list(windows):
-            default_h = 80 if opening.get('type') == 'door' else 36
-            ow, oh = self._opening_wh(opening, default_h=default_h)
+        for opening in list(doors) + list(windows) + list(cased):
+            if opening.get('type') == CASED_OPENING_KEYS['type']:
+                ow, oh, _t = _cased_wh(opening)     # width_in x height_in
+            else:
+                default_h = 80 if opening.get('type') == 'door' else 36
+                ow, oh = self._opening_wh(opening, default_h=default_h)
             hole = self._ft(ow) * self._ft(oh)
             if kinds:
                 near = [w for w in walls if self._opening_is_exterior(opening, [w])]
@@ -5544,12 +5780,14 @@ class MaterialEstimator:
                             rooms: list[dict],
                             doors: list[dict],
                             windows: list[dict],
-                            settings: EstimatorSettings):
+                            settings: EstimatorSettings,
+                            cased: list[dict] | tuple = ()):
         # Baseboard: room perimeter minus door widths
         total_perim_lf = sum(
             2 * (self._ft(r['w']) + self._ft(r['h'])) for r in rooms
         )
         door_openings_lf = sum(d.get('width', 36) / 12 for d in doors)
+        door_openings_lf += sum(_cased_wh(c)[0] / 12 for c in cased)
         base_lf = max(0, total_perim_lf - door_openings_lf)
 
         report.add(self.CAT_TRIM, 'Baseboard (3.5", 16 ft length)',
@@ -5577,8 +5815,30 @@ class MaterialEstimator:
             report.add(self.CAT_TRIM, 'Window stool & apron (8 ft length)',
                        len(windows), 'each')
 
+        # Cased openings: casing both faces (2 legs + head each face) and a
+        # flat jamb lining the wall thickness wide (2 legs + head).
+        cased_lf = 0.0
+        if cased:
+            jamb_lf = 0.0
+            widest = 0.0
+            for c in cased:
+                w, h, t = _cased_wh(c)
+                cased_lf += 2 * (2 * (h + 2.5) + (w + 5.0)) / 12.0
+                jamb_lf += (2 * h + w) / 12.0
+                widest = max(widest, t)
+            report.add(self.CAT_TRIM, 'Cased opening casing (16 ft length)',
+                       math.ceil(cased_lf / 16), 'each',
+                       f'{len(cased)} cased openings, {cased_lf:.0f} lf: both faces, '
+                       f'2 legs + head each (no door)')
+            report.add(self.CAT_TRIM, f'Cased opening flat jamb {widest:g}" wide (16 ft length)',
+                       math.ceil(jamb_lf / 16), 'each',
+                       f'{jamb_lf:.0f} lf: 2 legs + head per opening, '
+                       f'wall thickness {widest:g}"')
+            cased_lf += jamb_lf
+
         # Trim nails / finish nails
         total_trim_lf = base_lf + (len(doors) * 17 if doors else 0) + (len(windows) * 10 if windows else 0)
+        total_trim_lf += cased_lf
         report.add(self.CAT_TRIM, 'Finish nails 2" (1 lb box)',
                    max(1, math.ceil(total_trim_lf / 200)), 'lbs',
                    '~1 lb per 200 lf of trim')
@@ -5687,6 +5947,20 @@ class MaterialEstimator:
 
     # ── Phase 1.21 — HVAC Rough-In ───────────────────────────────────────────
 
+    def _supply_registers(self, rooms: list[dict]) -> int:
+        """SUPPLY_REGISTER_RULE: 1 per room, +1 for each full 200 sqft over
+        the first 200; a kitchen gets 1 more (cooking load); every room,
+        bath and kitchen included, gets at least 1."""
+        n = 0
+        for r in rooms or []:
+            x0, y0, x1, y1 = self._box(r)
+            sf = max(0.0, (x1 - x0) * (y1 - y0) / 144.0)
+            k = max(1, math.ceil(sf / 200.0 - 1e-9))
+            if self._has_word(str(r.get('label', '') or ''), ('kitchen',)):
+                k += 1
+            n += k
+        return max(1, n)
+
     def _calc_hvac_stub(self, report: MaterialReport,
                         rooms: list[dict],
                         settings: EstimatorSettings):
@@ -5707,12 +5981,13 @@ class MaterialEstimator:
         add('Flexible duct 6" (25 ft section)',
             math.ceil(duct_lf / 25), 'each',
             f'~{duct_lf} lf supply + return estimate')
+        supplies = self._supply_registers(rooms)
         add('Supply register 4"×10" (floor/wall)',
-            room_count, 'each', '1 per room')
+            supplies, 'each', SUPPLY_REGISTER_RULE)
         add('Return air grille 14"×14"',
             max(1, math.ceil(room_count / 2)), 'each', '1 per 2 rooms')
         add('Duct takeoff collar 6"',
-            room_count, 'each', '1 per supply run')
+            supplies, 'each', '1 per supply run')
         add(f'HVAC unit ({tons} ton heat pump / split)',
             1, 'each',
             f'{total_sqft:.0f} sqft ÷ 600 sqft/ton = {tons} ton')

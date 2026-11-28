@@ -141,7 +141,8 @@ def test_one_hurricane_line_and_checker_substrings_kept():
 def test_snap_ties_paint_foam_and_furnishings():
     rep = wren()
     # r4 item 1: snap ties print with a unit word, owner style ('28 tubes').
-    assert '768 snap ties 8" wall' in _section(rep, 'Foundation')
+    # r5 item 1: 12" x 24" layout, 92 columns x 5 rows (was 768, 1 per sf).
+    assert '460 snap ties 8" wall' in _section(rep, 'Foundation')
     assert not any('snap' in d for d in _section(rep, 'Fasteners'))
     paint = _section(rep, 'Paint')
     assert any('exterior paint' in d for d in paint)
@@ -183,8 +184,10 @@ def test_trade_quantities():
     assert _q(rep, 'pex supply line 1/2"') == 4  # 13 outlets, was 1 roll
     assert _q(rep, '2" pvc dwv') > 0 and _q(rep, '1-1/2" pvc dwv') > 0
     assert _q(rep, 'abs/pvc drain pipe 3"') == 3
-    # One supply register per room in all (drawn + allowance), was 7.
-    assert _q(rep, 'supply register') == 5
+    # r5 item 8: 1 per room, +1 per full 200 sqft over 200, kitchen +1
+    # (drawn + allowance). Main 1120 sf = 6, Bedroom 1 208 sf = 2,
+    # Bedroom 2, Bedroom 3 and Bath 1 each = 11 (was 5, 1 per room).
+    assert _q(rep, 'supply register') == 11
 
 
 # ── Display ──────────────────────────────────────────────────────────────────
