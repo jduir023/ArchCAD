@@ -484,11 +484,18 @@ def _op(width_in, height_in, qty=1):
 class _GeomSnapCmd(QUndoCommand):
     """Undo one geometry edit. The new state is already applied."""
 
-    def __init__(self, apply_fn, pairs, text='Edit drawing'):
+    def __init__(self, apply_fn, pairs, text='Edit drawing', host=None):
         super().__init__(text)
         self._apply_fn = apply_fn
         self._pairs = pairs
+        self._host = host or []    # (opening, state before, state after)
         self._first = True
+
+    def _restore_hosts(self, which: int):
+        # Walls re-seat their openings while they change length, and clamp
+        # them; put wall_id, offset and pose back exactly as recorded.
+        for row in self._host:
+            row[0].restore_host_state(row[which])
 
     def redo(self):
         if self._first:
@@ -496,10 +503,12 @@ class _GeomSnapCmd(QUndoCommand):
             return
         for item, _before, after in self._pairs:
             self._apply_fn(item, after)
+        self._restore_hosts(2)
 
     def undo(self):
         for item, before, _after in self._pairs:
             self._apply_fn(item, before)
+        self._restore_hosts(1)
 
 
 def _fmt_wh(w_in, h_in) -> str:
@@ -1703,6 +1712,7 @@ class MainWindow(QMainWindow):
         # Wire signals
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas.status_notice.connect(self._on_canvas_notice)
         self._canvas._undo_stack.indexChanged.connect(
             self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
@@ -6292,15 +6302,27 @@ class MainWindow(QMainWindow):
             return
         tol = 2.0
         pairs = []
-        for it in self._est_plan_items():
+        from items import DoorItem as _D, WindowItem as _W
+        plan = self._est_plan_items()
+        # Openings on a wall follow it by their offset (kept as is while it
+        # still fits). Their wall_id/offset/pose are recorded for undo.
+        hosted = [it for it in plan
+                  if isinstance(it, (_D, _W)) and it.wall_id
+                  and it.parentItem() is None and it.host_wall() is not None]
+        hosted_ids = {id(it) for it in hosted}
+        before_hs = {id(it): it.host_state() for it in hosted}
+        for it in plan:
+            if id(it) in hosted_ids:
+                continue
             before = self._geom_snap(it)
             after = self._geom_moved_edge(
                 it, before, box.right(), box.bottom(), dx, dy, tol, it is room)
             self._geom_apply(it, after)
             pairs.append((it, before, after))
-        if pairs:
+        host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
+        if pairs or host:
             self._canvas._undo_stack.push(
-                _GeomSnapCmd(self._geom_apply, pairs, 'Resize room'))
+                _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
 
     def _item_box(self, it) -> QRectF:
         from items import RoomItem, WallItem, LineItem, WindowItem, ShapeItem, JoistFillItem
@@ -7501,6 +7523,11 @@ class MainWindow(QMainWindow):
 
     # ── Premier Plan Studio port: Properties frames ──────────────────────────
 
+    def _on_canvas_notice(self, text: str):
+        status = getattr(self, '_status', None)
+        if status is not None and text:
+            status.showMessage(text, 12000)
+
     def _hide_port_frames(self):
         for frame in getattr(self, '_port_prop_frames', []):
             frame.setVisible(False)
@@ -7709,6 +7736,7 @@ class MainWindow(QMainWindow):
 
         def _a(it=item, off=new):
             it.offset_in = off
+            it._host_pref = None
             it.apply_host_pose()
 
         def _r(it=item, hs=before):

@@ -242,12 +242,33 @@ class _MoveCmd(QUndoCommand):
     def __init__(self, data, parent=None):
         super().__init__(f'Move {len(data)} item(s)', parent)
         self._data = data
+        # Doors/windows moved together with their own wall go rigidly with it.
+        # Their wall_id, offset and flip cannot change in such a move, so keep
+        # them and put them back after every redo/undo, whatever the order.
+        wall_ids = {it.item_id for it, _o, _n in data if isinstance(it, WallItem)}
+        self._rigid = []
+        for it, _o, _n in data:
+            if (isinstance(it, (DoorItem, WindowItem)) and it.wall_id
+                    and it.wall_id in wall_ids and it.parentItem() is None):
+                self._rigid.append((it, it.wall_id, float(it.offset_in),
+                                    bool(it._host_flip), it._host_pref))
+
+    def _run(self, forward: bool):
+        for it, *_r in self._rigid:
+            it._host_rigid = True
+        try:
+            for item, old, new in self._data:
+                item.setPos(new if forward else old)
+        finally:
+            for it, wid, off, flip, pref in self._rigid:
+                it._host_rigid = False
+                it.wall_id, it.offset_in, it._host_flip, it._host_pref = wid, off, flip, pref
 
     def undo(self):
-        for item, old, _ in self._data: item.setPos(old)
+        self._run(False)
 
     def redo(self):
-        for item, _, new in self._data: item.setPos(new)
+        self._run(True)
 
 
 class _GroupCmd(QUndoCommand):
@@ -338,6 +359,7 @@ def _foundation_from_project(data) -> str | None:
 
 
 class CADCanvas(QGraphicsView):
+    status_notice = pyqtSignal(str)   # short message for the status bar
 
     status_message    = pyqtSignal(str)
     selection_changed = pyqtSignal(list)    # list[QGraphicsItem]
@@ -1329,7 +1351,16 @@ class CADCanvas(QGraphicsView):
         """Remove selected items via the undo stack."""
         items = list(self.scene().selectedItems())
         if items:
+            left = 0
+            gone = {id(i) for i in items}
+            for it in items:
+                if isinstance(it, WallItem):
+                    left += sum(1 for op in it.hosted_openings() if id(op) not in gone)
             self._undo_stack.push(_DeleteCmd(self.scene(), items))
+            if left:
+                self.status_notice.emit(
+                    f'{left} door/window opening(s) were on the deleted wall and '
+                    'now float free. Undo puts the wall and openings back.')
 
     def _rotate_selection(self, delta: float):
         """Rotate selected Door/Fixture/Window items by delta degrees (undoable)."""

@@ -889,6 +889,19 @@ class _HostedOpeningMixin:
         self.offset_in = 0.0
         self._host_flip = False
         self._host_syncing = False
+        self._host_rigid = False      # True while a move command carries it with its wall
+        self._host_pref = None        # offset wanted before a shorter wall clamped it
+
+    def _host_notice(self, text: str) -> None:
+        """Tell the owner something about hosting (status bar), if a view listens."""
+        sc = self.scene()
+        if sc is None:
+            return
+        for v in sc.views():
+            sig = getattr(v, 'status_notice', None)
+            if sig is not None:
+                sig.emit(text)
+                break
 
     # subclasses: _host_width(), _host_angle(), _set_host_pose(pose)
 
@@ -923,19 +936,22 @@ class _HostedOpeningMixin:
         self.wall_id = wall.item_id
         self.offset_in = float(offset_in)
         self._host_flip = bool(flipped)
+        self._host_pref = None
 
     def detach_from_wall(self) -> None:
         self.wall_id = None
         self.offset_in = 0.0
         self._host_flip = False
+        self._host_pref = None
 
     def host_state(self):
         return (self, self.wall_id, float(self.offset_in), bool(self._host_flip),
-                self._pose_state())
+                self._pose_state(), self._host_pref)
 
     def restore_host_state(self, state) -> None:
-        _it, wid, off, flip, pose = state
+        _it, wid, off, flip, pose = state[:5]
         self.wall_id, self.offset_in, self._host_flip = wid, off, flip
+        self._host_pref = state[5] if len(state) > 5 else None
         self._host_syncing = True
         try:
             self._restore_pose_state(pose)
@@ -954,9 +970,18 @@ class _HostedOpeningMixin:
             geom = wall.host_geom()
         w = self._host_width()
         if geom.length < MIN_WALL_LEN_IN or geom.length + 1e-6 < w:
+            kind = 'Door' if getattr(self, 'item_type', '') == 'door' else 'Window'
             self.detach_from_wall()       # wall too short: stay at the last pose
+            self._host_notice(
+                f'{kind} {w:g}" no longer fits its wall ({geom.length:g}" long) '
+                'and was detached. Lengthen the wall and place it again.')
             return
-        self.offset_in = clamp_offset_flush(geom.length, w, self.offset_in)
+        # A wall that got shorter clamps the opening in; remember where it was
+        # so the same spot comes back when the wall grows again.
+        want = self._host_pref if self._host_pref is not None else float(self.offset_in)
+        fit = clamp_offset_flush(geom.length, w, want)
+        self._host_pref = want if abs(fit - want) > 1e-6 else None
+        self.offset_in = fit
         pose = hosted_pose(self._host_obj(), geom, self._host_flip)
         self._host_syncing = True
         try:
@@ -984,10 +1009,16 @@ class _HostedOpeningMixin:
         """Slide a hosted opening along its wall instead of leaving it."""
         if (change == QGraphicsItem.GraphicsItemChange.ItemPositionChange
                 and self.wall_id and not self._host_syncing
+                and not self._host_rigid
                 and self.parentItem() is None):
             wall = self.host_wall()
+            # Moved together with its own wall (both selected): carry it
+            # rigidly. Projecting here would depend on which moved first.
+            if wall is not None and self.isSelected() and wall.isSelected():
+                return value
             if wall is not None:
                 from wall_hosting import hosted_pose, offset_from_origin
+                self._host_pref = None
                 geom = wall.host_geom()
                 w = self._host_width()
                 self.offset_in = offset_from_origin(
