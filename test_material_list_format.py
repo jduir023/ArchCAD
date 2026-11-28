@@ -281,8 +281,8 @@ PINNED_DIGESTS = {
     'wren_fixture': '8b513b32b2f3c2cf0f8d1b435833ef50542aa5d0fe167120c877547cc630f6b4',  # 234 lines, r7 a-c
     'wren_entered': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
     'wren_entered_story': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
-    'kyle2_concrete_wall': '7c9311d2eaac76408a3df94617a2dc16bfaf60df58bbf4ef7efcc03acb6fe0e3',  # 101 lines, r7 deck boards
-    'kyle2_footer_block': 'd98d1bbacc898c7809749c22f52fada34bb6e84f65ba4b7683e0fa9f95b9e001',  # 98 lines, r7 deck boards
+    'kyle2_concrete_wall': 'd0cb10101c9867096723e80a99f1908a28814f025095a8337c6bb6025938c7e5',  # 101 lines, r7 SP #2 girders
+    'kyle2_footer_block': '542345b390c4cab2ed50a4c23836d5c2917c0c167d23b244df13afebc5f34a7e',  # 98 lines, r7 SP #2 girders
     'kyle2_slab': 'bb7c18a74585cf43c96858e3bfaeb3022da839f0cffab029088167cd0bc3ac6a',  # 73 lines, r7
     'pole_barn': 'c6caeae22412208504726e91c454265f26a9fdbd28d3fca9b1ba07c22882ad33',  # 25 lines, r7
     'deck': '81c5a6bde941c66bfe9a497f3e57c364c024413e376b9701157ce90202c5d88a',  # 57 lines, r7 deck boards

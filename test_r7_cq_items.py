@@ -428,6 +428,46 @@ def test_kyle2_deck_boards_split_with_butt_joint_joists():
     assert _lines(rep, 'butt-joint joist')
 
 
+# ── CQ 2:26 AM: takeoff floor joists by lumber species (cp-r8 tables) ───────
+
+def test_takeoff_lumber_species_default_is_sp():
+    assert EstimatorSettings().lumber_species == 'SP'
+    assert M._lumber_species(EstimatorSettings()) == 'SP'
+    assert M._lumber_species(EstimatorSettings(lumber_species='')) == 'SP'
+    assert M._lumber_species(EstimatorSettings(lumber_species='spruce-pine-fir')) == 'SPF'
+
+
+def test_takeoff_floor_joist_by_species_same_span():
+    import inspect
+    from code_tables import min_floor_joist
+    # The takeoff reads cp-r8's R502.3.1(2) No. 2 tables, not the legacy one.
+    assert 'FLOOR_JOIST_SPANS' not in inspect.getsource(E.MaterialEstimator)
+    sp = M._takeoff_floor_joist(15.0, 16, EstimatorSettings())
+    spf = M._takeoff_floor_joist(15.0, 16, EstimatorSettings(lumber_species='SPF'))
+    assert (sp, spf) == (min_floor_joist(15.0, 16, 'SP'), min_floor_joist(15.0, 16, 'SPF'))
+    # 2021 IRC R502.3.1(2) No. 2 at 16 in.: 2x10 SP 14-0, SPF 15-5. On the
+    # same 15 ft span the species changes the joist, and SP is the deeper one:
+    # in these tables SPF is never deeper than SP at any span or spacing.
+    assert (sp, spf) == ('2x12', '2x10')
+    D = {'2x6': 1, '2x8': 2, '2x10': 3, '2x12': 4, '2x12+': 5}
+    for spacing in (12, 16, 19.2, 24):
+        for tenth in range(40, 260):
+            a = M._takeoff_floor_joist(tenth / 10, spacing, EstimatorSettings(lumber_species='SPF'))
+            b = M._takeoff_floor_joist(tenth / 10, spacing, EstimatorSettings())
+            assert D[a] <= D[b], (tenth / 10, spacing, a, b)
+
+
+def test_takeoff_girder_lines_follow_species():
+    # Kyle2's 30 ft crawl-space span with 2x10 @ 16": SP (14-0) needs two
+    # girder lines, SPF (15-5) one, as the legacy table gave.
+    s_sp = EstimatorSettings(foundation_type='concrete_wall')
+    s_spf = EstimatorSettings(foundation_type='concrete_wall', lumber_species='SPF')
+    assert M._floor_beam_lines(360, '2x10', 16, s_sp) == 2
+    assert M._floor_beam_lines(360, '2x10', 16, s_spf) == 1
+    # Wren's 28 ft: 14 ft bays fit SP 2x10, one girder either way.
+    assert M._floor_beam_lines(336, '2x10', 16, s_sp) == 1
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith('test_') and callable(f)]

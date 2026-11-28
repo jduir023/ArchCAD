@@ -1346,6 +1346,8 @@ class EstimatorSettings:
     post_height_ft:    float  = 3.0    # ft (above grade)
     joist_size:        str    = '2x10'
     beam_size:         str    = '3x10'
+    # Floor joist spans (IRC R502.3.1(2), No. 2): SP, DF-L, HF or SPF.
+    lumber_species:    str    = 'SP'
 
     # Decking
     decking_type:      str    = 'deck_board'   # 'deck_board' | 'plywood'
@@ -3600,14 +3602,38 @@ class MaterialEstimator:
         span_ft = span_in / 12.0
         if is_deck:
             return max(1, math.ceil(span_ft / 8.0) - 1)
-        from code_tables import FLOOR_JOIST_SPANS
-        table = FLOOR_JOIST_SPANS.get(joist_size) or FLOOR_JOIST_SPANS['2x10']
-        key = min(table, key=lambda k: (k < spacing, abs(k - spacing)))
-        allow = float(table[key])
-        need = max(0, math.ceil(span_ft / allow) - 1)
+        # Fewest girder lines that leave every joist bay within what the
+        # joist can span for the lumber species (CQ r7, with cp-r8's tables).
+        depth = self._JOIST_DEPTH_IN
+        size = joist_size if joist_size in depth else '2x10'
+        sp_in = min(float(spacing or 16), 24.0)
+        need = 0
+        while need < 20:
+            req = self._takeoff_floor_joist(span_ft / (need + 1), sp_in, settings)
+            if req in depth and depth[req] <= depth[size]:
+                break
+            need += 1
         if force:
             return need
         return max(1, need)
+
+    @staticmethod
+    def _lumber_species(settings: EstimatorSettings):
+        """settings.lumber_species normalised: SP, DF-L, HF or SPF. Blank is
+        'SP' (the default); a value not recognised is None, which reads the
+        most conservative column."""
+        from code_tables import normalize_species
+        raw = getattr(settings, 'lumber_species', 'SP')
+        if raw is None or not str(raw).strip():
+            raw = 'SP'
+        return normalize_species(raw)
+
+    def _takeoff_floor_joist(self, span_ft: float, spacing_in: float,
+                             settings: EstimatorSettings) -> str:
+        """Smallest floor joist for a span in the takeoff: 2021 IRC Table
+        R502.3.1(2), No. 2, for the lumber species (code_tables)."""
+        from code_tables import min_floor_joist
+        return min_floor_joist(span_ft, spacing_in, self._lumber_species(settings))
 
     @staticmethod
     def _opening_wh(d: dict, default_w: float = 36.0,
