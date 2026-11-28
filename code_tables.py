@@ -437,12 +437,12 @@ def _nearest_spacing(table: dict[int, float], spacing_in: float) -> int:
     wider = [k for k in table if k + 1e-6 >= spacing_in]
     if wider:
         return min(wider)
-    return max(table)
+    return max(table, default=0)
 
 
 def _spacing_covered(table: dict[int, float], spacing_in: float) -> int | None:
     """Column to read, or None when the spacing is wider than the table."""
-    if spacing_in > max(table) + 1e-6:
+    if not table or spacing_in > max(table) + 1e-6:
         return None
     return _nearest_spacing(table, spacing_in)
 
@@ -1021,3 +1021,181 @@ def max_girder_span_in(plies: int, size: str, width_ft: float,
             f = (w - xs[i]) / float(xs[i + 1] - xs[i])
             return row[i] + (row[i + 1] - row[i]) * f
     return float(row[-1])
+
+
+# -- IRC 2021 Table R602.7(1): headers and girders, EXTERIOR bearing walls ----
+# (r10) Source: 2021 IRC chapter 6, Table R602.7(1) "Girder spans and header
+# spans for exterior bearing walls (maximum spans for Douglas fir-larch,
+# hem-fir, southern pine and spruce-pine-fir and required number of jack
+# studs)", as published at
+#   https://up.codes/viewer/virginia/irc-2021/chapter/6/wall-construction
+# (read 2026-11-28). All 75 rows x 9 columns x (span, NJ) below were parsed
+# from that text and compared cell by cell with a second, independent
+# transcription (joistspan.com/headers, "2021 IRC R602.7(1)"): 675 span cells
+# and 675 NJ cells, no differences. Nothing was left out of the table.
+#
+# Layout: each cell is (maximum span in inches, NJ). Cells run snow-major:
+# ground snow 30 psf at building widths 12/24/36 ft, then 50 psf, then 70 psf.
+# NJ is the number of jack studs at each end (1 means an approved framing
+# anchor may replace the jack stud, table note d).
+# Table notes: No. 2 grade; building width is measured perpendicular to the
+# ridge and may be interpolated between the widths shown; use the 30 psf
+# column where ground snow is under 30 psf and roof live load is 20 psf or
+# less; spans assume the top of the header is laterally braced (otherwise
+# multiply 2x8/2x10/2x12 spans by 0.70 or design the header).
+# The table has five supporting conditions; there is no three-floor row.
+HEADER_R602_7_1_SNOW_PSF = (30, 50, 70)
+HEADER_R602_7_1_WIDTHS_FT = (12, 24, 36)
+HEADER_R602_7_1_SUPPORTING = (
+    'roof_ceiling',                    # Roof and ceiling
+    'roof_ceiling_1_center_floor',     # Roof, ceiling and one center-bearing floor
+    'roof_ceiling_1_clear_floor',      # Roof, ceiling and one clear-span floor
+    'roof_ceiling_2_center_floors',    # Roof, ceiling and two center-bearing floors
+    'roof_ceiling_2_clear_floors',     # Roof, ceiling and two clear-span floors
+)
+HEADER_R602_7_1 = {
+    'roof_ceiling': {
+        (1, '2x6'): ((48, 1), (37, 2), (31, 2), (41, 1), (32, 2), (27, 2), (36, 2), (28, 2), (24, 2)),
+        (1, '2x8'): ((61, 2), (47, 2), (39, 2), (52, 2), (40, 2), (34, 2), (46, 2), (36, 2), (30, 3)),
+        (1, '2x10'): ((72, 2), (56, 2), (47, 2), (62, 2), (48, 2), (40, 3), (55, 2), (42, 3), (36, 3)),
+        (1, '2x12'): ((85, 2), (65, 2), (55, 3), (73, 2), (56, 3), (47, 3), (65, 2), (50, 3), (42, 3)),
+        (2, '2x4'): ((48, 1), (37, 1), (31, 1), (41, 1), (31, 1), (26, 1), (36, 1), (28, 1), (24, 1)),
+        (2, '2x6'): ((72, 1), (55, 1), (46, 1), (61, 1), (47, 1), (39, 2), (54, 1), (42, 2), (35, 2)),
+        (2, '2x8'): ((91, 1), (69, 1), (58, 2), (77, 1), (60, 2), (50, 2), (69, 1), (53, 2), (45, 2)),
+        (2, '2x10'): ((108, 1), (82, 2), (69, 2), (92, 2), (71, 2), (59, 2), (81, 2), (63, 2), (53, 2)),
+        (2, '2x12'): ((127, 2), (97, 2), (82, 2), (108, 2), (83, 2), (70, 2), (96, 2), (74, 2), (62, 3)),
+        (3, '2x8'): ((113, 1), (87, 1), (73, 1), (97, 1), (75, 1), (63, 2), (86, 1), (66, 2), (56, 2)),
+        (3, '2x10'): ((135, 1), (103, 1), (87, 2), (115, 1), (88, 2), (74, 2), (102, 1), (79, 2), (66, 2)),
+        (3, '2x12'): ((158, 1), (121, 2), (102, 2), (135, 2), (104, 2), (88, 2), (120, 2), (93, 2), (78, 2)),
+        (4, '2x8'): ((131, 1), (100, 1), (84, 1), (112, 1), (86, 1), (72, 1), (99, 1), (76, 1), (64, 2)),
+        (4, '2x10'): ((155, 1), (119, 1), (100, 1), (133, 1), (102, 1), (86, 2), (118, 1), (91, 2), (76, 2)),
+        (4, '2x12'): ((183, 1), (140, 1), (118, 2), (156, 1), (120, 2), (101, 2), (139, 1), (107, 2), (90, 2)),
+    },
+    'roof_ceiling_1_center_floor': {
+        (1, '2x6'): ((39, 1), (31, 2), (26, 2), (36, 2), (28, 2), (24, 2), (33, 2), (26, 2), (22, 2)),
+        (1, '2x8'): ((49, 2), (39, 2), (33, 2), (45, 2), (36, 2), (30, 3), (42, 2), (33, 2), (28, 3)),
+        (1, '2x10'): ((59, 2), (46, 2), (39, 3), (54, 2), (42, 3), (36, 3), (49, 2), (39, 3), (33, 3)),
+        (1, '2x12'): ((69, 2), (54, 3), (46, 3), (63, 2), (50, 3), (42, 3), (58, 3), (46, 3), (39, 4)),
+        (2, '2x4'): ((39, 1), (30, 1), (26, 1), (36, 1), (28, 1), (24, 1), (32, 1), (26, 1), (22, 1)),
+        (2, '2x6'): ((58, 1), (45, 1), (39, 2), (53, 1), (42, 2), (36, 2), (49, 1), (39, 2), (33, 2)),
+        (2, '2x8'): ((73, 1), (58, 2), (49, 2), (67, 2), (53, 2), (45, 2), (62, 2), (49, 2), (42, 2)),
+        (2, '2x10'): ((87, 2), (68, 2), (58, 2), (80, 2), (63, 2), (53, 2), (73, 2), (58, 2), (49, 2)),
+        (2, '2x12'): ((102, 2), (80, 2), (68, 2), (94, 2), (74, 2), (63, 3), (86, 2), (68, 2), (58, 3)),
+        (3, '2x8'): ((92, 1), (72, 1), (61, 2), (84, 1), (66, 2), (56, 2), (77, 1), (61, 2), (52, 2)),
+        (3, '2x10'): ((109, 1), (86, 2), (73, 2), (100, 1), (79, 2), (67, 2), (92, 2), (73, 2), (62, 2)),
+        (3, '2x12'): ((128, 2), (101, 2), (86, 2), (118, 2), (92, 2), (79, 2), (108, 2), (85, 2), (73, 2)),
+        (4, '2x8'): ((106, 1), (83, 1), (71, 1), (97, 1), (76, 1), (65, 2), (89, 1), (71, 1), (60, 2)),
+        (4, '2x10'): ((126, 1), (99, 2), (84, 2), (116, 1), (91, 2), (77, 2), (106, 1), (84, 2), (72, 2)),
+        (4, '2x12'): ((148, 1), (116, 2), (99, 2), (136, 2), (107, 2), (91, 2), (124, 2), (99, 2), (84, 2)),
+    },
+    'roof_ceiling_1_clear_floor': {
+        (1, '2x6'): ((35, 2), (27, 2), (23, 2), (33, 2), (25, 2), (21, 2), (31, 2), (24, 2), (20, 2)),
+        (1, '2x8'): ((45, 2), (34, 2), (29, 3), (42, 2), (32, 2), (27, 3), (39, 2), (30, 3), (26, 3)),
+        (1, '2x10'): ((53, 2), (41, 3), (34, 3), (50, 2), (38, 3), (32, 3), (47, 2), (36, 3), (30, 3)),
+        (1, '2x12'): ((62, 2), (48, 3), (40, 3), (58, 3), (45, 3), (38, 4), (55, 3), (42, 3), (36, 4)),
+        (2, '2x4'): ((35, 1), (27, 1), (22, 1), (33, 1), (25, 1), (21, 1), (31, 1), (24, 1), (20, 1)),
+        (2, '2x6'): ((52, 1), (40, 2), (34, 2), (49, 1), (38, 2), (32, 2), (46, 1), (36, 2), (30, 2)),
+        (2, '2x8'): ((66, 2), (51, 2), (43, 2), (62, 2), (48, 2), (40, 2), (58, 2), (45, 2), (38, 2)),
+        (2, '2x10'): ((79, 2), (60, 2), (50, 2), (73, 2), (57, 2), (48, 2), (69, 2), (53, 2), (45, 3)),
+        (2, '2x12'): ((93, 2), (71, 2), (59, 3), (86, 2), (67, 2), (56, 3), (81, 2), (63, 3), (53, 3)),
+        (3, '2x8'): ((83, 1), (63, 2), (53, 2), (77, 1), (60, 2), (50, 2), (73, 1), (56, 2), (48, 2)),
+        (3, '2x10'): ((99, 2), (75, 2), (63, 2), (92, 2), (71, 2), (60, 2), (87, 2), (67, 2), (56, 2)),
+        (3, '2x12'): ((116, 2), (89, 2), (74, 2), (108, 2), (84, 2), (70, 2), (102, 2), (79, 2), (66, 3)),
+        (4, '2x8'): ((96, 1), (73, 1), (61, 2), (89, 1), (69, 2), (58, 2), (84, 1), (65, 2), (55, 2)),
+        (4, '2x10'): ((114, 1), (87, 2), (73, 2), (106, 1), (82, 2), (69, 2), (100, 1), (77, 2), (65, 2)),
+        (4, '2x12'): ((134, 2), (102, 2), (86, 2), (125, 2), (96, 2), (81, 2), (118, 2), (91, 2), (77, 2)),
+    },
+    'roof_ceiling_2_center_floors': {
+        (1, '2x6'): ((32, 2), (25, 2), (22, 2), (31, 2), (24, 2), (21, 2), (29, 2), (23, 2), (20, 2)),
+        (1, '2x8'): ((41, 2), (32, 2), (28, 3), (39, 2), (31, 2), (26, 3), (37, 2), (29, 3), (25, 3)),
+        (1, '2x10'): ((48, 2), (38, 3), (33, 3), (46, 2), (37, 3), (31, 3), (44, 2), (35, 3), (29, 3)),
+        (1, '2x12'): ((57, 3), (45, 3), (38, 4), (54, 3), (43, 3), (37, 4), (51, 3), (41, 3), (35, 4)),
+        (2, '2x4'): ((32, 1), (25, 1), (21, 1), (30, 1), (24, 1), (20, 1), (29, 1), (23, 1), (19, 1)),
+        (2, '2x6'): ((48, 1), (38, 2), (32, 2), (45, 1), (36, 2), (31, 2), (43, 1), (34, 2), (29, 2)),
+        (2, '2x8'): ((60, 2), (48, 2), (41, 2), (58, 2), (46, 2), (39, 2), (55, 2), (43, 2), (37, 2)),
+        (2, '2x10'): ((72, 2), (57, 2), (48, 2), (68, 2), (54, 2), (46, 3), (65, 2), (51, 2), (44, 3)),
+        (2, '2x12'): ((84, 2), (67, 2), (57, 3), (80, 2), (64, 3), (54, 3), (76, 2), (60, 3), (51, 3)),
+        (3, '2x8'): ((76, 1), (60, 2), (51, 2), (72, 1), (57, 2), (49, 2), (68, 2), (54, 2), (46, 2)),
+        (3, '2x10'): ((90, 2), (71, 2), (61, 2), (85, 2), (68, 2), (58, 2), (81, 2), (64, 2), (55, 2)),
+        (3, '2x12'): ((106, 2), (84, 2), (71, 2), (101, 2), (80, 2), (68, 3), (96, 2), (76, 2), (64, 3)),
+        (4, '2x8'): ((87, 1), (69, 1), (59, 2), (83, 1), (66, 2), (56, 2), (79, 1), (62, 2), (53, 2)),
+        (4, '2x10'): ((104, 1), (82, 2), (70, 2), (99, 2), (78, 2), (67, 2), (94, 2), (74, 2), (63, 2)),
+        (4, '2x12'): ((122, 2), (97, 2), (82, 2), (116, 2), (92, 2), (79, 2), (110, 2), (87, 2), (74, 2)),
+    },
+    'roof_ceiling_2_clear_floors': {
+        (1, '2x6'): ((27, 2), (21, 2), (17, 2), (27, 2), (21, 2), (17, 3), (26, 2), (20, 2), (17, 3)),
+        (1, '2x8'): ((34, 2), (26, 3), (22, 3), (34, 2), (26, 3), (22, 3), (33, 2), (25, 3), (22, 3)),
+        (1, '2x10'): ((40, 2), (31, 3), (26, 3), (40, 3), (31, 3), (26, 4), (39, 3), (30, 3), (26, 4)),
+        (1, '2x12'): ((48, 3), (36, 3), (31, 4), (48, 3), (36, 4), (31, 4), (46, 3), (36, 4), (30, 4)),
+        (2, '2x4'): ((27, 1), (20, 1), (16, 1), (27, 1), (20, 1), (16, 1), (26, 1), (20, 1), (16, 2)),
+        (2, '2x6'): ((40, 1), (30, 2), (26, 2), (40, 2), (30, 2), (26, 2), (39, 2), (30, 2), (25, 2)),
+        (2, '2x8'): ((51, 2), (39, 2), (32, 2), (51, 2), (39, 2), (32, 2), (49, 2), (38, 2), (32, 3)),
+        (2, '2x10'): ((60, 2), (46, 2), (38, 3), (60, 2), (46, 2), (38, 3), (58, 2), (45, 3), (38, 3)),
+        (2, '2x12'): ((71, 2), (54, 3), (45, 3), (71, 2), (54, 3), (45, 3), (68, 2), (53, 3), (45, 3)),
+        (3, '2x8'): ((63, 1), (48, 2), (41, 2), (63, 2), (48, 2), (41, 2), (61, 2), (47, 2), (40, 2)),
+        (3, '2x10'): ((75, 2), (57, 2), (48, 2), (75, 2), (57, 2), (48, 2), (73, 2), (56, 2), (48, 3)),
+        (3, '2x12'): ((89, 2), (68, 2), (57, 3), (89, 2), (68, 2), (57, 3), (86, 2), (66, 3), (56, 3)),
+        (4, '2x8'): ((73, 1), (56, 2), (47, 2), (73, 1), (56, 2), (47, 2), (71, 1), (55, 2), (46, 2)),
+        (4, '2x10'): ((87, 2), (66, 2), (56, 2), (87, 2), (66, 2), (56, 2), (84, 2), (65, 2), (55, 2)),
+        (4, '2x12'): ((102, 2), (78, 2), (66, 2), (102, 2), (78, 2), (66, 2), (99, 2), (76, 2), (64, 3)),
+    },
+}
+
+
+def header_span_r602_7_1(size: str, plies: int, building_width_ft: float,
+                         ground_snow_psf: float = 30.0,
+                         supporting: str = 'roof_ceiling'):
+    """2021 IRC Table R602.7(1): (max span in inches, NJ) or None.
+
+    Headers and girders in an EXTERIOR bearing wall, No. 2 grade DF-L, HF, SP
+    or SPF (one value for all four). Example, two 2x8s under roof and ceiling,
+    24 ft wide building, 30 psf ground snow (table value 5-9, one jack stud):
+
+        >>> header_span_r602_7_1('2x8', 2, 24, 30)
+        (69.0, 1)
+
+    size             '2x4' ... '2x12' (the lumber), plies is 1 to 4.
+    building_width_ft  12 to 36. Interpolated linearly between 12/24/36 (table
+                     note allows it); NJ is the larger of the two neighbours.
+                     Outside 12-36 returns None (no extrapolation).
+    ground_snow_psf  rounded UP to the 30/50/70 column (30 or less reads the
+                     30 psf column, per the table note); over 70 returns None.
+    supporting       one of HEADER_R602_7_1_SUPPORTING, default 'roof_ceiling'.
+
+    None means "not in the table" for any size/plies/supporting combination
+    the table does not list (for example 1-ply 2x4 or 4-ply 2x6), or for a
+    value that is not a number.
+    """
+    import math
+    try:
+        plies_i = int(plies)
+        w = float(building_width_ft)
+        snow = float(ground_snow_psf)
+        sz = str(size).strip().lower()
+        if '-' in sz:                      # accept '2-2x8' as well
+            sz = sz.split('-', 1)[1]
+        rows = HEADER_R602_7_1.get(str(supporting))
+    except (TypeError, ValueError):
+        return None
+    if rows is None or not (math.isfinite(w) and math.isfinite(snow)):
+        return None
+    row = rows.get((plies_i, sz))
+    if row is None or snow < 0:
+        return None
+    col = next((i for i, s in enumerate(HEADER_R602_7_1_SNOW_PSF) if snow <= s), None)
+    if col is None:
+        return None
+    xs = HEADER_R602_7_1_WIDTHS_FT
+    if w < xs[0] - 1e-9 or w > xs[-1] + 1e-9:
+        return None
+    cells = row[col * 3: col * 3 + 3]
+    for i in range(len(xs) - 1):
+        if w <= xs[i + 1] + 1e-9:
+            f = (w - xs[i]) / float(xs[i + 1] - xs[i])
+            (s0, n0), (s1, n1) = cells[i], cells[i + 1]
+            if f <= 1e-9:
+                return float(s0), int(n0)
+            if f >= 1 - 1e-9:
+                return float(s1), int(n1)
+            return s0 + (s1 - s0) * f, max(int(n0), int(n1))
+    return float(cells[-1][0]), int(cells[-1][1])

@@ -8792,11 +8792,19 @@ class CodeChecker:
 
         overhang_in    = settings.rafter_overhang_ft * 12
         rafter_spacing = settings.rafter_spacing
-        span_ft, _eave = MaterialEstimator._plan_span(rooms)
+        # _plan_span takes max()/min() of the room corners and raises on an
+        # empty list (walls only, or an empty scene), so ask only with rooms.
+        span_ft = MaterialEstimator._plan_span(rooms)[0] if rooms else 0.0
         is_truss = getattr(settings, 'roof_framing', 'stick') == 'truss'
         from code_checks_irc import rafter_runs
         runs = rafter_runs(scene_items if scene_items is not None else rooms)
         if span_ft <= 0 and not runs:
+            if not rooms:
+                report.add('Rafter span R802.4.1', 'roof',
+                           'Roof framing is on but no rooms are drawn, so there '
+                           'is no roof span to check',
+                           'room outline to size the rafters', 'no rooms drawn',
+                           'WARN')
             return
         if is_truss:
             # Engineered trusses are not sized from the rafter table (FAIL 8).
