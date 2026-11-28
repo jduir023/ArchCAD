@@ -226,6 +226,24 @@ _NOMINAL_DEPTH_IN: dict[str, float] = {
 }
 
 
+def joist_deeper_than_2x12(joist_size: str) -> bool:
+    """True when nominal depth exceeds 2x12 (IRC R502.7.1 requires bridging).
+
+    Tabulated 2x4?2x12 sizes are not deeper. Unknown sizes return False so
+    the checker WARNs (best practice) instead of claiming a code ERROR.
+    """
+    text = str(joist_size or "").strip()
+    if text in _NOMINAL_DEPTH_IN:
+        return _NOMINAL_DEPTH_IN[text] > 12.0
+    low = text.lower()
+    if "x" in low:
+        try:
+            return float(low.split("x", 1)[1].strip()) > 12.0
+        except ValueError:
+            return False
+    return False
+
+
 def max_cantilever(joist_size: str) -> float:
     """IRC R502.3.3: a floor cantilever shall not exceed the joist's nominal depth.
 
@@ -431,3 +449,78 @@ def stud_max_spacing(stud_size: str, floors_above: int) -> int | None:
     if row is None:
         return None
     return row.get(max(0, min(int(floors_above), 2)))
+
+
+# ── IRC 2021 Table R507.3.1 deck footing size (Wren int-r1 L) ───────────────
+# Minimum round footing diameter (inches) by tributary area (ft² of deck
+# supported by the post, footnote e), design load and soil bearing.
+# Load is the greater of live load or ground snow (footnote b).
+# Source: 2021 IRC Table R507.3.1, as reprinted in the City of Venus TX 2021
+# IRC deck guide and the Town of Topsham ME deck permit handout; cross-checked
+# against calculatingconcrete.com. Interpolation is permitted; extrapolation
+# is not. Above 160 ft² or 70 psf the table stops: engineer the footing.
+# The older FOOTING_DIA_BY_TRIB / min_footing_dia above stays for the start
+# card default (mainwindow) and smoke s18; it is NOT the IRC table.
+DECK_FOOTING_TRIB_FT2 = (5, 20, 40, 60, 80, 100, 120, 140, 160)
+DECK_FOOTING_DIA_IN: dict = {
+    # (load psf, soil psf): diameters for DECK_FOOTING_TRIB_FT2
+    (40, 1500): (8, 12, 16, 19, 22, 25, 27, 29, 31),
+    (40, 2000): (8, 9, 14, 17, 19, 21, 23, 25, 27),
+    (40, 3000): (8, 8, 12, 14, 16, 17, 19, 21, 22),
+    (50, 1500): (8, 13, 17, 21, 24, 27, 30, 32, 34),
+    (50, 2000): (8, 11, 15, 18, 21, 23, 26, 28, 30),
+    (50, 3000): (8, 9, 13, 15, 17, 19, 21, 23, 24),
+    (60, 1500): (8, 14, 19, 23, 26, 29, 32, 35, 37),
+    (60, 2000): (8, 12, 16, 20, 23, 25, 28, 30, 32),
+    (60, 3000): (8, 10, 14, 16, 19, 21, 23, 24, 26),
+    (70, 1500): (8, 14, 20, 24, 28, 31, 34, 37, 40),
+    (70, 2000): (8, 13, 17, 21, 24, 27, 30, 32, 34),
+    (70, 3000): (8, 10, 14, 17, 20, 22, 24, 26, 28),
+}
+DECK_FOOTING_LOADS_PSF = (40, 50, 60, 70)
+DECK_FOOTING_SOILS_PSF = (1500, 2000, 3000)
+DECK_FOOTING_MAX_TRIB_FT2 = DECK_FOOTING_TRIB_FT2[-1]
+
+
+def deck_footing_load_block(live_psf: float, snow_psf: float):
+    """Table load column: the greater of live or snow, rounded up. None past 70."""
+    load = max(float(live_psf or 0), float(snow_psf or 0))
+    for blk in DECK_FOOTING_LOADS_PSF:
+        if load <= blk:
+            return blk
+    return None
+
+
+def deck_footing_soil_block(soil_psf: float):
+    """Largest tabulated soil class not above the actual. None below 1500."""
+    best = None
+    for s in DECK_FOOTING_SOILS_PSF:
+        if float(soil_psf or 0) >= s:
+            best = s
+    return best
+
+
+def deck_footing_dia_in(trib_ft2: float, load_psf: float = 40,
+                        soil_psf: float = 1500):
+    """Min round footing diameter (in) from IRC 2021 Table R507.3.1.
+
+    Interpolates between area rows; returns None when the area, load or soil
+    is outside the table (do not extrapolate).
+    """
+    load = deck_footing_load_block(load_psf, 0)
+    soil = deck_footing_soil_block(soil_psf)
+    if load is None or soil is None:
+        return None
+    t = float(trib_ft2 or 0)
+    if t > DECK_FOOTING_MAX_TRIB_FT2:
+        return None
+    row = DECK_FOOTING_DIA_IN[(load, soil)]
+    areas = DECK_FOOTING_TRIB_FT2
+    if t <= areas[0]:
+        return float(row[0])
+    for i in range(1, len(areas)):
+        if t <= areas[i]:
+            a0, a1 = areas[i - 1], areas[i]
+            d0, d1 = row[i - 1], row[i]
+            return d0 + (d1 - d0) * (t - a0) / (a1 - a0)
+    return float(row[-1])
