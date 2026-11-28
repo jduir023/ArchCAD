@@ -145,9 +145,11 @@ def test_stair_without_size_warns_not_defaulted():
     assert not _rows(report, 'Stair width')
 
 
-def test_missing_handrail_warns():
+def test_missing_handrail_is_error():
+    # Wren int-r1 O: 4+ risers and no handrail drawn or ordered is an ERROR.
     report = _run([_stair('st_straight', 36, 132)])
-    assert _rows(report, 'Handrail R311.7.8')[0].severity == 'WARN'
+    row = _rows(report, 'Handrail R311.7.8')[0]
+    assert row.severity == 'ERROR' and row.provided == 'none drawn or in takeoff'
 
 
 # ── R312 guards ──────────────────────────────────────────────────────────────
@@ -159,9 +161,12 @@ def _deck():
     return [jf]
 
 
-def test_high_deck_without_guard_is_error():
+def test_high_deck_without_guard_warns_not_modeled():
+    # Wren int-r1 M: a guard that is not modeled is WARN, not a proven miss.
     report = _run(_deck(), post_height_ft=3.0, surface_mode='walls')
-    assert _rows(report, 'Guard R312.1.1')[0].severity == 'ERROR'
+    row = _rows(report, 'Guard R312.1.1')[0]
+    assert row.severity == 'WARN' and 'not modeled' in row.provided
+    assert '36' in row.required
 
 
 def test_high_deck_with_4in_balusters_is_ok():
@@ -240,7 +245,8 @@ def test_raised_first_floor_bedroom_uses_5_7_sf():
 
 
 def test_second_floor_bedroom_uses_5_7_sf():
-    report = _run([_room(0, 0, 144, 144, 'Bedroom 2', story=2), _window(*_WIN_54)],
+    win = dict(_window(*_WIN_54), _story=2)
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 2', story=2), win],
                   foundation_type='slab')
     row = _rows(report, 'Egress R310.2.1')[0]
     assert row.severity == 'ERROR' and '5.7 sf' in row.required
@@ -492,7 +498,10 @@ def test_trusses_hip_no_rafter_error():
 
 
 def test_stick_roof_still_flags_rafter_past_table():
-    report = _run(_wide_plan(), include_roof=True, roof_framing='stick', rafter_spacing=24)
+    # 52 x 52 ft: no short way across, a 26 ft run is past Table R802.4.1.
+    # (A 52 x 40 room spans the 40 ft way since int-r1 P.)
+    plan = [_room(0, 0, 52 * 12, 52 * 12, 'House')]
+    report = _run(plan, include_roof=True, roof_framing='stick', rafter_spacing=24)
     size = [i for i in report.issues if i.element == 'Rafter'
             and i.check.startswith('Rafter size')]
     assert size and size[0].severity == 'ERROR'
@@ -508,3 +517,207 @@ def test_hook_keeps_existing_rows_and_survives_bad_items():
     assert _rows(report, 'Joist Fill')
     assert _rows(report, 'Blocking')
     assert not _rows(report, 'IRC checks')   # the engine ran without error
+
+
+# ── Wren int-r1 K: egress openings count only on the bedroom's floor ────────
+
+def test_upstairs_bedroom_gets_no_credit_for_first_floor_window():
+    # Untagged window = 1st floor; the bedroom above it has no egress.
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 3', story=2),
+                   _window(40, 0, 88, 0, 48)])
+    row = _rows(report, 'Egress R310.1')[0]
+    assert row.severity == 'ERROR' and row.location == 'Bedroom 3'
+
+
+def test_upstairs_bedroom_gets_no_credit_for_first_floor_door():
+    door = {'type': 'door', 'id': 'd1', 'x': 72, 'y': 0, 'width': 32, 'height': 80}
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 3', story=2), door])
+    row = _rows(report, 'Egress R310.1')[0]
+    assert row.severity == 'ERROR' and 'a door is drawn' not in row.provided
+
+
+def test_upstairs_bedroom_counts_its_own_story_window():
+    win = dict(_window(40, 0, 88, 0, 48), _story=2)
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 3', story=2), win])
+    assert not _rows(report, 'Egress R310.1')
+    assert _rows(report, 'Egress R310.2')
+
+
+def test_first_floor_door_still_counts_for_first_floor_bedroom():
+    door = {'type': 'door', 'id': 'd1', 'x': 72, 'y': 0, 'width': 32, 'height': 80}
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1'), door])
+    assert _rows(report, 'Egress R310.1')[0].severity == 'WARN'
+
+
+# ── Wren int-r1 L: IRC 2021 Table R507.3.1 footings ─────────────────────────
+
+from code_tables import deck_footing_dia_in
+
+
+def test_r507_3_1_table_values_40psf_1500():
+    assert deck_footing_dia_in(5) == 8
+    assert deck_footing_dia_in(20) == 12
+    assert deck_footing_dia_in(40) == 16
+    assert deck_footing_dia_in(80) == 22
+    assert deck_footing_dia_in(160) == 31
+    assert deck_footing_dia_in(48) == pytest.approx(17.2)   # interpolated
+
+
+def test_r507_3_1_no_extrapolation_and_columns():
+    assert deck_footing_dia_in(161) is None            # past the table
+    assert deck_footing_dia_in(40, load_psf=80) is None
+    assert deck_footing_dia_in(40, soil_psf=1200) is None
+    assert deck_footing_dia_in(40, load_psf=45) == 17      # 50 psf column
+    assert deck_footing_dia_in(40, soil_psf=2500) == 14    # 2000 psf column
+    assert deck_footing_dia_in(160, 70, 3000) == 28
+
+
+def _deck_posts(dx=144, dy=192, x0=-168, y0=336):
+    return [{'type': 'post', 'id': f'p{i}', 'x': x0 + ox, 'y': y0 + oy, 'size': 3.5}
+            for i, (ox, oy) in enumerate(((0, 0), (dx, 0), (0, dy), (dx, dy)))]
+
+
+def test_footing_trib_from_drawn_posts():
+    # 12 x 16 ft post grid at the deck corners: each corner post carries 6 x 8 = 48 sf.
+    items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck')]
+    report = _run(items, footing_dia_in=12, footing_depth_in=30)
+    dia = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check
+           and i.location.startswith('post')]
+    assert len(dia) == 4
+    for row in dia:
+        assert row.severity == 'ERROR'
+        assert row.required == '17.2"' and '48 ft' in row.check
+        assert 'from drawn posts' in row.check
+
+
+def test_footing_from_drawn_posts_ok_when_big_enough():
+    items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck')]
+    report = _run(items, footing_dia_in=18, footing_depth_in=30)
+    dia = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check]
+    assert dia and all(i.severity == 'OK' for i in dia)
+
+
+def test_footing_trib_includes_overhang_to_deck_edge():
+    # Posts 2 ft in from the deck edge on x: 6 + 2 = 8 ft by 8 ft = 64 sf.
+    items = _deck_posts(x0=0, y0=24, dx=144, dy=192) + [
+        {'type': 'joist_fill', 'id': 'jf', 'x': -24, 'y': 24, 'w': 192, 'h': 192,
+         'spacing': 16, 'direction': 'h', 'label': '', 'blocking_rows': 1,
+         'beam_size': ''}]
+    trib = irc.post_tributary_ft2([d for d in items if d['type'] == 'post'], items)
+    assert trib == [pytest.approx(64.0)] * 4
+
+
+def test_lone_post_falls_back_to_settings_spacing():
+    items = [{'type': 'post', 'id': 'p', 'x': 0, 'y': 0}]
+    report = _run(items, post_spacing_x_ft=8.0, post_spacing_y_ft=6.0,
+                  footing_dia_in=24, footing_depth_in=30)
+    row = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check][0]
+    assert 'settings post spacing' in row.check and '48 ft' in row.check
+
+
+def test_footing_past_160_sf_warns_engineered():
+    items = [{'type': 'post', 'trib_area_ft2': 170, 'footing_dia_in': 40,
+              'footing_depth_in': 42}]
+    report = _run(items)
+    row = [i for i in _rows(report, 'Footing') if 'exceeds' in i.check][0]
+    assert row.severity == 'WARN' and '160' in row.check
+
+
+def test_footing_uses_snow_when_above_live():
+    ky = dict(KY_DEFAULTS, ground_snow_psf=60)
+    items = [{'type': 'post', 'trib_area_ft2': 40, 'footing_dia_in': 16,
+              'footing_depth_in': 42}]
+    report = CodeChecker().run(items, EstimatorSettings(), ky)
+    row = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check][0]
+    assert row.required == '19"' and row.severity == 'ERROR' and '60 psf' in row.check
+
+
+# ── Wren int-r1 M: guards for raised decks and porches (R312.1.1) ───────────
+
+def test_labelled_deck_room_with_posts_needs_guard_warn():
+    # Test-house shape: rooms only, 4 posts at the corners, ~55" deck.
+    items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck')]
+    report = _run(items, post_height_ft=3.0, surface_mode='walls')
+    rows = _rows(report, 'Guard R312.1.1')
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.location == 'Rear Deck' and row.severity == 'WARN'
+    assert '36' in row.required and 'not modeled' in row.provided
+
+
+def test_deck_room_and_its_joist_fill_are_one_deck():
+    jf = {'type': 'joist_fill', 'id': 'jf', 'x': -168, 'y': 360, 'w': 120, 'h': 144,
+          'spacing': 16, 'direction': 'h', 'label': '', 'blocking_rows': 0,
+          'beam_size': ''}
+    items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck'), jf]
+    report = _run(items, post_height_ft=3.0)
+    assert len(_rows(report, 'Guard R312.1.1')) == 1
+
+
+def test_grade_porch_on_slab_needs_no_guard():
+    report = _run([_room(0, 0, 180, 120, 'Front Porch')], foundation_type='slab')
+    row = _rows(report, 'Guard R312.1.1')[0]
+    assert row.severity == 'OK' and row.provided == 'not required'
+
+
+def test_guard_symbol_still_warns_height_unverified():
+    items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck'),
+                             {'type': 'fixture', 'id': 'g', 'fixture_type': 'st_guardrail',
+                              'x': -168, 'y': 520, 'w': 144, 'h': 4}]
+    report = _run(items, post_height_ft=3.0)
+    row = _rows(report, 'Guard R312.1.1')[0]
+    assert row.severity == 'WARN' and 'symbol drawn' in row.provided
+
+
+# ── Wren int-r1 P: rafter runs from real roofs, not the plan outline ────────
+
+def _roof(x, y, w, h, **kw):
+    d = {'type': 'roof', 'id': f'rf{x}{y}', 'x': x, 'y': y, 'w': w, 'h': h,
+         'label': '', 'pitch': 6}
+    d.update(kw)
+    return d
+
+
+def test_stick_rafter_uses_drawn_roof_runs():
+    # Test house: 52 ft outline, but the roofs are 27 ft and 22 ft wide.
+    items = [_room(-180, -144, 336, 480, 'Main'), _room(156, -144, 288, 288, 'Garage'),
+             _roof(-168, -132, 324, 456), _roof(168, -132, 264, 276)]
+    report = _run(items, include_roof=True, roof_framing='stick', rafter_spacing=24)
+    size = [i for i in report.issues if i.element == 'Rafter'
+            and i.check.startswith('Rafter size')]
+    assert len(size) == 2
+    assert '13.5 ft run' in size[0].check and '11.0 ft run' in size[1].check
+    assert all('R802.4.1' in i.check for i in size)
+    assert not [i for i in size if i.required == '2x12+']
+    assert not [i for i in size if i.severity == 'ERROR']
+
+
+def test_rafter_run_follows_ridge_axis_and_offset():
+    runs = irc.rafter_runs([_roof(0, 0, 240, 360, ridge='x')])
+    assert runs[0][1] == pytest.approx(15.0)       # 30 ft span / 2
+    runs = irc.rafter_runs([_roof(0, 0, 240, 360, ridge_at=0.25)])
+    assert runs[0][1] == pytest.approx(15.0)       # 20 ft x 0.75
+
+
+def test_rafter_without_roof_uses_room_spans_not_envelope():
+    items = [_room(0, 0, 28 * 12, 40 * 12, 'Main'), _room(28 * 12, 0, 24 * 12, 24 * 12, 'Garage'),
+             _room(0, 40 * 12, 11 * 12, 16 * 12, 'Rear Deck')]
+    runs = irc.rafter_runs(items)
+    assert [r[0] for r in runs] == ['Main', 'Garage']
+    assert runs[0][1] == pytest.approx(14.0) and 'no roof drawn' in runs[0][2]
+
+
+# ── Wren int-r1 Q: overhang row names the member actually used ──────────────
+
+def test_overhang_row_says_truss_when_trussed():
+    items = [_room(0, 0, 336, 480, 'Main')]
+    report = _run(items, include_roof=True, roof_framing='truss', truss_type='fink')
+    over = [i for i in report.issues if 'overhang' in i.check.lower()]
+    assert over and all(i.element == 'Truss' for i in over)
+
+
+def test_overhang_row_says_rafter_when_stick():
+    items = [_room(0, 0, 336, 480, 'Main')]
+    report = _run(items, include_roof=True, roof_framing='stick')
+    over = [i for i in report.issues if 'overhang' in i.check.lower()]
+    assert over and all(i.element == 'Rafter' for i in over)

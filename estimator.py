@@ -4411,10 +4411,10 @@ class CodeChecker:
         self._check_joists(report, joistfills, settings)
         self._check_blocking(report, joistfills, settings)
         self._check_cantilevers(report, joistfills, settings)
-        self._check_footings(report, joistfills, posts, settings, ky)
+        self._check_footings(report, joistfills, posts, settings, ky, scene_items)
         self._check_posts(report, joistfills, posts, settings)
         self._check_beams(report, joistfills, settings)
-        self._check_rafters(report, rooms, walls, settings, ky)
+        self._check_rafters(report, rooms, walls, settings, ky, scene_items)
         self._check_headers(report, walls, doors, windows, settings)
 
         # IRC stairs, egress, guards, anchor bolts, studs, fireblocking,
@@ -4523,54 +4523,89 @@ class CodeChecker:
                         joistfills: list[dict],
                         posts: list[dict],
                         settings: EstimatorSettings,
-                        ky: dict):
-        """Check footing diameter and depth against IRC R507.3 / KY frost depth."""
+                        ky: dict,
+                        scene_items: list[dict] | None = None):
+        """Footing diameter (IRC 2021 Table R507.3.1) and frost depth (R507.3.2)."""
+        from code_tables import (deck_footing_dia_in, deck_footing_load_block,
+                                 deck_footing_soil_block, DECK_FOOTING_MAX_TRIB_FT2)
         frost_in    = ky.get('frost_depth_in', 24)
         soil_psf    = ky.get('soil_bearing_psf', 1500)
         min_depth   = footing_depth_required(frost_in)
-        table_max   = FOOTING_DIA_BY_TRIB[-1][0]
+        live_psf    = ky.get('deck_live_psf', 40)
+        snow_psf    = ky.get('ground_snow_psf', 20)
+        load_blk    = deck_footing_load_block(live_psf, snow_psf)
+        soil_blk    = deck_footing_soil_block(soil_psf)
         if soil_psf < 1500:
             report.add(
                 'Footing', 'soil',
-                'IRC R507.3.1 footing table assumes 1500 psf soil',
+                'IRC R507.3.1 footing table starts at 1500 psf soil',
                 '1500 psf, or a larger footing',
                 f'{soil_psf:.0f} psf', 'WARN')
+        if load_blk is None:
+            report.add(
+                'Footing', 'load',
+                'IRC R507.3.1 footing table stops at 70 psf (live or snow)',
+                'engineered footing',
+                f'{max(live_psf, snow_psf):.0f} psf', 'WARN')
 
         # Build list of posts from explicit post items + grid-implied posts
         if posts:
             all_posts = posts
+            try:
+                from code_checks_irc import post_tributary_ft2
+                drawn_trib = post_tributary_ft2(posts, scene_items or [])
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('post tributary failed')
+                drawn_trib = [None] * len(posts)
         else:
             # Estimate implied posts from joist fill grids
             all_posts = self._implied_posts(joistfills, settings)
+            drawn_trib = [None] * len(all_posts)
 
+        tab_soil = soil_blk or 1500
         for idx, post in enumerate(all_posts):
             loc = f'post {idx + 1}'
-            trib_ft2 = post.get('trib_area_ft2', 0)
+            trib_ft2 = post.get('trib_area_ft2', 0) or 0
+            basis = 'stored on post'
+            if trib_ft2 <= 0 and drawn_trib[idx]:
+                trib_ft2 = drawn_trib[idx]
+                basis = 'from drawn posts'
             if trib_ft2 <= 0:
-                # Compute from settings if not stored
                 trib_ft2 = (settings.post_spacing_x_ft *
                             settings.post_spacing_y_ft)
+                basis = 'settings post spacing'
 
-            if trib_ft2 > table_max:
-                report.add(
-                    'Footing', loc,
-                    f'Tributary area exceeds IRC R507.3.1 ({table_max:.0f} ft²)',
-                    'engineered footing', f'{trib_ft2:.0f} ft²', 'WARN')
-            req_dia_in = min_footing_dia(min(trib_ft2, table_max))
             act_dia_in = post.get('footing_dia_in',
                                    settings.footing_dia_in)
             act_depth_in = post.get('footing_depth_in',
                                      settings.footing_depth_in)
 
-            if act_dia_in < req_dia_in:
-                report.add('Footing', loc,
-                           f'Min dia for {trib_ft2:.0f} ft² trib. area (IRC R507.3.1)',
-                           f'{req_dia_in}"', f'{act_dia_in}"',
-                           'ERROR', auto_fixable=False)
+            req = None
+            if load_blk is not None:
+                req = deck_footing_dia_in(trib_ft2, load_blk, tab_soil)
+            if req is None:
+                report.add(
+                    'Footing', loc,
+                    f'Tributary area exceeds IRC R507.3.1 '
+                    f'({DECK_FOOTING_MAX_TRIB_FT2:.0f} ft²; {basis})'
+                    if trib_ft2 > DECK_FOOTING_MAX_TRIB_FT2 else
+                    'Outside IRC R507.3.1 (load or soil not tabulated)',
+                    'engineered footing', f'{trib_ft2:.0f} ft²', 'WARN')
             else:
-                report.add('Footing', loc,
-                           f'Footing diameter (IRC R507.3.1)',
-                           f'{req_dia_in}"', f'{act_dia_in}"', 'OK')
+                req_txt = f'{req:.1f}"' if abs(req - round(req)) > 1e-6 else f'{req:.0f}"'
+                tab = f'{load_blk} psf load, {tab_soil} psf soil'
+                if act_dia_in < req - 1e-6:
+                    report.add('Footing', loc,
+                               f'Min dia for {trib_ft2:.0f} ft² trib. area ({basis}; '
+                               f'IRC R507.3.1, {tab})',
+                               req_txt, f'{act_dia_in}"',
+                               'ERROR', auto_fixable=False)
+                else:
+                    report.add('Footing', loc,
+                               f'Footing diameter for {trib_ft2:.0f} ft² ({basis}; '
+                               f'IRC R507.3.1, {tab})',
+                               req_txt, f'{act_dia_in}"', 'OK')
 
             if act_depth_in < min_depth:
                 report.add('Footing', loc,
@@ -4655,40 +4690,63 @@ class CodeChecker:
                        rooms: list[dict],
                        walls: list[dict],
                        settings: EstimatorSettings,
-                       ky: dict):
-        """Check the plan's rafter span and eave overhang once."""
+                       ky: dict,
+                       scene_items: list[dict] | None = None):
+        """Rafter size from the real roof runs, and the eave overhang."""
         if not settings.include_roof:
             return   # skip if roof framing not selected
 
         overhang_in    = settings.rafter_overhang_ft * 12
         rafter_spacing = settings.rafter_spacing
         span_ft, _eave = MaterialEstimator._plan_span(rooms)
-        if span_ft <= 0:
+        is_truss = getattr(settings, 'roof_framing', 'stick') == 'truss'
+        from code_checks_irc import rafter_runs
+        runs = rafter_runs(scene_items if scene_items is not None else rooms)
+        if span_ft <= 0 and not runs:
             return
-        half_span_ft = span_ft / 2.0
-        if getattr(settings, 'roof_framing', 'stick') == 'truss':
+        if is_truss:
             # Engineered trusses are not sized from the rafter table (FAIL 8).
             from code_checks_irc import add_truss_roof_row
-            add_truss_roof_row(report, settings, span_ft)
+            real_span = max((r[1] * 2 for r in runs), default=span_ft)
+            add_truss_roof_row(report, settings, real_span or span_ft)
         else:
-            size_req = min_rafter(half_span_ft, rafter_spacing)
-            # The takeoff orders this size. 2x12+ means the table does not reach.
-            size_prov = '2x12' if size_req == '2x12+' else size_req
-            sev = 'ERROR' if size_req == '2x12+' else 'OK'
-            report.add('Rafter', 'roof',
-                       f'Rafter size for {half_span_ft:.1f} ft run @ {rafter_spacing}" o.c.',
-                       size_req, size_prov, sev)
+            # The takeoff orders one size from the plan envelope (MaterialEstimator,
+            # not changed here). The required size comes from each real run
+            # (Wren int-r1 P): the 52 ft outline is not a rafter span.
+            env_req = min_rafter(span_ft / 2.0, rafter_spacing) if span_ft > 0 else ''
+            size_prov = '2x12' if env_req == '2x12+' else (env_req or 'not in takeoff')
+            for loc, run_ft, basis in runs:
+                size_req = min_rafter(run_ft, rafter_spacing)
+                if size_req == '2x12+':
+                    sev = 'ERROR'
+                elif not env_req:
+                    sev = 'WARN'
+                else:
+                    sev = ('OK' if self._rafter_rank(size_prov) >= self._rafter_rank(size_req)
+                           else 'ERROR')
+                report.add('Rafter', loc,
+                           f'Rafter size for {run_ft:.1f} ft run ({basis}) '
+                           f'@ {rafter_spacing}" o.c. (IRC R802.4.1)',
+                           size_req, size_prov, sev)
 
+        member = 'Truss' if is_truss else 'Rafter'
         if overhang_in > 24:
-            report.add('Rafter', 'roof',
-                       'Eave overhang > 24" (IRC R802.7.1.1)',
+            report.add(member, 'roof',
+                       'Eave overhang > 24" (IRC R802.7.1.1)' if not is_truss
+                       else 'Eave overhang > 24" (truss design, IRC R802.10.1)',
                        '≤ 24" or engineered',
                        f'{overhang_in:.0f}"',
                        'WARN')
         else:
-            report.add('Rafter', 'roof',
+            report.add(member, 'roof',
                        'Eave overhang check',
                        '≤ 24"', f'{overhang_in:.0f}"', 'OK')
+
+    @staticmethod
+    def _rafter_rank(size: str) -> int:
+        """2x4 < 2x6 < 2x8 < 2x10 < 2x12 < 2x12+ (anything else ranks lowest)."""
+        order = ['2x4', '2x6', '2x8', '2x10', '2x12', '2x12+']
+        return order.index(size) if size in order else -1
 
     def _check_headers(self, report: CodeReport,
                        walls: list[dict],

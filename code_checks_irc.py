@@ -356,7 +356,9 @@ def check_stairs(report, items: list[dict], settings) -> None:
                 prov = 'handrail in stair takeoff; verify height'
             else:
                 prov = 'none drawn or in takeoff'
-            sev = 'WARN'
+            # Nothing at all for a 4+ riser flight is a missing handrail
+            # (Wren int-r1 O); drawn or ordered still needs a height check.
+            sev = 'WARN' if (near or in_takeoff) else 'ERROR'
             report.add('Handrail R311.7.8', loc,
                        'Handrail on a flight with 4 or more risers', req, prov, sev)
 
@@ -368,36 +370,80 @@ def check_stairs(report, items: list[dict], settings) -> None:
 
 # ── R312 Guards ──────────────────────────────────────────────────────────────
 
-def _deck_fills(items: list[dict], settings) -> list[dict]:
-    fills = [d for d in items if d.get('type') == 'joist_fill']
-    if str(getattr(settings, 'building_type', '')) in _DECKISH:
-        return fills
+_DECK_LABEL_RE = re.compile(r'deck|porch|balcony', re.IGNORECASE)
+_DECK_POST_TOL_IN = 36.0
+
+
+def _rect_overlap(a, b) -> bool:
+    """Interiors overlap; rects are (x, y, w, h)."""
+    return (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
+            and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
+
+
+def _deck_surfaces(items: list[dict], settings) -> list[dict]:
+    """Deck / porch / balcony surfaces: labelled rooms plus deck joist fills.
+
+    Each entry: {'label', 'rect', 'story', 'posts'} where posts is True when a
+    drawn post sits within 36" of the surface. A joist fill that overlaps a
+    labelled deck room is the same deck and is not listed twice.
+    """
     posts = [d for d in items if d.get('type') == 'post']
+    deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
+
+    def _has_posts(r):
+        return any(_near_rect(_f(p.get('x')), _f(p.get('y')), r, _DECK_POST_TOL_IN)
+                   for p in posts)
+
     out = []
-    for jf in fills:
-        label = str(jf.get('label', '') or '')
-        if re.search(r'deck|porch|balcony', label, re.IGNORECASE):
-            out.append(jf)
+    for rm in items:
+        if rm.get('type') != 'room':
+            continue
+        label = str(rm.get('label', '') or '')
+        if not _DECK_LABEL_RE.search(label):
+            continue
+        r = _rect(rm)
+        out.append({'label': label, 'rect': r, 'story': _story_of(rm),
+                    'posts': _has_posts(r)})
+    n_fill = 0
+    for jf in items:
+        if jf.get('type') != 'joist_fill':
             continue
         r = _rect(jf)
-        if any(_near_rect(_f(p.get('x')), _f(p.get('y')), r, 6.0) for p in posts):
-            out.append(jf)
+        label = str(jf.get('label', '') or '')
+        if not (deckish or _DECK_LABEL_RE.search(label) or _has_posts(r)):
+            continue
+        if any(_rect_overlap(r, o['rect']) for o in out):
+            continue
+        n_fill += 1
+        out.append({'label': label or f'deck {n_fill}', 'rect': r,
+                    'story': _story_of(jf), 'posts': _has_posts(r)})
     return out
 
 
+def _surface_height_in(surf: dict, settings) -> tuple[float, str]:
+    """(height above grade, basis) for a deck surface."""
+    above = max(0, surf['story'] - 1) * story_rise_in(settings)
+    deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
+    if surf['posts'] or deckish:
+        return deck_height_in(settings) + above, 'post + beam + joist + board'
+    return (first_floor_above_grade_in(settings) + above,
+            'assumed at the first-floor level')
+
+
 def check_guards(report, items: list[dict], settings) -> None:
-    decks = _deck_fills(items, settings)
+    """IRC R312.1.1: guards on open sides more than 30" above grade."""
+    decks = _deck_surfaces(items, settings)
     if not decks:
         return
-    height = deck_height_in(settings)
     mode = str(getattr(settings, 'surface_mode', 'walls') or 'walls')
     guard_syms = _fixtures(items, GUARD_FIXTURES)
 
-    for idx, jf in enumerate(decks):
-        loc = f'deck {idx + 1}'
+    for surf in decks:
+        loc = surf['label']
+        height, basis = _surface_height_in(surf, settings)
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
-                       f'Deck surface {height:.0f}" above grade (post + beam + joist + board)',
+                       f'Walking surface ~{height:.0f}" above grade ({basis})',
                        f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}"',
                        'not required', 'OK')
             continue
@@ -406,8 +452,8 @@ def check_guards(report, items: list[dict], settings) -> None:
             oc = 5.5 if mode in ('rails_55', 'rails_5.5') else 4.0
             gap = oc - BALUSTER_WIDTH_IN
             report.add('Guard height R312.1.2', loc,
-                       f'Deck surface {height:.0f}" above grade; guard top from the '
-                       'rail takeoff',
+                       f'Walking surface ~{height:.0f}" above grade ({basis}); '
+                       'guard top from the rail takeoff',
                        f'≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}',
                        f'{_fmt_in(RAIL_TOP_IN)} rail top (takeoff)',
                        'ERROR' if RAIL_TOP_IN < GUARD_MIN_HEIGHT_IN else 'OK')
@@ -417,21 +463,20 @@ def check_guards(report, items: list[dict], settings) -> None:
                        f'< {_fmt_in(GUARD_MAX_OPENING_IN)} opening',
                        f'{gap:g}" opening',
                        'ERROR' if gap >= GUARD_MAX_OPENING_IN else 'OK')
+            continue
+
+        near = [g for g in guard_syms
+                if _rects_touch(surf['rect'], _rect(g), _NEAR_TOL_IN)]
+        if near:
+            prov = 'guardrail symbol drawn; height and openings not modeled'
         else:
-            r = _rect(jf)
-            near = [g for g in guard_syms if _rects_touch(r, _rect(g), _NEAR_TOL_IN)]
-            if near:
-                report.add('Guard R312.1', loc,
-                           f'Deck surface {height:.0f}" above grade; guard symbol '
-                           'drawn (height and openings not modeled)',
-                           f'≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
-                           'guardrail symbol drawn', 'WARN')
-            else:
-                report.add('Guard R312.1.1', loc,
-                           f'Deck surface {height:.0f}" above grade needs a guard '
-                           'on open sides',
-                           f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}',
-                           'none drawn; wall mode, no rail takeoff', 'ERROR')
+            # Not modeled is not the same as missing (Wren int-r1 M): WARN.
+            prov = 'guard not modeled (no guard symbol; wall mode, no rail takeoff)'
+        report.add('Guard R312.1.1', loc,
+                   f'Walking surface ~{height:.0f}" above grade ({basis}) needs a '
+                   'guard on open sides (R312.1.2 height)',
+                   f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                   prov, 'WARN')
 
 
 # ── R310 Emergency escape openings ───────────────────────────────────────────
@@ -459,7 +504,9 @@ def _openings_on(rects: list, story: int, windows: list[dict]) -> list[tuple]:
     """[(width_in, height_in or None, area_sf or None)] for windows on these rooms."""
     out = []
     for win in windows:
-        if '_story' in win and _story_of(win) != story:
+        # Untagged openings are 1st floor (Wren int-r1 K): an upstairs
+        # bedroom does not get credit for a window or door below it.
+        if _story_of(win) != story:
             continue
         if any(win.get(k) is None for k in ('x1', 'y1', 'x2', 'y2')):
             continue
@@ -486,7 +533,8 @@ def _egress_row(report, element: str, loc: str, rects: list, story: int,
     found = _openings_on(rects, story, windows)
     if not found:
         door_on_wall = any(_on_edge(_f(d.get('x')), _f(d.get('y')), r, _EDGE_TOL_IN)
-                           for d in doors for r in rects)
+                           for d in doors if _story_of(d) == story
+                           for r in rects)
         report.add(f'{element} R310.1', loc,
                    'Needs an emergency escape and rescue opening',
                    req,
@@ -820,3 +868,99 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
                        f'uplift is ≤ {UPLIFT_TOENAIL_MAX_LB:g} lb; {note}',
                        'connectors where uplift > 200 lb',
                        'none in takeoff', 'WARN')
+
+
+# ── R507.3.1 tributary area from drawn posts (Wren int-r1 L) ─────────────────
+
+_POST_LINE_TOL_IN = 6.0
+
+
+def _deck_rects(items: list[dict]) -> list[tuple]:
+    rects = [_rect(d) for d in items if d.get('type') == 'joist_fill']
+    rects += [_rect(d) for d in items if d.get('type') == 'room'
+              and _DECK_LABEL_RE.search(str(d.get('label', '') or ''))]
+    return rects
+
+
+def post_tributary_ft2(posts: list[dict], items: list[dict]) -> list:
+    """Deck area each drawn post carries, from the drawn post grid.
+
+    Per axis: half the gap to the next post on the same line each side; on a
+    side with no neighbour, the overhang out to the deck edge (joist fill or
+    labelled deck room around the post). None for a post with no neighbour on
+    an axis; the caller then falls back to the settings spacing.
+    """
+    rects = _deck_rects(items)
+    pts = [(_f(p.get('x')), _f(p.get('y'))) for p in posts]
+    out = []
+    for px, py in pts:
+        home = [r for r in rects if _near_rect(px, py, r, _POST_LINE_TOL_IN)]
+
+        def _extent(axis):
+            c, o = (px, py) if axis == 0 else (py, px)
+            line = [(q[axis], q[1 - axis]) for q in pts]
+            same = [v for v, w in line if abs(w - o) <= _POST_LINE_TOL_IN
+                    and abs(v - c) > _POST_LINE_TOL_IN]
+            lo = [v for v in same if v < c]
+            hi = [v for v in same if v > c]
+            if not lo and not hi:
+                return None
+            ext = 0.0
+            for side, nb in ((-1, lo), (1, hi)):
+                if nb:
+                    ext += abs(c - (max(nb) if side < 0 else min(nb))) / 2.0
+                elif home:
+                    edge = (min(r[axis] for r in home) if side < 0
+                            else max(r[axis] + r[axis + 2] for r in home))
+                    ext += max(0.0, (c - edge) if side < 0 else (edge - c))
+            return ext
+
+        ex, ey = _extent(0), _extent(1)
+        out.append(None if ex is None or ey is None else ex * ey / 144.0)
+    return out
+
+
+# ── R802.4.1 rafter runs from the drawn roofs (Wren int-r1 P) ────────────────
+
+def rafter_runs(items: list[dict]) -> list[tuple]:
+    """[(location, run_ft, basis)] for stick rafters.
+
+    Each drawn roof: span across the ridge (w when the ridge runs 'y', h when
+    'x'), split at ridge_at (center by default); the longer side governs.
+    No roofs drawn: each non-deck room's short side / 2. Never the envelope.
+    """
+    roofs = [d for d in items if d.get('type') == 'roof']
+    out = []
+    for idx, rf in enumerate(roofs):
+        w, h = abs(_f(rf.get('w'))), abs(_f(rf.get('h')))
+        span = h if rf.get('ridge') == 'x' else w
+        if span < 1:
+            continue
+        raw = rf.get('ridge_at')
+        try:
+            t = 0.5 if raw in (None, '') else float(raw)
+        except (TypeError, ValueError):
+            t = 0.5
+        if t > 1.0:
+            run = span * t          # ridge beyond the piece (shed-like)
+        else:
+            t = min(0.92, max(0.08, t))
+            run = span * max(t, 1.0 - t)
+        label = str(rf.get('label', '') or '') or f'roof {idx + 1}'
+        out.append((label, run / 12.0,
+                    f'{span / 12.0:.1f} ft roof span'))
+    if out:
+        return out
+    for rm in items:
+        if rm.get('type') != 'room':
+            continue
+        label = str(rm.get('label', '') or '')
+        if _DECK_LABEL_RE.search(label):
+            continue
+        w, h = abs(_f(rm.get('w'))), abs(_f(rm.get('h')))
+        short = min(w, h)
+        if short < 1:
+            continue
+        out.append((label or 'room', short / 24.0,
+                    f'{short / 12.0:.1f} ft room span, no roof drawn'))
+    return out

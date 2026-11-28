@@ -2916,7 +2916,8 @@ def s22_footing_over_table_warns():
         'footing_depth_in': 42, 'post_height_ft': 3, 'post_size': '6x6',
     }]
     report = CodeChecker().run(items, EstimatorSettings(), KY_DEFAULTS)
-    warns = [i for i in report.issues if i.severity == 'WARN' and '200' in i.check]
+    # IRC 2021 Table R507.3.1 stops at 160 ft² (Wren int-r1 L).
+    warns = [i for i in report.issues if i.severity == 'WARN' and '160' in i.check]
     assert warns, [(i.check, i.severity) for i in report.issues]
 
 
@@ -2970,7 +2971,7 @@ for _name, _fn in [
     ('S22 metal eave follows the depth',          s22_metal_eave_is_the_depth),
     ('S22 a partition is drywall, not siding',    s22_partition_is_not_sided),
     ('S22 a 96" door checks as a 2x10 header',    s22_header_uses_door_width),
-    ('S22 footing past 200 sqft warns',           s22_footing_over_table_warns),
+    ('S22 footing past 160 sqft warns',           s22_footing_over_table_warns),
     ('S22 a 2" stub bay is not an extra post',    s22_post_grid_drops_a_stub_bay),
     ('S22 a wide gable spans the front wall',     s22_wide_gable_spans_the_front),
     ('S22 live window: house, calculate, 3D',     s22_live_house_calculate_and_3d),
