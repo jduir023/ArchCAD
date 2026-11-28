@@ -307,8 +307,9 @@ def test_house_girder_picks_the_smallest_that_spans():
 # 2 girders, 13.7 ft bays, 27.4 ft table width; 3-ply 2x12 max
 # 114 - 21 x 3.4 / 12 = 108.05" -> 108" = 9 ft < 10 ft, so posts tighten to
 # 9 ft: along the 60 ft girder 0, 9, ... 54, 60 = 8 posts (was 7 at 10 ft),
-# 1 more per girder x 2 = 2 added posts and 2 footings.  Grid posts at
-# 10 ft: 6 x 7 = 42, + 2 = 44.
+# 1 more per girder x 2 = 2 added posts.  qb-r9: a crawl lists the girder
+# posts only, 2 x 8 = 16, each on one footing (was a 6 x 7 grid = 42 + 2
+# and a separate 'added posts' footing line).
 TIGHT = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 492, 'h': 720,
           'label': 'Main'}]
 
@@ -328,10 +329,9 @@ def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
     assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x12', 9.0)]
     note = _lines(rep, '3-ply 2x12 girder')[0].notes
     assert 'tightened to 9 ft' in note and "max 9'-0\"" in note, note
-    foot = _lines(rep, 'girder post footing (added posts)')
-    assert [int(f.qty) for f in foot] == [2]
-    assert 'from 10 ft to 9 ft' in foot[0].notes
-    assert int(_q(rep, 'post ×')) == 44
+    assert not _lines(rep, 'footing (added posts)')
+    assert int(_q(rep, 'girder post 12" dia. sonotube')) == 16
+    assert int(_q(rep, 'post ×')) == 16
     assert [(r.severity, r.provided) for r in rows] == [('OK', '9 ft between posts')]
     # At 8 ft the same girder spans: nothing added.
     rep8, rows8 = _tight(8)

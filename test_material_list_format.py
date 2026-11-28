@@ -280,13 +280,16 @@ def test_pole_barn_run_uses_pole_barn_order():
 # Round 8 Wren D (owner's pick 11/28 3:32 AM CT): pole barn gable-end wall
 # sheets ordered full length (eave panel + rise), eave walls per wall run,
 # 2 spare full-height sheets (was 4 extra). Pole barn only.
+# qb-r9 (CQ 11/28 3:47 AM): crawl girder posts each on a 12" x 3.5 ft footing
+# (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
+# was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'b61a92e0541242ad87cef53b218473e3db769a18beb90efded024015030b6daf',  # 290 lines, r8 Wren E girders by Table R602.7(2)
-    'wren_fixture': 'bad3f57aa69398eade020f266168427985017f908ff81cacd189c166baf8d259',  # 232 lines, r8 Wren E girders by Table R602.7(2)
-    'wren_entered': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
-    'wren_entered_story': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
-    'kyle2_concrete_wall': '804556ddd8aa748af3119faa7f7a762259cd57f6d452a171916555e88058ac56',  # 99 lines, r8 Wren E girders by Table R602.7(2)
-    'kyle2_footer_block': 'f7c4dfd5e223f1bc3ffc974ae598dba30cb8072037073412b2ede3c68842a239',  # 96 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_acad': 'c4c1070e7263a1a7e1ff45e98eb929ed7d158f2a290307d5b823df2b31ccda9e',  # 292 lines, r9 crawl girder post footings
+    'wren_fixture': 'e00384fb34e0dd68c130810d20772727c3a58750f9ba71994cc7effb5e36f7da',  # 234 lines, r9 crawl girder post footings
+    'wren_entered': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
+    'wren_entered_story': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
+    'kyle2_concrete_wall': '55ebe538752de37a968566f59fb8d135b8c092a173afe4685448e369d8a95274',  # 101 lines, r9 crawl girder post footings
+    'kyle2_footer_block': '680390afe2534bdfa798269abb25b383c5f7a00f1d98a0b00e53cd9b74d9b12c',  # 98 lines, r9 crawl girder post footings
     'kyle2_slab': 'c88d39b228551c4c0589ee5ba875df4331b0a5dde014c127348446c33432a006',  # 71 lines, r8 Wren E girders by Table R602.7(2)
     'pole_barn': 'd5e9da4a0d9e5da1ed2fa199ddcb594b7f2878bc23c05b5f5591978911d70ab5',  # 26 lines, r8 Wren D full-length gable sheets + 2 spares
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops

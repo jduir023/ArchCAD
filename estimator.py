@@ -2178,6 +2178,8 @@ class MaterialEstimator:
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')
+        # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
+        self._girder_footing_posts = 0
         # Scene order never changes the report (Wren r7): same dicts, fixed order.
         scene_items = sorted(scene_items or [], key=_scene_key)
         sched   = LumberSchedule(settings.stock_lengths_ft)
@@ -2543,6 +2545,11 @@ class MaterialEstimator:
                 total += float(m.group(1))
         if total < READY_MIX_MIN_CUYD:
             return
+        # By truck, the girder post 'bags per hole' line has nothing to say.
+        report.lines[:] = [ln for ln in report.lines
+                           if not (ln.unit == 'bags'
+                                   and ln.description.startswith('80lb bags per ')
+                                   and 'girder post hole' in ln.description)]
         for ln in report.lines:
             d = ln.description
             m = re.search(r'\(([\d.]+) cu yd, 0\.60 cu ft per bag\)', ln.notes or '')
@@ -3676,13 +3683,6 @@ class MaterialEstimator:
                            f'{plies}-ply {member}'), **sub)
             first = False
         self._girder_added_posts = max(0, extra_posts)
-        if extra_posts > 0:
-            report.add(self.CAT_CONC, f'{prefix}Girder post footing (added posts)',
-                       extra_posts, 'each',
-                       f'{place}: {extra_posts} posts added where the girder posts '
-                       f'were tightened from {drawn_sp:g} ft to {post_sp:g} ft '
-                       f'(Table R602.7(2) maximum). One footing each; size per the '
-                       f'footing design (supplier/PE).')
         if spacing <= 0:
             spacing = 16.0
         num_interior = max(0, math.ceil(bay_in / spacing) - 1)
@@ -3714,6 +3714,10 @@ class MaterialEstimator:
                        (num_interior + 2) * n_beams, 'each',
                        'One tie where each joist crosses the beam.')
         return n_beams * n_posts
+
+    # First-floor crawl girder posts awaiting footings; reset by run() and
+    # read by _girder_post_footings (CQ r9).
+    _girder_footing_posts = 0
 
     # House floor girders, smallest first (lumber cross-section), up to
     # 3-ply 2x12 (CQ r8 Wren E).
@@ -3749,7 +3753,7 @@ class MaterialEstimator:
                 f' No girder up to 3-ply 2x12 spans the drawn {drawn_sp_ft:g} ft '
                 f'post spacing at a {table_w:.1f} ft table width (3-ply 2x12 max '
                 f'{inch // 12}\'-{inch % 12}"), so the posts are tightened to '
-                f'{sp:g} ft and the added posts get footings.')
+                f'{sp:g} ft; every girder post gets a footing.')
 
     def _deck_cantilever(self, span_in: float, n_beams: int, joist_size: str,
                          settings: EstimatorSettings):
@@ -4006,8 +4010,10 @@ class MaterialEstimator:
             if with_posts:
                 if crawl:
                     # Crawl space: posts stand under the girders only; the
-                    # foundation wall carries the perimeter.
+                    # foundation wall carries the perimeter. Each one gets a
+                    # footing (_girder_post_footings), tightened ones included.
                     total_posts += beam_posts
+                    self._girder_footing_posts += beam_posts
                 else:
                     xs = self._grid_positions(w, sp_x)
                     ys = self._grid_positions(h, sp_y)
@@ -4082,6 +4088,8 @@ class MaterialEstimator:
         all_band_lengths:  list[float] = []
         all_block_lengths: list[float] = []
         total_post_count = 0
+        crawl_house = (settings.building_type not in ('deck', 'porch')
+                       and settings.foundation_type in ('footer_block', 'concrete_wall'))
 
         from code_tables import blocking_rows_required
 
@@ -4121,6 +4129,13 @@ class MaterialEstimator:
                                              if float(w) <= float(h)
                                              else settings.post_spacing_x_ft))
 
+            if crawl_house:
+                # Crawl space: the foundation wall carries the perimeter;
+                # posts stand under the girders only (as the 2x10 floor
+                # package does), each on a footing (CQ r9).
+                total_post_count += beam_posts
+                self._girder_footing_posts += beam_posts
+                continue
             # Post grid for this fill region, plus any posts added where a
             # house girder's posts were tightened (Table R602.7(2)).
             xs = self._grid_positions(w, sp_x)
@@ -5432,6 +5447,8 @@ class MaterialEstimator:
                        post_count, 'each')
 
         else:
+            if ftype in ('footer_block', 'concrete_wall'):
+                self._girder_post_footings(report, settings)
             # ── Building footprint from rooms ─────────────────────────────────
             if not rooms:
                 return
@@ -5663,6 +5680,46 @@ class MaterialEstimator:
                            max(1, math.ceil(perim_ft * 0.5 / 27)), 'cu yd',
                            'Around perimeter drain tile')
 
+
+    def _girder_post_footings(self, report: MaterialReport,
+                              settings: EstimatorSettings):
+        """One footing per first-floor crawl girder post (CQ r9), posts added
+        by tightening included once (they are in the girder post count).
+
+        Same size and pour rules as the pier footings on a posts foundation:
+        settings.footing_dia_in tube form, settings.footing_depth_in deep,
+        0.60 cu ft per 80 lb bag. Bagged: bags per hole for that hole size
+        plus a total; READY_MIX_MIN_CUYD by truck (_use_ready_mix, then the
+        job total in _one_concrete_supply)."""
+        n = int(getattr(self, '_girder_footing_posts', 0) or 0)
+        if n <= 0:
+            return
+        dia_in = settings.footing_dia_in
+        depth_ft = settings.footing_depth_in / 12.0
+        dia_ft = dia_in / 12.0
+        each_cuft = math.pi * (dia_ft / 2) ** 2 * depth_ft
+        per_hole = math.ceil(each_cuft / 0.60 - 1e-9)
+        total_cuft = each_cuft * n
+        cuyd = total_cuft / 27.0
+        report.add(self.CAT_CONC,
+                   f'Girder post {dia_in}" dia. Sonotube tube form (4 ft section)',
+                   math.ceil(depth_ft / 4) * n, 'each',
+                   f'{n} girder post footings × {depth_ft:.1f} ft depth',
+                   section='Footings')
+        note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
+                f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
+        if self._use_ready_mix(settings, cuyd, True):
+            report.add(self.CAT_CONC, 'Girder post footing concrete (ready-mix)',
+                       round(cuyd, 2), 'cu yd', note, section='Footings')
+            return
+        report.add(self.CAT_CONC, f'80lb bags per {dia_in}" girder post hole x{n}',
+                   per_hole, 'bags',
+                   f'Girder post footing: {each_cuft:.2f} cu ft per hole / 0.60 cu ft '
+                   f'per bag', section='Footings')
+        report.add(self.CAT_CONC, 'Girder post footing concrete 80 lb bags',
+                   per_hole * n, 'bags',
+                   f'{note}; {per_hole} bags per hole x {n}  ({cuyd:.2f} cu yd, '
+                   f'0.60 cu ft per bag)', section='Footings')
 
     # ── Phase 1.9 — Structural Hardware ──────────────────────────────────────
 
