@@ -68,7 +68,8 @@ class AutoDrawEngine:
         Draw all auto-fixable issues.  All drawn items are pushed as a
         single undo batch.  Returns item count.
         """
-        fixable = [i for i in code_report.issues if i.auto_fixable]
+        fixable = [i for i in code_report.issues
+                   if i.auto_fixable or getattr(i, 'auto_fix', False)]
         if not fixable:
             return 0
 
@@ -97,12 +98,18 @@ class AutoDrawEngine:
                 touched[id(jf)] = row
             return row
 
+        def _should_draw(issue) -> bool:
+            # ERROR rows, or any row flagged auto_fix / auto_fixable (WARN blocking).
+            return (issue.severity == 'ERROR'
+                    or bool(getattr(issue, 'auto_fixable', False))
+                    or bool(getattr(issue, 'auto_fix', False)))
+
         for issue in fixable:
-            if issue.element == 'Blocking' and issue.severity == 'ERROR':
+            if issue.element == 'Blocking' and _should_draw(issue):
                 new = self._draw_blocking(scene, joist_items, issue, _state)
                 drawn_items.extend(new)
 
-            elif issue.element == 'Beam' and issue.severity == 'ERROR':
+            elif issue.element == 'Beam' and _should_draw(issue):
                 new = self._draw_beam(scene, joist_items, issue, _state)
                 drawn_items.extend(new)
 

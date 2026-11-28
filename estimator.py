@@ -4275,7 +4275,8 @@ from code_tables import (
     KY_DEFAULTS,
     min_deck_joist, min_floor_joist, min_deck_beam,
     min_rafter, min_footing_dia, max_cantilever,
-    blocking_rows_required, header_size as _header_size_code,
+    blocking_rows_required, joist_deeper_than_2x12,
+    header_size as _header_size_code,
     footing_depth_required, rafter_length, POST_MAX_HEIGHTS,
     NOMINAL_TO_ACTUAL, DECK_JOIST_SPANS, FLOOR_JOIST_SPANS,
     DECK_JOIST_CANTILEVER, FOOTING_DIA_BY_TRIB,
@@ -4475,20 +4476,28 @@ class CodeChecker:
             rows_required = blocking_rows_required(span_in)
             rows_present  = jf.get('blocking_rows', 0)
 
-            if rows_required == 0:
-                report.add('Blocking', loc,
-                           'Mid-span blocking', f'{rows_required} rows',
-                           f'{rows_present} rows', 'OK')
-            elif rows_present >= rows_required:
+            if rows_required == 0 or rows_present >= rows_required:
                 report.add('Blocking', loc,
                            'Mid-span blocking', f'{rows_required} rows',
                            f'{rows_present} rows', 'OK')
             else:
-                report.add('Blocking', loc,
-                           'Mid-span blocking (IRC R502.7)',
-                           f'{rows_required} rows',
-                           f'{rows_present} rows present',
-                           'ERROR', auto_fixable=True)
+                # R502.7.1 requires bridging only for joists deeper than 2x12
+                # (Wren int-r1 N). Shallower is best practice: WARN, still auto-fix.
+                size = jf.get('joist_size') or settings.joist_size
+                if joist_deeper_than_2x12(size):
+                    report.add('Blocking', loc,
+                               'Mid-span blocking (IRC R502.7.1)',
+                               f'{rows_required} rows',
+                               f'{rows_present} rows present',
+                               'ERROR', auto_fixable=True)
+                else:
+                    report.add('Blocking', loc,
+                               'Mid-span blocking (best practice; IRC '
+                               'R502.7.1 requires it only for joists deeper '
+                               'than 2x12)',
+                               f'{rows_required} rows',
+                               f'{rows_present} rows present',
+                               'WARN', auto_fixable=True)
 
     def _check_cantilevers(self, report: CodeReport,
                            joistfills: list[dict],

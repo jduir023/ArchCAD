@@ -721,3 +721,85 @@ def test_overhang_row_says_rafter_when_stick():
     report = _run(items, include_roof=True, roof_framing='stick')
     over = [i for i in report.issues if 'overhang' in i.check.lower()]
     assert over and all(i.element == 'Rafter' for i in over)
+
+
+# ?? Wren int-r1 N: R502.7.1 blocking severity and auto-draw ?????????????????
+
+def _blocking_bay(span_in=120, size='2x10', rows=0):
+    return {'type': 'joist_fill', 'id': 'j1', 'x': 0, 'y': 0,
+            'w': span_in, 'h': 200, 'spacing': 16, 'direction': 'h',
+            'label': '', 'blocking_rows': rows, 'beam_size': '',
+            'joist_size': size}
+
+
+def test_blocking_2x12_or_shallower_is_warn_auto_fix():
+    from code_tables import joist_deeper_than_2x12
+    assert not joist_deeper_than_2x12('2x12')
+    for size in ('2x8', '2x10', '2x12'):
+        row = _rows(_run([_blocking_bay(size=size)]), 'Blocking')[0]
+        assert row.severity == 'WARN' and row.auto_fixable is True, (size, row)
+        assert 'R502.7.1' in row.check
+
+
+def test_blocking_deeper_than_2x12_is_error_auto_fix():
+    from code_tables import joist_deeper_than_2x12
+    assert joist_deeper_than_2x12('2x14')
+    row = _rows(_run([_blocking_bay(size='2x14')]), 'Blocking')[0]
+    assert row.severity == 'ERROR' and row.auto_fixable is True
+    assert 'R502.7.1' in row.check
+
+
+def test_auto_draw_picks_up_auto_fix_warn_blocking():
+    """AutoDrawEngine selects WARN Blocking rows that carry auto_fixable / auto_fix.
+
+    A live CADCanvas is not constructed here: QGraphicsScene access-violates
+    under pytest on this Windows/PyQt6/3.14 stack. Smoke s19/s23 (unchanged)
+    drive the real canvas with 2x10 bays, which are now WARN + auto_fixable.
+    """
+    from auto_draw import AutoDrawEngine
+
+    class _Iss:
+        def __init__(self, element="Blocking", severity="WARN",
+                     auto_fixable=False, auto_fix=False):
+            self.element = element
+            self.severity = severity
+            self.auto_fixable = auto_fixable
+            self.auto_fix = auto_fix
+
+    class _Rep:
+        def __init__(self, issues):
+            self.issues = issues
+
+    class _Scene:
+        def items(self):
+            return []
+
+    class _Canvas:
+        def scene(self):
+            return _Scene()
+        _undo_stack = None
+
+    eng = AutoDrawEngine()
+    seen = []
+    eng._draw_blocking = lambda *a, **k: seen.append(a[2]) or []
+    eng._draw_beam = lambda *a, **k: seen.append("beam") or []
+    canvas = _Canvas()
+
+    n = eng.run(canvas, _Rep([_Iss(auto_fixable=True)]), EstimatorSettings())
+    assert n == 0 and len(seen) == 1
+    assert seen[0].severity == "WARN" and seen[0].auto_fixable
+
+    seen.clear()
+    n = eng.run(canvas, _Rep([_Iss(severity="ERROR", auto_fixable=True)]),
+                EstimatorSettings())
+    assert len(seen) == 1 and seen[0].severity == "ERROR"
+
+    seen.clear()
+    n = eng.run(canvas, _Rep([_Iss(severity="WARN", auto_fixable=False)]),
+                EstimatorSettings())
+    assert seen == [] and n == 0
+
+    seen.clear()
+    n = eng.run(canvas, _Rep([_Iss(auto_fixable=False, auto_fix=True)]),
+                EstimatorSettings())
+    assert len(seen) == 1 and seen[0].auto_fix is True

@@ -226,6 +226,24 @@ _NOMINAL_DEPTH_IN: dict[str, float] = {
 }
 
 
+def joist_deeper_than_2x12(joist_size: str) -> bool:
+    """True when nominal depth exceeds 2x12 (IRC R502.7.1 requires bridging).
+
+    Tabulated 2x4?2x12 sizes are not deeper. Unknown sizes return False so
+    the checker WARNs (best practice) instead of claiming a code ERROR.
+    """
+    text = str(joist_size or "").strip()
+    if text in _NOMINAL_DEPTH_IN:
+        return _NOMINAL_DEPTH_IN[text] > 12.0
+    low = text.lower()
+    if "x" in low:
+        try:
+            return float(low.split("x", 1)[1].strip()) > 12.0
+        except ValueError:
+            return False
+    return False
+
+
 def max_cantilever(joist_size: str) -> float:
     """IRC R502.3.3: a floor cantilever shall not exceed the joist's nominal depth.
 
