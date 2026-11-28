@@ -1026,17 +1026,117 @@ def render_material_list(report) -> str:
             out.extend(_labelled(lines))
     out.extend(_owner_note_lines(report, bool(out)))
     out.extend(_warning_lines(report, bool(out)))
-    return _hyphens('\n'.join(out) + '\n')
+    # Notes are already ASCII; fold any leftover multiplication sign
+    # so the whole owner list is plain ASCII.
+    return _hyphens('\n'.join(out) + '\n').replace('\u00d7', 'x')
 
 
 WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
-NOTES_HEADER = 'Notes'
+NOTES_HEADER = 'Code and engineering notes'
 
 _ROOM_PREFIX_RE = re.compile(r'^[^:"]{1,30}:\s*')
 _STOCK_LEN_RE = re.compile(
     r'(?:\s*[x×]\s*\d+(?:\.\d+)?\'|\s*\(\d+(?:\.\d+)?\s*ft[^)]*\))\s*$',
     re.I,
 )
+
+
+# Owner-list Notes: an explicit, named classifier. A MaterialReport note
+# is shown only when one of these rules matches. Routine quantity,
+# allowance, waste and install notes stay on the line and in the CSV.
+_CODE_CITE_RE = re.compile(
+    r'(?i)\b(?:IRC|KRC|IBC|NEC|AWC|DCA|BCSI)\b'
+    r'|\bTable\s+R\d'
+    r'|\bR\d{3}(?:\.\d+)*(?:\([^)]+\))?'
+)
+_PE_SUPPLIER_RE = re.compile(
+    r'(?i)(?:supplier/PE|\bPE\b|per\s+supplier|per\s+the\s+LVL'
+    r'|LVL\s+maker|footing design \(supplier(?:/PE)?\)'
+    r'|building department or a PE)'
+)
+_SNOW_OVER_40_RE = re.compile(r'(?i)(?:over\s+40\s*psf|snow\b[^\n.]{0,80}over\s+40)')
+_SPAN_OVER_18_RE = re.compile(
+    r'(?i)(?:(?:joist\s+)?span\b[^\n.]{0,80}(?:over|past)\s+18\s*ft'
+    r'|past\s+(?:the\s+)?(?:longest\s+)?(?:dimensional\s+)?header'
+    r'|is\s+past\s+IRC|past\s+the\s+table)'
+)
+_KY_FOOTING_RE = re.compile(
+    r'(?i)(?:2015\s+IRC\s*\(\s*KY\s*\)|no\s+deck\s+footing\s+table)'
+)
+_MIDDLE_BEAM_RE = re.compile(
+    r'(?i)(?:middle\s+beam|carries joists from both sides)'
+)
+_HEADER_LVL_RE = re.compile(
+    r'(?i)(?:\bLVL\b|dimensional\s+header'
+    r'|\d[\d./]*"\s+opening\s*(?:→|->)'
+    r'|header\s+in\s+a\s+\d+x\d+\s+wall)'
+)
+CODE_ENGINEERING_NOTE_RULES = (
+    ('code_citation', _CODE_CITE_RE),
+    ('pe_or_supplier', _PE_SUPPLIER_RE),
+    ('snow_over_40_psf', _SNOW_OVER_40_RE),
+    ('span_over_18_ft', _SPAN_OVER_18_RE),
+    ('ky_footing', _KY_FOOTING_RE),
+    ('middle_beam', _MIDDLE_BEAM_RE),
+    ('header_or_lvl', _HEADER_LVL_RE),
+)
+
+
+def is_code_or_engineering_note(text) -> bool:
+    """True when a MaterialReport note belongs on the owner list.
+
+    Matches code/safety citations (IRC, KRC, NEC, AWC, DCA, BCSI, Table Rnnn,
+    R507, R602.7, ...), PE or supplier notes, snow over 40 psf, a span over
+    18 ft or past the table, the KY footing note, a middle-beam note, or
+    header-table / LVL notes. Routine allowance and quantity notes return
+    False. The note text on the report line is not changed.
+    """
+    raw = str(text or '').strip()
+    if not raw:
+        return False
+    return any(rx.search(raw) for _name, rx in CODE_ENGINEERING_NOTE_RULES)
+
+
+def code_engineering_note_reasons(text) -> list[str]:
+    """Rule names that matched; empty when the note stays off the owner list."""
+    raw = str(text or '').strip()
+    if not raw:
+        return []
+    return [name for name, rx in CODE_ENGINEERING_NOTE_RULES if rx.search(raw)]
+
+
+# Multi-character typography in notes -> plain ASCII for the owner list.
+_OWNER_ASCII_REPLACEMENTS = (
+    ('\u00d7', 'x'),     # multiplication sign
+    ('\u2715', 'x'),
+    ('\u00f7', '/'),     # division sign
+    ('\u2192', '->'),    # right arrow
+    ('\u21b3', '->'),
+    ('\u2248', '~'),
+    ('\u2264', '<='),
+    ('\u2265', '>='),
+    ('\u00b7', ' - '),   # middle dot
+    ('\u2013', '-'),
+    ('\u2014', '-'),
+    ('\u2018', "'"),
+    ('\u2019', "'"),
+    ('\u201c', '"'),
+    ('\u201d', '"'),
+    ('\u00a0', ' '),
+    ('\u2026', '...'),
+    ('\u00b0', ' deg'),
+)
+
+
+def ascii_owner_text(text) -> str:
+    """Plain ASCII for owner-list rendering. Item lines are not passed here."""
+    import unicodedata
+    out = str(text or '')
+    for src, dst in _OWNER_ASCII_REPLACEMENTS:
+        out = out.replace(src, dst)
+    out = unicodedata.normalize('NFKD', out)
+    out = ''.join(ch if ord(ch) < 128 else '?' for ch in out)
+    return re.sub(r' {2,}', ' ', out)
 
 
 def _owner_note_item(ln, sec: str) -> str:
@@ -1054,21 +1154,35 @@ def _owner_note_key(sec: str, item: str, note: str) -> tuple:
     return (sec or '', core, note)
 
 
+def _list_item_build_order(report) -> dict:
+    """(section, key) -> (section index, item index) in list_sections order."""
+    order: dict = {}
+    if not hasattr(report, 'list_sections'):
+        return order
+    for sec_i, (sec, _note, lines) in enumerate(report.list_sections()):
+        for item_i, ln in enumerate(lines):
+            order[(sec, getattr(ln, 'key', '') or '')] = (sec_i, item_i)
+    return order
+
+
 def _owner_note_lines(report, gap: bool = True) -> list[str]:
-    """MaterialReport.notes as a Notes section after the build-order
-    sections. One plain ASCII line per note, prefixed by the item or
-    section when the report has that, and deduplicated. Nothing when no
-    line carries a note. Rendering only: quantities and item lines are
-    unchanged.
+    """Code and engineering notes after the build-order sections.
+
+    One plain ASCII line per qualifying MaterialReport note, prefixed by
+    the item or section when the report has that, and deduplicated.
+    Order follows the owner-list section/item build order; unattached
+    notes come last. No natural sort. Rendering only: quantities, item
+    lines and MaterialReport.notes (and the detailed CSV) are unchanged.
     """
     # Walk report.lines, not list_sections(): same-key item lines are
     # summed on the list (one qty line) but each line can carry its own
     # code or PE note (e.g. each door header size).
-    seen: set[tuple] = set()
-    rows: list[str] = []
     style = report.style() if hasattr(report, 'style') else ''
     drop = HOUSE_LIST_DROP if style != 'pole_barn' else ()
-    for ln in getattr(report, 'lines', []) or []:
+    item_order = _list_item_build_order(report)
+    unattached = (10 ** 9, 10 ** 9)
+    candidates: list[tuple] = []
+    for orig_i, ln in enumerate(getattr(report, 'lines', []) or []):
         if style:
             ln.refresh_list_fields(style)
         if str(getattr(ln, 'unit', '') or '').lower() in _LIST_SKIP_UNITS:
@@ -1079,13 +1193,10 @@ def _owner_note_lines(report, gap: bool = True) -> list[str]:
         if style != 'pole_barn' and sec in drop:
             continue
         note = str(getattr(ln, 'notes', '') or '').strip()
-        if not note:
+        if not note or not is_code_or_engineering_note(note):
             continue
         item = _owner_note_item(ln, sec)
-        key = _owner_note_key(sec, item, note)
-        if key in seen:
-            continue
-        seen.add(key)
+        dkey = _owner_note_key(sec, item, note)
         if sec and item and item.lower() != str(sec).lower():
             text = f'{sec} - {item}: {note}'
         elif sec:
@@ -1094,11 +1205,26 @@ def _owner_note_lines(report, gap: bool = True) -> list[str]:
             text = f'{item}: {note}'
         else:
             text = note
+        text = ascii_owner_text(text)
+        pos = item_order.get((sec, getattr(ln, 'key', '') or ''))
+        if pos is None:
+            # No list item/section to hang this on: after attached notes.
+            order = unattached + (text,)
+        else:
+            # Same-item notes (several door headers on one list line) are
+            # ordered by their wording, not scene or entry order.
+            order = (pos[0], pos[1], text)
+        candidates.append((order, text, dkey))
+    candidates.sort(key=lambda row: row[0])
+    rows: list[str] = []
+    seen: set[tuple] = set()
+    for _order, text, dkey in candidates:
+        if dkey in seen:
+            continue
+        seen.add(dkey)
         rows.append(text)
     if not rows:
         return []
-    # Stable wording order, not scene or entry order (same as the item list).
-    rows.sort(key=_natural)
     return ([''] if gap else []) + [NOTES_HEADER] + rows
 
 
