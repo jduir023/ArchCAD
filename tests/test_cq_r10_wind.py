@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tests._offscreen import app
 
-WIND_TIP = "Per IRC Fig. R301.2(5)A; confirm with local building dept."
+WIND_TIP = "Per 2021 IRC Fig. R301.2(2); confirm with local building dept."
 
 
 def _window():

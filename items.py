@@ -559,6 +559,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         self.story = 1
         self.elev_in = None           # base of the wall; None is story × ceiling
         self.height_in = None         # None uses the building ceiling
+        self.bearing = None           # None = unset (estimator default); True/False explicit
         self._apply_pen()
 
     def _apply_pen(self):
@@ -587,6 +588,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             d['elev_in'] = float(self.elev_in)
         if self.height_in:
             d['height_in'] = float(self.height_in)
+        if self.bearing is not None:
+            d['bearing'] = bool(self.bearing)
         return d
 
     @classmethod
@@ -604,6 +607,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 setattr(item, attr, float(raw) if raw not in (None, '', 0, 0.0) else None)
             except (TypeError, ValueError):
                 setattr(item, attr, None)
+        flag = d.get('bearing', d.get('load_bearing'))
+        item.bearing = flag if isinstance(flag, bool) else None
         return item
 
     # ── info string ───────────────────────────────────────────────────────────
@@ -622,6 +627,10 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             text += f"\n  Base {_ft(float(self.elev_in) / 12)}"
         if self.height_in:
             text += f"\n  Height {_ft(float(self.height_in) / 12)}"
+        if self.bearing is True:
+            text += "\n  Load-bearing"
+        elif self.bearing is False:
+            text += "\n  Non-bearing"
         return text
 
     def thickness_in(self) -> float:
