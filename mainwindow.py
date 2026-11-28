@@ -24,6 +24,7 @@ from PyQt6.QtGui  import (
 
 from canvas import (
     CADCanvas, _MoveCmd, _PropCmd, _AddCmd, _DeleteCmd,
+    choose_file_path,
     TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_ROOF, TOOL_WALL,
     TOOL_DOOR, TOOL_WINDOW, TOOL_DIMENSION,
     TOOL_POST, TOOL_JOIST, TOOL_SHAPE, TOOL_LINE, TOOL_TEXT,
@@ -3675,8 +3676,9 @@ class MainWindow(QMainWindow):
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Material List', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Material List', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
@@ -5742,8 +5744,9 @@ class MainWindow(QMainWindow):
         if not self._code_report:
             QMessageBox.information(self, 'Code Check', 'Run Code Check first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Code Report', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Code Report', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
@@ -7459,8 +7462,8 @@ class MainWindow(QMainWindow):
         """Render the drawing page to a PDF file (black linework on white)."""
         if not self._store_ok():
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PDF', '', 'PDF Files (*.pdf);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export PDF', 'PDF Files (*.pdf);;All Files (*)', save=True)
         if not path:
             return
         if not path.lower().endswith('.pdf'):

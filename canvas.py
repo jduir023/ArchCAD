@@ -22,6 +22,55 @@ from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    set_print_mode, parse_story)
 from fixtures import FixtureItem
 
+
+def file_dialog_geometry(parent, max_w=900, max_h=640, min_w=640, min_h=480):
+    """A sane, centered rect for Open/Save dialogs (FAIL 9)."""
+    from PyQt6.QtCore import QRect
+    host = parent.window() if parent is not None else None
+    if host is not None:
+        frame = host.frameGeometry()
+        if frame.width() < 2 or frame.height() < 2:
+            frame = host.geometry()
+    else:
+        frame = QRect(0, 0, 1280, 720)
+    w = min(max_w, max(min_w, frame.width() - 80))
+    h = min(max_h, max(min_h, frame.height() - 120))
+    w = min(w, max(480, frame.width() - 40))
+    h = min(h, max(360, frame.height() - 40))
+    x = frame.x() + max(0, (frame.width() - w) // 2)
+    y = frame.y() + max(0, (frame.height() - h) // 2)
+    return QRect(int(x), int(y), int(w), int(h))
+
+
+def prepare_file_dialog(parent, title, name_filter, save=False, start_dir=''):
+    """Build an Open/Save dialog sized and centered over the parent window.
+
+    Native Windows file dialogs often restore a maximized Explorer size and
+    ignore Qt geometry, which put Open/Cancel under the taskbar. The Qt
+    dialog is used so the size and position stick.
+    """
+    dlg = QFileDialog(parent, title, start_dir or '', name_filter)
+    dlg.setAcceptMode(
+        QFileDialog.AcceptMode.AcceptSave if save
+        else QFileDialog.AcceptMode.AcceptOpen)
+    dlg.setFileMode(
+        QFileDialog.FileMode.AnyFile if save
+        else QFileDialog.FileMode.ExistingFile)
+    dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    dlg.setWindowState(
+        dlg.windowState() & ~Qt.WindowState.WindowMaximized)
+    dlg.setGeometry(file_dialog_geometry(parent))
+    return dlg
+
+
+def choose_file_path(parent, title, name_filter, save=False, start_dir=''):
+    dlg = prepare_file_dialog(parent, title, name_filter, save, start_dir)
+    if dlg.exec():
+        files = dlg.selectedFiles()
+        return files[0] if files else ''
+    return ''
+
+
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 GRID_MINOR  = 12    # inches (1 ft)
@@ -1109,9 +1158,9 @@ class CADCanvas(QGraphicsView):
         path = None if force_dialog else self.project_path
 
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(
-                self, 'Save Project', '',
-                'DennCad Files (*.acad);;All Files (*)')
+            path = choose_file_path(
+                self, 'Save Project',
+                'DennCad Files (*.acad);;All Files (*)', save=True)
             if not path:
                 return False
             if not path.endswith('.acad'):
@@ -1148,8 +1197,8 @@ class CADCanvas(QGraphicsView):
 
     def open_project(self, path=None) -> bool:
         if not path:
-            path, _ = QFileDialog.getOpenFileName(
-                self, 'Open Project', '',
+            path = choose_file_path(
+                self, 'Open Project',
                 'DennCad Files (*.acad);;All Files (*)')
             if not path:
                 return False
@@ -1255,8 +1304,8 @@ class CADCanvas(QGraphicsView):
         import store_license
         if not store_license.allow(self):
             return False
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PNG', '', 'PNG Images (*.png)')
+        path = choose_file_path(
+            self, 'Export PNG', 'PNG Images (*.png)', save=True)
         if not path:
             return False
         if not path.endswith('.png'):
