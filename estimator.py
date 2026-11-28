@@ -2486,7 +2486,8 @@ class MaterialEstimator:
             self._calc_siding(report, foot_rooms, walls_m, doors_m, windows_m,
                               settings, shell=shell)
         if want_roofing:
-            self._calc_roofing(report, foot_rooms, settings)
+            self._calc_roofing(report, foot_rooms, settings,
+                               roofs=[d for d in scene_items if d.get('type') == 'roof'])
         if want_trim:
             self._calc_interior_trim(report, finish_rooms, doors_m, windows_m, settings,
                                      cased=cased_m)
@@ -2500,7 +2501,8 @@ class MaterialEstimator:
                 report, model, foot_rooms, walls_m, doors_m, windows_m, settings,
                 n_stories, fixtures if settings.include_fixtures else [],
                 conc=want_conc, dwin=want_dwin, roofing=want_roofing,
-                trim=want_trim)
+                trim=want_trim,
+                roofs=[d for d in scene_items if d.get('type') == 'roof'])
         self._one_concrete_supply(report, settings)
         bedrooms = sum(1 for r in finish_rooms
                        if self._has_word(r.get('label', ''), self._BEDROOM_WORDS))
@@ -2619,7 +2621,7 @@ class MaterialEstimator:
                                doors: list[dict], windows: list[dict],
                                settings: EstimatorSettings, n_stories: int,
                                fixtures: list[dict], *, conc: bool, dwin: bool,
-                               roofing: bool, trim: bool):
+                               roofing: bool, trim: bool, roofs=None):
         """Ground-up items the drawing does not carry, as allowance lines:
         quantities and units only, no prices, each marked 'Allowance'."""
         A = self.CAT_ALLOW
@@ -2688,8 +2690,9 @@ class MaterialEstimator:
             if foot_rooms else [])
         if roofing and masses:
             ov = float(settings.rafter_overhang_ft or 0)
-            hip = (settings.roof_framing == 'truss'
-                   and getattr(settings, 'truss_type', '') == 'hip')
+            # One hip rule and one eave length with the roofing (GC item 15).
+            hip_edges = self._hip_roof_edges(foot_rooms, settings, roofs)
+            hip = hip_edges is not None
             slope = math.sqrt(1 + (float(settings.roof_pitch or 0) / 12.0) ** 2)
             eave_lf = rake_lf = 0.0
             spouts = spout_pcs = 0
@@ -2707,6 +2710,8 @@ class MaterialEstimator:
                     n = max(2, math.ceil(e / 40.0))
                 spouts += n
                 spout_pcs += n * math.ceil((stories * (settings.ceiling_ht_ft + 1) + 1) / 10.0)
+            if hip:
+                eave_lf = hip_edges['eave_lf']   # the roof outline, not each box
             add('5" K-style gutter (10 ft)', math.ceil(eave_lf / 10), 'pcs',
                 f'{eave_lf:.0f} lf of eaves')
             add('Gutter hanger', math.ceil(eave_lf / 2), 'each', 'Every 24"')
@@ -6466,9 +6471,45 @@ class MaterialEstimator:
         report.add(category, f'Metal roofing ({per}-sheets @ {length_in}")',
                    total, 'sheets', note)
 
+    def _hip_roof_edges(self, rooms: list[dict], settings: EstimatorSettings,
+                        roofs=None) -> dict | None:
+        """Edges of a hip roof over these rooms, or None for a gable.
+
+        Hip when the framing would frame a hip (_stick_roof_is_hip). Each
+        roof mass (house, garage) is a W x L hip, from its drawn roof piece
+        when one is drawn: ridge L - W and four hips, each (W/2 + overhang)
+        x sqrt(2) in plan, sloped at the hip pitch (as the hip rafters).
+        The eave runs all the way round the outline, overhang out: the
+        union perimeter + 8 x overhang (a hip has no rakes)."""
+        if not rooms or not self._stick_roof_is_hip(settings, roofs):
+            return None
+        pitch = float(settings.roof_pitch or 0)
+        ov = float(settings.rafter_overhang_ft or 0)
+        masses = self._roof_masses(rooms, True)
+        if not masses:
+            boxes = [self._box(r) for r in rooms]
+            x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            masses = [{'x': x0, 'y': y0, 'w': max(b[2] for b in boxes) - x0,
+                       'h': max(b[3] for b in boxes) - y0}]
+        hip_k = math.sqrt(2.0 + (pitch / 12.0) ** 2)
+        ridge_lf = hip_lf = 0.0
+        for m in masses:
+            a, b = self._ft(m['w']), self._ft(m['h'])
+            rf = self._drawn_roof_item([m], roofs)
+            if rf is not None:
+                bx0, by0, bx1, by1 = self._box(rf)
+                if bx1 - bx0 > 12 and by1 - by0 > 12:
+                    a, b = (bx1 - bx0) / 12.0, (by1 - by0) / 12.0
+            W, L = min(a, b), max(a, b)
+            ridge_lf += max(0.0, L - W)
+            hip_lf += 4 * (W / 2.0 + ov) * hip_k
+        _area, perim, _e = self._rect_union(rooms)
+        return {'eave_lf': perim + 8 * ov, 'ridge_lf': ridge_lf, 'hip_lf': hip_lf,
+                'masses': len(masses)}
+
     def _calc_roofing(self, report: MaterialReport,
                       rooms: list[dict],
-                      settings: EstimatorSettings):
+                      settings: EstimatorSettings, roofs=None):
         if not rooms:
             return
 
@@ -6503,6 +6544,11 @@ class MaterialEstimator:
             if getattr(settings, 'truss_type', '') == 'hip':
                 eaves_lf = u_perim
             attic_sqft = u_area
+        # Hip roof (GC item 15): eaves all round, no rakes, and the ridge cap
+        # runs the ridge plus the four hips of every roof mass.
+        hip = self._hip_roof_edges(rooms, settings, roofs)
+        if hip is not None:
+            eaves_lf = perimeter_lf = hip['eave_lf']
         adj_roof      = self._waste(roof_area, waste)
         squares       = math.ceil(adj_roof / 100)
         report.add(self.CAT_ROOFING, 'Synthetic roof underlayment (400 sqft roll)',
@@ -6510,7 +6556,9 @@ class MaterialEstimator:
                    f'{roof_area:.0f} sqft roof area')
         report.add(self.CAT_ROOFING, 'Drip edge (10 ft section)',
                    self._waste_pcs(perimeter_lf / 10, waste), 'each',
-                   f'{perimeter_lf:.0f} lf eaves + rakes + {waste:.0f}% waste')
+                   f'{perimeter_lf:.0f} lf '
+                   + ('eaves (hip, no rakes)' if hip is not None else 'eaves + rakes')
+                   + f' + {waste:.0f}% waste')
 
         if rtype == 'shingles':
             report.add(self.CAT_ROOFING,
@@ -6520,11 +6568,17 @@ class MaterialEstimator:
             report.add(self.CAT_ROOFING, 'Starter strip shingle (bundle ≈ 100 lf)',
                        max(1, self._waste_pcs(eaves_lf / 100, waste)), 'bundles',
                        f'Along the eaves + {waste:.0f}% waste')
-            # Ridge cap: 1 bundle per 35 lf of ridge
-            ridge_lf = eave_ft + 2 * ov_ft
+            # Ridge cap: 1 bundle per 35 lf of ridge (and hips on a hip roof)
+            if hip is not None:
+                cap_lf = hip['ridge_lf'] + hip['hip_lf']
+                cap_note = (f'{hip["ridge_lf"]:.0f} lf ridge + {hip["hip_lf"]:.0f} lf hips '
+                            f'+ {waste:.0f}% waste')
+            else:
+                cap_lf = eave_ft + 2 * ov_ft
+                cap_note = f'{cap_lf:.0f} lf ridge + {waste:.0f}% waste'
             report.add(self.CAT_ROOFING, 'Ridge cap shingles (bundle ≈ 35 lf)',
-                       max(1, self._waste_pcs(ridge_lf / 35, waste)), 'bundles',
-                       f'{ridge_lf:.0f} lf ridge + {waste:.0f}% waste')
+                       max(1, self._waste_pcs(cap_lf / 35, waste)), 'bundles',
+                       cap_note)
             # Roofing nails: 2 lbs per square
             report.add(self.CAT_ROOFING, 'Roofing nails 1-3/4" (5 lb box)',
                        math.ceil(squares * 2 / 5), 'boxes',

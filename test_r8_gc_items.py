@@ -156,3 +156,28 @@ def test_header_length_runs_the_rough_opening_plus_jack_bearing():
     # official / PE call): 72" is still the doubled 2x8 row.
     six = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=132, y2=0)])
     assert _lines(six, 'header ×', '(window)')[0].description == "2x8 header × 8' (window)"
+
+
+# -- item 15: hip ridge cap = ridge + hips; one eave length -------------------
+
+def test_hip_ridge_cap_counts_the_hips_and_one_eave_length():
+    import test_material_list_format as F
+    rep = F.wren_report()
+    cap = _lines(rep, 'ridge cap shingles')[0]
+    # GC: about 6 bundles (ridge + 4 hips per roof mass), was 2 (ridge only).
+    assert int(cap.qty) == 6, cap
+    assert cap.notes == '12 lf ridge + 171 lf hips + 10% waste', cap.notes
+    drip = _lines(rep, 'drip edge')[0]
+    gutter = _lines(rep, 'k-style gutter')[0]
+    # One eave number for drip edge and gutter (was 192 vs 264).
+    assert drip.notes.startswith('200 lf eaves (hip, no rakes)'), drip.notes
+    assert gutter.notes == '200 lf of eaves', gutter.notes
+    # A 24 x 36 hip at 6/12, 1 ft overhang: ridge 12 + 4 x 13 x 1.5 = 90 lf.
+    s = EstimatorSettings(include_roofing=True, roofing_type='shingles',
+                          roof_framing='truss', truss_type='hip', roof_pitch=6,
+                          rafter_overhang_ft=1.0)
+    e = M._hip_roof_edges([dict(type='room', x=0, y=0, w=288, h=432)], s)
+    assert (e['ridge_lf'], round(e['hip_lf'], 6), e['eave_lf']) == (12.0, 78.0, 128.0)
+    # A gable is unchanged: ridge only.
+    s.truss_type = 'common'
+    assert M._hip_roof_edges([dict(type='room', x=0, y=0, w=288, h=432)], s) is None
