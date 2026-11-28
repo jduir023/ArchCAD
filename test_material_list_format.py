@@ -256,22 +256,25 @@ def test_pole_barn_run_uses_pole_barn_order():
 # ready-mix OR bags (no 'Total concrete volume' / self-mix lines, so deck and
 # garage/shed change too) and one vapor-barrier line. Pole barn, pergola,
 # carport, gazebo and porch still match the anchor-bolt commit exactly.
+# Round 4 (denncad-qb-r4): house girder named 'girder' (not 'cantilever
+# beam'), snap-tie wording, wall sheathing includes the rim band; deck,
+# pole barn, pergola, carport, gazebo and porch unchanged.
 PINNED_DIGESTS = {
-    'wren_acad': 'd7c64bd92c981f9d2367a5b742e1bfbc0af682381f5768b330bc8452cbd22a06',  # 291 lines, r3 items 3-4
-    'wren_fixture': '283b690bbe399fae97c2e850c692a2115e9293e5dcba88270747c551f8fc8c6a',  # 233 lines, r3 items 3-4
-    'wren_entered': '7caa8a1b910be904206193fc7bce7227986ddc19557a5ffbb32cdccc3e236bb7',  # 227 lines, r3 items 3-4
-    'wren_entered_story': '7caa8a1b910be904206193fc7bce7227986ddc19557a5ffbb32cdccc3e236bb7',  # 227 lines, r3 items 3-4
-    'kyle2_concrete_wall': '777f61e148b1832f6789097de9ce8752cebba4ea2fa592516a3d60eb8abf9231',  # 97 lines, r3 items 3-4
-    'kyle2_footer_block': 'e06cbbe9a8bf2970df66bd05a13b09443e83cb76da70b26a896f7d691672a06c',  # 94 lines, r3 items 3-4
-    'kyle2_slab': '52324a2e1a6a2b3ed7a7c8b277afc185dee08cec3364d0c7aaaa9f6f114e4e20',  # 73 lines, r3 items 3-4
+    'wren_acad': '8f508dc3217eb8b8d00a9a4abb2d375068d5ea2cdd9cf69f12f2c19aeac62e0c',  # 291 lines, r4
+    'wren_fixture': 'fd59d545cf68505a4718b627cc2ed6f76c23bd30434a0e921e724fa899849715',  # 233 lines, r4
+    'wren_entered': 'dffad9e800b7e55af77eec88063d23f3609acaa0e5e794c122c8f5b69d3d3e62',  # 227 lines, r4
+    'wren_entered_story': 'dffad9e800b7e55af77eec88063d23f3609acaa0e5e794c122c8f5b69d3d3e62',  # 227 lines, r4
+    'kyle2_concrete_wall': '569dd55a4fe7ce353055cbed547b100657f9450e7c3f223ffe0d917681c0a5e7',  # 97 lines, r4
+    'kyle2_footer_block': '362cc420fedee73155cf4e220c687c40b9ebc73f18f8f310d1201e75be7274f6',  # 94 lines, r4
+    'kyle2_slab': 'b8b036a9bb098328eb5f028237a60a02a203e23ae957c7236f1db7e337cc1df3',  # 73 lines, r4
     'pole_barn': '65efcba8dea373e8fd9c25b46d3e07f4396bcacc687c34fbfbff858089485bed',  # 15 lines, commit A
     'deck': 'ca3a8947c9b692036a048e345110605639ab3670ff099b97151e5be226b67bb2',  # 52 lines, r3 items 3-4
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': 'da44f18d19ab99f9989bb19529f7b43f2831bf2c5444bdc2b5a50d0fad6f89b8',  # 25 lines, commit A
-    'garage': 'b7db17f69c046c653a6a8d7826532e471455f1ff2ac01920be9eac4d99d33961',  # 67 lines, r3 items 3-4
-    'shed': 'b7db17f69c046c653a6a8d7826532e471455f1ff2ac01920be9eac4d99d33961',  # 67 lines, r3 items 3-4
+    'garage': 'a6f84f5a349a930e2dc1c766f3f8ad3912e00101b90566d4bb8192e8017619a8',  # 67 lines, r4
+    'shed': 'a6f84f5a349a930e2dc1c766f3f8ad3912e00101b90566d4bb8192e8017619a8',  # 67 lines, r4
 }
 
 
