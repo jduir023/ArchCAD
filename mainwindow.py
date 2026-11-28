@@ -2574,6 +2574,41 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_dstyle_frame)
         self._port_prop_frames.append(self._prop_dstyle_frame)
 
+        # — Wall finish: thickness / color / cladding (port item 4) —
+        from metal_palette import METAL_COLORS as _MC
+        self._prop_wfin_frame = QFrame()
+        wfl = QVBoxLayout(self._prop_wfin_frame)
+        wfl.setContentsMargins(0, 0, 0, 0)
+        wfl.setSpacing(3)
+        wfl.addWidget(_sec('Wall finish'))
+        self._prop_wfin_form = QFormLayout()
+        self._prop_wfin_form.setSpacing(3)
+        self._prop_wthick = QDoubleSpinBox()
+        self._prop_wthick.setRange(1.5, 24.0)
+        self._prop_wthick.setSingleStep(0.5)
+        self._prop_wthick.setDecimals(1)
+        self._prop_wthick.setSuffix('"')
+        self._prop_wthick.setSpecialValueText('Wall type')
+        self._prop_wthick.setFixedWidth(170)
+        self._prop_wthick.setToolTip(
+            'Thickness of this wall only. Lowest setting uses the wall type.')
+        self._prop_wcolor = QComboBox()
+        self._prop_wcolor.addItem('Wall type color', None)
+        for _name, _hex in _MC:
+            _pm = QPixmap(14, 14)
+            _pm.fill(QColor(_hex))
+            self._prop_wcolor.addItem(QIcon(_pm), _name, _hex)
+        self._prop_wcolor.setFixedWidth(170)
+        self._prop_wclad = QComboBox()
+        self._prop_wclad.setFixedWidth(170)
+        self._fill_cladding_combo()
+        self._prop_wfin_form.addRow('Thickness:', self._prop_wthick)
+        self._prop_wfin_form.addRow('Color:', self._prop_wcolor)
+        self._prop_wfin_form.addRow('Cladding:', self._prop_wclad)
+        wfl.addLayout(self._prop_wfin_form)
+        pvl.addWidget(self._prop_wfin_frame)
+        self._port_prop_frames.append(self._prop_wfin_frame)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -2738,6 +2773,9 @@ class MainWindow(QMainWindow):
         self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_wthick.valueChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wcolor.currentIndexChanged.connect(self._prop_commit_wall_finish)
+        self._prop_wclad.currentIndexChanged.connect(self._prop_commit_wall_finish)
         self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
@@ -7425,6 +7463,81 @@ class MainWindow(QMainWindow):
         self._hide_port_frames()
         self._fill_prop_host(item)
         self._fill_prop_door_style(item)
+        self._fill_prop_wall_finish(item)
+
+    # Cladding choices offered for a wall (metal added with item 5).
+    _PORT_CLADDING_KEYS = ('siding', 'stone', 'concrete', 'plain')
+
+    def _fill_cladding_combo(self):
+        from metal_palette import CLADDING as _CL
+        self._prop_wclad.clear()
+        self._prop_wclad.addItem('Not set', None)
+        for k in self._PORT_CLADDING_KEYS:
+            self._prop_wclad.addItem(_CL[k], k)
+
+    def _fill_prop_wall_finish(self, item):
+        from items import WallItem as _WI
+        if not isinstance(item, _WI):
+            return
+        f = item.finish
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            self._prop_wthick.setSpecialValueText(
+                f'Wall type ({item.type_thickness_in():g}")')
+            self._prop_wthick.setValue(
+                float(f.thickness_in) if f.thickness_in is not None
+                else self._prop_wthick.minimum())
+            i = self._prop_wcolor.findData(f.color) if f.color else 0
+            self._prop_wcolor.setCurrentIndex(max(0, i))
+            i = self._prop_wclad.findData(f.cladding) if f.cladding else 0
+            if i < 0 and f.cladding:
+                # Loaded from a file with a cladding this build does not offer.
+                from metal_palette import CLADDING as _CL
+                self._prop_wclad.addItem(_CL.get(f.cladding, f.cladding), f.cladding)
+                i = self._prop_wclad.count() - 1
+            self._prop_wclad.setCurrentIndex(max(0, i))
+            self._fill_prop_wall_finish_extra(item)
+        finally:
+            self._props_updating = prev
+        self._prop_wfin_frame.setVisible(True)
+
+    def _fill_prop_wall_finish_extra(self, item):
+        """Hook for later finish rows (wainscot, item 5)."""
+
+    def _wall_finish_from_props(self, item):
+        import dataclasses
+        t = float(self._prop_wthick.value())
+        thick = None if t <= self._prop_wthick.minimum() + 1e-6 else max(2.0, t)
+        return dataclasses.replace(
+            item.finish,
+            thickness_in=thick,
+            color=self._prop_wcolor.currentData() or None,
+            cladding=self._prop_wclad.currentData() or None)
+
+    def _prop_commit_wall_finish(self, *_):
+        if self._props_updating:
+            return
+        from items import WallItem as _WI
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _WI):
+            return
+        item = items[0]
+        old = item.finish
+        new = self._wall_finish_from_props(item)
+        if new == old:
+            return
+
+        def _a(it=item, f=new):
+            it.set_finish(f)
+
+        def _r(it=item, f=old):
+            it.set_finish(f)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Wall finish', _a, _r))
+        if hasattr(self, '_prop_info') and hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
 
     def _fill_prop_door_style(self, item):
         from items import DoorItem as _D

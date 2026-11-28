@@ -15,6 +15,8 @@ from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
 from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
                          validate_door_style, preset_for)
+from metal_palette import WallFinish, color_name, CLADDING
+from wall_finish import finish_from_wall_dict
 
 # ── Rotation undo command (used by _RotatableMixin) ───────────────────────────
 
@@ -572,6 +574,13 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
 
 # ── Wall (thick line) ─────────────────────────────────────────────────────────
 
+# Keys a v3 wall dict may carry for its finish (metal_palette.WallFinish),
+# plus the Plan Studio spellings validate_wall_finish accepts.
+_WALL_FINISH_KEYS = ('cladding', 'material', 'color', 'thickness_in', 'thickness',
+                     'wainscot', 'baseType', 'wainscot_height_in', 'baseHeight',
+                     'wainscot_color', 'baseColor', 'stone_style', 'stoneStyle')
+
+
 class WallItem(_SelectableMixin, QGraphicsLineItem):
     item_type = 'wall'
 
@@ -585,10 +594,34 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         self.elev_in = None           # base of the wall; None is story × ceiling
         self.height_in = None         # None uses the building ceiling
         self.bearing = None           # None = unset (estimator default); True/False explicit
+        self.finish = WallFinish()    # port item 4: thickness/color/cladding overrides
         self._apply_pen()
 
+    # ── per-wall finish (port item 4) ─────────────────────────────────────────
+
+    def type_color(self) -> QColor:
+        return WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[2]
+
+    def plan_color(self) -> QColor:
+        """Wall-type color unless a palette color is set on this wall."""
+        c = getattr(self, 'finish', None)
+        if c is not None and c.color:
+            return QColor(c.color)
+        return self.type_color()
+
+    def set_finish(self, finish) -> None:
+        self.prepareGeometryChange()
+        self.finish = finish if finish is not None else WallFinish()
+        self._apply_pen()
+        self.update()
+        sc = self.scene()
+        if sc is not None:
+            for it in sc.items():
+                if isinstance(it, CasedOpeningItem):
+                    it.sync_host_thickness()
+
     def _apply_pen(self):
-        _, thickness, color = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
+        thickness, color = self.thickness_in(), self.plan_color()
         pen = QPen(color, thickness)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -615,6 +648,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             d['height_in'] = float(self.height_in)
         if self.bearing is not None:
             d['bearing'] = bool(self.bearing)
+        d.update(self.finish.to_dict())   # only set fields; none by default
         return d
 
     @classmethod
@@ -634,6 +668,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 setattr(item, attr, None)
         flag = d.get('bearing', d.get('load_bearing'))
         item.bearing = flag if isinstance(flag, bool) else None
+        if any(k in d for k in _WALL_FINISH_KEYS):
+            item.set_finish(finish_from_wall_dict(d, float(item.height_in or 96.0)))
         return item
 
     # ── info string ───────────────────────────────────────────────────────────
@@ -656,10 +692,24 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             text += "\n  Load-bearing"
         elif self.bearing is False:
             text += "\n  Non-bearing"
+        f = getattr(self, 'finish', None)
+        if f is not None:
+            if f.thickness_in is not None:
+                text += f"\n  Thickness {f.thickness_in:g}\""
+            if f.cladding:
+                text += f"\n  {CLADDING.get(f.cladding, f.cladding)}"
+            if f.color:
+                text += f"\n  Color {color_name(f.color) or f.color}"
         return text
 
-    def thickness_in(self) -> float:
+    def type_thickness_in(self) -> float:
         return float(WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[1])
+
+    def thickness_in(self) -> float:
+        f = getattr(self, 'finish', None)
+        if f is not None and f.thickness_in is not None:
+            return float(f.thickness_in)
+        return self.type_thickness_in()
 
     # ── hosted doors and windows (wall_hosting.py) ───────────────────────────
 
@@ -762,7 +812,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         return merged
 
     def paint(self, painter, option, widget=None):
-        _, thickness, color = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])
+        thickness, color = self.thickness_in(), self.plan_color()
         ink = _ink(self.isSelected()) if PRINT_MODE or self.isSelected() else color
         ln = self.line()
         x1, y1, x2, y2 = ln.x1(), ln.y1(), ln.x2(), ln.y2()
