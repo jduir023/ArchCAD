@@ -2394,12 +2394,25 @@ class MaterialEstimator:
         if walls_derived:
             walls_m = walls   # already one set of walls per floor
 
+        # Drawn posts at a deck drawn with the house are that deck's posts
+        # (its own line and footings), not the house's (CQ r9, Wren house).
+        house_posts = posts_placed
+        deck_posts: dict = {}
+        if classify and not drawn_only and want_sub:
+            for room in model['open_rooms']:
+                if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
+                    continue
+                mine = [p for p in house_posts if self._post_at_room(p, room)]
+                if mine:
+                    deck_posts[id(room)] = mine
+                    house_posts = [p for p in house_posts
+                                   if not any(p is m for m in mine)]
         if want_sub:
             # A house floor is the house joists only; a deck is its own
             # section below (ledger, joists, beam, posts, footings, guard).
             self._calc_substructure(report, sched,
                                     house_jf if classify else joistfills,
-                                    posts_placed, settings)
+                                    house_posts, settings)
         if want_decking:
             self._calc_decking(report, sched, house_jf, settings)
             if not classify:
@@ -2419,7 +2432,8 @@ class MaterialEstimator:
                 mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
                 self._calc_house_deck(report, sched, room, mine,
                                       model['ground_enc'], settings,
-                                      framing=want_sub, boards=want_decking)
+                                      framing=want_sub, boards=want_decking,
+                                      drawn_posts=deck_posts.get(id(room), []))
         # Upper floors get their own joists, rim, and Advantech even on a slab.
         # The first floor stays empty when the foundation is a slab. Each
         # upper floor is the rooms drawn on it, else the 1st-floor house.
@@ -2449,11 +2463,11 @@ class MaterialEstimator:
                              band_sqft=band_sf, cased=cased_m)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
-            post_count = (self._count_posts(floor_jf, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, house_posts, settings)
                           if settings.foundation_type == 'posts' else 0)
             self._calc_concrete(report, post_count, foot_rooms, settings)
         if want_hw:
-            post_count = (self._count_posts(floor_jf, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, house_posts, settings)
                           if settings.foundation_type == 'posts' else 0)
             # A house floor on a foundation wall or slab bears on the sill:
             # no joist hangers or joist ties. A deck's hardware is in its
@@ -3867,6 +3881,15 @@ class MaterialEstimator:
             grid_posts |= self._grid_post_points(jf, settings)
         return len(grid_posts) + len(posts_placed)
 
+    def _post_at_room(self, post: dict, room: dict, tol: float = 24.0) -> bool:
+        """A drawn post at or within ``tol`` inches of a room's outline."""
+        try:
+            px, py = float(post.get('x', 0)), float(post.get('y', 0))
+        except (TypeError, ValueError):
+            return False
+        x0, y0, x1, y1 = self._box(room)
+        return x0 - tol <= px <= x1 + tol and y0 - tol <= py <= y1 + tol
+
     def _grid_post_points(self, jf: dict, settings: EstimatorSettings) -> set:
         """The post grid of one floor region as plan points (to the inch).
         A point on the shared edge of two regions is one post (CQ r9): the
@@ -4273,7 +4296,7 @@ class MaterialEstimator:
     def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
                          room: dict, fills: list[dict], house_rooms: list[dict],
                          settings: EstimatorSettings, framing: bool = True,
-                         boards: bool = True):
+                         boards: bool = True, drawn_posts: list | None = None):
         """A deck drawn with the house: ledger, joists, beam, posts, footings,
         boards, screws and guard, all under the Deck section.
 
@@ -4364,8 +4387,17 @@ class MaterialEstimator:
             per_beam = max(2, math.ceil(L_ft / post_sp) + 1)
             n_posts = per_beam * beams
             pstock = sched.round_up(height_ft + 0.5)
-            report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
-                       f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
+            if drawn_posts:
+                # Drawn posts are the deck's posts (CQ r9); each gets a
+                # footing. Footing size stays on the R507.5 layout's
+                # tributary area below (the larger area per post).
+                n_posts = len(drawn_posts)
+                report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
+                           f'{n_posts} drawn posts ({per_beam} per beam by the beam '
+                           f'table), {height_ft:.1f} ft above grade (IRC R507.4)')
+            else:
+                report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
+                           f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
             # Footings: diameter from the tributary area (IRC R507.3.1).
             trib = (span_ft / (2 * beams)) * (L_ft / max(1, per_beam - 1))
             dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)

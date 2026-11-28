@@ -64,3 +64,34 @@ def test_one_region_grid_is_unchanged():
     rep = MaterialEstimator().run(room, EstimatorSettings(foundation_type='posts'))
     assert int(_q(rep, 'post ×')) == 20
     assert int(_q(rep, '12" dia. sonotube tube form')) == 20
+
+
+# -- 2) Wren test house: the deck's drawn posts are the deck's only ----------
+# test_data Wren house, concrete_wall, 8 ft posts, 2x10 floor package.
+# House: Main 28 x 40 ft, joist span 28 ft -> 1 girder along the 40 ft side,
+#   posts 0, 8, 16, 24, 32, 40 = 6 under the girder, 6 girder post footings.
+# Rear Deck room (-14, 28) to (-3, 44) ft, 11 x 16 ft. Drawn posts at
+#   (-14, 28), (-2, 28), (-14, 44), (-2, 44) ft: all at the deck room (the
+#   two at x = -2 ft are 1 ft past its edge, inside the 2 ft tolerance) = 4.
+# Before: house line 6 + 4 = 10 "under the girders"; deck line its own beam
+#   layout, 3 posts, 3 footings (the drawn 4 never on the deck).
+# After: house 6, deck 4 (4 footings, 4 bases, 4 caps); 6 + 4 = 10 drawn and
+#   girder posts, each listed once.
+
+import test_r3_list_cleanup_allowances as R3  # noqa: E402
+
+
+def test_wren_deck_posts_leave_the_house_girder_line():
+    with open(R3.T.ACAD, encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    assert len([i for i in items if i.get('type') == 'post']) == 4
+    rep = MaterialEstimator().run(items, R3.T._settings(R3.T._sections(False)))
+    house = [ln for ln in _lines(rep, "4x4 post ×") if ':' not in ln.description]
+    assert [(ln.qty, 'under the girders' in ln.notes) for ln in house] == [(6, True)]
+    assert int(_q(rep, 'girder post 12" dia. sonotube')) == 6
+    deck = _lines(rep, 'rear deck: pt 4x4 post ×')
+    assert [int(ln.qty) for ln in deck] == [4] and '4 drawn posts' in deck[0].notes
+    assert int(_q(rep, 'rear deck:', 'footing tube form')) == 4
+    assert int(_q(rep, 'rear deck:', 'post base')) == 4
+    assert int(_q(rep, 'rear deck:', 'post-to-beam cap')) == 4
+    assert int(house[0].qty) + int(deck[0].qty) == 10

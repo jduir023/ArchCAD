@@ -284,8 +284,8 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'c4c1070e7263a1a7e1ff45e98eb929ed7d158f2a290307d5b823df2b31ccda9e',  # 292 lines, r9 crawl girder post footings
-    'wren_fixture': 'e00384fb34e0dd68c130810d20772727c3a58750f9ba71994cc7effb5e36f7da',  # 234 lines, r9 crawl girder post footings
+    'wren_acad': '0de76b79f0164d685bb183ce56cfc0275b3ba6dce6efd0b1d8507358ac73b9a0',  # 292 lines, r9 Wren deck posts on the deck line only
+    'wren_fixture': '2b9d74ceb9e7839fe8098be3f37bc0d8bc73c284f0a47ed0b8344df0a11b3fe2',  # 234 lines, r9 Wren deck posts on the deck line only
     'wren_entered': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
     'wren_entered_story': '416c33b27d88ae3a84dc9d5070928485220639dc1e414de47ce2f6819d67a94c',  # 229 lines, r9 crawl girder post footings
     'kyle2_concrete_wall': '55ebe538752de37a968566f59fb8d135b8c092a173afe4685448e369d8a95274',  # 101 lines, r9 crawl girder post footings

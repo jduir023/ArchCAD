@@ -178,7 +178,9 @@ def test_floor_framing_quantities_are_sane():
                  for m in [re.search(r"joist × (\d+)'", ln.description)] if m]
     assert joist_len and max(joist_len) <= 16, joist_len   # no 2x10x28
     posts = sum(ln.qty for ln in first if re.search(r'\bpost\b', ln.description.lower()))
-    assert posts == 10, posts                   # was 43
+    # qb-r9: 6 girder posts; the 4 drawn Rear Deck posts are on the deck
+    # line only (was 10, 43 before r3).
+    assert posts == 6, posts
     assert not _lines(rep, 'outrigger')         # hip roof: no gable outriggers
     assert not [ln for ln in rep.lines if ln.category == 'Structural Hardware'
                 and 'hurricane' in ln.description.lower()]
