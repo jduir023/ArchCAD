@@ -285,11 +285,11 @@ PINNED_DIGESTS = {
     'kyle2_footer_block': '542345b390c4cab2ed50a4c23836d5c2917c0c167d23b244df13afebc5f34a7e',  # 98 lines, r7 SP #2 girders
     'kyle2_slab': 'bb7c18a74585cf43c96858e3bfaeb3022da839f0cffab029088167cd0bc3ac6a',  # 73 lines, r7
     'pole_barn': 'c6caeae22412208504726e91c454265f26a9fdbd28d3fca9b1ba07c22882ad33',  # 25 lines, r7
-    'deck': '81c5a6bde941c66bfe9a497f3e57c364c024413e376b9701157ce90202c5d88a',  # 57 lines, r7 deck boards
+    'deck': '051a8e1eab69c13a28fc062c1591de16f1ce6d33ec71e1690ffb08ddc7413b30',  # 57 lines, r7 R507.6 cantilever
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
-    'porch': '5ba012ef6955ecd9d962fb56d52c86d8fb41cc4fa08294d9d92a917769e491d1',  # 25 lines, r7
+    'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
     'garage': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
     'shed': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
 }

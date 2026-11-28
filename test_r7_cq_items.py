@@ -468,6 +468,32 @@ def test_takeoff_girder_lines_follow_species():
     assert M._floor_beam_lines(336, '2x10', 16, s_sp) == 1
 
 
+# ── CQ 2:29 AM: deck cantilever from Table R507.6 by species and back span ──
+
+def test_deck_cantilever_short_back_span_allows_less():
+    import inspect
+    from code_tables import max_deck_cantilever_in
+    assert 'DECK_JOIST_CANTILEVER' not in inspect.getsource(E.MaterialEstimator)
+    s = EstimatorSettings()
+    short = M._deck_cantilever(120, 1, '2x12', s)   # 10 ft joist, one beam
+    long_ = M._deck_cantilever(240, 1, '2x12', s)   # 20 ft joist, one beam
+    assert short == (24.0, 24.0, 8.0)                # 2-0 at an 8 ft back span
+    assert long_ == (48.0, 48.0, 16.0)               # 4-0 at a 16 ft back span
+    assert short[1] < long_[1] < 48.0 + 1e-9         # the old flat cap was 48" for both
+    assert short[1] == max_deck_cantilever_in('2x12', 8.0, 'SP')
+    # 2x10 on two beams (8 ft bay behind the tail): 24", not the old flat 40".
+    assert M._deck_cantilever(240, 2, '2x10', s)[0] == 24.0
+
+
+def test_deck_cantilever_2x12_is_4_ft_1_in():
+    from code_tables import max_deck_cantilever_in
+    assert max_deck_cantilever_in('2x12', 18.0, 'SP') == 49.0
+    cant, allowed, back = M._deck_cantilever(265, 1, '2x12', EstimatorSettings())
+    assert (cant, allowed, back) == (49.0, 49.0, 18.0)
+    # DF-L / HF / SPF share 3-11 at 18 ft: a 22 ft joist gets no legal tail.
+    assert M._deck_cantilever(265, 1, '2x12', EstimatorSettings(lumber_species='SPF'))[0] == 0.0
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith('test_') and callable(f)]

@@ -3487,10 +3487,10 @@ class MaterialEstimator:
             return 0
         is_deck = settings.building_type in ('deck', 'porch')
         house_floor = not is_deck
-        from code_tables import DECK_JOIST_CANTILEVER, min_deck_beam
+        from code_tables import min_deck_beam
         span_ft = span_in / 12.0
-        table_max = float(DECK_JOIST_CANTILEVER.get(joist_size, span_in / 4.0))
-        cant_in = min(span_in / 5.0, table_max)
+        cant_in, table_max, back_ft = self._deck_cantilever(
+            span_in, n_beams, joist_size, settings)
         if house_floor:
             # A house floor girder carries the joist bay on each side of it.
             design_span = max(1.0, span_ft / (n_beams + 1))
@@ -3520,11 +3520,14 @@ class MaterialEstimator:
             place = 'crawl space'
         n_posts = len(self._grid_positions(bay_in, post_sp * 12.0))
         beam_word = 'beam' if n_beams == 1 else 'beams'
+        cap_txt = (f'capped at {table_max:.0f}" for {joist_size} at a '
+                   f'{back_ft:.1f} ft back span' if table_max is not None else
+                   f'none allowed for {joist_size} at a {back_ft:.1f} ft back span')
         cant_note = (
             f'{place}: joist span {span_ft:.1f} ft is over 8 ft, so the joists '
             f'cantilever {cant_in:.0f}" past {n_beams} dropped {beam_word} '
-            f'(IRC R507.6, 1/4 of the backspan, capped at {table_max:.0f}" '
-            f'for {joist_size}). Beam is {spec} sized for a {design_span:.1f} ft '
+            f'(IRC R507.6, 1/4 of the backspan, {cap_txt}). '
+            f'Beam is {spec} sized for a {design_span:.1f} ft '
             f'joist span, posts about every {post_sp:.0f} ft '
             f'({n_posts} posts under each beam). Bear the beam on the post row '
             f'already in this list.'
@@ -3583,6 +3586,35 @@ class MaterialEstimator:
                        (num_interior + 2) * n_beams, 'each',
                        'One tie where each joist crosses the beam.')
         return n_beams * n_posts
+
+    def _deck_cantilever(self, span_in: float, n_beams: int, joist_size: str,
+                         settings: EstimatorSettings):
+        """(cantilever_in, allowed_in or None, back_span_ft) for deck joists.
+
+        The tail is 1/4 of the back span (span/5), capped by 2021 IRC Table
+        R507.6 for the lumber species at the joist's back span
+        (code_tables.max_deck_cantilever_in; interpolated, no extrapolation).
+        One beam: the back span is the span less the tail. More beams: the
+        back span is the 8 ft bay to the last beam. NP or past the table
+        allows no cantilever."""
+        from code_tables import max_deck_cantilever_in
+        species = self._lumber_species(settings)
+
+        def back(c):
+            return (span_in - c) / 12.0 if n_beams <= 1 else 8.0
+        # The longest tail, from span/5 down in 1/4" steps, that the table
+        # allows at the back span it leaves (the cap moves with the tail).
+        steps = int(math.floor(span_in / 5.0 / 0.25 + 1e-9))
+        cands = [span_in / 5.0] + [k * 0.25 for k in range(steps, -1, -1)]
+        cant = 0.0
+        for c in cands:
+            lim = max_deck_cantilever_in(joist_size, back(c), species)
+            if lim is not None and c <= lim + 1e-9:
+                cant = c
+                break
+        back_ft = back(cant)
+        allowed = max_deck_cantilever_in(joist_size, back_ft, species)
+        return cant, allowed, back_ft
 
     def _floor_beam_lines(self, span_in: float, joist_size: str, spacing: float,
                           settings: EstimatorSettings, force: bool = False) -> int:
