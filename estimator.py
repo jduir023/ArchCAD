@@ -2313,12 +2313,18 @@ class MaterialEstimator:
                 walls = merged
                 walls_derived = True
         # Openings off every wall (drawn or from the rooms), or overlapping
-        # on one wall: warn only (GC item 11). Both stay in the take-off
-        # until Wren decides which one is real.
+        # on one wall: warned and not framed (CQ r10, GC item 11). They stay
+        # in the drawing; the take-off leaves them out.
+        had_doors, had_windows = bool(doors), bool(windows)
         if walls and not drawn_only:
-            for msg in self._opening_warnings(doors + windows, walls):
+            unframed: set = set()
+            for msg in self._opening_warnings(doors + windows, walls,
+                                              skip=unframed):
                 if msg not in report.warnings:
                     report.warnings.append(msg)
+            if unframed:
+                doors = [d for d in doors if id(d) not in unframed]
+                windows = [d for d in windows if id(d) not in unframed]
         # Floor framing: drawn joist fills under the house stay; a joist fill
         # inside a porch or deck is that deck's framing, not house subfloor.
         # A conditioned 1st-floor room with no joist fill under it gets one.
@@ -2357,7 +2363,7 @@ class MaterialEstimator:
         house_jf = [jf for jf in joistfills if id(jf) not in deck_ids]
         # Phantom openings only when the door/window trade is on (so they
         # cannot inflate stud counts when that trade is isolated off).
-        if not drawn_only and not doors and want_dwin:
+        if not drawn_only and not had_doors and want_dwin:
             if settings.door_specs:
                 doors = [{'type': 'door', 'x': 0, 'y': 0,
                           'width': float(s.get('width_in', 36)),
@@ -2367,7 +2373,7 @@ class MaterialEstimator:
             else:
                 doors = [{'type': 'door', 'x': 0, 'y': 0, 'width': 36, 'height': 80}
                          for _ in range(settings.door_count)]
-        if not drawn_only and not windows and want_dwin:
+        if not drawn_only and not had_windows and want_dwin:
             if settings.window_specs:
                 windows = [{'type': 'window', 'x1': 0, 'y1': 0,
                             'x2': float(s.get('width_in', 36)), 'y2': 0,
@@ -5110,14 +5116,23 @@ class MaterialEstimator:
         return f'Window {math.hypot(b[0] - a[0], b[1] - a[1]):g}"'
 
     def _opening_warnings(self, openings: list[dict], walls: list[dict],
-                          tol: float = 18.0) -> list[str]:
+                          tol: float = 18.0,
+                          skip: set | None = None) -> list[str]:
         """Plain warnings for doors and windows that are not along a wall on
         their own floor (both ends within 18" of it) and for two openings
-        that overlap on the same wall by more than 1". Nothing is removed
-        or re-framed (GC item 11: Wren decides what the drawing means)."""
+        that overlap on the same wall by more than 1".
+
+        Those openings are not framed (CQ r10, GC item 11): ``skip`` gets
+        the id() of each one to leave out of the take-off (no kings, jacks,
+        header, cripples, casing or unit). Nothing is removed from the
+        drawing. Of an overlapping pair, the one framed is the first along
+        the wall from its start point (then the wider, then drawing order);
+        a later one that overlaps any framed opening there is skipped."""
         msgs: list[str] = []
         on_wall: dict = {}
-        for d in openings:
+        if skip is None:
+            skip = set()
+        for idx, d in enumerate(openings):
             ends = self._opening_ends(d)
             if ends is None:
                 continue
@@ -5141,7 +5156,8 @@ class MaterialEstimator:
                 where = (f'only one end is on a wall on floor {story}' if touch
                          else f'no wall on floor {story} within 18"')
                 msgs.append(f'{self._opening_name(d)} at ({ax:g}, {ay:g})-({bx:g}, {by:g}) '
-                            f'is not along a wall ({where}); still counted.')
+                            f'is not along a wall ({where}); not framed.')
+                skip.add(id(d))
                 continue
             p, q = self._wall_pts(host)
             ln = math.hypot(q[0] - p[0], q[1] - p[1])
@@ -5151,20 +5167,25 @@ class MaterialEstimator:
             t1 = (ax - p[0]) * ux + (ay - p[1]) * uy
             t2 = (bx - p[0]) * ux + (by - p[1]) * uy
             on_wall.setdefault(id(host), (host, []))[1].append(
-                (min(t1, t2), max(t1, t2), d))
+                (min(t1, t2), max(t1, t2), d, idx))
         for host, spans in on_wall.values():
-            spans.sort(key=lambda s: (s[0], s[1]))
+            # Stable: first along the wall, then the wider, then drawing order.
+            spans.sort(key=lambda s: (round(s[0], 3), -round(s[1] - s[0], 3), s[3]))
             (x1, y1), (x2, y2) = self._wall_pts(host)
+            kept: list = []
             for i in range(len(spans)):
-                for j in range(i + 1, len(spans)):
-                    a0, a1, da = spans[i]
-                    b0, b1, db = spans[j]
-                    if b0 >= a1 - 1.0:
+                b0, b1, db, _ = spans[i]
+                for a0, a1, da, _ in kept:
+                    over = min(a1, b1) - max(a0, b0)
+                    if over > 1.0:
+                        msgs.append(f'{self._opening_name(da)} and {self._opening_name(db)} '
+                                    f'overlap {over:g}" on wall ({x1:g}, {y1:g})-'
+                                    f'({x2:g}, {y2:g}); {self._opening_name(db)} '
+                                    f'not framed.')
+                        skip.add(id(db))
                         break
-                    over = min(a1, b1) - b0
-                    msgs.append(f'{self._opening_name(da)} and {self._opening_name(db)} '
-                                f'overlap {over:g}" on wall ({x1:g}, {y1:g})-'
-                                f'({x2:g}, {y2:g}); both counted.')
+                else:
+                    kept.append(spans[i])
         return msgs
 
     # Rough opening allowance over the unit width, 1/2 in shim each side.

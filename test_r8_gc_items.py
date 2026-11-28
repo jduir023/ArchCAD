@@ -125,12 +125,15 @@ def test_openings_off_a_wall_or_overlapping_warn_and_stay_counted():
     # GC item 11: three nested rear doors, a window run perpendicular to the
     # west wall, a window inside the garage, a door with no story drawn
     # against a 2nd-floor wall.
-    assert 'Door 72" and Door 24" overlap 24" on wall (-180, 336)-(156, 336); both counted.' in w
-    assert 'Door 72" and Door 30" overlap 12" on wall (-180, 336)-(156, 336); both counted.' in w
+    # qb-r10: the later opening of an overlapping pair is not framed.
+    assert ('Door 72" and Door 24" overlap 24" on wall (-180, 336)-(156, 336); '
+            'Door 24" not framed.') in w
+    assert ('Door 72" and Door 30" overlap 12" on wall (-180, 336)-(156, 336); '
+            'Door 30" not framed.') in w
     assert any(m.startswith('Window 72" at (-180, 96)-(-108, 96) is not along a wall') for m in w)
     assert any(m.startswith('Window 72" at (156, 96)-(228, 96) is not along a wall') for m in w)
     assert any(m.startswith('Door 32" at (96, 192)-(128, 192) is not along a wall') for m in w)
-    # Warn only: the overlapping doors are all still framed and ordered.
+    # qb-r10: the first door of each overlap is still framed and ordered.
     assert sum(1 for d in rep.lines if 'door' in d.description.lower()) > 0
     clean = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=96, y2=0)])
     assert not clean.warnings
@@ -138,8 +141,8 @@ def test_openings_off_a_wall_or_overlapping_warn_and_stay_counted():
                               dict(type='door', x=190, y=0, width=36, height=80)])
     assert off.warnings == [
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
-        'within 18"); still counted.',
-        'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); both counted.']
+        'within 18"); not framed.',
+        'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
 
 
 # -- item 13: header length from the rough opening ----------------------------
@@ -190,9 +193,12 @@ def test_hip_ridge_cap_counts_the_hips_and_one_eave_length():
 def test_door_casing_interior_two_faces_exterior_inside_face():
     import test_material_list_format as F
     cas = _lines(F.wren_report(), 'door casing')[0]
-    # GC: about 18 pieces (was 11 from 10 x 17 lf).
-    assert int(cas.qty) == 18, cas
-    assert cas.notes.startswith('259 lf: 4 interior doors both faces + 6 exterior '
+    # GC: about 18 pieces (was 11 from 10 x 17 lf). qb-r10 item 11: the
+    # unframed Door 32" (interior, (164 + 37) / 12 x 2 = 33.5 lf), Door 24"
+    # and Door 30" (exterior, 16.1 + 16.6 lf) come off: 259 - 66.2 = 193 lf,
+    # x 1.1 / 16 -> 14 pieces.
+    assert int(cas.qty) == 14, cas
+    assert cas.notes.startswith('193 lf: 3 interior doors both faces + 4 exterior '
                                 'doors inside face'), cas.notes
     # One exterior 36x80 door: (2 x 82 + 41) / 12 = 17.1 lf, one face.
     one = _house(RECT, waste_pct=0)
@@ -208,10 +214,10 @@ def test_door_casing_interior_two_faces_exterior_inside_face():
 def test_thresholds_exterior_only_no_hinges_or_stops_on_prehung():
     import test_material_list_format as F
     rep = F.wren_report()
-    assert int(_q(rep, 'door threshold')) == 6            # was 10
+    assert int(_q(rep, 'door threshold')) == 4            # was 10; r10: 6 - Door 24", 30"
     assert not _lines(rep, 'hinge pair')                  # was 20 pairs
     assert not _lines(rep, 'door stop molding')           # was 10
-    assert int(_q(rep, 'pre-hung door unit')) == 10       # units unchanged
+    assert int(_q(rep, 'pre-hung door unit')) == 7        # r10 item 11: 3 unframed
     part = _house(RECT + [W(192, 0, 192, 288)],
                   extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
     assert int(_q(part, 'door threshold')) == 1           # the front door only
@@ -226,7 +232,8 @@ def test_baseboard_adds_both_faces_of_partitions():
     # faces = 146 lf (the x=156 wall is Main's edge, already in its
     # perimeter). 312 room perimeters + 146 - 62 doors = 396, + 10% = 28 pcs
     # (was 268 lf, 17 pcs; GC's unverified estimate was about 560).
-    assert base.notes.startswith('396 lf (room perimeters + 146 lf partition faces'), base.notes
+    # qb-r10 item 11: the 3 unframed doors are no longer cut out: 406 lf.
+    assert base.notes.startswith('406 lf (room perimeters + 146 lf partition faces'), base.notes
     assert int(base.qty) == 28
     # A 32 x 24 box with one 24 ft partition and no doors: 112 + 48 lf.
     rep = _house(RECT + [W(192, 0, 192, 288)], waste_pct=0)

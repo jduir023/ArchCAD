@@ -209,7 +209,8 @@ def test_nails_and_screws_by_weight():
             if (re.search(r'\b(nails?|screws?|sinkers?)\b', d)
                     and not re.search(r'lag|bolt|connector', d)):
                 assert re.match(r'^\d+lb ', d), (sec, d)
-    assert '74lb 16d sinkers' in _section(rep, 'Fasteners')
+    # qb-r10 item 11: 74 -> 70 lb (kings/jacks 60/56 -> 36/34, 559 studs).
+    assert '70lb 16d sinkers' in _section(rep, 'Fasteners')
     # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
     assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
@@ -281,7 +282,9 @@ def test_ground_up_items_are_allowance_lines():
             if ln.description.startswith('Allowance'):
                 assert ln.display.endswith(' allowance'), ln.display
     assert _q(rep, 'overhead door') == 1 and '16x7' in _lines(rep, 'overhead door')[0].description
-    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 10
+    # qb-r10 item 11: 7 framed doors (Door 24", 30" overlap the 72"; Door
+    # 32" is off a wall): was 10.
+    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 7
 
 
 def test_pole_barn_list_is_unchanged():

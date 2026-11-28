@@ -336,9 +336,10 @@ def test_cased_opening_comes_off_the_wall_drywall_both_faces():
     a0, n0 = _dw_area(plain)
     a1, n1 = _dw_area(cased)
     # 48" x 80" = 26.7 sqft, both faces of the partition: 53 sqft less.
-    assert (a0, n0) == (4624, 159) and (a1, n1) == (4570, 158), (a0, n0, a1, n1)
+    # qb-r10 item 11: 8 unframed openings no longer come off: 4624 -> 4773.
+    assert (a0, n0) == (4773, 165) and (a1, n1) == (4720, 163), (a0, n0, a1, n1)
     tall = MaterialEstimator().run(_items() + [dict(co, height_in=96)], _settings())
-    assert _dw_area(tall)[0] == 4560                     # 2 x 48 x 96 / 144 = 64
+    assert _dw_area(tall)[0] == 4709                     # 2 x 48 x 96 / 144 = 64
     assert _door_bits(cased) == _door_bits(plain)
 
 
@@ -376,7 +377,7 @@ def test_owner_label_lines_and_wording():
     text = site.render_list()
     for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
                     ('Gusset plates', '26-1/2" plywood'),
-                    ('Header spacer', '19-1/2" plywood'),
+                    ('Header spacer', '11-1/2" plywood'),   # r10 item 11: was 19
                     ('Lag screws', '10-1/2"x4" ledger'),         # r6: 11x16 deck room
                     ('Carriage bolts', '18-1/2"x8" guard post'),
                     ('Angle stops', '3-1/2"'),

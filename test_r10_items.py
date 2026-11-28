@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-r10 (CQ, Nov 28 2026 4:05 AM, from GC's int-r9 recheck) on top
+of 7f07a33.
+
+a) Item 11: an opening off every wall on its floor, or overlapping a framed
+   opening on the same wall by more than 1", is warned and not framed.
+b) Item 13: kings / jacks and header size by rough opening (unit + 1").
+c) The house girder note says it is preliminary.
+d) The cased-opening flat jamb takes the waste factor.
+
+Run:  python -m pytest test_r10_items.py
+"""
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import estimator as M  # noqa: E402
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+import test_material_list_format as F  # noqa: E402
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+def W(x1, y1, x2, y2):
+    return dict(type='wall', x1=x1, y1=y1, x2=x2, y2=y2)
+
+
+RECT = [W(0, 0, 384, 0), W(384, 0, 384, 288), W(384, 288, 0, 288), W(0, 288, 0, 0)]
+ROOM = dict(type='room', x=0, y=0, w=384, h=288, label='Living')
+DOOR = dict(type='door', x=180, y=0, width=36, height=80)
+
+
+WINDOW = dict(type='window', x1=60, y1=288, x2=96, y2=288)
+
+
+def _house(extra=()):
+    # A drawn window too, so no default (undrawn) windows are added.
+    items = ([dict(w) for w in RECT] + [dict(ROOM), dict(DOOR), dict(WINDOW)]
+             + [dict(x) for x in extra])
+    return MaterialEstimator().run(items, EstimatorSettings(
+        include_trim=True, include_finish=True, include_drywall=True))
+
+
+def _rows(rep):
+    return [(ln.description, ln.qty, ln.notes) for ln in rep.lines]
+
+
+# -- a) item 11 ---------------------------------------------------------------
+
+def test_overlapping_and_off_wall_openings_are_not_framed():
+    # One 36" front door at x 180-216 on the south wall. Add a second 36"
+    # door at x 190-226 (overlap 216 - 190 = 26") and a 36" window at y 120,
+    # 120" inside the room (no wall within 18"). The first door along the
+    # wall (x 180) is framed; the door at x 190 and the window are not: the
+    # take-off equals the house with the one door, warnings aside.
+    one = _house()
+    two = _house([dict(type='door', x=190, y=0, width=36, height=80),
+                  dict(type='window', x1=60, y1=120, x2=96, y2=120)])
+    assert _rows(two) == _rows(one)
+    assert two.warnings == [
+        'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
+        'within 18"); not framed.',
+        'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
+    # Framed: the door and the 36" north window, each 37" RO <= 3'-6":
+    # 1 king + 1 jack each end -> 4 kings, 4 jacks.
+    stud = _lines(one, 'stud ×')[0]
+    assert '+ 4 king + 4 jack' in stud.notes, stud.notes
+
+
+def test_overlap_order_is_stable_and_frames_one():
+    # Same pair drawn in the other order: still the door at x 180 is framed.
+    a = _house([dict(type='door', x=190, y=0, width=36, height=80)])
+    items = [dict(w) for w in RECT] + [dict(ROOM),
+                                       dict(type='door', x=190, y=0, width=36, height=80),
+                                       dict(DOOR), dict(WINDOW)]
+    b = MaterialEstimator().run(items, EstimatorSettings(
+        include_trim=True, include_finish=True, include_drywall=True))
+    assert _rows(a) == _rows(b)
+    assert int(_q(a, 'pre-hung door unit')) + int(_q(a, 'exterior door')) >= 1
+
+
+def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
+    # Wren's house: 8 openings warned and now not framed:
+    #   off a wall: Door 32", Window 72" x 2
+    #   overlapping: Door 24" and Door 30" (under the Door 72"), Window 48"
+    #   (Door 36" first), Window 72" (Door 72" first), Window 30" (Window
+    #   72" first).
+    # Trimmers per opening (_opening_trimmers rows; the same row by unit
+    # width or by RO = unit + 1" for each of these):
+    #   24/30/32" (25-33" RO <= 3'-6"): 2 kings, 2 jacks each -> 6 + 6
+    #   48" (49" RO <= 5 ft): 4 kings, 2 jacks
+    #   72" x 3 (73" RO <= 8 ft): 4 + 4 each -> 12 + 12
+    #   30" window (31" RO): 2 + 2
+    #   kings 6 + 4 + 12 + 2 = 24, jacks 6 + 2 + 12 + 2 = 22.
+    # Before: 60 kings, 56 jacks. After: 36 kings, 34 jacks.
+    stud = _lines(F.wren_report(), 'stud ×')[0]
+    assert '+ 36 king + 34 jack' in stud.notes, stud.notes
+    w = F.wren_report().warnings
+    assert sum(1 for m in w if m.endswith('not framed.')) == 8
