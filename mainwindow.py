@@ -63,6 +63,36 @@ LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
 LUMBER_SPECIES_DEFAULT = 'SP'
 WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
 
+GROUND_SNOW_MIN = 0
+GROUND_SNOW_MAX = 300
+GROUND_SNOW_DEFAULT = 30
+GROUND_SNOW_TIP = (
+    'Ground snow load for your area, from your building department '
+    '(2021 IRC Table R301.2(1)/Figure R301.2(6)). '
+    'Headers over 70 psf are sized as LVL.'
+)
+
+
+def parse_ground_snow(raw, default: int = GROUND_SNOW_DEFAULT):
+    """(psf, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default, (
+            f'Ground snow load {raw!r} is not a number; using {default} psf.')
+    if n < GROUND_SNOW_MIN:
+        return GROUND_SNOW_MIN, (
+            f'Ground snow load {n} psf is below {GROUND_SNOW_MIN}; '
+            f'using {GROUND_SNOW_MIN} psf.')
+    if n > GROUND_SNOW_MAX:
+        return GROUND_SNOW_MAX, (
+            f'Ground snow load {n} psf is above {GROUND_SNOW_MAX}; '
+            f'using {GROUND_SNOW_MAX} psf.')
+    return n, None
+
+
 
 def parse_wind_speed(raw, default: int = WIND_SPEED_DEFAULT):
     """(mph, warning_or_None). Missing/blank uses default with no warning."""
@@ -2931,6 +2961,14 @@ class MainWindow(QMainWindow):
             'Framing lumber species and grade used by the code checks.')
         self._est_wind_speed_row = _row('💨  Design wind:', self._est_wind_speed)
         self._est_wind_exposure_row = _row('💨  Wind exposure:', self._est_wind_exposure)
+        self._est_ground_snow = QSpinBox()
+        self._est_ground_snow.setRange(GROUND_SNOW_MIN, GROUND_SNOW_MAX)
+        self._est_ground_snow.setValue(GROUND_SNOW_DEFAULT)
+        self._est_ground_snow.setSingleStep(5)
+        self._est_ground_snow.setSuffix(' psf')
+        self._est_ground_snow.setToolTip(GROUND_SNOW_TIP)
+        self._est_ground_snow_row = _row(
+            'Ground snow load (psf):', self._est_ground_snow)
         self._est_lumber_species_row = _row('🪵  Lumber species:', self._est_lumber_species)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
@@ -2943,6 +2981,7 @@ class MainWindow(QMainWindow):
         self._est_sec_substructure.add_widget(self._est_truss_source_row)
         self._est_sec_substructure.add_widget(self._est_wind_speed_row)
         self._est_sec_substructure.add_widget(self._est_wind_exposure_row)
+        self._est_sec_substructure.add_widget(self._est_ground_snow_row)
         self._est_sec_substructure.add_widget(self._est_lumber_species_row)
         self._est_sec_substructure.add_widget(self._est_post_sx_row)
         self._est_sec_substructure.add_widget(self._est_post_sy_row)
@@ -4023,6 +4062,7 @@ class MainWindow(QMainWindow):
             pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
             **self._est_optional_settings_kwargs(),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -4457,6 +4497,7 @@ class MainWindow(QMainWindow):
         for w in (self._est_sec_substructure, self._est_fdn_row,
                   self._est_concrete_supply_row, self._est_truss_source_row,
                   self._est_wind_speed_row, self._est_wind_exposure_row,
+                  self._est_ground_snow_row,
                   self._est_lumber_species_row,
                   self._est_post_sx_row, self._est_post_sy_row,
                   self._est_post_ht_row):
@@ -4811,6 +4852,7 @@ class MainWindow(QMainWindow):
             'truss_source':      lambda v: self._est_set_truss_source(v),
             'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
             'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
+            'ground_snow_psf':   lambda v: self._est_set_ground_snow(v),
             'lumber_species':    lambda v: self._est_set_lumber_species(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
@@ -5752,7 +5794,7 @@ class MainWindow(QMainWindow):
             self._est_waste, self._est_crawl_ht, self._est_post_sx,
             self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
             self._est_ftg_depth, self._est_brd_width, self._est_rafter_overhang,
-            self._est_wind_speed,
+            self._est_wind_speed, self._est_ground_snow,
             self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
             self._est_pb_hole_dia, self._est_pb_bags,
@@ -6350,6 +6392,14 @@ class MainWindow(QMainWindow):
         n, _warn = parse_wind_speed(v)
         self._est_wind_speed.setValue(n)
 
+    def _est_ground_snow_value(self) -> int:
+        n, _warn = parse_ground_snow(self._est_ground_snow.value())
+        return n
+
+    def _est_set_ground_snow(self, v):
+        n, _warn = parse_ground_snow(v)
+        self._est_ground_snow.setValue(n)
+
     def _est_set_wind_exposure(self, v):
         letter, _warn = parse_wind_exposure(v)
         self._est_pick_data(self._est_wind_exposure, letter)
@@ -6410,6 +6460,7 @@ class MainWindow(QMainWindow):
             'pb_band_size': self._est_pb_band_size_value(),
             'pb_hole_dia_in': self._est_pb_hole_dia_value(),
             'pb_bags_per_hole': self._est_pb_bags_value(),
+            'ground_snow_psf': float(self._est_ground_snow_value()),
         }
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
@@ -6455,6 +6506,7 @@ class MainWindow(QMainWindow):
             self._est_set_truss_source('bought')
             self._est_set_wind_speed(WIND_SPEED_DEFAULT)
             self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
+            self._est_set_ground_snow(GROUND_SNOW_DEFAULT)
             self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
@@ -6477,6 +6529,7 @@ class MainWindow(QMainWindow):
             est['truss_source'] = self._est_truss_source_value()
             est['wind_speed_mph'] = self._est_wind_speed_value()
             est['wind_exposure'] = self._est_wind_exposure_value()
+            est['ground_snow_psf'] = self._est_ground_snow_value()
             est['lumber_species'] = self._est_lumber_species_value()
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
@@ -6493,6 +6546,7 @@ class MainWindow(QMainWindow):
         warnings: list[str] = []
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
         species = LUMBER_SPECIES_DEFAULT
+        snow = GROUND_SNOW_DEFAULT
         band, hole, bags = '', 0.0, 0.0
         if path:
             try:
@@ -6509,6 +6563,10 @@ class MainWindow(QMainWindow):
                         warnings.append(warn)
                 if 'wind_exposure' in est:
                     expo, warn = parse_wind_exposure(est.get('wind_exposure'))
+                    if warn:
+                        warnings.append(warn)
+                if 'ground_snow_psf' in est:
+                    snow, warn = parse_ground_snow(est.get('ground_snow_psf'))
                     if warn:
                         warnings.append(warn)
                 if 'lumber_species' in est:
@@ -6547,6 +6605,7 @@ class MainWindow(QMainWindow):
             self._est_set_truss_source(source)
             self._est_set_wind_speed(wind_mph)
             self._est_set_wind_exposure(expo)
+            self._est_set_ground_snow(snow)
             self._est_set_lumber_species(species)
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
@@ -6720,7 +6779,7 @@ class MainWindow(QMainWindow):
         pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
         pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
         d_specs, w_specs = self._est_get_openings()
-        return EstimatorSettings(
+        settings = EstimatorSettings(
             post_spacing_x_ft  = self._est_post_sx.value(),
             post_spacing_y_ft  = self._est_post_sy.value(),
             post_height_ft     = self._est_post_ht.value(),
@@ -6804,6 +6863,8 @@ class MainWindow(QMainWindow):
             wall_insul         = self._est_insul_fields()[2],
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
+        return settings
 
     def _act_run_code_check(self):
         self._run_code_check(show_summary=True)
