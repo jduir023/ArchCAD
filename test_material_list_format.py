@@ -278,21 +278,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # and ridge cap; pole barn posts round up, bands, knee braces, post holes,
 # gable cut sheets + 4 extra. Pergola, carport and gazebo unchanged.
 PINNED_DIGESTS = {
-    'wren_acad': '57a42b366cebfcedec0be8a9a43289ea617295094bfc4548975e20452064116f',  # 292 lines, r8 item 16 casing per face
-    'wren_fixture': '9db30ec34bdf2fbf10d87c522566274398b4e7e02ab98c58bb2edca54ee3ec7a',  # 234 lines, r8 item 16 casing per face
-    'wren_entered': '9b39745e5cfffa4d17e4c9ed460aa4ddd817e6fcefd797616212590c7cfe6672',  # 229 lines, r8 item 16 casing per face
-    'wren_entered_story': '9b39745e5cfffa4d17e4c9ed460aa4ddd817e6fcefd797616212590c7cfe6672',  # 229 lines, r8 item 16 casing per face
-    'kyle2_concrete_wall': '8edf63c983bac0d9ea8627fff44ebfa03365c7758c6050cc13d767e752396972',  # 101 lines, r8 item 13 header RO length (notes)
-    'kyle2_footer_block': '2f9d16a4972b8404cd2df95a22beafcc0e3a7de94d0cf05bf252dbd39c01aade',  # 98 lines, r8 item 13 header RO length (notes)
-    'kyle2_slab': 'd6dd8a682462d067edfe8c5850f0260c82f72bfdb4b6a0d94b3131061d16c37f',  # 73 lines, r8 item 13 header RO length (notes)
+    'wren_acad': '3200fd75805c7dea3f77836d3c00ec84c9eec0476067859a2eda251edfb4808d',  # 290 lines, r8 item 17 thresholds, no hinges/stops
+    'wren_fixture': '0ee1e759c0a0417119aeb52875354e1a703c9b093dd223c4fb986168ba867b6b',  # 232 lines, r8 item 17 thresholds, no hinges/stops
+    'wren_entered': 'acbf6a90a667898b47adea8e5506f7dfc5461cd0c2b04595e1c60ea3d8909f28',  # 227 lines, r8 item 17 thresholds, no hinges/stops
+    'wren_entered_story': 'acbf6a90a667898b47adea8e5506f7dfc5461cd0c2b04595e1c60ea3d8909f28',  # 227 lines, r8 item 17 thresholds, no hinges/stops
+    'kyle2_concrete_wall': '0be430404cc72a98d10572c607b3c9373bd23d401c80b6d6f2d7c93129ae9a8d',  # 99 lines, r8 item 17 thresholds, no hinges/stops
+    'kyle2_footer_block': 'aacf9b7f4801eacac455dcde2131332c56d1a4d05fbf68369e047fa67b8fad90',  # 96 lines, r8 item 17 thresholds, no hinges/stops
+    'kyle2_slab': 'b740b18cd0a44ebba36e8fc175f8af459a6acf3a5d12eb5bd6192cbe2ad5cf79',  # 71 lines, r8 item 17 thresholds, no hinges/stops
     'pole_barn': 'b67b49ecdcbb379ebb0d4130e2d4ba7a8fdd897424c55b4a1f61f0c14218c0ea',  # 25 lines, r8 item 5 trim waste, trusses ceil+1
-    'deck': '294a73c39efce4272706b82490794fe5a9712fe7d526e0d53c28c76386c89675',  # 57 lines, r8 item 13 header RO length (notes)
+    'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
-    'garage': 'abd471805b5da80b76f78c575cb86995ec507bbb2088c8c362f6e836bc40b167',  # 71 lines, r8 item 13 header RO length (notes)
-    'shed': 'abd471805b5da80b76f78c575cb86995ec507bbb2088c8c362f6e836bc40b167',  # 71 lines, r8 item 13 header RO length (notes)
+    'garage': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
+    'shed': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
 }
 
 

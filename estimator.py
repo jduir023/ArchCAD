@@ -6294,12 +6294,8 @@ class MaterialEstimator:
             # Door hardware: lever/knob set per door
             report.add(self.CAT_DWIN, 'Door lever/knob set',
                        len(doors), 'each', '1 per door')
-            # Door hinges (3 per door, sold in pairs — 2 pair needed)
-            report.add(self.CAT_DWIN, 'Door hinge pair (3.5" butt hinge)',
-                       len(doors) * 2, 'pairs', '2 pairs (4 hinges) per door')
-            # Door stop molding: 1 per door
-            report.add(self.CAT_DWIN, 'Door stop molding (7 ft)',
-                       len(doors), 'each')
+            # Hinges and stop are part of a pre-hung unit: not listed on
+            # top of it (GC item 17).
 
         for wn in windows:
             w_in, h_in = self._opening_wh(wn)
@@ -6669,8 +6665,10 @@ class MaterialEstimator:
                        f'{door_casing_lf:.0f} lf: {len(doors) - n_ext} interior doors both '
                        f'faces + {n_ext} exterior doors inside face, 2 legs + head, '
                        f'+{waste:.0f}% waste')
-            report.add(self.CAT_TRIM, 'Door threshold / sill',
-                       len(doors), 'each')
+            # Threshold on exterior doors only (GC item 17).
+            if n_ext:
+                report.add(self.CAT_TRIM, 'Door threshold / sill',
+                           n_ext, 'each', f'{n_ext} exterior doors')
 
         # Window casing: ~10 lf per window (4 sides)
         if windows:

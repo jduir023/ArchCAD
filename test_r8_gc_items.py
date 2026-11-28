@@ -199,3 +199,17 @@ def test_door_casing_interior_two_faces_exterior_inside_face():
     part = _house(RECT + [W(192, 0, 192, 288)], waste_pct=0,
                   extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
     assert _lines(part, 'door casing')[0].notes.startswith('51 lf: 1 interior doors both')
+
+
+# -- item 17: threshold on exterior doors; no hinges or stops on pre-hung -----
+
+def test_thresholds_exterior_only_no_hinges_or_stops_on_prehung():
+    import test_material_list_format as F
+    rep = F.wren_report()
+    assert int(_q(rep, 'door threshold')) == 6            # was 10
+    assert not _lines(rep, 'hinge pair')                  # was 20 pairs
+    assert not _lines(rep, 'door stop molding')           # was 10
+    assert int(_q(rep, 'pre-hung door unit')) == 10       # units unchanged
+    part = _house(RECT + [W(192, 0, 192, 288)],
+                  extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
+    assert int(_q(part, 'door threshold')) == 1           # the front door only
