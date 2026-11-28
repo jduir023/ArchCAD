@@ -13,7 +13,8 @@ conditioned 1,630 sf; LVP 90 boxes; drywall ceiling 56 sheets; 3 ton HVAC;
 foundation 184 lf (house+garage outline); 82 shingle bundles;
 vinyl siding 27-30 squares (complete envelope).
 Added from Wren's int-r1 walk: roof trusses ~34 (Main 28' span x 40' = 21,
-Garage 24' x 24' = 13); concrete footing + walls ~25.0 cy on 184 lf.
+Garage 24' x 24' = 13); concrete footing + walls ~25.0 cy on 184 lf;
+sill anchor bolts 38 (R403.1.6 strict, per plate, on 184 lf).
 
 Run:  python test_takeoff_accuracy.py      (or: python -m pytest test_takeoff_accuracy.py)
 """
@@ -92,6 +93,7 @@ HAND = {
     'siding_squares': (27, 30),
     'roof_trusses': 34,
     'concrete_cy': 25.0,
+    'anchor_bolts': 38,
 }
 
 ACAD = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -188,6 +190,11 @@ def key_lines(rep):
                              if ln.unit == 'each' and ('roof truss' in ln.description.lower()
                                                        or 'gable-end truss' in ln.description.lower()))),
         'concrete_cy': _q(rep, 'footing + walls'),
+        'anchor_bolts': sum(float(ln.qty) for ln in rep.lines
+                            if 'anchor' in ln.description.lower()
+                            and '1/2"' in ln.description
+                            and 'post base' not in ln.description.lower()
+                            and 'wet concrete' not in ln.description.lower()),
     }
 
 
@@ -344,6 +351,35 @@ def test_drawn_toilet_flange_replaces_the_allowance_flange():
     assert _first(rep, 'closet flange') is not None
     assert _first(rep, 'allowance', 'toilet flange') is None
     assert key_lines(rep)['toilet_flanges'] == 1
+
+
+def test_anchor_bolts_for_plate_matches_prince_formula():
+    # max(2, ceil((L - 2) / 6) + 1): ends 12 in in, 6 ft o.c. max.
+    from estimator import anchor_bolts_for_plate
+    want = {0: 0, 1: 2, 3: 2, 8: 2, 8.5: 3, 9: 3, 14: 3, 20: 4, 24: 5,
+            28: 6, 30: 6, 50: 9, 56: 10, 116: 20}
+    got = {k: anchor_bolts_for_plate(k) for k in want}
+    assert got == want, got
+
+
+def test_kyle2_anchor_bolts_are_prince_strict_66():
+    import json
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kyle2.acad')
+    if not os.path.exists(path):
+        return
+    with open(path, encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    for fd in ('concrete_wall', 'footer_block', 'slab'):
+        rep = MaterialEstimator().run([dict(i) for i in items],
+                                      EstimatorSettings(foundation_type=fd))
+        assert key_lines_bolts(rep) == 66, (fd, key_lines_bolts(rep))
+
+
+def key_lines_bolts(rep):
+    return sum(float(ln.qty) for ln in rep.lines
+               if 'anchor' in ln.description.lower() and '1/2"' in ln.description
+               and 'post base' not in ln.description.lower()
+               and 'wet concrete' not in ln.description.lower())
 
 
 if __name__ == '__main__':

@@ -98,6 +98,16 @@ class ReportLine:
         return f'{self.qty:.1f}'
 
 
+def anchor_bolts_for_plate(length_ft: float) -> int:
+    """Sill anchor bolts on one plate: one 12 in from each end, then no gap
+    over 6 ft, at least 2. Mirrors Code Prince's formula
+    max(2, ceil((L_ft - 2) / 6) + 1); deduped to code_tables at integration."""
+    length_ft = float(length_ft or 0.0)
+    if length_ft <= 0:
+        return 0
+    return max(2, math.ceil(round((length_ft - 2.0) / 6.0, 6)) + 1)
+
+
 @dataclass
 class MaterialReport:
     lines: list[ReportLine] = field(default_factory=list)
@@ -1059,20 +1069,12 @@ class MaterialEstimator:
 
     @staticmethod
     def _anchor_bolt_count(w_ft: float, l_ft: float) -> int:
-        """Sill bolts on a rectangle. Corners once, then 6 ft maximum.
-
-        Each wall keeps a bolt at both ends. Field bolts fill in so no
-        gap exceeds 6 ft. The four corners belong to two walls, so they
-        are counted once.
-        """
-        def along(length: float) -> int:
-            if length <= 0:
-                return 0
-            return math.ceil(float(length) / 6.0) + 1
-
+        """Sill bolts on a rectangle: four plates, each counted with
+        anchor_bolts_for_plate (12 in from each plate end, 6 ft o.c. max)."""
         if w_ft <= 0 or l_ft <= 0:
             return 0
-        return along(w_ft) * 2 + along(l_ft) * 2 - 4
+        return (anchor_bolts_for_plate(w_ft) * 2
+                + anchor_bolts_for_plate(l_ft) * 2)
 
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
@@ -2760,6 +2762,7 @@ class MaterialEstimator:
             perim_ft  = 2 * (w_ft + l_ft)
             area_sqft = w_ft * l_ft
             bolts_outline = None
+            plates = 4
             # An L or a house plus garage follows the real outline, not
             # the box around it (and not under a deck or porch).
             u_area, u_perim, u_edges = self._rect_union(rooms)
@@ -2770,8 +2773,10 @@ class MaterialEstimator:
                 if disc >= 0:
                     w_ft, l_ft = half + math.sqrt(disc), half - math.sqrt(disc)
                 bolts_outline = sum(
-                    math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / 72.0)
+                    anchor_bolts_for_plate(
+                        math.hypot(b[0] - a[0], b[1] - a[1]) / 12.0)
                     for a, b in u_edges)
+                plates = len(u_edges)
 
             if ftype == 'footer_block':
                 # ── Continuous footing + CMU block stem wall ──────────────────
@@ -2815,7 +2820,8 @@ class MaterialEstimator:
                                 else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" J-bolt anchor',
                            anchor_bolts, 'each',
-                           f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
+                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
+                           f'({plates} plates, {perim_ft:.0f} lf)')
 
                 # PT mudsill + sill gasket
                 report.add(self.CAT_CONC, 'PT 2×6 mudsill (16 ft length)',
@@ -2886,7 +2892,8 @@ class MaterialEstimator:
                                 else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in slab)',
                            anchor_bolts, 'each',
-                           f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
+                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
+                           f'({plates} plates, {perim_ft:.0f} lf)')
 
                 # PT mudsill + sill gasket
                 report.add(self.CAT_CONC, 'PT 2×6 mudsill (16 ft length)',
@@ -2951,7 +2958,8 @@ class MaterialEstimator:
                                 else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in wall)',
                            anchor_bolts, 'each',
-                           f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
+                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
+                           f'({plates} plates, {perim_ft:.0f} lf)')
 
                 # PT mudsill + sill gasket
                 report.add(self.CAT_CONC, 'PT 2×6 mudsill (16 ft length)',
