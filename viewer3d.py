@@ -256,10 +256,16 @@ ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
 FOUNDATIONS = (
     ('Slab', 'slab'),
     ('Crawlspace', 'crawl'),
+    ('Poured wall', 'poured'),
     ('Piers', 'piers'),
     ('On grade', 'grade'),
     ('Basement', 'basement'),
 )
+def _qt_amp(text) -> str:
+    """Escape '&' so QAction / QAbstractButton show a literal ampersand."""
+    return str(text).replace('&', '&&')
+
+
 DECK_SIDES = (
     ('None', 'none'),
     ('Front', 'front'),
@@ -2771,6 +2777,31 @@ def _foundation(faces, bb, kind):
                              (x + 8, miny - t - 0.2, -8), (x - 8, miny - t - 0.2, -8)],
                      'glass', 0)
         return
+    if kind == 'poured':
+        # Poured concrete wall without a basement: a spread footing below
+        # frost and a full-height frost / crawl wall up to the sill.
+        frost_in = 24.0
+        footing_h = 10.0
+        footing_depth = 42.0          # typical estimator footing_depth_in
+        wall_t = 8.0
+        foot_t = 16.0
+        sill = 8.0                    # wall cap / sill above grade
+        foot_top = -(footing_depth - footing_h)   # -32
+        foot_bot = -footing_depth                 # -42
+        # Keep the wall at least to frost, sitting on the footing.
+        wall_bot = min(foot_top, -frost_in)
+        def _bands(t):
+            return (
+                [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
+                [(minx - t, maxy), (maxx + t, maxy), (maxx + t, maxy + t), (minx - t, maxy + t)],
+                [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
+                [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
+            )
+        for pts in _bands(foot_t):
+            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
+        for pts in _bands(wall_t):
+            _prism(faces, pts, wall_bot, sill, 'foundation', 0)
+        return
     if kind == 'basement':
         h = float(DEFAULT_BASEMENT_H)
         t = 8.0
@@ -3012,12 +3043,12 @@ def _shapes(faces, items, wall_h):
 
 
 def _grade_z(kind):
-    return {'crawl': -30.0, 'piers': -36.0, 'grade': -0.6}.get(kind, -6.15)
+    return {'crawl': -30.0, 'poured': -32.0, 'piers': -36.0, 'grade': -0.6}.get(kind, -6.15)
 
 
 def _deck_gap(kind):
     """Inches past the plan line. Slab and crawl already project about 8 in."""
-    if kind in ('slab', 'crawl'):
+    if kind in ('slab', 'crawl', 'poured'):
         return 9.0
     if kind == 'piers':
         return 6.0
@@ -4040,7 +4071,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _posts_and_joists(faces, items, [r for r in rooms if r.get('_story', 1) == 1],
                           wall_h, bb)
         has_fill = any(d.get('type') == 'joist_fill' for d in items)
-        if not has_fill and kind in ('crawl', 'piers'):
+        if not has_fill and kind in ('crawl', 'poured', 'piers'):
             _floor_frame(faces, bb, -9.25, 0.0, 1)
         if n_stories >= 2:
             upper = [r for r in rooms if _item_story(r) >= 2
@@ -4116,7 +4147,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         if not bb:
             return []
         groups = [{'kind': 'building', 'items': items, 'bb': bb}]
-    kind = foundation if foundation in ('slab', 'crawl', 'piers', 'grade', 'basement') else 'slab'
+    kind = foundation if foundation in ('slab', 'crawl', 'poured', 'piers', 'grade', 'basement') else 'slab'
     buildings = [g for g in groups if g['kind'] == 'building']
     primary = None
     if buildings:
@@ -6369,13 +6400,13 @@ class Viewer3DDialog(QDialog):
         sub.addAction('Remember this view',
                       lambda _on=False: self._view.remember_scene())
         for i, sc in enumerate(self._view._scenes):
-            sub.addAction(sc['name'], lambda _on=False, n=i: self._view.restore_scene(n))
+            sub.addAction(_qt_amp(sc['name']), lambda _on=False, n=i: self._view.restore_scene(n))
         return sub
 
     def _menu_choices(self, menu, title, names, current, choose, title_case=False):
         sub = menu.addMenu(title)
         for name in names:
-            act = sub.addAction(name.title() if title_case else name)
+            act = sub.addAction(_qt_amp(name.title() if title_case else name))
             act.setCheckable(True)
             act.setChecked(name == current)
             act.triggered.connect(lambda _, n=name: choose(n))
@@ -6450,7 +6481,7 @@ class Viewer3DDialog(QDialog):
 
     def _fill_color_menu(self, menu, pairs, current, choose, pick_custom):
         for name, hexv in pairs:
-            act = menu.addAction(name)
+            act = menu.addAction(_qt_amp(name))
             act.setCheckable(True)
             act.setChecked(name == current)
             act.triggered.connect(lambda _=False, n=name, h=hexv: choose(h, n))
