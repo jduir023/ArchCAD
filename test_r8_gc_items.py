@@ -213,3 +213,23 @@ def test_thresholds_exterior_only_no_hinges_or_stops_on_prehung():
     part = _house(RECT + [W(192, 0, 192, 288)],
                   extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
     assert int(_q(part, 'door threshold')) == 1           # the front door only
+
+
+# -- item 18: baseboard on both faces of partitions ---------------------------
+
+def test_baseboard_adds_both_faces_of_partitions():
+    import test_material_list_format as F
+    base = _lines(F.wren_report(), 'baseboard')[0]
+    # 1st floor partitions inside Main: 27 + 27 + 7 + 9 + 3 = 73 ft, two
+    # faces = 146 lf (the x=156 wall is Main's edge, already in its
+    # perimeter). 312 room perimeters + 146 - 62 doors = 396, + 10% = 28 pcs
+    # (was 268 lf, 17 pcs; GC's unverified estimate was about 560).
+    assert base.notes.startswith('396 lf (room perimeters + 146 lf partition faces'), base.notes
+    assert int(base.qty) == 28
+    # A 32 x 24 box with one 24 ft partition and no doors: 112 + 48 lf.
+    rep = _house(RECT + [W(192, 0, 192, 288)], waste_pct=0)
+    one = _house(RECT, waste_pct=0)
+    assert M._partition_lf_in_rooms([ROOM], RECT + [W(192, 0, 192, 288)]) == 24.0
+    assert M._partition_lf_in_rooms([ROOM], RECT) == 0.0
+    assert _lines(rep, 'baseboard')[0].notes.startswith('157 lf')   # 112 + 48 - 3
+    assert _lines(one, 'baseboard')[0].notes.startswith('109 lf')   # 112 - 3

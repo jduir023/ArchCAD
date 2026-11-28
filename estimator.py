@@ -2759,12 +2759,44 @@ class MaterialEstimator:
 
     # ── helpers ───────────────────────────────────────────────────────────────
 
+    def _partition_lf_in_rooms(self, rooms: list[dict], walls) -> float:
+        """Length (ft) of partitions standing inside these rooms, each wall
+        once, clipped to the room it stands in. Walls on a room's edge and
+        exterior walls are left out: the room perimeters carry those."""
+        walls = list(walls or [])
+        if not walls or not rooms:
+            return 0.0
+        ext = {id(w) for w in self._exterior_walls(walls)}
+        seen: set = set()
+        total = 0.0
+        for w in walls:
+            if id(w) in seen or id(w) in ext:
+                continue
+            seen.add(id(w))
+            (ax, ay), (bx, by) = self._wall_pts(w)
+            if math.hypot(bx - ax, by - ay) < 1:
+                continue
+            mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+            st = self._story_of(w)
+            for r in rooms:
+                if self._story_of(r) != st:
+                    continue
+                x0, y0, x1, y1 = self._box(r)
+                if not (x0 + 2 < mx < x1 - 2 and y0 + 2 < my < y1 - 2):
+                    continue
+                # Clip the wall to the room box.
+                cx0, cx1 = max(min(ax, bx), x0), min(max(ax, bx), x1)
+                cy0, cy1 = max(min(ay, by), y0), min(max(ay, by), y1)
+                total += math.hypot(max(0.0, cx1 - cx0), max(0.0, cy1 - cy0)) / 12.0
+                break
+        return total
+
     def _exterior_door_flags(self, doors: list[dict], walls: list[dict],
                              garage: bool = False) -> list[bool]:
         """One flag per door: True when it is an exterior door (on an
         outside wall or the house-to-garage wall). Doors never placed on the
-        plan: the first 2 (3 with a garage) are exterior. At least one door
-        is always exterior. The lockset, threshold and casing rule."""
+        plan: the 2 widest (3 with a garage) are exterior. At least one door
+        is always exterior. The lockset, threshold, casing and base rule."""
         if not doors:
             return []
         kinds = ('ext', 'ext_unc', 'sep')
@@ -2774,8 +2806,14 @@ class MaterialEstimator:
         if placed and ext_walls:
             flags = [self._opening_is_exterior(d, ext_walls) for d in doors]
         else:
+            # Not placed: the widest doors are the exterior ones, so the
+            # answer does not depend on the order they were entered in.
             n = min(len(doors), 2 + (1 if garage else 0))
-            flags = [i < n for i in range(len(doors))]
+            rank = sorted(range(len(doors)), key=lambda i: (
+                -float(doors[i].get('width', 36) or 36),
+                -float(doors[i].get('height', 80) or 80)))
+            widest = set(rank[:n])
+            flags = [i in widest for i in range(len(doors))]
         if not any(flags):
             flags[0] = True
         return flags
@@ -6636,17 +6674,27 @@ class MaterialEstimator:
         total_perim_lf = sum(
             2 * (self._ft(r['w']) + self._ft(r['h'])) for r in rooms
         )
-        door_openings_lf = sum(d.get('width', 36) / 12 for d in doors)
+        # Both faces of every partition standing inside a finished room
+        # (the room outline already carries walls on its edges; GC item 18).
+        part_lf = 2 * self._partition_lf_in_rooms(rooms, walls)
+        total_perim_lf += part_lf
+        # A door breaks the base on each face it has: an interior door both
+        # faces, an exterior door the inside face only.
+        door_openings_lf = sum((1 if ext else 2) * float(d.get('width', 36) or 36) / 12
+                               for d, ext in zip(doors, ext_flags))
         # A cased opening breaks the baseboard on both faces (CQ r6).
         door_openings_lf += sum(2 * _cased_wh(c)[0] / 12 for c in cased)
         base_lf = max(0, total_perim_lf - door_openings_lf)
+        base_note = (f'{base_lf:.0f} lf (room perimeters'
+                     + (f' + {part_lf:.0f} lf partition faces' if part_lf else '')
+                     + ' minus doors)')
 
         # Trim waste (GC item 20 / N6): settings.waste_pct on every trim
         # line, after the lineal feet.
         waste = float(settings.waste_pct)
         report.add(self.CAT_TRIM, 'Baseboard (3.5", 16 ft length)',
                    self._waste_pcs(base_lf / 16, waste), 'each',
-                   f'{base_lf:.0f} lf (perimeter minus doors), +{waste:.0f}% waste')
+                   f'{base_note}, +{waste:.0f}% waste')
         report.add(self.CAT_TRIM, 'Base shoe molding (16 ft length)',
                    self._waste_pcs(base_lf / 16, waste), 'each',
                    f'{base_lf:.0f} lf, +{waste:.0f}% waste')
