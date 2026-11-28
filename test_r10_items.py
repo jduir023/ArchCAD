@@ -167,3 +167,19 @@ def test_barn_bands_stay_supplier_pe_without_the_girder_table():
     bands = [ln for ln in barn.lines if ln.description.startswith('Band (truss carrier)')]
     assert bands and all(ln.notes.endswith('Size per supplier/PE.') for ln in bands)
     assert not [ln for ln in barn.lines if 'preliminary, verify' in (ln.notes or '')]
+
+
+# -- d) cased-opening flat jamb waste ----------------------------------------
+
+def test_cased_opening_flat_jamb_takes_10_pct_waste():
+    import test_r5_cq_items as R5
+    # One 32" x 80" cased opening: 2 legs + head = (2 x 80 + 32) / 12 = 16 lf,
+    # 16 / 16 = 1.0 piece net -> was 1; x 1.10 = 1.1 -> 2 pieces.
+    rep = MaterialEstimator().run(R5._items() + [R5._cased(32)], R5._settings())
+    jamb = _lines(rep, 'cased opening flat jamb')[0]
+    assert jamb.notes == '16 lf: 2 legs + head per opening, wall thickness 4.5", +10% waste'
+    assert int(jamb.qty) == MaterialEstimator._waste_pcs(16 / 16, 10) == 2
+    # Three 48" openings: 3 x (160 + 48) / 12 = 52 lf, 3.25 net -> 3.575 -> 4.
+    three = MaterialEstimator().run(
+        R5._items() + [R5._cased(48, x=i * 10) for i in range(3)], R5._settings())
+    assert int(_lines(three, 'cased opening flat jamb')[0].qty) == 4

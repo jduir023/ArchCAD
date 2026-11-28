@@ -6964,9 +6964,9 @@ class MaterialEstimator:
                        f'{len(cased)} cased openings, {cased_lf:.0f} lf: both faces, '
                        f'2 legs + head each (no door), +{waste:.0f}% waste')
             report.add(self.CAT_TRIM, f'Cased opening flat jamb {widest:g}" wide (16 ft length)',
-                       math.ceil(jamb_lf / 16), 'each',
+                       self._waste_pcs(jamb_lf / 16, waste), 'each',
                        f'{jamb_lf:.0f} lf: 2 legs + head per opening, '
-                       f'wall thickness {widest:g}"')
+                       f'wall thickness {widest:g}", +{waste:.0f}% waste')
             cased_lf += jamb_lf
 
         # Trim nails / finish nails
