@@ -450,79 +450,113 @@ def _P_indent_116():
     return base
 
 
+
+def _norm_preset_label(label: str) -> str:
+    return label.replace('×', 'x').replace('—', '-').casefold()
+
+
+def _preset(name: str, preset: dict, *aka: str):
+    """Combo shows ``name``; ``aka`` keeps old labels findable and in the tooltip."""
+    p = dict(preset)
+    aliases = [a for a in aka if a]
+    if aliases:
+        p['_aka'] = aliases
+    return (name, p)
+
+
 _EST_PRESET_GROUPS = [
     ('🏠  Houses', [
-        ('116×50 indent, 56×41 upper (4/12)', _P_indent_116()),
-        ('Ranch 24×40  (960 sf)',        _P_house(24, 40, 1, 6, 2, 8, 'ranch_24x40')),
-        ('Ranch 28×48  (1,344 sf)',      _P_house(28, 48, 1, 6, 3, 10, 'ranch_28x48')),
-        ('Ranch 32×54  (1,728 sf)',      _P_house(32, 54, 1, 6, 3, 12, 'ranch_32x54')),
-        ('2-Story 26×40  (2,080 sf)',    _P_house(26, 40, 2, 8, 3, 14, 'ts_26x40')),
-        ('2-Story 36×60  (4,320 sf)',    _P_house(36, 60, 2, 8, 4, 18, 'ts_36x60')),
+        _preset('Front-indent house', _P_indent_116(),
+                '116×50 indent, 56×41 upper (4/12)'),
+        _preset('Small ranch', _P_house(24, 40, 1, 6, 2, 8, 'ranch_24x40'),
+                'Ranch 24×40  (960 sf)'),
+        _preset('Mid ranch', _P_house(28, 48, 1, 6, 3, 10, 'ranch_28x48'),
+                'Ranch 28×48  (1,344 sf)'),
+        _preset('Large ranch', _P_house(32, 54, 1, 6, 3, 12, 'ranch_32x54'),
+                'Ranch 32×54  (1,728 sf)'),
+        _preset('Two-story house', _P_house(26, 40, 2, 8, 3, 14, 'ts_26x40'),
+                '2-Story 26×40  (2,080 sf)'),
+        _preset('Large two-story house', _P_house(36, 60, 2, 8, 4, 18, 'ts_36x60'),
+                '2-Story 36×60  (4,320 sf)'),
     ]),
     ('🚗  Garages', [
-        ('1-Car 14×24',                  _P_garage(14, 24, 1)),
-        ('2-Car 24×24',                  _P_garage(24, 24, 2)),
-        ('2-Car 24×30',                  _P_garage(24, 30, 2)),
-        ('2-Car + Shop 24×36',           _P_garage(24, 36, 3)),
-        ('3-Car 30×40',                  _P_garage(30, 40, 3)),
+        _preset('1-car garage', _P_garage(14, 24, 1), '1-Car 14×24'),
+        _preset('2-car garage', _P_garage(24, 24, 2), '2-Car 24×24'),
+        _preset('Deep 2-car garage', _P_garage(24, 30, 2), '2-Car 24×30'),
+        _preset('2-car garage with shop', _P_garage(24, 36, 3), '2-Car + Shop 24×36'),
+        _preset('3-car garage', _P_garage(30, 40, 3), '3-Car 30×40'),
     ]),
     ('🚜  Pole Barns (KY)', [
-        ('24×24×10',                     _P_pole_barn(24, 24, 10)),
-        ('30×40×12',                     _P_pole_barn(30, 40, 12)),
-        ('40×60×14',                     _P_pole_barn(40, 60, 14)),
-        ('40×80×16',                     _P_pole_barn(40, 80, 16)),
-        ('24×32×10',                     _P_pole_barn(24, 32, 10)),
+        _preset('Small pole barn', _P_pole_barn(24, 24, 10), '24×24×10'),
+        _preset('Mid pole barn', _P_pole_barn(30, 40, 12), '30×40×12'),
+        _preset('Large pole barn', _P_pole_barn(40, 60, 14), '40×60×14'),
+        _preset('Long pole barn', _P_pole_barn(40, 80, 16), '40×80×16'),
+        _preset('Narrow pole barn', _P_pole_barn(24, 32, 10), '24×32×10'),
     ]),
     ('🛖  Sheds', [
-        ('8×8',                          _P_shed(8, 8)),
-        ('8×12',                         _P_shed(8, 12)),
-        ('10×12',                        _P_shed(10, 12)),
-        ('10×16',                        _P_shed(10, 16)),
-        ('12×20',                        _P_shed(12, 20)),
+        _preset('Mini shed', _P_shed(8, 8), '8×8'),
+        _preset('Small shed', _P_shed(8, 12), '8×12'),
+        _preset('Yard shed', _P_shed(10, 12), '10×12'),
+        _preset('Mid shed', _P_shed(10, 16), '10×16'),
+        _preset('Large shed', _P_shed(12, 20), '12×20'),
     ]),
     ('🩵  Decks', [
-        ('12×12',                        _P_deck(12, 12)),
-        ('12×16',                        _P_deck(12, 16)),
-        ('12×20',                        _P_deck(12, 20)),
-        ('14×24',                        _P_deck(14, 24)),
-        ('16×20',                        _P_deck(16, 20)),
+        _preset('Small deck', _P_deck(12, 12), '12×12'),
+        _preset('Mid deck', _P_deck(12, 16), '12×16'),
+        _preset('Large deck', _P_deck(12, 20), '12×20'),
+        _preset('Wide deck', _P_deck(14, 24), '14×24'),
+        _preset('Long deck', _P_deck(16, 20), '16×20'),
     ]),
     ('⛱️  Open Structures', [
-        ('Pergola 12×12',               _P_open('pergola', 12, 12)),
-        ('Carport 20×20',               _P_open('carport', 20, 20)),
-        ('Covered Porch 10×20',         _P_open('porch', 10, 20)),
-        ('Gazebo 12×12',                _P_open('gazebo', 12, 12)),
-        ('Lean-To 12×16',               _P_open('lean_to', 12, 16)),
+        _preset('Pergola', _P_open('pergola', 12, 12), 'Pergola 12×12'),
+        _preset('Carport', _P_open('carport', 20, 20), 'Carport 20×20'),
+        _preset('Covered porch', _P_open('porch', 10, 20), 'Covered Porch 10×20'),
+        _preset('Gazebo', _P_open('gazebo', 12, 12), 'Gazebo 12×12'),
+        _preset('Lean-to', _P_open('lean_to', 12, 16), 'Lean-To 12×16'),
     ]),
     ('🏡  Floor Plans — 1 Story (auto-draw)', [
-        ('Tiny Home — Studio 14×24',     _P_floorplan('studio', 14, 24)),
-        ('Cabin 1BR/1BA — 16×24',        _P_floorplan('h_1br1ba', 16, 24)),
-        ('Cabin 1BR/1BA — 20×28',        _P_floorplan('cabin_1br', 20, 28)),
-        ('House 2BR/1BA — 24×40',        _P_floorplan('ranch_24x40', 24, 40)),
-        ('House 2BR/2BA — 26×44',        _P_floorplan('h_2br2ba', 26, 44)),
-        ('House 3BR/2BA — 28×48',        _P_floorplan('ranch_28x48', 28, 48)),
-        ('House 3BR/2BA — 32×54',        _P_floorplan('ranch_32x54', 32, 54)),
-        ('House 4BR/2BA — 36×60',        _P_floorplan('ranch_36x60', 36, 60)),
+        _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
+                'Tiny Home — Studio 14×24'),
+        _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
+                'Cabin 1BR/1BA — 16×24'),
+        _preset('1-bedroom cabin', _P_floorplan('cabin_1br', 20, 28),
+                'Cabin 1BR/1BA — 20×28'),
+        _preset('2-bedroom, 1-bath house', _P_floorplan('ranch_24x40', 24, 40),
+                'House 2BR/1BA — 24×40'),
+        _preset('2-bedroom, 2-bath house', _P_floorplan('h_2br2ba', 26, 44),
+                'House 2BR/2BA — 26×44'),
+        _preset('3-bedroom, 2-bath house', _P_floorplan('ranch_28x48', 28, 48),
+                'House 3BR/2BA — 28×48'),
+        _preset('Wide 3-bedroom, 2-bath house', _P_floorplan('ranch_32x54', 32, 54),
+                'House 3BR/2BA — 32×54'),
+        _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
+                'House 4BR/2BA — 36×60'),
     ]),
     ('🏢  Floor Plans — 2 Story (auto-draw)', [
-        ('House 3BR/2.5BA — 26×40',      _P_floorplan_2s('ts_26x40', 26, 40)),
-        ('House 3BR/2.5BA — 28×44',      _P_floorplan_2s('ts_28x44', 28, 44)),
-        ('House 4BR/2.5BA — 32×44',      _P_floorplan_2s('ts_32x44', 32, 44)),
-        ('House 4BR/2.5BA — 36×48',      _P_floorplan_2s('ts_36x48', 36, 48)),
+        _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
+                'House 3BR/2.5BA — 26×40'),
+        _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
+                'House 3BR/2.5BA — 28×44'),
+        _preset('4-bedroom two-story house', _P_floorplan_2s('ts_32x44', 32, 44),
+                'House 4BR/2.5BA — 32×44'),
+        _preset('Wide 4-bedroom two-story house', _P_floorplan_2s('ts_36x48', 36, 48),
+                'House 4BR/2.5BA — 36×48'),
     ]),
     ('🚪  Room Templates', [
-        ('Master Suite 16×16',           _P_room('room_master')),
-        ('Bedroom 12×12',                _P_room('room_bedroom')),
-        ('Bathroom 8×10',                _P_room('room_bath')),
-        ('Kitchen 12×14',                _P_room('room_kitchen')),
-        ('Living Room 16×18',            _P_room('room_living')),
-        ('Office 10×12',                 _P_room('room_office')),
-        ('Laundry / Utility 8×10',       _P_room('room_laundry')),
-        ('Dining Room 12×14',            _P_room('room_dining')),
+        _preset('Master suite', _P_room('room_master'), 'Master Suite 16×16'),
+        _preset('Bedroom', _P_room('room_bedroom'), 'Bedroom 12×12'),
+        _preset('Bathroom', _P_room('room_bath'), 'Bathroom 8×10'),
+        _preset('Kitchen', _P_room('room_kitchen'), 'Kitchen 12×14'),
+        _preset('Living room', _P_room('room_living'), 'Living Room 16×18'),
+        _preset('Office', _P_room('room_office'), 'Office 10×12'),
+        _preset('Laundry / Utility', _P_room('room_laundry'), 'Laundry / Utility 8×10'),
+        _preset('Dining room', _P_room('room_dining'), 'Dining Room 12×14'),
     ]),
     ('🚜  Pole Barn Floor Plans', [
-        ('30×40×12 + Shop/Office',        _P_pole_plan(30, 40, 12)),
-        ('40×60×14 + Shop/Office',        _P_pole_plan(40, 60, 14)),
+        _preset('Mid pole barn with shop', _P_pole_plan(30, 40, 12),
+                '30×40×12 + Shop/Office'),
+        _preset('Large pole barn with shop', _P_pole_plan(40, 60, 14),
+                '40×60×14 + Shop/Office'),
     ]),
 ]
 
@@ -2829,8 +2863,8 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._code_table.setSizeAdjustPolicy(
             QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
-        self._code_table.setWordWrap(False)
-        self._code_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._code_table.setWordWrap(True)
+        self._code_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self._code_table.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._code_table.horizontalHeader().setMinimumSectionSize(44)
@@ -4107,7 +4141,11 @@ class MainWindow(QMainWindow):
         self._est_preset_sel.clear()
         self._est_preset_sel.addItems([lbl for lbl, _ in self._est_cur_presets])
         for i, (_lbl, preset) in enumerate(self._est_cur_presets):
-            tip = (preset or {}).get('_desc', '')
+            preset = preset or {}
+            tip = str(preset.get('_desc') or '').strip()
+            aka = [a for a in (preset.get('_aka') or []) if a]
+            if aka and aka[0] not in tip:
+                tip = f'{aka[0]}\n{tip}'.strip() if tip else aka[0]
             if tip:
                 self._est_preset_sel.setItemData(
                     i, tip, Qt.ItemDataRole.ToolTipRole)
@@ -6137,7 +6175,43 @@ class MainWindow(QMainWindow):
     def _act_run_code_check(self):
         self._run_code_check(show_summary=True)
 
+    def _fill_code_table(self, issues):
+        """Populate the Code Check Results table with wrap, size, and full-text tooltips."""
+        from PyQt6.QtGui import QColor
+        tbl = self._code_table
+        tbl.setRowCount(0)
+        sev_colors = {
+            'OK':    QColor('#1a3a1a'),
+            'WARN':  QColor('#3a3210'),
+            'ERROR': QColor('#3a1518'),
+        }
+
+        def _cell(text: str) -> QTableWidgetItem:
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            return item
+
+        for issue in issues:
+            row = tbl.rowCount()
+            tbl.insertRow(row)
+            tbl.setItem(row, 0, _cell(f'{issue.element} — {issue.location}'))
+            tbl.setItem(row, 1, _cell(issue.required))
+            tbl.setItem(row, 2, _cell(issue.provided))
+            status_item = _cell(issue.severity)
+            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
+            status_item.setBackground(bg)
+            tbl.setItem(row, 3, status_item)
+        tbl.resizeRowsToContents()
+        hdr = tbl.horizontalHeader()
+        for col in (1, 2):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            tbl.resizeColumnToContents(col)
+            # Stretch afterwards so a narrow dock still wraps instead of eliding.
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        tbl.resizeRowsToContents()
+
     def _run_code_check(self, show_summary: bool = True):
+
         """Run CodeChecker on current scene and populate compliance table."""
         from PyQt6.QtGui import QColor
         item_dicts = self._collect_item_dicts()
@@ -6150,7 +6224,7 @@ class MainWindow(QMainWindow):
         if note:
             report.add(
                 'Span tables', 'loads', note,
-                'published IRC tables (20 psf snow, 40 psf live, 10 psf dead)',
+                '2021 IRC R802.4.1(1), 20 psf roof live load, SP#2',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
@@ -6158,26 +6232,7 @@ class MainWindow(QMainWindow):
                 'WARN')
         self._code_report = report
 
-        tbl = self._code_table
-        tbl.setRowCount(0)
-
-        sev_colors = {
-            'OK':    QColor('#1a3a1a'),
-            'WARN':  QColor('#3a3210'),
-            'ERROR': QColor('#3a1518'),
-        }
-
-        for issue in report.issues:
-            row = tbl.rowCount()
-            tbl.insertRow(row)
-            tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(f'{issue.element} — {issue.location}'))
-            tbl.setItem(row, 1, QTableWidgetItem(issue.required))
-            tbl.setItem(row, 2, QTableWidgetItem(issue.provided))
-            status_item = QTableWidgetItem(issue.severity)
-            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
-            status_item.setBackground(bg)
-            tbl.setItem(row, 3, status_item)
+        self._fill_code_table(report.issues)
 
         if show_summary:
             errors   = len(report.errors())
@@ -7338,11 +7393,11 @@ class MainWindow(QMainWindow):
 
     def _load_preset_by_label(self, label: str) -> bool:
         """Select a preset in the estimator and draw it."""
-        want = label.replace('×', 'x').replace('—', '-').casefold()
+        want = _norm_preset_label(label)
         for gi, (_name, presets) in enumerate(_EST_PRESET_GROUPS):
             for pi, (plabel, preset) in enumerate(presets):
-                got = plabel.replace('×', 'x').replace('—', '-').casefold()
-                if got != want and plabel != label:
+                aliases = [plabel, *list((preset or {}).get('_aka') or [])]
+                if not any(a == label or _norm_preset_label(a) == want for a in aliases):
                     continue
                 self._est_preset_cat.setCurrentIndex(gi)
                 if self._est_preset_sel.currentIndex() != pi:

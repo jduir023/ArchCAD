@@ -143,7 +143,7 @@ def span_table_note(ky: dict) -> str:
         return ''
     return (
         'Span tables stay the published IRC numbers '
-        '(20 psf snow, 40 psf live, 10 psf dead). '
+        '(2021 IRC R802.4.1(1), 20 psf roof live load, SP#2). '
         'Check this load against the local code.'
     )
 

@@ -2810,7 +2810,7 @@ def s21_feet_tools_sheet_and_3d_bar():
     buttons['House'].click()
     assert any(isinstance(i, RoomItem) for i in sc.items())
     assert w._sheet_start.isHidden()
-    assert '24' in w._est_preset_sel.currentText()
+    assert w._est_preset_sel.currentText() == '2-bedroom, 1-bath house'
 
     dlg = Viewer3DDialog(build_model(_wrect(12, 10) + [_room(12, 10)]))
     assert dlg._stage.currentData() == 'furnished'
