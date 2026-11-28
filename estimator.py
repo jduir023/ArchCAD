@@ -9425,8 +9425,11 @@ class CodeChecker:
                 snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
                 spec, post_sp, _col, _note, is_pe = MaterialEstimator()._deck_beam_from_table(
                     half_span_ft, beam_span_ft, species, snow)
-                if is_pe or not spec or post_sp is None or post_sp + 1e-9 < beam_span_ft:
-                    required_beam = 'size per supplier/PE'
+                # Past the table (or snow over 40): same sentinel auto-draw
+                # already stores, so one beam is drawn and not stacked.
+                if (is_pe or not spec or post_sp is None
+                        or post_sp + 1e-9 < beam_span_ft):
+                    required_beam = '3-2x12+'
                 else:
                     required_beam = spec
                 provided_beam = str(jf.get('beam_size') or '').strip()
