@@ -7740,11 +7740,14 @@ class MaterialEstimator:
                            f'Gable ends: 3 ft sheets cut to the rake ({pitch}/12)')
             report.add(CAT_CLAD, 'Metal wall screws w/ neoprene washer (250-ct box)',
                        int(math.ceil(net_wall_sf / 200)), 'boxes', '~1 screw per sqft at girts')
-            corner_raw = int(math.ceil(total_cols / (math.ceil(total_perim_ft / col_sp)) * 4
-                                       * col_ht / 10 + 0.5))
+            # 4 building corners, each a run of 10 ft pieces up the wall
+            # (GC item 26: 4 x ceil(16 / 10) = 8, + 10% = 9 on a 16 ft wall).
+            corner_raw = 4 * int(math.ceil(col_ht / 10.0 - 1e-9))
             report.add(CAT_CLAD, 'Corner trim (metal, 10 ft)',
                        self._waste_pcs(corner_raw, waste),
-                       'pcs', f'4 corners × wall height, +{waste:.0f}% waste')
+                       'pcs', f'4 corners × {int(math.ceil(col_ht / 10.0 - 1e-9))} pieces '
+                       f'up the {col_ht:g} ft wall = {corner_raw}, +{waste:.0f}% waste. '
+                       f'Profile per supplier.')
         elif settings.pb_wall_cladding == 'board_batten':
             report.add(CAT_CLAD, '1×6 board (board & batten siding)',
                        int(math.ceil(net_wall_sf / 4)), 'pcs @ 8\'',
@@ -7919,6 +7922,66 @@ class MaterialEstimator:
                 report.add(CAT_OPEN, '2x4 window sill (between girts)', 1, 'pcs',
                            f'{int(ow)}" window. Cut the girts for the opening.')
                 report.add(CAT_OPEN, f'{int(ow)}"×{int(oh)}" window unit', 1, 'each', '')
+
+        self._pb_metal_trim(report, CAT_CLAD, sections, settings, overhang_ft,
+                            slope_factor, total_perim_ft, doors or [], windows or [])
+
+    def _pb_metal_trim(self, report: MaterialReport, cat: str, sections: list[dict],
+                       settings: EstimatorSettings, overhang_ft: float,
+                       slope_factor: float, perim_ft: float,
+                       doors: list[dict], windows: list[dict]) -> None:
+        """Pole barn metal trim and closures as 10 ft pieces (GC item 26),
+        each net lineal feet + the job waste. Profiles, gauges and exact
+        piece lengths are the supplier's."""
+        waste = float(settings.waste_pct)
+        piece = 10.0
+
+        def add(desc, lf, note, **ov):
+            if lf > 0:
+                report.add(cat, desc, self._waste_pcs(lf / piece, waste), 'pcs',
+                           f'{lf:.0f} lf {note}, +{waste:.0f}% waste. '
+                           f'Profile per supplier.', **ov)
+
+        if settings.include_roofing and settings.pb_roof_cladding == 'metal':
+            eave_lf = rake_lf = ridge_lf = 0.0
+            for sec in sections:
+                W = sec.get('width_ft', settings.building_width_ft)
+                L = sec.get('length_ft', settings.building_length_ft)
+                eave_lf += 2 * (L + 2 * overhang_ft)
+                rake_lf += 4 * (W / 2.0 + overhang_ft) * slope_factor
+                ridge_lf += L + 2 * overhang_ft
+            add('Drip edge (metal, 10 ft)', eave_lf, 'eaves')
+            add('Eave / fascia trim (metal, 10 ft)', eave_lf, 'eaves')
+            add('Rake trim (metal, 10 ft)', rake_lf, 'rakes (4 per gable roof, sloped)')
+            # Foam closures, 3 ft strips: inside closures under the sheets at
+            # both eaves, outside closures under the ridge cap both sides.
+            report.add(cat, 'Inside closure strip (eave, 3 ft)',
+                       self._waste_pcs(eave_lf / 3.0, waste), 'pcs',
+                       f'{eave_lf:.0f} lf eaves, +{waste:.0f}% waste. Profile per supplier.',
+                       display='{q}-inside closures (eave)')
+            report.add(cat, 'Outside closure strip (ridge, 3 ft)',
+                       self._waste_pcs(2 * ridge_lf / 3.0, waste), 'pcs',
+                       f'{2 * ridge_lf:.0f} lf, ridge both sides, +{waste:.0f}% waste. '
+                       f'Profile per supplier.',
+                       display='{q}-outside closures (ridge)')
+        if settings.include_siding and settings.pb_wall_cladding == 'metal':
+            door_w_lf = j_lf = oh_lf = 0.0
+            for d in doors:
+                ow, oh = self._opening_wh(d, default_h=80)
+                label = str(d.get('label', '') or d.get('name', '')).lower()
+                door_w_lf += ow / 12.0
+                if ow >= 72.0 or 'overhead' in label or 'garage' in label:
+                    oh_lf += (2 * oh + ow) / 12.0
+                else:
+                    j_lf += (2 * oh + ow) / 12.0
+            for wn in windows:
+                ow, oh = self._opening_wh(wn)
+                j_lf += 2 * (ow + oh) / 12.0
+            add('Base trim (metal, 10 ft)', max(0.0, perim_ft - door_w_lf),
+                'wall base (perimeter minus door openings)')
+            add('J-mold (metal, 10 ft)', j_lf, 'around windows and walk doors')
+            add('Overhead door trim (metal, 10 ft)', oh_lf,
+                'overhead door jambs and head')
 
 
 # ══════════════════════════════════════════════════════════════════════════════

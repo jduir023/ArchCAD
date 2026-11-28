@@ -285,7 +285,7 @@ PINNED_DIGESTS = {
     'kyle2_concrete_wall': '0be430404cc72a98d10572c607b3c9373bd23d401c80b6d6f2d7c93129ae9a8d',  # 99 lines, r8 item 17 thresholds, no hinges/stops
     'kyle2_footer_block': 'aacf9b7f4801eacac455dcde2131332c56d1a4d05fbf68369e047fa67b8fad90',  # 96 lines, r8 item 17 thresholds, no hinges/stops
     'kyle2_slab': 'b740b18cd0a44ebba36e8fc175f8af459a6acf3a5d12eb5bd6192cbe2ad5cf79',  # 71 lines, r8 item 17 thresholds, no hinges/stops
-    'pole_barn': 'b67b49ecdcbb379ebb0d4130e2d4ba7a8fdd897424c55b4a1f61f0c14218c0ea',  # 25 lines, r8 item 5 trim waste, trusses ceil+1
+    'pole_barn': '0c1bec296573f7a831ce51d70b6f35a341512a4ad697d5d54d2c720ee6042ac8',  # 26 lines, r8 item 26 barn trim pieces
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1

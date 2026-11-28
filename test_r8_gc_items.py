@@ -101,7 +101,9 @@ def test_trim_lines_carry_ten_pct_waste():
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'C'}],
         EstimatorSettings(building_type='carport'))
     assert int(_q(car, 'rake + eave trim')) == math.ceil(66 / 10 * 1.1) == 8   # was 7
-    assert int(_q(_barn_default(), 'corner trim (metal')) == 7                  # was 6
+    # Barn corner trim: was 6; 7 with the waste (item 5); 9 by item 26's rule
+    # (4 corners x ceil(12 / 10) = 8, + 10%).
+    assert int(_q(_barn_default(), 'corner trim (metal')) == 9
 
 
 def test_barn_trusses_ceil_plus_one():
@@ -233,3 +235,31 @@ def test_baseboard_adds_both_faces_of_partitions():
     assert M._partition_lf_in_rooms([ROOM], RECT) == 0.0
     assert _lines(rep, 'baseboard')[0].notes.startswith('157 lf')   # 112 + 48 - 3
     assert _lines(one, 'baseboard')[0].notes.startswith('109 lf')   # 112 - 3
+
+
+# -- item 26: pole barn metal trim as pieces @ length ---------------------------
+
+def _barn_30x40():
+    import test_r7_cq_items as R
+    return R._barn()      # 30x40x16, 8 ft bays, metal roof + walls, 3 openings
+
+
+def test_barn_corner_trim_and_trim_pieces():
+    rep = _barn_30x40()
+    # GC: 4 x ceil(16 / 10) = 8, + 10% = 9 (was 7).
+    assert int(_q(rep, 'corner trim (metal')) == 9
+    got = {ln.description: int(ln.qty) for ln in rep.lines
+           if 'Profile per supplier' in ln.notes and 'Corner' not in ln.description}
+    # Eaves 2 x 43 = 86 lf; rakes 4 x 16.5 x 1.054 = 70 lf; base 140 - 12 - 3
+    # = 125 lf; J: walk door 16.3 + window 12 = 28.3 lf; OH door 2 x 10 + 12 = 32 lf.
+    assert got == {
+        'Drip edge (metal, 10 ft)': 10, 'Eave / fascia trim (metal, 10 ft)': 10,
+        'Rake trim (metal, 10 ft)': 8, 'Inside closure strip (eave, 3 ft)': 32,
+        'Outside closure strip (ridge, 3 ft)': 32, 'Base trim (metal, 10 ft)': 14,
+        'J-mold (metal, 10 ft)': 4, 'Overhead door trim (metal, 10 ft)': 4}, got
+    lst = rep.render_list().split('\n')
+    for head, line in (('Drip edge', '10@10\''), ('Rake', '8@10\''), ('Fascia', '10@10\''),
+                       ('Base trim', '14@10\''), ('Jmold', '4@10\''),
+                       ('OH door trim', '4@10\''), ('Corners', '9-corner 10\''),
+                       ('Closures', '32-inside closures (eave)')):
+        assert lst[lst.index(head) + 1] == line, (head, lst[lst.index(head) + 1])
