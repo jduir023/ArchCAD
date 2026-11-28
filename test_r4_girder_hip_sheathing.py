@@ -73,11 +73,11 @@ def test_house_girder_is_one_group_named_girder():
     assert sorted((ln.description, int(ln.qty)) for ln in g) == [
         ("2-ply 2x10 girder × 16'", 4), ("2-ply 2x10 girder × 8'", 2)]
     assert len({ln.subsection for ln in g}) == 1
-    # r5 item 9: the girder detail is the Floor section note; Girder and
-    # Joists and subfloor are plain sub-headers, Metal style.
+    # r5 item 9 / r6 item 3: plain Floor header (no girder parenthetical);
+    # Girder and Joists and subfloor are plain sub-headers, Metal style.
     text = rep.render_list()
-    assert ("\nFloor (girder: 1 × 2-ply 2x10, 40 ft run, each ply "
-            "16' + 16' + 8', splices over posts)\n\nGirder\n") in text, text
+    assert "\nFloor\n\nGirder\n" in text, text
+    assert 'Floor (' not in text
     floor = _block(text, 'Girder')
     assert floor[1:5] == ['2-2x10x8 2-ply girder', '4-2x10x16 2-ply girder',
                           '30-2x10x8 blocking at girder', '10-4x4x8 post'], floor

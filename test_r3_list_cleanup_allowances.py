@@ -95,8 +95,9 @@ def test_deck_has_its_own_section():
     assert 'rear deck' not in blob
     assert disp[0].endswith('treated ledger'), disp
     # Joists sized from the deck span table, footings from the tributary load.
-    assert any(re.match(r"^10-2x10x12 treated deck joist$", d) for d in disp), disp
-    assert any(re.search(r'14" dia\. footing tube form', d) for d in disp), disp
+    # r6 item 2: framed from the 11x16 deck room (was the 10x12 joist fill).
+    assert any(re.match(r"^11-2x12x16 treated deck joist$", d) for d in disp), disp
+    assert any(re.search(r'18" dia\. footing tube form', d) for d in disp), disp
 
 
 # ── Duplicates gone ──────────────────────────────────────────────────────────

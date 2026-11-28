@@ -374,8 +374,8 @@ def test_owner_label_lines_and_wording():
     for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
                     ('Gusset plates', '26-1/2" plywood'),
                     ('Header spacer', '19-1/2" plywood'),
-                    ('Lag screws', '9-1/2"x4" ledger'),
-                    ('Carriage bolts', '14-1/2"x8" guard post'),
+                    ('Lag screws', '10-1/2"x4" ledger'),         # r6: 11x16 deck room
+                    ('Carriage bolts', '18-1/2"x8" guard post'),
                     ('Angle stops', '3-1/2"'),
                     ('Supply lines', '2-3/8" braided'),
                     ('Supply lines', '1-3/8" toilet'),
