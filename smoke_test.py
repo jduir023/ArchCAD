@@ -1742,7 +1742,7 @@ def s17_short_joists_and_cantilever():
         'a post foundation is not a crawl space'
 
     crawl = takeoff(144, 444, 'h', building_type='building', foundation_type='footer_block')
-    assert any('cantilever beam' in ln.description for ln in crawl.lines)
+    assert any('girder' in ln.description for ln in crawl.lines)
     assert any('crawl space' in (ln.notes or '') for ln in crawl.lines)
 
     slab = takeoff(144, 444, 'h', building_type='building', foundation_type='slab')
@@ -2537,7 +2537,7 @@ def s21_2x10_rim():
     joists = [ln for ln in r.lines
               if '2x10 joist' in ln.description and 'rim' not in ln.description]
     assert joists, '2x10 joists should be listed apart from the rim'
-    assert _find(r, 'cantilever beam'), '12 ft crawl span still gets a cantilever'
+    assert _find(r, 'girder'), '12 ft crawl span still gets a girder'
 
 def s21_tji_osb_rim():
     r = _E([_joist(12, 20)], **_only(
@@ -2546,7 +2546,7 @@ def s21_tji_osb_rim():
     assert _find(r, 'tji joist')
     assert _find(r, 'osb rim')
     assert _find(r, '2x10 rim') is None
-    assert _find(r, 'cantilever beam')
+    assert _find(r, 'girder')
 
 def s21_floor_truss_24():
     # 12×20, short side is the span, joists spaced along 240 in at 24 in.

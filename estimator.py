@@ -477,6 +477,10 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     if pb and sec == 'Sealant':
         return finish('{q} tubes')
 
+    if not pb and 'snap tie' in d:
+        wall = re.search(r'(\d+)"\s*wall', d)
+        return finish('{q} snap ties' + (f' {wall.group(1)}" wall' if wall else ''))
+
     if (not pb and re.search(r'\b(nails?|screws?|sinkers?)\b', d)
             and not re.search(r'\blag\b|\bbolts?\b|wire nut|connectors?', d)):
         lbs, size, use = _house_fastener_lbs(desc, float(qty), unit)
@@ -695,7 +699,8 @@ _HOUSE_RANK = {
               ('bridging', 5), ('adhesive', 8), ('subfloor', 7), ('screw', 9),
               ('rim', 3), ('band', 3), ('joist', 2), ('post', 6),
               ('girder', 0), ('beam', 0)),
-    'Roof': (('girder', 2), ('jack', 3), ('step-down', 3), ('gable', 1),
+    'Roof': (('hip rafter', 4.3), ('jack rafter', 4.6), ('girder', 2), ('jack', 3),
+             ('step-down', 3), ('gable', 1),
              ('end wall', 1), ('truss clip', 12), ('bracing', 10),
              ('brace', 10), ('truss', 0), ('rafter', 4), ('ridge', 5),
              ('valley', 6), ('ceiling joist', 7), ('outrigger', 8),
@@ -760,9 +765,21 @@ def render_material_list(report) -> str:
                 if s:
                     out.append(s)
                 out.extend(l.display for l in lines if l.subsection == s)
+        elif any(l.subsection for l in lines):
+            # House: a named group (the floor girder) under its own header,
+            # then the rest of the section under the section's own words.
+            subs = list(dict.fromkeys(l.subsection for l in lines))
+            for i, s in enumerate(subs):
+                if i:
+                    out.append('')
+                out.append(s or _HOUSE_REST.get(sec, 'Other'))
+                out.extend(l.display for l in lines if l.subsection == s)
         else:
             out.extend(l.display for l in lines)
     return '\n'.join(out) + '\n'
+
+
+_HOUSE_REST = {'Floor': 'Joists and subfloor'}
 
 
 from code_tables import anchor_bolts_for_plate  # single copy; see code_tables
@@ -824,6 +841,21 @@ class MaterialReport:
                 if sec in _HOUSE_RANK:
                     idx = {id(o): i for i, o in enumerate(bucket)}
                     bucket.sort(key=lambda o: (_house_rank(sec, o), idx[id(o)]))
+                if sec == 'Floor':
+                    girders = [o.subsection for o in bucket if o.subsection]
+                    if girders:
+                        first = next((g for g in girders
+                                      if not g.lower().startswith('second')), girders[0])
+                        for o in bucket:
+                            if (not o.subsection and 'under the girders' in (o.notes or '')
+                                    and re.search(r'\bpost\b', o.description.lower())):
+                                o.subsection = first
+                        g_order = list(dict.fromkeys(o.subsection for o in bucket
+                                                     if o.subsection))
+                        idx = {id(o): i for i, o in enumerate(bucket)}
+                        bucket.sort(key=lambda o: (
+                            g_order.index(o.subsection) if o.subsection else len(g_order),
+                            idx[id(o)]))
         names = [s for s in order if s in groups]
         names += [s for s in groups if s not in names]
         return [(s, groups[s][0].section_note if groups[s] else
@@ -2088,7 +2120,11 @@ class MaterialEstimator:
                         report, sched, regions, settings,
                         prefix=prefix, force_advantech=True)
         if want_walls:
-            self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings)
+            band_sf = 0.0
+            if enclosed and not drawn_only:
+                band_sf = float(self._shell_outline(model, settings)[2])
+            self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings,
+                             band_sqft=band_sf)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
             post_count = (self._count_posts(floor_jf, posts_placed, settings)
@@ -3136,15 +3172,22 @@ class MaterialEstimator:
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
+        # A house floor carries a girder; a deck or porch a cantilever beam.
+        beam_name = 'girder' if house_floor else 'cantilever beam'
+        run_ft = bay_in / 12.0
+        pieces = ' + '.join(f"{st}'" for st, c in sorted(
+            sched.fill_run(run_ft).items(), reverse=True) for _ in range(c))
+        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize()
+                + f' ({n_beams} × {plies}-ply {member}, {run_ft:.0f} ft run, '
+                  f'each ply {pieces}, splices over posts)'}
+               if house_floor else {})
         for stock_len, count in sorted(counts.items()):
-            gd = ({'display': f'{{q}}-{member}x{stock_len} {plies}-ply '
-                              + (prefix.lower() if prefix else '') + 'girder'}
-                  if house_floor else {})
-            report.add(cat_l, f'{prefix}{plies}-ply {member} cantilever beam × {stock_len}\'',
+            report.add(cat_l, f'{prefix}{plies}-ply {member} {beam_name} × {stock_len}\'',
                        count, 'pcs',
                        (girder_note if house_floor else cant_note) if first else (
-                           f'{n_beams} beam {"line" if n_beams == 1 else "lines"}, '
-                           f'{plies}-ply {member}'), **gd)
+                           f'{n_beams} {"girder" if house_floor else "beam"} '
+                           f'{"line" if n_beams == 1 else "lines"}, '
+                           f'{plies}-ply {member}'), **sub)
             first = False
         if spacing <= 0:
             spacing = 16.0
@@ -3153,18 +3196,23 @@ class MaterialEstimator:
         block_len_ft = max(spacing - 1.5, 1.0) / 12.0
         summary = sched.summarize([block_len_ft] * num_blocks)
         for stock_len, count in sorted(summary.items()):
-            bd = ({'display': f'{{q}}-{joist_size}x{stock_len} '
-                              + (prefix.lower() if prefix else '') + 'blocking at girder'}
-                  if house_floor else {})
-            report.add(
-                cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
-                count, 'pcs',
-                'Solid blocking at the beam so the joists cannot roll '
-                f'(IRC R507.6.2). {num_blocks} blocks.', **bd)
+            if house_floor:
+                report.add(
+                    cat_l, f'{prefix}{joist_size} blocking at girder × {stock_len}\'',
+                    count, 'pcs',
+                    'Solid blocking at the girder so the joists cannot roll '
+                    f'(IRC R502.7). {num_blocks} blocks.', **sub)
+            else:
+                report.add(
+                    cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
+                    count, 'pcs',
+                    'Solid blocking at the beam so the joists cannot roll '
+                    f'(IRC R507.6.2). {num_blocks} blocks.')
         interfaces = max(plies - 1, 0)
         nails = interfaces * 2 * math.ceil(bay_in / 16.0) * n_beams
-        report.add(cat_h, '10d hot-dip nails (cantilever beam plies)', nails, 'each',
-                   'Two rows at 16 in o.c. along each edge between plies (IRC R507.5).')
+        report.add(cat_h, f'10d hot-dip nails ({beam_name} plies)', nails, 'each',
+                   'Two rows at 16 in o.c. along each edge between plies'
+                   + (' (IRC R502.9 built-up girder).' if house_floor else ' (IRC R507.5).'))
         if not house_floor:
             # Deck/porch joists crossing a dropped beam get a tie (R507). A
             # house floor joist bears on its girder and is nailed down.
@@ -4076,7 +4124,8 @@ class MaterialEstimator:
                     walls: list[dict],
                     doors: list[dict],
                     windows: list[dict],
-                    settings: EstimatorSettings):
+                    settings: EstimatorSettings,
+                    band_sqft: float = 0.0):
 
         if not walls:
             return
@@ -4197,11 +4246,15 @@ class MaterialEstimator:
             sheath_lf = sum(self._wall_len_ft(w) for w in self._exterior_walls(walls))
         else:
             sheath_lf = total_lf
-        wall_area_sqft = sheath_lf * ht_ft
+        # The rim band at each framed floor line is sheathed too: the same
+        # band the siding covers (_shell_outline), none under a slab floor.
+        wall_area_sqft = sheath_lf * ht_ft + max(0.0, float(band_sqft or 0))
         sheathing_sheets = math.ceil(self._waste(wall_area_sqft, waste) / 32)
         report.add(self.CAT_WALL, '7/16" OSB wall sheathing (4×8 sheet)',
                    sheathing_sheets, 'sheets',
-                   f'{wall_area_sqft:.0f} sqft wall area + {waste:.0f}% waste')
+                   f'{wall_area_sqft:.0f} sqft wall area + {waste:.0f}% waste'
+                   + (f' (includes {band_sqft:.0f} sqft rim band at the floor lines)'
+                      if band_sqft and band_sqft > 0 else ''))
         # Sheathing fasteners: ~60 nails per 4×8 sheet (6" edge / 12" field).
         report.add(self.CAT_WALL, '8d ring-shank sheathing nails (per lb)',
                    max(1, math.ceil(sheathing_sheets * 60 / 100)), 'lbs',
@@ -4465,8 +4518,9 @@ class MaterialEstimator:
                 report.add(self.CAT_CONC, 'Concrete form panel — rental (sqft)',
                            math.ceil(form_sqft), 'sqft',
                            f'{perim_ft:.0f} lf × {wall_ht_ft:.1f} ft × 2 faces')
-                report.add(self.CAT_CONC, 'Snap tie (1 per 2 sqft of form)',
-                           math.ceil(form_sqft / 2), 'each')
+                report.add(self.CAT_CONC, 'Snap tie, 8" wall (1 per 2 sqft of form)',
+                           math.ceil(form_sqft / 2), 'each',
+                           f'{form_sqft:.0f} sqft of form ÷ 2')
                 report.add(self.CAT_CONC, 'Form release agent (1 gal per 400 sqft)',
                            max(1, math.ceil(form_sqft / 400)), 'gal')
 
@@ -4572,6 +4626,110 @@ class MaterialEstimator:
         _loc, run_ft, basis = runs[0]
         return run_ft, f'drawn roof, {basis}'
 
+    @staticmethod
+    def _stick_roof_is_hip(settings: EstimatorSettings, roofs) -> bool:
+        """A stick roof is framed as a hip when the roof setting is Hip, or
+        when roof pieces are drawn and none sets a ridge direction, ridge
+        position, plate or peak (the same rule the 3D view opens with)."""
+        if str(getattr(settings, 'truss_type', '') or '').lower() == 'hip':
+            return True
+        roofs = [r for r in (roofs or []) if r.get('type', 'roof') == 'roof']
+        if not roofs:
+            return False
+        return not any(
+            r.get('ridge') == 'x'
+            or r.get('plate_in') not in (None, '', 0, 0.0)
+            or r.get('peak_in') not in (None, '', 0, 0.0)
+            or r.get('ridge_at') not in (None, '')
+            for r in roofs)
+
+    def _calc_hip_rafters(self, report: MaterialReport, sched: LumberSchedule,
+                          span_ft: float, eave_ft: float, run_ft: float,
+                          basis: str, member: str, size: str,
+                          settings: EstimatorSettings):
+        """Stick-framed hip roof over one W x L rectangle (W the short side).
+
+        Ridge L - W (none on a square: the hips meet at a hub). Commons both
+        sides along the ridge plus a king common at each end. Four hips, each
+        (run + overhang) x sqrt(2) in plan, sloped at the hip pitch, one size
+        deeper than the commons so the jack plumb cuts bear full depth (IRC
+        R802.3). Jacks at the rafter spacing on both sides of every hip,
+        each as long as its distance from the corner."""
+        from code_tables import rafter_length as _rafter_len
+        pitch = float(settings.roof_pitch)
+        ov_ft = float(settings.rafter_overhang_ft)
+        r_sp = float(settings.rafter_spacing)
+        waste = float(settings.waste_pct)
+        W, L = min(span_ft, eave_ft), max(span_ft, eave_ft)
+        run = float(run_ft) if run_ft else W / 2.0
+        ridge_ft = max(0.0, L - W)
+
+        def _adj(n):
+            return int(math.ceil(n * (1 + waste / 100)))
+
+        # Commons: on the ridge section, both sides, plus a king common at
+        # each hip end (the end-wall center rafter).
+        common_len = _rafter_len(run, pitch, ov_ft * 12.0)
+        common_stock = sched.round_up(common_len)
+        per_side = (math.floor(ridge_ft * 12 / r_sp) + 1) if ridge_ft > 0 else 0
+        kings = 2 if ridge_ft > 0 else 4
+        commons = per_side * 2 + kings
+        note = (f'{commons} commons × {common_stock} ft (+{waste:.0f}% waste): '
+                f'{per_side} each side along the {ridge_ft:.1f} ft ridge + '
+                f'{kings} king commons. IRC size for a {run:.1f} ft run '
+                + (f'({basis}) ' if basis else '')
+                + f'at {r_sp:g}" o.c. is {size}.')
+        if size == '2x12+':
+            note += ' That run is past the rafter table. Have the roof engineered.'
+        report.add(self.CAT_ROOF, f'{member} rafter × {common_stock}\'',
+                   _adj(commons), 'pcs', note)
+
+        # Hips: 4, plan length (run + overhang) x sqrt(2).
+        order = ['2x4', '2x6', '2x8', '2x10', '2x12']
+        hip_sz = order[min(len(order) - 1, order.index(member) + 1)] \
+            if member in order else '2x12'
+        hip_len = (run + ov_ft) * math.sqrt(2.0 + (pitch / 12.0) ** 2)
+        hip_stock = sched.round_up(hip_len)
+        hip_note = (f'4 hips, {(run + ov_ft) * math.sqrt(2):.1f} ft plan × hip slope '
+                    f'= {hip_len:.1f} ft; one size deeper than the {member} commons '
+                    f'(IRC R802.3)')
+        if hip_len > max(sched._stock):
+            hip_note += '; longer than stock: splice over a brace or order LVL'
+        report.add(self.CAT_ROOF, f'{hip_sz} hip rafter × {hip_stock}\'',
+                   4, 'pcs', hip_note)
+
+        # Jacks: at each spacing step from each corner, both sides of each hip.
+        jack_runs = []
+        i = 1
+        while i * r_sp / 12.0 < run - 1e-6:
+            jack_runs.append(i * r_sp / 12.0)
+            i += 1
+        jack_lengths = [_rafter_len(x, pitch, ov_ft * 12.0)
+                        for x in jack_runs for _ in range(8)]
+        if jack_lengths:
+            summary = sched.summarize(jack_lengths)
+            n_j = len(jack_lengths)
+            for stock, count in sorted(summary.items()):
+                report.add(self.CAT_ROOF, f'{member} jack rafter × {stock}\'',
+                           _adj(count), 'pcs',
+                           f'{n_j} jacks: {len(jack_runs)} per side of each hip '
+                           f'at {r_sp:g}" o.c., runs {jack_runs[0]:.1f}-'
+                           f'{jack_runs[-1]:.1f} ft (+{waste:.0f}% waste)')
+
+        # Ridge board only for the hip ridge, L - W, same depth as the hips.
+        if ridge_ft > 0:
+            ridge_sz = hip_sz.split('x')[-1]
+            for stock, count in sorted(sched.fill_run(ridge_ft).items()):
+                report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
+                           count, 'pcs', f'{ridge_ft:.1f} lf hip ridge (L {L:.0f} - W {W:.0f})')
+            pairs = per_side
+            collar_count = math.ceil(pairs / 2)
+            if collar_count:
+                collar_stock = sched.round_up(W * 0.33)
+                report.add(self.CAT_ROOF, f'2x4 collar tie × {collar_stock}\'',
+                           collar_count, 'pcs',
+                           'Every other common pair along the ridge')
+
     def _calc_roof(self, report: MaterialReport,
                    sched: LumberSchedule,
                    rooms: list[dict],
@@ -4606,30 +4764,36 @@ class MaterialEstimator:
             size = min_rafter(r_run, r_sp)
             over_table = size == '2x12+'
             member = '2x12' if over_table else size
-            rafter_stock = sched.round_up(slope_len_ft)
-            rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
-            adj_rafters  = int(math.ceil(rafter_count * (1 + waste / 100)))
-            note = (f'{rafter_count} rafters × {rafter_stock} ft '
-                    f'(+{waste:.0f}% waste). IRC size for a {r_run:.1f} ft run '
-                    + (f'({basis}) ' if basis else '')
-                    + f'at {r_sp}" o.c. is {size}.')
-            if over_table:
-                note += ' That run is past the rafter table. Have the roof engineered.'
-            report.add(self.CAT_ROOF, f'{member} rafter × {rafter_stock}\'',
-                       adj_rafters, 'pcs', note)
+            if self._stick_roof_is_hip(settings, roofs):
+                # Hip roof: hip rafters, jacks, commons on the ridge
+                # section only, and a ridge board only L - W long.
+                self._calc_hip_rafters(report, sched, span_ft, eave_ft, r_run,
+                                       basis, member, size, settings)
+            else:
+                rafter_stock = sched.round_up(slope_len_ft)
+                rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
+                adj_rafters  = int(math.ceil(rafter_count * (1 + waste / 100)))
+                note = (f'{rafter_count} rafters × {rafter_stock} ft '
+                        f'(+{waste:.0f}% waste). IRC size for a {r_run:.1f} ft run '
+                        + (f'({basis}) ' if basis else '')
+                        + f'at {r_sp}" o.c. is {size}.')
+                if over_table:
+                    note += ' That run is past the rafter table. Have the roof engineered.'
+                report.add(self.CAT_ROOF, f'{member} rafter × {rafter_stock}\'',
+                           adj_rafters, 'pcs', note)
 
-            # Ridge board — continuous run cut from stock, same depth as the rafter.
-            ridge_ft = eave_ft + 2 * ov_ft
-            ridge_sz = member.split('x')[-1]
-            for stock, count in sorted(sched.fill_run(ridge_ft).items()):
-                report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
-                           count, 'pcs', f'{ridge_ft:.0f} lf ridge')
+                # Ridge board — continuous run cut from stock, same depth as the rafter.
+                ridge_ft = eave_ft + 2 * ov_ft
+                ridge_sz = member.split('x')[-1]
+                for stock, count in sorted(sched.fill_run(ridge_ft).items()):
+                    report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
+                               count, 'pcs', f'{ridge_ft:.0f} lf ridge')
 
-            # Collar ties: every other rafter pair
-            collar_count = math.ceil(rafter_count / 2 / 2)
-            collar_stock = sched.round_up(span_ft * 0.33)   # ~1/3 of the span
-            report.add(self.CAT_ROOF, f'2x4 collar tie × {collar_stock}\'',
-                       collar_count, 'pcs', 'Every other rafter pair')
+                # Collar ties: every other rafter pair
+                collar_count = math.ceil(rafter_count / 2 / 2)
+                collar_stock = sched.round_up(span_ft * 0.33)   # ~1/3 of the span
+                report.add(self.CAT_ROOF, f'2x4 collar tie × {collar_stock}\'',
+                           collar_count, 'pcs', 'Every other rafter pair')
 
         # Roof sheathing (both systems). Cover the rake overhang too.
         roof_area = slope_len_ft * (eave_ft + 2 * ov_ft) * 2

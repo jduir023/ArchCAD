@@ -36,7 +36,11 @@ def _walls_only(**kw):
 def _sf(rep, *subs):
     ln = T._first(rep, *subs)
     assert ln is not None, subs
-    return float(re.match(r'(\d+) sqft', ln.notes).group(1))
+    sf = float(re.match(r'(\d+) sqft', ln.notes).group(1))
+    # r4 item 5: wall sheathing also covers the rim band (same band as the
+    # siding). These checks are about the wall outline, so take it back out.
+    band = re.search(r'includes (\d+) sqft rim band', ln.notes)
+    return sf - (float(band.group(1)) if band else 0.0)
 
 
 TWO_ROOMS = [
@@ -125,7 +129,11 @@ def _stick():
 
 
 def test_stick_rafters_are_sized_from_the_drawn_roof_runs():
-    rafters = [ln for ln in _stick().lines if 'rafter ×' in ln.description.lower()]
+    # r4 item 4: Wren's roof is a hip, so the hips (one size deeper) and the
+    # jacks are their own lines; the commons are sized from the drawn runs.
+    rafters = [ln for ln in _stick().lines if 'rafter ×' in ln.description.lower()
+               and 'hip' not in ln.description.lower()
+               and 'jack' not in ln.description.lower()]
     assert rafters
     assert all(ln.description.startswith('2x6 ') for ln in rafters), \
         [ln.description for ln in rafters]

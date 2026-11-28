@@ -140,7 +140,8 @@ def test_one_hurricane_line_and_checker_substrings_kept():
 
 def test_snap_ties_paint_foam_and_furnishings():
     rep = wren()
-    assert '768-snap tie' in _section(rep, 'Foundation')
+    # r4 item 1: snap ties print with a unit word, owner style ('28 tubes').
+    assert '768 snap ties 8" wall' in _section(rep, 'Foundation')
     assert not any('snap' in d for d in _section(rep, 'Fasteners'))
     paint = _section(rep, 'Paint')
     assert any('exterior paint' in d for d in paint)
@@ -219,7 +220,10 @@ def test_window_sizes_in_one_style():
 
 def test_owner_style_wording():
     text = wren().render_list()
-    assert '(' not in text, [l for l in text.splitlines() if '(' in l]
+    # Item lines only: a header may carry a note in parentheses, as the
+    # owner's own 'Bands (trusses sit on these...)' does (r4 girder group).
+    items = [l for l in text.splitlines() if l[:1].isdigit()]
+    assert not [l for l in items if '(' in l], [l for l in items if '(' in l]
     assert 'Rear Deck' not in text and '—' not in text
     assert '\nSill\n38-1/2"x10" anchor bolt\n' in text
 
@@ -230,7 +234,10 @@ def test_section_order_follows_the_sample():
     assert roof[:4] == ["19-28' 6/12 hip", "11-24' 6/12 hip",
                         "2-28' 6/12 hip girder trusses", "2-24' 6/12 hip girder trusses"], roof
     floor = _section(rep, 'Floor')
-    assert floor[0].endswith('2-ply girder') and 'joist' in floor[3], floor
+    # r4 item 2: girder, its blocking and its posts first (own group), then joists.
+    assert floor[0].endswith('2-ply girder') and floor[1].endswith('2-ply girder'), floor
+    assert 'blocking at girder' in floor[2] and 'post' in floor[3], floor
+    assert floor[4].endswith(' joist'), floor
 
 
 # ── Item 4: allowances ───────────────────────────────────────────────────────
