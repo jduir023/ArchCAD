@@ -973,7 +973,7 @@ _PRESETS = {
 }
 
 _SNAP_IN     = [3, 6, 12, 24]
-_DOOR_W_IN   = [24, 30, 32, 36, 42, 72]
+_DOOR_W_IN   = [24, 30, 32, 36, 42, 72, 120]
 _CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
 _WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
@@ -1996,10 +1996,21 @@ class MainWindow(QMainWindow):
         self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
-                                  "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl"])
+                                  "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl",
+                                  "10'-0\"  OHD"])
         self._cmb_door.setCurrentIndex(3)
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
+        # Door style (port item 6): picking a style offers its preset size.
+        from door_styles import DOOR_STYLES as _DS
+        self._cmb_door_style = QComboBox()
+        for _k, _lab in _DS.items():
+            self._cmb_door_style.addItem(_lab, _k)
+        self._cmb_door_style.setFixedWidth(170)
+        self._cmb_door_style.setToolTip(
+            'Door style. Picking a style sets its usual size; '
+            'change the width after if you need another size.')
+        self._cmb_door_style.currentIndexChanged.connect(self._on_door_style_changed)
         self._cmb_cased = QComboBox()
         self._cmb_cased.addItems([
             "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
@@ -2018,7 +2029,7 @@ class MainWindow(QMainWindow):
         self._spn_cased.setVisible(False)
         self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
         self._grp_door = _grp(
-            'Opening', self._cmb_opening_kind, self._cmb_door,
+            'Opening', self._cmb_opening_kind, self._cmb_door_style, self._cmb_door,
             self._cmb_cased, self._spn_cased)
         lay.addWidget(self._grp_door)
         lay.addWidget(_sep())
@@ -2533,6 +2544,36 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_host_frame)
         self._port_prop_frames.append(self._prop_host_frame)
 
+        # — Door style / swing / direction (port item 6) —
+        from door_styles import DOOR_STYLES as _DS2, SWINGS as _SW, DIRECTIONS as _DR
+        self._prop_dstyle_frame = QFrame()
+        dsl = QVBoxLayout(self._prop_dstyle_frame)
+        dsl.setContentsMargins(0, 0, 0, 0)
+        dsl.setSpacing(3)
+        dsl.addWidget(_sec('Door style'))
+        dsf = QFormLayout()
+        dsf.setSpacing(3)
+        self._prop_dstyle = QComboBox()
+        for _k, _lab in _DS2.items():
+            self._prop_dstyle.addItem(_lab, _k)
+        self._prop_dswing = QComboBox()
+        for _k, _lab in _SW.items():
+            self._prop_dswing.addItem(_lab, _k)
+        self._prop_ddir = QComboBox()
+        for _k, _lab in _DR.items():
+            self._prop_ddir.addItem(_lab, _k)
+        for _c in (self._prop_dstyle, self._prop_dswing, self._prop_ddir):
+            _c.setFixedWidth(170)
+        self._prop_dstyle.setToolTip('Style only. The door size stays as set.')
+        self._prop_dswing_lbl = QLabel('Swing:')
+        self._prop_ddir_lbl = QLabel('Opens:')
+        dsf.addRow('Style:', self._prop_dstyle)
+        dsf.addRow(self._prop_dswing_lbl, self._prop_dswing)
+        dsf.addRow(self._prop_ddir_lbl, self._prop_ddir)
+        dsl.addLayout(dsf)
+        pvl.addWidget(self._prop_dstyle_frame)
+        self._port_prop_frames.append(self._prop_dstyle_frame)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -2694,6 +2735,9 @@ class MainWindow(QMainWindow):
         self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
         self._prop_host_offset.editingFinished.connect(self._prop_commit_host_offset)
         self._prop_host_detach.clicked.connect(self._prop_host_detach_clicked)
+        self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
@@ -7380,6 +7424,54 @@ class MainWindow(QMainWindow):
     def _fill_port_frames(self, item):
         self._hide_port_frames()
         self._fill_prop_host(item)
+        self._fill_prop_door_style(item)
+
+    def _fill_prop_door_style(self, item):
+        from items import DoorItem as _D
+        if not isinstance(item, _D):
+            return
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            for combo, val in ((self._prop_dstyle, item.door_style),
+                               (self._prop_dswing, item.swing),
+                               (self._prop_ddir, item.direction)):
+                i = combo.findData(val)
+                combo.setCurrentIndex(max(0, i))
+        finally:
+            self._props_updating = prev
+        swing = item.style_obj().has_swing
+        for w in (self._prop_dswing, self._prop_dswing_lbl):
+            w.setVisible(swing)
+        # Overhead has a track side (in/out) but no hinge hand.
+        for w in (self._prop_ddir, self._prop_ddir_lbl):
+            w.setVisible(item.door_style != 'open')
+        self._prop_dstyle_frame.setVisible(True)
+
+    def _prop_commit_door_style(self, *_):
+        if self._props_updating:
+            return
+        from items import DoorItem as _D
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _D):
+            return
+        item = items[0]
+        new = (self._prop_dstyle.currentData() or 'interior',
+               self._prop_dswing.currentData() or 'left',
+               self._prop_ddir.currentData() or 'in')
+        old = item.style_state()
+        if new == old:
+            return
+
+        def _a(it=item, st=new):
+            it.restore_style_state(st)
+
+        def _r(it=item, st=old):
+            it.restore_style_state(st)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Door style', _a, _r))
+        self._fill_prop_door_style(item)
 
     def _fill_prop_host(self, item):
         from items import DoorItem as _D, WindowItem as _W, _ft as _ft_fn
@@ -8461,10 +8553,25 @@ class MainWindow(QMainWindow):
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
 
+    def _on_door_style_changed(self, idx: int):
+        from door_styles import preset_for
+        style = self._cmb_door_style.itemData(idx) or 'interior'
+        self._canvas._door_style = style
+        w, h = preset_for(style)
+        self._canvas._door_height = h
+        if int(w) in _DOOR_W_IN:
+            if self._cmb_door.currentIndex() == _DOOR_W_IN.index(int(w)):
+                self._on_door_width_changed(self._cmb_door.currentIndex())
+            else:
+                self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(int(w)))
+        else:
+            self._canvas._door_width = w
+
     def _on_opening_kind_changed(self, idx: int):
         cased = idx == 1
         self._canvas._opening_kind = 'cased' if cased else 'door'
         self._cmb_door.setVisible(not cased)
+        self._cmb_door_style.setVisible(not cased)
         self._cmb_cased.setVisible(cased)
         if cased:
             self._on_cased_width_changed(self._cmb_cased.currentIndex())

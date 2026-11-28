@@ -12,6 +12,9 @@ from PyQt6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem
 from PyQt6.QtCore    import Qt, QRectF, QLineF, QPointF
 from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
                               QPolygonF, QFont, QFontMetricsF, QUndoCommand)
+from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
+                         DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
+                         validate_door_style, preset_for)
 
 # ── Rotation undo command (used by _RotatableMixin) ───────────────────────────
 
@@ -950,6 +953,31 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         self.door_width  = float(width)
         self.door_height = float(height)   # rough-opening height (in)
         self._host_init()
+        # Port item 6: style / swing hand / in-out (defaults paint as before).
+        self.door_style = DEFAULT_STYLE
+        self.swing      = DEFAULT_SWING
+        self.direction  = DEFAULT_DIRECTION
+
+    # ── door style (port item 6) ──────────────────────────────────────────────
+
+    def style_obj(self) -> DoorStyle:
+        return DoorStyle(self.door_style, self.swing, self.direction)
+
+    def set_style(self, style=None, swing=None, direction=None) -> None:
+        s = validate_door_style({
+            'door_style': self.door_style if style is None else style,
+            'swing': self.swing if swing is None else swing,
+            'direction': self.direction if direction is None else direction,
+        })
+        self.prepareGeometryChange()
+        self.door_style, self.swing, self.direction = s.style, s.swing, s.direction
+        self.update()
+
+    def style_state(self):
+        return (self.door_style, self.swing, self.direction)
+
+    def restore_style_state(self, st) -> None:
+        self.set_style(*st)
 
     # ── wall hosting ──────────────────────────────────────────────────────────
 
@@ -993,7 +1021,11 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         jl    = 8   # jamb tick half-length
         extra = self._ROT_OFFSET + self._ROT_R + 4
         # left=-8 covers hinge jamb; right=w+12 covers labels; bottom=28 covers jamb+labels
-        return QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
+        r = QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
+        if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out':
+            # Swing drawn on the other side of the wall.
+            r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        return r
 
     def paint(self, painter, option, widget=None):
         w   = self.door_width
@@ -1012,22 +1044,63 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         painter.drawLine(QLineF(0, -depth / 2, 0,  depth / 2))
         painter.drawLine(QLineF(w, -depth / 2, w,  depth / 2))
 
-        # Closed swing: leaf drawn to the open (90°) position + full quarter
-        # arc back to the latch jamb, forming a clean closed quarter-circle.
-        painter.drawLine(QLineF(0, 0, 0, -w))                 # door leaf
-        path = QPainterPath()
-        path.moveTo(0, -w)
-        path.arcTo(QRectF(-w, -w, 2 * w, 2 * w), 90, -90)     # (0,−w) → (w,0)
-        painter.drawPath(path)
-
-        # Hinge dot
-        painter.drawEllipse(QRectF(-3, -3, 6, 6))
-
-        # Labels: feet inside the swing, inches at the opening dimension.
+        style = getattr(self, 'door_style', DEFAULT_STYLE)
+        out = getattr(self, 'direction', DEFAULT_DIRECTION) == 'out'
+        side = 1.0 if out else -1.0          # -1 = swing above the wall line
         in_str = f'{int(w)}"'
         ft_str = _ft(w / 12)
-        _lbl(painter, ft_str, w / 2, -w / 2)            # feet — inside the swing
-        _lbl(painter, in_str, w / 2,  depth / 2 + 12)   # inches — below the opening
+
+        if style == 'overhead':
+            # Overhead garage door: dashed panel track into the room, no arc.
+            dash = QPen(col, 1, Qt.PenStyle.DashLine)
+            dash.setCosmetic(True)
+            painter.setPen(dash)
+            run = min(w, 96.0)
+            painter.drawRect(QRectF(0, min(side * depth / 2, side * run),
+                                    w, abs(run - depth / 2)))
+            painter.setPen(pen)
+            _lbl(painter, ft_str, w / 2, side * run / 2)
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
+        elif style == 'open':
+            # Open passage: jambs only, no leaf.
+            _lbl(painter, ft_str, w / 2, side * (depth / 2 + 12))
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
+        else:
+            painter.save()
+            # Right-hand swing mirrors the hinge to the far jamb; 'out'
+            # mirrors the swing to the other side of the wall.
+            if getattr(self, 'swing', DEFAULT_SWING) == 'right':
+                painter.translate(w, 0)
+                painter.scale(-1, 1)
+            if out:
+                painter.scale(1, -1)
+            leaves = ((0.0, w),) if style != 'storefront' else ((0.0, w / 2), (w, -w / 2))
+            for hx, lw in leaves:
+                # Closed swing: leaf drawn to the open (90°) position + full
+                # quarter arc back to the latch jamb.
+                a = abs(lw)
+                painter.drawLine(QLineF(hx, 0, hx, -a))                 # door leaf
+                if style in ('glass', 'storefront'):
+                    thin = QPen(col, 1)
+                    thin.setCosmetic(True)
+                    painter.setPen(thin)
+                    painter.drawLine(QLineF(hx + (2 if lw > 0 else -2), 0,
+                                            hx + (2 if lw > 0 else -2), -a))
+                    painter.setPen(pen)
+                path = QPainterPath()
+                path.moveTo(hx, -a)
+                if lw > 0:
+                    path.arcTo(QRectF(hx - a, -a, 2 * a, 2 * a), 90, -90)
+                else:
+                    path.arcTo(QRectF(hx - a, -a, 2 * a, 2 * a), 90, 90)
+                painter.drawPath(path)
+                # Hinge dot
+                painter.drawEllipse(QRectF(hx - 3, -3, 6, 6))
+            painter.restore()
+
+            # Labels: feet inside the swing, inches at the opening dimension.
+            _lbl(painter, ft_str, w / 2, side * w / 2)            # feet — inside the swing
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))  # inches — across the opening
 
         # Rotation handle (only when selected)
         self._draw_rot_handle(painter)
@@ -1042,6 +1115,7 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             'height':   self.door_height,
             'rotation': self.rotation(),
         }
+        d.update(self.style_obj().to_dict())   # omits defaults
         return self.host_to_dict(d)
 
     @classmethod
@@ -1050,11 +1124,16 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         item.item_id = d['id']
         item.setPos(d['x'], d['y'])
         item.setRotation(d.get('rotation', 0))
+        s = validate_door_style(d)
+        item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
         item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
-        return (f"Door\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
+        head = 'Door'
+        if self.door_style != DEFAULT_STYLE:
+            head = DOOR_STYLES.get(self.door_style, 'Door')
+        return (f"{head}\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
                 f"  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0")
 
 

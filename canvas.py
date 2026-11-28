@@ -361,6 +361,10 @@ class CADCanvas(QGraphicsView):
         self.project_path  = None    # currently open file
         # ── tool parameters (set by mainwindow) ───────────────────────────────
         self._door_width      = 36    # inches
+        self._door_height     = 80    # inches (style presets may change it)
+        self._door_style      = 'interior'   # port item 6
+        self._door_swing      = 'left'
+        self._door_direction  = 'in'
         self._opening_kind    = 'door'  # 'door' or 'cased'
         self._window_width    = 36    # inches
         self._joist_spacing   = 16.0  # inches o.c.
@@ -698,7 +702,12 @@ class CADCanvas(QGraphicsView):
                 if getattr(self, '_opening_kind', 'door') == 'cased':
                     self._preview = CasedOpeningItem(self._door_width)
                 else:
-                    self._preview = DoorItem(self._door_width)
+                    self._preview = DoorItem(self._door_width,
+                                             getattr(self, '_door_height', 80))
+                    self._preview.set_style(
+                        getattr(self, '_door_style', 'interior'),
+                        getattr(self, '_door_swing', 'left'),
+                        getattr(self, '_door_direction', 'in'))
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
