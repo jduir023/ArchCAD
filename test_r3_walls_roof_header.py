@@ -108,10 +108,11 @@ def test_drawing_and_entered_wall_framing_agree():
     # qb-r10 item 11: the drawing leaves 8 bad openings unframed (24 kings
     # + 22 jacks - 12 field studs they had replaced = 34, + 10% = 38 studs);
     # the entered rows still frame all 19 openings.
-    # qb-r12: jacks are max(R602.7(1) NJ, the r10 row). The entered path is a
-    # 28 ft box with one floor above, so those extra 8 openings (and the
-    # shared ones) pick up more jacks than the drawing: 660 - 575 = 85.
-    gap = {'studs': 85}
+    # qb-r12: jacks are max(R602.7(1) NJ, the r10 row). qb-r13: the entered
+    # path splits unplaced openings by entered wall length and applies NJ
+    # only to the exterior share: 643 - 575 = 68 (was 85 when every opening
+    # was treated as exterior).
+    gap = {'studs': 68}
     for key in d:
         assert abs(d[key] - (e[key] - gap.get(key, 0))) <= 0.05 * d[key], (key, d[key], e[key])
 
@@ -121,9 +122,10 @@ def test_wall_framing_near_an_itemized_count_of_the_walls():
     # garage 72, house-garage 24, partitions 73 + 100 = 513 lf at 8 ft.
     # Studs: drawing 522 + 10% = 575 after qb-r12 NJ jacks (was 564 on the
     # r10 row alone). Plates 513 x 3 / 16' + 10% = 106 pcs; wall drywall
-    # ~158 sheets after openings. Entered frames all 19 openings, 660 studs.
+    # ~158 sheets after openings. Entered frames all 19 openings, 643 studs
+    # after qb-r13 (NJ only on exterior openings).
     hand = {'plate_pcs': 106, 'wall_drywall_sheets': 158}
-    for rep, studs in ((T.drawing_report(), 575), (T.entered_report(True), 660)):
+    for rep, studs in ((T.drawing_report(), 575), (T.entered_report(True), 643)):
         k = _wall_keys(rep)
         assert abs(T.off_pct(k['studs'], studs)) <= 10, ('studs', k['studs'], studs)
         for key, want in hand.items():
