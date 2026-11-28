@@ -971,7 +971,10 @@ def rafter_size_from_takeoff_lines(lines) -> str | None:
     if not found:
         return None
     order = ['2x4', '2x6', '2x8', '2x10', '2x12', '2x12+']
-    return min(found, key=lambda sz: order.index(sz) if sz in order else -1)
+    # The governing member: when QB orders a size per roof (2x8 and 2x6),
+    # the check uses the largest so a long run is not scored against the
+    # short-run size. A single-size takeoff is unchanged.
+    return max(found, key=lambda sz: order.index(sz) if sz in order else -1)
 
 
 def takeoff_rafter_size(items, settings) -> str | None:

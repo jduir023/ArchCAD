@@ -4952,7 +4952,8 @@ class MainWindow(QMainWindow):
         """Name the building, openings, rooms, and exterior finishes on the list."""
         if not hasattr(self, '_est_job'):
             return
-        from estimator import describe_estimate
+        from estimator import describe_estimate, describe_footprint
+        from items import RoomItem, parse_story
         rows = getattr(self, '_est_sections_rows', [])
         boxes = []
         for row in rows:
@@ -5028,8 +5029,15 @@ class MainWindow(QMainWindow):
                 finishes.append(
                     'roof metal' if 'Metal' in self._est_roofing_type.currentText()
                     else 'roof shingles')
+        room_dicts = [it.to_dict() for it in self._est_plan_items()
+                      if isinstance(it, RoomItem)]
+        if kind == 'house' and any(
+                parse_story(d.get('_story', 1), 1) >= 2 for d in room_dicts):
+            kind = 'two-story house'
+        footprint = describe_footprint(room_dicts, kind) if room_dicts else ''
         text = describe_estimate(
-            width_ft, length_ft, kind, wins, doors, names, finishes)
+            width_ft, length_ft, kind, wins, doors, names, finishes,
+            footprint=footprint or None)
         self._est_job_text = text
         self._est_job.setText(text)
         self._est_job.setToolTip(text)
