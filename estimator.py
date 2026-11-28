@@ -7740,7 +7740,7 @@ class CodeChecker:
 
         self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)
-        self._check_cantilevers(report, joistfills, settings)
+        self._check_cantilevers(report, joistfills, settings, species, sp_txt)
         self._check_footings(report, joistfills, posts, settings, ky, scene_items)
         self._check_posts(report, joistfills, posts, settings)
         self._check_beams(report, joistfills, settings, species)
@@ -7839,24 +7839,44 @@ class CodeChecker:
 
     def _check_cantilevers(self, report: CodeReport,
                            joistfills: list[dict],
-                           settings: EstimatorSettings):
-        """Floor cantilevers use IRC R502.3.3. Decks use the R507.6 cap."""
+                           settings: EstimatorSettings,
+                           species: str | None = None,
+                           sp_txt: str = ''):
+        """Floor cantilevers use IRC R502.3.3. Decks use Table R507.6."""
+        from code_tables import max_deck_cantilever_in
         deckish = settings.building_type in (
             'deck', 'porch', 'gazebo', 'pergola', 'lean_to', 'carport')
         for idx, jf in enumerate(joistfills):
             loc = f'bay {idx + 1}'
-            cantilever_in = jf.get('cantilever_in', 0)
+            cantilever_in = jf.get('cantilever_in', 0) or 0
+            try:
+                cantilever_in = float(cantilever_in)
+            except (TypeError, ValueError):
+                cantilever_in = 0.0
             if cantilever_in <= 0:
                 continue
             joist_size = jf.get('joist_size', settings.joist_size)
             if deckish:
-                max_cant_in = float(DECK_JOIST_CANTILEVER.get(joist_size, 12.0))
-                rule = 'IRC R507.6'
+                span_in, _bay, _sp = MaterialEstimator._joist_span_bay(jf)
+                if span_in > cantilever_in + 1e-9:
+                    backspan_ft = (span_in - cantilever_in) / 12.0
+                else:
+                    backspan_ft = span_in / 12.0
+                max_cant_in = max_deck_cantilever_in(
+                    joist_size, backspan_ft, species)
+                note = f', {sp_txt}' if sp_txt else ''
+                rule = (f'IRC R507.6, {backspan_ft:.1f} ft backspan{note}')
+                if max_cant_in is None:
+                    report.add('Cantilever', loc,
+                               f'Max cantilever for {joist_size} ({rule})',
+                               'not permitted (Table R507.6)',
+                               f'{cantilever_in:.2f}"', 'ERROR')
+                    continue
             else:
                 max_cant_in = max_cantilever(joist_size)
                 rule = 'IRC R502.3.3'
 
-            if cantilever_in <= max_cant_in:
+            if cantilever_in <= max_cant_in + 1e-9:
                 report.add('Cantilever', loc,
                            f'Max cantilever for {joist_size} ({rule})',
                            f'{max_cant_in:.2f}"', f'{cantilever_in:.2f}"', 'OK')

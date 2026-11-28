@@ -59,6 +59,12 @@ def ft_in_to_ft(text: str) -> float:
     return (total_in * 100 // 12) / 100.0
 
 
+def ft_in_to_in(text: str) -> float:
+    """'3-4' (ft-in) -> inches: 40."""
+    ft, inch = str(text).split('-')
+    return float(int(ft) * 12 + int(inch))
+
+
 def _build_span_table(rows: dict, keys: tuple) -> dict:
     """{size: (ft-in, ...)} + spacing keys -> {size: {spacing: feet}}."""
     return {size: {k: ft_in_to_ft(v) for k, v in zip(keys, vals)}
@@ -124,8 +130,117 @@ DECK_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x12": {12: 18.0, 16: 16.5, 24: 13.5},
 }
 
-# Maximum deck joist cantilever (IRC R507.6 Table footnote d) — Southern Pine #2
-# keyed by joist_size, values in inches, 40 psf LL, backspan >= 3× cantilever
+# ── Deck joist cantilevers — IRC Table R507.6 (2021), 40 psf live load ────────
+# Maximum cantilever (inches) by joist back span (4, 6, 8, 10, 12, 14, 16, 18 ft).
+# None is NP (not permitted). No. 2 grade, wet service, L/Δ = 180 at the
+# cantilever with a 220 lb point load at the end (footnotes a, b, d). Southern
+# pine has its own row; Douglas fir-larch, Hem-fir and Spruce-pine-fir share
+# one row (footnote e, incising factor included). Interpolation is allowed;
+# extrapolation is not (footnote g, item 7). AWC DCA6 is not used: this IRC
+# table already covers SP, DF-L, HF and SPF at 40 psf LL.
+# Source: 2021 IRC Table R507.6 (UpCodes, Virginia Residential Code 2021 ch. 5).
+
+DECK_JOIST_CANTILEVER_BACKSPANS_FT: tuple = (4, 6, 8, 10, 12, 14, 16, 18)
+_DECK_CANT_FTIN = {
+    'SP': {
+        "2x6":  ('1-0', '1-6', '1-5', None, None, None, None, None),
+        "2x8":  ('1-0', '1-6', '2-0', '2-6', '2-3', None, None, None),
+        "2x10": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-4', '3-4', None),
+        "2x12": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '4-0', '4-1'),
+    },
+    'DF-L': {
+        "2x6":  ('1-0', '1-6', '1-4', None, None, None, None, None),
+        "2x8":  ('1-0', '1-6', '2-0', '2-3', '2-0', None, None, None),
+        "2x10": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-3', None, None),
+        "2x12": ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '3-11', '3-11'),
+    },
+}
+_DECK_CANT_FTIN['HF'] = _DECK_CANT_FTIN['SPF'] = _DECK_CANT_FTIN['DF-L']
+
+
+def _build_cantilever_table(rows: dict) -> dict:
+    out: dict = {}
+    for size, vals in rows.items():
+        out[size] = {
+            k: (None if v is None else ft_in_to_in(v))
+            for k, v in zip(DECK_JOIST_CANTILEVER_BACKSPANS_FT, vals)
+        }
+    return out
+
+
+DECK_JOIST_CANTILEVER_BY_SPECIES: dict = {
+    sp: _build_cantilever_table(rows) for sp, rows in _DECK_CANT_FTIN.items()
+}
+
+
+def conservative_cantilever_table(by_species: dict) -> dict:
+    """Smallest permitted cantilever per size and back span; NP if any is NP."""
+    out: dict = {}
+    for tab in by_species.values():
+        for size, cols in tab.items():
+            dst = out.setdefault(size, {})
+            for k, v in cols.items():
+                if k not in dst:
+                    dst[k] = v
+                elif v is None or dst[k] is None:
+                    dst[k] = None
+                else:
+                    dst[k] = min(v, dst[k])
+    return out
+
+
+def cantilever_table_for(species) -> dict:
+    """Table R507.6 40 psf cantilevers for one species, or the conservative one."""
+    sp = normalize_species(species)
+    if sp is not None and sp in DECK_JOIST_CANTILEVER_BY_SPECIES:
+        return DECK_JOIST_CANTILEVER_BY_SPECIES[sp]
+    return conservative_cantilever_table(DECK_JOIST_CANTILEVER_BY_SPECIES)
+
+
+def _cantilever_at(cols: dict, backspan_ft: float) -> float | None:
+    """Inches at this back span, interpolated; None if NP or past the table."""
+    if backspan_ft <= 0:
+        return None
+    for k, v in cols.items():
+        if abs(float(k) - backspan_ft) < 1e-9:
+            return v
+    numeric = sorted((float(k), v) for k, v in cols.items() if v is not None)
+    if not numeric:
+        return None
+    keys = [k for k, _ in numeric]
+    if backspan_ft < keys[0] - 1e-9 or backspan_ft > keys[-1] + 1e-9:
+        return None
+    lo = max(k for k in keys if k <= backspan_ft + 1e-9)
+    hi = min(k for k in keys if k >= backspan_ft - 1e-9)
+    for k, v in cols.items():
+        if lo < float(k) < hi and v is None:
+            return None
+    by = dict(numeric)
+    if abs(hi - lo) < 1e-12:
+        return by[lo]
+    t = (backspan_ft - lo) / (hi - lo)
+    return by[lo] + t * (by[hi] - by[lo])
+
+
+def max_deck_cantilever_in(joist_size: str, backspan_ft: float,
+                           species=None) -> float | None:
+    """Max deck-joist cantilever in inches from Table R507.6 (40 psf LL).
+
+    species is SP, DF-L, HF or SPF; None (or anything not recognised) reads
+    the most conservative column. Returns None when the table says NP or the
+    back span is outside the tabulated range (no extrapolation)."""
+    book = cantilever_table_for(species)
+    cols = book.get(joist_size)
+    if not cols:
+        return None
+    return _cantilever_at(cols, backspan_ft)
+
+
+# LEGACY single cap the takeoff (MaterialEstimator._add_cantilever) uses,
+# Southern Pine, inches. Kept unchanged so takeoff lines and pinned digests
+# do not move. It is not the full R507.6 back-span table (2x6 and 2x8 are
+# below the row maximum; 2x12 is 4-0 not 4-1; it does not tighten short
+# back spans). The Code Check reads DECK_JOIST_CANTILEVER_BY_SPECIES instead.
 DECK_JOIST_CANTILEVER: dict[str, float] = {
     "2x6":  12.0,
     "2x8":  24.0,

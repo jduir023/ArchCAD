@@ -331,10 +331,137 @@ def _porch_scene():
              'label': 'Front Porch'}]
 
 
-@pytest.mark.parametrize('foundation,sev', [('posts', 'ERROR'), ('footer_block', 'ERROR'),
+@pytest.mark.parametrize('foundation,sev', [('posts', 'WARN'), ('footer_block', 'WARN'),
                                             ('slab', 'OK'), ('concrete_wall', 'OK')])
 def test_porch_guard_depends_on_the_foundation_setting(foundation, sev):
+    # Height is assumed (no posts drawn, not a deck project). Over 30" is a
+    # WARN asking for the porch height; 30" or under stays OK (not required).
     rep = _run(_porch_scene(), building_type='building', foundation_type=foundation)
     row = _rows(rep, 'Guard R312.1.1')[0]
     assert row.location == 'Front Porch' and row.severity == sev
     assert 'assumed at the first-floor level' in row.check
+    if sev == 'WARN':
+        assert row.required.startswith('height assumed ') and row.required.endswith(
+            ' - enter porch height')
+        assert 'none drawn' in row.provided
+    else:
+        assert row.provided == 'not required'
+
+
+def test_assumed_porch_height_uses_the_actual_value_in_the_text():
+    # Posts foundation, default post/beam/joist: 54.5" assumed first-floor level.
+    row = _rows(_run(_porch_scene(), foundation_type='posts'), 'Guard R312.1.1')[0]
+    assert row.severity == 'WARN'
+    assert row.required == 'height assumed 54.5" - enter porch height'
+    # Footer and block: crawl 30" + 2x10 floor (9.25 + 0.75) = 40".
+    row = _rows(_run(_porch_scene(), foundation_type='footer_block',
+                     joist_size='2x10'), 'Guard R312.1.1')[0]
+    assert row.severity == 'WARN'
+    assert row.required == 'height assumed 40" - enter porch height'
+
+
+def test_known_deck_height_without_a_guard_stays_error():
+    # Posts drawn: height is known (post + beam + joist + board = 55.5").
+    items = _porch_scene() + [{'type': 'post', 'id': 'p1', 'x': 0, 'y': -120, 'size': 3.5}]
+    row = _rows(_run(items, post_height_ft=3.0), 'Guard R312.1.1')[0]
+    assert row.location == 'Front Porch' and row.severity == 'ERROR'
+    assert row.provided == 'none drawn'
+    assert '55.5' in row.required and '36' in row.required
+    assert 'height assumed' not in row.required
+
+
+# ── item (b): Table R507.6 maximum cantilever by species ─────────────────────
+
+# 40 psf live load row, back spans 4, 6, 8, 10, 12, 14, 16, 18 ft, in ft-in.
+# None is NP. Source: 2021 IRC Table R507.6 (UpCodes, VA IRC 2021 ch. 5).
+R507_6_CANT = {
+    'SP': {
+        '2x6':  ('1-0', '1-6', '1-5', None, None, None, None, None),
+        '2x8':  ('1-0', '1-6', '2-0', '2-6', '2-3', None, None, None),
+        '2x10': ('1-0', '1-6', '2-0', '2-6', '3-0', '3-4', '3-4', None),
+        '2x12': ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '4-0', '4-1'),
+    },
+    'DF-L': {
+        '2x6':  ('1-0', '1-6', '1-4', None, None, None, None, None),
+        '2x8':  ('1-0', '1-6', '2-0', '2-3', '2-0', None, None, None),
+        '2x10': ('1-0', '1-6', '2-0', '2-6', '3-0', '3-3', None, None),
+        '2x12': ('1-0', '1-6', '2-0', '2-6', '3-0', '3-6', '3-11', '3-11'),
+    },
+}
+R507_6_CANT['HF'] = R507_6_CANT['SPF'] = R507_6_CANT['DF-L']
+_CANT_KEYS = (4, 6, 8, 10, 12, 14, 16, 18)
+
+
+def _ftin_in(text):
+    ft, inch = text.split('-')
+    return int(ft) * 12 + int(inch)
+
+
+@pytest.mark.parametrize('species', ['SP', 'DF-L', 'HF', 'SPF'])
+def test_deck_cantilever_tables_match_r507_6(species):
+    tab = ct.DECK_JOIST_CANTILEVER_BY_SPECIES[species]
+    for size, cols in R507_6_CANT[species].items():
+        for back, cell in zip(_CANT_KEYS, cols):
+            got = tab[size][back]
+            if cell is None:
+                assert got is None, (species, size, back)
+            else:
+                assert got == _ftin_in(cell), (species, size, back, got, cell)
+
+
+def test_takeoff_cantilever_table_is_unchanged():
+    assert ct.DECK_JOIST_CANTILEVER == {
+        '2x6': 12.0, '2x8': 24.0, '2x10': 40.0, '2x12': 48.0,
+    }
+
+
+def _cant_fill(size, cant_in, backspan_ft, spacing=16, x=0, y=0):
+    # Short side is the joist (backspan + cantilever), long side is the bay.
+    span_in = backspan_ft * 12.0 + cant_in
+    return {'type': 'joist_fill', 'id': f'c{x}{y}', 'x': x, 'y': y,
+            'w': span_in, 'h': max(20 * 12, span_in + 12), 'spacing': spacing,
+            'joist_size': size, 'direction': 'h', 'cantilever_in': cant_in}
+
+
+def test_deck_cantilever_check_follows_species():
+    # 2x10 at 14 ft backspan: SP allows 3-4 (40"), DF-L/HF/SPF allow 3-3 (39").
+    items = [_cant_fill('2x10', 40, 14)]
+    sp = _rows(_run(items, ky=_ky(lumber_species='SP'), building_type='deck',
+                    joist_size='2x10'), 'Cantilever')[0]
+    assert sp.severity == 'OK' and sp.required == '40.00"'
+    assert 'R507.6' in sp.check and '14.0 ft backspan' in sp.check
+    assert 'Southern pine' in sp.check
+    dfl = _rows(_run(items, ky=_ky(lumber_species='DF-L'), building_type='deck',
+                     joist_size='2x10'), 'Cantilever')[0]
+    assert dfl.severity == 'ERROR' and dfl.required == '39.00"'
+    assert 'Douglas fir-larch' in dfl.check
+
+
+def test_deck_cantilever_missing_species_is_the_most_conservative():
+    items = [_cant_fill('2x10', 40, 14)]
+    row = _rows(_run(items, ky=_ky(), building_type='deck', joist_size='2x10'),
+                'Cantilever')[0]
+    assert row.severity == 'ERROR' and row.required == '39.00"'
+    assert 'most conservative' in row.check
+
+
+def test_deck_cantilever_np_is_error():
+    # 2x10 DF-L: 16 ft backspan is NP (SP still allows 3-4).
+    items = [_cant_fill('2x10', 24, 16)]
+    row = _rows(_run(items, ky=_ky(lumber_species='DF-L'), building_type='deck',
+                     joist_size='2x10'), 'Cantilever')[0]
+    assert row.severity == 'ERROR'
+    assert row.required == 'not permitted (Table R507.6)'
+    sp = _rows(_run(items, ky=_ky(lumber_species='SP'), building_type='deck',
+                    joist_size='2x10'), 'Cantilever')[0]
+    assert sp.severity == 'OK' and sp.required == '40.00"'
+
+
+def test_deck_cantilever_interpolates_and_does_not_extrapolate():
+    assert ct.max_deck_cantilever_in('2x12', 17, 'SP') == 48.5   # 4-0 and 4-1
+    assert ct.max_deck_cantilever_in('2x6', 3, 'SP') is None
+    assert ct.max_deck_cantilever_in('2x12', 19, 'SP') is None
+    items = [_cant_fill('2x12', 48.5, 17)]
+    row = _rows(_run(items, ky=_ky(lumber_species='SP'), building_type='deck',
+                     joist_size='2x12'), 'Cantilever')[0]
+    assert row.severity == 'OK' and row.required == '48.50"'
