@@ -216,10 +216,9 @@ def off_pct(app, hand):
     return (app - hand) / hand * 100.0
 
 
-# qb-r10 item 11: the drawing has 3 doors and 5 windows off a wall or
-# overlapping another opening; they are warned and not framed, so the drawing
-# path orders 7 doors and 4 windows until Wren fixes them.
-HAND_DRAWN = dict(HAND, doors=7, windows=4)
+# qb-r13: unframed openings still list their unit, hardware and casing;
+# only the framing is skipped. Drawing-path unit counts match HAND.
+HAND_DRAWN = dict(HAND)
 
 
 def _assert_within_10(rep, path, hand=HAND):
@@ -252,7 +251,7 @@ def test_entered_path_untagged_rows_within_10pct_of_hand():
 def test_rooms_times_stories_no_longer_double_counts():
     k = key_lines(drawing_report())
     assert k['conditioned_sf'] == 1630, k['conditioned_sf']
-    assert k['doors'] == 7 and k['windows'] == 4, (k['doors'], k['windows'])   # r10 item 11
+    assert k['doors'] == 10 and k['windows'] == 9, (k['doors'], k['windows'])
 
 
 def test_garage_porch_deck_are_not_conditioned_area():

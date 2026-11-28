@@ -35,6 +35,12 @@ def _q(rep, *subs):
     return sum(float(ln.qty) for ln in _lines(rep, *subs))
 
 
+def _plan(warnings):
+    """Drop the jurisdiction note so plan-only warning lists still pin."""
+    ky = MaterialEstimator._KY_JURISDICTION_NOTE
+    return [w for w in warnings if w != ky]
+
+
 def _house(walls, extra=(), **kw):
     s = dict(include_drywall=True, include_insulation=True, include_siding=True,
              include_trim=True, include_finish=True)
@@ -59,8 +65,8 @@ def test_wall_drawn_twice_matches_single_draw_for_every_trade():
     assert int(_q(two, 'osb wall sheathing')) == 35
     assert int(_q(two, 'drywall walls')) == 29
     assert int(_q(two, 'batt insulation (r-13)')) == 25
-    assert two.warnings == ['Wall (0, 0)-(384, 0) is drawn 2 times; counted once.']
-    assert not one.warnings
+    assert _plan(two.warnings) == ['Wall (0, 0)-(384, 0) is drawn 2 times; counted once.']
+    assert not _plan(one.warnings)
 
 
 # -- item 4: drawing warnings in the list text and the CSV --------------------
@@ -70,16 +76,21 @@ def test_warnings_in_list_text_plain_text_and_csv():
     import io
     two = _house(RECT + [W(0, 0, 384, 0)])
     msg = 'Wall (0, 0)-(384, 0) is drawn 2 times; counted once.'
+    ky = MaterialEstimator._KY_JURISDICTION_NOTE
     lst = two.render_list()
-    assert lst.rstrip('\n').endswith(E.WARNINGS_HEADER + '\n' + msg)
+    assert E.WARNINGS_HEADER in lst and msg in lst and ky in lst
     assert E.WARNINGS_HEADER in two.to_plain_text() and msg in two.to_plain_text()
     rows = list(csv.reader(io.StringIO(two.to_csv())))
     assert ['Warning', msg, '', '', ''] in rows
+    assert ['Warning', ky, '', '', ''] in rows
     assert rows[-1][0] == 'Note'                  # disclaimer stays last
     one = _house(RECT)
-    assert E.WARNINGS_HEADER not in one.render_list()
-    assert E.WARNINGS_HEADER not in one.to_plain_text()
-    assert not any(r and r[0] == 'Warning' for r in csv.reader(io.StringIO(one.to_csv())))
+    # A table header on the clean box also emits the KY jurisdiction note.
+    assert ky in one.render_list() and ky in one.to_plain_text()
+    assert msg not in one.render_list()
+    one_rows = list(csv.reader(io.StringIO(one.to_csv())))
+    assert ['Warning', ky, '', '', ''] in one_rows
+    assert not any(r and r[0] == 'Warning' and r[1] != ky for r in one_rows)
 
 
 # -- item 5: trim waste, trusses ceil + 1 -------------------------------------
@@ -136,10 +147,10 @@ def test_openings_off_a_wall_or_overlapping_warn_and_stay_counted():
     # qb-r10: the first door of each overlap is still framed and ordered.
     assert sum(1 for d in rep.lines if 'door' in d.description.lower()) > 0
     clean = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=96, y2=0)])
-    assert not clean.warnings
+    assert not _plan(clean.warnings)
     off = _house(RECT, extra=[dict(type='window', x1=60, y1=120, x2=96, y2=120),
                               dict(type='door', x=190, y=0, width=36, height=80)])
-    assert off.warnings == [
+    assert _plan(off.warnings) == [
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
         'within 18"); not framed.',
         'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
@@ -193,12 +204,10 @@ def test_hip_ridge_cap_counts_the_hips_and_one_eave_length():
 def test_door_casing_interior_two_faces_exterior_inside_face():
     import test_material_list_format as F
     cas = _lines(F.wren_report(), 'door casing')[0]
-    # GC: about 18 pieces (was 11 from 10 x 17 lf). qb-r10 item 11: the
-    # unframed Door 32" (interior, (164 + 37) / 12 x 2 = 33.5 lf), Door 24"
-    # and Door 30" (exterior, 16.1 + 16.6 lf) come off: 259 - 66.2 = 193 lf,
-    # x 1.1 / 16 -> 14 pieces.
-    assert int(cas.qty) == 14, cas
-    assert cas.notes.startswith('193 lf: 3 interior doors both faces + 4 exterior '
+    # qb-r13: unframed openings still get casing. 259 lf, 4 interior both
+    # faces + 6 exterior inside face, x 1.1 / 16 -> 18 pieces.
+    assert int(cas.qty) == 18, cas
+    assert cas.notes.startswith('259 lf: 4 interior doors both faces + 6 exterior '
                                 'doors inside face'), cas.notes
     # One exterior 36x80 door: (2 x 82 + 41) / 12 = 17.1 lf, one face.
     one = _house(RECT, waste_pct=0)
@@ -214,10 +223,10 @@ def test_door_casing_interior_two_faces_exterior_inside_face():
 def test_thresholds_exterior_only_no_hinges_or_stops_on_prehung():
     import test_material_list_format as F
     rep = F.wren_report()
-    assert int(_q(rep, 'door threshold')) == 4            # was 10; r10: 6 - Door 24", 30"
+    assert int(_q(rep, 'door threshold')) == 6            # qb-r13: unframed units still listed
     assert not _lines(rep, 'hinge pair')                  # was 20 pairs
     assert not _lines(rep, 'door stop molding')           # was 10
-    assert int(_q(rep, 'pre-hung door unit')) == 7        # r10 item 11: 3 unframed
+    assert int(_q(rep, 'pre-hung door unit')) == 10       # all 10 units, 8 unframed for framing only
     part = _house(RECT + [W(192, 0, 192, 288)],
                   extra=[dict(type='door', x=192, y=100, width=36, height=80, rotation=90)])
     assert int(_q(part, 'door threshold')) == 1           # the front door only
@@ -232,8 +241,8 @@ def test_baseboard_adds_both_faces_of_partitions():
     # faces = 146 lf (the x=156 wall is Main's edge, already in its
     # perimeter). 312 room perimeters + 146 - 62 doors = 396, + 10% = 28 pcs
     # (was 268 lf, 17 pcs; GC's unverified estimate was about 560).
-    # qb-r10 item 11: the 3 unframed doors are no longer cut out: 406 lf.
-    assert base.notes.startswith('406 lf (room perimeters + 146 lf partition faces'), base.notes
+    # qb-r13: unframed doors still cut the baseboard. 396 lf, 28 pcs.
+    assert base.notes.startswith('396 lf (room perimeters + 146 lf partition faces'), base.notes
     assert int(base.qty) == 28
     # A 32 x 24 box with one 24 ft partition and no doors: 112 + 48 lf.
     rep = _house(RECT + [W(192, 0, 192, 288)], waste_pct=0)
