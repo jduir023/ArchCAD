@@ -2503,6 +2503,21 @@ class MainWindow(QMainWindow):
             'A TJI or open-web floor truss gets a 1-3/4" OSB rim. '
             'A span over 8 ft still gets the cantilever beam.')
         self._est_fdn_row      = _row('🏗️  Foundation:',   self._est_foundation)
+        self._est_concrete_supply = _combo_data([
+            ('Auto', 'auto'),
+            ('Ready-mix', 'ready_mix'),
+            ('Bags', 'bags'),
+        ], 'auto')
+        self._est_concrete_supply.setToolTip(
+            'Concrete: Auto / Ready-mix / Bags')
+        self._est_truss_source = _combo_data([
+            ('Manufactured', 'bought'),
+            ('Site-built', 'site_built'),
+        ], 'bought')
+        self._est_truss_source.setToolTip(
+            'Trusses: Manufactured / Site-built')
+        self._est_concrete_supply_row = _row('🪣  Concrete:', self._est_concrete_supply)
+        self._est_truss_source_row = _row('🔺  Trusses:', self._est_truss_source)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
         self._est_post_sy_row  = _row('↕️  Post space Y:', self._est_post_sy)
@@ -2510,6 +2525,8 @@ class MainWindow(QMainWindow):
         self._est_joist_sz_row = _row('🪵  Joist size:',    self._est_joist_sz)
         self._est_floor_system_row = _row('🪵  Floor system:', self._est_floor_system)
         self._est_sec_substructure.add_widget(self._est_fdn_row)
+        self._est_sec_substructure.add_widget(self._est_concrete_supply_row)
+        self._est_sec_substructure.add_widget(self._est_truss_source_row)
         self._est_sec_substructure.add_widget(self._est_post_sx_row)
         self._est_sec_substructure.add_widget(self._est_post_sy_row)
         self._est_sec_substructure.add_widget(self._est_post_ht_row)
@@ -2831,6 +2848,7 @@ class MainWindow(QMainWindow):
         self._code_report = None
         self._est_section_timer.timeout.connect(self._est_flush_section_edits)
         self._est_wire_live_sync()
+        self._est_install_settings_io()
         self._est_on_type_changed(self._est_bldg_type.currentText())
         self._est_ready = True
         self._est_refresh_room_summary()
@@ -3506,6 +3524,8 @@ class MainWindow(QMainWindow):
             truss_spacing_in    = _truss_spacing_in(self._est_truss_sp.currentText()),
             footing_dia_in      = self._est_footing_dia_in(),
             footing_depth_in    = int(self._est_ftg_depth.value()),
+            concrete_supply     = self._est_concrete_supply_value(),
+            truss_source        = self._est_truss_source_value(),
             include_substructure = self._est_chk_substructure.isChecked(),
             include_decking     = self._est_chk_decking.isChecked(),
             include_walls       = self._est_chk_walls.isChecked(),
@@ -3954,6 +3974,7 @@ class MainWindow(QMainWindow):
 
         # ── Standard substructure (joists / posts / foundation) ───────────
         for w in (self._est_sec_substructure, self._est_fdn_row,
+                  self._est_concrete_supply_row, self._est_truss_source_row,
                   self._est_post_sx_row, self._est_post_sy_row,
                   self._est_post_ht_row):
             w.setVisible(std_sub)
@@ -4226,6 +4247,8 @@ class MainWindow(QMainWindow):
             'rafter_overhang_ft':lambda v: self._est_rafter_overhang.setValue(int(round(float(v) * 12))),
             'footing_dia_in':    lambda v: self._est_set_footing_dia(v),
             'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
+            'concrete_supply':   lambda v: self._est_set_concrete_supply(v),
+            'truss_source':      lambda v: self._est_set_truss_source(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
                                      'R-15' if '15' in str(v) else 'R-13'),
@@ -5153,7 +5176,8 @@ class MainWindow(QMainWindow):
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
         )
         combos = (
-            self._est_stock, self._est_foundation, self._est_joist_sz,
+            self._est_stock, self._est_foundation, self._est_concrete_supply,
+            self._est_truss_source, self._est_joist_sz,
             self._est_deck_type, self._est_surface_mode, self._est_rail_cap,
             self._est_stud_sp,
             self._est_stud_sz, self._est_plates, self._est_roof_system,
@@ -5706,6 +5730,103 @@ class MainWindow(QMainWindow):
         combo.setCurrentIndex(idx if idx >= 0 else 0)
         combo.blockSignals(False)
 
+    def _est_concrete_supply_value(self) -> str:
+        v = self._est_concrete_supply.currentData()
+        return v if v in ('auto', 'ready_mix', 'bags') else 'auto'
+
+    def _est_truss_source_value(self) -> str:
+        v = self._est_truss_source.currentData()
+        return v if v in ('bought', 'site_built') else 'bought'
+
+    def _est_set_concrete_supply(self, v):
+        if v in ('auto', 'ready_mix', 'bags'):
+            self._est_pick_data(self._est_concrete_supply, v)
+
+    def _est_set_truss_source(self, v):
+        if v in ('bought', 'site_built'):
+            self._est_pick_data(self._est_truss_source, v)
+
+    def _est_reset_supply_defaults(self):
+        'EstimatorSettings defaults: concrete auto, manufactured trusses.'
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            self._est_set_concrete_supply('auto')
+            self._est_set_truss_source('bought')
+        finally:
+            self._est_loading = was
+
+    def _est_write_settings_to_file(self, path: str) -> None:
+        import json
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            est = dict(data.get('estimator') or {})
+            est['concrete_supply'] = self._est_concrete_supply_value()
+            est['truss_source'] = self._est_truss_source_value()
+            data['estimator'] = est
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return
+
+    def _est_read_settings_from_file(self, path: str) -> None:
+        import json
+        supply, source = 'auto', 'bought'
+        if path:
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                est = data.get('estimator') or {}
+                if est.get('concrete_supply') in ('auto', 'ready_mix', 'bags'):
+                    supply = est['concrete_supply']
+                if est.get('truss_source') in ('bought', 'site_built'):
+                    source = est['truss_source']
+            except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+                pass
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            self._est_set_concrete_supply(supply)
+            self._est_set_truss_source(source)
+        finally:
+            self._est_loading = was
+
+    def _est_install_settings_io(self):
+        'Persist concrete_supply and truss_source in the .acad file.'
+        canvas = self._canvas
+        if getattr(canvas, '_int4_est_io', False):
+            return
+        orig_save = canvas.save_project
+        orig_open = canvas.open_project
+        orig_new = canvas.new_project
+
+        def save_project(force_dialog=False):
+            ok = orig_save(force_dialog=force_dialog)
+            if ok:
+                self._est_write_settings_to_file(canvas.project_path)
+            return ok
+
+        def open_project(path=None):
+            ok = orig_open(path)
+            if ok:
+                self._est_read_settings_from_file(canvas.project_path)
+            return ok
+
+        def new_project(*args, **kwargs):
+            result = orig_new(*args, **kwargs)
+            self._est_reset_supply_defaults()
+            return result
+
+        canvas.save_project = save_project
+        canvas.open_project = open_project
+        canvas.new_project = new_project
+        canvas._int4_est_io = True
+
     def _est_pick_data(self, combo, data):
         idx = combo.findData(data)
         if idx >= 0:
@@ -5863,6 +5984,8 @@ class MainWindow(QMainWindow):
             truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
             footing_dia_in     = self._est_footing_dia_in(),
             footing_depth_in   = int(self._est_ftg_depth.value()),
+            concrete_supply    = self._est_concrete_supply_value(),
+            truss_source       = self._est_truss_source_value(),
             building_sections  = self._est_get_sections(),
             door_specs         = d_specs,
             window_specs       = w_specs,
