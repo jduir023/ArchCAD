@@ -3024,7 +3024,9 @@ class MaterialEstimator:
                      if enclosed and not drawn_only else None)
             self._calc_siding(report, foot_rooms, walls_m, doors_m, windows_m,
                               settings, shell=shell)
-            self._calc_wall_finish(report, walls_m, settings)
+            self._calc_wall_finish(
+                report, walls_m, settings, rooms=foot_rooms,
+                roofs=[d for d in scene_items if d.get('type') == 'roof'])
         if want_roofing:
             self._calc_roofing(report, foot_rooms, settings,
                                roofs=[d for d in scene_items if d.get('type') == 'roof'])
@@ -3296,7 +3298,7 @@ class MaterialEstimator:
         if dwin and doors:
             n_ext = sum(f for f, d in zip(
                 self._exterior_door_flags(doors, walls, bool(garages)), doors)
-                if self._door_hardware(d))
+                if self._door_hardware(d) and not self._door_sliding(d))
             add('Exterior entry lockset + deadbolt', n_ext, 'each',
                 f'{n_ext} exterior doors (IRC R311.2 egress door included)')
             for ln in report.lines:
@@ -5573,11 +5575,13 @@ class MaterialEstimator:
     # a drawing saved before port1 takes off exactly as it always did.
     _FINISH_KEYS = ('cladding', 'color', 'thickness_in', 'wainscot',
                     'wainscot_height_in', 'wainscot_color', 'stone_style')
-    # Provisional, pending owner: no code table or owner rule covers these.
+    # Owner-confirmed Nov 28 2026 12:00 PM CT:
     _STUD_FROM_THICK_IN = 5.5     # actual thickness at or past this: 2x6
     _CLAD_PANEL_COVER_FT = 3.0    # panel coverage, as the pole barn wall metal
-    _CLAD_PANEL_EXTRA_FT = 1.0    # panel runs 1 ft past the wall height
-    _CLAD_WASTE_PCT = 10.0        # the owner's roof-metal rule
+    # Wall metal is cut to the exact wall height (no +12"). Wainscot metal
+    # was already cut to the wainscot height. 10% waste, rounded up, is the
+    # same rule as roof metal (and stone wainscot sqft).
+    _CLAD_WASTE_PCT = 10.0
     _STONE_WASTE_PCT = 10.0       # sqft, rounded up to a whole sqft
 
     @staticmethod
@@ -5680,6 +5684,11 @@ class MaterialEstimator:
         """An overhead door and an open passage take no lever set, lockset,
         hinges or threshold."""
         return self._door_style(d) not in ('overhead', 'open')
+
+    def _door_sliding(self, d: dict) -> bool:
+        """Glass and storefront doors take a sliding door lockset, not a
+        lever set or an entry lockset + deadbolt."""
+        return self._door_style(d) in ('glass', 'storefront')
 
     def _wall_thick_in(self, w: dict, stud_depth: float = 3.5) -> float:
         if 'thickness_in' in w:
@@ -8004,12 +8013,18 @@ class MaterialEstimator:
                        f'{int(w_in)}" W × {int(h_in)}" H rough opening')
 
         hw_doors = [d for d in doors if self._door_hardware(d)]
-        if hw_doors:
-            # Door hardware: lever/knob set per door
+        hinged = [d for d in hw_doors if not self._door_sliding(d)]
+        sliding = [d for d in hw_doors if self._door_sliding(d)]
+        if hinged:
+            # Door hardware: lever/knob set per hinged door
             report.add(self.CAT_DWIN, 'Door lever/knob set',
-                       len(hw_doors), 'each', '1 per door')
+                       len(hinged), 'each', '1 per door')
             # Hinges and stop are part of a pre-hung unit: not listed on
             # top of it (GC item 17).
+        if sliding:
+            report.add(self.CAT_DWIN, 'Sliding door lockset',
+                       len(sliding), 'each',
+                       '1 per glass or storefront door')
 
         for wn in windows:
             w_in, h_in = self._opening_wh(wn)
@@ -8083,7 +8098,14 @@ class MaterialEstimator:
         metal_net = self._metal_clad_net_area(walls, doors, windows, settings)
         if metal_net:
             wall_area -= metal_net
+        # Wainscot area leaves the siding order (height x length). Metal-clad
+        # walls are already out (their wainscot is the lower band of that wall).
+        wain_area = self._wainscot_area_sqft(
+            area_walls, settings, skip_ids=self._metal_clad_ids(walls, settings))
+        if wain_area:
+            wall_area -= wain_area
         wall_area = max(0.0, wall_area)
+        self._add_overhead_door_trim(report, doors, ext, settings)
         if wall_area <= 0:
             if metal_net:
                 self._siding_housewrap(report, wrap_area, waste)
@@ -8192,6 +8214,93 @@ class MaterialEstimator:
         report.add(self.CAT_EXT, 'Housewrap seam tape (164 ft roll)',
                    max(1, hw_tape_rolls), 'rolls')
 
+    @staticmethod
+    def _gable_panel_rises_in(span_ft, pitch, panel_width_ft: float = 3.0) -> list:
+        """Rise (inches) of each 3 ft sheet on one gable wall of length span_ft.
+
+        The sheet at plan position [a, b] is taken at the high point in that
+        interval (the point closest to mid-span, the ridge). Same math as the
+        pole-barn wall metal (owner Nov 28 2026 3:32 AM CT).
+        """
+        if span_ft <= 0 or panel_width_ft <= 0:
+            return []
+        rises = []
+        n = int(math.ceil(float(span_ft) / panel_width_ft - 1e-9))
+        mid = float(span_ft) / 2.0
+        for k in range(n):
+            a = k * panel_width_ft
+            b = min(float(span_ft), a + panel_width_ft)
+            c = min(max(mid, a), b)
+            rise_in = int(math.ceil(
+                min(c, float(span_ft) - c) * float(pitch) / 12.0 * 12.0 - 1e-9))
+            rises.append(rise_in)
+        return rises
+
+    def _is_gable_end_wall(self, w: dict, rooms: list[dict],
+                           settings, roofs=None) -> bool:
+        """True when this wall closes a gable: it runs the span (X) and sits
+        at a Y extreme of the rooms. Hip roofs have no gable ends. Same
+        axes as _plan_span (rafters span X; ridge and eaves run Y)."""
+        if not rooms or self._stick_roof_is_hip(settings, roofs):
+            return False
+        if float(getattr(settings, 'roof_pitch', 0) or 0) <= 0:
+            return False
+        boxes = [self._box(r) for r in rooms]
+        y0 = min(b[1] for b in boxes)
+        y1 = max(b[3] for b in boxes)
+        (ax, ay), (bx, by) = self._wall_pts(w)
+        if abs(bx - ax) < abs(by - ay):
+            return False
+        y = (ay + by) / 2.0
+        return abs(y - y0) <= 6.0 or abs(y - y1) <= 6.0
+
+    def _metal_clad_ids(self, walls: list[dict], settings) -> set:
+        """Exterior walls set to metal cladding."""
+        if not any('cladding' in w for w in walls):
+            return set()
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        ids = set()
+        for w in walls:
+            fin = self._wall_finish(w, settings)
+            if fin is not None and fin.cladding == 'metal' and id(w) in ext_ids:
+                ids.add(id(w))
+        return ids
+
+    def _wainscot_area_sqft(self, walls: list[dict], settings,
+                            skip_ids=None) -> float:
+        """Wainscot area (wainscot_height_in x wall length) on exterior walls
+        that are still in the building siding (not metal-clad)."""
+        skip = skip_ids or set()
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        area = 0.0
+        for w in walls:
+            if id(w) in skip or id(w) not in ext_ids:
+                continue
+            fin = self._wall_finish(w, settings)
+            if fin is None or fin.wainscot not in ('metal', 'stone'):
+                continue
+            area += float(fin.wainscot_height_in) / 12.0 * self._wall_len_ft(w)
+        return area
+
+    def _add_overhead_door_trim(self, report, doors, ext_walls, settings):
+        """House-path exterior OH jamb/head trim, same as the barn path."""
+        waste = float(settings.waste_pct)
+        oh_lf = 0.0
+        for d in doors or []:
+            if self._door_style(d) != 'overhead':
+                continue
+            if ext_walls and not self._opening_is_exterior(d, ext_walls):
+                continue
+            ow, oh = self._opening_wh(d, default_h=80)
+            oh_lf += (2 * oh + ow) / 12.0
+        if oh_lf <= 0:
+            return
+        report.add(
+            self.CAT_EXT, 'Overhead door trim (metal, 10 ft)',
+            self._waste_pcs(oh_lf / 10.0, waste), 'pcs',
+            f'{oh_lf:.0f} lf overhead door jambs and head, +{waste:.0f}% waste. '
+            f'Profile per supplier.')
+
     def _metal_clad_net_area(self, walls: list[dict], doors: list[dict],
                              windows: list[dict], settings) -> float:
         """Net sqft of the exterior walls set to metal cladding: length times
@@ -8225,27 +8334,33 @@ class MaterialEstimator:
         return color_name(hexcode) or str(hexcode)
 
     def _calc_wall_finish(self, report: MaterialReport, walls: list[dict],
-                          settings: EstimatorSettings):
+                          settings: EstimatorSettings, rooms=None, roofs=None):
         """Metal wall panels, metal wainscot and stone wainscot from the
         port1 wall keys (cladding, color, wainscot, wainscot_height_in,
         wainscot_color, stone_style). Nothing on a wall without those keys.
 
         Panels are 3 ft cover like the pole barn wall metal, one run per
-        wall, listed count@inches by color. Wall metal runs 1 ft past the
-        wall height; wainscot metal is cut to the wainscot height. Waste is
-        the owner's 10 % roof-metal rule, rounded up (provisional, pending
-        owner). Stone is sqft + 10 %, rounded up to a whole sqft."""
+        wall, listed count@inches by color. Wall metal is cut to the exact
+        wall height (owner Nov 28 2026 12:00 PM CT); a wainscot on the same
+        wall shortens that cut by the wainscot height. Gable-end metal uses
+        the barn rule: each sheet is ordered full length to its high point
+        (eave panel plus that sheet's rise) plus 2 spare eave-length sheets,
+        no 10% on those wall-sheet counts. Eave metal and wainscot keep the
+        owner's 10% waste, rounded up. Stone is sqft + 10%, rounded up."""
         if not any(k in w for w in walls for k in self._FINISH_KEYS):
             return
         from metal_palette import CLADDING, STONE_STYLES
         ext_ids = {id(w) for w in self._exterior_walls(walls)}
         cover = self._CLAD_PANEL_COVER_FT
         clad: dict = {}          # (color, panel in) -> [net panels, lf]
+        gable_clad: dict = {}    # (color, eave_in, high_in) -> [pcs, lf]
+        gable_eave_ins: list = []
         wain: dict = {}
         stone: dict = {}         # style label -> [sqft, lf]
         wain_trim_lf = 0.0
         not_priced: dict = {}
         interior_clad = 0
+        pitch = float(getattr(settings, 'roof_pitch', 0) or 0)
         for w in walls:
             fin = self._wall_finish(w, settings)
             if fin is None:
@@ -8256,12 +8371,28 @@ class MaterialEstimator:
             if fin.cladding == 'metal':
                 if id(w) in ext_ids:
                     h_in = self._wall_height_in(w, settings)
-                    panel_in = int(math.ceil(
-                        h_in + 12.0 * self._CLAD_PANEL_EXTRA_FT - 1e-9))
-                    key = (self._color_label(fin.color), panel_in)
-                    row = clad.setdefault(key, [0, 0.0])
-                    row[0] += max(1, math.ceil(lf / cover - 1e-9))
-                    row[1] += lf
+                    wain_in = 0.0
+                    if fin.wainscot in ('metal', 'stone'):
+                        wain_in = float(fin.wainscot_height_in or 0)
+                    eave_in = int(math.ceil(h_in - wain_in - 1e-9))
+                    color = self._color_label(fin.color)
+                    if eave_in > 0:
+                        if (rooms is not None
+                                and self._is_gable_end_wall(
+                                    w, rooms, settings, roofs)):
+                            for rise in self._gable_panel_rises_in(
+                                    lf, pitch, cover):
+                                high = eave_in + rise
+                                key = (color, eave_in, high)
+                                row = gable_clad.setdefault(key, [0, 0.0])
+                                row[0] += 1
+                                row[1] += cover
+                            gable_eave_ins.append(eave_in)
+                        else:
+                            key = (color, eave_in)
+                            row = clad.setdefault(key, [0, 0.0])
+                            row[0] += max(1, math.ceil(lf / cover - 1e-9))
+                            row[1] += lf
                 else:
                     interior_clad += 1
             elif fin.cladding in ('stone', 'concrete', 'plain'):
@@ -8288,8 +8419,29 @@ class MaterialEstimator:
                 self._rounded_waste_note(
                     f'{lf:.0f} lf of metal-clad wall at {cover:g} ft cover, '
                     f'{panel_in}" panels', net, pct, qty)
-                + '. Waste is provisional, pending owner. Profile per supplier.',
+                + '. 10% waste is the owner rule (Nov 28, 12:00 PM CT). '
+                'Profile per supplier.',
                 display='{q}@' + f'{panel_in}" {color} metal panel')
+        for (color, eave_in, high_in), (net, lf) in sorted(gable_clad.items()):
+            rise_in = high_in - eave_in
+            report.add(
+                self.CAT_EXT, f'Metal wall panel, {color} ({high_in}" cut)',
+                net, 'pcs',
+                f'{lf:.0f} lf of gable-end metal at {cover:g} ft cover. '
+                f"Full length to the sheet's high point: {eave_in}\" eave "
+                f'panel + {rise_in}" gable rise ({int(pitch)}/12). Crew cuts '
+                f'the rake on site.',
+                display='{q}@' + f'{high_in}" {color} metal panel')
+        if gable_eave_ins:
+            extra = self._PB_EXTRA_WALL_SHEETS
+            spare_in = max(gable_eave_ins)
+            if extra:
+                report.add(
+                    self.CAT_EXT, f'Metal wall panel, spare ({spare_in}" cut)',
+                    extra, 'pcs',
+                    'Spares at the eave wall sheet length, in case the metal '
+                    "doesn't break where intended",
+                    display='{q}@' + f'{spare_in}" spare metal panel')
         for (color, panel_in), (net, lf) in sorted(wain.items()):
             qty = self._waste_pcs(net, pct)
             report.add(
@@ -8298,7 +8450,7 @@ class MaterialEstimator:
                 self._rounded_waste_note(
                     f'{lf:.0f} lf of wainscot at {cover:g} ft cover, cut to '
                     f'{panel_in}"', net, pct, qty)
-                + '. Waste is provisional, pending owner. Profile per supplier.',
+                + '. 10% waste is the owner rule (Nov 28, 12:00 PM CT). Profile per supplier.',
                 display='{q}@' + f'{panel_in}" {color} wainscot panel')
         if wain_trim_lf > 0:
             tw = float(settings.waste_pct)
@@ -8314,7 +8466,7 @@ class MaterialEstimator:
                 qty, 'sqft',
                 f'{sqft:.0f} sqft ({lf:.0f} lf of wall at the wainscot height), '
                 f'+{self._STONE_WASTE_PCT:.0f}% waste, rounded up to a whole '
-                f'sqft. Waste is provisional, pending owner.')
+                f'sqft. 10% waste is the owner rule (Nov 28, 12:00 PM CT).')
         for kind, n in sorted(not_priced.items()):
             msg = (f'{n} wall(s) are set to {CLADDING.get(kind, kind).lower()} '
                    f'cladding, which the list does not price: those walls stay '
@@ -9640,11 +9792,7 @@ class MaterialEstimator:
                        full, 'pcs', full_note)
             gable: dict = {}
             for span in gable_spans:
-                for k in range(int(math.ceil(span / panel_width_ft - 1e-9))):
-                    a = k * panel_width_ft
-                    b = min(span, a + panel_width_ft)
-                    c = min(max(span / 2.0, a), b)
-                    rise_in = int(math.ceil(min(c, span - c) * pitch / 12.0 * 12.0 - 1e-9))
+                for rise_in in self._gable_panel_rises_in(span, pitch, panel_width_ft):
                     gable[rise_in] = gable.get(rise_in, 0) + 2    # both ends
             for rise_in in sorted(gable, reverse=True):
                 report.add(CAT_CLAD, f'Metal wall panel, gable end × {panel_in + rise_in}"',
