@@ -82,11 +82,17 @@ def test_kyle2_posts_and_slab_keep_their_own_footings():
     # the 2 shared region-edge points twice, 136, until qb-r9 fix 1; see
     # test_r9_posts_once.py); no girder post footing.
     rep = _kyle2(foundation_type='posts')
-    assert int(_q(rep, 'post ×')) == 134
+    # qb-r11: 16 upper-floor girder posts on their own line, with a base and
+    # cap, no footing (see test_r11_items.py). The first-floor grid is still
+    # 134 posts on 134 footings; no girder post footing.
+    assert int(_q(rep, '4x4 post ×')) == 134
+    assert int(_q(rep, 'girder post ×')) == 16
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
-    assert not _lines(rep, 'girder post')
+    assert not _lines(rep, 'girder post 12"') and not _lines(rep, 'girder post footing')
     slab = _kyle2(foundation_type='slab')
-    assert not _lines(slab, 'girder post') and not _lines(slab, 'post ×')
+    # qb-r11: slab first floor has no posts; the 16 upper girder posts remain.
+    assert int(_q(slab, 'girder post ×')) == 16
+    assert not _lines(slab, 'girder post footing') and not _lines(slab, '4x4 post ×')
 
 
 # 41 x 60 ft room on a block crawl: 2 girders along the 60 ft side.

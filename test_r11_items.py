@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-r11 (CQ, Nov 28 2026 4:26 AM) on top of 545c7c8.
+
+1) Upper-floor girder posts on every foundation: listed, with a BC post
+   cap and a post base on the floor framing; no footing, rebar or J-bolt.
+2) Wren's 8 unframed openings appear as warnings in the list and the CSV.
+
+Run:  python -m pytest test_r11_items.py
+"""
+import csv
+import io
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import estimator as M  # noqa: E402
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+import test_material_list_format as F  # noqa: E402
+import test_r9_girder_footings as G  # noqa: E402
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+def _footing_bits(rep):
+    """Girder-post footing / rebar / J-bolt lines (not the upper-floor base)."""
+    return [(ln.description, ln.qty) for ln in rep.lines
+            if any(s in ln.description.lower() for s in
+                   ('girder post 12"', 'girder post #4', 'girder post 1/2"',
+                    'girder post footing', 'girder post hole'))]
+
+
+# -- 1) upper-floor girder posts on every foundation --------------------------
+
+# kyle2 first floor (test_r9_girder_footings): Left and Right wing 30 x 50,
+# Center 56 x 41. Two girders per area, posts every 8 ft along the long
+# side: wings 8 x 2 x 2 = 32, center 8 x 2 = 16, total 48 first-floor
+# girder posts (crawl only; posts foundation uses the 134-point grid).
+# Second floor: Center 56 x 41, joist span 41 ft, 2 girders along 56 ft,
+# posts every 8 ft: 0, 8, ... 56 = 8 per girder x 2 = 16. Those 16 get a
+# cap and a base on the floor framing, no footing.
+
+def test_upper_girder_posts_on_every_foundation():
+    for fd in ('footer_block', 'concrete_wall', 'posts', 'slab'):
+        for fs in ('', '2x10'):
+            rep = G._kyle2(foundation_type=fd, floor_system=fs)
+            # 16 upper posts, 16 caps, 16 bases; note names the bearing.
+            if fd in ('footer_block', 'concrete_wall'):
+                post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
+                assert len(post) == 1 and int(post[0].qty) == 48 + 16, (fd, fs, post)
+                assert '48 first floor on footings + 16 upper floor, bear on the girder or blocking below' in post[0].notes
+            else:
+                gp = _lines(rep, 'girder post ×')
+                assert len(gp) == 1 and int(gp[0].qty) == 16, (fd, fs, gp)
+                assert gp[0].notes == ('16 posts × 8 ft stock  (under the girders: '
+                                       '16 upper floor, bear on the girder or blocking below)')
+            bases = _lines(rep, 'girder post base')
+            caps = _lines(rep, 'post cap (girder-to-post)')
+            up_bases = [ln for ln in bases if 'upper-floor' in (ln.notes or '')]
+            up_caps = [ln for ln in caps if 'upper-floor' in (ln.notes or '')]
+            assert len(up_bases) == 1 and int(up_bases[0].qty) == 16, (fd, fs, bases)
+            assert 'nailed or bolted to the floor framing' in up_bases[0].notes
+            assert 'bear on the girder or blocking below' in up_bases[0].notes
+            assert up_bases[0].description == 'Simpson ABA44 girder post base'
+            assert len(up_caps) == 1 and int(up_caps[0].qty) == 16, (fd, fs, caps)
+            assert up_caps[0].description == 'Simpson BC post cap (girder-to-post)'
+            # No 'anchor' in the new names (Prince's sill-bolt substring).
+            assert 'anchor' not in up_bases[0].description.lower()
+            assert 'anchor' not in up_caps[0].description.lower()
+            # No extra J-bolts, tubes, rebar or footing concrete for the 16.
+            if fd in ('footer_block', 'concrete_wall'):
+                assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
+                assert int(_q(rep, 'girder post 12" dia. sonotube')) == 48
+                assert int(_q(rep, 'girder post #4 rebar')) == 44
+                assert _q(rep, 'girder post footing concrete (ready-mix)') == 4.89
+            else:
+                assert _footing_bits(rep) == []
+            if fd == 'posts':
+                assert int(_q(rep, '4x4 post ×')) == 134
+                assert int(_q(rep, '12" dia. sonotube tube form')) == 134
+                assert '(134 footings)' in _lines(rep, 'post footing concrete')[0].notes
+
+
+def test_one_story_house_adds_no_upper_girder_posts():
+    # Wren is one story: 6 first-floor girder posts, no upper line.
+    w = F.wren_report()
+    house = [ln for ln in _lines(w, 'post ×') if ln.category == 'Substructure']
+    assert [(ln.qty, ln.notes) for ln in house] == [
+        (6, '6 posts × 8 ft stock  (under the girders)')]
+    assert int(_q(w, 'girder post base')) == 6
+    assert int(_q(w, 'post cap (girder-to-post)')) == 6
+    assert not [ln for ln in w.lines if 'upper-floor' in (ln.notes or '')]
+
+
+# (2) is in the next commit.

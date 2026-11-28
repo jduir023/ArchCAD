@@ -2462,7 +2462,7 @@ class MaterialEstimator:
                     self._calc_decking(
                         report, sched, regions, settings,
                         prefix=prefix, force_advantech=True)
-            self._add_upper_girder_posts(report)
+            self._add_upper_girder_posts(report, sched, settings)
         if want_walls:
             band_sf = 0.0
             if enclosed and not drawn_only:
@@ -4063,7 +4063,10 @@ class MaterialEstimator:
                     grid_pts |= self._grid_post_points(jf, settings)
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
-            elif force_cant and crawl:
+            elif force_cant:
+                # Every foundation: upper-floor girder posts are counted
+                # (CQ r11). They get a cap and a base on the floor framing,
+                # not a footing (_add_upper_girder_posts).
                 self._upper_girder_posts += beam_posts
         if with_posts:
             total_posts += len(grid_pts) + len(posts_placed)
@@ -5755,12 +5758,22 @@ class MaterialEstimator:
                            'Around perimeter drain tile')
 
 
-    def _add_upper_girder_posts(self, report: MaterialReport) -> None:
-        """Count the upper-floor girder posts in the crawl girder post line
-        (CQ r10 f; kyle2: 48 + 16). Only the first-floor posts are footed."""
+    def _add_upper_girder_posts(self, report: MaterialReport, sched=None,
+                                settings=None) -> None:
+        """Upper-floor girder posts on every foundation (CQ r11).
+
+        They go on the girder post line (added to the first-floor crawl
+        line when it exists; otherwise a line of their own). Each gets a
+        BC post cap at the girder and a post base nailed or bolted to the
+        floor framing. They bear on the girder or blocking below: no
+        footing, rebar or J-bolt. kyle2: 16 upper posts, 16 caps, 16 bases
+        on crawl, posts and slab."""
         up = int(getattr(self, '_upper_girder_posts', 0) or 0)
         if up <= 0:
             return
+        if settings is None:
+            return
+        found = False
         for ln in report.lines:
             if (ln.category == self.CAT_SUB and ' post × ' in ln.description
                     and (ln.notes or '').endswith('  (under the girders)')):
@@ -5768,9 +5781,25 @@ class MaterialEstimator:
                 ln.qty = first + up
                 stock = ln.notes.split(' posts × ', 1)[1].split(' ft stock', 1)[0]
                 ln.notes = (f'{first + up} posts × {stock} ft stock  (under the girders: '
-                            f'{first} first floor on footings + {up} upper floor)')
+                            f'{first} first floor on footings + {up} upper floor, '
+                            f'bear on the girder or blocking below)')
                 ln.refresh_list_fields(report._style_for(ln.category))
-                return
+                found = True
+                break
+        if not found:
+            post_stock = (sched.round_up(settings.post_height_ft + 0.5)
+                          if sched is not None else 8)
+            report.add(self.CAT_SUB, f'{settings.post_size} girder post × {post_stock}\'',
+                       up, 'pcs',
+                       f'{up} posts × {post_stock} ft stock  (under the girders: '
+                       f'{up} upper floor, bear on the girder or blocking below)')
+        base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
+        report.add(self.CAT_CONC, f'{base_model} girder post base', up, 'each',
+                   f'{up} upper-floor girder posts, nailed or bolted to the floor '
+                   f'framing; bear on the girder or blocking below')
+        report.add(self.CAT_HW, 'Simpson BC post cap (girder-to-post)', up, 'each',
+                   f'{up} upper-floor girder posts, cap at the girder; bear on the '
+                   f'girder or blocking below')
 
     def _girder_post_footings(self, report: MaterialReport,
                               settings: EstimatorSettings):

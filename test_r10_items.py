@@ -233,9 +233,10 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
         rb = _lines(rep, 'girder post #4 rebar')
         assert [(r.qty, r.notes) for r in rb] == [
             (44, '432 lf total, 2 per girder post footing')], rb
-        assert int(_q(rep, 'simpson aba44 girder post base')) == 48
+        # qb-r11: + 16 upper-floor bases and caps (no extra J-bolts).
+        assert int(_q(rep, 'simpson aba44 girder post base')) == 48 + 16
         assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
-        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48
+        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48 + 16
         # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
         # the J-bolt up.
         assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
@@ -246,7 +247,7 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
     assert int(_q(w, 'girder post base')) == 6 == int(_q(w, 'post cap (girder-to-post)'))
     # A 6x6 post takes the CB66 base, as on a posts foundation.
     six = G._kyle2(foundation_type='footer_block', post_size='6x6')
-    assert int(_q(six, 'simpson cb66 girder post base')) == 48
+    assert int(_q(six, 'simpson cb66 girder post base')) == 48 + 16  # r11: +16 upper
 
 
 # -- f) second-floor girder posts in the girder post line ---------------------
@@ -263,7 +264,8 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             post = _lines(rep, 'post ×')
             assert len(post) == 1 and int(post[0].qty) == 64, (fd, fs, post)
             assert post[0].notes == ('64 posts × 8 ft stock  (under the girders: 48 '
-                                     'first floor on footings + 16 upper floor)')
+                                     'first floor on footings + 16 upper floor, '
+                                     'bear on the girder or blocking below)')
             assert post[0].display == '64-4x4x8 post'
             assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
     # One-story Wren: no upper girder, line unchanged.
