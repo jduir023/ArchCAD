@@ -5298,7 +5298,10 @@ class MaterialEstimator:
             if own:
                 known[id(d)] = own
                 continue
-            if self._opening_is_placed(d):
+            # Form-entered schedule items are tagged _unplaced so they do
+            # not pick up a wall at the origin. Anything else (including a
+            # drawn cased opening at 0,0) still takes its host wall.
+            if not d.get('_unplaced'):
                 role = self._host_wall_role(self._opening_host(d, walls), walls)
                 if role:
                     known[id(d)] = role
@@ -5534,7 +5537,7 @@ class MaterialEstimator:
         table NJ (jacks per end) or None."""
         ro_in = unit_in + self._RO_SHIM_IN
         if role is None:
-            if self._opening_is_placed(d):
+            if not d.get('_unplaced'):
                 host = self._opening_host(d, walls)
                 if host is not None and id(host) not in ext_ids:
                     return (*_header_spec(ro_in), None)

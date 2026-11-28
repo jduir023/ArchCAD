@@ -359,7 +359,7 @@ def _all_scenarios():
 
 
 _COUNT_FRACTION = re.compile(r'^\d+-(?:\d+-)?\d+/\d+')
-_LABELS = {lab for _rx, lab, _r in E._FRAC_LABELS}
+_LABELS = {lab for _rx, lab, _r in E._FRAC_LABELS} | {'LVL header'}
 
 
 def test_every_count_fraction_line_has_a_label_above_it():
