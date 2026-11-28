@@ -245,24 +245,27 @@ def test_pole_barn_run_uses_pole_barn_order():
     assert "8-20' 4/12" in rep.render_list().split('\n')
 
 
-# sha256 of category|description|repr(qty)|unit|notes per line, from the
-# anchor-bolt commit (before the list format). Nothing may change.
-COMMIT_A_DIGESTS = {
-    'wren_acad': '60d3a3e869d6347744ec47a1e90eca237ddfd7b19887556868c3fde704172602',  # 279 lines
-    'wren_fixture': 'b3f856a2bd314f5c0e59d2fcde0cc72e941be4d30d974431f850da617fa03404',  # 212 lines
-    'wren_entered': 'a62ff5deb9b38c3863ec5ee9b00995b3687d9cda532302ddfc78f6aaed06baa5',  # 193 lines
-    'wren_entered_story': 'a62ff5deb9b38c3863ec5ee9b00995b3687d9cda532302ddfc78f6aaed06baa5',  # 193 lines
-    'kyle2_concrete_wall': 'da6453c9dcf0e37736d8827656ccc5ba3c4461b6cfe1df7a6a2b992c2dadb626',  # 102 lines
-    'kyle2_footer_block': '8f268b6e47a334a990ce1ddafc1195e1a0312670486267df5c9ed3c024fbb746',  # 99 lines
-    'kyle2_slab': 'f229a49fbc63e611c34574f8b2fba8473ec36fe82e7c0a7a91fa5693d759a0e1',  # 75 lines
-    'pole_barn': '65efcba8dea373e8fd9c25b46d3e07f4396bcacc687c34fbfbff858089485bed',  # 15 lines
-    'deck': '9c44597fb94d764e107c3f8c1a17c1e9dbc7284a77bc009dbe38156b181892f1',  # 53 lines
-    'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines
-    'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines
-    'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines
-    'porch': 'da44f18d19ab99f9989bb19529f7b43f2831bf2c5444bdc2b5a50d0fad6f89b8',  # 25 lines
-    'garage': '54aa15654f6e9a5d47441c703ae51c78a476400b7e488ef68dc36422fb7569c0',  # 69 lines
-    'shed': '54aa15654f6e9a5d47441c703ae51c78a476400b7e488ef68dc36422fb7569c0',  # 69 lines
+# sha256 of category|description|repr(qty)|unit|notes per line. Pinned at the
+# anchor-bolt commit (before the list format), then re-pinned in round 3
+# (denncad-qb-r3) for the seven house scenarios only: walls from the rooms,
+# rafters from the drawn roof, hip girder / hip jack lines. The eight
+# non-house scenarios still match the anchor-bolt commit exactly.
+PINNED_DIGESTS = {
+    'wren_acad': '0cd20f7cb7e9a2412c6c60654f3b1f610d15e98e94be8a6c0308452b8472418c',  # 277 lines, r3
+    'wren_fixture': '057082e75562c506f88ce4cca395967bb8cd720d634aa2b8ebbb277d8665f7ca',  # 210 lines, r3
+    'wren_entered': 'b97f43c388f6c11fecaf16a7acccc06e34d9594acfa629084a5b8b5ad365be26',  # 197 lines, r3
+    'wren_entered_story': 'b97f43c388f6c11fecaf16a7acccc06e34d9594acfa629084a5b8b5ad365be26',  # 197 lines, r3
+    'kyle2_concrete_wall': 'e988af251dfd8595b8a390cb1919b67ea6c802fb21aaa9f3b3c1fede40a96130',  # 102 lines, r3
+    'kyle2_footer_block': '336bf0e6324cda901f4c92c47e75e6067cded924c13b4cb7269013005d958a6c',  # 99 lines, r3
+    'kyle2_slab': 'a7f24a5bafebd8f654167c62eb9828ca74199a51c140994ce5a7b07386626d34',  # 75 lines, r3
+    'pole_barn': '65efcba8dea373e8fd9c25b46d3e07f4396bcacc687c34fbfbff858089485bed',  # 15 lines, commit A
+    'deck': '9c44597fb94d764e107c3f8c1a17c1e9dbc7284a77bc009dbe38156b181892f1',  # 53 lines, commit A
+    'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
+    'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
+    'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
+    'porch': 'da44f18d19ab99f9989bb19529f7b43f2831bf2c5444bdc2b5a50d0fad6f89b8',  # 25 lines, commit A
+    'garage': '54aa15654f6e9a5d47441c703ae51c78a476400b7e488ef68dc36422fb7569c0',  # 69 lines, commit A
+    'shed': '54aa15654f6e9a5d47441c703ae51c78a476400b7e488ef68dc36422fb7569c0',  # 69 lines, commit A
 }
 
 
@@ -283,13 +286,13 @@ def _scenarios():
                                           EstimatorSettings(building_type=bt))
 
 
-def test_descriptions_unchanged_from_the_anchor_bolt_commit():
+def test_descriptions_unchanged_from_the_pinned_lines():
     bad = []
     for name, rep in _scenarios():
         blob = '\n'.join(f'{ln.category}|{ln.description}|{ln.qty!r}|{ln.unit}|{ln.notes}'
                          for ln in rep.lines)
         got = hashlib.sha256(blob.encode('utf-8')).hexdigest()
-        if got != COMMIT_A_DIGESTS[name]:
+        if got != PINNED_DIGESTS[name]:
             bad.append(name)
     assert not bad, f'report lines changed: {bad}'
 

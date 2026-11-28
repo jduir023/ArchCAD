@@ -372,6 +372,15 @@ def list_fields(category: str, description: str, qty: float, unit: str,
 
     pb = style == 'pole_barn'
     is_fast = bool(_FASTENER_RE.search(d))
+    if 'hip jack' in d:
+        m = re.search(r"(\d+)' span", d)
+        pitch = re.search(r'(\d+/12)', d)
+        if m:
+            length_ft = float(m.group(1))
+        use = 'hip jack/step-down sets'
+        lead = ' '.join(x for x in ((m.group(1) + "'") if m else '',
+                                    pitch.group(1) if pitch else '') if x)
+        return finish('{q}-' + (lead + ' ' if lead else '') + use)
     # Trusses: "5-30' 4/12", "2-end wall trusses"
     if ('truss' in d and not is_fast and 'bracket' not in d
             and (sec in ('Trusses', 'Roof') or 'Roof' in category)):
@@ -380,6 +389,11 @@ def list_fields(category: str, description: str, qty: float, unit: str,
         pitch = re.search(r'(\d+/12)', d)
         if span:
             length_ft = float(span)
+        if 'girder' in d:
+            use = 'hip girder trusses'
+            lead = ' '.join(x for x in (f"{span}'" if span else '',
+                                        pitch.group(1) if pitch and span else '') if x)
+            return finish('{q}-' + (lead + ' ' if lead else '') + use)
         if 'gable' in d or 'end wall' in d or 'end-wall' in d:
             use = 'end wall trusses'
             lead = ' '.join(x for x in (f"{span}'" if span else '',
@@ -695,14 +709,58 @@ class MaterialReport:
         return '\n'.join(lines)
 
 
+def describe_footprint(rooms: list[dict], kind: str = 'house') -> str:
+    """The building's real footprint for the list header, not the box
+    around everything drawn: e.g. '28x40 two-story house + 24x24 garage'.
+
+    Heated 1st-floor rooms are the house and garages are added after it;
+    porches and decks are left out. A footprint that is not one rectangle
+    reads as its area and outline, e.g. '1,560 sf house (40x52 outline)'.
+    Returns '' when no enclosed room is drawn."""
+    est = MaterialEstimator()
+    kind = (kind or 'building').strip()
+    classify = any(w in kind.lower() for w in ('house', 'cabin', 'tiny', 'building'))
+    rects = [r for r in rooms or [] if r.get('type', 'room') == 'room'
+             and float(r.get('w', 0) or 0) > 0 and float(r.get('h', 0) or 0) > 0]
+    model = est._building_model(rects, [], classify, 1)
+    house = model['ground_cond']
+    garages = [r for r in model['ground_enc']
+               if est._room_kind(r, classify) == 'garage']
+
+    def dim(n: float) -> str:
+        return str(int(round(n))) if abs(n - round(n)) < 0.05 else f'{n:.1f}'
+
+    def piece(group, name):
+        if not group:
+            return ''
+        area, _p, _e = est._rect_union(group)
+        x0 = min(est._box(r)[0] for r in group)
+        y0 = min(est._box(r)[1] for r in group)
+        x1 = max(est._box(r)[2] for r in group)
+        y1 = max(est._box(r)[3] for r in group)
+        w, l = (x1 - x0) / 12.0, (y1 - y0) / 12.0
+        if abs(area - w * l) < 1.0:
+            return f'{dim(w)}x{dim(l)} {name}'
+        return f'{area:,.0f} sf {name} ({dim(w)}x{dim(l)} outline)'
+
+    parts = [piece(house, kind)]
+    if garages and classify:
+        parts.append(piece(garages, 'garage'))
+    return ' + '.join(p for p in parts if p)
+
+
 def describe_estimate(width_ft: float, length_ft: float, kind: str,
                       window_count: int = 0, door_count: int = 0,
                       rooms: list | None = None,
-                      finishes: list | None = None) -> str:
+                      finishes: list | None = None,
+                      footprint: str | None = None) -> str:
     """One line naming what the materials list is for.
 
     Example: 30x40 garage - 8 windows - 2 doors and a bathroom -
     exterior siding and roof metal
+
+    footprint: the real footprint text (describe_footprint); when given it
+    replaces 'WxL kind', which is only the box around what is drawn.
     """
     def dim(n: float) -> str:
         n = float(n)
@@ -753,7 +811,8 @@ def describe_estimate(width_ft: float, length_ft: float, kind: str,
     else:
         room_txt = room_bits[0] if room_bits else ''
 
-    parts = [f'{dim(width_ft)}x{dim(length_ft)} {kind}']
+    parts = [footprint.strip() if footprint and footprint.strip()
+             else f'{dim(width_ft)}x{dim(length_ft)} {kind}']
     if window_count:
         parts.append(counted(window_count, 'window'))
     door_bits = []
@@ -1670,11 +1729,24 @@ class MaterialEstimator:
         upper_set   = model['upper_set']
 
         walls_layered = False
-        if not drawn_only and not walls and (
-                want_walls or want_siding or want_dw or want_insul
-                or want_fin or want_elec or want_roof):
-            walls.extend(self._walls_for_model(model))
+        walls_derived = False
+        need_walls = (want_walls or want_siding or want_dw or want_insul
+                      or want_fin or want_elec or want_roof)
+        enclosed_type = btype in ('building', 'garage', 'shed')
+        if not drawn_only and not walls and need_walls:
+            if enclosed_type:
+                walls.extend(self._walls_from_rooms(model))
+            else:
+                walls.extend(self._walls_for_model(model))
             walls_layered = True
+        elif (not drawn_only and walls and need_walls and enclosed_type
+              and any(not r.get('_synth') for r in rooms)):
+            # Drawing path: the rooms give the whole shell and the shared
+            # partitions; drawn wall stubs alone are partial geometry.
+            merged = self._walls_with_rooms(walls, model)
+            if merged is not None:
+                walls = merged
+                walls_derived = True
         # Floor framing: drawn joist fills under the house stay; a joist fill
         # inside a porch or deck is that deck's framing, not house subfloor.
         # A conditioned 1st-floor room with no joist fill under it gets one.
@@ -1745,6 +1817,8 @@ class MaterialEstimator:
             walls_m   = walls   * n_stories
             doors_m   = doors   * n_stories
             windows_m = windows * n_stories
+        if walls_derived:
+            walls_m = walls   # already one set of walls per floor
 
         if want_sub:
             self._calc_substructure(report, sched, joistfills, posts_placed, settings)
@@ -1792,14 +1866,17 @@ class MaterialEstimator:
             self._calc_hardware(report, joistfills, post_count, settings)
         if want_roof:
             masses = self._roof_masses(foot_rooms, classify)
+            roof_items = [d for d in scene_items if d.get('type') == 'roof']
             if len(masses) <= 1:
-                self._calc_roof(report, sched, foot_rooms, settings)
+                self._calc_roof(report, sched, foot_rooms, settings,
+                                roofs=roof_items)
             else:
                 # House and garage are framed as their own roofs, each over
                 # its own span, not one truss across the box around both.
                 for mass in masses:
                     part = MaterialReport()
-                    self._calc_roof(part, sched, [mass], settings)
+                    self._calc_roof(part, sched, [mass], settings,
+                                    roofs=roof_items)
                     self._merge_lines(report, part)
         if want_fin:
             self._calc_finish(report, finish_rooms, walls_m, settings)
@@ -2150,6 +2227,217 @@ class MaterialEstimator:
         for story in model['upper_set']:
             for r in model['ground_cond']:
                 box(r, story)
+        return out
+
+    # Wall kinds on walls built from rooms ('_wkind'):
+    #   'ext'      exterior wall with heated space behind it
+    #   'ext_unc'  exterior wall of the garage (unheated)
+    #   'sep'      house-to-garage wall (heated on one side)
+    #   'int'      interior partition, counted once
+    _ENVELOPE_KINDS = ('ext', 'sep')
+    # Entered sizes have no room positions, so a floor built from them has
+    # no partitions to read. Interior walls are allowed at about 1 lf per
+    # 10 sqft of heated floor (a common take-off allowance).
+    _PARTITION_LF_PER_SF = 0.10
+    _EXTERIOR_KINDS = ('ext', 'ext_unc')
+
+    @staticmethod
+    def _rect_edges(box) -> list:
+        x0, y0, x1, y1 = box
+        return [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)),
+                ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1))]
+
+    @staticmethod
+    def _wall_pieces(segs, xs, ys) -> set:
+        """Axis-aligned segments cut at every grid line into unit pieces:
+        ('h', y, xa, xb) and ('v', x, ya, yb), inches rounded to 0.01."""
+        out = set()
+        for (a, b) in segs:
+            ax, ay = round(a[0], 2), round(a[1], 2)
+            bx, by = round(b[0], 2), round(b[1], 2)
+            if abs(ay - by) < 0.5 and abs(ax - bx) >= 0.5:
+                lo, hi = sorted((ax, bx))
+                cuts = [lo] + [x for x in xs if lo < x < hi] + [hi]
+                for p, q in zip(cuts, cuts[1:]):
+                    out.add(('h', ay, p, q))
+            elif abs(ax - bx) < 0.5 and abs(ay - by) >= 0.5:
+                lo, hi = sorted((ay, by))
+                cuts = [lo] + [y for y in ys if lo < y < hi] + [hi]
+                for p, q in zip(cuts, cuts[1:]):
+                    out.add(('v', ax, p, q))
+        return out
+
+    @staticmethod
+    def _merge_pieces(pieces) -> list:
+        """Unit pieces back into straight runs ((x0, y0), (x1, y1))."""
+        lines: dict = {}
+        for o, c, p, q in pieces:
+            lines.setdefault((o, c), []).append((p, q))
+        runs = []
+        for (o, c), spans in sorted(lines.items()):
+            spans.sort()
+            cur = list(spans[0])
+            for p, q in spans[1:]:
+                if p <= cur[1] + 0.01:
+                    cur[1] = max(cur[1], q)
+                else:
+                    runs.append((o, c, cur[0], cur[1]))
+                    cur = [p, q]
+            runs.append((o, c, cur[0], cur[1]))
+        return [(((p, c), (q, c)) if o == 'h' else ((c, p), (c, q)))
+                for o, c, p, q in runs]
+
+    def _walls_from_rooms(self, model: dict) -> list[dict]:
+        """Every wall of the building from its rooms, once per floor.
+
+        1st floor: the enclosed outline (house plus garage) is the
+        exterior; the heated outline that is not exterior is the
+        house-to-garage wall; every other room edge is a partition, shared
+        edges counted once. Upper floors: the box around the rooms drawn on
+        that floor (never more than the heated footprint, as the siding
+        uses) is the exterior and their other edges are partitions. An
+        upper floor not drawn repeats the heated 1st floor. Entered rows
+        with no position give no partitions upstairs."""
+        out: list[dict] = []
+
+        def emit(pieces, story, kind):
+            for a, b in self._merge_pieces(pieces):
+                w = {'type': 'wall', 'x1': a[0], 'y1': a[1],
+                     'x2': b[0], 'y2': b[1], '_wkind': kind, '_derived': True}
+                if story != 1:
+                    w['_story'] = story
+                out.append(w)
+
+        def grid(boxes):
+            xs = sorted({round(v, 2) for b in boxes for v in (b[0], b[2])})
+            ys = sorted({round(v, 2) for b in boxes for v in (b[1], b[3])})
+            return xs, ys
+
+        def allowance(story, rooms):
+            """Partition allowance for a floor of entered rows (no positions):
+            12 ft pieces kept apart from the plan (their own stud count)."""
+            if not rooms or not all(r.get('_synth') for r in rooms):
+                return
+            area = sum(self._floor_area([r]) for r in rooms)
+            lf = round(area * self._PARTITION_LF_PER_SF)
+            i = 0
+            while lf > 0.5:
+                piece = min(12.0, lf)
+                y = 100000.0 + story * 10000.0 + i * 120.0
+                w = {'type': 'wall', 'x1': -100000.0, 'y1': y,
+                     'x2': -100000.0 + piece * 12.0, 'y2': y,
+                     '_wkind': 'int', '_derived': True, '_allow': True}
+                if story != 1:
+                    w['_story'] = story
+                out.append(w)
+                lf -= piece
+                i += 1
+
+        foot = model['foot_rooms']
+        heated = model['ground_cond']
+        heat_edges = self._rect_union(heated)[2] if heated else []
+        heat_perim = self._rect_union(heated)[1] if heated else 0.0
+        if foot:
+            boxes = [self._box(r) for r in foot]
+            xs, ys = grid(boxes)
+            fp = self._wall_pieces(self._rect_union(foot)[2], xs, ys)
+            hp = self._wall_pieces(heat_edges, xs, ys)
+            rp = set()
+            for b in boxes:
+                rp |= self._wall_pieces(self._rect_edges(b), xs, ys)
+            emit(fp & hp, 1, 'ext')
+            emit(fp - hp, 1, 'ext_unc')
+            emit(hp - fp, 1, 'sep')
+            emit(rp - fp - hp, 1, 'int')
+            allowance(1, heated)
+        for story in model['upper_set']:
+            drawn = [r for r in model['upper_rooms'].get(story, [])
+                     if not r.get('_synth')]
+            src = drawn or heated
+            if not src:
+                continue
+            boxes = [self._box(r) for r in src]
+            ext_segs = heat_edges
+            if drawn:
+                bb = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                      max(b[2] for b in boxes), max(b[3] for b in boxes))
+                bb_perim = 2 * ((bb[2] - bb[0]) + (bb[3] - bb[1])) / 12.0
+                if bb_perim < heat_perim or not heat_perim:
+                    ext_segs = self._rect_edges(bb)
+                    boxes.append(bb)
+            if not ext_segs:
+                ext_segs = self._rect_union(src)[2]
+            xs, ys = grid(boxes + [(a[0], a[1], b[0], b[1]) for a, b in ext_segs])
+            ep = self._wall_pieces(ext_segs, xs, ys)
+            rp = set()
+            for b in [self._box(r) for r in src]:
+                rp |= self._wall_pieces(self._rect_edges(b), xs, ys)
+            emit(ep, story, 'ext')
+            emit(rp - ep, story, 'int')
+            allowance(story, model['upper_rooms'].get(story) or src)
+        return out
+
+    def _seg_covers(self, seg_w: dict, w: dict, tol: float = 6.0) -> bool:
+        """True when wall w lies on the derived wall seg_w."""
+        a, b = self._wall_pts(seg_w)
+        p, q = self._wall_pts(w)
+        return (self._dist_point_seg(p[0], p[1], a, b) <= tol
+                and self._dist_point_seg(q[0], q[1], a, b) <= tol)
+
+    def _walls_with_rooms(self, drawn: list[dict], model: dict):
+        """Drawing path: the walls to take off when rooms are drawn.
+
+        Drawn walls that already cover the room outline (90 % or more) are
+        the walls, each tagged with its kind. Otherwise the walls come from
+        the rooms and a drawn wall is added only when it is not already one
+        of them and sits inside the building (a partition)."""
+        derived = self._walls_from_rooms(model)
+        ext = [d for d in derived if d['_wkind'] in self._EXTERIOR_KINDS]
+        if not ext:
+            return None
+        total = covered = 0.0
+        for d in ext:
+            a, b = self._wall_pts(d)
+            horiz = abs(a[1] - b[1]) < 0.5
+            lo, hi = sorted((a[0], b[0])) if horiz else sorted((a[1], b[1]))
+            line = a[1] if horiz else a[0]
+            spans = []
+            for w in drawn:
+                p, q = self._wall_pts(w)
+                if horiz and abs(p[1] - q[1]) < 0.5 and abs(p[1] - line) <= 6:
+                    s, e = sorted((p[0], q[0]))
+                elif not horiz and abs(p[0] - q[0]) < 0.5 and abs(p[0] - line) <= 6:
+                    s, e = sorted((p[1], q[1]))
+                else:
+                    continue
+                s, e = max(s, lo), min(e, hi)
+                if e > s:
+                    spans.append((s, e))
+            spans.sort()
+            run_end = lo
+            for s, e in spans:
+                if e > run_end:
+                    covered += e - max(s, run_end)
+                    run_end = e
+            total += hi - lo
+        if total > 0 and covered / total >= 0.9:
+            tagged = []
+            for w in drawn:
+                hit = next((d for d in derived if self._seg_covers(d, w)), None)
+                tagged.append(dict(w, _wkind=hit['_wkind'] if hit else 'int'))
+            return tagged
+        boxes = [self._box(r) for r in model['foot_rooms']]
+        for rooms in model['upper_rooms'].values():
+            boxes.extend(self._box(r) for r in rooms)
+        out = list(derived)
+        for w in drawn:
+            if any(self._seg_covers(d, w) for d in derived):
+                continue
+            p, q = self._wall_pts(w)
+            mx, my = (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0
+            if any(b[0] - 6 <= mx <= b[2] + 6 and b[1] - 6 <= my <= b[3] + 6
+                   for b in boxes):
+                out.append(dict(w, _wkind='int'))
         return out
 
     _JOIST_DEPTH_IN = {'2x6': 5.5, '2x8': 7.25, '2x10': 9.25, '2x12': 11.25}
@@ -3014,6 +3302,8 @@ class MaterialEstimator:
 
     def _exterior_walls(self, walls: list[dict]) -> list[dict]:
         """Walls that sit on one outside edge of the plan."""
+        if any('_wkind' in w for w in walls):
+            return [w for w in walls if w.get('_wkind') in self._EXTERIOR_KINDS]
         segs = []
         pts = []
         for w in walls:
@@ -3120,8 +3410,18 @@ class MaterialEstimator:
         # Ends are the corner, wall-T, or splice package. Field studs are
         # the ones between those ends. An opening removes the studs it
         # covers, then kings and jacks are added back.
-        field, corner_studs, tee_studs, end_studs, _mid = self._wall_assemblies(
-            walls, ss)
+        # Each floor is its own plan: corners and wall-Ts are found per floor.
+        by_story: dict = {}
+        for w in walls:
+            by_story.setdefault((self._story_of(w), bool(w.get('_allow'))),
+                                []).append(w)
+        field = corner_studs = tee_studs = end_studs = 0
+        for _story in sorted(by_story):
+            f_, c_, t_, e_, _mid = self._wall_assemblies(by_story[_story], ss)
+            field += f_
+            corner_studs += c_
+            tee_studs += t_
+            end_studs += e_
         kings = jacks = cripples = 0
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
@@ -3187,8 +3487,13 @@ class MaterialEstimator:
                        'Two 1-1/2" plies plus a 1/2" spacer make a 3-1/2" header '
                        'in a 2x4 wall.')
 
-        # Structural wall sheathing stays with framing
-        wall_area_sqft = total_lf * ht_ft
+        # Structural wall sheathing stays with framing. Walls that know their
+        # kind are sheathed on the exterior only; partitions are not.
+        if any('_wkind' in w for w in walls):
+            sheath_lf = sum(self._wall_len_ft(w) for w in self._exterior_walls(walls))
+        else:
+            sheath_lf = total_lf
+        wall_area_sqft = sheath_lf * ht_ft
         sheathing_sheets = math.ceil(self._waste(wall_area_sqft, waste) / 32)
         report.add(self.CAT_WALL, '7/16" OSB wall sheathing (4×8 sheet)',
                    sheathing_sheets, 'sheets',
@@ -3522,10 +3827,37 @@ class MaterialEstimator:
 
     # ── Phase 1.10 — Roof Framing ─────────────────────────────────────────────
 
+    def _drawn_roof_run(self, rooms: list[dict], roofs: list[dict] | None):
+        """(run_ft, basis) of the drawn roof over these rooms, or None.
+
+        Same run as the Code Check rafter row (code_checks_irc.rafter_runs):
+        the drawn roof's span across its ridge, split at the ridge."""
+        if not roofs or not rooms:
+            return None
+        from code_checks_irc import rafter_runs
+        x0 = min(self._box(r)[0] for r in rooms)
+        y0 = min(self._box(r)[1] for r in rooms)
+        x1 = max(self._box(r)[2] for r in rooms)
+        y1 = max(self._box(r)[3] for r in rooms)
+        best, best_area = None, 0.0
+        for rf in roofs:
+            bx0, by0, bx1, by1 = self._box(rf)
+            ov = max(0.0, min(x1, bx1) - max(x0, bx0)) * max(0.0, min(y1, by1) - max(y0, by0))
+            if ov > best_area:
+                best, best_area = rf, ov
+        if best is None:
+            return None
+        runs = rafter_runs([best])
+        if not runs:
+            return None
+        _loc, run_ft, basis = runs[0]
+        return run_ft, f'drawn roof, {basis}'
+
     def _calc_roof(self, report: MaterialReport,
                    sched: LumberSchedule,
                    rooms: list[dict],
-                   settings: EstimatorSettings):
+                   settings: EstimatorSettings,
+                   roofs: list[dict] | None = None):
         if not rooms:
             return
 
@@ -3544,15 +3876,24 @@ class MaterialEstimator:
         if getattr(settings, 'roof_framing', 'stick') == 'truss':
             self._calc_trusses(report, sched, span_ft, eave_ft, settings)
         else:
-            size = min_rafter(run_ft, r_sp)
+            # Size and cut the rafters from the drawn roof's real run when a
+            # roof is drawn over these rooms (Wren int-r2: 13.5 ft and 11 ft
+            # runs need 2x6, not the size for the plan box).
+            r_run, basis = run_ft, ''
+            drawn = self._drawn_roof_run(rooms, roofs)
+            if drawn:
+                r_run, basis = drawn
+                slope_len_ft = rafter_length(r_run, pitch, ov_ft * 12.0)
+            size = min_rafter(r_run, r_sp)
             over_table = size == '2x12+'
             member = '2x12' if over_table else size
             rafter_stock = sched.round_up(slope_len_ft)
             rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
             adj_rafters  = int(math.ceil(rafter_count * (1 + waste / 100)))
             note = (f'{rafter_count} rafters × {rafter_stock} ft '
-                    f'(+{waste:.0f}% waste). IRC size for a {run_ft:.1f} ft run '
-                    f'at {r_sp}" o.c. is {size}.')
+                    f'(+{waste:.0f}% waste). IRC size for a {r_run:.1f} ft run '
+                    + (f'({basis}) ' if basis else '')
+                    + f'at {r_sp}" o.c. is {size}.')
             if over_table:
                 note += ' That run is past the rafter table. Have the roof engineered.'
             report.add(self.CAT_ROOF, f'{member} rafter × {rafter_stock}\'',
@@ -3640,7 +3981,20 @@ class MaterialEstimator:
                        f"{int(round(span))}' {label} roof truss ({pitch}/12, {chord} chords)",
                        common, 'each',
                        f'{sp_label} over {bldg_l_ft:.0f} ft — {geom}')
-        if gable_ends:
+        hip = ttype == 'hip'
+        if gable_ends and hip:
+            # A hip roof has no gable ends: each end is a hip girder truss
+            # that carries a step-down / jack set from the truss plant.
+            report.add(self.CAT_ROOF,
+                       f"{int(round(span))}' hip girder roof truss ({pitch}/12, multi-ply)",
+                       gable_ends, 'each',
+                       'One at each hip end; carries the hip jacks. Ply count per the truss design.')
+            report.add(self.CAT_ROOF,
+                       f"Hip jack / step-down set ({int(round(span))}' span, {pitch}/12)",
+                       gable_ends, 'set',
+                       'One per hip end: step-down hips, end jacks and corner jacks, '
+                       'from the truss plant with the girder')
+        elif gable_ends:
             report.add(self.CAT_ROOF,
                        f"{int(round(span))}' gable-end truss ({pitch}/12, {chord} vertical web)",
                        gable_ends, 'each',
@@ -3696,10 +4050,12 @@ class MaterialEstimator:
         report.add(self.CAT_ROOF, f'2x4 diagonal stabilizer brace × {sched.round_up(8.0)}\'',
                    diag, 'pcs', 'Diagonal run bracing (~every 4th truss)')
 
-        # Gable-end outriggers / lookouts for the overhang, both ends
-        looks = (math.floor(bldg_w_ft * 12 / 24) + 1) * 2
-        report.add(self.CAT_ROOF, f'2x4 gable outrigger / lookout × {sched.round_up(6.0)}\'',
-                   looks, 'pcs', 'Both gable overhangs @ 24" o.c.')
+        # Gable-end outriggers / lookouts for the overhang, both ends.
+        # A hip roof has no gable overhang to carry.
+        if not hip:
+            looks = (math.floor(bldg_w_ft * 12 / 24) + 1) * 2
+            report.add(self.CAT_ROOF, f'2x4 gable outrigger / lookout × {sched.round_up(6.0)}\'',
+                       looks, 'pcs', 'Both gable overhangs @ 24" o.c.')
 
     # ── Phase 1.11 — Finish & Paint ───────────────────────────────────────────
 
@@ -3790,15 +4146,28 @@ class MaterialEstimator:
         waste  = settings.waste_pct
 
         ext, _interior, ext_lf, int_lf = self._split_walls(walls)
-        # One face on the shell, both faces on a partition.
-        wall_area = (ext_lf + 2.0 * int_lf) * ht
+        kinds = any('_wkind' in w for w in walls)
+        if kinds:
+            # One face on the heated shell, none on the garage's outside
+            # walls, both on a partition and on the house-to-garage wall
+            # (1/2" gypsum on the garage side, IRC R302.6).
+            faces_of = {'ext': 1, 'ext_unc': 0, 'sep': 2, 'int': 2}
+            wall_area = sum(self._wall_len_ft(w) * faces_of.get(w.get('_wkind'), 2)
+                            for w in walls) * ht
+        else:
+            # One face on the shell, both faces on a partition.
+            wall_area = (ext_lf + 2.0 * int_lf) * ht
         # Subtract openings so this trade does not double-count empty air.
         # A partition opening cuts two faces. An exterior opening cuts one.
         for opening in list(doors) + list(windows):
             default_h = 80 if opening.get('type') == 'door' else 36
             ow, oh = self._opening_wh(opening, default_h=default_h)
             hole = self._ft(ow) * self._ft(oh)
-            faces = 1 if self._opening_is_exterior(opening, ext) else 2
+            if kinds:
+                near = [w for w in walls if self._opening_is_exterior(opening, [w])]
+                faces = (faces_of.get(near[0].get('_wkind'), 2) if near else 1)
+            else:
+                faces = 1 if self._opening_is_exterior(opening, ext) else 2
             wall_area -= hole * faces
         wall_area = max(0.0, wall_area)
 
@@ -3861,7 +4230,12 @@ class MaterialEstimator:
         ceiling_area = self._floor_area(rooms)
         r_val        = int(settings.ceiling_insul_r or 30)
         ht           = settings.ceiling_ht_ft
-        ext_walls    = self._exterior_walls(walls)
+        if any('_wkind' in w for w in walls):
+            # The heated envelope: outside walls of heated rooms plus the
+            # house-to-garage wall; not the garage's own outside walls.
+            ext_walls = [w for w in walls if w.get('_wkind') in self._ENVELOPE_KINDS]
+        else:
+            ext_walls = self._exterior_walls(walls)
         wall_area    = sum(self._wall_len_ft(w) for w in ext_walls) * ht
         waste        = settings.waste_pct
 
