@@ -168,7 +168,7 @@ def test_lvl_when_the_table_has_no_value():
     # Past 36 ft wide, past 70 psf: no value in R602.7(1), so an LVL
     # and the note says why.
     wide = _window_header(36, 40)
-    assert 'LVL' in wide.description and 'past the R602.7(1) table' in wide.notes
+    assert 'LVL' in wide.description and 'past IRC 2021 Table R602.7(1)' in wide.notes
     snow = _window_header(36, 24, ground_snow_psf=75)
     assert 'LVL' in snow.description and '70 psf' in snow.notes, snow.notes
 

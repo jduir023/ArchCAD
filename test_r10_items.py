@@ -67,11 +67,18 @@ def test_overlapping_and_off_wall_openings_are_not_framed():
     one = _house()
     two = _house([dict(type='door', x=190, y=0, width=36, height=80),
                   dict(type='window', x1=60, y1=120, x2=96, y2=120)])
-    assert _rows(two) == _rows(one)
-    assert two.warnings == [
+    # Framing matches the one-door house; unframed openings still list unit,
+    # hardware and casing (qb-r13), so the full lists differ.
+    framing = lambda r: [(ln.description, ln.qty, ln.notes) for ln in r.lines
+                         if ln.category == 'Wall / Rail Framing']
+    assert framing(two) == framing(one)
+    ky = MaterialEstimator._KY_JURISDICTION_NOTE
+    assert [w for w in two.warnings if w != ky] == [
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
         'within 18"); not framed.',
         'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
+    assert int(_q(two, 'pre-hung door unit')) + int(_q(two, 'exterior door')) == \
+           int(_q(one, 'pre-hung door unit')) + int(_q(one, 'exterior door')) + 1
     # Framed: the door and the 36" north window, each 37" RO <= 3'-6":
     # 1 king + 1 jack each end -> 4 kings, 4 jacks.
     stud = _lines(one, 'stud ×')[0]

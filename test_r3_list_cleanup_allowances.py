@@ -283,9 +283,8 @@ def test_ground_up_items_are_allowance_lines():
             if ln.description.startswith('Allowance'):
                 assert ln.display.endswith(' allowance'), ln.display
     assert _q(rep, 'overhead door') == 1 and '16x7' in _lines(rep, 'overhead door')[0].description
-    # qb-r10 item 11: 7 framed doors (Door 24", 30" overlap the 72"; Door
-    # 32" is off a wall): was 10.
-    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 7
+    # qb-r13: unframed openings still list hardware. All 10 doors.
+    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 10
 
 
 def test_pole_barn_list_is_unchanged():

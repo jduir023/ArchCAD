@@ -293,8 +293,8 @@ def test_pole_barn_header_switch_is_off():
 
 def test_waste_on_trim_trades():
     rep = wren()
-    # qb-r10 item 11: J-channel 582 -> 467 lf, the unframed openings are not trimmed.
-    for subs, net in ((('j-channel',), 467 / 12), (('vinyl starter',), 316 / 12),
+    # qb-r13: unframed openings still get J-channel (582 lf).
+    for subs, net in ((('j-channel',), 582 / 12), (('vinyl starter',), 316 / 12),
                       (('drip edge',), 192 / 10), (('housewrap / tyvek',), 2528 / 900)):
         ln = _lines(rep, *subs)[0]
         assert int(ln.qty) == M._waste_pcs(net, 10), (subs, ln.qty)
