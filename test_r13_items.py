@@ -13,7 +13,8 @@
 import re
 
 import test_takeoff_accuracy as T
-from estimator import MaterialEstimator, EstimatorSettings
+from estimator import (MaterialEstimator, MaterialReport, EstimatorSettings,
+                       list_fields, _lvl_header_spec)
 
 
 def _stud_line(rep):
@@ -66,3 +67,42 @@ def test_opening_wall_type_is_used_when_known():
     rep = MaterialEstimator().run([], s)
     notes = ' '.join(ln.notes or '' for ln in rep.lines if 'header' in ln.description.lower())
     assert 'R602.7(1)' in notes
+
+
+# LVL ladder depths in _lvl_header_spec / _header_spec: 9-1/4, 11-7/8, 14, 16.
+_LVL_LADDER = (
+    ("1-3/4x9-1/4 LVL header × 8' (door)", 4, '1-3/4"x9-1/4"x8\''),
+    ("1-3/4x11-7/8 LVL header × 10' (door)", 2, '1-3/4"x11-7/8"x10\''),
+    ("1-3/4x14 LVL header × 12' (door)", 3, '1-3/4"x14"x12\''),
+    ("1-3/4x16 LVL header × 16' (door)", 3, '1-3/4"x16"x16\''),
+)
+
+
+def test_lvl_header_owner_format_for_every_ladder_depth():
+    # The unfixed lumber regex printed '4-4x9x8 1-3/ -1/4 lvl header'.
+    for desc, qty, size in _LVL_LADDER:
+        fields = list_fields('Walls', desc, qty, 'pcs', style='house')
+        assert fields.get('list_label') == 'LVL header', (desc, fields)
+        assert fields['display'] == f'{qty}-{size}', (desc, fields['display'])
+        assert '4x9x8' not in fields['display']
+        assert '1-3/ -' not in fields['display']
+    # Every depth _lvl_header_spec can emit is in the ladder above.
+    depths = set()
+    for opening_in in (73, 121, 145, 193, 240):
+        mem, plies, note, nj = _lvl_header_spec(opening_in, 'why')
+        depths.add(mem)
+    assert depths == {
+        '1-3/4x9-1/4 LVL',
+        '1-3/4x11-7/8 LVL',
+        '1-3/4x14 LVL',
+        '1-3/4x16 LVL',
+    }
+
+
+def test_lvl_header_renders_label_then_count_size():
+    r = MaterialReport(list_style='house')
+    r.add('Walls', "1-3/4x9-1/4 LVL header × 8' (door)", 4, 'pcs')
+    text = r.render_list()
+    assert '\nLVL header\n4-1-3/4"x9-1/4"x8\'\n' in text or text.endswith(
+        'LVL header\n4-1-3/4"x9-1/4"x8\'')
+    assert '4-4x9x8' not in text

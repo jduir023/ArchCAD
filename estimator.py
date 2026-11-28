@@ -242,10 +242,21 @@ _FRAC_LABELS = (
 )
 
 
+_LVL_LEAD = re.compile(
+    r"""^\{q\}-(1-3/4"x(?:\d+-\d+/\d+|\d+/\d+|\d+)"x\d+(?:\.\d+)?')\s*(.*)$"""
+)
+
+
 def _frac_label(fmt: str) -> tuple[str, str]:
     """(display_fmt, label) for a house list line whose count runs into a
     fractional size: the owner's '38-1/2"x10" with nut and washer' under an
     'Anchor bolts' label line. Other lines come back unchanged, label ''."""
+    m = _LVL_LEAD.match(fmt)
+    if m:
+        size, rest = m.group(1), m.group(2).strip()
+        rest = re.sub(r'(?i)\blvl\b|\bheaders?\b', '', rest).strip()
+        rest = re.sub(r'\s+', ' ', rest).strip()
+        return '{q}-' + size + (f' {rest}' if rest else ''), 'LVL header'
     m = _FRAC_LEAD.match(fmt)
     if not m:
         return fmt, ''
@@ -659,6 +670,17 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             if sec == 'Doors/windows' and not pb:
                 use = (use + ' ' if use else '') + ('door' if 'door' in d else 'window')
             return finish('{q}-' + size + (f' {use}' if use else ''))
+
+    # LVL headers (qb-r13): the generic NxM lumber regex would read
+    # "1-3/4x9-1/4" as "4x9" and print "4-4x9x8 1-3/ -1/4 lvl header".
+    # Owner format is a label line "LVL header" and then
+    # '4-1-3/4"x9-1/4"x8''.
+    if re.search(r'\blvl\b', d) and length_ft and count:
+        lm = re.search(r'(1-3/4)\s*[x×]\s*(\d+-\d+/\d+|\d+/\d+|\d+)', desc)
+        if lm:
+            n = int(length_ft) if float(length_ft).is_integer() else length_ft
+            return finish('{q}-' + f'{lm.group(1)}"x{lm.group(2)}"x{n}\''
+                          + ' LVL header')
 
     # Lumber: "22-6x6x22 treated"
     m = re.search(r'\b(\d+)\s*[x×]\s*(\d+)\b(?![\"\'])', desc)
