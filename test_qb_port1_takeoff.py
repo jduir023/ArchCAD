@@ -168,8 +168,11 @@ def test_glass_and_storefront_doors_are_a_glass_door_unit_line():
     assert qty(r, '"×80" glass door unit') == 1
     assert qty(r, 'storefront glass door unit') == 1
     assert qty(r, 'pre-hung door unit') == 0
-    # They keep a lever set and an exterior lockset (provisional, DECISIONS).
-    assert qty(r, 'lever/knob') + qty(r, 'lockset') >= 2
+    # Owner Nov 28 2026 12:00 PM CT: a sliding door lockset, not a lever
+    # or an entry lockset + deadbolt. Overhead and open still have none.
+    assert qty(r, 'Sliding door lockset') == 2
+    assert qty(r, 'lever/knob') == 0
+    assert qty(r, 'Exterior entry lockset') == 0
 
 
 def test_mixed_doors_hardware_follows_the_hinged_doors_only():
@@ -265,20 +268,22 @@ LIGHT_STONE = '#c5bda0'
 
 
 def test_metal_cladding_is_panels_by_color_count_at_inches():
-    walls = rect(s=dict(cladding='metal', color=LIGHT_STONE),
+    # East and west run the eaves (Y), so they stay on the 10% count@inches
+    # path. Gable-end metal is tested separately under the barn high-point rule.
+    walls = rect(e=dict(cladding='metal', color=LIGHT_STONE),
                  w=dict(cladding='metal', color=CHARCOAL))
     r = run(walls=walls)
-    ls = named(r, 'Metal wall panel, Light Stone')
-    ch = named(r, 'Metal wall panel, Charcoal')
+    ls = named(r, 'Metal wall panel, Light Stone (96" cut)')
+    ch = named(r, 'Metal wall panel, Charcoal (96" cut)')
     assert len(ls) == 1 and len(ch) == 1
-    # 32 ft / 3 ft = 11 panels, +10% rounded up = 13; 24 ft = 8 panels -> 9.
-    assert ls[0].qty == 13 and ch[0].qty == 9
-    assert '108" cut' in ls[0].description
-    assert 'net 11, rounded up to 13 with 10% waste' in ls[0].notes
-    assert 'provisional, pending owner' in ls[0].notes
+    # 24 ft / 3 ft = 8 panels, +10% rounded up = 9. Cut to exact 8 ft wall height.
+    assert ls[0].qty == 9 and ch[0].qty == 9
+    assert 'net 8, rounded up to 9 with 10% waste' in ls[0].notes
+    assert 'owner rule' in ls[0].notes
+    assert 'provisional' not in ls[0].notes
     lines = section_lines(r, 'Siding/trim')
-    assert '13@108" Light Stone metal panel' in lines
-    assert '9@108" Charcoal metal panel' in lines
+    assert '9@96" Light Stone metal panel' in lines
+    assert '9@96" Charcoal metal panel' in lines
 
 
 def test_metal_clad_walls_come_out_of_the_building_siding():
@@ -359,10 +364,17 @@ def test_wainscot_height_defaults_from_the_palette_rule():
         math.ceil(3.0 * 32 * 1.10 - 1e-9)           # 36 in default
 
 
-def test_wainscot_does_not_change_the_building_siding():
+def test_wainscot_reduces_the_building_siding():
+    # Owner Nov 28 2026 12:00 PM CT / GC recheck: siding net area drops by
+    # wainscot_height_in x wall length.
     base = run()
-    r = run(walls=rect(s=dict(wainscot='stone', stone_style='limestone')))
-    assert qty(r, 'vinyl siding') == qty(base, 'vinyl siding')
+    r = run(walls=rect(s=dict(wainscot='stone', stone_style='limestone',
+                              wainscot_height_in=36)))
+    def sq(rep):
+        import re
+        return int(re.search(r'(\d+) sqft', named(rep, 'vinyl siding')[0].notes).group(1))
+    assert sq(r) == sq(base) - 96          # 32 lf * 3 ft
+    assert qty(r, 'vinyl siding') == qty(base, 'vinyl siding') - 1
 
 
 # -- owner list format --------------------------------------------------------
@@ -378,7 +390,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
     order = [HOUSE_SECTIONS.index(h) for h in heads]
     assert order == sorted(order)
     assert '1-3-0x6-8 glass door' in text
-    assert '@108" Light Stone metal panel' in text
+    assert 'Light Stone metal panel' in text
     # No '1-' count prefix on a count@inches panel line, no 'x' size glued on.
     for ln in text.splitlines():
         if 'metal panel' in ln or 'wainscot panel' in ln:
@@ -387,7 +399,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '47c933fee277d34bd9e74a5a16c42a04c4b874a34dbc74a9836b562641bb9c28'
+ALL_KEYS_DIGEST = '8a9bc62aca9ba2278708349ed441d0973d9328235f0eb0b7c2322cded0b0b910'
 
 
 def _all_keys():
@@ -400,6 +412,60 @@ def _all_keys():
              dict(type='door', x=300, y=0, width=120, height=96,
                   door_style='overhead')]
     return walls, doors
+
+
+
+def test_metal_clad_wainscot_shortens_the_wall_panels():
+    # A metal-clad eave wall with 36" wainscot: wall panels are wall height
+    # minus wainscot (96" - 36" = 60"), not full-height panels plus wainscot.
+    r = run(walls=rect(w=dict(cladding='metal', color=CHARCOAL,
+                              wainscot='metal', wainscot_height_in=36,
+                              wainscot_color=CHARCOAL)))
+    wall = named(r, 'Metal wall panel, Charcoal (60" cut)')
+    wain = named(r, 'Metal wainscot panel, Charcoal (36" cut)')
+    assert len(wall) == 1 and wall[0].qty == 9     # 24 ft / 3 = 8, +10%
+    assert len(wain) == 1 and wain[0].qty == 9
+    assert not named(r, '(96" cut)')
+    assert not named(r, '(108" cut)')
+
+
+def test_house_gable_metal_uses_the_barn_high_point_rule():
+    # South wall runs the span (X) at a Y extreme: a gable end. Sheets are
+    # ordered full length to each sheet's high point (eave panel + rise),
+    # plus 2 spare eave-length sheets, no 10% on those counts.
+    from estimator import MaterialEstimator
+    r = run(walls=rect(s=dict(cladding='metal', color=LIGHT_STONE)),
+            roof_pitch=4, truss_type='fink')
+    rises = MaterialEstimator._gable_panel_rises_in(32.0, 4, 3.0)
+    assert len(rises) == 11
+    highs = {}
+    for rise in rises:
+        highs[96 + rise] = highs.get(96 + rise, 0) + 1
+    for high, n in highs.items():
+        got = named(r, 'Metal wall panel, Light Stone (%s" cut)' % high)
+        assert len(got) == 1 and got[0].qty == n, (high, n, got)
+        assert 'high point' in got[0].notes
+        assert '10% waste' not in got[0].notes
+    spare = named(r, 'Metal wall panel, spare (96" cut)')
+    assert len(spare) == 1 and spare[0].qty == 2
+    assert 'Spares at the eave wall sheet length' in spare[0].notes
+    # No 10%-rounded 96" eave line for this gable wall.
+    eave = [ln for ln in named(r, 'Metal wall panel, Light Stone (96" cut)')
+            if 'spare' not in ln.description.lower()]
+    # A mid-span sheet may also be 96"+rise, not a plain 96 eave line.
+    for ln in eave:
+        assert 'high point' in ln.notes
+
+
+def test_house_overhead_door_gets_exterior_jamb_head_trim():
+    r = run(doors=[dict(DOOR, width=120, height=96, door_style='overhead')])
+    trim = named(r, 'Overhead door trim (metal, 10 ft)')
+    assert len(trim) == 1
+    # (2*96 + 120) / 12 = 26 lf, +10% -> ceil(2.6 * 1.1) = 3
+    assert trim[0].qty == 3
+    assert 'jambs and head' in trim[0].notes
+    # A drawing without door_style has no such line.
+    assert not named(run(), 'Overhead door trim')
 
 
 def test_every_key_scenario_is_pinned():
@@ -416,6 +482,116 @@ def test_scene_order_does_not_change_the_port1_list():
         rng.shuffle(w)
         rng.shuffle(d)
         assert digest(run(walls=w, doors=d)) == ALL_KEYS_DIGEST
+
+
+# -- qb-port1b: per-wall height_in, and thickness outside the outline ----------
+
+def test_tall_wall_uses_its_own_height_for_vinyl_sheathing_and_housewrap():
+    # A 24 ft (east) wall at 120" is 2 ft taller than the 8 ft ceiling:
+    # 48 sqft was missing from vinyl, sheathing and housewrap.
+    base = run()
+    tall = run(walls=rect(e=dict(height_in=120)))
+    def note(rep, *subs):
+        return named(rep, *subs)[0].notes, named(rep, *subs)[0].qty
+    v0, q0 = note(base, 'vinyl siding')
+    v1, q1 = note(tall, 'vinyl siding')
+    assert '960 sqft' in v0 and '1008 sqft' in v1
+    assert q1 == q0 + 1          # 11 squares -> 12
+    s0, sq0 = note(base, 'wall sheathing')
+    s1, sq1 = note(tall, 'wall sheathing')
+    assert '989 sqft' in s0 and '1037 sqft' in s1
+    assert sq1 == sq0 + 1        # 35 sheets -> 36
+    w0, wq0 = note(base, 'housewrap')
+    w1, wq1 = note(tall, 'housewrap')
+    assert '896 sqft' in w0 and '944 sqft' in w1
+    assert wq0 == wq1            # still 2 rolls; only the note grows
+
+
+def test_walls_without_height_in_or_at_the_ceiling_stay_identical():
+    base = run()
+    assert rows(run(walls=rect(s=dict(height_in=96), e=dict(height_in=96),
+                               n=dict(height_in=96), w=dict(height_in=96)))) == rows(base)
+    assert digest(run()) == digest(base)
+
+
+def test_height_in_survives_walls_rebuilt_from_rooms():
+    # One drawn wall (the 32 ft north wall) is under 90% of the outline, so
+    # the walls come from the rooms. Its height_in must still raise siding
+    # and sheathing by 32 lf × 2 ft = 64 sqft.
+    s = T._settings([], num_stories=1, building_type='building')
+    north = dict(type='wall', x1=0, y1=288, x2=384, y2=288)
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR), dict(north)]
+    base = MaterialEstimator().run(items, s)
+    tall = MaterialEstimator().run(items[:-1] + [dict(north, height_in=120)], s)
+    def sq(rep, *subs):
+        import re
+        return int(re.search(r'(\d+) sqft', named(rep, *subs)[0].notes).group(1))
+    assert sq(tall, 'vinyl siding') - sq(base, 'vinyl siding') == 64
+    assert sq(tall, 'wall sheathing') - sq(base, 'wall sheathing') == 64
+    assert sq(tall, 'housewrap') - sq(base, 'housewrap') == 64
+
+
+
+
+def test_nine_ft_wall_gets_a_nine_ft_class_stud_and_scales_drywall_and_insulation():
+    # 9 ft walls: stud cut is 8.625 ft, next stock is 10 ft. Drywall and
+    # insulation scale with height. Ceiling drywall stays on the floor area.
+    base = run()
+    tall = run(walls=rect(s=dict(height_in=108), e=dict(height_in=108),
+                          n=dict(height_in=108), w=dict(height_in=108)))
+    assert qty(base, 'stud × 8') > 0 and qty(base, 'stud × 10') == 0
+    assert qty(tall, 'stud × 8') == 0
+    assert qty(tall, 'stud × 10') == qty(base, 'stud × 8')
+    def sq(rep, *subs):
+        import re
+        return int(re.search(r'(\d+) sqft', named(rep, *subs)[0].notes).group(1))
+    # 32+24+32+24 = 112 lf of exterior wall, one face: +1 ft = +112 sqft.
+    assert sq(tall, 'drywall walls') - sq(base, 'drywall walls') == 112
+    assert named(tall, 'drywall ceiling')[0].qty == named(base, 'drywall ceiling')[0].qty
+    assert sq(tall, 'Batt insulation') - sq(base, 'Batt insulation') == 112
+
+
+def test_mixed_wall_heights_group_studs_by_stock_length():
+    mixed = run(walls=rect(e=dict(height_in=108)))
+    assert named(mixed, 'stud × 8') and named(mixed, 'stud × 10')
+    assert qty(mixed, 'stud × 8') + qty(mixed, 'stud × 10') >= qty(run(), 'stud × 8')
+
+
+def test_thickness_on_a_wall_outside_the_outline_is_warned_not_framed():
+    # When rooms rebuild the outline, a wall outside it is not framed (that
+    # is the existing path, and framing it would change old drawings that
+    # have a stray wall). A thickness on that wall is therefore ignored;
+    # the takeoff warns with the wall count and leaves the list unchanged.
+    s = T._settings([], num_stories=1, building_type='building')
+    base = MaterialEstimator().run([dict(ROOM)], s)
+    out = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80, thickness_in=6.0)
+    one = MaterialEstimator().run([dict(ROOM), dict(out)], s)
+    assert rows(one) == rows(base)
+    assert qty(one, '2x6 stud') == 0
+    assert [w for w in one.warnings if w not in base.warnings] == [
+        '1 wall(s) with a thickness sit outside the framed outline and were '
+        'not framed at that thickness. Confirm by hand.']
+    out2 = dict(type='wall', x1=500, y1=0, x2=500, y2=120, thickness_in=6.0)
+    two = MaterialEstimator().run([dict(ROOM), dict(out), dict(out2)], s)
+    assert rows(two) == rows(base)
+    assert any(w.startswith('2 wall(s) with a thickness sit outside')
+               for w in two.warnings)
+    # A stray wall with no thickness stays silent, as it always did.
+    plain = MaterialEstimator().run(
+        [dict(ROOM), dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80)], s)
+    assert rows(plain) == rows(base)
+    assert [w for w in plain.warnings if w not in base.warnings] == []
+
+
+def test_thickness_outside_the_outline_is_framed_when_the_drawn_walls_are_the_walls():
+    # The four outline walls cover the rooms, so every drawn wall is framed,
+    # including one outside the box, at its own thickness. No drop warning.
+    base = run()
+    out = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80, thickness_in=6.0)
+    r = run(walls=rect() + [out])
+    assert qty(r, '2x6 stud') > 0
+    assert qty(r, '2x6 bottom plate') > 0
+    assert [w for w in r.warnings if w not in base.warnings] == []
 
 
 def test_crlf_in_this_file_and_the_estimator():
