@@ -1556,9 +1556,12 @@ def _opening_trimmers(opening_in: float) -> tuple[int, int]:
 # fir-larch, hem-fir, Southern pine, spruce-pine-fir). The table lives in
 # code_tables.py (HEADER_R602_7_1, header_span_r602_7_1); this file imports
 # it and holds no table values.
-#   - Building width is the roof span (perpendicular to the ridge). The table
-#     interpolates between its 12 / 24 / 36 ft columns; a building narrower
-#     than 12 ft uses the 12 ft column; past 36 ft the table has no value.
+#   - Building width is the roof span, perpendicular to the ridge. Table
+#     footnote 3 (IRC 2021 Table R602.7(1)): "Building width is measured
+#     perpendicular to the ridge. For widths between those shown, spans are
+#     permitted to be interpolated." Widths between 12 / 24 / 36 ft are
+#     interpolated; under 12 ft uses the 12 ft column; past 36 ft the table
+#     has no value and the header is an LVL.
 #   - Ground snow 30 psf unless the job sets one; under 30 uses the 30 psf
 #     column and a load between two columns steps UP to the next column.
 #     Past 70 psf the table has no value.
@@ -1576,10 +1579,14 @@ _R602_7_1_LOAD_NAME = {
 }
 
 
-def _lvl_header_spec(opening_in: float, why: str) -> tuple[str, int, str]:
+def _lvl_header_spec(opening_in: float, why: str, nj=None
+                     ) -> tuple[str, int, str, int | None]:
     """Engineered LVL for a rough opening the dimensional rows of
     R602.7(1) do not cover. The LVL depth ladder is the estimator's own
-    (not from R602.7); the LVL maker's span table or a PE sets the size."""
+    (not from R602.7); the LVL maker's span table or a PE sets the size.
+    nj is the table jack count (per end) of the last dimensional row
+    walked, or None when the table has no value at this width / snow /
+    load row."""
     ft = opening_in / 12
     if ft <= 10:
         mem, plies = '1-3/4x9-1/4 LVL', 2
@@ -1590,18 +1597,32 @@ def _lvl_header_spec(opening_in: float, why: str) -> tuple[str, int, str]:
     else:
         mem, plies = '1-3/4x16 LVL', 3
     return (mem, plies,
-            f'({plies})-ply LVL; {why}; size per LVL maker span table or PE')
+            f'({plies})-ply LVL; {why}; size per LVL maker span table or PE',
+            nj)
+
+
+def _jacks_both_ends(opening_in: float, nj_per_end=None) -> tuple[int, int]:
+    """(king, jack) both ends: kings from the r10 RO row; jacks per side
+    are max(the table NJ, the r10 RO row) (qb-r12)."""
+    king, jack = _opening_trimmers(opening_in)
+    if nj_per_end is not None:
+        jack = max(int(nj_per_end), jack // 2) * 2
+    return king, jack
 
 
 def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
                           floors_above: int, allow_3ply: bool
-                          ) -> tuple[str, int, str]:
-    """(member, piece_count, note) for a header in an exterior bearing wall.
+                          ) -> tuple[str, int, str, int | None]:
+    """(member, piece_count, note, NJ per end or None) for a header in an
+    exterior bearing wall.
 
     opening_in is the rough opening. The smallest dimensional header of
     IRC R602.7(1) whose span covers it is used: 2-2x6, 2-2x8, 2-2x10,
     2-2x12, then 3-2x12 (not in a 2x4 wall). Past that, or where the table
-    has no value (over 36 ft wide, over 70 psf, three floors up), an LVL."""
+    has no value (over 36 ft wide, over 70 psf, three floors up), an LVL.
+    The 4th value is the table NJ (jacks per end) for the row used, or the
+    largest NJ walked when the opening goes to an LVL past those rows,
+    or None when the table has no value."""
     from code_tables import header_span_r602_7_1
     row = _R602_7_1_LOAD_ROW.get(int(floors_above))
     snow = float(snow_psf)
@@ -1618,6 +1639,7 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
         return _lvl_header_spec(
             opening_in, f'{width:g} ft wide is past the R602.7(1) table (36 ft)')
     snow_col = 30 if snow <= 30 else 50 if snow <= 50 else 70
+    last_nj = None
     for plies, size in _R602_7_1_ORDER:
         if plies == 3 and not allow_3ply:
             continue
@@ -1625,17 +1647,19 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
         if cell is None:
             continue
         span, nj = cell
+        last_nj = nj if last_nj is None else max(last_nj, nj)
         if opening_in <= span + 1e-9:
             word = 'doubled' if plies == 2 else 'tripled'
             return (size, plies,
                     f'{word} {size} (R602.7(1): {snow_col} psf, '
                     f'{width:g} ft wide, {_R602_7_1_LOAD_NAME[row]}, '
                     f"spans {int(span) // 12}'-{int(span) % 12}\", "
-                    f"{nj} jack{'' if nj == 1 else 's'} a side)")
+                    f"{nj} jack{'' if nj == 1 else 's'} a side)",
+                    nj)
     return _lvl_header_spec(
         opening_in, f'{opening_in:g}" RO is past the longest dimensional '
                     f'header in R602.7(1) ({snow_col} psf, {width:g} ft wide, '
-                    f'{_R602_7_1_LOAD_NAME[row]})')
+                    f'{_R602_7_1_LOAD_NAME[row]})', last_nj)
 
 
 # Estimator siding list. ``viewer`` is the 3D paint profile. Names describe
@@ -5364,17 +5388,34 @@ class MaterialEstimator:
         # No roof drawn: the short side, as Code Check does for rafters.
         return min(b[2] - b[0], b[3] - b[1]) / 12.0
 
+    _WIDE_BUILDING_NOTE = (
+        'building width over 36 ft: headers sized as LVL; verify with supplier/PE')
+
+    def _maybe_wide_building_note(self, report, d, walls, settings) -> None:
+        """One list note when an exterior bearing header sits on a roof
+        span past the R602.7(1) 36 ft column (kyle2 is 50 ft)."""
+        note = self._WIDE_BUILDING_NOTE
+        if note in report.warnings:
+            return
+        width = self._roof_span_ft(d, walls)
+        if width <= 0:
+            width = float(getattr(settings, 'building_width_ft', 0) or 0)
+        if width > 36.0 + 1e-9:
+            report.warnings.append(note)
+
     def _opening_header(self, d: dict, unit_in: float, walls: list[dict],
                         settings: EstimatorSettings, top_floor: int,
-                        ext_ids: set, wall_sz: str) -> tuple[str, int, str]:
+                        ext_ids: set, wall_sz: str
+                        ) -> tuple[str, int, str, int | None]:
         """Header for a bearing-wall opening, by rough opening (unit + 1 in).
         Exterior walls follow IRC R602.7(1) (building width, ground snow,
         floors above) and go to an LVL past the table. A bearing wall inside
-        keeps the rough-opening span rows (_header_spec)."""
+        keeps the rough-opening span rows (_header_spec). The 4th value is
+        the table NJ (jacks per end) or None."""
         ro_in = unit_in + self._RO_SHIM_IN
         host = self._opening_host(d, walls)
         if host is not None and id(host) not in ext_ids:
-            return _header_spec(ro_in)
+            return (*_header_spec(ro_in), None)
         width = self._roof_span_ft(d, walls)
         if width <= 0:
             width = float(getattr(settings, 'building_width_ft', 0) or 0)
@@ -5384,13 +5425,13 @@ class MaterialEstimator:
         return _exterior_header_spec(ro_in, width, snow, floors,
                                      wall_sz != '2x4')
 
-    def _header_len_in(self, unit_in: float) -> float:
+    def _header_len_in(self, unit_in: float, nj_per_end=None) -> float:
         """Header length for a unit width: the rough opening (unit + 1 in)
         plus 1-1/2 in of bearing per jack at each end. A 72 in unit with 2
-        jacks a side: 73 + 4 x 1.5 = 79 in (GC item 13). The jack count is
-        the rough-opening row, as for the trimmer studs (qb-r10)."""
+        jacks a side: 73 + 4 x 1.5 = 79 in (GC item 13). Jacks per side are
+        max(the table NJ, the r10 RO row); kings stay on the RO row."""
         ro_in = unit_in + self._RO_SHIM_IN
-        jack = _opening_trimmers(ro_in)[1]
+        jack = _jacks_both_ends(ro_in, nj_per_end)[1]
         return ro_in + jack * 1.5
 
     def _wall_is_bearing(self, w: dict | None, top_floor: int,
@@ -5491,21 +5532,28 @@ class MaterialEstimator:
             if not self._wall_is_bearing(self._opening_host(o, walls),
                                          top_floor, settings):
                 nonbearing.add(id(o))
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
         kings = jacks = cripples = 0
-        # King / jack rows by rough opening, unit + 1" (qb-r10, GC item 13).
-        # A cased opening takes the same 1 in rough-opening allowance (qb-r12).
+        # Kings by the r10 rough-opening row (unit + 1"). Jacks per side are
+        # max(the R602.7(1) NJ, that same row) (qb-r12). A cased opening
+        # takes the same 1 in rough-opening allowance (qb-r12).
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
-            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             if id(d) in nonbearing:
                 king, jack = 2, 2
+            else:
+                nj = self._opening_header(
+                    d, ow, walls, settings, top_floor, ext_ids, sz)[3]
+                king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
             cripples += math.ceil(ow / ss)
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
-            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
+            nj = self._opening_header(
+                wn, ow, walls, settings, top_floor, ext_ids, sz)[3]
+            king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
@@ -5514,9 +5562,12 @@ class MaterialEstimator:
             # Framed like a door: the same king / jack rule, cripples over
             # the header only (no sill).
             ow = _cased_wh(co)[0]
-            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             if id(co) in nonbearing:
                 king, jack = 2, 2
+            else:
+                nj = self._opening_header(
+                    co, ow, walls, settings, top_floor, ext_ids, sz)[3]
+                king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
@@ -5553,7 +5604,6 @@ class MaterialEstimator:
         # opening too (qb-r10): a 72" unit is a 73" RO, past the 6 ft 2x8 row.
         ro = self._RO_SHIM_IN
         spacers = 0
-        ext_ids = {id(w) for w in self._exterior_walls(walls)}
         for d in doors:
             opening_in, _ = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
@@ -5563,9 +5613,10 @@ class MaterialEstimator:
                            f'{int(opening_in)}" opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            size, plies, note = self._opening_header(
+            size, plies, note, nj = self._opening_header(
                 d, opening_in, walls, settings, top_floor, ext_ids, sz)
-            hdr_in = self._header_len_in(opening_in)
+            self._maybe_wide_building_note(report, d, walls, settings)
+            hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
                        plies, 'pcs',
@@ -5576,9 +5627,10 @@ class MaterialEstimator:
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
-            size, plies, note = self._opening_header(
+            size, plies, note, nj = self._opening_header(
                 wn, opening_in, walls, settings, top_floor, ext_ids, sz)
-            hdr_in = self._header_len_in(opening_in)
+            self._maybe_wide_building_note(report, wn, walls, settings)
+            hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
                        plies, 'pcs',
@@ -5597,9 +5649,10 @@ class MaterialEstimator:
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             # Same rough opening and header rule as a door (qb-r12).
-            size, plies, note = self._opening_header(
+            size, plies, note, nj = self._opening_header(
                 co, opening_in, walls, settings, top_floor, ext_ids, sz)
-            hdr_in = self._header_len_in(opening_in)
+            self._maybe_wide_building_note(report, co, walls, settings)
+            hdr_in = self._header_len_in(opening_in, nj)
             stock = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (cased opening)',
                        plies, 'pcs',
@@ -5941,6 +5994,21 @@ class MaterialEstimator:
                            'Around perimeter drain tile')
 
 
+    @staticmethod
+    def _add_or_sum_line(report: MaterialReport, category, description, qty,
+                         unit, notes, merge_notes):
+        """Add a line, or add qty to an existing same-name line (qb-r12:
+        kyle2 crawl caps and bases were two lines of 48 and 16)."""
+        for ln in report.lines:
+            if (ln.category == category and ln.description == description
+                    and ln.unit == unit):
+                first = int(ln.qty)
+                ln.qty = first + qty
+                ln.notes = merge_notes(first)
+                ln.refresh_list_fields(report._style_for(ln.category))
+                return
+        report.add(category, description, qty, unit, notes)
+
     def _add_upper_girder_posts(self, report: MaterialReport, sched=None,
                                 settings=None) -> None:
         """Upper-floor girder posts on every foundation (CQ r11).
@@ -5977,12 +6045,21 @@ class MaterialEstimator:
                        f'{up} posts × {post_stock} ft stock  (under the girders: '
                        f'{up} upper floor, bear on the girder or blocking below)')
         base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
-        report.add(self.CAT_CONC, f'{base_model} girder post base', up, 'each',
-                   f'{up} upper-floor girder posts, nailed or bolted to the floor '
-                   f'framing; bear on the girder or blocking below')
-        report.add(self.CAT_HW, 'Simpson BC post cap (girder-to-post)', up, 'each',
-                   f'{up} upper-floor girder posts, cap at the girder; bear on the '
-                   f'girder or blocking below')
+        up_base_note = (f'{up} upper-floor girder posts, nailed or bolted to the floor '
+                        f'framing; bear on the girder or blocking below')
+        up_cap_note = (f'{up} upper-floor girder posts, cap at the girder; bear on the '
+                       f'girder or blocking below')
+        self._add_or_sum_line(
+            report, self.CAT_CONC, f'{base_model} girder post base', up, 'each',
+            up_base_note,
+            lambda first: (f'{first} first-floor + {up} upper-floor girder posts, '
+                           f'nailed or bolted to the floor framing; bear on the '
+                           f'girder or blocking below'))
+        self._add_or_sum_line(
+            report, self.CAT_HW, 'Simpson BC post cap (girder-to-post)', up, 'each',
+            up_cap_note,
+            lambda first: (f'{first} first-floor + {up} upper-floor girder posts, '
+                           f'cap at the girder; bear on the girder or blocking below'))
 
     def _girder_post_footings(self, report: MaterialReport,
                               settings: EstimatorSettings):
@@ -6019,10 +6096,19 @@ class MaterialEstimator:
                    f'{rebar_lf:.0f} lf total, 2 per girder post footing',
                    section='Footings')
         base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
-        report.add(self.CAT_CONC, f'{base_model} girder post base', n, 'each')
+        self._add_or_sum_line(
+            report, self.CAT_CONC, f'{base_model} girder post base', n, 'each',
+            '',
+            lambda first: (f'{n} first-floor + {first} upper-floor girder posts, '
+                           f'nailed or bolted to the floor framing; bear on the '
+                           f'girder or blocking below'))
         report.add(self.CAT_CONC, 'Girder post 1/2" J-bolt (cast in the footing)',
                    n, 'each')
-        report.add(self.CAT_HW, 'Simpson BC post cap (girder-to-post)', n, 'each')
+        self._add_or_sum_line(
+            report, self.CAT_HW, 'Simpson BC post cap (girder-to-post)', n, 'each',
+            '',
+            lambda first: (f'{n} first-floor + {first} upper-floor girder posts, '
+                           f'cap at the girder; bear on the girder or blocking below'))
         note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
                 f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
         if self._use_ready_mix(settings, cuyd, True):

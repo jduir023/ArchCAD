@@ -65,14 +65,26 @@ def test_upper_girder_posts_on_every_foundation():
                                        '16 upper floor, bear on the girder or blocking below)')
             bases = _lines(rep, 'girder post base')
             caps = _lines(rep, 'post cap (girder-to-post)')
-            up_bases = [ln for ln in bases if 'upper-floor' in (ln.notes or '')]
-            up_caps = [ln for ln in caps if 'upper-floor' in (ln.notes or '')]
-            assert len(up_bases) == 1 and int(up_bases[0].qty) == 16, (fd, fs, bases)
-            assert 'nailed or bolted to the floor framing' in up_bases[0].notes
-            assert 'bear on the girder or blocking below' in up_bases[0].notes
-            assert up_bases[0].description == 'Simpson ABA44 girder post base'
-            assert len(up_caps) == 1 and int(up_caps[0].qty) == 16, (fd, fs, caps)
-            assert up_caps[0].description == 'Simpson BC post cap (girder-to-post)'
+            assert all(ln.description == 'Simpson ABA44 girder post base' for ln in bases)
+            assert all(ln.description == 'Simpson BC post cap (girder-to-post)' for ln in caps)
+            if fd in ('footer_block', 'concrete_wall'):
+                # qb-r12: the 48 first-floor and 16 upper-floor caps (and
+                # bases) are one line of 64, not two same-name lines.
+                assert len(bases) == 1 and int(bases[0].qty) == 64, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 64, (fd, fs, caps)
+                assert '48 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
+                assert '48 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
+                assert 'nailed or bolted to the floor framing' in bases[0].notes
+                assert 'bear on the girder or blocking below' in bases[0].notes
+                up_bases, up_caps = bases, caps
+            else:
+                # Slab and posts: the 16 upper-floor caps and bases only.
+                assert len(bases) == 1 and int(bases[0].qty) == 16, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 16, (fd, fs, caps)
+                assert 'upper-floor' in (bases[0].notes or '')
+                assert 'nailed or bolted to the floor framing' in bases[0].notes
+                assert 'bear on the girder or blocking below' in bases[0].notes
+                up_bases, up_caps = bases, caps
             # No 'anchor' in the new names (Prince's sill-bolt substring).
             assert 'anchor' not in up_bases[0].description.lower()
             assert 'anchor' not in up_caps[0].description.lower()

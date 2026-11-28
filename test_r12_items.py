@@ -33,8 +33,12 @@ returns them (span in inches, NJ jacks a side):
   roof_ceiling, 50 psf, 24 ft: 2-2x6 47, 2-2x8 60, 2-2x10 71, 2-2x12 83 in
   roof_ceiling_1_clear_floor, 30 psf, 24 ft: 2-2x6 40, 2-2x8 51,
     2-2x10 60, 2-2x12 71, 3-2x12 89 in
-Widths between the columns interpolate (table note); 20 ft at 30 psf, roof
-and ceiling: 2-2x6 60.67, 2-2x8 76.33, 2-2x10 90.67, 2-2x12 107 in.
+Widths between the columns are interpolated per Table R602.7(1) footnote 3
+(the printed 2021 IRC, up.codes Virginia and Colorado copies of chapter 6,
+read 2026-11-28): "Building width is measured perpendicular to the ridge.
+For widths between those shown, spans are permitted to be interpolated."
+20 ft at 30 psf, roof and ceiling: 2-2x6 60.67, 2-2x8 76.33, 2-2x10 90.67,
+2-2x12 107 in.
 
 Run:  python -m pytest test_r12_items.py
 """
@@ -193,9 +197,54 @@ def test_floors_above_use_the_clear_span_rows():
 
 
 def test_header_length_and_jacks_keep_the_ro_basis():
-    # Unit + 1" = RO; header = RO + 1-1/2" per jack at each end (r10).
+    # Unit + 1" = RO; header = RO + 1-1/2" per jack at each end. At 24 ft,
+    # one story, 72" (73" RO): 2-2x10 NJ 2 equals the r10 row, 79" header.
     h = _window_header(72, 24)
     assert h.notes.endswith('73" RO, 79" header'), h.notes
+
+
+def test_interpolation_is_permitted_by_footnote_3():
+    # Footnote 3 of IRC 2021 Table R602.7(1): "Building width is measured
+    # perpendicular to the ridge. For widths between those shown, spans are
+    # permitted to be interpolated." A 72" window (73" RO) at 20 ft, 30 psf,
+    # roof and ceiling: 2-2x8 spans 76.33", so a 2x8 is allowed (stepping
+    # up to the 24 ft column would have forced a 2x10, 82").
+    assert '2x8' in _window_header(72, 20).description
+
+
+def test_jacks_are_max_of_table_nj_and_r10():
+    # 60" window (61" RO = 5.08 ft): r10 is 2 jacks a side (4 total).
+    # At 28 ft, two stories (one clear-span floor), 2-2x12: header_span
+    # interpolates 24 ft (71", NJ 2) and 36 ft (59", NJ 3) -> NJ 3.
+    # Jacks per side = max(3, 2) = 3; header 61 + 6 x 1.5 = 70". Kings
+    # stay on the r10 row (4).
+    h = _window_header(60, 28, num_stories=2)
+    assert h.description.startswith('2x12 header') and '3 jacks a side' in h.notes
+    assert '61" RO, 70" header' in h.notes, h.notes
+    # Kings stay on the r10 row (61" is 5.08 ft: 4 kings, 4 jacks);
+    # jacks rise to 3 a side.
+    assert M._jacks_both_ends(61, 3) == (4, 6)
+    assert M._jacks_both_ends(61, 1) == (4, 4)   # NJ below the r10 row
+    assert M._jacks_both_ends(37, 2) == (2, 4)   # NJ above the r10 row
+
+
+
+def test_over_36_ft_list_note():
+    # kyle2 roofs span 50 ft; the list carries this exact note once.
+    note = ('building width over 36 ft: headers sized as LVL; '
+            'verify with supplier/PE')
+    assert note == M.MaterialEstimator._WIDE_BUILDING_NOTE
+    r40 = _window_header(36, 40)
+    # _window_header returns the header line; run the house for warnings.
+    rep, y = _house(40, [_win(36, 0)])
+    rep, y = _house(40, [_win(36, y)])
+    assert note in rep.warnings
+    assert rep.warnings.count(note) == 1
+    assert note in rep.render_list()
+    # Under 36 ft, no note.
+    rep, y = _house(24, [_win(36, 0)])
+    rep, y = _house(24, [_win(36, y)])
+    assert note not in rep.warnings
 
 
 # -- item 2: cased openings in bearing walls -----------------------------------
@@ -265,3 +314,22 @@ def test_plan_span_of_no_rooms_is_zero_not_a_crash():
                   W(0, 240, 0, 0)]
     from estimator import CodeChecker, KY_DEFAULTS
     CodeChecker().run(walls_only, EstimatorSettings(), KY_DEFAULTS.copy())
+
+
+def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
+    # Two same-name cap (and base) lines of 48 and 16 become one line of 64.
+    # Slab keeps the 16 upper-floor line only. The over-36 ft list note is
+    # present once (kyle2 roofs span 50 ft).
+    note = M.MaterialEstimator._WIDE_BUILDING_NOTE
+    for name, rep in F._scenarios():
+        if not name.startswith('kyle2_'):
+            continue
+        caps = [ln for ln in rep.lines
+                if ln.description == 'Simpson BC post cap (girder-to-post)']
+        bases = [ln for ln in rep.lines
+                 if ln.description == 'Simpson ABA44 girder post base']
+        want = 16 if name.endswith('_slab') else 64
+        assert len(caps) == 1 and int(caps[0].qty) == want, (name, caps)
+        assert len(bases) == 1 and int(bases[0].qty) == want, (name, bases)
+        assert note in rep.warnings and rep.warnings.count(note) == 1
+        assert note in rep.render_list()

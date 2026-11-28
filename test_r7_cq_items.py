@@ -161,7 +161,8 @@ def test_stud_packages():
     # qb-r10 item 13 (rows by RO): the 42" door (43" RO > 3'-6") gets 2 more
     # kings and the 60" window (61" RO > 5 ft) 2 more jacks: 38 + 36 → 512,
     # + 10% → 564.
-    assert int(stud.qty) == 564, stud
+    # qb-r12: 10 more jacks from max(NJ, r10): 38 + 46 → 522, + 10% → 575.
+    assert int(stud.qty) == 575, stud
     assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes

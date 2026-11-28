@@ -106,8 +106,12 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
     # Before: 60 kings, 56 jacks. After a): 36 kings, 34 jacks.
     # After b) (rows by RO) the framed 42" door and 60" window move up a row:
     # 38 kings, 36 jacks (see test_trimmer_rows_and_header_by_rough_opening).
+    # qb-r12: jacks per side = max(R602.7(1) NJ, the r10 row). Kings stay 38;
+    # ten more jacks (46) on the openings whose table NJ is above the r10 row
+    # (the 60" window at 27 ft is 3 jacks a side, and several 2-2x / LVL
+    # headers pick up a second jack a side).
     stud = _lines(F.wren_report(), 'stud ×')[0]
-    assert '+ 38 king + 36 jack' in stud.notes, stud.notes
+    assert '+ 38 king + 46 jack' in stud.notes, stud.notes
     w = F.wren_report().warnings
     assert sum(1 for m in w if m.endswith('not framed.')) == 8
 

@@ -210,7 +210,8 @@ def test_nails_and_screws_by_weight():
                     and not re.search(r'lag|bolt|connector', d)):
                 assert re.match(r'^\d+lb ', d), (sec, d)
     # qb-r10 item 11: 74 -> 70 lb (kings/jacks 60/56 -> 36/34, 559 studs).
-    assert '70lb 16d sinkers' in _section(rep, 'Fasteners')
+    # qb-r12: 10 more jacks (575 studs) -> 71 lb.
+    assert '71lb 16d sinkers' in _section(rep, 'Fasteners')
     # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
     assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
