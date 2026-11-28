@@ -300,7 +300,9 @@ def test_pole_barn_list_is_unchanged():
     # r8 item 27 no barn ridge board: was 0bf6a11ebbdb9342... .
     # r8 Wren D full-length gable sheets + 2 spares: was 11a0c24558dd7e8b... .
     # qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108: was a200fbb001a507d9... .
-    assert got == '6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b'
+    # cq-r17: Notes section appended to the owner list (rendering only).
+    # was 6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b.
+    assert got == '9c993aa36e9fe25c9a340eb1d947776e360b160bce425821af8c3d6192910d62'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

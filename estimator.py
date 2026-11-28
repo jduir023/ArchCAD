@@ -1024,11 +1024,82 @@ def render_material_list(report) -> str:
                 out.extend(_labelled(l for l in lines if l.subsection == s))
         else:
             out.extend(_labelled(lines))
+    out.extend(_owner_note_lines(report, bool(out)))
     out.extend(_warning_lines(report, bool(out)))
     return _hyphens('\n'.join(out) + '\n')
 
 
 WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
+NOTES_HEADER = 'Notes'
+
+_ROOM_PREFIX_RE = re.compile(r'^[^:"]{1,30}:\s*')
+_STOCK_LEN_RE = re.compile(
+    r'(?:\s*[x×]\s*\d+(?:\.\d+)?\'|\s*\(\d+(?:\.\d+)?\s*ft[^)]*\))\s*$',
+    re.I,
+)
+
+
+def _owner_note_item(ln, sec: str) -> str:
+    """Item wording for a Notes prefix: label, else description without a
+    room prefix such as 'Rear Deck: ' (the section already says that)."""
+    lab = str(getattr(ln, 'list_label', '') or '').strip()
+    if not lab:
+        lab = _ROOM_PREFIX_RE.sub('', str(getattr(ln, 'description', '') or '')).strip()
+    return lab.replace('×', 'x').replace('—', '-').replace('–', '-')
+
+
+def _owner_note_key(sec: str, item: str, note: str) -> tuple:
+    core = _STOCK_LEN_RE.sub('', item)
+    core = re.sub(r'\s+', ' ', core).strip().lower()
+    return (sec or '', core, note)
+
+
+def _owner_note_lines(report, gap: bool = True) -> list[str]:
+    """MaterialReport.notes as a Notes section after the build-order
+    sections. One plain ASCII line per note, prefixed by the item or
+    section when the report has that, and deduplicated. Nothing when no
+    line carries a note. Rendering only: quantities and item lines are
+    unchanged.
+    """
+    # Walk report.lines, not list_sections(): same-key item lines are
+    # summed on the list (one qty line) but each line can carry its own
+    # code or PE note (e.g. each door header size).
+    seen: set[tuple] = set()
+    rows: list[str] = []
+    style = report.style() if hasattr(report, 'style') else ''
+    drop = HOUSE_LIST_DROP if style != 'pole_barn' else ()
+    for ln in getattr(report, 'lines', []) or []:
+        if style:
+            ln.refresh_list_fields(style)
+        if str(getattr(ln, 'unit', '') or '').lower() in _LIST_SKIP_UNITS:
+            continue
+        if 'total deck area' in str(getattr(ln, 'description', '') or '').lower():
+            continue
+        sec = str(getattr(ln, 'section', '') or '')
+        if style != 'pole_barn' and sec in drop:
+            continue
+        note = str(getattr(ln, 'notes', '') or '').strip()
+        if not note:
+            continue
+        item = _owner_note_item(ln, sec)
+        key = _owner_note_key(sec, item, note)
+        if key in seen:
+            continue
+        seen.add(key)
+        if sec and item and item.lower() != str(sec).lower():
+            text = f'{sec} - {item}: {note}'
+        elif sec:
+            text = f'{sec}: {note}'
+        elif item:
+            text = f'{item}: {note}'
+        else:
+            text = note
+        rows.append(text)
+    if not rows:
+        return []
+    # Stable wording order, not scene or entry order (same as the item list).
+    rows.sort(key=_natural)
+    return ([''] if gap else []) + [NOTES_HEADER] + rows
 
 
 def _warning_lines(report, gap: bool = True) -> list[str]:

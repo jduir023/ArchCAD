@@ -231,8 +231,12 @@ def test_only_headers_are_non_count_lines():
     secs = {s for s, _, _ in rep.list_sections()}
     subs = {'Girder', 'Joists and subfloor'}
     # The drawing-warnings block (qb-r8, GC N1) is last and is not material.
+    # Notes (cq-r17) sit after the build-order sections and before warnings.
     body, _, warn = rep.render_list().partition('\n\n' + E.WARNINGS_HEADER + '\n')
     assert warn.strip('\n').split('\n') == list(rep.warnings)
+    body, sep, notes = body.partition('\n\n' + E.NOTES_HEADER + '\n')
+    if sep:
+        assert notes.strip(), 'Notes header with no note lines'
     for chunk in body.strip('\n').split('\n\n'):
         lines = chunk.split('\n')
         head = re.sub(r' \(.*\)$', '', lines[0])
