@@ -1588,7 +1588,7 @@ def s17_multi_section_synthesis():
     multi = EstimatorSettings(
         building_sections=[
             {'label': 'Main',   'width_ft': 24.0, 'length_ft': 32.0},
-            {'label': 'Garage', 'width_ft': 20.0, 'length_ft': 22.0},
+            {'label': 'Addition', 'width_ft': 20.0, 'length_ft': 22.0},
         ],
         include_flooring=True, include_drywall=True,
     )

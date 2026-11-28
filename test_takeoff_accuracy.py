@@ -12,6 +12,8 @@ conditioned 1,630 sf; LVP 90 boxes; drywall ceiling 56 sheets; 3 ton HVAC;
 1 toilet flange; 10 doors; 9 windows; subfloor 56 sheets (1st+2nd);
 foundation 184 lf (house+garage outline); 82 shingle bundles;
 vinyl siding 27-30 squares (complete envelope).
+Added from Wren's int-r1 walk: roof trusses ~34 (Main 28' span x 40' = 21,
+Garage 24' x 24' = 13); concrete footing + walls ~25.0 cy on 184 lf.
 
 Run:  python test_takeoff_accuracy.py      (or: python -m pytest test_takeoff_accuracy.py)
 """
@@ -88,7 +90,12 @@ HAND = {
     'foundation_lf': 184,
     'shingle_bundles': 82,
     'siding_squares': (27, 30),
+    'roof_trusses': 34,
+    'concrete_cy': 25.0,
 }
+
+ACAD = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                    'test_data', 'wren-test-house-20261127.acad')
 
 
 def _settings(sections, **kw):
@@ -169,13 +176,18 @@ def key_lines(rep):
         'lvp_boxes': _q(rep, 'lvp flooring'),
         'drywall_ceiling_sheets': _q(rep, 'drywall ceiling'),
         'hvac_tons': float(re.search(r'\((\d+) ton', hvac.description).group(1)),
-        'toilet_flanges': _q(rep, 'toilet flange'),
+        # Allowance 'Toilet flange' plus a drawn toilet's '3" PVC closet flange'.
+        'toilet_flanges': _q(rep, 'flange'),
         'doors': _q(rep, 'pre-hung door unit'),
         'windows': _q(rep, 'window unit'),
         'subfloor_sheets': _q(rep, 'subfloor sheet'),
         'foundation_lf': float(re.match(r'(\d+) lf', sill.notes).group(1)),
         'shingle_bundles': _q(rep, 'architectural shingles'),
         'siding_squares': _q(rep, 'vinyl siding'),
+        'roof_trusses': (sum(float(ln.qty) for ln in rep.lines
+                             if ln.unit == 'each' and ('roof truss' in ln.description.lower()
+                                                       or 'gable-end truss' in ln.description.lower()))),
+        'concrete_cy': _q(rep, 'footing + walls'),
     }
 
 
@@ -230,6 +242,18 @@ def test_garage_porch_deck_are_not_conditioned_area():
     assert k['hvac_tons'] == 2
     assert k['foundation_lf'] == 184                           # house + garage
     assert k['subfloor_sheets'] == math.ceil(1120 * 1.1 / 32)  # not garage/deck
+
+
+def test_entered_garage_row_adds_no_lvp_but_an_addition_does():
+    def lvp(rows):
+        rep = MaterialEstimator().run([], _settings(rows, num_stories=1))
+        return _q(rep, 'lvp flooring')
+    main = {'label': 'Main', 'width_ft': 24.0, 'length_ft': 32.0}
+    garage = {'label': 'Garage', 'width_ft': 20.0, 'length_ft': 22.0}
+    addition = {'label': 'Addition', 'width_ft': 20.0, 'length_ft': 22.0}
+    alone = lvp([main])
+    assert lvp([main, garage]) == alone, (lvp([main, garage]), alone)
+    assert lvp([main, addition]) > alone, (lvp([main, addition]), alone)
 
 
 def test_foundation_and_roof_follow_the_outline_not_the_box():
@@ -294,6 +318,32 @@ def test_deck_joist_fill_is_deck_framing_not_house_subfloor():
     rep = drawing_report()
     assert _first(rep, 'rear deck', 'deck board') is not None
     assert _q(rep, 'subfloor sheet') == math.ceil(1120 * 1.1 / 32) + math.ceil(510 * 1.1 / 32)
+
+
+def test_wren_acad_file_drawing_path_within_10pct_of_hand():
+    # The saved click-through drawing itself, every item and all 49 fixtures.
+    import json
+    with open(ACAD, encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    rep = MaterialEstimator().run(items, _settings(_sections(False)))
+    _assert_within_10(rep, 'wren .acad drawing')
+
+
+def test_trusses_span_the_house_and_the_garage_not_the_box():
+    rep = drawing_report()
+    spans = {ln.description.split("'")[0] for ln in rep.lines
+             if ln.unit == 'each' and 'truss' in ln.description.lower()
+             and ("roof truss" in ln.description.lower()
+                  or 'gable-end truss' in ln.description.lower())}
+    assert spans == {'28', '24'}, spans
+    assert key_lines(rep)['roof_trusses'] == 34
+
+
+def test_drawn_toilet_flange_replaces_the_allowance_flange():
+    rep = drawing_report()
+    assert _first(rep, 'closet flange') is not None
+    assert _first(rep, 'allowance', 'toilet flange') is None
+    assert key_lines(rep)['toilet_flanges'] == 1
 
 
 if __name__ == '__main__':

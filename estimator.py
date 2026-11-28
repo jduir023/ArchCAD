@@ -1297,7 +1297,16 @@ class MaterialEstimator:
                           if settings.foundation_type == 'posts' else 0)
             self._calc_hardware(report, joistfills, post_count, settings)
         if want_roof:
-            self._calc_roof(report, sched, foot_rooms, settings)
+            masses = self._roof_masses(foot_rooms, classify)
+            if len(masses) <= 1:
+                self._calc_roof(report, sched, foot_rooms, settings)
+            else:
+                # House and garage are framed as their own roofs, each over
+                # its own span, not one truss across the box around both.
+                for mass in masses:
+                    part = MaterialReport()
+                    self._calc_roof(part, sched, [mass], settings)
+                    self._merge_lines(report, part)
         if want_fin:
             self._calc_finish(report, finish_rooms, walls_m, settings)
         if want_elec:
@@ -1705,6 +1714,48 @@ class MaterialEstimator:
             return [{'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0, 'spacing': 16}]
         return [{'x': b[0], 'y': b[1], 'w': b[2] - b[0], 'h': b[3] - b[1],
                  'spacing': 16} for b in boxes]
+
+    def _roof_masses(self, foot_rooms: list[dict], classify: bool) -> list[dict]:
+        """Roof framing rectangles. The heated house and the garage are each
+        one roof when their rooms fill a rectangle; anything else keeps the
+        single box over all of them (the older behaviour)."""
+        if not classify or len(foot_rooms) < 2:
+            return []
+        groups: dict = {}
+        for r in foot_rooms:
+            groups.setdefault(self._room_kind(r, True), []).append(r)
+        if len(groups) < 2:
+            return []
+        masses = []
+        for kind in ('conditioned', 'garage'):
+            rooms = groups.get(kind)
+            if not rooms:
+                continue
+            boxes = [self._box(r) for r in rooms]
+            x0 = min(b[0] for b in boxes)
+            y0 = min(b[1] for b in boxes)
+            x1 = max(b[2] for b in boxes)
+            y1 = max(b[3] for b in boxes)
+            area = self._rect_union(rooms)[0] * 144.0
+            if area < 0.98 * (x1 - x0) * (y1 - y0):
+                return []
+            masses.append({'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0})
+        return masses
+
+    @staticmethod
+    def _merge_lines(report: MaterialReport, part: MaterialReport) -> None:
+        """Add part's lines; identical category/description/unit lines sum."""
+        for ln in part.lines:
+            same = next((o for o in report.lines
+                         if o.category == ln.category
+                         and o.description == ln.description
+                         and o.unit == ln.unit), None)
+            if same is None:
+                report.add(ln.category, ln.description, ln.qty, ln.unit, ln.notes)
+            else:
+                same.qty = same.qty + ln.qty
+                if ln.notes and ln.notes != same.notes:
+                    same.notes = f'{same.notes}; {ln.notes}' if same.notes else ln.notes
 
     @staticmethod
     def _floor_prefix(story: int) -> str:
@@ -3775,6 +3826,13 @@ class MaterialEstimator:
         toilets = sum(1 for f in (fixtures or [])
                       if 'toilet' in str(f.get('fixture_type', '')).lower()
                       or str(f.get('fixture_type', '')).lower().startswith('p_wc'))
+        # A drawn toilet already takes off its own closet flange (fixture
+        # list). The allowance flange is only for toilets nobody drew.
+        drawn_flanges = 0.0
+        for f in (fixtures or []):
+            for comp in FIXTURE_MATERIALS.get(f.get('fixture_type'), []) or []:
+                if 'flange' in str(comp[1]).lower():
+                    drawn_flanges += float(comp[2])
         if named:
             bath_count = named
         elif toilets:
@@ -3797,8 +3855,9 @@ class MaterialEstimator:
             bath_count, 'each')
         add('P-trap 1-1/2" (per sink)',
             bath_count, 'each')
-        add('Toilet flange 3" PVC',
-            bath_count, 'each')
+        if drawn_flanges <= 0:
+            add('Toilet flange 3" PVC',
+                bath_count, 'each')
         add('Water heater stub-out kit',
             1, 'each')
         add('Shutoff valve 1/2" (angle stop)',
