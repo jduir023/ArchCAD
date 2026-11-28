@@ -72,16 +72,24 @@ DECK_BEAM_SPANS: dict[str, dict[int, float]] = {
     "3-2x12": {6: 21.2, 8: 18.4, 10: 16.6,12: 15.2,14: 14.1,16: 13.2},
 }
 
-# ── Rafter spans — IRC Table R802.4.1  ───────────────────────────────────────
-# Southern Pine #2, 20 psf ground snow, 10 psf DL, ceiling NOT attached (L/Δ=180)
+# ── Rafter spans — 2021 IRC Table R802.4.1(1) ────────────────────────────────
+# Southern Pine #2, roof live load 20 psf, dead load 10 psf, ceiling NOT
+# attached to rafters, L/Δ = 180. Horizontal projection, decimal feet
+# converted from the tabulated feet-inches and rounded down to 0.01 ft.
+# There is no 20 psf ground-snow rafter table in the 2021 IRC; snow tables
+# start at 30 psf (Table R802.4.1(3)). Kentucky's 20 psf ground snow is
+# therefore read from this roof-live-load table.
+# Key 19 is the 19.2" o.c. column. 2x12 at 12" o.c. is Note b (span exceeds
+# 26 ft); stored as 26.0 so a run past 26 ft is 2x12+.
 # {rafter_size: {spacing_in: max_rafter_span_ft_horizontal}}
 
 RAFTER_SPANS: dict[str, dict[int, float]] = {
-    "2x4":  {12: 10.3, 16: 9.0,  19: 8.3,  24: 7.6},
-    "2x6":  {12: 15.6, 16: 13.6, 19: 12.6, 24: 11.2},
-    "2x8":  {12: 19.8, 16: 17.1, 19: 15.7, 24: 14.2},
-    "2x10": {12: 23.5, 16: 20.3, 19: 18.5, 24: 16.9},
-    "2x12": {12: 26.0, 16: 24.0, 19: 22.0, 24: 20.0},  # Note b capped at 26
+    # 12"          16"           19.2"          24"            (ft-in)
+    "2x4":  {12: 10.33, 16: 9.00,  19: 8.16,  24: 7.33},   # 10-4, 9-0, 8-2, 7-4
+    "2x6":  {12: 15.58, 16: 13.50, 19: 12.25, 24: 11.00},  # 15-7, 13-6, 12-3, 11-0
+    "2x8":  {12: 19.66, 16: 17.08, 19: 15.58, 24: 13.91},  # 19-8, 17-1, 15-7, 13-11
+    "2x10": {12: 23.41, 16: 20.25, 19: 18.50, 24: 16.50},  # 23-5, 20-3, 18-6, 16-6
+    "2x12": {12: 26.00, 16: 23.83, 19: 21.75, 24: 19.50},  # Note b, 23-10, 21-9, 19-6
 }
 
 # ── Footing sizes — IRC Table R507.3.1  ──────────────────────────────────────
