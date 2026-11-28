@@ -2002,6 +2002,7 @@ class MainWindow(QMainWindow):
         dock = _PanelDock('Properties', self, Qt.DockWidgetArea.RightDockWidgetArea)
         dock.setMinimumWidth(190)
         dock.setMaximumWidth(260)
+        dock.setMinimumHeight(280)
 
         def _sep_h():
             s = QFrame(); s.setFrameShape(QFrame.Shape.HLine)
@@ -2787,6 +2788,11 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self.resizeDocks([dock], [480], Qt.Orientation.Horizontal)
         self._estimator_dock = dock
+        # Tabify so Properties is not crushed under the Estimator at short
+        # window heights (FAIL 1). Raise Properties as the default tab.
+        if getattr(self, '_properties_dock', None) is not None:
+            self.tabifyDockWidget(self._properties_dock, dock)
+            self._properties_dock.raise_()
         self._estimator_report = None
         self._code_report = None
         self._est_section_timer.timeout.connect(self._est_flush_section_edits)
@@ -6221,6 +6227,8 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
 
     def _prop_commit_text(self):
         if self._props_updating:
