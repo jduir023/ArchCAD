@@ -6277,9 +6277,9 @@ class MaterialEstimator:
         length_in = int(round(slope_len_in + 1.5))
         return count, length_in
 
-    # Metal roof sheets carry no waste today. GC relays an owner call for
-    # 10% (not yet confirmed to CQ); set to 10.0 to turn it on.
-    _METAL_ROOF_SHEET_WASTE_PCT = 0.0
+    # Metal roof sheets get 10% waste, rounded up to whole sheets (owner,
+    # Nov 28 2026 2:41 AM CT). The per-slope count above stays exact.
+    _METAL_ROOF_SHEET_WASTE_PCT = 10.0
 
     def _add_metal_roof(self, report: MaterialReport, category: str,
                         eave_ft: float, slope_len_in: float, slopes: int,
@@ -6290,10 +6290,13 @@ class MaterialEstimator:
             total = self._waste_pcs(total, self._METAL_ROOF_SHEET_WASTE_PCT)
         if total <= 0 or per <= 0:
             return
+        pct = self._METAL_ROOF_SHEET_WASTE_PCT
+        plus = f' + {pct:.0f}% waste' if pct else ''
         if slopes > 1:
-            slope_txt = f'Order {total} sheets ({slopes} slopes × {per}).'
+            slope_txt = f'Order {total} sheets ({slopes} slopes × {per}{plus}).'
         else:
-            slope_txt = f'Order {per} sheets across {eave_ft:.0f} ft.'
+            slope_txt = (f'Order {total} sheets ({per} across {eave_ft:.0f} ft{plus}).'
+                         if pct else f'Order {per} sheets across {eave_ft:.0f} ft.')
         note = (
             f'{slope_txt} Each sheet covers 3 ft across a {eave_ft:.0f} ft eave '
             f'and is cut {length_in}" (eave to peak + 1.5").'

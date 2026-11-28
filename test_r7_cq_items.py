@@ -288,14 +288,24 @@ def test_waste_on_trim_trades():
     assert '10% waste' in _lines(rep, 'starter strip shingle')[0].notes
 
 
-def test_metal_roof_sheets_keep_no_waste_until_switched():
-    assert M._METAL_ROOF_SHEET_WASTE_PCT == 0
-    assert int(_q(_barn(), 'metal roofing (')) == 28
-    E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
+def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
+    # Owner, Nov 28 2026 2:41 AM CT: 10% waste on metal roof sheets.
+    import math
+    assert M._METAL_ROOF_SHEET_WASTE_PCT == 10
+    ln = _lines(_barn(), 'metal roofing (')[0]
+    assert '(14-sheets' in ln.description          # 14 per slope, exact
+    assert int(ln.qty) == math.ceil(28 * 1.10) == 31
+    assert '10% waste' in ln.notes
+    # Rounded up to whole sheets: 2 slopes x 10 = 20 -> 22; 1 slope x 7 -> 8.
+    for eave, slopes, want in ((30, 2, 22), (20, 1, 8), (3, 1, 2)):
+        rep = E.MaterialReport()
+        M._add_metal_roof(rep, 'Roofing', eave, 120.0, slopes)
+        assert rep.lines[0].qty == want, (eave, slopes, rep.lines[0].qty)
+    E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
     try:
-        assert int(_q(_barn(), 'metal roofing (')) == 31
+        assert int(_q(_barn(), 'metal roofing (')) == 28
     finally:
-        E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 0.0
+        E.MaterialEstimator._METAL_ROOF_SHEET_WASTE_PCT = 10.0
 
 
 def test_one_rough_sill_per_window_unchanged():
