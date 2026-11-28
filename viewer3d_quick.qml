@@ -1,0 +1,260 @@
+// DennCad Quick 3D view. Driven from viewer3d_quick.py through `bridge`.
+// Retained GPU scene: PBR materials, procedural sky as image-based light,
+// soft sun shadows, SSAO, 4x MSAA and filmic tonemapping. Nothing is saved.
+import QtQuick
+import QtQuick3D
+import QtQuick3D.Helpers
+
+Item {
+    id: root
+    width: 1100
+    height: 700
+    property bool ortho: false
+    property bool flat: false
+    property var models: []
+    property var mats: ({})
+    property var texs: ({})
+    property string hud: ""
+    property int selUid: -999999
+    property string selPart: ""
+    property var hiMats: ({})
+
+    View3D {
+        id: view
+        objectName: "view3d"
+        anchors.fill: parent
+        camera: root.ortho ? ocam : pcam
+        renderMode: View3D.Offscreen
+
+        environment: SceneEnvironment {
+            id: env
+            backgroundMode: root.flat ? SceneEnvironment.Color : SceneEnvironment.SkyBox
+            clearColor: "#f7f5f0"
+            lightProbe: Texture {
+                textureData: ProceduralSkyTextureData {
+                    id: sky
+                    sunLatitude: 35
+                    sunLongitude: 40
+                    skyTopColor: "#4f7fae"
+                    skyHorizonColor: "#c9d9e6"
+                    groundBottomColor: "#8e977f"
+                    groundHorizonColor: "#c3cab9"
+                    sunColor: "#fff3df"
+                    textureQuality: ProceduralSkyTextureData.SkyTextureQualityHigh
+                }
+            }
+            probeExposure: 0.9
+            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingQuality: SceneEnvironment.High
+            specularAAEnabled: true
+            aoEnabled: true
+            aoStrength: 55
+            aoDistance: 28
+            aoSoftness: 45
+            aoSampleRate: 3
+            aoDither: true
+            tonemapMode: SceneEnvironment.TonemapModeFilmic
+        }
+
+        PerspectiveCamera {
+            id: pcam
+            fieldOfView: 40
+            clipNear: 2
+            clipFar: 100000
+        }
+        OrthographicCamera {
+            id: ocam
+            clipNear: 2
+            clipFar: 100000
+        }
+
+        DirectionalLight {
+            id: sun
+            color: "#fff4e2"
+            brightness: 2.0
+            castsShadow: true
+            shadowMapQuality: Light.ShadowMapQualityVeryHigh
+            softShadowQuality: Light.PCF16
+            pcfFactor: 2.0
+            shadowFactor: 78
+            shadowBias: 6
+            shadowMapFar: 8000
+            ambientColor: "#000000"
+        }
+
+        Node { id: sceneRoot }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: hudText.implicitHeight + 8
+        color: "#80101820"
+        visible: root.hud.length > 0
+        Text {
+            id: hudText
+            anchors.verticalCenter: parent.verticalCenter
+            x: 8
+            color: "#dbe8f5"
+            font.pixelSize: 11
+            text: root.hud
+        }
+    }
+
+    Component { id: modelComp
+        Model {
+            property int uid: -1
+            property string part: ""
+            property string matKey: ""
+            pickable: true
+            castsShadows: matKey !== "glass"
+            receivesShadows: true
+        }
+    }
+    Component { id: matComp
+        PrincipledMaterial { }
+    }
+    Component { id: texComp
+        Texture {
+            tilingModeHorizontal: Texture.Repeat
+            tilingModeVertical: Texture.Repeat
+            generateMipmaps: true
+            mipFilter: Texture.Linear
+            minFilter: Texture.Linear
+            magFilter: Texture.Linear
+        }
+    }
+
+    function texture(name, kind) {
+        var k = name + "|" + kind
+        if (texs[k])
+            return texs[k]
+        var t = texComp.createObject(sceneRoot, { textureData: bridge.texture(name, kind) })
+        texs[k] = t
+        return t
+    }
+
+    function material(key) {
+        if (mats[key])
+            return mats[key]
+        var s = bridge.materialSpec(key)
+        var m = matComp.createObject(sceneRoot, {
+            baseColor: s.base,
+            roughness: s.roughness,
+            metalness: s.metalness,
+            opacity: s.opacity,
+            specularAmount: s.specular,
+            clearcoatAmount: s.clearcoat
+        })
+        if (s.blend)
+            m.alphaMode = PrincipledMaterial.Blend
+        if (s.albedo !== "")
+            m.baseColorMap = texture(s.albedo, "albedo")
+        if (s.normal !== "") {
+            m.normalMap = texture(s.normal, "normal")
+            m.normalStrength = s.normalStrength
+        }
+        mats[key] = m
+        return m
+    }
+
+    function highlight(key) {
+        if (hiMats[key])
+            return hiMats[key]
+        var base = material(key)
+        var h = matComp.createObject(sceneRoot, {
+            baseColor: base.baseColor, roughness: base.roughness,
+            metalness: base.metalness, opacity: base.opacity,
+            baseColorMap: base.baseColorMap, normalMap: base.normalMap,
+            normalStrength: base.normalStrength,
+            emissiveFactor: Qt.vector3d(0.10, 0.22, 0.30)
+        })
+        hiMats[key] = h
+        return h
+    }
+
+    function isSelected(m) {
+        return m.uid === selUid && (selUid !== -1 || m.part === selPart)
+    }
+
+    function applySelection() {
+        for (var i = 0; i < models.length; ++i) {
+            var m = models[i]
+            m.materials = [isSelected(m) ? highlight(m.matKey) : material(m.matKey)]
+        }
+    }
+
+    function rebuild() {
+        for (var i = 0; i < models.length; ++i)
+            models[i].destroy()
+        var list = []
+        var n = bridge.meshCount()
+        for (var j = 0; j < n; ++j) {
+            var info = bridge.meshInfo(j)
+            var m = modelComp.createObject(sceneRoot, {
+                geometry: bridge.meshGeometry(j),
+                uid: info.uid,
+                part: info.part,
+                matKey: info.material,
+                objectName: info.part + ":" + info.uid
+            })
+            m.materials = [isSelected(m) ? highlight(info.material) : material(info.material)]
+            list.push(m)
+        }
+        models = list
+    }
+
+    Connections {
+        target: bridge
+        function onSceneReady() {
+            var oldM = root.mats, oldH = root.hiMats
+            root.mats = ({})
+            root.hiMats = ({})
+            root.rebuild()
+            for (var a in oldM) oldM[a].destroy()
+            for (var b in oldH) oldH[b].destroy()
+        }
+        function onSelectionChanged(uid, part) { root.selUid = uid; root.selPart = part; root.applySelection() }
+        function onCameraChanged(c) {
+            root.ortho = c.ortho
+            var cam = c.ortho ? ocam : pcam
+            cam.clipNear = c.near
+            cam.clipFar = c.far
+            if (c.ortho) {
+                ocam.horizontalMagnification = c.mag
+                ocam.verticalMagnification = c.mag
+            } else {
+                pcam.fieldOfView = c.fov
+            }
+            cam.position = Qt.vector3d(c.ex, c.ey, c.ez)
+            cam.lookAt(Qt.vector3d(c.tx, c.ty, c.tz))
+        }
+        function onLookChanged(l) {
+            root.flat = l.flat
+            root.hud = l.hud
+            env.aoEnabled = l.ao
+            sky.skyTopColor = l.skyTop
+            sky.skyHorizonColor = l.skyHorizon
+            sky.groundHorizonColor = l.groundHorizon
+            sky.groundBottomColor = l.groundBottom
+            sky.sunLatitude = Math.max(-5, l.sunElev)
+            sky.sunLongitude = l.sunAzim
+            env.probeExposure = l.probe
+            sun.brightness = l.sunBright
+            var r = Math.max(200, l.radius)
+            sun.shadowMapFar = r * 6
+            sun.position = Qt.vector3d(l.cx + l.sx * r * 3, l.cy + l.sy * r * 3, l.cz + l.sz * r * 3)
+            sun.eulerRotation = Qt.vector3d(l.sunPitch, l.sunYaw, 0)
+        }
+        function onPickRequested(x, y) {
+            var r = view.pick(x, y)
+            var o = r.objectHit
+            if (o && o.uid !== undefined)
+                bridge.reportPick(o.uid, o.part, o.matKey, r.scenePosition.x,
+                                  r.scenePosition.y, r.scenePosition.z, true)
+            else
+                bridge.reportPick(-1, "", "", 0, 0, 0, false)
+        }
+    }
+}

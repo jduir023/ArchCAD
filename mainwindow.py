@@ -1827,6 +1827,18 @@ class MainWindow(QMainWindow):
         a3d.setShortcut('Ctrl+3')
         a3d.triggered.connect(self._act_show_3d)
         vm.addAction(a3d)
+        # Renderer: Quick 3D by default; Classic 3D stays selectable.
+        # Kept in QSettings, never in the .acad file.
+        from PyQt6.QtCore import QSettings
+        self._act_classic_3d = QAction('Classic 3D renderer', self)
+        self._act_classic_3d.setCheckable(True)
+        self._act_classic_3d.setChecked(
+            str(QSettings().value('view/renderer_3d', 'quick')) == 'classic')
+        self._act_classic_3d.setToolTip(
+            'Use the older 3D renderer. Off = Quick 3D (realistic, picking); '
+            'it falls back to Classic by itself when the GPU cannot run it.')
+        self._act_classic_3d.toggled.connect(self._on_classic_3d_toggled)
+        vm.addAction(self._act_classic_3d)
 
         tm = mb.addMenu('&Tools')
         a = QAction('Auto-fill &Posts…', self)
@@ -5320,9 +5332,12 @@ class MainWindow(QMainWindow):
         if items:
             self._est_commit_plan(items)
 
-    def _scene_dicts_for_3d(self):
+    def _scene_dicts_for_3d(self, uids=False):
         from items import GroupItem
         out = []
+        if uids:
+            # Quick 3D picking: runtime ids only, never saved.
+            self._3d_uid_items = {}
         for i in self._canvas.scene().items():
             if not hasattr(i, 'to_dict') or isinstance(i, GroupItem):
                 continue
@@ -5331,14 +5346,25 @@ class MainWindow(QMainWindow):
             # marks it estimate-only. 3D stacks that plan on top of the first.
             if getattr(i, '_estimate_ignore', False):
                 d['_upper_ref'] = True
+            if uids:
+                d['_uid3d'] = len(self._3d_uid_items)
+                self._3d_uid_items[d['_uid3d']] = i
             out.append(d)
         return out
 
     def _build_3d_faces(self, style='gable', foundation=None, stories=None,
-                        shutters='louver', deck='none', deck_depth_in=144):
-        """Build the 3D model from the drawing as it is right now."""
+                        shutters='louver', deck='none', deck_depth_in=144,
+                        rich=None):
+        """Build the 3D model from the drawing as it is right now.
+
+        ``rich`` (Quick 3D) adds runtime pick ids, per-wall finishes and real
+        window / door units. None follows the open 3D window's renderer.
+        """
         from viewer3d import build_model
-        dicts = self._scene_dicts_for_3d()
+        if rich is None:
+            dlg = getattr(self, '_viewer3d_dialog', None)
+            rich = getattr(dlg, 'renderer_kind', 'classic') == 'quick'
+        dicts = self._scene_dicts_for_3d(uids=bool(rich))
         bkey = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
         wall_h = float(self._est_ceil_ht.value()) * 12.0
         structure = 'stick'
@@ -5415,7 +5441,7 @@ class MainWindow(QMainWindow):
             roof_style=style, eave_in=eave, foundation=foundation,
             stories=int(stories), roofing=roofing, shutters=shutters or 'none',
             deck=deck or 'none', deck_depth_in=deck_depth_in,
-            structure=structure, pole=pole)
+            structure=structure, pole=pole, rich=bool(rich))
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):
@@ -5475,6 +5501,40 @@ class MainWindow(QMainWindow):
         if key:
             self._canvas._project_foundation = key
 
+    # ── 3D renderer choice (QSettings, not the drawing) ───────────────
+    def _3d_renderer_pref(self):
+        act = getattr(self, '_act_classic_3d', None)
+        if act is not None and act.isChecked():
+            return 'classic'
+        return 'quick'
+
+    def _on_classic_3d_toggled(self, on):
+        from PyQt6.QtCore import QSettings
+        QSettings().setValue('view/renderer_3d', 'classic' if on else 'quick')
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        try:
+            reopen = dlg is not None and dlg.isVisible()
+        except RuntimeError:
+            reopen = False
+        if reopen:
+            dlg.close()
+            self._act_show_3d()
+
+    def _on_3d_pick(self, res):
+        """Quick 3D click: log and show which drawing item is under the cursor."""
+        uid = int(res.get('uid', -1)) if res else -1
+        item = getattr(self, '_3d_uid_items', {}).get(uid)
+        if res and res.get('hit'):
+            what = type(item).__name__ if item is not None else (res.get('part') or 'model')
+            msg = f"3D: {what} (pick id {uid}, {res.get('part', '')})"
+        else:
+            msg = '3D: nothing under the cursor'
+        logging.getLogger('denncad.3d').info(msg)
+        try:
+            self.statusBar().showMessage(msg, 4000)
+        except Exception:
+            pass
+
     def _plan_deck_choice(self):
         """(side, depth_in) when a deck is drawn against a building."""
         from viewer3d import deck_from_plan
@@ -5504,7 +5564,16 @@ class MainWindow(QMainWindow):
             'gable' if set_roof
             else 'hip' if any(d.get('type') == 'roof' for d in item_dicts)
             else 'gable')
-        faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(open_style)
+        renderer = self._3d_renderer_pref()
+        rich = False
+        if renderer == 'quick':
+            try:
+                from viewer3d_quick import quick_available
+                rich = quick_available()[0]
+            except Exception:
+                rich = False
+        faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
+            open_style, rich=rich)
 
         def rebuild(style, foundation=None, stories=None, shutters='louver',
                     deck='none', deck_depth_in=144):
@@ -5519,14 +5588,17 @@ class MainWindow(QMainWindow):
             deck_side, deck_depth = choice
             faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
                 open_style, foundation=foundation, stories=story_levels,
-                deck=deck_side, deck_depth_in=deck_depth)
+                deck=deck_side, deck_depth_in=deck_depth, rich=rich)
         dlg = Viewer3DDialog(
             faces, self, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=open_style, rebuild=rebuild, foundation=foundation,
             stories=story_levels, siding=self._est_viewer_siding(),
             deck=deck_side, deck_depth_in=deck_depth,
-            items=item_dicts)
+            items=item_dicts, renderer=renderer if rich else 'classic')
         self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
+        picked = getattr(dlg._view, 'picked', None)
+        if picked is not None:
+            picked.connect(self._on_3d_pick)
         dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
         dlg.show()
 
