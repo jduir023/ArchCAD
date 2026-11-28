@@ -12,7 +12,11 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,
 )
-from PyQt6.QtCore  import Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent
+from pathlib import Path as _Path
+
+from PyQt6.QtCore  import (
+    Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
+)
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand)
 
@@ -42,14 +46,96 @@ def file_dialog_geometry(parent, max_w=900, max_h=640, min_w=640, min_h=480):
     return QRect(int(x), int(y), int(w), int(h))
 
 
+
+_LAST_FILE_DIR = None
+_FILE_DIR_ORG = 'DennTech'
+_FILE_DIR_APP = 'DennCad'
+_FILE_DIR_KEY = 'last_file_dir'
+
+
+def app_source_dir():
+    """Folder that contains this module (the app / worktree directory)."""
+    return _Path(__file__).resolve().parent
+
+
+def _is_app_source_dir(path) -> bool:
+    try:
+        return _Path(path).expanduser().resolve() == app_source_dir()
+    except Exception:
+        return False
+
+
+def _looks_usable_dir(path) -> bool:
+    try:
+        p = _Path(path).expanduser()
+        return bool(path) and p.is_dir() and not _is_app_source_dir(p)
+    except Exception:
+        return False
+
+
+def remember_file_dir(path: str) -> None:
+    """Remember the folder of a successfully opened or saved file."""
+    global _LAST_FILE_DIR
+    if not path:
+        return
+    try:
+        folder = str(_Path(path).expanduser().resolve().parent)
+    except Exception:
+        return
+    if _is_app_source_dir(folder):
+        return
+    _LAST_FILE_DIR = folder
+    try:
+        QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).setValue(_FILE_DIR_KEY, folder)
+    except Exception:
+        pass
+
+
+def default_file_dir() -> str:
+    """Last-used folder, else Documents, never the app/worktree directory."""
+    candidates = []
+    if _LAST_FILE_DIR:
+        candidates.append(_LAST_FILE_DIR)
+    try:
+        stored = QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).value(
+            _FILE_DIR_KEY, '', type=str)
+        if stored:
+            candidates.append(stored)
+    except Exception:
+        pass
+    try:
+        docs = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation)
+        if docs:
+            candidates.append(docs)
+    except Exception:
+        pass
+    for c in candidates:
+        if _looks_usable_dir(c):
+            return str(_Path(c).expanduser().resolve())
+    try:
+        home = str(_Path.home())
+        if _looks_usable_dir(home):
+            return home
+    except Exception:
+        pass
+    return ''
+
+
 def prepare_file_dialog(parent, title, name_filter, save=False, start_dir=''):
     """Build an Open/Save dialog sized and centered over the parent window.
 
     Native Windows file dialogs often restore a maximized Explorer size and
     ignore Qt geometry, which put Open/Cancel under the taskbar. The Qt
     dialog is used so the size and position stick.
+
+    The starting folder is the last-used project folder, else Documents,
+    never the app or worktree directory (cq-r3 D).
     """
-    dlg = QFileDialog(parent, title, start_dir or '', name_filter)
+    folder = start_dir or default_file_dir()
+    if folder and _is_app_source_dir(folder):
+        folder = default_file_dir()
+    dlg = QFileDialog(parent, title, folder or '', name_filter)
     dlg.setAcceptMode(
         QFileDialog.AcceptMode.AcceptSave if save
         else QFileDialog.AcceptMode.AcceptOpen)
@@ -67,7 +153,10 @@ def choose_file_path(parent, title, name_filter, save=False, start_dir=''):
     dlg = prepare_file_dialog(parent, title, name_filter, save, start_dir)
     if dlg.exec():
         files = dlg.selectedFiles()
-        return files[0] if files else ''
+        path = files[0] if files else ''
+        if path:
+            remember_file_dir(path)
+        return path
     return ''
 
 
@@ -239,6 +328,7 @@ class CADCanvas(QGraphicsView):
         self._fixture_type    = ''        # active fixture key for TOOL_FIXTURE
         self._roof_pitch      = 4         # rise per 12, for the Roof tool
         self._elev_story      = 1         # floor the next room, wall, or roof sits on
+        self._stack_raise     = None      # (item, z) temporarily raised for stacked pick
         self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
         self._elev_wall_in    = 0.0       # 0 uses the building ceiling
         self._elev_plate_in   = 0.0       # 0 follows the walls
@@ -468,6 +558,16 @@ class CADCanvas(QGraphicsView):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
+            if event.button() == Qt.MouseButton.LeftButton:
+                mods = event.modifiers()
+                multi = bool(mods & (Qt.KeyboardModifier.ControlModifier
+                                     | Qt.KeyboardModifier.ShiftModifier))
+                if not multi:
+                    stack = self._selectable_stack(event.pos())
+                    pick = self._pick_stacked_item(stack)
+                    if pick is not None:
+                        self._stack_raise = (pick, pick.zValue())
+                        pick.setZValue(1_000_000.0)
             self._move_origins = {}
             super().mousePressEvent(event)
             # Record positions after Qt selects item(s), before any drag
@@ -688,7 +788,49 @@ class CADCanvas(QGraphicsView):
         else:
             event.accept()
 
+    def _selectable_stack(self, view_pos):
+        """Selectable scene items under a view position, topmost first."""
+        out = []
+        for it in self.items(view_pos):
+            if it.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable:
+                out.append(it)
+        return out
+
+    def _pick_stacked_item(self, stack):
+        """Prefer the active-floor room, else cycle through stacked rooms."""
+        rooms = [it for it in stack if isinstance(it, (RoomItem, RoofItem))]
+        if len(rooms) < 2:
+            return None
+        # A tighter item (wall, door, handle) on top keeps the default hit.
+        if stack and not isinstance(stack[0], (RoomItem, RoofItem)):
+            return None
+        want = parse_story(getattr(self, '_elev_story', 1), 1)
+        selected = [it for it in rooms if it.isSelected()]
+        if len(selected) == 1 and selected[0] in rooms:
+            i = rooms.index(selected[0])
+            return rooms[(i + 1) % len(rooms)]
+        preferred = [
+            it for it in rooms
+            if parse_story(getattr(it, 'story', 1), 1) == want
+        ]
+        if preferred:
+            return preferred[0]
+        return rooms[0]
+
+    def _restore_stack_raise(self):
+        saved = getattr(self, '_stack_raise', None)
+        if saved is None:
+            return
+        self._stack_raise = None
+        item, z = saved
+        try:
+            if item.scene() is not None:
+                item.setZValue(z)
+        except Exception:
+            pass
+
     def mouseReleaseEvent(self, event):
+        self._restore_stack_raise()
         # end select-mode left-drag pan
         if (event.button() == Qt.MouseButton.LeftButton
                 and hasattr(self, '_sel_pan_last')):
@@ -1192,6 +1334,7 @@ class CADCanvas(QGraphicsView):
             return False
 
         self.project_path = path
+        remember_file_dir(path)
         self._undo_stack.setClean()
         return True
 
@@ -1266,6 +1409,7 @@ class CADCanvas(QGraphicsView):
         self.layers_changed.emit()
 
         self.project_path = path
+        remember_file_dir(path)
         return True
 
     # ── Auto post grid ────────────────────────────────────────────────────────

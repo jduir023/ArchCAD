@@ -351,12 +351,24 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             painter.setBrush(QBrush(QColor(0, 0, 0, 10)))
             painter.drawRect(self.rect())
         else:
-            super().paint(painter, option, widget)
+            if parse_story(self.story, 1) == 0:
+                painter.save()
+                painter.setPen(QPen(_ink(self.isSelected()), 1.5))
+                painter.setBrush(QBrush(QColor(70, 90, 130, 40)))
+                painter.drawRect(self.rect())
+                painter.restore()
+            else:
+                super().paint(painter, option, widget)
         r  = self.rect()
         rw, rh = r.width(), r.height()
         font = QFont('Arial'); font.setPixelSize(9)
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected()), 0))
+        stamp = story_stamp(self.story)
+        if stamp:
+            painter.drawText(
+                QRectF(4, 4, rw - 8, 16),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, stamp)
         if self.label:
             painter.drawText(
                 QRectF(4, 4, rw - 8, rh - 8),

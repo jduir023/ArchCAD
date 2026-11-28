@@ -1318,6 +1318,8 @@ class MainWindow(QMainWindow):
         # Wire signals
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas._undo_stack.indexChanged.connect(
+            self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
         self._canvas.layers_changed.connect(self._refresh_layers_ui)
 
@@ -6138,9 +6140,29 @@ class MainWindow(QMainWindow):
             self._prop_ridge_row.setVisible(True)
         self._prop_elev_frame.setVisible(True)
 
-    def _prop_commit_elev(self, *_):
+    def _refresh_properties_after_edit(self, *_):
+        """Refresh the Properties panel after an undoable edit (handle drag)."""
         if self._props_updating:
             return
+        if not hasattr(self, '_canvas'):
+            return
+        items = self._canvas.scene().selectedItems()
+        if items:
+            self._on_selection_changed(items)
+
+    def _prop_commit_elev(self, *_):
+        # WallItem is a line, not a rect. Calling item.rect() here raised
+        # AttributeError inside the combo's currentIndexChanged slot;
+        # Python 3.14 + PyQt6 then abort in Qt6Core (0xc0000409).
+        if self._props_updating:
+            return
+        try:
+            self._queue_prop_commit_elev()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def _queue_prop_commit_elev(self):
         from items import RoomItem, RoofItem, WallItem, parse_story, index_to_story
         items = self._canvas.scene().selectedItems()
         if len(items) != 1 or not isinstance(items[0], (RoomItem, WallItem, RoofItem)):
@@ -6159,14 +6181,14 @@ class MainWindow(QMainWindow):
         story = index_to_story(self._prop_story.currentIndex())
         elev = self._prop_elev.value()
         height = self._prop_elev_h.value()
-        ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
-        span = item.rect().height() if ridge == 'x' else item.rect().width()
-        at_in = self._prop_ridge_at.value()
-        ridge_at = None if at_in < 1.0 or span < 1.0 else at_in / span
-        if ridge_at is not None and 0.0 <= ridge_at <= 1.0:
-            ridge_at = min(0.92, max(0.08, ridge_at))
-        overhang = self._prop_overhang.value()
         if isinstance(item, RoofItem):
+            ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
+            span = item.rect().height() if ridge == 'x' else item.rect().width()
+            at_in = self._prop_ridge_at.value()
+            ridge_at = None if at_in < 1.0 or span < 1.0 else at_in / span
+            if ridge_at is not None and 0.0 <= ridge_at <= 1.0:
+                ridge_at = min(0.92, max(0.08, ridge_at))
+            overhang = self._prop_overhang.value()
             new = (
                 story, None, None,
                 elev if elev > 1.0 else None,
@@ -6223,9 +6245,20 @@ class MainWindow(QMainWindow):
         def _r(it=item, state=old):
             _write(it, state)
 
-        _a()
-        self._canvas._undo_stack.push(_PropCmd('Elevation', _a, _r))
-        self._sync_open_3d(reset=False)
+        def _apply():
+            try:
+                if item.scene() is None:
+                    return
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Elevation', _a, _r))
+                self._sync_open_3d(reset=False)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+        # Leave the combo's currentIndexChanged stack before mutating
+        # the item or rebuilding 3D (cq-r3 A).
+        QTimer.singleShot(0, _apply)
 
     def _prop_commit_wh(self):
         if self._props_updating:
@@ -7356,6 +7389,7 @@ class MainWindow(QMainWindow):
 
     def _act_open(self):
         if self._canvas.open_project():
+            self._clear_estimate_results()
             self._sync_title()
             self._refresh_sheet_start()
 
@@ -7367,6 +7401,7 @@ class MainWindow(QMainWindow):
                 f'{filename} is not in the samples folder next to DennCad.')
             return
         if self._canvas.open_project(str(path)):
+            self._clear_estimate_results()
             self._sheet_blank = False
             self._sync_title()
             self._refresh_sheet_start()

@@ -258,6 +258,7 @@ FOUNDATIONS = (
     ('Crawlspace', 'crawl'),
     ('Piers', 'piers'),
     ('On grade', 'grade'),
+    ('Basement', 'basement'),
 )
 DECK_SIDES = (
     ('None', 'none'),
@@ -820,7 +821,66 @@ def _add_shutters(faces, P, s0, s1, z0, z1, ext, half, lift, style, cuts, length
                       z0, z1, ext, half, lift, style)
 
 
+
+def _edge_covered_by_wall(x1, y1, x2, y2, walls, tol=8.0, min_frac=0.5) -> bool:
+    """True when drawn walls already cover most of this room edge."""
+    edge_len = math.hypot(x2 - x1, y2 - y1)
+    if edge_len < 1.0:
+        return True
+    ux, uy = (x2 - x1) / edge_len, (y2 - y1) / edge_len
+    nx, ny = -uy, ux
+    covered = 0.0
+    for w in walls:
+        wx1, wy1 = float(w['x1']), float(w['y1'])
+        wx2, wy2 = float(w['x2']), float(w['y2'])
+        if (abs((wx1 - x1) * nx + (wy1 - y1) * ny) > tol
+                or abs((wx2 - x1) * nx + (wy2 - y1) * ny) > tol):
+            continue
+        t1 = (wx1 - x1) * ux + (wy1 - y1) * uy
+        t2 = (wx2 - x1) * ux + (wy2 - y1) * uy
+        a, b = (t1, t2) if t1 <= t2 else (t2, t1)
+        overlap = min(edge_len, b) - max(0.0, a)
+        if overlap > 0:
+            covered += overlap
+    return covered >= min_frac * edge_len
+
+
+def _implied_basement_walls(items):
+    """Perimeter walls for basement rooms that have no drawn wall on an edge."""
+    walls = [d for d in items
+             if d.get('type') == 'wall' and _item_story(d) == 0]
+    extra = []
+    for d in items:
+        if d.get('type') != 'room' or _item_story(d) != 0:
+            continue
+        x, y = float(d['x']), float(d['y'])
+        w, h = float(d['w']), float(d['h'])
+        if w < 2 or h < 2:
+            continue
+        edges = (
+            (x, y, x + w, y),
+            (x + w, y, x + w, y + h),
+            (x + w, y + h, x, y + h),
+            (x, y + h, x, y),
+        )
+        for x1, y1, x2, y2 in edges:
+            if _edge_covered_by_wall(x1, y1, x2, y2, walls):
+                continue
+            syn = {
+                'type': 'wall',
+                'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                'wall_type': 'exterior',
+                '_story': 0,
+            }
+            if _num_or_none(d.get('height_in')) is not None:
+                syn['height_in'] = d['height_in']
+            extra.append(syn)
+            walls.append(syn)
+    return extra
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
+    items = list(items) + _implied_basement_walls(items)
     walls = []
     for d in items:
         if d.get('type') != 'wall':
@@ -2711,6 +2771,21 @@ def _foundation(faces, bb, kind):
                              (x + 8, miny - t - 0.2, -8), (x - 8, miny - t - 0.2, -8)],
                      'glass', 0)
         return
+    if kind == 'basement':
+        h = float(DEFAULT_BASEMENT_H)
+        t = 8.0
+        x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
+        _add(faces, [(x0, y0, -h), (x1, y0, -h), (x1, y1, -h), (x0, y1, -h)],
+             'foundation', 0)
+        bands = (
+            [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+            [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+            [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
+            [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)],
+        )
+        for pts in bands:
+            _prism(faces, pts, -h, 0.0, 'wall', 0)
+        return
     # Slab, slightly larger than the footprint, top left open for the floor.
     x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
     z0, z1 = -6.0, 0.0
@@ -4041,7 +4116,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         if not bb:
             return []
         groups = [{'kind': 'building', 'items': items, 'bb': bb}]
-    kind = foundation if foundation in ('slab', 'crawl', 'piers', 'grade') else 'slab'
+    kind = foundation if foundation in ('slab', 'crawl', 'piers', 'grade', 'basement') else 'slab'
     buildings = [g for g in groups if g['kind'] == 'building']
     primary = None
     if buildings:
@@ -5330,6 +5405,33 @@ def render_model_png(faces, path, w=960, h=680, az=0.85, el=0.58,
     return path
 
 
+def _storey_count(faces) -> int:
+    """Storeys shown in the 3D header, including a real basement.
+
+    Lift 0 is used for both a drawn/synthetic basement and a grade slab, so
+    a basement is counted only when a non-foundation building face sits
+    clearly below grade. A slab or crawl alone stays '1 storey'.
+    """
+    skip = ('ground', 'roof', 'gable', 'fascia', 'soffit', 'ridge', 'parapet')
+    max_lift = 1
+    has_basement = False
+    for f in faces or ():
+        m = f.get('m')
+        if m in skip:
+            continue
+        lift = int(f.get('lift', 1) or 1)
+        if lift > max_lift:
+            max_lift = lift
+        if m == 'foundation':
+            continue
+        zs = [pt[2] for pt in f.get('v') or ()]
+        if zs and min(zs) < -12.0:
+            has_basement = True
+    if has_basement:
+        return max_lift + 1
+    return max_lift
+
+
 class Viewer3DWidget(QWidget):
     """Orbit, zoom, pan, and optional walk.
 
@@ -5599,10 +5701,7 @@ class Viewer3DWidget(QWidget):
                 'section': self._section, 'roof_off': self._roof_off}
 
     def _hud(self):
-        levels = max((f.get('lift', 1) for f in self._faces
-                      if f['m'] not in ('ground', 'roof', 'gable', 'fascia',
-                                        'soffit', 'ridge', 'parapet')),
-                     default=1)
+        levels = _storey_count(self._faces)
         mode = 'Interior' if self._mode == 'interior' else 'Exterior'
         if self._cutaway:
             mode += ' · cutaway'
