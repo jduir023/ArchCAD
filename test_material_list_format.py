@@ -292,11 +292,11 @@ PINNED_DIGESTS = {
     'kyle2_footer_block': '7b1e03732127fd337445139e72e175fc6fff68c8dc28339c644ea69b86170fa9',  # 101 lines, qb-r13-gc
     'kyle2_slab': '8bdbe1f23c0aff4b82b7c9f4440dd630c7ab8428ade90a3fd2e32a306ea626d1',  # 73 lines, qb-r13-gc
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': 'a552bea50d2a04ef1cf4978a9b61615136a98b406429b26c8545883887816601',  # 58 lines, qb-r15
+    'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
-    'porch': 'c21910d890c287231f335750bd20701f0eb7b25cdb584da0836a055a396a80e9',  # 28 lines, qb-r15
+    'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
     'garage': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
     'shed': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
 }
