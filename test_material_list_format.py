@@ -245,7 +245,9 @@ def test_pole_barn_run_uses_pole_barn_order():
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}],
         EstimatorSettings(building_type='pole_barn'))
     names = [s for s, _, _ in rep.list_sections()]
-    assert names[:4] == ['Posts', 'Skirt', 'Girts', 'Purlins'], names
+    # r7: bands (both faces of the posts) sit between girts and purlins,
+    # as in the owner's template.
+    assert names[:5] == ['Posts', 'Skirt', 'Girts', 'Bands', 'Purlins'], names
     assert "8-20' 4/12" in rep.render_list().split('\n')
 
 
@@ -267,22 +269,29 @@ def test_pole_barn_run_uses_pole_barn_order():
 # unchanged.
 # Round 6 (denncad-qb-r6): house deck framed from the deck room (11x16),
 # not the joist fill; one stock piece for a short deck run. Wren only.
+# Round 7 (denncad-qb-r7, GC audit 2026-11-28): wall junctions (corner 3
+# studs, free end 1, splice keeps its stud, wall-Ts keep the layout,
+# crossings, allowance pieces end in Ts), corner bead on outside drywall
+# corners only, siding corner posts per building corner (+ inside post),
+# 10% waste on J-channel, starter, housewrap, drip edge, starter shingles
+# and ridge cap; pole barn posts round up, bands, knee braces, post holes,
+# gable cut sheets + 4 extra. Pergola, carport and gazebo unchanged.
 PINNED_DIGESTS = {
-    'wren_acad': '65c6ea94e190749af2846358eea2b82b06b2c5d6f021feaf48ce7b4741f5ec30',  # 291 lines, r6
-    'wren_fixture': '5b6199f441b491970f82d018238c08f68840411eefc3d3f15e397fc64b5afd09',  # 233 lines, r6
-    'wren_entered': 'fb9784c119860f7e6e727b8145369e075084e62b692a88f067d4b5f31740d0aa',  # 225 lines, r6
-    'wren_entered_story': 'fb9784c119860f7e6e727b8145369e075084e62b692a88f067d4b5f31740d0aa',  # 225 lines, r6
-    'kyle2_concrete_wall': '674bf328f52e208e8893ed17defed5088f5a871cee2b17651ba69d0f19dff6be',  # 97 lines, r5
-    'kyle2_footer_block': '362cc420fedee73155cf4e220c687c40b9ebc73f18f8f310d1201e75be7274f6',  # 94 lines, r4
-    'kyle2_slab': 'b8b036a9bb098328eb5f028237a60a02a203e23ae957c7236f1db7e337cc1df3',  # 73 lines, r4
-    'pole_barn': '65efcba8dea373e8fd9c25b46d3e07f4396bcacc687c34fbfbff858089485bed',  # 15 lines, commit A
-    'deck': '8264deb2c2b28ece388e8c4a1c96e6b892383c2a5611ebe68a8937da35dfba65',  # 52 lines, r5
+    'wren_acad': '0d0dd4ecb5447054aafab7aaff1acf20b75262438b387df3e40ee4a26d4a76b0',  # 292 lines, r7 a-c
+    'wren_fixture': '8b513b32b2f3c2cf0f8d1b435833ef50542aa5d0fe167120c877547cc630f6b4',  # 234 lines, r7 a-c
+    'wren_entered': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
+    'wren_entered_story': 'd9e96a8bae5e92fb3dbba22056f8bf1446430e96b457c7d6c3493bba49bf181c',  # 229 lines, r7 a-c
+    'kyle2_concrete_wall': 'd0cb10101c9867096723e80a99f1908a28814f025095a8337c6bb6025938c7e5',  # 101 lines, r7 SP #2 girders
+    'kyle2_footer_block': '542345b390c4cab2ed50a4c23836d5c2917c0c167d23b244df13afebc5f34a7e',  # 98 lines, r7 SP #2 girders
+    'kyle2_slab': 'bb7c18a74585cf43c96858e3bfaeb3022da839f0cffab029088167cd0bc3ac6a',  # 73 lines, r7
+    'pole_barn': 'c6caeae22412208504726e91c454265f26a9fdbd28d3fca9b1ba07c22882ad33',  # 25 lines, r7
+    'deck': '051a8e1eab69c13a28fc062c1591de16f1ce6d33ec71e1690ffb08ddc7413b30',  # 57 lines, r7 R507.6 cantilever
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '788121c57f7c50b15087e35a7fa167dcf794aeab41ac77885811d851acc485e1',  # 17 lines, commit A
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
-    'porch': 'da44f18d19ab99f9989bb19529f7b43f2831bf2c5444bdc2b5a50d0fad6f89b8',  # 25 lines, commit A
-    'garage': '429f5e76d0f981af0906f24a810efea1945f9feab95a2db8db97bc171795ea46',  # 67 lines, r5
-    'shed': '429f5e76d0f981af0906f24a810efea1945f9feab95a2db8db97bc171795ea46',  # 67 lines, r5
+    'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
+    'garage': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
+    'shed': '2a2ac73b4b1dbc524542da48d85a32661c3fd8067d38504aece7be81b8ae8c37',  # 71 lines, r7 deck boards
 }
 
 
