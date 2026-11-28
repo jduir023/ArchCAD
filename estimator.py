@@ -4152,6 +4152,13 @@ class MaterialEstimator:
                       'or a PE for point loads, a 2nd floor bearing on it, or a '
                       'width over 36 ft.')
 
+    # KY 2015 has no deck footing table (qb-r16). Appended to deck/porch
+    # footing notes; 2021 R507.3.1 / AWC DCA 6 diameters stay as they are.
+    _KY_DECK_FOOTING_NOTE = (
+        '2015 IRC (KY) has no deck footing table; sized per '
+        '2021 R507.3.1 / AWC DCA 6; confirm with the local '
+        'building official.')
+
     def _house_girder(self, bay_ft: float, drawn_sp_ft: float):
         """(spec, post_sp_ft, table_width_ft, note) for a house floor girder.
 
@@ -4852,7 +4859,8 @@ class MaterialEstimator:
             depth_ft = settings.footing_depth_in / 12.0
             report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
                        math.ceil(depth_ft / 4) * n_posts, 'pcs',
-                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1)')
+                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1) '
+                       + self._KY_DECK_FOOTING_NOTE)
             cuft = math.pi * (dia / 24.0) ** 2 * depth_ft * n_posts
             self._add_concrete(report, f'{pre}Deck footing concrete (ready-mix)', cuft,
                                settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft',
@@ -6179,10 +6187,13 @@ class MaterialEstimator:
             dia_ft = settings.footing_dia_in / 12
 
             tube_sections = math.ceil(depth_ft / 4) * post_count
+            tube_note = f'{post_count} posts × {depth_ft:.1f} ft depth'
+            if settings.building_type in ('deck', 'porch'):
+                tube_note = tube_note + ' ' + self._KY_DECK_FOOTING_NOTE
             report.add(self.CAT_CONC,
                        f'{settings.footing_dia_in}" dia. Sonotube tube form (4 ft section)',
                        tube_sections, 'each',
-                       f'{post_count} posts × {depth_ft:.1f} ft depth')
+                       tube_note)
 
             vol_cuft_each = math.pi * (dia_ft / 2) ** 2 * depth_ft
             total_cuft    = vol_cuft_each * post_count
@@ -8400,7 +8411,8 @@ class MaterialEstimator:
                    total_posts, 'pcs', f'{total_posts} front posts')
         vol_cuft = math.pi * (dia_ft / 2) ** 2 * depth_ft * total_posts
         report.add(CAT_POST, '80 lb concrete bags (post footings)',
-                   math.ceil(vol_cuft / 0.60), 'bags')
+                   math.ceil(vol_cuft / 0.60), 'bags',
+                   self._KY_DECK_FOOTING_NOTE)
         report.add(CAT_POST, 'Simpson post base + anchor', total_posts, 'each')
 
         # Framing
