@@ -1044,14 +1044,17 @@ _HOUSE_REST = {'Floor': 'Joists and subfloor'}
 
 
 def _labelled(lines) -> list[str]:
-    """Display lines, each fractional-size line under its material label
-    (owner style: 'Anchor bolts' above '38-1/2"x10" with nut and washer')."""
+    """Display lines under their material label (owner style: 'Anchor bolts'
+    above the size lines). A label that covers more than one length is
+    printed once, then every length under it."""
     out: list[str] = []
+    prev = None
     for l in lines:
-        lab = getattr(l, 'list_label', '')
-        if lab:
+        lab = getattr(l, 'list_label', '') or ''
+        if lab and lab != prev:
             out.append(lab)
         out.append(l.display)
+        prev = lab
     return out
 
 

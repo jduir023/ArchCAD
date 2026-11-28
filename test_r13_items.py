@@ -108,6 +108,27 @@ def test_lvl_header_renders_label_then_count_size():
     assert '4-4x9x8' not in text
 
 
+def test_lvl_header_label_prints_once_for_two_lengths():
+    # Two LVL lengths in one list: the label is printed once, then both
+    # length lines under it (same grouped-label style as Anchor bolts).
+    r = MaterialReport(list_style='house')
+    r.add('Walls', "1-3/4x9-1/4 LVL header × 8' (door)", 4, 'pcs')
+    r.add('Walls', "1-3/4x11-7/8 LVL header × 10' (door)", 2, 'pcs')
+    text = r.render_list()
+    assert text.count('LVL header\n') == 1
+    assert "LVL header\n4-1-3/4\"x9-1/4\"x8'\n2-1-3/4\"x11-7/8\"x10'" in text
+    # CSV is the takeoff rows; include label-row checks only if it has them.
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(r.to_csv())))
+    label_rows = [row for row in rows if any((c or '').strip() == 'LVL header' for c in row)]
+    if label_rows:
+        assert len(label_rows) == 1
+        joined = '\n'.join(','.join(row) for row in rows)
+        assert "4-1-3/4\"x9-1/4\"x8'" in joined or "1-3/4x9-1/4 LVL header" in joined
+        assert "2-1-3/4\"x11-7/8\"x10'" in joined or "1-3/4x11-7/8 LVL header" in joined
+
+
 # ── GC flags (CQ 5:47 AM / int-r12) ─────────────────────────────────────────
 
 def test_header_source_is_irc_2021_table_and_ky_note():
