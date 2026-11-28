@@ -5728,20 +5728,32 @@ class CodeChecker:
             real_span = max((r[1] * 2 for r in runs), default=span_ft)
             add_truss_roof_row(report, settings, real_span or span_ft)
         else:
-            # The takeoff orders one size from the plan envelope (MaterialEstimator,
-            # not changed here). The required size comes from each real run
-            # (Wren int-r1 P): the 52 ft outline is not a rafter span.
-            env_req = min_rafter(span_ft / 2.0, rafter_spacing) if span_ft > 0 else ''
-            size_prov = '2x12' if env_req == '2x12+' else (env_req or 'not in takeoff')
+            # Required size comes from each real run (Wren int-r1 P). Provided
+            # is whatever the takeoff actually ordered, not an outline-derived
+            # size. MaterialEstimator is not changed here (QB owns the over-order).
+            from code_checks_irc import takeoff_rafter_size
+            ordered = takeoff_rafter_size(
+                scene_items if scene_items is not None else rooms, settings)
             for loc, run_ft, basis in runs:
                 size_req = min_rafter(run_ft, rafter_spacing)
-                if size_req == '2x12+':
-                    sev = 'ERROR'
-                elif not env_req:
-                    sev = 'WARN'
+                if not ordered:
+                    size_prov = 'not in takeoff'
+                    sev = 'ERROR' if size_req == '2x12+' else 'WARN'
                 else:
-                    sev = ('OK' if self._rafter_rank(size_prov) >= self._rafter_rank(size_req)
-                           else 'ERROR')
+                    rank_p = self._rafter_rank(ordered)
+                    rank_r = self._rafter_rank(size_req)
+                    if rank_p < rank_r or size_req == '2x12+':
+                        # Undersized, or the run is past Table R802.4.1.
+                        size_prov = f'{ordered} (takeoff)'
+                        sev = 'ERROR'
+                    elif rank_p > rank_r:
+                        # Over-order: passing, with a note. No INFO severity.
+                        size_prov = (f'{ordered} (takeoff; larger than '
+                                     f'required {size_req})')
+                        sev = 'OK'
+                    else:
+                        size_prov = f'{ordered} (takeoff)'
+                        sev = 'OK'
                 report.add('Rafter', loc,
                            f'Rafter size for {run_ft:.1f} ft run ({basis}) '
                            f'@ {rafter_spacing}" o.c. (IRC R802.4.1)',

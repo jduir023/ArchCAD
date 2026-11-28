@@ -443,7 +443,7 @@ def check_guards(report, items: list[dict], settings) -> None:
         height, basis = _surface_height_in(surf, settings)
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
-                       f'Walking surface ~{height:.0f}" above grade ({basis})',
+                       f'Walking surface {_fmt_in(height)} above grade ({basis})',
                        f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}"',
                        'not required', 'OK')
             continue
@@ -452,7 +452,7 @@ def check_guards(report, items: list[dict], settings) -> None:
             oc = 5.5 if mode in ('rails_55', 'rails_5.5') else 4.0
             gap = oc - BALUSTER_WIDTH_IN
             report.add('Guard height R312.1.2', loc,
-                       f'Walking surface ~{height:.0f}" above grade ({basis}); '
+                       f'Walking surface {_fmt_in(height)} above grade ({basis}); '
                        'guard top from the rail takeoff',
                        f'≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}',
                        f'{_fmt_in(RAIL_TOP_IN)} rail top (takeoff)',
@@ -467,16 +467,23 @@ def check_guards(report, items: list[dict], settings) -> None:
 
         near = [g for g in guard_syms
                 if _rects_touch(surf['rect'], _rect(g), _NEAR_TOL_IN)]
+        ht = _fmt_in(height)
         if near:
-            prov = 'guardrail symbol drawn; height and openings not modeled'
+            # A guard is present; its height and openings are not in the plan.
+            report.add('Guard R312.1.1', loc,
+                       f'Walking surface {ht} above grade ({basis}) needs a '
+                       'guard on open sides (R312.1.2 height)',
+                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                       'guardrail symbol drawn; height and openings not modeled',
+                       'WARN')
         else:
-            # Not modeled is not the same as missing (Wren int-r1 M): WARN.
-            prov = 'guard not modeled (no guard symbol; wall mode, no rail takeoff)'
-        report.add('Guard R312.1.1', loc,
-                   f'Walking surface ~{height:.0f}" above grade ({basis}) needs a '
-                   'guard on open sides (R312.1.2 height)',
-                   f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
-                   prov, 'WARN')
+            # No guard at all on a walking surface more than 30" up (R312.1.1).
+            report.add('Guard R312.1.1', loc,
+                       f'Walking surface {ht} above grade ({basis}) needs a '
+                       'guard on open sides (R312.1.2 height)',
+                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                       'none drawn; wall mode, no rail takeoff',
+                       'ERROR')
 
 
 # ── R310 Emergency escape openings ───────────────────────────────────────────
@@ -943,6 +950,41 @@ def post_tributary_ft2(posts: list[dict], items: list[dict]) -> list:
 
 
 # ── R802.4.1 rafter runs from the drawn roofs (Wren int-r1 P) ────────────────
+
+
+_RAFTER_TAKEOFF_RE = re.compile(r'(\d+x\d+)\s+rafter', re.IGNORECASE)
+
+
+def rafter_size_from_takeoff_lines(lines) -> str | None:
+    """Nominal size on a takeoff line such as "2x12 rafter x 20'", or None."""
+    if not lines:
+        return None
+    found = []
+    for ln in lines:
+        desc = str(getattr(ln, 'description', '') or '')
+        low = desc.lower()
+        if 'rafter' not in low or 'collar' in low or 'truss' in low:
+            continue
+        m = _RAFTER_TAKEOFF_RE.search(desc)
+        if m:
+            found.append(m.group(1).lower())
+    if not found:
+        return None
+    order = ['2x4', '2x6', '2x8', '2x10', '2x12', '2x12+']
+    return min(found, key=lambda sz: order.index(sz) if sz in order else -1)
+
+
+def takeoff_rafter_size(items, settings) -> str | None:
+    """Run the material takeoff (unchanged) and return the rafter size it ordered."""
+    import copy
+    try:
+        from estimator import MaterialEstimator
+        report = MaterialEstimator().run(copy.deepcopy(items), copy.deepcopy(settings))
+    except Exception:
+        _log.exception('rafter takeoff size failed')
+        return None
+    return rafter_size_from_takeoff_lines(report.lines)
+
 
 def rafter_runs(items: list[dict]) -> list[tuple]:
     """[(location, run_ft, basis)] for stick rafters.

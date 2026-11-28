@@ -161,12 +161,15 @@ def _deck():
     return [jf]
 
 
-def test_high_deck_without_guard_warns_not_modeled():
-    # Wren int-r1 M: a guard that is not modeled is WARN, not a proven miss.
-    report = _run(_deck(), post_height_ft=3.0, surface_mode='walls')
+def test_high_deck_without_guard_is_error():
+    # R312.1.1: more than 30" above grade with no guard drawn is an ERROR.
+    # A post next to the fill uses post + beam + joist + board = 55.5".
+    items = _deck() + [{'type': 'post', 'id': 'p1', 'x': 0, 'y': 0}]
+    report = _run(items, post_height_ft=3.0, surface_mode='walls')
     row = _rows(report, 'Guard R312.1.1')[0]
-    assert row.severity == 'WARN' and 'not modeled' in row.provided
+    assert row.severity == 'ERROR' and 'none drawn' in row.provided
     assert '36' in row.required
+    assert '55.5' in row.check
 
 
 def test_high_deck_with_4in_balusters_is_ok():
@@ -632,15 +635,16 @@ def test_footing_uses_snow_when_above_live():
 
 # ── Wren int-r1 M: guards for raised decks and porches (R312.1.1) ───────────
 
-def test_labelled_deck_room_with_posts_needs_guard_warn():
-    # Test-house shape: rooms only, 4 posts at the corners, ~55" deck.
+def test_labelled_deck_room_with_posts_needs_guard_error():
+    # Test-house shape: rooms only, 4 posts at the corners, 55.5" deck.
     items = _deck_posts() + [_room(-168, 336, 144, 192, 'Rear Deck')]
     report = _run(items, post_height_ft=3.0, surface_mode='walls')
     rows = _rows(report, 'Guard R312.1.1')
     assert len(rows) == 1
     row = rows[0]
-    assert row.location == 'Rear Deck' and row.severity == 'WARN'
-    assert '36' in row.required and 'not modeled' in row.provided
+    assert row.location == 'Rear Deck' and row.severity == 'ERROR'
+    assert '36' in row.required and 'none drawn' in row.provided
+    assert '55.5' in row.check
 
 
 def test_deck_room_and_its_joist_fill_are_one_deck():
@@ -688,6 +692,12 @@ def test_stick_rafter_uses_drawn_roof_runs():
     assert all('R802.4.1' in i.check for i in size)
     assert not [i for i in size if i.required == '2x12+']
     assert not [i for i in size if i.severity == 'ERROR']
+    # Provided is the takeoff size, not an outline-derived 2x12+.
+    assert all('takeoff' in i.provided and '2x12+' not in i.provided for i in size)
+    assert all(i.severity == 'OK' for i in size)
+    assert size[0].required == '2x8' and size[1].required == '2x6'
+    # The shorter run is smaller than the takeoff member: OK with a note.
+    assert 'larger than required 2x6' in size[1].provided
 
 
 def test_rafter_run_follows_ridge_axis_and_offset():
@@ -850,3 +860,47 @@ def test_kyle2_bolts_agree_with_takeoff_66_ok():
     assert row.required.startswith('≥ 66 ')
     assert 'takeoff 66' in row.provided
     assert '350 lf' in row.check
+
+
+def test_rafter_size_from_takeoff_lines_ignores_collar_and_ridge():
+    from estimator import MaterialReport
+    take = MaterialReport()
+    take.add('Roof Framing', "2x12 rafter x 20'", 12, 'pcs')
+    take.add('Roof Framing', "2x12 ridge board x 16'", 2, 'pcs')
+    take.add('Roof Framing', "2x4 collar tie x 10'", 4, 'pcs')
+    assert irc.rafter_size_from_takeoff_lines(take.lines) == '2x12'
+    assert irc.rafter_size_from_takeoff_lines([]) is None
+
+
+def test_rafter_undersized_takeoff_is_error(monkeypatch):
+    monkeypatch.setattr(irc, 'takeoff_rafter_size', lambda items, settings: '2x6')
+    items = [_room(0, 0, 52 * 12, 52 * 12, 'House')]   # 26 ft run, needs 2x12+
+    report = _run(items, include_roof=True, roof_framing='stick', rafter_spacing=24)
+    size = [i for i in report.issues if i.element == 'Rafter'
+            and i.check.startswith('Rafter size')]
+    assert size and size[0].severity == 'ERROR'
+    assert '2x6 (takeoff)' in size[0].provided
+
+
+def test_rafter_missing_takeoff_warns_unless_past_table(monkeypatch):
+    monkeypatch.setattr(irc, 'takeoff_rafter_size', lambda items, settings: None)
+    short = [_room(0, 0, 20 * 12, 24 * 12, 'House'),
+             _roof(0, 0, 20 * 12, 24 * 12)]
+    report = _run(short, include_roof=True, roof_framing='stick', rafter_spacing=24)
+    size = [i for i in report.issues if i.element == 'Rafter'
+            and i.check.startswith('Rafter size')]
+    assert size and size[0].provided == 'not in takeoff'
+    assert size[0].severity == 'WARN'
+
+
+def test_rafter_oversize_takeoff_is_ok_with_note(monkeypatch):
+    # CodeReport has no INFO severity; an over-order is OK with a note.
+    monkeypatch.setattr(irc, 'takeoff_rafter_size', lambda items, settings: '2x12')
+    items = [_room(0, 0, 20 * 12, 24 * 12, 'Main'), _roof(0, 0, 20 * 12, 24 * 12)]
+    report = _run(items, include_roof=True, roof_framing='stick', rafter_spacing=24)
+    size = [i for i in report.issues if i.element == 'Rafter'
+            and i.check.startswith('Rafter size')]
+    assert size and size[0].severity == 'OK'
+    assert size[0].provided.startswith('2x12')
+    assert 'larger than required' in size[0].provided
+    assert 'takeoff' in size[0].provided
