@@ -30,20 +30,10 @@ Item {
             id: env
             backgroundMode: root.flat ? SceneEnvironment.Color : SceneEnvironment.SkyBox
             clearColor: "#f7f5f0"
-            lightProbe: Texture {
-                textureData: ProceduralSkyTextureData {
-                    id: sky
-                    sunLatitude: 35
-                    sunLongitude: 40
-                    skyTopColor: "#4f7fae"
-                    skyHorizonColor: "#c9d9e6"
-                    groundBottomColor: "#8e977f"
-                    groundHorizonColor: "#c3cab9"
-                    sunColor: "#fff3df"
-                    textureQuality: ProceduralSkyTextureData.SkyTextureQualityHigh
-                }
-            }
+            // Sky gradient generated (and cached) in viewer3d_quick.sky_rgba.
+            lightProbe: Texture { id: skyTex; textureData: bridge.skyTexture() }
             probeExposure: 0.9
+
             antialiasingMode: SceneEnvironment.MSAA
             antialiasingQuality: SceneEnvironment.High
             specularAAEnabled: true
@@ -83,6 +73,33 @@ Item {
         }
 
         Node { id: sceneRoot }
+
+        // One large ground plane under the building (replaces the lot square).
+        Texture { id: gAlb; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
+                  generateMipmaps: true; mipFilter: Texture.Linear }
+        Texture { id: gNrm; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
+                  generateMipmaps: true; mipFilter: Texture.Linear }
+        Texture { id: gFade; textureData: bridge.texture("groundfade", "alpha") }
+        Model {
+            id: groundModel
+            objectName: "ground"
+            property int uid: -1
+            property string part: "ground"
+            property string matKey: "ground"
+            visible: false
+            source: "#Rectangle"
+            eulerRotation.x: -90
+            castsShadows: false
+            receivesShadows: true
+            pickable: true
+            materials: PrincipledMaterial {
+                id: gMat; baseColor: "#5a6b44"; roughness: 0.95; specularAmount: 0.2
+                // Radial fade at the edge; the sky's horizon haze shows through.
+                opacityMap: gFade
+                opacityChannel: Material.A
+                alphaMode: PrincipledMaterial.Blend
+            }
+        }
     }
 
     Rectangle {
@@ -212,6 +229,22 @@ Item {
             root.mats = ({})
             root.hiMats = ({})
             root.rebuild()
+            var g = bridge.groundInfo()
+            groundModel.visible = g.visible
+            if (g.visible) {
+                groundModel.position = Qt.vector3d(g.cx, g.y, g.cz)
+                groundModel.scale = Qt.vector3d(g.size / 100, g.size / 100, 1)
+                var s = bridge.materialSpec(g.key)
+                var rep = g.size / g.tile
+                gMat.baseColor = s.base
+                gMat.roughness = s.roughness
+                gMat.specularAmount = s.specular
+                gAlb.scaleU = rep; gAlb.scaleV = rep; gNrm.scaleU = rep; gNrm.scaleV = rep
+                if (s.albedo !== "") { gAlb.textureData = bridge.texture(s.albedo, "albedo"); gMat.baseColorMap = gAlb }
+                else gMat.baseColorMap = null
+                if (s.normal !== "") { gNrm.textureData = bridge.texture(s.normal, "normal"); gMat.normalMap = gNrm; gMat.normalStrength = s.normalStrength }
+                else gMat.normalMap = null
+            }
             for (var a in oldM) oldM[a].destroy()
             for (var b in oldH) oldH[b].destroy()
         }
@@ -234,12 +267,6 @@ Item {
             root.flat = l.flat
             root.hud = l.hud
             env.aoEnabled = l.ao
-            sky.skyTopColor = l.skyTop
-            sky.skyHorizonColor = l.skyHorizon
-            sky.groundHorizonColor = l.groundHorizon
-            sky.groundBottomColor = l.groundBottom
-            sky.sunLatitude = Math.max(-5, l.sunElev)
-            sky.sunLongitude = l.sunAzim
             env.probeExposure = l.probe
             sun.brightness = l.sunBright
             var r = Math.max(200, l.radius)

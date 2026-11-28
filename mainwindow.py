@@ -5520,6 +5520,25 @@ class MainWindow(QMainWindow):
             dlg.close()
             self._act_show_3d()
 
+    def _retire_3d_dialog(self):
+        """Close and delete the previous 3D window before a new one opens.
+
+        A closed dialog stayed parented to the main window, so every reopen
+        kept another Quick 3D scene (GPU buffers, textures) alive.
+        """
+        old = getattr(self, '_viewer3d_dialog', None)
+        if old is None:
+            return
+        self._viewer3d_dialog = None
+        try:
+            old.close()
+            rel = getattr(getattr(old, '_view', None), 'release', None)
+            if rel is not None:
+                rel()
+            old.deleteLater()
+        except RuntimeError:
+            pass
+
     def _on_3d_pick(self, res):
         """Quick 3D click: log and show which drawing item is under the cursor."""
         uid = int(res.get('uid', -1)) if res else -1
@@ -5553,6 +5572,7 @@ class MainWindow(QMainWindow):
                 'Draw a room, a wall, or a roof first,\n'
                 'then open the 3D view.')
             return
+        self._retire_3d_dialog()
         set_roof = any(
             d.get('type') == 'roof' and (
                 d.get('ridge') == 'x'
