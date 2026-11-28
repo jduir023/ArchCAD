@@ -1197,26 +1197,50 @@ def test_capacity_unknown_on_a_2x6_bottom_chord():
     assert '2x6' in rows[0].provided
 
 
-def test_capacity_out_of_table_is_warn_engineered():
-    # 150 mph is past the table (110-140 mph).
+def test_capacity_out_of_table_is_error_engineered():
+    # 150 mph is past the table (110-140 mph): ERROR, engineered connection.
     ky = dict(_WIND_115_B, wind_speed_mph=150)
     rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
-    assert rows[0].severity == 'WARN'
-    assert rows[0].required.startswith('engineered (') and '150 mph' in rows[0].required
+    assert rows[0].severity == 'ERROR'
+    assert rows[0].required.startswith(
+        'outside R802.11 table, engineered connection required (')
+    assert '150 mph' in rows[0].required
+    assert 'R802.11' in rows[0].check
+    # 150 mph Exposure C, the example from Wren's walk.
+    ky = dict(_WIND_115_B, wind_speed_mph=150, wind_exposure='C')
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'ERROR'
+    assert 'outside R802.11 table, engineered connection required' in rows[0].required
+    # Stick-framed (R802.11.2) is the same.
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky)
+    assert rows[0].severity == 'ERROR' and 'engineered' in rows[0].required
     # 19.2 in o.c. is not a tabulated spacing; the table has 12, 16 and 24.
     rows = _cap(_HOUSE, _cap_takeoff(count=26), ky=_WIND_115_B, roof_framing='truss',
                 truss_spacing_in=19.2)
-    assert rows[0].severity == 'WARN' and 'engineered' in rows[0].required
+    assert rows[0].severity == 'ERROR' and 'engineered' in rows[0].required
     assert '19.2" o.c.' in rows[0].required
     # Overhang past 24 in (footnote c).
     rows = _cap(_HOUSE, _cap_takeoff(), ky=_WIND_115_B, roof_framing='truss',
                 truss_spacing_in=24, rafter_overhang_ft=3.0)
-    assert rows[0].severity == 'WARN' and 'overhang' in rows[0].required
+    assert rows[0].severity == 'ERROR' and 'overhang' in rows[0].required
     # Span under 12 ft.
     small = [_room(0, 0, 10 * 12, 20 * 12, 'Shed')]
     rows = _cap(small, _roof_takeoff(('10\' Fink roof truss', 11, 'each', ''),
                                     _H25A, _NAILS),
                 ky=_WIND_115_B, roof_framing='truss', truss_spacing_in=24)
+    assert rows[0].severity == 'ERROR' and 'engineered' in rows[0].required
+
+
+def test_capacity_out_of_table_with_assumed_wind_stays_warn():
+    # Overhang past footnote c with the wind not in the project: WARN, as before.
+    rows = _cap(_HOUSE, _cap_takeoff(), roof_framing='truss', truss_spacing_in=24,
+                rafter_overhang_ft=3.0)
+    assert rows[0].severity == 'WARN'
+    assert 'outside R802.11 table, engineered connection required' in rows[0].required
+    assert 'assumed' in rows[0].check
+    # Only the exposure is assumed: still WARN.
+    ky = dict(KY_DEFAULTS, wind_speed_mph=150)
+    rows = _cap(_HOUSE, _cap_takeoff(), ky=ky, roof_framing='truss', truss_spacing_in=24)
     assert rows[0].severity == 'WARN' and 'engineered' in rows[0].required
 
 
