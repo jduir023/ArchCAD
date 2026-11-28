@@ -288,9 +288,9 @@ PINNED_DIGESTS = {
     'wren_fixture': 'dbd3e25ef68044f3acb2a65af1b4f3aa6e824001689c782eb57de786d4596619',  # 230 lines, qb-r15
     'wren_entered': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
     'wren_entered_story': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
-    'kyle2_concrete_wall': '2a5538f90d443274595f40eae820018a114b4048204a5732d6b0a42f07cec76f',  # 104 lines, qb-r13-gc
-    'kyle2_footer_block': '7b1e03732127fd337445139e72e175fc6fff68c8dc28339c644ea69b86170fa9',  # 101 lines, qb-r13-gc
-    'kyle2_slab': '8bdbe1f23c0aff4b82b7c9f4440dd630c7ab8428ade90a3fd2e32a306ea626d1',  # 73 lines, qb-r13-gc
+    'kyle2_concrete_wall': 'c921fa94b197b2e458912068dc559c4f4c0d7d73c015f324ca36e6b5c6a17bcb',  # 104 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108
+    'kyle2_footer_block': 'e7fb7417a493701dafcca289e7ff9b43725b37b70a23ff34f90215acf6d524eb',  # 101 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108
+    'kyle2_slab': '292dbf0732dafa5ac32902175f4de0e69e67cc8bc1b42450ca13c1f5bd3b9965',  # 73 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A

@@ -66,7 +66,7 @@ def test_c_first_interior_pick_offers_32_inches():
     win = MainWindow()
     try:
         cv = win._canvas
-        assert cv._door_width == 36 and cv._door_style == 'interior'
+        assert cv._door_width == 32 and cv._door_style == 'interior'
         win._cmb_door_style.activated.emit(win._cmb_door_style.findData('interior'))
         assert (cv._door_width, cv._door_height) == (32, 80.0)
         # A width picked afterwards is kept.
@@ -190,17 +190,25 @@ def test_f_material_list_notice_only_when_finishes_or_styles_are_used():
         assert 'not yet in the material list' not in win._est_owner_list_text(apply_filter=False)
         before = win._est_owner_list_text(apply_filter=False)
         wall = [i for i in win._canvas.scene().items() if isinstance(i, WallItem)][0]
+        phrase = 'Some wall finishes / door styles are not yet in the material list'
+        # Metal cladding with a color is read by the estimator now: no notice.
         wall.set_finish(WallFinish(cladding='metal', color=RED))
         win._est_refresh_warnings()
-        phrase = 'Some wall finishes / door styles are not yet in the material list'
+        assert phrase not in win._est_warnings_text()
+        # Stone cladding is not priced: the notice shows, in every place.
+        wall.set_finish(WallFinish(cladding='stone'))
+        win._est_refresh_warnings()
         assert phrase in win._est_warnings_text()
         assert phrase in win._est_owner_list_text(apply_filter=False)
         assert not win._est_warnings.isHidden() and phrase in win._est_warnings.text()
         wall.set_finish(WallFinish())
+        win._est_refresh_warnings()
+        assert phrase not in win._est_warnings_text()
+        # A door style is read now: no notice.
         door = [i for i in win._canvas.scene().items() if isinstance(i, DoorItem)][0]
         door.set_style('overhead')
-        assert phrase in win._est_warnings_text()
-        door.set_style('interior', 'right', 'out')    # hand/direction alone: no notice
+        assert phrase not in win._est_warnings_text()
+        door.set_style('interior', 'right', 'out')
         assert phrase not in win._est_warnings_text()
         assert win._est_owner_list_text(apply_filter=False) == before
     finally:

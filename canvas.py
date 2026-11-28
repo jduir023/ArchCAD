@@ -358,6 +358,41 @@ def _foundation_from_project(data) -> str | None:
     return None
 
 
+class _NoticeUndoStack(QUndoStack):
+    """QUndoStack that knows when a push or a macro is still running.
+
+    A status-bar notice raised while a command is being pushed is tagged with
+    the index the stack is about to reach, so the index change that finishes
+    the push does not wipe it; a later undo or redo still does.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._push_depth = 0
+        self._macro_depth = 0
+
+    def push(self, cmd):
+        self._push_depth += 1
+        try:
+            super().push(cmd)
+        finally:
+            self._push_depth -= 1
+
+    def beginMacro(self, text):
+        self._macro_depth += 1
+        super().beginMacro(text)
+
+    def endMacro(self):
+        try:
+            super().endMacro()
+        finally:
+            self._macro_depth -= 1
+
+    def settling(self) -> bool:
+        """True while a push or a macro has not yet moved the index."""
+        return self._push_depth > 0 or self._macro_depth > 0
+
+
 class CADCanvas(QGraphicsView):
     status_notice = pyqtSignal(str)   # short message for the status bar
 
@@ -382,7 +417,7 @@ class CADCanvas(QGraphicsView):
         self._preview      = None    # live preview item while drawing
         self.project_path  = None    # currently open file
         # ── tool parameters (set by mainwindow) ───────────────────────────────
-        self._door_width      = 36    # inches
+        self._door_width      = 32    # inches (Interior default)
         self._door_height     = 80    # inches (style presets may change it)
         self._door_style      = 'interior'   # port item 6
         self._show_room_dims  = False   # port item 2: detected-room overlay (off)
@@ -410,7 +445,7 @@ class CADCanvas(QGraphicsView):
         self._elev_plate_in   = 0.0       # 0 follows the walls
         self._elev_peak_in    = 0.0       # 0 follows the pitch
         self._roof_ridge      = 'y'       # 'y' spans the width, 'x' spans the depth
-        self._undo_stack      = QUndoStack(self)
+        self._undo_stack      = _NoticeUndoStack(self)
         self._move_origins: dict = {}
         # ── layers ───────────────────────────────────────────────────────────
         self._layers: list[dict] = [{'name': 'Layer 0', 'visible': True, 'locked': False}]
@@ -724,13 +759,35 @@ class CADCanvas(QGraphicsView):
         rooms = [r for r in self.detected_rooms()
                  if r.area_sqft >= self.MIN_LABEL_ROOM_SQFT and len(r.points) >= 3]
         taken = []
+        from items import RoomItem, DimensionItem
         for it in self.scene().items():
-            if isinstance(it, WallItem) and it.isVisible():
+            if not getattr(it, 'isVisible', lambda: True)():
+                continue
+            if isinstance(it, WallItem):
                 x1, y1, x2, y2 = it.scene_line()
                 ln = math.hypot(x2 - x1, y2 - y1)
                 if ln > 1:
                     taken.append(self._tag_rect(_ft(ln / 12), (x1 + x2) / 2,
                                                 (y1 + y2) / 2 - 6))
+            elif isinstance(it, RoomItem):
+                r = it.rect()
+                p = it.pos()
+                cx = p.x() + r.x() + r.width() / 2
+                cy = p.y() + r.y() + r.height() / 2
+                if it.label:
+                    taken.append(self._tag_rect(it.label, cx, cy))
+                taken.append(self._tag_rect(
+                    f'{_ft(r.width() / 12)} × {_ft(r.height() / 12)}',
+                    p.x() + r.x() + r.width() / 2,
+                    p.y() + r.y() + r.height() - 4))
+            elif isinstance(it, DimensionItem):
+                L = math.hypot(it.dx, it.dy)
+                if L > 0.1:
+                    ux, uy = -it.dy / L, it.dx / L
+                    mid = it.mapToScene(QPointF(
+                        it.dx / 2 + ux * it.offset,
+                        it.dy / 2 + uy * it.offset))
+                    taken.append(self._tag_rect(_ft(L / 12), mid.x(), mid.y() - 4))
         plan = []
 
         def put(text, cx, cy, tries=((0, 0),)):
@@ -745,7 +802,8 @@ class CADCanvas(QGraphicsView):
         for r in sorted(rooms, key=lambda r: -r.area_sqft):
             cx, cy = self._room_label_point(r.points)
             put(f'{r.area_sqft:,.0f} sq ft', cx, cy,
-                ((0, 0), (0, 14), (0, -14), (0, 28), (0, -28)))
+                ((0, 0), (0, 14), (0, -14), (0, 28), (0, -28),
+                 (20, 0), (-20, 0), (0, 42), (0, -42)))
         for r in rooms:
             cx, cy = self._room_label_point(r.points)
             for s in r.sides:
@@ -1426,7 +1484,12 @@ class CADCanvas(QGraphicsView):
                     'now float free. Undo puts the wall and openings back.')
 
     def _rotate_selection(self, delta: float):
-        """Rotate selected Door/Fixture/Window items by delta degrees (undoable)."""
+        """Rotate selected Door/Fixture/Window items by delta degrees (undoable).
+
+        The commands are worked out first; the macro is opened only when at
+        least one is pushed, so a refused rotate leaves no undo entry. Notices
+        are shown after the stack settles.
+        """
         import math as _math
         from items    import DoorItem, WindowItem, CasedOpeningItem
         from fixtures import FixtureItem
@@ -1434,8 +1497,44 @@ class CADCanvas(QGraphicsView):
                if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem))]
         if not sel:
             return
-        self._undo_stack.beginMacro(f'Rotate {len(sel)} item(s) {delta:+.0f}\u00b0')
+        cmds = []          # (label, apply, revert)
+        notes = []         # shown once each, after the stack settles
         for item in sel:
+            # A hosted door stays on the wall: R flips the swing hand,
+            # Shift+R flips which side of the wall it opens to.
+            if isinstance(item, DoorItem) and item.wall_id:
+                old = item.style_state()
+                style, swing, direction = old
+                if item.style_obj().has_swing:
+                    if delta < 0:
+                        direction = 'out' if direction == 'in' else 'in'
+                        label = 'Flip door side'
+                    else:
+                        swing = 'right' if swing == 'left' else 'left'
+                        label = 'Flip door swing'
+                elif style == 'overhead':
+                    # An overhead door rolls up: no swing hand to flip.
+                    if delta < 0:
+                        direction = 'out' if direction == 'in' else 'in'
+                        label = 'Flip door side'
+                    else:
+                        notes.append('Overhead doors have no swing. '
+                                     'Use Shift+R to flip in/out.')
+                        continue
+                else:
+                    notes.append(
+                        'Open passages have no swing. Detach the opening to rotate it.')
+                    continue
+                new = (style, swing, direction)
+                def _a(it=item, st=new):
+                    it.restore_style_state(st)
+                def _r(it=item, st=old):
+                    it.restore_style_state(st)
+                cmds.append((label, _a, _r))
+                continue
+            if isinstance(item, WindowItem) and item.wall_id:
+                notes.append('This window stays on its wall. Detach it first to rotate it.')
+                continue
             if isinstance(item, (DoorItem, FixtureItem, CasedOpeningItem)):
                 old = item.rotation()
                 new = (old + delta) % 360.0
@@ -1446,9 +1545,8 @@ class CADCanvas(QGraphicsView):
                         it.restore_host_state(hs)
                     else:
                         it.setRotation(a)
-                _a()
-                self._undo_stack.push(_PropCmd('Rotate', _a, _r))
-            else:  # WindowItem
+                cmds.append(('Rotate', _a, _r))
+            else:  # free WindowItem
                 old_dx, old_dy = item.dx, item.dy
                 L = _math.hypot(old_dx, old_dy)
                 if L < 0.1:
@@ -1464,9 +1562,18 @@ class CADCanvas(QGraphicsView):
                         it.apply_host_pose()
                 def _r(it=item, hs=host):
                     it.restore_host_state(hs)
-                _a()
-                self._undo_stack.push(_PropCmd('Rotate', _a, _r))
-        self._undo_stack.endMacro()
+                cmds.append(('Rotate', _a, _r))
+        if cmds:
+            self._undo_stack.beginMacro(f'Rotate {len(cmds)} item(s) {delta:+.0f}\u00b0')
+            try:
+                for label, _a, _r in cmds:
+                    _a()
+                    self._undo_stack.push(_PropCmd(label, _a, _r))
+            finally:
+                self._undo_stack.endMacro()
+        for text in dict.fromkeys(notes):
+            self.status_notice.emit(text)
+
     # ── Clipboard helpers ──────────────────────────────────────────────────────────
 
     @staticmethod
