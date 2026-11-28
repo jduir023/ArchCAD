@@ -56,7 +56,7 @@ def build_scene(c):
 
 def configure_estimator(app_win):
     e = app_win
-    e._est_bldg_type.setCurrentText('Garage — Detached')   # slab + roof/roofing/siding ON
+    e._est_bldg_type.setCurrentText('Garage - Detached')   # slab + roof/roofing/siding ON
     e._est_stud_sz.setCurrentText('2x4')                   # 2x4 construction
     e._est_pitch.setCurrentText('4/12')                    # 4/12 pitch
     e._est_roof_system.setCurrentText('Trusses')           # engineered trusses

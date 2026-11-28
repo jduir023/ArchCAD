@@ -18,7 +18,7 @@ def test_int_r3_job_header_uses_real_footprint():
     qapp.processEvents()
     assert w._canvas.open_project(str(WREN))
     qapp.processEvents()
-    w._est_bldg_type.setCurrentText("House — Two Story")
+    w._est_bldg_type.setCurrentText("House - Two Story")
     qapp.processEvents()
     w._est_refresh_job_blurb()
     qapp.processEvents()
