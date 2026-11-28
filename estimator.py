@@ -3017,6 +3017,7 @@ class MaterialEstimator:
                      if enclosed and not drawn_only else None)
             self._calc_siding(report, foot_rooms, walls_m, doors_m, windows_m,
                               settings, shell=shell)
+            self._calc_wall_finish(report, walls_m, settings)
         if want_roofing:
             self._calc_roofing(report, foot_rooms, settings,
                                roofs=[d for d in scene_items if d.get('type') == 'roof'])
@@ -3214,7 +3215,7 @@ class MaterialEstimator:
                     round(area * 4 / 12.0 / 27, 1), 'cu yd', f'{area:.0f} sqft')
                 add('Garage slab 6x6 W1.4 wire mesh (100 sqft roll)',
                     math.ceil(area / 100), 'rolls', f'{area:.0f} sqft')
-            if dwin:
+            if dwin and not self._garage_has_drawn_overhead(g, doors):
                 wide = max(gw, gl) >= 20
                 size = '16x7' if wide else '9x7'
                 report.add(A, f'Allowance — {size} overhead door with track', 1, 'each',
@@ -3286,7 +3287,9 @@ class MaterialEstimator:
 
         # Exterior locksets: doors on an outside wall (or the garage wall).
         if dwin and doors:
-            n_ext = sum(self._exterior_door_flags(doors, walls, bool(garages)))
+            n_ext = sum(f for f, d in zip(
+                self._exterior_door_flags(doors, walls, bool(garages)), doors)
+                if self._door_hardware(d))
             add('Exterior entry lockset + deadbolt', n_ext, 'each',
                 f'{n_ext} exterior doors (IRC R311.2 egress door included)')
             for ln in report.lines:
@@ -3295,6 +3298,23 @@ class MaterialEstimator:
                     ln.notes = 'Interior doors (passage / privacy)'
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _garage_has_drawn_overhead(self, room: dict, doors) -> bool:
+        """True when a drawn overhead door (door_style) sits on this garage
+        room's outline: the drawn unit replaces the garage-door allowance."""
+        if not any(self._door_style(d) == 'overhead' for d in doors or []):
+            return False
+        x0, y0, x1, y1 = self._box(room)
+        for d in doors:
+            if self._door_style(d) != 'overhead':
+                continue
+            px, py = float(d.get('x', 0) or 0), float(d.get('y', 0) or 0)
+            if not (x0 - 18 <= px <= x1 + 18 and y0 - 18 <= py <= y1 + 18):
+                continue
+            edge = min(abs(px - x0), abs(px - x1), abs(py - y0), abs(py - y1))
+            if edge <= 18.0:
+                return True
+        return False
 
     def _partition_lf_in_rooms(self, rooms: list[dict], walls) -> float:
         """Length (ft) of partitions standing inside these rooms, each wall
@@ -3922,6 +3942,15 @@ class MaterialEstimator:
         for rooms in model['upper_rooms'].values():
             boxes.extend(self._box(r) for r in rooms)
         out = list(derived)
+        # A drawn wall that is the room's own wall keeps its port1 finish
+        # keys on the rebuilt wall (qb-port1). None on an old drawing.
+        for w in drawn:
+            if any(k in w for k in self._FINISH_KEYS):
+                for i, d in enumerate(out):
+                    if (not any(k in d for k in self._FINISH_KEYS)
+                            and self._seg_covers(d, w)):
+                        out[i] = dict(d, **{k: w[k] for k in self._FINISH_KEYS
+                                            if k in w})
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
                 continue
@@ -5529,7 +5558,67 @@ class MaterialEstimator:
     # 'exterior_8' keeps its drawn 8" (r7 snap test: the face of a 2x8 wall).
     _EXT_WALL_TYPES = ('exterior', 'exterior_6')
 
+    # ── Premier Plan Studio finish keys (qb-port1) ────────────────────────────
+    # Walls: cladding, color, thickness_in, wainscot*, stone_style. Doors:
+    # door_style. Every read below is gated on the key being on the item, so
+    # a drawing saved before port1 takes off exactly as it always did.
+    _FINISH_KEYS = ('cladding', 'color', 'thickness_in', 'wainscot',
+                    'wainscot_height_in', 'wainscot_color', 'stone_style')
+    # Provisional, pending owner: no code table or owner rule covers these.
+    _STUD_FROM_THICK_IN = 5.5     # actual thickness at or past this: 2x6
+    _CLAD_PANEL_COVER_FT = 3.0    # panel coverage, as the pole barn wall metal
+    _CLAD_PANEL_EXTRA_FT = 1.0    # panel runs 1 ft past the wall height
+    _CLAD_WASTE_PCT = 10.0        # the owner's roof-metal rule
+    _STONE_WASTE_PCT = 10.0       # sqft, rounded up to a whole sqft
+
+    @staticmethod
+    def _wall_height_in(w: dict, settings=None) -> float:
+        try:
+            h = float(w.get('height_in') or 0)
+        except (TypeError, ValueError):
+            h = 0.0
+        if h > 0:
+            return h
+        return float(getattr(settings, 'ceiling_ht_ft', 8) or 8) * 12.0
+
+    def _wall_finish(self, w: dict, settings=None):
+        """The validated WallFinish of a wall, or None when the wall has none
+        of the port1 keys (old drawings)."""
+        if not any(k in w for k in self._FINISH_KEYS):
+            return None
+        from wall_finish import finish_from_wall_dict
+        raw = {k: w[k] for k in self._FINISH_KEYS if k in w}
+        h_in = self._wall_height_in(w, settings)
+        raw['height_in'] = h_in
+        return finish_from_wall_dict(raw, h_in)
+
+    def _wall_stud_override(self, w: dict, settings=None):
+        """'2x4' or '2x6' from a wall's own thickness_in, else None. The
+        Walls setting stays the size of every wall with no thickness."""
+        fin = self._wall_finish(w, settings)
+        if fin is None or fin.thickness_in is None:
+            return None
+        return '2x6' if fin.thickness_in >= self._STUD_FROM_THICK_IN else '2x4'
+
+    @staticmethod
+    def _door_style(d: dict) -> str:
+        """The door's port1 style, or '' when the item carries none."""
+        s = d.get('door_style')
+        if not s:
+            return ''
+        from door_styles import validate_door_style
+        return validate_door_style(d).style
+
+    def _door_hardware(self, d: dict) -> bool:
+        """An overhead door and an open passage take no lever set, lockset,
+        hinges or threshold."""
+        return self._door_style(d) not in ('overhead', 'open')
+
     def _wall_thick_in(self, w: dict, stud_depth: float = 3.5) -> float:
+        if 'thickness_in' in w:
+            fin = self._wall_finish(w)
+            if fin is not None and fin.thickness_in:
+                return float(fin.thickness_in)
         wt = str(w.get('wall_type') or '')
         if wt in self._EXT_WALL_TYPES:
             return stud_depth + 1.0
@@ -5577,7 +5666,7 @@ class MaterialEstimator:
         reported, as is a wall running past the wall it meets."""
         out = {'field': 0, 'ext_corners': 0, 'int_corners': 0, 'tees': 0,
                'crossings': 0, 'ends': 0, 'splices': 0, 'copies': 1,
-               'warnings': [], 'unique': []}
+               'warnings': [], 'unique': [], 'detail': []}
         groups: dict = {}
         order: list = []
         times: dict = {}
@@ -5691,10 +5780,13 @@ class MaterialEstimator:
             k = len(arms)
             if k == 0:
                 continue
+            hit = [unique[a[0]] for a in arms]
             if k == 1 and allowance:
                 out['tees'] += 1
+                out['detail'].append(('tee', 1, hit))
             elif k == 1:
                 out['ends'] += 1
+                out['detail'].append(('end', 1, hit))
                 i = arms[0][0]
                 gap = min((self._dist_point_seg(c['x'], c['y'], segs[j][0], segs[j][1])
                            for j in range(n) if j != i), default=1e9)
@@ -5707,16 +5799,20 @@ class MaterialEstimator:
                 u, v = arm_dir(arms[0]), arm_dir(arms[1])
                 if u[0] * v[0] + u[1] * v[1] < -0.95:
                     out['splices'] += 1
+                    out['detail'].append(('splice', 1, hit))
                 else:
                     on_hull = any(math.hypot(c['x'] - hx, c['y'] - hy) <= 6.0
                                   for hx, hy in hull)
                     both = is_ext[arms[0][0]] and is_ext[arms[1][0]]
                     if both or on_hull:
                         out['ext_corners'] += 1
+                        out['detail'].append(('ext', 1, hit))
                     else:
                         out['int_corners'] += 1
+                        out['detail'].append(('int', 1, hit))
             else:
                 out['tees'] += k - 2
+                out['detail'].append(('tee', k - 2, hit))
                 if k >= 4:
                     out['crossings'] += 1
         for i, arm in overruns:
@@ -6193,10 +6289,21 @@ class MaterialEstimator:
                     windows: list[dict],
                     settings: EstimatorSettings,
                     band_sqft: float = 0.0,
-                    cased: list[dict] | tuple = ()):
+                    cased: list[dict] | tuple = (),
+                    _ctx: dict | None = None):
 
-        if not walls:
+        if not walls and _ctx is None:
             return
+        # A wall with its own thickness_in is framed at that size (qb-port1);
+        # the rest keep the Walls setting. No wall carries the key on an old
+        # drawing, so that path never leaves this function.
+        if _ctx is None and not str(settings.surface_mode).startswith('rails'):
+            over = {id(w): self._wall_stud_override(w, settings) for w in walls}
+            if any(v and v != settings.stud_size for v in over.values()):
+                return self._calc_walls_by_size(
+                    report, sched, walls, doors, windows, settings,
+                    band_sqft, cased, over)
+        walls_all = _ctx['all'] if _ctx is not None else walls
 
         waste  = settings.waste_pct
         mode   = settings.surface_mode
@@ -6233,13 +6340,16 @@ class MaterialEstimator:
         # covers, then kings and jacks are added back.
         # Each floor is its own plan: corners and wall-Ts are found per floor.
         by_story: dict = {}
-        for w in walls:
+        for w in walls_all:
             by_story.setdefault((self._story_of(w), bool(w.get('_allow'))),
                                 []).append(w)
         field = corner_studs = int_corner_studs = tee_studs = end_studs = 0
-        depth = self._STUD_DEPTH_IN.get(str(sz), 3.5)
+        depth = (_ctx['depth'] if _ctx is not None
+                 else self._STUD_DEPTH_IN.get(str(sz), 3.5))
         for _story in sorted(by_story):
             j = self._wall_junctions(by_story[_story], ss, depth)
+            if _ctx is not None:
+                j = self._junctions_for_size(j, _ctx['sizes'], sz, ss)
             c = j['copies']
             field += j['field'] * c
             corner_studs += j['ext_corners'] * self._STUDS_CORNER * c
@@ -6253,16 +6363,17 @@ class MaterialEstimator:
         # Openings in a non-bearing partition: one king and one jack each
         # side to hang the door, a flat 2x head, no R602.7 header
         # (CQ r7, GC audit item 12).
-        top_floor = max([self._story_of(w) for w in walls]
+        top_floor = max([self._story_of(w) for w in walls_all]
                         + [int(getattr(settings, 'num_stories', 1) or 1)])
         nonbearing = set()
         for o in list(doors) + list(cased):
-            if not self._wall_is_bearing(self._opening_host(o, walls),
+            if not self._wall_is_bearing(self._opening_host(o, walls_all),
                                          top_floor, settings):
                 nonbearing.add(id(o))
-        ext_ids = {id(w) for w in self._exterior_walls(walls)}
-        roles = self._opening_wall_roles(list(doors) + list(windows) + list(cased),
-                                         walls)
+        ext_ids = {id(w) for w in self._exterior_walls(walls_all)}
+        roles = (_ctx['roles'] if _ctx is not None
+                 else self._opening_wall_roles(
+                     list(doors) + list(windows) + list(cased), walls))
         kings = jacks = cripples = 0
         # Kings by the r10 rough-opening row (unit + 1"). Jacks per side are
         # max(the R602.7(1) NJ, that same row) (qb-r12), and the table NJ
@@ -6274,7 +6385,7 @@ class MaterialEstimator:
                 king, jack = 2, 2
             else:
                 nj = self._opening_header(
-                    d, ow, walls, settings, top_floor, ext_ids, sz,
+                    d, ow, walls_all, settings, top_floor, ext_ids, sz,
                     role=roles.get(id(d)))[3]
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
@@ -6284,7 +6395,7 @@ class MaterialEstimator:
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
             nj = self._opening_header(
-                wn, ow, walls, settings, top_floor, ext_ids, sz,
+                wn, ow, walls_all, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(wn)))[3]
             king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
@@ -6299,7 +6410,7 @@ class MaterialEstimator:
                 king, jack = 2, 2
             else:
                 nj = self._opening_header(
-                    co, ow, walls, settings, top_floor, ext_ids, sz,
+                    co, ow, walls_all, settings, top_floor, ext_ids, sz,
                     role=roles.get(id(co)), interior_table=True)[3]
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
             kings += king
@@ -6348,25 +6459,27 @@ class MaterialEstimator:
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             size, plies, note, nj = self._opening_header(
-                d, opening_in, walls, settings, top_floor, ext_ids, sz,
+                d, opening_in, walls_all, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(d)))
-            self._maybe_wide_building_note(report, d, walls, settings)
+            self._maybe_wide_building_note(report, d, walls_all, settings)
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
                        plies, 'pcs',
                        f'{int(opening_in)}" opening → {note}; '
-                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
+                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header'
+                       + ('; overhead door, plies sandwich the jacks'
+                          if self._door_style(d) == 'overhead' else ''))
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
             size, plies, note, nj = self._opening_header(
-                wn, opening_in, walls, settings, top_floor, ext_ids, sz,
+                wn, opening_in, walls_all, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(wn)))
-            self._maybe_wide_building_note(report, wn, walls, settings)
+            self._maybe_wide_building_note(report, wn, walls_all, settings)
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
@@ -6389,9 +6502,9 @@ class MaterialEstimator:
             # Interior bearing cased openings: IRC 2021 Table R602.7(2)
             # (qb-r13). Exterior cased openings stay on R602.7(1).
             size, plies, note, nj = self._opening_header(
-                co, opening_in, walls, settings, top_floor, ext_ids, sz,
+                co, opening_in, walls_all, settings, top_floor, ext_ids, sz,
                 role=roles.get(id(co)), interior_table=True)
-            self._maybe_wide_building_note(report, co, walls, settings)
+            self._maybe_wide_building_note(report, co, walls_all, settings)
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock = sched.round_up(self._ft(hdr_in))
@@ -6407,6 +6520,21 @@ class MaterialEstimator:
                        'Two 1-1/2" plies plus a 1/2" spacer make a 3-1/2" header '
                        'in a 2x4 wall.')
 
+        if _ctx is not None:
+            _ctx['adj'] = _ctx.get('adj', 0) + adj_studs
+            return
+        self._emit_wall_sheathing(report, walls, band_sqft, settings)
+
+        wall_screws = adj_studs * 6
+        report.add(self.CAT_WALL, '3" framing screws / 16d sinkers',
+                   math.ceil(wall_screws / 50) * 50, 'each',
+                   '~6 per stud for plate connections')
+
+    def _emit_wall_sheathing(self, report: MaterialReport, walls: list[dict],
+                             band_sqft: float, settings: EstimatorSettings):
+        waste = settings.waste_pct
+        ht_ft = settings.ceiling_ht_ft
+        total_lf = sum(self._wall_len_ft(w) for w in walls)
         # Structural wall sheathing stays with framing. Walls that know their
         # kind are sheathed on the exterior only; partitions are not.
         if any('_wkind' in w for w in walls):
@@ -6427,9 +6555,58 @@ class MaterialEstimator:
                    max(1, math.ceil(sheathing_sheets * 60 / 100)), 'lbs',
                    '~60 nails per sheet, ~100/lb')
 
-        wall_screws = adj_studs * 6
+    def _junctions_for_size(self, j: dict, sizes: dict, sz: str, ss: float) -> dict:
+        """One floor's junction counts, only the part framed at ``sz``.
+
+        A wall's field studs go to its own size. A corner, wall-T, end or
+        splice goes to the larger stud size of the walls that meet there."""
+        out = dict(j)
+        out.update(field=0, ext_corners=0, int_corners=0, tees=0, ends=0,
+                   splices=0)
+        for w in j['unique']:
+            if sizes.get(id(w), sz) == sz:
+                out['field'] += max(0, math.ceil(self._wall_len_ft(w) * 12.0 / ss) - 1)
+        key = {'ext': 'ext_corners', 'int': 'int_corners', 'tee': 'tees',
+               'end': 'ends', 'splice': 'splices'}
+        for kind, n, arm_walls in j['detail']:
+            owner = max((sizes.get(id(a), '2x4') for a in arm_walls),
+                        key=lambda s: self._STUD_DEPTH_IN.get(s, 3.5))
+            if owner == sz:
+                out[key[kind]] += n
+        return out
+
+    def _calc_walls_by_size(self, report: MaterialReport, sched: LumberSchedule,
+                            walls: list[dict], doors: list[dict],
+                            windows: list[dict], settings: EstimatorSettings,
+                            band_sqft: float, cased, over: dict):
+        """Wall framing when some walls carry their own thickness_in.
+
+        Each stud size is framed as its own group (plates, studs, cripples,
+        sills, headers; an opening goes with the wall it sits on), sheathing
+        and screws are one line each for the whole job (qb-port1)."""
+        base = settings.stud_size
+        sizes = {id(w): (over.get(id(w)) or base) for w in walls}
+        every = list(doors) + list(windows) + list(cased)
+        roles = self._opening_wall_roles(every, walls)
+        osz = {}
+        for o in every:
+            host = None if o.get('_unplaced') else self._opening_host(o, walls)
+            osz[id(o)] = sizes.get(id(host), base) if host is not None else base
+        present = set(sizes.values()) | set(osz.values())
+        order = sorted(present, key=lambda s: (self._STUD_DEPTH_IN.get(s, 3.5), s))
+        ctx = {'all': walls, 'sizes': sizes, 'roles': roles, 'adj': 0,
+               'depth': self._STUD_DEPTH_IN.get(str(base), 3.5)}
+        for size in order:
+            self._calc_walls(
+                report, sched,
+                [w for w in walls if sizes[id(w)] == size],
+                [d for d in doors if osz[id(d)] == size],
+                [d for d in windows if osz[id(d)] == size],
+                replace(settings, stud_size=size), 0.0,
+                [d for d in cased if osz[id(d)] == size], _ctx=ctx)
+        self._emit_wall_sheathing(report, walls, band_sqft, settings)
         report.add(self.CAT_WALL, '3" framing screws / 16d sinkers',
-                   math.ceil(wall_screws / 50) * 50, 'each',
+                   math.ceil(ctx['adj'] * 6 / 50) * 50, 'each',
                    '~6 per stud for plate connections')
 
     # ── Phase 1.8 — Concrete & Footings (all foundation types) ──────────────
@@ -7626,14 +7803,25 @@ class MaterialEstimator:
                             settings: EstimatorSettings):
         for d in doors:
             w_in, h_in = self._opening_wh(d, default_h=80)
-            label = f'{int(w_in)}"×{int(h_in)}" pre-hung door unit'
+            style = self._door_style(d)
+            if style == 'open':
+                continue          # an open passage: framing only, no unit
+            if style == 'overhead':
+                label = f'{int(w_in)}"×{int(h_in)}" overhead garage door unit'
+            elif style in ('glass', 'storefront'):
+                label = (f'{int(w_in)}"×{int(h_in)}" '
+                         + ('storefront glass door unit' if style == 'storefront'
+                            else 'glass door unit'))
+            else:
+                label = f'{int(w_in)}"×{int(h_in)}" pre-hung door unit'
             report.add(self.CAT_DWIN, label, 1, 'each',
                        f'{int(w_in)}" W × {int(h_in)}" H rough opening')
 
-        if doors:
+        hw_doors = [d for d in doors if self._door_hardware(d)]
+        if hw_doors:
             # Door hardware: lever/knob set per door
             report.add(self.CAT_DWIN, 'Door lever/knob set',
-                       len(doors), 'each', '1 per door')
+                       len(hw_doors), 'each', '1 per door')
             # Hinges and stop are part of a pre-hung unit: not listed on
             # top of it (GC item 17).
 
@@ -7696,8 +7884,16 @@ class MaterialEstimator:
                 w_in, h_in = self._opening_wh(wn)
                 wall_area -= self._ft(w_in) * self._ft(h_in)
 
+        # Walls set to metal cladding are panels, not the building siding
+        # (qb-port1): their net area leaves the siding order. The housewrap
+        # still covers every wall.
+        metal_net = self._metal_clad_net_area(walls, doors, windows, settings)
+        if metal_net:
+            wall_area -= metal_net
         wall_area = max(0.0, wall_area)
         if wall_area <= 0:
+            if metal_net:
+                self._siding_housewrap(report, total_lf, ht, waste)
             return
 
         choice = siding_choice(settings)
@@ -7776,6 +7972,10 @@ class MaterialEstimator:
                        math.ceil(adj), 'sqft',
                        f'{wall_area:.0f} sqft + {waste:.0f}% waste')
 
+        self._siding_housewrap(report, total_lf, ht, waste)
+
+    def _siding_housewrap(self, report: MaterialReport, total_lf: float,
+                          ht: float, waste: float):
         # Housewrap: same as gross wall area (no opening deductions needed)
         gross_area = total_lf * ht
         hw_net = gross_area / 900   # 900 sqft roll
@@ -7791,6 +7991,141 @@ class MaterialEstimator:
         hw_tape_rolls = self._waste_pcs(gross_area / 500, waste)
         report.add(self.CAT_EXT, 'Housewrap seam tape (164 ft roll)',
                    max(1, hw_tape_rolls), 'rolls')
+
+    def _metal_clad_net_area(self, walls: list[dict], doors: list[dict],
+                             windows: list[dict], settings) -> float:
+        """Net sqft of the exterior walls set to metal cladding: length times
+        height, less the openings on those walls. 0 when no wall is."""
+        if not any('cladding' in w for w in walls):
+            return 0.0
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        metal = set()
+        area = 0.0
+        for w in walls:
+            fin = self._wall_finish(w, settings)
+            if fin is not None and fin.cladding == 'metal' and id(w) in ext_ids:
+                metal.add(id(w))
+                area += (self._wall_len_ft(w)
+                         * self._wall_height_in(w, settings) / 12.0)
+        if not metal:
+            return 0.0
+        for o, dh in [(d, 80) for d in doors] + [(x, 36) for x in windows]:
+            if o.get('_unplaced'):
+                continue
+            host = self._opening_host(o, walls)
+            if host is not None and id(host) in metal:
+                w_in, h_in = self._opening_wh(o, default_h=dh)
+                area -= self._ft(w_in) * self._ft(h_in)
+        return max(0.0, area)
+
+    def _color_label(self, hexcode) -> str:
+        from metal_palette import color_name
+        if not hexcode:
+            return 'color not set'
+        return color_name(hexcode) or str(hexcode)
+
+    def _calc_wall_finish(self, report: MaterialReport, walls: list[dict],
+                          settings: EstimatorSettings):
+        """Metal wall panels, metal wainscot and stone wainscot from the
+        port1 wall keys (cladding, color, wainscot, wainscot_height_in,
+        wainscot_color, stone_style). Nothing on a wall without those keys.
+
+        Panels are 3 ft cover like the pole barn wall metal, one run per
+        wall, listed count@inches by color. Wall metal runs 1 ft past the
+        wall height; wainscot metal is cut to the wainscot height. Waste is
+        the owner's 10 % roof-metal rule, rounded up (provisional, pending
+        owner). Stone is sqft + 10 %, rounded up to a whole sqft."""
+        if not any(k in w for w in walls for k in self._FINISH_KEYS):
+            return
+        from metal_palette import CLADDING, STONE_STYLES
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        cover = self._CLAD_PANEL_COVER_FT
+        clad: dict = {}          # (color, panel in) -> [net panels, lf]
+        wain: dict = {}
+        stone: dict = {}         # style label -> [sqft, lf]
+        wain_trim_lf = 0.0
+        not_priced: dict = {}
+        interior_clad = 0
+        for w in walls:
+            fin = self._wall_finish(w, settings)
+            if fin is None:
+                continue
+            lf = self._wall_len_ft(w)
+            if lf <= 0:
+                continue
+            if fin.cladding == 'metal':
+                if id(w) in ext_ids:
+                    h_in = self._wall_height_in(w, settings)
+                    panel_in = int(math.ceil(
+                        h_in + 12.0 * self._CLAD_PANEL_EXTRA_FT - 1e-9))
+                    key = (self._color_label(fin.color), panel_in)
+                    row = clad.setdefault(key, [0, 0.0])
+                    row[0] += max(1, math.ceil(lf / cover - 1e-9))
+                    row[1] += lf
+                else:
+                    interior_clad += 1
+            elif fin.cladding in ('stone', 'concrete', 'plain'):
+                not_priced[fin.cladding] = not_priced.get(fin.cladding, 0) + 1
+            if fin.wainscot == 'metal':
+                h_in = float(fin.wainscot_height_in)
+                panel_in = int(math.ceil(h_in - 1e-9))
+                key = (self._color_label(fin.wainscot_color), panel_in)
+                row = wain.setdefault(key, [0, 0.0])
+                row[0] += max(1, math.ceil(lf / cover - 1e-9))
+                row[1] += lf
+                wain_trim_lf += lf
+            elif fin.wainscot == 'stone':
+                label = STONE_STYLES.get(fin.stone_style, 'style not set')
+                row = stone.setdefault(label, [0.0, 0.0])
+                row[0] += float(fin.wainscot_height_in) / 12.0 * lf
+                row[1] += lf
+        pct = self._CLAD_WASTE_PCT
+        for (color, panel_in), (net, lf) in sorted(clad.items()):
+            qty = self._waste_pcs(net, pct)
+            report.add(
+                self.CAT_EXT, f'Metal wall panel, {color} ({panel_in}" cut)',
+                qty, 'pcs',
+                self._rounded_waste_note(
+                    f'{lf:.0f} lf of metal-clad wall at {cover:g} ft cover, '
+                    f'{panel_in}" panels', net, pct, qty)
+                + '. Waste is provisional, pending owner. Profile per supplier.',
+                display='{q}@' + f'{panel_in}" {color} metal panel')
+        for (color, panel_in), (net, lf) in sorted(wain.items()):
+            qty = self._waste_pcs(net, pct)
+            report.add(
+                self.CAT_EXT, f'Metal wainscot panel, {color} ({panel_in}" cut)',
+                qty, 'pcs',
+                self._rounded_waste_note(
+                    f'{lf:.0f} lf of wainscot at {cover:g} ft cover, cut to '
+                    f'{panel_in}"', net, pct, qty)
+                + '. Waste is provisional, pending owner. Profile per supplier.',
+                display='{q}@' + f'{panel_in}" {color} wainscot panel')
+        if wain_trim_lf > 0:
+            tw = float(settings.waste_pct)
+            report.add(
+                self.CAT_EXT, 'Wainscot cap trim (metal, 10 ft)',
+                self._waste_pcs(wain_trim_lf / 10.0, tw), 'pcs',
+                f'{wain_trim_lf:.0f} lf at the top of the metal wainscot, '
+                f'+{tw:.0f}% waste. Profile per supplier.')
+        for label, (sqft, lf) in sorted(stone.items()):
+            qty = int(math.ceil(sqft * (1 + self._STONE_WASTE_PCT / 100.0) - 1e-9))
+            report.add(
+                self.CAT_EXT, f'Stone veneer wainscot, {label} (sqft)',
+                qty, 'sqft',
+                f'{sqft:.0f} sqft ({lf:.0f} lf of wall at the wainscot height), '
+                f'+{self._STONE_WASTE_PCT:.0f}% waste, rounded up to a whole '
+                f'sqft. Waste is provisional, pending owner.')
+        for kind, n in sorted(not_priced.items()):
+            msg = (f'{n} wall(s) are set to {CLADDING.get(kind, kind).lower()} '
+                   f'cladding, which the list does not price: those walls stay '
+                   f'in the building siding. Confirm by hand.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        if interior_clad:
+            msg = (f'{interior_clad} interior wall(s) are set to metal '
+                   f'cladding. Metal panels are listed for exterior walls only.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
 
     # ── Phase 1.18 — Roofing Materials ───────────────────────────────────────
 
@@ -8018,20 +8353,26 @@ class MaterialEstimator:
         # + 5"). Interior doors are cased both faces; an exterior door only
         # inside, the outside is the unit's brickmould (GC item 16).
         door_casing_lf = 0.0
-        if doors:
-            n_ext = sum(ext_flags)
-            for d, ext in zip(doors, ext_flags):
+        # An overhead door has no interior casing (qb-port1); every other
+        # door is cased as before.
+        cased_doors = [(d, ext) for d, ext in zip(doors, ext_flags)
+                       if self._door_style(d) != 'overhead']
+        if cased_doors:
+            n_ext = sum(ext for _d, ext in cased_doors)
+            for d, ext in cased_doors:
                 w_in, h_in = self._opening_wh(d, default_h=80)
                 door_casing_lf += (1 if ext else 2) * (2 * (h_in + 2) + w_in + 5) / 12.0
             report.add(self.CAT_TRIM, 'Door casing (16 ft length)',
                        self._waste_pcs(door_casing_lf / 16, waste), 'each',
-                       f'{door_casing_lf:.0f} lf: {len(doors) - n_ext} interior doors both '
+                       f'{door_casing_lf:.0f} lf: {len(cased_doors) - n_ext} interior doors both '
                        f'faces + {n_ext} exterior doors inside face, 2 legs + head, '
                        f'+{waste:.0f}% waste')
-            # Threshold on exterior doors only (GC item 17).
-            if n_ext:
+            # Threshold on exterior doors only (GC item 17); not on an
+            # open passage.
+            n_thr = sum(ext for d, ext in cased_doors if self._door_hardware(d))
+            if n_thr:
                 report.add(self.CAT_TRIM, 'Door threshold / sill',
-                           n_ext, 'each', f'{n_ext} exterior doors')
+                           n_thr, 'each', f'{n_thr} exterior doors')
 
         # Window casing: ~10 lf per window (4 sides)
         if windows:
@@ -9257,7 +9598,9 @@ class MaterialEstimator:
             for d in (doors or []):
                 ow, oh = self._opening_wh(d, default_h=80)
                 label = str(d.get('label', '') or d.get('name', '')).lower()
-                garage = ow >= 72.0 or 'overhead' in label or 'garage' in label
+                style = self._door_style(d)
+                garage = (ow >= 72.0 or 'overhead' in label or 'garage' in label
+                          or style == 'overhead')
                 if garage:
                     member = '2x12' if ow > 120.0 else '2x10'
                     stock = sched.round_up((ow + face) / 12.0)
@@ -9287,7 +9630,14 @@ class MaterialEstimator:
                                2, 'pcs',
                                f'{int(ow)}" walk door. Girts are cut and headed. '
                                f'The wall stays posts and girts.')
-                report.add(CAT_OPEN, f'{int(ow)}"×{int(oh)}" door unit', 1, 'each', '')
+                if style == 'open':
+                    pass          # an open passage: framing only, no unit
+                else:
+                    kind = {'overhead': 'overhead door unit',
+                            'glass': 'glass door unit',
+                            'storefront': 'storefront glass door unit',
+                            }.get(style, 'door unit')
+                    report.add(CAT_OPEN, f'{int(ow)}"×{int(oh)}" {kind}', 1, 'each', '')
             for wn in (windows or []):
                 ow, oh = self._opening_wh(wn)
                 stock = sched.round_up(self._ft(ow) + 0.5)
@@ -9349,7 +9699,8 @@ class MaterialEstimator:
                 ow, oh = self._opening_wh(d, default_h=80)
                 label = str(d.get('label', '') or d.get('name', '')).lower()
                 door_w_lf += ow / 12.0
-                if ow >= 72.0 or 'overhead' in label or 'garage' in label:
+                if (ow >= 72.0 or 'overhead' in label or 'garage' in label
+                        or self._door_style(d) == 'overhead'):
                     oh_lf += (2 * oh + ow) / 12.0
                 else:
                     j_lf += (2 * oh + ow) / 12.0
