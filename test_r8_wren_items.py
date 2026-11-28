@@ -5,6 +5,8 @@ int-r8 walk (RESULTS ... 'int-r8 walk', D5).
 
 A) A pole barn preset's rooms are one shell, counted once from the outline.
 B) kyle2's deck boards do not depend on the foundation type.
+C) exterior_6 walls frame with the Walls page stud setting (owner, 3:30 AM).
+D) Gable-end wall metal ordered full length + 2 spares (owner, 3:32 AM).
 
 Run:  python -m pytest test_r8_wren_items.py
 """
@@ -84,13 +86,16 @@ def test_plain_30x40_barn_matches_the_hand_count():
     assert int(_q(rep, 'knee brace')) == 12
     # Trusses: ceil(40 / 4) + 1 = 11.
     assert int(_q(rep, 'prefab roof truss')) == 11
-    # Wall metal: 140 lf / 3 ft = 46.7 -> 47 full sheets + 4 extra = 51.
-    assert int(_q(rep, "metal wall panel (3' wide")) == 51
+    # Wall metal (item D): eave walls 2 x ceil(40 / 3) = 2 x 14 = 28
+    # full-height sheets (12 ft post + 1 ft = 13 ft = 156"), + 2 spares.
+    assert int(_q(rep, "metal wall panel (3' wide")) == 28
+    assert int(_q(rep, 'wall panel, spare')) == 2
     # Gable metal: 30 ft end = 10 sheets; high-edge rise at 3, 6, 9, 12,
-    # 15 ft x 4/12 = 12/24/36/48/60", mirrored: 2 each per end x 2 ends.
-    cuts = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable cut')}
-    assert cuts == {f'Metal wall panel, gable cut × {n}"': 4
-                    for n in (60, 48, 36, 24, 12)}, cuts
+    # 15 ft x 4/12 = 12/24/36/48/60", mirrored: 2 each per end x 2 ends,
+    # each ordered full length: 156" + rise = 168/180/192/204/216".
+    ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
+    assert ends == {f'Metal wall panel, gable end × {156 + n}"': 4
+                    for n in (60, 48, 36, 24, 12)}, ends
     # Roof metal: eave 40 + 2 x 1.5 = 43 ft / 3 = 15 per slope x 2 = 30,
     # +10% = 33; length (15 + 1.5) x 1.054 = 17.39 ft = 208.7" + 1.5" = 210".
     roof = _lines(rep, 'metal roofing (')
@@ -196,3 +201,54 @@ def test_pole_barn_headers_ignore_the_stud_setting():
             **dict(PB_KW, stud_size=sz)))
         return [(ln.description, ln.qty, ln.notes) for ln in rep.lines]
     assert rows('2x4') == rows('2x6')
+
+
+# -- D) gable-end wall metal: full-length sheets, + 2 spares ------------------
+# 30x40x16 sample: panel = 16 ft post + 1 ft = 17 ft = 204".  Gable end
+# 30 ft = 10 sheets of 3 ft; the rise at each sheet's high edge (3, 6, 9,
+# 12, 15 ft from the eave corner, 4/12) is 12/24/36/48/60", mirrored, so
+# 2 per end x 2 ends = 4 each, ordered 204" + rise = 216..264".  No
+# rise-only pieces.  Eave walls 2 x ceil(40 / 3) = 28 at 204".  Spares: 2
+# at the eave sheet length (204").  Before: 47 + 4 = 51 @ 204" and
+# rise-only cuts 4 each @ 60/48/36/24/12".
+
+def _barn16():
+    return MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[dict(label='Main', width_ft=30, length_ft=40)],
+        **dict(PB_KW, pb_col_height_ft=16)))
+
+
+def test_gable_end_sheets_are_ordered_full_length():
+    rep = _barn16()
+    ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
+    assert ends == {f'Metal wall panel, gable end × {n}"': 4
+                    for n in (264, 252, 240, 228, 216)}, ends
+    assert not _lines(rep, 'gable cut')
+    for ln in _lines(rep, 'gable end'):
+        assert '204" eave panel +' in ln.notes and 'cuts the rake on site' in ln.notes
+    full = _lines(rep, "metal wall panel (3' wide")
+    assert [(ln.description, int(ln.qty)) for ln in full] == [
+        ("Metal wall panel (3' wide × 17' tall)", 28)]
+
+
+def test_two_spare_full_height_wall_sheets():
+    rep = _barn16()
+    spare = _lines(rep, 'wall panel, spare')
+    assert [(ln.description, int(ln.qty)) for ln in spare] == [
+        ("Metal wall panel, spare (3' wide × 17' tall)", 2)]
+    assert "doesn't break where intended" in spare[0].notes
+    assert MaterialEstimator._PB_EXTRA_WALL_SHEETS == 2
+    text = rep.render_list()
+    assert '\n30@204"\n4@264"\n4@252"\n4@240"\n4@228"\n4@216"\n' in text
+
+
+def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
+    # GC's reading (11/28 3:36 AM): perimeter 2 x (30 + 40) = 140 lf / 3 ft
+    # = 46.7 -> 47 full-height + 2 spares = 49 @ 204".  Kept behind
+    # _PB_GABLE_WALLS_IN_FULL (default False): those 47 include the 20
+    # end-wall sheets (2 x 30 / 3) that the full-length gable sheets
+    # already are, so the default orders 28 eave-wall sheets + 2 = 30.
+    monkeypatch.setattr(MaterialEstimator, '_PB_GABLE_WALLS_IN_FULL', True)
+    rep = _barn16()
+    assert int(_q(rep, "metal wall panel (3' wide")) == 47
+    assert '\n49@204"\n4@264"\n' in rep.render_list()

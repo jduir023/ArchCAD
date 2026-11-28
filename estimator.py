@@ -4631,8 +4631,16 @@ class MaterialEstimator:
     # Rough sills per window. One today (GC relays the owner keeping one;
     # not yet confirmed to CQ). One line to change.
     _SILLS_PER_WINDOW = 1
-    # Pole barn wall metal: extra full-height sheets (owner 11/27).
-    _PB_EXTRA_WALL_SHEETS = 4
+    # Pole barn wall metal: spare full-height sheets at the eave wall sheet
+    # length, in case the metal doesn't break where intended (owner's pick,
+    # Nov 28 2026 3:32 AM CT, via GC; was 4 extra, owner 11/27).
+    _PB_EXTRA_WALL_SHEETS = 2
+    # Full-height wall sheet count. False: the eave walls only, since each
+    # gable-end sheet is ordered full length to its high point and covers
+    # its end wall (30x40: 2 x ceil(40 / 3) = 28). True: the whole
+    # perimeter / 3 ft as before (30x40: ceil(140 / 3) = 47), which also
+    # orders a full-height sheet behind every gable-end sheet. One line.
+    _PB_GABLE_WALLS_IN_FULL = False
     # Pole barn walk doors under 6 ft and windows: True = header girt and
     # jamb girts only (GC relays an owner call, not yet confirmed to CQ);
     # False keeps today's doubled 2x header. Doors 6 ft and wider keep the
@@ -7601,6 +7609,7 @@ class MaterialEstimator:
         girt_bays: dict   = {}
         band_runs: list   = []
         gable_spans: list = []
+        eave_lens: list   = []
 
         for sec in sections:
             W = sec.get('width_ft', settings.building_width_ft)
@@ -7631,6 +7640,7 @@ class MaterialEstimator:
             # posts on both eave walls, where the trusses bear.
             band_runs.extend([(L, bay_long)] * 4)
             gable_spans.append(W)
+            eave_lens.append(L)
 
             # Trusses: no bay wider than the truss spacing (ceil + 1, same
             # as the posts; GC N3: 42 ft at 8 ft is 7 trusses, not 6).
@@ -7768,29 +7778,44 @@ class MaterialEstimator:
         elif settings.pb_wall_cladding == 'metal':
             panel_width_ft = 3.0
             panel_ht_ft    = col_ht + 1.0    # +1 ft for overlap / trim
-            # Owner 11/27: full-height sheets plus about 4 extra full sheets
-            # (not a blanket 10%), then the gable cuts (CQ r7, GC item 24).
-            full = int(math.ceil(total_perim_ft / panel_width_ft - 1e-9))
-            extra = self._PB_EXTRA_WALL_SHEETS
+            panel_in       = int(round(panel_ht_ft * 12))
+            # Owner's pick (Nov 28 2026 3:32 AM CT, via GC): the eave walls
+            # are full-height sheets; each gable-end sheet is ordered full
+            # length to its high point (eave panel + the gable rise at that
+            # sheet) and the crew cuts the rake on site. No rise-only pieces.
+            # Each wall is its own run of 3 ft sheets.
+            if self._PB_GABLE_WALLS_IN_FULL:
+                full = int(math.ceil(total_perim_ft / panel_width_ft - 1e-9))
+                full_note = (f'{total_perim_ft:.0f} lf perimeter / 3 ft = {full} '
+                             f'full-height sheets')
+            else:
+                full = sum(2 * int(math.ceil(L / panel_width_ft - 1e-9))
+                           for L in eave_lens)
+                eave_lf = sum(2 * L for L in eave_lens)
+                full_note = (f'Eave walls: {eave_lf:.0f} lf / 3 ft = {full} '
+                             f'full-height sheets')
             report.add(CAT_CLAD, f'Metal wall panel (3\' wide × {panel_ht_ft:.0f}\' tall)',
-                       full + extra, 'pcs',
-                       f'{total_perim_ft:.0f} lf perimeter / 3 ft = {full} full-height '
-                       f'+ {extra} extra')
-            # Gable ends: each 3 ft sheet over the end wall is cut to the
-            # rake height at its high edge (eave to rake, no overhang).
-            cuts: dict = {}
+                       full, 'pcs', full_note)
+            gable: dict = {}
             for span in gable_spans:
                 for k in range(int(math.ceil(span / panel_width_ft - 1e-9))):
                     a = k * panel_width_ft
                     b = min(span, a + panel_width_ft)
                     c = min(max(span / 2.0, a), b)
                     rise_in = int(math.ceil(min(c, span - c) * pitch / 12.0 * 12.0 - 1e-9))
-                    if rise_in > 0:
-                        cuts[rise_in] = cuts.get(rise_in, 0) + 2    # both ends
-            for length_in in sorted(cuts, reverse=True):
-                report.add(CAT_CLAD, f'Metal wall panel, gable cut × {length_in}"',
-                           cuts[length_in], 'pcs',
-                           f'Gable ends: 3 ft sheets cut to the rake ({pitch}/12)')
+                    gable[rise_in] = gable.get(rise_in, 0) + 2    # both ends
+            for rise_in in sorted(gable, reverse=True):
+                report.add(CAT_CLAD, f'Metal wall panel, gable end × {panel_in + rise_in}"',
+                           gable[rise_in], 'pcs',
+                           f'Full length to the sheet\'s high point: {panel_in}" eave '
+                           f'panel + {rise_in}" gable rise ({pitch}/12). Crew cuts the '
+                           f'rake on site.')
+            extra = self._PB_EXTRA_WALL_SHEETS
+            if extra:
+                report.add(CAT_CLAD, f'Metal wall panel, spare (3\' wide × {panel_ht_ft:.0f}\' tall)',
+                           extra, 'pcs',
+                           f'Spares at the eave wall sheet length, in case the metal '
+                           f'doesn\'t break where intended')
             report.add(CAT_CLAD, 'Metal wall screws w/ neoprene washer (250-ct box)',
                        int(math.ceil(net_wall_sf / 200)), 'boxes', '~1 screw per sqft at girts')
             # 4 building corners, each a run of 10 ft pieces up the wall

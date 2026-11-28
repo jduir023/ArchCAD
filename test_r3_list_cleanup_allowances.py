@@ -291,7 +291,8 @@ def test_pole_barn_list_is_unchanged():
     # r8 item 5 trim waste, trusses ceil+1: was f0c2d8d7654c9010... .
     # r8 item 26 barn trim pieces: was bcca742c58b0dbbe... .
     # r8 item 27 no barn ridge board: was 0bf6a11ebbdb9342... .
-    assert got == '11a0c24558dd7e8ba5257cd56f51cfc03db04576a008ff6d3bd7e179290f054a'
+    # r8 Wren D full-length gable sheets + 2 spares: was 11a0c24558dd7e8b... .
+    assert got == 'a200fbb001a507d9fb2787df71ca8164c105ff1ad78e16eac9849d19f7ae648c'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 
