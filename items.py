@@ -223,6 +223,50 @@ class _SelectableMixin:
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
 
 
+
+# ── Story helpers (1st floor=1, 2nd floor=2, Basement=0) ──────────────────────
+# Combo order keeps 1st/2nd as indexes 0 and 1 so existing tests stay valid.
+
+STORY_LABELS = ('1st floor', '2nd floor', 'Basement')
+
+
+def parse_story(value, default=1) -> int:
+    """Read a story number. 0 is basement. Missing or invalid use default."""
+    if value is None or value == '':
+        return int(default)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def story_to_index(story) -> int:
+    return {1: 0, 2: 1, 0: 2}.get(parse_story(story, 1), 0)
+
+
+def index_to_story(idx) -> int:
+    try:
+        return {0: 1, 1: 2, 2: 0}.get(int(idx), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def story_stamp(story):
+    """Label for the Properties heading, or None on the default 1st floor."""
+    s = parse_story(story, 1)
+    if s == 1:
+        return None
+    if s == 0:
+        return 'Story Basement'
+    return f'Story {s}'
+
+
+def write_story(d: dict, story) -> None:
+    s = parse_story(story, 1)
+    if s != 1:
+        d['_story'] = s
+
+
 # ── Room (rectangle) ──────────────────────────────────────────────────────────
 
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
@@ -257,8 +301,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         }
         if self.roof_pitch:
             d['roof_pitch'] = self.roof_pitch
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
         return d
@@ -274,7 +317,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         except (TypeError, ValueError):
             item.roof_pitch = None
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         try:
@@ -292,8 +335,9 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         w = r.width()  / 12
         h = r.height() / 12
         text = f"Room\n  {_ft(w)} × {_ft(h)}"
-        if int(self.story or 1) > 1:
-            text += f"\n  Story {int(self.story)}"
+        stamp = story_stamp(self.story)
+        if stamp:
+            text += f"\n  {stamp}"
         if self.elev_in:
             text += f"\n  Floor {_ft(float(self.elev_in) / 12)}"
         if self.roof_pitch:
@@ -307,12 +351,24 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             painter.setBrush(QBrush(QColor(0, 0, 0, 10)))
             painter.drawRect(self.rect())
         else:
-            super().paint(painter, option, widget)
+            if parse_story(self.story, 1) == 0:
+                painter.save()
+                painter.setPen(QPen(_ink(self.isSelected()), 1.5))
+                painter.setBrush(QBrush(QColor(70, 90, 130, 40)))
+                painter.drawRect(self.rect())
+                painter.restore()
+            else:
+                super().paint(painter, option, widget)
         r  = self.rect()
         rw, rh = r.width(), r.height()
         font = QFont('Arial'); font.setPixelSize(9)
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected()), 0))
+        stamp = story_stamp(self.story)
+        if stamp:
+            painter.drawText(
+                QRectF(4, 4, rw - 8, 16),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, stamp)
         if self.label:
             painter.drawText(
                 QRectF(4, 4, rw - 8, rh - 8),
@@ -366,8 +422,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             'label': self.label,
             'pitch': int(self.pitch),
         }
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.plate_in:
             d['plate_in'] = float(self.plate_in)
         if self.peak_in:
@@ -386,7 +441,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         item.item_id = d['id']
         item.label   = d.get('label', '')
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         item.ridge = 'x' if d.get('ridge') == 'x' else 'y'
@@ -428,8 +483,9 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         w = r.width()  / 12
         h = r.height() / 12
         lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {int(self.pitch)}/12"]
-        if int(self.story or 1) > 1:
-            lines.append(f"  Story {int(self.story)}")
+        stamp = story_stamp(self.story)
+        if stamp:
+            lines.append(f"  {stamp}")
         if self.plate_in:
             lines.append(f"  Plate {_ft(float(self.plate_in) / 12)}")
         peak = self.peak_inches()
@@ -525,8 +581,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             'y2':        p.y() + ln.y2(),
             'wall_type': self.wall_type,
         }
-        if int(self.story or 1) > 1:
-            d['_story'] = int(self.story)
+        write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
         if self.height_in:
@@ -539,7 +594,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                    wall_type=d.get('wall_type', 'interior'))
         item.item_id = d['id']
         try:
-            item.story = max(1, int(d.get('_story', 1) or 1))
+            item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             item.story = 1
         for attr, key in (('elev_in', 'elev_in'), ('height_in', 'height_in')):
@@ -559,8 +614,9 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                         p.x() + ln.x2(), p.y() + ln.y2()).length()
         label  = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[0]
         text = f"Wall ({label})\n  {_ft(length / 12)} long"
-        if int(self.story or 1) > 1:
-            text += f"\n  Story {int(self.story)}"
+        stamp = story_stamp(self.story)
+        if stamp:
+            text += f"\n  {stamp}"
         if self.elev_in:
             text += f"\n  Base {_ft(float(self.elev_in) / 12)}"
         if self.height_in:
@@ -803,22 +859,144 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
                 f"  {_ft(w_in / 12)} wide")
 
 
+# ── Shared resize handles (Post, JoistFill, Dimension) ────────────────────────
+
+_RESIZE_MIN = 1.5  # inches
+
+
+class _GeomResizeCmd(QUndoCommand):
+    """Undoable geometry change for Post, JoistFill, or Dimension."""
+
+    def __init__(self, item, old_state, new_state, label='Resize', parent=None):
+        super().__init__(label, parent)
+        self._item = item
+        self._old = dict(old_state)
+        self._new = dict(new_state)
+
+    def undo(self):
+        self._item._apply_geom(self._old)
+
+    def redo(self):
+        self._item._apply_geom(self._new)
+
+
+class _ResizeHandlesMixin:
+    """Corner or endpoint handles, same idea as LineItem._drag_handle."""
+
+    def _resize_setup(self):
+        self._drag_handle = 0
+        self._geom_before = None
+        self.setAcceptHoverEvents(True)
+
+    def _handle_r(self) -> float:
+        """Handle radius in local units, about 7 screen pixels."""
+        if self.scene() and self.scene().views():
+            m11 = max(0.01, self.scene().views()[0].transform().m11())
+        else:
+            m11 = 2.0
+        return 7.0 / m11
+
+    def _handle_pad(self) -> float:
+        return max(self._handle_r() * 2.0, 8.0)
+
+    def _handle_points(self):
+        raise NotImplementedError
+
+    def _geom_state(self) -> dict:
+        raise NotImplementedError
+
+    def _apply_geom(self, state: dict):
+        raise NotImplementedError
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        raise NotImplementedError
+
+    def _paint_handles(self, painter):
+        if not self.isSelected() or PRINT_MODE:
+            return
+        r = self._handle_r()
+        hp = QPen(QColor('#ff6600'), 1.5)
+        hp.setCosmetic(True)
+        painter.save()
+        painter.setPen(hp)
+        painter.setBrush(QBrush(QColor('#ff9933')))
+        for pt in self._handle_points():
+            painter.drawEllipse(pt, r, r)
+        painter.restore()
+
+    def _hit_handle(self, local_pos: QPointF) -> int:
+        r = self._handle_r() * 1.8
+        best_i, best_d = 0, r + 1
+        for i, pt in enumerate(self._handle_points(), start=1):
+            d = (local_pos - pt).manhattanLength()
+            if d <= r and d < best_d:
+                best_i, best_d = i, d
+        return best_i
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.isSelected()
+                and not getattr(self, '_locked', False)):
+            hit = self._hit_handle(event.pos())
+            if hit:
+                self._drag_handle = hit
+                self._geom_before = self._geom_state()
+                event.accept()
+                return
+        self._drag_handle = 0
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_handle:
+            pt = event.pos()
+            if self.scene() and self.scene().views():
+                view = self.scene().views()[0]
+                if getattr(view, '_snap_enabled', False):
+                    spt = self.mapToScene(pt)
+                    spt = QPointF(round(spt.x()), round(spt.y()))
+                    pt = self.mapFromScene(spt)
+            self.prepareGeometryChange()
+            self._resize_from_handle(self._drag_handle, pt)
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_handle and event.button() == Qt.MouseButton.LeftButton:
+            old = self._geom_before
+            new = self._geom_state()
+            if old and old != new:
+                if self.scene() and self.scene().views():
+                    view = self.scene().views()[0]
+                    if hasattr(view, '_undo_stack'):
+                        view._undo_stack.push(
+                            _GeomResizeCmd(self, old, new))
+            self._drag_handle = 0
+            self._geom_before = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 # ── Dimension ─────────────────────────────────────────────────────────────────
 
-class DimensionItem(_SelectableMixin, QGraphicsItem):
+class DimensionItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'dimension'
 
     def __init__(self, dx: float = 120, dy: float = 0, offset: float = 24):
         QGraphicsItem.__init__(self)
         self._setup_base()
+        self._resize_setup()
         self.dx     = float(dx)      # end point relative to item pos
         self.dy     = float(dy)
         self.offset = float(offset)  # perpendicular offset (inches)
 
     def boundingRect(self) -> QRectF:
         L = math.hypot(self.dx, self.dy)
+        pad = self._handle_pad()
         if L < 0.1:
-            return QRectF(-30, -30, 60, 60)
+            return QRectF(-30 - pad, -30 - pad, 60 + pad * 2, 60 + pad * 2)
         ux, uy = -self.dy / L, self.dx / L
         off    = abs(self.offset) + 30
         xs = [0, self.dx,
@@ -831,6 +1009,32 @@ class DimensionItem(_SelectableMixin, QGraphicsItem):
         return QRectF(min(xs) - m, min(ys) - m,
                       max(xs) - min(xs) + m * 2,
                       max(ys) - min(ys) + m * 2)
+
+    def _handle_points(self):
+        return [QPointF(0, 0), QPointF(self.dx, self.dy)]
+
+    def _geom_state(self) -> dict:
+        p = self.pos()
+        return {'x': p.x(), 'y': p.y(), 'dx': float(self.dx), 'dy': float(self.dy)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.dx = float(state['dx'])
+        self.dy = float(state['dy'])
+        self.setPos(state['x'], state['y'])
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        if idx == 1:
+            p = self.pos()
+            p2x, p2y = p.x() + self.dx, p.y() + self.dy
+            spt = self.mapToScene(local_pos)
+            self.setPos(spt)
+            self.dx = p2x - spt.x()
+            self.dy = p2y - spt.y()
+        else:
+            self.dx = float(local_pos.x())
+            self.dy = float(local_pos.y())
 
     def paint(self, painter, option, widget=None):
         L = math.hypot(self.dx, self.dy)
@@ -886,6 +1090,7 @@ class DimensionItem(_SelectableMixin, QGraphicsItem):
         painter.setPen(_LBL_PEN)
         painter.drawText(QPointF(-tw / 2, -4), label)
         painter.restore()
+        self._paint_handles(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()
@@ -908,19 +1113,37 @@ class DimensionItem(_SelectableMixin, QGraphicsItem):
         return f"Dimension\n  {_ft(math.hypot(self.dx, self.dy) / 12)}"
 
 
+
 # ── Post (structural column) ──────────────────────────────────────────────────
 
-class PostItem(_SelectableMixin, QGraphicsItem):
+class PostItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'post'
 
     def __init__(self, size: float = 3.5):
         QGraphicsItem.__init__(self)
         self._setup_base()
+        self._resize_setup()
         self.post_size = float(size)
 
     def boundingRect(self) -> QRectF:
-        s, m = self.post_size, 4
+        s, m = self.post_size, max(4, self._handle_pad())
         return QRectF(-s / 2 - m, -s / 2 - m, s + m * 2, s + m * 2 + 20)
+
+    def _handle_points(self):
+        s = self.post_size / 2.0
+        return [QPointF(-s, -s), QPointF(s, -s), QPointF(s, s), QPointF(-s, s)]
+
+    def _geom_state(self) -> dict:
+        return {'post_size': float(self.post_size)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.post_size = max(_RESIZE_MIN, float(state['post_size']))
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        half = max(abs(local_pos.x()), abs(local_pos.y()), _RESIZE_MIN / 2.0)
+        self.post_size = max(_RESIZE_MIN, half * 2.0)
 
     def paint(self, painter, option, widget=None):
         s   = self.post_size
@@ -938,6 +1161,7 @@ class PostItem(_SelectableMixin, QGraphicsItem):
         painter.drawLine(QLineF(-s / 2, -s / 2,  s / 2,  s / 2))
         painter.drawLine(QLineF( s / 2, -s / 2, -s / 2,  s / 2))
         _lbl(painter, f'{s}"', 0, s / 2 + 10)
+        self._paint_handles(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()
@@ -961,13 +1185,14 @@ class PostItem(_SelectableMixin, QGraphicsItem):
 
 # ── Joist fill (floor/ceiling framing pattern) ────────────────────────────────
 
-class JoistFillItem(_SelectableMixin, QGraphicsItem):
+class JoistFillItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'joist_fill'
 
     def __init__(self, w: float = 120, h: float = 96,
                  spacing: float = 16, direction: str = 'h'):
         QGraphicsItem.__init__(self)
         self._setup_base()
+        self._resize_setup()
         self.w         = float(w)          # region width  (always >= 0)
         self.h         = float(h)          # region height (always >= 0)
         self.spacing   = float(spacing)    # centre-to-centre, inches
@@ -977,8 +1202,45 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
         self.beam_size = ''               # set when an intermediate beam is drawn
 
     def boundingRect(self) -> QRectF:
-        m = 4
+        m = max(4, self._handle_pad())
         return QRectF(-m, -m, self.w + m * 2, self.h + m * 2)
+
+    def _handle_points(self):
+        return [
+            QPointF(0, 0),
+            QPointF(self.w, 0),
+            QPointF(self.w, self.h),
+            QPointF(0, self.h),
+        ]
+
+    def _geom_state(self) -> dict:
+        p = self.pos()
+        return {'x': p.x(), 'y': p.y(), 'w': float(self.w), 'h': float(self.h)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.w = max(_RESIZE_MIN, float(state['w']))
+        self.h = max(_RESIZE_MIN, float(state['h']))
+        self.setPos(state['x'], state['y'])
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        p = self.pos()
+        x0, y0 = p.x(), p.y()
+        x1, y1 = p.x() + self.w, p.y() + self.h
+        spt = self.mapToScene(local_pos)
+        if idx == 1:
+            x0, y0 = spt.x(), spt.y()
+        elif idx == 2:
+            x1, y0 = spt.x(), spt.y()
+        elif idx == 3:
+            x1, y1 = spt.x(), spt.y()
+        else:
+            x0, y1 = spt.x(), spt.y()
+        nx, ny = min(x0, x1), min(y0, y1)
+        self.w = max(abs(x1 - x0), _RESIZE_MIN)
+        self.h = max(abs(y1 - y0), _RESIZE_MIN)
+        self.setPos(nx, ny)
 
     def paint(self, painter, option, widget=None):
         if self.w < 1 or self.h < 1:
@@ -1029,6 +1291,7 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
                 QRectF(4, 16, self.w - 8, self.h - 20),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 self.label)
+        self._paint_handles(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()

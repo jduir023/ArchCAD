@@ -24,6 +24,7 @@ from PyQt6.QtGui  import (
 
 from canvas import (
     CADCanvas, _MoveCmd, _PropCmd, _AddCmd, _DeleteCmd,
+    choose_file_path,
     TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_ROOF, TOOL_WALL,
     TOOL_DOOR, TOOL_WINDOW, TOOL_DIMENSION,
     TOOL_POST, TOOL_JOIST, TOOL_SHAPE, TOOL_LINE, TOOL_TEXT,
@@ -1317,6 +1318,8 @@ class MainWindow(QMainWindow):
         # Wire signals
         self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas._undo_stack.indexChanged.connect(
+            self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
         self._canvas.layers_changed.connect(self._refresh_layers_ui)
 
@@ -1703,9 +1706,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(_sep())
 
         self._cmb_elev_story = QComboBox()
-        self._cmb_elev_story.addItems(['1st floor', '2nd floor'])
-        self._cmb_elev_story.setFixedWidth(100)
-        self._cmb_elev_story.setToolTip('Floor this room, wall, or roof sits on.')
+        from items import STORY_LABELS as _STORY_LABELS
+        self._cmb_elev_story.addItems(list(_STORY_LABELS))
+        self._cmb_elev_story.setFixedWidth(110)
+        self._cmb_elev_story.setToolTip(
+            'Floor this room, wall, or roof sits on. Basement is below the 1st floor.')
         self._elev_floor = _FeetBox()
         self._elev_floor.setFixedWidth(72)
         self._elev_floor.setToolTip(
@@ -1719,6 +1724,19 @@ class MainWindow(QMainWindow):
         self._grp_elev = _grp(
             'Elevation', self._cmb_elev_story, self._elev_floor, self._elev_wall)
         lay.addWidget(self._grp_elev)
+        self._cmb_plan_floor = QComboBox()
+        self._cmb_plan_floor.addItem('All floors')
+        from items import index_to_story as _idx_to_story
+        for i, lab in enumerate(_STORY_LABELS):
+            self._cmb_plan_floor.addItem(lab, _idx_to_story(i))
+        self._cmb_plan_floor.setFixedWidth(110)
+        self._cmb_plan_floor.setToolTip(
+            'Floors shown on the plan. All floors keeps every storey visible '
+            'and a repeat click cycles a stack; a single floor hides the '
+            'others and is preferred at the click point.')
+        self._cmb_plan_floor.currentIndexChanged.connect(self._on_plan_floor_changed)
+        self._grp_plan_floor = _grp('Show', self._cmb_plan_floor)
+        lay.addWidget(self._grp_plan_floor)
         lay.addWidget(_sep())
 
         # Selection actions
@@ -2002,6 +2020,7 @@ class MainWindow(QMainWindow):
         dock = _PanelDock('Properties', self, Qt.DockWidgetArea.RightDockWidgetArea)
         dock.setMinimumWidth(190)
         dock.setMaximumWidth(260)
+        dock.setMinimumHeight(280)
 
         def _sep_h():
             s = QFrame(); s.setFrameShape(QFrame.Shape.HLine)
@@ -2087,7 +2106,8 @@ class MainWindow(QMainWindow):
         evf.setSpacing(3)
         self._prop_story = QComboBox()
         self._prop_story.setFixedWidth(148)
-        self._prop_story.addItems(['1st floor', '2nd floor'])
+        from items import STORY_LABELS as _STORY_LABELS_PROP
+        self._prop_story.addItems(list(_STORY_LABELS_PROP))
         self._prop_elev = _FeetBox()
         self._prop_elev_lbl = QLabel('Floor:')
         self._prop_elev_h = _FeetBox()
@@ -2787,6 +2807,11 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self.resizeDocks([dock], [480], Qt.Orientation.Horizontal)
         self._estimator_dock = dock
+        # Tabify so Properties is not crushed under the Estimator at short
+        # window heights (FAIL 1). Raise Properties as the default tab.
+        if getattr(self, '_properties_dock', None) is not None:
+            self.tabifyDockWidget(self._properties_dock, dock)
+            self._properties_dock.raise_()
         self._estimator_report = None
         self._code_report = None
         self._est_section_timer.timeout.connect(self._est_flush_section_edits)
@@ -3048,7 +3073,22 @@ class MainWindow(QMainWindow):
         self._est_disclaimer.setObjectName('est_disclaimer')
         mat_lay.addWidget(self._est_disclaimer)
         mat_lay.addWidget(self._est_find)
-        mat_lay.addWidget(self._est_chip_host)
+        # Cap chip overflow so it cannot shove the table and footer off
+        # screen at 1280x720 (FAIL 5).
+        self._est_chip_scroll = QScrollArea()
+        self._est_chip_scroll.setObjectName('est_chip_scroll')
+        self._est_chip_scroll.setWidgetResizable(True)
+        self._est_chip_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._est_chip_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._est_chip_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._est_chip_scroll.setWidget(self._est_chip_host)
+        self._est_chip_scroll.setMaximumHeight(80)
+        self._est_chip_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        mat_lay.addWidget(self._est_chip_scroll)
+        self._est_table.setMinimumHeight(80)
         mat_lay.addWidget(self._est_table, 1)
         export_row = QHBoxLayout()
         copy_btn = QPushButton('Copy list')
@@ -3061,6 +3101,8 @@ class MainWindow(QMainWindow):
         export_row.addWidget(copy_btn)
         export_row.addWidget(exp_btn)
         mat_lay.addLayout(export_row)
+        self._est_copy_btn = copy_btn
+        self._est_export_csv_btn = exp_btn
 
         code_page = QWidget()
         code_lay = QVBoxLayout(code_page)
@@ -3070,6 +3112,7 @@ class MainWindow(QMainWindow):
         code_note = QLabel(_CODE_DISCLAIMER)
         code_note.setWordWrap(True)
         code_lay.addWidget(code_note)
+        self._code_table.setMinimumHeight(80)
         code_lay.addWidget(self._code_table, 1)
         code_btn_host = QWidget()
         code_btns = _FlowLayout(code_btn_host, 8)
@@ -3083,13 +3126,33 @@ class MainWindow(QMainWindow):
         code_btns.addWidget(auto_draw_btn)
         code_btns.addWidget(code_export_btn)
         code_lay.addWidget(code_btn_host)
+        self._est_auto_draw_btn = auto_draw_btn
+        self._est_export_code_csv_btn = code_export_btn
+        self._code_btn_host = code_btn_host
+
+        def _wrap_results_page(page, name):
+            sc = QScrollArea()
+            sc.setObjectName(name)
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.Shape.NoFrame)
+            sc.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sc.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            page.setMinimumHeight(260)
+            sc.setWidget(page)
+            return sc
+
+        self._est_mat_scroll = _wrap_results_page(mat_page, 'est_mat_scroll')
+        self._est_code_scroll = _wrap_results_page(code_page, 'est_code_scroll')
 
         self._est_results_stack = QStackedWidget()
         self._est_results_stack.setMinimumWidth(0)
+        self._est_results_stack.setMinimumHeight(200)
         self._est_results_stack.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self._est_results_stack.addWidget(mat_page)
-        self._est_results_stack.addWidget(code_page)
+        self._est_results_stack.addWidget(self._est_mat_scroll)
+        self._est_results_stack.addWidget(self._est_code_scroll)
         results.addWidget(self._est_results_stack, 1)
 
         body.addWidget(self._est_stack, 1)
@@ -3315,8 +3378,12 @@ class MainWindow(QMainWindow):
                 f'{n} lines in the materials list' if n
                 else 'Materials list and code check')
         width = max(240, self._est_chip_host.width())
-        self._est_chip_host.setMinimumHeight(
-            max(32, self._est_chip_lay.heightForWidth(width)))
+        needed = max(32, self._est_chip_lay.heightForWidth(width))
+        # Grow the host so leftover chips stay reachable inside the
+        # height-capped chip scroll (FAIL 5).
+        self._est_chip_host.setMinimumHeight(needed)
+        if hasattr(self, '_est_chip_scroll'):
+            self._est_chip_scroll.setMaximumHeight(80)
         self._est_chip_host.updateGeometry()
 
     def _act_calculate_materials(self):
@@ -3624,8 +3691,9 @@ class MainWindow(QMainWindow):
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Material List', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Material List', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
@@ -4296,12 +4364,24 @@ class MainWindow(QMainWindow):
             'Poured Concrete Wall': 'crawl',
         }
         if foundation is None:
-            foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
+            from canvas import FOUNDATION_KEYS, _items_have_basement
+            saved = getattr(self._canvas, '_project_foundation', None)
+            if saved in FOUNDATION_KEYS:
+                # An explicit user or saved choice wins, even if the plan
+                # also has basement items.
+                foundation = saved
+            elif _items_have_basement(dicts):
+                # First 3D open of a live (including unsaved) model with
+                # basement items starts at Foundation=Basement (cq-r5 I).
+                foundation = 'basement'
+            else:
+                foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
         has_upper = any(d.get('_upper_ref') for d in dicts)
         item_stories = 1
         for d in dicts:
             try:
-                item_stories = max(item_stories, int(d.get('_story', 1) or 1))
+                from items import parse_story as _parse_story
+                item_stories = max(item_stories, _parse_story(d.get('_story', 1), 1))
             except (TypeError, ValueError):
                 pass
         if stories is None:
@@ -4362,9 +4442,21 @@ class MainWindow(QMainWindow):
                 dlg._deck_depth.setCurrentIndex(zidx)
             dlg._deck.blockSignals(False)
             dlg._deck_depth.blockSignals(False)
+        try:
+            dlg.set_story_items(self._scene_dicts_for_3d())
+        except Exception:
+            pass
         dlg._refresh()
         if reset:
             dlg._view.reset_view()
+
+    def _remember_3d_foundation(self, *_):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        key = dlg._fdn.currentData()
+        if key:
+            self._canvas._project_foundation = key
 
     def _plan_deck_choice(self):
         """(side, depth_in) when a deck is drawn against a building."""
@@ -4415,8 +4507,11 @@ class MainWindow(QMainWindow):
             faces, self, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=open_style, rebuild=rebuild, foundation=foundation,
             stories=story_levels, siding=self._est_viewer_siding(),
-            deck=deck_side, deck_depth_in=deck_depth)
+            deck=deck_side, deck_depth_in=deck_depth,
+            items=item_dicts)
         self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
+        dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
+        self._remember_3d_foundation()
         dlg.show()
 
     # ── Doors & Windows schedule ───────────────────────────────────
@@ -5690,8 +5785,9 @@ class MainWindow(QMainWindow):
         if not self._code_report:
             QMessageBox.information(self, 'Code Check', 'Run Code Check first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Code Report', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Code Report', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
@@ -5832,7 +5928,9 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
-                           WindowItem as _WinItem, WallItem as _WallItem)
+                           WindowItem as _WinItem, WallItem as _WallItem,
+                           PostItem as _PostItem, JoistFillItem as _JoistItem,
+                           DimensionItem as _DimItem)
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
@@ -5899,6 +5997,14 @@ class MainWindow(QMainWindow):
                     self._prop_w.setValue(round(_mwin.hypot(item.dx, item.dy), 2))
                     self._prop_h.setValue(item.win_height)
                     self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _PostItem):
+                    self._prop_w.setValue(item.post_size)
+                    self._prop_h.setValue(item.post_size)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _JoistItem):
+                    self._prop_w.setValue(item.w)
+                    self._prop_h.setValue(item.h)
+                    self._prop_size_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
 
@@ -5919,11 +6025,16 @@ class MainWindow(QMainWindow):
 
                 # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
+                import math as _mlen
                 if isinstance(item, (_LineItem, _WallItem)):
                     ln = item.line()
                     p  = item.pos()
                     L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                                 p.x() + ln.x2(), p.y() + ln.y2()).length()
+                    self._prop_line_length.setText(_ft_fn(L / 12))
+                    self._prop_line_frame.setVisible(True)
+                elif isinstance(item, _DimItem):
+                    L = _mlen.hypot(item.dx, item.dy)
                     self._prop_line_length.setText(_ft_fn(L / 12))
                     self._prop_line_frame.setVisible(True)
                 else:
@@ -6039,8 +6150,9 @@ class MainWindow(QMainWindow):
         if not isinstance(item, (RoomItem, WallItem, RoofItem)):
             self._prop_elev_frame.setVisible(False)
             return
-        story = int(getattr(item, 'story', 1) or 1)
-        self._prop_story.setCurrentIndex(1 if story >= 2 else 0)
+        from items import parse_story, story_to_index
+        story = parse_story(getattr(item, 'story', 1), 1)
+        self._prop_story.setCurrentIndex(story_to_index(story))
         if isinstance(item, RoomItem):
             self._prop_elev_lbl.setText('Floor:')
             self._prop_elev.setValue(float(item.elev_in or 0))
@@ -6067,16 +6179,36 @@ class MainWindow(QMainWindow):
             self._prop_ridge_row.setVisible(True)
         self._prop_elev_frame.setVisible(True)
 
-    def _prop_commit_elev(self, *_):
+    def _refresh_properties_after_edit(self, *_):
+        """Refresh the Properties panel after an undoable edit (handle drag)."""
         if self._props_updating:
             return
-        from items import RoomItem, RoofItem, WallItem
+        if not hasattr(self, '_canvas'):
+            return
+        items = self._canvas.scene().selectedItems()
+        if items:
+            self._on_selection_changed(items)
+
+    def _prop_commit_elev(self, *_):
+        # WallItem is a line, not a rect. Calling item.rect() here raised
+        # AttributeError inside the combo's currentIndexChanged slot;
+        # Python 3.14 + PyQt6 then abort in Qt6Core (0xc0000409).
+        if self._props_updating:
+            return
+        try:
+            self._queue_prop_commit_elev()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def _queue_prop_commit_elev(self):
+        from items import RoomItem, RoofItem, WallItem, parse_story, index_to_story
         items = self._canvas.scene().selectedItems()
         if len(items) != 1 or not isinstance(items[0], (RoomItem, WallItem, RoofItem)):
             return
         item = items[0]
         old = (
-            int(getattr(item, 'story', 1) or 1),
+            parse_story(getattr(item, 'story', 1), 1),
             getattr(item, 'elev_in', None),
             getattr(item, 'height_in', None),
             getattr(item, 'plate_in', None),
@@ -6085,17 +6217,17 @@ class MainWindow(QMainWindow):
             getattr(item, 'ridge_at', None),
             getattr(item, 'overhang_in', None),
         )
-        story = 2 if self._prop_story.currentIndex() == 1 else 1
+        story = index_to_story(self._prop_story.currentIndex())
         elev = self._prop_elev.value()
         height = self._prop_elev_h.value()
-        ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
-        span = item.rect().height() if ridge == 'x' else item.rect().width()
-        at_in = self._prop_ridge_at.value()
-        ridge_at = None if at_in < 1.0 or span < 1.0 else at_in / span
-        if ridge_at is not None and 0.0 <= ridge_at <= 1.0:
-            ridge_at = min(0.92, max(0.08, ridge_at))
-        overhang = self._prop_overhang.value()
         if isinstance(item, RoofItem):
+            ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
+            span = item.rect().height() if ridge == 'x' else item.rect().width()
+            at_in = self._prop_ridge_at.value()
+            ridge_at = None if at_in < 1.0 or span < 1.0 else at_in / span
+            if ridge_at is not None and 0.0 <= ridge_at <= 1.0:
+                ridge_at = min(0.92, max(0.08, ridge_at))
+            overhang = self._prop_overhang.value()
             new = (
                 story, None, None,
                 elev if elev > 1.0 else None,
@@ -6107,14 +6239,14 @@ class MainWindow(QMainWindow):
         elif isinstance(item, WallItem):
             new = (
                 story,
-                elev if elev > 0.5 or story > 1 else None,
+                elev if elev > 0.5 or story != 1 else None,
                 height if height > 1.0 else None,
                 None, None, 'y', None, None,
             )
         else:
             new = (
                 story,
-                elev if elev > 0.5 or story > 1 else None,
+                elev if elev > 0.5 or story != 1 else None,
                 None, None, None, 'y', None, None,
             )
         if new == old:
@@ -6152,14 +6284,25 @@ class MainWindow(QMainWindow):
         def _r(it=item, state=old):
             _write(it, state)
 
-        _a()
-        self._canvas._undo_stack.push(_PropCmd('Elevation', _a, _r))
-        self._sync_open_3d(reset=False)
+        def _apply():
+            try:
+                if item.scene() is None:
+                    return
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Elevation', _a, _r))
+                self._sync_open_3d(reset=False)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+        # Leave the combo's currentIndexChanged stack before mutating
+        # the item or rebuilding 3D (cq-r3 A).
+        QTimer.singleShot(0, _apply)
 
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
@@ -6221,6 +6364,36 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
+        elif isinstance(item, _PostItem):
+            old = float(item.post_size)
+            if abs(nw - old) > 1e-6:
+                new = max(1.5, float(nw))
+            elif abs(nh - old) > 1e-6:
+                new = max(1.5, float(nh))
+            else:
+                new = old
+            if abs(new - old) > 1e-6:
+                def _a(it=item, sz=new):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                def _r(it=item, sz=old):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize post', _a, _r))
+                self._props_updating = True
+                self._prop_w.setValue(new)
+                self._prop_h.setValue(new)
+                self._props_updating = False
+        elif isinstance(item, _JoistItem):
+            ow, oh = float(item.w), float(item.h)
+            if ow != nw or oh != nh:
+                def _a(it=item, nw=nw, nh=nh):
+                    it.prepareGeometryChange(); it.w = max(1.5, float(nw)); it.h = max(1.5, float(nh)); it.update()
+                def _r(it=item, ow=ow, oh=oh):
+                    it.prepareGeometryChange(); it.w = ow; it.h = oh; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize joist fill', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
 
     def _prop_commit_text(self):
         if self._props_updating:
@@ -6368,33 +6541,54 @@ class MainWindow(QMainWindow):
     def _prop_commit_line_length(self):
         if self._props_updating:
             return
-        from items import LineItem as _LineItem, WallItem as _WallItem, _LineResizeCmd
+        from items import (LineItem as _LineItem, WallItem as _WallItem,
+                           DimensionItem as _DimItem, _LineResizeCmd,
+                           _GeomResizeCmd, _ft as _ft_fn)
+        import math
         items = self._canvas.scene().selectedItems()
-        if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem)):
+        if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem, _DimItem)):
             return
         item  = items[0]
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
         if new_inches is None or new_inches <= 0:
-            # restore display to current value
-            from items import _ft as _ft_fn
-            ln = item.line()
-            p  = item.pos()
-            L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
-                        p.x() + ln.x2(), p.y() + ln.y2()).length()
+            if isinstance(item, _DimItem):
+                L = math.hypot(item.dx, item.dy)
+            else:
+                ln = item.line()
+                p  = item.pos()
+                L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
+                            p.x() + ln.x2(), p.y() + ln.y2()).length()
             self._prop_line_length.setText(_ft_fn(L / 12))
+            return
+        if isinstance(item, _DimItem):
+            old_L = math.hypot(item.dx, item.dy)
+            if old_L < 0.1:
+                return
+            if abs(old_L - new_inches) > 0.01:
+                scale = new_inches / old_L
+                old = item._geom_state()
+                new = dict(old)
+                new['dx'] = item.dx * scale
+                new['dy'] = item.dy * scale
+                item._apply_geom(new)
+                self._canvas._undo_stack.push(
+                    _GeomResizeCmd(item, old, new, 'Resize dimension'))
+                self._props_updating = True
+                self._prop_line_length.setText(_ft_fn(new_inches / 12))
+                self._props_updating = False
+                if hasattr(item, 'info_str'):
+                    self._prop_info.setText(item.info_str())
             return
         old_ln = QLineF(item.line())
         # Direction: keep p1 fixed, move p2
         angle  = old_ln.angle()            # degrees from +x axis
-        import math
         rad    = math.radians(angle)
         dx     = math.cos(rad) * new_inches
         dy     = -math.sin(rad) * new_inches   # Qt y-axis is flipped
         new_ln = QLineF(old_ln.p1(), old_ln.p1() + QPointF(dx, dy))
         if abs(new_ln.length() - old_ln.length()) > 0.01:
             self._canvas._undo_stack.push(_LineResizeCmd(item, old_ln, new_ln))
-            from items import _ft as _ft_fn
             self._props_updating = True
             self._prop_line_length.setText(_ft_fn(new_inches / 12))
             self._props_updating = False
@@ -6614,6 +6808,14 @@ class MainWindow(QMainWindow):
             prev.pitch = n
             prev.update()
 
+    def _on_plan_floor_changed(self, *_):
+        want = self._cmb_plan_floor.currentData()
+        if want is None or want == '':
+            want = None
+        else:
+            want = int(want)
+        self._canvas.set_plan_floor(want)
+
     def _on_elev_story_changed(self, idx: int):
         if idx == 1 and self._elev_floor.value() < 1.0:
             ceil = 9.0
@@ -6624,7 +6826,8 @@ class MainWindow(QMainWindow):
 
     def _on_elev_changed(self, *_):
         c = self._canvas
-        c._elev_story = 2 if self._cmb_elev_story.currentIndex() == 1 else 1
+        from items import index_to_story as _idx_story
+        c._elev_story = _idx_story(self._cmb_elev_story.currentIndex())
         c._elev_floor_in = self._elev_floor.value()
         c._elev_wall_in = self._elev_wall.value()
         c._elev_plate_in = self._elev_plate.value()
@@ -7200,12 +7403,32 @@ class MainWindow(QMainWindow):
 
     # ── File actions ──────────────────────────────────────────────────────────
 
+    def _clear_estimate_results(self):
+        """Drop cached takeoff and code-check results (File > New, FAIL 10)."""
+        self._estimator_report = None
+        self._code_report = None
+        if hasattr(self, '_est_table'):
+            self._est_table.setRowCount(0)
+        if hasattr(self, '_code_table'):
+            self._code_table.setRowCount(0)
+        self._est_job_text = ''
+        if hasattr(self, '_est_job'):
+            self._est_job.setText('')
+        if hasattr(self, '_est_cat_combo'):
+            self._est_cat_combo.blockSignals(True)
+            self._est_cat_combo.clear()
+            self._est_cat_combo.addItem('All')
+            self._est_cat_combo.setCurrentIndex(0)
+            self._est_cat_combo.blockSignals(False)
+        self._est_rebuild_result_chips()
+
     def _act_new(self):
         if QMessageBox.question(
                 self, 'New Project', 'Start a new project? Unsaved changes will be lost.',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) == QMessageBox.StandardButton.Yes:
             self._canvas.new_project()
+            self._clear_estimate_results()
             self._sheet_blank = False
             self._refresh_sheet_start()
             self._canvas.centerOn(0, 0)
@@ -7213,6 +7436,7 @@ class MainWindow(QMainWindow):
 
     def _act_open(self):
         if self._canvas.open_project():
+            self._clear_estimate_results()
             self._sync_title()
             self._refresh_sheet_start()
 
@@ -7224,6 +7448,7 @@ class MainWindow(QMainWindow):
                 f'{filename} is not in the samples folder next to DennCad.')
             return
         if self._canvas.open_project(str(path)):
+            self._clear_estimate_results()
             self._sheet_blank = False
             self._sync_title()
             self._refresh_sheet_start()
@@ -7339,8 +7564,8 @@ class MainWindow(QMainWindow):
         """Render the drawing page to a PDF file (black linework on white)."""
         if not self._store_ok():
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PDF', '', 'PDF Files (*.pdf);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export PDF', 'PDF Files (*.pdf);;All Files (*)', save=True)
         if not path:
             return
         if not path.lower().endswith('.pdf'):

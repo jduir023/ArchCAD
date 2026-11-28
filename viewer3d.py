@@ -247,6 +247,7 @@ PERSPECTIVE_STOPS = (
 )
 FLOOR_VIEWS = (
     ('All floors', 0),
+    ('Basement', -1),
     ('First floor', 1),
     ('Second floor', 2),
 )
@@ -257,6 +258,7 @@ FOUNDATIONS = (
     ('Crawlspace', 'crawl'),
     ('Piers', 'piers'),
     ('On grade', 'grade'),
+    ('Basement', 'basement'),
 )
 DECK_SIDES = (
     ('None', 'none'),
@@ -453,6 +455,45 @@ def _bbox_of(items):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+# Below-grade basement: walls run from -DEFAULT_BASEMENT_H up to the
+# first-floor deck (z = 0). An item height_in, if present, wins.
+DEFAULT_BASEMENT_H = 96.0  # 8 ft
+
+
+def _item_story(d, default=1) -> int:
+    """0 is basement. Missing or invalid values use default (1st floor)."""
+    raw = d.get('_story', default) if isinstance(d, dict) else default
+    if raw in (None, ''):
+        return int(default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _has_basement(items) -> bool:
+    return any(_item_story(d) == 0 for d in (items or ()))
+
+
+def _basement_height(d=None, default=DEFAULT_BASEMENT_H) -> float:
+    if d:
+        n = _num_or_none(d.get('height_in'))
+        if n is not None and n > 1.0:
+            return float(n)
+    return float(default)
+
+
+def _story_z0(story, wall_h, basement_h=DEFAULT_BASEMENT_H) -> float:
+    """Default floor/base elevation for a storey number."""
+    try:
+        story = int(story)
+    except (TypeError, ValueError):
+        story = 1
+    if story == 0:
+        return -float(basement_h)
+    return (max(1, story) - 1) * float(wall_h)
+
+
 def _shift(d, dx, dy, story):
     e = dict(d)
     if 'x' in e:
@@ -484,12 +525,15 @@ def _prepare(item_dicts, stories):
     explicit = False
     for d in main:
         raw_story = d.get('_story', None)
-        if raw_story in (None, '', 0):
+        if raw_story in (None, ''):
             d['_story'] = 1
         else:
             try:
-                d['_story'] = max(1, int(raw_story))
+                d['_story'] = int(raw_story)
             except (TypeError, ValueError):
+                d['_story'] = 1
+            # Keep basement as 0. Do not coerce it to the first floor.
+            if d['_story'] < 0:
                 d['_story'] = 1
             if d['_story'] > 1:
                 explicit = True
@@ -504,7 +548,7 @@ def _prepare(item_dicts, stories):
     if (stories >= 2 and not explicit
             and any(d['type'] in ('room', 'wall') for d in main)):
         for d in list(main):
-            if d['type'] in ('wall', 'room', 'window'):
+            if d['type'] in ('wall', 'room', 'window') and _item_story(d) == 1:
                 c = dict(d)
                 c['_story'] = 2
                 main.append(c)
@@ -777,7 +821,66 @@ def _add_shutters(faces, P, s0, s1, z0, z1, ext, half, lift, style, cuts, length
                       z0, z1, ext, half, lift, style)
 
 
+
+def _edge_covered_by_wall(x1, y1, x2, y2, walls, tol=8.0, min_frac=0.5) -> bool:
+    """True when drawn walls already cover most of this room edge."""
+    edge_len = math.hypot(x2 - x1, y2 - y1)
+    if edge_len < 1.0:
+        return True
+    ux, uy = (x2 - x1) / edge_len, (y2 - y1) / edge_len
+    nx, ny = -uy, ux
+    covered = 0.0
+    for w in walls:
+        wx1, wy1 = float(w['x1']), float(w['y1'])
+        wx2, wy2 = float(w['x2']), float(w['y2'])
+        if (abs((wx1 - x1) * nx + (wy1 - y1) * ny) > tol
+                or abs((wx2 - x1) * nx + (wy2 - y1) * ny) > tol):
+            continue
+        t1 = (wx1 - x1) * ux + (wy1 - y1) * uy
+        t2 = (wx2 - x1) * ux + (wy2 - y1) * uy
+        a, b = (t1, t2) if t1 <= t2 else (t2, t1)
+        overlap = min(edge_len, b) - max(0.0, a)
+        if overlap > 0:
+            covered += overlap
+    return covered >= min_frac * edge_len
+
+
+def _implied_basement_walls(items):
+    """Perimeter walls for basement rooms that have no drawn wall on an edge."""
+    walls = [d for d in items
+             if d.get('type') == 'wall' and _item_story(d) == 0]
+    extra = []
+    for d in items:
+        if d.get('type') != 'room' or _item_story(d) != 0:
+            continue
+        x, y = float(d['x']), float(d['y'])
+        w, h = float(d['w']), float(d['h'])
+        if w < 2 or h < 2:
+            continue
+        edges = (
+            (x, y, x + w, y),
+            (x + w, y, x + w, y + h),
+            (x + w, y + h, x, y + h),
+            (x, y + h, x, y),
+        )
+        for x1, y1, x2, y2 in edges:
+            if _edge_covered_by_wall(x1, y1, x2, y2, walls):
+                continue
+            syn = {
+                'type': 'wall',
+                'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                'wall_type': 'exterior',
+                '_story': 0,
+            }
+            if _num_or_none(d.get('height_in')) is not None:
+                syn['height_in'] = d['height_in']
+            extra.append(syn)
+            walls.append(syn)
+    return extra
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
+    items = list(items) + _implied_basement_walls(items)
     walls = []
     for d in items:
         if d.get('type') != 'wall':
@@ -786,7 +889,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         if not seg:
             continue
         wt = d.get('wall_type', 'interior')
-        story = int(d.get('_story', 1) or 1)
+        story = _item_story(d)
         walls.append({
             'x1': d['x1'], 'y1': d['y1'], 'x2': d['x2'], 'y2': d['y2'],
             'seg': seg, 't': _WALL_T.get(wt, 4.0),
@@ -798,7 +901,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         })
     claimed = set()
     for d in items:
-        story = int(d.get('_story', 1))
+        story = _item_story(d)
         if d.get('type') == 'door':
             wdt = float(d.get('width', 36))
             rot = math.radians(float(d.get('rotation', 0)))
@@ -833,7 +936,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             continue
         claimed.add(id(d))
         host = walls[best_i]
-        zbase = host.get('z0', (story - 1) * wall_h)
+        zbase = host.get('z0', _story_z0(story, wall_h))
         wh = host.get('height', wall_h)
         walls[best_i]['ops'].append({
             's0': best_hit[0], 's1': best_hit[1],
@@ -842,7 +945,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         })
     for wall in walls:
         story = wall['story']
-        z0 = wall.get('z0', (story - 1) * wall_h)
+        z0 = wall.get('z0', _story_z0(story, wall_h))
         z1 = z0 + wall.get('height', wall_h)
         _cut_wall(faces, wall, wall['ops'], z0, z1, cx, cy, story,
                   shutters)
@@ -850,8 +953,8 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     for d in items:
         if id(d) in claimed:
             continue
-        story = int(d.get('_story', 1))
-        zbase = (story - 1) * wall_h
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
         if d.get('type') == 'door':
             wdt = float(d.get('width', 36))
             rot = math.radians(float(d.get('rotation', 0)))
@@ -962,7 +1065,7 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
     for wall in walls:
         length, ux, uy, nx, ny = wall['seg']
         story = wall['story']
-        zbase = wall.get('z0', (story - 1) * wall_h)
+        zbase = wall.get('z0', _story_z0(story, wall_h))
         plate_top = zbase + wall.get('height', wall_h)
         plate_bot = plate_top - 3.0
         stud_z0 = zbase + 1.5
@@ -1202,19 +1305,28 @@ def _num_or_none(raw):
         return None
 
 
-def _item_z0(d, wall_h):
-    """Floor or wall base. An explicit elevation wins over the story stack."""
+def _item_z0(d, wall_h, basement_h=DEFAULT_BASEMENT_H):
+    """Floor or wall base. An explicit elevation wins over the story stack.
+
+    Basement (story 0) sits below grade: the base is -basement height, and
+    the top meets the first-floor deck at z = 0 unless elev_in is set.
+    """
+    story = _item_story(d)
     n = _num_or_none(d.get('elev_in'))
-    if n is not None:
+    # Ignore a stored 0 on a basement item; that is the default, not grade.
+    if n is not None and (story != 0 or abs(n) >= 0.5):
         return n
-    story = int(d.get('_story', 1) or 1)
-    return (max(1, story) - 1) * wall_h
+    if story == 0:
+        return -_basement_height(d, basement_h)
+    return _story_z0(story, wall_h, basement_h)
 
 
-def _item_height(d, wall_h):
+def _item_height(d, wall_h, basement_h=DEFAULT_BASEMENT_H):
     n = _num_or_none(d.get('height_in'))
     if n is not None and n > 1.0:
         return n
+    if _item_story(d) == 0:
+        return float(basement_h)
     return wall_h
 
 
@@ -1372,10 +1484,11 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default):
             continue
         if w < 1.0 or h < 1.0:
             continue
-        story = int(d.get('_story', 1) or 1)
+        story = _item_story(d)
         plate = _num_or_none(d.get('plate_in'))
         if plate is None:
-            plate = max(1, story) * float(wall_h)
+            # Basement plate is the first-floor deck at z = 0.
+            plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
         pitch = _num_or_none(d.get('pitch', d.get('roof_pitch')))
         if pitch is None or pitch < 0.01:
             pitch = float(roof_pitch or 4)
@@ -2399,7 +2512,7 @@ def _hip_drawn_rects(items, pitch):
         base = 4.0
     rects = []
     for d in items or []:
-        if d.get('type') != 'roof' or int(d.get('_story', 1) or 1) != 1:
+        if d.get('type') != 'roof' or _item_story(d) != 1:
             continue
         try:
             x = float(d.get('x', 0))
@@ -2433,7 +2546,7 @@ def _hip_room_rects(items, pitch):
         base = 4.0
     rects = []
     for d in items or []:
-        if d.get('type') != 'room' or int(d.get('_story', 1) or 1) != 1:
+        if d.get('type') != 'room' or _item_story(d) != 1:
             continue
         if 'deck' in str(d.get('label', '')).lower():
             continue
@@ -2658,6 +2771,21 @@ def _foundation(faces, bb, kind):
                              (x + 8, miny - t - 0.2, -8), (x - 8, miny - t - 0.2, -8)],
                      'glass', 0)
         return
+    if kind == 'basement':
+        h = float(DEFAULT_BASEMENT_H)
+        t = 8.0
+        x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
+        _add(faces, [(x0, y0, -h), (x1, y0, -h), (x1, y1, -h), (x0, y1, -h)],
+             'foundation', 0)
+        bands = (
+            [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+            [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+            [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
+            [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)],
+        )
+        for pts in bands:
+            _prism(faces, pts, -h, 0.0, 'wall', 0)
+        return
     # Slab, slightly larger than the footprint, top left open for the floor.
     x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
     z0, z1 = -6.0, 0.0
@@ -2674,8 +2802,9 @@ def _floors(faces, rooms, wall_h):
     if not rooms:
         return
     for d in rooms:
-        story = int(d.get('_story', 1))
+        story = _item_story(d)
         z = _item_z0(d, wall_h)
+        ht = _item_height(d, wall_h)
         x, y, w, l = d['x'], d['y'], d['w'], d['h']
         if w < 2 or l < 2:
             continue
@@ -2687,10 +2816,10 @@ def _floors(faces, rooms, wall_h):
         for tile in chunk:
             faces.extend(_grid_quad(tile, 48.0))
         inset = 4.0
-        _add(faces, [(x + inset, y + inset, z + wall_h - 0.6),
-                     (x + w - inset, y + inset, z + wall_h - 0.6),
-                     (x + w - inset, y + l - inset, z + wall_h - 0.6),
-                     (x + inset, y + l - inset, z + wall_h - 0.6)],
+        _add(faces, [(x + inset, y + inset, z + ht - 0.6),
+                     (x + w - inset, y + inset, z + ht - 0.6),
+                     (x + w - inset, y + l - inset, z + ht - 0.6),
+                     (x + inset, y + l - inset, z + ht - 0.6)],
              'ceiling', story)
 
 
@@ -2699,11 +2828,16 @@ def _posts_and_joists(faces, items, rooms, wall_h, bb):
     for d in items:
         if d.get('type') != 'post':
             continue
-        story = int(d.get('_story', 1))
-        if story != 1:
-            continue
+        story = _item_story(d)
         x, y = float(d['x']), float(d['y'])
         s = max(3.5, float(d.get('size', 5.5)))
+        if story == 0:
+            z0 = _item_z0(d, wall_h)
+            z1 = z0 + _item_height(d, wall_h)
+            _axis_box(faces, x, y, s, s, z0, z1, 'post', 0)
+            continue
+        if story != 1:
+            continue
         inside = _in_rooms(x, y, rooms) if rooms else True
         if inside:
             _axis_box(faces, x, y, s, s, 0, wall_h, 'post', 1)
@@ -2743,7 +2877,7 @@ def _posts_and_joists(faces, items, rooms, wall_h, bb):
     for d in items:
         if d.get('type') != 'joist_fill':
             continue
-        story = int(d.get('_story', 1))
+        story = _item_story(d)
         w, h = float(d.get('w', 0)), float(d.get('h', 0))
         if w < 4 or h < 4:
             continue
@@ -2753,7 +2887,7 @@ def _posts_and_joists(faces, items, rooms, wall_h, bb):
         if count > 60:
             sp *= math.ceil(count / 60)
         x, y = float(d['x']), float(d['y'])
-        z1 = story * wall_h - 1.0
+        z1 = _item_z0(d, wall_h) + _item_height(d, wall_h) - 1.0
         z0 = z1 - 9.25
         if d.get('direction', 'h') == 'h':
             yy = y + sp
@@ -2825,8 +2959,8 @@ def _fixtures(faces, items, wall_h):
         kind = _fixture_kind(ftype, label, cat)
         w = float(d.get('w', 24))
         h = float(d.get('h', 24))
-        story = int(d.get('_story', 1))
-        zbase = (story - 1) * wall_h
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
         rot = float(d.get('rotation', 0))
         px, py = float(d.get('x', 0)), float(d.get('y', 0))
 
@@ -2850,7 +2984,8 @@ def _fixtures(faces, items, wall_h):
                       zbase + trunk_h + reach * 0.35, 'tree', story)
             continue
         draw = spec[4] if spec and len(spec) > 4 else None
-        build_placed(faces, ftype, label, cat, w, h, rot, px, py, story, wall_h, draw)
+        build_placed(faces, ftype, label, cat, w, h, rot, px, py, story,
+                     _item_height(d, wall_h), draw)
 
 
 def _shapes(faces, items, wall_h):
@@ -2860,8 +2995,8 @@ def _shapes(faces, items, wall_h):
         w, h = float(d.get('w', 0)), float(d.get('h', 0))
         if w < 2 or h < 2:
             continue
-        story = int(d.get('_story', 1))
-        z = (story - 1) * wall_h
+        story = _item_story(d)
+        z = _item_z0(d, wall_h)
         x, y = float(d['x']), float(d['y'])
         rgb = d.get('fill')
         if d.get('shape_type') == 'ellipse':
@@ -3880,7 +4015,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     cx = (bb[0] + bb[2]) / 2
     cy = (bb[1] + bb[3]) / 2
     rooms = [d for d in items if d.get('type') == 'room']
-    _foundation(faces, bb, kind)
+    # A drawn basement already forms the below-grade box; a grade-level
+    # slab or crawl wall would sit inside it.
+    if not _has_basement(items):
+        _foundation(faces, bb, kind)
     _floors(faces, rooms, wall_h)
     if not rooms and bb:
         _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
@@ -3905,7 +4043,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if not has_fill and kind in ('crawl', 'piers'):
             _floor_frame(faces, bb, -9.25, 0.0, 1)
         if n_stories >= 2:
-            upper = [r for r in rooms if int(r.get('_story', 1) or 1) >= 2
+            upper = [r for r in rooms if _item_story(r) >= 2
                      and _num_or_none(r.get('elev_in')) is not None]
             if upper:
                 for r in upper:
@@ -3978,7 +4116,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         if not bb:
             return []
         groups = [{'kind': 'building', 'items': items, 'bb': bb}]
-    kind = foundation if foundation in ('slab', 'crawl', 'piers', 'grade') else 'slab'
+    kind = foundation if foundation in ('slab', 'crawl', 'piers', 'grade', 'basement') else 'slab'
     buildings = [g for g in groups if g['kind'] == 'building']
     primary = None
     if buildings:
@@ -4008,7 +4146,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         if g['kind'] == 'deck':
             _add_drawn_deck(faces, g['bb'], kind)
             continue
-        levels = max(int(d.get('_story', 1)) for d in g['items'])
+        levels = max((_item_story(d) for d in g['items']), default=1)
+        levels = max(1, levels)
         faces.extend(_build_one(
             g['items'], g['bb'], wall_h, roof_pitch, include_roof, roof_style,
             eave_in, kind, levels, roofing, shutters, structure, pole))
@@ -4033,8 +4172,8 @@ def _finish_trees(faces, items, wall_h):
         if 'palm' in blob or 'ev' in ftype or 'evergreen' in blob:
             continue
         w, h = float(d.get('w', 24)), float(d.get('h', 24))
-        story = int(d.get('_story', 1))
-        zbase = (story - 1) * wall_h
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
         rot = float(d.get('rotation', 0))
         px, py = float(d.get('x', 0)), float(d.get('y', 0))
         cx, cy = _xform(w / 2, h / 2, w, h, rot, px, py)
@@ -4158,12 +4297,17 @@ def _lifted(p, lift, explode):
 
 
 def _story_keeps(mat, lift, story, top):
-    """0 shows every floor. The roof stays with the top storey. The ground stays."""
-    story = int(story or 0)
-    if story <= 0:
+    """0 shows every floor. -1 is the basement. The roof stays with the top storey. The ground stays."""
+    story = int(story) if story not in (None, '') else 0
+    if story == 0:
         return True
     if mat == 'ground':
         return True
+    if story < 0:
+        # Basement isolate: below-grade lift 0, plus the foundation.
+        if mat in _ROOF_MATS:
+            return False
+        return int(lift) == 0 or mat == 'foundation'
     if mat in _ROOF_MATS:
         return int(story) >= int(top)
     return int(lift) == story
@@ -5261,6 +5405,75 @@ def render_model_png(faces, path, w=960, h=680, az=0.85, el=0.58,
     return path
 
 
+_STORY_ITEM_TYPES = {
+    'room', 'wall', 'door', 'window', 'post', 'joist_fill', 'roof',
+    'fixture', 'shape',
+}
+
+
+def story_count_from_items(items) -> int:
+    """Distinct plan stories actually present.
+
+    A missing _story is the 1st floor. Basement counts only when an item
+    carries _story 0. This is not max(story)+1 and ignores 3D roof lifts.
+    """
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ not in _STORY_ITEM_TYPES:
+            kids = d.get('children')
+            if kids:
+                found.update(_stories_in_items(kids))
+            continue
+        found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return max(1, len(found))
+
+
+def _stories_in_items(items):
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ in _STORY_ITEM_TYPES:
+            found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return found
+
+
+def _storey_count(faces=None, items=None) -> int:
+    """Storeys shown in the 3D header.
+
+    Prefer the plan items: count distinct stories, and count a basement
+    only if _story 0 items exist. A two-storey plan (1st + 2nd) is 2, not
+    3, even when roof framing uses a higher lift.
+    """
+    if items is not None:
+        return story_count_from_items(items)
+    # Face fallback (no items): unique wall/floor lifts, never max(lift)+1.
+    count_mats = ('wall', 'wall_ext', 'wall_int', 'siding', 'floor', 'ceiling')
+    lifts = set()
+    has_basement = False
+    for f in faces or ():
+        m = f.get('m')
+        if m not in count_mats:
+            continue
+        lift = int(f.get('lift', 1) or 0)
+        zs = [pt[2] for pt in f.get('v') or ()]
+        if zs and min(zs) < -12.0:
+            has_basement = True
+            continue
+        if lift >= 1:
+            lifts.add(lift)
+    n = len(lifts)
+    if has_basement:
+        n += 1
+    return max(1, n)
+
+
 class Viewer3DWidget(QWidget):
     """Orbit, zoom, pan, and optional walk.
 
@@ -5275,6 +5488,7 @@ class Viewer3DWidget(QWidget):
         self.setMinimumSize(640, 460)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._faces: list[dict] = []
+        self._story_items: list[dict] = []
         self._colors = dict(COLOR_PRESETS[DEFAULT_PRESET])
         self._siding_id = DEFAULT_SIDING
         self._wall_hex = None
@@ -5310,12 +5524,18 @@ class Viewer3DWidget(QWidget):
         self._btn = None
         self._dragged = False
 
-    def set_model(self, faces, reset=True):
+    def set_model(self, faces, reset=True, items=None):
         self._faces = faces
+        if items is not None:
+            self._story_items = list(items)
         if reset:
             self.reset_view()
         else:
             self.update()
+
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self.update()
 
     def set_colors(self, colors):
         self._colors = dict(colors)
@@ -5530,10 +5750,7 @@ class Viewer3DWidget(QWidget):
                 'section': self._section, 'roof_off': self._roof_off}
 
     def _hud(self):
-        levels = max((f.get('lift', 1) for f in self._faces
-                      if f['m'] not in ('ground', 'roof', 'gable', 'fascia',
-                                        'soffit', 'ridge', 'parapet')),
-                     default=1)
+        levels = _storey_count(self._faces, getattr(self, '_story_items', None) or None)
         mode = 'Interior' if self._mode == 'interior' else 'Exterior'
         if self._cutaway:
             mode += ' · cutaway'
@@ -5749,7 +5966,8 @@ class Viewer3DDialog(QDialog):
     def __init__(self, faces, parent=None, wall_height_in=96.0,
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
-                 deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN):
+                 deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
+                 items=None):
         super().__init__(parent)
         self.setWindowTitle('DennCad 3D')
         self.resize(1180, 820)
@@ -5918,7 +6136,8 @@ class Viewer3DDialog(QDialog):
 
         self._view = Viewer3DWidget(self)
         self._view.menu_requested.connect(self._show_menu)
-        self._view.set_model(faces)
+        self._story_items = list(items or ())
+        self._view.set_model(faces, items=self._story_items)
         self._view.set_preset_name(self._preset.currentText())
         self._view.set_roof_style(self._roof_style)
         self._view.set_foundation_name(self._fdn.currentText())
@@ -6317,6 +6536,10 @@ class Viewer3DDialog(QDialog):
     def _on_walk(self, on):
         self._view.set_walk(on)
 
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self._view.set_story_items(self._story_items)
+
     def _refresh(self):
         if self._rebuild is None:
             return
@@ -6342,7 +6565,7 @@ class Viewer3DDialog(QDialog):
                 except TypeError:
                     faces = self._rebuild(style)
         if faces is not None:
-            self._view.set_model(faces, reset=False)
+            self._view.set_model(faces, reset=False, items=getattr(self, '_story_items', None))
             self._view.set_roof_style(style)
             self._view.set_foundation_name(self._fdn.currentText())
 

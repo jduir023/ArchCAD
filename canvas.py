@@ -12,15 +12,173 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,
 )
-from PyQt6.QtCore  import Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent
+from pathlib import Path as _Path
+
+from PyQt6.QtCore  import (
+    Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
+)
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand)
 
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    DimensionItem, PostItem, JoistFillItem,
                    ShapeItem, LineItem, TextItem, GroupItem,
-                   set_print_mode)
+                   set_print_mode, parse_story)
 from fixtures import FixtureItem
+
+
+def file_dialog_geometry(parent, max_w=900, max_h=640, min_w=640, min_h=480):
+    """A sane, centered rect for Open/Save dialogs (FAIL 9)."""
+    from PyQt6.QtCore import QRect
+    host = parent.window() if parent is not None else None
+    if host is not None:
+        frame = host.frameGeometry()
+        if frame.width() < 2 or frame.height() < 2:
+            frame = host.geometry()
+    else:
+        frame = QRect(0, 0, 1280, 720)
+    w = min(max_w, max(min_w, frame.width() - 80))
+    h = min(max_h, max(min_h, frame.height() - 120))
+    w = min(w, max(480, frame.width() - 40))
+    h = min(h, max(360, frame.height() - 40))
+    x = frame.x() + max(0, (frame.width() - w) // 2)
+    y = frame.y() + max(0, (frame.height() - h) // 2)
+    return QRect(int(x), int(y), int(w), int(h))
+
+
+
+_LAST_FILE_DIR = None
+_FILE_DIR_ORG = 'DennTech'
+_FILE_DIR_APP = 'DennCad'
+_FILE_DIR_KEY = 'last_file_dir'
+
+
+def app_source_dir():
+    """Folder that contains this module (the app / worktree directory)."""
+    return _Path(__file__).resolve().parent
+
+
+def _is_app_source_dir(path) -> bool:
+    """True for the app/worktree folder or anything inside it (including samples)."""
+    try:
+        p = _Path(path).expanduser().resolve()
+        root = app_source_dir()
+        return p == root or root in p.parents
+    except Exception:
+        return False
+
+
+def _looks_usable_dir(path) -> bool:
+    try:
+        p = _Path(path).expanduser()
+        return bool(path) and p.is_dir() and not _is_app_source_dir(p)
+    except Exception:
+        return False
+
+
+def remember_file_dir(path: str) -> None:
+    """Remember the folder of a successfully opened or saved file."""
+    global _LAST_FILE_DIR
+    if not path:
+        return
+    try:
+        folder = str(_Path(path).expanduser().resolve().parent)
+    except Exception:
+        return
+    if _is_app_source_dir(folder):
+        return
+    _LAST_FILE_DIR = folder
+    try:
+        QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).setValue(_FILE_DIR_KEY, folder)
+    except Exception:
+        pass
+
+
+def default_projects_dir() -> str:
+    """Documents\\DennCad, created if missing. Never the app/worktree folder."""
+    docs = ''
+    try:
+        docs = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation)
+    except Exception:
+        docs = ''
+    base = _Path(docs) if docs else (_Path.home() / 'Documents')
+    dest = base / 'DennCad'
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    if dest.is_dir() and not _is_app_source_dir(dest):
+        return str(dest.resolve())
+    if base.is_dir() and not _is_app_source_dir(base):
+        return str(base.resolve())
+    try:
+        home = _Path.home()
+        if home.is_dir() and not _is_app_source_dir(home):
+            return str(home.resolve())
+    except Exception:
+        pass
+    return ''
+
+
+def default_file_dir() -> str:
+    """Last-used folder from QSettings, else Documents\\DennCad, never the app tree."""
+    candidates = []
+    if _LAST_FILE_DIR:
+        candidates.append(_LAST_FILE_DIR)
+    try:
+        stored = QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).value(
+            _FILE_DIR_KEY, '', type=str)
+        if stored:
+            candidates.append(stored)
+    except Exception:
+        pass
+    for c in candidates:
+        if _looks_usable_dir(c):
+            return str(_Path(c).expanduser().resolve())
+    return default_projects_dir()
+
+
+def prepare_file_dialog(parent, title, name_filter, save=False, start_dir=''):
+    """Build an Open/Save dialog sized and centered over the parent window.
+
+    Native Windows file dialogs often restore a maximized Explorer size and
+    ignore Qt geometry, which put Open/Cancel under the taskbar. The Qt
+    dialog is used so the size and position stick.
+
+    The starting folder is the last-used project folder, else
+    Documents\\DennCad, never the app, worktree, or samples directory.
+    Only File > Sample open uses the samples folder (cq-r4 D).
+    """
+    folder = start_dir or default_file_dir()
+    if folder and _is_app_source_dir(folder):
+        folder = default_file_dir()
+    dlg = QFileDialog(parent, title, folder or '', name_filter)
+    dlg.setAcceptMode(
+        QFileDialog.AcceptMode.AcceptSave if save
+        else QFileDialog.AcceptMode.AcceptOpen)
+    dlg.setFileMode(
+        QFileDialog.FileMode.AnyFile if save
+        else QFileDialog.FileMode.ExistingFile)
+    dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    dlg.setWindowState(
+        dlg.windowState() & ~Qt.WindowState.WindowMaximized)
+    dlg.setGeometry(file_dialog_geometry(parent))
+    if folder:
+        dlg.setDirectory(folder)
+    return dlg
+
+
+def choose_file_path(parent, title, name_filter, save=False, start_dir=''):
+    dlg = prepare_file_dialog(parent, title, name_filter, save, start_dir)
+    if dlg.exec():
+        files = dlg.selectedFiles()
+        path = files[0] if files else ''
+        if path:
+            remember_file_dir(path)
+        return path
+    return ''
+
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -154,6 +312,30 @@ class _PropCmd(QUndoCommand):
         self._apply()
 
 
+FOUNDATION_KEYS = ('slab', 'crawl', 'piers', 'grade', 'basement')
+
+
+def _items_have_basement(items) -> bool:
+    for d in items or ():
+        if parse_story(d.get('_story', 1), 1) == 0:
+            return True
+        kids = d.get('children')
+        if kids and _items_have_basement(kids):
+            return True
+    return False
+
+
+def _foundation_from_project(data) -> str | None:
+    """Saved 3D foundation, or Basement when the file has basement items."""
+    saved = (data or {}).get('foundation')
+    if saved in FOUNDATION_KEYS:
+        return saved
+    items = list((data or {}).get('items') or ())
+    if _items_have_basement(items):
+        return 'basement'
+    return None
+
+
 class CADCanvas(QGraphicsView):
 
     status_message    = pyqtSignal(str)
@@ -190,6 +372,9 @@ class CADCanvas(QGraphicsView):
         self._fixture_type    = ''        # active fixture key for TOOL_FIXTURE
         self._roof_pitch      = 4         # rise per 12, for the Roof tool
         self._elev_story      = 1         # floor the next room, wall, or roof sits on
+        self._stack_raise     = None      # (item, z) temporarily raised for stacked pick
+        self._plan_floor      = None      # None = all floors; else 0/1/2
+        self._project_foundation = None   # 3D foundation key saved in the .acad
         self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
         self._elev_wall_in    = 0.0       # 0 uses the building ceiling
         self._elev_plate_in   = 0.0       # 0 follows the walls
@@ -386,12 +571,12 @@ class CADCanvas(QGraphicsView):
 
     def _apply_draw_elev(self, item):
         """Stamp the Design-tab elevation onto a room, wall, or roof."""
-        story = int(getattr(self, '_elev_story', 1) or 1)
+        story = parse_story(getattr(self, '_elev_story', 1), 1)
         if hasattr(item, 'story'):
             item.story = story
         floor = float(getattr(self, '_elev_floor_in', 0) or 0)
         if hasattr(item, 'elev_in'):
-            item.elev_in = floor if (floor > 0.5 or story > 1) else None
+            item.elev_in = floor if (floor > 0.5 or story != 1) else None
         kind = getattr(item, 'item_type', '')
         if kind == 'wall':
             ht = float(getattr(self, '_elev_wall_in', 0) or 0)
@@ -419,6 +604,16 @@ class CADCanvas(QGraphicsView):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
+            if event.button() == Qt.MouseButton.LeftButton:
+                mods = event.modifiers()
+                multi = bool(mods & (Qt.KeyboardModifier.ControlModifier
+                                     | Qt.KeyboardModifier.ShiftModifier))
+                if not multi:
+                    stack = self._selectable_stack(event.pos())
+                    pick = self._pick_stacked_item(stack)
+                    if pick is not None:
+                        self._stack_raise = (pick, pick.zValue())
+                        pick.setZValue(1_000_000.0)
             self._move_origins = {}
             super().mousePressEvent(event)
             # Record positions after Qt selects item(s), before any drag
@@ -639,7 +834,56 @@ class CADCanvas(QGraphicsView):
         else:
             event.accept()
 
+    def _selectable_stack(self, view_pos):
+        """Selectable scene items under a view position, topmost first."""
+        out = []
+        for it in self.items(view_pos):
+            if it.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable:
+                out.append(it)
+        return out
+
+    def _pick_stacked_item(self, stack):
+        """Prefer the room on the shown floor; on All floors, topmost then cycle."""
+        rooms = [it for it in stack if isinstance(it, (RoomItem, RoofItem))]
+        if len(rooms) < 2:
+            return None
+        # A tighter item (wall, door, handle) on top keeps the default hit.
+        if stack and not isinstance(stack[0], (RoomItem, RoofItem)):
+            return None
+        want = getattr(self, '_plan_floor', None)
+        selected = [it for it in rooms if it.isSelected()]
+        if want is None:
+            # All floors: first click keeps the topmost; a repeat click cycles.
+            if len(selected) == 1 and selected[0] in rooms:
+                return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
+            return None
+        want = parse_story(want, 1)
+        preferred = [
+            it for it in rooms
+            if parse_story(getattr(it, 'story', 1), 1) == want
+        ]
+        if preferred:
+            if len(selected) == 1 and selected[0] in preferred and len(preferred) > 1:
+                return preferred[(preferred.index(selected[0]) + 1) % len(preferred)]
+            return preferred[0]
+        if len(selected) == 1 and selected[0] in rooms:
+            return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
+        return None
+
+    def _restore_stack_raise(self):
+        saved = getattr(self, '_stack_raise', None)
+        if saved is None:
+            return
+        self._stack_raise = None
+        item, z = saved
+        try:
+            if item.scene() is not None:
+                item.setZValue(z)
+        except Exception:
+            pass
+
     def mouseReleaseEvent(self, event):
+        self._restore_stack_raise()
         # end select-mode left-drag pan
         if (event.button() == Qt.MouseButton.LeftButton
                 and hasattr(self, '_sel_pan_last')):
@@ -1051,12 +1295,36 @@ class CADCanvas(QGraphicsView):
             self._layers[idx]['name'] = name.strip()
             self.layers_changed.emit()
 
+    def _item_layer_visible(self, item) -> bool:
+        idx = getattr(item, '_layer_idx', 0)
+        if 0 <= idx < len(self._layers):
+            return bool(self._layers[idx]['visible'])
+        return True
+
+    def _item_plan_visible(self, item) -> bool:
+        want = getattr(self, '_plan_floor', None)
+        if want is None:
+            return True
+        if not hasattr(item, 'story'):
+            return True
+        return parse_story(getattr(item, 'story', 1), 1) == int(want)
+
+    def _sync_item_visible(self, item):
+        item.setVisible(self._item_layer_visible(item) and self._item_plan_visible(item))
+
+    def set_plan_floor(self, story):
+        """None shows all floors; 0/1/2 isolates that storey on the plan."""
+        self._plan_floor = None if story in (None, '', 'all') else int(story)
+        for item in self.scene().items():
+            if hasattr(item, 'to_dict') or hasattr(item, 'story'):
+                self._sync_item_visible(item)
+
     def set_layer_visible(self, idx: int, visible: bool):
         if 0 <= idx < len(self._layers):
             self._layers[idx]['visible'] = visible
             for item in self.scene().items():
                 if getattr(item, '_layer_idx', 0) == idx:
-                    item.setVisible(visible)
+                    self._sync_item_visible(item)
 
     def set_layer_locked(self, idx: int, locked: bool):
         if 0 <= idx < len(self._layers):
@@ -1104,14 +1372,15 @@ class CADCanvas(QGraphicsView):
         self._active_layer = 0
         self.layers_changed.emit()
         self.project_path = None
+        self._project_foundation = None
 
     def save_project(self, force_dialog: bool = False) -> bool:
         path = None if force_dialog else self.project_path
 
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(
-                self, 'Save Project', '',
-                'DennCad Files (*.acad);;All Files (*)')
+            path = choose_file_path(
+                self, 'Save Project',
+                'DennCad Files (*.acad);;All Files (*)', save=True)
             if not path:
                 return False
             if not path.endswith('.acad'):
@@ -1134,6 +1403,8 @@ class CADCanvas(QGraphicsView):
             'layers':       self._layers,
             'items':        items_data,
         }
+        if getattr(self, '_project_foundation', None) in FOUNDATION_KEYS:
+            project['foundation'] = self._project_foundation
         try:
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(project, f, indent=2)
@@ -1143,13 +1414,14 @@ class CADCanvas(QGraphicsView):
             return False
 
         self.project_path = path
+        remember_file_dir(path)
         self._undo_stack.setClean()
         return True
 
     def open_project(self, path=None) -> bool:
         if not path:
-            path, _ = QFileDialog.getOpenFileName(
-                self, 'Open Project', '',
+            path = choose_file_path(
+                self, 'Open Project',
                 'DennCad Files (*.acad);;All Files (*)')
             if not path:
                 return False
@@ -1205,18 +1477,18 @@ class CADCanvas(QGraphicsView):
                     item = cls.from_dict(d)
                     item._layer_idx = d.get('layer_idx', 0)
                     self.scene().addItem(item)
-        # Apply visibility and lock from restored layers
+        # Apply visibility and lock from restored layers (and the plan-floor filter).
         for item in self.scene().items():
             idx = getattr(item, '_layer_idx', 0)
-            if 0 <= idx < len(self._layers):
-                if not self._layers[idx]['visible']:
-                    item.setVisible(False)
-                if self._layers[idx]['locked']:
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            self._sync_item_visible(item)
+            if 0 <= idx < len(self._layers) and self._layers[idx]['locked']:
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.layers_changed.emit()
 
+        self._project_foundation = _foundation_from_project(data)
         self.project_path = path
+        remember_file_dir(path)
         return True
 
     # ── Auto post grid ────────────────────────────────────────────────────────
@@ -1255,8 +1527,8 @@ class CADCanvas(QGraphicsView):
         import store_license
         if not store_license.allow(self):
             return False
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PNG', '', 'PNG Images (*.png)')
+        path = choose_file_path(
+            self, 'Export PNG', 'PNG Images (*.png)', save=True)
         if not path:
             return False
         if not path.endswith('.png'):
