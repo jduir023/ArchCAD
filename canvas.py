@@ -1,5 +1,5 @@
 """
-ArchCAD — Drawing canvas
+DennCad — Drawing canvas
 Scene unit = 1 inch.  Grid minor = 12 in (1 ft).  Grid major = 48 in (4 ft).
 Default zoom: 2 px/in  →  1 ft = 24 px on screen.
 """
@@ -12,11 +12,11 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,
 )
-from PyQt6.QtCore  import Qt, QPointF, QLineF, QRectF, pyqtSignal
+from PyQt6.QtCore  import Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand)
 
-from items import (RoomItem, WallItem, DoorItem, WindowItem,
+from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
                    DimensionItem, PostItem, JoistFillItem,
                    ShapeItem, LineItem, TextItem, GroupItem,
                    set_print_mode)
@@ -34,6 +34,7 @@ SCENE_HALF  = 1440  # 120 ft each way  (240 ft total canvas)
 TOOL_SELECT    = 'select'
 TOOL_PAN       = 'pan'
 TOOL_ROOM      = 'room'
+TOOL_ROOF      = 'roof'
 TOOL_WALL      = 'wall'
 TOOL_DOOR      = 'door'
 TOOL_WINDOW    = 'window'
@@ -187,6 +188,13 @@ class CADCanvas(QGraphicsView):
         self._text_size       = 12        # font size in points
         self._snap_enabled    = True
         self._fixture_type    = ''        # active fixture key for TOOL_FIXTURE
+        self._roof_pitch      = 4         # rise per 12, for the Roof tool
+        self._elev_story      = 1         # floor the next room, wall, or roof sits on
+        self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
+        self._elev_wall_in    = 0.0       # 0 uses the building ceiling
+        self._elev_plate_in   = 0.0       # 0 follows the walls
+        self._elev_peak_in    = 0.0       # 0 follows the pitch
+        self._roof_ridge      = 'y'       # 'y' spans the width, 'x' spans the depth
         self._undo_stack      = QUndoStack(self)
         self._move_origins: dict = {}
         # ── layers ───────────────────────────────────────────────────────────
@@ -238,6 +246,7 @@ class CADCanvas(QGraphicsView):
 
         # default zoom: 2 px/in
         self.scale(2.0, 2.0)
+        self.centerOn(0, 0)
 
         def _on_sel_changed(_self=self, _scene=scene):
             try:
@@ -269,6 +278,54 @@ class CADCanvas(QGraphicsView):
         self.scene().update()
 
     # ── Coordinate helpers ────────────────────────────────────────────────────
+
+    def _nearest_wall_hit(self, pt: QPointF, reach: float = 36.0):
+        """Closest point on a wall within ``reach`` inches, or None.
+
+        Returns (qx, qy, ux, uy, length, x1, y1) with ux, uy the unit
+        direction of the wall.
+        """
+        best = None
+        best_d = float(reach)
+        for item in self.scene().items():
+            if item is self._preview or not isinstance(item, WallItem):
+                continue
+            ln = item.line()
+            p = item.pos()
+            x1 = p.x() + ln.x1()
+            y1 = p.y() + ln.y1()
+            x2 = p.x() + ln.x2()
+            y2 = p.y() + ln.y2()
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy)
+            if length < 6.0:
+                continue
+            t = ((pt.x() - x1) * dx + (pt.y() - y1) * dy) / (length * length)
+            t = max(0.0, min(1.0, t))
+            qx, qy = x1 + t * dx, y1 + t * dy
+            dist = math.hypot(pt.x() - qx, pt.y() - qy)
+            if dist < best_d:
+                best_d = dist
+                best = (qx, qy, dx / length, dy / length, length, x1, y1)
+        return best
+
+    def _place_opening_on_wall(self, item, hit, width: float):
+        """Sit an opening on the wall, centered on the closest point."""
+        _qx, _qy, ux, uy, length, x1, y1 = hit
+        along = (_qx - x1) * ux + (_qy - y1) * uy
+        start = along - width / 2.0
+        start = max(0.0, min(start, max(0.0, length - width)))
+        hx = x1 + ux * start
+        hy = y1 + uy * start
+        if isinstance(item, DoorItem):
+            item.setPos(hx, hy)
+            item.setRotation(math.degrees(math.atan2(uy, ux)))
+        elif isinstance(item, WindowItem):
+            item.setPos(hx, hy)
+            item.dx = ux * width
+            item.dy = uy * width
+            item.prepareGeometryChange()
+            item.update()
 
     def _snap_pt(self, pt: QPointF) -> QPointF:
         if not self._snap_enabled:
@@ -327,6 +384,25 @@ class CADCanvas(QGraphicsView):
 
     # ── Mouse events ──────────────────────────────────────────────────────────
 
+    def _apply_draw_elev(self, item):
+        """Stamp the Design-tab elevation onto a room, wall, or roof."""
+        story = int(getattr(self, '_elev_story', 1) or 1)
+        if hasattr(item, 'story'):
+            item.story = story
+        floor = float(getattr(self, '_elev_floor_in', 0) or 0)
+        if hasattr(item, 'elev_in'):
+            item.elev_in = floor if (floor > 0.5 or story > 1) else None
+        kind = getattr(item, 'item_type', '')
+        if kind == 'wall':
+            ht = float(getattr(self, '_elev_wall_in', 0) or 0)
+            item.height_in = ht if ht > 1.0 else None
+        if kind == 'roof':
+            plate = float(getattr(self, '_elev_plate_in', 0) or 0)
+            peak = float(getattr(self, '_elev_peak_in', 0) or 0)
+            item.plate_in = plate if plate > 1.0 else None
+            item.peak_in = peak if peak > 1.0 else None
+            item.ridge = getattr(self, '_roof_ridge', 'y') or 'y'
+
     def mousePressEvent(self, event):
         # middle-mouse pan
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -356,13 +432,22 @@ class CADCanvas(QGraphicsView):
 
             if self._tool == TOOL_ROOM:
                 self._preview = RoomItem(0, 0)
+                self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
+                self.scene().addItem(self._preview)
+
+            elif self._tool == TOOL_ROOF:
+                self._preview = RoofItem(0, 0, self._roof_pitch)
+                self._apply_draw_elev(self._preview)
+                self._preview.setPos(pt)
+                self._preview.setOpacity(0.70)
                 self.scene().addItem(self._preview)
 
             elif self._tool == TOOL_WALL:
                 self._preview = WallItem(pt.x(), pt.y(), pt.x(), pt.y(),
                                          self._wall_type)
+                self._apply_draw_elev(self._preview)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
 
@@ -371,12 +456,20 @@ class CADCanvas(QGraphicsView):
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, self._preview.door_width)
 
             elif self._tool == TOOL_WINDOW:
                 self._preview = WindowItem(self._window_width, 0)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, float(self._window_width))
 
             elif self._tool == TOOL_DIMENSION:
                 self._preview = DimensionItem(0, 0)
@@ -465,35 +558,47 @@ class CADCanvas(QGraphicsView):
 
         if self._drawing and self._preview:
             s = self._draw_start
-            if self._tool == TOOL_ROOM:
+            if self._tool in (TOOL_ROOM, TOOL_ROOF):
                 x = min(s.x(), pt.x())
                 y = min(s.y(), pt.y())
                 w = abs(pt.x() - s.x())
                 h = abs(pt.y() - s.y())
                 self._preview.setPos(x, y)
                 self._preview.setRect(0, 0, w, h)
+                if self._tool == TOOL_ROOF:
+                    self._preview.pitch = self._roof_pitch
             elif self._tool == TOOL_WALL:
                 ln = self._preview.line()
                 self._preview.setLine(ln.x1(), ln.y1(), pt.x(), pt.y())
 
             elif self._tool == TOOL_DOOR:
-                dx = pt.x() - self._draw_start.x()
-                dy = pt.y() - self._draw_start.y()
-                if math.hypot(dx, dy) > 1:
-                    self._preview.setRotation(
-                        math.degrees(math.atan2(dy, dx)))
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, self._preview.door_width)
+                else:
+                    dx = pt.x() - self._draw_start.x()
+                    dy = pt.y() - self._draw_start.y()
+                    if math.hypot(dx, dy) > 1:
+                        self._preview.setRotation(
+                            math.degrees(math.atan2(dy, dx)))
 
             elif self._tool == TOOL_WINDOW:
-                # Keep the preset width; drag only sets direction/angle
-                dx = pt.x() - self._draw_start.x()
-                dy = pt.y() - self._draw_start.y()
-                L  = math.hypot(dx, dy)
-                if L > 1:
-                    w = float(self._window_width)
-                    self._preview.dx = w * dx / L
-                    self._preview.dy = w * dy / L
-                    self._preview.prepareGeometryChange()
-                    self._preview.update()
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, float(self._window_width))
+                else:
+                    # Keep the preset width; drag only sets direction/angle
+                    dx = pt.x() - self._draw_start.x()
+                    dy = pt.y() - self._draw_start.y()
+                    L  = math.hypot(dx, dy)
+                    if L > 1:
+                        w = float(self._window_width)
+                        self._preview.dx = w * dx / L
+                        self._preview.dy = w * dy / L
+                        self._preview.prepareGeometryChange()
+                        self._preview.update()
 
             elif self._tool == TOOL_DIMENSION:
                 rel = pt - self._draw_start
@@ -558,7 +663,7 @@ class CADCanvas(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
             keep = False
             if self._preview:
-                if self._tool == TOOL_ROOM:
+                if self._tool in (TOOL_ROOM, TOOL_ROOF):
                     r    = self._preview.rect()
                     keep = r.width() >= self._snap and r.height() >= self._snap
                 elif self._tool == TOOL_WALL:
@@ -714,6 +819,19 @@ class CADCanvas(QGraphicsView):
         self.scale(factor, factor)
         self.viewport_changed.emit()
 
+    def event(self, event):
+        """Bare R rotates. It must not also fire a window tool shortcut."""
+        if (event.type() == QEvent.Type.ShortcutOverride
+                and event.key() == Qt.Key.Key_R):
+            mods = event.modifiers()
+            blocked = (Qt.KeyboardModifier.ControlModifier
+                       | Qt.KeyboardModifier.AltModifier
+                       | Qt.KeyboardModifier.MetaModifier)
+            if not (mods & blocked):
+                event.accept()
+                return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         k    = event.key()
         mods = event.modifiers()
@@ -727,7 +845,7 @@ class CADCanvas(QGraphicsView):
         }
         if k in _ARROW:
             sel = [i for i in self.scene().selectedItems()
-                   if hasattr(i, 'to_dict')]
+                   if hasattr(i, 'to_dict') and not getattr(i, '_locked', False)]
             if sel:
                 # Shift = 1-inch fine step; otherwise snap increment
                 step  = (1.0 if mods & Qt.KeyboardModifier.ShiftModifier
@@ -813,6 +931,7 @@ class CADCanvas(QGraphicsView):
         """Create items from serialized dicts with positional offset, push to undo stack."""
         loaders = {
             RoomItem.item_type:      RoomItem,
+            RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
             WindowItem.item_type:    WindowItem,
@@ -973,6 +1092,7 @@ class CADCanvas(QGraphicsView):
             return
         rect.adjust(-GRID_MAJOR, -GRID_MAJOR, GRID_MAJOR, GRID_MAJOR)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport_changed.emit()
 
     # ── Project I/O ───────────────────────────────────────────────────────────
 
@@ -991,14 +1111,14 @@ class CADCanvas(QGraphicsView):
         if path is None:
             path, _ = QFileDialog.getSaveFileName(
                 self, 'Save Project', '',
-                'ArchCAD Files (*.acad);;All Files (*)')
+                'DennCad Files (*.acad);;All Files (*)')
             if not path:
                 return False
             if not path.endswith('.acad'):
                 path += '.acad'
 
         items_data = []
-        for item in self.scene().items():
+        for item in self.scene().items(Qt.SortOrder.AscendingOrder):
             if hasattr(item, 'to_dict'):
                 # Skip items that are children of a group (serialized inside it)
                 if isinstance(item.parentItem(), GroupItem):
@@ -1026,12 +1146,13 @@ class CADCanvas(QGraphicsView):
         self._undo_stack.setClean()
         return True
 
-    def open_project(self) -> bool:
-        path, _ = QFileDialog.getOpenFileName(
-            self, 'Open Project', '',
-            'ArchCAD Files (*.acad);;All Files (*)')
+    def open_project(self, path=None) -> bool:
         if not path:
-            return False
+            path, _ = QFileDialog.getOpenFileName(
+                self, 'Open Project', '',
+                'DennCad Files (*.acad);;All Files (*)')
+            if not path:
+                return False
 
         try:
             with open(path, 'r', encoding='utf-8') as f:
@@ -1056,6 +1177,7 @@ class CADCanvas(QGraphicsView):
         self._active_layer = 0
         loaders = {
             RoomItem.item_type:      RoomItem,
+            RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
             WindowItem.item_type:    WindowItem,
@@ -1103,19 +1225,24 @@ class CADCanvas(QGraphicsView):
                         width: float, height: float,
                         spacing_x: float, spacing_y: float,
                         post_size: float):
-        """Place a grid of posts at spacing_x / spacing_y intervals (undoable)."""
+        """Place a grid of posts at spacing_x / spacing_y intervals (undoable).
+
+        Uses the same grid as the material takeoff, so the far edge is a post
+        and a leftover under 6 in stretches the last bay instead of adding a stub.
+        """
+        if spacing_x <= 0 or spacing_y <= 0:
+            return
+        from estimator import MaterialEstimator
+        xs = MaterialEstimator._grid_positions(width, spacing_x)
+        ys = MaterialEstimator._grid_positions(height, spacing_y)
         posts = []
-        x = origin_x
-        while x <= origin_x + width + 0.1:
-            y = origin_y
-            while y <= origin_y + height + 0.1:
+        for x in xs:
+            for y in ys:
                 post = PostItem(post_size)
-                post.setPos(x, y)
+                post.setPos(origin_x + x, origin_y + y)
                 post._layer_idx = self._active_layer
                 self.scene().addItem(post)
                 posts.append(post)
-                y += spacing_y
-            x += spacing_x
         if posts:
             self._undo_stack.beginMacro(f'Auto-fill {len(posts)} post(s)')
             for post in posts:
@@ -1125,6 +1252,9 @@ class CADCanvas(QGraphicsView):
     # ── Export ────────────────────────────────────────────────────────────────
 
     def export_png(self) -> bool:
+        import store_license
+        if not store_license.allow(self):
+            return False
         path, _ = QFileDialog.getSaveFileName(
             self, 'Export PNG', '', 'PNG Images (*.png)')
         if not path:

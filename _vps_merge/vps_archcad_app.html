@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% set seo = page_seo(data, 'archcad-app') %}
+{% block title %}{{ seo.title }}{% endblock %}
+{% block meta_description %}{{ seo.description }}{% endblock %}
+{% block meta_keywords %}{{ seo.keywords }}{% endblock %}
+{% block canonical_url %}{{ seo.canonical }}{% endblock %}
+{% block og_image %}https://universalinteriorsremodel.com/static/images/archcad-hero.jpg{% endblock %}
+{% block body_class %}archcad-app{% endblock %}
+{% block extra_head %}
+<script>document.documentElement.classList.add('archcad-app');</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="/static/css/archcad-landing.css?v=m7">
+<link rel="stylesheet" href="/static/archcad/css/app.css?v=p8">
+<style>
+  #archcad-workspace #ribbon { border-radius: 0; }
+</style>
+{% endblock %}
+{% block content %}
+<div id="archcad-workspace">
+  <nav id="ribbon" aria-label="ArchCAD tools">
+    <div class="grp"><div>
+      <a class="btn-secondary" href="/archcad" style="padding:4px 10px;display:inline-flex;align-items:center;">← About ArchCAD</a>
+      <a class="ac-howto" href="/archcad/manual" title="Open the illustrated ArchCAD user manual">How to</a>
+      <button type="button" id="btn-new">📄 New</button>
+      <button type="button" id="btn-open">📂 Open</button>
+      <button type="button" id="btn-save" title="Save on this device (cleared if cookies are deleted)">💾 Save</button>
+      <button type="button" id="btn-print" title="Print drawing — ArchCAD Annual">🖨️ Print</button>
+    </div><span>File</span></div>
+    <div class="sep"></div>
+    <div class="grp"><div>
+      <button type="button" id="btn-undo" title="Undo last step (Ctrl+Z)">↩ Undo</button>
+      <button type="button" id="btn-redo" title="Redo last step (Ctrl+Y)">↪ Redo</button>
+    </div><span>Edit</span></div>
+    <div class="sep"></div>
+    <div class="grp"><div>
+      <button type="button" id="btn-zoom-out" title="Zoom out">−</button>
+      <button type="button" id="btn-zoom-in" title="Zoom in">+</button>
+      <button type="button" id="btn-zoom-reset" title="Default zoom">Default</button>
+      <button type="button" id="btn-fit" title="Fit drawing">Fit</button>
+      <button type="button" id="btn-snap" class="active" title="Toggle snap to grid">🧲 Snap</button>
+      <select id="sel-snap" title="Snap spacing" aria-label="Snap spacing">
+        <option value="12" selected>Grid 1'</option>
+        <option value="1">1"</option>
+        <option value="0.125">1/8"</option>
+        <option value="0">Off</option>
+      </select>
+    </div><span>View</span></div>
+    <div class="sep"></div>
+    <div class="grp"><div>
+      <button type="button" data-tool="select" class="active" title="Select (S)">🖱️ Select</button>
+      <button type="button" data-tool="pan" title="Pan">✋ Pan</button>
+      <button type="button" data-tool="room" title="Room (M)">🏠 Room</button>
+      <button type="button" data-tool="wall" title="Wall (W)">🧱 Wall</button>
+      <button type="button" data-tool="door" title="Door (D)">🚪 Door</button>
+      <button type="button" data-tool="window" title="Window (N)">🪟 Window</button>
+      <button type="button" data-tool="post" title="Post (P)">🪵 Post</button>
+      <button type="button" data-tool="joist" title="Joists (J)">📐 Joists</button>
+      <button type="button" data-tool="line" title="Line (L)">✏️ Line</button>
+      <button type="button" data-tool="dimension" title="Dimension (E)">📏 Dim</button>
+      <button type="button" data-tool="text" title="Text (T)">🔤 Text</button>
+    </div><span>Tools</span></div>
+    <div class="sep"></div>
+    <div class="grp"><div>
+      <button type="button" id="btn-from-draw" data-est="drawing" class="btn-from-draw" title="Count lumber and materials from the drawing on the board">📐 From drawing</button>
+      <button type="button" id="btn-est" title="Show estimator">📊 Estimator</button>
+    </div><span>Takeoff</span></div>
+  </nav>
+
+  <div id="workspace">
+    <aside id="tools">
+      <button type="button" data-tool="select" class="active" title="Select (S)">🖱️</button>
+      <button type="button" data-tool="pan" title="Pan">✋</button>
+      <button type="button" data-tool="room" title="Room (M)">🏠</button>
+      <button type="button" data-tool="wall" title="Wall (W)">🧱</button>
+      <button type="button" data-tool="door" title="Door (D)">🚪</button>
+      <button type="button" data-tool="window" title="Window (N)">🪟</button>
+      <button type="button" data-tool="post" title="Post (P)">🪵</button>
+      <button type="button" data-tool="joist" title="Joists (J)">📐</button>
+      <button type="button" data-tool="line" title="Line (L)">✏️</button>
+      <button type="button" data-tool="text" title="Text (T)">🔤</button>
+    </aside>
+    <div id="stage">
+      <canvas id="cad" aria-label="ArchCAD drawing canvas, one unit equals one inch"></canvas>
+      <div id="sel-readout" hidden>
+        <div class="sel-head">
+          <span class="sel-lock" hidden title="Locked — unlock from the drawing menu">🔒</span>
+          <div class="sel-kind"></div>
+        </div>
+        <div class="sel-dims">
+          <div class="sel-wh-row">
+            <input id="sel-w" type="text" inputmode="decimal" aria-label="Width" title="Width. Type feet, e.g. 12 or 12' 6&quot;">
+            <span class="sel-times">×</span>
+            <input id="sel-h" type="text" inputmode="decimal" aria-label="Height" title="Height. Type feet, e.g. 10 or 10' 6&quot;">
+            <span class="sel-unit">ft</span>
+          </div>
+          <div class="sel-len-row" hidden>
+            <input id="sel-len" type="text" inputmode="decimal" aria-label="Length" title="Length. Type feet (12 or 12' 6&quot;) or inches (36&quot;)">
+            <span class="sel-unit-len">ft</span>
+          </div>
+        </div>
+        <label class="sel-angle-row">
+          <input id="sel-angle" type="number" min="0" max="359.9" step="any" inputmode="decimal" title="Type any degree, for example 22.5" aria-label="Angle in degrees">
+          °
+        </label>
+      </div>
+      <div id="cad-menu" hidden role="menu" aria-label="Drawing actions">
+        <button type="button" role="menuitem" data-act="cut">Cut</button>
+        <button type="button" role="menuitem" data-act="copy">Copy</button>
+        <button type="button" role="menuitem" data-act="paste">Paste</button>
+        <button type="button" role="menuitem" data-act="duplicate">Duplicate</button>
+        <div class="cad-menu-sep"></div>
+        <button type="button" role="menuitem" data-act="delete">Delete</button>
+        <div class="cad-menu-sep"></div>
+        <button type="button" role="menuitem" data-act="lock">🔒 Lock — freeze in place</button>
+        <button type="button" role="menuitem" data-act="unlock">🔓 Unlock — allow move</button>
+        <div class="cad-menu-sep"></div>
+        <button type="button" role="menuitem" data-act="front">Bring to front</button>
+        <button type="button" role="menuitem" data-act="back">Send to back</button>
+      </div>
+      <div id="edit-controls" aria-label="Undo and redo">
+        <button type="button" id="btn-undo-fab" title="Undo last step">↩</button>
+        <button type="button" id="btn-redo-fab" title="Redo last step">↪</button>
+      </div>
+      <div id="est-draw-fab">
+        <button type="button" id="btn-est-draw-fab" data-est="drawing" title="Count materials from this drawing">📐 From drawing</button>
+      </div>
+      <div id="zoom-controls" aria-label="Canvas zoom">
+        <button type="button" id="btn-zoom-out-fab" title="Zoom out">−</button>
+        <button type="button" id="btn-zoom-in-fab" title="Zoom in">+</button>
+        <button type="button" id="btn-zoom-reset-fab" title="Default zoom">1×</button>
+        <button type="button" id="btn-zoom-fit" title="Fit drawing">Fit</button>
+      </div>
+      <div id="hint">Right-click (or double-tap) for copy, paste, lock · drag orange handles to resize</div>
+    </div>
+    <aside id="dock-home">
+      <section id="estimator">
+        <div class="dock-chrome">
+          <h2>📊  Estimator</h2>
+          <span id="est-draw-live" class="est-draw-live">Draw a room, then From drawing</span>
+          <button type="button" id="btn-est-from-draw" data-est="drawing" class="btn-from-draw" title="Count materials from the drawing">📐 From drawing</button>
+          <button type="button" data-dock-toggle title="Pop the estimator out into a floating window">Undock</button>
+        </div>
+        <div class="body" id="est-form"></div>
+      </section>
+    </aside>
+  </div>
+
+  <footer id="status">
+    <span id="status-msg">Ready</span>
+    <span id="save-note" class="save-note">Drawings save on this device while cookies are on</span>
+    <span id="paid-badge" class="paid-badge" hidden>Annual</span>
+    <span class="grow"></span>
+    <span>Free to draw · Print/CSV $99/yr · <a href="/" style="color:#7ef4ff;">Universal Interiors</a></span>
+  </footer>
+</div>
+<div id="archcad-paywall" class="paywall" hidden aria-hidden="true">
+  <div class="paywall-card" role="dialog" aria-labelledby="paywall-title">
+    <button type="button" id="paywall-close" class="paywall-close" aria-label="Close">×</button>
+    <h2 id="paywall-title">Keep drawing free. Unlock takeaways for $99/year.</h2>
+    <p id="paywall-action">Printing, CSV, and copying the material list are part of ArchCAD Annual.</p>
+    <ul>
+      <li>Draw and calculate on screen at no charge</li>
+      <li>Your plan stays on this phone or computer while cookies are enabled</li>
+      <li>Clearing cookies / site data deletes the drawing</li>
+      <li>$99/year unlocks print, CSV, and copy for 12 months</li>
+    </ul>
+    <div class="paywall-actions">
+      <button type="button" id="paywall-buy" class="paywall-buy">Pay $99 / year with PayPal</button>
+      <a class="paywall-alt" href="/contact">Or get a free UIR estimate</a>
+      <a class="paywall-alt" href="tel:+12705893691">Call (270) 589-3691</a>
+    </div>
+  </div>
+</div>
+<script src="/static/archcad/js/paywall.js?v=p1"></script>
+<script src="/static/archcad/js/dock.js?v=p1"></script>
+<script src="/static/archcad/js/canvas.js?v=p8"></script>
+<script src="/static/archcad/js/estimator.js?v=p9"></script>
+<script src="/static/archcad/js/app.js?v=p8"></script>
+{% endblock %}

@@ -1,0 +1,105 @@
+{
+  "version": 2,
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "8584ce6b-2a72-40c6-bc60-24e845382007",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 288.0,
+      "h": 288.0,
+      "label": "Garage",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "83d63608-ad5e-4008-8590-bdc029dda7d9",
+      "x1": 0.0,
+      "y1": 0.0,
+      "x2": 288.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "25149247-7b11-4482-aac8-33d5b5a0e9b9",
+      "x1": 288.0,
+      "y1": 0.0,
+      "x2": 288.0,
+      "y2": 288.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "f949264c-6e0f-4645-85ab-37ad35b07349",
+      "x1": 288.0,
+      "y1": 288.0,
+      "x2": 0.0,
+      "y2": 288.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "bfc49cb0-c4eb-4831-9fab-ae3f797c1bfe",
+      "x1": 0.0,
+      "y1": 288.0,
+      "x2": 0.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "ab422856-cce3-4acd-8360-9c5dbdc55c0f",
+      "x": 26.0,
+      "y": 0.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "5a5d9cc3-289b-4c51-99bc-962ab4b8f181",
+      "x": 226.0,
+      "y": 0.0,
+      "width": 36.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "726703ab-3c76-4161-a883-5c41f5ea996a",
+      "x1": 78.0,
+      "y1": 288.0,
+      "x2": 114.0,
+      "y2": 288.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "a848f4a2-2da8-45e6-9667-60f1f3152aca",
+      "x1": 174.0,
+      "y1": 288.0,
+      "x2": 210.0,
+      "y2": 288.0,
+      "height": 36.0,
+      "layer_idx": 0
+    }
+  ]
+}

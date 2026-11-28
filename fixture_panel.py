@@ -1,5 +1,5 @@
 """
-ArchCAD — Fixture Panel  (dropdown edition)
+DennCad — Fixture Panel  (dropdown edition)
 A QComboBox selects the active category; the tile grid below updates
 to show all fixtures for that category.  Clicking a tile activates
 placement mode on the canvas.
@@ -155,40 +155,49 @@ class FixturePanel(QWidget):
         self._stack = QStackedWidget()
         self._scroll.setWidget(self._stack)
 
+        # Lazily build each category page the first time it is shown so the
+        # ~1400-symbol library does not render every thumbnail at startup.
+        self._pages: list = []
         for cat in FIXTURE_CATEGORIES:
-            page = self._build_page(cat)
+            page = QWidget()
+            page.setObjectName('fp_page')
+            grid = QGridLayout(page)
+            grid.setSpacing(3)
+            grid.setContentsMargins(3, 6, 3, 6)
+            grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
             self._stack.addWidget(page)
+            self._pages.append([cat, page, grid, False])
 
         self._cmb.currentIndexChanged.connect(self._on_category_changed)
+        self._ensure_built(0)
         self._stack.setCurrentIndex(0)
 
-    # ─ Page builder ────────────────────────────────────────────────
+    # ─ Page builder (lazy) ─────────────────────────────────────────
 
-    def _build_page(self, category: str) -> QWidget:
-        page = QWidget()
-        page.setObjectName('fp_page')
-        grid = QGridLayout(page)
-        grid.setSpacing(3)
-        grid.setContentsMargins(3, 6, 3, 6)
-        grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-
+    def _ensure_built(self, idx: int):
+        """Populate a category page's tiles the first time it is shown."""
+        if idx < 0 or idx >= len(self._pages):
+            return
+        cat, page, grid, built = self._pages[idx]
+        if built:
+            return
         tiles: list[_FixtureTile] = []
         cols = 3
-        for idx, key in enumerate(self._cat_keys.get(category, [])):
+        for i, key in enumerate(self._cat_keys.get(cat, [])):
             spec = FIXTURE_SPECS.get(key)
             if not spec:
                 continue
             tile = _FixtureTile(key, spec[0], page)
             tile.clicked.connect(lambda checked, k=key: self._on_tile_clicked(k))
             tiles.append(tile)
-            grid.addWidget(tile, idx // cols, idx % cols)
-
-        self._tiles_by_cat[category] = tiles
-        return page
+            grid.addWidget(tile, i // cols, i % cols)
+        self._tiles_by_cat[cat] = tiles
+        self._pages[idx][3] = True
 
     # ─ Slots ──────────────────────────────────────────────────────
 
     def _on_category_changed(self, idx: int):
+        self._ensure_built(idx)
         self._stack.setCurrentIndex(idx)
         self._scroll.verticalScrollBar().setValue(0)
         self.deselect_all()

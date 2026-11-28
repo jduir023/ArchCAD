@@ -1,0 +1,65 @@
+{
+  "version": 2,
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "73e5369c-df8b-4d9f-971a-f046c3f4f436",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 144.0,
+      "h": 192.0,
+      "label": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "731c4724-695e-44a3-9a54-9cc926d6b458",
+      "x1": 0.0,
+      "y1": 0.0,
+      "x2": 144.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "21cb508a-8650-42d6-a0a6-6843422d7a5f",
+      "x1": 144.0,
+      "y1": 0.0,
+      "x2": 144.0,
+      "y2": 192.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "d8374912-e6f7-454e-a89c-bd73c1de8ed9",
+      "x1": 144.0,
+      "y1": 192.0,
+      "x2": 0.0,
+      "y2": 192.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "649c940d-b5f7-4e7e-917c-4cb54a17f916",
+      "x1": 0.0,
+      "y1": 192.0,
+      "x2": 0.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    }
+  ]
+}

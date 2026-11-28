@@ -138,17 +138,35 @@ NOMINAL_TO_ACTUAL: dict[str, tuple[float, float]] = {
 # ── Lookup helpers ─────────────────────────────────────────────────────────────
 
 def _nearest_spacing(table: dict[int, float], spacing_in: float) -> int:
-    """Return the largest key in *table* that is ≤ *spacing_in*, else smallest."""
-    candidates = [k for k in table if k <= spacing_in]
-    return max(candidates) if candidates else min(table)
+    """Smallest tabulated spacing that is still at least the actual spacing.
+
+    A wider column allows a shorter span, so this is the safe side of the
+    table. Exact matches stay on their own column. If the actual spacing is
+    wider than every column, the widest column is returned and the caller
+    treats the span as past the table.
+    """
+    wider = [k for k in table if k + 1e-6 >= spacing_in]
+    if wider:
+        return min(wider)
+    return max(table)
+
+
+def _spacing_covered(table: dict[int, float], spacing_in: float) -> int | None:
+    """Column to read, or None when the spacing is wider than the table."""
+    if spacing_in > max(table) + 1e-6:
+        return None
+    return _nearest_spacing(table, spacing_in)
 
 
 def min_deck_joist(span_ft: float, spacing_in: float) -> str:
     """Return the smallest IRC-compliant deck joist size for span/spacing.
-    Returns '2x12+' if span exceeds all table values."""
+    Returns '2x12+' if span or spacing exceeds all table values."""
     for size in ("2x6", "2x8", "2x10", "2x12"):
-        key = _nearest_spacing(DECK_JOIST_SPANS[size], spacing_in)
-        if DECK_JOIST_SPANS[size][key] >= span_ft:
+        table = DECK_JOIST_SPANS[size]
+        key = _spacing_covered(table, spacing_in)
+        if key is None:
+            return "2x12+"
+        if table[key] >= span_ft:
             return size
     return "2x12+"  # exceeds tables — engineer required
 
@@ -156,8 +174,11 @@ def min_deck_joist(span_ft: float, spacing_in: float) -> str:
 def min_floor_joist(span_ft: float, spacing_in: float) -> str:
     """Return the smallest IRC-compliant floor joist size for span/spacing."""
     for size in ("2x6", "2x8", "2x10", "2x12"):
-        key = _nearest_spacing(FLOOR_JOIST_SPANS[size], spacing_in)
-        if FLOOR_JOIST_SPANS[size][key] >= span_ft:
+        table = FLOOR_JOIST_SPANS[size]
+        key = _spacing_covered(table, spacing_in)
+        if key is None:
+            return "2x12+"
+        if table[key] >= span_ft:
             return size
     return "2x12+"
 
@@ -182,8 +203,11 @@ def min_deck_beam(joist_span_ft: float, beam_span_ft: float) -> str:
 def min_rafter(span_ft: float, spacing_in: float) -> str:
     """Return smallest IRC-compliant rafter size for given horizontal span/spacing."""
     for size in ("2x4", "2x6", "2x8", "2x10", "2x12"):
-        key = _nearest_spacing(RAFTER_SPANS[size], spacing_in)
-        if RAFTER_SPANS[size][key] >= span_ft:
+        table = RAFTER_SPANS[size]
+        key = _spacing_covered(table, spacing_in)
+        if key is None:
+            return "2x12+"
+        if table[key] >= span_ft:
             return size
     return "2x12+"
 
@@ -196,12 +220,28 @@ def min_footing_dia(trib_area_ft2: float) -> int:
     return FOOTING_DIA_BY_TRIB[-1][1]  # max table value
 
 
+# IRC R502.3.3 limits a floor cantilever to the nominal depth, not the dressed size.
+_NOMINAL_DEPTH_IN: dict[str, float] = {
+    "2x4": 4.0, "2x6": 6.0, "2x8": 8.0, "2x10": 10.0, "2x12": 12.0,
+}
+
+
 def max_cantilever(joist_size: str) -> float:
-    """Return IRC max cantilever length (inches) for a deck/floor joist.
-    IRC R502.3.3: cantilever shall not exceed nominal depth of the joist."""
-    _, depth = NOMINAL_TO_ACTUAL.get(joist_size, (1.5, 9.25))
-    # round to nearest nominal inch for IRC interpretation
-    return depth
+    """IRC R502.3.3: a floor cantilever shall not exceed the joist's nominal depth.
+
+    A 2x10 is 10 inches here. The dressed depth (9.25) is the lumber size,
+    not the limit the section states. Deck joists use Table R507.6 instead;
+    that check lives in the code checker.
+    """
+    if joist_size in _NOMINAL_DEPTH_IN:
+        return _NOMINAL_DEPTH_IN[joist_size]
+    text = str(joist_size)
+    if "x" in text:
+        try:
+            return float(text.split("x", 1)[1])
+        except ValueError:
+            pass
+    return 10.0
 
 
 def blocking_rows_required(span_in: float) -> int:

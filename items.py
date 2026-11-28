@@ -1,5 +1,5 @@
 """
-ArchCAD — CAD item classes
+DennCad — CAD item classes
 Scene coordinate unit: 1 = 1 inch
 Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 """
@@ -231,7 +231,11 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
     def __init__(self, w: float = 0, h: float = 0):
         QGraphicsRectItem.__init__(self, 0, 0, w, h)
         self._setup_base()
+        self.setZValue(-10)          # floor area stays behind walls / doors / fixtures
         self.label = ''
+        self.roof_pitch = None        # None follows the building pitch
+        self.story = 1
+        self.elev_in = None           # floor elevation; None is story × ceiling
         pen = QPen(ROOM_BORDER, ROOM_BW)
         pen.setCosmetic(True)
         self.setPen(pen)
@@ -242,7 +246,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
     def to_dict(self) -> dict:
         r = self.rect()
         p = self.pos()
-        return {
+        d = {
             'type':  self.item_type,
             'id':    self.item_id,
             'x':     p.x(),
@@ -251,12 +255,33 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             'h':     r.height(),
             'label': self.label,
         }
+        if self.roof_pitch:
+            d['roof_pitch'] = self.roof_pitch
+        if int(self.story or 1) > 1:
+            d['_story'] = int(self.story)
+        if self.elev_in:
+            d['elev_in'] = float(self.elev_in)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'RoomItem':
         item = cls(d['w'], d['h'])
         item.item_id = d['id']
         item.label   = d.get('label', '')
+        raw = d.get('roof_pitch')
+        try:
+            item.roof_pitch = float(raw) if raw not in (None, '', 0, 0.0) else None
+        except (TypeError, ValueError):
+            item.roof_pitch = None
+        try:
+            item.story = max(1, int(d.get('_story', 1) or 1))
+        except (TypeError, ValueError):
+            item.story = 1
+        try:
+            elev = d.get('elev_in')
+            item.elev_in = float(elev) if elev not in (None, '', 0, 0.0) else None
+        except (TypeError, ValueError):
+            item.elev_in = None
         item.setPos(d['x'], d['y'])
         return item
 
@@ -266,7 +291,14 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         r = self.rect()
         w = r.width()  / 12
         h = r.height() / 12
-        return f"Room\n  {_ft(w)} × {_ft(h)}"
+        text = f"Room\n  {_ft(w)} × {_ft(h)}"
+        if int(self.story or 1) > 1:
+            text += f"\n  Story {int(self.story)}"
+        if self.elev_in:
+            text += f"\n  Floor {_ft(float(self.elev_in) / 12)}"
+        if self.roof_pitch:
+            text += f"\n  Roof {int(round(float(self.roof_pitch)))}/12"
+        return text
     def paint(self, painter, option, widget=None):
         if PRINT_MODE:
             pen = QPen(_ink(self.isSelected()), ROOM_BW)
@@ -287,6 +319,175 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
                 Qt.AlignmentFlag.AlignCenter, self.label)
         _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
 
+
+def _pitch_num(raw, default=4):
+    """A roof pitch in inches of rise per 12 of run. Zero means unset."""
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default
+    return n if n > 0 else default
+
+
+# ── Roof piece (axis-aligned rectangle the user drags) ───────────────────────
+
+class RoofItem(_SelectableMixin, QGraphicsRectItem):
+    """One roof rectangle. Touching pieces share hips and valleys in 3D."""
+    item_type = 'roof'
+
+    def __init__(self, w: float = 0, h: float = 0, pitch: float = 4):
+        QGraphicsRectItem.__init__(self, 0, 0, w, h)
+        self._setup_base()
+        self.setZValue(-4)            # over the room fill, under walls
+        self.label = ''
+        self.pitch = _pitch_num(pitch)
+        self.story = 1
+        self.plate_in = None          # eave height; None follows the walls
+        self.peak_in = None           # ridge height; None follows the pitch
+        self.ridge = 'y'              # 'y' spans the width, 'x' spans the depth
+        self.ridge_at = None          # 0–1 from the low edge; None is the center
+        self.overhang_in = None       # None uses the building overhang
+        pen = QPen(QColor('#e8a040'), ROOM_BW)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        self.setPen(pen)
+        self.setBrush(QBrush(QColor(200, 120, 40, 55)))
+
+    def to_dict(self) -> dict:
+        r = self.rect()
+        p = self.pos()
+        d = {
+            'type':  self.item_type,
+            'id':    self.item_id,
+            'x':     p.x(),
+            'y':     p.y(),
+            'w':     r.width(),
+            'h':     r.height(),
+            'label': self.label,
+            'pitch': int(self.pitch),
+        }
+        if int(self.story or 1) > 1:
+            d['_story'] = int(self.story)
+        if self.plate_in:
+            d['plate_in'] = float(self.plate_in)
+        if self.peak_in:
+            d['peak_in'] = float(self.peak_in)
+        if self.ridge == 'x':
+            d['ridge'] = 'x'
+        if self.ridge_at not in (None, ''):
+            d['ridge_at'] = float(self.ridge_at)
+        if self.overhang_in:
+            d['overhang_in'] = float(self.overhang_in)
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> 'RoofItem':
+        item = cls(d['w'], d['h'], d.get('pitch', d.get('roof_pitch', 4)))
+        item.item_id = d['id']
+        item.label   = d.get('label', '')
+        try:
+            item.story = max(1, int(d.get('_story', 1) or 1))
+        except (TypeError, ValueError):
+            item.story = 1
+        item.ridge = 'x' if d.get('ridge') == 'x' else 'y'
+        for attr, key in (
+            ('plate_in', 'plate_in'),
+            ('peak_in', 'peak_in'),
+            ('overhang_in', 'overhang_in'),
+        ):
+            raw = d.get(key)
+            try:
+                setattr(item, attr, float(raw) if raw not in (None, '', 0, 0.0) else None)
+            except (TypeError, ValueError):
+                setattr(item, attr, None)
+        raw = d.get('ridge_at')
+        try:
+            item.ridge_at = float(raw) if raw not in (None, '') else None
+        except (TypeError, ValueError):
+            item.ridge_at = None
+        item.setPos(d['x'], d['y'])
+        return item
+
+    def peak_inches(self):
+        """Ridge height. A locked peak wins. Otherwise the near slope is the pitch."""
+        if self.peak_in:
+            return float(self.peak_in)
+        if not self.plate_in:
+            return None
+        r = self.rect()
+        span = r.height() if self.ridge == 'x' else r.width()
+        if span < 1:
+            return None
+        t = 0.5 if self.ridge_at is None else float(self.ridge_at)
+        if t <= 1.0:
+            t = min(0.92, max(0.08, t))
+        return float(self.plate_in) + span * t * (float(self.pitch) / 12.0)
+
+    def info_str(self) -> str:
+        r = self.rect()
+        w = r.width()  / 12
+        h = r.height() / 12
+        lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {int(self.pitch)}/12"]
+        if int(self.story or 1) > 1:
+            lines.append(f"  Story {int(self.story)}")
+        if self.plate_in:
+            lines.append(f"  Plate {_ft(float(self.plate_in) / 12)}")
+        peak = self.peak_inches()
+        if peak:
+            lines.append(f"  Peak {_ft(peak / 12)}")
+        if self.ridge == 'x':
+            lines.append("  Ridge along the front")
+        if self.ridge_at not in (None, ''):
+            span = r.height() if self.ridge == 'x' else r.width()
+            if float(self.ridge_at) > 1.0:
+                lines.append("  Continues to the main ridge")
+            run_lo = span * float(self.ridge_at)
+            run_hi = span - run_lo
+            if run_hi > 1 and run_lo > 1:
+                rise = run_lo * float(self.pitch) / 12.0
+                if self.peak_in and self.plate_in:
+                    rise = float(self.peak_in) - float(self.plate_in)
+                far = rise / run_hi * 12.0
+                if abs(far - float(self.pitch)) > 0.15:
+                    lines.append(f"  Far slope {far:.1f}/12")
+        return "\n".join(lines)
+
+    def paint(self, painter, option, widget=None):
+        if PRINT_MODE:
+            pen = QPen(_ink(self.isSelected(), '#8a5a20'), ROOM_BW)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(QBrush(QColor(0, 0, 0, 8)))
+            painter.drawRect(self.rect())
+        else:
+            super().paint(painter, option, widget)
+        r = self.rect()
+        painter.save()
+        painter.setClipRect(r)
+        hatch = QPen(
+            QColor('#5a3a14') if PRINT_MODE else QColor(232, 160, 64, 170), 0)
+        hatch.setCosmetic(True)
+        painter.setPen(hatch)
+        x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
+        span = (x1 - x0) + (y1 - y0)
+        step = 24.0
+        t = -span
+        while t < span:
+            painter.drawLine(QLineF(x0 + t, y1, x0 + t + (y1 - y0), y0))
+            t += step
+        painter.restore()
+        rw, rh = r.width(), r.height()
+        font = QFont('Arial')
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QPen(_ink(self.isSelected(), '#e8a040'), 0))
+        painter.drawText(
+            QRectF(4, 4, max(1.0, rw - 8), max(1.0, rh - 18)),
+            Qt.AlignmentFlag.AlignCenter,
+            f'{int(self.pitch)}/12')
+        _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
+
 # ── Wall (thick line) ─────────────────────────────────────────────────────────
 
 class WallItem(_SelectableMixin, QGraphicsLineItem):
@@ -298,6 +499,9 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         QGraphicsLineItem.__init__(self, x1, y1, x2, y2)
         self._setup_base()
         self.wall_type = wall_type
+        self.story = 1
+        self.elev_in = None           # base of the wall; None is story × ceiling
+        self.height_in = None         # None uses the building ceiling
         self._apply_pen()
 
     def _apply_pen(self):
@@ -312,7 +516,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
     def to_dict(self) -> dict:
         ln = self.line()
         p  = self.pos()
-        return {
+        d = {
             'type':      self.item_type,
             'id':        self.item_id,
             'x1':        p.x() + ln.x1(),
@@ -321,12 +525,29 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
             'y2':        p.y() + ln.y2(),
             'wall_type': self.wall_type,
         }
+        if int(self.story or 1) > 1:
+            d['_story'] = int(self.story)
+        if self.elev_in:
+            d['elev_in'] = float(self.elev_in)
+        if self.height_in:
+            d['height_in'] = float(self.height_in)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'WallItem':
         item = cls(d['x1'], d['y1'], d['x2'], d['y2'],
                    wall_type=d.get('wall_type', 'interior'))
         item.item_id = d['id']
+        try:
+            item.story = max(1, int(d.get('_story', 1) or 1))
+        except (TypeError, ValueError):
+            item.story = 1
+        for attr, key in (('elev_in', 'elev_in'), ('height_in', 'height_in')):
+            raw = d.get(key)
+            try:
+                setattr(item, attr, float(raw) if raw not in (None, '', 0, 0.0) else None)
+            except (TypeError, ValueError):
+                setattr(item, attr, None)
         return item
 
     # ── info string ───────────────────────────────────────────────────────────
@@ -337,7 +558,14 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         length = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                         p.x() + ln.x2(), p.y() + ln.y2()).length()
         label  = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[0]
-        return f"Wall ({label})\n  {_ft(length / 12)} long"
+        text = f"Wall ({label})\n  {_ft(length / 12)} long"
+        if int(self.story or 1) > 1:
+            text += f"\n  Story {int(self.story)}"
+        if self.elev_in:
+            text += f"\n  Base {_ft(float(self.elev_in) / 12)}"
+        if self.height_in:
+            text += f"\n  Height {_ft(float(self.height_in) / 12)}"
+        return text
 
     def boundingRect(self) -> QRectF:
         """Expand base rect to include the dimension label drawn above the line."""
@@ -367,11 +595,12 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
 
     _ROT_OFFSET = 20   # gap between arc tip and handle, cosmetic px
 
-    def __init__(self, width: float = 36):
+    def __init__(self, width: float = 36, height: float = 80):
         QGraphicsItem.__init__(self)
         self._setup_base()
         self._rot_setup()
-        self.door_width = float(width)
+        self.door_width  = float(width)
+        self.door_height = float(height)   # rough-opening height (in)
 
     # ── rotation handle positions ─────────────────────────────────────────────
 
@@ -397,28 +626,31 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
-        jl = 8   # jamb tick half-length in local units
-        # Jamb tick at hinge end
-        painter.drawLine(QLineF(0, -jl, 0, jl))
-        # Jamb tick at latch end
-        painter.drawLine(QLineF(w, -jl, w, jl))
+        depth = 6   # wall-opening depth — matches WindowItem so it reads like a window
 
-        # Door leaf (closed position, along +x)
-        painter.drawLine(QLineF(0, 0, w, 0))
-        # Swing arc: (w,0) → (0,−w) quarter circle CCW
+        # Opening shown as a double line (window-style) across the width,
+        # straddling the wall centreline and capped at both jambs.
+        painter.drawLine(QLineF(0, -depth / 2, w, -depth / 2))
+        painter.drawLine(QLineF(0,  depth / 2, w,  depth / 2))
+        painter.drawLine(QLineF(0, -depth / 2, 0,  depth / 2))
+        painter.drawLine(QLineF(w, -depth / 2, w,  depth / 2))
+
+        # Closed swing: leaf drawn to the open (90°) position + full quarter
+        # arc back to the latch jamb, forming a clean closed quarter-circle.
+        painter.drawLine(QLineF(0, 0, 0, -w))                 # door leaf
         path = QPainterPath()
-        path.moveTo(w, 0)
-        path.arcTo(QRectF(-w, -w, 2 * w, 2 * w), 0, 90)
+        path.moveTo(0, -w)
+        path.arcTo(QRectF(-w, -w, 2 * w, 2 * w), 90, -90)     # (0,−w) → (w,0)
         painter.drawPath(path)
+
         # Hinge dot
         painter.drawEllipse(QRectF(-3, -3, 6, 6))
 
-        # Labels: feet above arc top-left; width and depth in inches stacked at hinge-right
+        # Labels: feet inside the swing, inches at the opening dimension.
         in_str = f'{int(w)}"'
         ft_str = _ft(w / 12)
-        _lbl(painter, ft_str,  w / 2 - 8,  -(w + 12))   # feet — above arc, left-of-centre
-        _lbl(painter, in_str,  w / 2 + 6,  -10)          # inches width — above door leaf
-        _lbl(painter, in_str,  w / 2 + 6,   10)          # inches depth — below door leaf
+        _lbl(painter, ft_str, w / 2, -w / 2)            # feet — inside the swing
+        _lbl(painter, in_str, w / 2,  depth / 2 + 12)   # inches — below the opening
 
         # Rotation handle (only when selected)
         self._draw_rot_handle(painter)
@@ -430,32 +662,36 @@ class DoorItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
             'id':       self.item_id,
             'x':        p.x(), 'y': p.y(),
             'width':    self.door_width,
+            'height':   self.door_height,
             'rotation': self.rotation(),
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> 'DoorItem':
-        item = cls(d.get('width', cls.DEFAULT_WIDTH))
+        item = cls(d.get('width', cls.DEFAULT_WIDTH), d.get('height', 80))
         item.item_id = d['id']
         item.setPos(d['x'], d['y'])
         item.setRotation(d.get('rotation', 0))
         return item
 
     def info_str(self) -> str:
-        return f"Door\n  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0"
+        return (f"Door\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
+                f"  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0")
 
 
 # ── Window ────────────────────────────────────────────────────────────────────
 
 class WindowItem(_SelectableMixin, QGraphicsItem):
     item_type = 'window'
-    DEPTH     = 6   # wall thickness (inches)
+    DEPTH     = 6    # wall thickness (inches)
+    _TAB      = 14   # selection-tab leader length off the corner (inches)
 
-    def __init__(self, dx: float = 36, dy: float = 0):
+    def __init__(self, dx: float = 36, dy: float = 0, height: float = 36):
         QGraphicsItem.__init__(self)
         self._setup_base()
         self.dx = float(dx)
         self.dy = float(dy)
+        self.win_height = float(height)   # rough-opening height (in)
 
     def _corners(self):
         L = math.hypot(self.dx, self.dy)
@@ -477,12 +713,38 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
         half   = self.DEPTH / 2 + 4
         ux, uy = self.dx / L, self.dy / L
         px, py = -uy * half, ux * half
-        xs = [0, self.dx, px, -px, self.dx + px, self.dx - px]
-        ys = [0, self.dy, py, -py, self.dy + py, self.dy - py]
+        tx = self.dx + (-uy) * (self.DEPTH / 2 + self._TAB)   # selection-tab tip
+        ty = self.dy + ( ux) * (self.DEPTH / 2 + self._TAB)
+        xs = [0, self.dx, px, -px, self.dx + px, self.dx - px, tx]
+        ys = [0, self.dy, py, -py, self.dy + py, self.dy - py, ty]
         m  = 4
         return QRectF(min(xs) - m, min(ys) - m,
                       max(xs) - min(xs) + m * 2,
                       max(ys) - min(ys) + m * 2)
+
+    def shape(self):
+        path = QPainterPath()
+        c = self._corners()
+        if not c:
+            path.addRect(self.boundingRect())
+            return path
+        c1, c2, c3, c4 = c
+        path.addPolygon(QPolygonF([c1, c4, c3, c2]))           # frame
+        L = math.hypot(self.dx, self.dy)
+        if L > 0:
+            ux, uy = self.dx / L, self.dy / L
+            nx, ny = -uy, ux
+            half   = self.DEPTH / 2
+            sx, sy = self.dx + nx * half,               self.dy + ny * half
+            tx, ty = self.dx + nx * (half + self._TAB), self.dy + ny * (half + self._TAB)
+            w2 = 4
+            path.addPolygon(QPolygonF([
+                QPointF(sx + ux * w2, sy + uy * w2),
+                QPointF(sx - ux * w2, sy - uy * w2),
+                QPointF(tx - ux * w2, ty - uy * w2),
+                QPointF(tx + ux * w2, ty + uy * w2)]))          # tab strip
+            path.addEllipse(QPointF(tx, ty), 6, 6)              # tab tip grab
+        return path
 
     def paint(self, painter, option, widget=None):
         corners = self._corners()
@@ -505,6 +767,18 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
         L = math.hypot(self.dx, self.dy)
         if L > 0:
             _lbl(painter, f'{int(round(L))}"', self.dx / 2, self.dy / 2)
+            # Selection tab — short leader off the far corner, perpendicular to
+            # the glass, so the window can be grabbed clear of the wall.
+            ux, uy = self.dx / L, self.dy / L
+            nx, ny = -uy, ux
+            half   = self.DEPTH / 2
+            sx, sy = self.dx + nx * half,               self.dy + ny * half
+            tx, ty = self.dx + nx * (half + self._TAB), self.dy + ny * (half + self._TAB)
+            painter.setPen(pen)
+            painter.drawLine(QLineF(sx, sy, tx, ty))
+            painter.setBrush(QBrush(col))
+            painter.drawEllipse(QPointF(tx, ty), 2.5, 2.5)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
 
     def to_dict(self) -> dict:
         p = self.pos()
@@ -513,17 +787,20 @@ class WindowItem(_SelectableMixin, QGraphicsItem):
             'id':   self.item_id,
             'x1':   p.x(),           'y1': p.y(),
             'x2':   p.x() + self.dx, 'y2': p.y() + self.dy,
+            'height': self.win_height,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> 'WindowItem':
-        item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'])
+        item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('height', 36))
         item.item_id = d['id']
         item.setPos(d['x1'], d['y1'])
         return item
 
     def info_str(self) -> str:
-        return f"Window\n  {_ft(math.hypot(self.dx, self.dy) / 12)} wide"
+        w_in = math.hypot(self.dx, self.dy)
+        return (f"Window\n  {int(round(w_in))}\" × {int(self.win_height)}\" (W×H)\n"
+                f"  {_ft(w_in / 12)} wide")
 
 
 # ── Dimension ─────────────────────────────────────────────────────────────────
@@ -696,6 +973,8 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
         self.spacing   = float(spacing)    # centre-to-centre, inches
         self.direction = direction         # 'h' = horiz joists, 'v' = vert
         self.label     = ''               # user-set section name
+        self.blocking_rows = 0            # mid-span rows already drawn
+        self.beam_size = ''               # set when an intermediate beam is drawn
 
     def boundingRect(self) -> QRectF:
         m = 4
@@ -761,6 +1040,8 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
             'spacing':   self.spacing,
             'direction': self.direction,
             'label':     getattr(self, 'label', ''),
+            'blocking_rows': int(getattr(self, 'blocking_rows', 0) or 0),
+            'beam_size': str(getattr(self, 'beam_size', '') or ''),
         }
 
     @classmethod
@@ -768,6 +1049,8 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
         item = cls(d['w'], d['h'], d.get('spacing', 16), d.get('direction', 'h'))
         item.item_id = d['id']
         item.label   = d.get('label', '')
+        item.blocking_rows = int(d.get('blocking_rows', 0) or 0)
+        item.beam_size = str(d.get('beam_size', '') or '')
         item.setPos(d['x'], d['y'])
         return item
 
