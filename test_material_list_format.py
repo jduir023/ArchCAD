@@ -288,8 +288,8 @@ PINNED_DIGESTS = {
     'wren_fixture': '5571be3b751095115a64fbf1f31e7b1007b4e6d9611cc6fe71fd6aba501526ed',  # 222 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
     'wren_entered': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
     'wren_entered_story': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'kyle2_concrete_wall': '545802d07edb8b3fa1f16085e4e34da3bc71338853fa07881772022402c623a6',  # 105 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'kyle2_footer_block': '8c9c02cfbf51eba97f22812d029c84c00dcbf80d135d650647bda913dfb608ca',  # 102 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'kyle2_concrete_wall': '7b2901198a3de63e49478c0e904966e5da13aad2f96eaf3cf2ae077452e63847',  # 105 lines, qb-r10 f: the 16 second-floor girder posts are counted in the crawl girder post line (kyle2 48 + 16); crawl post line says (under the girders)
+    'kyle2_footer_block': '62f0186c9e3b93f28bf8758a1067e5acf4640e7f1c7071620b50367709b39167',  # 102 lines, qb-r10 f: the 16 second-floor girder posts are counted in the crawl girder post line (kyle2 48 + 16); crawl post line says (under the girders)
     'kyle2_slab': '94b5e5a21fb3041c3cd9bf66794264757f238445a9da34b6ade284568e511051',  # 71 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops

@@ -248,3 +248,25 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
     six = G._kyle2(foundation_type='footer_block', post_size='6x6')
     assert int(_q(six, 'simpson cb66 girder post base')) == 48
 
+
+# -- f) second-floor girder posts in the girder post line ---------------------
+
+def test_second_floor_girder_posts_are_counted_in_the_post_line():
+    import test_r9_girder_footings as G
+    # kyle2 second floor: Center 56 x 41 ft, joist span 41 ft -> 2 girders
+    # along the 56 ft side, posts every 8 ft: 0, 8, ... 56 = 8 per girder
+    # x 2 = 16. First floor: 48 (test_r9_girder_footings). Line: 48 + 16 = 64.
+    # Footings stay 48 (the upper posts bear on the floor below).
+    for fd in ('footer_block', 'concrete_wall'):
+        for fs in ('', '2x10'):
+            rep = G._kyle2(foundation_type=fd, floor_system=fs)
+            post = _lines(rep, 'post ×')
+            assert len(post) == 1 and int(post[0].qty) == 64, (fd, fs, post)
+            assert post[0].notes == ('64 posts × 8 ft stock  (under the girders: 48 '
+                                     'first floor on footings + 16 upper floor)')
+            assert post[0].display == '64-4x4x8 post'
+            assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
+    # One-story Wren: no upper girder, line unchanged.
+    w = _lines(F.wren_report(), 'post ×')
+    assert [(ln.qty, ln.notes) for ln in w if ln.category == 'Substructure'] == [
+        (6, '6 posts × 8 ft stock  (under the girders)')]

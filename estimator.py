@@ -2180,6 +2180,7 @@ class MaterialEstimator:
                              else 'house')
         # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
         self._girder_footing_posts = 0
+        self._upper_girder_posts = 0
         # Scene order never changes the report (Wren r7): same dicts, fixed order.
         scene_items = sorted(scene_items or [], key=_scene_key)
         sched   = LumberSchedule(settings.stock_lengths_ft)
@@ -2461,6 +2462,7 @@ class MaterialEstimator:
                     self._calc_decking(
                         report, sched, regions, settings,
                         prefix=prefix, force_advantech=True)
+            self._add_upper_girder_posts(report)
         if want_walls:
             band_sf = 0.0
             if enclosed and not drawn_only:
@@ -3739,6 +3741,9 @@ class MaterialEstimator:
     # First-floor crawl girder posts awaiting footings; reset by run() and
     # read by _girder_post_footings (CQ r9).
     _girder_footing_posts = 0
+    # Posts under upper-floor girders (CQ r10 f): counted in the crawl
+    # girder post line, no footing of their own (they bear on the floor below).
+    _upper_girder_posts = 0
 
     # House floor girders, smallest first (lumber cross-section), up to
     # 3-ply 2x12 (CQ r8 Wren E).
@@ -4058,6 +4063,8 @@ class MaterialEstimator:
                     grid_pts |= self._grid_post_points(jf, settings)
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
+            elif force_cant and crawl:
+                self._upper_girder_posts += beam_posts
         if with_posts:
             total_posts += len(grid_pts) + len(posts_placed)
 
@@ -4227,7 +4234,8 @@ class MaterialEstimator:
             post_stock = sched.round_up(post_len_ft)
             report.add(self.CAT_SUB, f'{post_size} post × {post_stock}\'',
                        total_post_count, 'pcs',
-                       f'{total_post_count} posts × {post_stock} ft stock')
+                       f'{total_post_count} posts × {post_stock} ft stock'
+                       + ('  (under the girders)' if crawl_house else ''))
 
     # ── Deck on a house (its own section) ────────────────────────────────────
 
@@ -5746,6 +5754,23 @@ class MaterialEstimator:
                            max(1, math.ceil(perim_ft * 0.5 / 27)), 'cu yd',
                            'Around perimeter drain tile')
 
+
+    def _add_upper_girder_posts(self, report: MaterialReport) -> None:
+        """Count the upper-floor girder posts in the crawl girder post line
+        (CQ r10 f; kyle2: 48 + 16). Only the first-floor posts are footed."""
+        up = int(getattr(self, '_upper_girder_posts', 0) or 0)
+        if up <= 0:
+            return
+        for ln in report.lines:
+            if (ln.category == self.CAT_SUB and ' post × ' in ln.description
+                    and (ln.notes or '').endswith('  (under the girders)')):
+                first = int(ln.qty)
+                ln.qty = first + up
+                stock = ln.notes.split(' posts × ', 1)[1].split(' ft stock', 1)[0]
+                ln.notes = (f'{first + up} posts × {stock} ft stock  (under the girders: '
+                            f'{first} first floor on footings + {up} upper floor)')
+                ln.refresh_list_fields(report._style_for(ln.category))
+                return
 
     def _girder_post_footings(self, report: MaterialReport,
                               settings: EstimatorSettings):
