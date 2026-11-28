@@ -488,6 +488,107 @@ def test_no_roof_no_uplift_row():
     assert not _rows(report, 'Roof uplift')
 
 
+def _roof_takeoff(*rows):
+    from estimator import MaterialReport
+    take = MaterialReport()
+    for desc, qty, unit, notes in rows:
+        take.add('Roof Framing', desc, qty, unit, notes)
+    return take
+
+
+def _uplift(items, takeoff, **kw):
+    report = CodeReport()
+    irc.run_irc_checks(report, items, EstimatorSettings(include_roof=True, **kw),
+                       KY_DEFAULTS.copy(), takeoff=takeoff)
+    return _rows(report, 'Roof uplift R802.11.1')
+
+
+def test_bought_trusses_ties_sufficient_warns():
+    # 19 common + 2 gable-end = 21; 42 ties meet the 2-per-truss count.
+    take = _roof_takeoff(
+        ("28' Fink (common W) roof truss (6/12, 2x4 chords)", 19, 'each', ''),
+        ("28' gable-end truss (6/12, 2x4 vertical web)", 2, 'each', ''),
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss'),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='bought')[0]
+    assert row.severity == 'WARN'
+    assert row.required.startswith('≥ 42 ')
+    assert row.provided == 'takeoff 42 ties for 21 trusses'
+    assert 'site-built' not in row.provided and 'spacing' not in row.provided
+
+
+def test_bought_trusses_ties_short_is_error():
+    take = _roof_takeoff(
+        ("28' Fink (common W) roof truss (6/12, 2x4 chords)", 19, 'each', ''),
+        ("28' gable-end truss (6/12, 2x4 vertical web)", 2, 'each', ''),
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 40, 'each', ''),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='bought')[0]
+    assert row.severity == 'ERROR'
+    assert row.required.startswith('≥ 42 ')
+    assert row.provided == 'takeoff 40 ties for 21 trusses'
+
+
+def test_site_built_trusses_ties_sufficient_from_chord_notes():
+    # qb-r5 drops the 'roof truss' unit lines. Count comes from chord notes.
+    # Web lumber says 19 (commons only) and must not be used.
+    times = '×'
+    take = _roof_takeoff(
+        ('Truss top-chord lumber (2x4) — board feet', 200, 'bd ft',
+         f"2 {times} 16'4\" {times} 21 trusses (incl. 18\" overhang tails)"),
+        ('Truss bottom-chord lumber (2x4) — board feet', 150, 'bd ft',
+         f"28'0\" {times} 21 trusses"),
+        ('Truss web lumber (2x4) — board feet', 80, 'bd ft',
+         f'Fink web allowance ~45% of chord run {times} 19 trusses'),
+        ('1/2" plywood gusset plates (site-built trusses)', 10, 'sheets',
+         '~8 joints × 2 faces per truss'),
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss'),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built')[0]
+    assert row.severity == 'WARN'
+    assert row.required.startswith('≥ 42 ')
+    assert row.provided == 'takeoff 42 ties for 21 trusses (site-built chord notes)'
+
+
+def test_site_built_trusses_ties_short_is_error():
+    times = '×'
+    take = _roof_takeoff(
+        ('Truss bottom-chord lumber (2x4) — board feet', 150, 'bd ft',
+         f"28'0\" {times} 21 trusses"),
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 20, 'each', ''),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built')[0]
+    assert row.severity == 'ERROR'
+    assert row.required.startswith('≥ 42 ')
+    assert row.provided == 'takeoff 20 ties for 21 trusses (site-built chord notes)'
+
+
+def test_site_built_trusses_fallback_roof_length_when_no_notes():
+    # No chord notes and no unit lines: 28x40 plan @ 24" o.c. is 21 trusses.
+    take = _roof_takeoff(
+        ('1/2" plywood gusset plates (site-built trusses)', 10, 'sheets',
+         '~8 joints × 2 faces per truss'),
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 42, 'each', '2 per truss'),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built',
+                  truss_spacing_in=24)[0]
+    assert row.severity == 'WARN'
+    assert row.required.startswith('≥ 42 ')
+    assert row.provided == 'takeoff 42 ties for 21 trusses (roof length / spacing + 1)'
+
+
+def test_site_built_trusses_fallback_short_ties_is_error():
+    take = _roof_takeoff(
+        ('Hurricane tie / truss clip (Simpson H2.5A)', 10, 'each', ''),
+    )
+    row = _uplift(_HOUSE, take, roof_framing='truss', truss_source='site_built',
+                  truss_spacing_in=24)[0]
+    assert row.severity == 'ERROR'
+    assert row.required.startswith('≥ 42 ')
+    assert '10 ties for 21 trusses' in row.provided
+    assert 'roof length / spacing + 1' in row.provided
+
+
 # ── Wren FAIL 8: Trusses + Hip must not flag a 2x12 rafter ───────────────────
 
 def _wide_plan():
