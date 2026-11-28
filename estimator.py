@@ -440,6 +440,13 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             out['section_note'] = ov['section_note']
         return out
 
+    if style != 'pole_barn' and 'display' not in ov and str(unit).strip().lower() == 'bd ft':
+        # Board feet, unit first: '773 bd ft 2x4 truss top chord'.
+        bsz = re.search(r'\((\d+x\d+)\)', desc)
+        name = re.sub(r'\([^)]*\)', ' ', desc)
+        name = re.sub(r'(?i)—\s*board feet|\blumber\b', ' ', name).replace('-', ' ')
+        name = re.sub(r'\s+', ' ', name).strip(' ,—').lower()
+        ov['display'] = '{q} bd ft ' + (f'{bsz.group(1)} ' if bsz else '') + name
     if 'display' in ov:
         return finish(ov['display'].replace('{q}', '{q}'))
 
@@ -2308,7 +2315,8 @@ class MaterialEstimator:
         if want_elec:
             self._calc_electrical_stub(report, finish_rooms, walls_m, doors_m, settings)
         if want_dw:
-            self._calc_drywall(report, finish_rooms, walls_m, doors_m, windows_m, settings)
+            self._calc_drywall(report, finish_rooms, walls_m, doors_m, windows_m, settings,
+                               cased=cased_m)
         if want_insul:
             # Wall batts scale per floor; attic/ceiling insulation stays single.
             self._calc_insulation(report, ground_cond or finish_rooms, walls_m, settings)
@@ -5267,7 +5275,8 @@ class MaterialEstimator:
                       walls: list[dict],
                       doors: list[dict],
                       windows: list[dict],
-                      settings: EstimatorSettings):
+                      settings: EstimatorSettings,
+                      cased: list[dict] | tuple = ()):
         ht     = settings.ceiling_ht_ft
         waste  = settings.waste_pct
 
@@ -5285,9 +5294,12 @@ class MaterialEstimator:
             wall_area = (ext_lf + 2.0 * int_lf) * ht
         # Subtract openings so this trade does not double-count empty air.
         # A partition opening cuts two faces. An exterior opening cuts one.
-        for opening in list(doors) + list(windows):
-            default_h = 80 if opening.get('type') == 'door' else 36
-            ow, oh = self._opening_wh(opening, default_h=default_h)
+        for opening in list(doors) + list(windows) + list(cased):
+            if opening.get('type') == CASED_OPENING_KEYS['type']:
+                ow, oh, _t = _cased_wh(opening)     # width_in x height_in
+            else:
+                default_h = 80 if opening.get('type') == 'door' else 36
+                ow, oh = self._opening_wh(opening, default_h=default_h)
             hole = self._ft(ow) * self._ft(oh)
             if kinds:
                 near = [w for w in walls if self._opening_is_exterior(opening, [w])]

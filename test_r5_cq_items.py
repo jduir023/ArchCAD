@@ -13,6 +13,7 @@ DennCad round 5 (CQ, Nov 28 2026 12:01 AM) on top of int-r5 e804cc6.
 9) Floor sub-headings were the only non-count lines: Metal style now.
 10) Hip commons used the building, not the drawn roof outline.
 11) Cased opening (interior opening, no door): framing and casing.
+Follow-ups: site-built board feet unit first; cased openings off the drywall.
 
 Run:  python test_r5_cq_items.py   (or: python -m pytest test_r5_cq_items.py)
 """
@@ -298,6 +299,39 @@ def test_cased_opening_key_names_are_one_constant(monkeypatch=None):
     finally:
         E.CASED_OPENING_KEYS.clear()
         E.CASED_OPENING_KEYS.update(keys)
+
+
+
+# ── r5 follow-ups (12:15 AM) ────────────────────────────────────────────────
+
+def test_site_built_board_feet_read_unit_first():
+    site = MaterialEstimator().run(_items(), _settings(truss_source='site_built'))
+    roof = _section(site, 'Roof')
+    for want in ('773 bd ft 2x4 truss top chord', '600 bd ft 2x4 truss bottom chord',
+                 '547 bd ft 2x4 truss web'):
+        assert want in roof, roof
+    assert not [d for d in roof if 'board feet' in d or re.match(r'^\d+-truss', d)], roof
+
+
+def _dw_area(rep):
+    ln = [ln for ln in rep.lines if 'drywall walls' in ln.description][0]
+    return float(re.match(r'(\d+) sqft', ln.notes).group(1)), int(ln.qty)
+
+
+def test_cased_opening_comes_off_the_wall_drywall_both_faces():
+    items = _items()
+    w = [i for i in items if i.get('type') == 'wall'][0]      # a partition
+    co = _cased(48, x=(w['x1'] + w['x2']) / 2, y=(w['y1'] + w['y2']) / 2,
+                _story=w.get('_story', 1))
+    plain = MaterialEstimator().run(_items(), _settings())
+    cased = MaterialEstimator().run(_items() + [co], _settings())
+    a0, n0 = _dw_area(plain)
+    a1, n1 = _dw_area(cased)
+    # 48" x 80" = 26.7 sqft, both faces of the partition: 53 sqft less.
+    assert (a0, n0) == (4624, 159) and (a1, n1) == (4570, 158), (a0, n0, a1, n1)
+    tall = MaterialEstimator().run(_items() + [dict(co, height_in=96)], _settings())
+    assert _dw_area(tall)[0] == 4560                     # 2 x 48 x 96 / 144 = 64
+    assert _door_bits(cased) == _door_bits(plain)
 
 
 if __name__ == '__main__':
