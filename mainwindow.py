@@ -2501,7 +2501,7 @@ class MainWindow(QMainWindow):
         self._est_floor_system.setToolTip(
             'Crawlspace and upper floors. A 2x10 floor gets a 2x10 rim joist. '
             'A TJI or open-web floor truss gets a 1-3/4" OSB rim. '
-            'A span over 8 ft still gets the cantilever beam.')
+            'A span over 8 ft still gets the girder.')
         self._est_fdn_row      = _row('🏗️  Foundation:',   self._est_foundation)
         self._est_concrete_supply = _combo_data([
             ('Auto', 'auto'),

@@ -959,14 +959,22 @@ _RAFTER_TAKEOFF_RE = re.compile(r'(\d+x\d+)\s+rafter', re.IGNORECASE)
 
 
 def rafter_size_from_takeoff_lines(lines) -> str | None:
-    """Nominal size on a takeoff line such as "2x12 rafter x 20'", or None."""
+    """Nominal size of a common rafter takeoff line, or None.
+
+    Hip rafter and jack rafter lines are skipped so a stick hip roof is
+    scored against the common rafter, not a larger hip.
+    """
     if not lines:
         return None
     found = []
     for ln in lines:
         desc = str(getattr(ln, 'description', '') or '')
         low = desc.lower()
-        if 'rafter' not in low or 'collar' in low or 'truss' in low:
+        use = str(getattr(ln, 'use_note', '') or '').lower()
+        blob = f'{low} {use}'
+        if 'rafter' not in blob or 'collar' in low or 'truss' in low:
+            continue
+        if 'hip rafter' in blob or 'jack rafter' in blob:
             continue
         m = _RAFTER_TAKEOFF_RE.search(desc)
         if m:
