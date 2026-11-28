@@ -1050,11 +1050,20 @@ _CODE_CITE_RE = re.compile(
     r'|\bR\d{3}(?:\.\d+)*(?:\([^)]+\))?'
 )
 _PE_SUPPLIER_RE = re.compile(
-    r'(?i)(?:supplier/PE|\bPE\b|per\s+supplier|per\s+the\s+LVL'
+    r'(?i)(?:supplier/PE|\bPE\b|per\s+the\s+LVL'
     r'|LVL\s+maker|footing design \(supplier(?:/PE)?\)'
     r'|building department or a PE)'
 )
-_SNOW_OVER_40_RE = re.compile(r'(?i)(?:over\s+40\s*psf|snow\b[^\n.]{0,80}over\s+40)')
+_PER_SUPPLIER_RE = re.compile(r'(?i)per\s+supplier')
+_PER_SUPPLIER_CONTEXT_RE = re.compile(
+    r'(?i)\b(?:PE|engineer(?:ing)?|sizing|size|design|verify)\b'
+)
+_SNOW_PSF_RE = re.compile(
+    r'(?i)(?:\bsnow\b[^\n]{0,120}\bpsf\b|\bpsf\b[^\n]{0,120}\bsnow\b)'
+)
+_FROST_EMBED_LOAD_RE = re.compile(
+    r'(?i)\b(?:frost|embedment|embed|bearing|wind|uplift)\b'
+)
 _SPAN_OVER_18_RE = re.compile(
     r'(?i)(?:(?:joist\s+)?span\b[^\n.]{0,80}(?:over|past)\s+18\s*ft'
     r'|past\s+(?:the\s+)?(?:longest\s+)?(?:dimensional\s+)?header'
@@ -1071,10 +1080,22 @@ _HEADER_LVL_RE = re.compile(
     r'|\d[\d./]*"\s+opening\s*(?:→|->)'
     r'|header\s+in\s+a\s+\d+x\d+\s+wall)'
 )
+def _per_supplier_with_context(text) -> bool:
+    """'per supplier' counts only with PE, engineer, sizing, size, design or verify.
+
+    A bare 'Profile per supplier.' (trim) is routine and returns False.
+    """
+    if not _PER_SUPPLIER_RE.search(text):
+        return False
+    return bool(_PER_SUPPLIER_CONTEXT_RE.search(text))
+
+
 CODE_ENGINEERING_NOTE_RULES = (
     ('code_citation', _CODE_CITE_RE),
     ('pe_or_supplier', _PE_SUPPLIER_RE),
-    ('snow_over_40_psf', _SNOW_OVER_40_RE),
+    ('per_supplier', _per_supplier_with_context),
+    ('snow_psf', _SNOW_PSF_RE),
+    ('frost_embed_bearing_wind_uplift', _FROST_EMBED_LOAD_RE),
     ('span_over_18_ft', _SPAN_OVER_18_RE),
     ('ky_footing', _KY_FOOTING_RE),
     ('middle_beam', _MIDDLE_BEAM_RE),
@@ -1082,19 +1103,27 @@ CODE_ENGINEERING_NOTE_RULES = (
 )
 
 
+def _rule_matches(rule, text) -> bool:
+    if callable(rule):
+        return bool(rule(text))
+    return bool(rule.search(text))
+
+
 def is_code_or_engineering_note(text) -> bool:
     """True when a MaterialReport note belongs on the owner list.
 
     Matches code/safety citations (IRC, KRC, NEC, AWC, DCA, BCSI, Table Rnnn,
-    R507, R602.7, ...), PE or supplier notes, snow over 40 psf, a span over
-    18 ft or past the table, the KY footing note, a middle-beam note, or
-    header-table / LVL notes. Routine allowance and quantity notes return
-    False. The note text on the report line is not changed.
+    any R### section such as R507, R602.7, R802.11), PE notes, 'per supplier'
+    only when paired with PE/engineer/sizing/size/design/verify, any snow
+    mention with psf, frost/embed/bearing/wind/uplift, a span over 18 ft or
+    past the table, the KY footing note, a middle-beam note, or header-table
+    / LVL notes. Routine allowance, quantity and bare 'Profile per supplier.'
+    notes return False. The note text on the report line is not changed.
     """
     raw = str(text or '').strip()
     if not raw:
         return False
-    return any(rx.search(raw) for _name, rx in CODE_ENGINEERING_NOTE_RULES)
+    return any(_rule_matches(rule, raw) for _name, rule in CODE_ENGINEERING_NOTE_RULES)
 
 
 def code_engineering_note_reasons(text) -> list[str]:
@@ -1102,7 +1131,7 @@ def code_engineering_note_reasons(text) -> list[str]:
     raw = str(text or '').strip()
     if not raw:
         return []
-    return [name for name, rx in CODE_ENGINEERING_NOTE_RULES if rx.search(raw)]
+    return [name for name, rule in CODE_ENGINEERING_NOTE_RULES if _rule_matches(rule, raw)]
 
 
 # Multi-character typography in notes -> plain ASCII for the owner list.

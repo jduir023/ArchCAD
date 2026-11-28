@@ -57,7 +57,7 @@ def test_cq_r18_classifier_accepts_code_safety_and_engineering_notes():
     cases = {
         "code_citation": "Max post spacing 6'-4\" per IRC 2015 Table R507.6",
         "ky_footing": KY_FOOTING,
-        "snow_over_40_psf": "Ground snow load 70 psf is over 40 psf; beam size and post spacing per supplier/PE.",
+        "snow_psf": "Ground snow load 70 psf is over 40 psf; beam size and post spacing per supplier/PE.",
         "span_over_18_ft": "Joist span 20.1 ft is past IRC 2015 Table R507.6 / 2021 Table R507.5(1) (18 ft); beam size and post spacing per supplier/PE.",
         "middle_beam": "beam carries joists from both sides: outside Table R507.5, supplier/PE to confirm",
         "header_or_lvl": '36" opening \u2192 doubled 2x6; 37" RO, 40" header',
@@ -79,13 +79,43 @@ def test_cq_r18_classifier_rejects_routine_notes():
         "184 lf perimeter",
         "Over the ledger, under the siding",
         "24\" o.c. over 40 ft \u2014 7'4\" overall ht",
-        "Trusses @ 4 ft o.c. \u2014 order from local truss plant  (verify bearing, snow 20 psf KY central)",
         "Cut from drops. Above the header and under the window sill.",
         "2 coats, 350 sqft/gal coverage, exterior walls only",
     ]
     for text in rejected:
         assert not is_code_or_engineering_note(text), (text, code_engineering_note_reasons(text))
     print("test_cq_r18_classifier_rejects_routine_notes: PASS")
+
+
+# Exact pole-barn strings Wren called out (cq-r18 follow-up).
+POLE_BARN_EMBED = (
+    '10 columns: 4.0 ft embed + 12 ft above grade (KY min embed 4 ft, frost 24")'
+)
+POLE_BARN_TRUSS = (
+    'Trusses @ 4 ft o.c. - order from local truss plant '
+    '(verify bearing, snow 20 psf KY central)'
+)
+POLE_BARN_CORNER_TRIM = (
+    '4 corners \u00d7 2 pieces up the 12 ft wall = 8, +10% waste. '
+    'Profile per supplier.'
+)
+POLE_BARN_BASE_TRIM = (
+    '100 lf wall base (perimeter minus door openings), +10% waste. '
+    'Profile per supplier.'
+)
+HURRICANE_TIES = 'Hurricane ties per IRC R802.11 for uplift'
+
+
+def test_cq_r18_classifier_pole_barn_keep_and_drop():
+    assert is_code_or_engineering_note(POLE_BARN_EMBED)
+    assert is_code_or_engineering_note(POLE_BARN_TRUSS)
+    assert is_code_or_engineering_note(HURRICANE_TIES)
+    assert "R802.11" in HURRICANE_TIES
+    assert not is_code_or_engineering_note(POLE_BARN_CORNER_TRIM)
+    assert not is_code_or_engineering_note(POLE_BARN_BASE_TRIM)
+    assert POLE_BARN_CORNER_TRIM.endswith("Profile per supplier.")
+    assert POLE_BARN_BASE_TRIM.endswith("Profile per supplier.")
+    print("test_cq_r18_classifier_pole_barn_keep_and_drop: PASS")
 
 
 def test_cq_r18_header_and_walk_house_notes():

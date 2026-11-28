@@ -304,7 +304,9 @@ def test_pole_barn_list_is_unchanged():
     # was 6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b.
     # cq-r18: code/engineering notes only, ASCII typography, build order.
     # was 9c993aa36e9fe25c9a340eb1d947776e360b160bce425821af8c3d6192910d62.
-    assert got == 'c5116cff8d9323948ae1724d75174e33e19a31c268d7faa35d85c91d038577c4'
+    # cq-r18 classifier: snow+psf, frost/embed/bearing, qualified per-supplier.
+    # was c5116cff8d9323948ae1724d75174e33e19a31c268d7faa35d85c91d038577c4.
+    assert got == '5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 
