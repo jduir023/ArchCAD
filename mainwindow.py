@@ -4364,9 +4364,16 @@ class MainWindow(QMainWindow):
             'Poured Concrete Wall': 'crawl',
         }
         if foundation is None:
+            from canvas import FOUNDATION_KEYS, _items_have_basement
             saved = getattr(self._canvas, '_project_foundation', None)
-            if saved in ('slab', 'crawl', 'piers', 'grade', 'basement'):
+            if saved in FOUNDATION_KEYS:
+                # An explicit user or saved choice wins, even if the plan
+                # also has basement items.
                 foundation = saved
+            elif _items_have_basement(dicts):
+                # First 3D open of a live (including unsaved) model with
+                # basement items starts at Foundation=Basement (cq-r5 I).
+                foundation = 'basement'
             else:
                 foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
         has_upper = any(d.get('_upper_ref') for d in dicts)
