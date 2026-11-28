@@ -332,6 +332,24 @@ def _r_door(p, w, h, sel, tag='', leaf=1):
     if tag:
         _txt(p, tag, w / 2, h * 0.5, sel, _fs(w, h, 0.16))
 
+def _r_cased_opening(p, w, h, sel, tag=''):
+    """Catalog tile: a wall break with jamb ticks, no swing."""
+    p.setPen(_P(sel, 1.3)); p.setBrush(Qt.BrushStyle.NoBrush)
+    mid = h * 0.5
+    # Wall stubs on either side of the opening.
+    y0, y1 = mid - min(h, 8) * 0.35, mid + min(h, 8) * 0.35
+    p.drawLine(QLineF(0, mid, w * 0.12, mid))
+    p.drawLine(QLineF(w * 0.88, mid, w, mid))
+    p.drawLine(QLineF(w * 0.12, y0, w * 0.12, y1))
+    p.drawLine(QLineF(w * 0.88, y0, w * 0.88, y1))
+    # Dashed header
+    pen = _P(sel, 1.0)
+    pen.setStyle(Qt.PenStyle.DashLine)
+    p.setPen(pen)
+    p.drawLine(QLineF(w * 0.12, mid, w * 0.88, mid))
+    p.setPen(_P(sel, 1.3))
+    _txt(p, tag or 'CO', w / 2, h * 0.82, sel, _fs(w, h, 0.22))
+
 def _r_bifold(p, w, h, sel, tag=''):
     p.setPen(_P(sel, 1.2))
     p.drawLine(QLineF(0, h * 0.5, w * 0.25, 0))
@@ -575,7 +593,7 @@ _RENDERERS = {
     'diffuser_rnd': _r_diffuser_rnd, 'register': _r_register, 'toilet': _r_toilet,
     'tub': _r_tub, 'shower': _r_shower, 'sink': _r_sink, 'valve': _r_valve,
     'tree': _r_tree, 'shrub': _r_shrub, 'plant': _r_plant, 'car': _r_car,
-    'door': _r_door, 'bifold': _r_bifold, 'window': _r_window, 'sofa': _r_sofa,
+    'door': _r_door, 'cased_opening': _r_cased_opening, 'bifold': _r_bifold, 'window': _r_window, 'sofa': _r_sofa,
     'chair': _r_chair, 'table': _r_table, 'bed': _r_bed, 'desk': _r_desk,
     'column': _r_column, 'beam': _r_beam, 'north': _r_north, 'bubble': _r_bubble,
     'hex': _r_hex, 'diamond': _r_diamond, 'arrow': _r_arrow, 'stairs': _r_stairs,

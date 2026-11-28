@@ -453,7 +453,7 @@ def _bbox_of(items):
         elif t in ('wall', 'window'):
             xs += [d.get('x1', 0), d.get('x2', 0)]
             ys += [d.get('y1', 0), d.get('y2', 0)]
-        elif t in ('door', 'post', 'fixture', 'shape', 'joist_fill'):
+        elif t in ('door', 'cased_opening', 'post', 'fixture', 'shape', 'joist_fill'):
             xs.append(d.get('x', 0))
             ys.append(d.get('y', 0))
     if not xs:
@@ -520,7 +520,7 @@ def _shift(d, dx, dy, story):
 def _prepare(item_dicts, stories):
     """Return geometry split into storeys, stacking a drawn 2nd floor."""
     geom_types = {
-        'room', 'wall', 'door', 'window', 'post', 'joist_fill', 'fixture', 'shape',
+        'room', 'wall', 'door', 'cased_opening', 'window', 'post', 'joist_fill', 'fixture', 'shape',
         'roof',
     }
     raw = [d for d in item_dicts if d.get('type') in geom_types]
@@ -724,6 +724,19 @@ def _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
     """Door leaf or window unit sitting in a cut opening."""
     kind = op['kind']
     inset = 1.2
+    if kind == 'cased_opening':
+        # Empty opening: a header beam at the head, no door slab.
+        hd = _header_depth(s1 - s0)
+        hz0 = max(oz0 + 1.0, oz1 - hd)
+        _add(faces, [P(s0, -half, hz0), P(s1, -half, hz0),
+                     P(s1, half, hz0), P(s0, half, hz0)], 'frame', lift)
+        _add(faces, [P(s0, ext * half, hz0), P(s1, ext * half, hz0),
+                     P(s1, ext * half, oz1), P(s0, ext * half, oz1)],
+             'frame', lift)
+        _add(faces, [P(s1, -ext * half, hz0), P(s0, -ext * half, hz0),
+                     P(s0, -ext * half, oz1), P(s1, -ext * half, oz1)],
+             'frame', lift)
+        return
     if kind == 'door':
         t = 1.75
         _add(faces, [P(s0 + inset, ext * t, oz0 + 0.4),
@@ -908,13 +921,18 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     claimed = set()
     for d in items:
         story = _item_story(d)
-        if d.get('type') == 'door':
-            wdt = float(d.get('width', 36))
+        if d.get('type') in ('door', 'cased_opening'):
+            if d.get('type') == 'cased_opening':
+                wdt = float(d.get('width_in', d.get('width', 36)))
+                dh = float(d.get('height_in', d.get('height', 80)))
+                kind = 'cased_opening'
+            else:
+                wdt = float(d.get('width', 36))
+                dh = float(d.get('height', 80))
+                kind = 'door'
             rot = math.radians(float(d.get('rotation', 0)))
             p0 = (float(d['x']), float(d['y']))
             p1 = (p0[0] + wdt * math.cos(rot), p0[1] + wdt * math.sin(rot))
-            dh = float(d.get('height', 80))
-            kind = 'door'
             z_lo, z_hi = 0.0, dh
         elif d.get('type') == 'window':
             p0 = (float(d['x1']), float(d['y1']))
@@ -3754,7 +3772,7 @@ def _footprint(d):
     if t == 'shape':
         x, y = float(d.get('x', 0)), float(d.get('y', 0))
         return (x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0)))
-    if t in ('door', 'post', 'fixture'):
+    if t in ('door', 'cased_opening', 'post', 'fixture'):
         x, y = float(d.get('x', 0)), float(d.get('y', 0))
         return (x, y, x, y)
     return None
@@ -5437,7 +5455,7 @@ def render_model_png(faces, path, w=960, h=680, az=0.85, el=0.58,
 
 
 _STORY_ITEM_TYPES = {
-    'room', 'wall', 'door', 'window', 'post', 'joist_fill', 'roof',
+    'room', 'wall', 'door', 'cased_opening', 'window', 'post', 'joist_fill', 'roof',
     'fixture', 'shape',
 }
 

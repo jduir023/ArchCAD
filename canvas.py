@@ -21,6 +21,7 @@ from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand)
 
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
+                   CasedOpeningItem, is_cased_catalog_key, cased_width_from_catalog,
                    DimensionItem, PostItem, JoistFillItem,
                    ShapeItem, LineItem, TextItem, GroupItem,
                    set_print_mode, parse_story)
@@ -360,6 +361,7 @@ class CADCanvas(QGraphicsView):
         self.project_path  = None    # currently open file
         # ── tool parameters (set by mainwindow) ───────────────────────────────
         self._door_width      = 36    # inches
+        self._opening_kind    = 'door'  # 'door' or 'cased'
         self._window_width    = 36    # inches
         self._joist_spacing   = 16.0  # inches o.c.
         self._joist_direction = 'h'   # 'h' or 'v'
@@ -491,20 +493,26 @@ class CADCanvas(QGraphicsView):
             dist = math.hypot(pt.x() - qx, pt.y() - qy)
             if dist < best_d:
                 best_d = dist
-                best = (qx, qy, dx / length, dy / length, length, x1, y1)
+                best = (qx, qy, dx / length, dy / length, length, x1, y1, item)
         return best
 
     def _place_opening_on_wall(self, item, hit, width: float):
         """Sit an opening on the wall, centered on the closest point."""
-        _qx, _qy, ux, uy, length, x1, y1 = hit
+        _qx, _qy, ux, uy, length, x1, y1 = hit[:7]
         along = (_qx - x1) * ux + (_qy - y1) * uy
         start = along - width / 2.0
         start = max(0.0, min(start, max(0.0, length - width)))
         hx = x1 + ux * start
         hy = y1 + uy * start
-        if isinstance(item, DoorItem):
+        if isinstance(item, (DoorItem, CasedOpeningItem)):
             item.setPos(hx, hy)
             item.setRotation(math.degrees(math.atan2(uy, ux)))
+            if isinstance(item, CasedOpeningItem):
+                wall = hit[7] if len(hit) > 7 else None
+                if wall is not None:
+                    item.prepareGeometryChange()
+                    item.wall_thickness_in = wall.thickness_in()
+                    item._refresh_host_walls()
         elif isinstance(item, WindowItem):
             item.setPos(hx, hy)
             item.dx = ux * width
@@ -647,14 +655,19 @@ class CADCanvas(QGraphicsView):
                 self.scene().addItem(self._preview)
 
             elif self._tool == TOOL_DOOR:
-                self._preview = DoorItem(self._door_width)
+                if getattr(self, '_opening_kind', 'door') == 'cased':
+                    self._preview = CasedOpeningItem(self._door_width)
+                else:
+                    self._preview = DoorItem(self._door_width)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
                 hit = self._nearest_wall_hit(pt)
                 if hit:
-                    self._place_opening_on_wall(
-                        self._preview, hit, self._preview.door_width)
+                    width = (self._preview.width_in
+                             if isinstance(self._preview, CasedOpeningItem)
+                             else self._preview.door_width)
+                    self._place_opening_on_wall(self._preview, hit, width)
 
             elif self._tool == TOOL_WINDOW:
                 self._preview = WindowItem(self._window_width, 0)
@@ -714,12 +727,25 @@ class CADCanvas(QGraphicsView):
                 self._drawing = False
 
             elif self._tool == TOOL_FIXTURE and self._fixture_type:
-                item = FixtureItem(self._fixture_type)
-                item.setPos(pt)
-                item._layer_idx = self._active_layer
-                self.scene().addItem(item)
-                self._undo_stack.push(_AddCmd(self.scene(), item))
-                self._drawing = False
+                if is_cased_catalog_key(self._fixture_type):
+                    width = cased_width_from_catalog(
+                        self._fixture_type, self._door_width)
+                    self._preview = CasedOpeningItem(width)
+                    self._preview.setPos(pt)
+                    self._preview.setOpacity(0.60)
+                    self.scene().addItem(self._preview)
+                    hit = self._nearest_wall_hit(pt)
+                    if hit:
+                        self._place_opening_on_wall(
+                            self._preview, hit, self._preview.width_in)
+                    # Keep _drawing True so release commits like a door.
+                else:
+                    item = FixtureItem(self._fixture_type)
+                    item.setPos(pt)
+                    item._layer_idx = self._active_layer
+                    self.scene().addItem(item)
+                    self._undo_stack.push(_AddCmd(self.scene(), item))
+                    self._drawing = False
 
             event.accept()
 
@@ -766,11 +792,14 @@ class CADCanvas(QGraphicsView):
                 ln = self._preview.line()
                 self._preview.setLine(ln.x1(), ln.y1(), pt.x(), pt.y())
 
-            elif self._tool == TOOL_DOOR:
+            elif (self._tool == TOOL_DOOR
+                    or isinstance(self._preview, CasedOpeningItem)):
                 hit = self._nearest_wall_hit(pt)
+                width = (self._preview.width_in
+                         if isinstance(self._preview, CasedOpeningItem)
+                         else self._preview.door_width)
                 if hit:
-                    self._place_opening_on_wall(
-                        self._preview, hit, self._preview.door_width)
+                    self._place_opening_on_wall(self._preview, hit, width)
                 else:
                     dx = pt.x() - self._draw_start.x()
                     dy = pt.y() - self._draw_start.y()
@@ -913,7 +942,7 @@ class CADCanvas(QGraphicsView):
                 elif self._tool == TOOL_WALL:
                     keep = self._preview.line().length() >= self._snap
 
-                elif self._tool == TOOL_DOOR:
+                elif self._tool == TOOL_DOOR or isinstance(self._preview, CasedOpeningItem):
                     keep = True   # single-click placement
 
                 elif self._tool == TOOL_WINDOW:
@@ -937,6 +966,8 @@ class CADCanvas(QGraphicsView):
                 if keep:
                     self._preview._layer_idx = self._active_layer
                     self._preview.setOpacity(1.0)
+                    if isinstance(self._preview, CasedOpeningItem):
+                        self._preview._refresh_host_walls()
                     self._undo_stack.push(_AddCmd(self.scene(), self._preview))
                     if self._tool == TOOL_LINE:
                         self.set_tool(TOOL_SELECT)
@@ -1124,15 +1155,15 @@ class CADCanvas(QGraphicsView):
     def _rotate_selection(self, delta: float):
         """Rotate selected Door/Fixture/Window items by delta degrees (undoable)."""
         import math as _math
-        from items    import DoorItem, WindowItem
+        from items    import DoorItem, WindowItem, CasedOpeningItem
         from fixtures import FixtureItem
         sel = [i for i in self.scene().selectedItems()
-               if isinstance(i, (DoorItem, WindowItem, FixtureItem))]
+               if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem))]
         if not sel:
             return
         self._undo_stack.beginMacro(f'Rotate {len(sel)} item(s) {delta:+.0f}\u00b0')
         for item in sel:
-            if isinstance(item, (DoorItem, FixtureItem)):
+            if isinstance(item, (DoorItem, FixtureItem, CasedOpeningItem)):
                 old = item.rotation()
                 new = (old + delta) % 360.0
                 def _a(it=item, a=new):  it.setRotation(a)
@@ -1178,6 +1209,7 @@ class CADCanvas(QGraphicsView):
             RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
+            CasedOpeningItem.item_type: CasedOpeningItem,
             WindowItem.item_type:    WindowItem,
             DimensionItem.item_type: DimensionItem,
             PostItem.item_type:      PostItem,
@@ -1452,6 +1484,7 @@ class CADCanvas(QGraphicsView):
             RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
+            CasedOpeningItem.item_type: CasedOpeningItem,
             WindowItem.item_type:    WindowItem,
             DimensionItem.item_type: DimensionItem,
             PostItem.item_type:      PostItem,

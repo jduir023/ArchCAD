@@ -450,79 +450,113 @@ def _P_indent_116():
     return base
 
 
+
+def _norm_preset_label(label: str) -> str:
+    return label.replace('×', 'x').replace('—', '-').casefold()
+
+
+def _preset(name: str, preset: dict, *aka: str):
+    """Combo shows ``name``; ``aka`` keeps old labels findable and in the tooltip."""
+    p = dict(preset)
+    aliases = [a for a in aka if a]
+    if aliases:
+        p['_aka'] = aliases
+    return (name, p)
+
+
 _EST_PRESET_GROUPS = [
     ('🏠  Houses', [
-        ('116×50 indent, 56×41 upper (4/12)', _P_indent_116()),
-        ('Ranch 24×40  (960 sf)',        _P_house(24, 40, 1, 6, 2, 8, 'ranch_24x40')),
-        ('Ranch 28×48  (1,344 sf)',      _P_house(28, 48, 1, 6, 3, 10, 'ranch_28x48')),
-        ('Ranch 32×54  (1,728 sf)',      _P_house(32, 54, 1, 6, 3, 12, 'ranch_32x54')),
-        ('2-Story 26×40  (2,080 sf)',    _P_house(26, 40, 2, 8, 3, 14, 'ts_26x40')),
-        ('2-Story 36×60  (4,320 sf)',    _P_house(36, 60, 2, 8, 4, 18, 'ts_36x60')),
+        _preset('Front-indent house', _P_indent_116(),
+                '116×50 indent, 56×41 upper (4/12)'),
+        _preset('Small ranch', _P_house(24, 40, 1, 6, 2, 8, 'ranch_24x40'),
+                'Ranch 24×40  (960 sf)'),
+        _preset('Mid ranch', _P_house(28, 48, 1, 6, 3, 10, 'ranch_28x48'),
+                'Ranch 28×48  (1,344 sf)'),
+        _preset('Large ranch', _P_house(32, 54, 1, 6, 3, 12, 'ranch_32x54'),
+                'Ranch 32×54  (1,728 sf)'),
+        _preset('Two-story house', _P_house(26, 40, 2, 8, 3, 14, 'ts_26x40'),
+                '2-Story 26×40  (2,080 sf)'),
+        _preset('Large two-story house', _P_house(36, 60, 2, 8, 4, 18, 'ts_36x60'),
+                '2-Story 36×60  (4,320 sf)'),
     ]),
     ('🚗  Garages', [
-        ('1-Car 14×24',                  _P_garage(14, 24, 1)),
-        ('2-Car 24×24',                  _P_garage(24, 24, 2)),
-        ('2-Car 24×30',                  _P_garage(24, 30, 2)),
-        ('2-Car + Shop 24×36',           _P_garage(24, 36, 3)),
-        ('3-Car 30×40',                  _P_garage(30, 40, 3)),
+        _preset('1-car garage', _P_garage(14, 24, 1), '1-Car 14×24'),
+        _preset('2-car garage', _P_garage(24, 24, 2), '2-Car 24×24'),
+        _preset('Deep 2-car garage', _P_garage(24, 30, 2), '2-Car 24×30'),
+        _preset('2-car garage with shop', _P_garage(24, 36, 3), '2-Car + Shop 24×36'),
+        _preset('3-car garage', _P_garage(30, 40, 3), '3-Car 30×40'),
     ]),
     ('🚜  Pole Barns (KY)', [
-        ('24×24×10',                     _P_pole_barn(24, 24, 10)),
-        ('30×40×12',                     _P_pole_barn(30, 40, 12)),
-        ('40×60×14',                     _P_pole_barn(40, 60, 14)),
-        ('40×80×16',                     _P_pole_barn(40, 80, 16)),
-        ('24×32×10',                     _P_pole_barn(24, 32, 10)),
+        _preset('Small pole barn', _P_pole_barn(24, 24, 10), '24×24×10'),
+        _preset('Mid pole barn', _P_pole_barn(30, 40, 12), '30×40×12'),
+        _preset('Large pole barn', _P_pole_barn(40, 60, 14), '40×60×14'),
+        _preset('Long pole barn', _P_pole_barn(40, 80, 16), '40×80×16'),
+        _preset('Narrow pole barn', _P_pole_barn(24, 32, 10), '24×32×10'),
     ]),
     ('🛖  Sheds', [
-        ('8×8',                          _P_shed(8, 8)),
-        ('8×12',                         _P_shed(8, 12)),
-        ('10×12',                        _P_shed(10, 12)),
-        ('10×16',                        _P_shed(10, 16)),
-        ('12×20',                        _P_shed(12, 20)),
+        _preset('Mini shed', _P_shed(8, 8), '8×8'),
+        _preset('Small shed', _P_shed(8, 12), '8×12'),
+        _preset('Yard shed', _P_shed(10, 12), '10×12'),
+        _preset('Mid shed', _P_shed(10, 16), '10×16'),
+        _preset('Large shed', _P_shed(12, 20), '12×20'),
     ]),
     ('🩵  Decks', [
-        ('12×12',                        _P_deck(12, 12)),
-        ('12×16',                        _P_deck(12, 16)),
-        ('12×20',                        _P_deck(12, 20)),
-        ('14×24',                        _P_deck(14, 24)),
-        ('16×20',                        _P_deck(16, 20)),
+        _preset('Small deck', _P_deck(12, 12), '12×12'),
+        _preset('Mid deck', _P_deck(12, 16), '12×16'),
+        _preset('Large deck', _P_deck(12, 20), '12×20'),
+        _preset('Wide deck', _P_deck(14, 24), '14×24'),
+        _preset('Long deck', _P_deck(16, 20), '16×20'),
     ]),
     ('⛱️  Open Structures', [
-        ('Pergola 12×12',               _P_open('pergola', 12, 12)),
-        ('Carport 20×20',               _P_open('carport', 20, 20)),
-        ('Covered Porch 10×20',         _P_open('porch', 10, 20)),
-        ('Gazebo 12×12',                _P_open('gazebo', 12, 12)),
-        ('Lean-To 12×16',               _P_open('lean_to', 12, 16)),
+        _preset('Pergola', _P_open('pergola', 12, 12), 'Pergola 12×12'),
+        _preset('Carport', _P_open('carport', 20, 20), 'Carport 20×20'),
+        _preset('Covered porch', _P_open('porch', 10, 20), 'Covered Porch 10×20'),
+        _preset('Gazebo', _P_open('gazebo', 12, 12), 'Gazebo 12×12'),
+        _preset('Lean-to', _P_open('lean_to', 12, 16), 'Lean-To 12×16'),
     ]),
     ('🏡  Floor Plans — 1 Story (auto-draw)', [
-        ('Tiny Home — Studio 14×24',     _P_floorplan('studio', 14, 24)),
-        ('Cabin 1BR/1BA — 16×24',        _P_floorplan('h_1br1ba', 16, 24)),
-        ('Cabin 1BR/1BA — 20×28',        _P_floorplan('cabin_1br', 20, 28)),
-        ('House 2BR/1BA — 24×40',        _P_floorplan('ranch_24x40', 24, 40)),
-        ('House 2BR/2BA — 26×44',        _P_floorplan('h_2br2ba', 26, 44)),
-        ('House 3BR/2BA — 28×48',        _P_floorplan('ranch_28x48', 28, 48)),
-        ('House 3BR/2BA — 32×54',        _P_floorplan('ranch_32x54', 32, 54)),
-        ('House 4BR/2BA — 36×60',        _P_floorplan('ranch_36x60', 36, 60)),
+        _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
+                'Tiny Home — Studio 14×24'),
+        _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
+                'Cabin 1BR/1BA — 16×24'),
+        _preset('1-bedroom cabin', _P_floorplan('cabin_1br', 20, 28),
+                'Cabin 1BR/1BA — 20×28'),
+        _preset('2-bedroom, 1-bath house', _P_floorplan('ranch_24x40', 24, 40),
+                'House 2BR/1BA — 24×40'),
+        _preset('2-bedroom, 2-bath house', _P_floorplan('h_2br2ba', 26, 44),
+                'House 2BR/2BA — 26×44'),
+        _preset('3-bedroom, 2-bath house', _P_floorplan('ranch_28x48', 28, 48),
+                'House 3BR/2BA — 28×48'),
+        _preset('Wide 3-bedroom, 2-bath house', _P_floorplan('ranch_32x54', 32, 54),
+                'House 3BR/2BA — 32×54'),
+        _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
+                'House 4BR/2BA — 36×60'),
     ]),
     ('🏢  Floor Plans — 2 Story (auto-draw)', [
-        ('House 3BR/2.5BA — 26×40',      _P_floorplan_2s('ts_26x40', 26, 40)),
-        ('House 3BR/2.5BA — 28×44',      _P_floorplan_2s('ts_28x44', 28, 44)),
-        ('House 4BR/2.5BA — 32×44',      _P_floorplan_2s('ts_32x44', 32, 44)),
-        ('House 4BR/2.5BA — 36×48',      _P_floorplan_2s('ts_36x48', 36, 48)),
+        _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
+                'House 3BR/2.5BA — 26×40'),
+        _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
+                'House 3BR/2.5BA — 28×44'),
+        _preset('4-bedroom two-story house', _P_floorplan_2s('ts_32x44', 32, 44),
+                'House 4BR/2.5BA — 32×44'),
+        _preset('Wide 4-bedroom two-story house', _P_floorplan_2s('ts_36x48', 36, 48),
+                'House 4BR/2.5BA — 36×48'),
     ]),
     ('🚪  Room Templates', [
-        ('Master Suite 16×16',           _P_room('room_master')),
-        ('Bedroom 12×12',                _P_room('room_bedroom')),
-        ('Bathroom 8×10',                _P_room('room_bath')),
-        ('Kitchen 12×14',                _P_room('room_kitchen')),
-        ('Living Room 16×18',            _P_room('room_living')),
-        ('Office 10×12',                 _P_room('room_office')),
-        ('Laundry / Utility 8×10',       _P_room('room_laundry')),
-        ('Dining Room 12×14',            _P_room('room_dining')),
+        _preset('Master suite', _P_room('room_master'), 'Master Suite 16×16'),
+        _preset('Bedroom', _P_room('room_bedroom'), 'Bedroom 12×12'),
+        _preset('Bathroom', _P_room('room_bath'), 'Bathroom 8×10'),
+        _preset('Kitchen', _P_room('room_kitchen'), 'Kitchen 12×14'),
+        _preset('Living room', _P_room('room_living'), 'Living Room 16×18'),
+        _preset('Office', _P_room('room_office'), 'Office 10×12'),
+        _preset('Laundry / Utility', _P_room('room_laundry'), 'Laundry / Utility 8×10'),
+        _preset('Dining room', _P_room('room_dining'), 'Dining Room 12×14'),
     ]),
     ('🚜  Pole Barn Floor Plans', [
-        ('30×40×12 + Shop/Office',        _P_pole_plan(30, 40, 12)),
-        ('40×60×14 + Shop/Office',        _P_pole_plan(40, 60, 14)),
+        _preset('Mid pole barn with shop', _P_pole_plan(30, 40, 12),
+                '30×40×12 + Shop/Office'),
+        _preset('Large pole barn with shop', _P_pole_plan(40, 60, 14),
+                '40×60×14 + Shop/Office'),
     ]),
 ]
 
@@ -603,6 +637,7 @@ _PRESETS = {
 
 _SNAP_IN     = [3, 6, 12, 24]
 _DOOR_W_IN   = [24, 30, 32, 36, 42, 72]
+_CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
 _WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
 _POST_SIZES  = [3.5, 5.5, 7.5]
@@ -1618,13 +1653,36 @@ class MainWindow(QMainWindow):
         lay.addWidget(_sep())
 
         # Door width
+        self._cmb_opening_kind = QComboBox()
+        self._cmb_opening_kind.addItems(['Door', 'Opening – Cased'])
+        self._cmb_opening_kind.setFixedWidth(130)
+        self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl"])
         self._cmb_door.setCurrentIndex(3)
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
-        self._grp_door = _grp('Door Width', self._cmb_door)
+        self._cmb_cased = QComboBox()
+        self._cmb_cased.addItems([
+            "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
+            "4'-0\"  (48\")", "5'-0\"  (60\")", "6'-0\"  (72\")", "8'-0\"  (96\")",
+            'Custom',
+        ])
+        self._cmb_cased.setCurrentIndex(3)
+        self._cmb_cased.setFixedWidth(130)
+        self._cmb_cased.setVisible(False)
+        self._cmb_cased.currentIndexChanged.connect(self._on_cased_width_changed)
+        self._spn_cased = QSpinBox()
+        self._spn_cased.setRange(24, 96)
+        self._spn_cased.setSuffix('"')
+        self._spn_cased.setValue(36)
+        self._spn_cased.setFixedWidth(72)
+        self._spn_cased.setVisible(False)
+        self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
+        self._grp_door = _grp(
+            'Opening', self._cmb_opening_kind, self._cmb_door,
+            self._cmb_cased, self._spn_cased)
         lay.addWidget(self._grp_door)
         lay.addWidget(_sep())
 
@@ -1981,7 +2039,14 @@ class MainWindow(QMainWindow):
         vl.addWidget(self._fixture_panel)
 
         def _on_fixture_selected(key: str):
+            from items import is_cased_catalog_key, cased_width_from_catalog
             self._canvas._fixture_type = key
+            if is_cased_catalog_key(key):
+                self._canvas._opening_kind = 'cased'
+                self._canvas._door_width = cased_width_from_catalog(
+                    key, self._canvas._door_width)
+            else:
+                self._canvas._opening_kind = 'door'
             self._set_tool(TOOL_FIXTURE)
 
         self._fixture_panel.fixture_selected.connect(_on_fixture_selected)
@@ -2091,6 +2156,20 @@ class MainWindow(QMainWindow):
         sfm.addRow('H:', self._prop_h)
         sf.addLayout(sfm)
         pvl.addWidget(self._prop_size_frame)
+
+        # — Cased opening —
+        self._prop_cased_frame = QFrame()
+        cf = QVBoxLayout(self._prop_cased_frame)
+        cf.setContentsMargins(0, 0, 0, 0)
+        cf.setSpacing(3)
+        cf.addWidget(_sec('Cased opening'))
+        self._prop_show_header = QCheckBox('Show header')
+        self._prop_show_header.setChecked(True)
+        cf.addWidget(self._prop_show_header)
+        self._prop_cased_thick = QLabel('')
+        self._prop_cased_thick.setWordWrap(True)
+        cf.addWidget(self._prop_cased_thick)
+        pvl.addWidget(self._prop_cased_frame)
 
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
@@ -2228,10 +2307,12 @@ class MainWindow(QMainWindow):
         self._prop_ridge.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
+        self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
         self._prop_size_frame.setVisible(False)
+        self._prop_cased_frame.setVisible(False)
         self._prop_pitch_frame.setVisible(False)
         self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
@@ -2829,8 +2910,8 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._code_table.setSizeAdjustPolicy(
             QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
-        self._code_table.setWordWrap(False)
-        self._code_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._code_table.setWordWrap(True)
+        self._code_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self._code_table.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._code_table.horizontalHeader().setMinimumSectionSize(44)
@@ -4107,7 +4188,11 @@ class MainWindow(QMainWindow):
         self._est_preset_sel.clear()
         self._est_preset_sel.addItems([lbl for lbl, _ in self._est_cur_presets])
         for i, (_lbl, preset) in enumerate(self._est_cur_presets):
-            tip = (preset or {}).get('_desc', '')
+            preset = preset or {}
+            tip = str(preset.get('_desc') or '').strip()
+            aka = [a for a in (preset.get('_aka') or []) if a]
+            if aka and aka[0] not in tip:
+                tip = f'{aka[0]}\n{tip}'.strip() if tip else aka[0]
             if tip:
                 self._est_preset_sel.setItemData(
                     i, tip, Qt.ItemDataRole.ToolTipRole)
@@ -6137,7 +6222,43 @@ class MainWindow(QMainWindow):
     def _act_run_code_check(self):
         self._run_code_check(show_summary=True)
 
+    def _fill_code_table(self, issues):
+        """Populate the Code Check Results table with wrap, size, and full-text tooltips."""
+        from PyQt6.QtGui import QColor
+        tbl = self._code_table
+        tbl.setRowCount(0)
+        sev_colors = {
+            'OK':    QColor('#1a3a1a'),
+            'WARN':  QColor('#3a3210'),
+            'ERROR': QColor('#3a1518'),
+        }
+
+        def _cell(text: str) -> QTableWidgetItem:
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            return item
+
+        for issue in issues:
+            row = tbl.rowCount()
+            tbl.insertRow(row)
+            tbl.setItem(row, 0, _cell(f'{issue.element} — {issue.location}'))
+            tbl.setItem(row, 1, _cell(issue.required))
+            tbl.setItem(row, 2, _cell(issue.provided))
+            status_item = _cell(issue.severity)
+            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
+            status_item.setBackground(bg)
+            tbl.setItem(row, 3, status_item)
+        tbl.resizeRowsToContents()
+        hdr = tbl.horizontalHeader()
+        for col in (1, 2):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            tbl.resizeColumnToContents(col)
+            # Stretch afterwards so a narrow dock still wraps instead of eliding.
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        tbl.resizeRowsToContents()
+
     def _run_code_check(self, show_summary: bool = True):
+
         """Run CodeChecker on current scene and populate compliance table."""
         from PyQt6.QtGui import QColor
         item_dicts = self._collect_item_dicts()
@@ -6150,7 +6271,7 @@ class MainWindow(QMainWindow):
         if note:
             report.add(
                 'Span tables', 'loads', note,
-                'published IRC tables (20 psf snow, 40 psf live, 10 psf dead)',
+                '2021 IRC R802.4.1(1), 20 psf roof live load, SP#2',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
@@ -6158,26 +6279,7 @@ class MainWindow(QMainWindow):
                 'WARN')
         self._code_report = report
 
-        tbl = self._code_table
-        tbl.setRowCount(0)
-
-        sev_colors = {
-            'OK':    QColor('#1a3a1a'),
-            'WARN':  QColor('#3a3210'),
-            'ERROR': QColor('#3a1518'),
-        }
-
-        for issue in report.issues:
-            row = tbl.rowCount()
-            tbl.insertRow(row)
-            tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(f'{issue.element} — {issue.location}'))
-            tbl.setItem(row, 1, QTableWidgetItem(issue.required))
-            tbl.setItem(row, 2, QTableWidgetItem(issue.provided))
-            status_item = QTableWidgetItem(issue.severity)
-            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
-            status_item.setBackground(bg)
-            tbl.setItem(row, 3, status_item)
+        self._fill_code_table(report.issues)
 
         if show_summary:
             errors   = len(report.errors())
@@ -6343,6 +6445,7 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
+                           CasedOpeningItem as _CasedItem,
                            WindowItem as _WinItem, WallItem as _WallItem,
                            PostItem as _PostItem, JoistFillItem as _JoistItem,
                            DimensionItem as _DimItem)
@@ -6353,6 +6456,7 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('No selection')
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -6376,6 +6480,7 @@ class MainWindow(QMainWindow):
 
                 # Size
                 self._prop_pitch_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 if isinstance(item, RoomItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
@@ -6420,6 +6525,17 @@ class MainWindow(QMainWindow):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
                     self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _CasedItem):
+                    self._prop_w.setValue(item.width_in)
+                    self._prop_h.setValue(item.wall_thickness_in)
+                    self._prop_size_frame.setVisible(True)
+                    self._prop_show_header.blockSignals(True)
+                    self._prop_show_header.setChecked(bool(item.show_header))
+                    self._prop_show_header.blockSignals(False)
+                    self._prop_cased_thick.setText(
+                        f'Wall thickness {item.wall_thickness_in:g}" '
+                        '(from the host wall)')
+                    self._prop_cased_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
 
@@ -6427,8 +6543,8 @@ class MainWindow(QMainWindow):
 
                 # Rotation
                 import math as _math
-                from items import DoorItem as _DoorItem, WindowItem as _WinItem
-                if isinstance(item, (_DoorItem, _FixItem)):
+                from items import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
+                if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
                     self._prop_rotation.setValue(item.rotation())
                     self._prop_rotation_frame.setVisible(True)
                 elif isinstance(item, _WinItem):
@@ -6478,6 +6594,7 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('\n'.join(lines))
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 self._prop_pitch_frame.setVisible(False)
                 self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
@@ -6717,7 +6834,7 @@ class MainWindow(QMainWindow):
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, CasedOpeningItem as _CasedItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
@@ -6763,6 +6880,20 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.door_width = ow; it.door_height = oh; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Resize door', _a, _r))
+        elif isinstance(item, _CasedItem):
+            from items import clamp_cased_width
+            nw = clamp_cased_width(nw)
+            ow = item.width_in
+            if ow != nw:
+                def _a(it=item, nw=nw):
+                    it.prepareGeometryChange(); it.width_in = nw; it._refresh_host_walls(); it.update()
+                def _r(it=item, ow=ow):
+                    it.prepareGeometryChange(); it.width_in = ow; it._refresh_host_walls(); it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize cased opening', _a, _r))
+                self._prop_w.blockSignals(True)
+                self._prop_w.setValue(nw)
+                self._prop_w.blockSignals(False)
         elif isinstance(item, _WinItem):
             import math as _mw
             old_len = _mw.hypot(item.dx, item.dy)
@@ -6848,14 +6979,14 @@ class MainWindow(QMainWindow):
         if self._props_updating:
             return
         import math as _math
-        from items    import DoorItem as _DoorItem, WindowItem as _WinItem
+        from items    import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
             return
         item  = items[0]
         angle = self._prop_rotation.value()
-        if isinstance(item, (_DoorItem, _FixItem)):
+        if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
             if old != angle:
                 def _a(it=item, a=angle): it.setRotation(a)
@@ -7338,11 +7469,11 @@ class MainWindow(QMainWindow):
 
     def _load_preset_by_label(self, label: str) -> bool:
         """Select a preset in the estimator and draw it."""
-        want = label.replace('×', 'x').replace('—', '-').casefold()
+        want = _norm_preset_label(label)
         for gi, (_name, presets) in enumerate(_EST_PRESET_GROUPS):
             for pi, (plabel, preset) in enumerate(presets):
-                got = plabel.replace('×', 'x').replace('—', '-').casefold()
-                if got != want and plabel != label:
+                aliases = [plabel, *list((preset or {}).get('_aka') or [])]
+                if not any(a == label or _norm_preset_label(a) == want for a in aliases):
                     continue
                 self._est_preset_cat.setCurrentIndex(gi)
                 if self._est_preset_sel.currentIndex() != pi:
@@ -7387,6 +7518,51 @@ class MainWindow(QMainWindow):
 
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
+
+    def _on_opening_kind_changed(self, idx: int):
+        cased = idx == 1
+        self._canvas._opening_kind = 'cased' if cased else 'door'
+        self._cmb_door.setVisible(not cased)
+        self._cmb_cased.setVisible(cased)
+        if cased:
+            self._on_cased_width_changed(self._cmb_cased.currentIndex())
+        else:
+            self._spn_cased.setVisible(False)
+            self._on_door_width_changed(self._cmb_door.currentIndex())
+
+    def _on_cased_width_changed(self, idx: int):
+        custom = idx >= len(_CASED_W_IN)
+        self._spn_cased.setVisible(custom)
+        if custom:
+            self._canvas._door_width = self._spn_cased.value()
+        else:
+            self._canvas._door_width = _CASED_W_IN[idx] if idx < len(_CASED_W_IN) else 36
+            self._spn_cased.blockSignals(True)
+            self._spn_cased.setValue(int(self._canvas._door_width))
+            self._spn_cased.blockSignals(False)
+
+    def _on_cased_custom_changed(self, value: int):
+        if self._cmb_opening_kind.currentIndex() == 1:
+            self._canvas._door_width = value
+
+    def _prop_commit_cased_header(self, checked: bool):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import CasedOpeningItem as _CasedItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _CasedItem):
+            return
+        item = items[0]
+        old = bool(item.show_header)
+        new = bool(checked)
+        if old == new:
+            return
+        def _a(it=item, v=new):
+            it.show_header = v; it.update()
+        def _r(it=item, v=old):
+            it.show_header = v; it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Cased opening header', _a, _r))
 
     def _on_joist_sp_changed(self, idx: int):
         self._canvas._joist_spacing = _JOIST_SP_IN[idx] if idx < len(_JOIST_SP_IN) else 16
