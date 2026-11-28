@@ -101,4 +101,33 @@ def test_one_story_house_adds_no_upper_girder_posts():
     assert not [ln for ln in w.lines if 'upper-floor' in (ln.notes or '')]
 
 
-# (2) is in the next commit.
+# -- 2) Wren's 8 unframed openings in the list and the CSV --------------------
+
+WREN_UNFRAMED = [
+    'Door 32" at (96, 192)-(128, 192) is not along a wall (no wall on floor 1 within 18"); not framed.',
+    'Window 72" at (156, 96)-(228, 96) is not along a wall (only one end is on a wall on floor 1); not framed.',
+    'Window 72" at (-180, 96)-(-108, 96) is not along a wall (only one end is on a wall on floor 1); not framed.',
+    'Door 72" and Door 24" overlap 24" on wall (-180, 336)-(156, 336); Door 24" not framed.',
+    'Door 72" and Door 30" overlap 12" on wall (-180, 336)-(156, 336); Door 30" not framed.',
+    'Door 36" and Window 48" overlap 12" on wall (-180, -144)-(156, -144); Window 48" not framed.',
+    'Door 72" and Window 72" overlap 24" on wall (-180, -144)-(156, -144); Window 72" not framed.',
+    'Window 72" and Window 30" overlap 30" on wall (156, 144)-(444, 144); Window 30" not framed.',
+]
+
+
+def test_wren_unframed_openings_are_in_the_list_and_the_csv():
+    # Already in report.warnings (qb-r10 a). Confirm the user sees all 8
+    # in the list text and as Warning rows in the CSV (qb-r11 check).
+    rep = F.wren_report()
+    assert all(m in rep.warnings for m in WREN_UNFRAMED)
+    assert sum(1 for m in rep.warnings if m.endswith('not framed.')) == 8
+    lst = rep.render_list()
+    _, _, warn = lst.partition('\n' + M.WARNINGS_HEADER + '\n')
+    assert warn, 'list is missing the drawing-warnings block'
+    for m in WREN_UNFRAMED:
+        assert m in warn, m
+    rows = list(csv.reader(io.StringIO(rep.to_csv())))
+    csv_warns = [r[1] for r in rows if r and r[0] == 'Warning']
+    for m in WREN_UNFRAMED:
+        assert m in csv_warns, m
+    assert rows[-1][0] == 'Note'
