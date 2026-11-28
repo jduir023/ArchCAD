@@ -546,6 +546,13 @@ DECK_BEAM_R507_5_SPANS_IN = {
         (1, '2x6'): (49, 42, 36, 32, 29, 27, 25),  # 4-1 3-6 3-0 2-8 2-5 2-3 2-1
         (1, '2x8'): (66, 56, 48, 42, 38, 35, 33),  # 5-6 4-8 4-0 3-6 3-2 2-11 2-9
         (1, '2x10'): (80, 70, 61, 54, 49, 45, 42),  # 6-8 5-10 5-1 4-6 4-1 3-9 3-6
+        # DF-L/HF/SPF 1-2x12 at 16 and 18 ft: 3-9 and 3-6, the same as 1-2x10 and
+        # below its own 5-0 at 14 ft. UNVERIFIED against the ICC print (the free
+        # view at codes.iccsafe.org returned 403 to this tool) and against AWC
+        # DCA6. Every web copy checked prints it this way (UpCodes state adoptions,
+        # joistspan.com, advantagelumber.com, tradesmanmath.com, testtalkhq.com),
+        # so it may be a quirk of the published table or a shared extraction. Kept
+        # as printed: it is the lower value, so it errs conservative.
         (1, '2x12'): (93, 81, 72, 66, 60, 45, 42),  # 7-9 6-9 6-0 5-6 5-0 3-9 3-6
         (2, '2x6'): (73, 63, 57, 52, 47, 43, 39),  # 6-1 5-3 4-9 4-4 3-11 3-7 3-3
         (2, '2x8'): (98, 85, 76, 69, 62, 56, 52),  # 8-2 7-1 6-4 5-9 5-2 4-8 4-4
@@ -598,7 +605,8 @@ def _deck_beam_species_group(species) -> str | None:
     return None
 
 
-def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None) -> float | None:
+def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None,
+                          round=None) -> float | None:
     """2021 IRC Table R507.5(1): maximum deck beam span in feet, or None.
 
     40 psf live load, No. 2 grade, wet service. Example, two 2x10s of
@@ -620,9 +628,24 @@ def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None) -> float | N
                     conservative value (the shortest span of the three
                     groups at each column, then interpolated).
 
+    round           None (default): interpolate as above; the return values
+                    are exactly as before r12. 'up': do not interpolate; read
+                    the first tabulated column that is >= the joist span
+                    (6, 8, ... 18 ft; a span under 6 ft reads the 6 ft
+                    column). This rounds the joist-span INPUT up, which
+                    gives an equal or shorter beam span, so it is the
+                    conservative direction. It does not round the returned
+                    beam span. Any other value raises ValueError.
+
     None also means the size or ply count is not in the table.
+
+    This is the 2021 table only. Kentucky enforces the 2015 IRC; for the
+    lesser of 2015 R507.6 and 2021 R507.5(1) call
+    max_deck_beam_span_governing.
     """
     import math
+    if round not in (None, 'up'):
+        raise ValueError("round must be None or 'up'")
     try:
         plies_i = int(plies)
         j = float(joist_span_ft)
@@ -649,6 +672,11 @@ def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None) -> float | N
         return None
     if spans is None or not math.isfinite(j):
         return None
+    if round == 'up':
+        for i, x in enumerate(xs):
+            if j <= x + 1e-9:
+                return spans[i] / 12.0
+        return None
     if j < xs[0] - 1e-9 or j > xs[-1] + 1e-9:
         return None
     for i, x in enumerate(xs):
@@ -659,6 +687,175 @@ def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None) -> float | N
             s0, s1 = spans[i - 1], spans[i]
             return (s0 + (s1 - s0) * (j - lo) / (hi - lo)) / 12.0
     return spans[-1] / 12.0
+
+
+# -- IRC 2015 Table R507.6: deck beam spans, the edition Kentucky enforces (r12) -
+# Kentucky enforces the 2015 IRC through the Kentucky Residential Code (815 KAR
+# 7:125; KRC 2018, 3rd edition, Aug 2024, which amends the 2015 IRC). The only
+# deck amendment in the KRC is R507.2.2 (ledger connections); it leaves the
+# beam and joist span tables alone. In the 2015 IRC the numbering is the
+# reverse of 2021: Table R507.5 is DECK JOISTS and Table R507.6 "Deck beam span
+# lengths" is the BEAM table (R507.8 is the post table).
+#
+# Source: 2015 IRC chapter 5, Table R507.6, as published at
+#   https://up.codes/viewer/virginia/irc-2015/chapter/5/floors
+# (read 2026-11-28; 20 printed rows x 7 columns = 140 cells parsed from that
+# text) and cross-read cell by cell against the ICC training slides "2015 IRC
+# Residential Deck Construction" (caak.org, (c) ICC), Table R507.6: 140 cells,
+# no differences. Two further text copies (a municipal code handout and a
+# lumber-industry PDF of Section R507) show the same rows.
+#
+# Columns: "DECK JOIST SPAN LESS THAN OR EQUAL TO" 6, 8, 10, 12, 14, 16, 18 ft.
+# This is a step table: a joist span between two columns reads the NEXT longer
+# column. The table has no interpolation note (2021 R507.5(1) does), so none
+# is applied to 2015. The 2015 column is the actual joist span; 2021 uses an
+# effective joist span (actual x Table R507.5(5) factor).
+#
+# Species groups as printed: Southern pine (incising factor included), and ONE
+# group "Douglas fir-larch, hem-fir, spruce-pine-fir, redwood, western cedars,
+# ponderosa pine, red pine" (note e: incising factor included for DF-L/HF/SPF;
+# note f: northern species, incising factor not included, for ponderosa and
+# red pine). Sizes as printed: 2-, 3-ply 2x6..2x12 for Southern pine; for the
+# second group 3x6..3x12 solid (same values as two 2x), 4x6..4x12 solid and
+# 3-ply 2x. No 1-ply 2x rows exist in 2015. Notes: 40 psf live, 10 psf dead,
+# L/360 main span, beams carrying joists from one side only, No. 2 grade, wet
+# service factor, beam depth >= joist depth for a flush beam.
+#
+# Keys are (plies, size) -> max beam span in inches. Solid timbers are (1,
+# '4x6') etc. and the printed "3 x 6 or 2-2 x 6" rows appear under both keys.
+DECK_BEAM_R507_6_JOIST_FT = (6, 8, 10, 12, 14, 16, 18)
+DECK_BEAM_R507_6_SPANS_IN = {
+    'SP': {
+        (2, '2x6'): (83, 71, 64, 58, 54, 51, 48),  # 6-11 5-11 5-4 4-10 4-6 4-3 4-0
+        (2, '2x8'): (105, 91, 81, 74, 69, 64, 60),  # 8-9 7-7 6-9 6-2 5-9 5-4 5-0
+        (2, '2x10'): (124, 108, 96, 88, 81, 76, 72),  # 10-4 9-0 8-0 7-4 6-9 6-4 6-0
+        (2, '2x12'): (146, 127, 113, 103, 96, 90, 84),  # 12-2 10-7 9-5 8-7 8-0 7-6 7-0
+        (3, '2x6'): (98, 89, 80, 73, 68, 63, 60),  # 8-2 7-5 6-8 6-1 5-8 5-3 5-0
+        (3, '2x8'): (130, 114, 102, 93, 86, 80, 76),  # 10-10 9-6 8-6 7-9 7-2 6-8 6-4
+        (3, '2x10'): (156, 135, 120, 110, 102, 95, 90),  # 13-0 11-3 10-0 9-2 8-6 7-11 7-6
+        (3, '2x12'): (183, 159, 142, 129, 120, 112, 106),  # 15-3 13-3 11-10 10-9 10-0 9-4 8-10
+    },
+    'DF-L/HF/SPF/RW': {
+        (1, '3x6'): (65, 56, 50, 46, 42, 37, 33),  # 5-5 4-8 4-2 3-10 3-6 3-1 2-9
+        (2, '2x6'): (65, 56, 50, 46, 42, 37, 33),  # 5-5 4-8 4-2 3-10 3-6 3-1 2-9
+        (1, '3x8'): (82, 71, 64, 58, 54, 49, 44),  # 6-10 5-11 5-4 4-10 4-6 4-1 3-8
+        (2, '2x8'): (82, 71, 64, 58, 54, 49, 44),  # 6-10 5-11 5-4 4-10 4-6 4-1 3-8
+        (1, '3x10'): (100, 87, 78, 71, 66, 61, 56),  # 8-4 7-3 6-6 5-11 5-6 5-1 4-8
+        (2, '2x10'): (100, 87, 78, 71, 66, 61, 56),  # 8-4 7-3 6-6 5-11 5-6 5-1 4-8
+        (1, '3x12'): (116, 101, 90, 82, 76, 71, 67),  # 9-8 8-5 7-6 6-10 6-4 5-11 5-7
+        (2, '2x12'): (116, 101, 90, 82, 76, 71, 67),  # 9-8 8-5 7-6 6-10 6-4 5-11 5-7
+        (1, '4x6'): (77, 66, 59, 54, 50, 47, 44),  # 6-5 5-6 4-11 4-6 4-2 3-11 3-8
+        (1, '4x8'): (101, 87, 78, 71, 66, 62, 58),  # 8-5 7-3 6-6 5-11 5-6 5-2 4-10
+        (1, '4x10'): (119, 103, 92, 84, 78, 73, 68),  # 9-11 8-7 7-8 7-0 6-6 6-1 5-8
+        (1, '4x12'): (137, 119, 106, 97, 90, 84, 79),  # 11-5 9-11 8-10 8-1 7-6 7-0 6-7
+        (3, '2x6'): (88, 80, 72, 66, 61, 57, 54),  # 7-4 6-8 6-0 5-6 5-1 4-9 4-6
+        (3, '2x8'): (116, 102, 91, 83, 77, 72, 68),  # 9-8 8-6 7-7 6-11 6-5 6-0 5-8
+        (3, '2x10'): (144, 125, 112, 102, 94, 88, 83),  # 12-0 10-5 9-4 8-6 7-10 7-4 6-11
+        (3, '2x12'): (167, 145, 129, 118, 109, 102, 97),  # 13-11 12-1 10-9 9-10 9-1 8-6 8-1
+    },
+}
+
+# 2015 group for each species. SP is its own group; every other recognised
+# species (DF-L, HF, SPF, redwood, western cedars, ponderosa, red pine) reads
+# the one shared printed group.
+_DECK_BEAM_2015_GROUP = {'SP': 'SP', 'DF-L/HF/SPF': 'DF-L/HF/SPF/RW',
+                         'RW': 'DF-L/HF/SPF/RW'}
+
+
+def _deck_beam_key(size, plies):
+    """(plies, size) table key from size text and plies, or None."""
+    try:
+        plies_i = int(plies)
+        sz = str(size).strip().lower()
+        if '-' in sz:                      # accept '2-2x10' as well
+            left, right = sz.split('-', 1)
+            sz = right
+            if left.isdigit() and int(left) != plies_i:
+                return None
+    except (TypeError, ValueError):
+        return None
+    return (plies_i, sz)
+
+
+def _deck_beam_column_up(j):
+    """First tabulated column >= j (6 for anything <= 6), or None above 18."""
+    xs = DECK_BEAM_R507_6_JOIST_FT
+    for i, x in enumerate(xs):
+        if j <= x + 1e-9:
+            return i
+    return None
+
+
+def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
+                               round=None) -> float | None:
+    """2015 IRC Table R507.6 deck beam span in feet, or None.
+
+    Step table: the joist span reads the first column that is >= the span
+    (6, 8, 10, 12, 14, 16, 18 ft; 6 for anything shorter), no interpolation.
+    Over 18 ft, a non-number, or a size/ply count that is not printed returns
+    None. species: SP reads Southern pine; DF-L, HF, SPF, redwood, western
+    cedars, ponderosa and red pine read the shared second group; None or an
+    unrecognised species reads the shorter of the two groups per column.
+    round is accepted for symmetry with max_deck_beam_span_ft; 'up' changes
+    nothing here because the table already reads the next column up.
+    """
+    import math
+    if round not in (None, 'up'):
+        raise ValueError("round must be None or 'up'")
+    key = _deck_beam_key(size, plies)
+    if key is None:
+        return None
+    try:
+        j = float(joist_span_ft)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(j):
+        return None
+    col = _deck_beam_column_up(j)
+    if col is None:
+        return None
+    group = _deck_beam_species_group(species)
+    tabs = DECK_BEAM_R507_6_SPANS_IN
+    if group is None:
+        if not all(key in tab for tab in tabs.values()):
+            return None
+        return min(tab[key][col] for tab in tabs.values()) / 12.0
+    spans = tabs[_DECK_BEAM_2015_GROUP[group]].get(key)
+    if spans is None:
+        return None
+    return spans[col] / 12.0
+
+
+def max_deck_beam_span_governing(size, plies, joist_span_ft, species=None,
+                                 round=None):
+    """Lesser of 2015 R507.6 and 2021 R507.5(1): (span_ft, edition).
+
+    Edition is '2015' when the 2015 value is the smaller, '2021' when the 2021
+    value is the smaller, 'both' when they are equal. Returns (None, None) when
+    neither table has the cell. Where only one table has the size (2021 has the
+    1-ply 2x rows, 2015 has solid 3x/4x timbers) that table's value is
+    returned with its edition. Each table is read by its own rules: 2021
+    interpolates between columns (R507.5(1) note 1); 2015 reads the next
+    longer column. A joist span under 6 ft has no 2021 reading (no
+    extrapolation), so it reads the 2015 '<= 6 ft' column alone.
+
+    The 2021 side is entered with the effective joist span (R507.5(5)); the
+    2015 side with the actual joist span. This function applies the same
+    number to both, per cell. round='up' reads the 2021 table at the next
+    tabulated column instead of interpolating (see max_deck_beam_span_ft).
+    max_deck_beam_span_ft itself is unchanged and stays 2021-only.
+    """
+    v21 = max_deck_beam_span_ft(size, plies, joist_span_ft, species, round=round)
+    v15 = max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species)
+    if v21 is None and v15 is None:
+        return None, None
+    if v15 is None:
+        return v21, '2021'
+    if v21 is None:
+        return v15, '2015'
+    if abs(v15 - v21) <= 1e-9:
+        return v21, 'both'
+    return (v15, '2015') if v15 < v21 else (v21, '2021')
 
 
 def min_rafter(span_ft: float, spacing_in: float, species='SP') -> str:

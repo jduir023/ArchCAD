@@ -94,6 +94,20 @@ def parse_ground_snow(raw, default: int = GROUND_SNOW_DEFAULT):
 
 
 
+def _as_pref_2ply(raw, default: bool = False) -> bool:
+    """Truthy file/UI values become True; missing or unrecognized stay default."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower()
+    if text in ('1', 'true', 'yes', 'on'):
+        return True
+    if text in ('0', 'false', 'no', 'off'):
+        return False
+    return default
+
+
 def parse_wind_speed(raw, default: int = WIND_SPEED_DEFAULT):
     """(mph, warning_or_None). Missing/blank uses default with no warning."""
     if raw is None or (isinstance(raw, str) and not str(raw).strip()):
@@ -3200,6 +3214,12 @@ class MainWindow(QMainWindow):
                                      '8,10,12,16 ft')
         self._est_sec_general.add_widget(_row('♻️  Waste factor:',  self._est_waste))
         self._est_sec_general.add_widget(_row('📦  Stock lengths:', self._est_stock))
+        self._est_prefer_2ply_beams = _chk(
+            'Prefer 2-ply beams (more posts)', False)
+        self._est_prefer_2ply_beams.setToolTip(
+            'Prefer 2-ply beams even when that means more posts. '
+            'Default is off.')
+        self._est_sec_general.add_widget(self._est_prefer_2ply_beams)
 
         self._est_sec_include = _section('Include')
         self._est_chk_substructure  = _chk('🪵  Substructure (joists/posts)', True)
@@ -4076,6 +4096,7 @@ class MainWindow(QMainWindow):
             **self._est_optional_settings_kwargs(),
         )
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
+        self._est_apply_prefer_2ply_beams(settings)
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -4866,6 +4887,7 @@ class MainWindow(QMainWindow):
             'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
             'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
             'ground_snow_psf':   lambda v: self._est_set_ground_snow(v),
+            'prefer_2ply_beams': lambda v: self._est_set_prefer_2ply_beams(v),
             'lumber_species':    lambda v: self._est_set_lumber_species(v),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
@@ -5836,7 +5858,7 @@ class MainWindow(QMainWindow):
             self._est_chk_doors_windows, self._est_chk_siding, self._est_chk_roof,
             self._est_chk_roofing, self._est_chk_trim, self._est_chk_finish,
             self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
-            self._est_chk_fixtures,
+            self._est_chk_fixtures, self._est_prefer_2ply_beams,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -6413,6 +6435,12 @@ class MainWindow(QMainWindow):
         n, _warn = parse_ground_snow(v)
         self._est_ground_snow.setValue(n)
 
+    def _est_prefer_2ply_beams_value(self) -> bool:
+        return bool(self._est_prefer_2ply_beams.isChecked())
+
+    def _est_set_prefer_2ply_beams(self, v):
+        self._est_prefer_2ply_beams.setChecked(_as_pref_2ply(v))
+
     def _est_set_wind_exposure(self, v):
         letter, _warn = parse_wind_exposure(v)
         self._est_pick_data(self._est_wind_exposure, letter)
@@ -6467,6 +6495,15 @@ class MainWindow(QMainWindow):
         )
         self._est_pb_bags.setValue(n)
 
+    def _est_apply_prefer_2ply_beams(self, settings):
+        """Set prefer_2ply_beams only if EstimatorSettings accepts it (qb-r15)."""
+        # TODO(qb-r15): drop the guard once the field ships on EstimatorSettings.
+        val = self._est_prefer_2ply_beams_value()
+        fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
+        if 'prefer_2ply_beams' in fields or hasattr(settings, 'prefer_2ply_beams'):
+            setattr(settings, 'prefer_2ply_beams', val)
+        return settings
+
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
         extra = {
@@ -6474,6 +6511,8 @@ class MainWindow(QMainWindow):
             'pb_hole_dia_in': self._est_pb_hole_dia_value(),
             'pb_bags_per_hole': self._est_pb_bags_value(),
             'ground_snow_psf': float(self._est_ground_snow_value()),
+            # TODO(qb-r15): passed only when EstimatorSettings defines the field.
+            'prefer_2ply_beams': self._est_prefer_2ply_beams_value(),
         }
         fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
         return {k: v for k, v in extra.items() if k in fields}
@@ -6520,6 +6559,7 @@ class MainWindow(QMainWindow):
             self._est_set_wind_speed(WIND_SPEED_DEFAULT)
             self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
             self._est_set_ground_snow(GROUND_SNOW_DEFAULT)
+            self._est_set_prefer_2ply_beams(False)
             self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
@@ -6543,6 +6583,7 @@ class MainWindow(QMainWindow):
             est['wind_speed_mph'] = self._est_wind_speed_value()
             est['wind_exposure'] = self._est_wind_exposure_value()
             est['ground_snow_psf'] = self._est_ground_snow_value()
+            est['prefer_2ply_beams'] = self._est_prefer_2ply_beams_value()
             est['lumber_species'] = self._est_lumber_species_value()
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
@@ -6560,6 +6601,7 @@ class MainWindow(QMainWindow):
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
         species = LUMBER_SPECIES_DEFAULT
         snow = GROUND_SNOW_DEFAULT
+        prefer_2ply = False
         band, hole, bags = '', 0.0, 0.0
         if path:
             try:
@@ -6582,6 +6624,8 @@ class MainWindow(QMainWindow):
                     snow, warn = parse_ground_snow(est.get('ground_snow_psf'))
                     if warn:
                         warnings.append(warn)
+                if 'prefer_2ply_beams' in est:
+                    prefer_2ply = _as_pref_2ply(est.get('prefer_2ply_beams'))
                 if 'lumber_species' in est:
                     species, warn = parse_lumber_species(est.get('lumber_species'))
                     if warn:
@@ -6619,6 +6663,7 @@ class MainWindow(QMainWindow):
             self._est_set_wind_speed(wind_mph)
             self._est_set_wind_exposure(expo)
             self._est_set_ground_snow(snow)
+            self._est_set_prefer_2ply_beams(prefer_2ply)
             self._est_set_lumber_species(species)
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
@@ -6877,6 +6922,7 @@ class MainWindow(QMainWindow):
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
         )
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
+        self._est_apply_prefer_2ply_beams(settings)
         return settings
 
     def _act_run_code_check(self):

@@ -284,19 +284,19 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'd0fe916bcdb2bb91620a69190f4b58c851c80122e00a8f668dd0d3485935fe85',  # 288 lines, qb-r14
-    'wren_fixture': '073f360ec063e178548d6a56c224a547314c277e1dae360f95cde02177021fe7',  # 230 lines, qb-r14
-    'wren_entered': '3d366be5984e93f49c73ead0fda6d8b9d1e2bfc4be076733fdd389da2d4b47cc',  # 233 lines, qb-r14
-    'wren_entered_story': '3d366be5984e93f49c73ead0fda6d8b9d1e2bfc4be076733fdd389da2d4b47cc',  # 233 lines, qb-r14
+    'wren_acad': '49d49d652ded7eff7866d0fe61383de58a7de0c9bc09b7fda24b9dd356968b7e',  # 288 lines, qb-r15
+    'wren_fixture': '4b9a8e72b1e1455db0a85fac539a89ce516a53108baaebf15b4aa6453d809b3f',  # 230 lines, qb-r15
+    'wren_entered': '2491c9809a53fed65d2511cfd6e71eeff6bf67e18babc1b1c60ad4c92b240b75',  # 233 lines, qb-r15
+    'wren_entered_story': '2491c9809a53fed65d2511cfd6e71eeff6bf67e18babc1b1c60ad4c92b240b75',  # 233 lines, qb-r15
     'kyle2_concrete_wall': '2a5538f90d443274595f40eae820018a114b4048204a5732d6b0a42f07cec76f',  # 104 lines, qb-r13-gc
     'kyle2_footer_block': '7b1e03732127fd337445139e72e175fc6fff68c8dc28339c644ea69b86170fa9',  # 101 lines, qb-r13-gc
     'kyle2_slab': '8bdbe1f23c0aff4b82b7c9f4440dd630c7ab8428ade90a3fd2e32a306ea626d1',  # 73 lines, qb-r13-gc
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': '55e19f3f9269c4eee2dc537072f8db1b815dc5a8585de8bc49b90576106dcb54',  # 56 lines, qb-r14
+    'deck': 'a552bea50d2a04ef1cf4978a9b61615136a98b406429b26c8545883887816601',  # 58 lines, qb-r15
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
-    'porch': '68c7445f4df85e2a82e0b3daea2057549f233590a6be99088da4f84ebe5abf5d',  # 26 lines, qb-r14
+    'porch': 'c21910d890c287231f335750bd20701f0eb7b25cdb584da0836a055a396a80e9',  # 28 lines, qb-r15
     'garage': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
     'shed': 'e71778a88c839b26f34a2a040e6b602a6135b592f2a04756c25087fee0f11280',  # 69 lines, qb-r13-gc
 }
