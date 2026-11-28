@@ -2249,6 +2249,9 @@ class MaterialEstimator:
 
         # ── Pole barn: separate calculation path (still honors trade flags) ──
         if btype == 'pole_barn':
+            # Rooms drawn inside one barn (open bay, shop, office, bath) are
+            # one shell, counted once from its outline (Wren int-r8 D5).
+            sections = self._pb_outline_sections(sections, rooms)
             self._calc_pole_barn(report, sched, sections, settings,
                                  doors, windows, walls)
             return report
@@ -7506,6 +7509,42 @@ class MaterialEstimator:
                     best[q] = cand
         return sorted(best[n][2], reverse=True)
 
+    def _pb_outline_sections(self, sections: list[dict],
+                             rooms: list[dict]) -> list[dict]:
+        """One pole barn shell from the drawn rooms' outline.
+
+        A barn preset draws its open bay and shop/office/bath as rooms, and
+        each room is also a size row. Summing the rows counts posts, girts,
+        bands, trusses and metal once per room. When every size row is one
+        of the drawn rooms and the rooms fill one rectangle, the barn is
+        that rectangle: width the X extent, length the Y extent. Anything
+        else (a row with no drawn room, an L-shaped outline) is left as is."""
+        if len(sections) < 2:
+            return sections
+        rects = [r for r in rooms or []
+                 if float(r.get('w', 0) or 0) > 0 and float(r.get('h', 0) or 0) > 0]
+        if len(rects) < 2:
+            return sections
+
+        def same(sec, r):
+            a = (float(sec.get('width_ft', 0) or 0), float(sec.get('length_ft', 0) or 0))
+            b = (self._ft(float(r['w'])), self._ft(float(r['h'])))
+            return any(abs(a[0] - x) <= 0.1 and abs(a[1] - y) <= 0.1
+                       for x, y in (b, b[::-1]))
+
+        if not all(any(same(sec, r) for r in rects) for sec in sections):
+            return sections
+        boxes = [self._box(r) for r in rects]
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        area_sf = self._rect_union(rects)[0]
+        box_sf = (x1 - x0) * (y1 - y0) / 144.0
+        if box_sf <= 0 or area_sf < 0.98 * box_sf:
+            return sections
+        return [{'label': 'Barn outline', 'width_ft': (x1 - x0) / 12.0,
+                 'length_ft': (y1 - y0) / 12.0,
+                 '_rooms': len(rects)}]
+
     def _calc_pole_barn(self, report: MaterialReport,
                         sched: LumberSchedule,
                         sections: list[dict],
@@ -7610,7 +7649,10 @@ class MaterialEstimator:
         report.add(CAT_COL, f'{col_size} column × {col_stock_ft}\'',
                    total_cols, 'pcs',
                    f'{total_cols} columns: {embed:.1f} ft embed + {col_ht:.0f} ft above grade  '
-                   f'(KY min embed 4 ft, frost 24")')
+                   f'(KY min embed 4 ft, frost 24")'
+                   + (f'. One {sections[0]["width_ft"]:g}x{sections[0]["length_ft"]:g} '
+                      f'shell: the outline of {sections[0]["_rooms"]} drawn rooms'
+                      if len(sections) == 1 and sections[0].get('_rooms') else ''))
         report.add(CAT_COL, f'Column total length each',
                    1, 'note',
                    f'{col_total_ft:.1f} ft = {embed:.1f} ft embed + {col_ht:.0f} ft wall + 0.5 ft trim')

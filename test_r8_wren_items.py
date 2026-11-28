@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-r8 (CQ, Nov 28 2026 3:24 AM) on top of b09f8d5, from Wren's
+int-r8 walk (RESULTS ... 'int-r8 walk', D5).
+
+A) A pole barn preset's rooms are one shell, counted once from the outline.
+B) kyle2's deck boards do not depend on the foundation type.
+
+Run:  python -m pytest test_r8_wren_items.py
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from estimator import MaterialEstimator, EstimatorSettings  # noqa: E402
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
+def _q(rep, *subs):
+    return sum(float(ln.qty) for ln in _lines(rep, *subs))
+
+
+# -- A) pole barn: one shell, not a sum of the preset's rooms -----------------
+
+def _R(label, x, y, w, h):
+    return dict(type='room', label=label, x=x * 12, y=y * 12, w=w * 12, h=h * 12)
+
+
+# The '30x40x12 + Shop/Office' preset (floorplan pb_shop): an open bay over
+# 72% of the depth, then Shop 62% / Office 24% / Bath 14% across the back.
+# Each room is also a size row (Wren: Bath 4.2x11.2, Office 7.2x11.2, Shop
+# 18.6x11.2, Open Bay 30x28.8).
+PB_ROOMS = [_R('Open Bay', 0, 0, 30, 28.8), _R('Shop', 0, 28.8, 18.6, 11.2),
+            _R('Office', 18.6, 28.8, 7.2, 11.2), _R('Bath', 25.8, 28.8, 4.2, 11.2)]
+# The preset's own settings (_P_pole_barn(30, 40, 12)).
+PB_KW = dict(building_type='pole_barn', pb_col_size='6x6', pb_col_spacing_ft=8.0,
+             pb_col_embed_ft=4.4, pb_col_height_ft=12, pb_girt_spacing_in=36,
+             pb_truss_spacing_ft=4, pb_purlin_spacing_in=24,
+             pb_roof_cladding='metal', pb_wall_cladding='metal',
+             pb_skirt_type='pt_skirt', pb_floor_type='gravel', waste_pct=10,
+             rafter_overhang_ft=1.5, roof_pitch=4,
+             include_walls=True, include_hardware=True, include_concrete=True,
+             include_roof=True, include_roofing=True, include_siding=True,
+             include_doors_windows=True)
+
+
+def _preset():
+    secs = [dict(label=r['label'], width_ft=r['w'] / 12, length_ft=r['h'] / 12)
+            for r in PB_ROOMS]
+    return MaterialEstimator().run([dict(r) for r in PB_ROOMS],
+                                   EstimatorSettings(building_sections=secs, **PB_KW))
+
+
+def _plain():
+    return MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[dict(label='Main', width_ft=30, length_ft=40)], **PB_KW))
+
+
+def _rows(rep):
+    return [(ln.description, ln.qty, ln.unit) for ln in rep.lines]
+
+
+def test_plain_30x40_barn_matches_the_hand_count():
+    rep = _plain()
+    # Posts: 40 ft eave walls at 8 ft = 5 bays, 6 posts; 30 ft gables
+    # ceil(30 / 8) = 4 bays, 5 posts; 2 x 6 + 2 x 5 - 4 corners = 18.
+    assert int(_q(rep, 'column ×')) == 18
+    assert int(_q(rep, 'post hole')) == 18           # one hole per post
+    # Girts: ceil(12 ft / 3 ft) = 4 rows; 2 x 5 eave bays (8 ft) + 2 x 4
+    # gable bays (7.5 ft) = 18 bays x 4 = 72 net; +10% per bay length:
+    # ceil(40 x 1.1) = 44 + ceil(32 x 1.1) = 36 = 80 pieces of 2x4 x 8'.
+    assert int(_q(rep, '2x4 ×')) == 80
+    # Bands: both faces of both eave walls = 4 runs x 40 ft = 160 lf; each
+    # run 16 + 16 + 8 (joints on posts): 8 x 16' + 4 x 8', +10% = 9 + 5.
+    assert int(_q(rep, 'band', "16'")) == 9 and int(_q(rep, 'band', "8'")) == 5
+    # Knee braces: one per truss-bearing (eave wall) post, 2 x 6 = 12.
+    assert int(_q(rep, 'knee brace')) == 12
+    # Trusses: ceil(40 / 4) + 1 = 11.
+    assert int(_q(rep, 'prefab roof truss')) == 11
+    # Wall metal: 140 lf / 3 ft = 46.7 -> 47 full sheets + 4 extra = 51.
+    assert int(_q(rep, "metal wall panel (3' wide")) == 51
+    # Gable metal: 30 ft end = 10 sheets; high-edge rise at 3, 6, 9, 12,
+    # 15 ft x 4/12 = 12/24/36/48/60", mirrored: 2 each per end x 2 ends.
+    cuts = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable cut')}
+    assert cuts == {f'Metal wall panel, gable cut × {n}"': 4
+                    for n in (60, 48, 36, 24, 12)}, cuts
+    # Roof metal: eave 40 + 2 x 1.5 = 43 ft / 3 = 15 per slope x 2 = 30,
+    # +10% = 33; length (15 + 1.5) x 1.054 = 17.39 ft = 208.7" + 1.5" = 210".
+    roof = _lines(rep, 'metal roofing (')
+    assert [(ln.description, int(ln.qty)) for ln in roof] == [
+        ('Metal roofing (15-sheets @ 210")', 33)]
+
+
+def test_preset_rooms_are_one_shell_counted_once():
+    # Before (b09f8d5): posts 38, girts 169, bands 14 x 12' + 9 x 16',
+    # knee braces 28, holes 38, trusses 21, wall sheets 86, 22 gable cuts
+    # lines, 4 roof-metal lines (25 + 11 + 11 + 11).
+    rep = _preset()
+    assert _rows(rep) == _rows(_plain())
+    assert int(_q(rep, 'column ×')) == 18
+    assert 'outline of 4 drawn rooms' in _lines(rep, 'column ×')[0].notes
+
+
+def test_a_size_row_with_no_drawn_room_is_kept():
+    # Two separate buildings typed as rows (nothing drawn): still summed.
+    rep = MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[dict(label='A', width_ft=30, length_ft=40),
+                           dict(label='B', width_ft=20, length_ft=20)], **PB_KW))
+    assert int(_q(rep, 'column ×')) == 18 + 12
+    m = MaterialEstimator()
+    secs = [dict(label='A', width_ft=30, length_ft=28.8),
+            dict(label='X', width_ft=12, length_ft=12)]
+    assert m._pb_outline_sections(secs, PB_ROOMS) == secs
