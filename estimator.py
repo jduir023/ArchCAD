@@ -214,6 +214,29 @@ _SINGULAR_UNITS = {
 _SINGULAR_RX = re.compile(r'^1 (' + '|'.join(_SINGULAR_UNITS) + r')\b')
 
 
+_FRAC_LEAD = re.compile(
+    r'^\{q\}-((?:\d+-)?\d+/\d+"(?:\s*x\s*\d+(?:[.-]\d+)?(?:/\d+)?")?)'
+    r'(?:\s+(plywood|OSB|PVC|CPVC|PEX|ABS|copper))?\s+(.+)$')
+_OC_TAIL = re.compile(r'^(.*?)(\s+\d+(?:\.\d+)?" o\.c\.)$')
+
+
+def _frac_last(fmt: str) -> str:
+    """House list: a count must not run into a fractional size ('26-1/2"
+    plywood gusset plates' reads as 26 1/2). Count, item, then the size:
+    '26 gusset plates 1/2" plywood'. Whole sizes (22-6x6x22) are untouched."""
+    m = _FRAC_LEAD.match(fmt)
+    if not m:
+        return fmt
+    size = re.sub(r'\s*x\s*', 'x', m.group(1))
+    if m.group(2):
+        size += ' ' + m.group(2)
+    item, tail = m.group(3), ''
+    t = _OC_TAIL.match(item)
+    if t:
+        item, tail = t.group(1), t.group(2)
+    return f'{{q}} {item} {size}{tail}'
+
+
 def _qfill(fmt: str, q: float, count: bool, style: str = 'house') -> str:
     """A display format with its quantity filled in; on a house list a
     quantity of 1 takes the singular unit ('1 set', not '1 sets')."""
@@ -424,6 +447,8 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     def finish(display_fmt: str) -> dict:
         if style != 'pole_barn' and 'display' not in ov:
             display_fmt = _house_words(display_fmt, sec)
+        if style != 'pole_barn':
+            display_fmt = _frac_last(display_fmt)
         disp = _qfill(display_fmt, lq, count, style)
         key = _slug(sec, sub, display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
@@ -435,7 +460,9 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
         if 'display' in ov and '{q}' in str(ov['display']):
-            out['display'] = _qfill(str(ov['display']), lq, count, style)
+            ovd = str(ov['display'])
+            out['display'] = _qfill(ovd if style == 'pole_barn' else _frac_last(ovd),
+                                    lq, count, style)
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out

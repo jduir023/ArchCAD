@@ -13,7 +13,8 @@ DennCad round 5 (CQ, Nov 28 2026 12:01 AM) on top of int-r5 e804cc6.
 9) Floor sub-headings were the only non-count lines: Metal style now.
 10) Hip commons used the building, not the drawn roof outline.
 11) Cased opening (interior opening, no door): framing and casing.
-Follow-ups: site-built board feet unit first; cased openings off the drywall.
+Follow-ups: site-built board feet unit first; cased openings off the drywall;
+no count runs into a fractional size ('26 gusset plates 1/2" plywood').
 
 Run:  python test_r5_cq_items.py   (or: python -m pytest test_r5_cq_items.py)
 """
@@ -332,6 +333,41 @@ def test_cased_opening_comes_off_the_wall_drywall_both_faces():
     tall = MaterialEstimator().run(_items() + [dict(co, height_in=96)], _settings())
     assert _dw_area(tall)[0] == 4560                     # 2 x 48 x 96 / 144 = 64
     assert _door_bits(cased) == _door_bits(plain)
+
+
+
+# ── r5 follow-up (12:18 AM): no count runs into a fractional size ──────────
+
+def _all_scenarios():
+    import test_material_list_format as F
+    yield from F._scenarios()
+    yield 'wren_site_built', MaterialEstimator().run(
+        _items(), _settings(truss_source='site_built'))
+    yield 'wren_stick', MaterialEstimator().run(
+        [dict(i) for i in T.WREN_HOUSE], _settings(roof_framing='stick'))
+
+
+def test_no_count_runs_into_a_fraction_in_any_rendered_list():
+    bad = []
+    for name, rep in _all_scenarios():
+        for ln in rep.render_list().split('\n'):
+            if re.match(r'^\d+-\d+/\d+', ln) or re.match(r'^\d+-\d+-\d+/\d+', ln):
+                bad.append((name, ln))
+    assert not bad, bad
+
+
+def test_fraction_lines_read_count_item_size():
+    site = MaterialEstimator().run(_items(), _settings(truss_source='site_built'))
+    text = site.render_list()
+    for want in ('26 gusset plates 1/2" plywood', '38 anchor bolt 1/2"x10"',
+                 '19 header spacer 1/2" plywood', '1 P-trap assembly 1-1/2"',
+                 '9 ledger lag screw 1/2"x4"', '14 guard post carriage bolts 1/2"x8"'):
+        assert '\n' + want + '\n' in text, want
+    # Whole sizes keep the owner's count-size-length style.
+    assert '\n64-2x10x16 joist\n' in text
+    assert E._frac_last('{q}-1/2"x4" ledger lag screw 16" o.c.') == \
+        '{q} ledger lag screw 1/2"x4" 16" o.c.'
+    assert E._frac_last('{q}-6x6x22 treated') == '{q}-6x6x22 treated'
 
 
 if __name__ == '__main__':

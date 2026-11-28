@@ -228,7 +228,8 @@ def test_owner_style_wording():
     items = [l for l in text.splitlines() if l[:1].isdigit()]
     assert not [l for l in items if '(' in l], [l for l in items if '(' in l]
     assert 'Rear Deck' not in text and '—' not in text
-    assert '\nSill\n38-1/2"x10" anchor bolt\n' in text
+    # r5: count, item, then the fractional size (no '38-1/2"' mixed number).
+    assert '\nSill\n38 anchor bolt 1/2"x10"\n' in text
 
 
 def test_section_order_follows_the_sample():
