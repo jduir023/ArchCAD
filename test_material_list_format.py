@@ -235,7 +235,8 @@ def test_wren_house_renders_in_house_build_order():
     text = rep.render_list()
     assert text.startswith('Footings\n')
     # Owner-style wording (round 3 item 3): no estimator note in parentheses.
-    assert '\nSill\n38-1/2"x10" anchor bolt\n' in text
+    # Owner (r5): his count-size style under a material label line.
+    assert '\nSill\nAnchor bolts\n38-1/2"x10" with nut and washer\n' in text
     assert "\n19-28' 6/12 hip\n" in text and "\n11-24' 6/12 hip\n" in text
 
 
