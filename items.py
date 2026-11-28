@@ -1100,13 +1100,14 @@ class PostItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
 
 # ── Joist fill (floor/ceiling framing pattern) ────────────────────────────────
 
-class JoistFillItem(_SelectableMixin, QGraphicsItem):
+class JoistFillItem(_ResizeHandlesMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'joist_fill'
 
     def __init__(self, w: float = 120, h: float = 96,
                  spacing: float = 16, direction: str = 'h'):
         QGraphicsItem.__init__(self)
         self._setup_base()
+        self._resize_setup()
         self.w         = float(w)          # region width  (always >= 0)
         self.h         = float(h)          # region height (always >= 0)
         self.spacing   = float(spacing)    # centre-to-centre, inches
@@ -1116,8 +1117,45 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
         self.beam_size = ''               # set when an intermediate beam is drawn
 
     def boundingRect(self) -> QRectF:
-        m = 4
+        m = max(4, self._handle_pad())
         return QRectF(-m, -m, self.w + m * 2, self.h + m * 2)
+
+    def _handle_points(self):
+        return [
+            QPointF(0, 0),
+            QPointF(self.w, 0),
+            QPointF(self.w, self.h),
+            QPointF(0, self.h),
+        ]
+
+    def _geom_state(self) -> dict:
+        p = self.pos()
+        return {'x': p.x(), 'y': p.y(), 'w': float(self.w), 'h': float(self.h)}
+
+    def _apply_geom(self, state: dict):
+        self.prepareGeometryChange()
+        self.w = max(_RESIZE_MIN, float(state['w']))
+        self.h = max(_RESIZE_MIN, float(state['h']))
+        self.setPos(state['x'], state['y'])
+        self.update()
+
+    def _resize_from_handle(self, idx: int, local_pos: QPointF):
+        p = self.pos()
+        x0, y0 = p.x(), p.y()
+        x1, y1 = p.x() + self.w, p.y() + self.h
+        spt = self.mapToScene(local_pos)
+        if idx == 1:
+            x0, y0 = spt.x(), spt.y()
+        elif idx == 2:
+            x1, y0 = spt.x(), spt.y()
+        elif idx == 3:
+            x1, y1 = spt.x(), spt.y()
+        else:
+            x0, y1 = spt.x(), spt.y()
+        nx, ny = min(x0, x1), min(y0, y1)
+        self.w = max(abs(x1 - x0), _RESIZE_MIN)
+        self.h = max(abs(y1 - y0), _RESIZE_MIN)
+        self.setPos(nx, ny)
 
     def paint(self, painter, option, widget=None):
         if self.w < 1 or self.h < 1:
@@ -1168,6 +1206,7 @@ class JoistFillItem(_SelectableMixin, QGraphicsItem):
                 QRectF(4, 16, self.w - 8, self.h - 20),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 self.label)
+        self._paint_handles(painter)
 
     def to_dict(self) -> dict:
         p = self.pos()

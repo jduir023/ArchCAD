@@ -5839,7 +5839,7 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self, items: list):
         from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
                            WindowItem as _WinItem, WallItem as _WallItem,
-                           PostItem as _PostItem)
+                           PostItem as _PostItem, JoistFillItem as _JoistItem)
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
@@ -5909,6 +5909,10 @@ class MainWindow(QMainWindow):
                 elif isinstance(item, _PostItem):
                     self._prop_w.setValue(item.post_size)
                     self._prop_h.setValue(item.post_size)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _JoistItem):
+                    self._prop_w.setValue(item.w)
+                    self._prop_h.setValue(item.h)
                     self._prop_size_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
@@ -6170,7 +6174,7 @@ class MainWindow(QMainWindow):
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
@@ -6251,6 +6255,15 @@ class MainWindow(QMainWindow):
                 self._prop_w.setValue(new)
                 self._prop_h.setValue(new)
                 self._props_updating = False
+        elif isinstance(item, _JoistItem):
+            ow, oh = float(item.w), float(item.h)
+            if ow != nw or oh != nh:
+                def _a(it=item, nw=nw, nh=nh):
+                    it.prepareGeometryChange(); it.w = max(1.5, float(nw)); it.h = max(1.5, float(nh)); it.update()
+                def _r(it=item, ow=ow, oh=oh):
+                    it.prepareGeometryChange(); it.w = ow; it.h = oh; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize joist fill', _a, _r))
         if hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
 
