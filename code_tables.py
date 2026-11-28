@@ -1,5 +1,5 @@
 """
-code_tables.py — Kentucky / IRC 2021 structural lookup tables and helpers.
+code_tables.py - Kentucky / IRC 2021 structural lookup tables and helpers.
 
 Kentucky Building Code (KBC) adopts IRC 2021.
 Regional defaults for most of central Kentucky (Louisville / Lexington area):
@@ -18,7 +18,7 @@ KY_DEFAULTS: dict = {
     "floor_live_psf":   40,   # living areas, IRC R502.3.2
     "deck_live_psf":    40,   # IRC R507
     "dead_load_psf":    10,
-    "soil_bearing_psf": 1500, # conservative default (lb/ft²)
+    "soil_bearing_psf": 1500, # conservative default (lb/ft2)
 }
 
 # ── Lumber species ───────────────────────────────────────────────────────────
@@ -91,7 +91,7 @@ def span_table_for(by_species: dict, species) -> dict:
     return conservative_span_table(by_species)
 
 
-# ── Deck joist spans — IRC Table R507.6 (2021) ───────────────────────────────
+# ── Deck joist spans - IRC Table R507.6 (2021) ───────────────────────────────
 # 40 psf live load row, No. 2 grade, wet service, L/360 at the main span,
 # no cantilever. Southern pine has its own row; Douglas fir-larch, Hem-fir and
 # Spruce-pine-fir share one row. Spacing 12, 16, 24 in. o.c. (ft-in below,
@@ -130,9 +130,9 @@ DECK_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x12": {12: 18.0, 16: 16.5, 24: 13.5},
 }
 
-# ── Deck joist cantilevers — IRC Table R507.6 (2021), 40 psf live load ────────
+# ── Deck joist cantilevers - IRC Table R507.6 (2021), 40 psf live load ────────
 # Maximum cantilever (inches) by joist back span (4, 6, 8, 10, 12, 14, 16, 18 ft).
-# None is NP (not permitted). No. 2 grade, wet service, L/Δ = 180 at the
+# None is NP (not permitted). No. 2 grade, wet service, L/delta = 180 at the
 # cantilever with a 220 lb point load at the end (footnotes a, b, d). Southern
 # pine has its own row; Douglas fir-larch, Hem-fir and Spruce-pine-fir share
 # one row (footnote e, incising factor included). Interpolation is allowed;
@@ -248,7 +248,7 @@ DECK_JOIST_CANTILEVER: dict[str, float] = {
     "2x12": 48.0,
 }
 
-# ── Floor joist spans — IRC Table R502.3.1(2) (2021) ─────────────────────────
+# ── Floor joist spans - IRC Table R502.3.1(2) (2021) ─────────────────────────
 # Residential living areas, 40 psf live load, 10 psf dead load, L/360,
 # No. 2 grade. Keys 12, 16, 19 (= 19.2), 24 in. o.c. By species (ft-in below).
 
@@ -296,11 +296,11 @@ FLOOR_JOIST_SPANS: dict[str, dict[int, float]] = {
     "2x12": {12: 23.3, 16: 21.2, 19: 20.0, 24: 18.4},
 }
 
-# ── Deck beam spans — IRC Table R507.5(1)  ───────────────────────────────────
+# ── Deck beam spans - IRC Table R507.5(1)  ───────────────────────────────────
 # Southern Pine #2, 40 psf LL, Dead = 10 psf
 # {beam_spec: {joist_span_ft(nominal): max_beam_span_ft}}
 # beam_spec examples: "1-2x8", "2-2x10", "3-2x12"
-# joist_span keys are the effective deck joist span (use nearest ≥ key)
+# joist_span keys are the effective deck joist span (use nearest >= key)
 
 DECK_BEAM_SPANS: dict[str, dict[int, float]] = {
     "1-2x6":  {6: 5.6,  8: 4.9,  10: 4.4, 12: 4.0, 14: 3.7, 16: 3.4},
@@ -315,9 +315,9 @@ DECK_BEAM_SPANS: dict[str, dict[int, float]] = {
     "3-2x12": {6: 21.2, 8: 18.4, 10: 16.6,12: 15.2,14: 14.1,16: 13.2},
 }
 
-# ── Rafter spans — 2021 IRC Table R802.4.1(1) ────────────────────────────────
+# ── Rafter spans - 2021 IRC Table R802.4.1(1) ────────────────────────────────
 # Southern Pine #2, roof live load 20 psf, dead load 10 psf, ceiling NOT
-# attached to rafters, L/Δ = 180. Horizontal projection, decimal feet
+# attached to rafters, L/delta = 180. Horizontal projection, decimal feet
 # converted from the tabulated feet-inches and rounded down to 0.01 ft.
 # There is no 20 psf ground-snow rafter table in the 2021 IRC; snow tables
 # start at 30 psf (Table R802.4.1(3)). Kentucky's 20 psf ground snow is
@@ -373,9 +373,9 @@ RAFTER_SPANS_BY_SPECIES: dict = _build_rafter_tables()
 # The takeoff sizes rafters for Southern pine.
 RAFTER_SPANS: dict[str, dict[int, float]] = RAFTER_SPANS_BY_SPECIES['SP']
 
-# ── Footing sizes — IRC Table R507.3.1  ──────────────────────────────────────
+# ── Footing sizes - IRC Table R507.3.1  ──────────────────────────────────────
 # 1500 psf soil bearing, 40 psf live + snow load
-# Minimum ROUND footing diameter in inches by tributary area (ft²)
+# Minimum ROUND footing diameter in inches by tributary area (ft2)
 # (tributary area = supported deck area per post)
 
 FOOTING_DIA_BY_TRIB: list[tuple[float, int]] = [
@@ -391,7 +391,7 @@ FOOTING_DIA_BY_TRIB: list[tuple[float, int]] = [
     (200, 28),
 ]
 
-# ── Post max heights — IRC Table R507.4  ─────────────────────────────────────
+# ── Post max heights - IRC Table R507.4  ─────────────────────────────────────
 # Measured from underside of beam to top of footing
 
 POST_MAX_HEIGHTS: dict[str, float] = {
@@ -401,7 +401,7 @@ POST_MAX_HEIGHTS: dict[str, float] = {
     "8x8": 14.0,
 }
 
-# ── Header sizes — IRC R602.7 (load-bearing, 1-story)  ───────────────────────
+# ── Header sizes - IRC R602.7 (load-bearing, 1-story)  ───────────────────────
 # {max_opening_width_in: header_size}
 HEADER_SIZES: list[tuple[int, str]] = [
     (48,  "2x6"),
@@ -564,7 +564,7 @@ def max_cantilever(joist_size: str) -> float:
 def blocking_rows_required(span_in: float) -> int:
     """Return number of mid-span blocking rows required.
     IRC R502.7: lateral restraint always at ends (0 extra rows for short spans).
-    IRC R502.7.1: bridging required for 2×12+ at 8-ft intervals.
+    IRC R502.7.1: bridging required for 2x12+ at 8-ft intervals.
     Deck/floor practice: 1 mid-span row if span > 8 ft; 2 rows if span > 16 ft."""
     span_ft = span_in / 12.0
     if span_ft <= 8.0:
@@ -579,7 +579,7 @@ def header_size(opening_width_in: float) -> str:
     for max_w, size in HEADER_SIZES:
         if opening_width_in <= max_w:
             return size
-    return "engineered"  # > 12 ft — requires engineering
+    return "engineered"  # > 12 ft - requires engineering
 
 
 def max_rafter_overhang(rafter_size: str, pitch: int) -> float:
@@ -587,7 +587,7 @@ def max_rafter_overhang(rafter_size: str, pitch: int) -> float:
     Returns max allowed overhang in inches."""
     return 24.0   # IRC absolute max for code-compliant notched overhang
     # Note: unnotched overhang can exceed 24" with engineer approval.
-    # App allows 12–96" range; values > 24" flagged as "verify with engineer".
+    # App allows 12-96" range; values > 24" flagged as "verify with engineer".
 
 
 def rafter_length(half_span_ft: float, pitch: int, overhang_in: float) -> float:
@@ -674,9 +674,9 @@ EGRESS_MIN_AREA_GRADE_SF: float = 5.0   # R310.2.1 exception, grade floor / belo
 EGRESS_MIN_HEIGHT_IN: float = 24.0      # R310.2.1 net clear height
 EGRESS_MIN_WIDTH_IN: float = 20.0       # R310.2.1 net clear width
 EGRESS_MAX_SILL_IN: float = 44.0        # R310.2.2 sill above the floor
-GRADE_FLOOR_MAX_SILL_IN: float = 44.0   # R202 grade floor opening: sill ≤ 44" above/below grade
+GRADE_FLOOR_MAX_SILL_IN: float = 44.0   # R202 grade floor opening: sill <= 44" above/below grade
 BASEMENT_STORY: int = 0                 # story 0 is the basement (below grade)
-BASEMENT_EERO_EXEMPT_SF: float = 200.0  # R310.1 exception: mechanical-only basement ≤ 200 sf
+BASEMENT_EERO_EXEMPT_SF: float = 200.0  # R310.1 exception: mechanical-only basement <= 200 sf
 
 # ── R403.1.6 Foundation anchorage ────────────────────────────────────────────
 ANCHOR_BOLT_DIA_IN: float = 0.5         # 1/2" diameter
@@ -685,7 +685,7 @@ ANCHOR_BOLT_MAX_SPACING_FT: float = 6.0 # 6 ft on center
 ANCHOR_BOLT_END_MAX_IN: float = 12.0    # one within 12" of each plate end
 ANCHOR_BOLT_MIN_PER_PLATE: int = 2      # at least two per plate section
 
-# ── R602.3 Stud size, height and spacing — Table R602.3(5) ───────────────────
+# ── R602.3 Stud size, height and spacing - Table R602.3(5) ───────────────────
 # Bearing walls. {stud: {floors_supported_above: max_spacing_in or None}}
 # 0 = roof and ceiling only, 1 = one floor + roof/ceiling, 2 = two floors + roof.
 # None means the table does not permit that stud for that load.
@@ -703,7 +703,7 @@ STUD_MAX_HEIGHT_BEARING_FT: dict[str, float] = {   # laterally unsupported heigh
 
 # ── R302.11 / R602.8 Fireblocking ────────────────────────────────────────────
 # R302.11 item 1.1: fireblock stud walls vertically at ceiling and floor levels.
-# R302.11 item 1.2: fireblocks placed horizontally at intervals ≤ 10 ft, so a
+# R302.11 item 1.2: fireblocks placed horizontally at intervals <= 10 ft, so a
 # stud cavity taller than 10 ft needs an intermediate horizontal fireblock row.
 FIREBLOCK_MAX_HORIZONTAL_FT: float = 10.0
 
@@ -865,13 +865,13 @@ def stud_max_spacing(stud_size: str, floors_above: int) -> int | None:
 
 
 # ── IRC 2021 Table R507.3.1 deck footing size (Wren int-r1 L) ───────────────
-# Minimum round footing diameter (inches) by tributary area (ft² of deck
+# Minimum round footing diameter (inches) by tributary area (ft2 of deck
 # supported by the post, footnote e), design load and soil bearing.
 # Load is the greater of live load or ground snow (footnote b).
 # Source: 2021 IRC Table R507.3.1, as reprinted in the City of Venus TX 2021
 # IRC deck guide and the Town of Topsham ME deck permit handout; cross-checked
 # against calculatingconcrete.com. Interpolation is permitted; extrapolation
-# is not. Above 160 ft² or 70 psf the table stops: engineer the footing.
+# is not. Above 160 ft2 or 70 psf the table stops: engineer the footing.
 # The older FOOTING_DIA_BY_TRIB / min_footing_dia above stays for the start
 # card default (mainwindow) and smoke s18; it is NOT the IRC table.
 DECK_FOOTING_TRIB_FT2 = (5, 20, 40, 60, 80, 100, 120, 140, 160)
@@ -936,4 +936,88 @@ def deck_footing_dia_in(trib_ft2: float, load_psf: float = 40,
             a0, a1 = areas[i - 1], areas[i]
             d0, d1 = row[i - 1], row[i]
             return d0 + (d1 - d0) * (t - a0) / (a1 - a0)
+    return float(row[-1])
+
+
+# -- IRC 2021 R502.5 floor girders: Table R602.7(2) (r9) ----------------------
+# 2021 R502.5 "Allowable Girder and Header Spans" sends dimension-lumber
+# girders to Tables R602.7(1), R602.7(2) and R602.7(3). The old R502.5(1) and
+# R502.5(2) girder tables were in the 2015 and earlier editions. An interior
+# floor girder (crawl space or basement beam under the joists) is the
+# "girders and headers ... interior bearing walls" case, Table R602.7(2).
+# R602.7(1) is for exterior bearing walls (roof snow columns); R602.7(3) is
+# for open porches.
+#
+# Source: 2021 IRC chapter 6, Table R602.7(2), as published at
+#   https://up.codes/viewer/virginia/irc-2021/chapter/6/wall-construction
+# (read 2026-11-28; every value below was parsed from that text, 22 rows x 3
+# widths) and cross-read against joistspan.com/headers (2021 IRC R602.7(2))
+# and the LADBS bulletin P/BC 2023-004 Table 10 (one floor only). Values are
+# maximum clear spans in inches (ft-in x 12 + in), No. 2 grade Douglas
+# fir-larch, hem-fir, southern pine and spruce-pine-fir (all four species of
+# the table; so species does not change the value). Table notes: spans may be
+# interpolated for widths between those shown; the top of the girder is
+# laterally braced by perpendicular framing (joists lapped over it) - else
+# multiply 2x8/2x10/2x12 spans by 0.70 or design the girder.
+#
+# "Building width" is 12, 24 or 36 ft. LADBS Table 10 pairs the three widths
+# with 6, 12 and 18 ft of tributary floor width carried by the girder, so a
+# girder with a tributary width T is read at a building width of 2 x T.
+GIRDER_R602_7_2_WIDTHS_FT = (12, 24, 36)
+GIRDER_R602_7_2_SPANS_IN = {
+    # floors supported -> {(plies, size): (span at 12 ft, 24 ft, 36 ft wide)}
+    1: {   # One floor only
+        (2, '2x4'): (49, 34, 28),     # 4-1 / 2-10 / 2-4
+        (2, '2x6'): (73, 52, 42),     # 6-1 / 4-4 / 3-6
+        (2, '2x8'): (93, 65, 53),     # 7-9 / 5-5 / 4-5
+        (2, '2x10'): (110, 78, 63),   # 9-2 / 6-6 / 5-3
+        (2, '2x12'): (129, 91, 75),   # 10-9 / 7-7 / 6-3
+        (3, '2x8'): (116, 82, 67),    # 9-8 / 6-10 / 5-7
+        (3, '2x10'): (137, 97, 79),   # 11-5 / 8-1 / 6-7
+        (3, '2x12'): (162, 114, 93),  # 13-6 / 9-6 / 7-9
+        (4, '2x8'): (134, 95, 77),    # 11-2 / 7-11 / 6-5
+        (4, '2x10'): (159, 112, 92),  # 13-3 / 9-4 / 7-8
+        (4, '2x12'): (187, 132, 108),  # 15-7 / 11-0 / 9-0
+    },
+    2: {   # Two floors
+        (2, '2x4'): (31, 23, 19),     # 2-7 / 1-11 / 1-7
+        (2, '2x6'): (47, 35, 29),     # 3-11 / 2-11 / 2-5
+        (2, '2x8'): (60, 44, 37),     # 5-0 / 3-8 / 3-1
+        (2, '2x10'): (71, 52, 43),    # 5-11 / 4-4 / 3-7
+        (2, '2x12'): (83, 62, 51),    # 6-11 / 5-2 / 4-3
+        (3, '2x8'): (75, 55, 46),     # 6-3 / 4-7 / 3-10
+        (3, '2x10'): (89, 66, 54),    # 7-5 / 5-6 / 4-6
+        (3, '2x12'): (104, 77, 64),   # 8-8 / 6-5 / 5-4
+        (4, '2x8'): (86, 64, 53),     # 7-2 / 5-4 / 4-5
+        (4, '2x10'): (102, 76, 63),   # 8-6 / 6-4 / 5-3
+        (4, '2x12'): (121, 89, 74),   # 10-1 / 7-5 / 6-2
+    },
+}
+
+
+def max_girder_span_in(plies: int, size: str, width_ft: float,
+                       floors: int = 1) -> float | None:
+    """Table R602.7(2) maximum girder span in inches, or None.
+
+    None when the plies/size/floors are not in the table or the building
+    width is outside 12-36 ft (the table allows interpolation between its
+    widths, not extrapolation). width_ft is the table "building width"; for
+    a floor girder pass 2 x its tributary width.
+    """
+    import math
+    try:
+        w = float(width_ft)
+        key = (int(plies), str(size).strip().lower())
+        row = GIRDER_R602_7_2_SPANS_IN.get(int(floors), {}).get(key)
+    except (TypeError, ValueError):
+        return None
+    if row is None or not math.isfinite(w):
+        return None
+    xs = GIRDER_R602_7_2_WIDTHS_FT
+    if w < xs[0] - 1e-9 or w > xs[-1] + 1e-9:
+        return None
+    for i in range(len(xs) - 1):
+        if w <= xs[i + 1] + 1e-9:
+            f = (w - xs[i]) / float(xs[i + 1] - xs[i])
+            return row[i] + (row[i + 1] - row[i]) * f
     return float(row[-1])

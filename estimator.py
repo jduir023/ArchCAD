@@ -7684,7 +7684,7 @@ class CodeReport:
 
     def to_plain_text(self) -> str:
         from app_defaults import DISCLAIMER
-        lines = ['DennCad — Code Compliance Report (Kentucky / IRC 2021)',
+        lines = ['DennCad - Code Compliance Report (Kentucky / IRC 2021)',
                  DISCLAIMER,
                  '=' * 60]
         for sev, label in (('ERROR', 'ERRORS'), ('WARN', 'WARNINGS'), ('OK', 'PASSING')):
@@ -7694,7 +7694,7 @@ class CodeReport:
             lines.append(f'\n{label} ({len(group)})')
             lines.append('-' * 40)
             for i in group:
-                lines.append(f'  {i.element} — {i.location}')
+                lines.append(f'  {i.element} - {i.location}')
                 lines.append(f'    {i.check}: required {i.required}, provided {i.provided}')
         return '\n'.join(lines)
 
@@ -7987,22 +7987,22 @@ class CodeChecker:
                 report.add(
                     'Footing', loc,
                     f'Tributary area exceeds IRC R507.3.1 '
-                    f'({DECK_FOOTING_MAX_TRIB_FT2:.0f} ft²; {basis})'
+                    f'({DECK_FOOTING_MAX_TRIB_FT2:.0f} sq ft; {basis})'
                     if trib_ft2 > DECK_FOOTING_MAX_TRIB_FT2 else
                     'Outside IRC R507.3.1 (load or soil not tabulated)',
-                    'engineered footing', f'{trib_ft2:.0f} ft²', 'WARN')
+                    'engineered footing', f'{trib_ft2:.0f} sq ft', 'WARN')
             else:
                 req_txt = f'{req:.1f}"' if abs(req - round(req)) > 1e-6 else f'{req:.0f}"'
                 tab = f'{load_blk} psf load, {tab_soil} psf soil'
                 if act_dia_in < req - 1e-6:
                     report.add('Footing', loc,
-                               f'Min dia for {trib_ft2:.0f} ft² trib. area ({basis}; '
+                               f'Min dia for {trib_ft2:.0f} sq ft trib. area ({basis}; '
                                f'IRC R507.3.1, {tab})',
                                req_txt, f'{act_dia_in}"',
                                'ERROR', auto_fixable=False)
                 else:
                     report.add('Footing', loc,
-                               f'Footing diameter for {trib_ft2:.0f} ft² ({basis}; '
+                               f'Footing diameter for {trib_ft2:.0f} sq ft ({basis}; '
                                f'IRC R507.3.1, {tab})',
                                req_txt, f'{act_dia_in}"', 'OK')
 
@@ -8037,7 +8037,7 @@ class CodeChecker:
             else:
                 report.add('Post', loc,
                            f'{size} post height check',
-                           f'≤ {max_ht:.0f} ft', f'{ht:.1f} ft', 'OK')
+                           f'<= {max_ht:.0f} ft', f'{ht:.1f} ft', 'OK')
 
     def _check_beams(self, report: CodeReport,
                      joistfills: list[dict],
@@ -8089,7 +8089,7 @@ class CodeChecker:
             else:
                 report.add('Beam', loc,
                            'Intermediate beam check',
-                           'not required', '—', 'OK')
+                           'not required', '-', 'OK')
 
     def _check_rafters(self, report: CodeReport,
                        rooms: list[dict],
@@ -8156,13 +8156,13 @@ class CodeChecker:
             report.add(member, 'roof',
                        'Eave overhang > 24" (IRC R802.7.1.1)' if not is_truss
                        else 'Eave overhang > 24" (truss design, IRC R802.10.1)',
-                       '≤ 24" or engineered',
+                       '<= 24" or engineered',
                        f'{overhang_in:.0f}"',
                        'WARN')
         else:
             report.add(member, 'roof',
                        'Eave overhang check',
-                       '≤ 24"', f'{overhang_in:.0f}"', 'OK')
+                       '<= 24"', f'{overhang_in:.0f}"', 'OK')
 
     @staticmethod
     def _rafter_rank(size: str) -> int:

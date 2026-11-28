@@ -1,5 +1,5 @@
 """
-code_checks_irc.py — IRC 2021 life-safety and framing rows for Code Check.
+code_checks_irc.py - IRC 2021 life-safety and framing rows for Code Check.
 
 CodeChecker.run (estimator.py) calls run_irc_checks() after its own span,
 footing and header checks. Every row names its IRC section in the element
@@ -29,6 +29,7 @@ import logging
 import math
 import re
 
+from code_tables import max_girder_span_in
 from code_tables import (
     NOMINAL_TO_ACTUAL,
     STAIR_MIN_WIDTH_IN, STAIR_MIN_DRAWN_WIDTH_IN, STAIR_MIN_HEADROOM_IN, STAIR_MAX_FLIGHT_RISE_IN,
@@ -63,7 +64,7 @@ _log = logging.getLogger(__name__)
 #   Truss count, bought (category 'Roof Framing', unit 'each'): 'roof truss',
 #       'gable-end truss' (includes 'hip girder roof truss').
 #   Truss count, site-built (truss_source starts with 'site'; qb-r5 omits the
-#       unit lines): parse '× N trusses' in notes on 'truss top-chord lumber'
+#       unit lines): parse 'x N trusses' in notes on 'truss top-chord lumber'
 #       / 'truss bottom-chord lumber' (not web lumber, which is commons only).
 #       If those notes are not usable: floor(eave_ft * 12 / truss_spacing_in) + 1
 #       per roof mass, the same formula as MaterialEstimator._calc_trusses.
@@ -73,6 +74,10 @@ _log = logging.getLogger(__name__)
 #   Tie nails (category 'Roof Framing'): 'nail' AND ('connector' OR 'teco')
 #       AND '1-1/2' - the capacity only holds for 0.131" x 1-1/2" nails.
 #   Stair handrail (FIXTURE_MATERIALS[fixture_type] descriptions): 'handrail'.
+#   House floor girders (category 'Substructure'): the note on the first line of
+#       each girder group, '<place>: joist span N ft is over 8 ft, so K dropped
+#       girder(s) (P-2xS) carry the joists, B ft bays ... Posts about every
+#       S ft'. <place> is 'crawl space', 'second floor', 'third floor'.
 _TAKEOFF_CAT_CONC = 'Concrete & Footings'
 _TAKEOFF_CAT_ROOF = 'Roof Framing'
 
@@ -169,6 +174,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_studs(report, items, settings)
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
+    check_girders(report, items, settings, lazy)
 
 
 def add_truss_roof_row(report, settings, span_ft: float) -> None:
@@ -358,7 +364,7 @@ def check_stairs(report, items: list[dict], settings) -> None:
             report.add('Stair R311.7', loc,
                        'Stair symbol has no size in the drawing; width and run '
                        'cannot be checked',
-                       f'width ≥ {_fmt_in(STAIR_MIN_WIDTH_IN)}, run per R311.7.5',
+                       f'width >= {_fmt_in(STAIR_MIN_WIDTH_IN)}, run per R311.7.5',
                        'size not in drawing', 'WARN')
             continue
         width, run = min(w, h), max(w, h)
@@ -376,7 +382,7 @@ def check_stairs(report, items: list[dict], settings) -> None:
             radius = width / 2.0
             report.add('Spiral stair R311.7.10.1', loc,
                        'Spiral stair clear width (plan radius includes the center column)',
-                       f'≥ {_fmt_in(SPIRAL_MIN_WIDTH_IN)} clear',
+                       f'>= {_fmt_in(SPIRAL_MIN_WIDTH_IN)} clear',
                        f'{_fmt_in(radius)} radius drawn',
                        'ERROR' if radius < SPIRAL_MIN_WIDTH_IN else 'WARN')
         else:
@@ -386,38 +392,38 @@ def check_stairs(report, items: list[dict], settings) -> None:
             elif width + 0.05 < STAIR_MIN_DRAWN_WIDTH_IN:
                 wsev, wnote = 'WARN', 'clear width not modeled; drywall may leave < 36"'
             else:
-                wsev, wnote = 'OK', 'clear ≥ 36" after 1/2" drywall each side'
+                wsev, wnote = 'OK', 'clear >= 36" after 1/2" drywall each side'
             report.add('Stair width R311.7.1', loc,
                        'Stair width, drawn to the framing; clear width at the '
                        f'handrail is not modeled ({wnote})',
-                       f'≥ {_fmt_in(STAIR_MIN_DRAWN_WIDTH_IN)} framed '
-                       f'(≥ {_fmt_in(STAIR_MIN_WIDTH_IN)} clear)',
+                       f'>= {_fmt_in(STAIR_MIN_DRAWN_WIDTH_IN)} framed '
+                       f'(>= {_fmt_in(STAIR_MIN_WIDTH_IN)} clear)',
                        f'{_fmt_in(width)} drawn', wsev)
 
         if kind == 'straight':
             min_run = stair_min_run_in(rise)
             report.add('Stair riser/tread R311.7.5', loc,
                        f'Run for {rise:.1f}" rise ({rise_note}): {n} risers '
-                       f'≤ {STAIR_MAX_RISER_IN:g}" and {max(0, n - 1)} treads '
-                       f'≥ {STAIR_MIN_TREAD_IN:g}"',
-                       f'≥ {_fmt_in(min_run)} run',
+                       f'<= {STAIR_MAX_RISER_IN:g}" and {max(0, n - 1)} treads '
+                       f'>= {STAIR_MIN_TREAD_IN:g}"',
+                       f'>= {_fmt_in(min_run)} run',
                        f'{_fmt_in(run)} drawn run',
                        'ERROR' if run + 0.5 < min_run else 'OK')
             if rise > STAIR_MAX_FLIGHT_RISE_IN:
                 report.add('Stair flight rise R311.7.3', loc,
                            'One flight rises more than 12\'-7" without a landing',
-                           f'≤ {_fmt_in(STAIR_MAX_FLIGHT_RISE_IN)} per flight',
+                           f'<= {_fmt_in(STAIR_MAX_FLIGHT_RISE_IN)} per flight',
                            f'{rise:.1f}" single flight', 'ERROR')
         elif kind != 'spiral':
             report.add('Stair riser/tread R311.7.5', loc,
                        f'{kind.title()} stair: riser and tread layout cannot be '
                        'read from the plan symbol',
-                       f'risers ≤ {STAIR_MAX_RISER_IN:g}", treads ≥ {STAIR_MIN_TREAD_IN:g}"',
+                       f'risers <= {STAIR_MAX_RISER_IN:g}", treads >= {STAIR_MIN_TREAD_IN:g}"',
                        'not modeled', 'WARN')
 
         report.add('Stair headroom R311.7.2', loc,
                    'Headroom over the stair (no ceiling/opening geometry in the plan)',
-                   f'≥ {_fmt_in(STAIR_MIN_HEADROOM_IN)} (6\'-8")',
+                   f'>= {_fmt_in(STAIR_MIN_HEADROOM_IN)} (6\'-8")',
                    'not modeled', 'WARN')
 
         if n >= HANDRAIL_MIN_RISERS:
@@ -426,7 +432,7 @@ def check_stairs(report, items: list[dict], settings) -> None:
             in_takeoff = any('handrail' in str(t[1]).lower()
                              for t in _fx_mat.get(st['fixture_type'], []))
             lo, hi = HANDRAIL_HEIGHT_IN
-            req = f'1 side, {lo:g}–{hi:g}" high ({n} risers)'
+            req = f'1 side, {lo:g}-{hi:g}" high ({n} risers)'
             # Height is never in the drawing, so this row cannot be OK.
             if near:
                 prov = 'handrail symbol drawn; verify height'
@@ -458,12 +464,46 @@ def _rect_overlap(a, b) -> bool:
             and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
 
 
+DECK_HEIGHT_KEY = 'deck_height_in'     # room property; omitted/blank = unknown
+_DECK_HEIGHT_MAX_IN = 600.0            # 50 ft; anything above is a typo, not a deck
+
+
+def entered_deck_height_in(d) -> float | None:
+    """Per-room 'Deck height' (inches above grade) the user typed, or None.
+
+    Read defensively from a scene dict (dict get) or an item object (getattr).
+    None, '', 0, negatives, booleans, NaN/inf and non-numbers all mean unset.
+    A string such as '54', '54.5' or '54"' is accepted.
+    """
+    try:
+        raw = (d.get(DECK_HEIGHT_KEY) if isinstance(d, dict)
+               else getattr(d, DECK_HEIGHT_KEY, None))
+    except Exception:
+        return None
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        if isinstance(raw, str):
+            s = raw.strip().rstrip('"').strip()
+            if not s:
+                return None
+            raw = s
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v) or v <= 0 or v > _DECK_HEIGHT_MAX_IN:
+        return None
+    return v
+
+
 def _deck_surfaces(items: list[dict], settings) -> list[dict]:
     """Deck / porch / balcony surfaces: labelled rooms plus deck joist fills.
 
-    Each entry: {'label', 'rect', 'story', 'posts'} where posts is True when a
-    drawn post sits within 36" of the surface. A joist fill that overlaps a
-    labelled deck room is the same deck and is not listed twice.
+    Each entry: {'label', 'rect', 'story', 'posts', 'entered'} where posts is
+    True when a drawn post sits within 36" of the surface and entered is the
+    room's 'deck_height_in' (None when blank). A joist fill that overlaps a
+    labelled deck room is the same deck and is not listed twice; the room's
+    entered height stands for the fill.
     """
     posts = [d for d in items if d.get('type') == 'post']
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
@@ -481,7 +521,8 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
             continue
         r = _rect(rm)
         out.append({'label': label, 'rect': r, 'story': _story_of(rm),
-                    'posts': _has_posts(r)})
+                    'posts': _has_posts(r),
+                    'entered': entered_deck_height_in(rm)})
     n_fill = 0
     for jf in canonical_order(items):
         if jf.get('type') != 'joist_fill':
@@ -494,22 +535,34 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
             continue
         n_fill += 1
         out.append({'label': label or f'deck {n_fill}', 'rect': r,
-                    'story': _story_of(jf), 'posts': _has_posts(r)})
+                    'story': _story_of(jf), 'posts': _has_posts(r),
+                    'entered': entered_deck_height_in(jf)})
     return out
+
+
+def _derived_height_in(surf: dict, settings) -> float | None:
+    """Height from drawn posts or the deck/porch settings, or None."""
+    deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
+    if surf['posts'] or deckish:
+        above = max(0, surf['story'] - 1) * story_rise_in(settings)
+        return deck_height_in(settings) + above
+    return None
 
 
 def _surface_height_in(surf: dict, settings) -> tuple[float, str, bool]:
     """(height above grade, basis, assumed) for a deck surface.
 
-    Height is known when posts are drawn at the surface, or the project is a
-    deck/porch and uses the entered post + beam + joist + board height.
-    Otherwise the first-floor level is assumed, not entered or drawn.
+    Precedence: the room's entered Deck height wins over everything else.
+    Then drawn posts, or a deck/porch project's post + beam + joist + board
+    height. Otherwise the first-floor level is assumed, not entered or drawn.
     """
+    entered = surf.get('entered')
+    if entered:
+        return entered, 'entered Deck height', False
+    derived = _derived_height_in(surf, settings)
+    if derived is not None:
+        return derived, 'post + beam + joist + board', False
     above = max(0, surf['story'] - 1) * story_rise_in(settings)
-    deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
-    if surf['posts'] or deckish:
-        return (deck_height_in(settings) + above,
-                'post + beam + joist + board', False)
     return (first_floor_above_grade_in(settings) + above,
             'assumed at the first-floor level', True)
 
@@ -527,21 +580,31 @@ def check_guards(report, items: list[dict], settings) -> None:
         height, basis, assumed = _surface_height_in(surf, settings)
         ht = _fmt_in(height)
         deck = f'(deck {ht} above grade)'
-        assumed_req = f'height assumed {ht} - enter porch height'
+        assumed_req = f'height assumed {ht} - set Deck height in the room properties'
+        entered = surf.get('entered')
+        # The entered height always wins. Say so when the drawn posts or the
+        # project settings give a different height.
+        disagree = ''
+        if entered:
+            derived = _derived_height_in(surf, settings)
+            if derived is not None and abs(derived - entered) > 1.0:
+                disagree = (f'; entered height used, drawn/derived height '
+                            f'{_fmt_in(derived)} differs')
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
-                       f'Walking surface {ht} above grade ({basis})',
+                       f'Walking surface {ht} above grade ({basis}){disagree}',
                        f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}" {deck}',
-                       'not required', 'OK')
+                       f'not required (entered height {ht})' if entered
+                       else 'not required', 'OK')
             continue
 
         if mode.startswith('rails'):
             oc = 5.5 if mode in ('rails_55', 'rails_5.5') else 4.0
             gap = oc - BALUSTER_WIDTH_IN
             report.add('Guard height R312.1.2', loc,
-                       f'Walking surface {ht} above grade ({basis}); '
+                       f'Walking surface {ht} above grade ({basis}){disagree}; '
                        'guard top from the rail takeoff',
-                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}',
+                       f'guard >= {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}',
                        f'{_fmt_in(RAIL_TOP_IN)} rail top (takeoff)',
                        'ERROR' if RAIL_TOP_IN < GUARD_MIN_HEIGHT_IN else 'OK')
             report.add('Guard openings R312.1.3', loc,
@@ -554,20 +617,21 @@ def check_guards(report, items: list[dict], settings) -> None:
 
         near = [g for g in guard_syms
                 if _rects_touch(surf['rect'], _rect(g), _NEAR_TOL_IN)]
-        req = (f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}, '
+        req = (f'guard >= {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}, '
                'openings < 4"')
         if near:
             # A guard is present; its height and openings are not in the plan.
             report.add('Guard R312.1.1', loc,
                        f'Walking surface {ht} above grade ({basis}) needs a '
-                       'guard on open sides (R312.1.2 height)',
+                       f'guard on open sides (R312.1.2 height){disagree}',
                        req,
-                       'guardrail symbol drawn; height and openings not modeled',
+                       'guardrail symbol drawn; height and openings not modeled'
+                       + (f' (entered height {ht})' if entered else ''),
                        'WARN')
         else:
             # No guard on a walking surface more than 30" up (R312.1.1).
-            # An assumed height (not entered or drawn) is a WARN: enter the
-            # porch height. ERROR only when the height is known.
+            # An assumed height (not entered or drawn) is a WARN: set the
+            # room's Deck height. ERROR only when the height is known.
             if assumed:
                 report.add('Guard R312.1.1', loc,
                            f'Walking surface {ht} above grade ({basis}) needs a '
@@ -579,9 +643,10 @@ def check_guards(report, items: list[dict], settings) -> None:
             else:
                 report.add('Guard R312.1.1', loc,
                            f'Walking surface {ht} above grade ({basis}) needs a '
-                           'guard on open sides (R312.1.2 height)',
+                           f'guard on open sides (R312.1.2 height){disagree}',
                            req,
-                           'none drawn',
+                           f'none drawn (entered height {ht})' if entered
+                           else 'none drawn',
                            'ERROR')
 
 
@@ -602,7 +667,7 @@ def _egress_min_area(story: int, settings) -> tuple[float, str]:
     if story <= BASEMENT_STORY:
         return EGRESS_MIN_AREA_GRADE_SF, 'below grade'
     if story == 1 and first_floor_above_grade_in(settings) <= GRADE_FLOOR_MAX_SILL_IN:
-        return EGRESS_MIN_AREA_GRADE_SF, 'grade floor if sill ≤ 44" above grade'
+        return EGRESS_MIN_AREA_GRADE_SF, 'grade floor if sill <= 44" above grade'
     return EGRESS_MIN_AREA_SF, 'above grade floor'
 
 
@@ -634,8 +699,8 @@ def _egress_row(report, element: str, loc: str, rects: list, story: int,
                 windows: list[dict], doors: list[dict], settings,
                 missing_sev: str) -> None:
     min_sf, basis = _egress_min_area(story, settings)
-    req = (f'≥ {min_sf:g} sf net clear ({basis}), ≥ {EGRESS_MIN_WIDTH_IN:g}" W, '
-           f'≥ {EGRESS_MIN_HEIGHT_IN:g}" H, sill ≤ {EGRESS_MAX_SILL_IN:g}"')
+    req = (f'>= {min_sf:g} sf net clear ({basis}), >= {EGRESS_MIN_WIDTH_IN:g}" W, '
+           f'>= {EGRESS_MIN_HEIGHT_IN:g}" H, sill <= {EGRESS_MAX_SILL_IN:g}"')
     found = _openings_on(rects, story, windows)
     if not found:
         door_on_wall = any(_on_edge(_f(d.get('x')), _f(d.get('y')), r, _EDGE_TOL_IN)
@@ -662,7 +727,7 @@ def _egress_row(report, element: str, loc: str, rects: list, story: int,
                    'Rough opening meets the minimums; net clear opening '
                    '(sash type) and sill height are not modeled',
                    req,
-                   f'RO {wid:.0f}"×{hgt:.0f}" = {area:.1f} sf{extra}; '
+                   f'RO {wid:.0f}"x{hgt:.0f}" = {area:.1f} sf{extra}; '
                    'verify net clear & sill',
                    'WARN')
         return
@@ -675,7 +740,7 @@ def _egress_row(report, element: str, loc: str, rects: list, story: int,
     report.add(f'{element} R310.2.1', loc,
                'Largest window rough opening is already under the net '
                'clear minimum',
-               req, f'RO {wid:.0f}"×{hgt:.0f}" = {area:.1f} sf', 'ERROR')
+               req, f'RO {wid:.0f}"x{hgt:.0f}" = {area:.1f} sf', 'ERROR')
 
 
 def check_egress(report, items: list[dict], settings) -> None:
@@ -690,7 +755,7 @@ def check_egress(report, items: list[dict], settings) -> None:
         _egress_row(report, 'Egress', str(room.get('label') or 'bedroom'),
                     [_rect(room)], _story_of(room), windows, doors, settings, 'ERROR')
 
-    # R310.1: a basement needs one too (exception: mechanical-only ≤ 200 sf).
+    # R310.1: a basement needs one too (exception: mechanical-only <= 200 sf).
     basement = [r for r in rooms if _story_of(r) <= BASEMENT_STORY]
     if basement:
         area_sf = sum(_f(r.get('w')) * _f(r.get('h')) for r in basement) / 144.0
@@ -809,10 +874,10 @@ def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -
     need, once, lf, basis = _required_bolts(items, settings)
     if need <= 0:
         return
-    req = (f'≥ {need} × 1/2" bolts (one per plate end), ≤ {ANCHOR_BOLT_MAX_SPACING_FT:g} ft o.c., '
-           f'≤ {ANCHOR_BOLT_END_MAX_IN:g}" from plate ends, ≥ 2 per plate, '
+    req = (f'>= {need} x 1/2" bolts (one per plate end), <= {ANCHOR_BOLT_MAX_SPACING_FT:g} ft o.c., '
+           f'<= {ANCHOR_BOLT_END_MAX_IN:g}" from plate ends, >= 2 per plate, '
            f'{ANCHOR_BOLT_EMBED_IN:g}" embed')
-    check = (f'Sill anchor bolts on {lf:.0f} lf of {basis}; count only — '
+    check = (f'Sill anchor bolts on {lf:.0f} lf of {basis}; count only - '
              'bolt layout is field placement')
     if not getattr(settings, 'include_concrete', True):
         report.add('Anchor bolts R403.1.6', 'foundation', check, req,
@@ -834,7 +899,7 @@ def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -
         report.add('Anchor bolts R403.1.6', 'foundation', check, req,
                    'no anchor-bolt line in takeoff', 'WARN')
         return
-    prov = f'takeoff {bolts} × 1/2" bolts'
+    prov = f'takeoff {bolts} x 1/2" bolts'
     if bolts >= need:
         sev = 'OK'
     elif bolts >= once:
@@ -881,7 +946,7 @@ def _stud_spacing_row(report, loc: str, size: str, spacing: float,
         report.add('Studs R602.3(5)', loc,
                    f'Bearing stud spacing, {size} supporting {load}{note} '
                    '(exterior walls assumed bearing)',
-                   f'≤ {max_sp}" o.c.', f'{size} @ {spacing:g}" o.c.',
+                   f'<= {max_sp}" o.c.', f'{size} @ {spacing:g}" o.c.',
                    fail if spacing > max_sp + 0.01 else 'OK')
 
 
@@ -906,8 +971,8 @@ def check_studs(report, items: list[dict], settings) -> None:
         report.add('Stud height R602.3(5)', loc,
                    'Laterally unsupported bearing stud height'
                    + ('; taller studs need R602.3.1 / Table R602.3(6) or '
-                      'engineering — not checked' if over else ''),
-                   f'≤ {max_h:g} ft (Table R602.3(5))', f'{height_ft:g} ft',
+                      'engineering - not checked' if over else ''),
+                   f'<= {max_h:g} ft (Table R602.3(5))', f'{height_ft:g} ft',
                    'WARN' if over else 'OK')
 
 
@@ -920,7 +985,7 @@ def check_fireblocking(report, items: list[dict], settings) -> None:
     plates = int(_f(getattr(settings, 'plate_count', 2), 2) or 1)
     stories = _stories(items, settings)
     req = ('at ceiling and floor levels (R302.11 item 1.1); horizontal '
-           f'fireblocks ≤ {FIREBLOCK_MAX_HORIZONTAL_FT:g} ft apart (item 1.2)')
+           f'fireblocks <= {FIREBLOCK_MAX_HORIZONTAL_FT:g} ft apart (item 1.2)')
     prov = (f'bottom + {plates} top plate(s) each of {stories} story(ies); '
             f'{height_ft:g} ft cavities')
     if height_ft > FIREBLOCK_MAX_HORIZONTAL_FT + 0.01:
@@ -940,9 +1005,9 @@ def check_fireblocking(report, items: list[dict], settings) -> None:
 
 # ── R802.11 Roof uplift ──────────────────────────────────────────────────────
 
-# Site-built chord notes look like: 28'0" × 21 trusses
-# or 2 × 16'4" × 21 trusses (top chord). Accept ASCII x too.
-_SITE_BUILT_TRUSS_COUNT_RE = re.compile(r'[×x]\s*(\d+)\s*trusses\b', re.I)
+# Site-built chord notes look like: 28'0" x 21 trusses
+# or 2 x 16'4" x 21 trusses (top chord). Accept ASCII x too.
+_SITE_BUILT_TRUSS_COUNT_RE = re.compile('[x' + chr(0xd7) + r']\s*(\d+)\s*trusses\b', re.I)
 
 
 def _truss_source_is_site_built(settings) -> bool:
@@ -960,7 +1025,7 @@ def _bought_truss_count(roof: list) -> int:
 
 
 def _site_built_truss_count_from_lines(roof: list) -> int:
-    """Sum '× N trusses' in top/bottom-chord lumber notes, not web lumber.
+    """Sum 'x N trusses' in top/bottom-chord lumber notes, not web lumber.
 
     Top- and bottom-chord notes use the full truss count. Web-lumber notes
     use the common-truss count (total minus gable ends) and must be skipped.
@@ -1128,7 +1193,7 @@ def _tie_capacity(roof: list, member: str, chord: str):
     if not tie_lines:
         return None, 'no ties in takeoff', ''
     nails_ok = any(has(ln, 'nail') and has(ln, 'connector', 'teco')
-                   and has(ln, '1-1/2', '1 1/2', '1\u00bd') for ln in roof)
+                   and has(ln, '1-1/2', '1 1/2', '1' + chr(0xbd)) for ln in roof)
     caps: list[tuple[int, str, str]] = []
     for ln in tie_lines:
         desc = str(ln.description).lower()
@@ -1179,7 +1244,7 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
     else:
         spacing = _f(getattr(settings, 'rafter_spacing', 16), 16)
     overhang_in = _f(getattr(settings, 'rafter_overhang_ft', 1.5), 1.5) * 12.0
-    pitch_txt = '\u2265 5:12' if pitch >= UPLIFT_PITCH_SPLIT else '< 5:12'
+    pitch_txt = '>= 5:12' if pitch >= UPLIFT_PITCH_SPLIT else '< 5:12'
     where = 'R802.11.1 truss' if truss else 'R802.11.2 rafter'
     ass_txt = ''
     if assumed:
@@ -1235,7 +1300,7 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
     e_txt = f'Exp {expo}' + (' (assumed)' if 'exposure' in assumed else '')
 
     def req_text(e):
-        return (f'uplift \u2265 {e["demand"]} lb per connection (Table R802.11, {v_txt}, '
+        return (f'uplift >= {e["demand"]} lb per connection (Table R802.11, {v_txt}, '
                 f'{e_txt}, {e["span"]:g} ft span, {spacing:g}" o.c., {pitch_txt} pitch)')
 
     def interp_txt(e):
@@ -1334,7 +1399,7 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
         report.add('Roof uplift R802.11.1', 'roof',
                    'Truss-to-plate connector count at each bearing; capacity vs '
                    'Table R802.11 is the Roof uplift capacity row',
-                   f'\u2265 {need} connectors (2 per truss)',
+                   f'>= {need} connectors (2 per truss)',
                    provided,
                    'ERROR' if ties < need else 'OK')
         if cap_row is not None:
@@ -1352,20 +1417,121 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
     elif cap_sev == 'OK':
         report.add('Roof uplift R802.11.1', 'roof',
                    f'No rafter-to-plate connectors in the takeoff; Table R802.11 uplift is '
-                   f'\u2264 {UPLIFT_TOENAIL_MAX_LB:g} lb so toe-nailing (Table R602.3(1)) is '
+                   f'<= {UPLIFT_TOENAIL_MAX_LB:g} lb so toe-nailing (Table R602.3(1)) is '
                    f'allowed (R802.11 exception 1); see the Roof uplift capacity row',
                    'connectors where uplift > 200 lb', 'none in takeoff (not required)', 'OK')
     else:
         report.add('Roof uplift R802.11.1', 'roof',
                    f'No rafter-to-plate connectors in the takeoff. Toe-nailing '
                    f'(Table R602.3(1)) is allowed only where Table R802.11 '
-                   f'uplift is \u2264 {UPLIFT_TOENAIL_MAX_LB:g} lb; see the Roof uplift '
+                   f'uplift is <= {UPLIFT_TOENAIL_MAX_LB:g} lb; see the Roof uplift '
                    f'capacity row for the table force',
                    'connectors where uplift > 200 lb',
                    'none in takeoff', 'ERROR' if cap_sev == 'ERROR' else 'WARN')
     if cap_row is not None:
         report.add(cap_elem, 'roof', *cap_row)
 
+
+
+# -- R502.5 / Table R602.7(2) floor girders ------------------------------------
+
+_GIRDER_NOTE_RE = re.compile(
+    r'^\s*([a-z][a-z ]*?):\s*joist span\s*([\d.]+)\s*ft.*?'
+    r'so\s+(\d+)\s+dropped\s+girders?\s*\((\d)-(2x\d+)\).*?'
+    r',\s*([\d.]+)\s*ft bays.*?posts about every\s+([\d.]+)\s*ft',
+    re.IGNORECASE | re.DOTALL)
+_STORY_WORDS = {'second': 2, 'third': 3, 'fourth': 4}
+
+
+def _fmt_ftin_down(inches: float) -> str:
+    """Feet and inches, rounded DOWN to the inch (a maximum span)."""
+    n = int(math.floor(inches + 1e-6))
+    return f"{n // 12}'-{n % 12}\""
+
+
+def takeoff_girder_groups(lines) -> list[dict]:
+    """House floor girder groups the takeoff orders, from the report notes.
+
+    Each: {'place', 'story', 'joist_span_ft', 'n', 'plies', 'size',
+    'bay_ft', 'post_ft'}.
+    """
+    out = []
+    for ln in lines or []:
+        m = _GIRDER_NOTE_RE.match(str(getattr(ln, 'notes', '') or ''))
+        if not m or 'girder' not in str(ln.description).lower():
+            continue
+        place = ' '.join(m.group(1).lower().split())
+        story = 1
+        for word, n in _STORY_WORDS.items():
+            if place.startswith(word):
+                story = n
+        out.append({'place': place, 'story': story,
+                    'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
+                    'plies': int(m.group(4)), 'size': m.group(5).lower(),
+                    'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7))})
+    return out
+
+
+def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
+    """IRC 2021 R502.5: dropped floor girders against Table R602.7(2).
+
+    R502.5 sends dimension-lumber girders to Tables R602.7(1), (2) and (3); an
+    interior floor girder is the interior-bearing-wall case, R602.7(2). The
+    table is read at a building width of 2 x the girder's tributary width (the
+    joist bay on each side). Required is the interpolated maximum span for the
+    size, plies and floors supported; Provided is the post spacing the takeoff
+    orders. ERROR when over, OK within, WARN when the size or width is not in
+    the table, or when a second floor could bear on the girder.
+    """
+    lines = takeoff.lines()
+    if lines is None:
+        return
+    groups = takeoff_girder_groups(lines)
+    if not groups:
+        return
+    stories = _stories(items, settings)
+    seen: dict[str, int] = {}
+    for g in groups:
+        seen[g['place']] = seen.get(g['place'], 0) + 1
+        loc = f"{g['place']} girder {seen[g['place']]}"
+        spec = f"{g['plies']}-ply {g['size']}"
+        post_in = g['post_ft'] * 12.0
+        table_w = 2.0 * g['bay_ft']
+        basis = (f"{g['bay_ft']:.1f} ft tributary = {table_w:.1f} ft table width, "
+                 f"{spec}")
+        check = (f"Dropped floor girder ({g['place']}), {spec}, {g['n']} line(s), "
+                 f"posts every {g['post_ft']:g} ft; top braced by lapped joists "
+                 '(Table R602.7 note); No. 2 DF-L/HF/SP/SPF')
+        prov = f"{g['post_ft']:g} ft between posts"
+        max1 = max_girder_span_in(g['plies'], g['size'], table_w, 1)
+        if max1 is None:
+            known = max_girder_span_in(g['plies'], g['size'], 24.0, 1) is not None
+            why = (f'{table_w:.1f} ft table width is outside 12-36 ft' if known
+                   else f'{spec} is not a Table R602.7(2) size')
+            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+                       f'no Table R602.7(2) value: {why}; engineer the girder',
+                       prov, 'WARN')
+            continue
+        if post_in > max1 + 1e-6:
+            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+                       f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
+                       prov, 'ERROR')
+            continue
+        floors_above = max(0, stories - g['story'])
+        max2 = (max_girder_span_in(g['plies'], g['size'], table_w, 2)
+                if floors_above else None)
+        if floors_above and (max2 is None or post_in > max2 + 1e-6):
+            lim = (f'{_fmt_ftin_down(max2)} for two floors' if max2 is not None
+                   else 'no two-floor value')
+            report.add('Girder R502.5 (Table R602.7(2))', loc,
+                       check + '; a bearing wall above is not in the plan',
+                       f'max {_fmt_ftin_down(max1)} one floor ({basis}); '
+                       f'{lim} if a bearing wall above carries a second floor',
+                       prov, 'WARN')
+            continue
+        report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+                   f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
+                   prov, 'OK')
 
 # ── R507.3.1 tributary area from drawn posts (Wren int-r1 L) ─────────────────
 

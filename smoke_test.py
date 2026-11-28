@@ -4454,7 +4454,7 @@ def s26_code_report_carries_disclaimer():
     report = CodeReport()
     report.add('Joist', 'bay 1', 'span', '2x10', '2x8', 'OK')
     text = report.to_plain_text()
-    assert text.startswith('DennCad — Code Compliance Report')
+    assert text.startswith('DennCad - Code Compliance Report')
     assert 'guides only' in text.lower()
     lines = report.to_csv().strip().splitlines()
     assert lines[0].startswith('Element')
