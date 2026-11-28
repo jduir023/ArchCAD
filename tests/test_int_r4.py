@@ -68,7 +68,7 @@ def test_int_r4_settings_round_trip_in_file():
 
 def test_int_r4_change_refreshes_estimate():
     qapp, w = _window()
-    w._est_bldg_type.setCurrentText("House — Single Story")
+    w._est_bldg_type.setCurrentText("House - Single Story")
     w._est_foundation.setCurrentText("Concrete Pad (Slab)")
     w._est_chk_concrete.setChecked(True)
     # Start on auto, then switch after the first takeoff.
@@ -95,7 +95,7 @@ def test_int_r4_list_tab_has_new_sections_and_allowances():
     assert WREN.is_file(), WREN
     assert w._canvas.open_project(str(WREN))
     qapp.processEvents()
-    w._est_bldg_type.setCurrentText("House — Two Story")
+    w._est_bldg_type.setCurrentText("House - Two Story")
     w._est_foundation.setCurrentText("Poured Concrete Wall")
     w._est_chk_roof.setChecked(True)
     w._est_chk_roofing.setChecked(True)

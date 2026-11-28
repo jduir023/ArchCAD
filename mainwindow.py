@@ -132,8 +132,8 @@ def lumber_species_grade(species=None) -> str:
 
 
 def _plain_hyphens(text) -> str:
-    """Display-only: turn em/en dashes into ASCII hyphens."""
-    return (text or '').replace('\u2014', '-').replace('\u2013', '-')
+    """Display-only: turn em/en dashes and the minus sign into ASCII hyphens."""
+    return (text or '').replace('\u2014', '-').replace('\u2013', '-').replace('\u2212', '-')
 
 
 PB_BAND_SIZE_DEFAULT = ''
@@ -179,7 +179,7 @@ def parse_pb_hole_dia(raw, lo=PB_HOLE_DIA_MIN, hi=PB_HOLE_DIA_MAX,
         )
     if n < float(lo) or n > float(hi):
         return default, (
-            f"Pole-barn hole diameter {n:g} in is outside {lo:g}–{hi:g}; "
+            f"Pole-barn hole diameter {n:g} in is outside {lo:g}-{hi:g}; "
             f"using {default:g} in."
         )
     return n, None
@@ -198,10 +198,66 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
         )
     if n < float(lo) or n > float(hi):
         return default, (
-            f"Pole-barn bags per hole {n:g} is outside {lo:g}–{hi:g}; "
+            f"Pole-barn bags per hole {n:g} is outside {lo:g}-{hi:g}; "
             f"using {default:g}."
         )
     return n, None
+
+
+
+_DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
+
+
+def parse_deck_height_in(text):
+    """Parse porch/deck walking-surface height to inches.
+
+    A bare number is feet (4 -> 48). Returns (inches, error):
+      blank        -> (None, None)  omit the key
+      valid        -> (float, None)
+      unparsable   -> (None, msg)
+    A typed 0 returns (0.0, None).
+    """
+    import math
+    if text is None:
+        return None, None
+    raw = str(text).strip()
+    if not raw:
+        return None, None
+    trans = {
+        '\u2018': "'", '\u2019': "'", '\u2032': "'", '\u00b4': "'",
+        '\u201c': '"', '\u201d': '"', '\u2033': '"',
+        '\u2013': '-', '\u2014': '-', '\u2212': '-',
+    }
+    s = raw
+    for a, b in trans.items():
+        s = s.replace(a, b)
+    s = re.sub(r'\s+', ' ', s).strip().lower()
+    err = (
+        f'Cannot read deck height "{raw}". '
+        f'Try 4\'6" or 54"; a bare number is feet.'
+    )
+
+    def _ok(inches):
+        if inches is None or inches < 0 or not math.isfinite(inches):
+            return None, err
+        return float(inches), None
+
+    m = re.fullmatch(
+        r'(\d+(?:\.\d+)?)\s*(?:\x27|ft|feet|foot)\s*-?\s*'
+        r'(\d+(?:\.\d+)?)\s*(?:\x22|in|inch|inches)?',
+        s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0 + float(m.group(2)))
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:\x27|ft|feet|foot)', s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0)
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:\x22|in|inch|inches)', s)
+    if m:
+        return _ok(float(m.group(1)))
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)', s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0)
+    return None, err
 
 
 def about_text() -> str:
@@ -218,14 +274,14 @@ def about_text() -> str:
 # Project types shown in the estimator "Type" dropdown → estimator building_type
 # key.  Ordered enclosed structures first, then open / accessory structures.
 PROJECT_TYPES = [
-    ('House — Single Story', 'building'),
-    ('House — Two Story',    'building'),
+    ('House - Single Story', 'building'),
+    ('House - Two Story',    'building'),
     ('Cabin',                'building'),
     ('Tiny Home',            'building'),
     ('Workshop',             'building'),
     ('Sunroom',              'building'),
-    ('Garage — Detached',    'garage'),
-    ('Garage — Attached',    'garage'),
+    ('Garage - Detached',    'garage'),
+    ('Garage - Attached',    'garage'),
     ('Shed',                 'shed'),
     ('Barn (Pole Barn)',     'pole_barn'),
     ('Deck',                 'deck'),
@@ -235,9 +291,80 @@ PROJECT_TYPES = [
     ('Carport',              'carport'),
     ('Gazebo',               'gazebo'),
 ]
-_PROJECT_TYPE_KEY   = {lbl: key for lbl, key in PROJECT_TYPES}
 _PROJECT_TYPE_LABELS = [lbl for lbl, _ in PROJECT_TYPES]
-_TWO_STORY_LABELS   = {'House — Two Story'}
+_PROJECT_TYPE_ALIASES = {
+    'House — Single Story': 'House - Single Story',
+    'House — Two Story':    'House - Two Story',
+    'Garage — Detached':    'Garage - Detached',
+    'Garage — Attached':    'Garage - Attached',
+}
+
+
+def _canon_project_type(label: str) -> str:
+    """Map a saved or typed project-type label to the current combo text."""
+    if not label:
+        return label
+    if label in _PROJECT_TYPE_LABELS:
+        return label
+    if label in _PROJECT_TYPE_ALIASES:
+        return _PROJECT_TYPE_ALIASES[label]
+    plain = _plain_hyphens(label)
+    if plain in _PROJECT_TYPE_LABELS:
+        return plain
+    return label
+
+
+def _combo_set_text(combo, text: str) -> bool:
+    """Select a combo item, accepting old en/em-dash and minus-sign names."""
+    if combo is None or not text:
+        return False
+    seen = []
+    for cand in (text, _plain_hyphens(text), _canon_project_type(text)):
+        if not cand or cand in seen:
+            continue
+        seen.append(cand)
+        if combo.findText(cand) >= 0:
+            combo.setCurrentText(cand)
+            return True
+    return False
+
+
+
+def _install_combo_text_aliases(combo) -> None:
+    """Let setCurrentText accept old en/em-dash and minus-sign labels."""
+    from PyQt6.QtWidgets import QComboBox
+
+    def _set(text, _combo=combo):
+        if _combo.findText(text) >= 0:
+            QComboBox.setCurrentText(_combo, text)
+            return
+        if _combo_set_text(_combo, text):
+            return
+        QComboBox.setCurrentText(_combo, text)
+
+    combo.setCurrentText = _set
+
+
+
+def _siding_profile_id(value) -> str:
+    """Resolve a saved siding profile id or old Vinyl label to an id."""
+    raw = '' if value is None else str(value)
+    if not raw:
+        return raw
+    if raw in SIDING_BY_ID:
+        return raw
+    want = _plain_hyphens(raw)
+    for choice in SIDING_CHOICES:
+        if choice['id'] == raw or choice['label'] == raw or _plain_hyphens(choice['label']) == want:
+            return choice['id']
+    return raw
+
+
+_PROJECT_TYPE_KEY   = {lbl: key for lbl, key in PROJECT_TYPES}
+_PROJECT_TYPE_KEY.update({
+    old: _PROJECT_TYPE_KEY[new] for old, new in _PROJECT_TYPE_ALIASES.items()
+})
+_TWO_STORY_LABELS   = {'House - Two Story', 'House — Two Story'}
 # Building-type keys that behave like an enclosed building (walls + interior).
 _ENCLOSED_KEYS   = {'building', 'garage', 'shed'}
 # Keys that use the open-structure post/beam/rafter/slat settings group.
@@ -363,7 +490,7 @@ def _P_house(w, l, stories, pitch, doors, wins, plan=None):
     if plan:
         desc += ' · draws the rooms, doors and windows'
     out = {
-        '_type_label': 'House — Two Story' if stories == 2 else 'House — Single Story',
+        '_type_label': 'House - Two Story' if stories == 2 else 'House - Single Story',
         '_desc': desc,
         '_foundation_label': 'Footer & CMU Block',
         'building_sections': [{'label': 'Main', 'width_ft': w, 'length_ft': l}],
@@ -390,7 +517,7 @@ def _P_house(w, l, stories, pitch, doors, wins, plan=None):
 
 def _P_garage(w, l, wins):
     return {
-        '_type_label': 'Garage — Detached',
+        '_type_label': 'Garage - Detached',
         '_desc': (f'{w:g}×{l:g} ft · slab-on-grade · {"2x6" if w >= 30 else "2x4"} walls @16" · '
                   f'4/12 Fink truss · overhead + man door + headers'),
         '_foundation_label': 'Concrete Pad (Slab)',
@@ -505,7 +632,7 @@ def _P_open(kind, w, l):
     return p
 
 
-def _P_floorplan(prog, w, l, type_label='House — Single Story', stories=1, pitch=6):
+def _P_floorplan(prog, w, l, type_label='House - Single Story', stories=1, pitch=6):
     suffix = _FP_LAYOUTS[prog][0]
     return {
         '_type_label': type_label,
@@ -563,7 +690,7 @@ def _P_pole_plan(w, l, ht):
 def _P_floorplan_2s(prog, w, l):
     suffix = _FP_TWO_STORY[prog][0]
     return {
-        '_type_label': 'House — Two Story',
+        '_type_label': 'House - Two Story',
         '_floorplan': prog,
         '_desc': (f'{suffix} · {w:g}×{l:g} ft · draws BOTH floors (2nd = editable '
                   f'reference); walls & finishes counted ×2'),
@@ -587,7 +714,7 @@ def _P_floorplan_2s(prog, w, l):
 def _P_indent_116():
     """116×50 with a 9 ft front indent and a 56×41 second story, both roofs 4/12."""
     base = _P_house(116, 50, 1, 4, 2, 8)
-    base['_type_label'] = 'House — Single Story'
+    base['_type_label'] = 'House - Single Story'
     base['_draw'] = 'indent_116'
     base['ceiling_ht_ft'] = 9.0
     base['rafter_overhang_ft'] = 1.0
@@ -605,7 +732,7 @@ def _P_indent_116():
 
 
 def _norm_preset_label(label: str) -> str:
-    return label.replace('×', 'x').replace('—', '-').casefold()
+    return label.replace('×', 'x').replace('—', '-').replace('–', '-').replace('−', '-').casefold()
 
 
 def _preset(name: str, preset: dict, *aka: str):
@@ -667,7 +794,7 @@ _EST_PRESET_GROUPS = [
         _preset('Gazebo', _P_open('gazebo', 12, 12), 'Gazebo 12×12'),
         _preset('Lean-to', _P_open('lean_to', 12, 16), 'Lean-To 12×16'),
     ]),
-    ('🏡  Floor Plans — 1 Story (auto-draw)', [
+    ('🏡  Floor Plans - 1 Story (auto-draw)', [
         _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
                 'Tiny Home — Studio 14×24'),
         _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
@@ -685,7 +812,7 @@ _EST_PRESET_GROUPS = [
         _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
                 'House 4BR/2BA — 36×60'),
     ]),
-    ('🏢  Floor Plans — 2 Story (auto-draw)', [
+    ('🏢  Floor Plans - 2 Story (auto-draw)', [
         _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
                 'House 3BR/2.5BA — 26×40'),
         _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
@@ -1502,7 +1629,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('DennCad  —  Untitled')
+        self.setWindowTitle('DennCad  -  Untitled')
         self.setMinimumSize(1100, 700)
         self.resize(1440, 880)
 
@@ -1743,7 +1870,7 @@ class MainWindow(QMainWindow):
         # View group
         bf  = _rbtn('Fit All',  'Fit all items  (Ctrl+0)')
         bzi = _rbtn('Zoom +',   'Zoom in')
-        bzo = _rbtn('Zoom −',   'Zoom out')
+        bzo = _rbtn('Zoom -',   'Zoom out')
         bf.clicked.connect(self._canvas.zoom_fit)
         bzi.clicked.connect(lambda: self._canvas.scale(1.25, 1.25))
         bzo.clicked.connect(lambda: self._canvas.scale(1 / 1.25, 1 / 1.25))
@@ -1807,7 +1934,7 @@ class MainWindow(QMainWindow):
 
         # Door width
         self._cmb_opening_kind = QComboBox()
-        self._cmb_opening_kind.addItems(['Door', 'Opening – Cased'])
+        self._cmb_opening_kind.addItems(['Door', 'Opening - Cased'])
         self._cmb_opening_kind.setFixedWidth(130)
         self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
@@ -2361,10 +2488,10 @@ class MainWindow(QMainWindow):
         evf.addRow(self._prop_elev_lbl, self._prop_elev)
         self._prop_deck_height = QLineEdit()
         self._prop_deck_height.setFixedWidth(108)
-        self._prop_deck_height.setPlaceholderText('unknown')
+        self._prop_deck_height.setPlaceholderText(_DECK_HEIGHT_HINT)
         self._prop_deck_height.setToolTip(
-            'Walking-surface height above grade for a deck or porch, in feet '
-            'or inches. Leave blank if unknown.')
+            'Walking-surface height above grade for a deck or porch. '
+            + _DECK_HEIGHT_HINT + '. Leave blank if unknown.')
         self._prop_deck_height_lbl = QLabel('Deck height:')
         evf.addRow(self._prop_deck_height_lbl, self._prop_deck_height)
         evl.addLayout(evf)
@@ -2629,7 +2756,7 @@ class MainWindow(QMainWindow):
         self._est_preset_cat.addItems([g[0] for g in _EST_PRESET_GROUPS])
         self._est_preset_cat.setToolTip('Choose a category of ready-made presets.')
         self._est_preset_sel = QComboBox()
-        self._est_preset_sel.setToolTip('Pick a preset — its specs appear just below.')
+        self._est_preset_sel.setToolTip('Pick a preset - its specs appear just below.')
         self._est_preset_desc = QLabel('')
         self._est_preset_desc.setWordWrap(True)
         self._est_preset_load_btn = QPushButton('Load')
@@ -2647,7 +2774,8 @@ class MainWindow(QMainWindow):
         self._est_preset_load_btn.clicked.connect(self._est_load_selected_preset)
 
         # Building type selector — drives which pages and rows are visible.
-        self._est_bldg_type = _combo(_PROJECT_TYPE_LABELS, 'House — Single Story')
+        self._est_bldg_type = _combo(_PROJECT_TYPE_LABELS, 'House - Single Story')
+        _install_combo_text_aliases(self._est_bldg_type)
         self._est_type_row = _row('Project type', self._est_bldg_type)
 
         self._est_detect_btn = QPushButton('Detect from drawing')
@@ -3056,7 +3184,7 @@ class MainWindow(QMainWindow):
         self._est_sec_mat_types = _section('🎨  Material Types')
         self._est_flooring_type = _combo(['LVP', 'Tile', 'Carpet', 'Hardwood'], 'LVP')
         self._est_siding_type = _combo_data(
-            [(c['label'], c['id']) for c in SIDING_CHOICES], 'vinyl_lap4')
+            [(_plain_hyphens(c['label']), c['id']) for c in SIDING_CHOICES], 'vinyl_lap4')
         for i, choice in enumerate(SIDING_CHOICES):
             self._est_siding_type.setItemData(
                 i, choice['tip'], Qt.ItemDataRole.ToolTipRole)
@@ -4487,14 +4615,14 @@ class MainWindow(QMainWindow):
         from items import RoomItem, parse_story
         parts = []
         kind_map = {
-            'House — Single Story': 'house',
-            'House — Two Story': 'two-story house',
+            'House - Single Story': 'house',
+            'House - Two Story': 'two-story house',
             'Cabin': 'cabin',
             'Tiny Home': 'tiny home',
             'Workshop': 'workshop',
             'Sunroom': 'sunroom',
-            'Garage — Detached': 'garage',
-            'Garage — Attached': 'garage',
+            'Garage - Detached': 'garage',
+            'Garage - Attached': 'garage',
             'Shed': 'shed',
             'Barn (Pole Barn)': 'pole barn',
             'Deck': 'deck',
@@ -4575,9 +4703,9 @@ class MainWindow(QMainWindow):
         label = p.pop('_type_label', None)
         if label:
             self._est_bldg_type.blockSignals(True)
-            self._est_bldg_type.setCurrentText(label)
+            _combo_set_text(self._est_bldg_type, label)
             self._est_bldg_type.blockSignals(False)
-            self._est_on_type_changed(label)
+            self._est_on_type_changed(self._est_bldg_type.currentText())
 
         # 2) Footprint sections (floor-plan).
         secs = p.pop('building_sections', None)
@@ -4687,7 +4815,7 @@ class MainWindow(QMainWindow):
             'flooring_type':     lambda v: self._est_flooring_type.setCurrentText(
                                      floor_label.get(v, 'LVP')),
             'siding_type':       lambda v: self._est_set_siding_family(v),
-            'siding_profile':    lambda v: self._est_pick_data(self._est_siding_type, v),
+            'siding_profile':    lambda v: self._est_pick_data(self._est_siding_type, _siding_profile_id(v)),
             'roofing_type':      lambda v: self._est_roofing_type.setCurrentText(
                                      'Metal' if v == 'metal' else 'Shingles'),
             'ceiling_insul_r':   lambda v: self._est_set_ceiling_r(int(v)),
@@ -5432,14 +5560,14 @@ class MainWindow(QMainWindow):
             width_ft = length_ft = 0.0
         label = self._est_bldg_type.currentText()
         kind = {
-            'House — Single Story': 'house',
-            'House — Two Story': 'two-story house',
+            'House - Single Story': 'house',
+            'House - Two Story': 'two-story house',
             'Cabin': 'cabin',
             'Tiny Home': 'tiny home',
             'Workshop': 'workshop',
             'Sunroom': 'sunroom',
-            'Garage — Detached': 'garage',
-            'Garage — Attached': 'garage',
+            'Garage - Detached': 'garage',
+            'Garage - Attached': 'garage',
             'Shed': 'shed',
             'Barn (Pole Barn)': 'pole barn',
             'Deck': 'deck',
@@ -6789,7 +6917,7 @@ class MainWindow(QMainWindow):
                 'This tool adds missing deck/floor BLOCKING and BEAMS that the '
                 'KY / IRC code check flags. It needs Joist-Fill areas on the '
                 'drawing (use the Joist tool), and only fills in blocking and '
-                'beams — other items (headers, footings, joist sizes) are '
+                'beams - other items (headers, footings, joist sizes) are '
                 'upgraded manually.')
             return
 
@@ -7189,6 +7317,23 @@ class MainWindow(QMainWindow):
             self._fill_prop_deck_height(None)
         self._prop_elev_frame.setVisible(True)
 
+    def _set_deck_height_field_error(self, msg: str | None):
+        box = getattr(self, '_prop_deck_height', None)
+        if box is None:
+            return
+        if msg:
+            box.setStyleSheet('QLineEdit { border: 2px solid #c04040; }')
+            status = getattr(self, '_status', None)
+            if status is not None:
+                status.showMessage(msg)
+            return
+        box.setStyleSheet('')
+        status = getattr(self, '_status', None)
+        if status is not None:
+            cur = status.currentMessage() or ''
+            if cur.startswith('Cannot read deck height'):
+                status.clearMessage()
+
     def _fill_prop_deck_height(self, item):
         from items import RoomItem, is_deck_or_porch_label, _ft
         show = isinstance(item, RoomItem) and (
@@ -7198,7 +7343,9 @@ class MainWindow(QMainWindow):
         self._prop_deck_height_lbl.setVisible(show)
         self._prop_deck_height.setVisible(show)
         if not show:
+            self._set_deck_height_field_error(None)
             return
+        self._set_deck_height_field_error(None)
         inches = getattr(item, 'deck_height_in', None)
         self._prop_deck_height.blockSignals(True)
         if inches is None:
@@ -7208,18 +7355,8 @@ class MainWindow(QMainWindow):
         self._prop_deck_height.blockSignals(False)
 
     def _prop_deck_height_value(self):
-        text = self._prop_deck_height.text().strip()
-        if not text:
-            return None
-        parsed = self._parse_length_to_inches(text)
-        if parsed is None:
-            try:
-                parsed = float(text)
-            except (TypeError, ValueError):
-                return None
-        if parsed < 0:
-            return None
-        return float(parsed)
+        inches, _err = parse_deck_height_in(self._prop_deck_height.text())
+        return inches
 
     def _prop_commit_deck_height(self):
         if getattr(self, '_props_updating', False):
@@ -7229,11 +7366,25 @@ class MainWindow(QMainWindow):
         if len(items) != 1 or not isinstance(items[0], RoomItem):
             return
         item = items[0]
-        new = self._prop_deck_height_value()
+        new, err = parse_deck_height_in(self._prop_deck_height.text())
+        self._set_deck_height_field_error(err)
         old = getattr(item, 'deck_height_in', None)
+        if err:
+            new = None
         if old == new or (old is None and new is None):
+            if not err:
+                self._props_updating = True
+                try:
+                    self._fill_prop_deck_height(item)
+                finally:
+                    self._props_updating = False
             return
         if old is not None and new is not None and abs(float(old) - float(new)) < 0.01:
+            self._props_updating = True
+            try:
+                self._fill_prop_deck_height(item)
+            finally:
+                self._props_updating = False
             return
 
         def _a(it=item, v=new):
@@ -7248,6 +7399,8 @@ class MainWindow(QMainWindow):
         self._canvas._undo_stack.push(_PropCmd('Deck height', _a, _r))
         if hasattr(item, 'info_str'):
             self._prop_info.setText(item.info_str())
+        if err:
+            return
         self._props_updating = True
         try:
             self._fill_prop_deck_height(item)
@@ -8622,7 +8775,7 @@ class MainWindow(QMainWindow):
         self._sheet_blank = False
         self._refresh_sheet_start()
         self._canvas.centerOn(0, 0)
-        self.setWindowTitle('DennCad  —  Untitled')
+        self.setWindowTitle('DennCad  -  Untitled')
 
     def _act_open(self):
         if not self._confirm_save_discard_cancel('opening a project'):
@@ -8805,7 +8958,7 @@ class MainWindow(QMainWindow):
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'
-        self.setWindowTitle(f'DennCad  —  {p}')
+        self.setWindowTitle(f'DennCad  -  {p}')
 
     # ── Auto-fill posts dialog ────────────────────────────────────────────────
 
