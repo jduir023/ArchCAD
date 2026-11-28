@@ -418,6 +418,90 @@ def test_scene_order_does_not_change_the_port1_list():
         assert digest(run(walls=w, doors=d)) == ALL_KEYS_DIGEST
 
 
+# -- qb-port1b: per-wall height_in, and thickness outside the outline ----------
+
+def test_tall_wall_uses_its_own_height_for_vinyl_sheathing_and_housewrap():
+    # A 24 ft (east) wall at 120" is 2 ft taller than the 8 ft ceiling:
+    # 48 sqft was missing from vinyl, sheathing and housewrap.
+    base = run()
+    tall = run(walls=rect(e=dict(height_in=120)))
+    def note(rep, *subs):
+        return named(rep, *subs)[0].notes, named(rep, *subs)[0].qty
+    v0, q0 = note(base, 'vinyl siding')
+    v1, q1 = note(tall, 'vinyl siding')
+    assert '960 sqft' in v0 and '1008 sqft' in v1
+    assert q1 == q0 + 1          # 11 squares -> 12
+    s0, sq0 = note(base, 'wall sheathing')
+    s1, sq1 = note(tall, 'wall sheathing')
+    assert '989 sqft' in s0 and '1037 sqft' in s1
+    assert sq1 == sq0 + 1        # 35 sheets -> 36
+    w0, wq0 = note(base, 'housewrap')
+    w1, wq1 = note(tall, 'housewrap')
+    assert '896 sqft' in w0 and '944 sqft' in w1
+    assert wq0 == wq1            # still 2 rolls; only the note grows
+
+
+def test_walls_without_height_in_or_at_the_ceiling_stay_identical():
+    base = run()
+    assert rows(run(walls=rect(s=dict(height_in=96), e=dict(height_in=96),
+                               n=dict(height_in=96), w=dict(height_in=96)))) == rows(base)
+    assert digest(run()) == digest(base)
+
+
+def test_height_in_survives_walls_rebuilt_from_rooms():
+    # One drawn wall (the 32 ft north wall) is under 90% of the outline, so
+    # the walls come from the rooms. Its height_in must still raise siding
+    # and sheathing by 32 lf × 2 ft = 64 sqft.
+    s = T._settings([], num_stories=1, building_type='building')
+    north = dict(type='wall', x1=0, y1=288, x2=384, y2=288)
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR), dict(north)]
+    base = MaterialEstimator().run(items, s)
+    tall = MaterialEstimator().run(items[:-1] + [dict(north, height_in=120)], s)
+    def sq(rep, *subs):
+        import re
+        return int(re.search(r'(\d+) sqft', named(rep, *subs)[0].notes).group(1))
+    assert sq(tall, 'vinyl siding') - sq(base, 'vinyl siding') == 64
+    assert sq(tall, 'wall sheathing') - sq(base, 'wall sheathing') == 64
+    assert sq(tall, 'housewrap') - sq(base, 'housewrap') == 64
+
+
+def test_thickness_on_a_wall_outside_the_outline_is_warned_not_framed():
+    # When rooms rebuild the outline, a wall outside it is not framed (that
+    # is the existing path, and framing it would change old drawings that
+    # have a stray wall). A thickness on that wall is therefore ignored;
+    # the takeoff warns with the wall count and leaves the list unchanged.
+    s = T._settings([], num_stories=1, building_type='building')
+    base = MaterialEstimator().run([dict(ROOM)], s)
+    out = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80, thickness_in=6.0)
+    one = MaterialEstimator().run([dict(ROOM), dict(out)], s)
+    assert rows(one) == rows(base)
+    assert qty(one, '2x6 stud') == 0
+    assert [w for w in one.warnings if w not in base.warnings] == [
+        '1 wall(s) with a thickness sit outside the framed outline and were '
+        'not framed at that thickness. Confirm by hand.']
+    out2 = dict(type='wall', x1=500, y1=0, x2=500, y2=120, thickness_in=6.0)
+    two = MaterialEstimator().run([dict(ROOM), dict(out), dict(out2)], s)
+    assert rows(two) == rows(base)
+    assert any(w.startswith('2 wall(s) with a thickness sit outside')
+               for w in two.warnings)
+    # A stray wall with no thickness stays silent, as it always did.
+    plain = MaterialEstimator().run(
+        [dict(ROOM), dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80)], s)
+    assert rows(plain) == rows(base)
+    assert [w for w in plain.warnings if w not in base.warnings] == []
+
+
+def test_thickness_outside_the_outline_is_framed_when_the_drawn_walls_are_the_walls():
+    # The four outline walls cover the rooms, so every drawn wall is framed,
+    # including one outside the box, at its own thickness. No drop warning.
+    base = run()
+    out = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80, thickness_in=6.0)
+    r = run(walls=rect() + [out])
+    assert qty(r, '2x6 stud') > 0
+    assert qty(r, '2x6 bottom plate') > 0
+    assert [w for w in r.warnings if w not in base.warnings] == []
+
+
 def test_crlf_in_this_file_and_the_estimator():
     for name in ('estimator.py', 'test_qb_port1_takeoff.py'):
         with open(os.path.join(HERE, name), 'rb') as fh:

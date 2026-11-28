@@ -2796,6 +2796,13 @@ class MaterialEstimator:
             # partitions; drawn wall stubs alone are partial geometry.
             merged = self._walls_with_rooms(walls, model)
             if merged is not None:
+                dropped = self._unframed_thick_walls(walls, merged)
+                if dropped:
+                    msg = (f'{dropped} wall(s) with a thickness sit outside '
+                           f'the framed outline and were not framed at that '
+                           f'thickness. Confirm by hand.')
+                    if msg not in report.warnings:
+                        report.warnings.append(msg)
                 walls = merged
                 walls_derived = True
         # Openings off every wall (drawn or from the rooms), or overlapping
@@ -3943,13 +3950,15 @@ class MaterialEstimator:
             boxes.extend(self._box(r) for r in rooms)
         out = list(derived)
         # A drawn wall that is the room's own wall keeps its port1 finish
-        # keys on the rebuilt wall (qb-port1). None on an old drawing.
+        # keys and its own height on the rebuilt wall (qb-port1 / qb-port1b).
+        # None of these keys on an old drawing.
+        copy_keys = self._FINISH_KEYS + ('height_in',)
         for w in drawn:
-            if any(k in w for k in self._FINISH_KEYS):
+            if any(k in w for k in copy_keys):
                 for i, d in enumerate(out):
-                    if (not any(k in d for k in self._FINISH_KEYS)
+                    if (not any(k in d for k in copy_keys if k in w)
                             and self._seg_covers(d, w)):
-                        out[i] = dict(d, **{k: w[k] for k in self._FINISH_KEYS
+                        out[i] = dict(d, **{k: w[k] for k in copy_keys
                                             if k in w})
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
@@ -5581,6 +5590,42 @@ class MaterialEstimator:
             return h
         return float(getattr(settings, 'ceiling_ht_ft', 8) or 8) * 12.0
 
+    def _walls_area_sqft(self, walls: list[dict], settings) -> float:
+        """Gross wall area in sqft: each wall's length times its own height
+        (height_in, else the building ceiling). Walls with no height_in
+        match length × ceiling_ht_ft, so an old drawing is unchanged."""
+        return sum(self._wall_len_ft(w)
+                   * self._wall_height_in(w, settings) / 12.0
+                   for w in walls)
+
+    def _copy_wall_keys(self, dest: list[dict], src: list[dict],
+                        keys: tuple) -> None:
+        """Copy set keys from a src wall onto a dest wall it lies on."""
+        for w in src:
+            take = {k: w[k] for k in keys if k in w}
+            if not take:
+                continue
+            for i, d in enumerate(dest):
+                if not any(k in d for k in take) and self._seg_covers(d, w):
+                    dest[i] = dict(d, **take)
+
+    def _unframed_thick_walls(self, drawn: list[dict],
+                              merged: list[dict]) -> int:
+        """Drawn walls that carry a usable thickness_in but did not make it
+        into the framed set (they sit outside the outline rebuilt from the
+        rooms). The takeoff does not frame those walls on that path."""
+        n = 0
+        for w in drawn:
+            if self._wall_stud_override(w) is None:
+                continue
+            if any(d is w for d in merged):
+                continue
+            if any('thickness_in' in d and self._seg_covers(d, w)
+                   for d in merged):
+                continue
+            n += 1
+        return n
+
     def _wall_finish(self, w: dict, settings=None):
         """The validated WallFinish of a wall, or None when the wall has none
         of the port1 keys (old drawings)."""
@@ -6533,17 +6578,17 @@ class MaterialEstimator:
     def _emit_wall_sheathing(self, report: MaterialReport, walls: list[dict],
                              band_sqft: float, settings: EstimatorSettings):
         waste = settings.waste_pct
-        ht_ft = settings.ceiling_ht_ft
-        total_lf = sum(self._wall_len_ft(w) for w in walls)
         # Structural wall sheathing stays with framing. Walls that know their
         # kind are sheathed on the exterior only; partitions are not.
         if any('_wkind' in w for w in walls):
-            sheath_lf = sum(self._wall_len_ft(w) for w in self._exterior_walls(walls))
+            sheath = self._exterior_walls(walls)
         else:
-            sheath_lf = total_lf
+            sheath = list(walls)
         # The rim band at each framed floor line is sheathed too: the same
         # band the siding covers (_shell_outline), none under a slab floor.
-        wall_area_sqft = sheath_lf * ht_ft + max(0.0, float(band_sqft or 0))
+        # Each wall's own height_in (qb-port1b); no key keeps the ceiling.
+        wall_area_sqft = (self._walls_area_sqft(sheath, settings)
+                          + max(0.0, float(band_sqft or 0)))
         sheathing_sheets = math.ceil(self._waste(wall_area_sqft, waste) / 32)
         report.add(self.CAT_WALL, '7/16" OSB wall sheathing (4×8 sheet)',
                    sheathing_sheets, 'sheets',
@@ -7866,8 +7911,15 @@ class MaterialEstimator:
         if shell and shell[0] > total_lf + 0.5:
             total_lf = float(shell[0])
             ext = list(ext) + list(shell[1])
+            area_walls = [dict(w) for w in shell[1]]
+            self._copy_wall_keys(area_walls, walls, ('height_in',))
+        else:
+            area_walls = list(ext)
         band = float(shell[2]) if shell and len(shell) > 2 else 0.0
-        wall_area = total_lf * ht + band
+        # Each wall's own height_in (qb-port1b). No key: the building ceiling,
+        # so an old drawing stays byte-identical.
+        wall_area = self._walls_area_sqft(area_walls, settings) + band
+        wrap_area = self._walls_area_sqft(area_walls, settings)
 
         # Only openings that sit on the shell come out of the siding.
         # A bedroom door does not reduce the siding order.
@@ -7893,7 +7945,7 @@ class MaterialEstimator:
         wall_area = max(0.0, wall_area)
         if wall_area <= 0:
             if metal_net:
-                self._siding_housewrap(report, total_lf, ht, waste)
+                self._siding_housewrap(report, wrap_area, waste)
             return
 
         choice = siding_choice(settings)
@@ -7972,12 +8024,11 @@ class MaterialEstimator:
                        math.ceil(adj), 'sqft',
                        f'{wall_area:.0f} sqft + {waste:.0f}% waste')
 
-        self._siding_housewrap(report, total_lf, ht, waste)
+        self._siding_housewrap(report, wrap_area, waste)
 
-    def _siding_housewrap(self, report: MaterialReport, total_lf: float,
-                          ht: float, waste: float):
+    def _siding_housewrap(self, report: MaterialReport, gross_area: float,
+                          waste: float):
         # Housewrap: same as gross wall area (no opening deductions needed)
-        gross_area = total_lf * ht
         hw_net = gross_area / 900   # 900 sqft roll
         hw_with_waste = hw_net * (1 + waste / 100)
         hw_rolls = max(1, self._waste_pcs(hw_net, waste))
