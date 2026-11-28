@@ -289,3 +289,145 @@ def footing_depth_required(frost_depth_in: int = 24) -> int:
     """IRC R507.3.2: footings shall extend below frost line.
     Returns required footing depth in inches."""
     return max(frost_depth_in, 12)   # min 12" even in warm climates
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# IRC 2021 life-safety and framing limits used by code_checks_irc.py
+# ══════════════════════════════════════════════════════════════════════════════
+# Each value is the number the section states. The section is kept beside it
+# so every Code Check row can cite where its limit comes from.
+
+# ── R311.7 Stairways ─────────────────────────────────────────────────────────
+STAIR_MIN_WIDTH_IN: float = 36.0        # R311.7.1 width (clear, above the handrail)
+DRYWALL_PER_SIDE_IN: float = 0.5        # 1/2" drywall each side of a stair wall
+# Drawn width is to the framing, so clear width = drawn - 2 x drywall.
+STAIR_MIN_DRAWN_WIDTH_IN: float = STAIR_MIN_WIDTH_IN + 2 * DRYWALL_PER_SIDE_IN   # 37"
+STAIR_MIN_HEADROOM_IN: float = 80.0     # R311.7.2 headroom, 6'-8"
+STAIR_MAX_FLIGHT_RISE_IN: float = 151.0 # R311.7.3 vertical rise of one flight, 12'-7"
+STAIR_MAX_RISER_IN: float = 7.75        # R311.7.5.1 riser height
+STAIR_MIN_TREAD_IN: float = 10.0        # R311.7.5.2 tread depth
+SPIRAL_MIN_WIDTH_IN: float = 26.0       # R311.7.10.1 spiral stair clear width
+HANDRAIL_MIN_RISERS: int = 4            # R311.7.8 handrail where 4 or more risers
+HANDRAIL_HEIGHT_IN: tuple[float, float] = (34.0, 38.0)   # R311.7.8.1
+
+# Catalog fixture ids that are stairs, and the plan shape the checker can read.
+# 'straight'  one flight; the long side of the symbol is the run
+# 'turn'      L / U / switchback with a landing; run not readable from the box
+# 'winder'    winders; R311.7.5.2.1 tread rules, not readable from the box
+# 'curved'    curved flight; not readable from the box
+# 'spiral'    R311.7.10.1
+# 'ships'     ships ladder, R311.7.12
+STAIR_FIXTURE_KINDS: dict[str, str] = {
+    'stairs_straight': 'straight',
+    'st_straight':     'straight',
+    'st_monumental':   'straight',
+    'stairs_l':        'turn',
+    'st_l':            'turn',
+    'st_u':            'turn',
+    'st_switchback':   'turn',
+    'st_winder':       'winder',
+    'st_curved':       'curved',
+    'stairs_spiral':   'spiral',
+    'st_spiral':       'spiral',
+    'st_ships':        'ships',
+}
+HANDRAIL_FIXTURES: tuple[str, ...] = ('st_handrail',)
+GUARD_FIXTURES: tuple[str, ...] = ('st_guardrail',)
+
+# Floor framing depth added to the ceiling height for one story's rise (in).
+# Joist depth + 3/4" subfloor. '' falls back to the joist size setting.
+FLOOR_SYSTEM_DEPTH_IN: dict[str, float] = {
+    '2x8':         7.25 + 0.75,
+    '2x10':        9.25 + 0.75,
+    '2x12':        11.25 + 0.75,
+    'tji':         11.875 + 0.75,
+    'floor_truss': 16.0 + 0.75,
+}
+
+# ── R312 Guards ──────────────────────────────────────────────────────────────
+GUARD_REQUIRED_ABOVE_IN: float = 30.0   # R312.1.1 more than 30" above the surface below
+GUARD_MIN_HEIGHT_IN: float = 36.0       # R312.1.2 guard height at open sides
+GUARD_MAX_OPENING_IN: float = 4.0       # R312.1.3 a 4" sphere shall not pass
+BALUSTER_WIDTH_IN: float = 1.5          # 2x2 spindle, the rail takeoff's baluster
+RAIL_TOP_IN: float = 36.0               # top of the rail the estimator frames
+
+# ── R310 Emergency escape and rescue openings ────────────────────────────────
+EGRESS_MIN_AREA_SF: float = 5.7         # R310.2.1 net clear opening
+EGRESS_MIN_AREA_GRADE_SF: float = 5.0   # R310.2.1 exception, grade floor / below grade
+EGRESS_MIN_HEIGHT_IN: float = 24.0      # R310.2.1 net clear height
+EGRESS_MIN_WIDTH_IN: float = 20.0       # R310.2.1 net clear width
+EGRESS_MAX_SILL_IN: float = 44.0        # R310.2.2 sill above the floor
+GRADE_FLOOR_MAX_SILL_IN: float = 44.0   # R202 grade floor opening: sill ≤ 44" above/below grade
+BASEMENT_STORY: int = 0                 # story 0 is the basement (below grade)
+BASEMENT_EERO_EXEMPT_SF: float = 200.0  # R310.1 exception: mechanical-only basement ≤ 200 sf
+
+# ── R403.1.6 Foundation anchorage ────────────────────────────────────────────
+ANCHOR_BOLT_DIA_IN: float = 0.5         # 1/2" diameter
+ANCHOR_BOLT_EMBED_IN: float = 7.0       # 7" into concrete or grouted masonry
+ANCHOR_BOLT_MAX_SPACING_FT: float = 6.0 # 6 ft on center
+ANCHOR_BOLT_END_MAX_IN: float = 12.0    # one within 12" of each plate end
+ANCHOR_BOLT_MIN_PER_PLATE: int = 2      # at least two per plate section
+
+# ── R602.3 Stud size, height and spacing — Table R602.3(5) ───────────────────
+# Bearing walls. {stud: {floors_supported_above: max_spacing_in or None}}
+# 0 = roof and ceiling only, 1 = one floor + roof/ceiling, 2 = two floors + roof.
+# None means the table does not permit that stud for that load.
+STUD_MAX_SPACING_BEARING: dict[str, dict[int, int | None]] = {
+    '2x4': {0: 24, 1: 16, 2: None},
+    '2x6': {0: 24, 1: 24, 2: 16},
+}
+# Table R602.3(5) laterally unsupported height. Taller bearing studs are
+# allowed by R602.3.1 (Table R602.3(6)) or engineering, so the checker WARNs
+# above this height instead of failing it.
+STUD_MAX_HEIGHT_BEARING_FT: dict[str, float] = {   # laterally unsupported height
+    '2x4': 10.0,
+    '2x6': 10.0,
+}
+
+# ── R302.11 / R602.8 Fireblocking ────────────────────────────────────────────
+# R302.11 item 1.1: fireblock stud walls vertically at ceiling and floor levels.
+# R302.11 item 1.2: fireblocks placed horizontally at intervals ≤ 10 ft, so a
+# stud cavity taller than 10 ft needs an intermediate horizontal fireblock row.
+FIREBLOCK_MAX_HORIZONTAL_FT: float = 10.0
+
+# ── R802.11 Roof tie-down ────────────────────────────────────────────────────
+# R802.11.1: where Table R802.11 uplift does not exceed 200 lb, rafters or
+# trusses at 24" o.c. or less may be toe-nailed per Table R602.3(1).
+UPLIFT_TOENAIL_MAX_LB: float = 200.0
+
+
+def stair_risers(total_rise_in: float) -> int:
+    """Fewest risers that keep each one at or under R311.7.5.1."""
+    import math
+    if total_rise_in <= 0:
+        return 0
+    return max(1, math.ceil(total_rise_in / STAIR_MAX_RISER_IN - 1e-9))
+
+
+def stair_min_run_in(total_rise_in: float) -> float:
+    """Shortest straight run (in) for this rise: (risers - 1) treads at 10"."""
+    n = stair_risers(total_rise_in)
+    return max(0, n - 1) * STAIR_MIN_TREAD_IN
+
+
+def anchor_bolts_for_plate(length_ft: float) -> int:
+    """R403.1.6 count on one plate: ends within 12", 6 ft max between, min 2.
+
+    The end bolts may sit up to 12" in from each end, so only the length
+    between them, L - 2 ft, has to be split into 6 ft gaps. A 6 or 8 ft plate
+    needs 2 bolts, a 14 ft plate 3, a 28 ft plate 6.
+    """
+    import math
+    if length_ft <= 0:
+        return 0
+    between_ft = max(0.0, length_ft - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
+    gaps = math.ceil(between_ft / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)
+    return max(ANCHOR_BOLT_MIN_PER_PLATE, gaps + 1)
+
+
+def stud_max_spacing(stud_size: str, floors_above: int) -> int | None:
+    """Table R602.3(5) bearing-wall spacing, or None when not permitted."""
+    row = STUD_MAX_SPACING_BEARING.get(str(stud_size))
+    if row is None:
+        return None
+    return row.get(max(0, min(int(floors_above), 2)))

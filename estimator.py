@@ -4417,6 +4417,17 @@ class CodeChecker:
         self._check_rafters(report, rooms, walls, settings, ky)
         self._check_headers(report, walls, doors, windows, settings)
 
+        # IRC stairs, egress, guards, anchor bolts, studs, fireblocking,
+        # roof uplift (Wren FAIL 8). The rows live in code_checks_irc.py.
+        try:
+            from code_checks_irc import run_irc_checks
+            run_irc_checks(report, scene_items, settings, ky)
+        except Exception as exc:   # keep the older rows; log the traceback
+            import logging
+            logging.getLogger(__name__).exception('IRC code checks failed')
+            report.add('IRC checks', 'engine', 'IRC checks did not run (see log)',
+                       'run', f'error: {type(exc).__name__}: {exc}', 'WARN')
+
         return report
 
     # ── Individual checks ─────────────────────────────────────────────────────
@@ -4655,13 +4666,18 @@ class CodeChecker:
         if span_ft <= 0:
             return
         half_span_ft = span_ft / 2.0
-        size_req = min_rafter(half_span_ft, rafter_spacing)
-        # The takeoff orders this size. 2x12+ means the table does not reach.
-        size_prov = '2x12' if size_req == '2x12+' else size_req
-        sev = 'ERROR' if size_req == '2x12+' else 'OK'
-        report.add('Rafter', 'roof',
-                   f'Rafter size for {half_span_ft:.1f} ft run @ {rafter_spacing}" o.c.',
-                   size_req, size_prov, sev)
+        if getattr(settings, 'roof_framing', 'stick') == 'truss':
+            # Engineered trusses are not sized from the rafter table (FAIL 8).
+            from code_checks_irc import add_truss_roof_row
+            add_truss_roof_row(report, settings, span_ft)
+        else:
+            size_req = min_rafter(half_span_ft, rafter_spacing)
+            # The takeoff orders this size. 2x12+ means the table does not reach.
+            size_prov = '2x12' if size_req == '2x12+' else size_req
+            sev = 'ERROR' if size_req == '2x12+' else 'OK'
+            report.add('Rafter', 'roof',
+                       f'Rafter size for {half_span_ft:.1f} ft run @ {rafter_spacing}" o.c.',
+                       size_req, size_prov, sev)
 
         if overhang_in > 24:
             report.add('Rafter', 'roof',

@@ -1,0 +1,510 @@
+"""pytest coverage for code_checks_irc.py (DennCad FAIL 8, IRC code checks).
+
+Run from the repo root:  python -m pytest tests/test_code_checks_irc.py -q
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+
+from code_tables import KY_DEFAULTS, stair_risers, stair_min_run_in, anchor_bolts_for_plate
+from estimator import CodeChecker, CodeReport, EstimatorSettings
+import code_checks_irc as irc
+
+
+def _rows(report: CodeReport, prefix: str):
+    return [i for i in report.issues if i.element.startswith(prefix)]
+
+
+def _run(items, **kw) -> CodeReport:
+    return CodeChecker().run(items, EstimatorSettings(**kw), KY_DEFAULTS.copy())
+
+
+def _room(x, y, w, h, label='', story=1):
+    d = {'type': 'room', 'id': f'r{x}{y}', 'x': x, 'y': y, 'w': w, 'h': h, 'label': label}
+    if story > 1:
+        d['_story'] = story
+    return d
+
+
+def _wall(x1, y1, x2, y2, wt='exterior_6'):
+    return {'type': 'wall', 'id': f'w{x1}{y1}{x2}{y2}', 'x1': x1, 'y1': y1,
+            'x2': x2, 'y2': y2, 'wall_type': wt}
+
+
+def _box_walls(x, y, w, h):
+    return [_wall(x, y, x + w, y), _wall(x + w, y, x + w, y + h),
+            _wall(x + w, y + h, x, y + h), _wall(x, y + h, x, y)]
+
+
+def _stair(ftype='st_straight', w=36, h=120, x=0, y=0):
+    return {'type': 'fixture', 'id': f's{ftype}{x}', 'fixture_type': ftype,
+            'x': x, 'y': y, 'w': w, 'h': h, 'rotation': 0}
+
+
+# ── every IRC row cites its section ──────────────────────────────────────────
+
+def test_every_irc_row_cites_a_section():
+    items = (_box_walls(0, 0, 336, 480)
+             + [_room(0, 0, 168, 144, 'Bedroom 1'), _stair()])
+    report = _run(items, foundation_type='concrete_wall', include_roof=True,
+                  roof_framing='truss', truss_type='hip', num_stories=2)
+    irc_rows = [i for i in report.issues
+                if any(i.element.startswith(p) for p in (
+                    'Stair', 'Handrail', 'Guard', 'Egress', 'Anchor', 'Stud',
+                    'Fireblocking', 'Roof uplift', 'Roof trusses', 'Spiral', 'Ships'))]
+    assert irc_rows
+    for row in irc_rows:
+        assert ' R' in row.element, row.element
+
+
+# ── R311.7 stairs ────────────────────────────────────────────────────────────
+
+def test_stair_math():
+    assert stair_risers(106.0) == 14          # 106 / 7.75 = 13.7
+    assert stair_min_run_in(106.0) == 130.0   # 13 treads x 10"
+    assert stair_risers(7.75) == 1
+
+
+def test_straight_stair_too_short_run_is_error():
+    # 8 ft ceiling + 2x10 floor = 106" rise needs 130" of run; 120" drawn.
+    report = _run([_stair(w=37, h=120)], floor_system='2x10', ceiling_ht_ft=8.0)
+    run = _rows(report, 'Stair riser/tread R311.7.5')
+    assert len(run) == 1 and run[0].severity == 'ERROR'
+    width = _rows(report, 'Stair width R311.7.1')
+    assert width[0].severity == 'OK'
+    assert _rows(report, 'Stair headroom R311.7.2')[0].severity == 'WARN'
+
+
+def test_straight_stair_long_enough_is_ok():
+    report = _run([_stair(w=36, h=132)], floor_system='2x10', ceiling_ht_ft=8.0)
+    assert _rows(report, 'Stair riser/tread R311.7.5')[0].severity == 'OK'
+
+
+def test_narrow_stair_is_error():
+    report = _run([_stair(w=30, h=140)])
+    assert _rows(report, 'Stair width R311.7.1')[0].severity == 'ERROR'
+
+
+@pytest.mark.parametrize('w, sev', [
+    (35.9, 'ERROR'), (30, 'ERROR'),
+    (36, 'WARN'), (36.5, 'WARN'), (36.9, 'WARN'),
+    (37, 'OK'), (42, 'OK'),
+])
+def test_stair_width_is_framed_width_with_drywall_allowance(w, sev):
+    # Drawn to the framing: 37" less 1/2" drywall each side is 36" clear.
+    row = _rows(_run([_stair(w=w, h=140)]), 'Stair width R311.7.1')[0]
+    assert row.severity == sev, (w, row)
+    assert '37"' in row.required and '36" clear' in row.required
+    if sev == 'WARN':
+        assert 'clear width not modeled' in row.check
+
+
+def test_tall_flight_needs_landing():
+    report = _run([_stair(w=36, h=200)], ceiling_ht_ft=12.0, floor_system='tji')
+    assert _rows(report, 'Stair flight rise R311.7.3')[0].severity == 'ERROR'
+
+
+def test_spiral_and_ships_ladder():
+    report = _run([_stair('st_spiral', 40, 40), _stair('st_ships', 30, 96, x=200)])
+    assert _rows(report, 'Spiral stair R311.7.10.1')[0].severity == 'ERROR'   # 20" radius
+    assert _rows(report, 'Ships ladder R311.7.12')[0].severity == 'WARN'
+
+
+def test_no_stairs_no_stair_rows():
+    report = _run([_room(0, 0, 120, 120, 'Living')])
+    assert not _rows(report, 'Stair')
+    assert not _rows(report, 'Handrail')
+
+
+# ── R311.7.8 handrails ───────────────────────────────────────────────────────
+
+def test_handrail_symbol_next_to_stair_warns_height_unverified():
+    rail = {'type': 'fixture', 'id': 'h1', 'fixture_type': 'st_handrail',
+            'x': 36, 'y': 0, 'w': 3, 'h': 120, 'rotation': 0}
+    report = _run([_stair(), rail])
+    row = _rows(report, 'Handrail R311.7.8')[0]
+    assert row.severity == 'WARN' and 'symbol drawn' in row.provided
+
+
+def test_handrail_from_stair_takeoff_warns_height_unverified():
+    report = _run([_stair('stairs_straight', 36, 132)])
+    row = _rows(report, 'Handrail R311.7.8')[0]
+    assert row.severity == 'WARN' and 'takeoff' in row.provided
+
+
+def test_stair_without_size_warns_not_defaulted():
+    st = {'type': 'fixture', 'id': 'sx', 'fixture_type': 'st_straight', 'x': 0, 'y': 0}
+    report = _run([st])
+    row = _rows(report, 'Stair R311.7')
+    assert len(row) == 1 and row[0].severity == 'WARN'
+    assert not _rows(report, 'Stair width')
+
+
+def test_missing_handrail_warns():
+    report = _run([_stair('st_straight', 36, 132)])
+    assert _rows(report, 'Handrail R311.7.8')[0].severity == 'WARN'
+
+
+# ── R312 guards ──────────────────────────────────────────────────────────────
+
+def _deck():
+    jf = {'type': 'joist_fill', 'id': 'j1', 'x': 0, 'y': 0, 'w': 120, 'h': 144,
+          'spacing': 16, 'direction': 'h', 'label': 'deck', 'blocking_rows': 1,
+          'beam_size': ''}
+    return [jf]
+
+
+def test_high_deck_without_guard_is_error():
+    report = _run(_deck(), post_height_ft=3.0, surface_mode='walls')
+    assert _rows(report, 'Guard R312.1.1')[0].severity == 'ERROR'
+
+
+def test_high_deck_with_4in_balusters_is_ok():
+    report = _run(_deck(), post_height_ft=3.0, surface_mode='rails_4')
+    assert _rows(report, 'Guard height R312.1.2')[0].severity == 'OK'
+    assert _rows(report, 'Guard openings R312.1.3')[0].severity == 'OK'
+
+
+def test_55in_balusters_fail_4in_sphere():
+    report = _run(_deck(), post_height_ft=3.0, surface_mode='rails_55')
+    assert _rows(report, 'Guard openings R312.1.3')[0].severity == 'ERROR'
+
+
+def test_low_deck_needs_no_guard():
+    report = _run(_deck(), post_height_ft=0.5, joist_size='2x6', beam_size='2x6')
+    row = _rows(report, 'Guard R312.1.1')[0]
+    assert row.severity == 'OK' and row.required.startswith('guard where')
+
+
+def test_floor_joist_fill_is_not_a_deck():
+    jf = dict(_deck()[0], label='')
+    report = _run([jf])
+    assert not _rows(report, 'Guard')
+
+
+# ── R310 egress ──────────────────────────────────────────────────────────────
+
+def _window(x1, y1, x2, y2, h):
+    return {'type': 'window', 'id': f'win{x1}{y1}', 'x1': x1, 'y1': y1,
+            'x2': x2, 'y2': y2, 'height': h}
+
+
+def test_bedroom_without_window_is_error():
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1')])
+    assert _rows(report, 'Egress R310.1')[0].severity == 'ERROR'
+
+
+def test_bedroom_small_window_is_error():
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 2'), _window(40, 0, 64, 0, 24)])
+    assert _rows(report, 'Egress R310.2.1')[0].severity == 'ERROR'
+
+
+def test_bedroom_big_window_warns_to_verify_net_clear_and_sill():
+    report = _run([_room(0, 0, 144, 144, 'Master Bedroom'), _window(40, 0, 76, 0, 48)])
+    row = _rows(report, 'Egress R310.2')[0]
+    assert row.severity == 'WARN' and 'verify' in row.provided
+
+
+def test_window_without_height_warns_not_defaulted():
+    win = {'type': 'window', 'id': 'wn', 'x1': 40, 'y1': 0, 'x2': 76, 'y2': 0}
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 3'), win])
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'WARN' and 'height not in drawing' in row.provided
+
+
+# 30" x 26" rough opening = 5.4 sf: under 5.7, over 5.0.
+_WIN_54 = (40, 0, 70, 0, 26)
+
+
+def test_grade_floor_bedroom_uses_5_sf():
+    # Slab: story-1 floor is at grade, so R310.2.1's 5.0 sf exception applies.
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1'), _window(*_WIN_54)],
+                  foundation_type='slab')
+    row = _rows(report, 'Egress R310.2')[0]
+    assert row.severity == 'WARN', row
+    assert '5 sf' in row.required and 'grade floor' in row.required
+    assert 'only as a grade-floor opening' in row.provided
+
+
+def test_raised_first_floor_bedroom_uses_5_7_sf():
+    # Posts 3 ft + beam + joist puts the floor > 44" up: not a grade-floor opening.
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 1'), _window(*_WIN_54)],
+                  foundation_type='posts', post_height_ft=3.0)
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'ERROR' and '5.7 sf' in row.required
+
+
+def test_second_floor_bedroom_uses_5_7_sf():
+    report = _run([_room(0, 0, 144, 144, 'Bedroom 2', story=2), _window(*_WIN_54)],
+                  foundation_type='slab')
+    row = _rows(report, 'Egress R310.2.1')[0]
+    assert row.severity == 'ERROR' and '5.7 sf' in row.required
+
+
+def test_basement_bedroom_story_0_is_below_grade_5_sf():
+    room = _room(0, 0, 144, 144, 'Bedroom 4')
+    room['_story'] = 0            # story 0 must not be coerced to 1
+    win = dict(zip(('x1', 'y1', 'x2', 'y2', 'height'), _WIN_54))
+    win.update(type='window', id='bw', _story=0)
+    report = _run([room, win], foundation_type='concrete_wall')
+    row = _rows(report, 'Egress R310.2')[0]
+    assert row.severity == 'WARN' and 'below grade' in row.required
+    assert irc._story_of(room) == 0
+
+
+def test_basement_story_0_without_window_is_error_over_200_sf():
+    room = _room(0, 0, 240, 240, 'Basement')
+    room['_story'] = 0
+    report = _run([room], foundation_type='concrete_wall')
+    row = _rows(report, 'Basement egress R310.1')
+    assert len(row) == 1 and row[0].severity == 'ERROR'
+    assert 'below grade' in row[0].required
+
+
+def test_small_mechanical_basement_only_warns():
+    room = _room(0, 0, 120, 120, 'Mech')      # 100 sf, R310.1 exception range
+    room['_story'] = 0
+    report = _run([room], foundation_type='concrete_wall')
+    assert _rows(report, 'Basement egress R310.1')[0].severity == 'WARN'
+
+
+def test_basement_walls_raise_story_count_and_warn_if_wood():
+    walls = _box_walls(0, 0, 240, 240)
+    base = [dict(w, _story=0, id=w['id'] + 'b') for w in walls]
+    report = _run(walls + base, stud_size='2x4', stud_spacing=16, num_stories=2)
+    rows = _rows(report, 'Studs R602.3(5)')
+    by_loc = {r.location: r for r in rows}
+    assert by_loc['bearing walls, story 1'].severity == 'OK'
+    assert by_loc['basement walls'].severity == 'WARN'   # 2x4 under two floors
+    assert irc._stories(walls + base, EstimatorSettings(num_stories=2)) == 3
+
+
+def test_bath_is_not_a_bedroom():
+    report = _run([_room(0, 0, 96, 96, 'Bedroom bath')])
+    assert not _rows(report, 'Egress')
+
+
+# ── R403.1.6 anchor bolts ────────────────────────────────────────────────────
+
+def test_anchor_bolt_plate_count():
+    assert anchor_bolts_for_plate(28) == 6
+    assert anchor_bolts_for_plate(40) == 8
+    assert anchor_bolts_for_plate(3) == 2
+    assert anchor_bolts_for_plate(6) == 2     # ends within 12": 4 ft between
+    assert anchor_bolts_for_plate(8) == 2     # 6 ft between end bolts
+    assert anchor_bolts_for_plate(8.5) == 3
+    assert anchor_bolts_for_plate(14) == 3
+
+
+def test_anchor_bolts_poured_wall_ok():
+    items = [_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480)
+    report = _run(items, foundation_type='concrete_wall')
+    row = _rows(report, 'Anchor bolts R403.1.6')
+    assert len(row) == 1
+    # Strict: 6+8+6+8 = 28 (corners count per plate). The takeoff orders 24
+    # (corners once), short only by the 4 corners: WARN, not ERROR.
+    assert row[0].required.startswith('≥ 28 ')
+    assert row[0].severity == 'WARN'
+    assert 'takeoff 24' in row[0].provided
+    assert 'counts corners once' in row[0].provided
+    assert 'one per plate end' in row[0].provided
+
+
+def _bolt_report(ordered, items=None, **kw):
+    from estimator import MaterialReport
+    take = MaterialReport()
+    take.add('Concrete & Footings', '1/2"×10" anchor bolt (embedded in wall)', ordered, 'each')
+    items = items or ([_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480))
+    report = CodeReport()
+    irc.run_irc_checks(report, items,
+                       EstimatorSettings(foundation_type='concrete_wall', **kw),
+                       KY_DEFAULTS.copy(), takeoff=take)
+    return _rows(report, 'Anchor bolts R403.1.6')[0]
+
+
+def test_bolts_strict_count_ok_warn_error_boundaries():
+    # 28 strict, 24 once-per-corner, 4 shared corners.
+    assert _bolt_report(28).severity == 'OK'
+    assert _bolt_report(30).severity == 'OK'
+    assert _bolt_report(27).severity == 'WARN'
+    assert _bolt_report(24).severity == 'WARN'      # short by exactly the corners
+    assert _bolt_report(23).severity == 'ERROR'     # short beyond the corners
+    assert _bolt_report(10).severity == 'ERROR'
+
+
+def test_bolts_corners_counted_per_plate_not_shared():
+    strict, once, lf, basis = irc._required_bolts(_box_walls(0, 0, 336, 480))
+    assert (strict, once) == (28, 24)
+    assert strict - once == 4                       # four corners
+
+
+def test_split_wall_counts_as_one_plate():
+    whole = irc._required_bolts(_box_walls(0, 0, 336, 480))
+    split = [_wall(0, 0, 168, 0), _wall(168, 0, 336, 0)] + _box_walls(0, 0, 336, 480)[1:]
+    assert irc._required_bolts(split) == whole
+    assert whole[:2] == (28, 24)
+
+
+def test_notched_outline_needs_more_bolts_than_its_box():
+    # U-shaped plan: the 9 ft notch adds 18 lf the bounding box does not see.
+    walls = [_wall(0, 0, 360, 0), _wall(360, 0, 360, 108), _wall(360, 108, 1032, 108),
+             _wall(1032, 108, 1032, 0), _wall(1032, 0, 1392, 0), _wall(1392, 0, 1392, 600),
+             _wall(1392, 600, 0, 600), _wall(0, 600, 0, 0)]
+    strict, once, lf, basis = irc._required_bolts(walls)
+    assert basis == 'exterior walls' and round(lf) == 350
+    assert once == 58 and strict == 58 + 8          # eight corners
+
+
+def test_anchor_bolts_short_takeoff_is_error():
+    from estimator import MaterialReport
+    take = MaterialReport()
+    take.add('Concrete & Footings', '1/2"×10" anchor bolt (embedded in wall)', 10, 'each')
+    items = [_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480)
+    report = CodeReport()
+    irc.run_irc_checks(report, items, EstimatorSettings(foundation_type='concrete_wall'),
+                       KY_DEFAULTS.copy(), takeoff=take)
+    assert _rows(report, 'Anchor bolts R403.1.6')[0].severity == 'ERROR'
+
+
+def test_post_foundation_has_no_anchor_bolt_row():
+    report = _run([_room(0, 0, 240, 240)] + _box_walls(0, 0, 240, 240), foundation_type='posts')
+    assert not _rows(report, 'Anchor bolts')
+
+
+# ── R602.3 studs, fireblocking ───────────────────────────────────────────────
+
+def test_2x4_at_24_under_a_floor_is_error():
+    items = _box_walls(0, 0, 240, 240)
+    report = _run(items, stud_size='2x4', stud_spacing=24, num_stories=2)
+    assert _rows(report, 'Studs R602.3(5)')[0].severity == 'ERROR'
+
+
+def test_2x4_at_16_two_story_ok_and_2x6_at_24_ok():
+    items = _box_walls(0, 0, 240, 240)
+    assert _rows(_run(items, stud_size='2x4', stud_spacing=16, num_stories=2),
+                 'Studs R602.3(5)')[0].severity == 'OK'
+    assert _rows(_run(items, stud_size='2x6', stud_spacing=24, num_stories=2),
+                 'Studs R602.3(5)')[0].severity == 'OK'
+
+
+def test_tall_walls_warn_height_and_warn_fireblocking():
+    items = _box_walls(0, 0, 240, 240)
+    for size in ('2x4', '2x6'):
+        report = _run(items, ceiling_ht_ft=12.0, stud_size=size)
+        # R602.3.1 / Table R602.3(6) can allow it: WARN, never a false ERROR.
+        assert _rows(report, 'Stud height R602.3(5)')[0].severity == 'WARN'
+        fb = _rows(report, 'Fireblocking R602.8')[0]
+        assert fb.severity == 'WARN'                 # fireblocking is not modeled
+        assert 'R302.11' in fb.check and '12 ft' in fb.check
+
+
+def test_normal_walls_fireblocking_ok():
+    report = _run(_box_walls(0, 0, 240, 240), ceiling_ht_ft=8.0)
+    assert _rows(report, 'Fireblocking R602.8')[0].severity == 'OK'
+
+
+def test_rail_mode_has_no_stud_rows():
+    report = _run(_box_walls(0, 0, 240, 240), surface_mode='rails')
+    assert not _rows(report, 'Stud')
+
+
+# ── R802.11 uplift, R802.10 trusses ──────────────────────────────────────────
+
+_HOUSE = [_room(0, 0, 336, 480, 'Living')]
+
+
+def test_truss_roof_ties_counted_but_capacity_unverified_warns():
+    report = _run(_HOUSE, include_roof=True, roof_framing='truss', truss_type='hip')
+    row = _rows(report, 'Roof uplift R802.11.1')
+    assert len(row) == 1 and row[0].severity == 'WARN'
+    assert 'not checked' in row[0].check
+
+
+def test_truss_roof_with_no_truss_lines_warns():
+    from estimator import MaterialReport
+    report = CodeReport()
+    irc.run_irc_checks(report, _HOUSE, EstimatorSettings(include_roof=True, roof_framing='truss'),
+                       KY_DEFAULTS.copy(), takeoff=MaterialReport())
+    row = _rows(report, 'Roof uplift R802.11.1')
+    assert len(row) == 1 and row[0].severity == 'WARN' and 'no truss lines' in row[0].provided
+
+
+def test_takeoff_failure_is_logged_and_reported(monkeypatch, caplog):
+    import estimator
+
+    def boom(self, items, settings):
+        raise RuntimeError('takeoff exploded')
+    monkeypatch.setattr(estimator.MaterialEstimator, 'run', boom)
+    items = [_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480)
+    with caplog.at_level('ERROR'):
+        report = _run(items, foundation_type='concrete_wall', include_roof=True,
+                      roof_framing='truss')
+    assert any(r.exc_info for r in caplog.records), 'traceback was not logged'
+    for prefix in ('Anchor bolts R403.1.6', 'Roof uplift R802.11.1'):
+        row = _rows(report, prefix)[0]
+        assert row.severity == 'WARN' and 'takeoff exploded' in row.provided
+
+
+def test_hook_failure_is_logged_with_traceback(monkeypatch, caplog):
+    def boom(*a, **k):
+        raise ValueError('irc exploded')
+    monkeypatch.setattr(irc, 'run_irc_checks', boom)
+    with caplog.at_level('ERROR'):
+        report = _run(_deck())
+    assert any(r.exc_info for r in caplog.records), 'traceback was not logged'
+    row = _rows(report, 'IRC checks')[0]
+    assert row.severity == 'WARN' and 'irc exploded' in row.provided
+    assert _rows(report, 'Joist Fill')           # the older rows still ran
+
+
+def test_stick_roof_without_ties_warns():
+    report = _run(_HOUSE, include_roof=True, roof_framing='stick')
+    assert _rows(report, 'Roof uplift R802.11.1')[0].severity == 'WARN'
+
+
+def test_no_roof_no_uplift_row():
+    report = _run(_HOUSE, include_roof=False)
+    assert not _rows(report, 'Roof uplift')
+
+
+# ── Wren FAIL 8: Trusses + Hip must not flag a 2x12 rafter ───────────────────
+
+def _wide_plan():
+    # 52 ft wide: a 26 ft rafter run is past Table R802.4.1 at 24" o.c.
+    return [_room(0, 0, 52 * 12, 40 * 12, 'House')]
+
+
+def test_trusses_hip_no_rafter_error():
+    report = _run(_wide_plan(), include_roof=True, roof_framing='truss',
+                  truss_type='hip', truss_spacing_in=24, rafter_spacing=24)
+    rafter_size = [i for i in report.issues if i.element == 'Rafter'
+                   and i.check.startswith('Rafter size')]
+    assert rafter_size == []
+    assert not [i for i in report.issues if i.element == 'Rafter' and i.severity == 'ERROR']
+    truss = _rows(report, 'Roof trusses R802.10.1')
+    assert len(truss) == 1 and truss[0].severity == 'OK'
+    assert 'Hip' in truss[0].provided
+
+
+def test_stick_roof_still_flags_rafter_past_table():
+    report = _run(_wide_plan(), include_roof=True, roof_framing='stick', rafter_spacing=24)
+    size = [i for i in report.issues if i.element == 'Rafter'
+            and i.check.startswith('Rafter size')]
+    assert size and size[0].severity == 'ERROR'
+    assert not _rows(report, 'Roof trusses')
+
+
+# ── the hook never breaks the older rows ─────────────────────────────────────
+
+def test_hook_keeps_existing_rows_and_survives_bad_items():
+    items = _deck() + [{'type': 'fixture', 'fixture_type': 'st_straight'},
+                       {'type': 'room', 'label': 'Bedroom'}]
+    report = _run(items)
+    assert _rows(report, 'Joist Fill')
+    assert _rows(report, 'Blocking')
+    assert not _rows(report, 'IRC checks')   # the engine ran without error
