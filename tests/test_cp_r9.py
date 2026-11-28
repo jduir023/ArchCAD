@@ -372,20 +372,24 @@ def test_no_girder_rows_without_a_house_floor_girder():
 
 
 def test_kyle2_girders_fail_table_r602_7_2():
-    # kyle2.acad: wings 30 ft wide (2 girders, 10.0 ft bays, 2-ply 2x8), center and
-    # second floor 41 ft wide (2 girders, 13.7 ft bays, 2-ply 2x10), posts every 8 ft,
-    # joist 2x10 @ 16, species SP. Table R602.7(2) allows ~6 ft, not 8 ft.
+    # kyle2.acad: wings 30 ft wide (2 girders, 10.0 ft bays), center and second
+    # floor 41 ft wide (2 girders, 13.7 ft bays), posts every 8 ft, joist 2x10 @ 16,
+    # species SP. Prince (cp-r9): the takeoff's 2-ply 2x8 / 2-ply 2x10 failed
+    # Table R602.7(2) (~6 ft, not 8 ft): 4 ERRORs.
+    # qb-r8 Wren E: the takeoff now sizes with Table R602.7(2): wings 2-ply 2x12
+    # (max 8'-7"), center 3-ply 2x12 (max 9'-0"). No ERROR; the crawl girders WARN
+    # (two-floor value if a bearing wall above carries the second floor).
     report = _run(_load(_KYLE2), foundation_type='footer_block', building_type='building',
                   num_stories=2, include_roof=True)
     rows = _rows(report, 'Girder')
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space girder 1', 'ERROR'), ('crawl space girder 2', 'ERROR'),
-        ('crawl space girder 3', 'ERROR'), ('second floor girder 1', 'ERROR')]
+        ('crawl space girder 1', 'WARN'), ('crawl space girder 2', 'WARN'),
+        ('crawl space girder 3', 'WARN'), ('second floor girder 1', 'OK')]
     by = {r.location: r for r in rows}
-    assert '2-ply 2x10' in by['crawl space girder 1'].required
-    assert by['crawl space girder 1'].required.startswith('max 6\'-1"')
-    assert '2-ply 2x8' in by['crawl space girder 2'].required
-    assert by['crawl space girder 2'].required.startswith('max 6\'-2"')
+    assert '3-ply 2x12' in by['crawl space girder 1'].required
+    assert by['crawl space girder 1'].required.startswith('max 9\'-0"')
+    assert '2-ply 2x12' in by['crawl space girder 2'].required
+    assert by['crawl space girder 2'].required.startswith('max 8\'-7"')
     assert all(r.provided == '8 ft between posts' for r in rows)
 
 

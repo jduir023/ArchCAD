@@ -281,13 +281,13 @@ def test_pole_barn_run_uses_pole_barn_order():
 # sheets ordered full length (eave panel + rise), eave walls per wall run,
 # 2 spare full-height sheets (was 4 extra). Pole barn only.
 PINNED_DIGESTS = {
-    'wren_acad': '251e338e56da7ad663aff0e1453b1517ed2c4fa753fb8753276aa1811ea1be45',  # 290 lines, r8 item 18 baseboard partitions
-    'wren_fixture': 'bbeb48337c4fcb6d567fb14071358e4174cfb9876acdacb53aefd4eff751e2ca',  # 232 lines, r8 item 18 baseboard partitions
-    'wren_entered': 'ea4fa1b4c262c2df05055b020914333118d12f051de87ac06b4b96f2bd7bc98a',  # 227 lines, r8 item 18 baseboard partitions
-    'wren_entered_story': 'ea4fa1b4c262c2df05055b020914333118d12f051de87ac06b4b96f2bd7bc98a',  # 227 lines, r8 item 18 baseboard partitions
-    'kyle2_concrete_wall': '0be430404cc72a98d10572c607b3c9373bd23d401c80b6d6f2d7c93129ae9a8d',  # 99 lines, r8 item 17 thresholds, no hinges/stops
-    'kyle2_footer_block': 'aacf9b7f4801eacac455dcde2131332c56d1a4d05fbf68369e047fa67b8fad90',  # 96 lines, r8 item 17 thresholds, no hinges/stops
-    'kyle2_slab': 'b740b18cd0a44ebba36e8fc175f8af459a6acf3a5d12eb5bd6192cbe2ad5cf79',  # 71 lines, r8 item 17 thresholds, no hinges/stops
+    'wren_acad': 'b61a92e0541242ad87cef53b218473e3db769a18beb90efded024015030b6daf',  # 290 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_fixture': 'bad3f57aa69398eade020f266168427985017f908ff81cacd189c166baf8d259',  # 232 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_entered': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_entered_story': 'ac36bb340fbd3d908788916f89cb665690e7b91292d2d51e8104f228f0ba4a21',  # 227 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_concrete_wall': '804556ddd8aa748af3119faa7f7a762259cd57f6d452a171916555e88058ac56',  # 99 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_footer_block': 'f7c4dfd5e223f1bc3ffc974ae598dba30cb8072037073412b2ede3c68842a239',  # 96 lines, r8 Wren E girders by Table R602.7(2)
+    'kyle2_slab': 'c88d39b228551c4c0589ee5ba875df4331b0a5dde014c127348446c33432a006',  # 71 lines, r8 Wren E girders by Table R602.7(2)
     'pole_barn': 'd5e9da4a0d9e5da1ed2fa199ddcb594b7f2878bc23c05b5f5591978911d70ab5',  # 26 lines, r8 Wren D full-length gable sheets + 2 spares
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A

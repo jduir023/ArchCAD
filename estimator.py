@@ -3571,7 +3571,7 @@ class MaterialEstimator:
                         cat_lumber: str | None = None,
                         cat_hw: str | None = None,
                         where: str | None = None, force: bool = False,
-                        prefix: str = ''):
+                        prefix: str = '', post_sp_ft: float | None = None):
         """Dropped-beam package when a deck, porch, or crawl-space span exceeds 8 ft.
 
         Joists stay the full short length. One beam line per 8 ft of span past
@@ -3582,6 +3582,8 @@ class MaterialEstimator:
         A lean-to is left off this package. It carries a light roof load.
         ``force`` is the second-floor path: the span rule still applies, and the
         foundation under the first floor does not cancel it.
+        A house floor girder is sized by _house_girder (IRC R502.5, Table
+        R602.7(2)) for the drawn post spacing ``post_sp_ft`` along it.
         """
         n_beams = self._floor_beam_lines(span_in, joist_size, spacing, settings,
                                          force)
@@ -3598,15 +3600,30 @@ class MaterialEstimator:
             design_span = max(1.0, span_ft / (n_beams + 1))
         else:
             design_span = max(1.0, (span_in - cant_in) / 12.0) if n_beams == 1 else 8.0
-        spec, post_sp = '3-2x12+', 4.0
-        for try_sp in (8, 7, 6, 5, 4):
-            trial = min_deck_beam(design_span, try_sp)
-            if not str(trial).endswith('+'):
-                spec, post_sp = trial, float(try_sp)
-                break
+        girder_extra = ''
+        extra_posts = 0
+        self._girder_added_posts = 0
+        if house_floor:
+            # Size from the bays as the note prints them, so the Code Check
+            # (which reads the note) reads the same table width.
+            design_span = round(design_span, 1)
+            drawn_sp = float(post_sp_ft or settings.post_spacing_x_ft or 8.0)
+            spec, post_sp, table_w, girder_extra = self._house_girder(
+                design_span, drawn_sp)
+            if post_sp < drawn_sp - 1e-9:
+                extra_posts = n_beams * (
+                    len(self._grid_positions(bay_in, post_sp * 12.0))
+                    - len(self._grid_positions(bay_in, drawn_sp * 12.0)))
         else:
-            spec = min_deck_beam(design_span, 4)
-            post_sp = 4.0
+            spec, post_sp = '3-2x12+', 4.0
+            for try_sp in (8, 7, 6, 5, 4):
+                trial = min_deck_beam(design_span, try_sp)
+                if not str(trial).endswith('+'):
+                    spec, post_sp = trial, float(try_sp)
+                    break
+            else:
+                spec = min_deck_beam(design_span, 4)
+                post_sp = 4.0
         plies, member = self._split_beam(spec)
         counts: dict[int, int] = {}
         for _ in range(plies * n_beams):
@@ -3637,9 +3654,10 @@ class MaterialEstimator:
         girder_note = (
             f'{place}: joist span {span_ft:.1f} ft is over 8 ft, so {n_beams} '
             f'dropped {"girder" if n_beams == 1 else "girders"} ({spec}) carry '
-            f'the joists, {design_span:.1f} ft bays (IRC R502.3.1(2)); joists '
-            f'lap over the girder. Posts about every {post_sp:.0f} ft '
-            f'({n_posts} under each girder).')
+            f'the joists, {design_span:.1f} ft bays (IRC R502.5, Table '
+            f'R602.7(2), one floor); joists '
+            f'lap over the girder. Posts about every {post_sp:g} ft '
+            f'({n_posts} under each girder).{girder_extra}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
@@ -3657,6 +3675,14 @@ class MaterialEstimator:
                            f'{"line" if n_beams == 1 else "lines"}, '
                            f'{plies}-ply {member}'), **sub)
             first = False
+        self._girder_added_posts = max(0, extra_posts)
+        if extra_posts > 0:
+            report.add(self.CAT_CONC, f'{prefix}Girder post footing (added posts)',
+                       extra_posts, 'each',
+                       f'{place}: {extra_posts} posts added where the girder posts '
+                       f'were tightened from {drawn_sp:g} ft to {post_sp:g} ft '
+                       f'(Table R602.7(2) maximum). One footing each; size per the '
+                       f'footing design (supplier/PE).')
         if spacing <= 0:
             spacing = 16.0
         num_interior = max(0, math.ceil(bay_in / spacing) - 1)
@@ -3688,6 +3714,42 @@ class MaterialEstimator:
                        (num_interior + 2) * n_beams, 'each',
                        'One tie where each joist crosses the beam.')
         return n_beams * n_posts
+
+    # House floor girders, smallest first (lumber cross-section), up to
+    # 3-ply 2x12 (CQ r8 Wren E).
+    _GIRDER_ORDER = ((2, '2x8'), (2, '2x10'), (3, '2x8'), (2, '2x12'),
+                     (3, '2x10'), (3, '2x12'))
+
+    def _house_girder(self, bay_ft: float, drawn_sp_ft: float):
+        """(spec, post_sp_ft, table_width_ft, note) for a house floor girder.
+
+        IRC 2021 R502.5 sends girders to Table R602.7(2) (code_tables.
+        max_girder_span_in, one floor, read at 2 x the joist bay it carries,
+        the same reading as the Code Check). The smallest girder that spans
+        the drawn post spacing wins. If none up to 3-ply 2x12 does, the
+        3-ply 2x12 stays and the posts tighten to its table maximum (down
+        to the inch, then to 0.01 ft). A width over the table's 36 ft has
+        no value: 3-ply 2x12 at the drawn spacing, engineer it."""
+        from code_tables import max_girder_span_in
+        table_w = 2.0 * bay_ft
+        read_w = max(table_w, 12.0)     # narrower than 12 ft: 12 ft (conservative)
+        drawn_in = drawn_sp_ft * 12.0
+        for plies, size in self._GIRDER_ORDER:
+            mx = max_girder_span_in(plies, size, read_w, 1)
+            if mx is not None and drawn_in <= mx + 1e-6:
+                return f'{plies}-{size}', drawn_sp_ft, table_w, ''
+        mx = max_girder_span_in(3, '2x12', read_w, 1)
+        if mx is None:
+            return ('3-2x12', drawn_sp_ft, table_w,
+                    f' Over the 36 ft table width ({table_w:.1f} ft): no Table '
+                    f'R602.7(2) value; engineer the girder.')
+        inch = int(math.floor(mx + 1e-6))
+        sp = math.floor(inch / 12.0 * 100.0) / 100.0
+        return ('3-2x12', sp, table_w,
+                f' No girder up to 3-ply 2x12 spans the drawn {drawn_sp_ft:g} ft '
+                f'post spacing at a {table_w:.1f} ft table width (3-ply 2x12 max '
+                f'{inch // 12}\'-{inch % 12}"), so the posts are tightened to '
+                f'{sp:g} ft and the added posts get footings.')
 
     def _deck_cantilever(self, span_in: float, n_beams: int, joist_size: str,
                          settings: EstimatorSettings):
@@ -3933,10 +3995,14 @@ class MaterialEstimator:
                     block_len_in = max(spacing - 1.5, 1.0)
                     for _ in range(rows * (num_interior + 1)):
                         block_lengths.append(self._ft(block_len_in))
+            # The girder runs along the bay (the long side): the drawn post
+            # spacing along it is the one on that axis.
+            along_ft = (settings.post_spacing_y_ft if float(w) <= float(h)
+                        else settings.post_spacing_x_ft)
             beam_posts = self._add_cantilever(
                 report, sched, span_in, bay_in, spacing, '2x10', settings,
                 where='second floor' if force_cant else None,
-                force=force_cant, prefix=prefix) or 0
+                force=force_cant, prefix=prefix, post_sp_ft=along_ft) or 0
             if with_posts:
                 if crawl:
                     # Crawl space: posts stand under the girders only; the
@@ -3946,6 +4012,8 @@ class MaterialEstimator:
                     xs = self._grid_positions(w, sp_x)
                     ys = self._grid_positions(h, sp_y)
                     total_posts += len(xs) * len(ys)
+                    # Posts added where a girder's posts were tightened.
+                    total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
         if with_posts:
             total_posts += len(posts_placed)
 
@@ -4047,13 +4115,19 @@ class MaterialEstimator:
                     all_block_lengths.append(self._ft(block_len_in))
 
             # Deck or crawl space: a span over 8 ft also needs a dropped beam.
-            self._add_cantilever(report, sched, joist_span_in, bay_in, spacing,
-                                 joist_size, settings)
+            beam_posts = self._add_cantilever(report, sched, joist_span_in, bay_in, spacing,
+                                 joist_size, settings,
+                                 post_sp_ft=(settings.post_spacing_y_ft
+                                             if float(w) <= float(h)
+                                             else settings.post_spacing_x_ft))
 
-            # Post grid for this fill region
+            # Post grid for this fill region, plus any posts added where a
+            # house girder's posts were tightened (Table R602.7(2)).
             xs = self._grid_positions(w, sp_x)
             ys = self._grid_positions(h, sp_y)
             total_post_count += len(xs) * len(ys)
+            if beam_posts:
+                total_post_count += getattr(self, '_girder_added_posts', 0)
 
         # Add explicitly placed PostItems
         total_post_count += len(posts_placed)

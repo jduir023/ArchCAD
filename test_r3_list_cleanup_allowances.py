@@ -208,7 +208,8 @@ def test_nails_and_screws_by_weight():
                     and not re.search(r'lag|bolt|connector', d)):
                 assert re.match(r'^\d+lb ', d), (sec, d)
     assert '74lb 16d sinkers' in _section(rep, 'Fasteners')
-    assert '2lb 10d HDG' in _section(rep, 'Fasteners')
+    # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
+    assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
 
 def test_every_line_has_a_unit_and_shows_it():
@@ -247,7 +248,8 @@ def test_section_order_follows_the_sample():
                         "2-28' 6/12 hip girder trusses", "2-24' 6/12 hip girder trusses"], roof
     floor = _section(rep, 'Floor')
     # r4 item 2: girder, its blocking and its posts first (own group), then joists.
-    assert floor[0].endswith('2-ply girder') and floor[1].endswith('2-ply girder'), floor
+    # r8 Wren E: 3-ply 2x12 girder (Table R602.7(2), 14 ft bays at 8 ft posts).
+    assert floor[0].endswith('3-ply girder') and floor[1].endswith('3-ply girder'), floor
     assert 'blocking at girder' in floor[2] and 'post' in floor[3], floor
     assert floor[4].endswith(' joist'), floor
 

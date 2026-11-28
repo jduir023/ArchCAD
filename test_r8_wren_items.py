@@ -7,6 +7,7 @@ A) A pole barn preset's rooms are one shell, counted once from the outline.
 B) kyle2's deck boards do not depend on the foundation type.
 C) exterior_6 walls frame with the Walls page stud setting (owner, 3:30 AM).
 D) Gable-end wall metal ordered full length + 2 spares (owner, 3:32 AM).
+E) House floor girders sized by IRC R502.5 / Table R602.7(2) (CQ, 3:38 AM).
 
 Run:  python -m pytest test_r8_wren_items.py
 """
@@ -252,3 +253,87 @@ def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
     rep = _barn16()
     assert int(_q(rep, "metal wall panel (3' wide")) == 47
     assert '\n49@204"\n4@264"\n' in rep.render_list()
+
+
+# -- E) house floor girders sized by IRC R502.5 / Table R602.7(2) ------------
+# The takeoff reads Prince's code_tables.max_girder_span_in (imported), one
+# floor, at 2 x the joist bay, as the Code Check does.  kyle2 at 8 ft posts:
+#   wings 30 ft, 2 girders, 10.0 ft bays -> 20 ft table width:
+#     2-2x8 6'-2", 2-2x10 7'-4", 3-2x8 7'-9" < 8 ft; 2-2x12 8'-7" fits.
+#   center 41 ft, 2 girders, 13.7 ft bays -> 27.4 ft:
+#     2-2x12 7'-2", 3-2x10 7'-7" < 8 ft; 3-2x12 9'-0" fits.
+# Before (b09f8d5 + cp-r9): 2-2x8 wings, 2-2x10 center = 4 girder ERRORs.
+
+from code_tables import KY_DEFAULTS  # noqa: E402
+from estimator import CodeChecker  # noqa: E402
+from code_checks_irc import takeoff_girder_groups  # noqa: E402
+
+K2_KW = dict(foundation_type='footer_block', building_type='building',
+             num_stories=2, include_roof=True)
+
+
+def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
+    with open(os.path.join(HERE, 'kyle2.acad'), encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    for fd in ('footer_block', 'concrete_wall'):
+        kw = dict(K2_KW, foundation_type=fd)
+        rep = MaterialEstimator().run([dict(i) for i in items], EstimatorSettings(**kw))
+        groups = takeoff_girder_groups(rep.lines)
+        assert [(g['place'], g['plies'], g['size'], g['post_ft']) for g in groups] == [
+            ('crawl space', 3, '2x12', 8.0), ('crawl space', 2, '2x12', 8.0),
+            ('crawl space', 2, '2x12', 8.0), ('second floor', 3, '2x12', 8.0)]
+        for ln in rep.lines:
+            if 'girder' in ln.description and 'joist span' in (ln.notes or ''):
+                assert 'IRC R502.5, Table R602.7(2)' in ln.notes
+                assert 'R502.3.1' not in ln.notes
+        chk = CodeChecker().run([dict(i) for i in items], EstimatorSettings(**kw),
+                                KY_DEFAULTS.copy())
+        rows = [i for i in chk.issues if i.element.startswith('Girder')]
+        assert len(rows) == 4 and not [r for r in rows if r.severity == 'ERROR'], rows
+        for g, r in zip(groups, rows):
+            assert f"{g['plies']}-ply {g['size']}" in r.required
+        assert not _lines(rep, 'footing (added posts)')
+
+
+def test_house_girder_picks_the_smallest_that_spans():
+    m = MaterialEstimator()
+    assert m._house_girder(10.0, 8.0)[:2] == ('2-2x12', 8.0)
+    assert m._house_girder(13.7, 8.0)[:2] == ('3-2x12', 8.0)
+    assert m._house_girder(6.0, 6.0)[:2] == ('2-2x8', 6.0)     # 12 ft: 7'-9"
+    assert m._house_girder(4.0, 6.0)[:2] == ('2-2x8', 6.0)     # under 12 ft: read at 12
+
+
+# Tightening: one 41 x 60 ft room on a block crawl, posts drawn at 10 ft.
+# 2 girders, 13.7 ft bays, 27.4 ft table width; 3-ply 2x12 max
+# 114 - 21 x 3.4 / 12 = 108.05" -> 108" = 9 ft < 10 ft, so posts tighten to
+# 9 ft: along the 60 ft girder 0, 9, ... 54, 60 = 8 posts (was 7 at 10 ft),
+# 1 more per girder x 2 = 2 added posts and 2 footings.  Grid posts at
+# 10 ft: 6 x 7 = 42, + 2 = 44.
+TIGHT = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 492, 'h': 720,
+          'label': 'Main'}]
+
+
+def _tight(sp):
+    kw = dict(foundation_type='footer_block', building_type='building',
+              num_stories=1, post_spacing_x_ft=sp, post_spacing_y_ft=sp)
+    rep = MaterialEstimator().run([dict(i) for i in TIGHT], EstimatorSettings(**kw))
+    chk = CodeChecker().run([dict(i) for i in TIGHT], EstimatorSettings(**kw),
+                            KY_DEFAULTS.copy())
+    return rep, [i for i in chk.issues if i.element.startswith('Girder')]
+
+
+def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
+    rep, rows = _tight(10)
+    g = takeoff_girder_groups(rep.lines)
+    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x12', 9.0)]
+    note = _lines(rep, '3-ply 2x12 girder')[0].notes
+    assert 'tightened to 9 ft' in note and "max 9'-0\"" in note, note
+    foot = _lines(rep, 'girder post footing (added posts)')
+    assert [int(f.qty) for f in foot] == [2]
+    assert 'from 10 ft to 9 ft' in foot[0].notes
+    assert int(_q(rep, 'post ×')) == 44
+    assert [(r.severity, r.provided) for r in rows] == [('OK', '9 ft between posts')]
+    # At 8 ft the same girder spans: nothing added.
+    rep8, rows8 = _tight(8)
+    assert not _lines(rep8, 'footing (added posts)')
+    assert [r.severity for r in rows8] == ['OK']
