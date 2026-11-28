@@ -318,14 +318,18 @@ def list_section(category: str, description: str, style: str):
                 return sec, ''
         if 'panel' in d and ('metal' in d or 'Cladding' in c):
             return 'Metal', ('Roof' if 'roof' in d else 'Walls')
+        if d.startswith('metal roofing ('):      # roof sheets, count @ length
+            return 'Metal', 'Roof'
         if 'bracket' in d or 'lag bolt' in d:
             return 'Hardware', ''
         if 'door' in d:
             return 'Doors', ''
         if 'window' in d:
             return 'Windows', ''
-        for words, sec in ((('concrete', 'bag', 'gravel', 'crushed stone',
-                             'ready-mix'), 'Concrete'),
+        # Gravel and crushed stone are not concrete (GC item 27): Other.
+        if 'gravel' in d or 'crushed stone' in d:
+            return 'Other', ''
+        for words, sec in ((('concrete', 'bag', 'ready-mix'), 'Concrete'),
                            (('truss',), 'Trusses'),
                            (('brac', 'knee'), 'Bracing'),
                            (('purlin', 'ridge board'), 'Purlins'),
@@ -7658,12 +7662,10 @@ class MaterialEstimator:
                        2 * int(math.ceil(total_perim_ft / col_sp)),
                        'pcs', f'Bottom nailer at grade, {total_perim_ft:.0f} lf perimeter')
 
-        # Ridge board / ridge beam
+        # Ridge length (for the ridge cap). No ridge board: the roof is
+        # trussed and the trusses carry it (GC item 27).
         ridge_lf = sum(s.get('length_ft', settings.building_length_ft) + 2 * overhang_ft
                        for s in sections)
-        report.add(CAT_GIRT, f'2x10 ridge board × 16\'',
-                   int(math.ceil(ridge_lf / 16 * (1 + waste / 100))), 'pcs',
-                   f'{ridge_lf:.0f} lf ridge + overhangs (+{waste:.0f}% waste)')
 
         # ── Roof trusses ──────────────────────────────────────────────────────
         report.add(CAT_ROOF, f'Prefab roof truss (span {total_truss_width:.0f}\' / {pitch}/12 pitch)',

@@ -263,3 +263,19 @@ def test_barn_corner_trim_and_trim_pieces():
                        ('OH door trim', '4@10\''), ('Corners', '9-corner 10\''),
                        ('Closures', '32-inside closures (eave)')):
         assert lst[lst.index(head) + 1] == line, (head, lst[lst.index(head) + 1])
+
+
+# -- item 27: no ridge board on a trussed barn; roof metal; gravel -------------
+
+def test_barn_no_ridge_board_roof_metal_under_metal_gravel_not_concrete():
+    rep = _barn_30x40()
+    assert not _lines(rep, 'ridge board')                 # was 3 x 2x10 x 16'
+    assert int(_q(rep, 'ridge cap')) == 5                  # ridge cap stays
+    lst = rep.render_list().split('\n')
+    metal = lst[lst.index('Metal'):lst.index('Drip edge')]
+    assert metal[metal.index('Roof') + 1] == '33@210"', metal
+    conc = lst[lst.index('Concrete'):lst.index('Metal')]
+    assert not any('gravel' in x.lower() for x in conc), conc
+    other = lst[lst.index('Other'):]
+    assert '21 tons Crushed stone / gravel (4" depth, tons)' in other, other
+    assert not any(x.startswith('Purlins') and 'ridge' in x for x in lst)
