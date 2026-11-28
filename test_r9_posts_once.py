@@ -48,13 +48,19 @@ def _kyle2(**kw):
 
 def test_kyle2_posts_foundation_posts_equal_footings():
     rep = _kyle2(foundation_type='posts')
-    assert int(_q(rep, 'post ×')) == 134
+    # qb-r11: 16 upper-floor girder posts are a separate line (with their
+    # own base and cap, no footing). The first-floor grid is still 134.
+    assert int(_q(rep, '4x4 post ×')) == 134
+    assert int(_q(rep, 'girder post ×')) == 16
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
-    assert int(_q(rep, 'post base')) == 134
+    assert int(sum(ln.qty for ln in _lines(rep, 'post base')
+                   if 'girder' not in ln.description.lower())) == 134
+    assert int(_q(rep, 'girder post base')) == 16
     assert '(134 footings)' in _lines(rep, 'post footing concrete')[0].notes
-    # The 2x10 floor package counts the same distinct grid.
+    # The 2x10 floor package counts the same distinct grid, plus the 16.
     rep2 = _kyle2(foundation_type='posts', floor_system='2x10')
-    assert int(_q(rep2, 'post ×')) == 134
+    assert int(_q(rep2, '4x4 post ×')) == 134
+    assert int(_q(rep2, 'girder post ×')) == 16
 
 
 def test_one_region_grid_is_unchanged():

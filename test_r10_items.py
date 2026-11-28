@@ -106,8 +106,12 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
     # Before: 60 kings, 56 jacks. After a): 36 kings, 34 jacks.
     # After b) (rows by RO) the framed 42" door and 60" window move up a row:
     # 38 kings, 36 jacks (see test_trimmer_rows_and_header_by_rough_opening).
+    # qb-r12: jacks per side = max(R602.7(1) NJ, the r10 row). Kings stay 38;
+    # ten more jacks (46) on the openings whose table NJ is above the r10 row
+    # (the 60" window at 27 ft is 3 jacks a side, and several 2-2x / LVL
+    # headers pick up a second jack a side).
     stud = _lines(F.wren_report(), 'stud ×')[0]
-    assert '+ 38 king + 36 jack' in stud.notes, stud.notes
+    assert '+ 38 king + 46 jack' in stud.notes, stud.notes
     w = F.wren_report().warnings
     assert sum(1 for m in w if m.endswith('not framed.')) == 8
 
@@ -115,15 +119,18 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
 # -- b) item 13 ---------------------------------------------------------------
 
 def test_trimmer_rows_and_header_by_rough_opening():
-    # _header_spec rows (ft of RO): <=4 2x6, <=6 2x8, <=8 2x10, <=10 (2)-ply
-    # 1-3/4x9-1/4 LVL. _opening_trimmers rows (ft of RO): <=3.5 (2,2),
-    # <=5 (4,2), <=8 (4,4), <=12 (4,6). RO = unit + 1".
-    for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" = 3.08 ft
-                           (42, '2x6', (4, 2)),          # 43" = 3.58 ft > 3.5
-                           (48, '2x8', (4, 2)),          # 49" = 4.08 ft > 4
-                           (60, '2x8', (4, 4)),          # 61" = 5.08 ft: >5 trim, <=6 hdr
-                           (72, '2x10', (4, 4)),         # 73" = 6.08 ft > 6
-                           (96, '1-3/4x9-1/4 LVL', (4, 6))):   # 97" = 8.08 ft > 8
+    # _opening_trimmers rows (ft of RO): <=3.5 (2,2), <=5 (4,2), <=8 (4,4),
+    # <=12 (4,6). RO = unit + 1". The house here is 32 x 24 ft, one story:
+    # the header is IRC R602.7(1) (qb-r12), building width 24 ft (the short
+    # side), 30 psf, roof and ceiling: 2-2x6 55", 2-2x8 69", 2-2x10 82",
+    # 2-2x12 97" (code_tables.header_span_r602_7_1). Was the _header_spec
+    # rows, which still size interior bearing walls (test_r12_items).
+    for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" RO <= 55"
+                           (42, '2x6', (4, 2)),          # 43" <= 55"
+                           (48, '2x6', (4, 2)),          # 49" <= 55"
+                           (60, '2x8', (4, 4)),          # 61" > 55", <= 69"
+                           (72, '2x10', (4, 4)),         # 73" > 69", <= 82"
+                           (96, '2x12', (4, 6))):        # 97" > 82", <= 97"
         rep = MaterialEstimator().run(
             [dict(w) for w in RECT] + [dict(ROOM), dict(DOOR),
              dict(type='window', x1=24, y1=288, x2=24 + unit, y2=288)],
@@ -233,9 +240,10 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
         rb = _lines(rep, 'girder post #4 rebar')
         assert [(r.qty, r.notes) for r in rb] == [
             (44, '432 lf total, 2 per girder post footing')], rb
-        assert int(_q(rep, 'simpson aba44 girder post base')) == 48
+        # qb-r11: + 16 upper-floor bases and caps (no extra J-bolts).
+        assert int(_q(rep, 'simpson aba44 girder post base')) == 48 + 16
         assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
-        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48
+        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48 + 16
         # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
         # the J-bolt up.
         assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
@@ -246,7 +254,7 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
     assert int(_q(w, 'girder post base')) == 6 == int(_q(w, 'post cap (girder-to-post)'))
     # A 6x6 post takes the CB66 base, as on a posts foundation.
     six = G._kyle2(foundation_type='footer_block', post_size='6x6')
-    assert int(_q(six, 'simpson cb66 girder post base')) == 48
+    assert int(_q(six, 'simpson cb66 girder post base')) == 48 + 16  # r11: +16 upper
 
 
 # -- f) second-floor girder posts in the girder post line ---------------------
@@ -263,7 +271,8 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             post = _lines(rep, 'post ×')
             assert len(post) == 1 and int(post[0].qty) == 64, (fd, fs, post)
             assert post[0].notes == ('64 posts × 8 ft stock  (under the girders: 48 '
-                                     'first floor on footings + 16 upper floor)')
+                                     'first floor on footings + 16 upper floor, '
+                                     'bear on the girder or blocking below)')
             assert post[0].display == '64-4x4x8 post'
             assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
     # One-story Wren: no upper girder, line unchanged.

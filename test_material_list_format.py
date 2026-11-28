@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '0a0b27eb6e1340a273d943886d4a4e6f2a1d585ae706ec12bb29adb9ed24bb29',  # 280 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_fixture': '5571be3b751095115a64fbf1f31e7b1007b4e6d9611cc6fe71fd6aba501526ed',  # 222 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_entered': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'wren_entered_story': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
-    'kyle2_concrete_wall': '7b2901198a3de63e49478c0e904966e5da13aad2f96eaf3cf2ae077452e63847',  # 105 lines, qb-r10 f: the 16 second-floor girder posts are counted in the crawl girder post line (kyle2 48 + 16); crawl post line says (under the girders)
-    'kyle2_footer_block': '62f0186c9e3b93f28bf8758a1067e5acf4640e7f1c7071620b50367709b39167',  # 102 lines, qb-r10 f: the 16 second-floor girder posts are counted in the crawl girder post line (kyle2 48 + 16); crawl post line says (under the girders)
-    'kyle2_slab': '94b5e5a21fb3041c3cd9bf66794264757f238445a9da34b6ade284568e511051',  # 71 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'wren_acad': 'c74d09a6cafff7596a83c59fbf6cda9db0643ddfa8a72200bf45208540ca04c3',  # 280 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'wren_fixture': 'b2be0832f02ac942c9b93cb0b39fd7559da2ae5e517155799a4a87c1f1728170',  # 222 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'wren_entered': 'ef6f8c20c049b51510386c4ba308ddc3590027cf35e9cb3b5a6e2d6c2e5fc4dc',  # 233 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'wren_entered_story': 'ef6f8c20c049b51510386c4ba308ddc3590027cf35e9cb3b5a6e2d6c2e5fc4dc',  # 233 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'kyle2_concrete_wall': '16957ce5ec712e068f074d874280b06afec428a566d4ae21621a4e1098ea5f35',  # 104 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'kyle2_footer_block': '05fe792e6b8b2ee8de70d219887705aaecbb10cf353bb911991792e80c01648a',  # 101 lines, qb-r12 follow-up: interpolate R602.7(1) per footnote 3; jacks max(NJ, r10); over-36 ft list note; kyle2 crawl caps and bases one line of 64
+    'kyle2_slab': '6e899569be3a4b1faf3bacbd5d7c5ff0ea2fd19171ab0fc69ed44fc8a3bb5228',  # 73 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
+    'deck': '2525c4de04e2f27905c8214784e1b618d5b52d542e603fe179e3d8664ac0c848',  # 55 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': '3429cf67d904bc7407801d853de348ed7d9be3fafda0c308979476d25a905ffa',  # 21 lines, commit A
     'porch': 'e43aa33e898c8aed67d59f502f13f97ec59ec3eb0879ee690cad93c0875d21fb',  # 25 lines, r7 R507.6 cantilever
-    'garage': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
-    'shed': '78f02c382f7906b2d490a4466c8511fb5764e28fefaf509f8378b39c0596a2ab',  # 69 lines, r8 item 17 thresholds, no hinges/stops
+    'garage': '3443da59b345fc6c6d7cb4c3dda0fd8a861d4776ab9dd43b577957874cb3243b',  # 69 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
+    'shed': '3443da59b345fc6c6d7cb4c3dda0fd8a861d4776ab9dd43b577957874cb3243b',  # 69 lines, qb-r12: exterior bearing-wall headers by IRC R602.7(1) building width, snow and floors above, LVL past the table; cased openings take the RO and the same rule (pole barn, pergola, carport, gazebo, porch unchanged)
 }
 
 
