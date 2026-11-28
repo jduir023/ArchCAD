@@ -3393,8 +3393,9 @@ def s23_materials_csv_and_clipboard():
         copied = QApplication.clipboard().text()
     finally:
         store_license.force(None)
-    assert 'Material Estimate' in copied
+    # Copy list uses the owner format when list_style is set.
     assert 'stud' in copied.lower()
+    assert any(h in copied for h in ('Walls', 'Footings', 'Floor', 'Sill'))
     w._canvas._undo_stack.setClean()
     w.close()
 
@@ -4759,8 +4760,8 @@ def s27_purchase_copies_the_list():
         QApplication.clipboard().setText('')
         w._est_copy_clipboard()
         copied = QApplication.clipboard().text()
-        assert 'Material Estimate' in copied
         assert 'stud' in copied.lower()
+        assert any(h in copied for h in ('Walls', 'Footings', 'Floor', 'Sill'))
         assert store_license.is_unlocked() is True
     finally:
         store_license.force(None)

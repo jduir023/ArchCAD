@@ -549,14 +549,7 @@ def render_material_list(report) -> str:
     return '\n'.join(out) + '\n'
 
 
-def anchor_bolts_for_plate(length_ft: float) -> int:
-    """Sill anchor bolts on one plate: one 12 in from each end, then no gap
-    over 6 ft, at least 2. Mirrors Code Prince's formula
-    max(2, ceil((L_ft - 2) / 6) + 1); deduped to code_tables at integration."""
-    length_ft = float(length_ft or 0.0)
-    if length_ft <= 0:
-        return 0
-    return max(2, math.ceil(round((length_ft - 2.0) / 6.0, 6)) + 1)
+from code_tables import anchor_bolts_for_plate  # single copy; see code_tables
 
 
 @dataclass

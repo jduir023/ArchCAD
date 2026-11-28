@@ -312,13 +312,11 @@ def test_anchor_bolts_poured_wall_ok():
     report = _run(items, foundation_type='concrete_wall')
     row = _rows(report, 'Anchor bolts R403.1.6')
     assert len(row) == 1
-    # Strict: 6+8+6+8 = 28 (corners count per plate). The takeoff orders 24
-    # (corners once), short only by the 4 corners: WARN, not ERROR.
+    # Strict: 6+8+6+8 = 28 (corners count per plate). QB's takeoff now
+    # orders the same per-plate count, so the check is OK.
     assert row[0].required.startswith('≥ 28 ')
-    assert row[0].severity == 'WARN'
-    assert 'takeoff 24' in row[0].provided
-    assert 'counts corners once' in row[0].provided
-    assert 'one per plate end' in row[0].provided
+    assert row[0].severity == 'OK'
+    assert 'takeoff 28' in row[0].provided
 
 
 def _bolt_report(ordered, items=None, **kw):

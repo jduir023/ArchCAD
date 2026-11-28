@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QFrame, QGridLayout, QPushButton, QGraphicsItem,
     QScrollArea, QAbstractScrollArea, QColorDialog, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QMenu, QFileDialog, QLineEdit,
-    QSizePolicy, QLayout, QCheckBox, QTabWidget,
+    QSizePolicy, QLayout, QCheckBox, QTabWidget, QPlainTextEdit,
 )
 from PyQt6.QtCore import (
     Qt, QSize, QPointF, QMarginsF, QSizeF, QRect, QRectF, QLineF, QTimer, QEvent,
@@ -39,6 +39,7 @@ from estimator import (
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
+    deck_footing_dia_in,
 )
 from floorplan import (
     build_floorplan as _build_floorplan,
@@ -307,8 +308,15 @@ def _P_shed(w, l):
 
 def _P_deck(w, l):
     # w = projection from ledger (joist span); l = length along the house.
+    import math
     joist = _clip_joist(min_deck_joist(float(w), 16))
-    dia = _clip_ftg_dia(min_footing_dia((w / 2.0) * 8.0))   # trib ≈ half-span × 8' bay
+    # IRC Table R507.3.1 (deck_footing_dia_in), not the older FOOTING_DIA_BY_TRIB.
+    trib = (w / 2.0) * 8.0   # trib ≈ half-span × 8' bay
+    load = max(float(KY_DEFAULTS.get('deck_live_psf') or 40),
+               float(KY_DEFAULTS.get('ground_snow_psf') or 0))
+    soil = float(KY_DEFAULTS.get('soil_bearing_psf') or 1500)
+    raw = deck_footing_dia_in(trib, load, soil)
+    dia = int(math.ceil(raw - 1e-9)) if raw else 16
     return {
         '_type_label': 'Deck',
         '_desc': (f'{w:g}×{l:g} ft · {joist} joists @16" · 6x6 posts · '
@@ -2623,7 +2631,9 @@ class MainWindow(QMainWindow):
         self._est_sec_walls.add_widget(self._est_wall_insul_row)
 
         self._est_sec_concrete = _section('🪨  Concrete & Footings')
-        self._est_ftg_dia   = _combo(['8"','10"','12"','16"'], '12"')
+        self._est_ftg_dia   = _combo(
+            ['8"','10"','12"','14"','16"','18"','20"','22"','24"',
+             '26"','28"','30"','32"','34"','36"','40"'], '12"')
         self._est_ftg_depth = _dsb(42, 12, 96, 6, 0, '"')
         self._est_ftg_dia_row   = _row('⭕  Footing dia:',   self._est_ftg_dia)
         self._est_ftg_depth_row = _row('⬇️  Footing depth:', self._est_ftg_depth)
@@ -3089,20 +3099,51 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         mat_lay.addWidget(self._est_chip_scroll)
         self._est_table.setMinimumHeight(80)
-        mat_lay.addWidget(self._est_table, 1)
+        list_page = QWidget()
+        list_lay = QVBoxLayout(list_page)
+        list_lay.setContentsMargins(0, 0, 0, 0)
+        list_lay.setSpacing(0)
+        self._est_list_view = QPlainTextEdit()
+        self._est_list_view.setReadOnly(True)
+        self._est_list_view.setObjectName('est_list_view')
+        self._est_list_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        list_font = QFont(self._est_list_view.font())
+        list_font.setStyleHint(QFont.StyleHint.Monospace)
+        list_font.setFamily('Consolas')
+        self._est_list_view.setFont(list_font)
+        list_lay.addWidget(self._est_list_view, 1)
+        detailed_page = QWidget()
+        det_lay = QVBoxLayout(detailed_page)
+        det_lay.setContentsMargins(0, 0, 0, 0)
+        det_lay.setSpacing(8)
+        det_lay.addWidget(self._est_chip_scroll)
+        det_lay.addWidget(self._est_table, 1)
+        self._est_mat_tabs = QTabWidget()
+        self._est_mat_tabs.setObjectName('est_mat_tabs')
+        self._est_mat_tabs.addTab(list_page, 'List')
+        self._est_mat_tabs.addTab(detailed_page, 'Detailed')
+        mat_lay.addWidget(self._est_mat_tabs, 1)
         export_row = QHBoxLayout()
         copy_btn = QPushButton('Copy list')
-        exp_btn = QPushButton('Export CSV')
-        for b in (copy_btn, exp_btn):
+        exp_btn = QPushButton('Export list')
+        print_btn = QPushButton('Print list')
+        det_exp_btn = QPushButton('Export detailed CSV')
+        for b in (copy_btn, exp_btn, print_btn, det_exp_btn):
             b.setObjectName('est_secondary')
         copy_btn.clicked.connect(self._est_copy_clipboard)
-        exp_btn.clicked.connect(self._est_export_csv)
+        exp_btn.clicked.connect(self._est_export_list)
+        print_btn.clicked.connect(self._est_print_list)
+        det_exp_btn.clicked.connect(self._est_export_csv)
         export_row.addStretch(1)
         export_row.addWidget(copy_btn)
         export_row.addWidget(exp_btn)
+        export_row.addWidget(print_btn)
+        export_row.addWidget(det_exp_btn)
         mat_lay.addLayout(export_row)
         self._est_copy_btn = copy_btn
-        self._est_export_csv_btn = exp_btn
+        self._est_export_list_btn = exp_btn
+        self._est_print_list_btn = print_btn
+        self._est_export_csv_btn = det_exp_btn
 
         code_page = QWidget()
         code_lay = QVBoxLayout(code_page)
@@ -3396,7 +3437,6 @@ class MainWindow(QMainWindow):
             '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
         }
         stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        ftg_dia_map = {'8"': 8, '10"': 10, '12"': 12, '16"': 16}
         pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
                        '6/12': 6, '8/12': 8, '12/12': 12}
         plates_map  = {'Single (1)': 1, 'Double (2)': 2}
@@ -3458,7 +3498,7 @@ class MainWindow(QMainWindow):
             roof_framing        = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
             truss_type          = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
             truss_spacing_in    = _truss_spacing_in(self._est_truss_sp.currentText()),
-            footing_dia_in      = ftg_dia_map.get(self._est_ftg_dia.currentText(), 12),
+            footing_dia_in      = self._est_footing_dia_in(),
             footing_depth_in    = int(self._est_ftg_depth.value()),
             include_substructure = self._est_chk_substructure.isChecked(),
             include_decking     = self._est_chk_decking.isChecked(),
@@ -3634,6 +3674,103 @@ class MainWindow(QMainWindow):
                      or query in (ln.notes or '').lower()
                      or query in ln.category.lower()]
         self._est_populate_table(lines)
+        self._est_refresh_list_view()
+
+    def _est_footing_dia_in(self) -> int:
+        """Current footing-diameter combo value, including IRC sizes past 16"."""
+        text = self._est_ftg_dia.currentText().replace('"', '').strip()
+        try:
+            return int(round(float(text)))
+        except ValueError:
+            return 12
+
+    def _est_set_footing_dia(self, v):
+        """Select or insert a footing diameter so IRC sizes past 16" stick."""
+        try:
+            dia = int(__import__('math').ceil(float(v) - 1e-9))
+        except (TypeError, ValueError):
+            dia = 12
+        text = f'{dia}"'
+        if self._est_ftg_dia.findText(text) < 0:
+            # Keep the list numeric.
+            inserted = False
+            for i in range(self._est_ftg_dia.count()):
+                try:
+                    cur = int(self._est_ftg_dia.itemText(i).replace('"', '').strip())
+                except ValueError:
+                    continue
+                if dia < cur:
+                    self._est_ftg_dia.insertItem(i, text)
+                    inserted = True
+                    break
+            if not inserted:
+                self._est_ftg_dia.addItem(text)
+        self._est_ftg_dia.setCurrentText(text)
+
+    def _est_owner_list_text(self, apply_filter: bool = True) -> str:
+        """Owner-format material list when report.list_style is set."""
+        from estimator import render_material_list
+        report = self._estimator_report
+        if report is None:
+            return ''
+        query = ''
+        find = getattr(self, '_est_find', None)
+        if apply_filter and find is not None:
+            query = find.text().strip().lower()
+        if getattr(report, 'list_style', ''):
+            if not query:
+                text = render_material_list(report)
+            else:
+                text = self._est_filtered_owner_list(report, query)
+        else:
+            text = report.to_plain_text()
+        blurb = getattr(self, '_est_job_text', '')
+        if blurb and text.startswith('DennCad — Material Estimate\n'):
+            text = text.replace(
+                'DennCad — Material Estimate\n',
+                f'DennCad — Material Estimate\n{blurb}\n',
+                1)
+        elif blurb and getattr(report, 'list_style', ''):
+            text = (blurb.rstrip() + '\n\n' + text) if text else blurb.rstrip() + '\n'
+        return text
+
+    def _est_filtered_owner_list(self, report, query: str) -> str:
+        from estimator import METAL_SUBSECTIONS
+        out = []
+        for sec, note, lines in report.list_sections():
+            kept = [ln for ln in lines
+                    if query in (ln.display or '').lower()
+                    or query in sec.lower()
+                    or query in (note or '').lower()]
+            if not kept:
+                continue
+            if out:
+                out.append('')
+            out.append(f'{sec} ({note})' if note else sec)
+            if sec == 'Metal':
+                subs = [s for s in METAL_SUBSECTIONS if any(l.subsection == s for l in kept)]
+                subs += [s for s in dict.fromkeys(l.subsection for l in kept) if s not in subs]
+                for s in subs:
+                    out.append('')
+                    if s:
+                        out.append(s)
+                    out.extend(l.display for l in kept if l.subsection == s)
+            else:
+                out.extend(l.display for l in kept)
+        return '\n'.join(out) + ('\n' if out else '')
+
+    def _est_refresh_list_view(self):
+        view = getattr(self, '_est_list_view', None)
+        if view is None:
+            return
+        report = self._estimator_report
+        has_style = bool(report is not None and getattr(report, 'list_style', ''))
+        tabs = getattr(self, '_est_mat_tabs', None)
+        if tabs is not None:
+            tabs.setTabEnabled(0, has_style or report is None)
+            if report is not None and not has_style:
+                tabs.setCurrentIndex(1)
+        view.setPlainText(self._est_owner_list_text() if has_style else '')
 
     def _est_populate_table(self, lines):
         from PyQt6.QtGui import QFont, QColor
@@ -3685,6 +3822,35 @@ class MainWindow(QMainWindow):
                 notes = (notes + '  ' + '  '.join(bits)).strip()
             tbl.setItem(row, 3, QTableWidgetItem(notes))
 
+    def _est_write_owner_list(self, path: str) -> None:
+        text = self._est_owner_list_text(apply_filter=False)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text if text.endswith('\n') else text + '\n')
+
+    def _est_write_detailed_csv(self, path: str) -> None:
+        with open(path, 'w', newline='', encoding='utf-8') as f:
+            blurb = getattr(self, '_est_job_text', '')
+            if blurb:
+                f.write(blurb + '\n\n')
+            f.write(self._estimator_report.to_csv())
+
+    def _est_export_list(self):
+        if not self._store_ok():
+            return
+        if not self._estimator_report:
+            QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
+            return
+        path = choose_file_path(
+            self, 'Export Material List',
+            'Text Files (*.txt);;All Files (*)',
+            save=True)
+        if not path:
+            return
+        if not path.lower().endswith(('.txt', '.csv')):
+            path += '.txt'
+        self._est_write_owner_list(path)
+        QMessageBox.information(self, 'Estimator', f'Saved: {path}')
+
     def _est_export_csv(self):
         if not self._store_ok():
             return
@@ -3692,17 +3858,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
         path = choose_file_path(
-            self, 'Export Material List', 'CSV Files (*.csv);;All Files (*)',
+            self, 'Export Detailed Material List', 'CSV Files (*.csv);;All Files (*)',
             save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
             path += '.csv'
-        with open(path, 'w', newline='', encoding='utf-8') as f:
-            blurb = getattr(self, '_est_job_text', '')
-            if blurb:
-                f.write(blurb + '\n\n')
-            f.write(self._estimator_report.to_csv())
+        self._est_write_detailed_csv(path)
         QMessageBox.information(self, 'Estimator', f'Saved: {path}')
 
     def _est_copy_clipboard(self):
@@ -3712,14 +3874,27 @@ class MainWindow(QMainWindow):
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        text = self._estimator_report.to_plain_text()
-        blurb = getattr(self, '_est_job_text', '')
-        if blurb:
-            text = text.replace(
-                'DennCad — Material Estimate\n',
-                f'DennCad — Material Estimate\n{blurb}\n',
-                1)
-        QApplication.clipboard().setText(text)
+        QApplication.clipboard().setText(self._est_owner_list_text(apply_filter=False))
+
+    def _est_print_list(self):
+        if not self._store_ok():
+            return
+        if not self._estimator_report:
+            QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
+            return
+        from PyQt6.QtGui import QTextDocument
+        from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        dlg = QPrintDialog(printer, self)
+        if not dlg.exec():
+            return
+        doc = QTextDocument()
+        font = QFont('Consolas')
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setPointSize(9)
+        doc.setDefaultFont(font)
+        doc.setPlainText(self._est_owner_list_text(apply_filter=False))
+        doc.print(printer)
 
     # ── Building type toggle ──────────────────────────────────────────────────
 
@@ -4043,7 +4218,7 @@ class MainWindow(QMainWindow):
             'roof_pitch':        lambda v: self._est_pitch.setCurrentText(f'{int(v)}/12'),
             'rafter_spacing':    lambda v: self._est_rafter_sp.setCurrentText(f'{int(v)}" o.c.'),
             'rafter_overhang_ft':lambda v: self._est_rafter_overhang.setValue(int(round(float(v) * 12))),
-            'footing_dia_in':    lambda v: self._est_ftg_dia.setCurrentText(f'{int(v)}"'),
+            'footing_dia_in':    lambda v: self._est_set_footing_dia(v),
             'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
             'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
             'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
@@ -5621,7 +5796,6 @@ class MainWindow(QMainWindow):
             '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
         }
         stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        ftg_dia_map = {'8"': 8, '10"': 10, '12"': 12, '16"': 16}
         pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
                        '6/12': 6, '8/12': 8, '12/12': 12}
         plates_map  = {'Single (1)': 1, 'Double (2)': 2}
@@ -5673,7 +5847,7 @@ class MainWindow(QMainWindow):
             roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
             truss_type         = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
             truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
-            footing_dia_in     = ftg_dia_map.get(self._est_ftg_dia.currentText(), 12),
+            footing_dia_in     = self._est_footing_dia_in(),
             footing_depth_in   = int(self._est_ftg_depth.value()),
             building_sections  = self._est_get_sections(),
             door_specs         = d_specs,
@@ -7422,6 +7596,8 @@ class MainWindow(QMainWindow):
         self._code_report = None
         if hasattr(self, '_est_table'):
             self._est_table.setRowCount(0)
+        if hasattr(self, '_est_list_view'):
+            self._est_list_view.setPlainText('')
         if hasattr(self, '_code_table'):
             self._code_table.setRowCount(0)
         self._est_job_text = ''
