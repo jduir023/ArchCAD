@@ -54,8 +54,13 @@ _log = logging.getLogger(__name__)
 #   Anchor bolts (category 'Concrete & Footings'): 'anchor' AND '1/2"';
 #       excluded: 'post base', 'wet concrete' (the deck post J-bolt line).
 #   Roof ties (category 'Roof Framing'): 'hurricane', 'truss clip', 'rafter tie'.
-#   Truss count (category 'Roof Framing', unit 'each'): 'roof truss',
-#       'gable-end truss'.
+#   Truss count, bought (category 'Roof Framing', unit 'each'): 'roof truss',
+#       'gable-end truss' (includes 'hip girder roof truss').
+#   Truss count, site-built (truss_source starts with 'site'; qb-r5 omits the
+#       unit lines): parse '× N trusses' in notes on 'truss top-chord lumber'
+#       / 'truss bottom-chord lumber' (not web lumber, which is commons only).
+#       If those notes are not usable: floor(eave_ft * 12 / truss_spacing_in) + 1
+#       per roof mass, the same formula as MaterialEstimator._calc_trusses.
 #   Stair handrail (FIXTURE_MATERIALS[fixture_type] descriptions): 'handrail'.
 _TAKEOFF_CAT_CONC = 'Concrete & Footings'
 _TAKEOFF_CAT_ROOF = 'Roof Framing'
@@ -844,6 +849,88 @@ def check_fireblocking(report, items: list[dict], settings) -> None:
 
 # ── R802.11 Roof uplift ──────────────────────────────────────────────────────
 
+# Site-built chord notes look like: 28'0" × 21 trusses
+# or 2 × 16'4" × 21 trusses (top chord). Accept ASCII x too.
+_SITE_BUILT_TRUSS_COUNT_RE = re.compile(r'[×x]\s*(\d+)\s*trusses\b', re.I)
+
+
+def _truss_source_is_site_built(settings) -> bool:
+    return str(getattr(settings, 'truss_source', 'bought') or 'bought').lower().startswith('site')
+
+
+def _bought_truss_count(roof: list) -> int:
+    """Bought / manufactured units: 'roof truss' and 'gable-end truss' each."""
+    n = 0
+    for ln in roof:
+        desc = str(ln.description).lower()
+        if str(ln.unit) == 'each' and ('roof truss' in desc or 'gable-end truss' in desc):
+            n += int(math.ceil(_f(ln.qty)))
+    return n
+
+
+def _site_built_truss_count_from_lines(roof: list) -> int:
+    """Sum '× N trusses' in top/bottom-chord lumber notes, not web lumber.
+
+    Top- and bottom-chord notes use the full truss count. Web-lumber notes
+    use the common-truss count (total minus gable ends) and must be skipped.
+    Merged house+garage lines keep both counts, joined with '; '.
+    """
+    bottoms: list[int] = []
+    tops: list[int] = []
+    for ln in roof:
+        desc = str(ln.description).lower()
+        if 'web lumber' in desc:
+            continue
+        blob = f'{ln.description} {getattr(ln, "notes", "") or ""}'
+        found = [int(m) for m in _SITE_BUILT_TRUSS_COUNT_RE.findall(blob)]
+        if not found:
+            continue
+        if 'bottom-chord' in desc or 'bottom chord' in desc:
+            bottoms.extend(found)
+        elif 'top-chord' in desc or 'top chord' in desc:
+            tops.extend(found)
+    if bottoms:
+        return sum(bottoms)
+    if tops:
+        return sum(tops)
+    return 0
+
+
+def _site_built_truss_count_from_geometry(items: list[dict], settings) -> int:
+    """floor(eave_ft * 12 / spacing) + 1 per roof mass (_calc_trusses)."""
+    sp = _f(getattr(settings, 'truss_spacing_in', 24.0), 24.0)
+    if sp <= 0:
+        sp = 24.0
+    rooms = [d for d in items if d.get('type') == 'room']
+    if not rooms:
+        return 0
+    eaves: list[float] = []
+    try:
+        from estimator import MaterialEstimator, EstimatorSettings
+        est = MaterialEstimator()
+        if settings is None:
+            settings = EstimatorSettings()
+        classify = (str(getattr(settings, 'building_type', 'building') or 'building')
+                    == 'building')
+        n_stories = MaterialEstimator._stories_count(settings)
+        walls_all = [d for d in items if d.get('type') == 'wall']
+        foot = est._building_model(rooms, walls_all, classify, n_stories)['foot_rooms']
+        use = foot or rooms
+        masses = est._roof_masses(use, True)
+        if masses:
+            eaves = [float(m['h']) / 12.0 for m in masses]
+        else:
+            _span, eave = MaterialEstimator._plan_span(use)
+            eaves = [eave]
+    except Exception:
+        enclosed = [r for r in rooms
+                    if not _DECK_LABEL_RE.search(str(r.get('label', '') or ''))]
+        use = enclosed or rooms
+        ys = [r['y'] for r in use] + [r['y'] + r['h'] for r in use]
+        eaves = [(max(ys) - min(ys)) / 12.0]
+    return sum(int(math.floor(eave * 12.0 / sp)) + 1 for eave in eaves if eave > 0)
+
+
 def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
     if not getattr(settings, 'include_roof', False):
         return
@@ -871,9 +958,17 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
     ties = sum(int(math.ceil(_f(ln.qty))) for ln in roof
                if _has(ln, 'hurricane', 'truss clip', 'rafter tie'))
     if truss:
-        members = sum(int(math.ceil(_f(ln.qty))) for ln in roof
-                      if _has(ln, 'roof truss', 'gable-end truss')
-                      and str(ln.unit) == 'each')
+        source = ''
+        if _truss_source_is_site_built(settings):
+            members = _site_built_truss_count_from_lines(roof)
+            if members > 0:
+                source = 'site-built chord notes'
+            else:
+                members = _site_built_truss_count_from_geometry(items, settings)
+                if members > 0:
+                    source = 'roof length / spacing + 1'
+        else:
+            members = _bought_truss_count(roof)
         if members <= 0:
             report.add('Roof uplift R802.11.1', 'roof',
                        f'Trussed roof but no truss lines in the takeoff; {note}',
@@ -882,10 +977,13 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
             return
         need = members * 2
         # Count is verified, capacity is not, so the best this row can be is WARN.
+        provided = f'takeoff {ties} ties for {members} trusses'
+        if source:
+            provided = f'{provided} ({source})'
         report.add('Roof uplift R802.11.1', 'roof',
                    f'Truss-to-plate connector at each bearing; {note}',
                    f'≥ {need} connectors (2 per truss)',
-                   f'takeoff {ties} ties for {members} trusses',
+                   provided,
                    'ERROR' if ties < need else 'WARN')
     else:
         if ties > 0:
@@ -900,6 +998,7 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff) -> None
                        f'uplift is ≤ {UPLIFT_TOENAIL_MAX_LB:g} lb; {note}',
                        'connectors where uplift > 200 lb',
                        'none in takeoff', 'WARN')
+
 
 
 # ── R507.3.1 tributary area from drawn posts (Wren int-r1 L) ─────────────────
