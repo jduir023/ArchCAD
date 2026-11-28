@@ -3815,6 +3815,109 @@ class MaterialEstimator:
             return max(plies, 1), member.strip()
         return 1, text
 
+    @staticmethod
+    def _ft_in_hyphen(ft: float) -> str:
+        """6.333... → 6'-4\"."""
+        inches = int(round(float(ft) * 12))
+        f, i = divmod(inches, 12)
+        return "%d'-%d\"" % (f, i)
+
+    @staticmethod
+    def _max_beam_overhang_ft(adjacent_span_ft: float) -> float:
+        """Beam cantilever, if used, is at most 1/4 of the adjacent span."""
+        return max(0.0, float(adjacent_span_ft) / 4.0)
+
+    @staticmethod
+    def _deck_beam_joist_column(joist_span_ft):
+        """Next tabulated joist-span column at or above the actual span.
+
+        Reads DECK_BEAM_R507_5_JOIST_FT (do not hard-code the columns).
+        max_deck_beam_span_ft interpolates between columns; passing a
+        column value returns the tabulated cell. None if past the table.
+        """
+        from code_tables import DECK_BEAM_R507_5_JOIST_FT
+        try:
+            span = float(joist_span_ft)
+        except (TypeError, ValueError):
+            return None
+        for col in DECK_BEAM_R507_5_JOIST_FT:
+            if col + 1e-9 >= span:
+                return col
+        return None
+
+    @staticmethod
+    def _posts_per_beam(beam_len_ft, post_sp_ft) -> int:
+        """At least 3 posts per beam, spaced no farther than the table."""
+        if not post_sp_ft or float(post_sp_ft) <= 0:
+            return 3
+        return max(3, math.ceil(float(beam_len_ft) / float(post_sp_ft)) + 1)
+
+    def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
+                              snow_psf=0.0):
+        """Size a dropped deck beam from IRC 2021 Table R507.5(1).
+
+        Returns (spec, post_sp_ft, column, note, is_pe). Looks the joist
+        span up at the next table column, not interpolated. Snow over
+        40 psf, or a span past the table, is a supplier/PE note.
+        Picks the fewest posts (minimum 3), then the smallest member.
+        Beam overhangs, if used, stay ≤ 1/4 of the adjacent post span.
+        """
+        from code_tables import (max_deck_beam_span_ft,
+                                 DECK_BEAM_R507_5_SPANS_IN)
+        snow = float(snow_psf or 0)
+        pe = 'Beam size and post spacing per supplier/PE.'
+        if snow > 40 + 1e-9:
+            return ('', None, None,
+                    f'Ground snow load {snow:.0f} psf is over 40 psf; '
+                    f'beam size and post spacing per supplier/PE.', True)
+        col = self._deck_beam_joist_column(joist_span_ft)
+        if col is None:
+            try:
+                shown = f'{float(joist_span_ft):.1f}'
+            except (TypeError, ValueError):
+                shown = str(joist_span_ft)
+            return ('', None, None,
+                    f'Joist span {shown} ft is past IRC 2021 Table '
+                    f'R507.5(1) (18 ft); beam size and post spacing '
+                    f'per supplier/PE.', True)
+        keys = set()
+        for tab in DECK_BEAM_R507_5_SPANS_IN.values():
+            keys.update(tab)
+
+        def _depth(sz):
+            try:
+                return int(str(sz).split('x', 1)[1])
+            except (IndexError, ValueError):
+                return 0
+
+        best = None
+        for plies, size in sorted(keys, key=lambda k: (k[0], _depth(k[1]))):
+            post_sp = max_deck_beam_span_ft(size, plies, col, species)
+            if post_sp is None or post_sp <= 0:
+                continue
+            n = self._posts_per_beam(beam_len_ft, post_sp)
+            # End posts: no overhang. Spans are beam_len / (n-1).
+            # If an overhang were used it would be capped at 1/4 of
+            # that adjacent span (_max_beam_overhang_ft).
+            if float(beam_len_ft) / max(n - 1, 1) > post_sp + 1e-9:
+                continue
+            cand = (n, plies, _depth(size), f'{plies}-{size}', post_sp)
+            if best is None or cand < best:
+                best = cand
+        if best is None:
+            return ('', None, col, pe, True)
+        n, plies, _d, spec, post_sp = best
+        sp_txt = self._lumber_species_label(species)
+        note = (f"Max post spacing {self._ft_in_hyphen(post_sp)} per "
+                f"IRC 2021 Table R507.5(1), {sp_txt} No.2, 40 psf, "
+                f"joist span {int(col)} ft")
+        return (spec, post_sp, col, note, False)
+
+    @staticmethod
+    def _lumber_species_label(species) -> str:
+        from code_tables import normalize_species
+        return normalize_species(species) or 'conservative'
+
     def _add_cantilever(self, report: MaterialReport, sched: LumberSchedule,
                         span_in: float, bay_in: float, spacing: float,
                         joist_size: str, settings: EstimatorSettings,
@@ -3841,7 +3944,6 @@ class MaterialEstimator:
             return 0
         is_deck = settings.building_type in ('deck', 'porch')
         house_floor = not is_deck
-        from code_tables import min_deck_beam
         span_ft = span_in / 12.0
         cant_in, table_max, back_ft = self._deck_cantilever(
             span_in, n_beams, joist_size, settings)
@@ -3852,6 +3954,8 @@ class MaterialEstimator:
             design_span = max(1.0, (span_in - cant_in) / 12.0) if n_beams == 1 else 8.0
         girder_extra = ''
         extra_posts = 0
+        beam_note = ''
+        is_pe = False
         self._girder_added_posts = 0
         if house_floor:
             # Size from the bays as the note prints them, so the Code Check
@@ -3865,15 +3969,12 @@ class MaterialEstimator:
                     len(self._grid_positions(bay_in, post_sp * 12.0))
                     - len(self._grid_positions(bay_in, drawn_sp * 12.0)))
         else:
-            spec, post_sp = '3-2x12+', 4.0
-            for try_sp in (8, 7, 6, 5, 4):
-                trial = min_deck_beam(design_span, try_sp)
-                if not str(trial).endswith('+'):
-                    spec, post_sp = trial, float(try_sp)
-                    break
-            else:
-                spec = min_deck_beam(design_span, 4)
-                post_sp = 4.0
+            snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
+            species = self._lumber_species(settings)
+            spec, post_sp, col, beam_note, is_pe = self._deck_beam_from_table(
+                design_span, bay_in / 12.0, species, snow)
+            if is_pe:
+                spec = spec or 'built-up'
         plies, member = self._split_beam(spec)
         counts: dict[int, int] = {}
         for _ in range(plies * n_beams):
@@ -3887,7 +3988,12 @@ class MaterialEstimator:
             place = 'deck'
         else:
             place = 'crawl space'
-        n_posts = len(self._grid_positions(bay_in, post_sp * 12.0))
+        if house_floor:
+            n_posts = len(self._grid_positions(bay_in, post_sp * 12.0))
+        elif post_sp:
+            n_posts = self._posts_per_beam(bay_in / 12.0, post_sp)
+        else:
+            n_posts = 3
         beam_word = 'beam' if n_beams == 1 else 'beams'
         cap_txt = (f'capped at {table_max:.0f}" for {joist_size} at a '
                    f'{back_ft:.1f} ft back span' if table_max is not None else
@@ -3897,8 +4003,10 @@ class MaterialEstimator:
             f'cantilever {cant_in:.0f}" past {n_beams} dropped {beam_word} '
             f'(IRC R507.6, 1/4 of the backspan, {cap_txt}). '
             f'Beam is {spec} sized for a {design_span:.1f} ft '
-            f'joist span, posts about every {post_sp:.0f} ft '
-            f'({n_posts} posts under each beam). Bear the beam on the post row '
+            f'joist span. '
+            + ((beam_note + ' ') if beam_note else (
+                f'posts about every {post_sp:.0f} ft ' if post_sp else ''))
+            + f'({n_posts} posts under each beam). Bear the beam on the post row '
             f'already in this list.'
         )
         girder_note = (
@@ -4549,8 +4657,8 @@ class MaterialEstimator:
         joists run away from it to a dropped beam on posts (R507.5, R507.4)
         over round footings (R507.3.1). Over 30" above grade the open sides
         get a 36" guard (R312.1)."""
-        from code_tables import (min_deck_joist, min_deck_beam,
-                                 DECK_JOIST_SPANS, deck_footing_dia_in)
+        from code_tables import (min_deck_joist, DECK_JOIST_SPANS,
+                                 deck_footing_dia_in)
         cat = self.CAT_DECKS
 
         def _run(ft):
@@ -4616,19 +4724,22 @@ class MaterialEstimator:
             for stock, cnt in sorted(_run(L_ft).items()):
                 report.add(cat, f'{pre}PT {joist} rim joist × {stock}\'', cnt, 'pcs',
                            'Outer rim')
-            # Beam on posts: the widest post spacing the beam table allows.
-            spec, post_sp = '3-2x12', 4.0
-            for try_sp in (8, 7, 6, 5, 4):
-                trial = min_deck_beam(span_ft / beams, try_sp)
-                if not str(trial).endswith('+'):
-                    spec, post_sp = trial, float(try_sp)
-                    break
-            plies, member = self._split_beam(spec)
-            for stock, cnt in sorted(_run(L_ft).items()):
-                report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
-                           cnt * plies * beams, 'pcs',
-                           f'{spec} dropped beam, posts ≤ {post_sp:.0f} ft (IRC R507.5)')
-            per_beam = max(2, math.ceil(L_ft / post_sp) + 1)
+            # Beam on posts: Table R507.5(1) at the next joist-span column.
+            snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
+            species = self._lumber_species(settings)
+            spec, post_sp, col, beam_note, is_pe = self._deck_beam_from_table(
+                span_ft, L_ft, species, snow)
+            if is_pe:
+                for stock, cnt in sorted(_run(L_ft).items()):
+                    report.add(cat, f'{pre}PT dropped beam × {stock}\'',
+                               cnt * beams, 'pcs', beam_note)
+                per_beam = 3
+            else:
+                plies, member = self._split_beam(spec)
+                for stock, cnt in sorted(_run(L_ft).items()):
+                    report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
+                               cnt * plies * beams, 'pcs', beam_note)
+                per_beam = self._posts_per_beam(L_ft, post_sp)
             n_posts = per_beam * beams
             pstock = sched.round_up(height_ft + 0.5)
             if drawn_posts:
@@ -8865,7 +8976,7 @@ class MaterialEstimator:
 
 from code_tables import (
     KY_DEFAULTS,
-    min_deck_joist, min_floor_joist, min_deck_beam,
+    min_deck_joist, min_floor_joist, max_deck_beam_span_ft,
     min_rafter, min_footing_dia, max_cantilever,
     blocking_rows_required, joist_deeper_than_2x12,
     header_size as _header_size_code,
@@ -9311,7 +9422,13 @@ class CodeChecker:
                 # table clears the check, so auto-draw does not stack lines.
                 half_span_ft  = span_ft / 2.0
                 beam_span_ft  = bay_in / 12.0
-                required_beam = min_deck_beam(half_span_ft, beam_span_ft)
+                snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
+                spec, post_sp, _col, _note, is_pe = MaterialEstimator()._deck_beam_from_table(
+                    half_span_ft, beam_span_ft, species, snow)
+                if is_pe or not spec or post_sp is None or post_sp + 1e-9 < beam_span_ft:
+                    required_beam = 'size per supplier/PE'
+                else:
+                    required_beam = spec
                 provided_beam = str(jf.get('beam_size') or '').strip()
                 if provided_beam and _beam_meets(provided_beam, required_beam):
                     report.add('Beam', loc,
