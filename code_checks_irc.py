@@ -441,10 +441,12 @@ def check_guards(report, items: list[dict], settings) -> None:
     for surf in decks:
         loc = surf['label']
         height, basis = _surface_height_in(surf, settings)
+        ht = _fmt_in(height)
+        deck = f'(deck {ht} above grade)'
         if height <= GUARD_REQUIRED_ABOVE_IN:
             report.add('Guard R312.1.1', loc,
-                       f'Walking surface {_fmt_in(height)} above grade ({basis})',
-                       f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}"',
+                       f'Walking surface {ht} above grade ({basis})',
+                       f'guard where > {GUARD_REQUIRED_ABOVE_IN:g}" {deck}',
                        'not required', 'OK')
             continue
 
@@ -452,28 +454,29 @@ def check_guards(report, items: list[dict], settings) -> None:
             oc = 5.5 if mode in ('rails_55', 'rails_5.5') else 4.0
             gap = oc - BALUSTER_WIDTH_IN
             report.add('Guard height R312.1.2', loc,
-                       f'Walking surface {_fmt_in(height)} above grade ({basis}); '
+                       f'Walking surface {ht} above grade ({basis}); '
                        'guard top from the rail takeoff',
-                       f'≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}',
+                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}',
                        f'{_fmt_in(RAIL_TOP_IN)} rail top (takeoff)',
                        'ERROR' if RAIL_TOP_IN < GUARD_MIN_HEIGHT_IN else 'OK')
             report.add('Guard openings R312.1.3', loc,
                        f'2x2 balusters @ {oc:g}" o.c. leave a {gap:g}" gap; '
                        'a 4" sphere shall not pass',
-                       f'< {_fmt_in(GUARD_MAX_OPENING_IN)} opening',
+                       f'< {_fmt_in(GUARD_MAX_OPENING_IN)} opening {deck}',
                        f'{gap:g}" opening',
                        'ERROR' if gap >= GUARD_MAX_OPENING_IN else 'OK')
             continue
 
         near = [g for g in guard_syms
                 if _rects_touch(surf['rect'], _rect(g), _NEAR_TOL_IN)]
-        ht = _fmt_in(height)
+        req = (f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)} {deck}, '
+               'openings < 4"')
         if near:
             # A guard is present; its height and openings are not in the plan.
             report.add('Guard R312.1.1', loc,
                        f'Walking surface {ht} above grade ({basis}) needs a '
                        'guard on open sides (R312.1.2 height)',
-                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
+                       req,
                        'guardrail symbol drawn; height and openings not modeled',
                        'WARN')
         else:
@@ -481,8 +484,8 @@ def check_guards(report, items: list[dict], settings) -> None:
             report.add('Guard R312.1.1', loc,
                        f'Walking surface {ht} above grade ({basis}) needs a '
                        'guard on open sides (R312.1.2 height)',
-                       f'guard ≥ {_fmt_in(GUARD_MIN_HEIGHT_IN)}, openings < 4"',
-                       'none drawn; wall mode, no rail takeoff',
+                       req,
+                       'none drawn',
                        'ERROR')
 
 

@@ -167,26 +167,35 @@ def test_high_deck_without_guard_is_error():
     items = _deck() + [{'type': 'post', 'id': 'p1', 'x': 0, 'y': 0}]
     report = _run(items, post_height_ft=3.0, surface_mode='walls')
     row = _rows(report, 'Guard R312.1.1')[0]
-    assert row.severity == 'ERROR' and 'none drawn' in row.provided
-    assert '36' in row.required
-    assert '55.5' in row.check
+    assert row.severity == 'ERROR' and row.provided == 'none drawn'
+    assert '36' in row.required and '55.5' in row.required
+    assert 'above grade' in row.required
 
 
 def test_high_deck_with_4in_balusters_is_ok():
-    report = _run(_deck(), post_height_ft=3.0, surface_mode='rails_4')
-    assert _rows(report, 'Guard height R312.1.2')[0].severity == 'OK'
-    assert _rows(report, 'Guard openings R312.1.3')[0].severity == 'OK'
+    items = _deck() + [{'type': 'post', 'id': 'p1', 'x': 0, 'y': 0}]
+    report = _run(items, post_height_ft=3.0, surface_mode='rails_4')
+    ht = _rows(report, 'Guard height R312.1.2')[0]
+    op = _rows(report, 'Guard openings R312.1.3')[0]
+    assert ht.severity == 'OK' and op.severity == 'OK'
+    assert '55.5' in ht.required and '36' in ht.required
+    assert 'above grade' in ht.required
+    assert '55.5' in op.required and 'above grade' in op.required
 
 
 def test_55in_balusters_fail_4in_sphere():
-    report = _run(_deck(), post_height_ft=3.0, surface_mode='rails_55')
-    assert _rows(report, 'Guard openings R312.1.3')[0].severity == 'ERROR'
+    items = _deck() + [{'type': 'post', 'id': 'p1', 'x': 0, 'y': 0}]
+    report = _run(items, post_height_ft=3.0, surface_mode='rails_55')
+    op = _rows(report, 'Guard openings R312.1.3')[0]
+    assert op.severity == 'ERROR'
+    assert '55.5' in op.required and 'above grade' in op.required
 
 
 def test_low_deck_needs_no_guard():
     report = _run(_deck(), post_height_ft=0.5, joist_size='2x6', beam_size='2x6')
     row = _rows(report, 'Guard R312.1.1')[0]
     assert row.severity == 'OK' and row.required.startswith('guard where')
+    assert 'above grade' in row.required
 
 
 def test_floor_joist_fill_is_not_a_deck():
@@ -643,8 +652,9 @@ def test_labelled_deck_room_with_posts_needs_guard_error():
     assert len(rows) == 1
     row = rows[0]
     assert row.location == 'Rear Deck' and row.severity == 'ERROR'
-    assert '36' in row.required and 'none drawn' in row.provided
-    assert '55.5' in row.check
+    assert row.provided == 'none drawn'
+    assert '36' in row.required and '55.5' in row.required
+    assert 'above grade' in row.required
 
 
 def test_deck_room_and_its_joist_fill_are_one_deck():
@@ -669,6 +679,8 @@ def test_guard_symbol_still_warns_height_unverified():
     report = _run(items, post_height_ft=3.0)
     row = _rows(report, 'Guard R312.1.1')[0]
     assert row.severity == 'WARN' and 'symbol drawn' in row.provided
+    assert '36' in row.required and '55.5' in row.required
+    assert 'above grade' in row.required
 
 
 # ── Wren int-r1 P: rafter runs from real roofs, not the plan outline ────────
@@ -904,3 +916,38 @@ def test_rafter_oversize_takeoff_is_ok_with_note(monkeypatch):
     assert size[0].provided.startswith('2x12')
     assert 'larger than required' in size[0].provided
     assert 'takeoff' in size[0].provided
+
+
+def test_rafter_spans_match_irc_2021_table_r802_4_1_1():
+    """2021 IRC Table R802.4.1(1), Southern Pine #2, 20 psf roof live / 10 psf
+    dead, ceiling not attached, L/Δ=180. Values are ft-in converted to
+    decimal feet, rounded down to 0.01 ft. There is no 20 psf ground-snow
+    rafter table; snow tables start at 30 psf (R802.4.1(3))."""
+    import inspect
+    from code_tables import RAFTER_SPANS, min_rafter
+    src = inspect.getsource(inspect.getmodule(min_rafter))
+    # The label must name the live-load table, not ground snow.
+    assert "R802.4.1(1)" in src
+    assert "roof live load 20 psf" in src
+    # The table title must not call these values a 20 psf ground-snow table.
+    label = src[src.index("Rafter spans"):src.index("RAFTER_SPANS")]
+    title = next(ln for ln in label.splitlines() if "Southern Pine" in ln)
+    assert "ground snow" not in title
+    assert "There is no 20 psf ground-snow rafter table" in label
+
+    def ft_in(feet, inches):
+        return int((feet + inches / 12.0) * 100) / 100.0  # round down 0.01 ft
+
+    want = {
+        "2x4":  {12: ft_in(10, 4), 16: ft_in(9, 0),  19: ft_in(8, 2),  24: ft_in(7, 4)},
+        "2x6":  {12: ft_in(15, 7), 16: ft_in(13, 6), 19: ft_in(12, 3), 24: ft_in(11, 0)},
+        "2x8":  {12: ft_in(19, 8), 16: ft_in(17, 1), 19: ft_in(15, 7), 24: ft_in(13, 11)},
+        "2x10": {12: ft_in(23, 5), 16: ft_in(20, 3), 19: ft_in(18, 6), 24: ft_in(16, 6)},
+        "2x12": {12: 26.00,        16: ft_in(23, 10),19: ft_in(21, 9), 24: ft_in(19, 6)},
+    }
+    for size, cols in want.items():
+        for sp, span in cols.items():
+            assert RAFTER_SPANS[size][sp] == span, (size, sp, RAFTER_SPANS[size][sp], span)
+    assert min_rafter(11.0, 24) == "2x6"
+    assert min_rafter(13.5, 24) == "2x8"
+    assert min_rafter(19.51, 24) == "2x12+"
