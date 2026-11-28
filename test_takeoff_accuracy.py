@@ -15,6 +15,9 @@ vinyl siding 27-30 squares (complete envelope).
 Added from Wren's int-r1 walk: roof trusses ~34 (Main 28' span x 40' = 21,
 Garage 24' x 24' = 13); concrete footing + walls ~25.0 cy on 184 lf;
 sill anchor bolts 38 (R403.1.6 strict, per plate, on 184 lf).
+Added from Wren's int-r2 walk (round 3): wall sheathing ~89 sheets and wall
+insulation ~2,100 sf, from the walls of the rooms (exterior outline plus the
+house-to-garage wall, times 8 ft per story), not from the few drawn walls.
 
 Run:  python test_takeoff_accuracy.py      (or: python -m pytest test_takeoff_accuracy.py)
 """
@@ -94,6 +97,8 @@ HAND = {
     'roof_trusses': 34,
     'concrete_cy': 25.0,
     'anchor_bolts': 38,
+    'wall_sheathing_sheets': 89,
+    'wall_insulation_sf': 2100,
 }
 
 ACAD = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -173,6 +178,7 @@ def key_lines(rep):
     lvp = _first(rep, 'lvp flooring')
     hvac = _first(rep, 'ton heat pump')
     sill = _first(rep, 'mudsill')
+    ins = _first(rep, 'batt insulation', 'r-13')
     return {
         'conditioned_sf': float(re.match(r'(\d+)', lvp.notes).group(1)),
         'lvp_boxes': _q(rep, 'lvp flooring'),
@@ -195,6 +201,8 @@ def key_lines(rep):
                             and '1/2"' in ln.description
                             and 'post base' not in ln.description.lower()
                             and 'wet concrete' not in ln.description.lower()),
+        'wall_sheathing_sheets': _q(rep, 'osb wall sheathing'),
+        'wall_insulation_sf': float(re.match(r'(\d+) sqft', ins.notes).group(1)),
     }
 
 
