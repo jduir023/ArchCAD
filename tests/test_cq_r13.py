@@ -267,10 +267,6 @@ def test_cq_r13_ui_chrome_has_no_fancy_dashes():
                     else fn.attr if isinstance(fn, ast.Attribute)
                     else ""
                 )
-                if fname == "_preset":
-                    for arg in node.args[2:]:
-                        for n, _s in _string_consts(arg):
-                            allowed.add(id(n))
                 if fname in ("replace", "translate"):
                     for arg in list(node.args) + [
                         k.value for k in node.keywords
@@ -305,6 +301,46 @@ def test_cq_r13_ui_chrome_has_no_fancy_dashes():
                     continue
                 offenders.append(f"{rel}:{n.lineno}: {s!r}")
     assert not offenders, "fancy dashes in UI chrome:\n" + "\n".join(offenders)
+
+    # Tooltips (preset item tips and widget tips) must also stay hyphenated.
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QComboBox, QWidget
+    qapp, w = _window()
+    try:
+        tip_offenders = []
+        for cat in range(w._est_preset_cat.count()):
+            w._est_preset_cat.setCurrentIndex(cat)
+            qapp.processEvents()
+            for i in range(w._est_preset_sel.count()):
+                tip = w._est_preset_sel.itemData(i, Qt.ItemDataRole.ToolTipRole)
+                if tip and any(ch in str(tip) for ch in FANCY):
+                    tip_offenders.append(
+                        f"preset[{w._est_preset_cat.currentText()}][{i}] "
+                        f"{w._est_preset_sel.itemText(i)}: {tip!r}")
+        for wdg in [w, *w.findChildren(QWidget)]:
+            tip = wdg.toolTip() or ""
+            if tip and any(ch in tip for ch in FANCY):
+                tip_offenders.append(
+                    f"{wdg.objectName() or wdg.__class__.__name__}: {tip!r}")
+            if isinstance(wdg, QComboBox):
+                for i in range(wdg.count()):
+                    item_tip = wdg.itemData(i, Qt.ItemDataRole.ToolTipRole)
+                    if item_tip and any(ch in str(item_tip) for ch in FANCY):
+                        tip_offenders.append(
+                            f"{wdg.objectName() or wdg.__class__.__name__}[{i}]: {item_tip!r}")
+        assert not tip_offenders, "fancy dashes in tooltips:\n" + "\n".join(tip_offenders)
+        # The 12 floor-plan tips use a hyphen, not an em dash.
+        w._est_preset_cat.setCurrentIndex(
+            next(i for i in range(w._est_preset_cat.count())
+                 if "Floor Plans - 1 Story" in w._est_preset_cat.itemText(i)))
+        qapp.processEvents()
+        tips = [str(w._est_preset_sel.itemData(i, Qt.ItemDataRole.ToolTipRole) or "")
+                for i in range(w._est_preset_sel.count())]
+        assert any("Tiny Home - Studio" in t for t in tips), tips
+        assert all("\u2014" not in t and "\u2013" not in t for t in tips)
+    finally:
+        _close(qapp, w)
+
     # aliases must still mention the old names
     assert _PROJECT_TYPE_ALIASES
     assert any(EM in k for k in _PROJECT_TYPE_ALIASES for EM in FANCY)
