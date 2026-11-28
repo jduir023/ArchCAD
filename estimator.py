@@ -1080,6 +1080,14 @@ _HEADER_LVL_RE = re.compile(
     r'|\d[\d./]*"\s+opening\s*(?:→|->)'
     r'|header\s+in\s+a\s+\d+x\d+\s+wall)'
 )
+# Simpson H-series hurricane ties (H1, H2.5A, H10, ...). Word
+# boundaries keep this off header sizes (2x10 header, 79" header),
+# HDU holdowns (H then a letter), and plywood H-clips (no digit).
+_HURRICANE_TIE_RE = re.compile(
+    r'(?i)(?:\bH\d+(?:\.\d+)?A?\b|\bhurricane\s+ties?\b)'
+)
+
+
 def _per_supplier_with_context(text) -> bool:
     """'per supplier' counts only with PE, engineer, sizing, size, design or verify.
 
@@ -1100,6 +1108,7 @@ CODE_ENGINEERING_NOTE_RULES = (
     ('ky_footing', _KY_FOOTING_RE),
     ('middle_beam', _MIDDLE_BEAM_RE),
     ('header_or_lvl', _HEADER_LVL_RE),
+    ('hurricane_tie', _HURRICANE_TIE_RE),
 )
 
 
@@ -1109,29 +1118,53 @@ def _rule_matches(rule, text) -> bool:
     return bool(rule.search(text))
 
 
-def is_code_or_engineering_note(text) -> bool:
+def _note_and_item_text(text, item=None) -> str:
+    """Note text plus optional item/description, where connector names live."""
+    raw = str(text or '').strip()
+    extra = str(item or '').strip()
+    if extra and raw:
+        return extra + ' ' + raw
+    return extra or raw
+
+
+def is_code_or_engineering_note(text, item=None) -> bool:
     """True when a MaterialReport note belongs on the owner list.
 
     Matches code/safety citations (IRC, KRC, NEC, AWC, DCA, BCSI, Table Rnnn,
     any R### section such as R507, R602.7, R802.11), PE notes, 'per supplier'
     only when paired with PE/engineer/sizing/size/design/verify, any snow
     mention with psf, frost/embed/bearing/wind/uplift, a span over 18 ft or
-    past the table, the KY footing note, a middle-beam note, or header-table
-    / LVL notes. Routine allowance, quantity and bare 'Profile per supplier.'
-    notes return False. The note text on the report line is not changed.
+    past the table, the KY footing note, a middle-beam note, header-table
+    / LVL notes, or an uplift-connector note named by type (Simpson H-series
+    hurricane ties such as H1, H2.5A, H10, or the phrase 'hurricane tie').
+    The H-series / 'hurricane tie' rule also looks at the item description,
+    which is where those names usually appear. Other rules see only the note
+    text, so a routine note on a header item is not kept just because the
+    description says 'header'. Routine allowance, quantity and bare
+    'Profile per supplier.' notes return False. The note text on the report
+    line is not changed.
     """
     raw = str(text or '').strip()
     if not raw:
         return False
-    return any(_rule_matches(rule, raw) for _name, rule in CODE_ENGINEERING_NOTE_RULES)
+    for name, rule in CODE_ENGINEERING_NOTE_RULES:
+        blob = _note_and_item_text(text, item) if name == 'hurricane_tie' else raw
+        if _rule_matches(rule, blob):
+            return True
+    return False
 
 
-def code_engineering_note_reasons(text) -> list[str]:
+def code_engineering_note_reasons(text, item=None) -> list[str]:
     """Rule names that matched; empty when the note stays off the owner list."""
     raw = str(text or '').strip()
     if not raw:
         return []
-    return [name for name, rule in CODE_ENGINEERING_NOTE_RULES if _rule_matches(rule, raw)]
+    reasons = []
+    for name, rule in CODE_ENGINEERING_NOTE_RULES:
+        blob = _note_and_item_text(text, item) if name == 'hurricane_tie' else raw
+        if _rule_matches(rule, blob):
+            reasons.append(name)
+    return reasons
 
 
 # Multi-character typography in notes -> plain ASCII for the owner list.
@@ -1222,9 +1255,9 @@ def _owner_note_lines(report, gap: bool = True) -> list[str]:
         if style != 'pole_barn' and sec in drop:
             continue
         note = str(getattr(ln, 'notes', '') or '').strip()
-        if not note or not is_code_or_engineering_note(note):
-            continue
         item = _owner_note_item(ln, sec)
+        if not note or not is_code_or_engineering_note(note, item):
+            continue
         dkey = _owner_note_key(sec, item, note)
         if sec and item and item.lower() != str(sec).lower():
             text = f'{sec} - {item}: {note}'
