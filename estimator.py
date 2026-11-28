@@ -133,12 +133,15 @@ POLE_BARN_SECTIONS = [
 ]
 HOUSE_SECTIONS = [
     'Footings', 'Foundation', 'Sill', 'Floor', 'Walls', 'Roof', 'Sheathing',
-    'Roofing', 'Siding/trim', 'Doors/windows', 'Fasteners',
+    'Roofing', 'Siding/trim', 'Gutters & soffit', 'Doors/windows', 'Fasteners',
+    'Deck',
     # Inside, after the shell is dried in:
     'Stairs', 'Plumbing', 'Electrical', 'HVAC', 'Insulation', 'Drywall',
-    'Flooring', 'Interior trim', 'Cabinets & fixtures', 'Furnishings', 'Site',
+    'Paint', 'Flooring', 'Interior trim', 'Cabinets & fixtures', 'Site',
     'Other',
 ]
+# Owner-supplied furniture stays in the report (FF&E) but not on the list.
+HOUSE_LIST_DROP = ('Furnishings',)
 METAL_SUBSECTIONS = ['Walls', 'Roof']
 SECTION_NOTES = {
     'Bands': 'trusses sit on these. Full run interior and exterior.',
@@ -248,6 +251,25 @@ def list_section(category: str, description: str, style: str):
     structural = ('Substructure', 'Decking / Subfloor', 'Wall / Rail Framing',
                   'Structural Hardware', 'Roof Framing', 'Exterior Finish',
                   'Roofing Materials', 'Concrete & Footings')
+    if c == 'Deck':
+        return 'Deck', ''
+    if c == 'Allowances':
+        for words, sec in ((('garage slab',), 'Foundation'),
+                           (('overhead', 'lockset'), 'Doors/windows'),
+                           (('flashing',), 'Roofing'),
+                           (('gutter', 'downspout', 'fascia', 'soffit'),
+                            'Gutters & soffit'),
+                           (('cabinet', 'countertop', 'vanity'),
+                            'Cabinets & fixtures')):
+            if any(w in d for w in words):
+                return sec, ''
+        return 'Other', ''
+    if 'snap tie' in d or 'form tie' in d:
+        return 'Foundation', ''
+    if (re.search(r'\bpaint|\bprimer\b|\bstain\b', d) and 'brush' not in d
+            and c in ('Finish & Paint', 'Drywall & Finishing', 'Drywall',
+                      'Interior Trim', 'Exterior Finish')):
+        return 'Paint', ''
     if ('anchor' in d and '1/2"' in d and 'post base' not in d
             and 'wet concrete' not in d):
         return 'Sill', ''
@@ -292,7 +314,7 @@ def list_section(category: str, description: str, style: str):
                      ('Masonry', 'Cabinets & fixtures'),
                      ('Furniture', 'Furnishings'), ('Furnishings', 'Furnishings'),
                      ('Recreation', 'Furnishings'), ('Commercial', 'Furnishings'),
-                     ('Site', 'Site'), ('Vehicles', 'Site')):
+                     ('Site', 'Site'), ('Vehicles', 'Furnishings')):
         if c.startswith(pre):
             return sec, ''
     # Pergola / carport / gazebo / porch: 'Carport – Roof Framing' etc.
@@ -322,8 +344,10 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     """Structured list fields plus the display string for one line."""
     ov = dict(overrides or {})
     desc = description or ''
-    d = desc.lower()
     sec, sub = list_section(category, desc, style)
+    if style != 'pole_barn' and category == 'Deck':
+        desc = re.sub(r'^[^:"]{1,30}:\s*', '', desc)   # 'Rear Deck: ' (section says it)
+    d = desc.lower()
     sec = ov.get('section', sec)
     sub = ov.get('subsection', sub)
     count = _is_count(unit)
@@ -353,6 +377,8 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             profile = p.strip()
 
     def finish(display_fmt: str) -> dict:
+        if style != 'pole_barn' and 'display' not in ov:
+            display_fmt = _house_words(display_fmt, sec)
         disp = display_fmt.replace('{q}', _num(lq, count))
         key = _slug(sec, sub, display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
@@ -363,6 +389,8 @@ def list_fields(category: str, description: str, qty: float, unit: str,
         for k in LIST_FIELDS:
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
+        if 'display' in ov and '{q}' in str(ov['display']):
+            out['display'] = str(ov['display']).replace('{q}', _num(lq, count))
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out
@@ -449,6 +477,13 @@ def list_fields(category: str, description: str, qty: float, unit: str,
     if pb and sec == 'Sealant':
         return finish('{q} tubes')
 
+    if (not pb and re.search(r'\b(nails?|screws?|sinkers?)\b', d)
+            and not re.search(r'\blag\b|\bbolts?\b|wire nut|connectors?', d)):
+        lbs, size, use = _house_fastener_lbs(desc, float(qty), unit)
+        if lbs is not None:
+            lq, count = lbs, True
+            return finish('{q}lb ' + ' '.join(x for x in (size, use) if x))
+
     if re.search(r'\bnails?\b|\bspikes?\b', d):
         m = re.search(r'(\d+(?:\.\d+)?)\s*lb\b', d)
         lbs = None
@@ -484,6 +519,8 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             rest = rest.replace(m.group(0), ' ')
         rest = re.sub(r'(?i)carriage bolts?', ' ', rest)
         use = re.sub(r'\s+', ' ', rest).strip(' ,-')
+        if not pb:
+            use = (use + ' ' if use else '') + 'carriage bolts'
         return finish('{q}-' + ' '.join(x for x in (size, use) if x))
 
     # Doors and windows: "2-14x14 overhead", "1-3-0x6-8 prehung steel", "6-3x3"
@@ -510,6 +547,8 @@ def list_fields(category: str, description: str, qty: float, unit: str,
 
     # Lumber: "22-6x6x22 treated"
     m = re.search(r'\b(\d+)\s*[x×]\s*(\d+)\b(?![\"\'])', desc)
+    if not pb and re.search(r'foam|panel\)|sheet\)', d):
+        m = None
     if m and length_ft and count:
         size = f'{m.group(1)}x{m.group(2)}'
         rest = desc.replace(m.group(0), ' ', 1)
@@ -537,8 +576,171 @@ def list_fields(category: str, description: str, qty: float, unit: str,
                       + (f'  {profile}' if profile else ''))
 
     if count:
-        return finish('{q}-' + desc)
+        u = (unit or '').strip().lower()
+        if pb or u in ('', 'each', 'pcs', 'pc'):
+            return finish('{q}-' + desc)
+        return finish('{q} ' + _plural_unit(u) + ' ' + desc)
     return finish('{q} ' + (unit or '') + ' ' + desc)
+
+
+def _plural_unit(u: str) -> str:
+    u = {'box': 'boxes', 'tube': 'tubes', 'set': 'sets', 'pair': 'pairs',
+         'roll': 'rolls', 'bag': 'bags', 'sheet': 'sheets', 'bundle': 'bundles',
+         'square': 'squares', 'section': 'sections'}.get(u, u)
+    return u
+
+
+# Pieces per pound, for nails and screws counted one by one.
+_PER_LB = (('16d', 49), ('sinker', 49), ('10d', 47), ('8d', 85), ('6d', 180),
+           ('subfloor screw', 120), ('drywall screw', 180),
+           ('2-1/2" deck screw', 90), ('deck screw', 70), ('stair screw', 40),
+           ('framing screw', 49), ('hanger nail', 110), ('screw', 100),
+           ('nail', 100))
+
+
+def _house_fastener_lbs(desc: str, qty: float, unit: str):
+    """(lbs, size, use) for a nail/screw line, or (None, '', '')."""
+    d = desc.lower()
+    d = re.sub(r'^[^:]*:\s*', '', d) if ':' in d else d
+    u = (unit or '').strip().lower()
+    box = re.search(r'\((\d+(?:\.\d+)?)\s*lb box\)', d)
+    if u.startswith('lb'):
+        lbs = qty
+    elif box and u in ('each', 'box', 'boxes', 'pcs'):
+        lbs = qty * float(box.group(1))
+    elif u in ('box', 'boxes'):
+        lbs = qty   # 1 lb boxes
+    elif u in ('each', 'pcs', ''):
+        key = d.split(' / ')[-1] if ' / ' in d else d
+        per = next(n for w, n in _PER_LB if w in key)
+        lbs = math.ceil(qty / per)
+    else:
+        return None, '', ''
+    lbs = max(1, math.ceil(round(lbs, 6)))
+    key = d.split(' / ')[-1] if ' / ' in d else d
+    sz = re.search(r'\b(\d+d)\b', key) or re.search(r'(\d+(?:-\d+/\d+)?)"', key)
+    size = (sz.group(1) + ('' if sz.group(1).endswith('d') else '"')) if sz else ''
+    rest = re.sub(r'\([^)]*\)', ' ', key)
+    rest = re.sub(r'\b\d+d\b|\d[\d\-/]*"', ' ', rest)
+    hdg = any(w in rest for w in ('hot-dip', 'hdg', 'galvanized'))
+    rest = re.sub(r'\b(hot-dip|hdg|galvanized|coarse-thread|coarse|exterior|'
+                  r'structural|second floor)\b', ' ', rest)
+    use = re.sub(r'\s+', ' ', rest).strip(' -,')
+    if hdg:
+        use = 'HDG' + ('' if use in ('nails', 'nail') else f' {use}')
+    return lbs, size, use
+
+
+_PAREN_KEEP = (
+    (re.compile(r'\((\d+(?:\.\d+)?)\s*oz tube\)'), r'\1oz'),
+    (re.compile(r'\((\d+)\s*ft roll\)'), r"\1' roll"),
+    (re.compile(r'\((\d+)\s*sqft roll\)'), r'\1sf roll'),
+    (re.compile(r'\((\d+)\s*(?:ft|foot) (?:length|section)\)'), r"\1'"),
+    (re.compile(r'\(box ≈ (\d+) sqft\)'), r'\1sf box'),
+    (re.compile(r'\((\d)\s*[x×]\s*(\d)(?: ft)? (?:sheet|panel)\)'), r'\1x\2'),
+    (re.compile(r'\(Simpson ([A-Z0-9.]+)[^)]*\)'), r'\1'),
+    (re.compile(r'\((\d+(?:\.\d+)?\s*gal) (?:bucket|tank)\)'), r'\1'),
+    (re.compile(r'\((\d+(?:\.\d+)?"[^)]*?)\)'), r'\1'),
+    (re.compile(r'\((\d+(?:/\d+)?" [A-Z]+)\)'), r'\1'),
+    (re.compile(r'\((R-\d+)\)'), r'\1'),
+    (re.compile(r'\((ready-mix|self-mix)\)'), r'\1'),
+    (re.compile(r'\((\d+[x×]\d+)\)'), r'\1'),
+)
+_TRADE = {w.lower(): w for w in (
+    'PVC', 'ABS', 'DWV', 'PEX', 'CPVC', 'SDR-35', 'NM-B', 'OSB', 'LVP', 'HVAC',
+    'K-style', 'F-channel', 'Z-flashing', 'J-channel', 'H-clips', 'T-molding',
+    'Tyvek', 'AdvanTech')}
+_TRADE_RX = re.compile(r'(?i)(?<![\w-])(?:' + '|'.join(
+    re.escape(w) for w in sorted(_TRADE, key=len, reverse=True)) + r')(?![\w-])')
+_KEEP_CASE = re.compile(r'^(?:[A-Z0-9][A-Z0-9&/.\-]*|R-\d+|[A-Z][a-z]?\d.*|[A-Z]-\w+)$')
+
+
+def _house_words(fmt: str, sec: str) -> str:
+    """Owner-style wording for a house list line: no estimator notes in
+    parentheses, sizes kept, allowance marked at the end, lower case except
+    sizes and trade names (PEX, OSB, NM-B, LVP...)."""
+    m = re.match(r'^(\{q\}(?:lb |-|@| [a-z. ]+? |))(.*)$', fmt, re.S)
+    lead, body = (m.group(1), m.group(2)) if m else ('', fmt)
+    allowance = bool(re.search(r'(?i)\ballowance\s*—\s*', body))
+    body = re.sub(r'(?i)\ballowance\s*—\s*', '', body)
+    for rx, rpl in _PAREN_KEEP:
+        body = rx.sub(rpl, body)
+    body = re.sub(r'\s*\([^)]*\)', '', body)          # estimator notes
+    body = body.replace(' — ', ' ').replace('—', ' ').replace('×', 'x')
+    body = re.sub(r'(?i)\bsimpson\s+', '', body)
+    um = re.match(r'^\{q\} ([a-z]+) $', lead)
+    if um and um.group(1) not in ('cu', 'sq', 'lf', 'gal', 'sqft', 'allowance'):
+        # '20 pairs door hinge pair' → '20 pairs door hinge'
+        u = um.group(1)
+        sing = u[:-2] if u.endswith('xes') else u.rstrip('s')
+        body = re.sub(rf'(?i)\s*\b{sing}(?:s|es)?\b', '', body, count=1) or body
+    words = []
+    for w in body.split():
+        core = w.strip(',;:')
+        if _KEEP_CASE.match(core) or not core[:1].isalpha():
+            words.append(w)
+        else:
+            words.append(w.lower() if core[:1].isupper() and core[1:] == core[1:].lower()
+                         else w)
+    body = ' '.join(words).strip(' ,-')
+    body = _TRADE_RX.sub(lambda k: _TRADE[k.group(0).lower()], body)
+    if allowance:
+        body += ' allowance'
+    return lead + body
+
+
+# (word, slot): the first word found in the description sets the slot.
+_HOUSE_RANK = {
+    'Floor': (('blocking at girder', 1), ('blocking over', 1), ('blocking', 5),
+              ('bridging', 5), ('adhesive', 8), ('subfloor', 7), ('screw', 9),
+              ('rim', 3), ('band', 3), ('joist', 2), ('post', 6),
+              ('girder', 0), ('beam', 0)),
+    'Roof': (('girder', 2), ('jack', 3), ('step-down', 3), ('gable', 1),
+             ('end wall', 1), ('truss clip', 12), ('bracing', 10),
+             ('brace', 10), ('truss', 0), ('rafter', 4), ('ridge', 5),
+             ('valley', 6), ('ceiling joist', 7), ('outrigger', 8),
+             ('collar', 9), ('clip', 12), ('ladder', 11)),
+    'Walls': (('bottom plate', 0), ('sole plate', 0), ('top plate', 1),
+              ('cap plate', 2), ('plate', 2), ('cripple', 5), ('king', 4),
+              ('rough sill', 6), ('spacer', 8), ('header', 7), ('stud', 3),
+              ('blocking', 9)),
+    'Deck': (('flashing', 1), ('lag', 2), ('ledger', 0), ('hanger nail', 13),
+             ('nail', 13), ('hanger', 11), ('tie', 12), ('rim', 4),
+             ('joist', 3), ('post base', 9), ('post-to-beam', 10),
+             ('rail cap', 16), ('guard post', 14), ('guard rail', 15),
+             ('baluster', 17), ('carriage', 18), ('2-1/2"', 19),
+             ('beam', 5), ('tube', 7), ('concrete', 8), ('post', 6),
+             ('board', 20), ('screw', 21)),
+    'Foundation': (('garage', 9), ('form', 4), ('snap tie', 5),
+                   ('release', 6), ('damp', 7), ('drain', 8), ('rebar', 3),
+                   ('mesh', 2), ('gravel', 2), ('vapor', 2), ('concrete', 0),
+                   ('slab', 0)),
+}
+
+
+def _house_rank(sec: str, ln) -> tuple:
+    words = _HOUSE_RANK.get(sec)
+    if not words:
+        return (0, 0, 0.0)
+    d = ln.description.lower()
+    upper = 1 if d.startswith('second floor') else 0
+    rank = next((r for w, r in words if w in d), 50)
+    length = float(ln.length_ft or 0)
+    return (upper, rank, -length if sec == 'Roof' else length)
+
+
+def _one_opening_style(lines) -> None:
+    """Door/window sizes in one style: when any opening is not whole feet,
+    every opening is written feet-inches (3-0x6-8)."""
+    rx = re.compile(r'^(\{q\}-)(\d+)x(\d+)(?= )')
+    if not any(re.match(r'^\{q\}-\d+-\d+x\d+-\d+', l.display_fmt) for l in lines):
+        return
+    for l in lines:
+        m = rx.match(l.display_fmt)
+        if m:
+            l.display_fmt = rx.sub(lambda k: f'{k.group(1)}{k.group(2)}-0x{k.group(3)}-0',
+                                   l.display_fmt)
+            l.display = l.display_fmt.replace('{q}', _num(l.list_qty, l.list_count))
 
 
 def render_material_list(report) -> str:
@@ -605,6 +807,8 @@ class MaterialReport:
             if (str(ln.unit).lower() in _LIST_SKIP_UNITS
                     or 'total deck area' in ln.description.lower()):
                 continue   # informational lines, not something to order
+            if style != 'pole_barn' and ln.section in HOUSE_LIST_DROP:
+                continue   # owner-supplied furniture: in the report, not the list
             bucket = groups.setdefault(ln.section, [])
             same = next((o for o in bucket if o.key == ln.key), None)
             if same is None:
@@ -613,6 +817,13 @@ class MaterialReport:
                 same.list_qty = same.list_qty + ln.list_qty
                 same.display = same.display_fmt.replace(
                     '{q}', _num(same.list_qty, same.list_count))
+        if style != 'pole_barn':
+            for sec, bucket in groups.items():
+                if sec == 'Doors/windows':
+                    _one_opening_style(bucket)
+                if sec in _HOUSE_RANK:
+                    idx = {id(o): i for i, o in enumerate(bucket)}
+                    bucket.sort(key=lambda o: (_house_rank(sec, o), idx[id(o)]))
         names = [s for s in order if s in groups]
         names += [s for s in groups if s not in names]
         return [(s, groups[s][0].section_note if groups[s] else
@@ -869,6 +1080,13 @@ class EstimatorSettings:
     # Concrete / footings
     footing_dia_in:    int    = 12        # inches (tube form)
     footing_depth_in:  int    = 42        # inches
+    # How concrete is bought: 'auto' (ready-mix from 1 cu yd up, bags below;
+    # post footings in bags), 'ready_mix', or 'bags'. One or the other is
+    # listed, never both.
+    concrete_supply:   str    = 'auto'
+    # 'bought' trusses come plated from the truss plant: no chord/web lumber,
+    # gussets or gusset glue. 'site_built' lists those.
+    truss_source:      str    = 'bought'
 
     # Toggles
     include_substructure: bool = True
@@ -1559,6 +1777,8 @@ class MaterialEstimator:
     CAT_TRIM   = 'Interior Trim'
     CAT_PLUMB  = 'Plumbing (Rough)'
     CAT_HVAC   = 'HVAC (Rough)'
+    CAT_DECKS  = 'Deck'
+    CAT_ALLOW  = 'Allowances'
 
     @staticmethod
     def _sections_from_drawn(rooms, joistfills, walls, posts, scene_items) -> list[dict]:
@@ -1821,18 +2041,31 @@ class MaterialEstimator:
             walls_m = walls   # already one set of walls per floor
 
         if want_sub:
-            self._calc_substructure(report, sched, joistfills, posts_placed, settings)
+            # A house floor is the house joists only; a deck is its own
+            # section below (ledger, joists, beam, posts, footings, guard).
+            self._calc_substructure(report, sched,
+                                    house_jf if classify else joistfills,
+                                    posts_placed, settings)
         if want_decking:
             self._calc_decking(report, sched, house_jf, settings)
+            if not classify:
+                for room in model['open_rooms']:
+                    mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
+                    deck_jf = [jf for jf in deck_jf if not any(jf is m for m in mine)]
+                    if mine:
+                        label = str(room.get('label') or 'Deck').strip()
+                        self._calc_decking(
+                            report, sched, mine,
+                            replace(settings, decking_type='deck_board'),
+                            prefix=f'{label}: ')
+        if classify and not drawn_only and (want_sub or want_decking):
             for room in model['open_rooms']:
+                if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
+                    continue
                 mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
-                deck_jf = [jf for jf in deck_jf if not any(jf is m for m in mine)]
-                if mine:
-                    label = str(room.get('label') or 'Deck').strip()
-                    self._calc_decking(
-                        report, sched, mine,
-                        replace(settings, decking_type='deck_board'),
-                        prefix=f'{label}: ')
+                self._calc_house_deck(report, sched, room, mine,
+                                      model['ground_enc'], settings,
+                                      framing=want_sub, boards=want_decking)
         # Upper floors get their own joists, rim, and Advantech even on a slab.
         # The first floor stays empty when the foundation is a slab. Each
         # upper floor is the rooms drawn on it, else the 1st-floor house.
@@ -1856,14 +2089,20 @@ class MaterialEstimator:
                         prefix=prefix, force_advantech=True)
         if want_walls:
             self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings)
+        floor_jf = house_jf if classify else joistfills
         if want_conc:
-            post_count = (self._count_posts(joistfills, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, posts_placed, settings)
                           if settings.foundation_type == 'posts' else 0)
             self._calc_concrete(report, post_count, foot_rooms, settings)
         if want_hw:
-            post_count = (self._count_posts(joistfills, posts_placed, settings)
+            post_count = (self._count_posts(floor_jf, posts_placed, settings)
                           if settings.foundation_type == 'posts' else 0)
-            self._calc_hardware(report, joistfills, post_count, settings)
+            # A house floor on a foundation wall or slab bears on the sill:
+            # no joist hangers or joist ties. A deck's hardware is in its
+            # own section; a pier (posts) house keeps the beam hardware.
+            hw_jf = (floor_jf if (not classify or settings.foundation_type == 'posts')
+                     else [])
+            self._calc_hardware(report, hw_jf, post_count, settings)
         if want_roof:
             masses = self._roof_masses(foot_rooms, classify)
             roof_items = [d for d in scene_items if d.get('type') == 'roof']
@@ -1905,8 +2144,255 @@ class MaterialEstimator:
                                      fixtures=fixtures)
         if want_hvac:
             self._calc_hvac_stub(report, finish_rooms, settings)
-
+        if classify and not drawn_only:
+            self._calc_house_allowances(
+                report, model, foot_rooms, walls_m, doors_m, windows_m, settings,
+                n_stories, fixtures if settings.include_fixtures else [],
+                conc=want_conc, dwin=want_dwin, roofing=want_roofing,
+                trim=want_trim)
+        self._one_concrete_supply(report, settings)
+        bedrooms = sum(1 for r in finish_rooms
+                       if self._has_word(r.get('label', ''), self._BEDROOM_WORDS))
+        levels = len({max(0, self._story_of(r)) for r in finish_rooms}) or n_stories
+        self._dedupe_drawn(report, bedrooms if classify else 0,
+                           levels if (classify and want_elec) else 0)
         return report
+
+    _BEDROOM_WORDS = ('bed', 'bdrm', 'bedroom', 'nursery', 'sleep', 'guest')
+
+    @staticmethod
+    def _one_concrete_supply(report: MaterialReport, settings: EstimatorSettings):
+        """Ready-mix OR bags for the whole job, never both: on 'auto', once
+        any pour comes by truck, the small bagged pours (deck footings) ride
+        the same truck."""
+        mode = str(getattr(settings, 'concrete_supply', 'auto') or 'auto').lower()
+        if mode != 'auto' or not any('ready-mix' in ln.description.lower()
+                                     for ln in report.lines):
+            return
+        for ln in report.lines:
+            d = ln.description
+            m = re.search(r'\(([\d.]+) cu yd, 0\.60 cu ft per bag\)', ln.notes or '')
+            if ln.unit == 'bags' and '80 lb' in d and 'concrete' in d.lower() and m:
+                base = re.sub(r',?\s*80 lb concrete bags|,?\s*80 lb bags', '', d).strip()
+                ln.description = (f'{base} (ready-mix)' if 'concrete' in base.lower()
+                                  else f'{base} concrete (ready-mix)')
+                ln.qty = round(float(m.group(1)), 2)
+                ln.unit = 'cu yd'
+                ln.notes = ln.notes.replace(m.group(0), '').rstrip() + \
+                    '  Same truck as the main pour (one supply per job).'
+                ln.refresh_list_fields(report._style_for(ln.category))
+
+    def _dedupe_drawn(self, report: MaterialReport, bedrooms: int, levels: int):
+        """One line per thing. A catalog symbol with no rough-in bill (note
+        'Drawn item') is dropped when the same item is already listed by a
+        drawn fixture's bill or by the door/window schedule; an allowance is
+        cut by what the drawn fixtures already take off. Smoke alarms are the
+        IRC R314 count (each bedroom, plus one per level) when that is more
+        than what is drawn."""
+        lines = report.lines
+
+        def desc(ln):
+            return str(ln.description).lower()
+
+        def drawn(ln):
+            return str(ln.notes) == 'Drawn item'
+
+        def allow(ln):
+            return desc(ln).startswith('allowance')
+
+        def total(pred):
+            return sum(float(ln.qty) for ln in lines if pred(ln))
+
+        def cut(pred, amount):
+            for ln in lines:
+                if amount <= 0:
+                    return
+                if pred(ln):
+                    take = min(float(ln.qty), amount)
+                    ln.qty = float(ln.qty) - take
+                    amount -= take
+
+        cut(lambda l: drawn(l) and 'toilet' in desc(l),
+            total(lambda l: desc(l).startswith('toilet (bowl')))
+        cut(lambda l: drawn(l) and 'receptacle' in desc(l),
+            total(lambda l: not drawn(l) and 'duplex receptacle' in desc(l)))
+        cut(lambda l: drawn(l) and 'supply register' in desc(l),
+            total(lambda l: not drawn(l) and not allow(l)
+                  and 'supply register' in desc(l)))
+        cut(lambda l: allow(l) and 'supply register' in desc(l),
+            total(lambda l: not allow(l) and 'supply register' in desc(l)))
+        cut(lambda l: drawn(l) and str(l.category) == 'Doors',
+            total(lambda l: 'pre-hung door unit' in desc(l)))
+        cut(lambda l: drawn(l) and str(l.category) == 'Windows',
+            total(lambda l: 'window unit' in desc(l)))
+        cut(lambda l: allow(l) and 'thermostat' in desc(l),
+            total(lambda l: not allow(l) and 'thermostat' in desc(l)))
+        cut(lambda l: allow(l) and 'p-trap' in desc(l),
+            total(lambda l: not allow(l) and ('p-trap' in desc(l)
+                                              or 'drain + trap' in desc(l))))
+        cut(lambda l: allow(l) and 'angle stop' in desc(l),
+            total(lambda l: not allow(l) and 'angle stop' in desc(l)))
+        cut(lambda l: allow(l) and 'outlet box' in desc(l),
+            total(lambda l: 'single-gang device box' in desc(l)))
+        # A fixture bill's few feet of home-run cable is inside the wire roll.
+        for gauge in ('14/2', '12/2'):
+            if any(allow(l) and gauge in desc(l) for l in lines):
+                cut(lambda l, g=gauge: not allow(l) and desc(l).startswith(f'{g} nm-b'),
+                    total(lambda l, g=gauge: not allow(l)
+                          and desc(l).startswith(f'{g} nm-b')))
+        if levels > 0:
+            drawn_alarms = total(lambda l: drawn(l) and 'smoke' in desc(l))
+            need = int(bedrooms) + int(levels)
+            cut(lambda l: drawn(l) and 'smoke' in desc(l), drawn_alarms)
+            report.add(self.CAT_ELEC, 'Smoke alarm, hardwired + interconnected',
+                       max(need, int(drawn_alarms)), 'each',
+                       f'IRC R314.3: {bedrooms} sleeping rooms + {levels} '
+                       f'{"level" if levels == 1 else "levels"} (outside sleeping '
+                       f'areas, every story)')
+        report.lines = [ln for ln in lines if float(ln.qty) > 1e-9]
+
+    def _calc_house_allowances(self, report: MaterialReport, model: dict,
+                               foot_rooms: list[dict], walls: list[dict],
+                               doors: list[dict], windows: list[dict],
+                               settings: EstimatorSettings, n_stories: int,
+                               fixtures: list[dict], *, conc: bool, dwin: bool,
+                               roofing: bool, trim: bool):
+        """Ground-up items the drawing does not carry, as allowance lines:
+        quantities and units only, no prices, each marked 'Allowance'."""
+        A = self.CAT_ALLOW
+
+        def add(desc, qty, unit, notes=''):
+            report.add(A, f'Allowance — {desc}', qty, unit, notes)
+
+        ftypes = [str(f.get('fixture_type', '')).lower() for f in fixtures or []]
+        cond = model.get('ground_cond') or []
+        cond_sf = self._floor_area(model.get('finish_rooms') or cond)
+        baths = sum(1 for r in model.get('finish_rooms') or []
+                    if self._has_word(r.get('label', ''), self._BATH_WORDS))
+        if not baths:
+            baths = max(1, sum(1 for t in ftypes if 'toilet' in t or t.startswith('p_wc')))
+
+        # Kitchen cabinets, countertop, bath vanity.
+        if trim and cond_sf > 0:
+            drawn_base_lf = 0.0
+            for ln in report.lines:
+                m = re.search(r'base cabinet\s*(\d+)"', str(ln.description).lower())
+                if m and str(ln.notes) == 'Drawn item':
+                    drawn_base_lf += float(m.group(1)) / 12.0 * float(ln.qty)
+            base_lf = min(30, max(10, round(cond_sf / 70.0)))
+            add('Kitchen base cabinets (lf)', max(0, math.ceil(base_lf - drawn_base_lf)),
+                'lf', f'1 lf per 70 sqft of house, 10-30 lf ({cond_sf:.0f} sqft)'
+                + (f'; less {drawn_base_lf:.1f} lf drawn' if drawn_base_lf else ''))
+            add('Kitchen wall cabinets (lf)', math.ceil(base_lf * 0.8), 'lf',
+                '80% of the base run')
+            add('Countertop (sqft)', math.ceil(base_lf * 25 / 12.0), 'sqft',
+                f'{base_lf} lf × 25" deep')
+            vanities = sum(1 for t in ftypes if t.startswith('vanity'))
+            add('Bath vanity 36" with top', max(0, baths - vanities), 'each',
+                f'{baths} bath')
+
+        # Garage slab and overhead door.
+        garages = [r for r in model.get('ground_enc') or []
+                   if self._room_kind(r, True) == 'garage']
+        for g in garages:
+            gw, gl = self._ft(float(g.get('w', 0))), self._ft(float(g.get('h', 0)))
+            area = gw * gl
+            if area <= 0:
+                continue
+            if conc:
+                self._add_concrete(
+                    report, 'Allowance — Garage slab 4" concrete (ready-mix)',
+                    area * 4 / 12.0, settings, f'{gw:.0f}x{gl:.0f} garage, 4" slab',
+                    bag_desc='Allowance — Garage slab 4" concrete, 80 lb bags',
+                    category=A)
+                add('Garage slab gravel base 4" (cu yd)',
+                    round(area * 4 / 12.0 / 27, 1), 'cu yd', f'{area:.0f} sqft')
+                add('Garage slab 6x6 W1.4 wire mesh (100 sqft roll)',
+                    math.ceil(area / 100), 'rolls', f'{area:.0f} sqft')
+            if dwin:
+                wide = max(gw, gl) >= 20
+                size = '16x7' if wide else '9x7'
+                report.add(A, f'Allowance — {size} overhead door with track', 1, 'each',
+                           f'{gw:.0f}x{gl:.0f} garage',
+                           display=f'{{q}}-{size} overhead door with track allowance')
+
+        # Gutters, fascia, soffit, flashing from the roof masses.
+        masses = self._roof_masses(foot_rooms, True) or (
+            [{'x': min(self._box(r)[0] for r in foot_rooms),
+              'y': min(self._box(r)[1] for r in foot_rooms),
+              'w': max(self._box(r)[2] for r in foot_rooms) - min(self._box(r)[0] for r in foot_rooms),
+              'h': max(self._box(r)[3] for r in foot_rooms) - min(self._box(r)[1] for r in foot_rooms)}]
+            if foot_rooms else [])
+        if roofing and masses:
+            ov = float(settings.rafter_overhang_ft or 0)
+            hip = (settings.roof_framing == 'truss'
+                   and getattr(settings, 'truss_type', '') == 'hip')
+            slope = math.sqrt(1 + (float(settings.roof_pitch or 0) / 12.0) ** 2)
+            eave_lf = rake_lf = 0.0
+            spouts = spout_pcs = 0
+            for i, m in enumerate(masses):
+                w, l = self._ft(m['w']), self._ft(m['h'])
+                if hip:
+                    e, rk = 2 * (w + 2 * ov) + 2 * (l + 2 * ov), 0.0
+                else:
+                    e, rk = 2 * (l + 2 * ov), 4 * (w / 2 + ov) * slope
+                eave_lf += e
+                rake_lf += rk
+                stories = n_stories if (i == 0 or len(masses) == 1) else 1
+                n = max(2, math.ceil(e / 40.0)) if not hip else max(4, math.ceil(e / 40.0))
+                if len(masses) > 1 and i > 0:
+                    n = max(2, math.ceil(e / 40.0))
+                spouts += n
+                spout_pcs += n * math.ceil((stories * (settings.ceiling_ht_ft + 1) + 1) / 10.0)
+            add('5" K-style gutter (10 ft)', math.ceil(eave_lf / 10), 'pcs',
+                f'{eave_lf:.0f} lf of eaves')
+            add('Gutter hanger', math.ceil(eave_lf / 2), 'each', 'Every 24"')
+            add('2x3 downspout (10 ft)', spout_pcs, 'pcs',
+                f'{spouts} downspouts, 1 per 40 lf of gutter')
+            fascia = eave_lf + rake_lf
+            add('2x6 sub-fascia (16 ft)', math.ceil(fascia / 16), 'pcs',
+                f'{fascia:.0f} lf eaves + rakes')
+            add('Aluminum fascia cover 6" (12 ft)', math.ceil(fascia / 12), 'pcs',
+                f'{fascia:.0f} lf')
+            soffit_sf = fascia * ov
+            add('Vented vinyl soffit panel 12" wide (12 ft length)', math.ceil(soffit_sf / 12), 'pcs',
+                f'{soffit_sf:.0f} sqft, {ov:.1f} ft overhang')
+            add('Soffit F-channel (12 ft)', math.ceil(fascia / 12), 'pcs',
+                'Along the wall line')
+            # Roof-to-wall where a lower roof (garage) meets the house wall.
+            shared = 0.0
+            if len(masses) > 1 and n_stories > 1:
+                a, b = self._box(masses[0]), self._box(masses[1])
+                if abs(a[2] - b[0]) < 1 or abs(b[2] - a[0]) < 1:
+                    shared += max(0.0, min(a[3], b[3]) - max(a[1], b[1])) / 12.0
+                if abs(a[3] - b[1]) < 1 or abs(b[3] - a[1]) < 1:
+                    shared += max(0.0, min(a[2], b[2]) - max(a[0], b[0])) / 12.0
+            if shared > 0:
+                add('Step / apron flashing at roof-to-wall (10 ft)',
+                    math.ceil(shared / 10), 'pcs', f'{shared:.0f} lf where the garage roof meets the house')
+                add('Kick-out flashing', 2, 'each', 'Each end of the roof-to-wall line')
+            heads = sum(self._opening_wh(wn)[0] + 4 for wn in windows or [])
+            if heads:
+                add('Window head flashing / drip cap (10 ft)', math.ceil(heads / 12 / 10),
+                    'pcs', f'{len(windows)} windows')
+
+        # Exterior locksets: doors on an outside wall (or the garage wall).
+        if dwin and doors:
+            kinds = ('ext', 'ext_unc', 'sep')
+            ext_walls = [w for w in walls if w.get('_wkind') in kinds] \
+                if any('_wkind' in w for w in walls) else self._exterior_walls(walls)
+            placed = any(float(d.get('x', 0) or 0) or float(d.get('y', 0) or 0) for d in doors)
+            if placed and ext_walls:
+                n_ext = sum(1 for d in doors if self._opening_is_exterior(d, ext_walls))
+            else:
+                n_ext = min(len(doors), 2 + (1 if garages else 0))
+            n_ext = max(1, min(n_ext, len(doors)))
+            add('Exterior entry lockset + deadbolt', n_ext, 'each',
+                f'{n_ext} exterior doors (IRC R311.2 egress door included)')
+            for ln in report.lines:
+                if ln.description == 'Door lever/knob set':
+                    ln.qty = max(0.0, float(ln.qty) - n_ext)
+                    ln.notes = 'Interior doors (passage / privacy)'
 
     # ── helpers ───────────────────────────────────────────────────────────────
 
@@ -2593,18 +3079,21 @@ class MaterialEstimator:
         ``force`` is the second-floor path: the span rule still applies, and the
         foundation under the first floor does not cancel it.
         """
-        if span_in <= 96.01:
-            return
+        n_beams = self._floor_beam_lines(span_in, joist_size, spacing, settings,
+                                         force)
+        if n_beams <= 0:
+            return 0
         is_deck = settings.building_type in ('deck', 'porch')
-        is_crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
-        if not force and not is_deck and not is_crawl:
-            return
+        house_floor = not is_deck
         from code_tables import DECK_JOIST_CANTILEVER, min_deck_beam
         span_ft = span_in / 12.0
         table_max = float(DECK_JOIST_CANTILEVER.get(joist_size, span_in / 4.0))
         cant_in = min(span_in / 5.0, table_max)
-        n_beams = max(1, math.ceil(span_ft / 8.0) - 1)
-        design_span = max(1.0, (span_in - cant_in) / 12.0) if n_beams == 1 else 8.0
+        if house_floor:
+            # A house floor girder carries the joist bay on each side of it.
+            design_span = max(1.0, span_ft / (n_beams + 1))
+        else:
+            design_span = max(1.0, (span_in - cant_in) / 12.0) if n_beams == 1 else 8.0
         spec, post_sp = '3-2x12+', 4.0
         for try_sp in (8, 7, 6, 5, 4):
             trial = min_deck_beam(design_span, try_sp)
@@ -2638,15 +3127,24 @@ class MaterialEstimator:
             f'({n_posts} posts under each beam). Bear the beam on the post row '
             f'already in this list.'
         )
+        girder_note = (
+            f'{place}: joist span {span_ft:.1f} ft is over 8 ft, so {n_beams} '
+            f'dropped {"girder" if n_beams == 1 else "girders"} ({spec}) carry '
+            f'the joists, {design_span:.1f} ft bays (IRC R502.3.1(2)); joists '
+            f'lap over the girder. Posts about every {post_sp:.0f} ft '
+            f'({n_posts} under each girder).')
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
         for stock_len, count in sorted(counts.items()):
+            gd = ({'display': f'{{q}}-{member}x{stock_len} {plies}-ply '
+                              + (prefix.lower() if prefix else '') + 'girder'}
+                  if house_floor else {})
             report.add(cat_l, f'{prefix}{plies}-ply {member} cantilever beam × {stock_len}\'',
                        count, 'pcs',
-                       cant_note if first else (
+                       (girder_note if house_floor else cant_note) if first else (
                            f'{n_beams} beam {"line" if n_beams == 1 else "lines"}, '
-                           f'{plies}-ply {member}'))
+                           f'{plies}-ply {member}'), **gd)
             first = False
         if spacing <= 0:
             spacing = 16.0
@@ -2655,18 +3153,52 @@ class MaterialEstimator:
         block_len_ft = max(spacing - 1.5, 1.0) / 12.0
         summary = sched.summarize([block_len_ft] * num_blocks)
         for stock_len, count in sorted(summary.items()):
+            bd = ({'display': f'{{q}}-{joist_size}x{stock_len} '
+                              + (prefix.lower() if prefix else '') + 'blocking at girder'}
+                  if house_floor else {})
             report.add(
                 cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
                 count, 'pcs',
                 'Solid blocking at the beam so the joists cannot roll '
-                f'(IRC R507.6.2). {num_blocks} blocks.')
+                f'(IRC R507.6.2). {num_blocks} blocks.', **bd)
         interfaces = max(plies - 1, 0)
         nails = interfaces * 2 * math.ceil(bay_in / 16.0) * n_beams
         report.add(cat_h, '10d hot-dip nails (cantilever beam plies)', nails, 'each',
                    'Two rows at 16 in o.c. along each edge between plies (IRC R507.5).')
-        report.add(cat_h, 'Hurricane tie at cantilever beam (Simpson H2.5A)',
-                   (num_interior + 2) * n_beams, 'each',
-                   'One tie where each joist crosses the beam.')
+        if not house_floor:
+            # Deck/porch joists crossing a dropped beam get a tie (R507). A
+            # house floor joist bears on its girder and is nailed down.
+            report.add(cat_h, 'Hurricane tie at cantilever beam (Simpson H2.5A)',
+                       (num_interior + 2) * n_beams, 'each',
+                       'One tie where each joist crosses the beam.')
+        return n_beams * n_posts
+
+    def _floor_beam_lines(self, span_in: float, joist_size: str, spacing: float,
+                          settings: EstimatorSettings, force: bool = False) -> int:
+        """Dropped beam / girder lines under one joist bay (0 = none).
+
+        Deck or porch: one per 8 ft of span past the first (deck practice).
+        House crawl space: a span over 8 ft gets a girder, and as many as the
+        IRC floor-joist span table (R502.3.1(2)) needs: 28 ft of 2x10 at 16"
+        (17.5 ft max) is one girder, not three. An upper floor gets one only
+        when the joist cannot span the bay on its own."""
+        if span_in <= 96.01:
+            return 0
+        is_deck = settings.building_type in ('deck', 'porch')
+        is_crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
+        if not force and not is_deck and not is_crawl:
+            return 0
+        span_ft = span_in / 12.0
+        if is_deck:
+            return max(1, math.ceil(span_ft / 8.0) - 1)
+        from code_tables import FLOOR_JOIST_SPANS
+        table = FLOOR_JOIST_SPANS.get(joist_size) or FLOOR_JOIST_SPANS['2x10']
+        key = min(table, key=lambda k: (k < spacing, abs(k - spacing)))
+        allow = float(table[key])
+        need = max(0, math.ceil(span_ft / allow) - 1)
+        if force:
+            return need
+        return max(1, need)
 
     @staticmethod
     def _opening_wh(d: dict, default_w: float = 36.0,
@@ -2800,32 +3332,51 @@ class MaterialEstimator:
         total_posts = 0
         sp_x = settings.post_spacing_x_ft * 12
         sp_y = settings.post_spacing_y_ft * 12
+        crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
+        max_stock = max(sched._stock) if getattr(sched, '_stock', None) else 16
         for jf in joistfills:
             w, h = jf['w'], jf['h']
             span_in, bay_in, spacing = self._joist_span_bay(jf)
             if system == 'floor_truss':
                 spacing = 24.0
             num_interior = max(0, math.ceil(bay_in / spacing) - 1)
-            for _ in range(num_interior):
-                joist_lengths.append(self._ft(span_in))
+            girders = self._floor_beam_lines(span_in, '2x10', spacing, settings,
+                                             force_cant)
+            span_ft = self._ft(span_in)
+            # A joist longer than stock is two pieces lapped over a girder.
+            pieces = 1
+            if system == '2x10' and span_ft > max_stock:
+                pieces = max(girders + 1,
+                             math.ceil(span_ft / max(1.0, max_stock - 0.5)))
+            piece_ft = span_ft / pieces + (0.5 if pieces > 1 else 0.0)
+            for _ in range(num_interior * pieces):
+                joist_lengths.append(piece_ft)
             band_lengths += [
                 self._ft(bay_in), self._ft(bay_in),
                 self._ft(span_in), self._ft(span_in),
             ]
             if system != 'floor_truss':
-                rows = blocking_rows_required(span_in)
+                # Mid-span rows per bay between girders (the girder row is
+                # the cantilever-beam blocking line).
+                bays = girders + 1
+                rows = blocking_rows_required(span_in / bays) * bays
                 if rows > 0:
                     block_len_in = max(spacing - 1.5, 1.0)
                     for _ in range(rows * (num_interior + 1)):
                         block_lengths.append(self._ft(block_len_in))
-            self._add_cantilever(
+            beam_posts = self._add_cantilever(
                 report, sched, span_in, bay_in, spacing, '2x10', settings,
                 where='second floor' if force_cant else None,
-                force=force_cant, prefix=prefix)
+                force=force_cant, prefix=prefix) or 0
             if with_posts:
-                xs = self._grid_positions(w, sp_x)
-                ys = self._grid_positions(h, sp_y)
-                total_posts += len(xs) * len(ys)
+                if crawl:
+                    # Crawl space: posts stand under the girders only; the
+                    # foundation wall carries the perimeter.
+                    total_posts += beam_posts
+                else:
+                    xs = self._grid_positions(w, sp_x)
+                    ys = self._grid_positions(h, sp_y)
+                    total_posts += len(xs) * len(ys)
         if with_posts:
             total_posts += len(posts_placed)
 
@@ -2867,7 +3418,8 @@ class MaterialEstimator:
             post_stock = sched.round_up(settings.post_height_ft + 0.5)
             report.add(self.CAT_SUB, f'{settings.post_size} post × {post_stock}\'',
                        total_posts, 'pcs',
-                       f'{total_posts} posts × {post_stock} ft stock')
+                       f'{total_posts} posts × {post_stock} ft stock'
+                       + ('  (under the girders)' if crawl else ''))
 
     def _calc_substructure(self, report: MaterialReport,
                            sched: LumberSchedule,
@@ -2979,6 +3531,158 @@ class MaterialEstimator:
             report.add(self.CAT_SUB, f'{post_size} post × {post_stock}\'',
                        total_post_count, 'pcs',
                        f'{total_post_count} posts × {post_stock} ft stock')
+
+    # ── Deck on a house (its own section) ────────────────────────────────────
+
+    def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
+                         room: dict, fills: list[dict], house_rooms: list[dict],
+                         settings: EstimatorSettings, framing: bool = True,
+                         boards: bool = True):
+        """A deck drawn with the house: ledger, joists, beam, posts, footings,
+        boards, screws and guard, all under the Deck section.
+
+        The drawn joist fill is the framing when there is one, else the deck
+        room. The side that meets the house is the ledger (IRC R507.9); the
+        joists run away from it to a dropped beam on posts (R507.5, R507.4)
+        over round footings (R507.3.1). Over 30" above grade the open sides
+        get a 36" guard (R312.1)."""
+        from code_tables import (min_deck_joist, min_deck_beam,
+                                 DECK_JOIST_SPANS, deck_footing_dia_in)
+        cat = self.CAT_DECKS
+        label = str(room.get('label') or 'Deck').strip()
+        pre = f'{label}: '
+        geo = fills[0] if fills else room
+        x0, y0, x1, y1 = self._box(geo)
+        rx0, ry0, rx1, ry1 = self._box(room)
+        W, H = x1 - x0, y1 - y0
+        if W <= 1 or H <= 1:
+            return
+        # Which side of the deck room meets the house (within 2 ft)?
+        tol = 24.0
+        ledger_axis = None          # 'x' = ledger runs along x (top/bottom edge)
+        for hr in house_rooms or []:
+            hx0, hy0, hx1, hy1 = self._box(hr)
+            ox = min(rx1, hx1) - max(rx0, hx0)
+            oy = min(ry1, hy1) - max(ry0, hy0)
+            if ox > 12 and (abs(ry0 - hy1) <= tol or abs(ry1 - hy0) <= tol):
+                ledger_axis = 'x'
+                break
+            if oy > 12 and (abs(rx0 - hx1) <= tol or abs(rx1 - hx0) <= tol):
+                ledger_axis = 'y'
+                break
+        if ledger_axis == 'x':
+            ledger_in, span_in = W, H
+        elif ledger_axis == 'y':
+            ledger_in, span_in = H, W
+        else:
+            ledger_in, span_in = max(W, H), min(W, H)   # freestanding
+        L_ft, span_ft = ledger_in / 12.0, span_in / 12.0
+        sp = float((fills[0].get('spacing') if fills else 16) or 16)
+        waste = settings.waste_pct
+        area = W * H / 144.0
+
+        joist = min_deck_joist(span_ft, sp).rstrip('+') or '2x12'
+        n_joists = math.ceil(ledger_in / sp) + 1
+        beams = 1 if ledger_axis else 2
+        height_ft = float(settings.post_height_ft or 0)
+        post = settings.post_size if height_ft <= 6.75 else '6x6'
+
+        if framing:
+            if ledger_axis:
+                for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+                    report.add(cat, f'{pre}PT {joist} ledger × {stock}\'', cnt, 'pcs',
+                               'Bolted to the house rim (IRC R507.9)')
+                report.add(cat, f'{pre}1/2" × 4" ledger lag screw', math.ceil(L_ft * 12 / 15) + 1,
+                           'each', 'Staggered about 15" o.c. (IRC R507.9.1.3)')
+                report.add(cat, f'{pre}Ledger Z-flashing (10 ft)', math.ceil(L_ft / 10), 'pcs',
+                           'Over the ledger, under the siding')
+            jstock = sched.round_up(span_ft)
+            report.add(cat, f'{pre}PT {joist} deck joist × {jstock}\'',
+                       math.ceil(n_joists * (1 + waste / 100)), 'pcs',
+                       f'{n_joists} joists @ {sp:.0f}" o.c. spanning {span_ft:.1f} ft '
+                       f'(IRC R507.6, max {DECK_JOIST_SPANS.get(joist, {}).get(int(sp), 0)} ft)')
+            for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+                report.add(cat, f'{pre}PT {joist} rim joist × {stock}\'', cnt, 'pcs',
+                           'Outer rim')
+            # Beam on posts: the widest post spacing the beam table allows.
+            spec, post_sp = '3-2x12', 4.0
+            for try_sp in (8, 7, 6, 5, 4):
+                trial = min_deck_beam(span_ft / beams, try_sp)
+                if not str(trial).endswith('+'):
+                    spec, post_sp = trial, float(try_sp)
+                    break
+            plies, member = self._split_beam(spec)
+            for stock, cnt in sorted(sched.fill_run(L_ft).items()):
+                report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
+                           cnt * plies * beams, 'pcs',
+                           f'{spec} dropped beam, posts ≤ {post_sp:.0f} ft (IRC R507.5)')
+            per_beam = max(2, math.ceil(L_ft / post_sp) + 1)
+            n_posts = per_beam * beams
+            pstock = sched.round_up(height_ft + 0.5)
+            report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
+                       f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
+            # Footings: diameter from the tributary area (IRC R507.3.1).
+            trib = (span_ft / (2 * beams)) * (L_ft / max(1, per_beam - 1))
+            dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
+            dia = max(float(settings.footing_dia_in), 2 * math.ceil(dia / 2))
+            depth_ft = settings.footing_depth_in / 12.0
+            report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
+                       math.ceil(depth_ft / 4) * n_posts, 'pcs',
+                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1)')
+            cuft = math.pi * (dia / 24.0) ** 2 * depth_ft * n_posts
+            self._add_concrete(report, f'{pre}Deck footing concrete (ready-mix)', cuft,
+                               settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft',
+                               bag_desc=f'{pre}Deck footing 80 lb concrete bags',
+                               small_default=True, category=cat)
+            base = 'ABU66' if post == '6x6' else 'ABU44'
+            report.add(cat, f'{pre}Simpson {base} post base', n_posts, 'each')
+            report.add(cat, f'{pre}Simpson BCS post-to-beam cap', n_posts, 'each')
+            if ledger_axis:
+                report.add(cat, f'{pre}Simpson LUS{joist.split("x")[1]}0 joist hanger'
+                           if joist in ('2x6', '2x8') else
+                           f'{pre}Simpson LUS{joist.split("x")[1]} joist hanger',
+                           n_joists, 'each', 'At the ledger')
+            report.add(cat, f'{pre}H2.5A joist-to-beam tie', n_joists * beams, 'each',
+                       'One per joist at the beam')
+            hangers = n_joists if ledger_axis else 0
+            report.add(cat, f'{pre}1-1/2" joist hanger nails (10d)',
+                       max(1, math.ceil((hangers * 10 + n_joists * beams * 10) / 80)),
+                       'lbs', '~80 per lb')
+            # Guard on the open sides when the deck is over 30" up (R312.1).
+            if height_ft * 12 > 30:
+                sides = ([span_ft, span_ft, L_ft] if ledger_axis
+                         else [span_ft, span_ft, L_ft, L_ft])
+                guard_lf = sum(sides)
+                gposts = sum(math.ceil(sd / 6.0) + 1 for sd in sides) - (len(sides) - 1)
+                report.add(cat, f"{pre}PT 4x4 guard post × {sched.round_up(4.0)}'", gposts, 'pcs',
+                           f'{guard_lf:.0f} lf of 36" guard, posts ≤ 6 ft (IRC R312.1)')
+                rails: dict[int, int] = {}
+                for sd in sides:
+                    for stock, cnt in sched.fill_run(sd).items():
+                        rails[stock] = rails.get(stock, 0) + cnt
+                for stock, cnt in sorted(rails.items()):
+                    report.add(cat, f'{pre}PT 2x4 guard rail × {stock}\'', cnt * 2, 'pcs',
+                               'Top and bottom rail')
+                    report.add(cat, f'{pre}PT 2x6 rail cap × {stock}\'', cnt, 'pcs')
+                report.add(cat, f"{pre}PT 2x2 baluster × 3'", math.ceil(guard_lf * 12 / 5.0),
+                           'pcs', '5" o.c.: a 4" sphere does not pass (IRC R312.1.3)')
+                report.add(cat, f'{pre}1/2" × 8" guard post carriage bolt', gposts * 2,
+                           'each', '2 per guard post')
+                report.add(cat, f'{pre}2-1/2" deck screws (balusters, rails)',
+                           math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4, 'each', '')
+
+        if boards:
+            bw_ft = (settings.deck_board_width or 5.5) / 12.0
+            lf = area * (1 + waste / 100) / bw_ft
+            bstock = sched.round_up(L_ft) if L_ft <= max(sched._stock) else max(sched._stock)
+            nboards = math.ceil(lf / bstock)
+            report.add(cat, f'{pre}Deck board ({settings.deck_board_width:.1f}" wide) × {bstock}\'',
+                       nboards, 'pcs', f'{lf:.0f} lf needed (+{waste:.0f}% waste)')
+            screws = nboards * n_joists * 2
+            report.add(cat, f'{pre}3" deck screws (exterior)',
+                       math.ceil(screws / 50) * 50, 'each',
+                       '2 per joist per board, rounded to nearest 50')
+            report.add(cat, f'{pre}Total deck area', area, 'sqft', 'Before waste factor')
 
     # ── Phase 1.6 — Decking / Subfloor ───────────────────────────────────────
 
@@ -3510,6 +4214,30 @@ class MaterialEstimator:
 
     # ── Phase 1.8 — Concrete & Footings (all foundation types) ──────────────
 
+    @staticmethod
+    def _use_ready_mix(settings: EstimatorSettings, cuyd: float,
+                       small_default: bool = False) -> bool:
+        """Ready-mix or bags, per settings.concrete_supply (never both)."""
+        mode = str(getattr(settings, 'concrete_supply', 'auto') or 'auto').lower()
+        if mode in ('ready_mix', 'readymix', 'ready-mix', 'truck'):
+            return True
+        if mode in ('bags', 'bag', 'self_mix', 'self-mix'):
+            return False
+        return (not small_default) and cuyd >= 1.0
+
+    def _add_concrete(self, report: MaterialReport, ready_desc: str,
+                      cuft: float, settings: EstimatorSettings, note: str,
+                      bag_desc: str = '80 lb concrete bags',
+                      small_default: bool = False, category: str | None = None):
+        """One concrete line: ready-mix cu yd or 80 lb bags, per the setting."""
+        cat = category or self.CAT_CONC
+        cuyd = cuft / 27.0
+        if self._use_ready_mix(settings, cuyd, small_default):
+            report.add(cat, ready_desc, round(cuyd, 2), 'cu yd', note)
+        else:
+            report.add(cat, bag_desc, math.ceil(cuft / 0.60), 'bags',
+                       f'{note}  ({cuyd:.2f} cu yd, 0.60 cu ft per bag)')
+
     def _calc_concrete(self, report: MaterialReport,
                        post_count: int,
                        rooms: list[dict],
@@ -3531,13 +4259,10 @@ class MaterialEstimator:
 
             vol_cuft_each = math.pi * (dia_ft / 2) ** 2 * depth_ft
             total_cuft    = vol_cuft_each * post_count
-            bags_80 = math.ceil(total_cuft / 0.60)
-            report.add(self.CAT_CONC, '80 lb concrete bags',
-                       bags_80, 'bags',
-                       f'{total_cuft:.1f} cu ft total  ({post_count} footings)')
-            report.add(self.CAT_CONC, 'Total concrete volume',
-                       round(total_cuft / 27, 2), 'cu yd',
-                       'Reference — order by bag or ready-mix')
+            self._add_concrete(report, 'Post footing concrete (ready-mix)',
+                               total_cuft, settings,
+                               f'{total_cuft:.1f} cu ft total  ({post_count} footings)',
+                               small_default=True)
 
             rebar_len_ft = (depth_ft + 1) * 2 * post_count
             report.add(self.CAT_CONC, '#4 rebar (10 ft lengths)',
@@ -3580,12 +4305,10 @@ class MaterialEstimator:
                 # ── Continuous footing + CMU block stem wall ──────────────────
                 # Footing: 16" wide × 8" deep continuous strip
                 ftg_cuft = perim_ft * (16/12) * (8/12)
-                ftg_bags = math.ceil(ftg_cuft / 0.60)
-                report.add(self.CAT_CONC, 'Footing concrete 80 lb bags',
-                           ftg_bags, 'bags',
-                           f'{perim_ft:.0f} lf × 16"w × 8"d = {ftg_cuft:.1f} cu ft')
-                report.add(self.CAT_CONC, 'Footing concrete (ready-mix reference)',
-                           round(ftg_cuft / 27, 2), 'cu yd')
+                self._add_concrete(report, 'Footing concrete (ready-mix)', ftg_cuft,
+                                   settings,
+                                   f'{perim_ft:.0f} lf × 16"w × 8"d = {ftg_cuft:.1f} cu ft',
+                                   bag_desc='Footing concrete 80 lb bags')
 
                 # Rebar in footing: 2 × #4 continuous
                 report.add(self.CAT_CONC, '#4 rebar for footing (10 ft length)',
@@ -3644,12 +4367,10 @@ class MaterialEstimator:
                 # ── Concrete pad on grade ─────────────────────────────────────
                 slab_cuft = area_sqft * (4/12)   # 4" residential slab
                 slab_cuyd = slab_cuft / 27
-                bags_80   = math.ceil(slab_cuft / 0.60)
-                report.add(self.CAT_CONC, 'Concrete slab (ready-mix)',
-                           round(slab_cuyd, 2), 'cu yd',
-                           f'{area_sqft:.0f} sqft × 4" thick = {slab_cuft:.1f} cu ft')
-                report.add(self.CAT_CONC, '80 lb concrete bags (if self-mix)',
-                           bags_80, 'bags', 'Alternative to ready-mix')
+                self._add_concrete(report, 'Concrete slab (ready-mix)', slab_cuft,
+                                   settings,
+                                   f'{area_sqft:.0f} sqft × 4" thick = {slab_cuft:.1f} cu ft',
+                                   bag_desc='Concrete slab 80 lb concrete bags')
 
                 # Compacted gravel base: 4" deep
                 gravel_cuyd = area_sqft * (4/12) / 27
@@ -3714,14 +4435,12 @@ class MaterialEstimator:
                 # Wall: 8" thick × wall_ht_ft tall
                 wall_cuft = perim_ft * (8/12) * wall_ht_ft
                 total_cuft = ftg_cuft + wall_cuft
-                total_cuyd = total_cuft / 27
-                bags_80    = math.ceil(total_cuft / 0.60)
 
-                report.add(self.CAT_CONC, 'Concrete — footing + walls (ready-mix)',
-                           round(total_cuyd, 2), 'cu yd',
-                           f'Ftg {ftg_cuft:.1f} + walls {wall_cuft:.1f} = {total_cuft:.1f} cu ft')
-                report.add(self.CAT_CONC, '80 lb concrete bags (if self-mix)',
-                           bags_80, 'bags', 'Alternative to ready-mix')
+                self._add_concrete(
+                    report, 'Concrete — footing + walls (ready-mix)', total_cuft,
+                    settings,
+                    f'Ftg {ftg_cuft:.1f} + walls {wall_cuft:.1f} = {total_cuft:.1f} cu ft',
+                    bag_desc='Concrete — footing + walls, 80 lb bags')
 
                 # Rebar in footing: 2 × #4 continuous
                 report.add(self.CAT_CONC, '#4 rebar in footing (10 ft)',
@@ -4000,6 +4719,8 @@ class MaterialEstimator:
                        gable_ends, 'each',
                        f'One at each end wall — {oh_in}" rake overhang via lookouts')
 
+        site_built = str(getattr(settings, 'truss_source', 'bought')
+                         or 'bought').lower().startswith('site')
         # ── On-site build: chord + web board-feet ─────────────────────────
         bf_per_ft = (2 * (6 if chord.endswith('x6') else 4)) / 12.0   # bd-ft per lineal ft
         web_pct   = {'king_post': 0.20, 'mono': 0.20, 'queen': 0.35, 'fink': 0.45,
@@ -4010,27 +4731,29 @@ class MaterialEstimator:
         tc_ft        = 2 * tc_len_ft * total
         bc_ft        = bc_len_ft * total
         web_ft       = web_pct * chord_ft_per * n_web
-        report.add(self.CAT_ROOF, f'Truss top-chord lumber ({chord}) — board feet',
-                   math.ceil(tc_ft * bf_per_ft), 'bd ft',
-                   f'2 × {_fi(tc_len_ft)} × {total} trusses (incl. {oh_in}" overhang tails)')
-        report.add(self.CAT_ROOF, f'Truss bottom-chord lumber ({chord}) — board feet',
-                   math.ceil(bc_ft * bf_per_ft), 'bd ft',
-                   f'{_fi(bc_len_ft)} × {total} trusses')
-        report.add(self.CAT_ROOF, f'Truss web lumber ({chord}) — board feet',
-                   math.ceil(web_ft * bf_per_ft), 'bd ft',
-                   f'{label} web allowance ~{web_pct*100:.0f}% of chord run × {n_web} trusses')
+        if site_built:
+            report.add(self.CAT_ROOF, f'Truss top-chord lumber ({chord}) — board feet',
+                       math.ceil(tc_ft * bf_per_ft), 'bd ft',
+                       f'2 × {_fi(tc_len_ft)} × {total} trusses (incl. {oh_in}" overhang tails)')
+            report.add(self.CAT_ROOF, f'Truss bottom-chord lumber ({chord}) — board feet',
+                       math.ceil(bc_ft * bf_per_ft), 'bd ft',
+                       f'{_fi(bc_len_ft)} × {total} trusses')
+            report.add(self.CAT_ROOF, f'Truss web lumber ({chord}) — board feet',
+                       math.ceil(web_ft * bf_per_ft), 'bd ft',
+                       f'{label} web allowance ~{web_pct*100:.0f}% of chord run × {n_web} trusses')
 
         # Site-built joints: plywood gussets (both faces) + adhesive
         joints_per  = {'king_post': 4, 'mono': 4, 'queen': 6, 'fink': 8, 'howe': 9,
                        'scissor': 8, 'hip': 8, 'attic': 10, 'double_fink': 11,
                        'gambrel': 10}.get(ttype, 8)
         gusset_sqft = joints_per * 2 * 1.5 * n_web      # 2 faces, ~1.5 sqft each
-        report.add(self.CAT_ROOF, '1/2" plywood gusset plates (if trusses site-built)',
-                   math.ceil(self._waste(gusset_sqft, 10) / 32), 'sheets',
-                   f'~{joints_per} joints × 2 faces per truss (metal plates come with ordered trusses)')
-        report.add(self.CAT_ROOF, 'Construction adhesive for gussets (10 oz tube)',
-                   max(1, math.ceil(n_web * joints_per / 12)), 'tubes',
-                   'Glue-and-nail each gusset plate')
+        if site_built:
+            report.add(self.CAT_ROOF, '1/2" plywood gusset plates (site-built trusses)',
+                       math.ceil(self._waste(gusset_sqft, 10) / 32), 'sheets',
+                       f'~{joints_per} joints × 2 faces per truss')
+            report.add(self.CAT_ROOF, 'Construction adhesive for gussets (10 oz tube)',
+                       max(1, math.ceil(n_web * joints_per / 12)), 'tubes',
+                       'Glue-and-nail each gusset plate')
 
         # Truss-to-top-plate connectors (uplift)
         ties = total * 2
@@ -4125,14 +4848,29 @@ class MaterialEstimator:
 
         total_boxes = outlets + switches
         romex_lf = math.ceil(settings.ceiling_ht_ft * total_boxes * 1.25)
-        add('Romex 14/2 NM-B wire',
+        sqft = self._floor_area(rooms)
+        baths = sum(1 for r in rooms
+                    if self._has_word(r.get('label', ''), self._BATH_WORDS))
+        house = settings.building_type == 'building' and sqft > 0
+        c15 = max(math.ceil(total_boxes / 10),
+                  math.ceil(sqft * 3 / 1440) if sqft else 0, 1)
+        # NEC 210.11(C): 2 kitchen small-appliance, 1 laundry, 1 per bath.
+        c20 = (3 + max(1, baths)) if house else 0
+        # Range, dryer, water heater, heat pump + air handler.
+        c240 = 5 if house else 0
+        add('14/2 NM-B wire (250 ft roll)',
             math.ceil(romex_lf / 250), 'rolls',
-            f'{romex_lf} lf est. (250 ft rolls). '
-            'Kitchen, bath, and laundry circuits are 12/2 on 20A, not this roll.')
+            f'{romex_lf} lf: 15A lighting and receptacle circuits')
+        if c20:
+            add('12/2 NM-B wire (250 ft roll)',
+                math.ceil(c20 * 50 / 250), 'rolls',
+                f'{c20 * 50} lf: {c20} 20A circuits × 50 lf (NEC 210.11(C))')
 
         add('Electrical panel circuits (est.)',
-            math.ceil(total_boxes / 8), 'each',
-            '~8 outlets/switches per 15A circuit')
+            c15 + c20 + c240, 'each',
+            f'{c15} × 15A (3 VA/sqft, NEC 220.12, or 10 boxes each)'
+            + (f' + {c20} × 20A kitchen/laundry/bath + {c240} × 240V '
+               '(range, dryer, water heater, heat pump, air handler)' if house else ''))
 
     # ── Phase 1.13 — Drywall & Finishing ─────────────────────────────────────
 
@@ -4252,9 +4990,16 @@ class MaterialEstimator:
                        f'{wall_area:.0f} sqft exterior walls. '
                        f'{batt_r} batts in a 2x4 cavity'
                        + (' (high-density).' if batt_r == 'R-15' else '.'))
-            vb_wall = math.ceil(wall_area / 1000)
-            report.add(self.CAT_INSUL, 'Vapor barrier (6-mil poly, 1000 sqft roll)',
-                       max(1, vb_wall), 'rolls', 'Wall vapor retarder')
+
+        # One vapor-retarder line for the walls and the attic floor.
+        vb_area = wall_area + max(0.0, ceiling_area)
+        vb_note = ' + '.join(
+            t for t in ((f'{wall_area:.0f} sqft walls' if wall_area > 0 else ''),
+                        (f'{ceiling_area:.0f} sqft attic floor' if ceiling_area > 0 else ''))
+            if t)
+        report.add(self.CAT_INSUL, 'Vapor barrier (6-mil poly, 1000 sqft roll)',
+                   max(1, math.ceil(vb_area / 1000)), 'rolls',
+                   f'{vb_note} vapor retarder')
 
         if ceiling_area <= 0:
             return
@@ -4290,12 +5035,6 @@ class MaterialEstimator:
             report.add(self.CAT_INSUL, f'Attic batt insulation (R-{r_val})',
                        max(1, bags), 'bags',
                        f'{ceiling_area:.0f} sqft attic or roof joists')
-
-        # Vapor barrier for ceiling/attic
-        vb_rolls = math.ceil(ceiling_area / 1000)
-        report.add(self.CAT_INSUL, 'Vapor barrier poly 6-mil (1000 sqft roll)',
-                   max(1, vb_rolls), 'rolls',
-                   'Attic floor vapor retarder')
 
         # Rigid foam for rim joist: perimeter estimate from rooms
         xs = [r['x'] for r in rooms] + [r['x'] + r['w'] for r in rooms]
@@ -4721,9 +5460,51 @@ class MaterialEstimator:
         add('ABS/PVC drain pipe 3" (10 ft length)',
             math.ceil(bath_count * 30 / 10), 'each',
             f'~30 lf per bathroom ({bath_count} bath est.)')
-        add('PEX supply line 1/2" (100 ft roll)',
-            math.ceil(bath_count * 50 / 100), 'rolls',
-            f'~50 lf per bathroom')
+        house = settings.building_type == 'building'
+        ftypes = [str(f.get('fixture_type', '')).lower() for f in (fixtures or [])]
+        if house:
+            n_st = self._stories_count(settings)
+            xs = [r.get('x', 0) for r in rooms] + [r.get('x', 0) + r.get('w', 0) for r in rooms]
+            ys = [r.get('y', 0) for r in rooms] + [r.get('y', 0) + r.get('h', 0) for r in rooms]
+            long_ft = self._ft(max(max(xs) - min(xs), max(ys) - min(ys))) if rooms else 30.0
+            # Kitchen sink, laundry, and a tub/shower per bath on 2" branches;
+            # a lav per bath on 1-1/2".
+            add('2" PVC DWV pipe (10 ft length)',
+                math.ceil((15 + 15 + 10 * bath_count) / 10), 'each',
+                'Kitchen 15 lf + laundry 15 lf + 10 lf per tub/shower')
+            add('1-1/2" PVC DWV pipe (10 ft length)',
+                math.ceil(10 * bath_count / 10), 'each', '10 lf per lavatory')
+            stack = n_st * (settings.ceiling_ht_ft + 1) + 4
+            add('2" PVC vent pipe (10 ft length)',
+                math.ceil((stack + 10 * bath_count) / 10), 'each',
+                f'Vent stack {stack:.0f} lf through the roof + 10 lf per bath')
+            add('Roof vent pipe flashing boot', max(1, bath_count), 'each',
+                '1 per vent stack')
+            add('4" PVC SDR-35 building sewer (10 ft length)', 5, 'each',
+                '50 lf to the street tap or septic tank; adjust on site')
+            add('4" sewer cleanout + fittings', 1, 'each', 'At the house wall')
+            # Supply: hot + cold home runs per outlet; 3/4" trunk.
+            outlets = bath_count * 5 + 2 + 2 + 2 + 2
+            pex_lf = outlets * math.ceil(long_ft / 2 + settings.ceiling_ht_ft)
+            add('PEX supply line 1/2" (100 ft roll)',
+                math.ceil(pex_lf / 100), 'rolls',
+                f'{outlets} outlets (per bath toilet, lav, tub; kitchen, laundry, '
+                f'water heater, 2 hose bibs) × {pex_lf // outlets} lf')
+            add('PEX supply line 3/4" trunk (100 ft roll)',
+                math.ceil((2 * long_ft + 10) / 100), 'rolls',
+                f'Hot + cold trunk the length of the house ({long_ft:.0f} ft)')
+            tubs = sum(1 for t in ftypes if 'tub' in t or 'shower' in t)
+            if bath_count - tubs > 0:
+                add('Tub/shower 60" with valve + trim', bath_count - tubs, 'each',
+                    '1 per bath not drawn')
+            lavs = sum(1 for t in ftypes if t.startswith('vanity') or 'lav' in t)
+            if bath_count - lavs > 0:
+                add('Lavatory sink + faucet + drain', bath_count - lavs, 'each',
+                    '1 per bath not drawn')
+        else:
+            add('PEX supply line 1/2" (100 ft roll)',
+                math.ceil(bath_count * 50 / 100), 'rolls',
+                f'~50 lf per bathroom')
         add('PVC drain fittings kit',
             bath_count, 'each', 'Elbows, tees, couplings per bathroom')
         add('PEX crimp fitting kit',
