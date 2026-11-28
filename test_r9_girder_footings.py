@@ -55,7 +55,8 @@ def test_kyle2_crawl_girder_posts_each_get_one_footing():
     for fd in ('footer_block', 'concrete_wall'):
         for fs in ('', '2x10'):
             rep = _kyle2(foundation_type=fd, floor_system=fs)
-            assert int(_q(rep, 'post ×')) == 48, (fd, fs)
+            # qb-r10 f: + 16 second-floor girder posts in the line (no footing).
+            assert int(_q(rep, 'post ×')) == 48 + 16, (fd, fs)
             assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
             conc = _lines(rep, 'girder post footing concrete')
             assert [(c.description, c.qty, c.unit) for c in conc] == [

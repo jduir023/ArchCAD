@@ -2241,21 +2241,28 @@ def s20_05_door_header_2x6():
     h = _find(r, 'header', 'door')
     assert h and '2x6' in h.description, f'36" door header should be 2x6'
 
+# qb-r10 (GC item 13): header rows read the rough opening, unit + 1".
+# _header_spec: <=4 ft 2x6, <=6 ft 2x8, <=8 ft 2x10, <=10 ft (2)-ply
+# 1-3/4x9-1/4 LVL.
 def s20_06_window_header_2x8():
+    # 72" unit -> 73" RO = 6.08 ft, past the 6 ft 2x8 row: 2x10 (<= 8 ft row).
     r = _E(_wrect(20, 20) + [_win(72, 48)], **_only('walls'))
     h = _find(r, 'header', 'window')
-    assert h and '2x8' in h.description, f'72" window header should be 2x8'
+    assert h and '2x10' in h.description, f'72" window (73" RO) header should be 2x10'
 
 def s20_07_window_header_2x10():
+    # 96" unit -> 97" RO = 8.08 ft, past the 8 ft 2x10 row: 1-3/4x9-1/4 LVL (<= 10 ft row).
     r = _E(_wrect(30, 20) + [_win(96, 60)], **_only('walls'))
     h = _find(r, 'header', 'window')
-    assert h and '2x10' in h.description, f'96" window header should be 2x10'
+    assert h and '1-3/4x9-1/4 LVL' in h.description, f'96" window (97" RO) header should be LVL'
 
 def s20_08_header_boundary():
+    # 48" -> 49" RO = 4.08 ft, past the 4 ft 2x6 row: 2x8 (<= 6 ft row).
+    # 60" -> 61" RO = 5.08 ft: 2x8 (<= 6 ft row), unchanged.
     r48 = _E(_wrect(20, 20) + [_door(48, 80)], **_only('walls'))
     r60 = _E(_wrect(20, 20) + [_door(60, 80)], **_only('walls'))
-    assert '2x6' in _find(r48, 'header', 'door').description, '48" -> 2x6'
-    assert '2x8' in _find(r60, 'header', 'door').description, '60" -> 2x8'
+    assert '2x8' in _find(r48, 'header', 'door').description, '48" (49" RO) -> 2x8'
+    assert '2x8' in _find(r60, 'header', 'door').description, '60" (61" RO) -> 2x8'
 
 def s20_09_door_adds_studs():
     base = _qsum(_E(_wrect(20, 20), **_only('walls')), 'stud ×')
@@ -2476,9 +2483,9 @@ for _name, _fn in [
     ('S03 40x30 stud count in range',              s20_03_stud_count),
     ('S04 wider spacing = fewer studs',            s20_04_stud_spacing),
     ('S05 36" door -> 2x6 header',                 s20_05_door_header_2x6),
-    ('S06 72" window -> 2x8 header',               s20_06_window_header_2x8),
-    ('S07 96" window -> 2x10 header',              s20_07_window_header_2x10),
-    ('S08 header size boundary 48/60"',            s20_08_header_boundary),
+    ('S06 72" window (73" RO) -> 2x10 header',     s20_06_window_header_2x8),
+    ('S07 96" window (97" RO) -> LVL header',      s20_07_window_header_2x10),
+    ('S08 header size boundary by RO 48/60"',      s20_08_header_boundary),
     ('S09 door adds king/jack studs',              s20_09_door_adds_studs),
     ('S10 window adds rough sill',                 s20_10_window_sill),
     ('S11 wall sheathing sheet count',             s20_11_wall_sheathing),

@@ -209,7 +209,8 @@ def test_nails_and_screws_by_weight():
             if (re.search(r'\b(nails?|screws?|sinkers?)\b', d)
                     and not re.search(r'lag|bolt|connector', d)):
                 assert re.match(r'^\d+lb ', d), (sec, d)
-    assert '74lb 16d sinkers' in _section(rep, 'Fasteners')
+    # qb-r10 item 11: 74 -> 70 lb (kings/jacks 60/56 -> 36/34, 559 studs).
+    assert '70lb 16d sinkers' in _section(rep, 'Fasteners')
     # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
     assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
@@ -281,7 +282,9 @@ def test_ground_up_items_are_allowance_lines():
             if ln.description.startswith('Allowance'):
                 assert ln.display.endswith(' allowance'), ln.display
     assert _q(rep, 'overhead door') == 1 and '16x7' in _lines(rep, 'overhead door')[0].description
-    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 10
+    # qb-r10 item 11: 7 framed doors (Door 24", 30" overlap the 72"; Door
+    # 32" is off a wall): was 10.
+    assert _q(rep, 'exterior entry lockset') + _q(rep, 'door lever/knob') == 7
 
 
 def test_pole_barn_list_is_unchanged():
@@ -296,7 +299,8 @@ def test_pole_barn_list_is_unchanged():
     # r8 item 26 barn trim pieces: was bcca742c58b0dbbe... .
     # r8 item 27 no barn ridge board: was 0bf6a11ebbdb9342... .
     # r8 Wren D full-length gable sheets + 2 spares: was 11a0c24558dd7e8b... .
-    assert got == 'a200fbb001a507d9fb2787df71ca8164c105ff1ad78e16eac9849d19f7ae648c'
+    # qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108: was a200fbb001a507d9... .
+    assert got == '6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

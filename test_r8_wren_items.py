@@ -76,10 +76,11 @@ def test_plain_30x40_barn_matches_the_hand_count():
     # ceil(30 / 8) = 4 bays, 5 posts; 2 x 6 + 2 x 5 - 4 corners = 18.
     assert int(_q(rep, 'column ×')) == 18
     assert int(_q(rep, 'post hole')) == 18           # one hole per post
-    # Girts: ceil(12 ft / 3 ft) = 4 rows; 2 x 5 eave bays (8 ft) + 2 x 4
-    # gable bays (7.5 ft) = 18 bays x 4 = 72 net; +10% per bay length:
-    # ceil(40 x 1.1) = 44 + ceil(32 x 1.1) = 36 = 80 pieces of 2x4 x 8'.
-    assert int(_q(rep, '2x4 ×')) == 80
+    # Girts: ceil(12 ft / 3 ft) = 4 rows; qb-r10 (Wren int-r9): the band is
+    # the eave walls' top row, so 2 x 5 eave bays (8 ft) x 3 = 30 and 2 x 4
+    # gable bays (7.5 ft) x 4 = 32; +10% per bay length: ceil(33) = 33 +
+    # ceil(35.2) = 36 = 69 pieces of 2x4 x 8' (was 4 rows all round: 80).
+    assert int(_q(rep, '2x4 ×')) == 69
     # Bands: both faces of both eave walls = 4 runs x 40 ft = 160 lf; each
     # run 16 + 16 + 8 (joints on posts): 8 x 16' + 4 x 8', +10% = 9 + 5.
     assert int(_q(rep, 'band', "16'")) == 9 and int(_q(rep, 'band', "8'")) == 5

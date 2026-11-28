@@ -155,10 +155,14 @@ def test_stud_packages():
                      + j['ends'] + j['splices'])
     assert split['splices'] == 1 and tot(split) == tot(a) == 92
     stud = _lines(wren(), 'stud ×')[0]
-    # 334 field + 27 corners + 15 interior corners + 42 T + 8 ends + 60 king
-    # + 56 jack = 542, + 10% → 597 (GC as drawn).
-    assert int(stud.qty) == 597, stud
-    assert stud.notes.startswith('334 field + 27 at exterior corners (3 studs each) + '
+    # qb-r10 item 11: 346 field + 27 corners + 15 interior corners + 42 T +
+    # 8 ends + 36 king + 34 jack = 508, + 10% → 559 (was 334 field, 60 king,
+    # 56 jack = 542 → 597 before the 8 bad openings went unframed).
+    # qb-r10 item 13 (rows by RO): the 42" door (43" RO > 3'-6") gets 2 more
+    # kings and the 60" window (61" RO > 5 ft) 2 more jacks: 38 + 36 → 512,
+    # + 10% → 564.
+    assert int(stud.qty) == 564, stud
+    assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes
 
@@ -183,7 +187,9 @@ def test_snap_is_half_the_wall_plus_an_inch_and_near_misses_warn():
 
 TWO = [{'type': 'room', 'x': 0, 'y': 0, 'w': 240, 'h': 240, 'label': 'Living'},
        {'type': 'room', 'x': 240, 'y': 0, 'w': 240, 'h': 240, 'label': 'Bedroom'},
-       {'type': 'door', 'x': 240, 'y': 120, 'width': 32, 'height': 80}]
+       # qb-r10 item 11: rotated 90 so it runs along the x=240 partition
+       # (unrotated it ran across it and is now warned, not framed).
+       {'type': 'door', 'x': 240, 'y': 120, 'width': 32, 'height': 80, 'rotation': 90}]
 
 
 def _one_story(**kw):
@@ -286,7 +292,8 @@ def test_pole_barn_header_switch_is_off():
 
 def test_waste_on_trim_trades():
     rep = wren()
-    for subs, net in ((('j-channel',), 582 / 12), (('vinyl starter',), 316 / 12),
+    # qb-r10 item 11: J-channel 582 -> 467 lf, the unframed openings are not trimmed.
+    for subs, net in ((('j-channel',), 467 / 12), (('vinyl starter',), 316 / 12),
                       (('drip edge',), 192 / 10), (('housewrap / tyvek',), 2528 / 900)):
         ln = _lines(rep, *subs)[0]
         assert int(ln.qty) == M._waste_pcs(net, 10), (subs, ln.qty)
@@ -319,7 +326,8 @@ def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
 
 def test_one_rough_sill_per_window_unchanged():
     assert M._SILLS_PER_WINDOW == 1
-    assert int(_q(wren(), 'rough sill')) == 9
+    # qb-r10 item 11: 4 framed windows (5 of 9 off a wall or overlapping).
+    assert int(_q(wren(), 'rough sill')) == 4
 
 
 # ── Wren's add-ons via CQ (2:11 AM): a) hyphens, b) symbol order, c) deck boards

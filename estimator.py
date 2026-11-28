@@ -2180,6 +2180,7 @@ class MaterialEstimator:
                              else 'house')
         # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
         self._girder_footing_posts = 0
+        self._upper_girder_posts = 0
         # Scene order never changes the report (Wren r7): same dicts, fixed order.
         scene_items = sorted(scene_items or [], key=_scene_key)
         sched   = LumberSchedule(settings.stock_lengths_ft)
@@ -2313,12 +2314,18 @@ class MaterialEstimator:
                 walls = merged
                 walls_derived = True
         # Openings off every wall (drawn or from the rooms), or overlapping
-        # on one wall: warn only (GC item 11). Both stay in the take-off
-        # until Wren decides which one is real.
+        # on one wall: warned and not framed (CQ r10, GC item 11). They stay
+        # in the drawing; the take-off leaves them out.
+        had_doors, had_windows = bool(doors), bool(windows)
         if walls and not drawn_only:
-            for msg in self._opening_warnings(doors + windows, walls):
+            unframed: set = set()
+            for msg in self._opening_warnings(doors + windows, walls,
+                                              skip=unframed):
                 if msg not in report.warnings:
                     report.warnings.append(msg)
+            if unframed:
+                doors = [d for d in doors if id(d) not in unframed]
+                windows = [d for d in windows if id(d) not in unframed]
         # Floor framing: drawn joist fills under the house stay; a joist fill
         # inside a porch or deck is that deck's framing, not house subfloor.
         # A conditioned 1st-floor room with no joist fill under it gets one.
@@ -2357,7 +2364,7 @@ class MaterialEstimator:
         house_jf = [jf for jf in joistfills if id(jf) not in deck_ids]
         # Phantom openings only when the door/window trade is on (so they
         # cannot inflate stud counts when that trade is isolated off).
-        if not drawn_only and not doors and want_dwin:
+        if not drawn_only and not had_doors and want_dwin:
             if settings.door_specs:
                 doors = [{'type': 'door', 'x': 0, 'y': 0,
                           'width': float(s.get('width_in', 36)),
@@ -2367,7 +2374,7 @@ class MaterialEstimator:
             else:
                 doors = [{'type': 'door', 'x': 0, 'y': 0, 'width': 36, 'height': 80}
                          for _ in range(settings.door_count)]
-        if not drawn_only and not windows and want_dwin:
+        if not drawn_only and not had_windows and want_dwin:
             if settings.window_specs:
                 windows = [{'type': 'window', 'x1': 0, 'y1': 0,
                             'x2': float(s.get('width_in', 36)), 'y2': 0,
@@ -2455,6 +2462,7 @@ class MaterialEstimator:
                     self._calc_decking(
                         report, sched, regions, settings,
                         prefix=prefix, force_advantech=True)
+            self._add_upper_girder_posts(report)
         if want_walls:
             band_sf = 0.0
             if enclosed and not drawn_only:
@@ -3678,7 +3686,8 @@ class MaterialEstimator:
             f'the joists, {design_span:.1f} ft bays (IRC R502.5, Table '
             f'R602.7(2), one floor); joists '
             f'lap over the girder. Posts about every {post_sp:g} ft '
-            f'({n_posts} under each girder).{girder_extra}') if house_floor else ''
+            f'({n_posts} under each girder).{girder_extra}'
+            f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
@@ -3732,11 +3741,19 @@ class MaterialEstimator:
     # First-floor crawl girder posts awaiting footings; reset by run() and
     # read by _girder_post_footings (CQ r9).
     _girder_footing_posts = 0
+    # Posts under upper-floor girders (CQ r10 f): counted in the crawl
+    # girder post line, no footing of their own (they bear on the floor below).
+    _upper_girder_posts = 0
 
     # House floor girders, smallest first (lumber cross-section), up to
     # 3-ply 2x12 (CQ r8 Wren E).
     _GIRDER_ORDER = ((2, '2x8'), (2, '2x10'), (3, '2x8'), (2, '2x12'),
                      (3, '2x10'), (3, '2x12'))
+
+    # CQ r10 (GC int-r9): the girder size is a one-floor table read.
+    _GIRDER_PRELIM = ('Sizing is preliminary, verify with the building department '
+                      'or a PE for point loads, a 2nd floor bearing on it, or a '
+                      'width over 36 ft.')
 
     def _house_girder(self, bay_ft: float, drawn_sp_ft: float):
         """(spec, post_sp_ft, table_width_ft, note) for a house floor girder.
@@ -4046,6 +4063,8 @@ class MaterialEstimator:
                     grid_pts |= self._grid_post_points(jf, settings)
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
+            elif force_cant and crawl:
+                self._upper_girder_posts += beam_posts
         if with_posts:
             total_posts += len(grid_pts) + len(posts_placed)
 
@@ -4215,7 +4234,8 @@ class MaterialEstimator:
             post_stock = sched.round_up(post_len_ft)
             report.add(self.CAT_SUB, f'{post_size} post × {post_stock}\'',
                        total_post_count, 'pcs',
-                       f'{total_post_count} posts × {post_stock} ft stock')
+                       f'{total_post_count} posts × {post_stock} ft stock'
+                       + ('  (under the girders)' if crawl_house else ''))
 
     # ── Deck on a house (its own section) ────────────────────────────────────
 
@@ -5110,14 +5130,23 @@ class MaterialEstimator:
         return f'Window {math.hypot(b[0] - a[0], b[1] - a[1]):g}"'
 
     def _opening_warnings(self, openings: list[dict], walls: list[dict],
-                          tol: float = 18.0) -> list[str]:
+                          tol: float = 18.0,
+                          skip: set | None = None) -> list[str]:
         """Plain warnings for doors and windows that are not along a wall on
         their own floor (both ends within 18" of it) and for two openings
-        that overlap on the same wall by more than 1". Nothing is removed
-        or re-framed (GC item 11: Wren decides what the drawing means)."""
+        that overlap on the same wall by more than 1".
+
+        Those openings are not framed (CQ r10, GC item 11): ``skip`` gets
+        the id() of each one to leave out of the take-off (no kings, jacks,
+        header, cripples, casing or unit). Nothing is removed from the
+        drawing. Of an overlapping pair, the one framed is the first along
+        the wall from its start point (then the wider, then drawing order);
+        a later one that overlaps any framed opening there is skipped."""
         msgs: list[str] = []
         on_wall: dict = {}
-        for d in openings:
+        if skip is None:
+            skip = set()
+        for idx, d in enumerate(openings):
             ends = self._opening_ends(d)
             if ends is None:
                 continue
@@ -5141,7 +5170,8 @@ class MaterialEstimator:
                 where = (f'only one end is on a wall on floor {story}' if touch
                          else f'no wall on floor {story} within 18"')
                 msgs.append(f'{self._opening_name(d)} at ({ax:g}, {ay:g})-({bx:g}, {by:g}) '
-                            f'is not along a wall ({where}); still counted.')
+                            f'is not along a wall ({where}); not framed.')
+                skip.add(id(d))
                 continue
             p, q = self._wall_pts(host)
             ln = math.hypot(q[0] - p[0], q[1] - p[1])
@@ -5151,20 +5181,25 @@ class MaterialEstimator:
             t1 = (ax - p[0]) * ux + (ay - p[1]) * uy
             t2 = (bx - p[0]) * ux + (by - p[1]) * uy
             on_wall.setdefault(id(host), (host, []))[1].append(
-                (min(t1, t2), max(t1, t2), d))
+                (min(t1, t2), max(t1, t2), d, idx))
         for host, spans in on_wall.values():
-            spans.sort(key=lambda s: (s[0], s[1]))
+            # Stable: first along the wall, then the wider, then drawing order.
+            spans.sort(key=lambda s: (round(s[0], 3), -round(s[1] - s[0], 3), s[3]))
             (x1, y1), (x2, y2) = self._wall_pts(host)
+            kept: list = []
             for i in range(len(spans)):
-                for j in range(i + 1, len(spans)):
-                    a0, a1, da = spans[i]
-                    b0, b1, db = spans[j]
-                    if b0 >= a1 - 1.0:
+                b0, b1, db, _ = spans[i]
+                for a0, a1, da, _ in kept:
+                    over = min(a1, b1) - max(a0, b0)
+                    if over > 1.0:
+                        msgs.append(f'{self._opening_name(da)} and {self._opening_name(db)} '
+                                    f'overlap {over:g}" on wall ({x1:g}, {y1:g})-'
+                                    f'({x2:g}, {y2:g}); {self._opening_name(db)} '
+                                    f'not framed.')
+                        skip.add(id(db))
                         break
-                    over = min(a1, b1) - b0
-                    msgs.append(f'{self._opening_name(da)} and {self._opening_name(db)} '
-                                f'overlap {over:g}" on wall ({x1:g}, {y1:g})-'
-                                f'({x2:g}, {y2:g}); both counted.')
+                else:
+                    kept.append(spans[i])
         return msgs
 
     # Rough opening allowance over the unit width, 1/2 in shim each side.
@@ -5174,9 +5209,10 @@ class MaterialEstimator:
         """Header length for a unit width: the rough opening (unit + 1 in)
         plus 1-1/2 in of bearing per jack at each end. A 72 in unit with 2
         jacks a side: 73 + 4 x 1.5 = 79 in (GC item 13). The jack count is
-        the unit-width row, as for the trimmer studs."""
-        jack = _opening_trimmers(unit_in)[1]
-        return unit_in + self._RO_SHIM_IN + jack * 1.5
+        the rough-opening row, as for the trimmer studs (qb-r10)."""
+        ro_in = unit_in + self._RO_SHIM_IN
+        jack = _opening_trimmers(ro_in)[1]
+        return ro_in + jack * 1.5
 
     def _wall_is_bearing(self, w: dict | None, top_floor: int,
                          settings: EstimatorSettings) -> bool:
@@ -5277,9 +5313,11 @@ class MaterialEstimator:
                                          top_floor, settings):
                 nonbearing.add(id(o))
         kings = jacks = cripples = 0
+        # King / jack rows by rough opening, unit + 1" (qb-r10, GC item 13).
+        # A cased opening is drawn at its framed opening already.
         for d in doors:
             ow, _oh = self._opening_wh(d, default_h=80)
-            king, jack = _opening_trimmers(ow)
+            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             if id(d) in nonbearing:
                 king, jack = 2, 2
             kings += king
@@ -5288,7 +5326,7 @@ class MaterialEstimator:
             cripples += math.ceil(ow / ss)
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
-            king, jack = _opening_trimmers(ow)
+            king, jack = _opening_trimmers(ow + self._RO_SHIM_IN)
             kings += king
             jacks += jack
             field = max(0, field - max(0, math.floor(ow / ss) - 1))
@@ -5332,8 +5370,8 @@ class MaterialEstimator:
         # Headers sized per opening — dimensional to 8 ft, LVL for wider spans.
         # Header length runs the rough opening (the unit plus 1/2 in each
         # side for shimming) plus 1-1/2 in of bearing per jack at each end
-        # (GC item 13). Header size and the king/jack rows still follow the
-        # unit width until the table row is confirmed (GC: official / PE).
+        # (GC item 13). Header size and the king/jack rows follow the rough
+        # opening too (qb-r10): a 72" unit is a 73" RO, past the 6 ft 2x8 row.
         ro = self._RO_SHIM_IN
         spacers = 0
         for d in doors:
@@ -5345,7 +5383,7 @@ class MaterialEstimator:
                            f'{int(opening_in)}" opening in a non-bearing partition: '
                            f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
-            size, plies, note = _header_spec(opening_in)
+            size, plies, note = _header_spec(opening_in + ro)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
@@ -5357,7 +5395,7 @@ class MaterialEstimator:
 
         for wn in windows:
             opening_in, _ = self._opening_wh(wn)
-            size, plies, note = _header_spec(opening_in)
+            size, plies, note = _header_spec(opening_in + ro)
             hdr_in = self._header_len_in(opening_in)
             stock  = sched.round_up(self._ft(hdr_in))
             report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
@@ -5717,6 +5755,23 @@ class MaterialEstimator:
                            'Around perimeter drain tile')
 
 
+    def _add_upper_girder_posts(self, report: MaterialReport) -> None:
+        """Count the upper-floor girder posts in the crawl girder post line
+        (CQ r10 f; kyle2: 48 + 16). Only the first-floor posts are footed."""
+        up = int(getattr(self, '_upper_girder_posts', 0) or 0)
+        if up <= 0:
+            return
+        for ln in report.lines:
+            if (ln.category == self.CAT_SUB and ' post × ' in ln.description
+                    and (ln.notes or '').endswith('  (under the girders)')):
+                first = int(ln.qty)
+                ln.qty = first + up
+                stock = ln.notes.split(' posts × ', 1)[1].split(' ft stock', 1)[0]
+                ln.notes = (f'{first + up} posts × {stock} ft stock  (under the girders: '
+                            f'{first} first floor on footings + {up} upper floor)')
+                ln.refresh_list_fields(report._style_for(ln.category))
+                return
+
     def _girder_post_footings(self, report: MaterialReport,
                               settings: EstimatorSettings):
         """One footing per first-floor crawl girder post (CQ r9), posts added
@@ -5742,6 +5797,20 @@ class MaterialEstimator:
                    math.ceil(depth_ft / 4) * n, 'each',
                    f'{n} girder post footings × {depth_ft:.1f} ft depth',
                    section='Footings')
+        # Rebar, post base and post cap by the posts-foundation rules
+        # (_calc_concrete 'posts', _calc_hardware): 2 #4 bars of depth + 1 ft
+        # per footing; ABA44 for a 4x4 post, else CB66, with its J-bolt; one
+        # BC post cap per post (CQ r10 e).
+        rebar_lf = (depth_ft + 1) * 2 * n
+        report.add(self.CAT_CONC, 'Girder post #4 rebar (10 ft lengths)',
+                   math.ceil(rebar_lf / 10), 'each',
+                   f'{rebar_lf:.0f} lf total, 2 per girder post footing',
+                   section='Footings')
+        base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
+        report.add(self.CAT_CONC, f'{base_model} girder post base', n, 'each')
+        report.add(self.CAT_CONC, 'Girder post 1/2" J-bolt (cast in the footing)',
+                   n, 'each')
+        report.add(self.CAT_HW, 'Simpson BC post cap (girder-to-post)', n, 'each')
         note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
                 f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
         if self._use_ready_mix(settings, cuyd, True):
@@ -6934,9 +7003,9 @@ class MaterialEstimator:
                        f'{len(cased)} cased openings, {cased_lf:.0f} lf: both faces, '
                        f'2 legs + head each (no door), +{waste:.0f}% waste')
             report.add(self.CAT_TRIM, f'Cased opening flat jamb {widest:g}" wide (16 ft length)',
-                       math.ceil(jamb_lf / 16), 'each',
+                       self._waste_pcs(jamb_lf / 16, waste), 'each',
                        f'{jamb_lf:.0f} lf: 2 legs + head per opening, '
-                       f'wall thickness {widest:g}"')
+                       f'wall thickness {widest:g}", +{waste:.0f}% waste')
             cased_lf += jamb_lf
 
         # Trim nails / finish nails
@@ -7792,17 +7861,22 @@ class MaterialEstimator:
             sidewall_posts += 2 * cols_long
 
             # Girts (horizontal wall nailers between columns), cut to the
-            # real bay on each wall.
+            # real bay on each wall. Rows above the skirt board / bottom
+            # nailer at the girt spacing, the top row at the wall top. On the
+            # eave walls the truss-carrier band is that top row, so they get
+            # one row less; the end walls keep it (Wren int-r9: 30x40x16 at
+            # 48" o.c. is 3 rows on the eaves, 4 on the ends).
             girt_rows  = math.ceil(col_ht / girt_sp)
+            eave_rows  = max(girt_rows - 1, 0)
             perim_ft   = 2 * (W + L)
             total_perim_ft += perim_ft
             bay_long  = L / max(cols_long - 1, 1)
             bay_short = W / max(cols_short - 1, 1)
-            for bay, n_bays in ((bay_long, 2 * (cols_long - 1)),
-                                (bay_short, 2 * (cols_short - 1))):
+            for bay, n_bays, rows in ((bay_long, 2 * (cols_long - 1), eave_rows),
+                                      (bay_short, 2 * (cols_short - 1), girt_rows)):
                 key = round(bay, 3)
-                girt_bays[key] = girt_bays.get(key, 0) + n_bays * girt_rows
-                total_girt_lf += n_bays * girt_rows * bay * (1 + waste / 100)
+                girt_bays[key] = girt_bays.get(key, 0) + n_bays * rows
+                total_girt_lf += n_bays * rows * bay * (1 + waste / 100)
             # Bands: a full run on the inside and the outside face of the
             # posts on both eave walls, where the trusses bear.
             band_runs.extend([(L, bay_long)] * 4)
@@ -7850,7 +7924,10 @@ class MaterialEstimator:
         self._add_lumber_summary(report, sched, CAT_GIRT, girt_size,
                                  girt_pieces,
                                  f'{settings.pb_girt_spacing_in:.0f}" o.c. horizontal wall nailers, '
-                                 f'one per bay  ({total_girt_lf:.0f} lf + {waste:.0f}% waste)')
+                                 f'one per bay: {max(math.ceil(col_ht / girt_sp) - 1, 0)} rows on '
+                                 f'the eave walls (the band is the top row), '
+                                 f'{math.ceil(col_ht / girt_sp)} on the end walls  '
+                                 f'({total_girt_lf:.0f} lf + {waste:.0f}% waste)')
 
         # ── Bands (truss carriers) ────────────────────────────────────────────
         # Owner 11/27: a full run on both faces of the posts. The size is the
