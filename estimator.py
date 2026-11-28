@@ -12,7 +12,8 @@ from __future__ import annotations
 import csv
 import io
 import math
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import List, Optional
 
 # ── Stock lumber lengths available for purchase ───────────────────────────────
@@ -1157,43 +1158,65 @@ class MaterialEstimator:
             # with shed-appropriate defaults already applied by the caller.
             pass
 
+        # A house reads its rooms by name: a garage is enclosed but not
+        # conditioned, a porch or deck is an open accessory. Other project
+        # types are one structure, so every room counts.
+        classify = btype == 'building'
+        n_stories = self._stories_count(settings)
+
         # Synthesize missing geometry only for trades that need it.
         # A selection-only run counts what is selected and stops there.
         if not drawn_only and not rooms:
-            y_offset = 0.0
-            for sec in sections:
-                w_in = sec['width_ft']  * 12
-                l_in = sec['length_ft'] * 12
-                rooms.append({'type': 'room', 'x': 0, 'y': y_offset,
-                              'w': w_in, 'h': l_in,
-                              'label': sec.get('label', 'building')})
-                y_offset += l_in
+            rooms.extend(self._rooms_from_sections(sections, classify, n_stories))
+
+        model = self._building_model(rooms, walls, classify, n_stories)
+        ground_cond = model['ground_cond']
+        foot_rooms  = model['foot_rooms']
+        finish_rooms = model['finish_rooms']
+        upper_set   = model['upper_set']
+
+        walls_layered = False
         if not drawn_only and not walls and (
                 want_walls or want_siding or want_dw or want_insul
                 or want_fin or want_elec or want_roof):
-            y_offset = 0.0
-            for sec in sections:
-                w_in = sec['width_ft']  * 12
-                l_in = sec['length_ft'] * 12
-                walls += [
-                    {'type': 'wall', 'x1': 0,    'y1': y_offset,       'x2': w_in, 'y2': y_offset},
-                    {'type': 'wall', 'x1': w_in, 'y1': y_offset,       'x2': w_in, 'y2': y_offset + l_in},
-                    {'type': 'wall', 'x1': w_in, 'y1': y_offset + l_in,'x2': 0,    'y2': y_offset + l_in},
-                    {'type': 'wall', 'x1': 0,    'y1': y_offset + l_in,'x2': 0,    'y2': y_offset},
-                ]
-                y_offset += l_in
-        if not drawn_only and not joistfills and (
+            walls.extend(self._walls_for_model(model))
+            walls_layered = True
+        # Floor framing: drawn joist fills under the house stay; a joist fill
+        # inside a porch or deck is that deck's framing, not house subfloor.
+        # A conditioned 1st-floor room with no joist fill under it gets one.
+        deck_jf: list[dict] = []
+        if not drawn_only and (
                 want_sub or want_decking or (want_hw and not is_slab)):
-            y_offset = 0.0
-            for sec in sections:
-                w_in = sec['width_ft']  * 12
-                l_in = sec['length_ft'] * 12
-                joistfills.append({
-                    'type': 'joist_fill', 'x': 0, 'y': y_offset,
-                    'w': w_in, 'h': l_in,
-                    'spacing': 16, 'direction': 'h',
-                })
-                y_offset += l_in
+            if classify:
+                open_rooms = model['open_rooms']
+                deck_jf = [jf for jf in joistfills
+                           if self._center_inside(jf, open_rooms)]
+                deck_ids = {id(jf) for jf in deck_jf}
+                house_jf = [jf for jf in joistfills if id(jf) not in deck_ids]
+                for r in ground_cond:
+                    if any(self._rects_overlap(r, jf) for jf in house_jf):
+                        continue
+                    house_jf.append({
+                        'type': 'joist_fill', 'x': float(r.get('x', 0) or 0),
+                        'y': float(r.get('y', 0) or 0),
+                        'w': float(r.get('w', 0) or 0),
+                        'h': float(r.get('h', 0) or 0),
+                        'spacing': 16, 'direction': 'h',
+                    })
+                joistfills = house_jf + deck_jf
+            elif not joistfills:
+                y_offset = 0.0
+                for sec in sections:
+                    w_in = sec['width_ft']  * 12
+                    l_in = sec['length_ft'] * 12
+                    joistfills.append({
+                        'type': 'joist_fill', 'x': 0, 'y': y_offset,
+                        'w': w_in, 'h': l_in,
+                        'spacing': 16, 'direction': 'h',
+                    })
+                    y_offset += l_in
+        deck_ids = {id(jf) for jf in deck_jf}
+        house_jf = [jf for jf in joistfills if id(jf) not in deck_ids]
         # Phantom openings only when the door/window trade is on (so they
         # cannot inflate stud counts when that trade is isolated off).
         if not drawn_only and not doors and want_dwin:
@@ -1218,69 +1241,90 @@ class MaterialEstimator:
                             'x2': 36, 'y2': 0, 'height': 36}
                            for _ in range(settings.window_count)]
 
-        # Per-floor multiplier for a multi-story building.  Foundation, ground
-        # substructure and roof are counted once; per-floor trades are scaled by
-        # repeating their input lists so each story gets its own take-off.
-        stories   = max(1, int(getattr(settings, 'num_stories', 1)))
-        walls_m   = walls   * stories
-        doors_m   = doors   * stories
-        windows_m = windows * stories
-        rooms_m   = rooms   * stories
+        # Per-floor take-off. When the upper floor is drawn (rooms or walls
+        # tagged with a story) the drawing already holds every floor, so
+        # nothing is copied. Only an undrawn upper floor repeats the 1st
+        # floor's walls and openings. Foundation and roof are counted once.
+        if model['explicit_upper'] or walls_layered:
+            walls_m, doors_m, windows_m = walls, doors, windows
+        else:
+            walls_m   = walls   * n_stories
+            doors_m   = doors   * n_stories
+            windows_m = windows * n_stories
 
         if want_sub:
             self._calc_substructure(report, sched, joistfills, posts_placed, settings)
         if want_decking:
-            self._calc_decking(report, sched, joistfills, settings)
-        # Upper floor gets its own joists, rim, and Advantech even on a slab.
-        # The first floor stays empty when the foundation is a slab.
+            self._calc_decking(report, sched, house_jf, settings)
+            for room in model['open_rooms']:
+                mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
+                deck_jf = [jf for jf in deck_jf if not any(jf is m for m in mine)]
+                if mine:
+                    label = str(room.get('label') or 'Deck').strip()
+                    self._calc_decking(
+                        report, sched, mine,
+                        replace(settings, decking_type='deck_board'),
+                        prefix=f'{label}: ')
+        # Upper floors get their own joists, rim, and Advantech even on a slab.
+        # The first floor stays empty when the foundation is a slab. Each
+        # upper floor is the rooms drawn on it, else the 1st-floor house.
         enclosed = btype in ('building', 'garage', 'shed')
-        if enclosed and stories >= 2 and (
+        if enclosed and upper_set and (
                 settings.include_substructure or settings.include_decking):
-            regions = self._floor_regions(joistfills, rooms, settings)
             system = self._floor_system_key(settings) or '2x10'
-            if settings.include_substructure and regions:
-                self._emit_floor_package(
-                    report, sched, regions, settings, system=system,
-                    prefix='Second floor ', force_cant=True, with_posts=False)
-            if settings.include_decking and regions:
-                self._calc_decking(
-                    report, sched, regions, settings,
-                    prefix='Second floor ', force_advantech=True)
+            for story in upper_set:
+                src_rooms = model['upper_rooms'].get(story) or ground_cond
+                regions = self._regions_for_rooms(src_rooms)
+                if not regions:
+                    regions = self._floor_regions(joistfills, rooms, settings)
+                prefix = self._floor_prefix(story)
+                if settings.include_substructure and regions:
+                    self._emit_floor_package(
+                        report, sched, regions, settings, system=system,
+                        prefix=prefix, force_cant=True, with_posts=False)
+                if settings.include_decking and regions:
+                    self._calc_decking(
+                        report, sched, regions, settings,
+                        prefix=prefix, force_advantech=True)
         if want_walls:
             self._calc_walls(report, sched, walls_m, doors_m, windows_m, settings)
         if want_conc:
             post_count = (self._count_posts(joistfills, posts_placed, settings)
                           if settings.foundation_type == 'posts' else 0)
-            self._calc_concrete(report, post_count, rooms, settings)
+            self._calc_concrete(report, post_count, foot_rooms, settings)
         if want_hw:
             post_count = (self._count_posts(joistfills, posts_placed, settings)
                           if settings.foundation_type == 'posts' else 0)
             self._calc_hardware(report, joistfills, post_count, settings)
         if want_roof:
-            self._calc_roof(report, sched, rooms, settings)
+            self._calc_roof(report, sched, foot_rooms, settings)
         if want_fin:
-            self._calc_finish(report, rooms_m, walls_m, settings)
+            self._calc_finish(report, finish_rooms, walls_m, settings)
         if want_elec:
-            self._calc_electrical_stub(report, rooms_m, walls_m, doors_m, settings)
+            self._calc_electrical_stub(report, finish_rooms, walls_m, doors_m, settings)
         if want_dw:
-            self._calc_drywall(report, rooms_m, walls_m, doors_m, windows_m, settings)
+            self._calc_drywall(report, finish_rooms, walls_m, doors_m, windows_m, settings)
         if want_insul:
             # Wall batts scale per floor; attic/ceiling insulation stays single.
-            self._calc_insulation(report, rooms, walls_m, settings)
+            self._calc_insulation(report, ground_cond or finish_rooms, walls_m, settings)
         if want_floor:
-            self._calc_flooring(report, rooms_m, settings)
+            self._calc_flooring(report, finish_rooms, settings)
         if want_dwin:
             self._calc_doors_windows(report, doors_m, windows_m, settings)
         if want_siding:
-            self._calc_siding(report, rooms, walls_m, doors_m, windows_m, settings)
+            shell = (self._shell_outline(model, settings)
+                     if enclosed and not drawn_only else None)
+            self._calc_siding(report, foot_rooms, walls_m, doors_m, windows_m,
+                              settings, shell=shell)
         if want_roofing:
-            self._calc_roofing(report, rooms, settings)
+            self._calc_roofing(report, foot_rooms, settings)
         if want_trim:
-            self._calc_interior_trim(report, rooms_m, doors_m, windows_m, settings)
+            self._calc_interior_trim(report, finish_rooms, doors_m, windows_m, settings)
         if want_plumb:
-            self._calc_plumbing_stub(report, rooms_m, settings)
+            self._calc_plumbing_stub(report, finish_rooms, settings,
+                                     fixtures=fixtures)
         if want_hvac:
-            self._calc_hvac_stub(report, rooms_m, settings)
+            self._calc_hvac_stub(report, finish_rooms, settings)
 
         return report
 
@@ -1312,6 +1356,362 @@ class MaterialEstimator:
         x2 = d.get('x2', x1 + d.get('w', 0))
         y2 = d.get('y2', y1 + d.get('h', 0))
         return math.hypot(x2 - x1, y2 - y1) / 12.0
+
+    # ── Building model: room kinds, stories, outlines ────────────────────────
+
+    _OPEN_WORDS = ('porch', 'deck', 'patio', 'pergola', 'gazebo', 'balcony',
+                   'veranda', 'terrace', 'carport', 'breezeway', 'stoop')
+    _ROOM_WORDS = ('bed', 'bath', 'loft', 'bonus', 'office', 'den', 'study',
+                   'closet', 'nursery', 'suite', 'playroom', 'laundry',
+                   'hall', 'powder', 'wc', 'media', 'guest')
+    _BATH_WORDS = ('bath', 'powder', 'restroom', 'lavatory', 'wc', 'toilet')
+
+    @staticmethod
+    def _stories_count(settings: EstimatorSettings) -> int:
+        """Above-grade floors. A count, not a story index (basement is 0)."""
+        try:
+            n = int(getattr(settings, 'num_stories', 1))
+        except (TypeError, ValueError):
+            n = 1
+        if n < 1:
+            n = 1
+        return n
+
+    @staticmethod
+    def _story_of(d: dict) -> int:
+        """Story an item sits on. Missing is the 1st floor, 0 is a basement.
+
+        A stored 0 is a real basement story, so it is never coerced to 1.
+        """
+        raw = d.get('_story')
+        if raw is None or raw == '':
+            raw = d.get('story')
+        if raw is None or raw == '':
+            return 1
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return 1
+
+    @staticmethod
+    def _has_word(label, words) -> bool:
+        toks = re.findall(r'[a-z]+', str(label or '').lower())
+        return any(t == w or (len(w) > 2 and t.startswith(w))
+                   for t in toks for w in words)
+
+    @classmethod
+    def _room_kind(cls, d: dict, classify: bool) -> str:
+        """'conditioned', 'garage' (enclosed, unheated) or 'open' (porch/deck)."""
+        if not classify:
+            return 'conditioned'
+        kind = str(d.get('_kind') or d.get('kind') or '').strip().lower()
+        if kind in ('conditioned', 'garage', 'open'):
+            return kind
+        label = d.get('label', '')
+        if cls._has_word(label, cls._OPEN_WORDS):
+            return 'open'
+        if cls._has_word(label, ('garage',)):
+            return 'garage'
+        return 'conditioned'
+
+    @staticmethod
+    def _box(r: dict) -> tuple[float, float, float, float]:
+        x = float(r.get('x', 0) or 0)
+        y = float(r.get('y', 0) or 0)
+        w = float(r.get('w', 0) or 0)
+        h = float(r.get('h', 0) or 0)
+        if w < 0:
+            x, w = x + w, -w
+        if h < 0:
+            y, h = y + h, -h
+        return x, y, x + w, y + h
+
+    @classmethod
+    def _rects_overlap(cls, a: dict, b: dict) -> bool:
+        ax0, ay0, ax1, ay1 = cls._box(a)
+        bx0, by0, bx1, by1 = cls._box(b)
+        return min(ax1, bx1) - max(ax0, bx0) > 1 and min(ay1, by1) - max(ay0, by0) > 1
+
+    @classmethod
+    def _center_inside(cls, d: dict, rooms: list[dict]) -> bool:
+        x0, y0, x1, y1 = cls._box(d)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        for r in rooms:
+            rx0, ry0, rx1, ry1 = cls._box(r)
+            if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                return True
+        return False
+
+    @classmethod
+    def _rect_union(cls, rects: list[dict]):
+        """Outline of axis-aligned room rectangles (scene inches).
+
+        Returns (area_sqft, perimeter_ft, edges). Walls shared by touching
+        rooms are inside the outline and drop out; a hall or court fully
+        enclosed by rooms is filled. ``edges`` are the straight outline runs
+        as ((x0, y0), (x1, y1)) in inches.
+        """
+        boxes = []
+        for r in rects:
+            x0, y0, x1, y1 = cls._box(r)
+            if x1 - x0 > 0.5 and y1 - y0 > 0.5:
+                boxes.append((round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)))
+        if not boxes:
+            return 0.0, 0.0, []
+        xs = sorted({b[0] for b in boxes} | {b[2] for b in boxes})
+        ys = sorted({b[1] for b in boxes} | {b[3] for b in boxes})
+        xi = {v: i for i, v in enumerate(xs)}
+        yi = {v: i for i, v in enumerate(ys)}
+        nx, ny = len(xs) - 1, len(ys) - 1
+        grid = [[False] * ny for _ in range(nx)]
+        for x0, y0, x1, y1 in boxes:
+            for i in range(xi[x0], xi[x1]):
+                col = grid[i]
+                for j in range(yi[y0], yi[y1]):
+                    col[j] = True
+        # Fill enclosed holes: empty cells the outside cannot reach.
+        outside = [[False] * ny for _ in range(nx)]
+        stack = [(i, j) for i in range(nx) for j in (0, ny - 1)]
+        stack += [(i, j) for j in range(ny) for i in (0, nx - 1)]
+        while stack:
+            i, j = stack.pop()
+            if not (0 <= i < nx and 0 <= j < ny) or grid[i][j] or outside[i][j]:
+                continue
+            outside[i][j] = True
+            stack.extend(((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)))
+        for i in range(nx):
+            for j in range(ny):
+                if not grid[i][j] and not outside[i][j]:
+                    grid[i][j] = True
+
+        def filled(i, j):
+            return 0 <= i < nx and 0 <= j < ny and grid[i][j]
+
+        area = 0.0
+        for i in range(nx):
+            for j in range(ny):
+                if grid[i][j]:
+                    area += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+        edges = []
+        # Horizontal outline runs on each grid line y = ys[j].
+        for j in range(ny + 1):
+            run = None
+            for i in range(nx):
+                side = filled(i, j) if filled(i, j) != filled(i, j - 1) else None
+                if side is not None and run and run[1] == side and run[2] == i - 1:
+                    run[2] = i
+                    continue
+                if run:
+                    edges.append(((xs[run[0]], ys[j]), (xs[run[2] + 1], ys[j])))
+                run = [i, side, i] if side is not None else None
+            if run:
+                edges.append(((xs[run[0]], ys[j]), (xs[run[2] + 1], ys[j])))
+        # Vertical outline runs on each grid line x = xs[i].
+        for i in range(nx + 1):
+            run = None
+            for j in range(ny):
+                side = filled(i, j) if filled(i, j) != filled(i - 1, j) else None
+                if side is not None and run and run[1] == side and run[2] == j - 1:
+                    run[2] = j
+                    continue
+                if run:
+                    edges.append(((xs[i], ys[run[0]]), (xs[i], ys[run[2] + 1])))
+                run = [j, side, j] if side is not None else None
+            if run:
+                edges.append(((xs[i], ys[run[0]]), (xs[i], ys[run[2] + 1])))
+        perim_in = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in edges)
+        return area / 144.0, perim_in / 12.0, edges
+
+    def _floor_area(self, rooms: list[dict]) -> float:
+        """Floor area in sqft. Rooms on one story are one outline, so a room
+        drawn inside the house outline on the same floor is not counted twice."""
+        groups: dict = {}
+        for r in rooms:
+            groups.setdefault(self._story_of(r), []).append(r)
+        return sum(self._rect_union(g)[0] for g in groups.values())
+
+    def _rooms_from_sections(self, sections: list[dict], classify: bool,
+                             n_stories: int) -> list[dict]:
+        """Entered sizes as a plan.
+
+        The enclosed 1st-floor rows sit end to end along the depth, so an
+        attached garage shares one wall with the house. Rows on an upper
+        story sit on that footprint. Porches and decks stand in front.
+        A row may carry ``story`` (0 basement, 1, 2...) and ``kind``.
+        """
+        rows = []
+        tagged = False
+        for sec in sections:
+            d = {'type': 'room', '_synth': True,
+                 'w': float(sec.get('width_ft', 0) or 0) * 12,
+                 'h': float(sec.get('length_ft', 0) or 0) * 12,
+                 'label': sec.get('label', 'building')}
+            raw = sec.get('story', sec.get('_story'))
+            if raw is not None and raw != '':
+                d['_story'] = self._story_of(sec)
+                tagged = True
+            if sec.get('kind'):
+                d['_kind'] = sec.get('kind')
+            rows.append(d)
+        # No story on any row of a multi-story house: a row named like a room
+        # (bedroom, bath, loft...) that fits on the largest heated row is a
+        # room upstairs, not more footprint.
+        if classify and n_stories >= 2 and not tagged:
+            cond = [d for d in rows if self._room_kind(d, True) == 'conditioned']
+            if len(cond) >= 2:
+                foot = max(cond, key=lambda d: d['w'] * d['h'])
+                fa, fb = sorted((foot['w'], foot['h']))
+                budget = foot['w'] * foot['h'] * (n_stories - 1)
+                for d in cond:
+                    if d is foot or not self._has_word(d['label'], self._ROOM_WORDS):
+                        continue
+                    a, b = sorted((d['w'], d['h']))
+                    if a <= fa + 0.5 and b <= fb + 0.5 and d['w'] * d['h'] <= budget + 0.5:
+                        d['_story'] = 2
+                        budget -= d['w'] * d['h']
+        y_by_story: dict = {}
+        y_open = 0.0
+        for d in rows:
+            if self._room_kind(d, classify) == 'open':
+                y_open -= d['h']
+                d['x'], d['y'] = 0.0, y_open
+                continue
+            s = self._story_of(d)
+            d['x'] = 0.0
+            d['y'] = y_by_story.get(s, 0.0)
+            y_by_story[s] = d['y'] + d['h']
+        return rows
+
+    def _building_model(self, rooms: list[dict], walls: list[dict],
+                        classify: bool, n_stories: int) -> dict:
+        """Which rooms are heated floor, footprint, and open accessory, per story."""
+        ground_cond, ground_enc, basement, open_rooms = [], [], [], []
+        upper_rooms: dict = {}
+        for r in rooms:
+            kind = self._room_kind(r, classify)
+            story = self._story_of(r)
+            if kind == 'open':
+                open_rooms.append(r)
+                continue
+            if story <= 0:
+                if kind == 'conditioned':
+                    basement.append(r)
+                continue
+            if story == 1:
+                ground_enc.append(r)
+                if kind == 'conditioned':
+                    ground_cond.append(r)
+            elif kind == 'conditioned':
+                upper_rooms.setdefault(story, []).append(r)
+        if not (ground_cond or upper_rooms or basement):
+            # Only a garage or a deck is drawn: that is the building.
+            ground_cond = [r for r in rooms if self._story_of(r) == 1] or list(rooms)
+            ground_enc = list(ground_cond)
+            open_rooms = [r for r in open_rooms if r not in ground_cond]
+        explicit_upper = bool(upper_rooms) or any(
+            self._story_of(w) >= 2 for w in walls)
+        upper_set = sorted(set(range(2, n_stories + 1)) | set(upper_rooms))
+        finish_rooms = list(ground_cond) + list(basement)
+        for story in upper_set:
+            if upper_rooms.get(story):
+                finish_rooms.extend(upper_rooms[story])
+            else:
+                finish_rooms.extend(dict(r, _story=story) for r in ground_cond)
+        foot_rooms = ground_enc or ground_cond or [
+            r for r in rooms if r not in open_rooms] or list(rooms)
+        return {
+            'ground_cond': ground_cond, 'ground_enc': ground_enc,
+            'basement': basement, 'open_rooms': open_rooms,
+            'upper_rooms': upper_rooms, 'upper_set': upper_set,
+            'finish_rooms': finish_rooms, 'foot_rooms': foot_rooms,
+            'explicit_upper': explicit_upper,
+        }
+
+    def _walls_for_model(self, model: dict) -> list[dict]:
+        """Walls for entered sizes: a box per enclosed 1st-floor room, then
+        the heated footprint again for each upper floor. Porches and decks
+        get no walls."""
+        out = []
+
+        def box(r, story):
+            x0, y0, x1, y1 = self._box(r)
+            for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)),
+                         ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+                w = {'type': 'wall', 'x1': a[0], 'y1': a[1], 'x2': b[0], 'y2': b[1]}
+                if story != 1:
+                    w['_story'] = story
+                out.append(w)
+
+        for r in model['foot_rooms']:
+            box(r, 1)
+        for story in model['upper_set']:
+            for r in model['ground_cond']:
+                box(r, story)
+        return out
+
+    _JOIST_DEPTH_IN = {'2x6': 5.5, '2x8': 7.25, '2x10': 9.25, '2x12': 11.25}
+
+    def _shell_outline(self, model: dict, settings: EstimatorSettings):
+        """(shell_lf, outline walls, band_sqft) of the complete envelope.
+
+        1st floor: the enclosed footprint (house plus garage). An upper
+        floor drawn in place: the box around its rooms, never more than the
+        heated footprint. An upper floor that is not drawn, or entered rows
+        with no position: the heated footprint. Porches and decks are not
+        shell. The band is the rim joist plus subfloor at every framed floor
+        line, which the siding also covers (none under a slab 1st floor)."""
+        _area, perim, edges = self._rect_union(model['foot_rooms'])
+        total = perim
+        segs = list(edges)
+        heated_perim, heated_edges = 0.0, []
+        if model['ground_cond']:
+            _a, heated_perim, heated_edges = self._rect_union(model['ground_cond'])
+        depth_ft = (self._JOIST_DEPTH_IN.get(str(settings.joist_size), 9.25) + 0.75) / 12.0
+        band_lf = heated_perim if settings.foundation_type != 'slab' else 0.0
+        for story in model['upper_set']:
+            up_perim, up_edges = heated_perim, heated_edges
+            drawn = [r for r in model['upper_rooms'].get(story, [])
+                     if not r.get('_synth')]
+            if drawn:
+                boxes = [self._box(r) for r in drawn]
+                x0 = min(b[0] for b in boxes)
+                y0 = min(b[1] for b in boxes)
+                x1 = max(b[2] for b in boxes)
+                y1 = max(b[3] for b in boxes)
+                box_perim = 2 * ((x1 - x0) + (y1 - y0)) / 12.0
+                if box_perim < heated_perim or not heated_perim:
+                    up_perim = box_perim
+                    up_edges = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)),
+                                ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+            total += up_perim
+            segs.extend(up_edges)
+            band_lf += up_perim
+        walls = [{'type': 'wall', 'x1': a[0], 'y1': a[1], 'x2': b[0], 'y2': b[1]}
+                 for a, b in segs]
+        return total, walls, band_lf * depth_ft
+
+    def _regions_for_rooms(self, rooms: list[dict]) -> list[dict]:
+        """Floor framing rectangles: one box when the rooms fill it, else one per room."""
+        boxes = [self._box(r) for r in rooms]
+        boxes = [b for b in boxes if b[2] - b[0] > 1 and b[3] - b[1] > 1]
+        if not boxes:
+            return []
+        x0 = min(b[0] for b in boxes)
+        y0 = min(b[1] for b in boxes)
+        x1 = max(b[2] for b in boxes)
+        y1 = max(b[3] for b in boxes)
+        union = self._rect_union(rooms)[0] * 144.0
+        if union >= 0.98 * (x1 - x0) * (y1 - y0):
+            return [{'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0, 'spacing': 16}]
+        return [{'x': b[0], 'y': b[1], 'w': b[2] - b[0], 'h': b[3] - b[1],
+                 'spacing': 16} for b in boxes]
+
+    @staticmethod
+    def _floor_prefix(story: int) -> str:
+        names = {2: 'Second', 3: 'Third', 4: 'Fourth'}
+        if story in names:
+            return f'{names[story]} floor '
+        return f'Story {story} '
 
     @staticmethod
     def _joist_span_bay(jf: dict) -> tuple[float, float, float]:
@@ -1800,7 +2200,7 @@ class MaterialEstimator:
                     self._ft(jf['w'] if jf.get('direction', 'h') == 'v' else jf['h']))
             boards = math.ceil(linear_ft_needed / dominant_span_ft)
             report.add(self.CAT_DECK,
-                       f'Deck board ({settings.deck_board_width:.1f}" wide)'
+                       f'{prefix}Deck board ({settings.deck_board_width:.1f}" wide)'
                        f' × {dominant_span_ft}\'',
                        boards, 'pcs',
                        f'{linear_ft_needed:.0f} lf needed (+{waste:.0f}% waste)')
@@ -1810,11 +2210,11 @@ class MaterialEstimator:
                 _span, bay, sp = self._joist_span_bay(jf)
                 total_joists += max(0, math.ceil(bay / sp) - 1) + 2
             screws = boards * max(total_joists, 1) * 2
-            report.add(self.CAT_DECK, '3" deck screws (exterior)',
+            report.add(self.CAT_DECK, f'{prefix}3" deck screws (exterior)',
                        math.ceil(screws / 50) * 50, 'each',
                        '2 per joist per board, rounded to nearest 50')
 
-        report.add(self.CAT_DECK, 'Total deck area', total_area_sqft, 'sqft',
+        report.add(self.CAT_DECK, f'{prefix}Total deck area', total_area_sqft, 'sqft',
                    'Before waste factor')
 
     # ── Phase 1.7 — Wall / Rail Framing ──────────────────────────────────────
@@ -2308,6 +2708,19 @@ class MaterialEstimator:
             l_ft      = self._ft(max(ys) - min(ys))
             perim_ft  = 2 * (w_ft + l_ft)
             area_sqft = w_ft * l_ft
+            bolts_outline = None
+            # An L or a house plus garage follows the real outline, not
+            # the box around it (and not under a deck or porch).
+            u_area, u_perim, u_edges = self._rect_union(rooms)
+            if len(rooms) > 1 and u_area > 0 and abs(u_area - area_sqft) > 0.5:
+                perim_ft, area_sqft = u_perim, u_area
+                half = perim_ft / 4.0
+                disc = half * half - area_sqft
+                if disc >= 0:
+                    w_ft, l_ft = half + math.sqrt(disc), half - math.sqrt(disc)
+                bolts_outline = sum(
+                    math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / 72.0)
+                    for a, b in u_edges)
 
             if ftype == 'footer_block':
                 # ── Continuous footing + CMU block stem wall ──────────────────
@@ -2347,7 +2760,8 @@ class MaterialEstimator:
                            f'{vert_bars} cores × {bar_len_ft:.1f} ft each  (32" o.c.)')
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
-                anchor_bolts = self._anchor_bolt_count(w_ft, l_ft)
+                anchor_bolts = (bolts_outline if bolts_outline is not None
+                                else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" J-bolt anchor',
                            anchor_bolts, 'each',
                            f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
@@ -2417,7 +2831,8 @@ class MaterialEstimator:
                            'Mix into concrete — reduces shrinkage cracking')
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
-                anchor_bolts = self._anchor_bolt_count(w_ft, l_ft)
+                anchor_bolts = (bolts_outline if bolts_outline is not None
+                                else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in slab)',
                            anchor_bolts, 'each',
                            f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
@@ -2481,7 +2896,8 @@ class MaterialEstimator:
                            max(1, math.ceil(form_sqft / 400)), 'gal')
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
-                anchor_bolts = self._anchor_bolt_count(w_ft, l_ft)
+                anchor_bolts = (bolts_outline if bolts_outline is not None
+                                else self._anchor_bolt_count(w_ft, l_ft))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in wall)',
                            anchor_bolts, 'each',
                            f'Every 6 ft, corners once  ({perim_ft:.0f} lf)')
@@ -2744,7 +3160,7 @@ class MaterialEstimator:
         ext_area = ext_lf * ht
         # Interior paint: the inside of the shell, and both faces of a partition.
         int_area = (ext_lf + 2.0 * int_lf) * ht
-        floor_area = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+        floor_area = self._floor_area(rooms)
         is_deck    = (settings.building_type == 'deck'
                       or str(settings.surface_mode).startswith('rails'))
 
@@ -2834,7 +3250,7 @@ class MaterialEstimator:
             wall_area -= hole * faces
         wall_area = max(0.0, wall_area)
 
-        ceiling_area = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+        ceiling_area = self._floor_area(rooms)
         total_area   = wall_area + ceiling_area
 
         if total_area <= 0:
@@ -2890,7 +3306,7 @@ class MaterialEstimator:
                          rooms: list[dict],
                          walls: list[dict],
                          settings: EstimatorSettings):
-        ceiling_area = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+        ceiling_area = self._floor_area(rooms)
         r_val        = int(settings.ceiling_insul_r or 30)
         ht           = settings.ceiling_ht_ft
         ext_walls    = self._exterior_walls(walls)
@@ -2969,7 +3385,7 @@ class MaterialEstimator:
     def _calc_flooring(self, report: MaterialReport,
                        rooms: list[dict],
                        settings: EstimatorSettings):
-        floor_sqft = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+        floor_sqft = self._floor_area(rooms)
         if floor_sqft <= 0:
             return
 
@@ -3063,12 +3479,21 @@ class MaterialEstimator:
                      walls: list[dict],
                      doors: list[dict],
                      windows: list[dict],
-                     settings: EstimatorSettings):
+                     settings: EstimatorSettings,
+                     shell=None):
         ht    = settings.ceiling_ht_ft
         waste = settings.waste_pct
 
         ext, _interior, total_lf, _int_lf = self._split_walls(walls)
-        wall_area = total_lf * ht
+        corner_walls = len(walls)
+        # ``shell`` is (lf, outline walls) of the full envelope, every floor.
+        # A partly drawn wall set does not shrink the siding order.
+        if shell and shell[0] > total_lf + 0.5:
+            total_lf = float(shell[0])
+            ext = list(ext) + list(shell[1])
+            corner_walls = max(corner_walls, len(shell[1]))
+        band = float(shell[2]) if shell and len(shell) > 2 else 0.0
+        wall_area = total_lf * ht + band
 
         # Only openings that sit on the shell come out of the siding.
         # A bedroom door does not reduce the siding order.
@@ -3104,7 +3529,9 @@ class MaterialEstimator:
                 name = f'Vinyl siding, {nice} (1 square = 100 sqft)'
             report.add(self.CAT_EXT, name,
                        squares, 'squares',
-                       f'{wall_area:.0f} sqft net wall area + {waste:.0f}% waste')
+                       f'{wall_area:.0f} sqft net wall area + {waste:.0f}% waste'
+                       + (f' (includes {band:.0f} sqft rim band at the floor lines)'
+                          if band > 0 else ''))
             # J-channel: around every window/door + top of wall
             jchannel_lf = total_lf
             for d in ext_doors:
@@ -3120,7 +3547,7 @@ class MaterialEstimator:
                        math.ceil(total_lf / 12), 'each',
                        f'{total_lf:.0f} lf wall base')
             report.add(self.CAT_EXT, 'Outside corner post (10 ft)',
-                       math.ceil(len(walls) / 2) * 2, 'each',
+                       math.ceil(corner_walls / 2) * 2, 'each',
                        'Estimate 2 per building corner')
         elif family == 'hardie':
             if 'batten' in choice['id']:
@@ -3212,8 +3639,6 @@ class MaterialEstimator:
         run_ft        = span_ft / 2.0
         rafter_len_ft = rafter_length(run_ft, pitch, ov_ft * 12.0)
         roof_area     = rafter_len_ft * (eave_ft + 2 * ov_ft) * 2   # both slopes, with rakes
-        adj_roof      = self._waste(roof_area, waste)
-        squares       = math.ceil(adj_roof / 100)
 
         rtype = settings.roofing_type
         perimeter_lf = (eave_ft + span_ft) * 2 + 4 * ov_ft
@@ -3222,6 +3647,19 @@ class MaterialEstimator:
             eaves_lf = (eave_ft + span_ft) * 2
         else:
             eaves_lf = eave_ft * 2
+        attic_sqft = span_ft * eave_ft
+        # Several roofed rooms (house plus garage, an L): roof the outline.
+        # Plan area grows by the overhang on every side, times the slope.
+        u_area, u_perim, _edges = self._rect_union(rooms)
+        if len(rooms) > 1 and u_area > 0 and abs(u_area - attic_sqft) > 0.5:
+            slope = math.sqrt(1 + (pitch / 12.0) ** 2)
+            roof_area = (u_area + u_perim * ov_ft + 4 * ov_ft * ov_ft) * slope
+            perimeter_lf = u_perim + 4 * ov_ft
+            if getattr(settings, 'truss_type', '') == 'hip':
+                eaves_lf = u_perim
+            attic_sqft = u_area
+        adj_roof      = self._waste(roof_area, waste)
+        squares       = math.ceil(adj_roof / 100)
         report.add(self.CAT_ROOFING, 'Synthetic roof underlayment (400 sqft roll)',
                    max(1, math.ceil(roof_area / 400)), 'rolls',
                    f'{roof_area:.0f} sqft roof area')
@@ -3267,7 +3705,6 @@ class MaterialEstimator:
                    'First 3 ft up from the eaves')
 
         # Roof vents: 1 per 150 sqft attic floor
-        attic_sqft = span_ft * eave_ft
         report.add(self.CAT_ROOFING, 'Roof vent (static or ridge vent)',
                    max(1, math.ceil(attic_sqft / 150)), 'each',
                    f'{attic_sqft:.0f} sqft attic, 1 per 150 sqft')
@@ -3326,12 +3763,24 @@ class MaterialEstimator:
 
     def _calc_plumbing_stub(self, report: MaterialReport,
                             rooms: list[dict],
-                            settings: EstimatorSettings):
-        total_sqft = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+                            settings: EstimatorSettings,
+                            fixtures: list[dict] | None = None):
+        total_sqft = self._floor_area(rooms)
         if total_sqft <= 0:
             return
-        # Rough estimate: 1 bathroom per 200 sqft (minimum 1)
-        bath_count = max(1, math.ceil(total_sqft / 200))
+        # A room named Bath, Powder, WC... is a bathroom. Else count drawn
+        # toilets. Else the rough estimate: 1 bathroom per 200 sqft (min 1).
+        named = sum(1 for r in rooms
+                    if self._has_word(r.get('label', ''), self._BATH_WORDS))
+        toilets = sum(1 for f in (fixtures or [])
+                      if 'toilet' in str(f.get('fixture_type', '')).lower()
+                      or str(f.get('fixture_type', '')).lower().startswith('p_wc'))
+        if named:
+            bath_count = named
+        elif toilets:
+            bath_count = toilets
+        else:
+            bath_count = max(1, math.ceil(total_sqft / 200))
 
         def add(desc, qty, unit, notes=''):
             report.add(self.CAT_PLUMB, f'Allowance — {desc}', qty, unit, notes)
@@ -3362,7 +3811,7 @@ class MaterialEstimator:
     def _calc_hvac_stub(self, report: MaterialReport,
                         rooms: list[dict],
                         settings: EstimatorSettings):
-        total_sqft = sum(self._ft(r['w']) * self._ft(r['h']) for r in rooms)
+        total_sqft = self._floor_area(rooms)
         if total_sqft <= 0:
             return
 
