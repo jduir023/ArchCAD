@@ -47,7 +47,7 @@ def test_joist_span_uses_next_column_not_interpolation():
     spec, post_sp, used, note, pe = MaterialEstimator()._deck_beam_from_table(
         15.1, 12.0, 'SP', 0)
     assert not pe and used == 16 and abs(post_sp - (6 + 4 / 12)) < 1e-9
-    assert "Max post spacing 6'-4\" per IRC 2021 Table R507.5(1), SP No.2, 40 psf, joist span 16 ft" in note
+    assert 'Max post spacing 6\'-4" per IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both), SP No.2, 40 psf, joist span 16 ft' in note
 
 
 def test_wren_rear_deck_2x10_spacing_and_four_drawn_posts_pass():
@@ -57,7 +57,7 @@ def test_wren_rear_deck_2x10_spacing_and_four_drawn_posts_pass():
     rep = T.drawing_report()
     beams = _beam_lines(rep)
     assert beams and '2x10' in beams[0].description and int(beams[0].qty) == 2
-    note = "Max post spacing 6'-4\" per IRC 2021 Table R507.5(1), SP No.2, 40 psf, joist span 16 ft"
+    note = 'Max post spacing 6\'-4" per IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both), SP No.2, 40 psf, joist span 16 ft'
     assert beams[0].notes == note
     posts = _deck_posts(rep)
     assert posts and int(posts[0].qty) == 4
@@ -93,7 +93,7 @@ def test_beyond_the_table_is_supplier_pe_and_none():
         19.0, 12.0, 'SP', 0)
     assert pe and post_sp is None and col is None
     assert 'per supplier/PE' in note
-    assert 'past IRC 2021 Table R507.5(1)' in note
+    assert 'past IRC 2015 Table R507.6 / 2021 Table R507.5(1)' in note
     # A 20 ft joist span on a real attached deck emits the same note.
     house = {'type': 'room', 'x': 0, 'y': 0, 'w': 144, 'h': 192, 'label': 'Main'}
     deck = {'type': 'room', 'x': 0, 'y': 192, 'w': 144, 'h': 240, 'label': 'Rear Deck'}

@@ -3837,8 +3837,9 @@ class MaterialEstimator:
         """Next tabulated joist-span column at or above the actual span.
 
         Reads DECK_BEAM_R507_5_JOIST_FT (do not hard-code the columns).
-        max_deck_beam_span_ft interpolates between columns; passing a
-        column value returns the tabulated cell. None if past the table.
+        Used for the note's column N. The span itself is looked up by
+        max_deck_beam_span_governing(..., round='up'), which reads the
+        next tabulated column on each table. None if past the table.
         """
         from code_tables import DECK_BEAM_R507_5_JOIST_FT
         try:
@@ -3859,17 +3860,19 @@ class MaterialEstimator:
 
     def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
                               snow_psf=0.0, prefer_2ply=False):
-        """Size a dropped deck beam from IRC 2021 Table R507.5(1).
+        """Size a dropped deck beam from the governing 2015/2021 table.
 
-        Returns (spec, post_sp_ft, column, note, is_pe). Looks the joist
-        span up at the next table column, not interpolated. Snow over
-        40 psf, or a span past the table, is a supplier/PE note.
+        Returns (spec, post_sp_ft, column, note, is_pe). Calls
+        max_deck_beam_span_governing(..., round='up') with the actual
+        joist span (no pre-rounding). The lesser of 2015 R507.6 and
+        2021 R507.5(1) governs (KY, 815 KAR 7:125). Snow over 40 psf,
+        or a span past the table, is a supplier/PE note.
         Picks the fewest posts (minimum 3), then the smallest member.
         When prefer_2ply is true, 1- and 2-ply members are tried first
         (more posts if needed) and 3-ply is used only if no 2-ply fits.
         Beam overhangs, if used, stay ≤ 1/4 of the adjacent post span.
         """
-        from code_tables import (max_deck_beam_span_ft,
+        from code_tables import (max_deck_beam_span_governing,
                                  DECK_BEAM_R507_5_SPANS_IN)
         snow = float(snow_psf or 0)
         pe = 'Beam size and post spacing per supplier/PE.'
@@ -3884,9 +3887,9 @@ class MaterialEstimator:
             except (TypeError, ValueError):
                 shown = str(joist_span_ft)
             return ('', None, None,
-                    f'Joist span {shown} ft is past IRC 2021 Table '
-                    f'R507.5(1) (18 ft); beam size and post spacing '
-                    f'per supplier/PE.', True)
+                    f'Joist span {shown} ft is past IRC 2015 Table '
+                    f'R507.6 / 2021 Table R507.5(1) (18 ft); beam size '
+                    f'and post spacing per supplier/PE.', True)
         keys = set()
         for tab in DECK_BEAM_R507_5_SPANS_IN.values():
             keys.update(tab)
@@ -3899,7 +3902,8 @@ class MaterialEstimator:
 
         best = None
         for plies, size in sorted(keys, key=lambda k: (k[0], _depth(k[1]))):
-            post_sp = max_deck_beam_span_ft(size, plies, col, species)
+            post_sp, edition = max_deck_beam_span_governing(
+                size, plies, joist_span_ft, species, round='up')
             if post_sp is None or post_sp <= 0:
                 continue
             n = self._posts_per_beam(beam_len_ft, post_sp)
@@ -3911,17 +3915,27 @@ class MaterialEstimator:
             # Default: fewest posts, then fewest plies, then shallowest.
             # prefer_2ply: keep 1- and 2-ply ahead of any 3-ply.
             tier = 1 if (prefer_2ply and plies >= 3) else 0
-            cand = (tier, n, plies, _depth(size), f'{plies}-{size}', post_sp)
+            cand = (tier, n, plies, _depth(size), f'{plies}-{size}',
+                    post_sp, edition)
             if best is None or cand < best:
                 best = cand
         if best is None:
             return ('', None, col, pe, True)
-        _tier, n, plies, _d, spec, post_sp = best
+        _tier, n, plies, _d, spec, post_sp, edition = best
         sp_txt = self._lumber_species_label(species)
         note = (f"Max post spacing {self._ft_in_hyphen(post_sp)} per "
-                f"IRC 2021 Table R507.5(1), {sp_txt} No.2, 40 psf, "
-                f"joist span {int(col)} ft")
+                f"{self._deck_beam_table_cite(edition)}, {sp_txt} No.2, "
+                f"40 psf, joist span {int(col)} ft")
         return (spec, post_sp, col, note, False)
+
+    @staticmethod
+    def _deck_beam_table_cite(edition) -> str:
+        """Table citation for the governing edition label."""
+        if edition == '2015':
+            return 'IRC 2015 Table R507.6'
+        if edition == '2021':
+            return 'IRC 2021 Table R507.5(1)'
+        return 'IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both)'
 
     @staticmethod
     def _lumber_species_label(species) -> str:
