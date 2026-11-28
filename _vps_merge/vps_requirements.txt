@@ -1,0 +1,7 @@
+flask
+flask_sqlalchemy
+py7zr
+gunicorn
+requests
+Pillow
+flask-compress

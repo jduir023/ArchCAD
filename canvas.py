@@ -1,5 +1,5 @@
 """
-ArchCAD — Drawing canvas
+DennCad — Drawing canvas
 Scene unit = 1 inch.  Grid minor = 12 in (1 ft).  Grid major = 48 in (4 ft).
 Default zoom: 2 px/in  →  1 ft = 24 px on screen.
 """
@@ -12,15 +12,174 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,
 )
-from PyQt6.QtCore  import Qt, QPointF, QLineF, QRectF, pyqtSignal
+from pathlib import Path as _Path
+
+from PyQt6.QtCore  import (
+    Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
+)
 from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand)
 
-from items import (RoomItem, WallItem, DoorItem, WindowItem,
+from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
+                   CasedOpeningItem, is_cased_catalog_key, cased_width_from_catalog,
                    DimensionItem, PostItem, JoistFillItem,
                    ShapeItem, LineItem, TextItem, GroupItem,
-                   set_print_mode)
+                   set_print_mode, parse_story)
 from fixtures import FixtureItem
+
+
+def file_dialog_geometry(parent, max_w=900, max_h=640, min_w=640, min_h=480):
+    """A sane, centered rect for Open/Save dialogs (FAIL 9)."""
+    from PyQt6.QtCore import QRect
+    host = parent.window() if parent is not None else None
+    if host is not None:
+        frame = host.frameGeometry()
+        if frame.width() < 2 or frame.height() < 2:
+            frame = host.geometry()
+    else:
+        frame = QRect(0, 0, 1280, 720)
+    w = min(max_w, max(min_w, frame.width() - 80))
+    h = min(max_h, max(min_h, frame.height() - 120))
+    w = min(w, max(480, frame.width() - 40))
+    h = min(h, max(360, frame.height() - 40))
+    x = frame.x() + max(0, (frame.width() - w) // 2)
+    y = frame.y() + max(0, (frame.height() - h) // 2)
+    return QRect(int(x), int(y), int(w), int(h))
+
+
+
+_LAST_FILE_DIR = None
+_FILE_DIR_ORG = 'DennTech'
+_FILE_DIR_APP = 'DennCad'
+_FILE_DIR_KEY = 'last_file_dir'
+
+
+def app_source_dir():
+    """Folder that contains this module (the app / worktree directory)."""
+    return _Path(__file__).resolve().parent
+
+
+def _is_app_source_dir(path) -> bool:
+    """True for the app/worktree folder or anything inside it (including samples)."""
+    try:
+        p = _Path(path).expanduser().resolve()
+        root = app_source_dir()
+        return p == root or root in p.parents
+    except Exception:
+        return False
+
+
+def _looks_usable_dir(path) -> bool:
+    try:
+        p = _Path(path).expanduser()
+        return bool(path) and p.is_dir() and not _is_app_source_dir(p)
+    except Exception:
+        return False
+
+
+def remember_file_dir(path: str) -> None:
+    """Remember the folder of a successfully opened or saved file."""
+    global _LAST_FILE_DIR
+    if not path:
+        return
+    try:
+        folder = str(_Path(path).expanduser().resolve().parent)
+    except Exception:
+        return
+    if _is_app_source_dir(folder):
+        return
+    _LAST_FILE_DIR = folder
+    try:
+        QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).setValue(_FILE_DIR_KEY, folder)
+    except Exception:
+        pass
+
+
+def default_projects_dir() -> str:
+    """Documents\\DennCad, created if missing. Never the app/worktree folder."""
+    docs = ''
+    try:
+        docs = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation)
+    except Exception:
+        docs = ''
+    base = _Path(docs) if docs else (_Path.home() / 'Documents')
+    dest = base / 'DennCad'
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    if dest.is_dir() and not _is_app_source_dir(dest):
+        return str(dest.resolve())
+    if base.is_dir() and not _is_app_source_dir(base):
+        return str(base.resolve())
+    try:
+        home = _Path.home()
+        if home.is_dir() and not _is_app_source_dir(home):
+            return str(home.resolve())
+    except Exception:
+        pass
+    return ''
+
+
+def default_file_dir() -> str:
+    """Last-used folder from QSettings, else Documents\\DennCad, never the app tree."""
+    candidates = []
+    if _LAST_FILE_DIR:
+        candidates.append(_LAST_FILE_DIR)
+    try:
+        stored = QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).value(
+            _FILE_DIR_KEY, '', type=str)
+        if stored:
+            candidates.append(stored)
+    except Exception:
+        pass
+    for c in candidates:
+        if _looks_usable_dir(c):
+            return str(_Path(c).expanduser().resolve())
+    return default_projects_dir()
+
+
+def prepare_file_dialog(parent, title, name_filter, save=False, start_dir=''):
+    """Build an Open/Save dialog sized and centered over the parent window.
+
+    Native Windows file dialogs often restore a maximized Explorer size and
+    ignore Qt geometry, which put Open/Cancel under the taskbar. The Qt
+    dialog is used so the size and position stick.
+
+    The starting folder is the last-used project folder, else
+    Documents\\DennCad, never the app, worktree, or samples directory.
+    Only File > Sample open uses the samples folder (cq-r4 D).
+    """
+    folder = start_dir or default_file_dir()
+    if folder and _is_app_source_dir(folder):
+        folder = default_file_dir()
+    dlg = QFileDialog(parent, title, folder or '', name_filter)
+    dlg.setAcceptMode(
+        QFileDialog.AcceptMode.AcceptSave if save
+        else QFileDialog.AcceptMode.AcceptOpen)
+    dlg.setFileMode(
+        QFileDialog.FileMode.AnyFile if save
+        else QFileDialog.FileMode.ExistingFile)
+    dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    dlg.setWindowState(
+        dlg.windowState() & ~Qt.WindowState.WindowMaximized)
+    dlg.setGeometry(file_dialog_geometry(parent))
+    if folder:
+        dlg.setDirectory(folder)
+    return dlg
+
+
+def choose_file_path(parent, title, name_filter, save=False, start_dir=''):
+    dlg = prepare_file_dialog(parent, title, name_filter, save, start_dir)
+    if dlg.exec():
+        files = dlg.selectedFiles()
+        path = files[0] if files else ''
+        if path:
+            remember_file_dir(path)
+        return path
+    return ''
+
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +193,7 @@ SCENE_HALF  = 1440  # 120 ft each way  (240 ft total canvas)
 TOOL_SELECT    = 'select'
 TOOL_PAN       = 'pan'
 TOOL_ROOM      = 'room'
+TOOL_ROOF      = 'roof'
 TOOL_WALL      = 'wall'
 TOOL_DOOR      = 'door'
 TOOL_WINDOW    = 'window'
@@ -153,6 +313,30 @@ class _PropCmd(QUndoCommand):
         self._apply()
 
 
+FOUNDATION_KEYS = ('slab', 'crawl', 'poured', 'piers', 'grade', 'basement')
+
+
+def _items_have_basement(items) -> bool:
+    for d in items or ():
+        if parse_story(d.get('_story', 1), 1) == 0:
+            return True
+        kids = d.get('children')
+        if kids and _items_have_basement(kids):
+            return True
+    return False
+
+
+def _foundation_from_project(data) -> str | None:
+    """Saved 3D foundation, or Basement when the file has basement items."""
+    saved = (data or {}).get('foundation')
+    if saved in FOUNDATION_KEYS:
+        return saved
+    items = list((data or {}).get('items') or ())
+    if _items_have_basement(items):
+        return 'basement'
+    return None
+
+
 class CADCanvas(QGraphicsView):
 
     status_message    = pyqtSignal(str)
@@ -177,6 +361,7 @@ class CADCanvas(QGraphicsView):
         self.project_path  = None    # currently open file
         # ── tool parameters (set by mainwindow) ───────────────────────────────
         self._door_width      = 36    # inches
+        self._opening_kind    = 'door'  # 'door' or 'cased'
         self._window_width    = 36    # inches
         self._joist_spacing   = 16.0  # inches o.c.
         self._joist_direction = 'h'   # 'h' or 'v'
@@ -187,6 +372,16 @@ class CADCanvas(QGraphicsView):
         self._text_size       = 12        # font size in points
         self._snap_enabled    = True
         self._fixture_type    = ''        # active fixture key for TOOL_FIXTURE
+        self._roof_pitch      = 4         # rise per 12, for the Roof tool
+        self._elev_story      = 1         # floor the next room, wall, or roof sits on
+        self._stack_raise     = None      # (item, z) temporarily raised for stacked pick
+        self._plan_floor      = None      # None = all floors; else 0/1/2
+        self._project_foundation = None   # 3D foundation key saved in the .acad
+        self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
+        self._elev_wall_in    = 0.0       # 0 uses the building ceiling
+        self._elev_plate_in   = 0.0       # 0 follows the walls
+        self._elev_peak_in    = 0.0       # 0 follows the pitch
+        self._roof_ridge      = 'y'       # 'y' spans the width, 'x' spans the depth
         self._undo_stack      = QUndoStack(self)
         self._move_origins: dict = {}
         # ── layers ───────────────────────────────────────────────────────────
@@ -238,6 +433,7 @@ class CADCanvas(QGraphicsView):
 
         # default zoom: 2 px/in
         self.scale(2.0, 2.0)
+        self.centerOn(0, 0)
 
         def _on_sel_changed(_self=self, _scene=scene):
             try:
@@ -269,6 +465,60 @@ class CADCanvas(QGraphicsView):
         self.scene().update()
 
     # ── Coordinate helpers ────────────────────────────────────────────────────
+
+    def _nearest_wall_hit(self, pt: QPointF, reach: float = 36.0):
+        """Closest point on a wall within ``reach`` inches, or None.
+
+        Returns (qx, qy, ux, uy, length, x1, y1) with ux, uy the unit
+        direction of the wall.
+        """
+        best = None
+        best_d = float(reach)
+        for item in self.scene().items():
+            if item is self._preview or not isinstance(item, WallItem):
+                continue
+            ln = item.line()
+            p = item.pos()
+            x1 = p.x() + ln.x1()
+            y1 = p.y() + ln.y1()
+            x2 = p.x() + ln.x2()
+            y2 = p.y() + ln.y2()
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy)
+            if length < 6.0:
+                continue
+            t = ((pt.x() - x1) * dx + (pt.y() - y1) * dy) / (length * length)
+            t = max(0.0, min(1.0, t))
+            qx, qy = x1 + t * dx, y1 + t * dy
+            dist = math.hypot(pt.x() - qx, pt.y() - qy)
+            if dist < best_d:
+                best_d = dist
+                best = (qx, qy, dx / length, dy / length, length, x1, y1, item)
+        return best
+
+    def _place_opening_on_wall(self, item, hit, width: float):
+        """Sit an opening on the wall, centered on the closest point."""
+        _qx, _qy, ux, uy, length, x1, y1 = hit[:7]
+        along = (_qx - x1) * ux + (_qy - y1) * uy
+        start = along - width / 2.0
+        start = max(0.0, min(start, max(0.0, length - width)))
+        hx = x1 + ux * start
+        hy = y1 + uy * start
+        if isinstance(item, (DoorItem, CasedOpeningItem)):
+            item.setPos(hx, hy)
+            item.setRotation(math.degrees(math.atan2(uy, ux)))
+            if isinstance(item, CasedOpeningItem):
+                wall = hit[7] if len(hit) > 7 else None
+                if wall is not None:
+                    item.prepareGeometryChange()
+                    item.wall_thickness_in = wall.thickness_in()
+                    item._refresh_host_walls()
+        elif isinstance(item, WindowItem):
+            item.setPos(hx, hy)
+            item.dx = ux * width
+            item.dy = uy * width
+            item.prepareGeometryChange()
+            item.update()
 
     def _snap_pt(self, pt: QPointF) -> QPointF:
         if not self._snap_enabled:
@@ -327,6 +577,25 @@ class CADCanvas(QGraphicsView):
 
     # ── Mouse events ──────────────────────────────────────────────────────────
 
+    def _apply_draw_elev(self, item):
+        """Stamp the Design-tab elevation onto a room, wall, or roof."""
+        story = parse_story(getattr(self, '_elev_story', 1), 1)
+        if hasattr(item, 'story'):
+            item.story = story
+        floor = float(getattr(self, '_elev_floor_in', 0) or 0)
+        if hasattr(item, 'elev_in'):
+            item.elev_in = floor if (floor > 0.5 or story != 1) else None
+        kind = getattr(item, 'item_type', '')
+        if kind == 'wall':
+            ht = float(getattr(self, '_elev_wall_in', 0) or 0)
+            item.height_in = ht if ht > 1.0 else None
+        if kind == 'roof':
+            plate = float(getattr(self, '_elev_plate_in', 0) or 0)
+            peak = float(getattr(self, '_elev_peak_in', 0) or 0)
+            item.plate_in = plate if plate > 1.0 else None
+            item.peak_in = peak if peak > 1.0 else None
+            item.ridge = getattr(self, '_roof_ridge', 'y') or 'y'
+
     def mousePressEvent(self, event):
         # middle-mouse pan
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -343,6 +612,16 @@ class CADCanvas(QGraphicsView):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
+            if event.button() == Qt.MouseButton.LeftButton:
+                mods = event.modifiers()
+                multi = bool(mods & (Qt.KeyboardModifier.ControlModifier
+                                     | Qt.KeyboardModifier.ShiftModifier))
+                if not multi:
+                    stack = self._selectable_stack(event.pos())
+                    pick = self._pick_stacked_item(stack)
+                    if pick is not None:
+                        self._stack_raise = (pick, pick.zValue())
+                        pick.setZValue(1_000_000.0)
             self._move_origins = {}
             super().mousePressEvent(event)
             # Record positions after Qt selects item(s), before any drag
@@ -356,27 +635,49 @@ class CADCanvas(QGraphicsView):
 
             if self._tool == TOOL_ROOM:
                 self._preview = RoomItem(0, 0)
+                self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
+                self.scene().addItem(self._preview)
+
+            elif self._tool == TOOL_ROOF:
+                self._preview = RoofItem(0, 0, self._roof_pitch)
+                self._apply_draw_elev(self._preview)
+                self._preview.setPos(pt)
+                self._preview.setOpacity(0.70)
                 self.scene().addItem(self._preview)
 
             elif self._tool == TOOL_WALL:
                 self._preview = WallItem(pt.x(), pt.y(), pt.x(), pt.y(),
                                          self._wall_type)
+                self._apply_draw_elev(self._preview)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
 
             elif self._tool == TOOL_DOOR:
-                self._preview = DoorItem(self._door_width)
+                if getattr(self, '_opening_kind', 'door') == 'cased':
+                    self._preview = CasedOpeningItem(self._door_width)
+                else:
+                    self._preview = DoorItem(self._door_width)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    width = (self._preview.width_in
+                             if isinstance(self._preview, CasedOpeningItem)
+                             else self._preview.door_width)
+                    self._place_opening_on_wall(self._preview, hit, width)
 
             elif self._tool == TOOL_WINDOW:
                 self._preview = WindowItem(self._window_width, 0)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, float(self._window_width))
 
             elif self._tool == TOOL_DIMENSION:
                 self._preview = DimensionItem(0, 0)
@@ -426,12 +727,25 @@ class CADCanvas(QGraphicsView):
                 self._drawing = False
 
             elif self._tool == TOOL_FIXTURE and self._fixture_type:
-                item = FixtureItem(self._fixture_type)
-                item.setPos(pt)
-                item._layer_idx = self._active_layer
-                self.scene().addItem(item)
-                self._undo_stack.push(_AddCmd(self.scene(), item))
-                self._drawing = False
+                if is_cased_catalog_key(self._fixture_type):
+                    width = cased_width_from_catalog(
+                        self._fixture_type, self._door_width)
+                    self._preview = CasedOpeningItem(width)
+                    self._preview.setPos(pt)
+                    self._preview.setOpacity(0.60)
+                    self.scene().addItem(self._preview)
+                    hit = self._nearest_wall_hit(pt)
+                    if hit:
+                        self._place_opening_on_wall(
+                            self._preview, hit, self._preview.width_in)
+                    # Keep _drawing True so release commits like a door.
+                else:
+                    item = FixtureItem(self._fixture_type)
+                    item.setPos(pt)
+                    item._layer_idx = self._active_layer
+                    self.scene().addItem(item)
+                    self._undo_stack.push(_AddCmd(self.scene(), item))
+                    self._drawing = False
 
             event.accept()
 
@@ -465,35 +779,50 @@ class CADCanvas(QGraphicsView):
 
         if self._drawing and self._preview:
             s = self._draw_start
-            if self._tool == TOOL_ROOM:
+            if self._tool in (TOOL_ROOM, TOOL_ROOF):
                 x = min(s.x(), pt.x())
                 y = min(s.y(), pt.y())
                 w = abs(pt.x() - s.x())
                 h = abs(pt.y() - s.y())
                 self._preview.setPos(x, y)
                 self._preview.setRect(0, 0, w, h)
+                if self._tool == TOOL_ROOF:
+                    self._preview.pitch = self._roof_pitch
             elif self._tool == TOOL_WALL:
                 ln = self._preview.line()
                 self._preview.setLine(ln.x1(), ln.y1(), pt.x(), pt.y())
 
-            elif self._tool == TOOL_DOOR:
-                dx = pt.x() - self._draw_start.x()
-                dy = pt.y() - self._draw_start.y()
-                if math.hypot(dx, dy) > 1:
-                    self._preview.setRotation(
-                        math.degrees(math.atan2(dy, dx)))
+            elif (self._tool == TOOL_DOOR
+                    or isinstance(self._preview, CasedOpeningItem)):
+                hit = self._nearest_wall_hit(pt)
+                width = (self._preview.width_in
+                         if isinstance(self._preview, CasedOpeningItem)
+                         else self._preview.door_width)
+                if hit:
+                    self._place_opening_on_wall(self._preview, hit, width)
+                else:
+                    dx = pt.x() - self._draw_start.x()
+                    dy = pt.y() - self._draw_start.y()
+                    if math.hypot(dx, dy) > 1:
+                        self._preview.setRotation(
+                            math.degrees(math.atan2(dy, dx)))
 
             elif self._tool == TOOL_WINDOW:
-                # Keep the preset width; drag only sets direction/angle
-                dx = pt.x() - self._draw_start.x()
-                dy = pt.y() - self._draw_start.y()
-                L  = math.hypot(dx, dy)
-                if L > 1:
-                    w = float(self._window_width)
-                    self._preview.dx = w * dx / L
-                    self._preview.dy = w * dy / L
-                    self._preview.prepareGeometryChange()
-                    self._preview.update()
+                hit = self._nearest_wall_hit(pt)
+                if hit:
+                    self._place_opening_on_wall(
+                        self._preview, hit, float(self._window_width))
+                else:
+                    # Keep the preset width; drag only sets direction/angle
+                    dx = pt.x() - self._draw_start.x()
+                    dy = pt.y() - self._draw_start.y()
+                    L  = math.hypot(dx, dy)
+                    if L > 1:
+                        w = float(self._window_width)
+                        self._preview.dx = w * dx / L
+                        self._preview.dy = w * dy / L
+                        self._preview.prepareGeometryChange()
+                        self._preview.update()
 
             elif self._tool == TOOL_DIMENSION:
                 rel = pt - self._draw_start
@@ -534,7 +863,56 @@ class CADCanvas(QGraphicsView):
         else:
             event.accept()
 
+    def _selectable_stack(self, view_pos):
+        """Selectable scene items under a view position, topmost first."""
+        out = []
+        for it in self.items(view_pos):
+            if it.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable:
+                out.append(it)
+        return out
+
+    def _pick_stacked_item(self, stack):
+        """Prefer the room on the shown floor; on All floors, topmost then cycle."""
+        rooms = [it for it in stack if isinstance(it, (RoomItem, RoofItem))]
+        if len(rooms) < 2:
+            return None
+        # A tighter item (wall, door, handle) on top keeps the default hit.
+        if stack and not isinstance(stack[0], (RoomItem, RoofItem)):
+            return None
+        want = getattr(self, '_plan_floor', None)
+        selected = [it for it in rooms if it.isSelected()]
+        if want is None:
+            # All floors: first click keeps the topmost; a repeat click cycles.
+            if len(selected) == 1 and selected[0] in rooms:
+                return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
+            return None
+        want = parse_story(want, 1)
+        preferred = [
+            it for it in rooms
+            if parse_story(getattr(it, 'story', 1), 1) == want
+        ]
+        if preferred:
+            if len(selected) == 1 and selected[0] in preferred and len(preferred) > 1:
+                return preferred[(preferred.index(selected[0]) + 1) % len(preferred)]
+            return preferred[0]
+        if len(selected) == 1 and selected[0] in rooms:
+            return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
+        return None
+
+    def _restore_stack_raise(self):
+        saved = getattr(self, '_stack_raise', None)
+        if saved is None:
+            return
+        self._stack_raise = None
+        item, z = saved
+        try:
+            if item.scene() is not None:
+                item.setZValue(z)
+        except Exception:
+            pass
+
     def mouseReleaseEvent(self, event):
+        self._restore_stack_raise()
         # end select-mode left-drag pan
         if (event.button() == Qt.MouseButton.LeftButton
                 and hasattr(self, '_sel_pan_last')):
@@ -558,13 +936,13 @@ class CADCanvas(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
             keep = False
             if self._preview:
-                if self._tool == TOOL_ROOM:
+                if self._tool in (TOOL_ROOM, TOOL_ROOF):
                     r    = self._preview.rect()
                     keep = r.width() >= self._snap and r.height() >= self._snap
                 elif self._tool == TOOL_WALL:
                     keep = self._preview.line().length() >= self._snap
 
-                elif self._tool == TOOL_DOOR:
+                elif self._tool == TOOL_DOOR or isinstance(self._preview, CasedOpeningItem):
                     keep = True   # single-click placement
 
                 elif self._tool == TOOL_WINDOW:
@@ -588,6 +966,8 @@ class CADCanvas(QGraphicsView):
                 if keep:
                     self._preview._layer_idx = self._active_layer
                     self._preview.setOpacity(1.0)
+                    if isinstance(self._preview, CasedOpeningItem):
+                        self._preview._refresh_host_walls()
                     self._undo_stack.push(_AddCmd(self.scene(), self._preview))
                     if self._tool == TOOL_LINE:
                         self.set_tool(TOOL_SELECT)
@@ -714,6 +1094,19 @@ class CADCanvas(QGraphicsView):
         self.scale(factor, factor)
         self.viewport_changed.emit()
 
+    def event(self, event):
+        """Bare R rotates. It must not also fire a window tool shortcut."""
+        if (event.type() == QEvent.Type.ShortcutOverride
+                and event.key() == Qt.Key.Key_R):
+            mods = event.modifiers()
+            blocked = (Qt.KeyboardModifier.ControlModifier
+                       | Qt.KeyboardModifier.AltModifier
+                       | Qt.KeyboardModifier.MetaModifier)
+            if not (mods & blocked):
+                event.accept()
+                return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         k    = event.key()
         mods = event.modifiers()
@@ -727,7 +1120,7 @@ class CADCanvas(QGraphicsView):
         }
         if k in _ARROW:
             sel = [i for i in self.scene().selectedItems()
-                   if hasattr(i, 'to_dict')]
+                   if hasattr(i, 'to_dict') and not getattr(i, '_locked', False)]
             if sel:
                 # Shift = 1-inch fine step; otherwise snap increment
                 step  = (1.0 if mods & Qt.KeyboardModifier.ShiftModifier
@@ -762,15 +1155,15 @@ class CADCanvas(QGraphicsView):
     def _rotate_selection(self, delta: float):
         """Rotate selected Door/Fixture/Window items by delta degrees (undoable)."""
         import math as _math
-        from items    import DoorItem, WindowItem
+        from items    import DoorItem, WindowItem, CasedOpeningItem
         from fixtures import FixtureItem
         sel = [i for i in self.scene().selectedItems()
-               if isinstance(i, (DoorItem, WindowItem, FixtureItem))]
+               if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem))]
         if not sel:
             return
         self._undo_stack.beginMacro(f'Rotate {len(sel)} item(s) {delta:+.0f}\u00b0')
         for item in sel:
-            if isinstance(item, (DoorItem, FixtureItem)):
+            if isinstance(item, (DoorItem, FixtureItem, CasedOpeningItem)):
                 old = item.rotation()
                 new = (old + delta) % 360.0
                 def _a(it=item, a=new):  it.setRotation(a)
@@ -813,8 +1206,10 @@ class CADCanvas(QGraphicsView):
         """Create items from serialized dicts with positional offset, push to undo stack."""
         loaders = {
             RoomItem.item_type:      RoomItem,
+            RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
+            CasedOpeningItem.item_type: CasedOpeningItem,
             WindowItem.item_type:    WindowItem,
             DimensionItem.item_type: DimensionItem,
             PostItem.item_type:      PostItem,
@@ -932,12 +1327,36 @@ class CADCanvas(QGraphicsView):
             self._layers[idx]['name'] = name.strip()
             self.layers_changed.emit()
 
+    def _item_layer_visible(self, item) -> bool:
+        idx = getattr(item, '_layer_idx', 0)
+        if 0 <= idx < len(self._layers):
+            return bool(self._layers[idx]['visible'])
+        return True
+
+    def _item_plan_visible(self, item) -> bool:
+        want = getattr(self, '_plan_floor', None)
+        if want is None:
+            return True
+        if not hasattr(item, 'story'):
+            return True
+        return parse_story(getattr(item, 'story', 1), 1) == int(want)
+
+    def _sync_item_visible(self, item):
+        item.setVisible(self._item_layer_visible(item) and self._item_plan_visible(item))
+
+    def set_plan_floor(self, story):
+        """None shows all floors; 0/1/2 isolates that storey on the plan."""
+        self._plan_floor = None if story in (None, '', 'all') else int(story)
+        for item in self.scene().items():
+            if hasattr(item, 'to_dict') or hasattr(item, 'story'):
+                self._sync_item_visible(item)
+
     def set_layer_visible(self, idx: int, visible: bool):
         if 0 <= idx < len(self._layers):
             self._layers[idx]['visible'] = visible
             for item in self.scene().items():
                 if getattr(item, '_layer_idx', 0) == idx:
-                    item.setVisible(visible)
+                    self._sync_item_visible(item)
 
     def set_layer_locked(self, idx: int, locked: bool):
         if 0 <= idx < len(self._layers):
@@ -973,6 +1392,7 @@ class CADCanvas(QGraphicsView):
             return
         rect.adjust(-GRID_MAJOR, -GRID_MAJOR, GRID_MAJOR, GRID_MAJOR)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport_changed.emit()
 
     # ── Project I/O ───────────────────────────────────────────────────────────
 
@@ -984,21 +1404,22 @@ class CADCanvas(QGraphicsView):
         self._active_layer = 0
         self.layers_changed.emit()
         self.project_path = None
+        self._project_foundation = None
 
     def save_project(self, force_dialog: bool = False) -> bool:
         path = None if force_dialog else self.project_path
 
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(
-                self, 'Save Project', '',
-                'ArchCAD Files (*.acad);;All Files (*)')
+            path = choose_file_path(
+                self, 'Save Project',
+                'DennCad Files (*.acad);;All Files (*)', save=True)
             if not path:
                 return False
             if not path.endswith('.acad'):
                 path += '.acad'
 
         items_data = []
-        for item in self.scene().items():
+        for item in self.scene().items(Qt.SortOrder.AscendingOrder):
             if hasattr(item, 'to_dict'):
                 # Skip items that are children of a group (serialized inside it)
                 if isinstance(item.parentItem(), GroupItem):
@@ -1014,6 +1435,8 @@ class CADCanvas(QGraphicsView):
             'layers':       self._layers,
             'items':        items_data,
         }
+        if getattr(self, '_project_foundation', None) in FOUNDATION_KEYS:
+            project['foundation'] = self._project_foundation
         try:
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(project, f, indent=2)
@@ -1023,15 +1446,17 @@ class CADCanvas(QGraphicsView):
             return False
 
         self.project_path = path
+        remember_file_dir(path)
         self._undo_stack.setClean()
         return True
 
-    def open_project(self) -> bool:
-        path, _ = QFileDialog.getOpenFileName(
-            self, 'Open Project', '',
-            'ArchCAD Files (*.acad);;All Files (*)')
+    def open_project(self, path=None) -> bool:
         if not path:
-            return False
+            path = choose_file_path(
+                self, 'Open Project',
+                'DennCad Files (*.acad);;All Files (*)')
+            if not path:
+                return False
 
         try:
             with open(path, 'r', encoding='utf-8') as f:
@@ -1056,8 +1481,10 @@ class CADCanvas(QGraphicsView):
         self._active_layer = 0
         loaders = {
             RoomItem.item_type:      RoomItem,
+            RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
             DoorItem.item_type:      DoorItem,
+            CasedOpeningItem.item_type: CasedOpeningItem,
             WindowItem.item_type:    WindowItem,
             DimensionItem.item_type: DimensionItem,
             PostItem.item_type:      PostItem,
@@ -1083,18 +1510,18 @@ class CADCanvas(QGraphicsView):
                     item = cls.from_dict(d)
                     item._layer_idx = d.get('layer_idx', 0)
                     self.scene().addItem(item)
-        # Apply visibility and lock from restored layers
+        # Apply visibility and lock from restored layers (and the plan-floor filter).
         for item in self.scene().items():
             idx = getattr(item, '_layer_idx', 0)
-            if 0 <= idx < len(self._layers):
-                if not self._layers[idx]['visible']:
-                    item.setVisible(False)
-                if self._layers[idx]['locked']:
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            self._sync_item_visible(item)
+            if 0 <= idx < len(self._layers) and self._layers[idx]['locked']:
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.layers_changed.emit()
 
+        self._project_foundation = _foundation_from_project(data)
         self.project_path = path
+        remember_file_dir(path)
         return True
 
     # ── Auto post grid ────────────────────────────────────────────────────────
@@ -1103,19 +1530,24 @@ class CADCanvas(QGraphicsView):
                         width: float, height: float,
                         spacing_x: float, spacing_y: float,
                         post_size: float):
-        """Place a grid of posts at spacing_x / spacing_y intervals (undoable)."""
+        """Place a grid of posts at spacing_x / spacing_y intervals (undoable).
+
+        Uses the same grid as the material takeoff, so the far edge is a post
+        and a leftover under 6 in stretches the last bay instead of adding a stub.
+        """
+        if spacing_x <= 0 or spacing_y <= 0:
+            return
+        from estimator import MaterialEstimator
+        xs = MaterialEstimator._grid_positions(width, spacing_x)
+        ys = MaterialEstimator._grid_positions(height, spacing_y)
         posts = []
-        x = origin_x
-        while x <= origin_x + width + 0.1:
-            y = origin_y
-            while y <= origin_y + height + 0.1:
+        for x in xs:
+            for y in ys:
                 post = PostItem(post_size)
-                post.setPos(x, y)
+                post.setPos(origin_x + x, origin_y + y)
                 post._layer_idx = self._active_layer
                 self.scene().addItem(post)
                 posts.append(post)
-                y += spacing_y
-            x += spacing_x
         if posts:
             self._undo_stack.beginMacro(f'Auto-fill {len(posts)} post(s)')
             for post in posts:
@@ -1125,8 +1557,11 @@ class CADCanvas(QGraphicsView):
     # ── Export ────────────────────────────────────────────────────────────────
 
     def export_png(self) -> bool:
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PNG', '', 'PNG Images (*.png)')
+        import store_license
+        if not store_license.allow(self):
+            return False
+        path = choose_file_path(
+            self, 'Export PNG', 'PNG Images (*.png)', save=True)
         if not path:
             return False
         if not path.endswith('.png'):

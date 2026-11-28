@@ -1,0 +1,43 @@
+DennCad store listing draft
+Do not submit this. It is the text to paste when a store page is created.
+The privacy page ships in the install as privacy.html. A store also needs a public https address. That page has not been published.
+
+SHORT DESCRIPTION
+DennCad draws the floor plan, shows it in 3D, and counts the materials from the drawing. Set your own prices and code numbers. The estimates are a guide. Check them against your local code.
+
+LONG DESCRIPTION
+DennCad is a desktop program for a floor plan, a shaded 3D view, and a material list taken off that drawing.
+
+Draw rooms, walls, doors, windows, posts, and joists. The Elements catalog places sinks, appliances, furniture, and the other symbols. Press R to turn a selected door, window, or fixture. Open a sample garage, a 12 by 16 deck, or a 24 by 40 house and run the numbers before you draw your own.
+
+The 3D view orbits, and it can drop the roof so the plan shows at each stage from framing to furnished. Calculate Materials writes the list. Copy it or export a CSV. A code check compares sizes with published IRC tables. Those tables start from Kentucky numbers: 20 psf snow, 24 inches of frost, and 1,500 psf soil.
+
+If you build somewhere else, open Tools, Local prices and code. Type your snow, frost, live load, dead load, and soil bearing. Add a labor rate and your own unit prices when you want dollars on the list. The span tables stay the published IRC tables. If your load is different, the check says so.
+
+These estimates and code tables are guides only. Check them against the local building code before you order or build.
+
+DennCad does not collect data. There is no account. Drawings stay in the .acad file you save. Prices and code numbers stay on this computer. The manual is included. Help, DennCad Manual opens it.
+
+SEARCH KEYWORDS
+DennCad
+floor plan
+material estimate
+3D house
+deck design
+garage plan
+IRC
+
+FEATURE BULLETS
+- Floor plan tools for rooms, walls, doors, windows, posts, and joists
+- Fixture catalog for kitchens, baths, and the rest of the plan
+- Shaded 3D view, including roof off, from framing through furnished
+- Material list and CSV export from the drawing
+- Code check against published IRC tables, with your own code numbers
+- Your prices and labor rate, saved on this PC
+- Sample garage, deck, and house included
+- No account and no data collection
+
+SUPPORT
+support@denntech.io
+DennTech, PO Box 0135, Clarkson, KY 42726
+Privacy page in the install: privacy.html

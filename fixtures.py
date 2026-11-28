@@ -1,5 +1,5 @@
 """
-ArchCAD — Fixture & Symbol Library
+DennCad — Fixture & Symbol Library
 88 architectural symbols across 10 categories.
 All dimensions in inches (scene units).  Top-down plan view.
 """
@@ -1885,3 +1885,20 @@ class FixtureItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         item.setRotation(d.get('rotation', 0))
         item._layer_idx = d.get('layer_idx', 0)
         return item
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Extended catalog — 1000+ parametric fixtures & symbols (fixtures_catalog.py)
+# ══════════════════════════════════════════════════════════════════════════════
+try:
+    from fixtures_catalog import (CATALOG_SPECS as _CATALOG_SPECS,
+                                   CATALOG_CATEGORIES as _CATALOG_CATEGORIES)
+    for _ck, _cspec in _CATALOG_SPECS.items():
+        FIXTURE_SPECS.setdefault(_ck, _cspec)
+    for _cc in _CATALOG_CATEGORIES:
+        if _cc not in FIXTURE_CATEGORIES:
+            FIXTURE_CATEGORIES.append(_cc)
+except Exception as _cat_exc:                        # never break the base library
+    import sys as _sys
+    print(f'[fixtures] extended catalog unavailable: {_cat_exc}', file=_sys.stderr)
+

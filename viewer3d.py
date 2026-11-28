@@ -1,0 +1,6632 @@
+"""
+viewer3d.py — shaded 3D viewer for DennCad.
+
+Builds a solid model from the current drawing: thick walls with door and
+window openings, slab / crawl / pier foundations, roofs with eaves, a
+stacked second floor, porch posts, joists, and the fixture catalog as
+simple masses (cabinets, furniture, stairs, trees). Orbit, cut away, explode
+the storeys, or walk the plan.
+
+The window draws that model with a depth buffer when the machine can open
+an OpenGL context (viewer3d_gl.py): antialiasing, one sun shadow, and
+lap, brick, shingle, and metal courses. The film plane stays vertical, so
+a plumb edge stays plumb as the view tips. Profile edges draw only when
+that display option is on. paint_faces remains the picture when that
+context is missing, which is the offscreen test run. Save Image and
+render_model_png stay on the painter.
+
+The view also matches the tools a construction program keeps on its 3D
+window: orthographic elevations and a plan, a section plane or a section
+box, shaded / clay / hidden-line, profile edges, transparent walls, a sun
+by time of day, a floor isolate, and saved camera scenes. The default
+picture stays the shaded perspective with the fixed light.
+
+Fixtures are closed multi-part solids (fixture3d.py), not one pale box.
+
+Coordinates: scene inches. Plan X → world X, plan Y → world Y, Z up.
+"""
+from __future__ import annotations
+
+import math
+import numpy as np
+
+from PyQt6.QtWidgets import (
+    QWidget, QDialog, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
+    QLabel, QCheckBox, QSlider, QMenu, QColorDialog,
+)
+from PyQt6.QtGui import (
+    QPainter, QColor, QBrush, QPen, QPolygonF, QImage,
+    QLinearGradient, QRadialGradient, QFont,
+)
+from PyQt6.QtCore import Qt, QPointF, QPoint, pyqtSignal
+
+
+# ── Colour presets ────────────────────────────────────────────────────────────
+# material keys: ground, floor, wall_ext, wall_int, roof, gable, door, glass, trim
+COLOR_PRESETS: dict[str, dict] = {
+    'Farmhouse White': {
+        'ground': '#4b5744', 'floor': '#b9926a', 'wall_ext': '#ece8de',
+        'wall_int': '#dcd6c8', 'roof': '#39414b', 'gable': '#e4e0d6',
+        'door': '#5b3a29', 'glass': '#bfe0f2', 'trim': '#ffffff',
+        'sky_top': '#1a2632', 'sky_bot': '#4a6780',
+    },
+    'Modern Gray': {
+        'ground': '#5b6350', 'floor': '#c9b79c', 'wall_ext': '#8b9096',
+        'wall_int': '#d5d7da', 'roof': '#24282c', 'gable': '#82878d',
+        'door': '#20242a', 'glass': '#bfe0f2', 'trim': '#eaeaea',
+        'sky_top': '#161b21', 'sky_bot': '#3d4e60',
+    },
+    'Red Brick': {
+        'ground': '#4b5744', 'floor': '#caa46f', 'wall_ext': '#9c4a3a',
+        'wall_int': '#e8e2d6', 'roof': '#3c3c3c', 'gable': '#8f4436',
+        'door': '#3a2a1e', 'glass': '#bfe0f2', 'trim': '#efe7d8',
+        'sky_top': '#1c1a22', 'sky_bot': '#4c4356',
+    },
+    'Cabin Cedar': {
+        'ground': '#46592f', 'floor': '#b98a52', 'wall_ext': '#7a5230',
+        'wall_int': '#cdbfa6', 'roof': '#33302a', 'gable': '#6d4a2b',
+        'door': '#4a3117', 'glass': '#cfe8f5', 'trim': '#d8c39a',
+        'sky_top': '#161f16', 'sky_bot': '#42583a',
+    },
+    'Coastal Blue': {
+        'ground': '#566b4a', 'floor': '#cdb389', 'wall_ext': '#6f93ad',
+        'wall_int': '#e6eef4', 'roof': '#2a353c', 'gable': '#5f83a0',
+        'door': '#20384a', 'glass': '#d6f0ff', 'trim': '#ffffff',
+        'sky_top': '#15222c', 'sky_bot': '#436678',
+    },
+    'Midnight Tech': {
+        'ground': '#161d28', 'floor': '#26303f', 'wall_ext': '#28323f',
+        'wall_int': '#33465a', 'roof': '#141b26', 'gable': '#1f2b39',
+        'door': '#0d1420', 'glass': '#3fd6ff', 'trim': '#57e0ff',
+        'sky_top': '#070b12', 'sky_bot': '#16283c',
+    },
+    'Warm Sunset': {
+        'ground': '#584636', 'floor': '#caa46f', 'wall_ext': '#d98a5a',
+        'wall_int': '#f0dcc4', 'roof': '#3a2a2f', 'gable': '#c47a4c',
+        'door': '#3a241a', 'glass': '#ffd9a8', 'trim': '#ffe8cf',
+        'sky_top': '#2a1526', 'sky_bot': '#c05a38',
+    },
+}
+DEFAULT_PRESET = 'Farmhouse White'
+
+# Filled in under every preset so new masses stay coloured.
+MATERIAL_DEFAULTS = {
+    'foundation': '#7a756e', 'joist': '#c4a574', 'post': '#8d6239',
+    'beam': '#a67c52', 'porch': '#9a7048', 'fascia': '#f4f1ea',
+    'soffit': '#e4ddd2', 'ridge': '#2c3238', 'frame': '#f7f4ee',
+    'sill': '#efeae2', 'parapet': '#ded8cc', 'ceiling': '#f4f1ea',
+    'cabinet': '#d9d0c2', 'appliance': '#c5ccd0', 'furniture': '#6e5344',
+    'plumb': '#f2f4f5', 'stair': '#b08968', 'tree': '#2f6b3a',
+    'trunk': '#6b4a2a', 'shrub': '#3e7a45', 'vehicle': '#3a4450',
+    'shape': '#6a7c90', 'shutter': '#2a3138',
+    'deck': '#c4a06a', 'deck_frame': '#8d6239', 'rail': '#f4f1ea',
+    'stud': '#e6d3a1', 'plate': '#d7c08a', 'header': '#c4a36a',
+    'roof_frame': '#b9926a', 'pole': '#8d6239', 'girt': '#c9a36a',
+}
+
+# Profiles follow installed vinyl: Royal / Westlake Royal lap, dutch lap,
+# board-and-batten, and Portsmouth shake, plus CertainTeed MainStreet,
+# Monogram, and Cedar Impressions. Names describe the profile. Colors are
+# a factory-style deck, not a copied manufacturer chart.
+SIDING_STYLES = (
+    {'id': 'lap4', 'label': 'Clapboard 4"',
+     'tip': 'MainStreet / Royal double-4 lap. 4 in exposure, light butt shadow.',
+     'kind': 'lap', 'exposure': 4.0, 'hi': 1.06, 'lo': 0.74, 'joint': 'bottom'},
+    {'id': 'mono4', 'label': 'Deep lap 4"',
+     'tip': 'Monogram-style lap. Same 4 in exposure with a deeper shadow line.',
+     'kind': 'lap', 'exposure': 4.0, 'hi': 1.08, 'lo': 0.58, 'joint': 'bottom'},
+    {'id': 'lap5', 'label': 'Clapboard 5"',
+     'tip': 'Double-5 lap. Wider 5 in exposure, light butt shadow.',
+     'kind': 'lap', 'exposure': 5.0, 'hi': 1.06, 'lo': 0.74, 'joint': 'bottom'},
+    {'id': 'dutch', 'label': 'Dutch lap 4½"',
+     'tip': 'Royal / MainStreet dutch lap. Beveled top and a deep cove shadow.',
+     'kind': 'lap', 'exposure': 4.5, 'hi': 0.52, 'lo': 1.06, 'joint': 'top'},
+    {'id': 'triple3', 'label': 'Triple 3"',
+     'tip': 'Triple-3 lap. Narrow 3 in exposure.',
+     'kind': 'lap', 'exposure': 3.0, 'hi': 1.05, 'lo': 0.76, 'joint': 'bottom'},
+    {'id': 'lap8', 'label': 'Single 8"',
+     'tip': 'Single 8 in lap. Wide boards, soft shadow at the butt.',
+     'kind': 'lap', 'exposure': 8.0, 'hi': 1.05, 'lo': 0.70, 'joint': 'bottom'},
+    {'id': 'batten', 'label': 'Board and batten',
+     'tip': 'Board and batten. Smooth boards with a raised strip about every 12 in.',
+     'kind': 'batten', 'spacing': 12.0, 'batten': 2.5},
+    {'id': 'channel', 'label': 'Vertical channel',
+     'tip': 'Vertical groove siding, about a 7 in reveal.',
+     'kind': 'batten', 'spacing': 7.0, 'batten': 0.7},
+    {'id': 'shake', 'label': 'Cedar shake',
+     'tip': 'Cedar Impressions / Portsmouth straight shake. Staggered joints, 7 in courses.',
+     'kind': 'shake', 'exposure': 7.0},
+    {'id': 'scallop', 'label': 'Scallop',
+     'tip': 'Fish-scale scallop shingle. Round bottom edge, staggered courses.',
+     'kind': 'scallop', 'exposure': 6.5, 'rise': 0.62, 'width': 8.0},
+    {'id': 'halfround', 'label': 'Half-round',
+     'tip': 'Half-round shingle. Deeper arch than scallop.',
+     'kind': 'scallop', 'exposure': 6.25, 'rise': 0.72, 'width': 6.5},
+    {'id': 'beaded', 'label': 'Beaded',
+     'tip': 'Beaded seam lap. A small bead at the joint.',
+     'kind': 'lap', 'exposure': 4.0, 'hi': 1.04, 'lo': 0.82, 'joint': 'bottom'},
+    {'id': 'insulated', 'label': 'Insulated lap',
+     'tip': 'Foam-backed lap. Same exposure, a deeper shadow.',
+     'kind': 'lap', 'exposure': 4.5, 'hi': 1.10, 'lo': 0.55, 'joint': 'bottom'},
+    {'id': 'brick', 'label': 'Brick',
+     'tip': 'Running-bond brick with mortar joints.',
+     'kind': 'masonry', 'exposure': 2.67, 'bond': 'half'},
+    {'id': 'stone', 'label': 'Cut stone',
+     'tip': 'Cut stone courses with staggered, varied lengths.',
+     'kind': 'masonry', 'exposure': 6.0, 'bond': 'stone'},
+    {'id': 'stucco', 'label': 'Smooth stucco',
+     'tip': 'Smooth stucco field. No courses.',
+     'kind': 'smooth'},
+)
+SIDING_BY_ID = {s['id']: s for s in SIDING_STYLES}
+DEFAULT_SIDING = 'lap4'
+
+# Approximate vinyl deck colors (colonial white through charcoal and barn tones).
+WALL_COLORS = (
+    ('Colonial White', '#f7f4ec'),
+    ('Snow', '#ffffff'),
+    ('Heritage Cream', '#f3e6c4'),
+    ('Savannah Wicker', '#e4d3b0'),
+    ('Desert Tan', '#d4c09a'),
+    ('Sandstone', '#c4b296'),
+    ('Natural Clay', '#c2a67e'),
+    ('Cypress', '#b59a62'),
+    ('Herringbone', '#c2b5a0'),
+    ('Sage', '#8b9274'),
+    ('Sterling Gray', '#b4b4ae'),
+    ('Flagstone', '#8e8e86'),
+    ('Granite Gray', '#6e7370'),
+    ('Charcoal', '#3e4448'),
+    ('Harbor Blue', '#4c6270'),
+    ('Pacific Blue', '#6a8ea3'),
+    ('Spruce', '#3d5a4c'),
+    ('Autumn Red', '#7a3b32'),
+    ('Redwood', '#6a4032'),
+    ('Brownstone', '#6b5344'),
+)
+
+SHUTTER_STYLES = (
+    ('None', 'none'),
+    ('Louvered', 'louver'),
+    ('Raised panel', 'panel'),
+    ('Board', 'board'),
+)
+SHUTTER_LABEL = {key: label for label, key in SHUTTER_STYLES if key != 'none'}
+SHUTTER_COLORS = (
+    ('Black', '#1b1e22'),
+    ('White', '#f7f4ee'),
+    ('Cream', '#f3ead7'),
+    ('Navy', '#1c2c44'),
+    ('Barn Red', '#7a302c'),
+    ('Forest', '#24382c'),
+    ('Brown', '#4a3426'),
+)
+
+CAMERA_VIEWS = {
+    'Corner': (0.85, 0.58),
+    'Front':  (0.0, 0.30),
+    'Left':   (1.5708, 0.34),
+    'Rear':   (3.1416, 0.34),
+    'Aerial': (0.85, 1.02),
+    'Top':    (0.0, 1.52),
+}
+# Orthographic sheets. Azimuth matches the perspective cameras above:
+# 0 looks at the front (+Y), +pi/2 looks at the left side, pi looks at the rear.
+ELEV_LIMIT = 1.55
+ELEVATION_VIEWS = {
+    'Front elevation': ('ortho', 0.0, 0.0),
+    'Rear elevation': ('ortho', math.pi, 0.0),
+    'Left elevation': ('ortho', math.pi / 2.0, 0.0),
+    'Right elevation': ('ortho', -math.pi / 2.0, 0.0),
+    'Plan': ('ortho', 0.0, ELEV_LIMIT),
+}
+SKY_LOOKS = {
+    'day': ('#8eb6d6', '#d7e4ee'),
+    'dusk': ('#241628', '#c46a48'),
+    'night': ('#070b12', '#182438'),
+}
+SUN_HOURS = (
+    ('Default light', None),
+    ('Morning', 8),
+    ('Noon', 12),
+    ('Afternoon', 16),
+)
+SECTION_PRESETS = (
+    ('Off', None),
+    ('Cut the width', {'axis': 'x', 'keep': 0.5}),
+    ('Cut the depth', {'axis': 'y', 'keep': 0.5}),
+    ('Cut the height', {'axis': 'z', 'keep': 0.62}),
+    ('Section box', {
+        'x0': 0.22, 'x1': 0.78, 'y0': 0.22, 'y1': 0.78, 'z0': 0.0, 'z1': 0.86,
+    }),
+)
+PERSPECTIVE_STOPS = (
+    ('Wide', 0.55),
+    ('Natural', 1.0),
+    ('Telephoto', 2.0),
+)
+FLOOR_VIEWS = (
+    ('All floors', 0),
+    ('Basement', -1),
+    ('First floor', 1),
+    ('Second floor', 2),
+)
+
+ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
+FOUNDATIONS = (
+    ('Slab', 'slab'),
+    ('Crawlspace', 'crawl'),
+    ('Poured wall', 'poured'),
+    ('Piers', 'piers'),
+    ('On grade', 'grade'),
+    ('Basement', 'basement'),
+)
+def _qt_amp(text) -> str:
+    """Escape '&' so QAction / QAbstractButton show a literal ampersand."""
+    return str(text).replace('&', '&&')
+
+
+DECK_SIDES = (
+    ('None', 'none'),
+    ('Front', 'front'),
+    ('Rear', 'rear'),
+    ('Left', 'left'),
+    ('Right', 'right'),
+)
+DECK_DEPTHS_FT = (8, 10, 12, 14, 16)
+DEFAULT_DECK_DEPTH_IN = 144
+
+_LIGHT = np.array([-0.5, -0.6, 0.85], float)
+_LIGHT = _LIGHT / np.linalg.norm(_LIGHT)
+_FILL = np.array([0.45, 0.35, 0.55], float)
+_FILL = _FILL / np.linalg.norm(_FILL)
+
+_WALL_T = {
+    'interior': 4.0, 'exterior_6': 6.0, 'exterior_8': 8.0, 'structural': 12.0,
+}
+_FRAMING = {'joist', 'post', 'beam', 'stud', 'plate', 'header', 'roof_frame',
+            'pole', 'girt'}
+_FIXTURES = {
+    'cabinet', 'appliance', 'furniture', 'plumb', 'stair',
+    'tree', 'trunk', 'shrub', 'vehicle', 'shape',
+}
+_SHELL = {
+    'wall_ext', 'wall_int', 'roof', 'gable', 'fascia', 'soffit',
+    'ridge', 'parapet', 'trim', 'ceiling',
+}
+# Faces removed with the cut half, so a window doesn't float after its wall goes.
+_CUT = _SHELL | {
+    'glass', 'frame', 'sill', 'door', 'shutter',
+    'joist', 'post', 'beam', 'floor',
+    'deck', 'deck_frame', 'rail', 'porch',
+    'stud', 'plate', 'header', 'roof_frame', 'pole', 'girt',
+}
+# Inclusive ranks: 0 framing, 1 sheathing, 2 exterior, 3 drywall, 4 furnished.
+_STAGE_RANK = {
+    'framing': 0, 'sheathing': 1, 'exterior': 2, 'drywall': 3, 'furnished': 4,
+}
+_STAGE_SPAN = {
+    'stud': (0, 0), 'plate': (0, 0), 'header': (0, 0),
+    'roof_frame': (0, 0), 'joist': (0, 0), 'pole': (0, 0), 'girt': (0, 0),
+    'beam': (0, 1),
+    'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
+    'porch': (0, 4), 'deck_frame': (0, 4),
+    'wall_ext': (1, 4), 'floor': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
+    'fascia': (2, 4), 'soffit': (2, 4), 'ridge': (2, 4), 'parapet': (2, 4),
+    'trim': (2, 4), 'glass': (2, 4), 'frame': (2, 4), 'sill': (2, 4),
+    'door': (2, 4), 'shutter': (2, 4), 'deck': (2, 4), 'rail': (2, 4),
+    'wall_int': (3, 4), 'ceiling': (3, 4),
+}
+BUILD_STAGES = (
+    ('Framing', 'framing'),
+    ('Sheathing', 'sheathing'),
+    ('Exterior', 'exterior'),
+    ('Drywall', 'drywall'),
+    ('Furnished', 'furnished'),
+)
+
+
+def _stage_allows(mat, rank):
+    if mat in _FIXTURES:
+        lo, hi = 4, 4
+    else:
+        lo, hi = _STAGE_SPAN.get(mat, (0, 4))
+    return lo <= rank <= hi
+# Interior-only masses. Drawn in a solid exterior view they sort over the roof.
+_INSIDE = {'ceiling', 'joist', 'post'}
+# One pen on every tile of these turns a hip into a spiderweb.
+_TILED_MATS = {'roof', 'gable', 'soffit', 'fascia', 'ridge', 'parapet',
+               'floor', 'ceiling'}
+_ROOF_MATS = {'roof', 'gable', 'fascia', 'soffit', 'ridge', 'parapet'}
+# Roof off lifts the lid: the slopes, the gable, the sticks, and the ceiling.
+_ROOF_LID = _ROOF_MATS | {'roof_frame', 'ceiling'}
+
+_SPEC_CACHE = None
+
+
+def _specs():
+    global _SPEC_CACHE
+    if _SPEC_CACHE is None:
+        try:
+            from fixtures import FIXTURE_SPECS
+            _SPEC_CACHE = FIXTURE_SPECS
+        except Exception:
+            _SPEC_CACHE = {}
+    return _SPEC_CACHE
+
+
+def _palette(colors):
+    out = dict(MATERIAL_DEFAULTS)
+    if colors:
+        out.update(colors)
+    return out
+
+
+def _auto_shutter_hex(wall_hex):
+    """Dark shutters on a light wall, cream shutters on a dark wall."""
+    c = QColor(wall_hex or '#ece8de')
+    lum = 0.30 * c.red() + 0.59 * c.green() + 0.11 * c.blue()
+    return '#f4f1ea' if lum < 150 else '#2a3138'
+
+
+def _siding_of(colors):
+    sid = (colors or {}).get('_siding', DEFAULT_SIDING)
+    if isinstance(sid, dict):
+        return sid
+    return SIDING_BY_ID.get(sid, SIDING_BY_ID[DEFAULT_SIDING])
+
+
+# ── mesh helpers ──────────────────────────────────────────────────────────────
+
+def _add(faces, verts, material, lift=1, detail=None, rgb=None):
+    if verts is None or len(verts) < 3:
+        return
+    # The first three corners of a hip can sit on one eave. Any real corner counts.
+    n = len(verts)
+    span = 0.0
+    for i in range(n):
+        a = np.asarray(verts[i], float)
+        b = np.asarray(verts[(i + 1) % n], float)
+        c = np.asarray(verts[(i + 2) % n], float)
+        span = max(span, float(np.linalg.norm(np.cross(b - a, c - a))))
+        if span >= 0.2:
+            break
+    if span < 0.2:
+        return
+    f = {
+        'v': [tuple(map(float, p)) for p in verts],
+        'm': material,
+        'lift': int(lift),
+    }
+    if detail:
+        f['detail'] = detail
+    if rgb:
+        f['rgb'] = rgb
+    faces.append(f)
+
+
+def _prism(faces, pts2d, z0, z1, material, lift, detail=None, rgb=None):
+    if z1 - z0 < 0.2 or len(pts2d) < 3:
+        return
+    bot = [(p[0], p[1], z0) for p in pts2d]
+    top = [(p[0], p[1], z1) for p in pts2d]
+    _add(faces, top, material, lift, detail, rgb)
+    _add(faces, list(reversed(bot)), material, lift, detail, rgb)
+    n = len(pts2d)
+    for i in range(n):
+        j = (i + 1) % n
+        _add(faces, [bot[i], bot[j], top[j], top[i]], material, lift, detail, rgb)
+
+
+def _axis_box(faces, cx, cy, sx, sy, z0, z1, material, lift):
+    x0, x1 = cx - sx / 2, cx + sx / 2
+    y0, y1 = cy - sy / 2, cy + sy / 2
+    _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], z0, z1, material, lift)
+
+
+def _ring(cx, cy, r, z, sides):
+    out = []
+    for i in range(sides):
+        a = 2 * math.pi * i / sides
+        out.append((cx + r * math.cos(a), cy + r * math.sin(a), z))
+    return out
+
+
+def _cone(faces, cx, cy, r, z0, z1, material, lift, sides=7):
+    base = _ring(cx, cy, r, z0, sides)
+    apex = (cx, cy, z1)
+    _add(faces, base, material, lift)
+    for i in range(sides):
+        j = (i + 1) % sides
+        _add(faces, [base[i], base[j], apex], material, lift)
+
+
+# ── plan queries ──────────────────────────────────────────────────────────────
+
+def _bbox_of(items):
+    xs, ys = [], []
+    for d in items:
+        t = d.get('type')
+        if t in ('room', 'roof'):
+            xs += [d['x'], d['x'] + d['w']]
+            ys += [d['y'], d['y'] + d['h']]
+        elif t in ('wall', 'window'):
+            xs += [d.get('x1', 0), d.get('x2', 0)]
+            ys += [d.get('y1', 0), d.get('y2', 0)]
+        elif t in ('door', 'cased_opening', 'post', 'fixture', 'shape', 'joist_fill'):
+            xs.append(d.get('x', 0))
+            ys.append(d.get('y', 0))
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# Below-grade basement: walls run from -DEFAULT_BASEMENT_H up to the
+# first-floor deck (z = 0). An item height_in, if present, wins.
+DEFAULT_BASEMENT_H = 96.0  # 8 ft
+
+
+def _item_story(d, default=1) -> int:
+    """0 is basement. Missing or invalid values use default (1st floor)."""
+    raw = d.get('_story', default) if isinstance(d, dict) else default
+    if raw in (None, ''):
+        return int(default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _has_basement(items) -> bool:
+    return any(_item_story(d) == 0 for d in (items or ()))
+
+
+def _basement_height(d=None, default=DEFAULT_BASEMENT_H) -> float:
+    if d:
+        n = _num_or_none(d.get('height_in'))
+        if n is not None and n > 1.0:
+            return float(n)
+    return float(default)
+
+
+def _story_z0(story, wall_h, basement_h=DEFAULT_BASEMENT_H) -> float:
+    """Default floor/base elevation for a storey number."""
+    try:
+        story = int(story)
+    except (TypeError, ValueError):
+        story = 1
+    if story == 0:
+        return -float(basement_h)
+    return (max(1, story) - 1) * float(wall_h)
+
+
+def _shift(d, dx, dy, story):
+    e = dict(d)
+    if 'x' in e:
+        e['x'] = float(e['x']) + dx
+    if 'y' in e:
+        e['y'] = float(e['y']) + dy
+    if 'x1' in e:
+        e['x1'] = float(e['x1']) + dx
+        e['y1'] = float(e['y1']) + dy
+    if 'x2' in e:
+        e['x2'] = float(e['x2']) + dx
+        e['y2'] = float(e['y2']) + dy
+    e['_story'] = story
+    e.pop('_upper_ref', None)
+    return e
+
+
+def _prepare(item_dicts, stories):
+    """Return geometry split into storeys, stacking a drawn 2nd floor."""
+    geom_types = {
+        'room', 'wall', 'door', 'cased_opening', 'window', 'post', 'joist_fill', 'fixture', 'shape',
+        'roof',
+    }
+    raw = [d for d in item_dicts if d.get('type') in geom_types]
+    upper = [d for d in raw if d.get('_upper_ref')]
+    main = [d for d in raw if not d.get('_upper_ref')]
+    # A drawn second floor already carries _story. Do not copy the first
+    # floor on top of it, and do not slide it onto the corner.
+    explicit = False
+    for d in main:
+        raw_story = d.get('_story', None)
+        if raw_story in (None, ''):
+            d['_story'] = 1
+        else:
+            try:
+                d['_story'] = int(raw_story)
+            except (TypeError, ValueError):
+                d['_story'] = 1
+            # Keep basement as 0. Do not coerce it to the first floor.
+            if d['_story'] < 0:
+                d['_story'] = 1
+            if d['_story'] > 1:
+                explicit = True
+    if stories >= 2 and upper:
+        mb = _bbox_of([d for d in main if d['type'] in ('room', 'wall')]) or _bbox_of(main)
+        ub = _bbox_of([d for d in upper if d['type'] in ('room', 'wall')]) or _bbox_of(upper)
+        dx = dy = 0.0
+        if mb and ub:
+            dx, dy = mb[0] - ub[0], mb[1] - ub[1]
+        main.extend(_shift(d, dx, dy, 2) for d in upper)
+        return main, 2
+    if (stories >= 2 and not explicit
+            and any(d['type'] in ('room', 'wall') for d in main)):
+        for d in list(main):
+            if d['type'] in ('wall', 'room', 'window') and _item_story(d) == 1:
+                c = dict(d)
+                c['_story'] = 2
+                main.append(c)
+        return main, 2
+    return main, 1
+
+
+def _in_rooms(x, y, rooms, pad=10.0):
+    for r in rooms:
+        if (r['x'] - pad <= x <= r['x'] + r['w'] + pad
+                and r['y'] - pad <= y <= r['y'] + r['h'] + pad):
+            return True
+    return False
+
+
+def _xform(lx, ly, w, h, rot_deg, px, py):
+    """Fixture local point → plan inches. Qt rotation is clockwise, Y down."""
+    ox, oy = w / 2.0, h / 2.0
+    x, y = lx - ox, ly - oy
+    rad = math.radians(float(rot_deg))
+    c, s = math.cos(rad), math.sin(rad)
+    return px + ox + c * x - s * y, py + oy + s * x + c * y
+
+
+# ── walls and openings ────────────────────────────────────────────────────────
+
+def _seg(x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy)
+    if length < 2.0:
+        return None
+    ux, uy = dx / length, dy / length
+    return length, ux, uy, -uy, ux
+
+
+def _along(x, y, x1, y1, ux, uy):
+    return (x - x1) * ux + (y - y1) * uy
+
+
+def _off(x, y, x1, y1, nx, ny):
+    return (x - x1) * nx + (y - y1) * ny
+
+
+def _opening_on_wall(p0, p1, wall):
+    length, ux, uy, nx, ny = wall['seg']
+    ax, ay = p1[0] - p0[0], p1[1] - p0[1]
+    al = math.hypot(ax, ay)
+    if al < 2:
+        return None
+    ax, ay = ax / al, ay / al
+    if abs(ax * ux + ay * uy) < 0.8:
+        return None
+    d0 = abs(_off(p0[0], p0[1], wall['x1'], wall['y1'], nx, ny))
+    d1 = abs(_off(p1[0], p1[1], wall['x1'], wall['y1'], nx, ny))
+    if max(d0, d1) > wall['t'] / 2 + 14:
+        return None
+    s0 = _along(p0[0], p0[1], wall['x1'], wall['y1'], ux, uy)
+    s1 = _along(p1[0], p1[1], wall['x1'], wall['y1'], ux, uy)
+    if s0 > s1:
+        s0, s1 = s1, s0
+    if s1 < 2 or s0 > length - 2:
+        return None
+    return max(0.0, s0), min(length, s1)
+
+
+def _cut_wall(faces, wall, openings, z0, z1, cx, cy, lift, shutters='none'):
+    x1, y1 = wall['x1'], wall['y1']
+    length, ux, uy, nx, ny = wall['seg']
+    half = wall['t'] / 2.0
+    mx, my = (x1 + wall['x2']) / 2.0, (y1 + wall['y2']) / 2.0
+    ext = -1.0 if (nx * (cx - mx) + ny * (cy - my)) > 0 else 1.0
+    exterior = wall['ext']
+
+    def P(s, off, z):
+        return (x1 + ux * s + nx * off, y1 + uy * s + ny * off, z)
+
+    cuts = []
+    for op in openings:
+        s0 = max(0.0, min(length, op['s0']))
+        s1 = max(0.0, min(length, op['s1']))
+        if s1 - s0 < 2:
+            continue
+        oz0 = max(z0, min(z1, op['z0']))
+        oz1 = max(z0, min(z1, op['z1']))
+        if oz1 - oz0 < 2:
+            continue
+        cuts.append((s0, s1, oz0, oz1, op))
+    cuts.sort(key=lambda c: c[0])
+
+    def hits_opening(sa, sb, za, zb):
+        for c0, c1, oz0, oz1, _op in cuts:
+            if (sb > c0 + 0.4 and sa < c1 - 0.4
+                    and zb > oz0 + 0.4 and za < oz1 - 0.4):
+                return True
+        return False
+
+    def skin(s0, s1, a, b):
+        if s1 - s0 < 0.8 or b - a < 0.8:
+            return
+        # Short stretches sort and cut away cleanly; one long quad does not.
+        # Neighbors overlap a couple of inches so the slice edge does not
+        # read as a vertical joint in the siding.
+        overlap = 2.0
+        left, right = s0, s1
+        if not hits_opening(s0 - overlap, s0, a, b):
+            left = max(-half, s0 - overlap)
+        if not hits_opening(s1, s1 + overlap, a, b):
+            right = min(length + half, s1 + overlap)
+        spans = []
+        s = left
+        while s < right - 0.4:
+            spans.append([s, min(right, s + 48.0)])
+            s = spans[-1][1]
+        for i, span in enumerate(spans):
+            if i > 0:
+                span[0] = max(left, span[0] - overlap)
+            if i < len(spans) - 1:
+                span[1] = min(right, span[1] + overlap)
+        for a0, a1 in spans:
+            _add(faces, [P(a0, ext * half, a), P(a1, ext * half, a),
+                         P(a1, ext * half, b), P(a0, ext * half, b)],
+                 'wall_ext' if exterior else 'wall_int', lift)
+            _add(faces, [P(a1, -ext * half, a), P(a0, -ext * half, a),
+                         P(a0, -ext * half, b), P(a1, -ext * half, b)],
+                 'wall_int', lift)
+            if abs(b - z1) < 0.3:
+                _add(faces, [P(a0, -half, b), P(a1, -half, b),
+                             P(a1, half, b), P(a0, half, b)], 'trim', lift)
+
+    cursor = -half
+    end = length + half
+    for s0, s1, oz0, oz1, op in cuts:
+        if s0 > cursor + 0.5:
+            skin(cursor, s0, z0, z1)
+        if oz0 - z0 > 1:
+            skin(s0, s1, z0, oz0)
+        if z1 - oz1 > 1:
+            skin(s0, s1, oz1, z1)
+        for s in (s0, s1):
+            _add(faces, [P(s, -half, oz0), P(s, half, oz0),
+                         P(s, half, oz1), P(s, -half, oz1)], 'frame', lift)
+        if oz0 - z0 > 1:
+            _add(faces, [P(s0, -half, oz0), P(s1, -half, oz0),
+                         P(s1, half, oz0), P(s0, half, oz0)], 'sill', lift)
+        _add(faces, [P(s0, -half, oz1), P(s0, half, oz1),
+                     P(s1, half, oz1), P(s1, -half, oz1)], 'frame', lift)
+        _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift)
+        if exterior and op.get('kind') == 'window':
+            _add_shutters(faces, P, s0, s1, oz0, oz1, ext, half, lift,
+                          shutters, cuts, length)
+        cursor = max(cursor, s1)
+    if end - cursor > 0.8:
+        skin(cursor, end, z0, z1)
+    # End caps so a free end isn't hollow.
+    for s, flip in ((-half, False), (length + half, True)):
+        if flip:
+            _add(faces, [P(s, half, z0), P(s, -half, z0),
+                         P(s, -half, z1), P(s, half, z1)],
+                 'wall_ext' if exterior else 'wall_int', lift)
+        else:
+            _add(faces, [P(s, -half, z0), P(s, half, z0),
+                         P(s, half, z1), P(s, -half, z1)],
+                 'wall_ext' if exterior else 'wall_int', lift)
+
+
+def _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
+    """Door leaf or window unit sitting in a cut opening."""
+    kind = op['kind']
+    inset = 1.2
+    if kind == 'cased_opening':
+        # Empty opening: a header beam at the head, no door slab.
+        hd = _header_depth(s1 - s0)
+        hz0 = max(oz0 + 1.0, oz1 - hd)
+        _add(faces, [P(s0, -half, hz0), P(s1, -half, hz0),
+                     P(s1, half, hz0), P(s0, half, hz0)], 'frame', lift)
+        _add(faces, [P(s0, ext * half, hz0), P(s1, ext * half, hz0),
+                     P(s1, ext * half, oz1), P(s0, ext * half, oz1)],
+             'frame', lift)
+        _add(faces, [P(s1, -ext * half, hz0), P(s0, -ext * half, hz0),
+                     P(s0, -ext * half, oz1), P(s1, -ext * half, oz1)],
+             'frame', lift)
+        return
+    if kind == 'door':
+        t = 1.75
+        _add(faces, [P(s0 + inset, ext * t, oz0 + 0.4),
+                     P(s1 - inset, ext * t, oz0 + 0.4),
+                     P(s1 - inset, ext * t, oz1 - 0.4),
+                     P(s0 + inset, ext * t, oz1 - 0.4)],
+             'door', lift, detail='panel')
+        _add(faces, [P(s1 - inset, -ext * 0.2, oz0 + 0.4),
+                     P(s0 + inset, -ext * 0.2, oz0 + 0.4),
+                     P(s0 + inset, -ext * 0.2, oz1 - 0.4),
+                     P(s1 - inset, -ext * 0.2, oz1 - 0.4)],
+             'door', lift)
+        return
+    # Window: exterior casing, sill, and a glass pane.
+    face = ext * (half + 0.6)
+    back = ext * half
+    casing = 2.4
+    _add(faces, [P(s0 - casing, face, oz1), P(s1 + casing, face, oz1),
+                 P(s1 + casing, face, oz1 + casing),
+                 P(s0 - casing, face, oz1 + casing)], 'frame', lift)
+    _add(faces, [P(s0 - casing, face, oz0 - casing),
+                 P(s1 + casing, face, oz0 - casing),
+                 P(s1 + casing, face, oz0), P(s0 - casing, face, oz0)],
+         'sill', lift)
+    for s_a, s_b, z_a, z_b in (
+            (s0 - casing, s0, oz0, oz1),
+            (s1, s1 + casing, oz0, oz1)):
+        _add(faces, [P(s_a, face, z_a), P(s_b, face, z_a),
+                     P(s_b, face, z_b), P(s_a, face, z_b)], 'frame', lift)
+    _add(faces, [P(s0 + 1.2, back, oz0 + 1.2), P(s1 - 1.2, back, oz0 + 1.2),
+                 P(s1 - 1.2, back, oz1 - 1.2), P(s0 + 1.2, back, oz1 - 1.2)],
+         'glass', lift)
+
+
+def _shutter_leaf(faces, P, s0, s1, z0, z1, ext, half, lift, detail):
+    """One shutter leaf, proud of the siding and beside the casing."""
+    if s1 - s0 < 6 or z1 - z0 < 8:
+        return
+    y0 = ext * (half + 0.2)
+    y1 = ext * (half + 1.5)
+    if ext >= 0:
+        front = [P(s0, y1, z0), P(s1, y1, z0), P(s1, y1, z1), P(s0, y1, z1)]
+    else:
+        front = [P(s1, y1, z0), P(s0, y1, z0), P(s0, y1, z1), P(s1, y1, z1)]
+    _add(faces, front, 'shutter', lift, detail=detail)
+    _add(faces, [P(s0, y0, z0), P(s0, y1, z0), P(s0, y1, z1), P(s0, y0, z1)],
+         'shutter', lift)
+    _add(faces, [P(s1, y1, z0), P(s1, y0, z0), P(s1, y0, z1), P(s1, y1, z1)],
+         'shutter', lift)
+    _add(faces, [P(s0, y0, z1), P(s1, y0, z1), P(s1, y1, z1), P(s0, y1, z1)],
+         'shutter', lift)
+    _add(faces, [P(s0, y1, z0), P(s1, y1, z0), P(s1, y0, z0), P(s0, y0, z0)],
+         'shutter', lift)
+
+
+def _add_shutters(faces, P, s0, s1, z0, z1, ext, half, lift, style, cuts, length):
+    """Pair of shutters beside a window.
+
+    Each leaf sits outside the casing. Between two openings the gap is split,
+    and a side is skipped when what remains is narrower than a real shutter.
+    """
+    if style in (None, '', 'none'):
+        return
+    span = s1 - s0
+    if span < 18:
+        return
+    casing = 2.4
+    gap = 1.2
+    want = min(15.0, max(10.5, span * 0.36))
+    prev_end, next_start = 0.0, float(length)
+    prev_open = next_open = False
+    for c0, c1, *_rest in cuts:
+        if c1 <= s0 + 0.4 and c1 >= prev_end and c1 < s1:
+            prev_end, prev_open = c1, True
+        if c0 >= s1 - 0.4 and c0 <= next_start and c0 > s0:
+            next_start, next_open = c0, True
+    if prev_end <= 0.4:
+        prev_open = False
+    if next_start >= length - 0.4:
+        next_open = False
+
+    our_left = s0 - casing
+    if prev_open:
+        outer_min = max((prev_end + casing + our_left) / 2.0, prev_end + casing + gap)
+    else:
+        outer_min = 0.4
+    left_w = min(want, (our_left - gap) - outer_min)
+
+    our_right = s1 + casing
+    if next_open:
+        outer_max = min((our_right + next_start - casing) / 2.0, next_start - casing - gap)
+    else:
+        outer_max = length - 0.4
+    right_w = min(want, outer_max - (our_right + gap))
+
+    if left_w >= 9.0:
+        _shutter_leaf(faces, P, our_left - gap - left_w, our_left - gap,
+                      z0, z1, ext, half, lift, style)
+    if right_w >= 9.0:
+        _shutter_leaf(faces, P, our_right + gap, our_right + gap + right_w,
+                      z0, z1, ext, half, lift, style)
+
+
+
+def _edge_covered_by_wall(x1, y1, x2, y2, walls, tol=8.0, min_frac=0.5) -> bool:
+    """True when drawn walls already cover most of this room edge."""
+    edge_len = math.hypot(x2 - x1, y2 - y1)
+    if edge_len < 1.0:
+        return True
+    ux, uy = (x2 - x1) / edge_len, (y2 - y1) / edge_len
+    nx, ny = -uy, ux
+    covered = 0.0
+    for w in walls:
+        wx1, wy1 = float(w['x1']), float(w['y1'])
+        wx2, wy2 = float(w['x2']), float(w['y2'])
+        if (abs((wx1 - x1) * nx + (wy1 - y1) * ny) > tol
+                or abs((wx2 - x1) * nx + (wy2 - y1) * ny) > tol):
+            continue
+        t1 = (wx1 - x1) * ux + (wy1 - y1) * uy
+        t2 = (wx2 - x1) * ux + (wy2 - y1) * uy
+        a, b = (t1, t2) if t1 <= t2 else (t2, t1)
+        overlap = min(edge_len, b) - max(0.0, a)
+        if overlap > 0:
+            covered += overlap
+    return covered >= min_frac * edge_len
+
+
+def _implied_basement_walls(items):
+    """Perimeter walls for basement rooms that have no drawn wall on an edge."""
+    walls = [d for d in items
+             if d.get('type') == 'wall' and _item_story(d) == 0]
+    extra = []
+    for d in items:
+        if d.get('type') != 'room' or _item_story(d) != 0:
+            continue
+        x, y = float(d['x']), float(d['y'])
+        w, h = float(d['w']), float(d['h'])
+        if w < 2 or h < 2:
+            continue
+        edges = (
+            (x, y, x + w, y),
+            (x + w, y, x + w, y + h),
+            (x + w, y + h, x, y + h),
+            (x, y + h, x, y),
+        )
+        for x1, y1, x2, y2 in edges:
+            if _edge_covered_by_wall(x1, y1, x2, y2, walls):
+                continue
+            syn = {
+                'type': 'wall',
+                'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                'wall_type': 'exterior',
+                '_story': 0,
+            }
+            if _num_or_none(d.get('height_in')) is not None:
+                syn['height_in'] = d['height_in']
+            extra.append(syn)
+            walls.append(syn)
+    return extra
+
+
+def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
+    items = list(items) + _implied_basement_walls(items)
+    walls = []
+    for d in items:
+        if d.get('type') != 'wall':
+            continue
+        seg = _seg(d['x1'], d['y1'], d['x2'], d['y2'])
+        if not seg:
+            continue
+        wt = d.get('wall_type', 'interior')
+        story = _item_story(d)
+        walls.append({
+            'x1': d['x1'], 'y1': d['y1'], 'x2': d['x2'], 'y2': d['y2'],
+            'seg': seg, 't': _WALL_T.get(wt, 4.0),
+            'ext': wt.startswith('exterior') or wt == 'structural',
+            'story': story,
+            'z0': _item_z0(d, wall_h),
+            'height': _item_height(d, wall_h),
+            'ops': [],
+        })
+    claimed = set()
+    for d in items:
+        story = _item_story(d)
+        if d.get('type') in ('door', 'cased_opening'):
+            if d.get('type') == 'cased_opening':
+                wdt = float(d.get('width_in', d.get('width', 36)))
+                dh = float(d.get('height_in', d.get('height', 80)))
+                kind = 'cased_opening'
+            else:
+                wdt = float(d.get('width', 36))
+                dh = float(d.get('height', 80))
+                kind = 'door'
+            rot = math.radians(float(d.get('rotation', 0)))
+            p0 = (float(d['x']), float(d['y']))
+            p1 = (p0[0] + wdt * math.cos(rot), p0[1] + wdt * math.sin(rot))
+            z_lo, z_hi = 0.0, dh
+        elif d.get('type') == 'window':
+            p0 = (float(d['x1']), float(d['y1']))
+            p1 = (float(d['x2']), float(d['y2']))
+            wh = float(d.get('height', 48))
+            head = min(wall_h - 8.0, max(wh + 18.0, 80.0))
+            z_lo, z_hi = max(8.0, head - wh), head
+            kind = 'window'
+        else:
+            continue
+        best_i, best_d = None, 1e9
+        for i, wall in enumerate(walls):
+            if wall['story'] != story:
+                continue
+            hit = _opening_on_wall(p0, p1, wall)
+            if not hit:
+                continue
+            length, ux, uy, nx, ny = wall['seg']
+            dist = abs(_off((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2,
+                            wall['x1'], wall['y1'], nx, ny))
+            if dist < best_d:
+                best_i, best_d = i, dist
+                best_hit = hit
+        if best_i is None:
+            continue
+        claimed.add(id(d))
+        host = walls[best_i]
+        zbase = host.get('z0', _story_z0(story, wall_h))
+        wh = host.get('height', wall_h)
+        walls[best_i]['ops'].append({
+            's0': best_hit[0], 's1': best_hit[1],
+            'z0': zbase + z_lo, 'z1': zbase + min(z_hi, wh - 2),
+            'kind': kind,
+        })
+    for wall in walls:
+        story = wall['story']
+        z0 = wall.get('z0', _story_z0(story, wall_h))
+        z1 = z0 + wall.get('height', wall_h)
+        _cut_wall(faces, wall, wall['ops'], z0, z1, cx, cy, story,
+                  shutters)
+    # Openings that didn't land on a wall still get a freestanding leaf / pane.
+    for d in items:
+        if id(d) in claimed:
+            continue
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
+        if d.get('type') == 'door':
+            wdt = float(d.get('width', 36))
+            rot = math.radians(float(d.get('rotation', 0)))
+            x, y = float(d['x']), float(d['y'])
+            dx, dy = wdt * math.cos(rot), wdt * math.sin(rot)
+            dh = min(float(d.get('height', 80)), wall_h - 2)
+            _add(faces, [(x, y, zbase), (x + dx, y + dy, zbase),
+                         (x + dx, y + dy, zbase + dh), (x, y, zbase + dh)],
+                 'door', story, detail='panel')
+        elif d.get('type') == 'window':
+            wh = float(d.get('height', 48))
+            head = min(wall_h - 8.0, max(wh + 18.0, 80.0))
+            sill = max(8.0, head - wh)
+            _add(faces, [(d['x1'], d['y1'], zbase + sill),
+                         (d['x2'], d['y2'], zbase + sill),
+                         (d['x2'], d['y2'], zbase + head),
+                         (d['x1'], d['y1'], zbase + head)],
+                 'glass', story)
+    return walls
+
+
+def _stick(faces, x, y, ux, uy, nx, ny, z0, z1, mat, story, along=1.5, thick=3.5):
+    if z1 - z0 < 0.4:
+        return
+    ax, ay = ux * (along / 2.0), uy * (along / 2.0)
+    bx, by = nx * (thick / 2.0), ny * (thick / 2.0)
+    _prism(faces, [
+        (x - ax - bx, y - ay - by),
+        (x + ax - bx, y + ay - by),
+        (x + ax + bx, y + ay + by),
+        (x - ax + bx, y - ay + by),
+    ], z0, z1, mat, story)
+
+
+def _header_depth(width_in):
+    """Actual height of the built-up header for this rough-opening width.
+
+    Doubled 2x6 to 4 ft, 2x8 to 6 ft, 2x10 to 8 ft, then an LVL. Same
+    steps as the takeoff. No shim is added.
+    """
+    ft = float(width_in) / 12.0
+    if ft <= 4.0:
+        return 5.5
+    if ft <= 6.0:
+        return 7.25
+    if ft <= 8.0:
+        return 9.25
+    if ft <= 10.0:
+        return 9.25
+    if ft <= 12.0:
+        return 11.875
+    if ft <= 16.0:
+        return 14.0
+    return 16.0
+
+
+def _opening_ends(width_in):
+    """King and jack counts on one side of the opening.
+
+    Both sides together match the takeoff: one jack and one king each side
+    up to 3 ft 6 in, an extra king to 5 ft, two jacks to 8 ft, and another
+    jack past that.
+    """
+    ft = float(width_in) / 12.0
+    if ft <= 3.5:
+        return 1, 1
+    if ft <= 5.0:
+        return 2, 1
+    if ft <= 8.0:
+        return 2, 2
+    if ft <= 12.0:
+        return 2, 3
+    return 3, 3
+
+
+def _plate(faces, wall, z0, z1, mat):
+    length, ux, uy, nx, ny = wall['seg']
+    x1, y1 = wall['x1'], wall['y1']
+    x2 = x1 + ux * length
+    y2 = y1 + uy * length
+    bx, by = nx * 1.75, ny * 1.75
+    _prism(faces, [
+        (x1 - bx, y1 - by), (x2 - bx, y2 - by),
+        (x2 + bx, y2 + by), (x1 + bx, y1 + by),
+    ], z0, z1, mat, wall['story'])
+
+
+def _build_studs(faces, walls, wall_h, bb, n_stories):
+    """Bare stud frame: plates, studs, kings, jacks, headers, sills, cripples."""
+    walls = list(walls or [])
+    if not walls and bb:
+        minx, miny, maxx, maxy = bb
+        rect = (
+            (minx, miny, maxx, miny),
+            (maxx, miny, maxx, maxy),
+            (maxx, maxy, minx, maxy),
+            (minx, maxy, minx, miny),
+        )
+        for story in range(1, max(1, n_stories) + 1):
+            for x1, y1, x2, y2 in rect:
+                seg = _seg(x1, y1, x2, y2)
+                if not seg:
+                    continue
+                walls.append({
+                    'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                    'seg': seg, 't': 3.5, 'ext': True, 'story': story, 'ops': [],
+                })
+    for wall in walls:
+        length, ux, uy, nx, ny = wall['seg']
+        story = wall['story']
+        zbase = wall.get('z0', _story_z0(story, wall_h))
+        plate_top = zbase + wall.get('height', wall_h)
+        plate_bot = plate_top - 3.0
+        stud_z0 = zbase + 1.5
+        stud_z1 = plate_bot
+        _plate(faces, wall, zbase, zbase + 1.5, 'plate')
+        _plate(faces, wall, plate_bot, plate_bot + 1.5, 'plate')
+        _plate(faces, wall, plate_bot + 1.5, plate_top, 'plate')
+        ops = wall.get('ops') or []
+        made = 0
+
+        def at(s, z0, z1, mat, wa=1.5):
+            nonlocal made
+            if made >= 160 or z1 - z0 < 0.4:
+                return
+            if s < 0.4 or s > length - 0.4:
+                return
+            made += 1
+            _stick(faces, wall['x1'] + ux * s, wall['y1'] + uy * s,
+                   ux, uy, nx, ny, z0, z1, mat, story, wa, 3.5)
+
+        def blocked(s):
+            for op in ops:
+                n_king, n_jack = _opening_ends(op['s1'] - op['s0'])
+                pad = 1.5 * (n_king + n_jack) + 0.4
+                if op['s0'] - pad <= s <= op['s1'] + pad:
+                    return True
+            return False
+
+        spacing = 16.0
+        if length / spacing > 70:
+            spacing = length / 70.0
+        s = spacing
+        while s < length - 0.75:
+            if not blocked(s):
+                at(s, stud_z0, stud_z1, 'stud')
+            s += spacing
+        for end in (3.5, length - 3.5):
+            if not blocked(end):
+                at(end, stud_z0, stud_z1, 'stud')
+        for op in ops:
+            s0, s1 = op['s0'], op['s1']
+            width = s1 - s0
+            if width < 2.0:
+                continue
+            n_king, n_jack = _opening_ends(width)
+            depth = _header_depth(width)
+            # Underside of the header is the rough head. When the board
+            # fits under the top plate, it sits on that head. A taller
+            # opening pulls the header up tight under the plate.
+            if stud_z1 - op['z1'] >= depth - 0.1:
+                header_bot = op['z1']
+                header_top = header_bot + depth
+            else:
+                header_top = stud_z1
+                header_bot = header_top - depth
+            if header_bot - stud_z0 < 2.0:
+                continue
+            for i in range(n_jack):
+                at(s0 - 0.75 - 1.5 * i, stud_z0, header_bot, 'stud')
+                at(s1 + 0.75 + 1.5 * i, stud_z0, header_bot, 'stud')
+            for i in range(n_king):
+                out = 1.5 * n_jack + 1.5 * i
+                at(s0 - 0.75 - out, stud_z0, stud_z1, 'stud')
+                at(s1 + 0.75 + out, stud_z0, stud_z1, 'stud')
+            left = s0 - 1.5 * n_jack
+            right = s1 + 1.5 * n_jack
+            x0 = wall['x1'] + ux * left
+            y0 = wall['y1'] + uy * left
+            x1 = wall['x1'] + ux * right
+            y1 = wall['y1'] + uy * right
+            bx, by = nx * 1.5, ny * 1.5
+            _prism(faces, [
+                (x0 - bx, y0 - by), (x1 - bx, y1 - by),
+                (x1 + bx, y1 + by), (x0 + bx, y0 + by),
+            ], header_bot, header_top, 'header', story)
+            if op['kind'] == 'window' and op['z0'] - 1.5 > stud_z0 + 0.4:
+                sill_z = op['z0']
+                x0 = wall['x1'] + ux * s0
+                y0 = wall['y1'] + uy * s0
+                x1 = wall['x1'] + ux * s1
+                y1 = wall['y1'] + uy * s1
+                _prism(faces, [
+                    (x0 - bx, y0 - by), (x1 - bx, y1 - by),
+                    (x1 + bx, y1 + by), (x0 + bx, y0 + by),
+                ], sill_z - 1.5, sill_z, 'plate', story)
+                cs = s0 + spacing
+                while cs < s1 - 1.6:
+                    at(cs, stud_z0, sill_z - 1.5, 'stud', 1.5)
+                    cs += spacing
+            if header_top < stud_z1 - 1.5:
+                cs = s0 + spacing
+                while cs < s1 - 1.6:
+                    at(cs, header_top, stud_z1, 'stud', 1.5)
+                    cs += spacing
+    # Wall-T: two studs on the host where another wall lands mid-span.
+    for wall in walls:
+        length, ux, uy, _nx, _ny = wall['seg']
+        for end_s in (0.0, length):
+            px = wall['x1'] + ux * end_s
+            py = wall['y1'] + uy * end_s
+            for host in walls:
+                if host is wall or host['story'] != wall['story']:
+                    continue
+                hlen, hux, huy, hnx, hny = host['seg']
+                s = _along(px, py, host['x1'], host['y1'], hux, huy)
+                off = abs(_off(px, py, host['x1'], host['y1'], hnx, hny))
+                if off > 6 or s < 4 or s > hlen - 4:
+                    continue
+                hz0 = host.get('z0', (host['story'] - 1) * wall_h) + 1.5
+                hz1 = host.get('z0', (host['story'] - 1) * wall_h) + host.get('height', wall_h) - 3.0
+                for ds in (-1.75, 1.75):
+                    _stick(faces, host['x1'] + hux * (s + ds),
+                           host['y1'] + huy * (s + ds),
+                           hux, huy, hnx, hny, hz0, hz1, 'stud', host['story'])
+
+
+# ── roofs ─────────────────────────────────────────────────────────────────────
+
+def _split_span(p, q, target=64.0):
+    return max(1, int(math.ceil(math.dist(p, q) / target)))
+
+
+def _grid_quad(face, target=64.0):
+    """Break a quad into smaller quads so the cutaway can slice it."""
+    v = face['v']
+    if len(v) != 4:
+        return [face]
+    nu = _split_span(v[0], v[1], target)
+    nv = _split_span(v[0], v[3], target)
+    if nu == 1 and nv == 1:
+        return [face]
+
+    def mix(a, b, t):
+        return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+
+    def pt(u, t):
+        return mix(mix(v[0], v[1], u), mix(v[3], v[2], u), t)
+
+    out = []
+    for i in range(nu):
+        for j in range(nv):
+            u0, u1 = i / nu, (i + 1) / nu
+            t0, t1 = j / nv, (j + 1) / nv
+            g = dict(face)
+            g['v'] = [pt(u0, t0), pt(u1, t0), pt(u1, t1), pt(u0, t1)]
+            out.append(g)
+    return out
+
+
+def _roof_faces(bb, h, pitch, style, eave, lift):
+    minx, miny, maxx, maxy = bb
+    W, D = max(maxx - minx, 1.0), max(maxy - miny, 1.0)
+    e = max(0.0, float(eave))
+    pitch = max(0.0, float(pitch))
+    style = style if style in ROOF_STYLES else 'gable'
+    if style == 'flat':
+        raw = _roof_flat(minx, miny, maxx, maxy, h, lift)
+    elif style == 'shed':
+        raw = _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    elif style == 'hip':
+        raw = _roof_hip(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    elif style == 'gambrel':
+        raw = _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    elif style == 'mansard':
+        raw = _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    else:
+        raw = _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    return raw
+
+
+def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
+    """Fascia and a flat soffit on the two eaves."""
+    if e < 1:
+        return
+    if along_y:
+        for x, sign in ((minx - e, 1), (maxx + e, -1)):
+            _add(faces, [(x, miny, ze - 8), (x, maxy, ze - 8),
+                         (x, maxy, ze), (x, miny, ze)], 'fascia', lift)
+        _add(faces, [(minx, miny, ze), (minx - e, miny, ze),
+                     (minx - e, maxy, ze), (minx, maxy, ze)], 'soffit', lift)
+        _add(faces, [(maxx + e, miny, ze), (maxx, miny, ze),
+                     (maxx, maxy, ze), (maxx + e, maxy, ze)], 'soffit', lift)
+    else:
+        for y in (miny - e, maxy + e):
+            _add(faces, [(minx, y, ze - 8), (maxx, y, ze - 8),
+                         (maxx, y, ze), (minx, y, ze)], 'fascia', lift)
+        _add(faces, [(minx, miny, ze), (maxx, miny, ze),
+                     (maxx, miny - e, ze), (minx, miny - e, ze)], 'soffit', lift)
+        _add(faces, [(minx, maxy + e, ze), (maxx, maxy + e, ze),
+                     (maxx, maxy, ze), (minx, maxy, ze)], 'soffit', lift)
+
+
+def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    faces = []
+    r = e * 0.45
+    # Width (X) is the front wall. The gable spans it and the ridge runs the depth.
+    along_y = True
+    if along_y:
+        midx = (minx + maxx) / 2
+        rise = (W / 2) * (pitch / 12.0)
+        drop = e * (pitch / 12.0)
+        rz, ze = h + rise, h - drop
+        _add(faces, [(minx - e, miny - r, ze), (minx - e, maxy + r, ze),
+                     (midx, maxy + r, rz), (midx, miny - r, rz)], 'roof', lift)
+        _add(faces, [(maxx + e, miny - r, ze), (midx, miny - r, rz),
+                     (midx, maxy + r, rz), (maxx + e, maxy + r, ze)], 'roof', lift)
+        _add(faces, [(minx, miny, h), (midx, miny, rz), (maxx, miny, h)], 'gable', lift)
+        _add(faces, [(minx, maxy, h), (maxx, maxy, h), (midx, maxy, rz)], 'gable', lift)
+        _add(faces, [(midx - 3, miny - r, rz), (midx + 3, miny - r, rz + 2.5),
+                     (midx + 3, maxy + r, rz + 2.5), (midx - 3, maxy + r, rz)],
+             'ridge', lift)
+        _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
+    else:
+        midy = (miny + maxy) / 2
+        rise = (D / 2) * (pitch / 12.0)
+        drop = e * (pitch / 12.0)
+        rz, ze = h + rise, h - drop
+        _add(faces, [(minx - r, miny - e, ze), (maxx + r, miny - e, ze),
+                     (maxx + r, midy, rz), (minx - r, midy, rz)], 'roof', lift)
+        _add(faces, [(minx - r, maxy + e, ze), (minx - r, midy, rz),
+                     (maxx + r, midy, rz), (maxx + r, maxy + e, ze)], 'roof', lift)
+        _add(faces, [(minx, miny, h), (minx, midy, rz), (minx, maxy, h)], 'gable', lift)
+        _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, midy, rz)], 'gable', lift)
+        _add(faces, [(minx - r, midy - 3, rz), (maxx + r, midy - 3, rz),
+                     (maxx + r, midy + 3, rz + 2.5), (minx - r, midy + 3, rz + 2.5)],
+             'ridge', lift)
+        _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
+    return faces
+
+
+def _num_or_none(raw):
+    if raw in (None, ''):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _item_z0(d, wall_h, basement_h=DEFAULT_BASEMENT_H):
+    """Floor or wall base. An explicit elevation wins over the story stack.
+
+    Basement (story 0) sits below grade: the base is -basement height, and
+    the top meets the first-floor deck at z = 0 unless elev_in is set.
+    """
+    story = _item_story(d)
+    n = _num_or_none(d.get('elev_in'))
+    # Ignore a stored 0 on a basement item; that is the default, not grade.
+    if n is not None and (story != 0 or abs(n) >= 0.5):
+        return n
+    if story == 0:
+        return -_basement_height(d, basement_h)
+    return _story_z0(story, wall_h, basement_h)
+
+
+def _item_height(d, wall_h, basement_h=DEFAULT_BASEMENT_H):
+    n = _num_or_none(d.get('height_in'))
+    if n is not None and n > 1.0:
+        return n
+    if _item_story(d) == 0:
+        return float(basement_h)
+    return wall_h
+
+
+def _roof_is_explicit(d):
+    """A roof with its own plate, peak, or ridge direction."""
+    if d.get('type') != 'roof':
+        return False
+    if str(d.get('ridge', 'y')) == 'x':
+        return True
+    if _num_or_none(d.get('plate_in')) is not None:
+        return True
+    if _num_or_none(d.get('peak_in')) is not None:
+        return True
+    if _num_or_none(d.get('ridge_at')) is not None:
+        return True
+    return False
+
+
+def _ridge_fraction(ridge_at):
+    """0.5 is the center. A fraction past 1 puts the ridge beyond the piece."""
+    if ridge_at is None:
+        return 0.5
+    try:
+        t = float(ridge_at)
+    except (TypeError, ValueError):
+        return 0.5
+    if t > 1.0:
+        return t
+    return min(0.92, max(0.08, t))
+
+
+def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z,
+                cap0=True, cap1=True, rake0=True, rake1=True):
+    """One gable. axis 'y' spans the width. axis 'x' spans the depth.
+
+    ridge_at is the ridge as a fraction of this piece, from the low edge.
+    Past 1, the ridge is beyond the piece and only the near slope is drawn,
+    stopping on the far edge so it can die into a taller wall.
+    The near slope uses pitch. A locked peak, or an off-center ridge, sets
+    the far slope. cap0 and cap1 close the gable ends. A shared end leaves
+    both the cap and the rake off so the next piece can meet flush.
+    """
+    faces = []
+    e = max(0.0, float(eave))
+    pitch = max(0.0, float(pitch))
+    rake = e * 0.45
+    rk0 = rake if rake0 else 0.0
+    rk1 = rake if rake1 else 0.0
+    if axis == 'x':
+        s0, s1, a0, a1 = y0, y1, x0, x1
+    else:
+        s0, s1, a0, a1 = x0, x1, y0, y1
+    span = max(s1 - s0, 1.0)
+    t = _ridge_fraction(ridge_at)
+    ridge = s0 + span * t
+    run_lo = max(ridge - s0, 1.0)
+    if peak_z is None:
+        peak_z = plate + run_lo * (pitch / 12.0)
+    else:
+        peak_z = float(peak_z)
+    rise = peak_z - plate
+    pitch_lo = max(0.0, rise / run_lo * 12.0)
+    ze_lo = plate - e * (pitch_lo / 12.0)
+
+    def slope(s_eave, ze, s_high, z_high, toward_hi):
+        if axis == 'x':
+            if toward_hi:
+                return [(a0 - rk0, s_eave, ze), (a0 - rk0, s_high, z_high),
+                        (a1 + rk1, s_high, z_high), (a1 + rk1, s_eave, ze)]
+            return [(a0 - rk0, s_eave, ze), (a1 + rk1, s_eave, ze),
+                    (a1 + rk1, s_high, z_high), (a0 - rk0, s_high, z_high)]
+        if toward_hi:
+            return [(s_eave, a0 - rk0, ze), (s_high, a0 - rk0, z_high),
+                    (s_high, a1 + rk1, z_high), (s_eave, a1 + rk1, ze)]
+        return [(s_eave, a0 - rk0, ze), (s_eave, a1 + rk1, ze),
+                (s_high, a1 + rk1, z_high), (s_high, a0 - rk0, z_high)]
+
+    def fascia_at(s_edge, ze):
+        if e < 1:
+            return
+        if axis == 'x':
+            _add(faces, [(a0, s_edge, ze - 8), (a1, s_edge, ze - 8),
+                         (a1, s_edge, ze), (a0, s_edge, ze)], 'fascia', lift)
+        else:
+            _add(faces, [(s_edge, a0, ze - 8), (s_edge, a1, ze - 8),
+                         (s_edge, a1, ze), (s_edge, a0, ze)], 'fascia', lift)
+
+    def cap_end(a, s_peak, z_peak, at_start):
+        if axis == 'x':
+            if at_start:
+                verts = [(a, s0, plate), (a, s_peak, z_peak), (a, s1, plate)]
+            else:
+                verts = [(a, s0, plate), (a, s1, plate), (a, s_peak, z_peak)]
+        elif at_start:
+            verts = [(s0, a, plate), (s_peak, a, z_peak), (s1, a, plate)]
+        else:
+            verts = [(s0, a, plate), (s1, a, plate), (s_peak, a, z_peak)]
+        _add(faces, verts, 'gable', lift)
+
+    # The ridge is past this piece: one slope, cut off on the far edge.
+    if ridge >= s1 - 0.5:
+        z_high = plate + (s1 - s0) * (pitch_lo / 12.0)
+        _add(faces, slope(s0 - e, ze_lo, s1, z_high, False), 'roof', lift)
+        if faces:
+            faces[-1]['pitch'] = pitch_lo
+        fascia_at(s0 - e, ze_lo)
+        if cap0:
+            cap_end(a0, s1, z_high, True)
+        if cap1:
+            cap_end(a1, s1, z_high, False)
+        return faces
+
+    run_hi = max(s1 - ridge, 1.0)
+    pitch_hi = max(0.0, rise / run_hi * 12.0)
+    ze_hi = plate - e * (pitch_hi / 12.0)
+    _add(faces, slope(s0 - e, ze_lo, ridge, peak_z, False), 'roof', lift)
+    if faces:
+        faces[-1]['pitch'] = pitch_lo
+    _add(faces, slope(s1 + e, ze_hi, ridge, peak_z, True), 'roof', lift)
+    if faces:
+        faces[-1]['pitch'] = pitch_hi
+    if cap0:
+        cap_end(a0, ridge, peak_z, True)
+    if cap1:
+        cap_end(a1, ridge, peak_z, False)
+    if axis == 'x':
+        _add(faces, [(a0 - rk0, ridge - 3, peak_z), (a1 + rk1, ridge - 3, peak_z),
+                     (a1 + rk1, ridge + 3, peak_z + 2.5),
+                     (a0 - rk0, ridge + 3, peak_z + 2.5)], 'ridge', lift)
+    else:
+        _add(faces, [(ridge - 3, a0 - rk0, peak_z), (ridge + 3, a0 - rk0, peak_z + 2.5),
+                     (ridge + 3, a1 + rk1, peak_z + 2.5),
+                     (ridge - 3, a1 + rk1, peak_z)], 'ridge', lift)
+    fascia_at(s0 - e, ze_lo)
+    fascia_at(s1 + e, ze_hi)
+    return faces
+
+
+def _elev_roof_faces(items, wall_h, roof_pitch, eave_default):
+    """Each explicit roof piece at its own plate and ridge.
+
+    Two pieces that share a gable end on the same slope lose that cap and
+    that rake, so the shingles meet instead of stopping on a wall.
+    """
+    specs = []
+    for d in items:
+        if not _roof_is_explicit(d):
+            continue
+        try:
+            x = float(d.get('x', 0))
+            y = float(d.get('y', 0))
+            w = float(d.get('w', 0))
+            h = float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        if w < 1.0 or h < 1.0:
+            continue
+        story = _item_story(d)
+        plate = _num_or_none(d.get('plate_in'))
+        if plate is None:
+            # Basement plate is the first-floor deck at z = 0.
+            plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
+        pitch = _num_or_none(d.get('pitch', d.get('roof_pitch')))
+        if pitch is None or pitch < 0.01:
+            pitch = float(roof_pitch or 4)
+        eave = _num_or_none(d.get('overhang_in'))
+        if eave is None:
+            eave = eave_default
+        axis = 'x' if str(d.get('ridge', 'y')) == 'x' else 'y'
+        if axis == 'x':
+            s0, s1, a0, a1 = y, y + h, x, x + w
+        else:
+            s0, s1, a0, a1 = x, x + w, y, y + h
+        span = max(s1 - s0, 1.0)
+        t = _ridge_fraction(_num_or_none(d.get('ridge_at')))
+        ridge_s = s0 + span * t
+        run_lo = max(ridge_s - s0, 1.0)
+        peak = _num_or_none(d.get('peak_in'))
+        if peak is None:
+            slope = float(pitch)
+        else:
+            slope = max(0.0, (peak - plate) / run_lo * 12.0)
+        specs.append({
+            'x0': x, 'y0': y, 'x1': x + w, 'y1': y + h,
+            'plate': plate, 'pitch': float(pitch), 'eave': eave,
+            'lift': story + 1, 'axis': axis,
+            'ridge_at': _num_or_none(d.get('ridge_at')),
+            'peak': peak, 's0': s0, 's1': s1, 'a0': a0, 'a1': a1,
+            'ridge_s': ridge_s, 'slope': slope,
+        })
+
+    def _shares(spec, end_at):
+        """Another piece of the same slope butts this gable end."""
+        if abs(end_at - spec['a0']) <= 0.1:
+            want = 'a1'
+        else:
+            want = 'a0'
+        for other in specs:
+            if other is spec or other['axis'] != spec['axis']:
+                continue
+            if abs(other['plate'] - spec['plate']) > 1.5:
+                continue
+            if abs(other['ridge_s'] - spec['ridge_s']) > 2.0:
+                continue
+            if abs(other['slope'] - spec['slope']) > 0.25:
+                continue
+            if abs(other[want] - end_at) > 1.5:
+                continue
+            overlap = (min(spec['s1'], other['s1'])
+                       - max(spec['s0'], other['s0']))
+            if overlap >= 6.0:
+                return True
+        return False
+
+    faces = []
+    for spec in specs:
+        cap0 = not _shares(spec, spec['a0'])
+        cap1 = not _shares(spec, spec['a1'])
+        faces.extend(_span_gable(
+            spec['x0'], spec['y0'], spec['x1'], spec['y1'],
+            spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
+            spec['axis'], spec['ridge_at'], spec['peak'],
+            cap0, cap1, cap0, cap1))
+    return faces
+
+
+# -- hip roofs: one plane per eave, valleys where the plan turns in --
+
+class _P:
+    __slots__ = ('wx', 'wy', 'inx', 'iny', 'ex', 'ey', 'slope', 'pitch', 'ze')
+
+    def __init__(self, wx, wy, inx, iny, ex, ey, slope, pitch, ze):
+        self.wx, self.wy = wx, wy
+        self.inx, self.iny = inx, iny
+        self.ex, self.ey = ex, ey
+        self.slope, self.pitch, self.ze = slope, pitch, ze
+
+
+def _shoelace(poly):
+    a = 0.0
+    for i in range(len(poly)):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % len(poly)]
+        a += x1 * y2 - x2 * y1
+    return a * 0.5
+
+
+def _drop_col(poly, tol=0.8):
+    if len(poly) < 3:
+        return list(poly)
+    out = []
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[(i - 1) % n]
+        bx, by = poly[i]
+        cx, cy = poly[(i + 1) % n]
+        cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if abs(cross) > tol:
+            out.append((bx, by))
+    return out if len(out) >= 3 else list(poly)
+
+
+def _cluster_map(vals, tol=0.75):
+    vals = sorted(set(float(v) for v in vals))
+    if not vals:
+        return {}
+    groups = [[vals[0]]]
+    for v in vals[1:]:
+        if v - groups[-1][-1] <= tol:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    mapping = {}
+    for g in groups:
+        m = sum(g) / len(g)
+        for v in g:
+            mapping[v] = m
+    return mapping
+
+
+def _norm_rects(rects):
+    xs, ys = [], []
+    raw = []
+    for r in rects:
+        x0, y0, x1, y1, pitch = r
+        x0, x1 = (x0, x1) if x0 <= x1 else (x1, x0)
+        y0, y1 = (y0, y1) if y0 <= y1 else (y1, y0)
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            continue
+        try:
+            pitch = float(pitch)
+        except (TypeError, ValueError):
+            pitch = 4.0
+        if pitch < 0.01:
+            pitch = 0.01
+        raw.append((x0, y0, x1, y1, pitch))
+        xs += [x0, x1]
+        ys += [y0, y1]
+    if not raw:
+        return []
+    mx, my = _cluster_map(xs), _cluster_map(ys)
+    out = []
+    for x0, y0, x1, y1, pitch in raw:
+        a, b = mx[x0], mx[x1]
+        c, d = my[y0], my[y1]
+        if abs(b - a) < 1 or abs(d - c) < 1:
+            continue
+        if a > b:
+            a, b = b, a
+        if c > d:
+            c, d = d, c
+        out.append((a, c, b, d, pitch))
+    return out
+
+
+def _covered(rects):
+    xs = sorted(set([r[0] for r in rects] + [r[2] for r in rects]))
+    ys = sorted(set([r[1] for r in rects] + [r[3] for r in rects]))
+    nx, ny = len(xs) - 1, len(ys) - 1
+    pitch = [[None] * ny for _ in range(nx)]
+    for i in range(nx):
+        if xs[i + 1] - xs[i] < 0.5:
+            continue
+        for j in range(ny):
+            if ys[j + 1] - ys[j] < 0.5:
+                continue
+            cx = (xs[i] + xs[i + 1]) * 0.5
+            cy = (ys[j] + ys[j + 1]) * 0.5
+            best, area = None, 1e18
+            for x0, y0, x1, y1, p in rects:
+                if x0 - 1e-6 <= cx <= x1 + 1e-6 and y0 - 1e-6 <= cy <= y1 + 1e-6:
+                    a = (x1 - x0) * (y1 - y0)
+                    if a < area:
+                        best, area = p, a
+            pitch[i][j] = best
+    edges = []
+    for i in range(nx):
+        for j in range(ny):
+            p = pitch[i][j]
+            if p is None:
+                continue
+            x0, x1 = xs[i], xs[i + 1]
+            y0, y1 = ys[j], ys[j + 1]
+            if j == 0 or pitch[i][j - 1] is None:
+                edges.append((x0, y0, x1, y0, 0.0, 1.0, p))
+            if j == ny - 1 or pitch[i][j + 1] is None:
+                edges.append((x1, y1, x0, y1, 0.0, -1.0, p))
+            if i == 0 or pitch[i - 1][j] is None:
+                edges.append((x0, y1, x0, y0, 1.0, 0.0, p))
+            if i == nx - 1 or pitch[i + 1][j] is None:
+                edges.append((x1, y0, x1, y1, -1.0, 0.0, p))
+    return edges
+
+
+def _trace(edges):
+    nxt = {}
+    for e in edges:
+        k0 = (round(e[0], 2), round(e[1], 2))
+        k1 = (round(e[2], 2), round(e[3], 2))
+        if k0 == k1:
+            continue
+        if k0 in nxt and nxt[k0][0] != k1:
+            return []
+        nxt[k0] = (k1, e)
+    loops = []
+    seen = set()
+    for start in list(nxt):
+        if start in seen:
+            continue
+        loop, cur, guard = [], start, 0
+        ok = True
+        while cur not in seen and guard < 10000:
+            if cur not in nxt:
+                ok = False
+                break
+            seen.add(cur)
+            k1, e = nxt[cur]
+            loop.append(e)
+            cur = k1
+            guard += 1
+            if cur == start:
+                break
+        if ok and loop and cur == start:
+            loops.append(loop)
+    return loops
+
+
+def _loop_pts(loop):
+    return _drop_col([(e[0], e[1]) for e in loop])
+
+
+def _outward(a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(dx, dy) or 1.0
+    # Interior is on the left of a CCW walk. Outward is to the right.
+    return (dy / L, -dx / L)
+
+
+def _offset_poly(pts, eave):
+    if eave < 0.05 or len(pts) < 3:
+        return list(pts)
+    n = len(pts)
+    out = []
+    for i in range(n):
+        n1 = _outward(pts[(i - 1) % n], pts[i])
+        n2 = _outward(pts[i], pts[(i + 1) % n])
+        out.append((pts[i][0] + (n1[0] + n2[0]) * eave,
+                    pts[i][1] + (n1[1] + n2[1]) * eave))
+    return out
+
+
+def _offset_ok(src, dst):
+    if len(src) != len(dst) or len(src) < 3:
+        return False
+    if _shoelace(dst) <= 1.0:
+        return False
+    n = len(src)
+    for i in range(n):
+        ax = src[(i + 1) % n][0] - src[i][0]
+        ay = src[(i + 1) % n][1] - src[i][1]
+        bx = dst[(i + 1) % n][0] - dst[i][0]
+        by = dst[(i + 1) % n][1] - dst[i][1]
+        if ax * bx + ay * by <= 1.0:
+            return False
+    return True
+
+
+def _safe_offset(pts, eave):
+    if eave < 0.05:
+        return list(pts)
+    trial = _offset_poly(pts, eave)
+    if _offset_ok(pts, trial):
+        return trial
+    lo, hi, best = 0.0, eave, list(pts)
+    for _ in range(12):
+        mid = (lo + hi) * 0.5
+        trial = _offset_poly(pts, mid)
+        if _offset_ok(pts, trial):
+            best, lo = trial, mid
+        else:
+            hi = mid
+    return best
+
+
+def _planes(loop, plate, eave):
+    groups = {}
+    for x0, y0, x1, y1, inx, iny, pitch in loop:
+        if abs(inx) > 0.5:
+            key = ('v', 1.0 if inx > 0 else -1.0, round(x0, 2), round(float(pitch), 3))
+            a, b = y0, y1
+        else:
+            key = ('h', 1.0 if iny > 0 else -1.0, round(y0, 2), round(float(pitch), 3))
+            a, b = x0, x1
+        groups.setdefault(key, []).append((min(a, b), max(a, b)))
+    planes = []
+    for key, spans in groups.items():
+        spans.sort()
+        merged = []
+        for a, b in spans:
+            if b - a < 0.5:
+                continue
+            if merged and a <= merged[-1][1] + 0.8:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        kind, sign, coord, pitch = key
+        slope = float(pitch) / 12.0
+        for a, b in merged:
+            if b - a < 1.0:
+                continue
+            if kind == 'v':
+                wx, wy, inx, iny = coord, a, sign, 0.0
+            else:
+                wx, wy, inx, iny = a, coord, 0.0, sign
+            ex, ey = wx - inx * eave, wy - iny * eave
+            planes.append(_P(wx, wy, inx, iny, ex, ey, slope, float(pitch),
+                              plate - slope * eave))
+    return planes
+
+
+def _pz(p, x, y):
+    return p.ze + p.slope * ((x - p.ex) * p.inx + (y - p.ey) * p.iny)
+
+
+def _de(p, x, y):
+    return (x - p.ex) * p.inx + (y - p.ey) * p.iny
+
+
+def _active(p, x, y):
+    return _de(p, x, y) >= -0.4
+
+
+def _wins(planes, i, x, y):
+    if not _active(planes[i], x, y):
+        return False
+    zi = _pz(planes[i], x, y)
+    for j, p in enumerate(planes):
+        if j == i or not _active(p, x, y):
+            continue
+        if _pz(p, x, y) < zi - 0.3:
+            return False
+    return True
+
+
+def _in_poly(x, y, poly, tol=0.5):
+    n = len(poly)
+    if n < 3:
+        return False
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        if L2 < 1e-9:
+            if math.hypot(x - x1, y - y1) <= tol:
+                return True
+            continue
+        t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+        if math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)) <= tol:
+            return True
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y):
+            den = (yj - yi) or 1e-12
+            if x < (xj - xi) * (y - yi) / den + xi:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _eq_line(a, b):
+    A = a.slope * a.inx - b.slope * b.inx
+    B = a.slope * a.iny - b.slope * b.iny
+    C = (a.slope * (a.inx * a.wx + a.iny * a.wy)
+         - b.slope * (b.inx * b.wx + b.iny * b.wy))
+    if math.hypot(A, B) < 1e-9:
+        return None
+    return A, B, C
+
+
+def _eave_line(p):
+    return p.inx, p.iny, p.inx * p.ex + p.iny * p.ey
+
+
+def _line_hit_seg(A, B, C, p0, p1):
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    den = A * dx + B * dy
+    if abs(den) < 1e-8:
+        return None
+    t = (C - A * p0[0] - B * p0[1]) / den
+    if t < -1e-5 or t > 1.0 + 1e-5:
+        return None
+    t = 0.0 if t < 0 else (1.0 if t > 1 else t)
+    return t, (p0[0] + t * dx, p0[1] + t * dy)
+
+
+def _line_origin_dir(A, B, C):
+    if abs(A) >= abs(B):
+        origin = (C / A, 0.0)
+    else:
+        origin = (0.0, C / B)
+    n = math.hypot(A, B) or 1.0
+    return origin, (-B / n, A / n)
+
+
+def _cross_lines(l1, l2):
+    A1, B1, C1 = l1
+    A2, B2, C2 = l2
+    det = A1 * B2 - A2 * B1
+    if abs(det) < 1e-9:
+        return None
+    return ((C1 * B2 - C2 * B1) / det, (A1 * C2 - A2 * C1) / det)
+
+
+def _face_poly(planes, i, clip):
+    lines = []
+    for j in range(len(planes)):
+        if j == i:
+            lines.append(_eave_line(planes[i]))
+            continue
+        eq = _eq_line(planes[i], planes[j])
+        if eq:
+            lines.append(eq)
+        lines.append(_eave_line(planes[j]))
+    segs = []
+    n = len(clip)
+    for e in range(n):
+        p0, p1 = clip[e], clip[(e + 1) % n]
+        ts = [0.0, 1.0]
+        for A, B, C in lines:
+            hit = _line_hit_seg(A, B, C, p0, p1)
+            if hit:
+                ts.append(hit[0])
+        ts = sorted(ts)
+        uniq = []
+        for t in ts:
+            if not uniq or t - uniq[-1] > 1e-4:
+                uniq.append(t)
+        for a, b in zip(uniq, uniq[1:]):
+            if b - a < 1e-4:
+                continue
+            tmid = (a + b) * 0.5
+            mx = p0[0] + (p1[0] - p0[0]) * tmid
+            my = p0[1] + (p1[1] - p0[1]) * tmid
+            if _wins(planes, i, mx, my):
+                segs.append((
+                    (p0[0] + (p1[0] - p0[0]) * a, p0[1] + (p1[1] - p0[1]) * a),
+                    (p0[0] + (p1[0] - p0[0]) * b, p0[1] + (p1[1] - p0[1]) * b),
+                ))
+    for j in range(len(planes)):
+        if j == i:
+            continue
+        eq = _eq_line(planes[i], planes[j])
+        if not eq:
+            continue
+        A, B, C = eq
+        origin, direc = _line_origin_dir(A, B, C)
+        hits = []
+        for e in range(n):
+            hit = _line_hit_seg(A, B, C, clip[e], clip[(e + 1) % n])
+            if not hit:
+                continue
+            pt = hit[1]
+            s = (pt[0] - origin[0]) * direc[0] + (pt[1] - origin[1]) * direc[1]
+            hits.append((s, pt))
+        hits.sort(key=lambda h: h[0])
+        uniq = []
+        for s, pt in hits:
+            if not uniq or abs(s - uniq[-1][0]) > 0.15:
+                uniq.append((s, pt))
+        for (s0, a), (s1, b) in zip(uniq, uniq[1:]):
+            if s1 - s0 < 0.4:
+                continue
+            cuts = [s0, s1]
+            extra_lines = []
+            for k in range(len(planes)):
+                if k == i or k == j:
+                    extra_lines.append(_eave_line(planes[k]))
+                    continue
+                other = _eq_line(planes[i], planes[k])
+                if other:
+                    extra_lines.append(other)
+                extra_lines.append(_eave_line(planes[k]))
+            for ln in extra_lines:
+                pt = _cross_lines(eq, ln)
+                if pt is None:
+                    continue
+                s = (pt[0] - origin[0]) * direc[0] + (pt[1] - origin[1]) * direc[1]
+                if s0 + 0.05 < s < s1 - 0.05:
+                    cuts.append(s)
+            cuts = sorted(cuts)
+            cu = []
+            for s in cuts:
+                if not cu or s - cu[-1] > 0.05:
+                    cu.append(s)
+            for c0, c1 in zip(cu, cu[1:]):
+                if c1 - c0 < 0.4:
+                    continue
+                sm = (c0 + c1) * 0.5
+                mx = origin[0] + direc[0] * sm
+                my = origin[1] + direc[1] * sm
+                if not _in_poly(mx, my, clip, 0.4):
+                    continue
+                if _wins(planes, i, mx, my) and _active(planes[j], mx, my):
+                    segs.append((
+                        (origin[0] + direc[0] * c0, origin[1] + direc[1] * c0),
+                        (origin[0] + direc[0] * c1, origin[1] + direc[1] * c1),
+                    ))
+    if not segs:
+        return []
+    reps = []
+
+    def rep(p):
+        for r in reps:
+            if math.hypot(p[0] - r[0], p[1] - r[1]) <= 0.45:
+                return r
+        reps.append((p[0], p[1]))
+        return reps[-1]
+
+    graph = {}
+    used_undirected = set()
+    for a, b in segs:
+        ia, ib = rep(a), rep(b)
+        if math.hypot(ia[0] - ib[0], ia[1] - ib[1]) < 0.3:
+            continue
+        key = (ia, ib) if ia <= ib else (ib, ia)
+        if key in used_undirected:
+            continue
+        used_undirected.add(key)
+        graph.setdefault(ia, []).append(ib)
+        graph.setdefault(ib, []).append(ia)
+
+    def ccw(d, e):
+        ang = math.atan2(d[0] * e[1] - d[1] * e[0], d[0] * e[0] + d[1] * e[1])
+        if ang < 0.0:
+            ang += math.tau
+        if ang < 1e-8:
+            ang = 1e-8
+        return ang
+
+    unused = set()
+    for a, nbs in graph.items():
+        for b in nbs:
+            unused.add((a, b))
+    loops = []
+    guard_all = 0
+    while unused and guard_all < 10000:
+        guard_all += 1
+        a0, b0 = next(iter(unused))
+        poly = [a0]
+        prev, cur = a0, b0
+        unused.discard((prev, cur))
+        closed = False
+        for _ in range(10000):
+            poly.append(cur)
+            if cur == a0:
+                closed = True
+                break
+            nbs = [p for p in graph.get(cur, []) if (cur, p) in unused or p == a0]
+            if not nbs:
+                nbs = list(graph.get(cur, []))
+            dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+            best, best_ang = None, 1e9
+            for nb in nbs:
+                if nb == prev and len(nbs) > 1:
+                    continue
+                ex, ey = nb[0] - cur[0], nb[1] - cur[1]
+                ang = ccw((dx, dy), (ex, ey))
+                if ang < best_ang:
+                    best, best_ang = nb, ang
+            if best is None:
+                break
+            unused.discard((cur, best))
+            prev, cur = cur, best
+        if closed and len(poly) >= 4:
+            ring = _drop_col(poly[:-1])
+            if len(ring) >= 3 and _shoelace(ring) > 2.0:
+                loops.append(ring)
+    good = []
+    for ring in loops:
+        c = _centroid(ring)
+        if _in_poly(c[0], c[1], clip, 0.8) and _wins(planes, i, c[0], c[1]):
+            good.append(ring)
+    if not good:
+        return []
+    good.sort(key=lambda r: abs(_shoelace(r)), reverse=True)
+    return good[0]
+
+
+def _centroid(poly):
+    a = cx = cy = 0.0
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        c = x1 * y2 - x2 * y1
+        a += c
+        cx += (x1 + x2) * c
+        cy += (y1 + y2) * c
+    if abs(a) < 1e-4:
+        return (sum(p[0] for p in poly) / n, sum(p[1] for p in poly) / n)
+    return (cx / (3.0 * a), cy / (3.0 * a))
+
+
+def _left(dx, dy):
+    L = math.hypot(dx, dy) or 1.0
+    return (-dy / L, dx / L)
+
+
+def _ring_from_loop(loop):
+    ring = [(float(e[0]), float(e[1]), float(e[6])) for e in loop]
+    return _merge_same(ring)
+
+
+def _merge_same(ring):
+    changed = True
+    while changed and len(ring) >= 4:
+        changed = False
+        n = len(ring)
+        keep = []
+        for i in range(n):
+            ax, ay, ap = ring[(i - 1) % n]
+            bx, by, bp = ring[i]
+            cx, cy, _cp = ring[(i + 1) % n]
+            cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+            same = (ap is not None and bp is not None
+                    and abs(float(ap) - float(bp)) < 0.01)
+            if abs(cross) <= 1.0 and same:
+                changed = True
+                continue
+            keep.append((bx, by, bp))
+        ring = keep
+    return ring
+
+
+def _has_reflex(ring):
+    n = len(ring)
+    if n < 4:
+        return False
+    for i in range(n):
+        ax, ay = ring[(i - 1) % n][0], ring[(i - 1) % n][1]
+        bx, by = ring[i][0], ring[i][1]
+        cx, cy = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        if cross < -1.0:
+            return True
+    return False
+
+
+def _reverse_ring(ring):
+    n = len(ring)
+    order = [0] + list(range(n - 1, 0, -1))
+    out = []
+    nxt = order[1:] + [order[0]]
+    for a, b in zip(order, nxt):
+        out.append((ring[a][0], ring[a][1], ring[b][2]))
+    return out
+
+
+def _clean_ring(ring):
+    if len(ring) < 3:
+        return ring
+    out = []
+    n = len(ring)
+    for i in range(n):
+        x, y, pitch = ring[i]
+        nx, ny, _np = ring[(i + 1) % n]
+        if math.hypot(nx - x, ny - y) < 0.25:
+            continue
+        if out and math.hypot(x - out[-1][0], y - out[-1][1]) < 0.25:
+            continue
+        out.append((x, y, pitch))
+    if len(out) >= 2 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) < 0.25:
+        out.pop()
+    return out if len(out) >= 3 else ring
+
+
+def _finish_ring(ring):
+    ring = _clean_ring(ring)
+    if len(ring) < 3:
+        return None
+    if _shoelace([(p[0], p[1]) for p in ring]) < 0:
+        ring = _reverse_ring(ring)
+    if _shoelace([(p[0], p[1]) for p in ring]) <= 1.0:
+        return None
+    return _merge_same(ring)
+
+
+def _ray_seg(ox, oy, dx, dy, x0, y0, x1, y1):
+    sx, sy = x1 - x0, y1 - y0
+    det = dx * sy - dy * sx
+    if abs(det) < 1e-8:
+        return None
+    t = ((x0 - ox) * sy - (y0 - oy) * sx) / det
+    s = ((x0 - ox) * dy - (y0 - oy) * dx) / det
+    if t <= 1e-4:
+        return None
+    if s < -1e-4 or s > 1.0 + 1e-4:
+        return None
+    return t, max(0.0, min(1.0, s))
+
+
+def _motorcycle(ring, i):
+    n = len(ring)
+    ip, inn = (i - 1) % n, (i + 1) % n
+    p_prev = ring[ip][2]
+    p_next = ring[i][2]
+    if p_prev is None or p_next is None:
+        return None
+    ax, ay = ring[ip][0], ring[ip][1]
+    bx, by = ring[i][0], ring[i][1]
+    cx, cy = ring[inn][0], ring[inn][1]
+    n1 = _left(bx - ax, by - ay)
+    n2 = _left(cx - bx, cy - by)
+    vx = n1[0] * (12.0 / float(p_prev)) + n2[0] * (12.0 / float(p_next))
+    vy = n1[1] * (12.0 / float(p_prev)) + n2[1] * (12.0 / float(p_next))
+    if math.hypot(vx, vy) < 1e-9:
+        return None
+    best = None
+    for k in range(n):
+        if k == i or k == ip:
+            continue
+        x0, y0 = ring[k][0], ring[k][1]
+        x1, y1 = ring[(k + 1) % n][0], ring[(k + 1) % n][1]
+        hit = _ray_seg(bx, by, vx, vy, x0, y0, x1, y1)
+        if not hit:
+            continue
+        t, s = hit
+        if best is None or t < best[0] - 1e-6:
+            best = (t, k, s)
+    if best is None:
+        return None
+    _t, k, s = best
+    if s <= 0.002:
+        h = k
+    elif s >= 0.998:
+        h = (k + 1) % n
+    else:
+        h = None
+    if h is not None and (h == i or h == ip or h == inn):
+        return None
+    return best
+
+
+def _split_ring(ring, i, hit):
+    _t, k, s = hit
+    n = len(ring)
+    if s <= 0.002:
+        h = k
+        hx = hy = None
+    elif s >= 0.998:
+        h = (k + 1) % n
+        hx = hy = None
+    else:
+        h = None
+        x0, y0 = ring[k][0], ring[k][1]
+        x1, y1 = ring[(k + 1) % n][0], ring[(k + 1) % n][1]
+        hx = x0 + s * (x1 - x0)
+        hy = y0 + s * (y1 - y0)
+
+    if h is not None:
+        chain_a = []
+        j = i
+        guard = 0
+        while guard < n + 2:
+            guard += 1
+            if j == h:
+                chain_a.append((ring[j][0], ring[j][1], None))
+                break
+            chain_a.append((ring[j][0], ring[j][1], ring[j][2]))
+            j = (j + 1) % n
+            if j == i:
+                return None, None
+        chain_b = []
+        j = h
+        guard = 0
+        while guard < n + 2:
+            guard += 1
+            if j == i:
+                chain_b.append((ring[j][0], ring[j][1], None))
+                break
+            chain_b.append((ring[j][0], ring[j][1], ring[j][2]))
+            j = (j + 1) % n
+    else:
+        chain_a = []
+        j = i
+        guard = 0
+        while guard < n + 2:
+            guard += 1
+            chain_a.append((ring[j][0], ring[j][1], ring[j][2]))
+            if j == k:
+                chain_a.append((hx, hy, None))
+                break
+            j = (j + 1) % n
+            if j == i:
+                return None, None
+        chain_b = [(hx, hy, ring[k][2])]
+        j = (k + 1) % n
+        guard = 0
+        while j != i and guard < n + 2:
+            chain_b.append((ring[j][0], ring[j][1], ring[j][2]))
+            j = (j + 1) % n
+            guard += 1
+        if j != i:
+            return None, None
+        chain_b.append((ring[i][0], ring[i][1], None))
+    return _finish_ring(chain_a), _finish_ring(chain_b)
+
+
+def _convex_cells(ring, depth=0):
+    ring = _finish_ring(ring)
+    if ring is None:
+        return []
+    if depth > 16 or not _has_reflex(ring):
+        return [ring]
+    n = len(ring)
+    for i in range(n):
+        ax, ay = ring[(i - 1) % n][0], ring[(i - 1) % n][1]
+        bx, by = ring[i][0], ring[i][1]
+        cx, cy = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        if cross >= -1.0:
+            continue
+        hit = _motorcycle(ring, i)
+        if not hit:
+            continue
+        a, b = _split_ring(ring, i, hit)
+        if a is None or b is None:
+            continue
+        if _has_reflex(a) + _has_reflex(b) >= _has_reflex(ring) and depth > 8:
+            continue
+        return _convex_cells(a, depth + 1) + _convex_cells(b, depth + 1)
+    return [ring]
+
+
+def _intersect_dir(p1, d1, p2, d2):
+    det = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(det) < 1e-8:
+        return None
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / det
+    return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+
+def _offset_ring(ring, eave):
+    n = len(ring)
+    if n < 3 or eave < 0.05:
+        return None
+    lines = []
+    for i in range(n):
+        x0, y0, pitch = ring[i]
+        x1, y1, _p = ring[(i + 1) % n]
+        dx, dy = x1 - x0, y1 - y0
+        L = math.hypot(dx, dy) or 1.0
+        ox, oy = dy / L, -dx / L
+        lines.append((x0 + ox * eave, y0 + oy * eave, dx, dy, pitch, ox, oy))
+    new = []
+    for i in range(n):
+        prev = lines[(i - 1) % n]
+        cur = lines[i]
+        pt = _intersect_dir((prev[0], prev[1]), (prev[2], prev[3]),
+                            (cur[0], cur[1]), (cur[2], cur[3]))
+        if pt is None:
+            pt = (ring[i][0] + cur[5] * eave, ring[i][1] + cur[6] * eave)
+        new.append((pt[0], pt[1], cur[4]))
+    for i in range(n):
+        odx = ring[(i + 1) % n][0] - ring[i][0]
+        ody = ring[(i + 1) % n][1] - ring[i][1]
+        ndx = new[(i + 1) % n][0] - new[i][0]
+        ndy = new[(i + 1) % n][1] - new[i][1]
+        if odx * ndx + ody * ndy <= 1.0:
+            return None
+    if _shoelace([(p[0], p[1]) for p in new]) <= 1.0:
+        return None
+    return new
+
+
+def _safe_offset_ring(ring, eave):
+    if eave < 0.05:
+        return ring, 0.0
+    trial = _offset_ring(ring, eave)
+    if trial is not None:
+        return trial, float(eave)
+    lo, hi = 0.0, float(eave)
+    best, best_e = ring, 0.0
+    for _ in range(14):
+        mid = (lo + hi) * 0.5
+        trial = _offset_ring(ring, mid)
+        if trial is not None:
+            best, best_e, lo = trial, mid, mid
+        else:
+            hi = mid
+    return best, best_e
+
+
+def _planes_from_ring(ring, plate, eave_drop):
+    raw = []
+    n = len(ring)
+    for i in range(n):
+        pitch = ring[i][2]
+        if pitch is None:
+            continue
+        x0, y0 = ring[i][0], ring[i][1]
+        x1, y1 = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+        dx, dy = x1 - x0, y1 - y0
+        if math.hypot(dx, dy) < 1.0:
+            continue
+        inx, iny = _left(dx, dy)
+        raw.append((x0, y0, x1, y1, inx, iny, float(pitch)))
+    planes = _planes(raw, plate, 0.0)
+    drop = float(eave_drop or 0.0)
+    if drop:
+        for p in planes:
+            p.ze = plate - p.slope * drop
+    return planes
+
+
+def _same_wall(a, b):
+    if abs(a.inx - b.inx) > 0.1 or abs(a.iny - b.iny) > 0.1:
+        return False
+    return abs((a.inx * a.wx + a.iny * a.wy) - (b.inx * b.wx + b.iny * b.wy)) < 0.6
+
+
+def _drop_steep(planes):
+    """A steeper plane on the same eave line sits above the shallower one."""
+    keep = []
+    for p in planes:
+        if any(_same_wall(p, q) and q.slope < p.slope - 1e-6 for q in planes):
+            continue
+        keep.append(p)
+    return keep
+
+
+def _roofs_of(planes, clip):
+    roofs = []
+    planes = _drop_steep(planes)
+    if len(clip) < 3 or not planes:
+        return roofs
+    for i, pl in enumerate(planes):
+        poly = _face_poly(planes, i, clip)
+        if poly and abs(_shoelace(poly)) > 2.0:
+            roofs.append((pl, poly))
+    return roofs
+
+
+def _solve_loop(loop, plate, eave):
+    ring = _ring_from_loop(loop)
+    roofs, pieces = [], []
+    if not ring or len(ring) < 3:
+        return roofs, pieces
+    if not _has_reflex(ring):
+        pts = _loop_pts(loop)
+        clip = _safe_offset(pts, eave)
+        planes = _planes(loop, plate, eave)
+        if len(planes) >= 1 and len(clip) >= 3:
+            pieces.append((planes, clip))
+            roofs.extend(_roofs_of(planes, clip))
+        return roofs, pieces
+    ring, drop = _safe_offset_ring(ring, eave)
+    for cell in _convex_cells(ring):
+        planes = _planes_from_ring(cell, plate, drop)
+        clip = [(v[0], v[1]) for v in cell]
+        if len(planes) < 1 or len(clip) < 3:
+            continue
+        pieces.append((planes, clip))
+        roofs.extend(_roofs_of(planes, clip))
+    return roofs, pieces
+
+
+def _hip_solve(rects, plate, eave):
+    rects = _norm_rects(rects)
+    loops = _trace(_covered(rects))
+    roofs, pieces = [], []
+    for loop in loops:
+        if _shoelace([(e[0], e[1]) for e in loop]) <= 1:
+            continue
+        r, p = _solve_loop(loop, plate, eave)
+        roofs.extend(r)
+        pieces.extend(p)
+    return roofs, pieces
+
+
+def _hip_emit(faces, roofs, lift):
+    """Planar roof polygons, plus a fascia board on each eave edge."""
+    seen = set()
+    for pl, poly in roofs:
+        if len(poly) < 3 or abs(_shoelace(poly)) < 2.0:
+            continue
+        verts = [(x, y, _pz(pl, x, y)) for x, y in poly]
+        before = len(faces)
+        _add(faces, verts, 'roof', lift)
+        if len(faces) == before + 1:
+            faces[-1]['pitch'] = float(pl.pitch)
+        n = len(poly)
+        for i in range(n):
+            x0, y0 = poly[i]
+            x1, y1 = poly[(i + 1) % n]
+            z0 = _pz(pl, x0, y0)
+            z1 = _pz(pl, x1, y1)
+            if abs(z0 - pl.ze) > 0.8 or abs(z1 - pl.ze) > 0.8:
+                continue
+            if math.hypot(x1 - x0, y1 - y0) < 2.0:
+                continue
+            a = (round(x0, 1), round(y0, 1))
+            b = (round(x1, 1), round(y1, 1))
+            key = (a, b) if a <= b else (b, a)
+            if key in seen:
+                continue
+            seen.add(key)
+            _add(faces, [(x0, y0, pl.ze - 8.0), (x1, y1, pl.ze - 8.0),
+                         (x1, y1, pl.ze), (x0, y0, pl.ze)], 'fascia', lift)
+
+
+def _hip_drawn_rects(items, pitch):
+    """Roof rectangles the user dragged. Empty when the plan has none."""
+    try:
+        base = float(pitch)
+    except (TypeError, ValueError):
+        base = 4.0
+    if base < 0.01:
+        base = 4.0
+    rects = []
+    for d in items or []:
+        if d.get('type') != 'roof' or _item_story(d) != 1:
+            continue
+        try:
+            x = float(d.get('x', 0))
+            y = float(d.get('y', 0))
+            w = float(d.get('w', 0))
+            h = float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        if w < 1.0 or h < 1.0:
+            continue
+        p = base
+        raw = d.get('pitch', d.get('roof_pitch'))
+        if raw not in (None, '', 0, 0.0):
+            try:
+                p = float(raw)
+            except (TypeError, ValueError):
+                p = base
+        if p < 0.01:
+            p = base
+        rects.append((x, y, x + w, y + h, p))
+    return rects
+
+
+def _hip_room_rects(items, pitch):
+    """Story-1 rooms as (x0, y0, x1, y1, pitch). A deck is not a roof."""
+    try:
+        base = float(pitch)
+    except (TypeError, ValueError):
+        base = 4.0
+    if base < 0.01:
+        base = 4.0
+    rects = []
+    for d in items or []:
+        if d.get('type') != 'room' or _item_story(d) != 1:
+            continue
+        if 'deck' in str(d.get('label', '')).lower():
+            continue
+        try:
+            x = float(d.get('x', 0))
+            y = float(d.get('y', 0))
+            w = float(d.get('w', 0))
+            h = float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        if w < 1.0 or h < 1.0:
+            continue
+        p = base
+        rp = d.get('roof_pitch')
+        if rp not in (None, '', 0, 0.0):
+            try:
+                p = float(rp)
+            except (TypeError, ValueError):
+                p = base
+        if p < 0.01:
+            p = base
+        rects.append((x, y, x + w, y + h, p))
+    return rects
+
+
+def _hip_roof_faces(rects, plate, eave, lift):
+    """Hip sheathing from room rectangles. Empty when the outline will not trace."""
+    roofs, _pieces = _hip_solve(rects, plate, eave)
+    faces = []
+    _hip_emit(faces, roofs, lift)
+    return faces
+
+
+def _roof_hip_box(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    """Last resort when the room outline will not trace. Ridge runs the depth."""
+    faces = []
+    drop = e * (pitch / 12.0)
+    ze = h - drop
+    midx, midy = (minx + maxx) / 2, (miny + maxy) / 2
+    inset = min(W / 2, D / 2)
+    rz = h + (W / 2) * (pitch / 12.0)
+    r0 = (midx, miny + inset, rz)
+    r1 = (midx, maxy - inset, rz)
+    _add(faces, [(minx - e, miny - e, ze), (minx - e, maxy + e, ze), r1, r0], 'roof', lift)
+    _add(faces, [(maxx + e, miny - e, ze), r0, r1, (maxx + e, maxy + e, ze)], 'roof', lift)
+    _add(faces, [(minx - e, miny - e, ze), r0, (maxx + e, miny - e, ze)], 'roof', lift)
+    _add(faces, [(minx - e, maxy + e, ze), (maxx + e, maxy + e, ze), r1], 'roof', lift)
+    for x in (minx - e, maxx + e):
+        _add(faces, [(x, miny - e, ze - 8), (x, maxy + e, ze - 8),
+                     (x, maxy + e, ze), (x, miny - e, ze)], 'fascia', lift)
+    for y in (miny - e, maxy + e):
+        _add(faces, [(minx - e, y, ze - 8), (maxx + e, y, ze - 8),
+                     (maxx + e, y, ze), (minx - e, y, ze)], 'fascia', lift)
+    for f in faces:
+        if f.get('m') == 'roof':
+            f['pitch'] = float(pitch)
+    return faces
+
+
+def _roof_hip(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    faces = _hip_roof_faces([(minx, miny, maxx, maxy, pitch)], h, e, lift)
+    if any(f.get('m') == 'roof' for f in faces):
+        return faces
+    return _roof_hip_box(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+
+
+def _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    faces = []
+    along_y = True  # shed rises across the width (the front wall)
+    if along_y:
+        rise = W * (pitch / 12.0)
+        drop = e * (pitch / 12.0)
+        ze, zh = h - drop, h + rise
+        _add(faces, [(minx - e, miny, ze), (maxx + e, miny, zh),
+                     (maxx + e, maxy, zh), (minx - e, maxy, ze)],
+             'roof', lift)
+        _add(faces, [(minx - e, miny, ze - 8), (minx - e, maxy, ze - 8),
+                     (minx - e, maxy, ze), (minx - e, miny, ze)], 'fascia', lift)
+    else:
+        rise = D * (pitch / 12.0)
+        drop = e * (pitch / 12.0)
+        ze, zh = h - drop, h + rise
+        _add(faces, [(minx, miny - e, ze), (maxx, miny - e, ze),
+                     (maxx, maxy + e, zh), (minx, maxy + e, zh)],
+             'roof', lift)
+        _add(faces, [(minx, miny - e, ze - 8), (maxx, miny - e, ze - 8),
+                     (maxx, miny - e, ze), (minx, miny - e, ze)], 'fascia', lift)
+    return faces
+
+
+def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    """Steep lower slope, shallow upper slope. The gable spans the width."""
+    faces = []
+    steep = min(16.0, pitch + 6.0) / 12.0
+    shallow = max(3.0, pitch * 0.55) / 12.0
+    along_y = True  # gambrel spans the width, same as the gable
+    if along_y:
+        run = W / 2
+        b = run * 0.42
+        z_b = h + b * steep
+        rz = z_b + (run - b) * shallow
+        midx = (minx + maxx) / 2
+        xl, xr = minx + b, maxx - b
+        ze = h - e * steep
+        _add(faces, [(minx - e, miny, ze), (minx - e, maxy, ze),
+                     (xl, maxy, z_b), (xl, miny, z_b)], 'roof', lift)
+        _add(faces, [(xl, miny, z_b), (xl, maxy, z_b),
+                     (midx, maxy, rz), (midx, miny, rz)], 'roof', lift)
+        _add(faces, [(maxx + e, miny, ze), (maxx + e, maxy, ze),
+                     (xr, maxy, z_b), (xr, miny, z_b)], 'roof', lift)
+        _add(faces, [(xr, miny, z_b), (xr, maxy, z_b),
+                     (midx, maxy, rz), (midx, miny, rz)], 'roof', lift)
+        _add(faces, [(minx, miny, h), (xl, miny, z_b), (midx, miny, rz),
+                     (xr, miny, z_b), (maxx, miny, h)], 'gable', lift)
+        _add(faces, [(minx, maxy, h), (maxx, maxy, h), (xr, maxy, z_b),
+                     (midx, maxy, rz), (xl, maxy, z_b)], 'gable', lift)
+        _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
+    else:
+        run = D / 2
+        b = run * 0.42
+        z_b = h + b * steep
+        rz = z_b + (run - b) * shallow
+        midy = (miny + maxy) / 2
+        yb, yt = miny + b, maxy - b
+        ze = h - e * steep
+        _add(faces, [(minx, miny - e, ze), (maxx, miny - e, ze),
+                     (maxx, yb, z_b), (minx, yb, z_b)], 'roof', lift)
+        _add(faces, [(minx, yb, z_b), (maxx, yb, z_b),
+                     (maxx, midy, rz), (minx, midy, rz)], 'roof', lift)
+        _add(faces, [(minx, maxy + e, ze), (maxx, maxy + e, ze),
+                     (maxx, yt, z_b), (minx, yt, z_b)], 'roof', lift)
+        _add(faces, [(minx, yt, z_b), (minx, midy, rz),
+                     (maxx, midy, rz), (maxx, yt, z_b)], 'roof', lift)
+        _add(faces, [(minx, miny, h), (minx, yb, z_b), (minx, midy, rz),
+                     (minx, yt, z_b), (minx, maxy, h)], 'gable', lift)
+        _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, yt, z_b),
+                     (maxx, midy, rz), (maxx, yb, z_b)], 'gable', lift)
+        _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
+    return faces
+
+
+def _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    """Steep skirt around a flat deck.
+
+    The skirt is at least 18/12 so it reads as a mansard. On a wide plan
+    the horizontal run shrinks and the skirt stays about one story tall.
+    """
+    faces = []
+    skirt = max(float(pitch), 18.0) / 12.0
+    max_rise = max(float(h) * 0.90, 36.0)
+    inset = min(min(W, D) * 0.20, max_rise / skirt)
+    inset = max(inset, 8.0)
+    rise = inset * skirt
+    z1 = h + rise
+    ix0, ix1 = minx + inset, maxx - inset
+    iy0, iy1 = miny + inset, maxy - inset
+    ox0, ox1 = minx - e * 0.35, maxx + e * 0.35
+    oy0, oy1 = miny - e * 0.35, maxy + e * 0.35
+    _add(faces, [(ox0, oy0, h), (ox1, oy0, h), (ix1, iy0, z1), (ix0, iy0, z1)], 'roof', lift)
+    _add(faces, [(ox0, oy1, h), (ix0, iy1, z1), (ix1, iy1, z1), (ox1, oy1, h)], 'roof', lift)
+    _add(faces, [(ox0, oy0, h), (ix0, iy0, z1), (ix0, iy1, z1), (ox0, oy1, h)], 'roof', lift)
+    _add(faces, [(ox1, oy0, h), (ox1, oy1, h), (ix1, iy1, z1), (ix1, iy0, z1)], 'roof', lift)
+    _add(faces, [(ix0, iy0, z1), (ix1, iy0, z1), (ix1, iy1, z1), (ix0, iy1, z1)], 'roof', lift)
+    return faces
+
+
+def _roof_flat(minx, miny, maxx, maxy, h, lift):
+    faces = []
+    z = h + 6
+    _add(faces, [(minx, miny, z), (maxx, miny, z), (maxx, maxy, z), (minx, maxy, z)],
+         'roof', lift)
+    t, ph = 5.0, 16.0
+    # Parapet on the four edges.
+    bands = (
+        [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
+        [(minx - t, maxy), (maxx + t, maxy), (maxx + t, maxy + t), (minx - t, maxy + t)],
+        [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
+        [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
+    )
+    for pts in bands:
+        _prism(faces, pts, h, h + ph, 'parapet', lift)
+    return faces
+
+
+# ── foundation, floors, framing, fixtures ─────────────────────────────────────
+
+def _foundation(faces, bb, kind):
+    if not bb:
+        return
+    minx, miny, maxx, maxy = bb
+    pad = 8.0
+    if kind == 'grade':
+        return
+    if kind == 'piers':
+        step = 96.0
+        x = minx
+        while x <= maxx + 1:
+            y = miny
+            while y <= maxy + 1:
+                _axis_box(faces, x, y, 8, 8, -36, 0, 'foundation', 0)
+                y += step
+            x += step
+        _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + 6), (minx, miny + 6)],
+               -12, -1.5, 'beam', 1)
+        _prism(faces, [(minx, maxy - 6), (maxx, maxy - 6), (maxx, maxy), (minx, maxy)],
+               -12, -1.5, 'beam', 1)
+        return
+    if kind == 'crawl':
+        t = 8.0
+        bands = (
+            [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
+            [(minx - t, maxy), (maxx + t, maxy), (maxx + t, maxy + t), (minx - t, maxy + t)],
+            [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
+            [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
+        )
+        for pts in bands:
+            _prism(faces, pts, -30, 2, 'foundation', 0)
+        # A pair of crawl vents on the long sides.
+        if (maxx - minx) > 80:
+            for x in (minx + (maxx - minx) * 0.3, minx + (maxx - minx) * 0.7):
+                _add(faces, [(x - 8, miny - t - 0.2, -16), (x + 8, miny - t - 0.2, -16),
+                             (x + 8, miny - t - 0.2, -8), (x - 8, miny - t - 0.2, -8)],
+                     'glass', 0)
+        return
+    if kind == 'poured':
+        # Poured concrete wall without a basement: a spread footing below
+        # frost and a full-height frost / crawl wall up to the sill.
+        frost_in = 24.0
+        footing_h = 10.0
+        footing_depth = 42.0          # typical estimator footing_depth_in
+        wall_t = 8.0
+        foot_t = 16.0
+        sill = 8.0                    # wall cap / sill above grade
+        foot_top = -(footing_depth - footing_h)   # -32
+        foot_bot = -footing_depth                 # -42
+        # Keep the wall at least to frost, sitting on the footing.
+        wall_bot = min(foot_top, -frost_in)
+        def _bands(t):
+            return (
+                [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
+                [(minx - t, maxy), (maxx + t, maxy), (maxx + t, maxy + t), (minx - t, maxy + t)],
+                [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
+                [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
+            )
+        for pts in _bands(foot_t):
+            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
+        for pts in _bands(wall_t):
+            _prism(faces, pts, wall_bot, sill, 'foundation', 0)
+        return
+    if kind == 'basement':
+        h = float(DEFAULT_BASEMENT_H)
+        t = 8.0
+        x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
+        _add(faces, [(x0, y0, -h), (x1, y0, -h), (x1, y1, -h), (x0, y1, -h)],
+             'foundation', 0)
+        bands = (
+            [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+            [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+            [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
+            [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)],
+        )
+        for pts in bands:
+            _prism(faces, pts, -h, 0.0, 'wall', 0)
+        return
+    # Slab, slightly larger than the footprint, top left open for the floor.
+    x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
+    z0, z1 = -6.0, 0.0
+    _add(faces, [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], 'foundation', 0)
+    for quad in (
+            [(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)],
+            [(x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)],
+            [(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)],
+            [(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)]):
+        _add(faces, quad, 'foundation', 0)
+
+
+def _floors(faces, rooms, wall_h):
+    if not rooms:
+        return
+    for d in rooms:
+        story = _item_story(d)
+        z = _item_z0(d, wall_h)
+        ht = _item_height(d, wall_h)
+        x, y, w, l = d['x'], d['y'], d['w'], d['h']
+        if w < 2 or l < 2:
+            continue
+        # Floor tiles let a cutaway open half a room. The ceiling stays one
+        # quad so it doesn't turn into a grid of seams.
+        chunk = []
+        _add(chunk, [(x, y, z), (x + w, y, z), (x + w, y + l, z), (x, y + l, z)],
+             'floor', story)
+        for tile in chunk:
+            faces.extend(_grid_quad(tile, 48.0))
+        inset = 4.0
+        _add(faces, [(x + inset, y + inset, z + ht - 0.6),
+                     (x + w - inset, y + inset, z + ht - 0.6),
+                     (x + w - inset, y + l - inset, z + ht - 0.6),
+                     (x + inset, y + l - inset, z + ht - 0.6)],
+             'ceiling', story)
+
+
+def _posts_and_joists(faces, items, rooms, wall_h, bb):
+    porch = []
+    for d in items:
+        if d.get('type') != 'post':
+            continue
+        story = _item_story(d)
+        x, y = float(d['x']), float(d['y'])
+        s = max(3.5, float(d.get('size', 5.5)))
+        if story == 0:
+            z0 = _item_z0(d, wall_h)
+            z1 = z0 + _item_height(d, wall_h)
+            _axis_box(faces, x, y, s, s, z0, z1, 'post', 0)
+            continue
+        if story != 1:
+            continue
+        inside = _in_rooms(x, y, rooms) if rooms else True
+        if inside:
+            _axis_box(faces, x, y, s, s, 0, wall_h, 'post', 1)
+        else:
+            _axis_box(faces, x, y, s, s, 0, min(wall_h, 108), 'porch', 1)
+            porch.append((x, y, s))
+    # Beam across porch posts that share an axis.
+    porch.sort()
+    used = set()
+    for i, (x, y, s) in enumerate(porch):
+        for j in range(i + 1, len(porch)):
+            x2, y2, s2 = porch[j]
+            dx, dy = abs(x2 - x), abs(y2 - y)
+            span = math.hypot(x2 - x, y2 - y)
+            if span < 24 or span > 16 * 12:
+                continue
+            if dx < 8 or dy < 8:
+                key = (round(min(x, x2), 0), round(min(y, y2), 0),
+                       round(max(x, x2), 0), round(max(y, y2), 0))
+                if key in used:
+                    continue
+                used.add(key)
+                thick = max(s, s2)
+                z0, z1 = min(wall_h, 108) - 10, min(wall_h, 108)
+                if dx < 8:
+                    _prism(faces, [(x - thick / 2, min(y, y2)),
+                                   (x + thick / 2, min(y, y2)),
+                                   (x + thick / 2, max(y, y2)),
+                                   (x - thick / 2, max(y, y2))],
+                           z0, z1, 'porch', 1)
+                else:
+                    _prism(faces, [(min(x, x2), y - thick / 2),
+                                   (max(x, x2), y - thick / 2),
+                                   (max(x, x2), y + thick / 2),
+                                   (min(x, x2), y + thick / 2)],
+                           z0, z1, 'porch', 1)
+    for d in items:
+        if d.get('type') != 'joist_fill':
+            continue
+        story = _item_story(d)
+        w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        if w < 4 or h < 4:
+            continue
+        sp = max(12.0, float(d.get('spacing', 16)))
+        span = h if d.get('direction', 'h') == 'h' else w
+        count = int(span / sp)
+        if count > 60:
+            sp *= math.ceil(count / 60)
+        x, y = float(d['x']), float(d['y'])
+        z1 = _item_z0(d, wall_h) + _item_height(d, wall_h) - 1.0
+        z0 = z1 - 9.25
+        if d.get('direction', 'h') == 'h':
+            yy = y + sp
+            while yy < y + h - 1:
+                _prism(faces, [(x, yy - 0.75), (x + w, yy - 0.75),
+                               (x + w, yy + 0.75), (x, yy + 0.75)],
+                       z0, z1, 'joist', story)
+                yy += sp
+        else:
+            xx = x + sp
+            while xx < x + w - 1:
+                _prism(faces, [(xx - 0.75, y), (xx + 0.75, y),
+                               (xx + 0.75, y + h), (xx - 0.75, y + h)],
+                       z0, z1, 'joist', story)
+                xx += sp
+        t = 1.5
+        _prism(faces, [(x, y), (x + w, y), (x + w, y + t), (x, y + t)],
+               z0, z1, 'joist', story)
+        _prism(faces, [(x, y + h - t), (x + w, y + h - t), (x + w, y + h), (x, y + h)],
+               z0, z1, 'joist', story)
+        _prism(faces, [(x, y), (x + t, y), (x + t, y + h), (x, y + h)],
+               z0, z1, 'joist', story)
+        _prism(faces, [(x + w - t, y), (x + w, y), (x + w, y + h), (x + w - t, y + h)],
+               z0, z1, 'joist', story)
+
+
+def _fixture_kind(ftype, label, cat):
+    b = f'{ftype} {label} {cat}'.lower()
+    if 'tree' in b and 'stump' not in b:
+        return 'tree'
+    if any(k in b for k in ('shrub', 'hedge', 'bush')):
+        return 'shrub'
+    if 'stair' in b:
+        return 'stair'
+    if any(k in b for k in ('vehicle', 'car ', 'truck', 'suv', 'parking')):
+        return 'vehicle'
+    if 'wall cab' in b or 'wall cabinet' in b or 'upper cab' in b:
+        return 'wallcab'
+    if 'cabinet' in b or 'vanity' in b or b.startswith('k_base') or 'k_base' in b:
+        return 'basecab'
+    if any(k in b for k in ('refrigerat', 'fridge', 'range', 'oven', 'dishwasher',
+                            'washer', 'dryer', 'microwave')):
+        return 'appliance'
+    if any(k in b for k in ('toilet', 'bidet', 'water closet')):
+        return 'toilet'
+    if 'shower' in b:
+        return 'shower'
+    if 'tub' in b or 'bathtub' in b:
+        return 'tub'
+    if 'sink' in b or 'lavatory' in b:
+        return 'sink'
+    if any(k in b for k in ('sofa', 'couch', 'loveseat', 'sectional', 'chair',
+                            'bed', 'dresser', 'nightstand', 'desk', 'table',
+                            'island', 'seat')):
+        return 'furniture'
+    return 'box'
+
+
+def _fixtures(faces, items, wall_h):
+    from fixture3d import build_placed
+    specs = _specs()
+    for d in items:
+        if d.get('type') != 'fixture':
+            continue
+        ftype = d.get('fixture_type', '')
+        spec = specs.get(ftype)
+        label = spec[0] if spec else ftype
+        cat = spec[1] if spec else ''
+        kind = _fixture_kind(ftype, label, cat)
+        w = float(d.get('w', 24))
+        h = float(d.get('h', 24))
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
+        rot = float(d.get('rotation', 0))
+        px, py = float(d.get('x', 0)), float(d.get('y', 0))
+
+        def corner(lx, ly):
+            return _xform(lx, ly, w, h, rot, px, py)
+
+        pts = [corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)]
+        blob = f'{ftype} {label}'.lower()
+        if kind == 'tree':
+            cx = sum(p[0] for p in pts) / 4
+            cy = sum(p[1] for p in pts) / 4
+            reach = max(w, h)
+            trunk_h = reach * (1.15 if 'palm' in blob else 0.85)
+            _cone(faces, cx, cy, max(3.0, reach * 0.045), zbase, zbase + trunk_h,
+                  'trunk', story, sides=6)
+            if 'palm' in blob:
+                _cone(faces, cx, cy, reach * 0.28, zbase + trunk_h * 0.72,
+                      zbase + trunk_h + reach * 0.15, 'tree', story)
+            elif 'ev' in ftype or 'evergreen' in blob:
+                _cone(faces, cx, cy, reach * 0.42, zbase + trunk_h * 0.25,
+                      zbase + trunk_h + reach * 0.35, 'tree', story)
+            continue
+        draw = spec[4] if spec and len(spec) > 4 else None
+        build_placed(faces, ftype, label, cat, w, h, rot, px, py, story,
+                     _item_height(d, wall_h), draw)
+
+
+def _shapes(faces, items, wall_h):
+    for d in items:
+        if d.get('type') != 'shape':
+            continue
+        w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        if w < 2 or h < 2:
+            continue
+        story = _item_story(d)
+        z = _item_z0(d, wall_h)
+        x, y = float(d['x']), float(d['y'])
+        rgb = d.get('fill')
+        if d.get('shape_type') == 'ellipse':
+            cx, cy = x + w / 2, y + h / 2
+            rx, ry = w / 2, h / 2
+            pts = []
+            for i in range(10):
+                a = 2 * math.pi * i / 10
+                pts.append((cx + rx * math.cos(a), cy + ry * math.sin(a)))
+        else:
+            pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        _prism(faces, pts, z, z + 12, 'shape', story, rgb=rgb)
+
+
+def _grade_z(kind):
+    return {'crawl': -30.0, 'poured': -32.0, 'piers': -36.0, 'grade': -0.6}.get(kind, -6.15)
+
+
+def _deck_gap(kind):
+    """Inches past the plan line. Slab and crawl already project about 8 in."""
+    if kind in ('slab', 'crawl', 'poured'):
+        return 9.0
+    if kind == 'piers':
+        return 6.0
+    return 4.0
+
+
+def _deck_plan(bb, side, depth_in, foundation):
+    side = str(side or 'none').lower()
+    if side not in ('front', 'rear', 'left', 'right') or not bb:
+        return None
+    depth = max(72.0, min(240.0, float(depth_in or DEFAULT_DECK_DEPTH_IN)))
+    minx, miny, maxx, maxy = bb
+    gap = _deck_gap(foundation)
+    if side == 'front':
+        x0, x1 = minx, maxx
+        y1 = miny - gap
+        y0 = y1 - depth
+    elif side == 'rear':
+        x0, x1 = minx, maxx
+        y0 = maxy + gap
+        y1 = y0 + depth
+    elif side == 'left':
+        y0, y1 = miny, maxy
+        x1 = minx - gap
+        x0 = x1 - depth
+    else:
+        y0, y1 = miny, maxy
+        x0 = maxx + gap
+        x1 = x0 + depth
+    side_x = side in ('left', 'right')
+    if side_x:
+        along0, along1 = y0, y1
+        house = x1 if side == 'left' else x0
+        outer = x0 if side == 'left' else x1
+    else:
+        along0, along1 = x0, x1
+        house = y1 if side == 'front' else y0
+        outer = y0 if side == 'front' else y1
+    outward = -1.0 if side in ('front', 'left') else 1.0
+    grade = _grade_z(foundation)
+    rise = 0.0 - grade
+    along = along1 - along0
+    stairs = rise >= 7.5 and along >= 84.0
+    n_steps = max(2, min(8, int(round(rise / 7.0)))) if stairs else 0
+    gap0 = gap1 = None
+    if stairs:
+        opening = min(46.0, along - 36.0)
+        if opening < 30.0:
+            stairs = False
+            n_steps = 0
+        else:
+            mid = (along0 + along1) / 2.0
+            gap0 = mid - opening / 2.0
+            gap1 = mid + opening / 2.0
+    return {
+        'side': side, 'side_x': side_x,
+        'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1,
+        'along0': along0, 'along1': along1,
+        'house': house, 'outer': outer, 'outward': outward,
+        'grade': grade, 'rise': rise, 'stairs': stairs,
+        'n_steps': n_steps, 'tread': 10.5, 'gap0': gap0, 'gap1': gap1,
+    }
+
+
+def _deck_bounds(bb, side, depth_in, foundation):
+    plan = _deck_plan(bb, side, depth_in, foundation)
+    if not plan:
+        return None
+    x0, y0, x1, y1 = plan['x0'], plan['y0'], plan['x1'], plan['y1']
+    run = plan['n_steps'] * plan['tread'] + 18.0 if plan['stairs'] else 8.0
+    if plan['side'] == 'front':
+        y0 -= run
+    elif plan['side'] == 'rear':
+        y1 += run
+    elif plan['side'] == 'left':
+        x0 -= run
+    else:
+        x1 += run
+    return (x0 - 6.0, y0 - 6.0, x1 + 6.0, y1 + 6.0)
+
+
+def _deck_point(side_x, span, along, z):
+    if side_x:
+        return (span, along, z)
+    return (along, span, z)
+
+
+def _sloped_board(faces, p0, p1, width, depth, z_floor, mat, lift=1):
+    x0, y0, z0 = p0
+    x1, y1, z1 = p1
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy) or 1.0
+    px = -dy / length * (width / 2.0)
+    py = dx / length * (width / 2.0)
+    top = [
+        (x0 + px, y0 + py, z0), (x0 - px, y0 - py, z0),
+        (x1 - px, y1 - py, z1), (x1 + px, y1 + py, z1),
+    ]
+    bot = [(p[0], p[1], max(z_floor, p[2] - depth)) for p in top]
+    _add(faces, top, mat, lift)
+    _add(faces, list(reversed(bot)), mat, lift)
+    for i in range(4):
+        j = (i + 1) % 4
+        _add(faces, [bot[i], bot[j], top[j], top[i]], mat, lift)
+
+
+def _add_deck_stairs(faces, plan, board_top, board_bot, frame_bot):
+    n = plan['n_steps']
+    if n < 1:
+        return
+    grade = plan['grade']
+    outward = plan['outward']
+    outer = plan['outer']
+    tread = plan['tread']
+    side_x = plan['side_x']
+    a, b = plan['gap0'] + 2.0, plan['gap1'] - 2.0
+    if b - a < 18.0:
+        return
+    last_top = grade + 1.0
+    drop = board_top - last_top
+    if drop < 1.0:
+        return
+    riser = drop / n
+    for i in range(n):
+        z1 = board_top - (i + 1) * riser
+        z0 = grade if i == n - 1 else board_top - (i + 2) * riser
+        near = outer + outward * (i * tread)
+        far = outer + outward * ((i + 1) * tread)
+        if side_x:
+            pts = [(near, a), (far, a), (far, b), (near, b)]
+        else:
+            pts = [(a, near), (b, near), (b, far), (a, far)]
+        _prism(faces, pts, min(z0, z1), max(z0, z1), 'deck', 1)
+    run = n * tread
+    z_hi = min(board_top - 2.0, (frame_bot if frame_bot is not None else board_bot) + 7.0)
+    z_hi = max(z_hi, grade + 4.0)
+    for along in (a, b):
+        p0 = _deck_point(side_x, outer, along, z_hi)
+        p1 = _deck_point(side_x, outer + outward * run, along, grade + 6.0)
+        _sloped_board(faces, p0, p1, 1.5, 8.0, grade + 0.15, 'deck_frame')
+    # Rails leave the opening newels and land on a post at the bottom.
+    rail_line = outer - outward * 1.75
+    end_span = outer + outward * (run - 1.0)
+    for along in (plan['gap0'], plan['gap1']):
+        h0 = _deck_point(side_x, rail_line, along, 36.2)
+        h1 = _deck_point(side_x, end_span, along, grade + 34.0)
+        _sloped_board(faces, h0, h1, 2.2, 2.8, grade + 1.0, 'rail')
+        foot = _deck_point(side_x, end_span, along, 0.0)
+        _axis_box(faces, foot[0], foot[1], 8.0, 8.0, grade, grade + 3.0, 'foundation', 1)
+        _axis_box(faces, foot[0], foot[1], 3.5, 3.5, grade + 2.6, grade + 38.0, 'rail', 1)
+
+
+def _add_deck(faces, bb, side, depth_in, foundation):
+    """Wood deck on one side of the house: boards, frame, posts, rail, stairs."""
+    plan = _deck_plan(bb, side, depth_in, foundation)
+    if not plan:
+        return
+    side_x = plan['side_x']
+    along0, along1 = plan['along0'], plan['along1']
+    house, outer = plan['house'], plan['outer']
+    outward = plan['outward']
+    grade = plan['grade']
+    board_top = 0.0
+    board_bot = max(grade + 0.35, board_top - 1.0)
+    if board_top - board_bot < 0.25:
+        return
+
+    def box(span0, span1, a, b, z0, z1, mat):
+        if z1 - z0 < 0.2 or abs(span1 - span0) < 0.2 or abs(b - a) < 0.2:
+            return
+        if side_x:
+            pts = [(span0, a), (span1, a), (span1, b), (span0, b)]
+        else:
+            pts = [(a, span0), (b, span0), (b, span1), (a, span1)]
+        _prism(faces, pts, z0, z1, mat, 1)
+
+    def post_at(span, along, size, z0, z1, mat):
+        if z1 - z0 < 0.2:
+            return
+        if side_x:
+            _axis_box(faces, span, along, size, size, z0, z1, mat, 1)
+        else:
+            _axis_box(faces, along, span, size, size, z0, z1, mat, 1)
+
+    span_len = abs(outer - house)
+    board_w, pitch = 5.5, 5.85
+    n_boards = max(1, int(span_len / pitch))
+    gap_each = 0.0
+    if n_boards > 1:
+        gap_each = (span_len - n_boards * board_w) / (n_boards - 1)
+        if gap_each < 0.12:
+            n_boards -= 1
+            gap_each = (span_len - n_boards * board_w) / max(1, n_boards - 1)
+    for i in range(n_boards):
+        near = 0.0 if n_boards == 1 else i * (board_w + gap_each)
+        far = span_len if n_boards == 1 else near + board_w
+        c0 = house + outward * near
+        c1 = house + outward * far
+        box(c0, c1, along0, along1, board_bot, board_top, 'deck')
+
+    frame_top = board_bot - 0.05
+    frame_bot = frame_top - 9.25
+    if frame_bot < grade + 0.35:
+        frame_bot = grade + 0.35
+    has_frame = frame_top - frame_bot >= 1.6
+    if has_frame:
+        box(house, house + outward * 1.5, along0, along1,
+            frame_bot, frame_top, 'deck_frame')
+        box(outer - outward * 1.5, outer, along0, along1,
+            frame_bot, frame_top, 'deck_frame')
+        inner_h = house + outward * 1.5
+        inner_o = outer - outward * 1.5
+        box(inner_h, inner_o, along0, along0 + 1.5, frame_bot, frame_top, 'deck_frame')
+        box(inner_h, inner_o, along1 - 1.5, along1, frame_bot, frame_top, 'deck_frame')
+        inner0, inner1 = along0 + 1.5, along1 - 1.5
+        span = inner1 - inner0
+        n_j = max(1, int(span / 16.0 + 0.5))
+        if n_j > 1:
+            for i in range(1, n_j):
+                pos = inner0 + span * i / n_j
+                box(inner_h, inner_o, pos - 0.75, pos + 0.75,
+                    frame_bot, frame_top, 'deck_frame')
+        post_top = frame_bot - 0.02
+        if post_top - grade >= 12.0:
+            pier_top = grade + 6.0
+            size = 5.5
+
+            def struct_post(span, along):
+                post_at(span, along, 10.0, grade, pier_top, 'foundation')
+                post_at(span, along, size, pier_top - 0.2, post_top, 'porch')
+
+            def bays(a, b, step=96.0):
+                dist = abs(b - a)
+                if dist < 4.0:
+                    return [a]
+                n = max(1, int(dist / step + 0.5))
+                return [a + (b - a) * i / n for i in range(n + 1)]
+
+            outer_span = outer - outward * (size / 2.0)
+            g0, g1 = plan['gap0'], plan['gap1']
+
+            def blocked(along):
+                return bool(plan['stairs'] and g0 - 4.0 <= along <= g1 + 4.0)
+
+            for along in bays(along0 + size / 2.0, along1 - size / 2.0):
+                if not blocked(along):
+                    struct_post(outer_span, along)
+            if abs(outer - house) > 96.0:
+                mid = (house + outer) / 2.0
+                struct_post(mid, along0 + size / 2.0)
+                struct_post(mid, along1 - size / 2.0)
+
+    rail_w = 3.5
+    outer_line = outer - outward * (rail_w / 2.0)
+    side0 = along0 + rail_w / 2.0
+    side1 = along1 - rail_w / 2.0
+    span_house = house + outward * (rail_w / 2.0)
+    newels = [
+        (span_house, side0), (span_house, side1),
+        (outer_line, side0), (outer_line, side1),
+    ]
+    if plan['stairs']:
+        newels.append((outer_line, plan['gap0']))
+        newels.append((outer_line, plan['gap1']))
+    for span, along in newels:
+        post_at(span, along, 3.5, board_top, 40.0, 'rail')
+
+    def trim(a, b, pad=1.7):
+        if abs(b - a) < pad * 2 + 6:
+            return None
+        sign = 1.0 if b > a else -1.0
+        return a + sign * pad, b - sign * pad
+
+    def pickets(place, a, b):
+        length = abs(b - a)
+        step = 5.0
+        if length > step * 140:
+            step = length / 140.0
+        n = max(1, int(length / step + 0.5))
+        if n < 2:
+            return
+        for i in range(1, n):
+            place(a + (b - a) * i / n)
+
+    def rail_run(kind, fixed, a, b):
+        ends = trim(a, b)
+        if not ends:
+            return
+        a, b = ends
+        if kind == 'along':
+            box(fixed - rail_w / 2.0, fixed + rail_w / 2.0, a, b, 34.0, 36.2, 'rail')
+            box(fixed - 1.25, fixed + 1.25, a, b, 4.0, 5.5, 'rail')
+            pickets(lambda t: post_at(fixed, t, 1.5, 6.0, 34.0, 'rail'), a, b)
+        else:
+            box(a, b, fixed - rail_w / 2.0, fixed + rail_w / 2.0, 34.0, 36.2, 'rail')
+            box(a, b, fixed - 1.25, fixed + 1.25, 4.0, 5.5, 'rail')
+            pickets(lambda t: post_at(t, fixed, 1.5, 6.0, 34.0, 'rail'), a, b)
+
+    rail_run('span', side0, span_house, outer_line)
+    rail_run('span', side1, span_house, outer_line)
+    if plan['stairs']:
+        rail_run('along', outer_line, side0, plan['gap0'])
+        rail_run('along', outer_line, plan['gap1'], side1)
+        _add_deck_stairs(
+            faces, plan, board_top, board_bot,
+            frame_bot if has_frame else None)
+    else:
+        rail_run('along', outer_line, side0, side1)
+
+
+def _add_drawn_deck(faces, bb, foundation):
+    """A deck that is already on the plan, sitting on its own footprint."""
+    if not bb:
+        return
+    x0, y0, x1, y1 = [float(v) for v in bb]
+    if x1 - x0 < 36.0 or y1 - y0 < 36.0:
+        return
+    grade = _grade_z(foundation)
+    top = 0.0
+    bot = max(grade + 0.35, top - 1.0)
+    _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], bot, top, 'deck', 1)
+    frame_top = bot - 0.05
+    frame_bot = frame_top - 9.25
+    if frame_bot < grade + 0.35:
+        frame_bot = grade + 0.35
+    t = 1.5
+    if frame_top - frame_bot >= 1.6:
+        _prism(faces, [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+               frame_bot, frame_top, 'deck_frame', 1)
+        _prism(faces, [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+               frame_bot, frame_top, 'deck_frame', 1)
+        _prism(faces, [(x0, y0), (x0 + t, y0), (x0 + t, y1), (x0, y1)],
+               frame_bot, frame_top, 'deck_frame', 1)
+        _prism(faces, [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)],
+               frame_bot, frame_top, 'deck_frame', 1)
+        short_y = (y1 - y0) <= (x1 - x0)
+        if short_y:
+            span = x1 - x0
+            n = max(1, int(span / 16.0))
+            for i in range(1, n):
+                x = x0 + span * i / n
+                _prism(faces, [(x - 0.75, y0 + t), (x + 0.75, y0 + t),
+                               (x + 0.75, y1 - t), (x - 0.75, y1 - t)],
+                       frame_bot, frame_top, 'deck_frame', 1)
+        else:
+            span = y1 - y0
+            n = max(1, int(span / 16.0))
+            for i in range(1, n):
+                y = y0 + span * i / n
+                _prism(faces, [(x0 + t, y - 0.75), (x1 - t, y - 0.75),
+                               (x1 - t, y + 0.75), (x0 + t, y + 0.75)],
+                       frame_bot, frame_top, 'deck_frame', 1)
+        if frame_bot - grade >= 12.0:
+            def bays(a, b, step=96.0):
+                dist = abs(b - a)
+                n = max(1, int(dist / step + 0.5))
+                return [a + (b - a) * i / n for i in range(n + 1)]
+            for x in bays(x0, x1):
+                for y in bays(y0, y1):
+                    _axis_box(faces, x, y, 10.0, 10.0, grade, grade + 6.0, 'foundation', 1)
+                    _axis_box(faces, x, y, 5.5, 5.5, grade + 5.8, frame_bot, 'porch', 1)
+    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        _axis_box(faces, x, y, 3.5, 3.5, top, top + 40.0, 'rail', 1)
+    rail_z0, rail_z1 = top + 34.0, top + 36.2
+    _prism(faces, [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+           rail_z0, rail_z1, 'rail', 1)
+    _prism(faces, [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+           rail_z0, rail_z1, 'rail', 1)
+    _prism(faces, [(x0, y0), (x0 + t, y0), (x0 + t, y1), (x0, y1)],
+           rail_z0, rail_z1, 'rail', 1)
+    _prism(faces, [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)],
+           rail_z0, rail_z1, 'rail', 1)
+
+
+def _ground(faces, bb, kind):
+    if not bb:
+        return
+    minx, miny, maxx, maxy = bb
+    pad = max(maxx - minx, maxy - miny) * 0.55 + 72
+    z = _grade_z(kind)
+    _add(faces, [(minx - pad, miny - pad, z), (maxx + pad, miny - pad, z),
+                 (maxx + pad, maxy + pad, z), (minx - pad, maxy + pad, z)],
+         'ground', 0)
+
+
+def _floor_frame(faces, bb, z0, z1, story):
+    """Short-side joists and a rim. About 16 in on center, capped near 40 bays."""
+    minx, miny, maxx, maxy = bb
+    w, h = maxx - minx, maxy - miny
+    if w < 12 or h < 12 or z1 - z0 < 1:
+        return
+    t = 1.5
+    _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + t), (minx, miny + t)],
+           z0, z1, 'joist', story)
+    _prism(faces, [(minx, maxy - t), (maxx, maxy - t), (maxx, maxy), (minx, maxy)],
+           z0, z1, 'joist', story)
+    _prism(faces, [(minx, miny), (minx + t, miny), (minx + t, maxy), (minx, maxy)],
+           z0, z1, 'joist', story)
+    _prism(faces, [(maxx - t, miny), (maxx, miny), (maxx, maxy), (maxx - t, maxy)],
+           z0, z1, 'joist', story)
+    spacing = 16.0
+    if w <= h:
+        bay = h
+        n = max(0, math.ceil(bay / spacing) - 1)
+        if n > 40:
+            spacing = bay / 41.0
+        yy = miny + spacing
+        guard = 0
+        while yy < maxy - 1 and guard < 40:
+            _prism(faces, [(minx, yy - 0.75), (maxx, yy - 0.75),
+                           (maxx, yy + 0.75), (minx, yy + 0.75)],
+                   z0, z1, 'joist', story)
+            yy += spacing
+            guard += 1
+    else:
+        bay = w
+        n = max(0, math.ceil(bay / spacing) - 1)
+        if n > 40:
+            spacing = bay / 41.0
+        xx = minx + spacing
+        guard = 0
+        while xx < maxx - 1 and guard < 40:
+            _prism(faces, [(xx - 0.75, miny), (xx + 0.75, miny),
+                           (xx + 0.75, maxy), (xx - 0.75, maxy)],
+                   z0, z1, 'joist', story)
+            xx += spacing
+            guard += 1
+
+
+def _fink_webs(faces, a0, a1, station, z_chord, rise, along_y):
+    """Fink (W) webs in one truss. A span over 32 ft gets a double W.
+
+    Each web is a 2x4. The four diagonals run from the heel up to the
+    middle of that top chord, then down to the center of the bottom chord,
+    and the same on the other side. The roof quads stay whole.
+    """
+    span = abs(a1 - a0)
+    if span < 36.0 or rise < 4.0:
+        return
+    lo, hi = (a0, a1) if a0 <= a1 else (a1, a0)
+    mid = (lo + hi) / 2.0
+    z_peak = z_chord + rise
+    run = max(mid - lo, 1.0)
+
+    def z_at(x):
+        return z_peak - abs(x - mid) / run * rise
+
+    def board(xa, za, xb, zb):
+        if along_y:
+            p0, p1 = (xa, station, za), (xb, station, zb)
+        else:
+            p0, p1 = (station, xa, za), (station, xb, zb)
+        _sloped_board(faces, p0, p1, 1.5, 3.5, min(za, zb) - 4.0, 'roof_frame')
+
+    if span <= 32.0 * 12.0:
+        left = (lo + mid) / 2.0
+        right = (mid + hi) / 2.0
+        pairs = (
+            (lo, z_chord, left, z_at(left)),
+            (left, z_at(left), mid, z_chord),
+            (mid, z_chord, right, z_at(right)),
+            (right, z_at(right), hi, z_chord),
+        )
+    else:
+        def thirds(u, v):
+            return u + (v - u) / 3.0, u + 2.0 * (v - u) / 3.0
+
+        la, lb = thirds(lo, mid)
+        ra, rb = thirds(mid, hi)
+        b1 = lo + span * 0.25
+        b3 = lo + span * 0.75
+        pairs = (
+            (lo, z_chord, la, z_at(la)),
+            (la, z_at(la), b1, z_chord),
+            (b1, z_chord, lb, z_at(lb)),
+            (lb, z_at(lb), mid, z_chord),
+            (mid, z_chord, ra, z_at(ra)),
+            (ra, z_at(ra), b3, z_chord),
+            (b3, z_chord, rb, z_at(rb)),
+            (rb, z_at(rb), hi, z_chord),
+        )
+    for xa, za, xb, zb in pairs:
+        board(xa, za, xb, zb)
+
+
+def _build_roof_frame(faces, bb, plate_z, pitch):
+    """Gable truss sticks under the roof sheathing. The roof quads stay whole."""
+    minx, miny, maxx, maxy = bb
+    W, D = maxx - minx, maxy - miny
+    if W < 24 or D < 24:
+        return
+    pitch = max(1, int(pitch or 4))
+    along_y = True  # stick rafters span the width, matching the takeoff
+    if along_y:
+        run = D
+        rise = (W / 2.0) * (pitch / 12.0)
+        n = max(2, min(28, int(math.ceil(run / 24.0)) + 1))
+        step = run / (n - 1)
+        midx = (minx + maxx) / 2.0
+        for i in range(n):
+            y = miny + i * step
+            _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
+                           (maxx, y + 0.75), (minx, y + 0.75)],
+                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            _sloped_board(faces, (minx, y, plate_z + 3.5),
+                          (midx, y, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _sloped_board(faces, (maxx, y, plate_z + 3.5),
+                          (midx, y, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _fink_webs(faces, minx, maxx, y, plate_z + 3.5, rise, True)
+    else:
+        run = W
+        rise = (D / 2.0) * (pitch / 12.0)
+        n = max(2, min(28, int(math.ceil(run / 24.0)) + 1))
+        step = run / (n - 1)
+        midy = (miny + maxy) / 2.0
+        for i in range(n):
+            x = minx + i * step
+            _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
+                           (x + 0.75, maxy), (x - 0.75, maxy)],
+                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            _sloped_board(faces, (x, miny, plate_z + 3.5),
+                          (x, midy, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _sloped_board(faces, (x, maxy, plate_z + 3.5),
+                          (x, midy, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _fink_webs(faces, miny, maxy, x, plate_z + 3.5, rise, False)
+
+
+def _pole_shell(walls, bb):
+    """Exterior walls, or the footprint rectangle when the plan has none."""
+    ext = [w for w in (walls or []) if w.get('ext')]
+    if ext or not bb:
+        return ext
+    minx, miny, maxx, maxy = bb
+    rect = (
+        (minx, miny, maxx, miny),
+        (maxx, miny, maxx, maxy),
+        (maxx, maxy, minx, maxy),
+        (minx, maxy, minx, miny),
+    )
+    out = []
+    for x1, y1, x2, y2 in rect:
+        seg = _seg(x1, y1, x2, y2)
+        if not seg:
+            continue
+        out.append({
+            'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+            'seg': seg, 't': 6.0, 'ext': True, 'story': 1, 'ops': [],
+        })
+    return out
+
+
+def _build_trusses(faces, bb, plate_z, pitch, spacing_in):
+    """Post-frame trusses along the depth. The roof quads stay whole."""
+    minx, miny, maxx, maxy = bb
+    W, D = maxx - minx, maxy - miny
+    if W < 24 or D < 24:
+        return
+    pitch = max(1, int(pitch or 4))
+    spacing_in = max(24.0, float(spacing_in or 48.0))
+    along_y = True  # trusses span the width, same axis as the metal takeoff
+    if along_y:
+        run, span = D, W
+        rise = (span / 2.0) * (pitch / 12.0)
+        n = max(2, min(36, int(math.ceil(run / spacing_in)) + 1))
+        step = run / (n - 1)
+        midx = (minx + maxx) / 2.0
+        for i in range(n):
+            y = miny + i * step
+            _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
+                           (maxx, y + 0.75), (minx, y + 0.75)],
+                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            _sloped_board(faces, (minx, y, plate_z + 3.5),
+                          (midx, y, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _sloped_board(faces, (maxx, y, plate_z + 3.5),
+                          (midx, y, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _fink_webs(faces, minx, maxx, y, plate_z + 3.5, rise, True)
+    else:
+        run, span = W, D
+        rise = (span / 2.0) * (pitch / 12.0)
+        n = max(2, min(36, int(math.ceil(run / spacing_in)) + 1))
+        step = run / (n - 1)
+        midy = (miny + maxy) / 2.0
+        for i in range(n):
+            x = minx + i * step
+            _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
+                           (x + 0.75, maxy), (x - 0.75, maxy)],
+                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            _sloped_board(faces, (x, miny, plate_z + 3.5),
+                          (x, midy, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _sloped_board(faces, (x, maxy, plate_z + 3.5),
+                          (x, midy, plate_z + 3.5 + rise),
+                          1.5, 5.5, plate_z, 'roof_frame')
+            _fink_webs(faces, miny, maxy, x, plate_z + 3.5, rise, False)
+
+
+def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
+                      pitch, face, include_roof):
+    """Posts, girts, and trusses. A pole barn is not a stud wall."""
+    shell = _pole_shell(walls, bb)
+    face = max(3.5, float(face or 5.5))
+    col_in = max(48.0, float(col_in or 96.0))
+    girt_in = max(12.0, float(girt_in or 36.0))
+    for wall in shell:
+        length, ux, uy, nx, ny = wall['seg']
+        if length < 12:
+            continue
+        spacing = col_in
+        if length / spacing > 40:
+            spacing = length / 40.0
+        garages = []
+        for op in wall.get('ops') or []:
+            width = op['s1'] - op['s0']
+            if op.get('kind') == 'door' and width >= 72.0:
+                board_h = 11.25 if width > 120.0 else 9.25
+                head_top = min(wall_h, op['z1'] + board_h)
+                garages.append((op['s0'], op['s1'], head_top))
+        stations = [0.0]
+        s = spacing
+        while s < length - spacing * 0.45:
+            if not any(a + 3.0 < s < b - 3.0 for a, b, _z in garages):
+                stations.append(s)
+            s += spacing
+        if length - stations[-1] > 1.0:
+            stations.append(length)
+        for a, b, _z in garages:
+            for edge in (a, b):
+                if 0.0 <= edge <= length and not any(abs(edge - p) < 4.0 for p in stations):
+                    stations.append(edge)
+        stations.sort()
+
+        def post_at(s_pos):
+            _stick(faces, wall['x1'] + ux * s_pos, wall['y1'] + uy * s_pos,
+                   ux, uy, nx, ny, 0.0, wall_h, 'pole', 1, face, face)
+
+        for s_pos in stations:
+            post_at(s_pos)
+
+        def girt_run(s_a, s_b, zc, depth=0):
+            if depth > 8 or s_b - s_a < 4.0:
+                return
+            for a, b, head in garages:
+                if s_b <= a + 0.5 or s_a >= b - 0.5 or zc >= head - 1.0:
+                    continue
+                if s_a < a - 1.0:
+                    girt_run(s_a, min(s_b, a), zc, depth + 1)
+                if s_b > b + 1.0:
+                    girt_run(max(s_a, b), s_b, zc, depth + 1)
+                return
+            mid = (s_a + s_b) / 2.0
+            off = face / 2.0 + 0.75
+            _stick(faces,
+                   wall['x1'] + ux * mid + nx * off,
+                   wall['y1'] + uy * mid + ny * off,
+                   ux, uy, nx, ny, zc - 2.75, zc + 2.75,
+                   'girt', 1, s_b - s_a - 0.4, 1.5)
+
+        z = girt_in
+        rows = []
+        while z < wall_h - 6.0:
+            rows.append(z)
+            z += girt_in
+        rows.append(max(girt_in, wall_h - 2.75))
+        for i in range(len(stations) - 1):
+            for zc in rows:
+                girt_run(stations[i] + face / 2.0, stations[i + 1] - face / 2.0, zc)
+
+        for a, b, head_top in garages:
+            board_h = 11.25 if (b - a) > 120.0 else 9.25
+            top = head_top
+            bot = top - board_h
+            span = (b - a) + face
+            mid = (a + b) / 2.0
+            for sign in (1.0, -1.0):
+                off = sign * (face / 2.0 + 0.75)
+                _stick(faces,
+                       wall['x1'] + ux * mid + nx * off,
+                       wall['y1'] + uy * mid + ny * off,
+                       ux, uy, nx, ny, bot, top, 'header', 1, span, 1.5)
+    if include_roof and bb:
+        _build_trusses(faces, bb, wall_h, pitch, truss_in)
+
+
+def _footprint(d):
+    """Plan box of one serialised item, or None."""
+    t = d.get('type')
+    if t in ('room', 'roof'):
+        x, y = float(d.get('x', 0)), float(d.get('y', 0))
+        return (x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0)))
+    if t in ('wall', 'window'):
+        xs = (float(d.get('x1', 0)), float(d.get('x2', 0)))
+        ys = (float(d.get('y1', 0)), float(d.get('y2', 0)))
+        return (min(xs), min(ys), max(xs), max(ys))
+    if t == 'joist_fill':
+        x, y = float(d.get('x', 0)), float(d.get('y', 0))
+        return (x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0)))
+    if t == 'shape':
+        x, y = float(d.get('x', 0)), float(d.get('y', 0))
+        return (x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0)))
+    if t in ('door', 'cased_opening', 'post', 'fixture'):
+        x, y = float(d.get('x', 0)), float(d.get('y', 0))
+        return (x, y, x, y)
+    return None
+
+
+def _boxes_overlap(a, b):
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _inflate_box(bb, pad):
+    return (bb[0] - pad, bb[1] - pad, bb[2] + pad, bb[3] + pad)
+
+
+def _union_box(a, b):
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _box_center(bb):
+    return ((bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0)
+
+
+def _point_near_boxes(pt, boxes, pad):
+    x, y = pt
+    for b in boxes:
+        if b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad:
+            return True
+    return False
+
+
+def _cluster_items(items, gap=36.0):
+    """Group items whose footprints sit within ``gap`` inches of each other."""
+    seeds = []
+    loose = []
+    for d in items:
+        box = _footprint(d)
+        if box is None:
+            continue
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        if d.get('type') in ('room', 'wall', 'joist_fill', 'roof') and area >= 16.0:
+            seeds.append([d, box])
+        else:
+            loose.append(d)
+    if not seeds:
+        return [items] if items else []
+    parent = list(range(len(seeds)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(seeds)):
+        bi = _inflate_box(seeds[i][1], gap / 2.0)
+        for j in range(i + 1, len(seeds)):
+            if _boxes_overlap(bi, _inflate_box(seeds[j][1], gap / 2.0)):
+                parent[find(j)] = find(i)
+    groups = {}
+    for i, (d, _box) in enumerate(seeds):
+        groups.setdefault(find(i), []).append(d)
+    result = list(groups.values())
+    boxes = []
+    for group in result:
+        bb = _bbox_of(group)
+        boxes.append(bb)
+    for d in loose:
+        box = _footprint(d)
+        if box is None:
+            continue
+        cx, cy = _box_center(box)
+        best, best_d = None, 1e18
+        for group, bb in zip(result, boxes):
+            if not bb:
+                continue
+            dx = 0.0 if bb[0] <= cx <= bb[2] else min(abs(cx - bb[0]), abs(cx - bb[2]))
+            dy = 0.0 if bb[1] <= cy <= bb[3] else min(abs(cy - bb[1]), abs(cy - bb[3]))
+            dist = math.hypot(dx, dy)
+            if dist < best_d:
+                best, best_d = group, dist
+        if best is not None and best_d <= gap * 3.0:
+            best.append(d)
+    return result
+
+
+def _plan_groups(items, gap=36.0):
+    """Split the plan into buildings and drawn decks, each at its own box.
+
+    A room whose name contains "deck", and a joist bay that sits outside
+    every other room, is a deck. Everything else clusters into buildings.
+    Rooms that touch stay one building. A shell drawn a few feet away
+    stays its own building.
+    """
+    deck_boxes = []
+    room_boxes = []
+    for d in items:
+        if d.get('type') != 'room':
+            continue
+        box = _footprint(d)
+        if not box:
+            continue
+        if 'deck' in str(d.get('label', '')).lower():
+            deck_boxes.append(box)
+        else:
+            room_boxes.append(box)
+    deck_items, rest = [], []
+    for d in items:
+        box = _footprint(d)
+        if box is None:
+            rest.append(d)
+            continue
+        center = _box_center(box)
+        on_deck = bool(deck_boxes) and _point_near_boxes(center, deck_boxes, 8.0)
+        outside = (d.get('type') == 'joist_fill'
+                   and room_boxes
+                   and not _point_near_boxes(center, room_boxes, 4.0)
+                   and (box[2] - box[0]) >= 36.0
+                   and (box[3] - box[1]) >= 36.0)
+        if on_deck or outside or (
+                d.get('type') == 'joist_fill' and deck_boxes and not room_boxes):
+            deck_items.append(d)
+        else:
+            rest.append(d)
+    groups = []
+    for chunk, kind in ((rest, 'building'), (deck_items, 'deck')):
+        if not chunk:
+            continue
+        for cluster in _cluster_items(chunk, gap):
+            structural = [d for d in cluster
+                          if d.get('type') in ('room', 'wall', 'joist_fill')]
+            bb = _bbox_of(structural) or _bbox_of(cluster)
+            if bb:
+                groups.append({'kind': kind, 'items': cluster, 'bb': bb})
+    return groups
+
+
+def _side_and_depth(house, deck):
+    """Which side of ``house`` a drawn deck sits on, and its depth in inches."""
+    if not house or not deck:
+        return None, None
+    hx0, hy0, hx1, hy1 = house
+    dx0, dy0, dx1, dy1 = deck
+    hcx, hcy = _box_center(house)
+    cx, cy = _box_center(deck)
+    ox = min(hx1, dx1) - max(hx0, dx0)
+    oy = min(hy1, dy1) - max(hy0, dy0)
+    if ox >= oy:
+        side = 'front' if cy < hcy else 'rear'
+        depth = dy1 - dy0
+    else:
+        side = 'left' if cx < hcx else 'right'
+        depth = dx1 - dx0
+    if depth < 36.0:
+        return None, None
+    choices = [ft * 12 for ft in DECK_DEPTHS_FT]
+    snapped = min(choices, key=lambda c: abs(c - depth))
+    return side, snapped
+
+
+def deck_from_plan(item_dicts):
+    """Return ``(side, depth_in)`` when a drawn deck sits against a building.
+
+    ``side`` is none when the sheet has no separate deck. Depth is one of
+    the viewer depths (8, 10, 12, 14, 16 ft).
+    """
+    items, _n = _prepare([dict(d) for d in item_dicts], 1)
+    groups = _plan_groups(items)
+    buildings = [g for g in groups if g['kind'] == 'building']
+    decks = [g for g in groups if g['kind'] == 'deck']
+    if not buildings or not decks:
+        return None, None
+    primary = max(buildings, key=lambda g: (g['bb'][2] - g['bb'][0]) * (g['bb'][3] - g['bb'][1]))
+    deck = min(decks, key=lambda g: math.hypot(
+        _box_center(g['bb'])[0] - _box_center(primary['bb'])[0],
+        _box_center(g['bb'])[1] - _box_center(primary['bb'])[1]))
+    return _side_and_depth(primary['bb'], deck['bb'])
+
+
+def _xy_in_poly(x, y, poly):
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y):
+            cross = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < cross:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _near_poly(x, y, poly, pad):
+    if _xy_in_poly(x, y, poly):
+        return True
+    pad2 = pad * pad
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        dx, dy = x1 - x0, y1 - y0
+        length2 = dx * dx + dy * dy
+        if length2 < 1e-6:
+            t = 0.0
+        else:
+            t = ((x - x0) * dx + (y - y0) * dy) / length2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        qx, qy = x0 + t * dx, y0 + t * dy
+        if (x - qx) * (x - qx) + (y - qy) * (y - qy) <= pad2:
+            return True
+    return False
+
+
+def _tuck_shell_under_roof(faces):
+    """Drop siding that stands up through a slope.
+
+    The plate meets the roof on the wall centerline. The outside face is
+    a few inches past that, so its top and the white cap sit above the
+    shingles. Those vertices, and the cap's edge on the plane, drop just
+    under the slope. The gable triangle is left alone.
+    """
+    roofs = []
+    for face in faces:
+        if face.get('m') != 'roof':
+            continue
+        verts = face.get('v') or []
+        if len(verts) < 3:
+            continue
+        origin = np.asarray(verts[0], float)
+        normal = None
+        for i in range(1, len(verts) - 1):
+            edge_b = np.asarray(verts[i], float) - origin
+            edge_c = np.asarray(verts[i + 1], float) - origin
+            cross = np.cross(edge_b, edge_c)
+            length = float(np.linalg.norm(cross))
+            if length > 1e-4:
+                normal = cross / length
+                break
+        if normal is None:
+            continue
+        if float(normal[2]) < 0.0:
+            normal = -normal
+        if float(normal[2]) < 0.15:
+            continue
+        roofs.append((origin, normal, [(float(p[0]), float(p[1])) for p in verts]))
+    if not roofs:
+        return
+    for face in faces:
+        if face.get('m') not in ('wall_ext', 'trim'):
+            continue
+        moved = False
+        new_verts = []
+        top = max(float(p[2]) for p in face['v'])
+        for point in face['v']:
+            x, y, z = float(point[0]), float(point[1]), float(point[2])
+            # Only the top of the wall. A lower roof must not shorten the
+            # bottom of the story above it.
+            if z < top - 1.0:
+                new_verts.append((x, y, z))
+                continue
+            best_z = None
+            best_poke = 8.0
+            for origin, normal, poly in roofs:
+                if not _near_poly(x, y, poly, 8.0):
+                    continue
+                rise = (float(normal[0]) * (x - float(origin[0]))
+                        + float(normal[1]) * (y - float(origin[1])))
+                z_plane = float(origin[2]) - rise / float(normal[2])
+                poke = z - z_plane
+                # On the plane counts. The cap's inner edge sits there and
+                # otherwise reads as a light line along the shingles.
+                if -0.25 < poke < best_poke:
+                    best_poke = poke
+                    best_z = z_plane
+            if best_z is not None:
+                z = best_z - 0.85
+                moved = True
+            new_verts.append((x, y, z))
+        if moved:
+            face['v'] = new_verts
+
+
+def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
+               eave_in, kind, n_stories, roofing, shutters, structure, pole):
+    """One building: its own walls, frame, and roof, at its drawn box."""
+    faces: list[dict] = []
+    cx = (bb[0] + bb[2]) / 2
+    cy = (bb[1] + bb[3]) / 2
+    rooms = [d for d in items if d.get('type') == 'room']
+    # A drawn basement already forms the below-grade box; a grade-level
+    # slab or crawl wall would sit inside it.
+    if not _has_basement(items):
+        _foundation(faces, bb, kind)
+    _floors(faces, rooms, wall_h)
+    if not rooms and bb:
+        _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
+                     (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
+    framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
+    if structure == 'pole':
+        spec = pole or {}
+        _build_pole_frame(
+            faces, framed, bb, wall_h,
+            float(spec.get('col_in', 96.0)),
+            float(spec.get('girt_in', 36.0)),
+            float(spec.get('truss_in', 48.0)),
+            roof_pitch, float(spec.get('face', 5.5)), include_roof)
+        interior = [w for w in framed if not w.get('ext')]
+        if interior:
+            _build_studs(faces, interior, wall_h, bb, 1)
+    else:
+        _build_studs(faces, framed, wall_h, bb, n_stories)
+        _posts_and_joists(faces, items, [r for r in rooms if r.get('_story', 1) == 1],
+                          wall_h, bb)
+        has_fill = any(d.get('type') == 'joist_fill' for d in items)
+        if not has_fill and kind in ('crawl', 'poured', 'piers'):
+            _floor_frame(faces, bb, -9.25, 0.0, 1)
+        if n_stories >= 2:
+            upper = [r for r in rooms if _item_story(r) >= 2
+                     and _num_or_none(r.get('elev_in')) is not None]
+            if upper:
+                for r in upper:
+                    z1 = _item_z0(r, wall_h)
+                    bb_r = (float(r['x']), float(r['y']),
+                            float(r['x']) + float(r['w']),
+                            float(r['y']) + float(r['h']))
+                    _floor_frame(faces, bb_r, z1 - 9.25, z1, int(r.get('_story', 2)))
+            else:
+                for story in range(2, n_stories + 1):
+                    z1 = (story - 1) * wall_h
+                    _floor_frame(faces, bb, z1 - 9.25, z1, story)
+    _fixtures(faces, items, wall_h)
+    _shapes(faces, items, wall_h)
+    if include_roof:
+        detail = 'metal' if roofing == 'metal' else 'shingles'
+        plate_z = wall_h * n_stories
+        explicit = [d for d in items if _roof_is_explicit(d)]
+        if explicit:
+            raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in)
+        else:
+            raw = None
+            if roof_style == 'hip':
+                rects = _hip_drawn_rects(items, roof_pitch) or _hip_room_rects(items, roof_pitch)
+                if rects:
+                    raw = _hip_roof_faces(rects, plate_z, eave_in, n_stories + 1)
+                    if not any(f.get('m') == 'roof' for f in raw):
+                        raw = None
+            if raw is None:
+                raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
+                                  eave_in, n_stories + 1)
+        for f in raw:
+            f['detail'] = detail
+            faces.append(f)
+        # Gable sticks run straight across. They would cut through a hip valley
+        # and through a second roof that carries its own plate.
+        if structure != 'pole' and roof_style != 'hip' and not explicit:
+            _build_roof_frame(faces, bb, plate_z, roof_pitch)
+    _tuck_shell_under_roof(faces)
+    return faces
+
+
+def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
+                roof_pitch: int = 6, include_roof: bool = True,
+                roof_style: str = 'gable', ground: bool = True,
+                eave_in: float = 16.0, foundation: str = 'slab',
+                stories: int = 1, roofing: str = 'shingles',
+                shutters: str = 'louver', deck: str = 'none',
+                deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
+                structure: str = 'stick', pole: dict | None = None) -> list[dict]:
+    """Build shaded faces from serialised scene items.
+
+    Each separate footprint keeps its own walls and roof, so a house, a
+    garage, and a deck sit where they were drawn. A room named deck, or a
+    joist bay outside the rooms, is drawn as a deck instead of a second roof.
+    ``stories`` 2 stacks a drawn second floor (items tagged ``_upper_ref``)
+    or, when the plan is only one level, repeats the shell one storey up.
+    ``shutters`` is none, louver, panel, or board. Leaves sit beside each
+    window when that side of the wall has room.
+    ``deck`` is none, front, rear, left, or right. ``deck_depth_in`` is how
+    far that side projects from the wall. A side that already has a drawn
+    deck is left as drawn.
+    ``structure`` ``pole`` draws posts, girts, and trusses instead of studs.
+    """
+    items, _n_stories = _prepare([dict(d) for d in item_dicts], int(stories))
+    wall_h = max(72.0, float(wall_height_in))
+    groups = _plan_groups(items)
+    if not groups:
+        bb = _bbox_of(items)
+        if not bb:
+            return []
+        groups = [{'kind': 'building', 'items': items, 'bb': bb}]
+    kind = foundation if foundation in ('slab', 'crawl', 'poured', 'piers', 'grade', 'basement') else 'slab'
+    buildings = [g for g in groups if g['kind'] == 'building']
+    primary = None
+    if buildings:
+        primary = max(
+            buildings,
+            key=lambda g: (g['bb'][2] - g['bb'][0]) * (g['bb'][3] - g['bb'][1]))
+    drawn_sides = set()
+    if primary:
+        for g in groups:
+            if g['kind'] != 'deck':
+                continue
+            side, _depth = _side_and_depth(primary['bb'], g['bb'])
+            if side:
+                drawn_sides.add(side)
+    synthetic = None
+    if primary and deck not in drawn_sides:
+        synthetic = _deck_bounds(primary['bb'], deck, deck_depth_in, kind)
+    ground_bb = None
+    for g in groups:
+        ground_bb = g['bb'] if ground_bb is None else _union_box(ground_bb, g['bb'])
+    if synthetic and ground_bb:
+        ground_bb = _union_box(ground_bb, synthetic)
+    faces: list[dict] = []
+    if ground and ground_bb:
+        _ground(faces, ground_bb, kind)
+    for g in groups:
+        if g['kind'] == 'deck':
+            _add_drawn_deck(faces, g['bb'], kind)
+            continue
+        levels = max((_item_story(d) for d in g['items']), default=1)
+        levels = max(1, levels)
+        faces.extend(_build_one(
+            g['items'], g['bb'], wall_h, roof_pitch, include_roof, roof_style,
+            eave_in, kind, levels, roofing, shutters, structure, pole))
+    if primary and synthetic:
+        _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)
+    return _finish_trees(faces, items, wall_h)
+
+
+def _finish_trees(faces, items, wall_h):
+    """Deciduous canopies. The fixture pass draws trunks and cones only."""
+    specs = _specs()
+    for d in items:
+        if d.get('type') != 'fixture':
+            continue
+        ftype = d.get('fixture_type', '')
+        spec = specs.get(ftype)
+        label = spec[0] if spec else ftype
+        cat = spec[1] if spec else ''
+        if _fixture_kind(ftype, label, cat) != 'tree':
+            continue
+        blob = f'{ftype} {label}'.lower()
+        if 'palm' in blob or 'ev' in ftype or 'evergreen' in blob:
+            continue
+        w, h = float(d.get('w', 24)), float(d.get('h', 24))
+        story = _item_story(d)
+        zbase = _item_z0(d, wall_h)
+        rot = float(d.get('rotation', 0))
+        px, py = float(d.get('x', 0)), float(d.get('y', 0))
+        cx, cy = _xform(w / 2, h / 2, w, h, rot, px, py)
+        reach = max(w, h)
+        trunk_h = reach * 0.85
+        ring = []
+        for i in range(7):
+            a = 2 * math.pi * i / 7
+            ring.append((cx + reach * 0.38 * math.cos(a),
+                         cy + reach * 0.38 * math.sin(a)))
+        _prism(faces, ring, zbase + trunk_h * 0.55,
+               zbase + trunk_h * 0.95, 'tree', story)
+        cap = [(cx + reach * 0.22 * math.cos(2 * math.pi * i / 6),
+                cy + reach * 0.22 * math.sin(2 * math.pi * i / 6))
+               for i in range(6)]
+        _prism(faces, cap, zbase + trunk_h * 0.88,
+               zbase + trunk_h * 1.15, 'tree', story)
+    return faces
+
+
+# ── camera and paint ──────────────────────────────────────────────────────────
+
+def _camera_matrix(az, el):
+    ca, sa = math.cos(az), math.sin(az)
+    ce, se = math.cos(el), math.sin(el)
+    rz = np.array([[ca, -sa, 0], [sa, ca, 0], [0, 0, 1.0]])
+    rx = np.array([[1, 0, 0], [0, ce, -se], [0, se, ce]])
+    return rx @ rz
+
+
+def _normal(v):
+    nverts = len(v)
+    for i in range(nverts):
+        a = np.array(v[i])
+        b = np.array(v[(i + 1) % nverts])
+        c = np.array(v[(i + 2) % nverts])
+        n = np.cross(b - a, c - a)
+        ln = np.linalg.norm(n)
+        if ln > 1e-6:
+            return n / ln
+    return np.array([0.0, 0.0, 1.0])
+
+
+def _mul(c: QColor, fac: float, alpha: int | None = None) -> QColor:
+    return QColor(max(0, min(255, int(c.red() * fac))),
+                  max(0, min(255, int(c.green() * fac))),
+                  max(0, min(255, int(c.blue() * fac))),
+                  c.alpha() if alpha is None else alpha)
+
+
+def _lerp(p, q, t):
+    return QPointF(p.x() + (q.x() - p.x()) * t, p.y() + (q.y() - p.y()) * t)
+
+
+def _project(R, center, f, dist, cx, cy, p, proj='persp'):
+    """Screen point. Perspective divides by depth. Ortho uses f/dist, which
+    equals the camera scale, so a point at the model center stays the same
+    size when the lens changes and when the view switches to an elevation.
+
+    The film plane stays vertical. Depth for the divide is the horizontal
+    forward axis, so a plumb edge keeps one screen x as the view tips.
+    """
+    cv = R @ (np.asarray(p, float) - center)
+    if proj == 'ortho':
+        denom = dist if abs(dist) > 1e-6 else 1.0
+        return cv, QPointF(cx + f * cv[0] / denom, cy - f * cv[2] / denom)
+    ce = float(R[2, 2])
+    se = -float(R[1, 2])
+    yaw_y = ce * float(cv[1]) + se * float(cv[2])
+    d = yaw_y + dist
+    if d < 1.0:
+        d = 1.0
+    return cv, QPointF(cx + f * float(cv[0]) / d, cy - f * float(cv[2]) / d)
+
+
+def _sun_from_hour(hour):
+    """Direction toward the sun. 8 is east, 12 is high, 16 is west.
+
+    The default picture never calls this. It keeps _LIGHT.
+    """
+    ang = (float(hour) % 24.0 - 6.0) / 12.0 * math.pi
+    alt = math.sin(ang)
+    if alt < 0.08:
+        alt = 0.08
+    vec = np.array([math.cos(ang), -0.35, alt * 1.4], float)
+    nrm = float(np.linalg.norm(vec)) or 1.0
+    return vec / nrm
+
+
+def _clip_half(verts, origin, normal):
+    """Sutherland–Hodgman. Keep the half where dot(p - origin, normal) <= 0."""
+    if len(verts) < 3:
+        return []
+    origin = np.asarray(origin, float)
+    normal = np.asarray(normal, float)
+
+    def side(p):
+        return float(np.dot(np.asarray(p, float) - origin, normal))
+
+    out = []
+    n = len(verts)
+    for i in range(n):
+        cur, nxt = verts[i], verts[(i + 1) % n]
+        sc, sn = side(cur), side(nxt)
+        if sc <= 1e-6:
+            out.append(cur)
+        if sc * sn < 0.0:
+            t = sc / (sc - sn)
+            out.append(tuple(cur[k] + (nxt[k] - cur[k]) * t for k in range(3)))
+    cleaned = []
+    for p in out:
+        if not cleaned or math.dist(cleaned[-1], p) > 0.05:
+            cleaned.append(p)
+    if len(cleaned) >= 2 and math.dist(cleaned[0], cleaned[-1]) < 0.05:
+        cleaned.pop()
+    return cleaned if len(cleaned) >= 3 else []
+
+
+def _lifted(p, lift, explode):
+    return (p[0], p[1], p[2] + max(0, int(lift) - 1) * float(explode))
+
+
+def _story_keeps(mat, lift, story, top):
+    """0 shows every floor. -1 is the basement. The roof stays with the top storey. The ground stays."""
+    story = int(story) if story not in (None, '') else 0
+    if story == 0:
+        return True
+    if mat == 'ground':
+        return True
+    if story < 0:
+        # Basement isolate: below-grade lift 0, plus the foundation.
+        if mat in _ROOF_MATS:
+            return False
+        return int(lift) == 0 or mat == 'foundation'
+    if mat in _ROOF_MATS:
+        return int(story) >= int(top)
+    return int(lift) == story
+
+
+def _section_planes(faces, section, explode=0.0):
+    """Clip planes for one cut or a section box. The ground is not a bound,
+    so a pad larger than the building does not move the cut."""
+    if not section or not isinstance(section, dict):
+        return []
+    pts = []
+    for fc in faces:
+        if fc.get('m') == 'ground':
+            continue
+        lift = fc.get('lift', 1)
+        for p in fc.get('v', ()):
+            pts.append(_lifted(p, lift, explode))
+    if not pts:
+        return []
+    arr = np.asarray(pts, float)
+    lo = arr.min(axis=0)
+    hi = arr.max(axis=0)
+    planes = []
+
+    def add(axis, frac, keep_low):
+        span = float(hi[axis] - lo[axis])
+        if span < 1e-6:
+            return
+        origin = lo.copy()
+        origin[axis] = float(lo[axis]) + float(frac) * span
+        normal = np.zeros(3)
+        normal[axis] = 1.0 if keep_low else -1.0
+        planes.append((origin, normal))
+
+    axis_name = section.get('axis')
+    if axis_name in ('x', 'y', 'z'):
+        ax = {'x': 0, 'y': 1, 'z': 2}[axis_name]
+        keep = float(section.get('keep', 0.5))
+        if keep < 0.0:
+            keep = 0.0
+        elif keep > 1.0:
+            keep = 1.0
+        add(ax, keep, True)
+        return planes
+    for ax, name in ((0, 'x'), (1, 'y'), (2, 'z')):
+        a = float(section.get(f'{name}0', 0.0) or 0.0)
+        b = float(section.get(f'{name}1', 1.0) or 1.0)
+        if a < 0.0:
+            a = 0.0
+        if b > 1.0:
+            b = 1.0
+        if a > 0.001:
+            add(ax, a, False)
+        if b < 0.999:
+            add(ax, b, True)
+    return planes
+
+
+def _clip_planes(verts, planes):
+    """Sutherland–Hodgman over several planes, plus each new cut edge."""
+    cut = []
+    cur = list(verts)
+    for origin, normal in planes:
+        nxt = _clip_half(cur, origin, normal)
+        if len(nxt) < 3:
+            return [], cut
+        fresh = [p for p in nxt if all(math.dist(p, q) > 0.15 for q in cur)]
+        if len(fresh) >= 2:
+            cut.append((fresh[0], fresh[-1]))
+        elif len(fresh) == 1:
+            origin_v = np.asarray(origin, float)
+            normal_v = np.asarray(normal, float)
+            on_plane = [
+                p for p in nxt
+                if abs(float(np.dot(np.asarray(p, float) - origin_v, normal_v))) < 0.25
+            ]
+            if len(on_plane) >= 2:
+                cut.append((on_plane[0], on_plane[-1]))
+        cur = nxt
+    return cur, cut
+
+
+def _inches_label(inches):
+    inches = float(inches)
+    sign = '-' if inches < 0 else ''
+    inches = abs(inches)
+    feet = int(inches // 12.0)
+    rem = int(round(inches - feet * 12.0))
+    if rem == 12:
+        feet += 1
+        rem = 0
+    return f"{sign}{feet}'-{rem}\""
+
+
+def _bounds_label(faces):
+    """Overall width, depth, eave, and peak from the model, in feet and inches."""
+    pts = [v for f in faces if f.get('m') != 'ground' for v in f.get('v', ())]
+    if len(pts) < 2:
+        return ''
+    xs = [v[0] for v in pts]
+    ys = [v[1] for v in pts]
+    roof_z = [v[2] for f in faces if f.get('m') == 'roof' for v in f.get('v', ())]
+    zs = [v[2] for v in pts]
+    eave = min(roof_z) if roof_z else max(zs)
+    peak = max(roof_z) if roof_z else max(zs)
+    return (f"{_inches_label(max(xs) - min(xs))} wide  ×  "
+            f"{_inches_label(max(ys) - min(ys))} deep  ·  "
+            f"eave {_inches_label(eave)}  ·  peak {_inches_label(peak)}")
+
+
+def _model_bounds(faces, explode=0.0):
+    bf = [f for f in faces if f['m'] != 'ground'] or faces
+    pts = []
+    for f in bf:
+        for p in f['v']:
+            pts.append(_lifted(p, f.get('lift', 1), explode))
+    arr = np.array(pts) if pts else np.zeros((1, 3))
+    lo, hi = arr.min(axis=0), arr.max(axis=0)
+    center = (lo + hi) / 2
+    diag = float(np.linalg.norm(hi - lo)) or 1.0
+    return center, diag
+
+
+def _draw_contact_shadow(painter, R, center, f, dist, cx, cy, base_pts, light,
+                         proj='persp'):
+    xs = [p[0] for p in base_pts]
+    ys = [p[1] for p in base_pts]
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    ccx, ccy = (minx + maxx) / 2, (miny + maxy) / 2
+    lx, ly = -float(light[0]), -float(light[1])
+    ln = math.hypot(lx, ly) or 1.0
+    lx, ly = lx / ln, ly / ln
+    off = 0.06 * max(maxx - minx, maxy - miny) + 12
+    painter.setPen(Qt.PenStyle.NoPen)
+    for grow, alpha in ((1.16, 34), (1.09, 52), (1.03, 74)):
+        poly = QPolygonF()
+        for (x, y) in ((minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)):
+            ex = ccx + (x - ccx) * grow + lx * off
+            ey = ccy + (y - ccy) * grow + ly * off
+            _, sp = _project(R, center, f, dist, cx, cy, (ex, ey, 0.3), proj)
+            poly.append(sp)
+        painter.setBrush(QBrush(QColor(0, 0, 0, alpha)))
+        painter.drawPolygon(poly)
+
+
+def _draw_glass(painter, pts, base, colors):
+    poly = QPolygonF(pts)
+    if len(pts) == 4:
+        g = QLinearGradient(pts[0], pts[2])
+        g.setColorAt(0.0, _mul(base, 0.62))
+        g.setColorAt(0.5, _mul(base, 1.0))
+        g.setColorAt(1.0, _mul(base, 1.28))
+        painter.setBrush(QBrush(g))
+    else:
+        painter.setBrush(QBrush(base))
+    trim = QColor(colors.get('trim', '#ffffff'))
+    painter.setPen(QPen(trim, 0))
+    painter.drawPolygon(poly)
+    if len(pts) == 4:
+        painter.setPen(QPen(_mul(trim, 0.9), 0))
+        painter.drawLine(_lerp(pts[0], pts[1], 0.5), _lerp(pts[3], pts[2], 0.5))
+        painter.drawLine(_lerp(pts[0], pts[3], 0.5), _lerp(pts[1], pts[2], 0.5))
+        painter.setPen(QPen(QColor(255, 255, 255, 130), 0))
+        painter.drawLine(_lerp(pts[3], pts[1], 0.12), _lerp(pts[3], pts[1], 0.46))
+
+
+def _courses_read(verts):
+    """Shingle lines only help on a near-rectangle. On a hip they converge
+    into a web, so those slopes stay a solid plane."""
+    if len(verts) != 4:
+        return False
+
+    def dist(i, j):
+        return math.dist(verts[i], verts[j])
+
+    a, b = dist(0, 1), dist(2, 3)
+    c, e = dist(1, 2), dist(3, 0)
+    short = min(a, b, c, e)
+    if short < 1.0:
+        return False
+    return max(a, b) / min(a, b) < 1.25 and max(c, e) / min(c, e) < 1.25
+
+
+def _bands(painter, pts, n, color, across=True):
+    if len(pts) != 4 or n < 2:
+        return
+    painter.setPen(QPen(color, 0))
+    for i in range(1, n):
+        t = i / n
+        if across:
+            painter.drawLine(_lerp(pts[0], pts[3], t), _lerp(pts[1], pts[2], t))
+        else:
+            painter.drawLine(_lerp(pts[0], pts[1], t), _lerp(pts[3], pts[2], t))
+
+
+def _edge_hits(verts, pts, value, axis):
+    """Where a constant-axis plane cuts the polygon. World point + screen point."""
+    found = []
+    n = len(verts)
+    for i in range(n):
+        j = (i + 1) % n
+        a, b = verts[i][axis], verts[j][axis]
+        den = b - a
+        if abs(den) < 1e-6:
+            continue
+        t = (value - a) / den
+        if -1e-4 <= t <= 1.0 + 1e-4:
+            t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+            world = tuple(verts[i][k] + (verts[j][k] - verts[i][k]) * t
+                          for k in range(3))
+            found.append((world, _lerp(pts[i], pts[j], t)))
+    uniq = []
+    for item in found:
+        if any(math.dist(item[0], prev[0]) < 0.35 for prev in uniq):
+            continue
+        uniq.append(item)
+    return uniq
+
+
+def _horiz_axis(verts):
+    xs = [v[0] for v in verts]
+    ys = [v[1] for v in verts]
+    return 0 if (max(xs) - min(xs)) >= (max(ys) - min(ys)) else 1
+
+
+def _ordered_pair(verts, pts, z, along):
+    """The two farthest hits of a horizontal cut, sorted along the wall."""
+    uniq = _edge_hits(verts, pts, z, 2)
+    if len(uniq) < 2:
+        return None
+    best = None
+    pair = None
+    for i in range(len(uniq)):
+        for j in range(i + 1, len(uniq)):
+            dist = math.dist(uniq[i][0], uniq[j][0])
+            if best is None or dist > best:
+                best = dist
+                pair = (uniq[i], uniq[j])
+    if best is None or best < 0.5:
+        return None
+    a, b = pair
+    if a[0][along] > b[0][along]:
+        a, b = b, a
+    return a[0], b[0], a[1], b[1]
+
+
+def _station_point(pair, station, along):
+    if not pair:
+        return None
+    w0, w1, s0, s1 = pair
+    den = w1[along] - w0[along]
+    if abs(den) < 1e-4:
+        return None
+    t = (station - w0[along]) / den
+    if t < -0.02 or t > 1.02:
+        return None
+    return _lerp(s0, s1, min(1.0, max(0.0, t)))
+
+
+def _course_poly(verts, pts, za, zb, along):
+    lo = _ordered_pair(verts, pts, za, along)
+    hi = _ordered_pair(verts, pts, zb, along)
+    if not lo or not hi:
+        return None
+    poly = QPolygonF([lo[2], lo[3], hi[3], hi[2]])
+    return lo, hi, poly
+
+
+def _iter_courses(verts, exposure):
+    zs = [v[2] for v in verts]
+    z_lo, z_hi = min(zs), max(zs)
+    if z_hi - z_lo < 1.2 or exposure < 0.8:
+        return
+    z = math.floor(z_lo / exposure) * exposure
+    n = 0
+    while z < z_hi - 0.12 and n < 500:
+        za = max(z, z_lo)
+        zb = min(z + exposure, z_hi)
+        if zb - za >= 0.35:
+            yield z, za, zb, int(round(z / exposure))
+        z += exposure
+        n += 1
+
+
+def _brush_between(p, q, c0, c1):
+    if math.hypot(p.x() - q.x(), p.y() - q.y()) < 0.4:
+        return QBrush(c1)
+    g = QLinearGradient(p, q)
+    g.setColorAt(0.0, c0)
+    g.setColorAt(1.0, c1)
+    return QBrush(g)
+
+
+def _span_list(s0, s1, course_i, kind):
+    """Shingle or masonry unit intervals, anchored at world 0 so tiles match."""
+    if kind == 'shake':
+        widths = (8.5, 12.0, 7.5, 13.5, 10.0)
+        offset = (sum(widths) / len(widths)) * 0.5 if course_i % 2 else 0.0
+    elif kind == 'scallop':
+        widths = None
+        offset = 0.0
+    elif kind == 'half':
+        widths = (8.0,)
+        offset = 4.0 if course_i % 2 else 0.0
+    elif kind == 'stone':
+        widths = (14.0, 22.0, 10.0, 18.0, 16.0, 12.0)
+        offset = (0.0, 8.0, 3.5, 13.0, 6.0)[course_i % 5]
+    else:
+        widths = (8.0,)
+        offset = 4.0 if course_i % 2 else 0.0
+    if widths is None:
+        return []
+    cycle = sum(widths)
+    pos = offset + (math.floor((s0 - offset) / cycle) - 1) * cycle
+    spans = []
+    i = 0
+    while pos < s1 - 0.2 and i < 800:
+        w = widths[i % len(widths)]
+        a, b = pos, pos + w
+        if b > s0 + 0.3 and a < s1 - 0.3:
+            spans.append((max(a, s0), min(b, s1)))
+        pos = b
+        i += 1
+    return spans
+
+
+def _fill_station_quad(painter, lo, hi, along, s_a, s_b, color):
+    p0 = _station_point(lo, s_a, along)
+    p1 = _station_point(lo, s_b, along)
+    p2 = _station_point(hi, s_b, along)
+    p3 = _station_point(hi, s_a, along)
+    if not (p0 and p1 and p2 and p3):
+        return False
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(color))
+    painter.drawPolygon(QPolygonF([p0, p1, p2, p3]))
+    return True
+
+
+def _fill_course(painter, verts, pts, along, za, zb, color):
+    if zb - za < 0.08:
+        return
+    got = _course_poly(verts, pts, za, zb, along)
+    if not got:
+        return
+    _lo, _hi, poly = got
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(color))
+    painter.drawPolygon(poly)
+
+
+def _paint_lap_course(painter, verts, pts, along, za, zb, base, sh, style):
+    # Color follows the board, not the screen. A screen gradient runs
+    # downhill in perspective and restarts on every wall slice, which
+    # reads as a vertical seam.
+    exp = zb - za
+    if exp < 0.35:
+        return
+    butt = min(exp * 0.30, 1.2)
+    if style.get('joint') == 'top':
+        body = _mul(base, sh * style['lo'])
+        shadow = _mul(base, sh * style['hi'])
+        _fill_course(painter, verts, pts, along, za + butt, zb, body)
+        _fill_course(painter, verts, pts, along, za, min(zb, za + butt), shadow)
+        line_z = za + 0.06
+    else:
+        body = _mul(base, sh * style['hi'])
+        shadow = _mul(base, sh * style['lo'])
+        _fill_course(painter, verts, pts, along, za, zb - butt, body)
+        _fill_course(painter, verts, pts, along, max(za, zb - butt), zb, shadow)
+        line_z = zb - 0.06
+    edge = _ordered_pair(verts, pts, line_z, along)
+    if not edge:
+        return
+    span = math.hypot(edge[2].x() - edge[3].x(), edge[2].y() - edge[3].y())
+    if span < 2.2:
+        return
+    painter.setPen(QPen(shadow, 1.0))
+    painter.drawLine(edge[2], edge[3])
+
+
+def _paint_shake(painter, verts, pts, along, z, za, zb, course_i, base, sh):
+    got = _course_poly(verts, pts, za + 0.05, zb - 0.05, along)
+    if not got:
+        return
+    lo, hi, poly = got
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(_mul(base, sh * 0.98)))
+    painter.drawPolygon(poly)
+    s0 = min(lo[0][along], hi[0][along], lo[1][along], hi[1][along])
+    s1 = max(lo[0][along], hi[0][along], lo[1][along], hi[1][along])
+    spans = _span_list(s0, s1, course_i, 'shake')
+    # The course above overlaps the top of each shingle, so the keyway
+    # stops short of the top edge. A full-height joint reads as brick.
+    exp = zb - za
+    key_top = min(zb - 0.08, za + max(0.8, exp * 0.62))
+    key_hi = _ordered_pair(verts, pts, key_top, along)
+    painter.setPen(QPen(_mul(base, sh * 0.55), 1.0))
+    if key_hi:
+        for _a, b in spans[:-1] if len(spans) > 1 else ():
+            p0 = _station_point(lo, b, along)
+            p1 = _station_point(key_hi, b, along)
+            if p0 and p1:
+                painter.drawLine(p0, p1)
+    span = math.hypot(lo[2].x() - lo[3].x(), lo[2].y() - lo[3].y())
+    if span >= 2.2:
+        painter.setPen(QPen(_mul(base, sh * 0.42), 1.0))
+        painter.drawLine(lo[2], lo[3])
+
+
+def _paint_scallop(painter, verts, pts, along, z, za, zb, course_i, base, sh, style):
+    _paint_shake_band = _course_poly(verts, pts, za + 0.05, max(za + 0.4, zb - 0.05), along)
+    if _paint_shake_band:
+        _lo, _hi, poly = _paint_shake_band
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(_mul(base, sh * 0.98)))
+        painter.drawPolygon(poly)
+    lo = _ordered_pair(verts, pts, min(z + 0.4, zb - 0.05), along)
+    hi = _ordered_pair(verts, pts, max(za, min(zb - 0.05, z + style['exposure'] * 0.95)), along)
+    if not lo or not hi:
+        return
+    s0 = min(lo[0][along], hi[0][along])
+    s1 = max(lo[1][along], hi[1][along])
+    width = style['width']
+    offset = width * 0.5 if course_i % 2 else 0.0
+    cycle = width
+    pos = offset + (math.floor((s0 - offset) / cycle) - 1) * cycle
+    rise = style['rise']
+    exp = style['exposure']
+    cache = {}
+    pen = QPen(_mul(base, sh * 0.45), 1.0)
+    painter.setPen(pen)
+    guard = 0
+    while pos < s1 - 0.3 and guard < 400:
+        a, b = pos, pos + width
+        if b > s0 + 0.3 and a < s1 - 0.3:
+            arc = []
+            for k in range(8):
+                t = k / 7.0
+                station = a + (b - a) * t
+                zz = z + 0.25 + (1.0 - math.sin(t * math.pi)) * exp * rise
+                key = round(zz, 2)
+                if key not in cache:
+                    cache[key] = _ordered_pair(verts, pts, zz, along)
+                sp = _station_point(cache[key], station, along)
+                if sp is not None:
+                    arc.append(sp)
+            top_z = min(zb - 0.08, z + exp * 0.96)
+            key = round(top_z, 2)
+            if key not in cache:
+                cache[key] = _ordered_pair(verts, pts, top_z, along)
+            top_l = _station_point(cache[key], a, along)
+            top_r = _station_point(cache[key], b, along)
+            if top_l and top_r and len(arc) >= 4:
+                tone = 0.94 + 0.08 * (((int(a) + course_i * 3) % 5) / 5.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(_mul(base, sh * tone)))
+                painter.drawPolygon(QPolygonF([top_l, *arc, top_r]))
+                painter.setPen(QPen(_mul(base, sh * 0.48), 1.0))
+                for p, q in zip(arc, arc[1:]):
+                    painter.drawLine(p, q)
+        pos = b
+        guard += 1
+
+
+def _paint_masonry(painter, rec, base, sh, style):
+    verts, pts = rec['verts'], rec['pts']
+    along = _horiz_axis(verts)
+    mortar = _mul(QColor('#d5cbbd'), sh * 0.92)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(mortar))
+    painter.drawPolygon(QPolygonF(pts))
+    joint = 0.42 if style['bond'] == 'half' else 0.58
+    kind = 'half' if style['bond'] == 'half' else 'stone'
+    for z, za, zb, course_i in _iter_courses(verts, style['exposure']):
+        got = _course_poly(verts, pts, za + joint * 0.45, zb - joint * 0.45, along)
+        if not got:
+            continue
+        lo, hi, _poly = got
+        s0 = min(lo[0][along], hi[0][along])
+        s1 = max(lo[1][along], hi[1][along])
+        spans = _span_list(s0, s1, course_i, kind)
+        for i, (a, b) in enumerate(spans):
+            tone = 0.92 + 0.10 * (((int(a) * 13 + course_i * 7) % 10) / 10.0)
+            if kind == 'half':
+                tone = 0.98 if course_i % 2 == 0 else 0.94
+            inset = joint * 0.35
+            _fill_station_quad(
+                painter, lo, hi, along, a + inset, b - inset,
+                _mul(base, sh * tone))
+    # Hairline joints stay visible when a whole house makes the mortar gap
+    # thinner than a pixel.
+    painter.setPen(QPen(mortar, 1.0))
+    for z, za, zb, course_i in _iter_courses(verts, style['exposure']):
+        edge = _ordered_pair(verts, pts, za, along)
+        if edge:
+            painter.drawLine(edge[2], edge[3])
+        got = _course_poly(verts, pts, za + 0.05, zb - 0.05, along)
+        if not got:
+            continue
+        lo, hi, _poly = got
+        s0 = min(lo[0][along], hi[0][along])
+        s1 = max(lo[1][along], hi[1][along])
+        spans = _span_list(s0, s1, course_i, kind)
+        for a, b in spans[:-1] if len(spans) > 1 else ():
+            p0 = _station_point(lo, b, along)
+            p1 = _station_point(hi, b, along)
+            if p0 and p1:
+                painter.drawLine(p0, p1)
+
+
+def _paint_strip(painter, verts, pts, along, s0, s1, color):
+    """A vertical band of world width, following a wall or a gable edge."""
+    zs = [v[2] for v in verts]
+    z0, z1 = min(zs), max(zs)
+    if z1 - z0 < 0.8 or s1 - s0 < 0.15:
+        return
+    step = max(2.5, (z1 - z0) / 32.0)
+    left, right = [], []
+
+    def flush():
+        nonlocal left, right
+        if len(left) >= 2:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(color))
+            painter.drawPolygon(QPolygonF(left + list(reversed(right))))
+        left, right = [], []
+
+    z = z0
+    while z <= z1 + 0.01:
+        pair = _ordered_pair(verts, pts, z, along)
+        p0 = _station_point(pair, s0, along) if pair else None
+        p1 = _station_point(pair, s1, along) if pair else None
+        if p0 and p1:
+            left.append(p0)
+            right.append(p1)
+        else:
+            flush()
+        z += step
+    flush()
+
+
+def _paint_batten(painter, verts, pts, base, sh, style):
+    along = _horiz_axis(verts)
+    coords = [v[along] for v in verts]
+    smin, smax = min(coords), max(coords)
+    spacing = style['spacing']
+    half = max(0.3, float(style['batten']) / 2.0)
+    raised = float(style['batten']) >= 1.2
+    k0 = int(math.floor((smin - half) / spacing)) - 1
+    k1 = int(math.ceil((smax + half) / spacing)) + 1
+    field = _mul(base, sh * (0.72 if raised else 0.58))
+    edge = _mul(base, sh * 1.08)
+    for k in range(k0, k1 + 1):
+        station = k * spacing
+        if station + half < smin - 0.2 or station - half > smax + 0.2:
+            continue
+        _paint_strip(painter, verts, pts, along, station - half, station + half, field)
+        if raised:
+            _paint_strip(painter, verts, pts, along,
+                         station - half, station - half + 0.4, edge)
+
+
+def _draw_siding(painter, rec, base, sh, colors):
+    """World-inch courses so a 48 in wall slice continues the next slice."""
+    style = _siding_of(colors)
+    kind = style['kind']
+    verts, pts = rec['verts'], rec['pts']
+    if len(verts) < 3 or len(pts) != len(verts):
+        return
+    if kind == 'smooth':
+        # The wall is already one flat color. A screen gradient on each
+        # slice restarts and leaves a vertical band.
+        return
+    if kind == 'batten':
+        _paint_batten(painter, verts, pts, base, sh, style)
+        return
+    if kind == 'masonry':
+        _paint_masonry(painter, rec, base, sh, style)
+        return
+    along = _horiz_axis(verts)
+    for z, za, zb, course_i in _iter_courses(verts, style['exposure']):
+        if kind == 'lap':
+            _paint_lap_course(painter, verts, pts, along, za, zb, base, sh, style)
+        elif kind == 'shake':
+            _paint_shake(painter, verts, pts, along, z, za, zb, course_i, base, sh)
+        else:
+            _paint_scallop(painter, verts, pts, along, z, za, zb, course_i,
+                           base, sh, style)
+
+
+def _draw_shutter_face(painter, rec, base, sh):
+    detail = rec.get('detail')
+    pts, verts = rec['pts'], rec['verts']
+    if detail == 'louver' and len(pts) >= 3:
+        painter.setPen(QPen(_mul(base, sh * 0.55), 1.0))
+        z0 = min(v[2] for v in verts) + 1.2
+        z1 = max(v[2] for v in verts) - 1.2
+        z = z0
+        along = _horiz_axis(verts)
+        while z < z1:
+            edge = _ordered_pair(verts, pts, z, along)
+            if edge:
+                painter.drawLine(edge[2], edge[3])
+            z += 2.25
+        return
+    if detail == 'panel' and len(pts) == 4:
+        def band(t0, t1):
+            return [
+                _lerp(pts[0], pts[3], t0), _lerp(pts[1], pts[2], t0),
+                _lerp(pts[1], pts[2], t1), _lerp(pts[0], pts[3], t1),
+            ]
+        painter.setPen(QPen(_mul(base, sh * 0.42), 1.0))
+        for t0, t1 in ((0.08, 0.46), (0.54, 0.92)):
+            quad = band(t0, t1)
+            c = QPointF(sum(p.x() for p in quad) / 4, sum(p.y() for p in quad) / 4)
+            frame = [_lerp(c, p, 0.86) for p in quad]
+            inner = [_lerp(c, p, 0.62) for p in quad]
+            painter.setBrush(QBrush(_mul(base, sh * 0.62)))
+            painter.drawPolygon(QPolygonF(frame))
+            painter.setBrush(QBrush(_mul(base, sh * 1.18)))
+            painter.drawPolygon(QPolygonF(inner))
+        return
+    if detail == 'board' and len(pts) == 4:
+        painter.setPen(QPen(_mul(base, sh * 0.50), 1.4))
+        for t in (0.34, 0.66):
+            painter.drawLine(_lerp(pts[0], pts[1], t), _lerp(pts[3], pts[2], t))
+
+
+def _face_style(rec):
+    style = rec.get('style') or 'shaded'
+    if style not in ('shaded', 'clay', 'lines'):
+        style = 'shaded'
+    return style, float(rec.get('ghost') or 0.0)
+
+
+def _overlay_face(painter, rec, poly):
+    """Section profile, then optional edges. A shaded face with neither is untouched."""
+    style, _ghost = _face_style(rec)
+    cuts = rec.get('cuts') or ()
+    draw_edges = (bool(rec.get('edges')) and style != 'lines'
+                  and rec['mat'] not in _TILED_MATS)
+    if not cuts and not draw_edges:
+        return
+    if cuts:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(40, 24, 12), 3.4))
+        for a, b in cuts:
+            painter.drawLine(a, b)
+        painter.setPen(QPen(QColor(255, 176, 64), 1.6))
+        for a, b in cuts:
+            painter.drawLine(a, b)
+    if draw_edges:
+        painter.setPen(QPen(QColor(18, 22, 28, 170), 0.9))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolygon(poly)
+
+
+def _tone(base, sh, alpha):
+    if alpha is None:
+        return _mul(base, sh)
+    return _mul(base, sh, alpha)
+
+
+def _draw_face(painter, rec, colors):
+    mat, pts, sh = rec['mat'], rec['pts'], rec['shade']
+    if rec.get('rgb'):
+        base = QColor(rec['rgb'])
+    else:
+        base = QColor(colors.get(mat, '#888888'))
+    # A dim face used to pull white siding down to gray. Course shadows
+    # carry the relief, so the field color stays close to the swatch.
+    if mat in ('wall_ext', 'gable', 'shutter', 'rail'):
+        sh = 0.74 + 0.26 * min(1.0, max(0.0, (sh - 0.30) / 0.76))
+    stage = rec.get('stage') or 'furnished'
+    if stage in ('sheathing', 'exterior', 'drywall') and mat == 'floor':
+        base = QColor('#c9a66b')
+    style, ghost = _face_style(rec)
+    alpha = None
+    if style == 'lines':
+        base = QColor('#f4f1ea')
+        sh = 1.0
+    elif style == 'clay' and mat != 'glass':
+        base = QColor('#c8bba8')
+    if ghost > 0.0 and mat in ('wall_ext', 'wall_int', 'trim'):
+        alpha = int(round(255 * (1.0 - 0.70 * min(1.0, ghost))))
+    if (stage == 'sheathing' and mat in ('wall_ext', 'gable', 'roof')
+            and style == 'shaded' and ghost <= 0.0):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(_mul(QColor('#d8b56a'), sh)))
+        painter.drawPolygon(QPolygonF(pts))
+        _overlay_face(painter, rec, QPolygonF(pts))
+        return
+    if mat == 'glass':
+        _draw_glass(painter, pts, _mul(base, sh), colors)
+        _overlay_face(painter, rec, QPolygonF(pts))
+        return
+    poly = QPolygonF(pts)
+    if mat in ('wall_ext', 'gable'):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(_tone(base, sh, alpha)))
+        painter.drawPolygon(poly)
+        if style == 'shaded' and ghost <= 0.0:
+            _draw_siding(painter, rec, base, sh, colors)
+        elif style == 'lines' and mat == 'wall_ext':
+            painter.setPen(QPen(QColor(32, 36, 42), 1.15))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(poly)
+        _overlay_face(painter, rec, poly)
+        return
+    if mat == 'shutter':
+        painter.setPen(QPen(_mul(base, sh * 0.45), 1.0))
+        painter.setBrush(QBrush(_mul(base, sh)))
+        painter.drawPolygon(poly)
+        if rec.get('detail') and style == 'shaded':
+            _draw_shutter_face(painter, rec, base, sh)
+        _overlay_face(painter, rec, poly)
+        return
+    if mat == 'wall_int' and len(pts) == 4 and style != 'lines':
+        b = _lerp(pts[0], pts[1], 0.5)
+        t = _lerp(pts[3], pts[2], 0.5)
+        g = QLinearGradient(b, t)
+        if alpha is None:
+            g.setColorAt(0.0, _mul(base, sh * 0.68))
+            g.setColorAt(0.4, _mul(base, sh * 0.92))
+            g.setColorAt(1.0, _mul(base, sh * 1.08))
+        else:
+            g.setColorAt(0.0, _mul(base, sh * 0.68, alpha))
+            g.setColorAt(0.4, _mul(base, sh * 0.92, alpha))
+            g.setColorAt(1.0, _mul(base, sh * 1.08, alpha))
+        painter.setBrush(QBrush(g))
+    else:
+        painter.setBrush(QBrush(_tone(base, sh, alpha)))
+    # Tiled planes share a normal. A stroke on every tile turns a hip or a
+    # gable end into a spiderweb; the fill alone reads as one surface.
+    if style == 'lines':
+        if mat in _TILED_MATS:
+            painter.setPen(Qt.PenStyle.NoPen)
+        else:
+            painter.setPen(QPen(QColor(32, 36, 42), 1.15))
+    elif mat in _TILED_MATS:
+        painter.setPen(Qt.PenStyle.NoPen)
+    elif mat == 'deck':
+        painter.setPen(QPen(_mul(base, sh * 0.32), 1.0))
+    else:
+        painter.setPen(QPen(_mul(base, sh * 0.45), 0))
+    painter.drawPolygon(poly)
+    if style == 'shaded' and mat == 'roof' and _courses_read(rec['verts']):
+        metal = rec.get('detail') == 'metal'
+        if metal:
+            span = math.dist(rec['verts'][0], rec['verts'][1])
+            n = max(4, min(48, int(round(span / 24.0))))
+            _bands(painter, pts, n, _mul(base, sh * 0.7), across=False)
+        else:
+            span = math.dist(rec['verts'][0], rec['verts'][3])
+            n = max(8, min(60, int(round(span / 10.0))))
+            _bands(painter, pts, n, _mul(base, sh * 0.7), across=True)
+    elif rec.get('detail') == 'panel' and len(pts) == 4:
+        c = QPointF(sum(p.x() for p in pts) / 4, sum(p.y() for p in pts) / 4)
+        inner = [_lerp(c, p, 0.78) for p in pts]
+        painter.setBrush(QBrush(_mul(base, sh * 1.18)))
+        painter.setPen(QPen(_mul(base, sh * 0.55), 0))
+        painter.drawPolygon(QPolygonF(inner))
+        painter.drawLine(_lerp(inner[0], inner[3], 0.5), _lerp(inner[1], inner[2], 0.5))
+    _overlay_face(painter, rec, poly)
+
+
+def _draw_hud(painter, w, h, hud, colors):
+    painter.setPen(QColor(232, 242, 255, 230))
+    ft = QFont('Segoe UI', 11)
+    ft.setBold(True)
+    painter.setFont(ft)
+    painter.drawText(16, 26, hud.get('title', 'DennCad · 3D'))
+    painter.setFont(QFont('Segoe UI', 8))
+    painter.setPen(QColor(168, 196, 224, 210))
+    painter.drawText(16, 44, hud.get('line', ''))
+    note = hud.get('note') or ''
+    painter.setPen(QPen(QColor(colors.get('trim', '#8fd8ff')), 2))
+    if note:
+        painter.setPen(QColor(168, 196, 224, 210))
+        painter.drawText(16, 60, note)
+        painter.setPen(QPen(QColor(colors.get('trim', '#8fd8ff')), 2))
+        painter.drawLine(16, 68, 220, 68)
+    else:
+        painter.drawLine(16, 51, 148, 51)
+    size = hud.get('size') or ''
+    if size:
+        painter.setPen(QColor(200, 214, 228, 220))
+        painter.setFont(QFont('Segoe UI', 8))
+        painter.drawText(16, h - 14, size)
+
+
+def _draw_compass(painter, w, h, R):
+    """Front of the plan, in screen space. It is the front wall, not a north arrow."""
+    direction = R @ np.array([0.0, -1.0, 0.0])
+    sx, sy = float(direction[0]), float(-direction[2])
+    span = math.hypot(sx, sy) or 1.0
+    sx, sy = sx / span, sy / span
+    ox, oy = w - 58.0, h - 52.0
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(QColor(168, 196, 224, 180), 1))
+    painter.drawEllipse(QPointF(ox, oy), 16, 16)
+    painter.setPen(QPen(QColor(143, 216, 255, 230), 2))
+    painter.drawLine(QPointF(ox, oy), QPointF(ox + sx * 13, oy + sy * 13))
+    painter.setPen(QColor(232, 242, 255, 220))
+    painter.setFont(QFont('Segoe UI', 7))
+    painter.drawText(int(ox - 14), int(oy + 30), 'Front')
+
+
+def _draw_elev_dims(painter, R, center, f, dist, cx, cy, proj, faces):
+    """Overall width and height on an orthographic elevation."""
+    if proj != 'ortho':
+        return
+    pts = [v for fc in faces if fc.get('m') != 'ground' for v in fc.get('v', ())]
+    if len(pts) < 2:
+        return
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    zs = [p[2] for p in pts]
+
+    def scr(p):
+        _cv, sp = _project(R, center, f, dist, cx, cy, p, proj)
+        return sp
+
+    origin = scr((0.0, 0.0, 0.0))
+    ax = scr((1.0, 0.0, 0.0))
+    ay = scr((0.0, 1.0, 0.0))
+    az = scr((0.0, 0.0, 1.0))
+    use_x = abs(ax.x() - origin.x()) >= abs(ay.x() - origin.x())
+    if use_x:
+        span = max(xs) - min(xs)
+        p0 = scr((min(xs), min(ys), min(zs)))
+        p1 = scr((max(xs), min(ys), min(zs)))
+    else:
+        span = max(ys) - min(ys)
+        p0 = scr((min(xs), min(ys), min(zs)))
+        p1 = scr((min(xs), max(ys), min(zs)))
+    y = max(p0.y(), p1.y()) + 18
+    x0, x1 = sorted((p0.x(), p1.x()))
+    painter.setFont(QFont('Segoe UI', 8))
+    painter.setPen(QPen(QColor(232, 242, 255, 210), 1))
+    if abs(x1 - x0) >= 12:
+        painter.drawLine(QPointF(x0, y), QPointF(x1, y))
+        painter.drawLine(QPointF(x0, y - 4), QPointF(x0, y + 4))
+        painter.drawLine(QPointF(x1, y - 4), QPointF(x1, y + 4))
+        painter.drawText(int((x0 + x1) / 2 - 24), int(y - 6), _inches_label(span))
+    if abs(az.y() - origin.y()) < 0.15:
+        return
+    hspan = max(zs) - min(zs)
+    q0 = scr((min(xs), min(ys), min(zs)))
+    q1 = scr((min(xs), min(ys), max(zs)))
+    x = min(q0.x(), q1.x()) - 26
+    y0, y1 = sorted((q0.y(), q1.y()))
+    if abs(y1 - y0) < 12:
+        return
+    painter.drawLine(QPointF(x, y0), QPointF(x, y1))
+    painter.drawLine(QPointF(x - 4, y0), QPointF(x + 4, y0))
+    painter.drawLine(QPointF(x - 4, y1), QPointF(x + 4, y1))
+    painter.drawText(int(x - 6), int((y0 + y1) / 2), _inches_label(hspan))
+
+
+def _draw_grid(painter, R, center, f, dist, cx, cy, verts, proj='persp'):
+    xs = [v[0] for v in verts]
+    ys = [v[1] for v in verts]
+    z = verts[0][2] + 0.4
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    step = 120.0
+    painter.setPen(QPen(QColor(255, 255, 255, 28), 0))
+    x = math.ceil(minx / step) * step
+    while x <= maxx:
+        _, a = _project(R, center, f, dist, cx, cy, (x, miny, z), proj)
+        _, b = _project(R, center, f, dist, cx, cy, (x, maxy, z), proj)
+        painter.drawLine(a, b)
+        x += step
+    y = math.ceil(miny / step) * step
+    while y <= maxy:
+        _, a = _project(R, center, f, dist, cx, cy, (minx, y, z), proj)
+        _, b = _project(R, center, f, dist, cx, cy, (maxx, y, z), proj)
+        painter.drawLine(a, b)
+        y += step
+
+
+def paint_faces(painter: QPainter, faces, w, h, cam, colors,
+                mode='exterior', hud=None, reflect=False, filters=None):
+    colors = _palette(colors)
+    filters = filters or {}
+    explode = float(cam.get('explode', 0) or 0)
+    view_proj = cam.get('proj') or 'persp'
+    if view_proj not in ('persp', 'ortho'):
+        view_proj = 'persp'
+    fov = float(cam.get('fov', 1.0) or 1.0)
+    if fov < 0.35:
+        fov = 0.35
+    elif fov > 3.0:
+        fov = 3.0
+    style = filters.get('style') or 'shaded'
+    if style not in ('shaded', 'clay', 'lines'):
+        style = 'shaded'
+    sky_name = filters.get('sky')
+    if style == 'lines' and sky_name not in SKY_LOOKS:
+        sky_top, sky_bot = '#f7f5f0', '#e7e2d8'
+    elif sky_name in SKY_LOOKS:
+        sky_top, sky_bot = SKY_LOOKS[sky_name]
+    else:
+        sky_top = colors.get('sky_top', '#16202c')
+        sky_bot = colors.get('sky_bot', '#33475a')
+    sky = QLinearGradient(0, 0, 0, h)
+    sky.setColorAt(0.0, QColor(sky_top))
+    sky.setColorAt(1.0, QColor(sky_bot))
+    painter.fillRect(0, 0, w, h, QBrush(sky))
+    glow = QRadialGradient(w * 0.5, h * 0.68, max(w, h) * 0.78)
+    glow.setColorAt(0.0, QColor(255, 255, 255, 30))
+    glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+    painter.fillRect(0, 0, w, h, QBrush(glow))
+
+    R = _camera_matrix(cam['az'], cam['el'])
+    center = np.asarray(cam['center'], float)
+    dist = float(cam.get('dist', 1000.0)) * fov
+    focal = cam['scale'] * dist
+    cx = w / 2 + cam.get('panx', 0)
+    cy = h / 2 + cam.get('pany', 0)
+    view_world = R.T @ np.array([0.0, 1.0, 0.0])
+    view_right = R.T @ np.array([1.0, 0.0, 0.0])
+    show_framing = filters.get('framing', True)
+    show_fixtures = filters.get('fixtures', True)
+    cutaway = bool(filters.get('cutaway'))
+    stage = filters.get('stage') or 'furnished'
+    rank = _STAGE_RANK.get(stage, 4)
+    hour = filters.get('hour', None)
+    light = _LIGHT if hour is None else _sun_from_hour(hour)
+    edges = bool(filters.get('edges'))
+    ghost = float(filters.get('ghost') or 0.0)
+    story = int(filters.get('story') or 0)
+    section = filters.get('section') or None
+    planes = _section_planes(faces, section, explode) if section else []
+    top_lift = 1
+    if story:
+        lifts = [int(fc.get('lift', 1)) for fc in faces
+                 if fc.get('m') not in _ROOF_MATS and fc.get('m') != 'ground']
+        top_lift = max(lifts) if lifts else 1
+
+    ground, building, base_pts = [], [], []
+    maxz = 1.0
+    for fc in faces:
+        mat = fc['m']
+        if not _stage_allows(mat, rank):
+            continue
+        if not show_framing and mat in _FRAMING:
+            continue
+        if not show_fixtures and mat in _FIXTURES:
+            continue
+        if filters.get('roof_off') and mat in _ROOF_LID:
+            continue
+        lift = fc.get('lift', 1)
+        if not _story_keeps(mat, lift, story, top_lift):
+            continue
+        verts = [_lifted(p, lift, explode) for p in fc['v']]
+        cen = np.mean(np.asarray(verts, float), axis=0)
+        # A solid outside view keeps the shell closed. Ceilings and joists
+        # are huge quads whose centroids sort in front of the roof. Pulling
+        # the model apart (explode) or cutting it open brings them back.
+        if (mode == 'exterior' and not cutaway and explode < 1.0
+                and mat in _INSIDE and rank != 0):
+            continue
+        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
+                                           'ridge', 'parapet', 'ground'):
+            continue
+        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
+            if float(np.dot(cen - center, view_world)) < 0:
+                continue
+        cuts_world = []
+        clip_list = []
+        if cutaway and mat in _CUT:
+            clip_list.append((center, view_right))
+        if planes and mat != 'ground':
+            clip_list.extend(planes)
+        if clip_list:
+            verts, cuts_world = _clip_planes(verts, clip_list)
+            if len(verts) < 3:
+                continue
+        n = _normal(verts)
+        cvs, pts = [], []
+        for p in verts:
+            cv, sp = _project(R, center, focal, dist, cx, cy, p, view_proj)
+            cvs.append(cv)
+            pts.append(sp)
+        cuts = []
+        for a, b in cuts_world:
+            _ca, sa = _project(R, center, focal, dist, cx, cy, a, view_proj)
+            _cb, sb = _project(R, center, focal, dist, cx, cy, b, view_proj)
+            cuts.append((sa, sb))
+        depth = sum(cv[1] for cv in cvs) / len(cvs)
+        # The ridge cap sits on the slope. A few inches toward the camera
+        # keeps that thin board from sorting under the shingle quad.
+        if mat == 'ridge':
+            depth -= 8.0
+        ndl = abs(float(np.dot(n, light)))
+        nfl = max(0.0, float(np.dot(n, _FILL)))
+        shade = 0.30 + 0.60 * ndl + 0.16 * nfl
+        rgb = fc.get('rgb')
+        if mode == 'interior' and mat == 'ceiling' and not rgb:
+            rgb = '#f7f4ee'
+        rec = {'depth': depth, 'pts': pts, 'mat': mat, 'shade': shade,
+               'verts': verts, 'detail': fc.get('detail'), 'rgb': rgb,
+               'stage': stage, 'style': style, 'edges': edges,
+               'ghost': ghost, 'cuts': cuts}
+        if mat == 'ground':
+            ground.append(rec)
+        else:
+            building.append(rec)
+            maxz = max(maxz, max(v[2] for v in verts))
+            if mat in ('wall_ext', 'wall_int', 'foundation',
+                       'deck', 'deck_frame', 'porch'):
+                base_pts += [(v[0], v[1]) for v in verts if v[2] < 2]
+
+    if mode == 'exterior':
+        for rec in ground:
+            if style == 'lines':
+                gb = QColor('#dedad2')
+            else:
+                gb = QColor(colors.get('ground', '#4b5744'))
+            rg = QRadialGradient(w * 0.5, h * 0.6, max(w, h) * 0.85)
+            rg.setColorAt(0.0, _mul(gb, 1.18))
+            rg.setColorAt(1.0, _mul(gb, 0.5))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(rg))
+            painter.drawPolygon(QPolygonF(rec['pts']))
+            if rec['verts']:
+                _draw_grid(painter, R, center, focal, dist, cx, cy, rec['verts'],
+                           view_proj)
+        if base_pts:
+            _draw_contact_shadow(painter, R, center, focal, dist, cx, cy,
+                                 base_pts, light, view_proj)
+        if reflect and style != 'lines':
+            refl = []
+            for rec in building:
+                if rec['mat'] in ('floor', 'ceiling', 'foundation'):
+                    continue
+                proj = [_project(R, center, focal, dist, cx, cy, (vx, vy, -vz),
+                                 view_proj)
+                        for (vx, vy, vz) in rec['verts']]
+                pts = [sp for _cv, sp in proj]
+                depth = sum(cv[1] for cv, _sp in proj) / len(proj)
+                avgz = sum(v[2] for v in rec['verts']) / len(rec['verts'])
+                fade = max(0.10, 1.0 - 0.9 * avgz / maxz)
+                refl.append((depth, pts, rec['mat'], rec['shade'] * 0.8,
+                             int(80 * fade), rec.get('rgb')))
+            refl.sort(key=lambda t: t[0], reverse=True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for _d, pts, mat, sh, alpha, rgb in refl:
+                col = QColor(rgb) if rgb else QColor(colors.get(mat, '#888888'))
+                painter.setBrush(QBrush(_mul(col, sh, alpha)))
+                painter.drawPolygon(QPolygonF(pts))
+
+    # One roof quad spans the whole slope, so its centroid sorts behind a
+    # near floor tile or wall cap and those paint through the shingles.
+    # Draw the shell after the body. Fascia hangs under the eave and sorts
+    # with the shell, so it stays a board instead of a row of dashes.
+    cap_mats = {'roof', 'gable', 'ridge', 'parapet', 'fascia'}
+    if mode == 'interior':
+        cap_mats = set(cap_mats) | {'ceiling'}
+    body = [r for r in building if r['mat'] not in cap_mats]
+    cap = [r for r in building if r['mat'] in cap_mats]
+    for group in (body, cap):
+        group.sort(key=lambda r: r['depth'], reverse=True)
+        for rec in group:
+            _draw_face(painter, rec, colors)
+
+    vg = QRadialGradient(w * 0.5, h * 0.5, max(w, h) * 0.75)
+    vg.setColorAt(0.0, QColor(0, 0, 0, 0))
+    vg.setColorAt(0.80, QColor(0, 0, 0, 0))
+    vg.setColorAt(1.0, QColor(0, 0, 0, 120))
+    painter.fillRect(0, 0, w, h, QBrush(vg))
+    if view_proj == 'ortho':
+        _draw_elev_dims(painter, R, center, focal, dist, cx, cy, view_proj, faces)
+    if hud:
+        _draw_hud(painter, w, h, hud, colors)
+        _draw_compass(painter, w, h, R)
+
+
+def render_model_png(faces, path, w=960, h=680, az=0.85, el=0.58,
+                     colors=None, mode='exterior', hud=None, reflect=True,
+                     filters=None, explode=0.0):
+    colors = colors or COLOR_PRESETS[DEFAULT_PRESET]
+    img = QImage(w, h, QImage.Format.Format_RGB32)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    center, diag = _model_bounds(faces, explode)
+    cam = {'az': az, 'el': el, 'center': center, 'scale': 0.60 * min(w, h) / diag,
+           'dist': 2.6 * diag, 'panx': 0, 'pany': 0, 'explode': explode}
+    paint_faces(p, faces, w, h, cam, colors, mode=mode, hud=hud,
+                reflect=reflect, filters=filters)
+    p.end()
+    img.save(path)
+    return path
+
+
+_STORY_ITEM_TYPES = {
+    'room', 'wall', 'door', 'cased_opening', 'window', 'post', 'joist_fill', 'roof',
+    'fixture', 'shape',
+}
+
+
+def story_count_from_items(items) -> int:
+    """Distinct plan stories actually present.
+
+    A missing _story is the 1st floor. Basement counts only when an item
+    carries _story 0. This is not max(story)+1 and ignores 3D roof lifts.
+    """
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ not in _STORY_ITEM_TYPES:
+            kids = d.get('children')
+            if kids:
+                found.update(_stories_in_items(kids))
+            continue
+        found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return max(1, len(found))
+
+
+def _stories_in_items(items):
+    found = set()
+    for d in items or ():
+        typ = d.get('type')
+        if typ in _STORY_ITEM_TYPES:
+            found.add(_item_story(d, 1))
+        kids = d.get('children')
+        if kids:
+            found.update(_stories_in_items(kids))
+    return found
+
+
+def _storey_count(faces=None, items=None) -> int:
+    """Storeys shown in the 3D header.
+
+    Prefer the plan items: count distinct stories, and count a basement
+    only if _story 0 items exist. A two-storey plan (1st + 2nd) is 2, not
+    3, even when roof framing uses a higher lift.
+    """
+    if items is not None:
+        return story_count_from_items(items)
+    # Face fallback (no items): unique wall/floor lifts, never max(lift)+1.
+    count_mats = ('wall', 'wall_ext', 'wall_int', 'siding', 'floor', 'ceiling')
+    lifts = set()
+    has_basement = False
+    for f in faces or ():
+        m = f.get('m')
+        if m not in count_mats:
+            continue
+        lift = int(f.get('lift', 1) or 0)
+        zs = [pt[2] for pt in f.get('v') or ()]
+        if zs and min(zs) < -12.0:
+            has_basement = True
+            continue
+        if lift >= 1:
+            lifts.add(lift)
+    n = len(lifts)
+    if has_basement:
+        n += 1
+    return max(1, n)
+
+
+class Viewer3DWidget(QWidget):
+    """Orbit, zoom, pan, and optional walk.
+
+    A right-click with no drag asks the window for its menu. A right-drag
+    still pans.
+    """
+
+    menu_requested = pyqtSignal(QPoint)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(640, 460)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._faces: list[dict] = []
+        self._story_items: list[dict] = []
+        self._colors = dict(COLOR_PRESETS[DEFAULT_PRESET])
+        self._siding_id = DEFAULT_SIDING
+        self._wall_hex = None
+        self._wall_label = ''
+        self._shutter_style = 'louver'
+        self._shutter_hex = None
+        self._deck_side = 'none'
+        self._deck_depth_ft = 12.0
+        self._mode = 'exterior'
+        self._reflect = True
+        self._preset_name = DEFAULT_PRESET
+        self._roof_style = 'gable'
+        self._foundation = 'Slab'
+        self._cutaway = False
+        self._framing = True
+        self._fixtures = True
+        self._stage = 'furnished'
+        self._walk = False
+        self._roof_off = False
+        self._style = 'shaded'
+        self._edges = False
+        self._ghost = 0.0
+        self._hour = None
+        self._story = 0
+        self._sky = None
+        self._section = None
+        self._scenes = []
+        self._cam = {'az': 0.85, 'el': 0.58, 'center': np.zeros(3),
+                     'scale': 1.0, 'dist': 1000.0, 'panx': 0.0, 'pany': 0.0,
+                     'explode': 0.0, 'proj': 'persp', 'fov': 1.0}
+        self._last = None
+        self._press = None
+        self._btn = None
+        self._dragged = False
+
+    def set_model(self, faces, reset=True, items=None):
+        self._faces = faces
+        if items is not None:
+            self._story_items = list(items)
+        if reset:
+            self.reset_view()
+        else:
+            self.update()
+
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self.update()
+
+    def set_colors(self, colors):
+        self._colors = dict(colors)
+        self.update()
+
+    def set_siding(self, sid):
+        self._siding_id = sid if sid in SIDING_BY_ID else DEFAULT_SIDING
+        self.update()
+
+    def set_wall_color(self, hex_or_none, label=''):
+        self._wall_hex = hex_or_none or None
+        self._wall_label = label or ''
+        self.update()
+
+    def set_shutter_style(self, style):
+        self._shutter_style = style if style in SHUTTER_LABEL or style == 'none' else 'none'
+        self.update()
+
+    def set_shutter_color(self, hex_or_none):
+        self._shutter_hex = hex_or_none or None
+        self.update()
+
+    def set_deck(self, side, depth_ft):
+        self._deck_side = side if side in ('front', 'rear', 'left', 'right') else 'none'
+        try:
+            self._deck_depth_ft = float(depth_ft)
+        except (TypeError, ValueError):
+            self._deck_depth_ft = 12.0
+        self.update()
+
+    def _paint_colors(self):
+        c = dict(self._colors)
+        if self._wall_hex:
+            c['wall_ext'] = self._wall_hex
+        c['gable'] = c.get('wall_ext', c.get('gable', '#e4e0d6'))
+        if self._shutter_hex:
+            c['shutter'] = self._shutter_hex
+        else:
+            c['shutter'] = _auto_shutter_hex(c.get('wall_ext', '#ece8de'))
+        c['_siding'] = self._siding_id
+        return c
+
+    def set_mode(self, mode):
+        self._mode = mode
+        self.update()
+
+    def set_preset_name(self, name):
+        self._preset_name = name
+        self.update()
+
+    def set_roof_style(self, style):
+        self._roof_style = style
+
+    def set_foundation_name(self, name):
+        self._foundation = name
+        self.update()
+
+    def set_view(self, az, el):
+        self._cam['az'] = az
+        self._cam['el'] = el
+        self._cam['proj'] = 'persp'
+        self.update()
+
+    def set_elevation(self, name):
+        spec = ELEVATION_VIEWS.get(name)
+        if not spec:
+            return
+        proj, az, el = spec
+        self._cam['proj'] = proj
+        self._cam['az'] = az
+        self._cam['el'] = el
+        self._cam['panx'] = 0.0
+        self._cam['pany'] = 0.0
+        self.update()
+
+    def set_style(self, style):
+        self._style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
+        self.update()
+
+    def set_edges(self, on):
+        self._edges = bool(on)
+        self.update()
+
+    def set_ghost(self, amount):
+        self._ghost = max(0.0, min(1.0, float(amount or 0.0)))
+        self.update()
+
+    def set_hour(self, hour):
+        self._hour = None if hour is None else float(hour) % 24.0
+        self.update()
+
+    def set_story(self, story):
+        try:
+            self._story = int(story or 0)
+        except (TypeError, ValueError):
+            self._story = 0
+        self.update()
+
+    def set_sky(self, name):
+        self._sky = name if name in SKY_LOOKS else None
+        self.update()
+
+    def set_section(self, section):
+        if isinstance(section, dict) and section:
+            self._section = dict(section)
+        else:
+            self._section = None
+        self.update()
+
+    def set_perspective(self, amount):
+        try:
+            fov = float(amount)
+        except (TypeError, ValueError):
+            fov = 1.0
+        self._cam['fov'] = max(0.35, min(3.0, fov))
+        self.update()
+
+    def remember_scene(self):
+        """Keep the camera and the display. Eight scenes, then the oldest drops."""
+        if len(self._scenes) >= 8:
+            self._scenes.pop(0)
+            for i, sc in enumerate(self._scenes):
+                sc['name'] = f'Scene {i + 1}'
+        name = f'Scene {len(self._scenes) + 1}'
+        self._scenes.append({
+            'name': name,
+            'az': self._cam['az'],
+            'el': self._cam['el'],
+            'proj': self._cam.get('proj', 'persp'),
+            'fov': self._cam.get('fov', 1.0),
+            'panx': self._cam.get('panx', 0.0),
+            'pany': self._cam.get('pany', 0.0),
+            'scale': self._cam.get('scale', 1.0),
+            'center': np.array(self._cam['center'], float).copy(),
+            'style': self._style,
+            'edges': self._edges,
+            'ghost': self._ghost,
+            'hour': self._hour,
+            'story': self._story,
+            'sky': self._sky,
+            'section': dict(self._section) if self._section else None,
+            'cutaway': self._cutaway,
+            'reflect': self._reflect,
+            'roof_off': self._roof_off,
+        })
+        return name
+
+    def restore_scene(self, index):
+        if index < 0 or index >= len(self._scenes):
+            return
+        sc = self._scenes[index]
+        self._cam['az'] = sc['az']
+        self._cam['el'] = sc['el']
+        self._cam['proj'] = sc['proj']
+        self._cam['fov'] = sc['fov']
+        self._cam['panx'] = sc['panx']
+        self._cam['pany'] = sc['pany']
+        self._cam['scale'] = sc['scale']
+        self._cam['center'] = np.array(sc['center'], float)
+        self._style = sc['style']
+        self._edges = sc['edges']
+        self._ghost = sc['ghost']
+        self._hour = sc['hour']
+        self._story = sc['story']
+        self._sky = sc['sky']
+        self._section = dict(sc['section']) if sc.get('section') else None
+        self._cutaway = sc['cutaway']
+        self._reflect = sc['reflect']
+        self._roof_off = bool(sc.get('roof_off'))
+        self.update()
+
+    def set_reflection(self, on):
+        self._reflect = bool(on)
+        self.update()
+
+    def set_cutaway(self, on):
+        self._cutaway = bool(on)
+        self.update()
+
+    def set_framing(self, on):
+        self._framing = bool(on)
+        self.update()
+
+    def set_fixtures(self, on):
+        self._fixtures = bool(on)
+        self.update()
+
+    def set_stage(self, stage):
+        self._stage = stage if stage in _STAGE_RANK else 'furnished'
+        self.update()
+
+    def set_explode(self, inches):
+        self._cam['explode'] = max(0.0, float(inches))
+        self.update()
+
+    def set_roof_off(self, on):
+        """Drop the roof and the ceiling so the floor plan shows at every stage."""
+        self._roof_off = bool(on)
+        self.update()
+
+    def set_walk(self, on):
+        self._walk = bool(on)
+        if on:
+            self.setFocus()
+        self.update()
+
+    def _filters(self):
+        return {'cutaway': self._cutaway, 'framing': self._framing,
+                'fixtures': self._fixtures, 'stage': self._stage,
+                'style': self._style, 'edges': self._edges, 'ghost': self._ghost,
+                'hour': self._hour, 'story': self._story, 'sky': self._sky,
+                'section': self._section, 'roof_off': self._roof_off}
+
+    def _hud(self):
+        levels = _storey_count(self._faces, getattr(self, '_story_items', None) or None)
+        mode = 'Interior' if self._mode == 'interior' else 'Exterior'
+        if self._cutaway:
+            mode += ' · cutaway'
+        if self._roof_off:
+            mode += ' · roof off'
+        if self._cam.get('proj') == 'ortho':
+            mode += ' · ortho'
+        if self._style == 'clay':
+            mode += ' · clay'
+        elif self._style == 'lines':
+            mode += ' · hidden line'
+        if self._section:
+            mode += ' · section'
+        if self._hour is not None:
+            mode += f" · sun {int(round(self._hour))}:00"
+        siding = SIDING_BY_ID.get(self._siding_id, SIDING_BY_ID[DEFAULT_SIDING])
+        head = self._wall_label or self._preset_name
+        shutter = SHUTTER_LABEL.get(self._shutter_style, '')
+        shutter_bit = f"  ·  {shutter}" if shutter else ''
+        deck_bit = ''
+        if self._deck_side in ('front', 'rear', 'left', 'right'):
+            deck_bit = f"  ·  {self._deck_side.title()} deck {self._deck_depth_ft:g} ft"
+        stage_name = next((label for label, key in BUILD_STAGES
+                           if key == self._stage), 'Furnished')
+        note = ''
+        if self._roof_style == 'hip':
+            pitches = set()
+            for f in self._faces:
+                if f.get('m') != 'roof' or f.get('pitch') is None:
+                    continue
+                pitches.add(round(float(f['pitch']), 2))
+            if len(pitches) > 1:
+                note = 'This roof uses more than one pitch.'
+        return {
+            'title': 'DennCad · 3D',
+            'preset': self._preset_name,
+            'roof': self._roof_style,
+            'mode': mode,
+            'note': note,
+            'size': _bounds_label(self._faces),
+            'line': (f"{head}  ·  {siding['label']}{shutter_bit}{deck_bit}  ·  "
+                     f"{self._roof_style} roof  ·  {self._foundation}  ·  "
+                     f"{levels} storey{'' if levels == 1 else 's'}  ·  "
+                     f"{stage_name}  ·  {mode}"),
+        }
+
+    def save_png(self, path, supersample=2):
+        w = max(1, self.width()) * supersample
+        h = max(1, self.height()) * supersample
+        img = QImage(w, h, QImage.Format.Format_RGB32)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cam = dict(self._cam)
+        cam['scale'] *= supersample
+        cam['panx'] = cam.get('panx', 0) * supersample
+        cam['pany'] = cam.get('pany', 0) * supersample
+        paint_faces(p, self._faces, w, h, cam, self._paint_colors(),
+                    mode=self._mode, hud=self._hud(), reflect=self._reflect,
+                    filters=self._filters())
+        p.end()
+        return img.save(path)
+
+    def reset_view(self):
+        w = max(1, self.width())
+        hh = max(1, self.height())
+        center, diag = _model_bounds(self._faces, self._cam.get('explode', 0))
+        self._cam.update({'az': 0.85, 'el': 0.58, 'center': center,
+                          'scale': 0.60 * min(w, hh) / diag, 'dist': 2.6 * diag,
+                          'panx': 0.0, 'pany': 0.0, 'proj': 'persp', 'fov': 1.0})
+        self.update()
+
+    def _paint_view_chrome(self, painter):
+        """Compass, sizes, and the corner shade over a depth-buffer picture."""
+        w, h = self.width(), self.height()
+        vg = QRadialGradient(w * 0.5, h * 0.5, max(w, h) * 0.75)
+        vg.setColorAt(0.0, QColor(0, 0, 0, 0))
+        vg.setColorAt(0.80, QColor(0, 0, 0, 0))
+        vg.setColorAt(1.0, QColor(0, 0, 0, 120))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(vg))
+        painter.drawRect(self.rect())
+        cam = self._cam
+        fov = float(cam.get('fov', 1.0) or 1.0)
+        if fov < 0.35:
+            fov = 0.35
+        elif fov > 3.0:
+            fov = 3.0
+        R = _camera_matrix(cam['az'], cam['el'])
+        center = np.asarray(cam['center'], float)
+        dist = float(cam.get('dist', 1000.0)) * fov
+        focal = cam['scale'] * dist
+        cx = w / 2 + cam.get('panx', 0)
+        cy = h / 2 + cam.get('pany', 0)
+        proj = cam.get('proj') or 'persp'
+        if proj == 'ortho':
+            _draw_elev_dims(painter, R, center, focal, dist, cx, cy, proj,
+                            self._faces)
+        _draw_hud(painter, w, h, self._hud(), _palette(self._paint_colors()))
+        _draw_compass(painter, w, h, R)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._faces:
+            img = None
+            try:
+                from viewer3d_gl import render_image
+                img = render_image(
+                    self._faces, self.width(), self.height(),
+                    float(self.devicePixelRatioF()),
+                    self._cam, self._paint_colors(),
+                    mode=self._mode, reflect=self._reflect,
+                    filters=self._filters())
+            except Exception:
+                img = None
+            if img is not None and not img.isNull():
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                p.drawImage(self.rect(), img)
+                self._paint_view_chrome(p)
+            else:
+                paint_faces(p, self._faces, self.width(), self.height(),
+                            self._cam, self._paint_colors(), mode=self._mode,
+                            hud=self._hud(), reflect=self._reflect,
+                            filters=self._filters())
+        else:
+            p.fillRect(self.rect(), QColor('#0e1116'))
+            p.setPen(QColor('#889'))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       'Nothing to show.\nDraw or load a floor plan, then open 3D.')
+        p.end()
+
+    def mousePressEvent(self, e):
+        self._last = e.position()
+        self._press = e.position()
+        self._btn = e.button()
+        self._dragged = False
+        self.setFocus()
+
+    def mouseMoveEvent(self, e):
+        if self._last is None or self._press is None:
+            return
+        # A short right-click is the menu. Panning starts after a small drag.
+        if self._btn == Qt.MouseButton.RightButton and not self._dragged:
+            moved = math.hypot(e.position().x() - self._press.x(),
+                               e.position().y() - self._press.y())
+            if moved < 5:
+                return
+        dx = e.position().x() - self._last.x()
+        dy = e.position().y() - self._last.y()
+        self._last = e.position()
+        self._dragged = True
+        if self._btn == Qt.MouseButton.LeftButton:
+            self._cam['az'] += dx * 0.01
+            self._cam['el'] = max(-1.5, min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
+        else:
+            self._cam['panx'] += dx
+            self._cam['pany'] += dy
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        show_menu = (
+            self._btn == Qt.MouseButton.RightButton and not self._dragged
+        )
+        pos = e.globalPosition().toPoint()
+        self._last = None
+        self._press = None
+        self._btn = None
+        self._dragged = False
+        if show_menu:
+            self.menu_requested.emit(pos)
+
+    def wheelEvent(self, e):
+        self._cam['scale'] *= 1.0015 ** e.angleDelta().y()
+        self.update()
+
+    def keyPressEvent(self, e):
+        if not self._walk:
+            super().keyPressEvent(e)
+            return
+        key = e.key()
+        R = _camera_matrix(self._cam['az'], self._cam['el'])
+        fwd = R.T @ np.array([0.0, 1.0, 0.0])
+        right = R.T @ np.array([1.0, 0.0, 0.0])
+        fwd[2] = 0.0
+        right[2] = 0.0
+        fn = float(np.linalg.norm(fwd)) or 1.0
+        rn = float(np.linalg.norm(right)) or 1.0
+        fwd, right = fwd / fn, right / rn
+        step = 72.0 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 36.0
+        move = np.zeros(3)
+        if key == Qt.Key.Key_W:
+            move += fwd * step
+        elif key == Qt.Key.Key_S:
+            move -= fwd * step
+        elif key == Qt.Key.Key_D:
+            move += right * step
+        elif key == Qt.Key.Key_A:
+            move -= right * step
+        elif key == Qt.Key.Key_Q:
+            move += np.array([0.0, 0.0, step * 0.5])
+        elif key == Qt.Key.Key_E:
+            move -= np.array([0.0, 0.0, step * 0.5])
+        else:
+            super().keyPressEvent(e)
+            return
+        self._cam['center'] = np.asarray(self._cam['center'], float) + move
+        self.update()
+
+
+class Viewer3DDialog(QDialog):
+    """3D window: colours, siding, shutters, deck, roof, cutaway, walk."""
+
+    def __init__(self, faces, parent=None, wall_height_in=96.0,
+                 roof_pitch=6, roof_style='gable', rebuild=None,
+                 foundation='slab', stories=1, siding=None,
+                 deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
+                 items=None):
+        super().__init__(parent)
+        self.setWindowTitle('DennCad 3D')
+        self.resize(1180, 820)
+        self.setStyleSheet(
+            'QDialog{background:#0e1116;} QLabel{color:#cfe0f0;font-size:9pt;} '
+            'QComboBox,QPushButton{background:#182131;color:#dbe8f5;'
+            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;} '
+            'QComboBox:hover,QPushButton:hover{border-color:#4a86c0;} '
+            'QComboBox QAbstractItemView{background:#182131;color:#dbe8f5;'
+            'selection-background-color:#2b5a8a;} '
+            'QCheckBox{color:#cfe0f0;font-size:9pt;} '
+            'QSlider::groove:horizontal{height:4px;background:#2b3a4d;border-radius:2px;} '
+            'QSlider::handle:horizontal{width:12px;margin:-5px 0;'
+            'background:#8fd8ff;border-radius:6px;}')
+        self._rebuild = rebuild
+        self._wall_h = wall_height_in
+        self._pitch = roof_pitch
+        self._roof_style = roof_style if roof_style in ROOF_STYLES else 'gable'
+        self._stories = 2 if int(stories) >= 2 else 1
+
+        root = QVBoxLayout(self)
+        shown = QHBoxLayout()
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel('Colors'))
+        self._preset = QComboBox()
+        self._preset.addItems(list(COLOR_PRESETS.keys()))
+        self._preset.currentTextChanged.connect(self._on_preset)
+        bar.addWidget(self._preset)
+        bar.addWidget(QLabel('Roof'))
+        self._roof = QComboBox()
+        self._roof.addItems(list(ROOF_STYLES))
+        self._roof.setCurrentText(self._roof_style)
+        self._roof.currentTextChanged.connect(self._on_roof)
+        self._roof.setEnabled(rebuild is not None)
+        bar.addWidget(self._roof)
+        bar.addWidget(QLabel('Foundation'))
+        self._fdn = QComboBox()
+        for label, key in FOUNDATIONS:
+            self._fdn.addItem(label, key)
+        idx = max(0, self._fdn.findData(foundation))
+        self._fdn.setCurrentIndex(idx)
+        self._fdn.currentIndexChanged.connect(lambda _i: self._refresh())
+        self._fdn.setEnabled(rebuild is not None)
+        bar.addWidget(self._fdn)
+        self._camview = QComboBox()
+        self._camview.addItems(list(CAMERA_VIEWS.keys()))
+        self._camview.currentTextChanged.connect(self._on_view)
+        bar.addStretch()
+
+        bar2 = QHBoxLayout()
+        self._stage = QComboBox()
+        for label, key in BUILD_STAGES:
+            self._stage.addItem(label, key)
+        self._stage.setCurrentIndex(4)
+        self._stage.setToolTip(
+            'Framing shows the structure. A house is studs, plates, joists, '
+            'and roof sticks. A pole barn is posts, girts, and trusses. '
+            'Sheathing, the outside, drywall, and furnishings come on in order.')
+        self._interior = QCheckBox('Interior')
+        self._interior.toggled.connect(self._on_mode)
+        bar2.addWidget(self._interior)
+        self._cut = QCheckBox('Cutaway')
+        self._cut.toggled.connect(lambda on: self._view.set_cutaway(on))
+        bar2.addWidget(self._cut)
+        self._refl = QCheckBox('Reflection')
+        self._refl.setChecked(True)
+        self._refl.toggled.connect(lambda on: self._view.set_reflection(on))
+        bar2.addWidget(self._refl)
+        self._framing = QCheckBox('Framing')
+        self._framing.setChecked(False)
+        self._framing.setToolTip(
+            'Follows the Build stage. Framing shows the frame. '
+            'Every later stage hides it.')
+        self._framing.toggled.connect(lambda on: self._view.set_framing(on))
+        bar2.addWidget(self._framing)
+        self._fix = QCheckBox('Fixtures')
+        self._fix.setChecked(True)
+        self._fix.toggled.connect(lambda on: self._view.set_fixtures(on))
+        bar2.addWidget(self._fix)
+        self._upper = QCheckBox('Upper floor')
+        self._upper.setChecked(self._stories >= 2)
+        self._upper.setEnabled(rebuild is not None and self._stories >= 2)
+        self._upper.toggled.connect(lambda _on: self._refresh())
+        bar2.addWidget(self._upper)
+        self._walk = QCheckBox('Walk')
+        self._walk.toggled.connect(self._on_walk)
+        bar2.addWidget(self._walk)
+        bar2.addWidget(QLabel('Explode'))
+        self._explode = QSlider(Qt.Orientation.Horizontal)
+        self._explode.setRange(0, 80)
+        self._explode.setFixedWidth(110)
+        self._explode.valueChanged.connect(lambda v: self._view.set_explode(float(v)))
+        bar2.addWidget(self._explode)
+        bar2.addStretch()
+        save = QPushButton('Save Image')
+        save.clicked.connect(self._on_save)
+        reset = QPushButton('Reset View')
+        reset.clicked.connect(lambda: self._view.reset_view())
+
+        self._wall_hex = None
+        self._wall_name = ''
+        self._shutter_hex = None
+        self._shutter_name = ''
+        bar3 = QHBoxLayout()
+        self._siding = QComboBox()
+        for i, style in enumerate(SIDING_STYLES):
+            self._siding.addItem(style['label'], style['id'])
+            self._siding.setItemData(i, style['tip'], Qt.ItemDataRole.ToolTipRole)
+        self._siding.setMinimumWidth(138)
+        self._wall_btn = QPushButton('Preset')
+        self._wall_btn.setToolTip(
+            'Siding color. Preset follows the Colors menu. '
+            'A picked color changes the walls and the gable only.')
+        self._wall_btn.clicked.connect(self._popup_wall_colors)
+        bar3.addWidget(QLabel('Shutters'))
+        self._shutters = QComboBox()
+        for label, key in SHUTTER_STYLES:
+            self._shutters.addItem(label, key)
+        self._shutters.setCurrentIndex(max(0, self._shutters.findData('louver')))
+        self._shutters.setEnabled(rebuild is not None)
+        self._shutters.setToolTip(
+            'Shutters sit beside each window. A side is left off when the '
+            'next opening is too close for a full shutter.')
+        bar3.addWidget(self._shutters)
+        bar3.addWidget(QLabel('Shutter color'))
+        self._shutter_btn = QPushButton('Auto')
+        self._shutter_btn.setToolTip(
+            'Auto picks black on a light wall and cream on a dark wall.')
+        self._shutter_btn.clicked.connect(self._popup_shutter_colors)
+        bar3.addWidget(self._shutter_btn)
+        bar3.addWidget(QLabel('Deck'))
+        self._deck = QComboBox()
+        for label, key in DECK_SIDES:
+            self._deck.addItem(label, key)
+        self._deck.setEnabled(rebuild is not None)
+        self._deck.setToolTip(
+            'A deck drawn on the plan shows up here. Picking a side adds '
+            'boards, joists, posts, a rail, and stairs on that side. '
+            'None leaves a plan that has no deck unchanged.')
+        bar3.addWidget(self._deck)
+        bar3.addWidget(QLabel('Depth'))
+        self._deck_depth = QComboBox()
+        for ft in DECK_DEPTHS_FT:
+            self._deck_depth.addItem(f'{ft} ft', ft * 12)
+        self._deck_depth.setCurrentIndex(max(0, self._deck_depth.findData(144)))
+        self._deck_depth.setEnabled(rebuild is not None)
+        self._deck_depth.setToolTip('How far the deck projects from the wall.')
+        bar3.addWidget(self._deck_depth)
+        bar3.addStretch()
+        shown.addWidget(QLabel('Build'))
+        shown.addWidget(self._stage)
+        shown.addWidget(QLabel('View'))
+        shown.addWidget(self._camview)
+        shown.addWidget(QLabel('Siding'))
+        shown.addWidget(self._siding)
+        shown.addWidget(QLabel('Wall'))
+        shown.addWidget(self._wall_btn)
+        shown.addStretch()
+        shown.addWidget(save)
+        shown.addWidget(reset)
+        root.addLayout(shown)
+        for extra in (bar, bar2, bar3):
+            host = QWidget(self)
+            host.setLayout(extra)
+            host.hide()
+
+        self._view = Viewer3DWidget(self)
+        self._view.menu_requested.connect(self._show_menu)
+        self._story_items = list(items or ())
+        self._view.set_model(faces, items=self._story_items)
+        self._view.set_preset_name(self._preset.currentText())
+        self._view.set_roof_style(self._roof_style)
+        self._view.set_foundation_name(self._fdn.currentText())
+        if siding:
+            sidx = self._siding.findData(siding)
+            if sidx >= 0:
+                self._siding.setCurrentIndex(sidx)
+        tip_id = self._siding.currentData() or DEFAULT_SIDING
+        self._siding.setToolTip(SIDING_BY_ID.get(tip_id, SIDING_BY_ID[DEFAULT_SIDING])['tip'])
+        self._view.set_siding(self._siding.currentData())
+        if deck and deck != 'none':
+            didx = self._deck.findData(deck)
+            if didx >= 0:
+                self._deck.setCurrentIndex(didx)
+        depth_idx = self._deck_depth.findData(int(deck_depth_in or 144))
+        if depth_idx >= 0:
+            self._deck_depth.setCurrentIndex(depth_idx)
+        self._view.set_stage(self._stage.currentData() or 'furnished')
+        self._sync_framing_to_stage()
+        self._view.set_shutter_style(self._shutters.currentData() or 'none')
+        self._view.set_deck(
+            self._deck.currentData() or 'none',
+            int(self._deck_depth.currentData() or 144) / 12.0)
+        self._restyle_swatch(self._wall_btn, self._current_wall_hex(), 'Preset')
+        self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
+        self._stage.currentIndexChanged.connect(self._on_stage)
+        self._siding.currentIndexChanged.connect(self._on_siding)
+        self._shutters.currentIndexChanged.connect(self._on_shutters)
+        self._deck.currentIndexChanged.connect(self._on_deck)
+        self._deck_depth.currentIndexChanged.connect(self._on_deck)
+        root.addWidget(self._view, 1)
+
+        hint = QLabel(
+            'Drag = orbit    Right-drag = pan    Right-click = menu    '
+            'Wheel = zoom    '
+            'Menu: elevations, section, clay, sun, floors    '
+            'Walk: click the view, then WASD, Q/E height, Shift = faster')
+        hint.setStyleSheet('color:#8aa; font-size:8pt; padding:2px;')
+        root.addWidget(hint)
+
+    def _show_menu(self, global_pos):
+        menu = self._build_menu()
+        menu.exec(global_pos)
+
+    def _build_menu(self):
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            'QMenu{background:#182131;color:#dbe8f5;border:1px solid #2b3a4d;'
+            'padding:4px;}'
+            'QMenu::item{padding:5px 28px 5px 22px;}'
+            'QMenu::item:selected{background:#2b5a8a;color:#ffffff;}'
+            'QMenu::item:disabled{color:#6a7a8a;}'
+            'QMenu::separator{height:1px;background:#2b3a4d;margin:4px 8px;}'
+        )
+        stage_labels = [self._stage.itemText(i) for i in range(self._stage.count())]
+        self._menu_choices(menu, 'Build', stage_labels, self._stage.currentText(),
+                           lambda name: self._stage.setCurrentText(name))
+        self._menu_choices(menu, 'Camera', list(CAMERA_VIEWS),
+                           self._camview.currentText(),
+                           lambda name: self._camview.setCurrentText(name))
+        self._menu_elevation(menu)
+        self._menu_display(menu)
+        self._menu_sun(menu)
+        self._menu_section(menu)
+        self._menu_lens(menu)
+        self._menu_floors(menu)
+        self._menu_scenes(menu)
+        self._menu_choices(menu, 'Colors', list(COLOR_PRESETS),
+                           self._preset.currentText(),
+                           lambda name: self._preset.setCurrentText(name))
+        roof = self._menu_choices(
+            menu, 'Roof', list(ROOF_STYLES), self._roof.currentText(),
+            lambda name: self._roof.setCurrentText(name), title_case=True)
+        roof.setEnabled(self._rebuild is not None)
+        labels = [self._fdn.itemText(i) for i in range(self._fdn.count())]
+        found = self._menu_choices(
+            menu, 'Foundation', labels, self._fdn.currentText(),
+            lambda name: self._fdn.setCurrentText(name))
+        found.setEnabled(self._rebuild is not None)
+        siding_labels = [self._siding.itemText(i) for i in range(self._siding.count())]
+        self._menu_choices(menu, 'Siding', siding_labels, self._siding.currentText(),
+                           lambda name: self._siding.setCurrentText(name))
+        self._menu_color_list(
+            menu, 'Wall color', (('Match preset', None),) + WALL_COLORS,
+            self._wall_name or 'Match preset', self._apply_wall_color)
+        shutter_labels = [self._shutters.itemText(i)
+                          for i in range(self._shutters.count())]
+        shutters = self._menu_choices(
+            menu, 'Shutters', shutter_labels, self._shutters.currentText(),
+            lambda name: self._shutters.setCurrentText(name))
+        shutters.setEnabled(self._shutters.isEnabled())
+        self._menu_color_list(
+            menu, 'Shutter color', (('Auto', None),) + SHUTTER_COLORS,
+            self._shutter_name or 'Auto', self._apply_shutter_color)
+        deck_labels = [self._deck.itemText(i) for i in range(self._deck.count())]
+        deck_menu = self._menu_choices(
+            menu, 'Deck', deck_labels, self._deck.currentText(),
+            lambda name: self._deck.setCurrentText(name))
+        deck_menu.setEnabled(self._deck.isEnabled())
+        depth_labels = [self._deck_depth.itemText(i)
+                        for i in range(self._deck_depth.count())]
+        depth_menu = self._menu_choices(
+            menu, 'Deck depth', depth_labels, self._deck_depth.currentText(),
+            lambda name: self._deck_depth.setCurrentText(name))
+        depth_menu.setEnabled(self._deck_depth.isEnabled())
+        menu.addSeparator()
+        roof_off = menu.addAction('Roof off')
+        roof_off.setCheckable(True)
+        roof_off.setChecked(self._view._roof_off)
+        roof_off.setToolTip(
+            'Takes off the roof, the gables, and the ceiling so the floor '
+            'plan shows. Build still switches framing, sheathing, the outside, '
+            'drywall, and furnishings. Plan looks straight down.')
+        roof_off.triggered.connect(lambda on: self._view.set_roof_off(on))
+        for box in (self._interior, self._cut, self._refl, self._framing,
+                    self._fix, self._upper, self._walk):
+            act = menu.addAction(box.text())
+            act.setCheckable(True)
+            act.setChecked(box.isChecked())
+            act.setEnabled(box.isEnabled())
+            act.triggered.connect(lambda on, b=box: b.setChecked(on))
+        explode = menu.addMenu('Explode')
+        cur = self._explode.value()
+        steps = (('Together', 0), ('2 ft', 24), ('4 ft', 48), ('6 ft', 72))
+        nearest = min(steps, key=lambda pair: abs(pair[1] - cur))[1]
+        for label, inches in steps:
+            act = explode.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(inches == nearest)
+            act.triggered.connect(lambda _, v=inches: self._explode.setValue(v))
+        menu.addSeparator()
+        menu.addAction('Reset View', self._view.reset_view)
+        menu.addAction('Save Image…', self._on_save)
+        return menu
+
+    def _add_checks(self, menu, pairs, current, choose, enabled=None):
+        for label, value in pairs:
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(value == current)
+            if enabled is not None:
+                act.setEnabled(enabled(value))
+            act.triggered.connect(lambda _on=False, v=value: choose(v))
+        return menu
+
+    def _matching_elevation(self):
+        cam = self._view._cam
+        if cam.get('proj') != 'ortho':
+            return ''
+        for name, (_proj, az, el) in ELEVATION_VIEWS.items():
+            if abs(cam['az'] - az) < 0.02 and abs(cam['el'] - el) < 0.02:
+                return name
+        return ''
+
+    def _menu_elevation(self, menu):
+        sub = menu.addMenu('Elevation')
+        current = self._matching_elevation()
+        for name in ELEVATION_VIEWS:
+            act = sub.addAction(name)
+            act.setCheckable(True)
+            act.setChecked(name == current)
+            act.triggered.connect(lambda _on=False, n=name: self._view.set_elevation(n))
+        return sub
+
+    def _menu_display(self, menu):
+        sub = menu.addMenu('Display')
+        styles = (('Shaded', 'shaded'), ('Clay', 'clay'), ('Hidden line', 'lines'))
+        self._add_checks(sub, styles, self._view._style, self._view.set_style)
+        edges = sub.addAction('Profile edges')
+        edges.setCheckable(True)
+        edges.setChecked(self._view._edges)
+        edges.triggered.connect(lambda on: self._view.set_edges(on))
+        ghost = sub.addAction('Transparent walls')
+        ghost.setCheckable(True)
+        ghost.setChecked(self._view._ghost > 0.2)
+        ghost.triggered.connect(lambda on: self._view.set_ghost(0.72 if on else 0.0))
+        sub.addSeparator()
+        skies = (('Default sky', None), ('Day', 'day'), ('Dusk', 'dusk'), ('Night', 'night'))
+        self._add_checks(sub, skies, self._view._sky, self._view.set_sky)
+        return sub
+
+    def _menu_sun(self, menu):
+        sub = menu.addMenu('Sun')
+        current = self._view._hour
+        for label, hour in SUN_HOURS:
+            act = sub.addAction(label)
+            act.setCheckable(True)
+            if hour is None:
+                act.setChecked(current is None)
+            else:
+                act.setChecked(current is not None and abs(current - hour) < 0.1)
+            act.triggered.connect(lambda _on=False, h=hour: self._view.set_hour(h))
+        return sub
+
+    def _menu_section(self, menu):
+        sub = menu.addMenu('Section')
+        current = self._view._section
+        for label, section in SECTION_PRESETS:
+            act = sub.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(section == current or (
+                section is not None and current is not None and section == current))
+            act.triggered.connect(lambda _on=False, s=section: self._view.set_section(s))
+        return sub
+
+    def _menu_lens(self, menu):
+        sub = menu.addMenu('Perspective')
+        fov = float(self._view._cam.get('fov', 1.0) or 1.0)
+        for label, amount in PERSPECTIVE_STOPS:
+            act = sub.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(abs(fov - amount) < 0.05)
+            act.triggered.connect(lambda _on=False, a=amount: self._view.set_perspective(a))
+        return sub
+
+    def _menu_floors(self, menu):
+        sub = menu.addMenu('Floor')
+        current = int(self._view._story or 0)
+        for label, story in FLOOR_VIEWS:
+            act = sub.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(story == current)
+            act.setEnabled(story != 2 or self._stories >= 2)
+            act.triggered.connect(lambda _on=False, s=story: self._view.set_story(s))
+        return sub
+
+    def _menu_scenes(self, menu):
+        sub = menu.addMenu('Scenes')
+        sub.addAction('Remember this view',
+                      lambda _on=False: self._view.remember_scene())
+        for i, sc in enumerate(self._view._scenes):
+            sub.addAction(_qt_amp(sc['name']), lambda _on=False, n=i: self._view.restore_scene(n))
+        return sub
+
+    def _menu_choices(self, menu, title, names, current, choose, title_case=False):
+        sub = menu.addMenu(title)
+        for name in names:
+            act = sub.addAction(_qt_amp(name.title() if title_case else name))
+            act.setCheckable(True)
+            act.setChecked(name == current)
+            act.triggered.connect(lambda _, n=name: choose(n))
+        return sub
+
+    def _on_preset(self, name):
+        self._view.set_preset_name(name)
+        self._view.set_colors(COLOR_PRESETS.get(name, COLOR_PRESETS[DEFAULT_PRESET]))
+        self._wall_hex = None
+        self._wall_name = ''
+        self._view.set_wall_color(None, '')
+        self._restyle_swatch(self._wall_btn, self._current_wall_hex(), 'Preset')
+        if not self._shutter_hex:
+            self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
+
+    def _sync_framing_to_stage(self):
+        """The Framing check matches the Build stage, so Framing shows the frame."""
+        show = (self._stage.currentData() or 'furnished') == 'framing'
+        self._framing.blockSignals(True)
+        self._framing.setChecked(show)
+        self._framing.blockSignals(False)
+        self._view.set_framing(show)
+
+    def _on_stage(self, _index):
+        self._view.set_stage(self._stage.currentData() or 'furnished')
+        self._sync_framing_to_stage()
+
+    def _on_siding(self, _index):
+        sid = self._siding.currentData()
+        tip = SIDING_BY_ID.get(sid, {}).get('tip', '')
+        self._siding.setToolTip(tip)
+        self._view.set_siding(sid)
+
+    def _on_shutters(self, _index):
+        self._view.set_shutter_style(self._shutters.currentData() or 'none')
+        self._refresh()
+
+    def _on_deck(self, _index=None):
+        side = self._deck.currentData() or 'none'
+        depth = int(self._deck_depth.currentData() or DEFAULT_DECK_DEPTH_IN)
+        self._view.set_deck(side, depth / 12.0)
+        self._refresh()
+
+    def _current_wall_hex(self):
+        if self._wall_hex:
+            return self._wall_hex
+        name = self._preset.currentText()
+        preset = COLOR_PRESETS.get(name, COLOR_PRESETS[DEFAULT_PRESET])
+        return preset.get('wall_ext', '#ece8de')
+
+    def _current_shutter_hex(self):
+        if self._shutter_hex:
+            return self._shutter_hex
+        return _auto_shutter_hex(self._current_wall_hex())
+
+    def _restyle_swatch(self, button, hex_color, text):
+        color = QColor(hex_color)
+        lum = 0.30 * color.red() + 0.59 * color.green() + 0.11 * color.blue()
+        fg = '#1a1a1a' if lum > 150 else '#f5f5f5'
+        button.setText(text)
+        button.setStyleSheet(
+            f'QPushButton{{background:{hex_color};color:{fg};'
+            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;}}'
+            'QPushButton:hover{border-color:#4a86c0;}')
+
+    def _style_menu(self, menu):
+        menu.setStyleSheet(
+            'QMenu{background:#182131;color:#dbe8f5;border:1px solid #2b3a4d;'
+            'padding:4px;}'
+            'QMenu::item{padding:5px 28px 5px 22px;}'
+            'QMenu::item:selected{background:#2b5a8a;color:#ffffff;}')
+
+    def _fill_color_menu(self, menu, pairs, current, choose, pick_custom):
+        for name, hexv in pairs:
+            act = menu.addAction(_qt_amp(name))
+            act.setCheckable(True)
+            act.setChecked(name == current)
+            act.triggered.connect(lambda _=False, n=name, h=hexv: choose(h, n))
+        menu.addSeparator()
+        custom = menu.addAction('Custom…')
+        custom.setCheckable(True)
+        custom.setChecked(current == 'Custom')
+        custom.triggered.connect(pick_custom)
+
+    def _menu_color_list(self, menu, title, pairs, current, choose):
+        sub = menu.addMenu(title)
+        pick = self._pick_custom_wall if title.startswith('Wall') else self._pick_custom_shutter
+        self._fill_color_menu(sub, pairs, current, choose, pick)
+        return sub
+
+    def _popup_wall_colors(self):
+        menu = QMenu(self)
+        self._style_menu(menu)
+        self._fill_color_menu(
+            menu, (('Match preset', None),) + WALL_COLORS,
+            self._wall_name or 'Match preset', self._apply_wall_color,
+            self._pick_custom_wall)
+        menu.exec(self._wall_btn.mapToGlobal(QPoint(0, self._wall_btn.height())))
+
+    def _popup_shutter_colors(self):
+        menu = QMenu(self)
+        self._style_menu(menu)
+        self._fill_color_menu(
+            menu, (('Auto', None),) + SHUTTER_COLORS,
+            self._shutter_name or 'Auto', self._apply_shutter_color,
+            self._pick_custom_shutter)
+        menu.exec(self._shutter_btn.mapToGlobal(QPoint(0, self._shutter_btn.height())))
+
+    def _apply_wall_color(self, hexv, name):
+        if name == 'Match preset' or not hexv:
+            self._wall_hex = None
+            self._wall_name = ''
+            self._view.set_wall_color(None, '')
+            self._restyle_swatch(self._wall_btn, self._current_wall_hex(), 'Preset')
+        else:
+            self._wall_hex = hexv
+            self._wall_name = name
+            self._view.set_wall_color(hexv, name)
+            self._restyle_swatch(self._wall_btn, hexv, name)
+        if not self._shutter_hex:
+            self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
+
+    def _apply_shutter_color(self, hexv, name):
+        if name == 'Auto' or not hexv:
+            self._shutter_hex = None
+            self._shutter_name = ''
+            self._view.set_shutter_color(None)
+            self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
+        else:
+            self._shutter_hex = hexv
+            self._shutter_name = name
+            self._view.set_shutter_color(hexv)
+            self._restyle_swatch(self._shutter_btn, hexv, name)
+
+    def _pick_custom_wall(self):
+        picked = QColorDialog.getColor(QColor(self._current_wall_hex()), self, 'Siding color')
+        if picked.isValid():
+            self._apply_wall_color(picked.name(), 'Custom')
+
+    def _pick_custom_shutter(self):
+        picked = QColorDialog.getColor(
+            QColor(self._current_shutter_hex()), self, 'Shutter color')
+        if picked.isValid():
+            self._apply_shutter_color(picked.name(), 'Custom')
+
+    def _on_mode(self, on):
+        self._view.set_mode('interior' if on else 'exterior')
+
+    def _on_roof(self, style):
+        self._roof_style = style
+        self._view.set_roof_style(style)
+        self._refresh()
+
+    def _on_view(self, name):
+        az, el = CAMERA_VIEWS.get(name, (0.85, 0.58))
+        self._view.set_view(az, el)
+
+    def _on_walk(self, on):
+        self._view.set_walk(on)
+
+    def set_story_items(self, items):
+        self._story_items = list(items or ())
+        self._view.set_story_items(self._story_items)
+
+    def _refresh(self):
+        if self._rebuild is None:
+            return
+        style = self._roof.currentText()
+        fdn = self._fdn.currentData()
+        stories = 2 if self._upper.isChecked() else 1
+        shutters = self._shutters.currentData() or 'none'
+        deck = self._deck.currentData() or 'none'
+        depth = int(self._deck_depth.currentData() or DEFAULT_DECK_DEPTH_IN)
+        self._view.set_shutter_style(shutters)
+        self._view.set_deck(deck, depth / 12.0)
+        try:
+            faces = self._rebuild(style, foundation=fdn, stories=stories,
+                                  shutters=shutters, deck=deck,
+                                  deck_depth_in=depth)
+        except TypeError:
+            try:
+                faces = self._rebuild(style, foundation=fdn, stories=stories,
+                                      shutters=shutters)
+            except TypeError:
+                try:
+                    faces = self._rebuild(style, foundation=fdn, stories=stories)
+                except TypeError:
+                    faces = self._rebuild(style)
+        if faces is not None:
+            self._view.set_model(faces, reset=False, items=getattr(self, '_story_items', None))
+            self._view.set_roof_style(style)
+            self._view.set_foundation_name(self._fdn.currentText())
+
+    def _on_save(self):
+        import store_license
+        if not store_license.allow(self):
+            return
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Save 3D Image', 'archcad_3d.png', 'PNG Image (*.png)')
+        if not path:
+            return
+        if not path.lower().endswith('.png'):
+            path += '.png'
+        self._view.save_png(path, supersample=2)

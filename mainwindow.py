@@ -1,25 +1,31 @@
 """
-ArchCAD — Main window  (Phase 4: Ribbon + Rulers + Scale + Page Boundary)
+DennCad — Main window  (Phase 4: Ribbon + Rulers + Scale + Page Boundary)
 """
 
 from PyQt6.QtWidgets import (
     QMainWindow, QToolBar, QStatusBar, QDockWidget, QWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolButton,
-    QButtonGroup, QComboBox, QDoubleSpinBox, QDialog, QFormLayout,
+    QButtonGroup, QComboBox, QDoubleSpinBox, QSpinBox, QDialog, QFormLayout,
     QDialogButtonBox, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QStackedWidget, QFrame, QGridLayout, QPushButton, QGraphicsItem,
-    QScrollArea, QColorDialog, QTableWidget, QTableWidgetItem,
+    QScrollArea, QAbstractScrollArea, QColorDialog, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QMenu, QFileDialog, QLineEdit,
+    QSizePolicy, QLayout, QCheckBox, QTabWidget, QPlainTextEdit,
 )
-from PyQt6.QtCore import Qt, QSize, QPointF, QMarginsF, QSizeF, QRectF, QLineF
+from PyQt6.QtCore import (
+    Qt, QSize, QPointF, QMarginsF, QSizeF, QRect, QRectF, QLineF, QTimer, QEvent,
+    QObject,
+)
 from PyQt6.QtGui  import (
     QAction, QFont, QKeySequence, QShortcut, QColor, QCursor,
-    QPdfWriter, QPageSize, QPageLayout, QPainter,
+    QPdfWriter, QPageSize, QPageLayout, QPainter, QUndoCommand,
+    QIcon, QPixmap, QPen,
 )
 
 from canvas import (
-    CADCanvas, _MoveCmd, _PropCmd,
-    TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_WALL,
+    CADCanvas, _MoveCmd, _PropCmd, _AddCmd, _DeleteCmd,
+    choose_file_path,
+    TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_ROOF, TOOL_WALL,
     TOOL_DOOR, TOOL_WINDOW, TOOL_DIMENSION,
     TOOL_POST, TOOL_JOIST, TOOL_SHAPE, TOOL_LINE, TOOL_TEXT,
     TOOL_FIXTURE,
@@ -27,7 +33,855 @@ from canvas import (
 from items  import WALL_TYPES, GroupItem
 from rulers import HRuler, VRuler, RULER_W
 from fixture_panel import FixturePanel
-from estimator import EstimatorSettings, MaterialEstimator, CodeChecker, CodeReport
+from estimator import (
+    EstimatorSettings, MaterialEstimator, MaterialReport, CodeChecker, CodeReport,
+    SIDING_CHOICES, SIDING_BY_ID,
+)
+from code_tables import (
+    min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
+    deck_footing_dia_in,
+)
+from floorplan import (
+    build_floorplan as _build_floorplan,
+    build_floorplan_2story as _build_floorplan_2s,
+    LAYOUTS as _FP_LAYOUTS,
+    TWO_STORY as _FP_TWO_STORY,
+    program_footprint as _fp_footprint,
+)
+from pathlib import Path
+import logging
+import re
+
+_log = logging.getLogger(__name__)
+
+WIND_SPEED_MIN = 85
+WIND_SPEED_MAX = 200
+WIND_SPEED_DEFAULT = 115
+WIND_EXPOSURES = ('B', 'C', 'D')
+WIND_EXPOSURE_DEFAULT = 'B'
+LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
+LUMBER_SPECIES_DEFAULT = 'SP'
+WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
+
+GROUND_SNOW_MIN = 0
+GROUND_SNOW_MAX = 300
+GROUND_SNOW_DEFAULT = 30
+GROUND_SNOW_TIP = (
+    'Ground snow load for your area, from your building department '
+    '(2021 IRC Table R301.2(1)/Figure R301.2(6)). '
+    'Headers over 70 psf are sized as LVL.'
+)
+
+
+def parse_ground_snow(raw, default: int = GROUND_SNOW_DEFAULT):
+    """(psf, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default, (
+            f'Ground snow load {raw!r} is not a number; using {default} psf.')
+    if n < GROUND_SNOW_MIN:
+        return GROUND_SNOW_MIN, (
+            f'Ground snow load {n} psf is below {GROUND_SNOW_MIN}; '
+            f'using {GROUND_SNOW_MIN} psf.')
+    if n > GROUND_SNOW_MAX:
+        return GROUND_SNOW_MAX, (
+            f'Ground snow load {n} psf is above {GROUND_SNOW_MAX}; '
+            f'using {GROUND_SNOW_MAX} psf.')
+    return n, None
+
+
+
+def parse_wind_speed(raw, default: int = WIND_SPEED_DEFAULT):
+    """(mph, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default, f'Wind speed {raw!r} is not a number; using {default} mph.'
+    if n < WIND_SPEED_MIN:
+        return WIND_SPEED_MIN, (
+            f'Wind speed {n} mph is below {WIND_SPEED_MIN}; '
+            f'using {WIND_SPEED_MIN} mph.')
+    if n > WIND_SPEED_MAX:
+        return WIND_SPEED_MAX, (
+            f'Wind speed {n} mph is above {WIND_SPEED_MAX}; '
+            f'using {WIND_SPEED_MAX} mph.')
+    return n, None
+
+
+def parse_wind_exposure(raw, default: str = WIND_EXPOSURE_DEFAULT):
+    """(B/C/D, warning_or_None).
+
+    Exact B/C/D is accepted with no warning. Any other string is mapped only
+    when a single exposure letter is unambiguous (e.g. 'Exp C'). Values like
+    'Coastal' are not first-letter-matched to C; they fall back to B.
+    """
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    upper = text.upper()
+    if upper in WIND_EXPOSURES:
+        return upper, None
+    named = re.fullmatch(r'(?:EXPOSURE|EXP\.? )\s*([BCD])', upper)
+    if named:
+        letter = named.group(1)
+        return letter, f"Wind exposure '{text}' mapped to {letter}."
+    letters = set(re.findall(r'(?<![A-Z0-9])([BCD])(?![A-Z0-9])', upper))
+    if len(letters) == 1:
+        letter = next(iter(letters))
+        return letter, f"Wind exposure '{text}' mapped to {letter}."
+    return default, f"Unknown wind exposure '{text}'; using {default}."
+
+
+def parse_lumber_species(raw, default: str = LUMBER_SPECIES_DEFAULT):
+    """(SP/DF-L/HF/SPF, warning_or_None). Missing/blank uses default."""
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    key = re.sub(r'\s*#\s*2\s*$', '', text, flags=re.I).strip().upper()
+    key = re.sub(r'\s+', '', key.replace('_', '-'))
+    aliases = {
+        'SP': 'SP',
+        'DF-L': 'DF-L', 'DFL': 'DF-L', 'DF': 'DF-L',
+        'HF': 'HF',
+        'SPF': 'SPF',
+    }
+    if key in aliases:
+        return aliases[key], None
+    return default, f"Unknown lumber species '{text}'; using {default}."
+
+
+def lumber_species_grade(species=None) -> str:
+    """Published-table grade label, e.g. 'SP #2' or 'SPF #2'."""
+    key, _ = parse_lumber_species(species)
+    return f'{key} #2'
+
+
+def _plain_hyphens(text) -> str:
+    """Display-only: turn em/en dashes and the minus sign into ASCII hyphens."""
+    return (text or '').replace('\u2014', '-').replace('\u2013', '-').replace('\u2212', '-')
+
+
+PB_BAND_SIZE_DEFAULT = ''
+PB_HOLE_DIA_DEFAULT = 0.0
+PB_HOLE_DIA_MIN = 0.0
+PB_HOLE_DIA_MAX = 36.0
+PB_BAGS_DEFAULT = 0.0
+PB_BAGS_MIN = 0.0
+PB_BAGS_MAX = 40.0
+PB_BAND_SIZES = ('', '2x8', '2x10', '2x12', '2x14')
+
+
+def _norm_lumber_size(raw) -> str:
+    return re.sub(r'\s+', '', str(raw or '').strip().lower().replace('X', 'x'))
+
+
+def parse_pb_band_size(raw, allowed=None, default: str = PB_BAND_SIZE_DEFAULT):
+    """(allowed size or default, warning_or_None). Blank / per-supplier is OK."""
+    allowed = list(allowed if allowed is not None else PB_BAND_SIZES)
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    if text.lower() in ('per supplier/pe', 'auto', 'none'):
+        return default, None
+    want = _norm_lumber_size(text)
+    for item in allowed:
+        if _norm_lumber_size(item) == want:
+            return item, None
+    shown = 'Per supplier/PE' if default in ('', None) else default
+    return default, f"Unknown pole-barn band size '{text}'; using {shown}."
+
+
+def parse_pb_hole_dia(raw, lo=PB_HOLE_DIA_MIN, hi=PB_HOLE_DIA_MAX,
+                      default=PB_HOLE_DIA_DEFAULT):
+    """(inches, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return default, (
+            f"Invalid pole-barn hole diameter '{raw}'; using {default:g} in."
+        )
+    if n < float(lo) or n > float(hi):
+        return default, (
+            f"Pole-barn hole diameter {n:g} in is outside {lo:g}-{hi:g}; "
+            f"using {default:g} in."
+        )
+    return n, None
+
+
+def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
+                           default=PB_BAGS_DEFAULT):
+    """(bags, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return default, (
+            f"Invalid pole-barn bags per hole '{raw}'; using {default:g}."
+        )
+    if n < float(lo) or n > float(hi):
+        return default, (
+            f"Pole-barn bags per hole {n:g} is outside {lo:g}-{hi:g}; "
+            f"using {default:g}."
+        )
+    return n, None
+
+
+
+_DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
+DECK_HEIGHT_MAX_IN = 240.0
+DECK_HEIGHT_RANGE_ERR = (
+    'Porch height "{0}" is over 20 ft; enter feet-inches like 4\'6"'
+)
+
+
+def deck_height_range_err(typed) -> str:
+    """Status text when a typed porch/deck height is over 20 ft."""
+    raw = '' if typed is None else str(typed).strip()
+    return DECK_HEIGHT_RANGE_ERR.format(raw)
+
+
+def parse_deck_height_in(text):
+    """Parse porch/deck walking-surface height to inches.
+
+    A bare number is feet (4 -> 48). Returns (inches, error):
+      blank        -> (None, None)  omit the key
+      valid        -> (float, None)
+      unparsable   -> (None, msg)
+      over 20 ft   -> (None, deck_height_range_err(typed))
+    A typed 0 returns (0.0, None).
+    """
+    import math
+    if text is None:
+        return None, None
+    raw = str(text).strip()
+    if not raw:
+        return None, None
+    trans = {
+        '\u2018': "'", '\u2019': "'", '\u2032': "'", '\u00b4': "'",
+        '\u201c': '"', '\u201d': '"', '\u2033': '"',
+        '\u2013': '-', '\u2014': '-', '\u2212': '-',
+    }
+    s = raw
+    for a, b in trans.items():
+        s = s.replace(a, b)
+    s = re.sub(r'\s+', ' ', s).strip().lower()
+    err = (
+        f'Cannot read deck height "{raw}". '
+        f'Try 4\'6" or 54"; a bare number is feet.'
+    )
+
+    def _ok(inches):
+        if inches is None or inches < 0 or not math.isfinite(inches):
+            return None, err
+        if inches > DECK_HEIGHT_MAX_IN:
+            return None, deck_height_range_err(raw)
+        return float(inches), None
+
+    m = re.fullmatch(
+        r'(\d+(?:\.\d+)?)\s*(?:\x27|ft|feet|foot)\s*-?\s*'
+        r'(\d+(?:\.\d+)?)\s*(?:\x22|in|inch|inches)?',
+        s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0 + float(m.group(2)))
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:\x27|ft|feet|foot)', s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0)
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(?:\x22|in|inch|inches)', s)
+    if m:
+        return _ok(float(m.group(1)))
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)', s)
+    if m:
+        return _ok(float(m.group(1)) * 12.0)
+    return None, err
+
+
+def about_text() -> str:
+    from app_defaults import DISCLAIMER
+    return (
+        'DennCad\n'
+        'DennTech\n\n'
+        f'{DISCLAIMER}\n\n'
+        'Drawings, prices, and code numbers stay on this computer. '
+        'DennCad does not collect data.'
+    )
+
+
+# Project types shown in the estimator "Type" dropdown → estimator building_type
+# key.  Ordered enclosed structures first, then open / accessory structures.
+PROJECT_TYPES = [
+    ('House - Single Story', 'building'),
+    ('House - Two Story',    'building'),
+    ('Cabin',                'building'),
+    ('Tiny Home',            'building'),
+    ('Workshop',             'building'),
+    ('Sunroom',              'building'),
+    ('Garage - Detached',    'garage'),
+    ('Garage - Attached',    'garage'),
+    ('Shed',                 'shed'),
+    ('Barn (Pole Barn)',     'pole_barn'),
+    ('Deck',                 'deck'),
+    ('Covered Porch',        'porch'),
+    ('Lean-To',              'lean_to'),
+    ('Pergola',              'pergola'),
+    ('Carport',              'carport'),
+    ('Gazebo',               'gazebo'),
+]
+_PROJECT_TYPE_LABELS = [lbl for lbl, _ in PROJECT_TYPES]
+_PROJECT_TYPE_ALIASES = {
+    'House — Single Story': 'House - Single Story',
+    'House — Two Story':    'House - Two Story',
+    'Garage — Detached':    'Garage - Detached',
+    'Garage — Attached':    'Garage - Attached',
+}
+
+
+def _canon_project_type(label: str) -> str:
+    """Map a saved or typed project-type label to the current combo text."""
+    if not label:
+        return label
+    if label in _PROJECT_TYPE_LABELS:
+        return label
+    if label in _PROJECT_TYPE_ALIASES:
+        return _PROJECT_TYPE_ALIASES[label]
+    plain = _plain_hyphens(label)
+    if plain in _PROJECT_TYPE_LABELS:
+        return plain
+    return label
+
+
+def _combo_set_text(combo, text: str) -> bool:
+    """Select a combo item, accepting old en/em-dash and minus-sign names."""
+    if combo is None or not text:
+        return False
+    seen = []
+    for cand in (text, _plain_hyphens(text), _canon_project_type(text)):
+        if not cand or cand in seen:
+            continue
+        seen.append(cand)
+        if combo.findText(cand) >= 0:
+            combo.setCurrentText(cand)
+            return True
+    return False
+
+
+
+def _install_combo_text_aliases(combo) -> None:
+    """Let setCurrentText accept old en/em-dash and minus-sign labels."""
+    from PyQt6.QtWidgets import QComboBox
+
+    def _set(text, _combo=combo):
+        if _combo.findText(text) >= 0:
+            QComboBox.setCurrentText(_combo, text)
+            return
+        if _combo_set_text(_combo, text):
+            return
+        QComboBox.setCurrentText(_combo, text)
+
+    combo.setCurrentText = _set
+
+
+
+def _siding_profile_id(value) -> str:
+    """Resolve a saved siding profile id or old Vinyl label to an id."""
+    raw = '' if value is None else str(value)
+    if not raw:
+        return raw
+    if raw in SIDING_BY_ID:
+        return raw
+    want = _plain_hyphens(raw)
+    for choice in SIDING_CHOICES:
+        if choice['id'] == raw or choice['label'] == raw or _plain_hyphens(choice['label']) == want:
+            return choice['id']
+    return raw
+
+
+_PROJECT_TYPE_KEY   = {lbl: key for lbl, key in PROJECT_TYPES}
+_PROJECT_TYPE_KEY.update({
+    old: _PROJECT_TYPE_KEY[new] for old, new in _PROJECT_TYPE_ALIASES.items()
+})
+_TWO_STORY_LABELS   = {'House - Two Story', 'House — Two Story'}
+# Building-type keys that behave like an enclosed building (walls + interior).
+_ENCLOSED_KEYS   = {'building', 'garage', 'shed'}
+# Keys that use the open-structure post/beam/rafter/slat settings group.
+_OPEN_STRUCT_KEYS = {'pergola', 'carport', 'gazebo', 'porch', 'lean_to'}
+_OS_ROOF_MAP = {'Open (slats)': 'open', 'Metal': 'metal',
+                'Shingles': 'shingles', 'Polycarbonate': 'polycarbonate'}
+_TRUSS_TYPE_KEY = {
+    'Fink (common)': 'fink', 'King Post': 'king_post', 'Queen Post': 'queen',
+    'Howe': 'howe', 'Double Fink (WW)': 'double_fink', 'Scissor (vaulted)': 'scissor',
+    'Attic (room-in-attic)': 'attic', 'Mono (single-slope)': 'mono',
+    'Gambrel (barn)': 'gambrel', 'Hip': 'hip',
+}
+_TRUSS_SPACING_CHOICES = ['16" o.c.', '24" o.c.', '32" o.c.', '36" o.c.', '48" o.c.']
+_SURFACE_MODE_LABEL = {
+    'walls': 'Walls',
+    'rails': 'Rails',
+    'rails_4': 'Rail framing, balusters 4"',
+    'rails_55': 'Rail framing, balusters 5.5"',
+}
+_SURFACE_MODE_KEY = {label: key for key, label in _SURFACE_MODE_LABEL.items()}
+
+
+def _truss_spacing_in(text: str) -> float:
+    """Inches from a truss-spacing label. 48 in is 4 ft on center."""
+    head = str(text).split('"')[0].strip()
+    try:
+        return float(head)
+    except ValueError:
+        return 24.0
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Estimator presets — KY / IRC 2021 code-accurate
+# ═════════════════════════════════════════════════════════════════════════════
+# Structural member sizes are derived from code_tables span tables so every
+# preset satisfies the Kentucky Building Code (IRC 2021) for its geometry.
+# Each preset is a dict of EstimatorSettings-style overrides consumed by
+# MainWindow._est_apply_preset().  'includes' is a short-name->bool trade map.
+
+_KY_FROST_IN = int(KY_DEFAULTS.get('frost_depth_in', 24))
+
+
+def _clip_joist(sz: str) -> str:
+    """Clamp a code lookup result to a size the joist combo can display."""
+    sz = sz.replace('+', '')
+    return sz if sz in ('2x6', '2x8', '2x10', '2x12') else '2x12'
+
+
+def _clip_ftg_dia(dia: int) -> int:
+    for d in (8, 10, 12, 16):
+        if dia <= d:
+            return d
+    return 16
+
+
+def _op(width_in, height_in, qty=1):
+    """One opening-schedule entry (rough-opening width/height in inches)."""
+    return {'width_in': float(width_in), 'height_in': float(height_in), 'qty': int(qty)}
+
+
+class _GeomSnapCmd(QUndoCommand):
+    """Undo one geometry edit. The new state is already applied."""
+
+    def __init__(self, apply_fn, pairs, text='Edit drawing'):
+        super().__init__(text)
+        self._apply_fn = apply_fn
+        self._pairs = pairs
+        self._first = True
+
+    def redo(self):
+        if self._first:
+            self._first = False
+            return
+        for item, _before, after in self._pairs:
+            self._apply_fn(item, after)
+
+    def undo(self):
+        for item, before, _after in self._pairs:
+            self._apply_fn(item, before)
+
+
+def _fmt_wh(w_in, h_in) -> str:
+    """Format an opening size as feet-inches, e.g. 3'-0\" × 6'-8\"."""
+    def fi(x):
+        ft = int(x // 12)
+        inch = int(round(x - ft * 12))
+        return f'{ft}\'-{inch}"'
+    return f'{fi(w_in)} × {fi(h_in)}'
+
+
+# Common opening sizes offered in the estimator add-dropdowns: (label, w_in, h_in)
+_DOOR_SIZES = [
+    ("2'-0\" × 6'-8\"  Interior",       24, 80),
+    ("2'-6\" × 6'-8\"  Interior",       30, 80),
+    ("2'-8\" × 6'-8\"  Entry",          32, 80),
+    ("3'-0\" × 6'-8\"  Entry",          36, 80),
+    ("6'-0\" × 6'-8\"  Patio / Double", 72, 80),
+    ("9'-0\" × 7'-0\"  Garage (1-car)", 108, 84),
+    ("16'-0\" × 7'-0\"  Garage (2-car)", 192, 84),
+]
+_WINDOW_SIZES = [
+    ("2'-0\" × 3'-0\"",           24, 36),
+    ("3'-0\" × 3'-0\"",           36, 36),
+    ("3'-0\" × 4'-0\"",           36, 48),
+    ("3'-0\" × 5'-0\"",           36, 60),
+    ("4'-0\" × 4'-0\"",           48, 48),
+    ("6'-0\" × 4'-0\"  Slider",   72, 48),
+]
+
+
+def _plan_suffix(plan: str) -> str:
+    if plan in _FP_LAYOUTS:
+        return _FP_LAYOUTS[plan][0]
+    if plan in _FP_TWO_STORY:
+        return _FP_TWO_STORY[plan][0]
+    return ''
+
+
+def _P_house(w, l, stories, pitch, doors, wins, plan=None):
+    suffix = _plan_suffix(plan) if plan else ''
+    desc = (f'{suffix} · ' if suffix else '') + (
+        f'{w:g}×{l:g} ft · {stories}-story · 2x10 joists, 2x10 rim · '
+        f'{pitch}/12 Fink truss · crawl space')
+    if plan:
+        desc += ' · draws the rooms, doors and windows'
+    out = {
+        '_type_label': 'House - Two Story' if stories == 2 else 'House - Single Story',
+        '_desc': desc,
+        '_foundation_label': 'Footer & CMU Block',
+        'building_sections': [{'label': 'Main', 'width_ft': w, 'length_ft': l}],
+        'crawl_space_ht_in': 30, 'joist_size': '2x10',
+        'floor_system': '2x10', 'decking_type': 'plywood', 'wall_insul': 'R-13',
+        'stud_size': '2x6' if stories >= 2 else '2x4', 'stud_spacing': 16,
+        'ceiling_ht_ft': 9.0 if stories >= 2 else 8.0, 'plate_count': 2,
+        'surface_mode': 'walls', 'roof_framing': 'truss', 'truss_type': 'fink',
+        'truss_spacing_in': 24, 'roof_pitch': pitch, 'rafter_overhang_ft': 1.5,
+        'footing_depth_in': 42,
+        'door_specs': [_op(36, 80), _op(32, 80)] + ([_op(72, 80)] if doors >= 3 else []),
+        'window_specs': [_op(36, 48, wins)],
+        'flooring_type': 'lvp', 'siding_type': 'vinyl', 'roofing_type': 'shingles',
+        'ceiling_insul_r': 49, 'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, drywall=True,
+                         insulation=True, flooring=True, doors_windows=True,
+                         siding=True, trim=True),
+    }
+    if plan:
+        out['_floorplan'] = plan
+    return out
+
+
+def _P_garage(w, l, wins):
+    return {
+        '_type_label': 'Garage - Detached',
+        '_desc': (f'{w:g}×{l:g} ft · slab-on-grade · {"2x6" if w >= 30 else "2x4"} walls @16" · '
+                  f'4/12 Fink truss · overhead + man door + headers'),
+        '_foundation_label': 'Concrete Pad (Slab)',
+        'building_sections': [{'label': 'Garage', 'width_ft': w, 'length_ft': l}],
+        'stud_size': '2x6' if w >= 30 else '2x4', 'stud_spacing': 16,
+        'ceiling_ht_ft': 9.0, 'plate_count': 2, 'surface_mode': 'walls',
+        'roof_framing': 'truss', 'truss_type': 'fink', 'truss_spacing_in': 24,
+        'roof_pitch': 4, 'rafter_overhang_ft': 1.0,
+        'door_specs': ([_op(108, 84)] if w <= 16 else
+                       [_op(192, 84)] if w <= 26 else
+                       [_op(192, 84), _op(108, 84)]) + [_op(36, 80)],
+        'window_specs': [_op(36, 36, wins)],
+        'siding_type': 'vinyl', 'roofing_type': 'shingles', 'waste_pct': 10,
+        'includes': dict(substructure=False, decking=False, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, doors_windows=True,
+                         siding=True, drywall=False, insulation=False, flooring=False,
+                         trim=False),
+    }
+
+
+def _P_pole_barn(w, l, ht):
+    # KBC post-frame: 6x6 min column; embed below the 24" frost line.
+    embed = round(max(_KY_FROST_IN / 12.0 + 1.0, ht / 5.0 + 2.0), 1)
+    col = '6x6' if w <= 40 else '6x8'
+    truss_sp = 4 if w <= 40 else 8
+    return {
+        '_type_label': 'Barn (Pole Barn)',
+        '_desc': (f'{w:g}×{l:g}×{ht:g} ft · {col} posts 8\' o.c. · girts 3\' o.c. · '
+                  f'embed {embed:g}\' (below {_KY_FROST_IN}" frost) · '
+                  f'{truss_sp}\' trusses · overhead door · metal'),
+        'building_sections': [{'label': 'Main', 'width_ft': w, 'length_ft': l}],
+        'pb_col_size': col, 'pb_col_spacing_ft': 8.0, 'pb_col_embed_ft': embed,
+        'pb_col_height_ft': ht, 'pb_girt_spacing_in': 36,
+        'door_specs': [_op(144 if w >= 20 else 96, 96), _op(36, 80)],
+        'pb_truss_spacing_ft': truss_sp, 'pb_purlin_spacing_in': 24,
+        'pb_roof_cladding': 'metal', 'pb_wall_cladding': 'metal',
+        'pb_skirt_type': 'pt_skirt', 'pb_floor_type': 'gravel', 'waste_pct': 10,
+        'includes': dict(walls=True, hardware=True, concrete=True, roof=True,
+                         roofing=True, siding=True, doors_windows=True),
+    }
+
+
+def _P_shed(w, l):
+    joist = _clip_joist(min_floor_joist(float(w), 16))   # single-span floor
+    return {
+        '_type_label': 'Shed',
+        '_desc': (f'{w:g}×{l:g} ft · {"6x6" if w > 10 else "4x4"} skids · {joist} floor '
+                  f'joists @16" · 4/12 stick roof'),
+        '_foundation_label': 'Posts (4x4)' if w <= 10 else 'Posts (6x6)',
+        'building_sections': [{'label': 'Shed', 'width_ft': w, 'length_ft': l}],
+        'joist_size': joist, 'post_spacing_x_ft': float(min(8, w)),
+        'post_spacing_y_ft': 8.0, 'post_height_ft': 2.0,
+        'stud_size': '2x4', 'stud_spacing': 16, 'ceiling_ht_ft': 8.0,
+        'plate_count': 2, 'surface_mode': 'walls',
+        'floor_system': '2x10', 'wall_insul': 'R-13',
+        'decking_type': 'plywood', 'roof_framing': 'stick', 'roof_pitch': 4,
+        'rafter_spacing': 16, 'rafter_overhang_ft': 1.0,
+        'footing_dia_in': 8, 'footing_depth_in': 30,
+        'door_specs': [_op(72, 80) if w >= 10 else _op(36, 80)],
+        'window_specs': [_op(24, 36, 1)],
+        'siding_type': 'wood', 'roofing_type': 'shingles', 'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, siding=True,
+                         doors_windows=True, drywall=False, insulation=False,
+                         flooring=False, trim=False),
+    }
+
+
+def _P_deck(w, l):
+    # w = projection from ledger (joist span); l = length along the house.
+    import math
+    joist = _clip_joist(min_deck_joist(float(w), 16))
+    # IRC Table R507.3.1 (deck_footing_dia_in), not the older FOOTING_DIA_BY_TRIB.
+    trib = (w / 2.0) * 8.0   # trib ≈ half-span × 8' bay
+    load = max(float(KY_DEFAULTS.get('deck_live_psf') or 40),
+               float(KY_DEFAULTS.get('ground_snow_psf') or 0))
+    soil = float(KY_DEFAULTS.get('soil_bearing_psf') or 1500)
+    raw = deck_footing_dia_in(trib, load, soil)
+    dia = int(math.ceil(raw - 1e-9)) if raw else 16
+    return {
+        '_type_label': 'Deck',
+        '_desc': (f'{w:g}×{l:g} ft · {joist} joists @16" · 6x6 posts · '
+                  f'Ø{dia}" piers {42}" deep (below {_KY_FROST_IN}" frost)'),
+        '_foundation_label': 'Posts (6x6)',
+        'building_sections': [{'label': 'Deck', 'width_ft': w, 'length_ft': l}],
+        'joist_size': joist, 'post_spacing_x_ft': 8.0, 'post_spacing_y_ft': 8.0,
+        'post_height_ft': 3.0, 'decking_type': 'deck_board', 'deck_board_width': 5.5,
+        'surface_mode': 'rails', 'footing_dia_in': dia, 'footing_depth_in': 42,
+        'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True),
+    }
+
+
+def _P_open(kind, w, l):
+    labels = {'pergola': 'Pergola', 'carport': 'Carport', 'porch': 'Covered Porch',
+              'gazebo': 'Gazebo', 'lean_to': 'Lean-To'}
+    roof = {'pergola': 'open', 'carport': 'metal', 'porch': 'shingles',
+            'gazebo': 'shingles', 'lean_to': 'metal'}[kind]
+    ht = {'pergola': 8.0, 'carport': 9.0, 'porch': 8.0, 'gazebo': 8.0,
+          'lean_to': 8.0}[kind]
+    p = {
+        '_type_label': labels[kind],
+        '_desc': (f'{w:g}×{l:g} ft · 6x6 posts 8\' o.c. · (2)2x10 beams · '
+                  f'2x8 rafters @16" · {roof} top'),
+        'building_sections': [{'label': labels[kind], 'width_ft': w, 'length_ft': l}],
+        'os_post_size': '6x6', 'os_post_height_ft': ht, 'os_post_spacing_ft': 8.0,
+        'os_beam_size': '2x10', 'os_rafter_size': '2x8', 'os_rafter_spacing_in': 16,
+        'os_slat_spacing_in': 6.0, 'os_roof_type': roof, 'waste_pct': 10,
+        'includes': dict(hardware=True, concrete=True, roof=True),
+    }
+    return p
+
+
+def _P_floorplan(prog, w, l, type_label='House - Single Story', stories=1, pitch=6):
+    suffix = _FP_LAYOUTS[prog][0]
+    return {
+        '_type_label': type_label,
+        '_floorplan': prog,
+        '_desc': (f'{suffix} · {w:g}×{l:g} ft · auto-draws editable rooms, '
+                  f'partitions, doors & windows'),
+        '_foundation_label': 'Footer & CMU Block',
+        'building_sections': [{'label': 'Main', 'width_ft': w, 'length_ft': l}],
+        'crawl_space_ht_in': 30, 'joist_size': '2x10',
+        'floor_system': '2x10', 'decking_type': 'plywood', 'wall_insul': 'R-13',
+        'stud_size': '2x6' if stories >= 2 else '2x4', 'stud_spacing': 16,
+        'ceiling_ht_ft': 9.0 if stories >= 2 else 8.0, 'plate_count': 2,
+        'surface_mode': 'walls', 'roof_framing': 'truss', 'truss_type': 'fink',
+        'truss_spacing_in': 24, 'roof_pitch': pitch, 'rafter_overhang_ft': 1.5,
+        'footing_depth_in': 42, 'flooring_type': 'lvp', 'siding_type': 'vinyl',
+        'roofing_type': 'shingles', 'ceiling_insul_r': 49, 'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, drywall=True,
+                         insulation=True, flooring=True, doors_windows=True,
+                         siding=True, trim=True),
+    }
+
+
+def _P_room(prog):
+    w, l = _fp_footprint(prog)
+    suffix = _FP_LAYOUTS[prog][0]
+    return {
+        '_type_label': 'Workshop',
+        '_floorplan': prog,
+        '_desc': f'{suffix} · {w:g}×{l:g} ft addition · auto-draws the room, walls & openings',
+        '_foundation_label': 'Footer & CMU Block',
+        'building_sections': [{'label': suffix, 'width_ft': w, 'length_ft': l}],
+        'crawl_space_ht_in': 30, 'joist_size': '2x10',
+        'floor_system': '2x10', 'decking_type': 'plywood', 'wall_insul': 'R-13',
+        'stud_size': '2x4', 'stud_spacing': 16, 'ceiling_ht_ft': 8.0,
+        'plate_count': 2, 'surface_mode': 'walls', 'roof_framing': 'stick',
+        'roof_pitch': 4, 'rafter_spacing': 16, 'rafter_overhang_ft': 1.0,
+        'footing_depth_in': 42, 'flooring_type': 'lvp', 'siding_type': 'vinyl',
+        'roofing_type': 'shingles', 'ceiling_insul_r': 38, 'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, drywall=True,
+                         insulation=True, flooring=True, doors_windows=True,
+                         siding=True, trim=True),
+    }
+
+
+def _P_pole_plan(w, l, ht):
+    base = _P_pole_barn(w, l, ht)
+    base['_floorplan'] = 'pb_shop'
+    base['_desc'] = (f'{w:g}×{l:g}×{ht:g} ft · post-frame · auto-draws open bay + '
+                     f'shop/office/bath with doors & windows')
+    return base
+
+
+def _P_floorplan_2s(prog, w, l):
+    suffix = _FP_TWO_STORY[prog][0]
+    return {
+        '_type_label': 'House - Two Story',
+        '_floorplan': prog,
+        '_desc': (f'{suffix} · {w:g}×{l:g} ft · draws BOTH floors (2nd = editable '
+                  f'reference); walls & finishes counted ×2'),
+        '_foundation_label': 'Footer & CMU Block',
+        'building_sections': [{'label': 'Main', 'width_ft': w, 'length_ft': l}],
+        'crawl_space_ht_in': 30, 'joist_size': '2x10',
+        'floor_system': '2x10', 'decking_type': 'plywood', 'wall_insul': 'R-13',
+        'stud_size': '2x6', 'stud_spacing': 16, 'ceiling_ht_ft': 9.0,
+        'plate_count': 2, 'surface_mode': 'walls', 'roof_framing': 'truss',
+        'truss_type': 'fink', 'truss_spacing_in': 24, 'roof_pitch': 8,
+        'rafter_overhang_ft': 1.5, 'footing_depth_in': 42,
+        'flooring_type': 'lvp', 'siding_type': 'vinyl', 'roofing_type': 'shingles',
+        'ceiling_insul_r': 49, 'waste_pct': 10,
+        'includes': dict(substructure=True, decking=True, walls=True, hardware=True,
+                         concrete=True, roof=True, roofing=True, drywall=True,
+                         insulation=True, flooring=True, doors_windows=True,
+                         siding=True, trim=True),
+    }
+
+
+def _P_indent_116():
+    """116×50 with a 9 ft front indent and a 56×41 second story, both roofs 4/12."""
+    base = _P_house(116, 50, 1, 4, 2, 8)
+    base['_type_label'] = 'House - Single Story'
+    base['_draw'] = 'indent_116'
+    base['ceiling_ht_ft'] = 9.0
+    base['rafter_overhang_ft'] = 1.0
+    base['stud_size'] = '2x6'
+    base['_desc'] = (
+        '116×50 ft · front indent 9 ft × 56 ft · second story 56×41 on that '
+        'setback, flush to the rear · both roofs 4/12 · ridge along the front, '
+        'on the 50 ft centerline · the first-floor roof runs straight across '
+        'the 9 ft indent on that same slope · walls 9 ft · overhang 1 ft · '
+        'upper peak is 14 ft 4 in above the second floor so the ridges stay '
+        'in one line'
+    )
+    return base
+
+
+
+def _norm_preset_label(label: str) -> str:
+    return label.replace('×', 'x').replace('—', '-').replace('–', '-').replace('−', '-').casefold()
+
+
+def _preset(name: str, preset: dict, *aka: str):
+    """Combo shows ``name``; ``aka`` keeps old labels findable and in the tooltip."""
+    p = dict(preset)
+    aliases = [a for a in aka if a]
+    if aliases:
+        p['_aka'] = aliases
+    return (name, p)
+
+
+_EST_PRESET_GROUPS = [
+    ('🏠  Houses', [
+        _preset('Front-indent house', _P_indent_116(),
+                '116×50 indent, 56×41 upper (4/12)'),
+        _preset('Small ranch', _P_house(24, 40, 1, 6, 2, 8, 'ranch_24x40'),
+                'Ranch 24×40  (960 sf)'),
+        _preset('Mid ranch', _P_house(28, 48, 1, 6, 3, 10, 'ranch_28x48'),
+                'Ranch 28×48  (1,344 sf)'),
+        _preset('Large ranch', _P_house(32, 54, 1, 6, 3, 12, 'ranch_32x54'),
+                'Ranch 32×54  (1,728 sf)'),
+        _preset('Two-story house', _P_house(26, 40, 2, 8, 3, 14, 'ts_26x40'),
+                '2-Story 26×40  (2,080 sf)'),
+        _preset('Large two-story house', _P_house(36, 60, 2, 8, 4, 18, 'ts_36x60'),
+                '2-Story 36×60  (4,320 sf)'),
+    ]),
+    ('🚗  Garages', [
+        _preset('1-car garage', _P_garage(14, 24, 1), '1-Car 14×24'),
+        _preset('2-car garage', _P_garage(24, 24, 2), '2-Car 24×24'),
+        _preset('Deep 2-car garage', _P_garage(24, 30, 2), '2-Car 24×30'),
+        _preset('2-car garage with shop', _P_garage(24, 36, 3), '2-Car + Shop 24×36'),
+        _preset('3-car garage', _P_garage(30, 40, 3), '3-Car 30×40'),
+    ]),
+    ('🚜  Pole Barns (KY)', [
+        _preset('Small pole barn', _P_pole_barn(24, 24, 10), '24×24×10'),
+        _preset('Mid pole barn', _P_pole_barn(30, 40, 12), '30×40×12'),
+        _preset('Large pole barn', _P_pole_barn(40, 60, 14), '40×60×14'),
+        _preset('Long pole barn', _P_pole_barn(40, 80, 16), '40×80×16'),
+        _preset('Narrow pole barn', _P_pole_barn(24, 32, 10), '24×32×10'),
+    ]),
+    ('🛖  Sheds', [
+        _preset('Mini shed', _P_shed(8, 8), '8×8'),
+        _preset('Small shed', _P_shed(8, 12), '8×12'),
+        _preset('Yard shed', _P_shed(10, 12), '10×12'),
+        _preset('Mid shed', _P_shed(10, 16), '10×16'),
+        _preset('Large shed', _P_shed(12, 20), '12×20'),
+    ]),
+    ('🩵  Decks', [
+        _preset('Small deck', _P_deck(12, 12), '12×12'),
+        _preset('Mid deck', _P_deck(12, 16), '12×16'),
+        _preset('Large deck', _P_deck(12, 20), '12×20'),
+        _preset('Wide deck', _P_deck(14, 24), '14×24'),
+        _preset('Long deck', _P_deck(16, 20), '16×20'),
+    ]),
+    ('⛱️  Open Structures', [
+        _preset('Pergola', _P_open('pergola', 12, 12), 'Pergola 12×12'),
+        _preset('Carport', _P_open('carport', 20, 20), 'Carport 20×20'),
+        _preset('Covered porch', _P_open('porch', 10, 20), 'Covered Porch 10×20'),
+        _preset('Gazebo', _P_open('gazebo', 12, 12), 'Gazebo 12×12'),
+        _preset('Lean-to', _P_open('lean_to', 12, 16), 'Lean-To 12×16'),
+    ]),
+    ('🏡  Floor Plans - 1 Story (auto-draw)', [
+        _preset('Studio tiny home', _P_floorplan('studio', 14, 24),
+                'Tiny Home - Studio 14×24'),
+        _preset('Small 1-bedroom cabin', _P_floorplan('h_1br1ba', 16, 24),
+                'Cabin 1BR/1BA - 16×24'),
+        _preset('1-bedroom cabin', _P_floorplan('cabin_1br', 20, 28),
+                'Cabin 1BR/1BA - 20×28'),
+        _preset('2-bedroom, 1-bath house', _P_floorplan('ranch_24x40', 24, 40),
+                'House 2BR/1BA - 24×40'),
+        _preset('2-bedroom, 2-bath house', _P_floorplan('h_2br2ba', 26, 44),
+                'House 2BR/2BA - 26×44'),
+        _preset('3-bedroom, 2-bath house', _P_floorplan('ranch_28x48', 28, 48),
+                'House 3BR/2BA - 28×48'),
+        _preset('Wide 3-bedroom, 2-bath house', _P_floorplan('ranch_32x54', 32, 54),
+                'House 3BR/2BA - 32×54'),
+        _preset('4-bedroom, 2-bath house', _P_floorplan('ranch_36x60', 36, 60),
+                'House 4BR/2BA - 36×60'),
+    ]),
+    ('🏢  Floor Plans - 2 Story (auto-draw)', [
+        _preset('3-bedroom two-story house', _P_floorplan_2s('ts_26x40', 26, 40),
+                'House 3BR/2.5BA - 26×40'),
+        _preset('Wide 3-bedroom two-story house', _P_floorplan_2s('ts_28x44', 28, 44),
+                'House 3BR/2.5BA - 28×44'),
+        _preset('4-bedroom two-story house', _P_floorplan_2s('ts_32x44', 32, 44),
+                'House 4BR/2.5BA - 32×44'),
+        _preset('Wide 4-bedroom two-story house', _P_floorplan_2s('ts_36x48', 36, 48),
+                'House 4BR/2.5BA - 36×48'),
+    ]),
+    ('🚪  Room Templates', [
+        _preset('Master suite', _P_room('room_master'), 'Master Suite 16×16'),
+        _preset('Bedroom', _P_room('room_bedroom'), 'Bedroom 12×12'),
+        _preset('Bathroom', _P_room('room_bath'), 'Bathroom 8×10'),
+        _preset('Kitchen', _P_room('room_kitchen'), 'Kitchen 12×14'),
+        _preset('Living room', _P_room('room_living'), 'Living Room 16×18'),
+        _preset('Office', _P_room('room_office'), 'Office 10×12'),
+        _preset('Laundry / Utility', _P_room('room_laundry'), 'Laundry / Utility 8×10'),
+        _preset('Dining room', _P_room('room_dining'), 'Dining Room 12×14'),
+    ]),
+    ('🚜  Pole Barn Floor Plans', [
+        _preset('Mid pole barn with shop', _P_pole_plan(30, 40, 12),
+                '30×40×12 + Shop/Office'),
+        _preset('Large pole barn with shop', _P_pole_plan(40, 60, 14),
+                '40×60×14 + Shop/Office'),
+    ]),
+]
 
 # ── Scale & paper options ─────────────────────────────────────────────────────
 # ratio = scene_inches_per_paper_physical_inch
@@ -58,6 +912,7 @@ _PAPER_SIZES = [
 _TOOLS = [
     (TOOL_SELECT,    '🖱️ Select', 'S'),
     (TOOL_ROOM,      '🏠 Room',   'M'),
+    (TOOL_ROOF,      '🔺 Roof',   'O'),
     (TOOL_WALL,      '🧱 Wall',   'W'),
     (TOOL_DOOR,      '🚪 Door',   'D'),
     (TOOL_WINDOW,    '🪟 Window', 'N'),
@@ -68,9 +923,6 @@ _TOOLS = [
     (TOOL_LINE,      '✏️ Line',   'L'),
     (TOOL_TEXT,      '🔤 Text',   'T'),
 ]
-
-_HINT = ("S/M/W/D/N/E/P/J/F/L/T = tools  |  Middle-drag = pan  |  "
-         "Scroll = zoom  |  Del = delete  |  Esc = cancel")
 
 # ── Presets ───────────────────────────────────────────────────────────────────
 
@@ -108,8 +960,29 @@ _PRESETS = {
 
 _SNAP_IN     = [3, 6, 12, 24]
 _DOOR_W_IN   = [24, 30, 32, 36, 42, 72]
+_CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
+_WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
 _POST_SIZES  = [3.5, 5.5, 7.5]
+_ROOF_PITCHES = [3, 4, 5, 6, 7, 8, 9, 10, 12]
+
+_TOOL_HINTS = {
+    TOOL_SELECT:    'Select: click an item, or drag empty space to pan. Esc cancels.',
+    TOOL_PAN:       'Pan: drag the sheet. Scroll zooms.',
+    TOOL_ROOM:      'Room: drag a rectangle. Elevation sets the floor. Esc cancels.',
+    TOOL_ROOF:      'Roof: drag each piece. Set the plate, peak, and ridge on Elevation. Esc cancels.',
+    TOOL_WALL:      'Wall: drag a line. Elevation sets the base and the height. Esc cancels.',
+    TOOL_DOOR:      'Door: click a wall. Drag turns it when it is not on a wall. Esc cancels.',
+    TOOL_WINDOW:    'Window: click a wall. The width is the size for this tool. Esc cancels.',
+    TOOL_DIMENSION: 'Dimension: drag the measurement. Esc cancels.',
+    TOOL_POST:      'Post: click to place. Esc cancels.',
+    TOOL_JOIST:     'Joists: drag a rectangle. Esc cancels.',
+    TOOL_SHAPE:     'Shape: drag a rectangle or an ellipse. Esc cancels.',
+    TOOL_LINE:      'Line: drag a line. Esc cancels.',
+    TOOL_TEXT:      'Text: click, then type the label. Esc cancels.',
+    TOOL_FIXTURE:   'Fixture: click to place the symbol you picked. Esc cancels.',
+}
+_HINT = _TOOL_HINTS[TOOL_SELECT]
 
 # ── Ribbon styling ────────────────────────────────────────────────────────────
 
@@ -197,20 +1070,28 @@ def _grp(label: str, *widgets) -> QWidget:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Collapsible section widget (left presets panel)
+# Collapsible section widget (estimator dock)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _label_width_button(btn: QPushButton) -> QPushButton:
+    """Stop a push button from stretching across the estimator pane."""
+    btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    return btn
+
+
 class _CollapsibleSection(QWidget):
-    """SmartDraw-style collapsible section for the left presets panel."""
+    """Estimator section: a label-sized header plus a full-width divider."""
 
     _HDR_CSS = (
-        "QPushButton {"
-        "  background: #1a1a1a; border: none;"
-        "  border-bottom: 1px solid #111;"
-        "  padding: 3px 6px; text-align: left;"
+        "QPushButton#sec_hdr {"
+        "  background: #1a1a1a; border: 1px solid #3a3a3a;"
+        "  border-radius: 3px;"
+        "  padding: 3px 12px; text-align: left;"
         "  font-size: 9pt; font-weight: bold; color: #ffffff;"
         "}"
-        "QPushButton:hover { background: #2a2a2a; }"
+        "QPushButton#sec_hdr:hover {"
+        "  background: #2a2a2a; border-color: #c85a14; color: #ff8833;"
+        "}"
     )
     _ITEM_CSS = (
         "QPushButton {"
@@ -229,16 +1110,32 @@ class _CollapsibleSection(QWidget):
         self._expanded = True
         vl = QVBoxLayout(self)
         vl.setSpacing(0)
-        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setContentsMargins(0, 10, 0, 0)
+
+        hdr_row = QWidget()
+        hl = QHBoxLayout(hdr_row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(10)
         self._hdr = QPushButton(f'▼  {title}')
+        self._hdr.setObjectName('sec_hdr')
         self._hdr.setStyleSheet(self._HDR_CSS)
-        self._hdr.setFixedHeight(24)
+        self._hdr.setCursor(Qt.CursorShape.PointingHandCursor)
+        _label_width_button(self._hdr)
         self._hdr.clicked.connect(self._toggle)
+        rule = QFrame()
+        rule.setObjectName('sec_rule')
+        rule.setFixedHeight(2)
+        rule.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        rule.setStyleSheet(
+            'QFrame#sec_rule { background: #c8c8c8; border: none; }')
+        hl.addWidget(self._hdr, 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(rule, 1, Qt.AlignmentFlag.AlignVCenter)
+
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setSpacing(0)
-        self._body_lay.setContentsMargins(0, 0, 0, 0)
-        vl.addWidget(self._hdr)
+        self._body_lay.setSpacing(3)
+        self._body_lay.setContentsMargins(0, 6, 0, 2)
+        vl.addWidget(hdr_row)
         vl.addWidget(self._body)
 
     def _toggle(self):
@@ -262,9 +1159,23 @@ class _CollapsibleSection(QWidget):
             ' padding: 5px 10px 2px 10px; background: transparent; }')
         self._body_lay.addWidget(lbl)
 
+    def add_widget(self, w):
+        """Add a form row, combo, or label-sized button to the section body."""
+        if isinstance(w, QPushButton):
+            _label_width_button(w)
+            self._body_lay.addWidget(w, alignment=Qt.AlignmentFlag.AlignLeft)
+        else:
+            self._body_lay.addWidget(w)
+
+    def set_expanded(self, on: bool):
+        """Programmatically expand/collapse the section body."""
+        self._expanded = bool(on)
+        self._body.setVisible(self._expanded)
+        self._hdr.setText(f"{'▼' if self._expanded else '▶'}  {self._title}")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Estimator dock chrome — Redock instead of Close when floating
+# Dock chrome — every floatable panel has Undock / Redock on its title bar
 # ─────────────────────────────────────────────────────────────────────────────
 
 class _DockChrome(QWidget):
@@ -300,7 +1211,7 @@ class _DockChrome(QWidget):
         self._btn = QPushButton('Undock')
         self._btn.setObjectName('dock_chrome_btn')
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setToolTip('Pop the estimator out into a floating window')
+        self._btn.setToolTip(f'Pop {title} out into its own window')
         self._btn.clicked.connect(self._toggle)
         lay.addWidget(lbl)
         lay.addStretch()
@@ -309,14 +1220,24 @@ class _DockChrome(QWidget):
         self._on_floating(dock.isFloating())
 
     def _on_floating(self, floating: bool):
+        title = self._dock.windowTitle()
         if floating:
             self._btn.setText('Redock')
-            self._btn.setToolTip('Snap the estimator back into the main layout')
-            self._dock.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
-            self._dock.show()
+            self._btn.setToolTip(f'Snap {title} back into the main window')
+            # Changing window flags inside topLevelChanged recreates the
+            # native window while setFloating is still on the stack. Do it
+            # after this call returns so Undock can finish.
+            QTimer.singleShot(0, self._strip_float_close)
         else:
             self._btn.setText('Undock')
-            self._btn.setToolTip('Pop the estimator out into a floating window')
+            self._btn.setToolTip(f'Pop {title} out into its own window')
+
+    def _strip_float_close(self):
+        dock = self._dock
+        if not dock.isFloating():
+            return
+        dock.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        dock.show()
 
     def _toggle(self):
         dock = self._dock
@@ -364,13 +1285,14 @@ class _DockChrome(QWidget):
         super().mouseReleaseEvent(event)
 
 
-class _EstimatorDock(QDockWidget):
-    """Estimator panel: can float, but Close always redocks instead of hiding."""
+class _PanelDock(QDockWidget):
+    """Side panel that can float. The title bar has Undock / Redock.
+    Closing the floating window snaps the panel back instead of hiding it.
+    """
 
     def __init__(self, title: str, parent, home_area):
         super().__init__(title, parent)
         self._home_area = home_area
-        self.setObjectName('estimator_dock')
         self.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable |
             QDockWidget.DockWidgetFeature.DockWidgetFloatable)
@@ -387,6 +1309,361 @@ class _EstimatorDock(QDockWidget):
         event.ignore()
 
 
+class _EstimatorDock(_PanelDock):
+    """Estimator panel. Same float / redock behavior as the other docks."""
+
+    def __init__(self, title: str, parent, home_area):
+        super().__init__(title, parent, home_area)
+        self.setObjectName('estimator_dock')
+
+
+def _qt_amp(text) -> str:
+    """Escape '&' so QAbstractButton / QAction show a literal ampersand."""
+    return str(text).replace('&', '&&')
+
+
+def _est_plain(txt: str) -> str:
+    """Drop emoji from a form label. Ampersands become the word 'and'."""
+    keep = set("×—–°'\"/()%.,+-")
+    chars = [ch for ch in txt if ch in keep or 32 <= ord(ch) < 127]
+    return ' '.join(''.join(chars).split()).replace(' & ', ' and ').strip(' :')
+
+
+def _est_icon(kind: str, color: str = '#d5d5dc', size: int = 20) -> QIcon:
+    """Small line icon for the estimator rail and buttons."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.5)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    m = 2.5
+    s = float(size - 1)
+
+    def line(*pts):
+        p.drawPolyline([QPointF(x, y) for x, y in pts])
+
+    if kind == 'building':
+        line((m, s * 0.46), (s / 2, m), (s - m, s * 0.46))
+        p.drawRect(QRectF(m + 1.5, s * 0.46, s - 2 * m - 3, s - m - s * 0.46))
+    elif kind == 'openings':
+        p.drawRect(QRectF(s * 0.28, m, s * 0.44, s - 2 * m))
+        p.drawPoint(QPointF(s * 0.58, s * 0.55))
+    elif kind == 'foundation':
+        for i, y in enumerate((0.28, 0.52, 0.76)):
+            inset = i * 1.4
+            line((m + inset, s * y), (s - m - inset, s * y))
+    elif kind == 'floor':
+        p.drawRect(QRectF(m, m, s - 2 * m, s - 2 * m))
+        line((m, s / 2), (s - m, s / 2))
+        line((s / 2, m), (s / 2, s - m))
+    elif kind == 'walls':
+        p.drawRect(QRectF(m, m + 2, s * 0.42, s - 2 * m - 2))
+        p.drawRect(QRectF(s * 0.52, m + 2, s * 0.42, s - 2 * m - 2))
+    elif kind == 'roof':
+        line((m, s - m), (s / 2, m), (s - m, s - m), (m, s - m))
+    elif kind == 'code':
+        line((s / 2, m), (s - m, s * 0.32), (s - m, s * 0.58),
+             (s / 2, s - m), (m, s * 0.58), (m, s * 0.32), (s / 2, m))
+    elif kind == 'options':
+        for i, y in enumerate((0.28, 0.52, 0.76)):
+            line((m, s * y), (s - m, s * y))
+            knob = m + (4 + i * 4)
+            p.drawEllipse(QPointF(knob, s * y), 2.1, 2.1)
+    elif kind == 'results':
+        for y in (0.28, 0.52, 0.76):
+            p.drawEllipse(QPointF(m + 1.5, s * y), 1.3, 1.3)
+            line((m + 5, s * y), (s - m, s * y))
+    elif kind == 'trash':
+        line((m + 1, m + 4), (s - m - 1, m + 4))
+        line((s * 0.38, m + 1), (s * 0.62, m + 1))
+        p.drawRect(QRectF(m + 3, m + 5, s - 2 * m - 6, s - m - 7))
+    else:
+        p.drawEllipse(QRectF(m, m, s - 2 * m, s - 2 * m))
+    p.end()
+    return QIcon(pm)
+
+
+class _FlowLayout(QLayout):
+    """Wraps chips onto as many rows as the width needs."""
+
+    def __init__(self, parent=None, gap: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._gap = gap
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _arrange(self, rect, test: bool) -> int:
+        x, y, line_h = rect.x(), rect.y(), 0
+        for item in self._items:
+            hint = item.sizeHint()
+            w, h = hint.width(), hint.height()
+            if x > rect.x() and x + w > rect.right() + 1:
+                x = rect.x()
+                y += line_h + self._gap
+                line_h = 0
+            if not test:
+                item.setGeometry(QRect(int(x), int(y), int(w), int(h)))
+            x += w + self._gap
+            line_h = max(line_h, h)
+        return (y + line_h) - rect.y()
+
+
+class _EstGroup(QWidget):
+    """A titled block on an estimator page. set_expanded keeps the body shown."""
+
+    def __init__(self, title: str = '', parent=None):
+        super().__init__(parent)
+        self._expanded = True
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 10, 0, 2)
+        lay.setSpacing(6)
+        if title:
+            heading = QLabel(title)
+            heading.setObjectName('est_group_title')
+            lay.addWidget(heading)
+        self._body = QWidget()
+        self._body_lay = QVBoxLayout(self._body)
+        self._body_lay.setContentsMargins(0, 0, 0, 0)
+        self._body_lay.setSpacing(6)
+        lay.addWidget(self._body)
+
+    def add_widget(self, widget):
+        self._body_lay.addWidget(widget)
+
+    def set_expanded(self, on: bool):
+        self._expanded = True
+        self._body.setVisible(True)
+
+
+_EST_QSS = """
+QWidget#est_root { background: #161618; color: #e8e8ea; }
+QLabel { color: #e8e8ea; background: transparent; }
+QLabel#est_page_title { font-size: 15px; font-weight: 700; color: #f2f2f4; }
+QLabel#est_page_sub, QLabel#est_hint, QLabel#est_footprint {
+    color: #9a9aa3; font-size: 8.5pt;
+}
+QLabel#est_group_title {
+    color: #ff8833; font-size: 8.5pt; font-weight: 700; padding-top: 4px;
+}
+QLabel#est_col {
+    color: #8e8e98; font-size: 8pt; font-weight: 600;
+}
+QLabel#est_form_lbl { color: #b7b7c0; font-size: 8.5pt; }
+QLabel#est_area { color: #c8c8d0; font-size: 8.5pt; }
+QLabel#est_count {
+    background: #2a2a30; color: #e8e8ea; border-radius: 8px;
+    padding: 0 6px; font-size: 8pt; font-weight: 700;
+}
+QLabel#est_sched_head { color: #ff8833; font-weight: 700; font-size: 9pt; padding-top: 8px; }
+QLabel#est_code_line { color: #8e8e98; font-size: 8pt; }
+QLabel#est_job {
+    color: #f2f2f4; font-size: 9.5pt; font-weight: 600; padding: 0 0 2px 0;
+}
+QWidget#est_preset_bar, QWidget#est_footer {
+    background: #141416; border-bottom: 1px solid #2e2e33;
+}
+QWidget#est_footer { border-bottom: none; border-top: 1px solid #2e2e33; }
+QWidget#est_rail { background: #121214; border-right: 1px solid #2e2e33; }
+QToolButton#est_rail_btn {
+    background: transparent; color: #a8a8b0; border: none;
+    border-left: 3px solid transparent; border-radius: 0;
+    padding: 4px 2px 5px 2px; font-size: 8pt;
+}
+QToolButton#est_rail_btn:hover { background: #1c1c20; color: #e8e8ea; }
+QToolButton#est_rail_btn:checked {
+    background: #24180f; color: #ff8833; border-left: 3px solid #ff8833;
+}
+QWidget#est_room_row, QWidget#est_open_row {
+    background: #1c1c1f; border: 1px solid #2a2a30; border-radius: 6px;
+}
+QWidget#est_room_row[active="true"] {
+    background: #2a1c12; border: 1px solid #ff8833;
+}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background: #121214; color: #f2f2f4; border: 1px solid #3a3a42;
+    border-radius: 5px; padding: 3px 6px; min-height: 20px;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border: 1px solid #ff8833;
+}
+QComboBox QAbstractItemView {
+    background: #1c1c1f; color: #f2f2f4; selection-background-color: #3a2416;
+}
+QCheckBox { color: #e8e8ea; spacing: 6px; }
+QPushButton#est_link {
+    background: transparent; color: #c8c8d0; border: none;
+    text-align: right; padding: 2px 4px;
+}
+QPushButton#est_link:hover { color: #ff8833; }
+QPushButton#est_footer_btn, QPushButton#est_secondary {
+    background: #1c1c1f; color: #e8e8ea; border: 1px solid #3a3a42;
+    border-radius: 7px; padding: 6px 10px; font-weight: 600;
+}
+QPushButton#est_footer_btn:hover, QPushButton#est_secondary:hover {
+    border-color: #ff8833; color: #ff8833;
+}
+QPushButton#est_load, QPushButton#est_add {
+    background: #1c1c1f; color: #f2f2f4; border: 1px solid #3a3a42;
+    border-radius: 7px; padding: 5px 12px; font-weight: 600;
+}
+QPushButton#est_load:hover, QPushButton#est_add:hover { border-color: #ff8833; }
+QToolButton#est_calc {
+    background: #ff8833; color: #1a1008; border: none; border-radius: 7px;
+    padding: 7px 14px; font-weight: 700;
+}
+QToolButton#est_calc:hover { background: #ff9a4d; }
+QToolButton#est_calc::menu-button {
+    background: #e87422; border: none; border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px; width: 22px;
+}
+QPushButton#est_chip {
+    background: #1c1c1f; color: #c8c8d0; border: 1px solid #3a3a42;
+    border-radius: 12px; padding: 3px 10px;
+}
+QPushButton#est_chip:checked {
+    background: #ff8833; color: #1a1008; border-color: #ff8833; font-weight: 700;
+}
+QPushButton#est_seg, QPushButton#est_seg:checked {
+    border-radius: 6px; padding: 4px 12px; font-weight: 600;
+}
+QPushButton#est_seg { background: #1c1c1f; color: #c8c8d0; border: 1px solid #3a3a42; }
+QPushButton#est_seg:checked { background: #2c2c32; color: #f2f2f4; border-color: #5a5a64; }
+QToolButton#est_trash {
+    background: transparent; border: none; border-radius: 4px; padding: 2px;
+}
+QToolButton#est_trash:hover { background: #3a1518; }
+QTableWidget {
+    background: #161618; color: #e8e8ea; gridline-color: #2a2a30;
+    border: 1px solid #2e2e33; border-radius: 6px;
+}
+QHeaderView::section {
+    background: #1c1c1f; color: #9a9aa3; border: none;
+    border-bottom: 1px solid #2e2e33; padding: 4px 6px; font-weight: 600;
+}
+QStackedWidget#est_stack, QScrollArea#est_page,
+QWidget#est_page_body, QWidget#est_page_view {
+    background: #161618; border: none;
+}
+QScrollBar:vertical { background: #161618; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #3a3a42; border-radius: 4px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #161618; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: #3a3a42; border-radius: 4px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+"""
+
+
+class _ViewportResizeFilter(QObject):
+    """Keeps the empty-sheet card centered in the drawing view."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._owner = owner
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self._owner._place_sheet_start()
+        return False
+
+
+class _RoomFocusFilter(QObject):
+    """Selects the drawn room when its size row is edited."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._owner = owner
+
+    def watch(self, widget, row):
+        widget._est_row = row
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FocusIn:
+            row = getattr(obj, '_est_row', None)
+            if row is not None:
+                self._owner._est_focus_room_row(row)
+        return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Feet and inches editor. The sheet is stored in inches.
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _FeetBox(QLineEdit):
+    """Shows a length as feet and inches. value() is inches."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._last = 0.0
+        self.setText('0"')
+        self.setFixedWidth(108)
+
+    def value(self) -> float:
+        text = self.text().strip()
+        if text in ('', '0', '0"', "0'", '-0', '-0"', "-0'"):
+            self._last = 0.0
+            return 0.0
+        sign = -1.0 if text.startswith('-') else 1.0
+        body = text[1:].strip() if sign < 0 else text
+        parsed = MainWindow._parse_length_to_inches(body)
+        if parsed is None:
+            return self._last
+        self._last = sign * parsed
+        return self._last
+
+    def setValue(self, inches: float):
+        from items import _ft
+        self._last = float(inches)
+        shown = _ft(self._last / 12.0)
+        if self.text() != shown:
+            self.blockSignals(True)
+            self.setText(shown)
+            self.blockSignals(False)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main Window
 # ─────────────────────────────────────────────────────────────────────────────
@@ -395,7 +1672,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('ArchCAD  —  Untitled')
+        self.setWindowTitle('DennCad  -  Untitled')
         self.setMinimumSize(1100, 700)
         self.resize(1440, 880)
 
@@ -406,24 +1683,41 @@ class MainWindow(QMainWindow):
         self._build_canvas_area()  # grid + rulers → setCentralWidget
         self._build_presets_dock()
         self._build_properties_dock()
-        self._build_layers_dock()
         self._build_estimator_dock()
         self._build_status_bar()
 
         # Wire signals
-        self._canvas.status_message.connect(self._status.showMessage)
+        self._canvas.status_message.connect(self._on_canvas_status)
         self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas._undo_stack.indexChanged.connect(
+            self._refresh_properties_after_edit)
         self._canvas.scale_changed.connect(self._on_canvas_scale_changed)
         self._canvas.layers_changed.connect(self._refresh_layers_ui)
 
         # Apply initial page settings (status bar must exist first)
         self._apply_page_defaults()
+        for cmb in (
+            self._cmb_wall, self._cmb_door, self._cmb_window,
+            self._cmb_joist_sp, self._cmb_post, self._cmb_shape_type,
+            self._cmb_line_style, self._cmb_text_size, self._cmb_roof_pitch,
+        ):
+            cmb.currentIndexChanged.connect(self._on_design_size_changed)
+        self._apply_tool_chrome()
+        self._build_sheet_start()
 
         # Clipboard & context menu
         self._clipboard: list = []
         self._props_updating: bool = False
         self._canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._canvas.customContextMenuRequested.connect(self._show_canvas_context_menu)
+
+        import store_license
+        store_license.refresh()
+        store_license.watch()
+
+    def _store_ok(self) -> bool:
+        import store_license
+        return store_license.allow(self)
 
     # ── Menu ──────────────────────────────────────────────────────────────────
 
@@ -495,6 +1789,11 @@ class MainWindow(QMainWindow):
         ]:
             a = QAction(lbl, self); a.setShortcut(key)
             a.triggered.connect(slot); vm.addAction(a)
+        vm.addSeparator()
+        a3d = QAction('🧊  &3D View…', self)
+        a3d.setShortcut('Ctrl+3')
+        a3d.triggered.connect(self._act_show_3d)
+        vm.addAction(a3d)
 
         tm = mb.addMenu('&Tools')
         a = QAction('Auto-fill &Posts…', self)
@@ -503,6 +1802,32 @@ class MainWindow(QMainWindow):
         a = QAction('Estimate &Materials…', self)
         a.setShortcut('Ctrl+E')
         a.triggered.connect(self._act_calculate_materials); tm.addAction(a)
+        a = QAction('Local &prices and code…', self)
+        a.triggered.connect(self._act_settings); tm.addAction(a)
+
+        samples = fm.addMenu('Sample &projects')
+        for label, filename in (
+            ('Garage, 24×24', 'garage.acad'),
+            ('Deck, 12×16', 'deck.acad'),
+            ('Small house, 24×40', 'house.acad'),
+        ):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _checked=False, name=filename: self._open_sample(name))
+            samples.addAction(act)
+        # File menu was already built. Move the sample menu up, above Exit.
+        fm.removeAction(samples.menuAction())
+        exit_action = fm.actions()[-1]
+        fm.insertMenu(exit_action, samples)
+        fm.insertSeparator(exit_action)
+
+        hm = mb.addMenu('&Help')
+        a = QAction('DennCad &Manual', self)
+        a.triggered.connect(self._act_open_manual); hm.addAction(a)
+        a = QAction('&Privacy', self)
+        a.triggered.connect(self._act_open_privacy); hm.addAction(a)
+        hm.addSeparator()
+        a = QAction('&About DennCad', self)
+        a.triggered.connect(self._act_about); hm.addAction(a)
 
     # ── Ribbon ────────────────────────────────────────────────────────────────
 
@@ -588,7 +1913,7 @@ class MainWindow(QMainWindow):
         # View group
         bf  = _rbtn('Fit All',  'Fit all items  (Ctrl+0)')
         bzi = _rbtn('Zoom +',   'Zoom in')
-        bzo = _rbtn('Zoom −',   'Zoom out')
+        bzo = _rbtn('Zoom -',   'Zoom out')
         bf.clicked.connect(self._canvas.zoom_fit)
         bzi.clicked.connect(lambda: self._canvas.scale(1.25, 1.25))
         bzo.clicked.connect(lambda: self._canvas.scale(1 / 1.25, 1 / 1.25))
@@ -609,7 +1934,7 @@ class MainWindow(QMainWindow):
         tbgrp.setExclusive(True)
         tool_widgets = []
         for tool, label, key in _TOOLS:
-            b = _rbtn(f'{label} [{key}]', f'{label}  (key: {key})', checkable=True)
+            b = _rbtn(label, f'{label}  (key: {key})', checkable=True)
             b.clicked.connect(lambda _, t=tool: self._set_tool(t))
             tbgrp.addButton(b)
             self._tool_btns[tool] = b
@@ -646,17 +1971,51 @@ class MainWindow(QMainWindow):
         self._cmb_wall.setCurrentIndex(0)
         self._cmb_wall.setFixedWidth(155)
         self._cmb_wall.currentIndexChanged.connect(self._on_wall_type_changed)
-        lay.addWidget(_grp('Wall Type', self._cmb_wall))
+        self._grp_wall = _grp('Wall Type', self._cmb_wall)
+        lay.addWidget(self._grp_wall)
         lay.addWidget(_sep())
 
         # Door width
+        self._cmb_opening_kind = QComboBox()
+        self._cmb_opening_kind.addItems(['Door', 'Opening - Cased'])
+        self._cmb_opening_kind.setFixedWidth(130)
+        self._cmb_opening_kind.currentIndexChanged.connect(self._on_opening_kind_changed)
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl"])
         self._cmb_door.setCurrentIndex(3)
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
-        lay.addWidget(_grp('Door Width', self._cmb_door))
+        self._cmb_cased = QComboBox()
+        self._cmb_cased.addItems([
+            "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
+            "4'-0\"  (48\")", "5'-0\"  (60\")", "6'-0\"  (72\")", "8'-0\"  (96\")",
+            'Custom',
+        ])
+        self._cmb_cased.setCurrentIndex(3)
+        self._cmb_cased.setFixedWidth(130)
+        self._cmb_cased.setVisible(False)
+        self._cmb_cased.currentIndexChanged.connect(self._on_cased_width_changed)
+        self._spn_cased = QSpinBox()
+        self._spn_cased.setRange(24, 96)
+        self._spn_cased.setSuffix('"')
+        self._spn_cased.setValue(36)
+        self._spn_cased.setFixedWidth(72)
+        self._spn_cased.setVisible(False)
+        self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
+        self._grp_door = _grp(
+            'Opening', self._cmb_opening_kind, self._cmb_door,
+            self._cmb_cased, self._spn_cased)
+        lay.addWidget(self._grp_door)
+        lay.addWidget(_sep())
+
+        self._cmb_window = QComboBox()
+        self._cmb_window.addItems([f'{w}"' for w in _WIN_W_IN])
+        self._cmb_window.setCurrentIndex(2)   # 36"
+        self._cmb_window.setFixedWidth(90)
+        self._cmb_window.currentIndexChanged.connect(self._on_window_width_changed)
+        self._grp_window = _grp('Window Width', self._cmb_window)
+        lay.addWidget(self._grp_window)
         lay.addWidget(_sep())
 
         # Joist spacing + direction
@@ -665,13 +2024,15 @@ class MainWindow(QMainWindow):
         self._cmb_joist_sp.setCurrentIndex(1)
         self._cmb_joist_sp.setFixedWidth(115)
         self._cmb_joist_sp.currentIndexChanged.connect(self._on_joist_sp_changed)
+        self._grp_joist = _grp('Joist Spacing', self._cmb_joist_sp)
 
         self._cmb_joist_dir = QComboBox()
         self._cmb_joist_dir.addItems(['Horizontal', 'Vertical'])
         self._cmb_joist_dir.setFixedWidth(100)
         self._cmb_joist_dir.currentIndexChanged.connect(self._on_joist_dir_changed)
-        lay.addWidget(_grp('Joist Spacing', self._cmb_joist_sp))
-        lay.addWidget(_grp('Direction', self._cmb_joist_dir))
+        lay.addWidget(self._grp_joist)
+        self._grp_joist_dir = _grp('Direction', self._cmb_joist_dir)
+        lay.addWidget(self._grp_joist_dir)
         lay.addWidget(_sep())
 
         # Post size
@@ -679,7 +2040,8 @@ class MainWindow(QMainWindow):
         self._cmb_post.addItems(['4×4  (3.5")', '6×6  (5.5")', '8×8  (7.5")', 'Custom…'])
         self._cmb_post.setFixedWidth(120)
         self._cmb_post.currentIndexChanged.connect(self._on_post_size_changed)
-        lay.addWidget(_grp('Post Size', self._cmb_post))
+        self._grp_post = _grp('Post Size', self._cmb_post)
+        lay.addWidget(self._grp_post)
         lay.addWidget(_sep())
 
         # Shape type
@@ -687,14 +2049,16 @@ class MainWindow(QMainWindow):
         self._cmb_shape_type.addItems(['Rectangle', 'Ellipse'])
         self._cmb_shape_type.setFixedWidth(105)
         self._cmb_shape_type.currentIndexChanged.connect(self._on_shape_type_changed)
-        lay.addWidget(_grp('Shape Type', self._cmb_shape_type))
+        self._grp_shape = _grp('Shape Type', self._cmb_shape_type)
+        lay.addWidget(self._grp_shape)
 
         # Line style
         self._cmb_line_style = QComboBox()
         self._cmb_line_style.addItems(['Solid', 'Dashed', 'Dotted'])
         self._cmb_line_style.setFixedWidth(90)
         self._cmb_line_style.currentIndexChanged.connect(self._on_line_style_changed)
-        lay.addWidget(_grp('Line Style', self._cmb_line_style))
+        self._grp_line = _grp('Line Style', self._cmb_line_style)
+        lay.addWidget(self._grp_line)
 
         # Text font size
         self._cmb_text_size = QComboBox()
@@ -702,7 +2066,71 @@ class MainWindow(QMainWindow):
         self._cmb_text_size.setCurrentIndex(3)   # 12pt default
         self._cmb_text_size.setFixedWidth(80)
         self._cmb_text_size.currentIndexChanged.connect(self._on_text_size_changed)
-        lay.addWidget(_grp('Text Size', self._cmb_text_size))
+        self._grp_text = _grp('Text Size', self._cmb_text_size)
+        lay.addWidget(self._grp_text)
+        lay.addWidget(_sep())
+
+        self._cmb_roof_pitch = QComboBox()
+        self._cmb_roof_pitch.addItems([f'{n}/12' for n in _ROOF_PITCHES])
+        self._cmb_roof_pitch.setCurrentIndex(_ROOF_PITCHES.index(4))
+        self._cmb_roof_pitch.setFixedWidth(90)
+        self._cmb_roof_pitch.setToolTip(
+            'Pitch of the next roof piece. Change a drawn piece in Properties.')
+        self._cmb_roof_pitch.currentIndexChanged.connect(self._on_roof_pitch_changed)
+        self._elev_plate = _FeetBox()
+        self._elev_plate.setFixedWidth(72)
+        self._elev_plate.setToolTip(
+            'Roof plate, measured from the first floor. 0 follows the walls.')
+        self._elev_peak = _FeetBox()
+        self._elev_peak.setFixedWidth(72)
+        self._elev_peak.setToolTip(
+            'Ridge height from the first floor. 0 follows the pitch.')
+        self._cmb_ridge = QComboBox()
+        self._cmb_ridge.addItems(['Span the width', 'Span the depth'])
+        self._cmb_ridge.setFixedWidth(130)
+        self._cmb_ridge.setToolTip(
+            'Span the depth runs the ridge along the front wall.')
+        self._cmb_ridge.currentIndexChanged.connect(self._on_elev_changed)
+        self._elev_plate.editingFinished.connect(self._on_elev_changed)
+        self._elev_peak.editingFinished.connect(self._on_elev_changed)
+        self._grp_roof = _grp(
+            'Roof', self._cmb_roof_pitch, self._elev_plate, self._elev_peak,
+            self._cmb_ridge)
+        lay.addWidget(self._grp_roof)
+        lay.addWidget(_sep())
+
+        self._cmb_elev_story = QComboBox()
+        from items import STORY_LABELS as _STORY_LABELS
+        self._cmb_elev_story.addItems(list(_STORY_LABELS))
+        self._cmb_elev_story.setFixedWidth(110)
+        self._cmb_elev_story.setToolTip(
+            'Floor this room, wall, or roof sits on. Basement is below the 1st floor.')
+        self._elev_floor = _FeetBox()
+        self._elev_floor.setFixedWidth(72)
+        self._elev_floor.setToolTip(
+            'Floor elevation, or the base of a wall. 0 is the first floor.')
+        self._elev_wall = _FeetBox()
+        self._elev_wall.setFixedWidth(72)
+        self._elev_wall.setToolTip('Wall height. 0 uses the building ceiling.')
+        self._cmb_elev_story.currentIndexChanged.connect(self._on_elev_story_changed)
+        self._elev_floor.editingFinished.connect(self._on_elev_changed)
+        self._elev_wall.editingFinished.connect(self._on_elev_changed)
+        self._grp_elev = _grp(
+            'Elevation', self._cmb_elev_story, self._elev_floor, self._elev_wall)
+        lay.addWidget(self._grp_elev)
+        self._cmb_plan_floor = QComboBox()
+        self._cmb_plan_floor.addItem('All floors')
+        from items import index_to_story as _idx_to_story
+        for i, lab in enumerate(_STORY_LABELS):
+            self._cmb_plan_floor.addItem(lab, _idx_to_story(i))
+        self._cmb_plan_floor.setFixedWidth(110)
+        self._cmb_plan_floor.setToolTip(
+            'Floors shown on the plan. All floors keeps every storey visible '
+            'and a repeat click cycles a stack; a single floor hides the '
+            'others and is preferred at the click point.')
+        self._cmb_plan_floor.currentIndexChanged.connect(self._on_plan_floor_changed)
+        self._grp_plan_floor = _grp('Show', self._cmb_plan_floor)
+        lay.addWidget(self._grp_plan_floor)
         lay.addWidget(_sep())
 
         # Selection actions
@@ -848,10 +2276,7 @@ class MainWindow(QMainWindow):
     # ── Left presets dock ─────────────────────────────────────────────────────
 
     def _build_presets_dock(self):
-        dock = QDockWidget('Elements', self)
-        dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable |
-            QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        dock = _PanelDock('Elements', self, Qt.DockWidgetArea.LeftDockWidgetArea)
         dock.setMinimumWidth(185)
         dock.setMaximumWidth(240)
 
@@ -903,93 +2328,21 @@ class MainWindow(QMainWindow):
             vl.addWidget(cmb)
             return cmb
 
-        # ── Walls ─────────────────────────────────────────────────────────────
-        _wall_keys   = list(WALL_TYPES.keys())
-        _wall_labels = [WALL_TYPES[k][0] for k in _wall_keys]
-        def _wall_act(idx):
-            key = _wall_keys[idx]
-            self._cmb_wall.setCurrentIndex(idx)
-            self._canvas._wall_type = key
-            self._set_tool(TOOL_WALL)
-        _grp('🧱  Wall Type', _wall_labels, _wall_act)
-
-        # ── Doors ─────────────────────────────────────────────────────────────
-        _door_entries = [
-            ("2'-0\"  (24\")", 24), ("2'-6\"  (30\")", 30),
-            ("2'-8\"  (32\")", 32), ("3'-0\"  (36\")", 36),
-            ("3'-6\"  (42\")", 42), ("6'-0\"  Double",  72),
-        ]
-        def _door_act(idx):
-            dw = _door_entries[idx][1]
-            _i = min(range(len(_DOOR_W_IN)), key=lambda i: abs(_DOOR_W_IN[i] - dw))
-            self._cmb_door.setCurrentIndex(_i)
-            self._canvas._door_width = dw
-            self._set_tool(TOOL_DOOR)
-        _grp('🚪  Door Width', [e[0] for e in _door_entries], _door_act)
-
-        # ── Windows ───────────────────────────────────────────────────────────
-        _win_widths = [24, 30, 36, 48, 60, 72]
-        _win_labels = [f"{w}\"  ({w // 12}'-{w % 12:02d}\")" for w in _win_widths]
-        def _win_act(idx):
-            self._canvas._window_width = _win_widths[idx]
-            self._set_tool(TOOL_WINDOW)
-        _grp('🪟  Window Width', _win_labels, _win_act)
-
-        # ── Posts ─────────────────────────────────────────────────────────────
-        _post_entries = [('4×4  (3.5")', 3.5), ('6×6  (5.5")', 5.5), ('8×8  (7.5")', 7.5)]
-        def _post_act(idx):
-            sz = _post_entries[idx][1]
-            _i = min(range(len(_POST_SIZES)), key=lambda i: abs(_POST_SIZES[i] - sz))
-            self._cmb_post.setCurrentIndex(_i)
-            self._canvas._post_size = sz
-            self._set_tool(TOOL_POST)
-        _grp('🪵  Post Size', [e[0] for e in _post_entries], _post_act)
-
-        # ── Joists ────────────────────────────────────────────────────────────
-        _joist_entries = [
-            ('12"  o.c.  Horiz',    12,   'h'),
-            ('16"  o.c.  Horiz',    16,   'h'),
-            ('19.2"  o.c.  Horiz',  19.2, 'h'),
-            ('24"  o.c.  Horiz',    24,   'h'),
-            ('16"  o.c.  Vert',     16,   'v'),
-            ('24"  o.c.  Vert',     24,   'v'),
-        ]
-        def _joist_act(idx):
-            _, sp, dr = _joist_entries[idx]
-            _i = min(range(len(_JOIST_SP_IN)), key=lambda i: abs(_JOIST_SP_IN[i] - sp))
-            self._cmb_joist_sp.setCurrentIndex(_i)
-            self._cmb_joist_dir.setCurrentIndex(0 if dr == 'h' else 1)
-            self._canvas._joist_spacing   = sp
-            self._canvas._joist_direction = dr
-            self._set_tool(TOOL_JOIST)
-        _grp('📐  Joist Spacing', [e[0] for e in _joist_entries], _joist_act)
-
-        # ── Shapes ────────────────────────────────────────────────────────────
-        def _shape_act(idx):
-            t = 'rect' if idx == 0 else 'ellipse'
-            self._cmb_shape_type.setCurrentIndex(idx)
-            self._canvas._shape_type = t
-            self._set_tool(TOOL_SHAPE)
-        _grp('⬜  Shape Type', ['Rectangle', 'Ellipse'], _shape_act)
-
-        # ── Lines ─────────────────────────────────────────────────────────────
-        _line_entries = [('Solid Line', 'solid', 0), ('Dashed Line', 'dash', 1), ('Dotted Line', 'dot', 2)]
-        def _line_act(idx):
-            _, s, i = _line_entries[idx]
-            self._cmb_line_style.setCurrentIndex(i)
-            self._canvas._line_style = s
-            self._set_tool(TOOL_LINE)
-        _grp('✏️  Line Style', [e[0] for e in _line_entries], _line_act)
-
-        # ── Text ──────────────────────────────────────────────────────────────
-        _TEXT_SIZES  = [6, 8, 10, 12, 14, 18, 24, 36]
-        _text_labels = ['Tiny  (6pt)', 'Small  (8pt)', 'Normal  (10pt)', 'Normal  (12pt)',
-                        'Large  (14pt)', 'Large  (18pt)', 'Title  (24pt)', 'Title  (36pt)']
-        def _text_act(idx):
-            self._cmb_text_size.setCurrentIndex(idx)
-            self._canvas._text_size = _TEXT_SIZES[idx]
-            self._set_tool(TOOL_TEXT)
-        _grp('🔤  Text Size', _text_labels, _text_act)
+        # One size control for whichever draw tool is on. The Design tab
+        # shows the same choice. Fixtures stay in this panel.
+        self._el_size_host = QWidget()
+        size_col = QVBoxLayout(self._el_size_host)
+        size_col.setContentsMargins(0, 4, 0, 4)
+        size_col.setSpacing(4)
+        self._el_size_lbl = QLabel('Size')
+        self._el_size_lbl.setStyleSheet(_LBL_CSS)
+        self._el_size_combo = QComboBox()
+        self._el_size_combo.setStyleSheet(_CMB_CSS)
+        self._el_size_combo.activated.connect(self._on_elements_size)
+        size_col.addWidget(self._el_size_lbl)
+        size_col.addWidget(self._el_size_combo)
+        self._el_size_host.setVisible(False)
+        vl.addWidget(self._el_size_host)
 
         # ── Fixture / Symbol Library ──────────────────────────────────────────
         sep = QFrame()
@@ -1009,7 +2362,14 @@ class MainWindow(QMainWindow):
         vl.addWidget(self._fixture_panel)
 
         def _on_fixture_selected(key: str):
+            from items import is_cased_catalog_key, cased_width_from_catalog
             self._canvas._fixture_type = key
+            if is_cased_catalog_key(key):
+                self._canvas._opening_kind = 'cased'
+                self._canvas._door_width = cased_width_from_catalog(
+                    key, self._canvas._door_width)
+            else:
+                self._canvas._opening_kind = 'door'
             self._set_tool(TOOL_FIXTURE)
 
         self._fixture_panel.fixture_selected.connect(_on_fixture_selected)
@@ -1058,12 +2418,10 @@ class MainWindow(QMainWindow):
     # ── Properties dock ───────────────────────────────────────────────────────
 
     def _build_properties_dock(self):
-        dock = QDockWidget('Properties', self)
-        dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable |
-            QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        dock = _PanelDock('Properties', self, Qt.DockWidgetArea.RightDockWidgetArea)
         dock.setMinimumWidth(190)
         dock.setMaximumWidth(260)
+        dock.setMinimumHeight(280)
 
         def _sep_h():
             s = QFrame(); s.setFrameShape(QFrame.Shape.HLine)
@@ -1102,8 +2460,8 @@ class MainWindow(QMainWindow):
         pf.setContentsMargins(0, 0, 0, 0); pf.setSpacing(3)
         pf.addWidget(_sec('Position'))
         pfm = QFormLayout(); pfm.setSpacing(3)
-        self._prop_x = _dbl(suf=' in')
-        self._prop_y = _dbl(suf=' in')
+        self._prop_x = _FeetBox()
+        self._prop_y = _FeetBox()
         pfm.addRow('X:', self._prop_x)
         pfm.addRow('Y:', self._prop_y)
         pf.addLayout(pfm)
@@ -1115,12 +2473,97 @@ class MainWindow(QMainWindow):
         sf.setContentsMargins(0, 0, 0, 0); sf.setSpacing(3)
         sf.addWidget(_sec('Size'))
         sfm = QFormLayout(); sfm.setSpacing(3)
-        self._prop_w = _dbl(lo=0.5, suf=' in')
-        self._prop_h = _dbl(lo=0.5, suf=' in')
+        self._prop_w = _FeetBox()
+        self._prop_h = _FeetBox()
         sfm.addRow('W:', self._prop_w)
         sfm.addRow('H:', self._prop_h)
         sf.addLayout(sfm)
         pvl.addWidget(self._prop_size_frame)
+
+        # — Cased opening —
+        self._prop_cased_frame = QFrame()
+        cf = QVBoxLayout(self._prop_cased_frame)
+        cf.setContentsMargins(0, 0, 0, 0)
+        cf.setSpacing(3)
+        cf.addWidget(_sec('Cased opening'))
+        self._prop_show_header = QCheckBox('Show header')
+        self._prop_show_header.setChecked(True)
+        cf.addWidget(self._prop_show_header)
+        self._prop_cased_thick = QLabel('')
+        self._prop_cased_thick.setWordWrap(True)
+        cf.addWidget(self._prop_cased_thick)
+        pvl.addWidget(self._prop_cased_frame)
+
+        # — Roof pitch (one room, or one drawn roof) —
+        self._prop_pitch_frame = QFrame()
+        pif = QVBoxLayout(self._prop_pitch_frame)
+        pif.setContentsMargins(0, 0, 0, 0); pif.setSpacing(3)
+        pif.addWidget(_sec('Roof'))
+        pifm = QFormLayout(); pifm.setSpacing(3)
+        self._prop_pitch = QComboBox()
+        self._prop_pitch.setFixedWidth(148)
+        self._prop_pitch.addItem('Same as building')
+        for n in (3, 4, 5, 6, 7, 8, 9, 10, 12):
+            self._prop_pitch.addItem(f'{n}/12')
+        self._prop_pitch.setToolTip(
+            'Same as building follows the pitch on the estimator.')
+        pifm.addRow('Pitch:', self._prop_pitch)
+        pif.addLayout(pifm)
+        pvl.addWidget(self._prop_pitch_frame)
+
+        # — Elevation (room floor, wall height, roof plate and peak) —
+        self._prop_elev_frame = QFrame()
+        evl = QVBoxLayout(self._prop_elev_frame)
+        evl.setContentsMargins(0, 0, 0, 0)
+        evl.setSpacing(3)
+        evl.addWidget(_sec('Elevation'))
+        evf = QFormLayout()
+        evf.setSpacing(3)
+        self._prop_story = QComboBox()
+        self._prop_story.setFixedWidth(148)
+        from items import STORY_LABELS as _STORY_LABELS_PROP
+        self._prop_story.addItems(list(_STORY_LABELS_PROP))
+        self._prop_elev = _FeetBox()
+        self._prop_elev_lbl = QLabel('Floor:')
+        self._prop_elev_h = _FeetBox()
+        self._prop_elev_h_lbl = QLabel('Height:')
+        evf.addRow('Story:', self._prop_story)
+        evf.addRow(self._prop_elev_lbl, self._prop_elev)
+        self._prop_deck_height = QLineEdit()
+        self._prop_deck_height.setFixedWidth(108)
+        self._prop_deck_height.setPlaceholderText(_DECK_HEIGHT_HINT)
+        self._prop_deck_height.setToolTip(
+            'Walking-surface height above grade for a deck or porch. '
+            + _DECK_HEIGHT_HINT + '. Leave blank if unknown.')
+        self._prop_deck_height_lbl = QLabel('Deck height:')
+        evf.addRow(self._prop_deck_height_lbl, self._prop_deck_height)
+        evl.addLayout(evf)
+        self._prop_h_row = QWidget()
+        hform = QFormLayout(self._prop_h_row)
+        hform.setContentsMargins(0, 0, 0, 0)
+        hform.setSpacing(3)
+        hform.addRow(self._prop_elev_h_lbl, self._prop_elev_h)
+        evl.addWidget(self._prop_h_row)
+        self._prop_ridge_row = QWidget()
+        rform = QFormLayout(self._prop_ridge_row)
+        rform.setContentsMargins(0, 0, 0, 0)
+        rform.setSpacing(3)
+        self._prop_ridge = QComboBox()
+        self._prop_ridge.setFixedWidth(148)
+        self._prop_ridge.addItems(['Span the width', 'Span the depth'])
+        self._prop_ridge.setToolTip(
+            'Span the depth runs the ridge along the front wall.')
+        self._prop_ridge_at = _FeetBox()
+        self._prop_ridge_at.setToolTip(
+            'Distance from the front eave to the ridge. 0 keeps the ridge '
+            'centered. Past the far edge, the slope keeps going to that ridge.')
+        self._prop_overhang = _FeetBox()
+        self._prop_overhang.setToolTip('Eave overhang. 0 uses the building overhang.')
+        rform.addRow('Ridge:', self._prop_ridge)
+        rform.addRow('Ridge at:', self._prop_ridge_at)
+        rform.addRow('Overhang:', self._prop_overhang)
+        evl.addWidget(self._prop_ridge_row)
+        pvl.addWidget(self._prop_elev_frame)
 
         # — Rotation —
         self._prop_rotation_frame = QFrame()
@@ -1147,6 +2590,19 @@ class MainWindow(QMainWindow):
         lf.addLayout(lfm)
         pvl.addWidget(self._prop_line_frame)
 
+        # — Wall bearing —
+        self._prop_bearing_frame = QFrame()
+        bf = QVBoxLayout(self._prop_bearing_frame)
+        bf.setContentsMargins(0, 0, 0, 0); bf.setSpacing(3)
+        bf.addWidget(_sec('Wall'))
+        self._prop_bearing = QCheckBox('Load-bearing')
+        self._prop_bearing.setTristate(True)
+        self._prop_bearing.setToolTip(
+            'Partial = let the estimator decide from the plan. '
+            'Checked = bearing. Unchecked = non-bearing.')
+        bf.addWidget(self._prop_bearing)
+        pvl.addWidget(self._prop_bearing_frame)
+
         # — Text —
         self._prop_text_frame = QFrame()
         tf = QVBoxLayout(self._prop_text_frame)
@@ -1172,8 +2628,12 @@ class MainWindow(QMainWindow):
         pvl.addStretch()
 
         scroll.setWidget(pw)
-        dock.setWidget(scroll)
+        tabs = QTabWidget()
+        tabs.addTab(scroll, 'Properties')
+        tabs.addTab(self._build_layers_page(), 'Layers')
+        dock.setWidget(tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self._properties_dock = dock
 
         # Wire commit signals
         self._prop_x.editingFinished.connect(self._prop_commit_xy)
@@ -1184,58 +2644,64 @@ class MainWindow(QMainWindow):
         self._prop_font_size.editingFinished.connect(self._prop_commit_font)
         self._prop_line_length.editingFinished.connect(self._prop_commit_line_length)
         self._prop_rotation.editingFinished.connect(self._prop_commit_rotation)
+        self._prop_pitch.currentIndexChanged.connect(self._prop_commit_pitch)
+        self._prop_story.currentIndexChanged.connect(self._prop_commit_elev)
+        self._prop_elev.editingFinished.connect(self._prop_commit_elev)
+        self._prop_elev_h.editingFinished.connect(self._prop_commit_elev)
+        self._prop_deck_height.editingFinished.connect(self._prop_commit_deck_height)
+        self._prop_ridge.currentIndexChanged.connect(self._prop_commit_elev)
+        self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
+        self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
+        self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
+        self._prop_bearing.stateChanged.connect(self._prop_commit_bearing)
 
         # Initially hidden
         self._prop_pos_frame.setVisible(False)
         self._prop_size_frame.setVisible(False)
+        self._prop_cased_frame.setVisible(False)
+        self._prop_pitch_frame.setVisible(False)
+        self._prop_elev_frame.setVisible(False)
         self._prop_text_frame.setVisible(False)
         self._prop_line_frame.setVisible(False)
+        self._prop_bearing_frame.setVisible(False)
         self._prop_rotation_frame.setVisible(False)
 
-    def _build_layers_dock(self):
-        dock = QDockWidget('Layers', self)
-        dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable |
-            QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-        dock.setMinimumWidth(170)
-        dock.setMaximumWidth(260)
-
+    def _build_layers_page(self):
+        """Layers share the Properties dock. Show, Lock, Add, and Rename."""
         w  = QWidget()
         vl = QVBoxLayout(w)
         vl.setContentsMargins(4, 4, 4, 4)
         vl.setSpacing(4)
 
-        # Toolbar: + − rename
         hbar = QHBoxLayout()
-        hbar.setSpacing(2)
-        self._btn_add_layer = QPushButton('+')
-        self._btn_del_layer = QPushButton('\u2212')
-        self._btn_ren_layer = QPushButton('\u270e')
-        for b in (self._btn_add_layer, self._btn_del_layer, self._btn_ren_layer):
-            b.setFixedSize(24, 24)
-        hbar.addStretch()
+        hbar.setSpacing(4)
+        self._btn_add_layer = QPushButton('Add')
+        self._btn_ren_layer = QPushButton('Rename')
+        self._btn_del_layer = QPushButton('Remove')
+        self._btn_add_layer.setToolTip('Add a layer')
+        self._btn_ren_layer.setToolTip('Rename the selected layer')
+        self._btn_del_layer.setToolTip(
+            'Remove the selected layer. Items on it move to Layer 0.')
+        for b in (self._btn_add_layer, self._btn_ren_layer, self._btn_del_layer):
+            b.setMinimumHeight(24)
         hbar.addWidget(self._btn_add_layer)
-        hbar.addWidget(self._btn_del_layer)
         hbar.addWidget(self._btn_ren_layer)
+        hbar.addWidget(self._btn_del_layer)
         vl.addLayout(hbar)
 
-        # Layer table: 👁 | 🔒 | Name
         self._layer_tbl = QTableWidget(0, 3)
-        self._layer_tbl.setHorizontalHeaderLabels(['\U0001f441', '\U0001f512', 'Name'])
+        self._layer_tbl.setHorizontalHeaderLabels(['Show', 'Lock', 'Name'])
         hh = self._layer_tbl.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._layer_tbl.setColumnWidth(0, 26)
-        self._layer_tbl.setColumnWidth(1, 26)
+        self._layer_tbl.setColumnWidth(0, 52)
+        self._layer_tbl.setColumnWidth(1, 48)
         self._layer_tbl.verticalHeader().hide()
         self._layer_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._layer_tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._layer_tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         vl.addWidget(self._layer_tbl)
-
-        dock.setWidget(w)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
 
         self._btn_add_layer.clicked.connect(self._act_add_layer)
         self._btn_del_layer.clicked.connect(self._act_del_layer)
@@ -1245,33 +2711,43 @@ class MainWindow(QMainWindow):
         self._layer_tbl.itemChanged.connect(self._on_layer_item_changed)
         self._layer_tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._layer_tbl.customContextMenuRequested.connect(self._show_layers_context_menu)
+        return w
 
     # ── Estimator dock ────────────────────────────────────────────────────────
 
     def _build_estimator_dock(self):
         from PyQt6.QtWidgets import QCheckBox, QSpinBox, QSizePolicy
         dock = _EstimatorDock(
-            '📊  Estimator', self, Qt.DockWidgetArea.RightDockWidgetArea)
-        dock.setMinimumWidth(240)
+            'Estimator', self, Qt.DockWidgetArea.RightDockWidgetArea)
+        dock.setMinimumWidth(480)
+        self._est_ready   = False   # gate auto-recalc until the dock is built
+        self._est_loading = False   # True while a preset is being applied
+        self._est_syncing = False   # True while drawing and panel copy each other
+        self._est_rebuilding = False  # True while section rows are being replaced
+        self._est_pending_section = None
+        self._est_section_timer = QTimer(self)
+        self._est_section_timer.setSingleShot(True)
+        self._est_section_timer.setInterval(180)
 
-        root = QWidget()
-        vl   = QVBoxLayout(root)
-        vl.setSpacing(4)
-        vl.setContentsMargins(6, 6, 6, 6)
+        self._est_row_focus = _RoomFocusFilter(self)
 
-        def _label(txt):
-            lb = QLabel(txt)
-            lb.setStyleSheet('font-weight: bold; font-size: 10px;')
-            return lb
-
-        def _row(label_txt, widget):
+        def _row(label_txt, widget, ww=280, wrap=False):
             row = QWidget()
-            hl  = QHBoxLayout(row)
-            hl.setContentsMargins(0, 0, 0, 0)
-            lb = QLabel(label_txt)
-            lb.setFixedWidth(132)
+            row.setObjectName('est_form_row')
+            hl = QHBoxLayout(row)
+            hl.setContentsMargins(0, 1, 0, 1)
+            hl.setSpacing(8)
+            lb = QLabel(_est_plain(label_txt))
+            lb.setObjectName('est_form_lbl')
+            lb.setFixedWidth(104)
+            if wrap:
+                lb.setWordWrap(True)
             hl.addWidget(lb)
-            hl.addWidget(widget)
+            widget.setMinimumHeight(26)
+            widget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                 QSizePolicy.Policy.Fixed)
+            widget.setMaximumWidth(16777215)
+            hl.addWidget(widget, 1)
             return row
 
         def _dsb(val, lo=0.0, hi=9999.0, step=0.5, dec=1, suffix=''):
@@ -1284,64 +2760,161 @@ class MainWindow(QMainWindow):
         def _combo(items, current=''):
             cb = QComboBox()
             cb.addItems(items)
+            # Size from a short sample so a long preset name does not
+            # force the dock wider than the page.
+            cb.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(16)
             if current in items:
                 cb.setCurrentText(current)
             return cb
 
+        def _combo_data(pairs, current_data=None):
+            cb = QComboBox()
+            cb.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(16)
+            for label, data in pairs:
+                cb.addItem(label, data)
+            if current_data is not None:
+                idx = cb.findData(current_data)
+                if idx >= 0:
+                    cb.setCurrentIndex(idx)
+            return cb
+
         def _chk(txt, checked=True):
-            cb = QCheckBox(txt)
+            cb = QCheckBox(_est_plain(txt))
             cb.setChecked(checked)
             return cb
 
-        # ── Settings section ──────────────────────────────────────────────────
-        vl.addWidget(_label('── 🏠  Building ──'))
+        def _section(title, expanded=False):
+            return _EstGroup(_est_plain(title) if title else '')
 
-        # Building type selector — drives which sub-settings are visible
-        self._est_bldg_type = _combo(['Building', 'Deck', 'Pole Barn'], 'Building')
-        vl.addWidget(_row('🏠  Type:', self._est_bldg_type))
+        # Preset controls stay in the bar above every page.
+        self._est_presets_on = QCheckBox('Presets')
+        self._est_presets_on.setChecked(True)
+        self._est_presets_on.setToolTip(
+            'Turn presets on to load a ready-made building.\n'
+            'Turn them off to work from the drawing and the sizes you enter.')
+        self._est_presets_on.toggled.connect(self._est_set_presets_enabled)
+        self._est_preset_cat = QComboBox()
+        self._est_preset_cat.addItems([g[0] for g in _EST_PRESET_GROUPS])
+        self._est_preset_cat.setToolTip('Choose a category of ready-made presets.')
+        self._est_preset_sel = QComboBox()
+        self._est_preset_sel.setToolTip('Pick a preset - its specs appear just below.')
+        self._est_preset_desc = QLabel('')
+        self._est_preset_desc.setWordWrap(True)
+        self._est_preset_load_btn = QPushButton('Load')
+        self._est_preset_load_btn.setObjectName('est_load')
+        self._est_preset_load_btn.setToolTip(
+            'Apply this preset, draw it on the canvas, and build the materials list.')
+        self._est_preset_desc.setObjectName('est_hint')
+        self._est_autodraw_plan = _chk('Draw on load', True)
+        self._est_autodraw_plan.setToolTip(
+            'When on, Load draws the selected building on the canvas and frames it.\n'
+            'House and floor-plan presets draw the rooms.\n'
+            'Turn off to load the settings without drawing.')
+        self._est_preset_cat.currentIndexChanged.connect(self._est_on_preset_cat_changed)
+        self._est_preset_sel.currentIndexChanged.connect(self._est_on_preset_sel_changed)
+        self._est_preset_load_btn.clicked.connect(self._est_load_selected_preset)
 
-        # Detect-from-drawing button
-        self._est_detect_btn = QPushButton('🔍  Detect from Drawing')
+        # Building type selector — drives which pages and rows are visible.
+        self._est_bldg_type = _combo(_PROJECT_TYPE_LABELS, 'House - Single Story')
+        _install_combo_text_aliases(self._est_bldg_type)
+        self._est_type_row = _row('Project type', self._est_bldg_type)
+
+        self._est_detect_btn = QPushButton('Detect from drawing')
+        self._est_detect_btn.setObjectName('est_link')
+        self._est_detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._est_detect_btn.setToolTip(
-            'Scans the drawing for Room items (or JoistFill areas as fallback)\n'
-            'and populates the section list below with their dimensions.\n\n'
-            'To add a section: select the Room tool (M), then click-drag\n'
-            'a rectangle on the canvas.  Double-click a room to set its label.')
+            'Read the drawing again and fill the size rows below.\n'
+            'After a preset is loaded this happens on its own: edit the\n'
+            'plan, or edit width and length here, and both sides update together.')
         self._est_detect_btn.clicked.connect(self._est_detect_sections)
-        vl.addWidget(self._est_detect_btn)
 
-        # Dynamic sections container
-        self._est_sections_rows: list[dict] = []          # [{label, w, l, widget}]
-        self._est_sections_vl   = QVBoxLayout()
-        self._est_sections_vl.setSpacing(2)
+        self._est_sections_rows: list[dict] = []
+        self._est_sections_vl = QVBoxLayout()
+        self._est_sections_vl.setSpacing(4)
         self._est_sections_vl.setContentsMargins(0, 0, 0, 0)
-        sections_wrapper = QWidget()
-        sections_wrapper.setLayout(self._est_sections_vl)
-        vl.addWidget(sections_wrapper)
+        self._est_sections_wrap = QWidget()
+        self._est_sections_wrap.setLayout(self._est_sections_vl)
 
-        # Add-section button
-        self._est_add_section_btn = QPushButton('➕  Add Section')
-        self._est_add_section_btn.clicked.connect(
-            lambda: self._est_add_section_row())
-        vl.addWidget(self._est_add_section_btn)
+        self._est_add_section_btn = QPushButton('Add room')
+        self._est_add_section_btn.setObjectName('est_add')
+        self._est_add_section_btn.setToolTip(
+            'Add a size row. When a plan is already on the sheet, this draws\n'
+            'another shell beside it.')
+        self._est_add_section_btn.clicked.connect(self._est_on_add_section)
 
         # Seed with one default section
         self._est_add_section_row('Main', 20.0, 30.0)
 
-        self._est_door_count  = QSpinBox()
-        self._est_door_count.setRange(0, 50); self._est_door_count.setValue(2)
-        self._est_win_count   = QSpinBox()
-        self._est_win_count.setRange(0, 50); self._est_win_count.setValue(4)
-        self._est_door_row = _row('🚪  Door count:',   self._est_door_count)
-        self._est_win_row  = _row('🪟  Window count:', self._est_win_count)
-        vl.addWidget(self._est_door_row)
-        vl.addWidget(self._est_win_row)
-
-        # Wire type combo AFTER all widgets exist
         self._est_bldg_type.currentTextChanged.connect(self._est_on_type_changed)
 
-        self._est_lbl_substructure = _label('── 🏗️  Substructure ──')
-        vl.addWidget(self._est_lbl_substructure)
+        # Populate the preset list for the initial category.
+        self._est_on_preset_cat_changed(0)
+
+        # 🚪 Doors & Windows — real sizes drive headers + framing
+        self._est_sec_dwin = _section('Schedule')
+        self._est_door_size = QComboBox()
+        self._est_door_size.addItems([s[0] for s in _DOOR_SIZES])
+        self._est_door_size.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._est_door_size.setMinimumContentsLength(12)
+        self._est_door_size.setCurrentIndex(3)          # 3'-0" entry
+        self._est_door_size.setToolTip('Pick a door size, then click Add door.')
+        door_add_btn = QPushButton('Add door')
+        door_add_btn.setObjectName('est_add')
+        door_add_btn.setToolTip('Add this door to the schedule. It is drawn on the plan.')
+        door_add_btn.clicked.connect(self._est_add_door_from_combo)
+        self._est_win_size = QComboBox()
+        self._est_win_size.addItems([s[0] for s in _WINDOW_SIZES])
+        self._est_win_size.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._est_win_size.setMinimumContentsLength(12)
+        self._est_win_size.setCurrentIndex(2)           # 3'-0" × 4'-0"
+        self._est_win_size.setToolTip('Pick a window size, then click Add window.')
+        win_add_btn = QPushButton('Add window')
+        win_add_btn.setObjectName('est_add')
+        win_add_btn.setToolTip('Add this window to the schedule. It is drawn on the plan.')
+        win_add_btn.clicked.connect(self._est_add_window_from_combo)
+        door_line = QWidget()
+        door_lay = QHBoxLayout(door_line)
+        door_lay.setContentsMargins(0, 0, 0, 0)
+        door_lay.setSpacing(8)
+        door_lay.addWidget(self._est_door_size, 1)
+        door_lay.addWidget(door_add_btn)
+        win_line = QWidget()
+        win_lay = QHBoxLayout(win_line)
+        win_lay.setContentsMargins(0, 0, 0, 0)
+        win_lay.setSpacing(8)
+        win_lay.addWidget(self._est_win_size, 1)
+        win_lay.addWidget(win_add_btn)
+        self._est_sec_dwin.add_widget(door_line)
+        self._est_sec_dwin.add_widget(win_line)
+        self._est_openings_rows: list[dict] = []
+        self._est_door_head = QLabel('Doors')
+        self._est_door_head.setObjectName('est_sched_head')
+        self._est_win_head = QLabel('Windows')
+        self._est_win_head.setObjectName('est_sched_head')
+        self._est_doors_vl = QVBoxLayout()
+        self._est_doors_vl.setSpacing(4)
+        self._est_doors_vl.setContentsMargins(0, 0, 0, 0)
+        self._est_windows_vl = QVBoxLayout()
+        self._est_windows_vl.setSpacing(4)
+        self._est_windows_vl.setContentsMargins(0, 0, 0, 0)
+        door_box = QWidget()
+        door_box.setLayout(self._est_doors_vl)
+        win_box = QWidget()
+        win_box.setLayout(self._est_windows_vl)
+        self._est_sec_dwin.add_widget(self._est_door_head)
+        self._est_sec_dwin.add_widget(door_box)
+        self._est_sec_dwin.add_widget(self._est_win_head)
+        self._est_sec_dwin.add_widget(win_box)
+        # Seed a sensible default schedule (≈ 2 doors / 4 windows).
+        # Openings stay empty until a preset loads or the operator adds one.
+
+        self._est_sec_substructure = _section('🏗️  Substructure')
         self._est_foundation = _combo(
             ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
              'Concrete Pad (Slab)', 'Poured Concrete Wall'],
@@ -1351,22 +2924,87 @@ class MainWindow(QMainWindow):
         self._est_post_ht   = _dsb(3.0, 1, 30, 0.5, 1, ' ft')
         self._est_crawl_ht  = _dsb(30.0, 18, 72, 6, 0, '"')
         self._est_joist_sz  = _combo(['2x6','2x8','2x10','2x12'], '2x10')
+        self._est_floor_system = _combo_data([
+            ('2x10 joists + 2x10 rim', '2x10'),
+            ('TJI / I-joist + 1-3/4" OSB rim', 'tji'),
+            ('Engineered floor truss + 1-3/4" OSB rim', 'floor_truss'),
+        ], '2x10')
+        self._est_floor_system.setToolTip(
+            'Crawlspace and upper floors. A 2x10 floor gets a 2x10 rim joist. '
+            'A TJI or open-web floor truss gets a 1-3/4" OSB rim. '
+            'A span over 8 ft still gets the girder.')
         self._est_fdn_row      = _row('🏗️  Foundation:',   self._est_foundation)
+        self._est_concrete_supply = _combo_data([
+            ('Auto', 'auto'),
+            ('Ready-mix', 'ready_mix'),
+            ('Bags', 'bags'),
+        ], 'auto')
+        self._est_concrete_supply.setToolTip(
+            'Concrete: Auto / Ready-mix / Bags')
+        self._est_truss_source = _combo_data([
+            ('Manufactured', 'bought'),
+            ('Site-built', 'site_built'),
+        ], 'bought')
+        self._est_truss_source.setToolTip(
+            'Trusses: Manufactured / Site-built')
+        self._est_concrete_supply_row = _row('🪣  Concrete:', self._est_concrete_supply)
+        self._est_truss_source_row = _row('🔺  Trusses:', self._est_truss_source)
+        self._est_wind_speed = QSpinBox()
+        self._est_wind_speed.setRange(WIND_SPEED_MIN, WIND_SPEED_MAX)
+        self._est_wind_speed.setValue(WIND_SPEED_DEFAULT)
+        self._est_wind_speed.setSingleStep(5)
+        self._est_wind_speed.setSuffix(' mph')
+        self._est_wind_speed.setToolTip(WIND_TIP)
+        self._est_wind_exposure = _combo_data([
+            ('B', 'B'),
+            ('C', 'C'),
+            ('D', 'D'),
+        ], WIND_EXPOSURE_DEFAULT)
+        self._est_wind_exposure.setToolTip(WIND_TIP)
+        self._est_lumber_species = _combo_data([
+            ('SP #2', 'SP'),
+            ('DF-L #2', 'DF-L'),
+            ('HF #2', 'HF'),
+            ('SPF #2', 'SPF'),
+        ], LUMBER_SPECIES_DEFAULT)
+        self._est_lumber_species.setToolTip(
+            'Framing lumber species and grade used by the code checks.')
+        self._est_wind_speed_row = _row('💨  Design wind:', self._est_wind_speed)
+        self._est_wind_exposure_row = _row('💨  Wind exposure:', self._est_wind_exposure)
+        self._est_ground_snow = QSpinBox()
+        self._est_ground_snow.setRange(GROUND_SNOW_MIN, GROUND_SNOW_MAX)
+        self._est_ground_snow.setValue(GROUND_SNOW_DEFAULT)
+        self._est_ground_snow.setSingleStep(5)
+        self._est_ground_snow.setSuffix(' psf')
+        self._est_ground_snow.setToolTip(GROUND_SNOW_TIP)
+        self._est_ground_snow_row = _row(
+            'Ground snow load (psf):', self._est_ground_snow, wrap=True)
+        self._est_ground_snow_lbl = self._est_ground_snow_row.findChild(
+            QLabel, 'est_form_lbl')
+        self._est_ground_snow_lbl.setToolTip(GROUND_SNOW_TIP)
+        self._est_lumber_species_row = _row('🪵  Lumber species:', self._est_lumber_species)
         self._est_crawl_row    = _row('⬇️  Crawl space:',  self._est_crawl_ht)
         self._est_post_sx_row  = _row('↔️  Post space X:', self._est_post_sx)
         self._est_post_sy_row  = _row('↕️  Post space Y:', self._est_post_sy)
         self._est_post_ht_row  = _row('📏  Post height:',  self._est_post_ht)
         self._est_joist_sz_row = _row('🪵  Joist size:',    self._est_joist_sz)
-        vl.addWidget(self._est_fdn_row)
-        vl.addWidget(self._est_post_sx_row)
-        vl.addWidget(self._est_post_sy_row)
-        vl.addWidget(self._est_post_ht_row)
-        vl.addWidget(self._est_crawl_row)
-        vl.addWidget(self._est_joist_sz_row)
+        self._est_floor_system_row = _row('🪵  Floor system:', self._est_floor_system)
+        self._est_sec_substructure.add_widget(self._est_fdn_row)
+        self._est_sec_substructure.add_widget(self._est_concrete_supply_row)
+        self._est_sec_substructure.add_widget(self._est_truss_source_row)
+        self._est_sec_substructure.add_widget(self._est_wind_speed_row)
+        self._est_sec_substructure.add_widget(self._est_wind_exposure_row)
+        self._est_sec_substructure.add_widget(self._est_ground_snow_row)
+        self._est_sec_substructure.add_widget(self._est_lumber_species_row)
+        self._est_sec_substructure.add_widget(self._est_post_sx_row)
+        self._est_sec_substructure.add_widget(self._est_post_sy_row)
+        self._est_sec_substructure.add_widget(self._est_post_ht_row)
+        self._est_sec_substructure.add_widget(self._est_crawl_row)
+        self._est_sec_substructure.add_widget(self._est_joist_sz_row)
+        self._est_sec_substructure.add_widget(self._est_floor_system_row)
 
         # ── Pole Barn settings (KY Ag/Commercial, IBC 2018 / KBC) ────────────
-        self._est_lbl_pb = _label('── 🏚️  Pole Barn (KY) ──')
-        vl.addWidget(self._est_lbl_pb)
+        self._est_sec_pb = _section('🏚️  Pole Barn  (KY)')
         # Column: buried timber or embedded steel — 6x6 min per KBC
         self._est_pb_col_size  = _combo(['6x6','6x8','8x8','8x10','W6x9 steel'],
                                         '6x6')
@@ -1377,7 +3015,7 @@ class MainWindow(QMainWindow):
         # Column height above grade
         self._est_pb_col_ht    = _dsb(12.0, 8, 30, 1, 0, ' ft')
         # Girt (horizontal siding nailer) spacing
-        self._est_pb_girt_sp   = _combo(['24" o.c.', '48" o.c.', '60" o.c.'], '48" o.c.')
+        self._est_pb_girt_sp   = _combo(['24" o.c.', '36" o.c.', '48" o.c.', '60" o.c.'], '36" o.c.')
         # Truss/rafter spacing
         self._est_pb_truss_sp  = _combo(['4 ft', '8 ft', '10 ft', '12 ft'], '4 ft')
         # Purlin spacing (roof nailer)
@@ -1405,85 +3043,165 @@ class MainWindow(QMainWindow):
         self._est_pb_siding_row    = _row('🧱  Wall cladding:',  self._est_pb_siding)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
         self._est_pb_slab_row      = _row('🪨  Floor:',          self._est_pb_slab)
+        # Band board, hole diameter, and bags/hole: empty/0 = per supplier/PE.
+        self._est_pb_band_size = QComboBox()
+        self._est_pb_band_size.addItem('Per supplier/PE', '')
+        for sz in ('2x8', '2x10', '2x12', '2x14'):
+            self._est_pb_band_size.addItem(sz, sz)
+        self._est_pb_band_size.setCurrentIndex(0)
+        self._est_pb_band_size.setToolTip(
+            'Skirt/band board size. Leave at Per supplier/PE unless the drawing specifies one.')
+        self._est_pb_hole_dia = _dsb(0.0, 0, 36, 1, 1, ' in')
+        self._est_pb_hole_dia.setToolTip(
+            'Auger hole diameter in inches. 0 means per supplier/PE.')
+        self._est_pb_bags = _dsb(0.0, 0, 40, 1, 1, '')
+        self._est_pb_bags.setToolTip(
+            'Concrete bags per hole. 0 means per supplier/PE.')
+        self._est_pb_band_row = _row('🪵  Band board:', self._est_pb_band_size)
+        self._est_pb_hole_row = _row('⭕  Hole diameter:', self._est_pb_hole_dia)
+        self._est_pb_bags_row = _row('🎒  Bags per hole:', self._est_pb_bags)
         for r in (self._est_pb_col_size_row, self._est_pb_col_sp_row,
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_skirt_row,
-                  self._est_pb_slab_row):
-            vl.addWidget(r)
+                  self._est_pb_slab_row,      self._est_pb_band_row,
+                  self._est_pb_hole_row,      self._est_pb_bags_row):
+            self._est_sec_pb.add_widget(r)
 
-        self._est_lbl_decking = _label('── 🪵  Decking / Subfloor ──')
-        vl.addWidget(self._est_lbl_decking)
+        # ── Open Structure settings (pergola / carport / gazebo / porch) ─────
+        self._est_sec_os = _section('🏛️  Open Structure')
+        self._est_os_post_size = _combo(['4x4', '6x6', '6x8', '8x8'], '6x6')
+        self._est_os_post_ht   = _dsb(8.0, 6, 20, 0.5, 1, ' ft')
+        self._est_os_post_sp   = _dsb(8.0, 4, 20, 1, 1, ' ft')
+        self._est_os_beam      = _combo(['2x8', '2x10', '2x12'], '2x10')
+        self._est_os_rafter    = _combo(['2x6', '2x8', '2x10'], '2x8')
+        self._est_os_rafter_sp = _combo(['12" o.c.', '16" o.c.', '24" o.c.'], '16" o.c.')
+        self._est_os_slat_sp   = _dsb(6.0, 2, 24, 1, 0, '"')
+        self._est_os_roof      = _combo(['Open (slats)', 'Metal', 'Shingles',
+                                         'Polycarbonate'], 'Open (slats)')
+        self._est_os_post_size_row = _row('🪵  Post size:',    self._est_os_post_size)
+        self._est_os_post_ht_row   = _row('📏  Post height:',  self._est_os_post_ht)
+        self._est_os_post_sp_row   = _row('↔️  Post spacing:', self._est_os_post_sp)
+        self._est_os_beam_row      = _row('🪵  Beam size:',    self._est_os_beam)
+        self._est_os_rafter_row    = _row('🪵  Rafter size:',  self._est_os_rafter)
+        self._est_os_rafter_sp_row = _row('↔️  Rafter space:', self._est_os_rafter_sp)
+        self._est_os_slat_sp_row   = _row('➖  Slat spacing:', self._est_os_slat_sp)
+        self._est_os_roof_row      = _row('🏠  Roof/top:',     self._est_os_roof)
+        for r in (self._est_os_post_size_row, self._est_os_post_ht_row,
+                  self._est_os_post_sp_row, self._est_os_beam_row,
+                  self._est_os_rafter_row, self._est_os_rafter_sp_row,
+                  self._est_os_slat_sp_row, self._est_os_roof_row):
+            self._est_sec_os.add_widget(r)
+
+        self._est_sec_decking = _section('🪵  Decking / Subfloor')
         self._est_deck_type  = _combo(['Deck boards','Plywood / OSB'], 'Deck boards')
         self._est_brd_width  = _dsb(5.5, 1, 12, 0.25, 2, '"')
         self._est_deck_type_row = _row('🪵  Surface type:', self._est_deck_type)
         self._est_brd_width_row = _row('📏  Board width:',  self._est_brd_width)
-        vl.addWidget(self._est_deck_type_row)
-        vl.addWidget(self._est_brd_width_row)
+        self._est_sec_decking.add_widget(self._est_deck_type_row)
+        self._est_sec_decking.add_widget(self._est_brd_width_row)
 
-        self._est_lbl_wall_framing = _label('── 🧱  Wall / Rail Framing ──')
-        vl.addWidget(self._est_lbl_wall_framing)
-        self._est_surface_mode = _combo(['Walls','Rails'], 'Walls')
+        self._est_sec_walls = _section('🧱  Wall / Rail Framing')
+        self._est_surface_mode = _combo(list(_SURFACE_MODE_LABEL.values()), 'Walls')
+        self._est_surface_mode.setToolTip(
+            'Rails: a 2x4 on edge, cut tight between the posts, with the top of\n'
+            'the board at 7" and at 36" above the deck. A 2x6 or 2x8 lies flat\n'
+            'on the upper rail and breaks at a post center or a corner.\n'
+            'Balusters are 2x2 pre-cut spindles at 4" or 5.5" on center.\n'
+            'Plain Rails uses the 4" spacing.')
+        self._est_rail_cap = _combo(['2x6 laid flat', '2x8 laid flat'], '2x6 laid flat')
+        self._est_rail_cap.setToolTip(
+            'Cap rail laid flat on the 36" 2x4. Ends break at the center of a\n'
+            'post, or at a corner post.')
         self._est_stud_sp      = _combo(['16" o.c.','24" o.c.'], '16" o.c.')
         self._est_stud_sz      = _combo(['2x4','2x6'], '2x4')
         self._est_ceil_ht      = _dsb(8.0, 6, 20, 0.5, 1, ' ft')
         self._est_plates       = _combo(['Single (1)','Double (2)'], 'Double (2)')
+        self._est_wall_insul   = _combo(['R-13', 'R-15'], 'R-13')
+        self._est_wall_insul.setToolTip(
+            'Exterior-wall batts. R-13 or high-density R-15 in a 2x4 cavity. '
+            'Interior partitions are not insulated in this takeoff.')
         self._est_wall_mode_row  = _row('🔀  Mode:',          self._est_surface_mode)
+        self._est_rail_cap_row   = _row('🪵  Cap rail:',      self._est_rail_cap)
         self._est_stud_sp_row   = _row('↔️  Stud spacing:',  self._est_stud_sp)
         self._est_stud_sz_row   = _row('🪵  Stud size:',     self._est_stud_sz)
         self._est_ceil_ht_row   = _row('⬆️  Ceiling ht:',    self._est_ceil_ht)
         self._est_plates_row    = _row('📑  Top plates:',    self._est_plates)
-        vl.addWidget(self._est_wall_mode_row)
-        vl.addWidget(self._est_stud_sp_row)
-        vl.addWidget(self._est_stud_sz_row)
-        vl.addWidget(self._est_ceil_ht_row)
-        vl.addWidget(self._est_plates_row)
+        self._est_wall_insul_row = _row('🧥  Wall insul:',   self._est_wall_insul)
+        self._est_sec_walls.add_widget(self._est_wall_mode_row)
+        self._est_sec_walls.add_widget(self._est_rail_cap_row)
+        self._est_sec_walls.add_widget(self._est_stud_sp_row)
+        self._est_surface_mode.currentTextChanged.connect(self._est_apply_wall_mode_rows)
+        self._est_rail_cap_row.setVisible(False)
+        self._est_sec_walls.add_widget(self._est_stud_sz_row)
+        self._est_sec_walls.add_widget(self._est_ceil_ht_row)
+        self._est_sec_walls.add_widget(self._est_plates_row)
+        self._est_sec_walls.add_widget(self._est_wall_insul_row)
 
-        self._est_lbl_concrete = _label('── 🪨  Concrete & Footings ──')
-        vl.addWidget(self._est_lbl_concrete)
-        self._est_ftg_dia   = _combo(['8"','10"','12"','16"'], '12"')
+        self._est_sec_concrete = _section('🪨  Concrete & Footings')
+        self._est_ftg_dia   = _combo(
+            ['8"','10"','12"','14"','16"','18"','20"','22"','24"',
+             '26"','28"','30"','32"','34"','36"','40"'], '12"')
         self._est_ftg_depth = _dsb(42, 12, 96, 6, 0, '"')
         self._est_ftg_dia_row   = _row('⭕  Footing dia:',   self._est_ftg_dia)
         self._est_ftg_depth_row = _row('⬇️  Footing depth:', self._est_ftg_depth)
-        vl.addWidget(self._est_ftg_dia_row)
-        vl.addWidget(self._est_ftg_depth_row)
+        self._est_sec_concrete.add_widget(self._est_ftg_dia_row)
+        self._est_sec_concrete.add_widget(self._est_ftg_depth_row)
 
-        self._est_lbl_roof = _label('── 🏠  Roof Framing ──')
-        vl.addWidget(self._est_lbl_roof)
+        self._est_sec_roof = _section('🏠  Roof Framing')
+        self._est_roof_system = _combo(['Stick-built (rafters)', 'Trusses'],
+                                       'Stick-built (rafters)')
+        self._est_roof_system.currentTextChanged.connect(self._est_on_roof_system_changed)
+        self._est_truss_type = _combo(
+            ['Fink (common)', 'King Post', 'Queen Post', 'Howe', 'Double Fink (WW)',
+             'Scissor (vaulted)', 'Attic (room-in-attic)', 'Mono (single-slope)',
+             'Gambrel (barn)', 'Hip'], 'Fink (common)')
+        self._est_truss_sp = _combo(_TRUSS_SPACING_CHOICES, '24" o.c.')
+        self._est_truss_sp.setToolTip(
+            'Truss spacing on center. 48 in is 4 ft, the wide spacing a truss '
+            'can be designed for.')
         self._est_pitch     = _combo(['3/12','4/12','5/12','6/12','8/12','12/12'], '4/12')
         self._est_rafter_overhang = QSpinBox()
         self._est_rafter_overhang.setRange(12, 96)
         self._est_rafter_overhang.setValue(24)
         self._est_rafter_overhang.setSuffix('"')
         self._est_rafter_sp = _combo(['12" o.c.','16" o.c.','19.2" o.c.','24" o.c.'], '16" o.c.')
+        self._est_roof_system_row = _row('🏗️  Roof system:',   self._est_roof_system)
+        self._est_truss_type_row  = _row('🔺  Truss type:',     self._est_truss_type)
+        self._est_truss_sp_row    = _row('🔺  Truss spacing:',  self._est_truss_sp)
         self._est_pitch_row    = _row('📐  Roof pitch:',     self._est_pitch)
         self._est_overhang_row = _row('➡️  Eave overhang:',  self._est_rafter_overhang)
         self._est_rafter_row   = _row('🪵  Rafter spacing:', self._est_rafter_sp)
-        vl.addWidget(self._est_pitch_row)
-        vl.addWidget(self._est_overhang_row)
-        vl.addWidget(self._est_rafter_row)
+        self._est_sec_roof.add_widget(self._est_roof_system_row)
+        self._est_sec_roof.add_widget(self._est_truss_type_row)
+        self._est_sec_roof.add_widget(self._est_truss_sp_row)
+        self._est_sec_roof.add_widget(self._est_pitch_row)
+        self._est_sec_roof.add_widget(self._est_overhang_row)
+        self._est_sec_roof.add_widget(self._est_rafter_row)
+        self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
-        vl.addWidget(_label('── 📘  Kentucky / IRC 2021 ──'))
+        self._est_sec_ky = _section('📘  Kentucky / IRC 2021')
         self._est_ky_snow  = _combo(['20 psf (central KY)','25 psf','30 psf'],
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
                                     '1500 psf (default)')
         self._est_ky_frost = _combo(['24" (most of KY)','18"','30"'],
                                     '24" (most of KY)')
-        vl.addWidget(_row('❄️  Ground snow:', self._est_ky_snow))
-        vl.addWidget(_row('🌍  Soil bearing:', self._est_ky_soil))
-        vl.addWidget(_row('❄️  Frost depth:',  self._est_ky_frost))
+        self._est_sec_ky.add_widget(_row('❄️  Ground snow:', self._est_ky_snow))
+        self._est_sec_ky.add_widget(_row('🌍  Soil bearing:', self._est_ky_soil))
+        self._est_sec_ky.add_widget(_row('❄️  Frost depth:',  self._est_ky_frost))
+        self._sync_code_combos()
 
-        vl.addWidget(_label('── ⚙️  General ──'))
+        self._est_sec_general = _section('⚙️  General')
         self._est_waste     = _dsb(10, 0, 50, 5, 0, '%')
         self._est_stock     = _combo(['8,10,12,16 ft','8,10,12,14,16 ft',
                                       '8,10,12,14,16,18,20 ft'],
                                      '8,10,12,16 ft')
-        vl.addWidget(_row('♻️  Waste factor:',  self._est_waste))
-        vl.addWidget(_row('📦  Stock lengths:', self._est_stock))
+        self._est_sec_general.add_widget(_row('♻️  Waste factor:',  self._est_waste))
+        self._est_sec_general.add_widget(_row('📦  Stock lengths:', self._est_stock))
 
-        vl.addWidget(_label('── ✅  Include (each trade is separate) ──'))
+        self._est_sec_include = _section('Include')
         self._est_chk_substructure  = _chk('🪵  Substructure (joists/posts)', True)
         self._est_chk_decking       = _chk('🪵  Decking / subfloor',        True)
         self._est_chk_walls         = _chk('🧱  Wall / rail framing',       True)
@@ -1501,124 +3219,736 @@ class MainWindow(QMainWindow):
         self._est_chk_electrical    = _chk('⚡  Electrical rough-in',       False)
         self._est_chk_plumbing      = _chk('🚿  Plumbing rough-in',         False)
         self._est_chk_hvac          = _chk('❄️  HVAC rough-in',             False)
-        for chk in (self._est_chk_substructure, self._est_chk_decking,
-                    self._est_chk_walls, self._est_chk_hardware,
-                    self._est_chk_concrete,
-                    self._est_chk_drywall, self._est_chk_insulation,
-                    self._est_chk_flooring, self._est_chk_doors_windows,
-                    self._est_chk_siding, self._est_chk_roof,
-                    self._est_chk_roofing, self._est_chk_trim,
-                    self._est_chk_finish, self._est_chk_electrical,
-                    self._est_chk_plumbing, self._est_chk_hvac):
-            vl.addWidget(chk)
+        self._est_chk_fixtures      = _chk('🚽  Fixtures (drawn items)',     True)
+        include_host = QWidget()
+        include_lay = _FlowLayout(include_host, 8)
+        include_lay.setContentsMargins(0, 0, 0, 0)
+        _include_checks = (
+            self._est_chk_substructure, self._est_chk_decking,
+            self._est_chk_walls, self._est_chk_hardware,
+            self._est_chk_concrete,
+            self._est_chk_drywall, self._est_chk_insulation,
+            self._est_chk_flooring, self._est_chk_doors_windows,
+            self._est_chk_siding, self._est_chk_roof,
+            self._est_chk_roofing, self._est_chk_trim,
+            self._est_chk_finish, self._est_chk_electrical,
+            self._est_chk_plumbing, self._est_chk_hvac,
+            self._est_chk_fixtures)
+        for chk in _include_checks:
+            include_lay.addWidget(chk)
+        self._est_sec_include.add_widget(include_host)
 
-        self._est_lbl_mat_types = _label('── 🎨  Material Types ──')
-        vl.addWidget(self._est_lbl_mat_types)
+        self._est_sec_mat_types = _section('🎨  Material Types')
         self._est_flooring_type = _combo(['LVP', 'Tile', 'Carpet', 'Hardwood'], 'LVP')
-        self._est_siding_type = _combo(['Vinyl', 'Hardie / fiber cement', 'Wood'], 'Vinyl')
+        self._est_siding_type = _combo_data(
+            [(_plain_hyphens(c['label']), c['id']) for c in SIDING_CHOICES], 'vinyl_lap4')
+        for i, choice in enumerate(SIDING_CHOICES):
+            self._est_siding_type.setItemData(
+                i, choice['tip'], Qt.ItemDataRole.ToolTipRole)
         self._est_roofing_type = _combo(['Shingles', 'Metal'], 'Shingles')
-        self._est_ceiling_insul = _combo(['R-30', 'R-38', 'R-49'], 'R-38')
+        self._est_ceiling_insul = _combo([
+            'Batt R-30', 'Batt R-38', 'Batt R-49',
+            'Blow-in cellulose (R-30)', 'Blow-in fiberglass (R-30)',
+        ], 'Batt R-30')
+        self._est_ceiling_insul.setToolTip(
+            'Attic or roof-joist insulation. Batts are R-30, R-38, or R-49. '
+            'Blow-in cellulose is about 37 bags per 1,000 sqft at R-30 '
+            '(about 8.3 in settled). Blow-in fiberglass is about 15 bags '
+            'per 1,000 sqft at R-30 (about 10.75 in). Coverage does not '
+            'deduct the framing.')
         self._est_flooring_type_row  = _row('🪵  Flooring:',    self._est_flooring_type)
         self._est_siding_type_row    = _row('🏠  Siding:',      self._est_siding_type)
         self._est_roofing_type_row   = _row('🔺  Roofing:',     self._est_roofing_type)
         self._est_ceiling_insul_row  = _row('🧥  Ceiling insul:', self._est_ceiling_insul)
-        vl.addWidget(self._est_flooring_type_row)
-        vl.addWidget(self._est_siding_type_row)
-        vl.addWidget(self._est_roofing_type_row)
-        vl.addWidget(self._est_ceiling_insul_row)
+        self._est_sec_mat_types.add_widget(self._est_flooring_type_row)
+        self._est_sec_mat_types.add_widget(self._est_siding_type_row)
+        self._est_sec_mat_types.add_widget(self._est_roofing_type_row)
+        self._est_sec_mat_types.add_widget(self._est_ceiling_insul_row)
 
-        # ── Scope & calculate ─────────────────────────────────────────────────
-        vl.addWidget(_label('── 🎯  Scope ──'))
-        self._est_scope = _combo(['Full project','Selection only'], 'Full project')
-        vl.addWidget(self._est_scope)
+        # Scope stays the source of truth. The footer menu drives it.
+        self._est_scope = _combo(['Full project', 'Selection only'], 'Full project')
+        self._est_scope.hide()
 
-        calc_btn = QPushButton('🧮  Calculate Materials')
-        calc_btn.setStyleSheet('font-weight: bold; padding: 6px;')
-        calc_btn.clicked.connect(self._act_calculate_materials)
-        vl.addWidget(calc_btn)
-
-        code_btn = QPushButton('📘  Run Code Check  (KY / IRC 2021)')
-        code_btn.setStyleSheet('font-weight: bold; padding: 6px; color: #7eb8f0;')
-        code_btn.clicked.connect(self._act_run_code_check)
-        vl.addWidget(code_btn)
-
-        # ── Results ───────────────────────────────────────────────────────────
-        vl.addWidget(_label('── 📋  Results ──'))
-        cat_row = QWidget()
-        cat_hl  = QHBoxLayout(cat_row)
-        cat_hl.setContentsMargins(0, 0, 0, 0)
-        cat_hl.addWidget(QLabel('Category:'))
         self._est_cat_combo = QComboBox()
         self._est_cat_combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        cat_hl.addWidget(self._est_cat_combo)
-        vl.addWidget(cat_row)
         self._est_cat_combo.currentTextChanged.connect(self._est_filter_results)
+        self._est_cat_combo.hide()
 
         self._est_table = QTableWidget(0, 4)
         self._est_table.setHorizontalHeaderLabels(['Description', 'Qty', 'Unit', 'Notes'])
         self._est_table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch)
+        for _col in (1, 2):
+            self._est_table.horizontalHeader().setSectionResizeMode(
+                _col, QHeaderView.ResizeMode.ResizeToContents)
         self._est_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents)
-        self._est_table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents)
-        self._est_table.horizontalHeader().setSectionResizeMode(
-            3, QHeaderView.ResizeMode.ResizeToContents)
+            3, QHeaderView.ResizeMode.Stretch)
         self._est_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._est_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._est_table.verticalHeader().hide()
         self._est_table.setMinimumHeight(180)
-        vl.addWidget(self._est_table)
+        self._est_table.setMinimumWidth(0)
+        self._est_table.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._est_table.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        self._est_table.setWordWrap(False)
+        self._est_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._est_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._est_table.horizontalHeader().setMinimumSectionSize(44)
 
-        # Export / copy buttons
-        btn_row = QWidget()
-        btn_hl  = QHBoxLayout(btn_row)
-        btn_hl.setContentsMargins(0, 0, 0, 0)
-        exp_btn  = QPushButton('📤  Export CSV')
-        copy_btn = QPushButton('📋  Copy List')
-        exp_btn.clicked.connect(self._est_export_csv)
-        copy_btn.clicked.connect(self._est_copy_clipboard)
-        btn_hl.addWidget(exp_btn)
-        btn_hl.addWidget(copy_btn)
-        vl.addWidget(btn_row)
-
-        # ── Code compliance results ───────────────────────────────────────────
-        vl.addWidget(_label('── ✅  Code Compliance (KY/IRC 2021) ──'))
         self._code_table = QTableWidget(0, 4)
-        self._code_table.setHorizontalHeaderLabels(['Element', 'Required', 'Provided', 'Status'])
-        self._code_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch)
-        self._code_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents)
-        self._code_table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents)
+        self._code_table.setHorizontalHeaderLabels(
+            ['Element', 'Required', 'Provided', 'Status'])
+        for _col in (0, 1, 2):
+            self._code_table.horizontalHeader().setSectionResizeMode(
+                _col, QHeaderView.ResizeMode.Stretch)
         self._code_table.horizontalHeader().setSectionResizeMode(
             3, QHeaderView.ResizeMode.ResizeToContents)
         self._code_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._code_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._code_table.verticalHeader().hide()
         self._code_table.setMinimumHeight(140)
-        vl.addWidget(self._code_table)
+        self._code_table.setMinimumWidth(0)
+        self._code_table.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._code_table.setSizeAdjustPolicy(
+            QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        self._code_table.setWordWrap(True)
+        self._code_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self._code_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._code_table.horizontalHeader().setMinimumSectionSize(44)
 
-        auto_draw_btn = QPushButton('✏️  Auto-Draw Missing Elements')
-        auto_draw_btn.setStyleSheet('font-weight: bold; padding: 6px; color: #7dcc7d;')
-        auto_draw_btn.clicked.connect(self._act_auto_draw_missing)
-        vl.addWidget(auto_draw_btn)
-
-        code_export_btn = QPushButton('📤  Export Code Report CSV')
-        code_export_btn.clicked.connect(self._est_export_code_csv)
-        vl.addWidget(code_export_btn)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(root)
-        dock.setWidget(scroll)
+        self._est_mount_shell(dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        self._estimator_dock   = dock
-        self._estimator_report = None   # holds last MaterialReport
-        self._code_report      = None   # holds last CodeReport
+        self.resizeDocks([dock], [480], Qt.Orientation.Horizontal)
+        self._estimator_dock = dock
+        # Tabify so Properties is not crushed under the Estimator at short
+        # window heights (FAIL 1). Raise Properties as the default tab.
+        if getattr(self, '_properties_dock', None) is not None:
+            self.tabifyDockWidget(self._properties_dock, dock)
+            self._properties_dock.raise_()
+        self._estimator_report = None
+        self._code_report = None
+        self._est_section_timer.timeout.connect(self._est_flush_section_edits)
+        self._est_wire_live_sync()
+        self._est_install_settings_io()
         self._est_on_type_changed(self._est_bldg_type.currentText())
+        self._est_ready = True
+        self._est_refresh_room_summary()
+        self._est_refresh_opening_heads()
+        self._est_refresh_job_blurb()
+        self._canvas._undo_stack.indexChanged.connect(self._est_on_drawing_changed)
+
+    def _est_scroll_page(self, title: str, subtitle: str):
+        """One estimator page: a title, a subtitle, and a body layout."""
+        scroll = QScrollArea()
+        scroll.setObjectName('est_page')
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        inner.setObjectName('est_page_body')
+        scroll.viewport().setObjectName('est_page_view')
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(12, 12, 12, 16)
+        lay.setSpacing(8)
+        heading = QLabel(title)
+        heading.setObjectName('est_page_title')
+        sub = QLabel(subtitle)
+        sub.setObjectName('est_page_sub')
+        sub.setWordWrap(True)
+        lay.addWidget(heading)
+        lay.addWidget(sub)
+        scroll.setWidget(inner)
+        return scroll, lay
+
+    def _est_mount_shell(self, dock):
+        """Preset bar, icon rail, one page at a time, and a fixed footer."""
+        root = QWidget()
+        root.setObjectName('est_root')
+        root.setStyleSheet(_EST_QSS)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        bar = QWidget()
+        bar.setObjectName('est_preset_bar')
+        bar_lay = QVBoxLayout(bar)
+        bar_lay.setContentsMargins(10, 8, 10, 8)
+        bar_lay.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self._est_preset_lbl = QLabel('Preset')
+        self._est_preset_lbl.setObjectName('est_form_lbl')
+        code_lbl = QLabel('KY / IRC 2021')
+        code_lbl.setObjectName('est_code_line')
+        self._est_preset_cat.setMinimumWidth(108)
+        self._est_preset_sel.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        top.addWidget(self._est_presets_on)
+        top.addWidget(self._est_preset_lbl)
+        top.addWidget(self._est_preset_cat)
+        top.addWidget(self._est_preset_sel, 1)
+        top.addWidget(self._est_preset_load_btn)
+        top.addWidget(self._est_autodraw_plan)
+        bar_lay.addLayout(top)
+        note = QHBoxLayout()
+        note.addWidget(self._est_preset_desc, 1)
+        note.addWidget(code_lbl)
+        bar_lay.addLayout(note)
+        outer.addWidget(bar)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        rail = QWidget()
+        rail.setObjectName('est_rail')
+        rail.setFixedWidth(84)
+        rail_lay = QVBoxLayout(rail)
+        rail_lay.setContentsMargins(0, 6, 0, 6)
+        rail_lay.setSpacing(0)
+        self._est_rail_group = QButtonGroup(self)
+        self._est_rail_group.setExclusive(True)
+        self._est_rail_btns = {}
+        self._est_page_index = {}
+        self._est_stack = QStackedWidget()
+        self._est_stack.setObjectName('est_stack')
+
+        pages = [
+            ('building', 'Building', 'building',
+             'Type and room sizes. Synced with the drawing.'),
+            ('openings', 'Openings', 'openings',
+             'Each opening gets a header and framing.'),
+            ('foundation', 'Foundation', 'foundation',
+             'Posts, crawl space, footings, and specialty frames.'),
+            ('floor', 'Sub-floor', 'floor',
+             'Advantech 4×8 T&G on a house. Deck boards on a deck.'),
+            ('walls', 'Walls', 'walls',
+             'Studs, plates, and ceiling height.'),
+            ('roof', 'Roof', 'roof',
+             'Pitch, overhang, rafters, or trusses.'),
+            ('code', 'Code', 'code',
+             'Kentucky defaults used by the code check.'),
+            ('options', 'Options', 'options',
+             'Waste, stock lengths, trades, and finishes.'),
+            ('results', 'Results', 'results',
+             'Materials list and the code check.'),
+        ]
+        for key, label, icon, _sub in pages:
+            btn = QToolButton()
+            btn.setObjectName('est_rail_btn')
+            btn.setText(label)
+            btn.setIcon(_est_icon(icon))
+            btn.setIconSize(QSize(18, 18))
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            btn.setCheckable(True)
+            btn.setFixedSize(84, 58)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.toggled.connect(
+                lambda on, b=btn, k=icon: b.setIcon(
+                    _est_icon(k, '#ff8833' if on else '#c8c8d0')))
+            self._est_rail_group.addButton(btn)
+            self._est_rail_btns[key] = btn
+            rail_lay.addWidget(btn)
+        rail_lay.addStretch(1)
+        body.addWidget(rail)
+
+        def _page(key):
+            title, _icon, subtitle = next(
+                (lbl, ic, sub) for k, lbl, ic, sub in pages if k == key)
+            scroll, lay = self._est_scroll_page(title, subtitle)
+            self._est_page_index[key] = self._est_stack.count()
+            self._est_stack.addWidget(scroll)
+            self._est_rail_btns[key].clicked.connect(
+                lambda _c=False, i=self._est_page_index[key]: self._est_stack.setCurrentIndex(i))
+            return lay
+
+        building = _page('building')
+        self._est_footprint_lbl = QLabel('Size comes from the rooms below.')
+        self._est_footprint_lbl.setObjectName('est_footprint')
+        self._est_footprint_lbl.setWordWrap(True)
+        self._est_room_count = QLabel('0')
+        self._est_room_count.setObjectName('est_count')
+        rooms_line = QHBoxLayout()
+        rooms_lbl = QLabel('ROOMS')
+        rooms_lbl.setObjectName('est_col')
+        rooms_line.addWidget(rooms_lbl)
+        rooms_line.addWidget(self._est_room_count)
+        rooms_line.addStretch(1)
+        rooms_line.addWidget(self._est_detect_btn)
+        cols = QHBoxLayout()
+        cols.setContentsMargins(8, 0, 8, 0)
+        cols.setSpacing(6)
+        for text, stretch in (('Name', 2), ('Width', 0), ('Length', 0), ('Area', 0)):
+            lab = QLabel(text)
+            lab.setObjectName('est_col')
+            if text == 'Name':
+                cols.addWidget(lab, stretch)
+            elif text == 'Area':
+                lab.setFixedWidth(52)
+                lab.setAlignment(Qt.AlignmentFlag.AlignRight)
+                cols.addWidget(lab)
+            else:
+                lab.setFixedWidth(78)
+                cols.addWidget(lab)
+        cols.addSpacing(26)
+        self._est_room_total = QLabel('Total  0 sf')
+        self._est_room_total.setObjectName('est_hint')
+        add_line = QHBoxLayout()
+        add_line.addWidget(self._est_add_section_btn)
+        add_line.addStretch(1)
+        add_line.addWidget(self._est_room_total)
+        building.addWidget(self._est_type_row)
+        building.addWidget(self._est_footprint_lbl)
+        building.addLayout(rooms_line)
+        building.addLayout(cols)
+        building.addWidget(self._est_sections_wrap)
+        building.addLayout(add_line)
+        building.addStretch(1)
+
+        openings = _page('openings')
+        openings.addWidget(self._est_sec_dwin)
+        note = QLabel('Schedule edits redraw the openings on the plan, '
+                      'and drawn openings show up here.')
+        note.setObjectName('est_hint')
+        note.setWordWrap(True)
+        openings.addWidget(note)
+        openings.addStretch(1)
+
+        foundation = _page('foundation')
+        for group in (self._est_sec_substructure, self._est_sec_concrete,
+                      self._est_sec_pb, self._est_sec_os):
+            foundation.addWidget(group)
+        foundation.addStretch(1)
+
+        floor = _page('floor')
+        floor.addWidget(self._est_sec_decking)
+        floor.addStretch(1)
+
+        walls = _page('walls')
+        walls.addWidget(self._est_sec_walls)
+        walls.addStretch(1)
+
+        roof = _page('roof')
+        roof.addWidget(self._est_sec_roof)
+        roof.addStretch(1)
+
+        code = _page('code')
+        code.addWidget(self._est_sec_ky)
+        code.addStretch(1)
+
+        options = _page('options')
+        options.addWidget(self._est_sec_general)
+        options.addWidget(self._est_sec_include)
+        options.addWidget(self._est_sec_mat_types)
+        options.addStretch(1)
+
+        results = _page('results')
+        seg = QHBoxLayout()
+        self._est_seg_materials = QPushButton('Materials')
+        self._est_seg_code = QPushButton('Code check')
+        for btn in (self._est_seg_materials, self._est_seg_code):
+            btn.setObjectName('est_seg')
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._est_seg_materials.setChecked(True)
+        self._est_seg_group = QButtonGroup(self)
+        self._est_seg_group.setExclusive(True)
+        self._est_seg_group.addButton(self._est_seg_materials)
+        self._est_seg_group.addButton(self._est_seg_code)
+        self._est_seg_materials.clicked.connect(
+            lambda: self._est_show_results_view('materials'))
+        self._est_seg_code.clicked.connect(
+            lambda: self._est_show_results_view('code'))
+        seg.addWidget(self._est_seg_materials)
+        seg.addWidget(self._est_seg_code)
+        seg.addStretch(1)
+        results.addLayout(seg)
+
+        self._est_find = QLineEdit()
+        self._est_find.setPlaceholderText('Filter items...')
+        self._est_find.textChanged.connect(
+            lambda _t: self._est_filter_results(self._est_current_category()))
+        self._est_chip_host = QWidget()
+        self._est_chip_lay = _FlowLayout(self._est_chip_host, 6)
+        self._est_chip_lay.setContentsMargins(0, 0, 0, 0)
+        self._est_chip_group = QButtonGroup(self)
+        self._est_chip_group.setExclusive(True)
+        mat_page = QWidget()
+        mat_lay = QVBoxLayout(mat_page)
+        mat_lay.setContentsMargins(0, 0, 0, 0)
+        mat_lay.setSpacing(8)
+        self._est_job = QLabel('')
+        self._est_job.setObjectName('est_job')
+        self._est_job.setWordWrap(True)
+        self._est_job_text = ''
+        mat_lay.addWidget(self._est_job)
+        from app_defaults import DISCLAIMER
+        self._est_disclaimer = QLabel(DISCLAIMER)
+        self._est_disclaimer.setWordWrap(True)
+        self._est_disclaimer.setObjectName('est_disclaimer')
+        mat_lay.addWidget(self._est_disclaimer)
+        mat_lay.addWidget(self._est_find)
+        # Cap chip overflow so it cannot shove the table and footer off
+        # screen at 1280x720 (FAIL 5).
+        self._est_chip_scroll = QScrollArea()
+        self._est_chip_scroll.setObjectName('est_chip_scroll')
+        self._est_chip_scroll.setWidgetResizable(True)
+        self._est_chip_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._est_chip_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._est_chip_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._est_chip_scroll.setWidget(self._est_chip_host)
+        self._est_chip_scroll.setMaximumHeight(80)
+        self._est_chip_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        mat_lay.addWidget(self._est_chip_scroll)
+        self._est_warnings = QLabel('')
+        self._est_warnings.setObjectName('est_warnings')
+        self._est_warnings.setWordWrap(True)
+        self._est_warnings.setStyleSheet('color: #e0a040;')
+        self._est_warnings.hide()
+        mat_lay.addWidget(self._est_warnings)
+        self._est_table.setMinimumHeight(80)
+        list_page = QWidget()
+        list_lay = QVBoxLayout(list_page)
+        list_lay.setContentsMargins(0, 0, 0, 0)
+        list_lay.setSpacing(0)
+        self._est_list_view = QPlainTextEdit()
+        self._est_list_view.setReadOnly(True)
+        self._est_list_view.setObjectName('est_list_view')
+        self._est_list_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        list_font = QFont(self._est_list_view.font())
+        list_font.setStyleHint(QFont.StyleHint.Monospace)
+        list_font.setFamily('Consolas')
+        self._est_list_view.setFont(list_font)
+        list_lay.addWidget(self._est_list_view, 1)
+        detailed_page = QWidget()
+        det_lay = QVBoxLayout(detailed_page)
+        det_lay.setContentsMargins(0, 0, 0, 0)
+        det_lay.setSpacing(8)
+        det_lay.addWidget(self._est_chip_scroll)
+        det_lay.addWidget(self._est_table, 1)
+        self._est_mat_tabs = QTabWidget()
+        self._est_mat_tabs.setObjectName('est_mat_tabs')
+        self._est_mat_tabs.addTab(list_page, 'List')
+        self._est_mat_tabs.addTab(detailed_page, 'Detailed')
+        mat_lay.addWidget(self._est_mat_tabs, 1)
+        export_row = QHBoxLayout()
+        copy_btn = QPushButton('Copy list')
+        exp_btn = QPushButton('Export list')
+        print_btn = QPushButton('Print list')
+        det_exp_btn = QPushButton('Export detailed CSV')
+        for b in (copy_btn, exp_btn, print_btn, det_exp_btn):
+            b.setObjectName('est_secondary')
+        copy_btn.clicked.connect(self._est_copy_clipboard)
+        exp_btn.clicked.connect(self._est_export_list)
+        print_btn.clicked.connect(self._est_print_list)
+        det_exp_btn.clicked.connect(self._est_export_csv)
+        export_row.addStretch(1)
+        export_row.addWidget(copy_btn)
+        export_row.addWidget(exp_btn)
+        export_row.addWidget(print_btn)
+        export_row.addWidget(det_exp_btn)
+        mat_lay.addLayout(export_row)
+        self._est_copy_btn = copy_btn
+        self._est_export_list_btn = exp_btn
+        self._est_print_list_btn = print_btn
+        self._est_export_csv_btn = det_exp_btn
+
+        code_page = QWidget()
+        code_lay = QVBoxLayout(code_page)
+        code_lay.setContentsMargins(0, 0, 0, 0)
+        code_lay.setSpacing(8)
+        from app_defaults import DISCLAIMER as _CODE_DISCLAIMER
+        code_note = QLabel(_CODE_DISCLAIMER)
+        code_note.setWordWrap(True)
+        code_lay.addWidget(code_note)
+        self._code_table.setMinimumHeight(80)
+        code_lay.addWidget(self._code_table, 1)
+        code_btn_host = QWidget()
+        code_btns = _FlowLayout(code_btn_host, 8)
+        code_btns.setContentsMargins(0, 0, 0, 0)
+        auto_draw_btn = QPushButton('Auto-draw missing')
+        code_export_btn = QPushButton('Export code CSV')
+        for b in (auto_draw_btn, code_export_btn):
+            b.setObjectName('est_secondary')
+        auto_draw_btn.clicked.connect(self._act_auto_draw_missing)
+        code_export_btn.clicked.connect(self._est_export_code_csv)
+        code_btns.addWidget(auto_draw_btn)
+        code_btns.addWidget(code_export_btn)
+        code_lay.addWidget(code_btn_host)
+        self._est_auto_draw_btn = auto_draw_btn
+        self._est_export_code_csv_btn = code_export_btn
+        self._code_btn_host = code_btn_host
+
+        def _wrap_results_page(page, name):
+            sc = QScrollArea()
+            sc.setObjectName(name)
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.Shape.NoFrame)
+            sc.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sc.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            page.setMinimumHeight(260)
+            sc.setWidget(page)
+            return sc
+
+        self._est_mat_scroll = _wrap_results_page(mat_page, 'est_mat_scroll')
+        self._est_code_scroll = _wrap_results_page(code_page, 'est_code_scroll')
+
+        self._est_results_stack = QStackedWidget()
+        self._est_results_stack.setMinimumWidth(0)
+        self._est_results_stack.setMinimumHeight(200)
+        self._est_results_stack.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._est_results_stack.addWidget(self._est_mat_scroll)
+        self._est_results_stack.addWidget(self._est_code_scroll)
+        results.addWidget(self._est_results_stack, 1)
+
+        body.addWidget(self._est_stack, 1)
+        outer.addLayout(body, 1)
+
+        footer = QWidget()
+        footer.setObjectName('est_footer')
+        foot = QHBoxLayout(footer)
+        foot.setContentsMargins(10, 8, 10, 8)
+        foot.setSpacing(8)
+        code_btn = QPushButton('Code Check')
+        code_btn.setObjectName('est_footer_btn')
+        code_btn.setIcon(_est_icon('code', '#d5d5dc', 16))
+        code_btn.setToolTip('Check this plan against the Kentucky / IRC 2021 defaults.')
+        code_btn.clicked.connect(self._est_click_code)
+        view3d_btn = QPushButton('View 3D')
+        view3d_btn.setObjectName('est_footer_btn')
+        view3d_btn.setToolTip(
+            'Open a shaded 3D model of this drawing: walls, openings, roof, '
+            'foundation, and fixtures.')
+        view3d_btn.clicked.connect(self._act_show_3d)
+        calc_btn = QToolButton()
+        calc_btn.setObjectName('est_calc')
+        calc_btn.setText('Calculate Materials')
+        calc_btn.setIcon(_est_icon('results', '#1a1008', 16))
+        calc_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        calc_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        calc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        calc_btn.setToolTip(
+            'Build the materials list from the current drawing and these settings.\n'
+            'The arrow chooses Full project or Selection only.')
+        calc_btn.clicked.connect(self._est_click_calculate)
+        scope_menu = QMenu(calc_btn)
+        self._est_scope_full = scope_menu.addAction('Full project')
+        self._est_scope_sel = scope_menu.addAction('Selection only')
+        self._est_scope_full.setCheckable(True)
+        self._est_scope_sel.setCheckable(True)
+        self._est_scope_full.setChecked(True)
+        self._est_scope_full.triggered.connect(
+            lambda: self._est_set_scope('Full project'))
+        self._est_scope_sel.triggered.connect(
+            lambda: self._est_set_scope('Selection only'))
+        calc_btn.setMenu(scope_menu)
+        foot.addWidget(code_btn)
+        foot.addWidget(view3d_btn)
+        foot.addStretch(1)
+        foot.addWidget(calc_btn)
+        outer.addWidget(footer)
+
+        self._est_rail_btns['building'].setChecked(True)
+        self._est_stack.setCurrentIndex(0)
+        dock.setWidget(root)
+
+    def _est_set_scope(self, which: str):
+        self._est_scope.setCurrentText(which)
+        self._est_scope_full.setChecked(which == 'Full project')
+        self._est_scope_sel.setChecked(which == 'Selection only')
+
+    def _est_show_page(self, key: str):
+        btn = self._est_rail_btns.get(key)
+        if btn is None or not btn.isVisible():
+            key = 'building'
+            btn = self._est_rail_btns['building']
+        btn.setChecked(True)
+        self._est_stack.setCurrentIndex(self._est_page_index[key])
+
+    def _est_show_results_view(self, which: str):
+        code = which == 'code'
+        self._est_results_stack.setCurrentIndex(1 if code else 0)
+        self._est_seg_code.setChecked(code)
+        self._est_seg_materials.setChecked(not code)
+
+    def _est_click_calculate(self):
+        self._act_calculate_materials()
+        self._est_show_results_view('materials')
+        self._est_show_page('results')
+
+    def _est_click_code(self):
+        self._run_code_check(show_summary=True)
+        self._est_show_results_view('code')
+        self._est_show_page('results')
+
+    def _est_refresh_rail(self):
+        """Hide a rail button when that page has nothing to show for this type."""
+        if not hasattr(self, '_est_rail_btns'):
+            return
+        # isHidden() is the flag setVisible() writes. isVisible() is also
+        # false while the page sits behind another page in the stack.
+        show = {
+            'building': True,
+            'openings': not self._est_sec_dwin.isHidden(),
+            'foundation': any(not g.isHidden() for g in (
+                self._est_sec_substructure, self._est_sec_concrete,
+                self._est_sec_pb, self._est_sec_os)),
+            'floor': not self._est_sec_decking.isHidden(),
+            'walls': not self._est_sec_walls.isHidden(),
+            'roof': not self._est_sec_roof.isHidden(),
+            'code': True,
+            'options': True,
+            'results': True,
+        }
+        for key, on in show.items():
+            self._est_rail_btns[key].setVisible(on)
+        current = self._est_stack.currentIndex()
+        current_key = next(
+            (k for k, i in self._est_page_index.items() if i == current), 'building')
+        if not show.get(current_key, True):
+            self._est_show_page('building')
+
+    def _est_refresh_room_summary(self):
+        if not hasattr(self, '_est_room_count'):
+            return
+        rows = self._est_sections_rows
+        total = sum(float(r['w'].value()) * float(r['l'].value()) for r in rows)
+        self._est_room_count.setText(str(len(rows)))
+        self._est_room_total.setText(f'Total  {total:,.0f} sf')
+        boxes = []
+        for row in rows:
+            room = self._est_room_by_id(row.get('source_id'))
+            if room is None:
+                continue
+            d = room.to_dict()
+            boxes.append(QRectF(d['x'], d['y'], d['w'], d['h']))
+        if boxes:
+            union = boxes[0]
+            for box in boxes[1:]:
+                union = union.united(box)
+            w_ft = union.width() / 12.0
+            l_ft = union.height() / 12.0
+            self._est_footprint_lbl.setText(
+                f'{w_ft:.0f} × {l_ft:.0f} ft   ·   {total:,.0f} sf from the rooms')
+        elif rows:
+            self._est_footprint_lbl.setText(
+                f'{total:,.0f} sf from the size rows. Nothing is drawn yet.')
+        else:
+            self._est_footprint_lbl.setText('Add a room or load a preset.')
+
+    def _est_refresh_opening_heads(self):
+        if not hasattr(self, '_est_door_head'):
+            return
+        doors = [r for r in self._est_openings_rows if r['type'] == 'door']
+        wins = [r for r in self._est_openings_rows if r['type'] == 'window']
+        dq = sum(int(r['qty'].value()) for r in doors)
+        wq = sum(int(r['qty'].value()) for r in wins)
+        self._est_door_head.setText(f'Doors   ·   {dq}')
+        self._est_win_head.setText(f'Windows   ·   {wq}')
+        self._est_door_head.setVisible(bool(doors))
+        self._est_win_head.setVisible(bool(wins))
+
+    def _est_focus_room_row(self, row):
+        """Selecting a size field also selects that room on the sheet."""
+        if self._est_rebuilding or self._est_syncing or self._est_loading:
+            return
+        self._est_mark_row(row)
+        room = self._est_room_by_id(row.get('source_id'))
+        if room is None:
+            return
+        selected = self._canvas.scene().selectedItems()
+        if selected == [room]:
+            return
+        self._canvas.scene().clearSelection()
+        room.setSelected(True)
+
+    def _est_mark_row(self, active):
+        for row in self._est_sections_rows:
+            on = row is active
+            row['widget'].setProperty('active', 'true' if on else 'false')
+            row['widget'].style().unpolish(row['widget'])
+            row['widget'].style().polish(row['widget'])
+
+    def _est_mark_selected_rooms(self, items):
+        if not getattr(self, '_est_sections_rows', None):
+            return
+        from items import RoomItem
+        chosen = None
+        for item in items or []:
+            if isinstance(item, RoomItem):
+                for row in self._est_sections_rows:
+                    if row.get('source_id') and row['source_id'] == getattr(item, 'item_id', None):
+                        chosen = row
+                        break
+            if chosen is not None:
+                break
+        self._est_mark_row(chosen)
+
+    def _est_rebuild_result_chips(self):
+        if not hasattr(self, '_est_chip_lay'):
+            return
+        while self._est_chip_lay.count():
+            item = self._est_chip_lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                self._est_chip_group.removeButton(widget)
+                widget.deleteLater()
+        report = self._estimator_report
+        counts = {}
+        if report is not None:
+            for line in report.lines:
+                counts[line.category] = counts.get(line.category, 0) + 1
+        names = []
+        for i in range(self._est_cat_combo.count()):
+            key = self._est_cat_combo.itemData(i)
+            disp = self._est_cat_combo.itemText(i)
+            if not key:
+                key = 'All' if disp == 'All' else disp
+            names.append((disp, key))
+        if not names:
+            names = [('All', 'All')]
+        for disp, key in names:
+            count = (len(report.lines) if report is not None and key == 'All'
+                     else counts.get(key, 0))
+            label = (f'{disp}  {count}' if key != 'All' or report is not None else disp)
+            if key == 'All' and report is not None:
+                label = f'All  {len(report.lines)}'
+            chip = QPushButton(_qt_amp(label))
+            chip.setObjectName('est_chip')
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(
+                lambda _c=False, k=key: self._est_select_category(k))
+            self._est_chip_group.addButton(chip)
+            self._est_chip_lay.addWidget(chip)
+            if key == 'All':
+                chip.setChecked(True)
+        n = len(report.lines) if report is not None else 0
+        btn = self._est_rail_btns.get('results')
+        if btn is not None:
+            btn.setText('Results')
+            btn.setToolTip(
+                f'{n} lines in the materials list' if n
+                else 'Materials list and code check')
+        width = max(240, self._est_chip_host.width())
+        needed = max(32, self._est_chip_lay.heightForWidth(width))
+        # Grow the host so leftover chips stay reachable inside the
+        # height-capped chip scroll (FAIL 5).
+        self._est_chip_host.setMinimumHeight(needed)
+        if hasattr(self, '_est_chip_scroll'):
+            self._est_chip_scroll.setMaximumHeight(80)
+        self._est_chip_host.updateGeometry()
 
     def _act_calculate_materials(self):
         """Build EstimatorSettings from dock widgets and run the estimator."""
@@ -1630,7 +3960,6 @@ class MainWindow(QMainWindow):
             '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
         }
         stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        ftg_dia_map = {'8"': 8, '10"': 10, '12"': 12, '16"': 16}
         pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
                        '6/12': 6, '8/12': 8, '12/12': 12}
         plates_map  = {'Single (1)': 1, 'Double (2)': 2}
@@ -1654,16 +3983,19 @@ class MainWindow(QMainWindow):
             'Full concrete floor': 'concrete', 'Gravel floor': 'gravel', 'None': 'none',
         }
         btype_raw = self._est_bldg_type.currentText()
-        btype_key = {'Building': 'building', 'Deck': 'deck',
-                     'Pole Barn': 'pole_barn'}.get(btype_raw, 'building')
+        btype_key = _PROJECT_TYPE_KEY.get(btype_raw, 'building')
+        num_stories = 2 if btype_raw in _TWO_STORY_LABELS else 1
         pb_truss_map = {'4 ft': 4.0, '8 ft': 8.0, '10 ft': 10.0, '12 ft': 12.0}
-        pb_girt_map  = {'24" o.c.': 24.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
+        pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
         pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
 
+        d_specs, w_specs = self._est_get_openings()
         settings = EstimatorSettings(
             building_sections   = self._est_get_sections(),
-            door_count          = self._est_door_count.value(),
-            window_count        = self._est_win_count.value(),
+            door_specs          = d_specs,
+            window_specs        = w_specs,
+            door_count          = sum(s['qty'] for s in d_specs),
+            window_count        = sum(s['qty'] for s in w_specs),
             foundation_type     = fdn_type,
             post_size           = post_sz,
             crawl_space_ht_in   = self._est_crawl_ht.value(),
@@ -1671,12 +4003,14 @@ class MainWindow(QMainWindow):
             post_spacing_y_ft   = self._est_post_sy.value(),
             post_height_ft      = self._est_post_ht.value(),
             joist_size          = self._est_joist_sz.currentText(),
-            decking_type        = ('plywood' if 'Plywood' in self._est_deck_type.currentText()
-                                   else 'deck_board'),
+            floor_system        = self._est_floor_system_value(),
+            decking_type        = self._est_decking_value(),
             deck_board_width    = self._est_brd_width.value(),
             waste_pct           = self._est_waste.value(),
-            surface_mode        = ('rails' if self._est_surface_mode.currentText() == 'Rails'
-                                   else 'walls'),
+            surface_mode        = _SURFACE_MODE_KEY.get(
+                self._est_surface_mode.currentText(), 'walls'),
+            rail_cap_size       = ('2x8' if '2x8' in self._est_rail_cap.currentText()
+                                   else '2x6'),
             stud_spacing        = stud_sp_map.get(self._est_stud_sp.currentText(), 16),
             stud_size           = self._est_stud_sz.currentText(),
             plate_count         = plates_map.get(self._est_plates.currentText(), 2),
@@ -1684,8 +4018,13 @@ class MainWindow(QMainWindow):
             roof_pitch          = pitch_map.get(self._est_pitch.currentText(), 4),
             rafter_spacing      = int(float(self._est_rafter_sp.currentText().split('"')[0])),
             rafter_overhang_ft  = self._est_rafter_overhang.value() / 12.0,
-            footing_dia_in      = ftg_dia_map.get(self._est_ftg_dia.currentText(), 12),
+            roof_framing        = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
+            truss_type          = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
+            truss_spacing_in    = _truss_spacing_in(self._est_truss_sp.currentText()),
+            footing_dia_in      = self._est_footing_dia_in(),
             footing_depth_in    = int(self._est_ftg_depth.value()),
+            concrete_supply     = self._est_concrete_supply_value(),
+            truss_source        = self._est_truss_source_value(),
             include_substructure = self._est_chk_substructure.isChecked(),
             include_decking     = self._est_chk_decking.isChecked(),
             include_walls       = self._est_chk_walls.isChecked(),
@@ -1704,25 +4043,39 @@ class MainWindow(QMainWindow):
             include_plumbing    = self._est_chk_plumbing.isChecked(),
             include_hvac        = self._est_chk_hvac.isChecked(),
             flooring_type       = self._est_flooring_type.currentText().split()[0].lower(),
-            siding_type         = ('hardie' if 'Hardie' in self._est_siding_type.currentText()
-                                   else self._est_siding_type.currentText().lower()),
+            siding_type         = self._est_siding_fields()[0],
+            siding_profile      = self._est_siding_fields()[1],
             roofing_type        = self._est_roofing_type.currentText().lower(),
-            ceiling_insul_r     = int(self._est_ceiling_insul.currentText().replace('R-', '')),
+            ceiling_insul_r     = self._est_insul_fields()[0],
+            attic_insul         = self._est_insul_fields()[1],
+            wall_insul          = self._est_insul_fields()[2],
             stock_lengths_ft    = stock_map.get(
                 self._est_stock.currentText(), [8, 10, 12, 16]),
             building_type       = btype_key,
+            num_stories         = num_stories,
+            include_fixtures    = self._est_chk_fixtures.isChecked(),
+            os_post_size        = self._est_os_post_size.currentText(),
+            os_post_height_ft   = self._est_os_post_ht.value(),
+            os_post_spacing_ft  = self._est_os_post_sp.value(),
+            os_beam_size        = self._est_os_beam.currentText(),
+            os_rafter_size      = self._est_os_rafter.currentText(),
+            os_rafter_spacing_in= float(self._est_os_rafter_sp.currentText().split('"')[0]),
+            os_slat_spacing_in  = self._est_os_slat_sp.value(),
+            os_roof_type        = _OS_ROOF_MAP.get(self._est_os_roof.currentText(), 'open'),
             pb_col_size         = self._est_pb_col_size.currentText(),
             pb_col_spacing_ft   = self._est_pb_col_sp.value(),
             pb_col_embed_ft     = self._est_pb_col_embed.value(),
             pb_col_height_ft    = self._est_pb_col_ht.value(),
-            pb_girt_spacing_in  = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 48.0),
+            pb_girt_spacing_in  = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
             pb_truss_spacing_ft = pb_truss_map.get(self._est_pb_truss_sp.currentText(), 4.0),
             pb_purlin_spacing_in= pb_purlin_map.get(self._est_pb_purlin_sp.currentText(), 24.0),
             pb_roof_cladding    = pb_cladding_map.get(self._est_pb_roof_type.currentText(), 'metal'),
             pb_wall_cladding    = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
             pb_skirt_type       = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
             pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
+            **self._est_optional_settings_kwargs(),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -1739,10 +4092,13 @@ class MainWindow(QMainWindow):
                 result.append(i)
             return result
 
-        if self._est_scope.currentText() == 'Selection only':
+        selection_only = self._est_scope.currentText() == 'Selection only'
+        if selection_only:
             raw_items = _cad_items(scene.selectedItems())
         else:
             raw_items = _cad_items(scene.items())
+        # Drop reference-only items (e.g. a 2-story plan's 2nd floor).
+        raw_items = [i for i in raw_items if not getattr(i, '_estimate_ignore', False)]
 
         item_dicts = [i.to_dict() for i in raw_items]
 
@@ -1786,37 +4142,192 @@ class MainWindow(QMainWindow):
                     detected = [{'label': 'Building',
                                  'w': br.width(), 'h': br.height()}]
 
-        if detected:
-            for rd in list(self._est_sections_rows):
-                rd['widget'].setParent(None)
-                rd['widget'].deleteLater()
-            self._est_sections_rows.clear()
-            for rd in detected:
-                name = rd.get('label') or 'Section'
-                self._est_add_section_row(
-                    name,
-                    round(rd.get('w', 240) / 12, 1),
-                    round(rd.get('h', 288) / 12, 1))
+        if detected and not selection_only and not self._est_sections_match(detected):
+            self._est_rebuilding = True
+            try:
+                for rd in list(self._est_sections_rows):
+                    rd['label'].blockSignals(True)
+                    rd['widget'].setParent(None)
+                    rd['widget'].deleteLater()
+                self._est_sections_rows.clear()
+                for rd in detected:
+                    name = rd.get('label') or 'Section'
+                    self._est_add_section_row(
+                        name,
+                        round(rd.get('w', 240) / 12, 1),
+                        round(rd.get('h', 288) / 12, 1),
+                        source_id=rd.get('id'))
+            finally:
+                self._est_rebuilding = False
             settings = self._build_est_settings()
 
-        report = MaterialEstimator().run(item_dicts, settings)
+        if selection_only:
+            settings.drawn_only = True
+        if selection_only and not raw_items:
+            # An empty selection is not the whole sheet, and it does not
+            # rewrite the dimension rows.
+            report = MaterialReport()
+        else:
+            report = MaterialEstimator().run(item_dicts, settings)
+        from app_defaults import apply_prices
+        apply_prices(report)
         self._estimator_report = report
 
-        # Populate category drop-down
-        cats = ['All'] + report.categories()
+        # Populate category drop-down (hyphenated display, real key in itemData)
         self._est_cat_combo.blockSignals(True)
         self._est_cat_combo.clear()
-        self._est_cat_combo.addItems(cats)
+        self._est_cat_combo.addItem('All', 'All')
+        for cat in report.categories():
+            self._est_cat_combo.addItem(_plain_hyphens(cat), cat)
         self._est_cat_combo.blockSignals(False)
-        self._est_cat_combo.setCurrentText('All')
+        self._est_cat_combo.setCurrentIndex(0)
 
-        self._est_populate_table(report.filtered())
+        self._est_refresh_job_blurb()
+        self._est_refresh_preset_blurb()
+        self._est_filter_results('All')
+        self._est_rebuild_result_chips()
+        self._est_refresh_warnings()
+        self._est_refresh_room_summary()
+        self._est_mark_selected_rooms(self._canvas.scene().selectedItems())
+
+    def _est_current_category(self) -> str:
+        combo = getattr(self, '_est_cat_combo', None)
+        if combo is None:
+            return 'All'
+        data = combo.currentData()
+        if data:
+            return str(data)
+        return combo.currentText() or 'All'
+
+    def _est_select_category(self, key: str) -> None:
+        combo = self._est_cat_combo
+        idx = combo.findData(key)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        else:
+            combo.setCurrentText(key)
 
     def _est_filter_results(self, category: str):
         if self._estimator_report is None:
             return
-        self._est_populate_table(
-            self._estimator_report.filtered(category))
+        combo = getattr(self, '_est_cat_combo', None)
+        if combo is not None:
+            data = combo.currentData()
+            if data:
+                category = data
+        lines = self._estimator_report.filtered(category)
+        query = ''
+        find = getattr(self, '_est_find', None)
+        if find is not None:
+            query = find.text().strip().lower()
+        if query:
+            lines = [ln for ln in lines
+                     if query in ln.description.lower()
+                     or query in (ln.notes or '').lower()
+                     or query in ln.category.lower()]
+        self._est_populate_table(lines)
+        self._est_refresh_list_view()
+
+    def _est_footing_dia_in(self) -> int:
+        """Current footing-diameter combo value, including IRC sizes past 16"."""
+        text = self._est_ftg_dia.currentText().replace('"', '').strip()
+        try:
+            return int(round(float(text)))
+        except ValueError:
+            return 12
+
+    def _est_set_footing_dia(self, v):
+        """Select or insert a footing diameter so IRC sizes past 16" stick."""
+        try:
+            dia = int(__import__('math').ceil(float(v) - 1e-9))
+        except (TypeError, ValueError):
+            dia = 12
+        text = f'{dia}"'
+        if self._est_ftg_dia.findText(text) < 0:
+            # Keep the list numeric.
+            inserted = False
+            for i in range(self._est_ftg_dia.count()):
+                try:
+                    cur = int(self._est_ftg_dia.itemText(i).replace('"', '').strip())
+                except ValueError:
+                    continue
+                if dia < cur:
+                    self._est_ftg_dia.insertItem(i, text)
+                    inserted = True
+                    break
+            if not inserted:
+                self._est_ftg_dia.addItem(text)
+        self._est_ftg_dia.setCurrentText(text)
+
+    def _est_owner_list_text(self, apply_filter: bool = True) -> str:
+        """Owner-format material list when report.list_style is set."""
+        from estimator import render_material_list
+        report = self._estimator_report
+        if report is None:
+            return ''
+        query = ''
+        find = getattr(self, '_est_find', None)
+        if apply_filter and find is not None:
+            query = find.text().strip().lower()
+        if getattr(report, 'list_style', ''):
+            if not query:
+                text = render_material_list(report)
+            else:
+                text = self._est_filtered_owner_list(report, query)
+        else:
+            text = report.to_plain_text()
+        blurb = getattr(self, '_est_job_text', '')
+        title = 'DennCad - Material Estimate\n'
+        if blurb and text.startswith(title):
+            text = text.replace(title, f'{title}{blurb}\n', 1)
+        elif blurb and getattr(report, 'list_style', ''):
+            text = (blurb.rstrip() + '\n\n' + text) if text else blurb.rstrip() + '\n'
+        warns = self._est_warnings_text()
+        if warns:
+            if text.startswith(title):
+                first, rest = text.split('\n', 1)
+                text = first + '\n' + warns + rest
+            else:
+                text = warns + text
+        return text
+
+    def _est_filtered_owner_list(self, report, query: str) -> str:
+        from estimator import METAL_SUBSECTIONS
+        out = []
+        for sec, note, lines in report.list_sections():
+            kept = [ln for ln in lines
+                    if query in (ln.display or '').lower()
+                    or query in sec.lower()
+                    or query in (note or '').lower()]
+            if not kept:
+                continue
+            if out:
+                out.append('')
+            out.append(f'{sec} ({note})' if note else sec)
+            if sec == 'Metal':
+                subs = [s for s in METAL_SUBSECTIONS if any(l.subsection == s for l in kept)]
+                subs += [s for s in dict.fromkeys(l.subsection for l in kept) if s not in subs]
+                for s in subs:
+                    out.append('')
+                    if s:
+                        out.append(s)
+                    out.extend(l.display for l in kept if l.subsection == s)
+            else:
+                out.extend(l.display for l in kept)
+        return '\n'.join(out) + ('\n' if out else '')
+
+    def _est_refresh_list_view(self):
+        view = getattr(self, '_est_list_view', None)
+        if view is None:
+            return
+        report = self._estimator_report
+        has_style = bool(report is not None and getattr(report, 'list_style', ''))
+        tabs = getattr(self, '_est_mat_tabs', None)
+        if tabs is not None:
+            tabs.setTabEnabled(0, has_style or report is None)
+            if report is not None and not has_style:
+                tabs.setCurrentIndex(1)
+        view.setPlainText(self._est_owner_list_text() if has_style else '')
 
     def _est_populate_table(self, lines):
         from PyQt6.QtGui import QFont, QColor
@@ -1834,7 +4345,7 @@ class MainWindow(QMainWindow):
                 hrow = tbl.rowCount()
                 tbl.insertRow(hrow)
                 tbl.setRowHeight(hrow, 22)
-                label = QTableWidgetItem(f'  {current_cat}')
+                label = QTableWidgetItem(f'  {_plain_hyphens(current_cat)}')
                 label.setFont(bold)
                 label.setForeground(header_fg)
                 label.setBackground(header_bg)
@@ -1850,125 +4361,246 @@ class MainWindow(QMainWindow):
             row = tbl.rowCount()
             tbl.insertRow(row)
             tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(ln.description))
+            tbl.setItem(row, 0, QTableWidgetItem(_plain_hyphens(ln.description)))
             qty_item = QTableWidgetItem(ln.qty_str())
             qty_item.setTextAlignment(Qt.AlignmentFlag.AlignRight |
                                       Qt.AlignmentFlag.AlignVCenter)
             tbl.setItem(row, 1, qty_item)
             tbl.setItem(row, 2, QTableWidgetItem(ln.unit))
-            tbl.setItem(row, 3, QTableWidgetItem(ln.notes))
+            notes = ln.notes or ''
+            price = float(getattr(ln, 'unit_price', 0) or 0)
+            hours = float(getattr(ln, 'labor_hours', 0) or 0)
+            if price or hours:
+                bits = []
+                if price:
+                    bits.append(f'${price:.2f}')
+                if hours:
+                    bits.append(f'{hours:.2f} hr')
+                notes = (notes + '  ' + '  '.join(bits)).strip()
+            tbl.setItem(row, 3, QTableWidgetItem(notes))
 
-    def _est_export_csv(self):
+    def _est_write_owner_list(self, path: str) -> None:
+        text = self._est_owner_list_text(apply_filter=False)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text if text.endswith('\n') else text + '\n')
+
+    def _est_write_detailed_csv(self, path: str) -> None:
+        with open(path, 'w', newline='', encoding='utf-8') as f:
+            blurb = getattr(self, '_est_job_text', '')
+            if blurb:
+                f.write(blurb + '\n\n')
+            warns = self._est_warnings_text()
+            if warns:
+                f.write(warns + '\n')
+            f.write(self._estimator_report.to_csv())
+
+    def _est_export_list(self):
+        if not self._store_ok():
+            return
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Material List', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Material List',
+            'Text Files (*.txt);;All Files (*)',
+            save=True)
+        if not path:
+            return
+        if not path.lower().endswith(('.txt', '.csv')):
+            path += '.txt'
+        self._est_write_owner_list(path)
+        QMessageBox.information(self, 'Estimator', f'Saved: {path}')
+
+    def _est_export_csv(self):
+        if not self._store_ok():
+            return
+        if not self._estimator_report:
+            QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
+            return
+        path = choose_file_path(
+            self, 'Export Detailed Material List', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
             path += '.csv'
-        with open(path, 'w', newline='', encoding='utf-8') as f:
-            f.write(self._estimator_report.to_csv())
+        self._est_write_detailed_csv(path)
         QMessageBox.information(self, 'Estimator', f'Saved: {path}')
 
     def _est_copy_clipboard(self):
         from PyQt6.QtWidgets import QApplication
+        if not self._store_ok():
+            return
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        QApplication.clipboard().setText(
-            self._estimator_report.to_plain_text())
+        QApplication.clipboard().setText(self._est_owner_list_text(apply_filter=False))
+
+    def _est_print_list(self):
+        if not self._store_ok():
+            return
+        if not self._estimator_report:
+            QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
+            return
+        from PyQt6.QtGui import QTextDocument
+        from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        dlg = QPrintDialog(printer, self)
+        if not dlg.exec():
+            return
+        doc = QTextDocument()
+        font = QFont('Consolas')
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setPointSize(9)
+        doc.setDefaultFont(font)
+        doc.setPlainText(self._est_owner_list_text(apply_filter=False))
+        doc.print(printer)
 
     # ── Building type toggle ──────────────────────────────────────────────────
 
+    def _est_on_roof_system_changed(self, txt: str):
+        """Toggle truss vs rafter rows when the roof system changes."""
+        is_truss = txt.startswith('Truss')
+        self._est_truss_type_row.setVisible(is_truss)
+        self._est_truss_sp_row.setVisible(is_truss)
+        self._est_rafter_row.setVisible(not is_truss)
+
     def _est_on_type_changed(self, btype: str):
-        """Show/hide settings rows based on Building / Deck / Pole Barn."""
-        is_bldg = (btype == 'Building')
-        is_deck = (btype == 'Deck')
-        is_pb   = (btype == 'Pole Barn')
+        """Show the rows for this project type, then refresh the materials list."""
+        self._est_syncing = True
+        try:
+            self._est_apply_type_layout(btype)
+        finally:
+            self._est_syncing = False
+        if getattr(self, '_est_ready', False) and not self._est_loading:
+            self._est_on_materials_changed()
 
-        # ── Sections header label ────────────────────────────────────────
-        self._est_door_row.setVisible(is_bldg)
-        self._est_win_row.setVisible(is_bldg)
+    def _est_apply_wall_mode_rows(self, *_):
+        """Stud rows for walls. Cap rail for the baluster options."""
+        if not hasattr(self, '_est_rail_cap_row'):
+            return
+        rails = self._est_surface_mode.currentText() != 'Walls'
+        key = 'building'
+        if hasattr(self, '_est_bldg_type'):
+            key = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+        show_studs = key in _ENCLOSED_KEYS and not rails
+        self._est_rail_cap_row.setVisible(rails)
+        self._est_stud_sp_row.setVisible(show_studs)
+        self._est_stud_sz_row.setVisible(show_studs)
+        self._est_ceil_ht_row.setVisible(show_studs)
+        self._est_plates_row.setVisible(show_studs)
+        if hasattr(self, '_est_wall_insul_row'):
+            self._est_wall_insul_row.setVisible(show_studs)
 
-        # ── Substructure ────────────────────────────────────────────────
-        # Pole barn has its own column system — hide standard substructure
-        self._est_lbl_substructure.setVisible(not is_pb)
-        self._est_fdn_row.setVisible(not is_pb)
-        self._est_post_sx_row.setVisible(not is_pb)
-        self._est_post_sy_row.setVisible(not is_pb)
-        self._est_post_ht_row.setVisible(not is_pb)
-        self._est_crawl_row.setVisible(is_bldg)   # crawl space: building only
-        self._est_joist_sz_row.setVisible(not is_pb)
+    def _est_apply_type_layout(self, btype: str):
+        """Show/hide settings rows and apply sensible defaults for the project type."""
+        key = _PROJECT_TYPE_KEY.get(btype, 'building')
+        is_pb       = (key == 'pole_barn')
+        is_deck     = (key == 'deck')
+        is_open     = (key in _OPEN_STRUCT_KEYS)   # pergola/carport/gazebo/porch/lean_to
+        is_enclosed = (key in _ENCLOSED_KEYS)      # building/garage/shed
+        has_roof    = is_enclosed or key in ('carport', 'gazebo', 'porch', 'lean_to')
+        uses_walls  = is_enclosed or is_deck
+        std_sub     = is_enclosed or is_deck       # standard joist/post substructure
+
+        # ── Doors & Windows — enclosed structures only ────────────────────
+        self._est_sec_dwin.setVisible(is_enclosed)
+
+        # ── Standard substructure (joists / posts / foundation) ───────────
+        for w in (self._est_sec_substructure, self._est_fdn_row,
+                  self._est_concrete_supply_row, self._est_truss_source_row,
+                  self._est_wind_speed_row, self._est_wind_exposure_row,
+                  self._est_ground_snow_row,
+                  self._est_lumber_species_row,
+                  self._est_post_sx_row, self._est_post_sy_row,
+                  self._est_post_ht_row):
+            w.setVisible(std_sub)
+        self._est_joist_sz_row.setVisible(is_deck)
+        self._est_floor_system_row.setVisible(is_enclosed)
+        self._est_crawl_row.setVisible(is_enclosed)
 
         # Foundation options vary by type
         fdn_options = {
-            'Building': ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
+            'building': ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
                          'Concrete Pad (Slab)', 'Poured Concrete Wall'],
-            'Deck':     ['Posts (4x4)', 'Posts (6x6)', 'Concrete Pad (Slab)'],
-            'Pole Barn': [],
+            'garage':   ['Concrete Pad (Slab)', 'Footer & CMU Block',
+                         'Poured Concrete Wall'],
+            'shed':     ['Posts (4x4)', 'Posts (6x6)', 'Concrete Pad (Slab)',
+                         'Footer & CMU Block'],
+            'deck':     ['Posts (4x4)', 'Posts (6x6)', 'Concrete Pad (Slab)'],
         }
-        self._est_foundation.blockSignals(True)
-        cur = self._est_foundation.currentText()
-        self._est_foundation.clear()
-        opts = fdn_options.get(btype, [])
+        opts = fdn_options.get(key, [])
         if opts:
+            self._est_foundation.blockSignals(True)
+            cur = self._est_foundation.currentText()
+            self._est_foundation.clear()
             self._est_foundation.addItems(opts)
-            if cur in opts:
-                self._est_foundation.setCurrentText(cur)
-        self._est_foundation.blockSignals(False)
+            self._est_foundation.setCurrentText(cur if cur in opts else opts[0])
+            self._est_foundation.blockSignals(False)
+            if cur not in opts:
+                self._canvas._project_foundation = None
 
         # ── Pole Barn fields ─────────────────────────────────────────────
-        self._est_lbl_pb.setVisible(is_pb)
+        self._est_sec_pb.setVisible(is_pb)
         for r in (self._est_pb_col_size_row, self._est_pb_col_sp_row,
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_skirt_row,
-                  self._est_pb_slab_row):
+                  self._est_pb_slab_row,      self._est_pb_band_row,
+                  self._est_pb_hole_row,      self._est_pb_bags_row):
             r.setVisible(is_pb)
 
+        # ── Open Structure fields ────────────────────────────────────────
+        self._est_sec_os.setVisible(is_open)
+        for r in (self._est_os_post_size_row, self._est_os_post_ht_row,
+                  self._est_os_post_sp_row, self._est_os_beam_row,
+                  self._est_os_rafter_row, self._est_os_rafter_sp_row,
+                  self._est_os_slat_sp_row, self._est_os_roof_row):
+            r.setVisible(is_open)
+        # Slat spacing only meaningful for a pergola (open slatted top)
+        self._est_os_slat_sp_row.setVisible(key == 'pergola')
+
         # ── Decking / Subfloor ───────────────────────────────────────────
-        self._est_lbl_decking.setVisible(not is_pb)
-        self._est_deck_type_row.setVisible(not is_pb)
-        self._est_brd_width_row.setVisible(not is_pb)
+        for w in (self._est_sec_decking, self._est_deck_type_row):
+            w.setVisible(std_sub)
+        self._est_refill_surface(is_enclosed)
+        self._est_brd_width_row.setVisible(std_sub and not is_enclosed)
 
         # ── Wall / Rail Framing ──────────────────────────────────────────
-        self._est_lbl_wall_framing.setVisible(not is_pb)
-        self._est_wall_mode_row.setVisible(not is_pb)
+        self._est_sec_walls.setVisible(uses_walls)
+        self._est_wall_mode_row.setVisible(uses_walls)
         if is_deck:
             self._est_surface_mode.setCurrentText('Rails')
-        elif is_bldg:
+        elif is_enclosed:
             self._est_surface_mode.setCurrentText('Walls')
-        # Stud/ceiling settings: building only
-        self._est_stud_sp_row.setVisible(is_bldg)
-        self._est_stud_sz_row.setVisible(is_bldg)
-        self._est_ceil_ht_row.setVisible(is_bldg)
-        self._est_plates_row.setVisible(is_bldg)
+        self._est_apply_wall_mode_rows()
 
         # ── Concrete & Footings ──────────────────────────────────────────
-        # Pole barn uses embedded columns, no separate footing calc needed
-        self._est_lbl_concrete.setVisible(not is_pb)
-        self._est_ftg_dia_row.setVisible(not is_pb)
-        self._est_ftg_depth_row.setVisible(not is_pb)
+        show_conc = not is_pb
+        self._est_sec_concrete.setVisible(show_conc)
+        self._est_ftg_dia_row.setVisible(show_conc)
+        self._est_ftg_depth_row.setVisible(show_conc)
 
         # ── Roof Framing ─────────────────────────────────────────────────
-        # Pole barn uses purlins/trusses — hide standard rafter spacing
-        self._est_lbl_roof.setVisible(not is_pb)
-        self._est_pitch_row.setVisible(not is_pb)
-        self._est_overhang_row.setVisible(not is_pb)
-        self._est_rafter_row.setVisible(not is_pb)
+        self._est_sec_roof.setVisible(has_roof and not is_pb)
+        self._est_roof_system_row.setVisible(has_roof and not is_pb)
+        self._est_pitch_row.setVisible(has_roof and not is_pb)
+        self._est_overhang_row.setVisible(has_roof and not is_pb)
+        self._est_rafter_row.setVisible(has_roof and not is_pb)
+        if has_roof and not is_pb:
+            self._est_on_roof_system_changed(self._est_roof_system.currentText())
+        else:
+            self._est_truss_type_row.setVisible(False)
+            self._est_truss_sp_row.setVisible(False)
 
         # ── Material Types ───────────────────────────────────────────────
-        # Only relevant for residential building type
-        for w in (self._est_lbl_mat_types, self._est_flooring_type_row,
+        for w in (self._est_sec_mat_types, self._est_flooring_type_row,
                   self._est_siding_type_row, self._est_roofing_type_row,
                   self._est_ceiling_insul_row):
-            w.setVisible(is_bldg)
+            w.setVisible(is_enclosed)
 
-        # ── Include checkboxes ────────────────────────────────────────────
-        # building-only interior trades
+        # ── Include checkboxes — interior trades only for enclosed types ──
         interior_checks = [
             self._est_chk_drywall, self._est_chk_insulation,
             self._est_chk_plumbing, self._est_chk_hvac,
@@ -1976,59 +4608,904 @@ class MainWindow(QMainWindow):
             self._est_chk_siding, self._est_chk_trim,
         ]
         for chk in interior_checks:
-            if is_bldg:
+            if is_enclosed:
                 chk.setEnabled(True)
             else:
                 chk.setChecked(False)
                 chk.setEnabled(False)
 
+        # Structural roofing/roof-framing sensible for enclosed shells
+        if key in ('garage', 'shed'):
+            self._est_chk_roof.setChecked(True)
+            self._est_chk_roofing.setChecked(True)
+            self._est_chk_siding.setChecked(True)
+            self._est_chk_siding.setEnabled(True)
+
+        self._est_refresh_rail()
+
+        # ── Per-type default values (applied once on switch) ─────────────
+        if is_open:
+            # Reasonable post heights for open structures
+            self._est_os_post_ht.setValue({'pergola': 8.0, 'carport': 9.0,
+                                           'gazebo': 8.0, 'porch': 8.0,
+                                           'lean_to': 8.0}.get(key, 8.0))
+            self._est_os_roof.setCurrentText(
+                'Open (slats)' if key == 'pergola' else 'Metal'
+                if key == 'carport' else 'Shingles')
+
+    # ── Preset dropdowns ──────────────────────────────────────────────────────
+
+    def _est_on_preset_cat_changed(self, idx: int):
+        """Repopulate the preset dropdown for the chosen category."""
+        if not (0 <= idx < len(_EST_PRESET_GROUPS)):
+            return
+        self._est_cur_presets = _EST_PRESET_GROUPS[idx][1]
+        self._est_preset_sel.blockSignals(True)
+        self._est_preset_sel.clear()
+        self._est_preset_sel.addItems([lbl for lbl, _ in self._est_cur_presets])
+        for i, (_lbl, preset) in enumerate(self._est_cur_presets):
+            preset = preset or {}
+            tip = str(preset.get('_desc') or '').strip()
+            aka = [a for a in (preset.get('_aka') or []) if a]
+            if aka and aka[0] not in tip:
+                tip = f'{aka[0]}\n{tip}'.strip() if tip else aka[0]
+            if tip:
+                self._est_preset_sel.setItemData(
+                    i, tip, Qt.ItemDataRole.ToolTipRole)
+        self._est_preset_sel.blockSignals(False)
+        self._est_preset_sel.setCurrentIndex(0)
+        self._est_on_preset_sel_changed(0)
+
+    def _est_on_preset_sel_changed(self, idx: int):
+        """Keep the hint in sync with the current drawing and settings."""
+        self._est_refresh_preset_blurb()
+
+    def _est_refresh_preset_blurb(self):
+        """Show current plan/settings in the preset hint, not a stale preset desc.
+
+        Canned preset dimensions (for example 116x50, walls 9 ft) stay on the
+        preset item tooltip so Load still previews them, but the visible hint
+        follows the drawing and the estimator widgets.
+        """
+        label = getattr(self, '_est_preset_desc', None)
+        if label is None:
+            return
+        from estimator import describe_footprint
+        from items import RoomItem, parse_story
+        parts = []
+        kind_map = {
+            'House - Single Story': 'house',
+            'House - Two Story': 'two-story house',
+            'Cabin': 'cabin',
+            'Tiny Home': 'tiny home',
+            'Workshop': 'workshop',
+            'Sunroom': 'sunroom',
+            'Garage - Detached': 'garage',
+            'Garage - Attached': 'garage',
+            'Shed': 'shed',
+            'Barn (Pole Barn)': 'pole barn',
+            'Deck': 'deck',
+            'Covered Porch': 'porch',
+            'Lean-To': 'lean-to',
+            'Pergola': 'pergola',
+            'Carport': 'carport',
+            'Gazebo': 'gazebo',
+        }
+        btype = self._est_bldg_type.currentText() if hasattr(self, '_est_bldg_type') else ''
+        kind = kind_map.get(btype, 'building')
+        rooms = []
+        if hasattr(self, '_est_plan_items'):
+            rooms = [it.to_dict() for it in self._est_plan_items()
+                     if isinstance(it, RoomItem)]
+        if kind == 'house' and any(
+                parse_story(d.get('_story', 1), 1) >= 2 for d in rooms):
+            kind = 'two-story house'
+        if rooms:
+            fp = describe_footprint(rooms, kind)
+            if fp:
+                parts.append(fp)
+        key = _PROJECT_TYPE_KEY.get(btype, 'building')
+        if key == 'pole_barn' and hasattr(self, '_est_pb_col_ht'):
+            parts.append(f"walls {self._est_pb_col_ht.value():g} ft")
+        elif key in _OPEN_STRUCT_KEYS and hasattr(self, '_est_os_post_ht'):
+            parts.append(f"posts {self._est_os_post_ht.value():g} ft")
+        elif hasattr(self, '_est_ceil_ht'):
+            parts.append(f"walls {self._est_ceil_ht.value():g} ft")
+        fdn_row = getattr(self, '_est_fdn_row', None)
+        if hasattr(self, '_est_foundation') and (fdn_row is None or not fdn_row.isHidden()):
+            fdn = self._est_foundation.currentText().strip()
+            if fdn:
+                parts.append(fdn)
+        pitch_row = getattr(self, '_est_pitch_row', None)
+        if hasattr(self, '_est_pitch') and (pitch_row is None or not pitch_row.isHidden()):
+            pitch = self._est_pitch.currentText().strip()
+            if pitch:
+                parts.append(f"{pitch} roof")
+        oh_row = getattr(self, '_est_overhang_row', None)
+        if hasattr(self, '_est_rafter_overhang') and (oh_row is None or not oh_row.isHidden()):
+            oh = self._est_rafter_overhang.value()
+            parts.append(f"overhang {oh:g} in")
+        label.setText(' · '.join(parts))
+
+    def _est_set_presets_enabled(self, on: bool):
+        """Show or hide the preset picker. The drawing and settings stay as they are."""
+        for widget in (
+            self._est_preset_lbl, self._est_preset_cat, self._est_preset_sel,
+            self._est_preset_load_btn, self._est_autodraw_plan, self._est_preset_desc,
+        ):
+            widget.setVisible(bool(on))
+
+    def _est_load_selected_preset(self):
+        """Apply the selected preset to the dock and produce its materials list."""
+        if not self._est_presets_on.isChecked():
+            return
+        presets = getattr(self, '_est_cur_presets', [])
+        idx = self._est_preset_sel.currentIndex()
+        if not (0 <= idx < len(presets)):
+            return
+        self._est_apply_preset(presets[idx][1])
+
+    def _est_apply_preset(self, preset: dict):
+        """Load a KY/IRC-code preset into the estimator widgets and calculate."""
+        p = dict(preset)
+        p.pop('_desc', None)
+        self._est_loading = True
+        fp_key = p.pop('_floorplan', None)
+        draw_key = p.pop('_draw', None)
+        # Clear any previously auto-drawn preset plan so a shell preset isn't
+        # taken off from leftover rooms.  The operator's own items are kept.
+        _scene = self._canvas.scene()
+        for _it in list(_scene.items()):
+            if getattr(_it, '_preset_plan', False):
+                _scene.removeItem(_it)
+        # 1) Building type first — sets section visibility and per-type defaults.
+        label = p.pop('_type_label', None)
+        if label:
+            self._est_bldg_type.blockSignals(True)
+            _combo_set_text(self._est_bldg_type, label)
+            self._est_bldg_type.blockSignals(False)
+            self._est_on_type_changed(self._est_bldg_type.currentText())
+
+        # 2) Footprint sections (floor-plan).
+        secs = p.pop('building_sections', None)
+        if secs:
+            for rd in list(self._est_sections_rows):
+                rd['widget'].setParent(None)
+                rd['widget'].deleteLater()
+            self._est_sections_rows.clear()
+            for s in secs:
+                self._est_add_section_row(
+                    s.get('label', 'Main'),
+                    float(s.get('width_ft', 20)),
+                    float(s.get('length_ft', 30)))
+
+        # 2b) Door/window schedule.  Replace the preset-supplied openings but
+        #     KEEP any the operator added by hand so a preset never wipes them.
+        d_specs = p.pop('door_specs', None) or []
+        w_specs = p.pop('window_specs', None) or []
+        for r in list(self._est_openings_rows):
+            if not r.get('user'):
+                r['widget'].setParent(None)
+                r['widget'].deleteLater()
+        self._est_openings_rows = [r for r in self._est_openings_rows if r.get('user')]
+        for s in d_specs:
+            self._est_add_opening('door', s['width_in'], s['height_in'],
+                                  _fmt_wh(s['width_in'], s['height_in']),
+                                  s.get('qty', 1))
+        for s in w_specs:
+            self._est_add_opening('window', s['width_in'], s['height_in'],
+                                  _fmt_wh(s['width_in'], s['height_in']),
+                                  s.get('qty', 1))
+
+        # 3) Foundation (its option list depends on the type set above).
+        fdn = p.pop('_foundation_label', None)
+        if fdn is not None and self._est_foundation.findText(fdn) >= 0:
+            self._est_foundation.setCurrentText(fdn)
+
+        # 4) Trade include checkboxes.
+        inc = p.pop('includes', {}) or {}
+        inc_widgets = {
+            'substructure': self._est_chk_substructure,
+            'decking': self._est_chk_decking, 'walls': self._est_chk_walls,
+            'hardware': self._est_chk_hardware, 'concrete': self._est_chk_concrete,
+            'roof': self._est_chk_roof, 'roofing': self._est_chk_roofing,
+            'drywall': self._est_chk_drywall, 'insulation': self._est_chk_insulation,
+            'flooring': self._est_chk_flooring,
+            'doors_windows': self._est_chk_doors_windows,
+            'siding': self._est_chk_siding, 'trim': self._est_chk_trim,
+            'finish': self._est_chk_finish, 'electrical': self._est_chk_electrical,
+            'plumbing': self._est_chk_plumbing, 'hvac': self._est_chk_hvac,
+            'fixtures': self._est_chk_fixtures,
+        }
+        for name, chk in inc_widgets.items():
+            if name in inc:
+                chk.setEnabled(True)
+                chk.setChecked(bool(inc[name]))
+
+        # 5) Scalar / combo settings (inverse of _build_est_settings).
+        truss_label   = {v: k for k, v in _TRUSS_TYPE_KEY.items()}
+        os_roof_label = {v: k for k, v in _OS_ROOF_MAP.items()}
+        floor_label   = {'lvp': 'LVP', 'tile': 'Tile', 'carpet': 'Carpet',
+                         'hardwood': 'Hardwood'}
+        siding_label  = {'vinyl': 'Vinyl', 'hardie': 'Hardie / fiber cement',
+                         'wood': 'Wood'}
+        pb_clad_label = {'metal': 'Metal panels', 'board_batten': 'Board & batten',
+                         'lp_smartside': 'LP SmartSide'}
+        pb_skirt_label = {'pt_skirt': 'Pressure-treated skirt board',
+                          'grade_beam': 'Concrete grade beam', 'none': 'None'}
+        pb_floor_label = {'concrete': 'Full concrete floor', 'gravel': 'Gravel floor',
+                          'none': 'None'}
+        setters = {
+            'joist_size':        lambda v: self._est_joist_sz.setCurrentText(v),
+            'crawl_space_ht_in': lambda v: self._est_crawl_ht.setValue(float(v)),
+            'post_spacing_x_ft': lambda v: self._est_post_sx.setValue(float(v)),
+            'post_spacing_y_ft': lambda v: self._est_post_sy.setValue(float(v)),
+            'post_height_ft':    lambda v: self._est_post_ht.setValue(float(v)),
+            'stud_size':         lambda v: self._est_stud_sz.setCurrentText(v),
+            'stud_spacing':      lambda v: self._est_stud_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'ceiling_ht_ft':     lambda v: self._est_ceil_ht.setValue(float(v)),
+            'plate_count':       lambda v: self._est_plates.setCurrentText(
+                                     'Double (2)' if int(v) >= 2 else 'Single (1)'),
+            'surface_mode':      lambda v: self._est_surface_mode.setCurrentText(
+                                     _SURFACE_MODE_LABEL.get(v, 'Walls')),
+            'rail_cap_size':     lambda v: self._est_rail_cap.setCurrentText(
+                                     '2x8 laid flat' if str(v).startswith('2x8')
+                                     else '2x6 laid flat'),
+            'roof_framing':      lambda v: self._est_roof_system.setCurrentText(
+                                     'Trusses' if v == 'truss' else 'Stick-built (rafters)'),
+            'truss_type':        lambda v: self._est_truss_type.setCurrentText(
+                                     truss_label.get(v, 'Fink (common)')),
+            'truss_spacing_in':  lambda v: self._est_truss_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'roof_pitch':        lambda v: self._est_pitch.setCurrentText(f'{int(v)}/12'),
+            'rafter_spacing':    lambda v: self._est_rafter_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'rafter_overhang_ft':lambda v: self._est_rafter_overhang.setValue(int(round(float(v) * 12))),
+            'footing_dia_in':    lambda v: self._est_set_footing_dia(v),
+            'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
+            'concrete_supply':   lambda v: self._est_set_concrete_supply(v),
+            'truss_source':      lambda v: self._est_set_truss_source(v),
+            'wind_speed_mph':    lambda v: self._est_set_wind_speed(v),
+            'wind_exposure':     lambda v: self._est_set_wind_exposure(v),
+            'ground_snow_psf':   lambda v: self._est_set_ground_snow(v),
+            'lumber_species':    lambda v: self._est_set_lumber_species(v),
+            'floor_system':      lambda v: self._est_pick_data(self._est_floor_system, v),
+            'wall_insul':        lambda v: self._est_wall_insul.setCurrentText(
+                                     'R-15' if '15' in str(v) else 'R-13'),
+            'decking_type':      lambda v: self._est_set_surface(v),
+            'deck_board_width':  lambda v: self._est_brd_width.setValue(float(v)),
+            'flooring_type':     lambda v: self._est_flooring_type.setCurrentText(
+                                     floor_label.get(v, 'LVP')),
+            'siding_type':       lambda v: self._est_set_siding_family(v),
+            'siding_profile':    lambda v: self._est_pick_data(self._est_siding_type, _siding_profile_id(v)),
+            'roofing_type':      lambda v: self._est_roofing_type.setCurrentText(
+                                     'Metal' if v == 'metal' else 'Shingles'),
+            'ceiling_insul_r':   lambda v: self._est_set_ceiling_r(int(v)),
+            'attic_insul':       lambda v: self._est_set_attic(v),
+            'waste_pct':         lambda v: self._est_waste.setValue(float(v)),
+            'os_post_size':      lambda v: self._est_os_post_size.setCurrentText(v),
+            'os_post_height_ft': lambda v: self._est_os_post_ht.setValue(float(v)),
+            'os_post_spacing_ft':lambda v: self._est_os_post_sp.setValue(float(v)),
+            'os_beam_size':      lambda v: self._est_os_beam.setCurrentText(v),
+            'os_rafter_size':    lambda v: self._est_os_rafter.setCurrentText(v),
+            'os_rafter_spacing_in': lambda v: self._est_os_rafter_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'os_slat_spacing_in':lambda v: self._est_os_slat_sp.setValue(float(v)),
+            'os_roof_type':      lambda v: self._est_os_roof.setCurrentText(
+                                     os_roof_label.get(v, 'Open (slats)')),
+            'pb_col_size':       lambda v: self._est_pb_col_size.setCurrentText(v),
+            'pb_col_spacing_ft': lambda v: self._est_pb_col_sp.setValue(float(v)),
+            'pb_col_embed_ft':   lambda v: self._est_pb_col_embed.setValue(float(v)),
+            'pb_col_height_ft':  lambda v: self._est_pb_col_ht.setValue(float(v)),
+            'pb_girt_spacing_in':lambda v: self._est_pb_girt_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'pb_truss_spacing_ft':lambda v: self._est_pb_truss_sp.setCurrentText(f'{int(v)} ft'),
+            'pb_purlin_spacing_in':lambda v: self._est_pb_purlin_sp.setCurrentText(f'{int(v)}" o.c.'),
+            'pb_roof_cladding':  lambda v: self._est_pb_roof_type.setCurrentText(
+                                     pb_clad_label.get(v, 'Metal panels')),
+            'pb_wall_cladding':  lambda v: self._est_pb_siding.setCurrentText(
+                                     pb_clad_label.get(v, 'Metal panels')),
+            'pb_skirt_type':     lambda v: self._est_pb_skirt.setCurrentText(
+                                     pb_skirt_label.get(v, 'Pressure-treated skirt board')),
+            'pb_floor_type':     lambda v: self._est_pb_slab.setCurrentText(
+                                     pb_floor_label.get(v, 'Gravel floor')),
+            'pb_band_size':      lambda v: self._est_set_pb_band_size(v),
+            'pb_hole_dia_in':    lambda v: self._est_set_pb_hole_dia(v),
+            'pb_bags_per_hole':  lambda v: self._est_set_pb_bags(v),
+        }
+        deferred = []
+        for k, v in p.items():
+            if k in ('attic_insul', 'siding_profile'):
+                deferred.append((k, v))
+                continue
+            fn = setters.get(k)
+            if fn is not None:
+                try:
+                    fn(v)
+                except Exception:
+                    pass
+        for k, v in deferred:
+            fn = setters.get(k)
+            if fn is not None:
+                try:
+                    fn(v)
+                except Exception:
+                    pass
+
+        # 6) Refresh truss/rafter row visibility to match the roof system.
+        self._est_on_roof_system_changed(self._est_roof_system.currentText())
+
+        # 7) Auto-expand the sections that apply to this preset so the loaded
+        #    values are visible for review/editing.
+        for sec in (self._est_sec_dwin, self._est_sec_substructure,
+                    self._est_sec_pb, self._est_sec_os, self._est_sec_decking,
+                    self._est_sec_walls, self._est_sec_concrete,
+                    self._est_sec_roof, self._est_sec_mat_types):
+            if not sec.isHidden():
+                sec.set_expanded(True)
+
+        # 7b) Draw the selected building and frame it. The canvas opens on the
+        #     far corner of the sheet, so a plan placed at the origin is easy
+        #     to miss unless the view moves to it.
+        if self._est_autodraw_plan.isChecked():
+            secs = self._est_get_sections()
+            items = []
+            if draw_key == 'indent_116':
+                self._est_scope.setCurrentText('Full project')
+                items = self._est_make_indent_116()
+            elif fp_key and secs:
+                self._est_scope.setCurrentText('Full project')
+                items = self._est_make_floorplan(
+                    fp_key, secs[0]['width_ft'], secs[0]['length_ft'])
+            elif secs:
+                items = self._est_make_shell(secs)
+            if items:
+                self._est_commit_plan(items)
+                self._sync_open_3d(reset=True)
+
+        # 8) The drawing is now the plan. Copy its real size and openings
+        #    back into the panel, then build the materials list.
+        self._est_loading = False
+        self._est_on_drawing_changed()
+
+    def _est_make_floorplan(self, program_key: str, w_ft: float, l_ft: float):
+        """Editable room layout for a floor-plan preset."""
+        items = []
+        if program_key in _FP_TWO_STORY:
+            _sfx, main_bands, upper_bands = _FP_TWO_STORY[program_key]
+            main_items, upper_items = _build_floorplan_2s(
+                w_ft, l_ft, main_bands, upper_bands)
+            items.extend(main_items)
+            for it in upper_items:
+                it._estimate_ignore = True   # 2nd floor drawn as reference only
+                items.append(it)
+        elif program_key in _FP_LAYOUTS:
+            items = _build_floorplan(w_ft, l_ft, _FP_LAYOUTS[program_key][1])
+        return items
+
+    def _est_make_indent_116(self):
+        """116×50, 9 ft front indent, 56×41 second story, both roofs 4/12.
+
+        The ridge runs along the 116 ft front and sits on the centerline of
+        the 50 ft depth. The 9 ft bay in front of the second story is that
+        same 4/12, so the first-floor roof is one plane across the full
+        width. The upper front run is 16 ft, so a true 4/12 puts the peak
+        14 ft 4 in above the second floor. The upper back run is 25 ft, so
+        that slope is shallower and still meets the same ridge.
+        """
+        from items import RoomItem, WallItem, RoofItem
+        ft = 12.0
+        width, depth = 116 * ft, 50 * ft
+        indent, up_w, up_d = 9 * ft, 56 * ft, 41 * ft
+        wing = (width - up_w) / 2.0
+        plate1, plate2 = 9 * ft, 18 * ft
+        ridge_y = depth / 2.0
+        ridge_at = (ridge_y - indent) / up_d
+        items = []
+
+        def room(x, y, w, h, label, story=1, elev=None):
+            it = RoomItem(w, h)
+            it.label = label
+            it.story = story
+            it.elev_in = elev
+            it.setPos(x, y)
+            items.append(it)
+
+        def wall(x1, y1, x2, y2, story=1, elev=None, height=None):
+            it = WallItem(x1, y1, x2, y2, 'exterior_6')
+            it.story = story
+            it.elev_in = elev
+            it.height_in = height
+            items.append(it)
+
+        def roof(x, y, w, h, plate, story, label, at=None):
+            it = RoofItem(w, h, 4)
+            it.label = label
+            it.story = story
+            it.plate_in = plate
+            it.ridge = 'x'
+            it.ridge_at = at
+            it.overhang_in = 12.0
+            it.setPos(x, y)
+            items.append(it)
+
+        room(0, 0, wing, depth, 'Left wing')
+        room(wing, indent, up_w, up_d, 'Center')
+        room(wing + up_w, 0, wing, depth, 'Right wing')
+        room(wing, indent, up_w, up_d, 'Second story', 2, plate1)
+        outline = [
+            (0, 0, wing, 0),
+            (wing, 0, wing, indent),
+            (wing, indent, wing + up_w, indent),
+            (wing + up_w, indent, wing + up_w, 0),
+            (wing + up_w, 0, width, 0),
+            (width, 0, width, depth),
+            (width, depth, 0, depth),
+            (0, depth, 0, 0),
+        ]
+        for x1, y1, x2, y2 in outline:
+            wall(x1, y1, x2, y2, 1, None, plate1)
+        wall(wing, indent, wing + up_w, indent, 2, plate1, plate1)
+        wall(wing + up_w, indent, wing + up_w, depth, 2, plate1, plate1)
+        wall(wing + up_w, depth, wing, depth, 2, plate1, plate1)
+        wall(wing, depth, wing, indent, 2, plate1, plate1)
+        roof(0, 0, wing, depth, plate1, 1, 'Main roof')
+        roof(wing, 0, up_w, indent, plate1, 1, 'Main roof', ridge_y / indent)
+        roof(wing + up_w, 0, wing, depth, plate1, 1, 'Main roof')
+        roof(wing, indent, up_w, up_d, plate2, 2, 'Upper roof', ridge_at)
+        return items
+
+    def _est_make_shell(self, sections: list):
+        """A labelled footprint for a preset that has no room layout.
+        One room and four exterior walls per section, plus the preset's
+        doors on the front and windows on the back."""
+        from items import RoomItem, WallItem, DoorItem, WindowItem
+        items = []
+        x0 = 0.0
+        gap = 48.0
+        first = True
+        doors, windows = self._est_get_openings()
+        for s in sections:
+            w = max(48.0, float(s.get('width_ft', 20)) * 12.0)
+            h = max(48.0, float(s.get('length_ft', 30)) * 12.0)
+            room = RoomItem(w, h)
+            room.label = s.get('label') or 'Main'
+            room.setPos(x0, 0.0)
+            items.append(room)
+            items.append(WallItem(x0, 0, x0 + w, 0, 'exterior_6'))
+            items.append(WallItem(x0 + w, 0, x0 + w, h, 'exterior_6'))
+            items.append(WallItem(x0 + w, h, x0, h, 'exterior_6'))
+            items.append(WallItem(x0, h, x0, 0, 'exterior_6'))
+            if first:
+                def spread(span, specs):
+                    openings = []
+                    for spec in specs:
+                        for _ in range(max(1, int(spec.get('qty', 1)))):
+                            openings.append((float(spec['width_in']),
+                                             float(spec.get('height_in', 80))))
+                    edge = 18.0
+                    usable = span - 2 * edge
+                    while openings and sum(o[0] for o in openings) > usable:
+                        openings.pop()
+                    if not openings or usable <= 0:
+                        return []
+                    gap_in = (usable - sum(o[0] for o in openings)) / (len(openings) + 1)
+                    left = edge + gap_in
+                    placed = []
+                    for width, height in openings:
+                        placed.append((left, width, height))
+                        left += width + gap_in
+                    return placed
+
+                for left, width, height in spread(w, doors):
+                    door = DoorItem(width, height)
+                    door.setPos(x0 + left, 0.0)
+                    items.append(door)
+                for left, width, height in spread(w, windows):
+                    win = WindowItem(width, 0, height)
+                    win.setPos(x0 + left, h)
+                    items.append(win)
+                first = False
+            x0 += w + gap
+        return items
+
+    def _est_commit_plan(self, items: list):
+        """Put a generated plan on the canvas and frame it."""
+        scene = self._canvas.scene()
+        stack = self._canvas._undo_stack
+        stack.beginMacro('Load floor plan')
+        for it in items:
+            it._preset_plan = True
+            scene.addItem(it)               # _AddCmd expects it already in scene
+            stack.push(_AddCmd(scene, it))
+        stack.endMacro()
+        self._canvas.zoom_fit()
+        self._refresh_sheet_start()
+
+    def _est_draw_floorplan(self, program_key: str, w_ft: float, l_ft: float):
+        """Auto-draw an editable room layout for a floor-plan preset."""
+        scene = self._canvas.scene()
+        for it in list(scene.items()):
+            if getattr(it, '_preset_plan', False):
+                scene.removeItem(it)
+        items = self._est_make_floorplan(program_key, w_ft, l_ft)
+        if items:
+            self._est_commit_plan(items)
+
+    def _scene_dicts_for_3d(self):
+        from items import GroupItem
+        out = []
+        for i in self._canvas.scene().items():
+            if not hasattr(i, 'to_dict') or isinstance(i, GroupItem):
+                continue
+            d = i.to_dict()
+            # A 2-story preset draws the upper plan beside the main plan and
+            # marks it estimate-only. 3D stacks that plan on top of the first.
+            if getattr(i, '_estimate_ignore', False):
+                d['_upper_ref'] = True
+            out.append(d)
+        return out
+
+    def _build_3d_faces(self, style='gable', foundation=None, stories=None,
+                        shutters='louver', deck='none', deck_depth_in=144):
+        """Build the 3D model from the drawing as it is right now."""
+        from viewer3d import build_model
+        dicts = self._scene_dicts_for_3d()
+        bkey = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+        wall_h = float(self._est_ceil_ht.value()) * 12.0
+        structure = 'stick'
+        pole = None
+        if bkey == 'pole_barn':
+            structure = 'pole'
+            wall_h = float(self._est_pb_col_ht.value()) * 12.0
+            size = self._est_pb_col_size.currentText()
+            face = 5.5
+            if size.startswith(('6x8', '8x8')):
+                face = 7.25
+            elif size.startswith('8x10'):
+                face = 7.5
+            elif 'steel' in size.lower():
+                face = 6.0
+            girt_map = {
+                '24" o.c.': 24.0, '36" o.c.': 36.0,
+                '48" o.c.': 48.0, '60" o.c.': 60.0,
+            }
+            try:
+                truss_ft = float(self._est_pb_truss_sp.currentText().split()[0])
+            except (TypeError, ValueError):
+                truss_ft = 4.0
+            pole = {
+                'col_in': float(self._est_pb_col_sp.value()) * 12.0,
+                'girt_in': girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
+                'truss_in': truss_ft * 12.0,
+                'face': face,
+            }
+        try:
+            pitch = int(self._est_pitch.currentText().split('/')[0])
+        except Exception:
+            pitch = 6
+        eave = float(self._est_rafter_overhang.value())
+        fdn_map = {
+            'Posts (4x4)': 'piers',
+            'Posts (6x6)': 'piers',
+            'Footer & CMU Block': 'crawl',
+            'Concrete Pad (Slab)': 'slab',
+            'Poured Concrete Wall': 'poured',
+        }
+        if foundation is None:
+            from canvas import FOUNDATION_KEYS, _items_have_basement
+            saved = getattr(self._canvas, '_project_foundation', None)
+            if saved in FOUNDATION_KEYS:
+                # A real 3D combo choice, or the file's saved key, wins.
+                # First 3D open does not stamp an auto/estimator pick here.
+                foundation = saved
+            elif _items_have_basement(dicts):
+                # First 3D open of a live (including unsaved) model with
+                # basement items starts at Foundation=Basement (cq-r5 I).
+                foundation = 'basement'
+            else:
+                foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
+        has_upper = any(d.get('_upper_ref') for d in dicts)
+        item_stories = 1
+        for d in dicts:
+            try:
+                from items import parse_story as _parse_story
+                item_stories = max(item_stories, _parse_story(d.get('_story', 1), 1))
+            except (TypeError, ValueError):
+                pass
+        if stories is None:
+            stories = 2 if (
+                self._est_bldg_type.currentText() in _TWO_STORY_LABELS
+                or has_upper or item_stories >= 2
+            ) else 1
+        else:
+            stories = max(int(stories), item_stories)
+        roofing = ('metal' if 'Metal' in self._est_roofing_type.currentText()
+                   else 'shingles')
+        faces = build_model(
+            dicts, wall_height_in=wall_h, roof_pitch=pitch,
+            roof_style=style, eave_in=eave, foundation=foundation,
+            stories=int(stories), roofing=roofing, shutters=shutters or 'none',
+            deck=deck or 'none', deck_depth_in=deck_depth_in,
+            structure=structure, pole=pole)
+        return faces, int(stories), foundation, wall_h, pitch
+
+    def _sync_open_3d(self, reset=False):
+        """If the 3D window is open, rebuild it from the current drawing."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        try:
+            if not dlg.isVisible():
+                return
+        except RuntimeError:
+            return
+        _faces, stories, foundation, _h, _p = self._build_3d_faces(
+            dlg._roof.currentText())
+        dlg._fdn.blockSignals(True)
+        idx = dlg._fdn.findData(foundation)
+        if idx >= 0:
+            dlg._fdn.setCurrentIndex(idx)
+        dlg._fdn.blockSignals(False)
+        sid = self._est_viewer_siding()
+        sidx = dlg._siding.findData(sid)
+        if sidx >= 0 and dlg._siding.currentIndex() != sidx:
+            dlg._siding.setCurrentIndex(sidx)
+        dlg._stories = stories
+        dlg._upper.blockSignals(True)
+        dlg._upper.setEnabled(dlg._rebuild is not None and stories >= 2)
+        dlg._upper.setChecked(stories >= 2)
+        dlg._upper.blockSignals(False)
+        # A deck drawn on the plan drives the Deck menu. A deck picked only
+        # in the 3D window stays put when the plan has none.
+        choice = self._plan_deck_choice()
+        if choice:
+            side, depth = choice
+            dlg._deck.blockSignals(True)
+            dlg._deck_depth.blockSignals(True)
+            didx = dlg._deck.findData(side)
+            if didx >= 0:
+                dlg._deck.setCurrentIndex(didx)
+            zidx = dlg._deck_depth.findData(int(depth))
+            if zidx >= 0:
+                dlg._deck_depth.setCurrentIndex(zidx)
+            dlg._deck.blockSignals(False)
+            dlg._deck_depth.blockSignals(False)
+        try:
+            dlg.set_story_items(self._scene_dicts_for_3d())
+        except Exception:
+            pass
+        dlg._refresh()
+        if reset:
+            dlg._view.reset_view()
+
+    def _remember_3d_foundation(self, *_):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        key = dlg._fdn.currentData()
+        if key:
+            self._canvas._project_foundation = key
+
+    def _plan_deck_choice(self):
+        """(side, depth_in) when a deck is drawn against a building."""
+        from viewer3d import deck_from_plan
+        side, depth = deck_from_plan(self._scene_dicts_for_3d())
+        if not side:
+            return None
+        return side, int(depth or 144)
+
+    def _act_show_3d(self):
+        """Render the current drawing as a solid 3D model."""
+        from viewer3d import Viewer3DDialog
+        item_dicts = self._scene_dicts_for_3d()
+        if not any(d.get('type') in ('room', 'wall', 'post', 'roof') for d in item_dicts):
+            QMessageBox.information(
+                self, '3D View',
+                'Draw a room, a wall, or a roof first,\n'
+                'then open the 3D view.')
+            return
+        set_roof = any(
+            d.get('type') == 'roof' and (
+                d.get('ridge') == 'x'
+                or d.get('plate_in') not in (None, '', 0, 0.0)
+                or d.get('peak_in') not in (None, '', 0, 0.0)
+                or d.get('ridge_at') not in (None, ''))
+            for d in item_dicts)
+        open_style = (
+            'gable' if set_roof
+            else 'hip' if any(d.get('type') == 'roof' for d in item_dicts)
+            else 'gable')
+        faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(open_style)
+
+        def rebuild(style, foundation=None, stories=None, shutters='louver',
+                    deck='none', deck_depth_in=144):
+            built, _stories, _fdn, _h, _p = self._build_3d_faces(
+                style, foundation=foundation, stories=stories, shutters=shutters,
+                deck=deck, deck_depth_in=deck_depth_in)
+            return built
+
+        deck_side, deck_depth = 'none', 144
+        choice = self._plan_deck_choice()
+        if choice:
+            deck_side, deck_depth = choice
+            faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
+                open_style, foundation=foundation, stories=story_levels,
+                deck=deck_side, deck_depth_in=deck_depth)
+        dlg = Viewer3DDialog(
+            faces, self, wall_height_in=wall_h, roof_pitch=pitch,
+            roof_style=open_style, rebuild=rebuild, foundation=foundation,
+            stories=story_levels, siding=self._est_viewer_siding(),
+            deck=deck_side, deck_depth_in=deck_depth,
+            items=item_dicts)
+        self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
+        dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
+        dlg.show()
+
+    # ── Doors & Windows schedule ───────────────────────────────────
+
+    def _est_add_door_from_combo(self):
+        label, w_in, h_in = _DOOR_SIZES[self._est_door_size.currentIndex()]
+        self._est_add_opening('door', w_in, h_in, label, 1, user=True)
+        self._est_schedule_changed()
+
+    def _est_add_window_from_combo(self):
+        label, w_in, h_in = _WINDOW_SIZES[self._est_win_size.currentIndex()]
+        self._est_add_opening('window', w_in, h_in, label, 1, user=True)
+        self._est_schedule_changed()
+
+    def _est_add_opening(self, kind: str, w_in, h_in, label: str,
+                         qty: int = 1, user: bool = False):
+        """Append one door/window row to the opening schedule.
+        user=True marks operator-added openings (kept when a preset loads)."""
+        row_widget = QWidget()
+        row_widget.setObjectName('est_open_row')
+        hl = QHBoxLayout(row_widget)
+        hl.setContentsMargins(8, 3, 4, 3)
+        hl.setSpacing(8)
+        mark = QLabel()
+        mark.setPixmap(_est_icon(
+            'openings' if kind == 'door' else 'walls', '#c8c8d0', 16).pixmap(16, 16))
+        name = QLabel(label)
+        name.setMinimumWidth(80)
+        qty_spin = QSpinBox()
+        qty_spin.setRange(1, 99)
+        qty_spin.setValue(int(qty))
+        qty_spin.setPrefix('× ')
+        qty_spin.setFixedWidth(64)
+        qty_spin.valueChanged.connect(self._est_schedule_changed)
+        rm_btn = QToolButton()
+        rm_btn.setObjectName('est_trash')
+        rm_btn.setIcon(_est_icon('trash', '#b7b7c0', 16))
+        rm_btn.setIconSize(QSize(16, 16))
+        rm_btn.setFixedSize(24, 24)
+        rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        rm_btn.setToolTip('Remove opening')
+        rm_btn.setAccessibleName('Remove opening')
+        hl.addWidget(mark)
+        hl.addWidget(name, 1)
+        hl.addWidget(qty_spin)
+        hl.addWidget(rm_btn)
+        row = {'type': kind, 'w': float(w_in), 'h': float(h_in),
+               'label': label, 'qty': qty_spin, 'widget': row_widget,
+               'user': bool(user)}
+        self._est_openings_rows.append(row)
+        rm_btn.clicked.connect(lambda: self._est_remove_opening(row))
+        host = self._est_doors_vl if kind == 'door' else self._est_windows_vl
+        host.addWidget(row_widget)
+        self._est_refresh_opening_heads()
+
+    def _est_remove_opening(self, row: dict):
+        """Remove one opening row from the schedule."""
+        if row in self._est_openings_rows:
+            self._est_openings_rows.remove(row)
+        row['widget'].setParent(None)
+        row['widget'].deleteLater()
+        self._est_refresh_opening_heads()
+        self._est_schedule_changed()
+
+    def _est_schedule_changed(self, *_):
+        """A schedule edit draws or removes that opening, then retakes the list."""
+        if not getattr(self, '_est_ready', False):
+            return
+        if getattr(self, '_est_loading', False) or getattr(self, '_est_syncing', False):
+            return
+        if self._est_masses():
+            self._est_push_openings()
+        else:
+            self._est_on_materials_changed()
+
+    def _est_get_openings(self) -> tuple[list, list]:
+        """Return (door_specs, window_specs) from the schedule rows."""
+        doors, windows = [], []
+        for r in self._est_openings_rows:
+            spec = {'width_in': r['w'], 'height_in': r['h'],
+                    'qty': int(r['qty'].value())}
+            (doors if r['type'] == 'door' else windows).append(spec)
+        return doors, windows
+
     # ── Building section helpers ──────────────────────────────────────────────
 
-    def _est_add_section_row(self, label: str = '', w: float = 20.0, l: float = 30.0):
+    def _est_add_section_row(self, label: str = '', w: float = 20.0, l: float = 30.0,
+                             source_id: str | None = None):
         """Append one section row (label + W + L + remove button) to the dynamic list."""
         row_widget = QWidget()
+        row_widget.setObjectName('est_room_row')
         hl = QHBoxLayout(row_widget)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(3)
+        hl.setContentsMargins(6, 3, 4, 3)
+        hl.setSpacing(6)
 
         lbl_edit = QLineEdit(label or f'Section {len(self._est_sections_rows) + 1}')
         lbl_edit.setPlaceholderText('Name')
-        lbl_edit.setMaximumWidth(80)
+        lbl_edit.setMinimumWidth(48)
 
         w_spin = QDoubleSpinBox()
         w_spin.setRange(4, 999); w_spin.setSingleStep(1)
-        w_spin.setDecimals(0);   w_spin.setSuffix(' ft')
-        w_spin.setValue(w);      w_spin.setMaximumWidth(72)
+        w_spin.setDecimals(1);   w_spin.setSuffix(' ft')
+        w_spin.setValue(w);      w_spin.setFixedWidth(78)
 
         l_spin = QDoubleSpinBox()
         l_spin.setRange(4, 999); l_spin.setSingleStep(1)
-        l_spin.setDecimals(0);   l_spin.setSuffix(' ft')
-        l_spin.setValue(l);      l_spin.setMaximumWidth(72)
+        l_spin.setDecimals(1);   l_spin.setSuffix(' ft')
+        l_spin.setValue(l);      l_spin.setFixedWidth(78)
 
-        rm_btn = QPushButton('✕')
-        rm_btn.setMaximumWidth(22)
-        rm_btn.setToolTip('Remove section')
+        area = QLabel(f'{w * l:,.0f} sf')
+        area.setObjectName('est_area')
+        area.setFixedWidth(52)
+        area.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        hl.addWidget(lbl_edit)
-        hl.addWidget(QLabel('W'))
+        rm_btn = QToolButton()
+        rm_btn.setObjectName('est_trash')
+        rm_btn.setIcon(_est_icon('trash', '#b7b7c0', 16))
+        rm_btn.setIconSize(QSize(16, 16))
+        rm_btn.setFixedSize(24, 24)
+        rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        rm_btn.setToolTip('Remove room')
+        rm_btn.setAccessibleName('Remove room')
+
+        hl.addWidget(lbl_edit, 2)
         hl.addWidget(w_spin)
-        hl.addWidget(QLabel('L'))
         hl.addWidget(l_spin)
+        hl.addWidget(area)
         hl.addWidget(rm_btn)
 
-        row_data = {'label': lbl_edit, 'w': w_spin, 'l': l_spin, 'widget': row_widget}
+        row_data = {'label': lbl_edit, 'w': w_spin, 'l': l_spin, 'widget': row_widget,
+                    'applied_w': float(w), 'applied_l': float(l),
+                    'applied_label': lbl_edit.text(),
+                    'source_id': source_id}
         self._est_sections_rows.append(row_data)
         rm_btn.clicked.connect(lambda: self._est_remove_section_row(row_data))
+        w_spin.valueChanged.connect(
+            lambda _v, row=row_data: self._est_queue_section_edit(row))
+        l_spin.valueChanged.connect(
+            lambda _v, row=row_data: self._est_queue_section_edit(row))
+        lbl_edit.textChanged.connect(
+            lambda text, row=row_data: self._est_preview_section_label(row, text))
+        lbl_edit.editingFinished.connect(
+            lambda row=row_data: self._est_commit_section_label(row))
+
+        def _paint_area(_v=None, a=area, ws=w_spin, ls=l_spin):
+            a.setText(f'{ws.value() * ls.value():,.0f} sf')
+        w_spin.valueChanged.connect(_paint_area)
+        l_spin.valueChanged.connect(_paint_area)
+        for field in (lbl_edit, w_spin, l_spin):
+            self._est_row_focus.watch(field, row_data)
 
         self._est_sections_vl.addWidget(row_widget)
+        self._est_refresh_room_summary()
 
     def _est_remove_section_row(self, row_data: dict):
-        """Remove a section row; always keep at least one."""
+        """Remove a section. A row that names a drawn room deletes that room."""
+        if self._est_rebuilding or self._est_syncing or self._est_loading:
+            return
+        room = self._est_room_by_id(row_data.get('source_id'))
+        if room is not None:
+            self._canvas._undo_stack.push(
+                _DeleteCmd(self._canvas.scene(), [room]))
+            return
         if len(self._est_sections_rows) <= 1:
             return
         self._est_sections_rows.remove(row_data)
+        row_data['label'].blockSignals(True)
         row_data['widget'].setParent(None)
         row_data['widget'].deleteLater()
+        self._est_on_materials_changed()
 
     def _est_detect_sections(self):
         """Read geometry from the current drawing and repopulate section rows."""
@@ -2043,7 +5520,9 @@ class MainWindow(QMainWindow):
         room_dicts = []
 
         # ── 1. RoomItem — best source (has explicit w/h and label) ────────
-        rooms = [i for i in all_items if isinstance(i, RoomItem)]
+        rooms = [i for i in all_items
+                 if isinstance(i, RoomItem)
+                 and not getattr(i, '_estimate_ignore', False)]
         if rooms:
             room_dicts = [i.to_dict() for i in rooms]
 
@@ -2110,29 +5589,760 @@ class MainWindow(QMainWindow):
             name = rd.get('label') or 'Section'
             w_ft = round(rd.get('w', 240) / 12, 1)
             l_ft = round(rd.get('h', 288) / 12, 1)
-            self._est_add_section_row(name, w_ft, l_ft)
+            self._est_add_section_row(name, w_ft, l_ft, source_id=rd.get('id'))
+
+    def _est_refresh_job_blurb(self):
+        """Name the building, openings, rooms, and exterior finishes on the list."""
+        if not hasattr(self, '_est_job'):
+            return
+        self._est_refresh_preset_blurb()
+        from estimator import describe_estimate, describe_footprint
+        from items import RoomItem, parse_story
+        rows = getattr(self, '_est_sections_rows', [])
+        boxes = []
+        for row in rows:
+            room = self._est_room_by_id(row.get('source_id')) if row.get('source_id') else None
+            if room is None:
+                continue
+            d = room.to_dict()
+            boxes.append(QRectF(d['x'], d['y'], d['w'], d['h']))
+        if boxes:
+            union = boxes[0]
+            for box in boxes[1:]:
+                union = union.united(box)
+            width_ft = union.width() / 12.0
+            length_ft = union.height() / 12.0
+        elif rows:
+            big = max(rows, key=lambda r: float(r['w'].value()) * float(r['l'].value()))
+            width_ft = float(big['w'].value())
+            length_ft = float(big['l'].value())
+        else:
+            width_ft = length_ft = 0.0
+        label = self._est_bldg_type.currentText()
+        kind = {
+            'House - Single Story': 'house',
+            'House - Two Story': 'two-story house',
+            'Cabin': 'cabin',
+            'Tiny Home': 'tiny home',
+            'Workshop': 'workshop',
+            'Sunroom': 'sunroom',
+            'Garage - Detached': 'garage',
+            'Garage - Attached': 'garage',
+            'Shed': 'shed',
+            'Barn (Pole Barn)': 'pole barn',
+            'Deck': 'deck',
+            'Covered Porch': 'porch',
+            'Lean-To': 'lean-to',
+            'Pergola': 'pergola',
+            'Carport': 'carport',
+            'Gazebo': 'gazebo',
+        }.get(label, 'building')
+        doors = wins = 0
+        for row in getattr(self, '_est_openings_rows', []):
+            qty = int(row['qty'].value())
+            if row['type'] == 'door':
+                doors += qty
+            else:
+                wins += qty
+        names = [r['label'].text() for r in rows]
+        key = _PROJECT_TYPE_KEY.get(label, 'building')
+        finishes = []
+        if key == 'pole_barn':
+            if self._est_chk_siding.isChecked():
+                finishes.append({
+                    'Metal panels': 'metal walls',
+                    'Board & batten': 'board and batten',
+                    'LP SmartSide': 'panel siding',
+                }.get(self._est_pb_siding.currentText(), 'exterior siding'))
+            if self._est_chk_roofing.isChecked():
+                finishes.append(
+                    'roof metal' if 'Metal' in self._est_pb_roof_type.currentText()
+                    else 'roof shingles')
+        elif key == 'carport':
+            finishes.append('roof metal')
+        elif key == 'gazebo':
+            finishes.append('roof shingles')
+        elif key in ('porch', 'lean_to'):
+            finishes.append(
+                'roof metal' if 'Metal' in self._est_roofing_type.currentText()
+                else 'roof shingles')
+        elif key != 'pergola':
+            if self._est_chk_siding.isChecked():
+                finishes.append('exterior siding')
+            if self._est_chk_roofing.isChecked():
+                finishes.append(
+                    'roof metal' if 'Metal' in self._est_roofing_type.currentText()
+                    else 'roof shingles')
+        room_dicts = [it.to_dict() for it in self._est_plan_items()
+                      if isinstance(it, RoomItem)]
+        if kind == 'house' and any(
+                parse_story(d.get('_story', 1), 1) >= 2 for d in room_dicts):
+            kind = 'two-story house'
+        footprint = describe_footprint(room_dicts, kind) if room_dicts else ''
+        text = describe_estimate(
+            width_ft, length_ft, kind, wins, doors, names, finishes,
+            footprint=footprint or None)
+        self._est_job_text = text
+        self._est_job.setText(text)
+        self._est_job.setToolTip(text)
 
     def _est_get_sections(self) -> list[dict]:
-        """Return section list from current UI rows."""
-        return [
-            {'label': r['label'].text() or f'Section {i+1}',
-             'width_ft':  r['w'].value(),
-             'length_ft': r['l'].value()}
-            for i, r in enumerate(self._est_sections_rows)
+        """Return section list from current UI rows.
+
+        A row linked to a drawn room carries that room's story (0 is
+        basement; it is not coerced with ``or 1``). QB's estimator FAIL 6
+        can read ``story`` in place of a name-based upstairs guess. The
+        extra key is ignored by the current estimator.
+        """
+        from items import parse_story
+        out = []
+        for i, r in enumerate(self._est_sections_rows):
+            sec = {
+                'label': r['label'].text() or f'Section {i+1}',
+                'width_ft':  r['w'].value(),
+                'length_ft': r['l'].value(),
+            }
+            room = self._est_room_by_id(r.get('source_id'))
+            if room is not None and hasattr(room, 'story'):
+                sec['story'] = parse_story(getattr(room, 'story', 1), 1)
+            out.append(sec)
+        return out
+
+    # ── Drawing ↔ dimensions / materials ─────────────────────────────────────
+
+    def _est_sections_match(self, detected) -> bool:
+        """True when the size rows already name these drawn rooms."""
+        if len(detected) != len(self._est_sections_rows):
+            return False
+
+        def key(source_id, label, w_ft, l_ft):
+            return (source_id or '', label or '',
+                    round(float(w_ft), 1), round(float(l_ft), 1))
+
+        want = sorted(
+            key(rd.get('id'), rd.get('label') or 'Section',
+                round(rd.get('w', 240) / 12, 1),
+                round(rd.get('h', 288) / 12, 1))
+            for rd in detected)
+        have = sorted(
+            key(row.get('source_id'), row['label'].text() or 'Section',
+                row['w'].value(), row['l'].value())
+            for row in self._est_sections_rows)
+        return want == have
+
+    def _est_preview_section_label(self, row, text: str):
+        """Show the typed room name on the plan while the field still has focus."""
+        if (self._est_rebuilding or self._est_loading or self._est_syncing
+                or not getattr(self, '_est_ready', False)):
+            return
+        if row not in self._est_sections_rows:
+            return
+        room = self._est_room_by_id(row.get('source_id'))
+        if room is None or room.label == text:
+            return
+        room.label = text
+        room.update()
+
+    def _est_commit_section_label(self, row):
+        """Keep the new room name, with undo, once the name field is left."""
+        if (self._est_rebuilding or self._est_loading or self._est_syncing
+                or not getattr(self, '_est_ready', False)):
+            return
+        if row not in self._est_sections_rows:
+            return
+        room = self._est_room_by_id(row.get('source_id'))
+        if room is None:
+            return
+        new = row['label'].text()
+        old = row.get('applied_label', room.label)
+        if new == old:
+            room.label = new
+            room.update()
+            return
+
+        def _write(it, value, r):
+            it.label = value
+            it.update()
+            r['applied_label'] = value
+            if r in self._est_sections_rows and r['label'].text() != value:
+                r['label'].blockSignals(True)
+                r['label'].setText(value)
+                r['label'].blockSignals(False)
+
+        row['applied_label'] = new
+        room.label = new
+        room.update()
+        self._canvas._undo_stack.push(_PropCmd(
+            'Rename room',
+            lambda it=room, v=new, r=row: _write(it, v, r),
+            lambda it=room, v=old, r=row: _write(it, v, r)))
+
+    def _est_on_foundation_changed(self, *_):
+        """Estimator foundation changes update 3D on the next open/refresh.
+
+        A prior auto-pick or 3D/session key must not outrank the new combo
+        value. An explicit 3D choice is remembered only when the user
+        changes the 3D Foundation combo, and a file's saved key is used
+        until this combo changes.
+        """
+        if hasattr(self, '_canvas'):
+            self._canvas._project_foundation = None
+        self._est_refresh_preset_blurb()
+        self._est_on_materials_changed()
+
+    def _est_on_materials_changed(self, *_):
+        """Retake the materials list and refresh an open 3D view."""
+        if not getattr(self, '_est_ready', False):
+            return
+        if self._est_loading or self._est_syncing:
+            return
+        self._act_calculate_materials()
+        self._est_refresh_preset_blurb()
+        self._sync_open_3d(reset=False)
+
+    def _est_wire_live_sync(self):
+        """Any materials option edits the list immediately."""
+        poke = self._est_on_materials_changed
+        spins = (
+            self._est_waste, self._est_crawl_ht, self._est_post_sx,
+            self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
+            self._est_ftg_depth, self._est_brd_width, self._est_rafter_overhang,
+            self._est_wind_speed, self._est_ground_snow,
+            self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
+            self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
+            self._est_pb_hole_dia, self._est_pb_bags,
+        )
+        combos = (
+            self._est_stock, self._est_concrete_supply,
+            self._est_truss_source, self._est_wind_exposure,
+            self._est_lumber_species, self._est_joist_sz,
+            self._est_deck_type, self._est_surface_mode, self._est_rail_cap,
+            self._est_stud_sp,
+            self._est_stud_sz, self._est_plates, self._est_roof_system,
+            self._est_truss_type, self._est_truss_sp, self._est_pitch,
+            self._est_rafter_sp, self._est_ftg_dia, self._est_flooring_type,
+            self._est_floor_system, self._est_wall_insul,
+            self._est_siding_type, self._est_roofing_type, self._est_ceiling_insul,
+            self._est_os_post_size, self._est_os_beam, self._est_os_rafter,
+            self._est_os_rafter_sp, self._est_os_roof, self._est_pb_col_size,
+            self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
+            self._est_pb_roof_type, self._est_pb_siding, self._est_pb_skirt,
+            self._est_pb_slab, self._est_pb_band_size,
+        )
+        checks = (
+            self._est_chk_substructure, self._est_chk_decking, self._est_chk_walls,
+            self._est_chk_hardware, self._est_chk_concrete, self._est_chk_drywall,
+            self._est_chk_insulation, self._est_chk_flooring,
+            self._est_chk_doors_windows, self._est_chk_siding, self._est_chk_roof,
+            self._est_chk_roofing, self._est_chk_trim, self._est_chk_finish,
+            self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
+            self._est_chk_fixtures,
+        )
+        for spin in spins:
+            spin.valueChanged.connect(poke)
+        for combo in combos:
+            combo.currentTextChanged.connect(poke)
+        self._est_foundation.currentTextChanged.connect(
+            self._est_on_foundation_changed)
+        for chk in checks:
+            chk.toggled.connect(poke)
+
+    def _est_plan_items(self):
+        """CAD items on the sheet, skipping group containers."""
+        from items import GroupItem
+        return [i for i in self._canvas.scene().items()
+                if hasattr(i, 'to_dict') and not isinstance(i, GroupItem)
+                and not isinstance(i.parentItem(), GroupItem)]
+
+    def _est_masses(self) -> list[dict]:
+        """One entry per building on the sheet (rooms that touch).
+
+        A two-story preset draws the upper floor below the main floor and
+        marks it reference-only. That upper plan stays with the main mass
+        instead of becoming a second building.
+        """
+        from items import RoomItem
+        rooms = [i for i in self._est_plan_items()
+                 if isinstance(i, RoomItem)
+                 and not getattr(i, '_estimate_ignore', False)]
+        if not rooms:
+            return []
+        rects = []
+        for room in rooms:
+            d = room.to_dict()
+            rects.append(QRectF(d['x'], d['y'], d['w'], d['h']))
+        parent = list(range(len(rooms)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i in range(len(rooms)):
+            grown = rects[i].adjusted(-36, -36, 36, 36)
+            for j in range(i + 1, len(rooms)):
+                if grown.intersects(rects[j]):
+                    parent[find(j)] = find(i)
+        groups: dict[int, list] = {}
+        for i, room in enumerate(rooms):
+            groups.setdefault(find(i), []).append(i)
+        masses = []
+        all_items = self._est_plan_items()
+        for idxs in groups.values():
+            rect = QRectF(rects[idxs[0]])
+            for i in idxs[1:]:
+                rect = rect.united(rects[i])
+            hit = rect.adjusted(-12, -48, 12, 12)
+            main_items = []
+            for it in all_items:
+                if getattr(it, '_estimate_ignore', False):
+                    continue
+                c = self._est_item_anchor(it)
+                if hit.contains(c):
+                    main_items.append(it)
+            upper = []
+            upper_rooms = []
+            for it in all_items:
+                if not getattr(it, '_estimate_ignore', False):
+                    continue
+                c = self._est_item_anchor(it)
+                if rect.left() - 12 <= c.x() <= rect.right() + 12 and c.y() > rect.bottom():
+                    upper.append(it)
+                    if isinstance(it, RoomItem):
+                        upper_rooms.append(it)
+            label = 'Main'
+            if len(idxs) == 1:
+                label = rooms[idxs[0]].label or 'Main'
+            masses.append({
+                'rect': rect,
+                'label': label,
+                'w_ft': rect.width() / 12.0,
+                'l_ft': rect.height() / 12.0,
+                'main_items': main_items,
+                'upper_items': upper,
+                'upper_rooms': upper_rooms,
+            })
+        masses.sort(key=lambda m: (m['rect'].left(), m['rect'].top()))
+        return masses
+
+    def _est_item_anchor(self, it) -> QPointF:
+        """A point on the item itself, not the swing or the selection tab."""
+        from items import RoomItem, WallItem, LineItem, WindowItem
+        if isinstance(it, RoomItem):
+            d = it.to_dict()
+            return QPointF(d['x'] + d['w'] / 2.0, d['y'] + d['h'] / 2.0)
+        if isinstance(it, (WallItem, LineItem, WindowItem)):
+            d = it.to_dict()
+            return QPointF((d['x1'] + d['x2']) / 2.0, (d['y1'] + d['y2']) / 2.0)
+        p = it.pos()
+        return QPointF(p.x(), p.y())
+
+    def _est_on_drawing_changed(self, *_):
+        """The sheet changed: copy its openings up, then retake sizes and materials."""
+        if not getattr(self, '_est_ready', False):
+            return
+        if self._est_loading or self._est_syncing:
+            return
+        self._est_section_timer.stop()
+        self._est_syncing = True
+        try:
+            self._est_pull_openings()
+        finally:
+            self._est_syncing = False
+        self._est_on_materials_changed()
+
+    def _est_opening_specs(self, kind: str) -> list[tuple]:
+        specs = []
+        for row in self._est_openings_rows:
+            if row['type'] != kind:
+                continue
+            key = (int(round(row['w'])), int(round(row['h'])))
+            specs.extend([key] * int(row['qty'].value()))
+        return specs
+
+    def _est_drawn_openings(self, kind: str) -> list[tuple]:
+        from items import DoorItem, WindowItem
+        found = []
+        for it in self._est_plan_items():
+            if getattr(it, '_estimate_ignore', False):
+                continue
+            if kind == 'door' and isinstance(it, DoorItem):
+                found.append((it, (int(round(it.door_width)), int(round(it.door_height)))))
+            elif kind == 'window' and isinstance(it, WindowItem):
+                import math
+                found.append((it, (int(round(math.hypot(it.dx, it.dy))),
+                                   int(round(it.win_height)))))
+        return found
+
+    def _est_pull_openings(self):
+        """Make the schedule list the openings that are actually drawn."""
+        from items import DoorItem, WindowItem
+        import math
+        groups = []
+        index = {}
+        for it in self._est_plan_items():
+            if getattr(it, '_estimate_ignore', False):
+                continue
+            if isinstance(it, DoorItem):
+                key = ('door', int(round(it.door_width)), int(round(it.door_height)))
+            elif isinstance(it, WindowItem):
+                key = ('window', int(round(math.hypot(it.dx, it.dy))),
+                       int(round(it.win_height)))
+            else:
+                continue
+            if key not in index:
+                index[key] = len(groups)
+                groups.append([key, 0])
+            groups[index[key]][1] += 1
+        current = [(r['type'], int(round(r['w'])), int(round(r['h'])), int(r['qty'].value()))
+                   for r in self._est_openings_rows]
+        wanted = [(k[0], k[1], k[2], n) for k, n in groups]
+        if current == wanted:
+            return
+        for row in list(self._est_openings_rows):
+            row['widget'].setParent(None)
+            row['widget'].deleteLater()
+        self._est_openings_rows.clear()
+        for (kind, w, h), n in groups:
+            self._est_add_opening(kind, w, h, _fmt_wh(w, h), n)
+
+    def _est_queue_section_edit(self, row):
+        if self._est_loading or self._est_syncing or not self._est_ready:
+            return
+        self._est_pending_section = row
+        self._est_section_timer.start()
+
+    def _est_flush_section_edits(self):
+        row = self._est_pending_section
+        self._est_pending_section = None
+        if row is None or row not in self._est_sections_rows:
+            return
+        if self._est_loading or self._est_syncing or not self._est_ready:
+            return
+        w, l = float(row['w'].value()), float(row['l'].value())
+        if abs(w - row.get('applied_w', w)) < 0.05 and abs(l - row.get('applied_l', l)) < 0.05:
+            return
+        self._est_apply_section_size(row, w, l)
+
+    def _est_on_add_section(self):
+        self._est_add_section_row()
+        if self._est_masses() and not self._est_syncing and not self._est_loading:
+            row = self._est_sections_rows[-1]
+            self._est_apply_section_size(row, float(row['w'].value()), float(row['l'].value()))
+
+    def _est_room_by_id(self, source_id):
+        from items import RoomItem
+        if not source_id:
+            return None
+        for it in self._est_plan_items():
+            if isinstance(it, RoomItem) and getattr(it, 'item_id', None) == source_id:
+                return it
+        return None
+
+    def _est_apply_section_size(self, row, new_w: float, new_l: float):
+        """Resize the room this row names, or let an empty sheet use the numbers."""
+        if row not in self._est_sections_rows:
+            return
+        room = self._est_room_by_id(row.get('source_id'))
+        if room is None:
+            if self._est_masses():
+                self._est_syncing = True
+                try:
+                    self._est_add_shell_mass(row, new_w, new_l)
+                finally:
+                    self._est_syncing = False
+                self._est_on_drawing_changed()
+            else:
+                row['applied_w'] = new_w
+                row['applied_l'] = new_l
+                self._est_on_materials_changed()
+            return
+        self._est_syncing = True
+        try:
+            self._est_resize_room(room, new_w * 12.0, new_l * 12.0)
+            row['applied_w'] = new_w
+            row['applied_l'] = new_l
+        finally:
+            self._est_syncing = False
+        self._est_on_drawing_changed()
+
+    def _geom_snap(self, item) -> dict:
+        from items import RoomItem, WallItem, LineItem, ShapeItem, WindowItem, JoistFillItem
+        snap = {'pos': QPointF(item.pos())}
+        if isinstance(item, RoomItem):
+            snap['rect'] = QRectF(item.rect())
+        elif isinstance(item, (WallItem, LineItem)):
+            snap['line'] = QLineF(item.line())
+        elif isinstance(item, (ShapeItem, JoistFillItem)):
+            snap['w'] = float(item.w)
+            snap['h'] = float(item.h)
+        elif isinstance(item, WindowItem):
+            snap['dx'] = float(item.dx)
+            snap['dy'] = float(item.dy)
+            snap['wh'] = float(item.win_height)
+        return snap
+
+    def _geom_apply(self, item, snap: dict):
+        item.prepareGeometryChange()
+        item.setPos(snap['pos'])
+        if 'rect' in snap:
+            item.setRect(snap['rect'])
+        if 'line' in snap:
+            item.setLine(snap['line'])
+        if 'w' in snap:
+            item.w = snap['w']
+            item.h = snap['h']
+        if 'dx' in snap:
+            item.dx = snap['dx']
+            item.dy = snap['dy']
+            item.win_height = snap['wh']
+        item.update()
+
+    def _est_resize_room(self, room, new_w: float, new_h: float):
+        """Grow or shrink one room from its top-left and carry the walls with it.
+
+        Anything on the room's right or bottom edge moves with that edge, and
+        anything past the edge moves by the same amount, so the rest of the
+        plan stays tight against it. Door and window sizes stay put.
+        """
+        box = self._item_box(room)
+        dx = new_w - box.width()
+        dy = new_h - box.height()
+        if abs(dx) < 0.5 and abs(dy) < 0.5:
+            return
+        tol = 2.0
+        pairs = []
+        for it in self._est_plan_items():
+            before = self._geom_snap(it)
+            after = self._geom_moved_edge(
+                it, before, box.right(), box.bottom(), dx, dy, tol, it is room)
+            self._geom_apply(it, after)
+            pairs.append((it, before, after))
+        if pairs:
+            self._canvas._undo_stack.push(
+                _GeomSnapCmd(self._geom_apply, pairs, 'Resize room'))
+
+    def _item_box(self, it) -> QRectF:
+        from items import RoomItem, WallItem, LineItem, WindowItem, ShapeItem, JoistFillItem
+        if isinstance(it, RoomItem):
+            d = it.to_dict()
+            return QRectF(d['x'], d['y'], d['w'], d['h'])
+        if isinstance(it, (WallItem, LineItem, WindowItem)):
+            d = it.to_dict()
+            x1, y1, x2, y2 = d['x1'], d['y1'], d['x2'], d['y2']
+            return QRectF(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+        if isinstance(it, (ShapeItem, JoistFillItem)):
+            p = it.pos()
+            return QRectF(p.x(), p.y(), float(it.w), float(it.h))
+        p = it.pos()
+        return QRectF(p.x(), p.y(), 0.0, 0.0)
+
+    def _geom_moved_edge(self, item, snap, right, bottom, dx, dy, tol, is_target):
+        from items import RoomItem
+
+        def mx(x):
+            return x + dx if dx and x >= right - tol else x
+
+        def my(y):
+            return y + dy if dy and y >= bottom - tol else y
+
+        if 'line' in snap:
+            p = snap['pos']
+            ln = snap['line']
+            x1, y1 = mx(p.x() + ln.x1()), my(p.y() + ln.y1())
+            x2, y2 = mx(p.x() + ln.x2()), my(p.y() + ln.y2())
+            out = {'pos': QPointF(0, 0), 'line': QLineF(x1, y1, x2, y2)}
+            return out
+        p = snap['pos']
+        if isinstance(item, RoomItem) and 'rect' in snap:
+            r = snap['rect']
+            left, top = p.x() + r.x(), p.y() + r.y()
+            rw, rh = r.width(), r.height()
+            if is_target:
+                return {'pos': QPointF(left - r.x(), top - r.y()),
+                        'rect': QRectF(r.x(), r.y(), max(36.0, rw + dx), max(36.0, rh + dy))}
+            nx, ny = left, top
+            if dx:
+                if left >= right - tol:
+                    nx = left + dx
+                elif left + rw >= right - tol:
+                    rw += dx
+            if dy:
+                if top >= bottom - tol:
+                    ny = top + dy
+                elif top + rh >= bottom - tol:
+                    rh += dy
+            return {'pos': QPointF(nx - r.x(), ny - r.y()),
+                    'rect': QRectF(r.x(), r.y(), max(36.0, rw), max(36.0, rh))}
+        nx, ny = mx(p.x()), my(p.y())
+        out = {'pos': QPointF(nx, ny)}
+        if 'w' in snap:
+            w, h = snap['w'], snap['h']
+            if dx and p.x() < right - tol and p.x() + w >= right - tol:
+                w += dx
+                nx = p.x()
+            if dy and p.y() < bottom - tol and p.y() + h >= bottom - tol:
+                h += dy
+                ny = p.y()
+            out['pos'] = QPointF(nx, ny)
+            out['w'] = w
+            out['h'] = h
+        if 'dx' in snap:
+            out['dx'] = snap['dx']
+            out['dy'] = snap['dy']
+            out['wh'] = snap['wh']
+        return out
+
+    def _est_add_shell_mass(self, row, w_ft: float, l_ft: float):
+        """Draw one more footprint beside the buildings already on the sheet."""
+        from items import RoomItem, WallItem
+        masses = self._est_masses()
+        x0 = (max(m['rect'].right() for m in masses) + 48.0) if masses else 0.0
+        w = max(48.0, w_ft * 12.0)
+        h = max(48.0, l_ft * 12.0)
+        room = RoomItem(w, h)
+        room.label = row['label'].text() or 'Section'
+        room.setPos(x0, 0.0)
+        walls = [
+            WallItem(x0, 0, x0 + w, 0, 'exterior_6'),
+            WallItem(x0 + w, 0, x0 + w, h, 'exterior_6'),
+            WallItem(x0 + w, h, x0, h, 'exterior_6'),
+            WallItem(x0, h, x0, 0, 'exterior_6'),
         ]
+        scene = self._canvas.scene()
+        stack = self._canvas._undo_stack
+        stack.beginMacro('Add section')
+        for it in (room, *walls):
+            it._preset_plan = True
+            scene.addItem(it)
+            stack.push(_AddCmd(scene, it))
+        stack.endMacro()
+
+    def _est_opening_anchor(self, kind: str, width: float) -> tuple[float, float]:
+        from items import DoorItem, WindowItem
+        masses = self._est_masses()
+        if not masses:
+            return 24.0, 0.0
+        rect = masses[0]['rect']
+        y = rect.top() if kind == 'door' else rect.bottom()
+        taken = []
+        for it in self._est_plan_items():
+            if getattr(it, '_estimate_ignore', False):
+                continue
+            if kind == 'door' and isinstance(it, DoorItem) and abs(it.pos().y() - y) < 18:
+                taken.append((it.pos().x(), it.pos().x() + it.door_width))
+            elif kind == 'window' and isinstance(it, WindowItem) and abs(it.pos().y() - y) < 18:
+                taken.append((it.pos().x(), it.pos().x() + abs(it.dx)))
+        x = rect.left() + 18.0
+        limit = rect.right() - 18.0
+        for a, b in sorted(taken):
+            if x + width <= a - 6:
+                break
+            x = max(x, b + 6)
+        if x + width > limit:
+            x = rect.left() + 18.0
+        return x, y
+
+    def _est_push_openings(self):
+        """Add or remove drawn openings so the sheet matches the schedule."""
+        if self._est_syncing or self._est_loading:
+            return
+        self._est_syncing = True
+        scene = self._canvas.scene()
+        stack = self._canvas._undo_stack
+        stack.beginMacro('Update openings')
+        try:
+            for kind, make in (('door', self._est_make_door), ('window', self._est_make_window)):
+                want = self._est_opening_specs(kind)
+                have = self._est_drawn_openings(kind)
+                used = [False] * len(have)
+                for key in want:
+                    hit = None
+                    for i, (it, got) in enumerate(have):
+                        if not used[i] and got == key:
+                            used[i] = True
+                            hit = it
+                            break
+                    if hit is None:
+                        item = make(key[0], key[1])
+                        item._preset_plan = True
+                        item._schedule_added = True
+                        scene.addItem(item)
+                        stack.push(_AddCmd(scene, item))
+                extras = [it for i, (it, _k) in enumerate(have) if not used[i]]
+                extras.sort(key=lambda it: (not getattr(it, '_schedule_added', False),))
+                for it in extras:
+                    stack.push(_DeleteCmd(scene, [it]))
+        finally:
+            stack.endMacro()
+            self._est_syncing = False
+        self._est_on_drawing_changed()
+
+    def _est_make_door(self, width: float, height: float):
+        from items import DoorItem
+        x, y = self._est_opening_anchor('door', width)
+        door = DoorItem(width, height)
+        door.setPos(x, y)
+        return door
+
+    def _est_make_window(self, width: float, height: float):
+        from items import WindowItem
+        x, y = self._est_opening_anchor('window', width)
+        win = WindowItem(width, 0, height)
+        win.setPos(x, y)
+        return win
 
     # ── Code Compliance actions ───────────────────────────────────────────────
 
+    def _pick_code_combo(self, combo, value, known: dict, kind: str):
+        """Select a built-in label, or add one custom "(saved)" item."""
+        value = int(round(float(value)))
+        combo.blockSignals(True)
+        for index in range(combo.count() - 1, -1, -1):
+            if combo.itemText(index).endswith('(saved)'):
+                combo.removeItem(index)
+        if value in known:
+            combo.setCurrentText(known[value])
+        else:
+            label = f'{value}" (saved)' if kind == 'in' else f'{value} psf (saved)'
+            combo.addItem(label)
+            combo.setCurrentText(label)
+        combo.blockSignals(False)
+
+    def _sync_code_combos(self):
+        """Dock lists follow the saved file. A known label still wins later."""
+        from app_defaults import load_defaults
+        code = load_defaults()['code']
+        self._pick_code_combo(
+            self._est_ky_snow, code['ground_snow_psf'],
+            {20: '20 psf (central KY)', 25: '25 psf', 30: '30 psf'}, 'psf')
+        self._pick_code_combo(
+            self._est_ky_soil, code['soil_bearing_psf'],
+            {1500: '1500 psf (default)', 2000: '2000 psf', 3000: '3000 psf'}, 'psf')
+        self._pick_code_combo(
+            self._est_ky_frost, code['frost_depth_in'],
+            {24: '24" (most of KY)', 18: '18"', 30: '30"'}, 'in')
+
     def _build_ky_settings(self) -> dict:
-        """Read KY regional settings from dock widgets."""
+        """Saved code numbers, with the dock lists winning for a known label."""
+        from app_defaults import load_defaults
         snow_map  = {'20 psf (central KY)': 20, '25 psf': 25, '30 psf': 30}
         soil_map  = {'1500 psf (default)': 1500, '2000 psf': 2000, '3000 psf': 3000}
         frost_map = {'24" (most of KY)': 24, '18"': 18, '30"': 30}
-        from code_tables import KY_DEFAULTS
-        ky = KY_DEFAULTS.copy()
-        ky['ground_snow_psf']  = snow_map.get(self._est_ky_snow.currentText(),  20)
-        ky['soil_bearing_psf'] = soil_map.get(self._est_ky_soil.currentText(), 1500)
-        ky['frost_depth_in']   = frost_map.get(self._est_ky_frost.currentText(), 24)
+        ky = dict(load_defaults()['code'])
+        snow_label = self._est_ky_snow.currentText()
+        soil_label = self._est_ky_soil.currentText()
+        frost_label = self._est_ky_frost.currentText()
+        if snow_label in snow_map:
+            ky['ground_snow_psf'] = snow_map[snow_label]
+        if soil_label in soil_map:
+            ky['soil_bearing_psf'] = soil_map[soil_label]
+        if frost_label in frost_map:
+            ky['frost_depth_in'] = frost_map[frost_label]
+        ky['wind_speed_mph'] = self._est_wind_speed_value()
+        ky['wind_exposure'] = self._est_wind_exposure_value()
+        ky['lumber_species'] = self._est_lumber_species_value()
         return ky
 
     def _collect_item_dicts(self) -> list[dict]:
@@ -2145,7 +6355,406 @@ class MainWindow(QMainWindow):
         else:
             raw = [i for i in scene.items() if hasattr(i, 'to_dict')]
         return [i.to_dict() for i in raw
-                if not isinstance(i.parentItem(), GroupItem)]
+                if not isinstance(i.parentItem(), GroupItem)
+                and not getattr(i, '_estimate_ignore', False)]
+
+    def _est_refill_surface(self, enclosed: bool):
+        """House sub-floor is Advantech. A deck keeps boards or plywood."""
+        combo = self._est_deck_type
+        combo.blockSignals(True)
+        prev = combo.currentData()
+        combo.clear()
+        if enclosed:
+            combo.addItem('Advantech 4×8 T&G', 'plywood')
+        else:
+            combo.addItem('Deck boards', 'deck_board')
+            combo.addItem('Plywood / OSB', 'plywood')
+        idx = combo.findData(prev) if prev else -1
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _est_concrete_supply_value(self) -> str:
+        v = self._est_concrete_supply.currentData()
+        return v if v in ('auto', 'ready_mix', 'bags') else 'auto'
+
+    def _est_truss_source_value(self) -> str:
+        v = self._est_truss_source.currentData()
+        return v if v in ('bought', 'site_built') else 'bought'
+
+    def _est_set_concrete_supply(self, v):
+        if v in ('auto', 'ready_mix', 'bags'):
+            self._est_pick_data(self._est_concrete_supply, v)
+
+    def _est_set_truss_source(self, v):
+        if v in ('bought', 'site_built'):
+            self._est_pick_data(self._est_truss_source, v)
+
+    def _est_wind_speed_value(self) -> int:
+        n, _warn = parse_wind_speed(self._est_wind_speed.value())
+        return n
+
+    def _est_wind_exposure_value(self) -> str:
+        v, _warn = parse_wind_exposure(self._est_wind_exposure.currentData())
+        return v
+
+    def _est_lumber_species_value(self) -> str:
+        v, _warn = parse_lumber_species(self._est_lumber_species.currentData())
+        return v
+
+    def _est_set_wind_speed(self, v):
+        n, _warn = parse_wind_speed(v)
+        self._est_wind_speed.setValue(n)
+
+    def _est_ground_snow_value(self) -> int:
+        n, _warn = parse_ground_snow(self._est_ground_snow.value())
+        return n
+
+    def _est_set_ground_snow(self, v):
+        n, _warn = parse_ground_snow(v)
+        self._est_ground_snow.setValue(n)
+
+    def _est_set_wind_exposure(self, v):
+        letter, _warn = parse_wind_exposure(v)
+        self._est_pick_data(self._est_wind_exposure, letter)
+
+    def _est_set_lumber_species(self, v):
+        species, _warn = parse_lumber_species(v)
+        self._est_pick_data(self._est_lumber_species, species)
+
+    def _est_pb_band_size_value(self) -> str:
+        data = self._est_pb_band_size.currentData()
+        return '' if data is None else str(data).strip()
+
+    def _est_allowed_pb_band_sizes(self) -> list:
+        return [self._est_pb_band_size.itemData(i)
+                for i in range(self._est_pb_band_size.count())]
+
+    def _est_set_pb_band_size(self, v) -> None:
+        allowed = self._est_allowed_pb_band_sizes()
+        val, _warn = parse_pb_band_size(v, allowed=allowed)
+        idx = self._est_pb_band_size.findData(val)
+        if idx < 0:
+            idx = self._est_pb_band_size.findData(PB_BAND_SIZE_DEFAULT)
+        self._est_pb_band_size.setCurrentIndex(max(0, idx))
+
+    def _est_pb_hole_dia_value(self) -> float:
+        try:
+            n = float(self._est_pb_hole_dia.value())
+        except (TypeError, ValueError):
+            n = 0.0
+        return n if n > 0 else 0.0
+
+    def _est_set_pb_hole_dia(self, v) -> None:
+        n, _warn = parse_pb_hole_dia(
+            v,
+            lo=self._est_pb_hole_dia.minimum(),
+            hi=self._est_pb_hole_dia.maximum(),
+        )
+        self._est_pb_hole_dia.setValue(n)
+
+    def _est_pb_bags_value(self) -> float:
+        try:
+            n = float(self._est_pb_bags.value())
+        except (TypeError, ValueError):
+            n = 0.0
+        return n if n > 0 else 0.0
+
+    def _est_set_pb_bags(self, v) -> None:
+        n, _warn = parse_pb_bags_per_hole(
+            v,
+            lo=self._est_pb_bags.minimum(),
+            hi=self._est_pb_bags.maximum(),
+        )
+        self._est_pb_bags.setValue(n)
+
+    def _est_optional_settings_kwargs(self) -> dict:
+        """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
+        extra = {
+            'pb_band_size': self._est_pb_band_size_value(),
+            'pb_hole_dia_in': self._est_pb_hole_dia_value(),
+            'pb_bags_per_hole': self._est_pb_bags_value(),
+            'ground_snow_psf': float(self._est_ground_snow_value()),
+        }
+        fields = getattr(EstimatorSettings, '__dataclass_fields__', {}) or {}
+        return {k: v for k, v in extra.items() if k in fields}
+
+    def _est_warnings_text(self) -> str:
+        report = getattr(self, '_estimator_report', None)
+        warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        if not warns:
+            return ''
+        return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
+
+    def _est_refresh_warnings(self) -> None:
+        lab = getattr(self, '_est_warnings', None)
+        if lab is None:
+            return
+        report = getattr(self, '_estimator_report', None)
+        warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        if warns:
+            lab.setText('\n'.join(str(w) for w in warns))
+            lab.show()
+        else:
+            lab.clear()
+            lab.hide()
+
+    def _est_emit_load_warnings(self, warnings: list[str]) -> None:
+        self._est_load_warnings = list(warnings)
+        status = getattr(self, '_status', None)
+        if not warnings:
+            if status is not None:
+                status.clearMessage()
+            return
+        line = ' '.join(warnings)
+        _log.warning(line)
+        if status is not None:
+            status.showMessage(line)
+
+    def _est_reset_supply_defaults(self):
+        'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B, SP #2.'
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            self._est_set_concrete_supply('auto')
+            self._est_set_truss_source('bought')
+            self._est_set_wind_speed(WIND_SPEED_DEFAULT)
+            self._est_set_wind_exposure(WIND_EXPOSURE_DEFAULT)
+            self._est_set_ground_snow(GROUND_SNOW_DEFAULT)
+            self._est_set_lumber_species(LUMBER_SPECIES_DEFAULT)
+            self._est_set_pb_band_size('')
+            self._est_set_pb_hole_dia(0.0)
+            self._est_set_pb_bags(0.0)
+        finally:
+            self._est_loading = was
+        self._est_emit_load_warnings([])
+
+    def _est_write_settings_to_file(self, path: str) -> None:
+        import json
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            est = dict(data.get('estimator') or {})
+            est['concrete_supply'] = self._est_concrete_supply_value()
+            est['truss_source'] = self._est_truss_source_value()
+            est['wind_speed_mph'] = self._est_wind_speed_value()
+            est['wind_exposure'] = self._est_wind_exposure_value()
+            est['ground_snow_psf'] = self._est_ground_snow_value()
+            est['lumber_species'] = self._est_lumber_species_value()
+            est['pb_band_size'] = self._est_pb_band_size_value()
+            est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
+            est['pb_bags_per_hole'] = self._est_pb_bags_value()
+            data['estimator'] = est
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return
+
+    def _est_read_settings_from_file(self, path: str) -> None:
+        import json
+        supply, source = 'auto', 'bought'
+        warnings: list[str] = []
+        wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
+        species = LUMBER_SPECIES_DEFAULT
+        snow = GROUND_SNOW_DEFAULT
+        band, hole, bags = '', 0.0, 0.0
+        if path:
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                est = data.get('estimator') or {}
+                if est.get('concrete_supply') in ('auto', 'ready_mix', 'bags'):
+                    supply = est['concrete_supply']
+                if est.get('truss_source') in ('bought', 'site_built'):
+                    source = est['truss_source']
+                if 'wind_speed_mph' in est:
+                    wind_mph, warn = parse_wind_speed(est.get('wind_speed_mph'))
+                    if warn:
+                        warnings.append(warn)
+                if 'wind_exposure' in est:
+                    expo, warn = parse_wind_exposure(est.get('wind_exposure'))
+                    if warn:
+                        warnings.append(warn)
+                if 'ground_snow_psf' in est:
+                    snow, warn = parse_ground_snow(est.get('ground_snow_psf'))
+                    if warn:
+                        warnings.append(warn)
+                if 'lumber_species' in est:
+                    species, warn = parse_lumber_species(est.get('lumber_species'))
+                    if warn:
+                        warnings.append(warn)
+                if 'pb_band_size' in est:
+                    band, warn = parse_pb_band_size(
+                        est.get('pb_band_size'),
+                        allowed=self._est_allowed_pb_band_sizes(),
+                    )
+                    if warn:
+                        warnings.append(warn)
+                if 'pb_hole_dia_in' in est:
+                    hole, warn = parse_pb_hole_dia(
+                        est.get('pb_hole_dia_in'),
+                        lo=self._est_pb_hole_dia.minimum(),
+                        hi=self._est_pb_hole_dia.maximum(),
+                    )
+                    if warn:
+                        warnings.append(warn)
+                if 'pb_bags_per_hole' in est:
+                    bags, warn = parse_pb_bags_per_hole(
+                        est.get('pb_bags_per_hole'),
+                        lo=self._est_pb_bags.minimum(),
+                        hi=self._est_pb_bags.maximum(),
+                    )
+                    if warn:
+                        warnings.append(warn)
+            except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+                pass
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            self._est_set_concrete_supply(supply)
+            self._est_set_truss_source(source)
+            self._est_set_wind_speed(wind_mph)
+            self._est_set_wind_exposure(expo)
+            self._est_set_ground_snow(snow)
+            self._est_set_lumber_species(species)
+            self._est_set_pb_band_size(band)
+            self._est_set_pb_hole_dia(hole)
+            self._est_set_pb_bags(bags)
+        finally:
+            self._est_loading = was
+        self._est_emit_load_warnings(warnings)
+
+    def _est_install_settings_io(self):
+        'Persist concrete, truss, and design-wind settings in the .acad file.'
+        canvas = self._canvas
+        if getattr(canvas, '_int4_est_io', False):
+            return
+        orig_save = canvas.save_project
+        orig_open = canvas.open_project
+        orig_new = canvas.new_project
+
+        def save_project(force_dialog=False):
+            ok = orig_save(force_dialog=force_dialog)
+            if ok:
+                self._est_write_settings_to_file(canvas.project_path)
+            return ok
+
+        def open_project(path=None):
+            ok = orig_open(path)
+            if ok:
+                self._est_read_settings_from_file(canvas.project_path)
+                self._est_refresh_preset_blurb()
+            return ok
+
+        def new_project(*args, **kwargs):
+            result = orig_new(*args, **kwargs)
+            self._est_reset_supply_defaults()
+            self._est_refresh_preset_blurb()
+            return result
+
+        canvas.save_project = save_project
+        canvas.open_project = open_project
+        canvas.new_project = new_project
+        canvas._int4_est_io = True
+
+    def _est_pick_data(self, combo, data):
+        idx = combo.findData(data)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _est_set_surface(self, kind):
+        if kind == 'plywood':
+            for label in ('Advantech 4×8 T&G', 'Plywood / OSB'):
+                if self._est_deck_type.findText(label) >= 0:
+                    self._est_deck_type.setCurrentText(label)
+                    return
+        else:
+            if self._est_deck_type.findText('Deck boards') >= 0:
+                self._est_deck_type.setCurrentText('Deck boards')
+
+    def _est_set_siding_family(self, fam):
+        fallback = {
+            'hardie': 'hardie_lap', 'wood': 'wood_lap', 'masonry': 'brick',
+            'brick': 'brick', 'stone': 'stone', 'stucco': 'stucco',
+        }.get(str(fam), 'vinyl_lap4')
+        self._est_pick_data(self._est_siding_type, fallback)
+
+    def _est_set_ceiling_r(self, r_value):
+        text = self._est_ceiling_insul.currentText().lower()
+        if 'cellulose' in text:
+            label = 'Blow-in cellulose (R-30)'
+        elif 'fiberglass' in text:
+            label = 'Blow-in fiberglass (R-30)'
+        else:
+            label = f'Batt R-{int(r_value)}'
+        if self._est_ceiling_insul.findText(label) < 0:
+            label = f'Batt R-{int(r_value)}'
+        if self._est_ceiling_insul.findText(label) >= 0:
+            self._est_ceiling_insul.setCurrentText(label)
+
+    def _est_set_attic(self, method):
+        method = str(method or 'batt')
+        if method in ('blow_cellulose', 'cellulose'):
+            label = 'Blow-in cellulose (R-30)'
+        elif method in ('blow_fiberglass', 'fiberglass'):
+            label = 'Blow-in fiberglass (R-30)'
+        else:
+            import re
+            match = re.search(r'R-(\d+)', self._est_ceiling_insul.currentText())
+            r_value = int(match.group(1)) if match else 38
+            label = f'Batt R-{r_value}'
+        if self._est_ceiling_insul.findText(label) >= 0:
+            self._est_ceiling_insul.setCurrentText(label)
+
+    def _est_floor_system_value(self) -> str:
+        key = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+        if key not in _ENCLOSED_KEYS:
+            return ''
+        return str(self._est_floor_system.currentData() or '')
+
+    def _est_decking_value(self) -> str:
+        data = self._est_deck_type.currentData()
+        if data in ('plywood', 'deck_board'):
+            return data
+        text = self._est_deck_type.currentText()
+        if 'Advantech' in text or 'Plywood' in text:
+            return 'plywood'
+        return 'deck_board'
+
+    def _est_siding_fields(self):
+        data = self._est_siding_type.currentData()
+        choice = SIDING_BY_ID.get(data) if data else None
+        if not choice:
+            return 'vinyl', ''
+        fam = choice['family']
+        if choice['id'] == 'stone':
+            fam = 'stone'
+        elif choice['id'] == 'stucco':
+            fam = 'stucco'
+        return fam, choice['id']
+
+    def _est_insul_fields(self):
+        import re
+        text = self._est_ceiling_insul.currentText()
+        match = re.search(r'R-(\d+)', text)
+        r_value = int(match.group(1)) if match else 38
+        low = text.lower()
+        if 'cellulose' in low:
+            method = 'blow_cellulose'
+        elif 'fiberglass' in low:
+            method = 'blow_fiberglass'
+        else:
+            method = 'batt'
+        wall = 'R-15' if '15' in self._est_wall_insul.currentText() else 'R-13'
+        return r_value, method, wall
+
+    def _est_viewer_siding(self) -> str:
+        data = self._est_siding_type.currentData()
+        choice = SIDING_BY_ID.get(data) if data else None
+        return choice['viewer'] if choice else 'lap4'
 
     def _build_est_settings(self) -> 'EstimatorSettings':
         """Build an EstimatorSettings from current dock values."""
@@ -2155,7 +6764,6 @@ class MainWindow(QMainWindow):
             '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
         }
         stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        ftg_dia_map = {'8"': 8, '10"': 10, '12"': 12, '16"': 16}
         pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
                        '6/12': 6, '8/12': 8, '12/12': 12}
         plates_map  = {'Single (1)': 1, 'Double (2)': 2}
@@ -2178,22 +6786,25 @@ class MainWindow(QMainWindow):
             'Full concrete floor': 'concrete', 'Gravel floor': 'gravel', 'None': 'none',
         }
         btype_raw = self._est_bldg_type.currentText()
-        btype_key = {'Building': 'building', 'Deck': 'deck',
-                     'Pole Barn': 'pole_barn'}.get(btype_raw, 'building')
+        btype_key = _PROJECT_TYPE_KEY.get(btype_raw, 'building')
+        num_stories = 2 if btype_raw in _TWO_STORY_LABELS else 1
         pb_truss_map = {'4 ft': 4.0, '8 ft': 8.0, '10 ft': 10.0, '12 ft': 12.0}
-        pb_girt_map  = {'24" o.c.': 24.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
+        pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
         pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
-        return EstimatorSettings(
+        d_specs, w_specs = self._est_get_openings()
+        settings = EstimatorSettings(
             post_spacing_x_ft  = self._est_post_sx.value(),
             post_spacing_y_ft  = self._est_post_sy.value(),
             post_height_ft     = self._est_post_ht.value(),
             joist_size         = self._est_joist_sz.currentText(),
-            decking_type       = ('plywood' if 'Plywood' in self._est_deck_type.currentText()
-                                  else 'deck_board'),
+            floor_system       = self._est_floor_system_value(),
+            decking_type       = self._est_decking_value(),
             deck_board_width   = self._est_brd_width.value(),
             waste_pct          = self._est_waste.value(),
-            surface_mode       = ('rails' if self._est_surface_mode.currentText() == 'Rails'
-                                  else 'walls'),
+            surface_mode       = _SURFACE_MODE_KEY.get(
+                self._est_surface_mode.currentText(), 'walls'),
+            rail_cap_size      = ('2x8' if '2x8' in self._est_rail_cap.currentText()
+                                  else '2x6'),
             stud_spacing       = stud_sp_map.get(self._est_stud_sp.currentText(), 16),
             stud_size          = self._est_stud_sz.currentText(),
             plate_count        = plates_map.get(self._est_plates.currentText(), 2),
@@ -2201,26 +6812,44 @@ class MainWindow(QMainWindow):
             roof_pitch         = pitch_map.get(self._est_pitch.currentText(), 4),
             rafter_spacing     = int(float(self._est_rafter_sp.currentText().split('"')[0])),
             rafter_overhang_ft = self._est_rafter_overhang.value() / 12.0,
-            footing_dia_in     = ftg_dia_map.get(self._est_ftg_dia.currentText(), 12),
+            roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
+            truss_type         = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
+            truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
+            footing_dia_in     = self._est_footing_dia_in(),
             footing_depth_in   = int(self._est_ftg_depth.value()),
+            concrete_supply    = self._est_concrete_supply_value(),
+            truss_source       = self._est_truss_source_value(),
             building_sections  = self._est_get_sections(),
-            door_count         = self._est_door_count.value(),
-            window_count       = self._est_win_count.value(),
+            door_specs         = d_specs,
+            window_specs       = w_specs,
+            door_count         = sum(s['qty'] for s in d_specs),
+            window_count       = sum(s['qty'] for s in w_specs),
             foundation_type    = fdn_map.get(self._est_foundation.currentText(), ('posts','4x4'))[0],
             post_size          = fdn_map.get(self._est_foundation.currentText(), ('posts','4x4'))[1],
             crawl_space_ht_in  = self._est_crawl_ht.value(),
             building_type      = btype_key,
+            num_stories        = num_stories,
+            include_fixtures   = self._est_chk_fixtures.isChecked(),
+            os_post_size       = self._est_os_post_size.currentText(),
+            os_post_height_ft  = self._est_os_post_ht.value(),
+            os_post_spacing_ft = self._est_os_post_sp.value(),
+            os_beam_size       = self._est_os_beam.currentText(),
+            os_rafter_size     = self._est_os_rafter.currentText(),
+            os_rafter_spacing_in = float(self._est_os_rafter_sp.currentText().split('"')[0]),
+            os_slat_spacing_in = self._est_os_slat_sp.value(),
+            os_roof_type       = _OS_ROOF_MAP.get(self._est_os_roof.currentText(), 'open'),
             pb_col_size        = self._est_pb_col_size.currentText(),
             pb_col_spacing_ft  = self._est_pb_col_sp.value(),
             pb_col_embed_ft    = self._est_pb_col_embed.value(),
             pb_col_height_ft   = self._est_pb_col_ht.value(),
-            pb_girt_spacing_in = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 48.0),
+            pb_girt_spacing_in = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
             pb_truss_spacing_ft= pb_truss_map.get(self._est_pb_truss_sp.currentText(), 4.0),
             pb_purlin_spacing_in=pb_purlin_map.get(self._est_pb_purlin_sp.currentText(), 24.0),
             pb_roof_cladding   = pb_cladding_map.get(self._est_pb_roof_type.currentText(), 'metal'),
             pb_wall_cladding   = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
             pb_skirt_type      = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
             pb_floor_type      = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
+            **self._est_optional_settings_kwargs(),
             include_substructure = self._est_chk_substructure.isChecked(),
             include_decking    = self._est_chk_decking.isChecked(),
             include_walls      = self._est_chk_walls.isChecked(),
@@ -2239,14 +6868,58 @@ class MainWindow(QMainWindow):
             include_plumbing   = self._est_chk_plumbing.isChecked(),
             include_hvac       = self._est_chk_hvac.isChecked(),
             flooring_type      = self._est_flooring_type.currentText().split()[0].lower(),
-            siding_type        = ('hardie' if 'Hardie' in self._est_siding_type.currentText()
-                                  else self._est_siding_type.currentText().lower()),
+            siding_type        = self._est_siding_fields()[0],
+            siding_profile     = self._est_siding_fields()[1],
             roofing_type       = self._est_roofing_type.currentText().lower(),
-            ceiling_insul_r    = int(self._est_ceiling_insul.currentText().replace('R-', '')),
+            ceiling_insul_r    = self._est_insul_fields()[0],
+            attic_insul        = self._est_insul_fields()[1],
+            wall_insul         = self._est_insul_fields()[2],
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
         )
+        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
+        return settings
 
     def _act_run_code_check(self):
+        self._run_code_check(show_summary=True)
+
+    def _fill_code_table(self, issues):
+        """Populate the Code Check Results table with wrap, size, and full-text tooltips."""
+        from PyQt6.QtGui import QColor
+        tbl = self._code_table
+        tbl.setRowCount(0)
+        sev_colors = {
+            'OK':    QColor('#1a3a1a'),
+            'WARN':  QColor('#3a3210'),
+            'ERROR': QColor('#3a1518'),
+        }
+
+        def _cell(text: str) -> QTableWidgetItem:
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            return item
+
+        for issue in issues:
+            row = tbl.rowCount()
+            tbl.insertRow(row)
+            tbl.setItem(row, 0, _cell(_plain_hyphens(
+                f'{issue.element} - {issue.location}')))
+            tbl.setItem(row, 1, _cell(issue.required))
+            tbl.setItem(row, 2, _cell(issue.provided))
+            status_item = _cell(issue.severity)
+            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
+            status_item.setBackground(bg)
+            tbl.setItem(row, 3, status_item)
+        tbl.resizeRowsToContents()
+        hdr = tbl.horizontalHeader()
+        for col in (1, 2):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            tbl.resizeColumnToContents(col)
+            # Stretch afterwards so a narrow dock still wraps instead of eliding.
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        tbl.resizeRowsToContents()
+
+    def _run_code_check(self, show_summary: bool = True):
+
         """Run CodeChecker on current scene and populate compliance table."""
         from PyQt6.QtGui import QColor
         item_dicts = self._collect_item_dicts()
@@ -2254,46 +6927,52 @@ class MainWindow(QMainWindow):
         ky         = self._build_ky_settings()
 
         report = CodeChecker().run(item_dicts, settings, ky)
+        from app_defaults import span_table_note
+        note = span_table_note(ky)
+        if note:
+            grade = lumber_species_grade(ky.get('lumber_species'))
+            report.add(
+                'Span tables', 'loads', note,
+                f'2021 IRC R802.4.1(1), 20 psf roof live load, {grade}',
+                (f"snow {ky.get('ground_snow_psf')} psf, "
+                 f"floor {ky.get('floor_live_psf')} psf, "
+                 f"deck {ky.get('deck_live_psf')} psf, "
+                 f"dead {ky.get('dead_load_psf')} psf"),
+                'WARN')
+        for warn in getattr(self, '_est_load_warnings', []) or []:
+            report.add(
+                'Project settings', 'loaded file', warn,
+                'A recognized design-wind or lumber-species value',
+                warn,
+                'WARN')
         self._code_report = report
 
-        tbl = self._code_table
-        tbl.setRowCount(0)
+        self._fill_code_table(report.issues)
 
-        sev_colors = {
-            'OK':    QColor('#1a3a1a'),
-            'WARN':  QColor('#3a3210'),
-            'ERROR': QColor('#3a1518'),
-        }
-
-        for issue in report.issues:
-            row = tbl.rowCount()
-            tbl.insertRow(row)
-            tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(f'{issue.element} — {issue.location}'))
-            tbl.setItem(row, 1, QTableWidgetItem(issue.required))
-            tbl.setItem(row, 2, QTableWidgetItem(issue.provided))
-            status_item = QTableWidgetItem(issue.severity)
-            bg = sev_colors.get(issue.severity, QColor('#1a1a1a'))
-            status_item.setBackground(bg)
-            tbl.setItem(row, 3, status_item)
-
-        errors   = len(report.errors())
-        warnings = len(report.warnings())
-        ok_count = len(report.ok_items())
-        QMessageBox.information(
-            self, 'Code Check Complete (KY / IRC 2021)',
-            f'{errors} ERROR(s)   {warnings} WARNING(s)   {ok_count} PASSING\n\n'
-            f'Results shown in the Code Compliance table below.\n'
-            f'Click "Auto-Draw Missing Elements" to fix auto-fixable issues.'
-        )
+        if show_summary:
+            errors   = len(report.errors())
+            warnings = len(report.warnings())
+            ok_count = len(report.ok_items())
+            from app_defaults import DISCLAIMER
+            QMessageBox.information(
+                self, 'Code Check Complete (KY / IRC 2021)',
+                f'{errors} ERROR(s)   {warnings} WARNING(s)   {ok_count} PASSING\n\n'
+                f'Results are on the Results page, under Code check.\n'
+                f'Auto-draw missing fixes the items that can be drawn.\n\n'
+                f'{DISCLAIMER}'
+            )
+        return report
 
     def _est_export_code_csv(self):
         """Export the last code compliance report to a CSV file."""
+        if not self._store_ok():
+            return
         if not self._code_report:
             QMessageBox.information(self, 'Code Check', 'Run Code Check first.')
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export Code Report', '', 'CSV Files (*.csv);;All Files (*)')
+        path = choose_file_path(
+            self, 'Export Code Report', 'CSV Files (*.csv);;All Files (*)',
+            save=True)
         if not path:
             return
         if not path.lower().endswith('.csv'):
@@ -2303,30 +6982,33 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, 'Code Check', f'Saved: {path}')
 
     def _act_auto_draw_missing(self):
-        """Auto-draw all auto_fixable issues from the last code report."""
+        """Run a code check if needed, then auto-draw any fixable elements."""
         if not self._code_report:
-            QMessageBox.information(self, 'Auto-Draw', 'Run Code Check first.')
+            self._run_code_check(show_summary=False)
+        if not self._code_report:
             return
 
         fixable = [i for i in self._code_report.issues if i.auto_fixable]
         if not fixable:
-            QMessageBox.information(self, 'Auto-Draw',
-                                    'No auto-fixable issues found.\n'
-                                    'All items either pass or require manual upgrade.')
+            QMessageBox.information(
+                self, 'Auto-Draw Missing Elements',
+                'Nothing to auto-draw right now.\n\n'
+                'This tool adds missing deck/floor BLOCKING and BEAMS that the '
+                'KY / IRC code check flags. It needs Joist-Fill areas on the '
+                'drawing (use the Joist tool), and only fills in blocking and '
+                'beams - other items (headers, footings, joist sizes) are '
+                'upgraded manually.')
             return
 
         from auto_draw import AutoDrawEngine
-        item_dicts = self._collect_item_dicts()
-        settings   = self._build_est_settings()
-        drawn      = AutoDrawEngine().run(self._canvas, self._code_report, settings)
+        settings = self._build_est_settings()
+        drawn    = AutoDrawEngine().run(self._canvas, self._code_report, settings)
 
         QMessageBox.information(
             self, 'Auto-Draw Complete',
             f'{drawn} element(s) added to the drawing.\n'
-            f'Use Ctrl+Z to undo all auto-drawn items at once.'
-        )
-        # Re-run code check to refresh compliance table
-        self._act_run_code_check()
+            f'Use Ctrl+Z to undo all auto-drawn items at once.')
+        self._run_code_check(show_summary=False)   # refresh table, no extra dialog
 
     def _refresh_layers_ui(self):
         if not hasattr(self, '_layer_tbl'):
@@ -2430,7 +7112,11 @@ class MainWindow(QMainWindow):
     # ── Properties dock ──────────────────────────────────────────────────────────
 
     def _on_selection_changed(self, items: list):
-        from items import RoomItem, ShapeItem, TextItem
+        from items import (RoomItem, RoofItem, ShapeItem, TextItem, DoorItem as _DoorItem,
+                           CasedOpeningItem as _CasedItem,
+                           WindowItem as _WinItem, WallItem as _WallItem,
+                           PostItem as _PostItem, JoistFillItem as _JoistItem,
+                           DimensionItem as _DimItem)
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
@@ -2438,8 +7124,12 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('No selection')
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
+                self._prop_pitch_frame.setVisible(False)
+                self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
                 self._prop_line_frame.setVisible(False)
+                self._prop_bearing_frame.setVisible(False)
                 self._prop_rotation_frame.setVisible(False)
                 self._btn_lock.setText('\U0001f513  Lock')
                 self._btn_lock.setEnabled(False)
@@ -2458,11 +7148,27 @@ class MainWindow(QMainWindow):
                 self._prop_pos_frame.setVisible(True)
 
                 # Size
+                self._prop_pitch_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
                 if isinstance(item, RoomItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
                     self._prop_h.setValue(r.height())
                     self._prop_size_frame.setVisible(True)
+                    rp = getattr(item, 'roof_pitch', None)
+                    label = f'{int(round(float(rp)))}/12' if rp else 'Same as building'
+                    idx = self._prop_pitch.findText(label)
+                    self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
+                    self._prop_pitch_frame.setVisible(True)
+                elif isinstance(item, RoofItem):
+                    r = item.rect()
+                    self._prop_w.setValue(r.width())
+                    self._prop_h.setValue(r.height())
+                    self._prop_size_frame.setVisible(True)
+                    label = f'{int(round(float(item.pitch)))}/12'
+                    idx = self._prop_pitch.findText(label)
+                    self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 1)
+                    self._prop_pitch_frame.setVisible(True)
                 elif isinstance(item, ShapeItem):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
@@ -2471,13 +7177,43 @@ class MainWindow(QMainWindow):
                     self._prop_w.setValue(item._w)
                     self._prop_h.setValue(item._h)
                     self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _DoorItem):
+                    self._prop_w.setValue(item.door_width)
+                    self._prop_h.setValue(item.door_height)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _WinItem):
+                    import math as _mwin
+                    self._prop_w.setValue(round(_mwin.hypot(item.dx, item.dy), 2))
+                    self._prop_h.setValue(item.win_height)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _PostItem):
+                    self._prop_w.setValue(item.post_size)
+                    self._prop_h.setValue(item.post_size)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _JoistItem):
+                    self._prop_w.setValue(item.w)
+                    self._prop_h.setValue(item.h)
+                    self._prop_size_frame.setVisible(True)
+                elif isinstance(item, _CasedItem):
+                    self._prop_w.setValue(item.width_in)
+                    self._prop_h.setValue(item.wall_thickness_in)
+                    self._prop_size_frame.setVisible(True)
+                    self._prop_show_header.blockSignals(True)
+                    self._prop_show_header.setChecked(bool(item.show_header))
+                    self._prop_show_header.blockSignals(False)
+                    self._prop_cased_thick.setText(
+                        f'Wall thickness {item.wall_thickness_in:g}" '
+                        '(from the host wall)')
+                    self._prop_cased_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
 
+                self._fill_prop_elev(item)
+
                 # Rotation
                 import math as _math
-                from items import DoorItem as _DoorItem, WindowItem as _WinItem
-                if isinstance(item, (_DoorItem, _FixItem)):
+                from items import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
+                if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
                     self._prop_rotation.setValue(item.rotation())
                     self._prop_rotation_frame.setVisible(True)
                 elif isinstance(item, _WinItem):
@@ -2487,17 +7223,34 @@ class MainWindow(QMainWindow):
                 else:
                     self._prop_rotation_frame.setVisible(False)
 
-                # Line length
+                # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
-                if isinstance(item, _LineItem):
+                import math as _mlen
+                if isinstance(item, (_LineItem, _WallItem)):
                     ln = item.line()
                     p  = item.pos()
                     L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                                 p.x() + ln.x2(), p.y() + ln.y2()).length()
                     self._prop_line_length.setText(_ft_fn(L / 12))
                     self._prop_line_frame.setVisible(True)
+                elif isinstance(item, _DimItem):
+                    L = _mlen.hypot(item.dx, item.dy)
+                    self._prop_line_length.setText(_ft_fn(L / 12))
+                    self._prop_line_frame.setVisible(True)
                 else:
                     self._prop_line_frame.setVisible(False)
+
+                if isinstance(item, _WallItem):
+                    flag = getattr(item, 'bearing', None)
+                    if flag is True:
+                        self._prop_bearing.setCheckState(Qt.CheckState.Checked)
+                    elif flag is False:
+                        self._prop_bearing.setCheckState(Qt.CheckState.Unchecked)
+                    else:
+                        self._prop_bearing.setCheckState(Qt.CheckState.PartiallyChecked)
+                    self._prop_bearing_frame.setVisible(True)
+                else:
+                    self._prop_bearing_frame.setVisible(False)
 
                 # Text
                 if isinstance(item, TextItem):
@@ -2522,8 +7275,12 @@ class MainWindow(QMainWindow):
                 self._prop_info.setText('\n'.join(lines))
                 self._prop_pos_frame.setVisible(False)
                 self._prop_size_frame.setVisible(False)
+                self._prop_cased_frame.setVisible(False)
+                self._prop_pitch_frame.setVisible(False)
+                self._prop_elev_frame.setVisible(False)
                 self._prop_text_frame.setVisible(False)
                 self._prop_line_frame.setVisible(False)
+                self._prop_bearing_frame.setVisible(False)
                 self._prop_rotation_frame.setVisible(False)
 
                 # Lock button
@@ -2532,6 +7289,8 @@ class MainWindow(QMainWindow):
                 self._btn_lock.setEnabled(True)
         finally:
             self._props_updating = False
+            if hasattr(self, '_est_mark_selected_rooms'):
+                self._est_mark_selected_rooms(items)
 
     def _prop_commit_xy(self):
         if self._props_updating:
@@ -2545,17 +7304,321 @@ class MainWindow(QMainWindow):
         if old != new:
             self._canvas._undo_stack.push(_MoveCmd([(item, old, new)]))
 
+    def _prop_commit_pitch(self, *_):
+        if self._props_updating:
+            return
+        from items import RoomItem, RoofItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], (RoomItem, RoofItem)):
+            return
+        item = items[0]
+        is_roof = isinstance(item, RoofItem)
+        text = self._prop_pitch.currentText()
+        new = None
+        if text and text != 'Same as building':
+            try:
+                new = int(text.split('/')[0])
+            except (TypeError, ValueError):
+                new = None
+        elif is_roof:
+            try:
+                new = int(self._canvas._est_roof_pitch)
+            except (TypeError, ValueError):
+                new = 4
+        old = item.pitch if is_roof else getattr(item, 'roof_pitch', None)
+        if old == new or (old is not None and new is not None and int(old) == int(new)):
+            return
+
+        def _write(it, v, roof=is_roof):
+            if roof:
+                it.pitch = int(v) if v else 4
+            else:
+                it.roof_pitch = v
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) != 1 or sel[0] is not it:
+                return
+            if roof:
+                label = f'{int(it.pitch)}/12'
+            else:
+                label = f'{int(v)}/12' if v else 'Same as building'
+            idx = self._prop_pitch.findText(label)
+            self._props_updating = True
+            try:
+                self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
+            finally:
+                self._props_updating = False
+
+        def _a(it=item, v=new):
+            _write(it, v)
+
+        def _r(it=item, v=old):
+            _write(it, v)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+        self._sync_open_3d(reset=False)
+
+    def _fill_prop_elev(self, item):
+        from items import RoomItem, RoofItem, WallItem
+        if not isinstance(item, (RoomItem, WallItem, RoofItem)):
+            self._prop_elev_frame.setVisible(False)
+            return
+        from items import parse_story, story_to_index
+        story = parse_story(getattr(item, 'story', 1), 1)
+        self._prop_story.setCurrentIndex(story_to_index(story))
+        if isinstance(item, RoomItem):
+            self._prop_elev_lbl.setText('Floor:')
+            self._prop_elev.setValue(float(item.elev_in or 0))
+            self._prop_h_row.setVisible(False)
+            self._prop_ridge_row.setVisible(False)
+            self._fill_prop_deck_height(item)
+        elif isinstance(item, WallItem):
+            self._prop_elev_lbl.setText('Base:')
+            self._prop_elev.setValue(float(item.elev_in or 0))
+            self._prop_elev_h_lbl.setText('Height:')
+            self._prop_elev_h.setValue(float(item.height_in or 0))
+            self._prop_h_row.setVisible(True)
+            self._prop_ridge_row.setVisible(False)
+            self._fill_prop_deck_height(None)
+        else:
+            self._prop_elev_lbl.setText('Plate:')
+            self._prop_elev.setValue(float(item.plate_in or 0))
+            self._prop_elev_h_lbl.setText('Peak:')
+            self._prop_elev_h.setValue(float(item.peak_in or 0))
+            self._prop_ridge.setCurrentIndex(1 if item.ridge == 'x' else 0)
+            span = item.rect().height() if item.ridge == 'x' else item.rect().width()
+            at = 0.0 if item.ridge_at is None else float(item.ridge_at) * span
+            self._prop_ridge_at.setValue(at)
+            self._prop_overhang.setValue(float(item.overhang_in or 0))
+            self._prop_h_row.setVisible(True)
+            self._prop_ridge_row.setVisible(True)
+            self._fill_prop_deck_height(None)
+        self._prop_elev_frame.setVisible(True)
+
+    def _set_deck_height_field_error(self, msg: str | None):
+        box = getattr(self, '_prop_deck_height', None)
+        if box is None:
+            return
+        if msg:
+            box.setStyleSheet('QLineEdit { border: 2px solid #c04040; }')
+            status = getattr(self, '_status', None)
+            if status is not None:
+                status.showMessage(msg)
+            return
+        box.setStyleSheet('')
+        status = getattr(self, '_status', None)
+        if status is not None:
+            cur = status.currentMessage() or ''
+            if (cur.startswith('Cannot read deck height')
+                    or cur.startswith('over 20 ft')
+                    or cur.startswith('Porch height "')):
+                status.clearMessage()
+
+    def _fill_prop_deck_height(self, item):
+        from items import RoomItem, is_deck_or_porch_label, _ft
+        show = isinstance(item, RoomItem) and (
+            is_deck_or_porch_label(getattr(item, 'label', ''))
+            or getattr(item, 'deck_height_in', None) is not None
+        )
+        self._prop_deck_height_lbl.setVisible(show)
+        self._prop_deck_height.setVisible(show)
+        if not show:
+            self._set_deck_height_field_error(None)
+            return
+        self._set_deck_height_field_error(None)
+        inches = getattr(item, 'deck_height_in', None)
+        self._prop_deck_height.blockSignals(True)
+        if inches is None:
+            self._prop_deck_height.clear()
+        else:
+            self._prop_deck_height.setText(_ft(float(inches) / 12.0))
+        self._prop_deck_height.blockSignals(False)
+
+    def _prop_deck_height_value(self):
+        inches, _err = parse_deck_height_in(self._prop_deck_height.text())
+        return inches
+
+    def _prop_commit_deck_height(self):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import RoomItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], RoomItem):
+            return
+        item = items[0]
+        new, err = parse_deck_height_in(self._prop_deck_height.text())
+        self._set_deck_height_field_error(err)
+        if err:
+            # Leave the stored value alone. Keep the typed text and the
+            # red border so the operator can fix it; do not push undo.
+            return
+        old = getattr(item, 'deck_height_in', None)
+        if old == new or (old is None and new is None):
+            if not err:
+                self._props_updating = True
+                try:
+                    self._fill_prop_deck_height(item)
+                finally:
+                    self._props_updating = False
+            return
+        if old is not None and new is not None and abs(float(old) - float(new)) < 0.01:
+            self._props_updating = True
+            try:
+                self._fill_prop_deck_height(item)
+            finally:
+                self._props_updating = False
+            return
+
+        def _a(it=item, v=new):
+            it.deck_height_in = v
+            it.update()
+
+        def _r(it=item, v=old):
+            it.deck_height_in = v
+            it.update()
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Deck height', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
+        self._props_updating = True
+        try:
+            self._fill_prop_deck_height(item)
+        finally:
+            self._props_updating = False
+
+    def _refresh_properties_after_edit(self, *_):
+        """Refresh the Properties panel after an undoable edit (handle drag)."""
+        if self._props_updating:
+            return
+        if not hasattr(self, '_canvas'):
+            return
+        items = self._canvas.scene().selectedItems()
+        if items:
+            self._on_selection_changed(items)
+
+    def _prop_commit_elev(self, *_):
+        # WallItem is a line, not a rect. Calling item.rect() here raised
+        # AttributeError inside the combo's currentIndexChanged slot;
+        # Python 3.14 + PyQt6 then abort in Qt6Core (0xc0000409).
+        if self._props_updating:
+            return
+        try:
+            self._queue_prop_commit_elev()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def _queue_prop_commit_elev(self):
+        from items import RoomItem, RoofItem, WallItem, parse_story, index_to_story
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], (RoomItem, WallItem, RoofItem)):
+            return
+        item = items[0]
+        old = (
+            parse_story(getattr(item, 'story', 1), 1),
+            getattr(item, 'elev_in', None),
+            getattr(item, 'height_in', None),
+            getattr(item, 'plate_in', None),
+            getattr(item, 'peak_in', None),
+            getattr(item, 'ridge', 'y'),
+            getattr(item, 'ridge_at', None),
+            getattr(item, 'overhang_in', None),
+        )
+        story = index_to_story(self._prop_story.currentIndex())
+        elev = self._prop_elev.value()
+        height = self._prop_elev_h.value()
+        if isinstance(item, RoofItem):
+            ridge = 'x' if self._prop_ridge.currentIndex() == 1 else 'y'
+            span = item.rect().height() if ridge == 'x' else item.rect().width()
+            at_in = self._prop_ridge_at.value()
+            ridge_at = None if at_in < 1.0 or span < 1.0 else at_in / span
+            if ridge_at is not None and 0.0 <= ridge_at <= 1.0:
+                ridge_at = min(0.92, max(0.08, ridge_at))
+            overhang = self._prop_overhang.value()
+            new = (
+                story, None, None,
+                elev if elev > 1.0 else None,
+                height if height > 1.0 else None,
+                ridge,
+                ridge_at,
+                overhang if overhang > 0.5 else None,
+            )
+        elif isinstance(item, WallItem):
+            new = (
+                story,
+                elev if elev > 0.5 or story != 1 else None,
+                height if height > 1.0 else None,
+                None, None, 'y', None, None,
+            )
+        else:
+            new = (
+                story,
+                elev if elev > 0.5 or story != 1 else None,
+                None, None, None, 'y', None, None,
+            )
+        if new == old:
+            return
+
+        def _write(it, state):
+            (st, ev, ht, plate, peak, rd, at, oh) = state
+            it.story = st
+            if hasattr(it, 'elev_in'):
+                it.elev_in = ev
+            if hasattr(it, 'height_in'):
+                it.height_in = ht
+            if hasattr(it, 'plate_in'):
+                it.plate_in = plate
+            if hasattr(it, 'peak_in'):
+                it.peak_in = peak
+            if hasattr(it, 'ridge'):
+                it.ridge = rd or 'y'
+            if hasattr(it, 'ridge_at'):
+                it.ridge_at = at
+            if hasattr(it, 'overhang_in'):
+                it.overhang_in = oh
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) == 1 and sel[0] is it:
+                self._props_updating = True
+                try:
+                    self._prop_info.setText(it.info_str())
+                finally:
+                    self._props_updating = False
+
+        def _a(it=item, state=new):
+            _write(it, state)
+
+        def _r(it=item, state=old):
+            _write(it, state)
+
+        def _apply():
+            try:
+                if item.scene() is None:
+                    return
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Elevation', _a, _r))
+                self._sync_open_3d(reset=False)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+        # Leave the combo's currentIndexChanged stack before mutating
+        # the item or rebuilding 3D (cq-r3 A).
+        QTimer.singleShot(0, _apply)
+
     def _prop_commit_wh(self):
         if self._props_updating:
             return
-        from items    import RoomItem, ShapeItem
+        from items    import RoomItem, RoofItem, ShapeItem, DoorItem as _DoorItem, CasedOpeningItem as _CasedItem, WindowItem as _WinItem, PostItem as _PostItem, JoistFillItem as _JoistItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
             return
         item = items[0]
         nw, nh = self._prop_w.value(), self._prop_h.value()
-        if isinstance(item, RoomItem):
+        if isinstance(item, (RoomItem, RoofItem)):
             r = item.rect()
             ow, oh = r.width(), r.height()
             if ow != nw or oh != nh:
@@ -2585,6 +7648,75 @@ class MainWindow(QMainWindow):
                     item.update()
                 _a()  # apply immediately
                 self._canvas._undo_stack.push(_PropCmd('Resize', _a, _r))
+        elif isinstance(item, _DoorItem):
+            ow, oh = item.door_width, item.door_height
+            if ow != nw or oh != nh:
+                def _a(it=item, nw=nw, nh=nh):
+                    it.prepareGeometryChange(); it.door_width = nw; it.door_height = nh; it.update()
+                def _r(it=item, ow=ow, oh=oh):
+                    it.prepareGeometryChange(); it.door_width = ow; it.door_height = oh; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize door', _a, _r))
+        elif isinstance(item, _CasedItem):
+            from items import clamp_cased_width
+            nw = clamp_cased_width(nw)
+            ow = item.width_in
+            if ow != nw:
+                def _a(it=item, nw=nw):
+                    it.prepareGeometryChange(); it.width_in = nw; it._refresh_host_walls(); it.update()
+                def _r(it=item, ow=ow):
+                    it.prepareGeometryChange(); it.width_in = ow; it._refresh_host_walls(); it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize cased opening', _a, _r))
+                self._prop_w.blockSignals(True)
+                self._prop_w.setValue(nw)
+                self._prop_w.blockSignals(False)
+        elif isinstance(item, _WinItem):
+            import math as _mw
+            old_len = _mw.hypot(item.dx, item.dy)
+            oh = item.win_height
+            if abs(old_len - nw) > 1e-6 or oh != nh:
+                if old_len < 0.1:
+                    ndx, ndy = nw, 0.0
+                else:
+                    ndx, ndy = item.dx / old_len * nw, item.dy / old_len * nw
+                odx, ody = item.dx, item.dy
+                def _a(it=item, dx=ndx, dy=ndy, h=nh):
+                    it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
+                def _r(it=item, dx=odx, dy=ody, h=oh):
+                    it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.win_height = h; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize window', _a, _r))
+        elif isinstance(item, _PostItem):
+            old = float(item.post_size)
+            if abs(nw - old) > 1e-6:
+                new = max(1.5, float(nw))
+            elif abs(nh - old) > 1e-6:
+                new = max(1.5, float(nh))
+            else:
+                new = old
+            if abs(new - old) > 1e-6:
+                def _a(it=item, sz=new):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                def _r(it=item, sz=old):
+                    it.prepareGeometryChange(); it.post_size = sz; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize post', _a, _r))
+                self._props_updating = True
+                self._prop_w.setValue(new)
+                self._prop_h.setValue(new)
+                self._props_updating = False
+        elif isinstance(item, _JoistItem):
+            ow, oh = float(item.w), float(item.h)
+            if ow != nw or oh != nh:
+                def _a(it=item, nw=nw, nh=nh):
+                    it.prepareGeometryChange(); it.w = max(1.5, float(nw)); it.h = max(1.5, float(nh)); it.update()
+                def _r(it=item, ow=ow, oh=oh):
+                    it.prepareGeometryChange(); it.w = ow; it.h = oh; it.update()
+                _a()
+                self._canvas._undo_stack.push(_PropCmd('Resize joist fill', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
 
     def _prop_commit_text(self):
         if self._props_updating:
@@ -2624,14 +7756,14 @@ class MainWindow(QMainWindow):
         if self._props_updating:
             return
         import math as _math
-        from items    import DoorItem as _DoorItem, WindowItem as _WinItem
+        from items    import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
         from fixtures import FixtureItem as _FixItem
         items = self._canvas.scene().selectedItems()
         if len(items) != 1:
             return
         item  = items[0]
         angle = self._prop_rotation.value()
-        if isinstance(item, (_DoorItem, _FixItem)):
+        if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
             if old != angle:
                 def _a(it=item, a=angle): it.setRotation(a)
@@ -2655,33 +7787,42 @@ class MainWindow(QMainWindow):
 
     def _prop_commit_lock(self):
         """Toggle lock/unlock on all selected items (undoable)."""
+        items    = self._canvas.scene().selectedItems()
+        lockable = [i for i in items if hasattr(i, 'set_locked')]
+        if not lockable:
+            return
+        any_unlocked = any(not getattr(i, '_locked', False) for i in lockable)
+        self._set_selected_locked(any_unlocked)
+
+    def _set_selected_locked(self, locked: bool):
+        """Lock or unlock all selected lockable items in place (undoable)."""
+        items   = self._canvas.scene().selectedItems()
+        targets = [(i, getattr(i, '_locked', False)) for i in items
+                   if hasattr(i, 'set_locked') and getattr(i, '_locked', False) != locked]
+        if not targets:
+            return
+
+        def _apply(state=locked):
+            for it, _ in targets:
+                it.set_locked(state)
+            self._refresh_lock_button()
+
+        def _revert():
+            for it, old in targets:
+                it.set_locked(old)
+            self._refresh_lock_button()
+
+        _apply()   # apply immediately
+        self._canvas._undo_stack.push(
+            _PropCmd('Lock' if locked else 'Unlock', _apply, _revert))
+
+    def _refresh_lock_button(self):
+        """Sync the Properties-dock lock button label to the selection."""
         items = self._canvas.scene().selectedItems()
         if not items:
             return
-        # Determine target state: if any are unlocked, lock all; else unlock all
-        any_unlocked = any(not getattr(i, '_locked', False) for i in items)
-        new_locked   = any_unlocked
-        locked_items = [(i, getattr(i, '_locked', False)) for i in items
-                        if hasattr(i, 'set_locked')]
-        if not locked_items:
-            return
-
-        def _apply(state=new_locked):
-            for item, _ in locked_items:
-                item.set_locked(state)
-            lbl = '\U0001f512  Unlock' if state else '\U0001f513  Lock'
-            self._btn_lock.setText(lbl)
-
-        def _revert():
-            for item, old in locked_items:
-                item.set_locked(old)
-            any_locked = any(old for _, old in locked_items)
-            lbl = '\U0001f512  Unlock' if any_locked else '\U0001f513  Lock'
-            self._btn_lock.setText(lbl)
-
-        verb = 'Lock' if new_locked else 'Unlock'
-        _apply()                                                   # apply immediately
-        self._canvas._undo_stack.push(_PropCmd(verb, _apply, _revert))
+        any_locked = any(getattr(i, '_locked', False) for i in items)
+        self._btn_lock.setText('\U0001f512  Unlock' if any_locked else '\U0001f513  Lock')
 
     @staticmethod
     def _parse_length_to_inches(s: str):
@@ -2723,33 +7864,54 @@ class MainWindow(QMainWindow):
     def _prop_commit_line_length(self):
         if self._props_updating:
             return
-        from items import LineItem as _LineItem, _LineResizeCmd
+        from items import (LineItem as _LineItem, WallItem as _WallItem,
+                           DimensionItem as _DimItem, _LineResizeCmd,
+                           _GeomResizeCmd, _ft as _ft_fn)
+        import math
         items = self._canvas.scene().selectedItems()
-        if len(items) != 1 or not isinstance(items[0], _LineItem):
+        if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem, _DimItem)):
             return
         item  = items[0]
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
         if new_inches is None or new_inches <= 0:
-            # restore display to current value
-            from items import _ft as _ft_fn
-            ln = item.line()
-            p  = item.pos()
-            L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
-                        p.x() + ln.x2(), p.y() + ln.y2()).length()
+            if isinstance(item, _DimItem):
+                L = math.hypot(item.dx, item.dy)
+            else:
+                ln = item.line()
+                p  = item.pos()
+                L  = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
+                            p.x() + ln.x2(), p.y() + ln.y2()).length()
             self._prop_line_length.setText(_ft_fn(L / 12))
+            return
+        if isinstance(item, _DimItem):
+            old_L = math.hypot(item.dx, item.dy)
+            if old_L < 0.1:
+                return
+            if abs(old_L - new_inches) > 0.01:
+                scale = new_inches / old_L
+                old = item._geom_state()
+                new = dict(old)
+                new['dx'] = item.dx * scale
+                new['dy'] = item.dy * scale
+                item._apply_geom(new)
+                self._canvas._undo_stack.push(
+                    _GeomResizeCmd(item, old, new, 'Resize dimension'))
+                self._props_updating = True
+                self._prop_line_length.setText(_ft_fn(new_inches / 12))
+                self._props_updating = False
+                if hasattr(item, 'info_str'):
+                    self._prop_info.setText(item.info_str())
             return
         old_ln = QLineF(item.line())
         # Direction: keep p1 fixed, move p2
         angle  = old_ln.angle()            # degrees from +x axis
-        import math
         rad    = math.radians(angle)
         dx     = math.cos(rad) * new_inches
         dy     = -math.sin(rad) * new_inches   # Qt y-axis is flipped
         new_ln = QLineF(old_ln.p1(), old_ln.p1() + QPointF(dx, dy))
         if abs(new_ln.length() - old_ln.length()) > 0.01:
             self._canvas._undo_stack.push(_LineResizeCmd(item, old_ln, new_ln))
-            from items import _ft as _ft_fn
             self._props_updating = True
             self._prop_line_length.setText(_ft_fn(new_inches / 12))
             self._props_updating = False
@@ -2843,21 +8005,270 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        self._coord_lbl = QLabel("X:  0'-00\"    Y:  0'-00\"")
+        self._coord_lbl.setStyleSheet(
+            'color:#c8c8c8;font-size:8pt;margin-right:12px;background:transparent;')
         self._scale_lbl = QLabel("Scale: 1/4\" = 1'")
         self._scale_lbl.setStyleSheet('color:#888;font-size:8pt;margin-right:10px;background:transparent;')
+        self._status.addPermanentWidget(self._coord_lbl)
         self._status.addPermanentWidget(self._scale_lbl)
         self._status.showMessage(_HINT)
+
+    def _on_canvas_status(self, msg: str):
+        """Coordinates stay on the right. The tool sentence stays on the left."""
+        if msg.startswith('X:'):
+            self._coord_lbl.setText(msg.split('  [')[0].strip())
+            return
+        self._status.showMessage(msg)
 
     # ── Tool switching ────────────────────────────────────────────────────────
 
     def _set_tool(self, tool: str):
         self._canvas.set_tool(tool)
+        if tool not in (TOOL_SELECT, TOOL_PAN):
+            self._last_draw_tool = tool          # for "Repeat Last Tool"
         btn = self._tool_btns.get(tool)
         if btn:
             btn.setChecked(True)
+        # Keep the presets-dock Select/Pan buttons in sync with any tool change
+        if hasattr(self, '_preset_btn_sel'):
+            self._preset_btn_sel.setChecked(tool == TOOL_SELECT)
+        if hasattr(self, '_preset_btn_pan'):
+            self._preset_btn_pan.setChecked(tool == TOOL_PAN)
         # Deselect fixture tiles when switching to any non-fixture tool
         if tool != TOOL_FIXTURE and hasattr(self, '_fixture_panel'):
             self._fixture_panel.deselect_all()
+        if hasattr(self, '_grp_wall'):
+            self._apply_tool_chrome()
+
+    def _apply_tool_chrome(self):
+        """Status sentence and size controls follow the active tool."""
+        tool = self._canvas._tool
+        if hasattr(self, '_status'):
+            self._status.showMessage(_TOOL_HINTS.get(tool, _HINT))
+        groups = {
+            TOOL_WALL: ('_grp_wall', '_grp_elev'),
+            TOOL_ROOM: ('_grp_elev',),
+            TOOL_DOOR: ('_grp_door',),
+            TOOL_WINDOW: ('_grp_window',),
+            TOOL_JOIST: ('_grp_joist', '_grp_joist_dir'),
+            TOOL_POST: ('_grp_post',),
+            TOOL_SHAPE: ('_grp_shape',),
+            TOOL_LINE: ('_grp_line',),
+            TOOL_TEXT: ('_grp_text',),
+            TOOL_ROOF: ('_grp_roof', '_grp_elev'),
+        }
+        shown = set(groups.get(tool, ()))
+        for name in (
+            '_grp_wall', '_grp_door', '_grp_window', '_grp_joist',
+            '_grp_joist_dir', '_grp_post', '_grp_shape', '_grp_line', '_grp_text',
+            '_grp_roof', '_grp_elev',
+        ):
+            grp = getattr(self, name, None)
+            if grp is not None:
+                grp.setVisible(name in shown)
+        self._sync_elements_size()
+
+    def _sync_elements_size(self):
+        """Elements size list mirrors the Design combo for this tool."""
+        host = getattr(self, '_el_size_host', None)
+        if host is None:
+            return
+        tool = self._canvas._tool
+        source = {
+            TOOL_WALL: (self._cmb_wall, 'Wall type'),
+            TOOL_DOOR: (self._cmb_door, 'Door width'),
+            TOOL_WINDOW: (self._cmb_window, 'Window width'),
+            TOOL_JOIST: (self._cmb_joist_sp, 'Joist spacing'),
+            TOOL_POST: (self._cmb_post, 'Post size'),
+            TOOL_SHAPE: (self._cmb_shape_type, 'Shape'),
+            TOOL_LINE: (self._cmb_line_style, 'Line style'),
+            TOOL_TEXT: (self._cmb_text_size, 'Text size'),
+            TOOL_ROOF: (self._cmb_roof_pitch, 'Roof pitch'),
+        }.get(tool)
+        if source is None:
+            self._el_size_source = None
+            host.setVisible(False)
+            return
+        combo, label = source
+        self._el_size_source = combo
+        self._el_size_lbl.setText(label)
+        self._el_size_combo.blockSignals(True)
+        self._el_size_combo.clear()
+        for i in range(combo.count()):
+            self._el_size_combo.addItem(combo.itemText(i))
+        self._el_size_combo.setCurrentIndex(combo.currentIndex())
+        self._el_size_combo.blockSignals(False)
+        host.setVisible(True)
+
+    def _on_design_size_changed(self, _idx=None):
+        if getattr(self, '_syncing_size', False):
+            return
+        self._sync_elements_size()
+
+    def _on_elements_size(self, idx: int):
+        """Elements size writes the same Design combo the canvas already reads."""
+        combo = getattr(self, '_el_size_source', None)
+        if combo is None or not (0 <= idx < combo.count()):
+            return
+        if combo.currentIndex() == idx:
+            return
+        self._syncing_size = True
+        try:
+            combo.setCurrentIndex(idx)
+        finally:
+            self._syncing_size = False
+
+    def _on_window_width_changed(self, idx: int):
+        self._canvas._window_width = _WIN_W_IN[idx] if idx < len(_WIN_W_IN) else 36
+
+    def _on_roof_pitch_changed(self, idx: int):
+        n = _ROOF_PITCHES[idx] if 0 <= idx < len(_ROOF_PITCHES) else 4
+        self._canvas._roof_pitch = n
+        prev = getattr(self._canvas, '_preview', None)
+        from items import RoofItem
+        if isinstance(prev, RoofItem):
+            prev.pitch = n
+            prev.update()
+
+    def _on_plan_floor_changed(self, *_):
+        want = self._cmb_plan_floor.currentData()
+        if want is None or want == '':
+            want = None
+        else:
+            want = int(want)
+        self._canvas.set_plan_floor(want)
+
+    def _on_elev_story_changed(self, idx: int):
+        if idx == 1 and self._elev_floor.value() < 1.0:
+            ceil = 9.0
+            if hasattr(self, '_est_ceil_ht'):
+                ceil = float(self._est_ceil_ht.value()) or 9.0
+            self._elev_floor.setValue(ceil * 12.0)
+        self._on_elev_changed()
+
+    def _on_elev_changed(self, *_):
+        c = self._canvas
+        from items import index_to_story as _idx_story
+        c._elev_story = _idx_story(self._cmb_elev_story.currentIndex())
+        c._elev_floor_in = self._elev_floor.value()
+        c._elev_wall_in = self._elev_wall.value()
+        c._elev_plate_in = self._elev_plate.value()
+        c._elev_peak_in = self._elev_peak.value()
+        c._roof_ridge = 'x' if self._cmb_ridge.currentIndex() == 1 else 'y'
+        prev = getattr(c, '_preview', None)
+        from items import RoomItem, RoofItem, WallItem
+        if isinstance(prev, (RoomItem, WallItem, RoofItem)):
+            c._apply_draw_elev(prev)
+            prev.update()
+
+    # ── Empty sheet ───────────────────────────────────────────────────────────
+
+    def _build_sheet_start(self):
+        """House, pole barn, or a blank sheet, until the plan has structure."""
+        vp = self._canvas.viewport()
+        box = QFrame(vp)
+        box.setObjectName('sheet_start')
+        box.setStyleSheet(
+            'QFrame#sheet_start { background: #161616; border: 1px solid #333;'
+            ' border-radius: 8px; }'
+            'QLabel#sheet_title { color: #f2f2f2; font-size: 14pt;'
+            ' font-weight: 600; background: transparent; }'
+            'QLabel#sheet_sub { color: #9a9a9a; font-size: 9pt;'
+            ' background: transparent; }'
+            'QPushButton#sheet_btn { background: #1c1c1c; color: #eee;'
+            ' border: 1px solid #3a3a3a; border-radius: 4px;'
+            ' padding: 8px 12px; text-align: left; font-size: 10pt; }'
+            'QPushButton#sheet_btn:hover { border-color: #c85a14;'
+            ' background: #24180f; }'
+        )
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(8)
+        title = QLabel('Start a plan')
+        title.setObjectName('sheet_title')
+        sub = QLabel('Pick a building, or start from a blank sheet at the origin.')
+        sub.setObjectName('sheet_sub')
+        sub.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(sub)
+        house = QPushButton('House')
+        house.setToolTip('24 by 40 ft, two bedrooms and one bath.')
+        house.clicked.connect(self._start_house)
+        pole = QPushButton('Pole barn')
+        pole.setToolTip('30 by 40 ft, 12 ft eave, with a shop and office.')
+        pole.clicked.connect(self._start_pole)
+        blank = QPushButton('Blank plan')
+        blank.setToolTip('Keep this sheet empty and frame the origin.')
+        blank.clicked.connect(self._start_blank)
+        for b in (house, pole, blank):
+            b.setObjectName('sheet_btn')
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            lay.addWidget(b)
+        box.setFixedWidth(300)
+        box.adjustSize()
+        self._sheet_start = box
+        self._sheet_blank = False
+        self._sheet_resize = _ViewportResizeFilter(self)
+        vp.installEventFilter(self._sheet_resize)
+        self._canvas.scene().changed.connect(self._refresh_sheet_start)
+        self._place_sheet_start()
+        self._refresh_sheet_start()
+
+    def _place_sheet_start(self):
+        box = getattr(self, '_sheet_start', None)
+        if box is None:
+            return
+        vp = self._canvas.viewport()
+        box.adjustSize()
+        box.move(
+            max(8, (vp.width() - box.width()) // 2),
+            max(8, (vp.height() - box.height()) // 2))
+
+    def _sheet_has_structure(self) -> bool:
+        from items import RoomItem, RoofItem, WallItem, PostItem, JoistFillItem
+        for it in self._canvas.scene().items():
+            if isinstance(it, (RoomItem, RoofItem, WallItem, PostItem, JoistFillItem)):
+                return True
+        return False
+
+    def _refresh_sheet_start(self, *_args):
+        box = getattr(self, '_sheet_start', None)
+        if box is None:
+            return
+        show = (not self._sheet_blank) and (not self._sheet_has_structure())
+        # isHidden tracks the card itself. isVisible also depends on the
+        # main window, which is still closed while the app is starting.
+        if box.isHidden() == show:
+            box.setVisible(show)
+        if show and not box.isHidden():
+            self._place_sheet_start()
+
+    def _load_preset_by_label(self, label: str) -> bool:
+        """Select a preset in the estimator and draw it."""
+        want = _norm_preset_label(label)
+        for gi, (_name, presets) in enumerate(_EST_PRESET_GROUPS):
+            for pi, (plabel, preset) in enumerate(presets):
+                aliases = [plabel, *list((preset or {}).get('_aka') or [])]
+                if not any(a == label or _norm_preset_label(a) == want for a in aliases):
+                    continue
+                self._est_preset_cat.setCurrentIndex(gi)
+                if self._est_preset_sel.currentIndex() != pi:
+                    self._est_preset_sel.setCurrentIndex(pi)
+                self._est_apply_preset(preset)
+                return True
+        return False
+
+    def _start_house(self):
+        self._load_preset_by_label('House 2BR/1BA - 24x40')
+
+    def _start_pole(self):
+        self._load_preset_by_label('30x40x12 + Shop/Office')
+
+    def _start_blank(self):
+        self._sheet_blank = True
+        self._refresh_sheet_start()
+        self._canvas.centerOn(0, 0)
 
     # ── Design tab callbacks ──────────────────────────────────────────────────
 
@@ -2884,6 +8295,79 @@ class MainWindow(QMainWindow):
 
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
+
+    def _on_opening_kind_changed(self, idx: int):
+        cased = idx == 1
+        self._canvas._opening_kind = 'cased' if cased else 'door'
+        self._cmb_door.setVisible(not cased)
+        self._cmb_cased.setVisible(cased)
+        if cased:
+            self._on_cased_width_changed(self._cmb_cased.currentIndex())
+        else:
+            self._spn_cased.setVisible(False)
+            self._on_door_width_changed(self._cmb_door.currentIndex())
+
+    def _on_cased_width_changed(self, idx: int):
+        custom = idx >= len(_CASED_W_IN)
+        self._spn_cased.setVisible(custom)
+        if custom:
+            self._canvas._door_width = self._spn_cased.value()
+        else:
+            self._canvas._door_width = _CASED_W_IN[idx] if idx < len(_CASED_W_IN) else 36
+            self._spn_cased.blockSignals(True)
+            self._spn_cased.setValue(int(self._canvas._door_width))
+            self._spn_cased.blockSignals(False)
+
+    def _on_cased_custom_changed(self, value: int):
+        if self._cmb_opening_kind.currentIndex() == 1:
+            self._canvas._door_width = value
+
+    def _prop_commit_cased_header(self, checked: bool):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import CasedOpeningItem as _CasedItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _CasedItem):
+            return
+        item = items[0]
+        old = bool(item.show_header)
+        new = bool(checked)
+        if old == new:
+            return
+        def _a(it=item, v=new):
+            it.show_header = v; it.update()
+        def _r(it=item, v=old):
+            it.show_header = v; it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Cased opening header', _a, _r))
+
+    def _prop_commit_bearing(self, state: int):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import WallItem as _WallItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _WallItem):
+            return
+        item = items[0]
+        if state in (Qt.CheckState.Checked, 2):
+            new = True
+        elif state in (Qt.CheckState.Unchecked, 0):
+            new = False
+        else:
+            new = None
+        old = getattr(item, 'bearing', None)
+        if old is new:
+            return
+        def _a(it=item, v=new):
+            it.bearing = v
+            it.update()
+        def _r(it=item, v=old):
+            it.bearing = v
+            it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Wall bearing', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
 
     def _on_joist_sp_changed(self, idx: int):
         self._canvas._joist_spacing = _JOIST_SP_IN[idx] if idx < len(_JOIST_SP_IN) else 16
@@ -3105,17 +8589,109 @@ class MainWindow(QMainWindow):
 
     # ── Context menus ──────────────────────────────────────────────────────────────
 
+    def _pick_near(self, scene_pt, radius: float = 8.0):
+        """Return the topmost CAD item within a small radius of a scene point."""
+        from PyQt6.QtCore import QRectF
+        r = QRectF(scene_pt.x() - radius, scene_pt.y() - radius,
+                   radius * 2, radius * 2)
+        for it in self._canvas.scene().items(r):
+            if hasattr(it, 'to_dict'):
+                return it
+        return None
+
+    def _focus_properties(self):
+        """Reveal and raise the Properties dock for the current selection."""
+        dock = getattr(self, '_properties_dock', None)
+        if dock is not None:
+            dock.show()
+            dock.raise_()
+        # Make sure the panel reflects the current selection
+        self._on_selection_changed(self._canvas.scene().selectedItems())
+
+    def _select_similar(self):
+        """Select every item of the same type(s) as the current selection."""
+        sel = self._canvas.scene().selectedItems()
+        types = {type(i) for i in sel}
+        if not types:
+            return
+        self._canvas.scene().clearSelection()
+        for it in self._canvas.scene().items():
+            if type(it) in types and hasattr(it, 'to_dict'):
+                it.setSelected(True)
+
+    def _zoom_to_selection(self):
+        """Fit the view to the current selection."""
+        sel = self._canvas.scene().selectedItems()
+        if not sel:
+            return
+        rect = QRectF()
+        for it in sel:
+            rect = rect.united(it.sceneBoundingRect())
+        if rect.isValid() and rect.width() > 0 and rect.height() > 0:
+            rect.adjust(-24, -24, 24, 24)
+            self._canvas.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+            self._canvas.viewport_changed.emit()
+
     def _show_canvas_context_menu(self, pos):
-        # Auto-select item under cursor if nothing is already selected
+        # Auto-select the item under (or very near) the cursor if it isn't
+        # already selected, so the context menu always targets it.
         scene_pos = self._canvas.mapToScene(pos)
         hit = self._canvas.scene().itemAt(scene_pos, self._canvas.transform())
-        if hit and hasattr(hit, 'to_dict') and not hit.isSelected():
+        if not (hit is not None and hasattr(hit, 'to_dict')):
+            hit = self._pick_near(scene_pos)          # widen search for thin items
+        if hit is not None and hasattr(hit, 'to_dict') and not hit.isSelected():
             self._canvas.scene().clearSelection()
             hit.setSelected(True)
 
         from items import ShapeItem, LineItem, TextItem
         selected = self._canvas.scene().selectedItems()
         menu     = QMenu(self)
+
+        # Tool switches — always available
+        act_select = menu.addAction('\u2196  Select Tool')
+        act_pan    = menu.addAction('\u270b  Pan Tool')
+        act_select.setCheckable(True)
+        act_pan.setCheckable(True)
+        act_select.setChecked(self._canvas._tool == TOOL_SELECT)
+        act_pan.setChecked(self._canvas._tool == TOOL_PAN)
+        act_select.triggered.connect(lambda: self._set_tool(TOOL_SELECT))
+        act_pan.triggered.connect(lambda: self._set_tool(TOOL_PAN))
+        last_tool = getattr(self, '_last_draw_tool', None)
+        if last_tool:
+            _tname = {t: l for t, l, _ in _TOOLS}.get(last_tool, 'Last Tool')
+            a_repeat = menu.addAction(f'\U0001f501  Repeat  {_tname}')
+            a_repeat.triggered.connect(lambda t=last_tool: self._set_tool(t))
+        else:
+            a_repeat = menu.addAction('\U0001f501  Repeat Last Tool')
+            a_repeat.setEnabled(False)
+        menu.addSeparator()
+
+        # Lock / Unlock / Properties — always shown, enabled when applicable
+        lockable     = [i for i in selected if hasattr(i, 'set_locked')]
+        any_unlocked = any(not getattr(i, '_locked', False) for i in lockable)
+        any_locked   = any(getattr(i, '_locked', False) for i in lockable)
+        a_lock = menu.addAction('\U0001f512  Lock in Place')
+        a_lock.setEnabled(any_unlocked)
+        a_lock.triggered.connect(lambda: self._set_selected_locked(True))
+        a_unlock = menu.addAction('\U0001f513  Unlock')
+        a_unlock.setEnabled(any_locked)
+        a_unlock.triggered.connect(lambda: self._set_selected_locked(False))
+        a_props = menu.addAction('\U0001f4dd  Properties\u2026')
+        a_props.setEnabled(len(selected) == 1)
+        a_props.triggered.connect(self._focus_properties)
+        menu.addSeparator()
+
+        # Selection / view helpers — always shown, enabled when applicable
+        a_sim = menu.addAction('Select S&imilar')
+        a_sim.setEnabled(bool(selected))
+        a_sim.triggered.connect(self._select_similar)
+        a_desel = menu.addAction('&Deselect All')
+        a_desel.setEnabled(bool(selected))
+        a_desel.triggered.connect(lambda: self._canvas.scene().clearSelection())
+        a_zsel = menu.addAction('\U0001f50d  Zoom to Selection')
+        a_zsel.setEnabled(bool(selected))
+        a_zsel.triggered.connect(self._zoom_to_selection)
+        menu.addSeparator()
 
         if selected:
             menu.addAction('Cu&t',       self._cut_selected).setShortcut('Ctrl+X')
@@ -3128,10 +8704,20 @@ class MainWindow(QMainWindow):
             menu.addAction('&Delete',    self._delete_selected).setShortcut('Del')
             menu.addSeparator()
 
+            # Rotate 90° (doors / windows / fixtures)
+            from items    import DoorItem as _Door, WindowItem as _Win
+            from fixtures import FixtureItem as _Fix
+            if any(isinstance(i, (_Door, _Win, _Fix)) for i in selected):
+                menu.addAction('Rotate 90\u00b0 \u21bb',
+                               lambda: self._canvas._rotate_selection(90))
+                menu.addAction('Rotate 90\u00b0 \u21ba',
+                               lambda: self._canvas._rotate_selection(-90))
+                menu.addSeparator()
+
             # Move to Layer submenu
             lm = menu.addMenu('Move to &Layer')
             for i, layer in enumerate(self._canvas.get_layers()):
-                lm.addAction(layer['name']).triggered.connect(
+                lm.addAction(_qt_amp(layer['name'])).triggered.connect(
                     lambda _, idx=i: self._move_selected_to_layer(idx))
             menu.addSeparator()
 
@@ -3213,17 +8799,124 @@ class MainWindow(QMainWindow):
 
     # ── File actions ──────────────────────────────────────────────────────────
 
+    def _clear_estimate_results(self):
+        """Drop cached takeoff and code-check results (File > New, FAIL 10)."""
+        self._estimator_report = None
+        self._code_report = None
+        if hasattr(self, '_est_table'):
+            self._est_table.setRowCount(0)
+        if hasattr(self, '_est_list_view'):
+            self._est_list_view.setPlainText('')
+        if hasattr(self, '_code_table'):
+            self._code_table.setRowCount(0)
+        self._est_job_text = ''
+        if hasattr(self, '_est_job'):
+            self._est_job.setText('')
+        if hasattr(self, '_est_warnings'):
+            self._est_warnings.clear()
+            self._est_warnings.hide()
+        if hasattr(self, '_est_cat_combo'):
+            self._est_cat_combo.blockSignals(True)
+            self._est_cat_combo.clear()
+            self._est_cat_combo.addItem('All', 'All')
+            self._est_cat_combo.setCurrentIndex(0)
+            self._est_cat_combo.blockSignals(False)
+        self._est_rebuild_result_chips()
+
+    def _confirm_save_discard_cancel(self, action: str) -> bool:
+        """Ask Save/Discard/Cancel when the drawing has unsaved changes.
+
+        Used by File > New, File > Open, Sample open, and would be used by
+        a recent-files opener if one is added. Returns True if it is OK to
+        proceed (nothing to save, or the user saved or discarded).
+        """
+        if self._canvas._undo_stack.isClean():
+            return True
+        r = QMessageBox.question(
+            self, 'Unsaved Changes',
+            f'You have unsaved changes. Save before {action}?',
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if r == QMessageBox.StandardButton.Save:
+            if not self._canvas.save_project():
+                return False
+            self._sync_title()
+            return True
+        if r == QMessageBox.StandardButton.Discard:
+            return True
+        return False
+
     def _act_new(self):
-        if QMessageBox.question(
-                self, 'New Project', 'Start a new project? Unsaved changes will be lost.',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        ) == QMessageBox.StandardButton.Yes:
-            self._canvas.new_project()
-            self.setWindowTitle('ArchCAD  —  Untitled')
+        if not self._confirm_save_discard_cancel('starting a new project'):
+            return
+        self._canvas.new_project()
+        self._clear_estimate_results()
+        self._sheet_blank = False
+        self._refresh_sheet_start()
+        self._canvas.centerOn(0, 0)
+        self.setWindowTitle('DennCad  -  Untitled')
 
     def _act_open(self):
+        if not self._confirm_save_discard_cancel('opening a project'):
+            return
         if self._canvas.open_project():
+            self._clear_estimate_results()
             self._sync_title()
+            self._refresh_sheet_start()
+
+    def _open_recent(self, path: str):
+        """Open a recent project after the same unsaved-changes prompt as Open."""
+        if not path:
+            return
+        if not self._confirm_save_discard_cancel('opening a project'):
+            return
+        if self._canvas.open_project(str(path)):
+            self._clear_estimate_results()
+            self._sync_title()
+            self._refresh_sheet_start()
+
+    def _open_sample(self, filename: str):
+        path = Path(__file__).resolve().parent / 'samples' / filename
+        if not path.is_file():
+            QMessageBox.information(
+                self, 'Sample projects',
+                f'{filename} is not in the samples folder next to DennCad.')
+            return
+        if not self._confirm_save_discard_cancel('opening a sample project'):
+            return
+        if self._canvas.open_project(str(path)):
+            self._clear_estimate_results()
+            self._sheet_blank = False
+            self._sync_title()
+            self._refresh_sheet_start()
+
+    def _act_settings(self):
+        from settings_dialog import SettingsDialog
+        dlg = SettingsDialog(self, code=self._build_ky_settings())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._sync_code_combos()
+
+    def _act_open_manual(self):
+        self._open_beside('DennCad-Manual.pdf', 'DennCad Manual')
+
+    def _act_open_privacy(self):
+        self._open_beside('privacy.html', 'Privacy')
+
+    def _open_beside(self, filename: str, title: str):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        path = Path(__file__).resolve().parent / filename
+        if not path.is_file():
+            QMessageBox.information(
+                self, title, f'{filename} was not found next to DennCad.')
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _act_about(self):
+        QMessageBox.about(self, 'About DennCad', about_text())
 
     def _act_save(self):
         if self._canvas.save_project():
@@ -3242,12 +8935,28 @@ class MainWindow(QMainWindow):
     def _render_page(self, painter: QPainter, target: QRectF):
         """Draw the page area in print colours (black linework on white)."""
         from items import set_print_mode
+        from app_defaults import DISCLAIMER
         painter.fillRect(target, QColor('#ffffff'))
+        band = max(22.0, min(48.0, target.height() * 0.045))
+        draw = QRectF(target.left(), target.top(), target.width(),
+                      max(1.0, target.height() - band))
         set_print_mode(True)
         try:
-            self._canvas.scene().render(painter, target, self._page_source_rect())
+            self._canvas.scene().render(
+                painter, draw, self._page_source_rect())
         finally:
             set_print_mode(False)
+        painter.setPen(QColor('#222222'))
+        font = QFont('Segoe UI')
+        font.setPointSizeF(max(7.0, min(11.0, band * 0.32)))
+        painter.setFont(font)
+        note = QRectF(target.left() + 8, target.bottom() - band,
+                      max(1.0, target.width() - 16), band)
+        painter.drawText(
+            note,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            | Qt.TextFlag.TextWordWrap,
+            DISCLAIMER)
 
     def _configure_printer(self, printer):
         c = self._canvas
@@ -3269,6 +8978,8 @@ class MainWindow(QMainWindow):
 
     def _act_print(self):
         """Print the current page (to-scale, black on white)."""
+        if not self._store_ok():
+            return
         from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         self._configure_printer(printer)
@@ -3278,6 +8989,8 @@ class MainWindow(QMainWindow):
             self._paint_printer(printer)
 
     def _act_print_preview(self):
+        if not self._store_ok():
+            return
         from PyQt6.QtPrintSupport import QPrinter, QPrintPreviewDialog
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         self._configure_printer(printer)
@@ -3288,8 +9001,10 @@ class MainWindow(QMainWindow):
 
     def _act_export_pdf(self):
         """Render the drawing page to a PDF file (black linework on white)."""
-        path, _ = QFileDialog.getSaveFileName(
-            self, 'Export PDF', '', 'PDF Files (*.pdf);;All Files (*)')
+        if not self._store_ok():
+            return
+        path = choose_file_path(
+            self, 'Export PDF', 'PDF Files (*.pdf);;All Files (*)', save=True)
         if not path:
             return
         if not path.lower().endswith('.pdf'):
@@ -3317,27 +9032,14 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # Skip the prompt for never-shown windows (headless tests).
-        if self.isVisible() and not self._canvas._undo_stack.isClean():
-            r = QMessageBox.question(
-                self, 'Unsaved Changes',
-                'You have unsaved changes. Save before closing?',
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Save)
-            if r == QMessageBox.StandardButton.Save:
-                if not self._canvas.save_project():
-                    event.ignore()
-                    return
-                self._sync_title()
-            elif r == QMessageBox.StandardButton.Cancel:
-                event.ignore()
-                return
+        if self.isVisible() and not self._confirm_save_discard_cancel('closing'):
+            event.ignore()
+            return
         event.accept()
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'
-        self.setWindowTitle(f'ArchCAD  —  {p}')
+        self.setWindowTitle(f'DennCad  -  {p}')
 
     # ── Auto-fill posts dialog ────────────────────────────────────────────────
 

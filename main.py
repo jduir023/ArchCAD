@@ -1,10 +1,25 @@
 """
-ArchCAD — Entry point
+DennCad — Entry point
 Phase 1: Core canvas (grid, rooms, walls, select/move, zoom/pan, save/load)
 """
 
 import sys
 from pathlib import Path
+
+
+def _per_monitor_v2() -> None:
+    """Ask Windows for PerMonitorV2 before Qt starts, so the window scales."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        return
+
+
+_per_monitor_v2()
+
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui     import QPalette, QColor, QFont, QIcon
 from mainwindow import MainWindow
@@ -182,8 +197,20 @@ def _dark_palette() -> QPalette:
     return p
 
 
+def _startup_path() -> str:
+    """First real file on the command line. The installer passes a double-clicked .acad."""
+    for arg in sys.argv[1:]:
+        if not arg or arg.startswith('-'):
+            continue
+        if Path(arg).is_file():
+            return str(Path(arg))
+    return ''
+
+
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName('DennCad')
+    app.setOrganizationName('DennTech')
     app.setStyle('Fusion')
     app.setPalette(_dark_palette())
     app.setStyleSheet(_APP_QSS)
@@ -194,8 +221,31 @@ def main():
     w = MainWindow()
     if _ICON_PATH.exists():
         w.setWindowIcon(QIcon(str(_ICON_PATH)))
+    opened = _startup_path()
+    if opened and w._canvas.open_project(opened):
+        w._sync_title()
+        w._refresh_sheet_start()
     w.show()
+    showed_disclaimer = _first_launch_note(w)
+    from store_license import maybe_ask_review
+    maybe_ask_review(w, showed_disclaimer=showed_disclaimer)
     sys.exit(app.exec())
+
+
+def _first_launch_note(window) -> bool:
+    """One dialog the first time the app is opened. Tests do not call main()."""
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QMessageBox
+    from app_defaults import DISCLAIMER
+    settings = QSettings()
+    seen = settings.value('disclaimer_seen')
+    if seen in (True, 'true', '1', 1):
+        return False
+    QMessageBox.information(
+        window, 'Check the numbers',
+        DISCLAIMER + '\n\nThis note is also in Help, About, and on every estimate.')
+    settings.setValue('disclaimer_seen', True)
+    return True
 
 
 if __name__ == '__main__':

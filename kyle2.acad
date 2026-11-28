@@ -1,0 +1,252 @@
+{
+  "version": 2,
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "0028294d-645d-4ef8-89b4-18ea525cbacc",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 600.0,
+      "label": "Left wing",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "ab33969f-4e6f-4376-8a11-6b9b2da9b8cf",
+      "x": 360.0,
+      "y": 108.0,
+      "w": 672.0,
+      "h": 492.0,
+      "label": "Center",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "12b05466-04ae-43c8-a2a8-67442a01265d",
+      "x": 1032.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 600.0,
+      "label": "Right wing",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "04655d63-9610-4823-a7e4-e44dc8c7a8d1",
+      "x": 360.0,
+      "y": 108.0,
+      "w": 672.0,
+      "h": 492.0,
+      "label": "Second story",
+      "_story": 2,
+      "elev_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "97ccc74a-dce8-486b-82fd-e110c7d8a958",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 600.0,
+      "label": "Main roof",
+      "pitch": 4,
+      "plate_in": 108.0,
+      "ridge": "x",
+      "overhang_in": 12.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "efc55306-c640-4489-adbf-eb293dc15f47",
+      "x": 1032.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 600.0,
+      "label": "Main roof",
+      "pitch": 4,
+      "plate_in": 108.0,
+      "ridge": "x",
+      "overhang_in": 12.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "095f51d4-2f32-4000-9145-871a84fecb65",
+      "x": 360.0,
+      "y": 108.0,
+      "w": 672.0,
+      "h": 492.0,
+      "label": "Upper roof",
+      "pitch": 4,
+      "_story": 2,
+      "plate_in": 216.0,
+      "ridge": "x",
+      "ridge_at": 0.3902439024390244,
+      "overhang_in": 12.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "236c65be-550f-4753-a128-b9b050726c5f",
+      "x": 360.0,
+      "y": 0.0,
+      "w": 672.0,
+      "h": 108.0,
+      "label": "",
+      "pitch": 3,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "f7ce9349-72cc-405d-9dcf-7bd9eabf041b",
+      "x1": 0.0,
+      "y1": 0.0,
+      "x2": 360.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "cfd6ec21-f096-4ac9-ba33-1d7ae35472ca",
+      "x1": 360.0,
+      "y1": 0.0,
+      "x2": 360.0,
+      "y2": 108.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "ec969ba3-956a-482e-b836-1268c74598c7",
+      "x1": 360.0,
+      "y1": 108.0,
+      "x2": 1032.0,
+      "y2": 108.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "7730a238-f562-4507-a7ac-26fd7c384e14",
+      "x1": 1032.0,
+      "y1": 108.0,
+      "x2": 1032.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "81becb0f-a79a-4707-bfa2-a1829db81490",
+      "x1": 1032.0,
+      "y1": 0.0,
+      "x2": 1392.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "4c7bc4e8-83dc-4495-b0e4-e6baae0ecf0d",
+      "x1": 1392.0,
+      "y1": 0.0,
+      "x2": 1392.0,
+      "y2": 600.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "e3532f02-9627-4fc1-b026-447e1be9a31e",
+      "x1": 1392.0,
+      "y1": 600.0,
+      "x2": 0.0,
+      "y2": 600.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "9dbbd6de-8be2-4e53-8f92-7eb0f591b4ea",
+      "x1": 0.0,
+      "y1": 600.0,
+      "x2": 0.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "df85b90b-4f32-4fff-a770-42b9ab3b8754",
+      "x1": 1032.0,
+      "y1": 108.0,
+      "x2": 1032.0,
+      "y2": 600.0,
+      "wall_type": "exterior_6",
+      "_story": 2,
+      "elev_in": 108.0,
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "afcfb641-181b-4cd4-bbc5-b20b5d134ac2",
+      "x1": 1032.0,
+      "y1": 600.0,
+      "x2": 360.0,
+      "y2": 600.0,
+      "wall_type": "exterior_6",
+      "_story": 2,
+      "elev_in": 108.0,
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "c8e54372-e7e7-4f51-b1a7-4233dc2b2668",
+      "x1": 360.0,
+      "y1": 600.0,
+      "x2": 360.0,
+      "y2": 108.0,
+      "wall_type": "exterior_6",
+      "_story": 2,
+      "elev_in": 108.0,
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "6bb74135-3030-423f-a444-2bb2372daa72",
+      "x1": 360.0,
+      "y1": 108.0,
+      "x2": 1032.0,
+      "y2": 108.0,
+      "wall_type": "exterior_6",
+      "_story": 2,
+      "elev_in": 108.0,
+      "height_in": 108.0,
+      "layer_idx": 0
+    }
+  ]
+}

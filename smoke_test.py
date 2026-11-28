@@ -1,5 +1,5 @@
 """
-ArchCAD — Comprehensive Smoke Test  (155 tests, 18 sections)
+DennCad — Comprehensive Smoke Test  (314 tests, 27 sections)
 Run with:
     python smoke_test.py
 
@@ -23,6 +23,15 @@ Sections:
  16.  Item flags + uniqueness          ( 3 tests)
  17.  Estimator unit tests             (12 tests)
  18.  Code Compliance Engine           (12 tests)
+ 19.  Fixtures/new types/multi-story   (14 tests)
+ 20.  50 drawing → material-list runs   (50 tests)
+ 21.  House framing, insulation, siding, 3D stages (14 tests)
+ 22.  Audit repairs: spacing, rafters, siding, headers, 3D (10 tests)
+ 23.  Remainder: auto-draw, posts, gazebo, print, plans, 3D (31 tests)
+ 24.  Professional 3D view: ortho, section, styles, sun (12 tests)
+ 25.  Fixture meshes: appliances, furniture, catalog (7 tests)
+  26.  Disclaimer, local defaults, samples, R key     (10 tests)
+  27.  Store trial lock on print and export         ( 7 tests)
 """
 import sys, os
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -61,13 +70,13 @@ from PyQt6.QtWidgets import QGraphicsItem as _GItemFlags, QGraphicsScene, QGraph
 from PyQt6.QtGui import QUndoStack
 
 from items import (
-    RoomItem, WallItem, DoorItem, WindowItem, DimensionItem,
+    RoomItem, RoofItem, WallItem, DoorItem, WindowItem, DimensionItem,
     PostItem, JoistFillItem, ShapeItem, LineItem, TextItem, GroupItem,
     _ft, _LineResizeCmd, WALL_TYPES,
 )
 from canvas import (
     CADCanvas,
-    TOOL_SELECT, TOOL_PAN, TOOL_LINE, TOOL_ROOM, TOOL_WALL,
+    TOOL_SELECT, TOOL_PAN, TOOL_LINE, TOOL_ROOM, TOOL_ROOF, TOOL_WALL,
     TOOL_DOOR, TOOL_WINDOW, TOOL_DIMENSION, TOOL_POST,
     TOOL_JOIST, TOOL_SHAPE, TOOL_TEXT,
     _AddCmd, _DeleteCmd, _MoveCmd, _PropCmd,
@@ -863,11 +872,13 @@ def s10_selection_line():
     assert "12'" in txt or "144" in txt, f"unexpected: {txt!r}"
     w.close()
 
-def s10_selection_wall_no_line_frame():
+def s10_selection_wall_length_frame():
     w = MainWindow()
     wi = WallItem(0, 0, 144, 0, 'interior')
     w._on_selection_changed([wi])
-    assert w._prop_line_frame.isHidden()
+    # Walls now expose an editable length field for precise entry
+    assert not w._prop_line_frame.isHidden(), 'wall should show length field'
+    assert w._prop_line_length.text(), 'wall length should be populated'
     assert not w._prop_pos_frame.isHidden()
     assert w._btn_lock.isEnabled()
     w.close()
@@ -901,6 +912,72 @@ def s10_selection_shape():
     assert abs(w._prop_h.value() - 60) < 0.01
     w.close()
 
+def s10_presets_toggle_and_job_line():
+    from estimator import describe_estimate
+    sample = describe_estimate(
+        30, 40, 'garage', 8, 2, ['Garage', 'Bathroom'],
+        ['exterior siding', 'roof metal'])
+    assert sample == (
+        '30x40 garage - 8 windows - 2 doors and a bathroom - '
+        'exterior siding and roof metal'), sample
+    assert describe_estimate(12, 37, 'deck') == '12x37 deck'
+    assert '2 bedrooms' in describe_estimate(
+        24, 40, 'house', rooms=['Bedroom 1', 'Bedroom 2'])
+
+    w = MainWindow()
+    assert w._est_presets_on.isChecked()
+    assert not w._est_preset_load_btn.isHidden()
+    w._est_presets_on.setChecked(False)
+    assert w._est_preset_load_btn.isHidden()
+    assert w._est_preset_sel.isHidden()
+    assert w._est_preset_cat.isHidden()
+    w._est_load_selected_preset()
+    w._est_presets_on.setChecked(True)
+    assert not w._est_preset_load_btn.isHidden()
+
+    w._est_bldg_type.setCurrentText('Garage — Detached')
+    row = w._est_sections_rows[0]
+    row['label'].setText('Garage')
+    row['w'].setValue(30)
+    row['l'].setValue(40)
+    w._est_add_section_row('Bathroom', 8, 5)
+    w._est_add_opening('door', 36, 80, 'entry', 2)
+    w._est_add_opening('window', 36, 48, 'win', 8)
+    for opening in w._est_openings_rows:
+        if opening['type'] == 'window':
+            opening['qty'].setValue(8)
+    w._est_roofing_type.setCurrentText('Metal')
+    w._est_chk_siding.setChecked(True)
+    w._est_chk_roofing.setChecked(True)
+    w._est_refresh_job_blurb()
+    assert w._est_job.text() == sample, w._est_job.text()
+    w.close()
+
+def s10_subfloor_truss_and_rail_options():
+    w = MainWindow()
+    assert w._est_rail_btns['floor'].text() == 'Sub-floor'
+    spacing = [w._est_truss_sp.itemText(i) for i in range(w._est_truss_sp.count())]
+    assert spacing[-1] == '48" o.c.', spacing
+    assert '24" o.c.' in spacing
+    modes = [w._est_surface_mode.itemText(i) for i in range(w._est_surface_mode.count())]
+    assert 'Walls' in modes and 'Rails' in modes
+    assert 'Rail framing, balusters 4"' in modes
+    assert 'Rail framing, balusters 5.5"' in modes
+    w._est_truss_sp.setCurrentText('48" o.c.')
+    w._est_surface_mode.setCurrentText('Rail framing, balusters 5.5"')
+    w._est_rail_cap.setCurrentText('2x8 laid flat')
+    settings = w._build_est_settings()
+    assert settings.truss_spacing_in == 48.0, settings.truss_spacing_in
+    assert settings.surface_mode == 'rails_55', settings.surface_mode
+    assert settings.rail_cap_size == '2x8', settings.rail_cap_size
+    assert not w._est_rail_cap_row.isHidden()
+    assert w._est_stud_sp_row.isHidden()
+    w._est_bldg_type.setCurrentText('Deck')
+    assert w._est_surface_mode.currentText() == 'Rails'
+    assert not w._est_rail_cap_row.isHidden()
+    assert w._est_stud_sp_row.isHidden()
+    w.close()
+
 def s10_info_label():
     w = MainWindow()
     w._on_selection_changed([TextItem('Foo', 12)])
@@ -914,11 +991,13 @@ for _name, _fn in [
     ('MainWindow: on_selection empty',      s10_selection_empty),
     ('MainWindow: on_selection room',       s10_selection_room),
     ('MainWindow: on_selection line',       s10_selection_line),
-    ('MainWindow: on_selection wall',       s10_selection_wall_no_line_frame),
+    ('MainWindow: on_selection wall',       s10_selection_wall_length_frame),
     ('MainWindow: on_selection text',       s10_selection_text),
     ('MainWindow: on_selection multi',      s10_selection_multi),
     ('MainWindow: on_selection shape',      s10_selection_shape),
     ('MainWindow: info label updated',      s10_info_label),
+    ('Presets toggle and job description',  s10_presets_toggle_and_job_line),
+    ('Sub-floor tab, 4 ft trusses, rail modes', s10_subfloor_truss_and_rail_options),
 ]:
     chk(_name, _fn)
 
@@ -1287,7 +1366,7 @@ def s17_round_up_basic():
     assert sched.round_up(8.5)  == 10, 'round 8.5 → 10'
     assert sched.round_up(12.0) == 12, 'exact 12 → 12'
     assert sched.round_up(15.9) == 16, 'round 15.9 → 16'
-    assert sched.round_up(17.0) == 16, 'clamp beyond max → 16'
+    assert sched.round_up(17.0) == 18, 'beyond max → next even ft (special order)'
 
 # 17-2  LumberSchedule.summarize groups correctly
 def s17_summarize():
@@ -1320,11 +1399,11 @@ def s17_joist_count():
     fill = [{'type': 'joist_fill', 'x': 0, 'y': 0,
               'w': 120, 'h': 96, 'spacing': 16, 'direction': 'h'}]
     est._calc_substructure(report, sched, fill, [], settings)
-    # direction='h', spacing=16, h=96 → 96/16=6 spaces → 5 interior joists
+    # Short side is the span (96). Bay is 120 → 120/16 = 7.5 spaces → 7 joists.
     joist_lines = [ln for ln in report.lines
                    if 'joist' in ln.description and 'band' not in ln.description]
     total_pcs = sum(int(ln.qty) for ln in joist_lines)
-    assert total_pcs == 5, f'expected 5 joists, got {total_pcs}'
+    assert total_pcs == 7, f'expected 7 joists, got {total_pcs}'
 
 # 17-6  Band board count: 4 per JoistFillItem
 def s17_band_count():
@@ -1345,9 +1424,10 @@ def s17_blocking_triggered():
     sched  = LumberSchedule([8, 10, 12, 16])
     est    = MaterialEstimator()
     settings = EstimatorSettings(waste_pct=0)
-    # w=200 → span 200 in > 96 in threshold
+    # Short side is the span. 120 in > 96 in threshold. Posts foundation, so
+    # this is mid-span blocking only (no cantilever package).
     fill = [{'type': 'joist_fill', 'x': 0, 'y': 0,
-              'w': 200, 'h': 96, 'spacing': 16, 'direction': 'h'}]
+              'w': 200, 'h': 120, 'spacing': 16, 'direction': 'h'}]
     est._calc_substructure(report, sched, fill, [], settings)
     blocking = [ln for ln in report.lines if 'blocking' in ln.description.lower()]
     assert blocking, 'blocking should appear for span > 96 in'
@@ -1393,9 +1473,9 @@ def s17_plywood_roundup():
               'w': 72, 'h': 66, 'spacing': 16, 'direction': 'h'}]
     # area = 6 ft × 5.5 ft = 33 sqft → ceil(33/32)=2 sheets
     est._calc_decking(report, sched, fill, settings)
-    sheet_lines = [ln for ln in report.lines if 'Plywood' in ln.description
+    sheet_lines = [ln for ln in report.lines if 'Advantech' in ln.description
                    and 'sheet' in ln.unit]
-    assert sheet_lines, 'plywood sheet line should be present'
+    assert sheet_lines, 'Advantech sheet line should be present'
     total_sheets = sum(int(ln.qty) for ln in sheet_lines)
     assert total_sheets == 2, f'expected 2 sheets, got {total_sheets}'
 
@@ -1508,7 +1588,7 @@ def s17_multi_section_synthesis():
     multi = EstimatorSettings(
         building_sections=[
             {'label': 'Main',   'width_ft': 24.0, 'length_ft': 32.0},
-            {'label': 'Garage', 'width_ft': 20.0, 'length_ft': 22.0},
+            {'label': 'Addition', 'width_ft': 20.0, 'length_ft': 22.0},
         ],
         include_flooring=True, include_drywall=True,
     )
@@ -1611,12 +1691,151 @@ def s17_stud_cut_uses_plate_count():
             if 'stud ×' in ln.description or 'stud x' in ln.description.lower():
                 return ln.description
         return ''
-    # 8 ft − 2×1.5" = 7.75 → 8 ft stock; 8 ft − 3×1.5" = 7.625 → still 8 ft
-    # with [8,10,12,16] both round to 8. Count of top-plate lines differs.
-    top1 = sum(1 for ln in r1.lines if 'top plate' in ln.description or 'cap plate' in ln.description)
-    top2 = sum(1 for ln in r2.lines if 'top plate' in ln.description or 'cap plate' in ln.description)
-    assert top1 == 1, f'single top plate expected 1 line, got {top1}'
-    assert top2 == 2, f'double top plate expected 2 lines, got {top2}'
+    # Plates are now cut as continuous runs: plate_count=1 → bottom+top layers
+    # (no cap plate); plate_count=2 adds a cap-plate layer.  Studs cut in both.
+    cap1 = any('cap plate' in ln.description for ln in r1.lines)
+    cap2 = any('cap plate' in ln.description for ln in r2.lines)
+    assert not cap1, 'single top plate should produce no cap-plate layer'
+    assert cap2, 'double top plate should produce a cap-plate layer'
+    assert _stud_desc(r1) and _stud_desc(r2), 'both should cut studs'
+
+def _joist_pcs(report):
+    return [ln for ln in report.lines
+            if 'joist' in ln.description.lower() and 'band' not in ln.description.lower()]
+
+def s17_short_joists_and_cantilever():
+    """12x37 deck: 12 ft joists, plus a dropped beam because the span is over 8 ft."""
+    est = MaterialEstimator()
+    sched = LumberSchedule([8, 10, 12, 16])
+
+    def takeoff(w, h, direction, **kw):
+        kw.setdefault('waste_pct', 0)
+        kw.setdefault('joist_size', '2x10')
+        kw.setdefault('building_type', 'deck')
+        report = MaterialReport()
+        settings = EstimatorSettings(**kw)
+        fill = [{'type': 'joist_fill', 'x': 0, 'y': 0,
+                 'w': w, 'h': h, 'spacing': 16, 'direction': direction}]
+        est._calc_substructure(report, sched, fill, [], settings)
+        return report
+
+    for w, h in ((144, 444), (444, 144)):
+        for direction in ('h', 'v'):
+            report = takeoff(w, h, direction)
+            joists = _joist_pcs(report)
+            total = sum(int(ln.qty) for ln in joists)
+            assert total == 27, f'{w}x{h} {direction}: expected 27 joists, got {total}'
+            assert any("12'" in ln.description for ln in joists), \
+                f'{w}x{h} {direction}: joists should stock at 12 ft'
+            assert not any("37'" in ln.description or "38'" in ln.description for ln in joists)
+            beams = [ln for ln in report.lines if 'cantilever beam' in ln.description]
+            assert beams, f'{w}x{h} {direction}: missing cantilever beam'
+            assert any('29"' in (ln.notes or '') for ln in beams), beams[0].notes
+            assert any('blocking over cantilever beam' in ln.description for ln in report.lines)
+
+    short = takeoff(96, 240, 'h')
+    assert not any('cantilever' in ln.description.lower() for ln in short.lines), \
+        'an 8 ft span does not get a cantilever'
+
+    posts_house = takeoff(144, 444, 'h', building_type='building', foundation_type='posts')
+    assert not any('cantilever' in ln.description.lower() for ln in posts_house.lines), \
+        'a post foundation is not a crawl space'
+
+    crawl = takeoff(144, 444, 'h', building_type='building', foundation_type='footer_block')
+    assert any('girder' in ln.description for ln in crawl.lines)
+    assert any('crawl space' in (ln.notes or '') for ln in crawl.lines)
+
+    slab = takeoff(144, 444, 'h', building_type='building', foundation_type='slab')
+    assert not any('cantilever' in ln.description.lower() for ln in slab.lines)
+
+    lean = MaterialEstimator().run(
+        [], EstimatorSettings(
+            building_type='lean_to', waste_pct=0,
+            building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 37}]))
+    assert not any('cantilever' in ln.description.lower() for ln in lean.lines), \
+        'a lean-to carries a light load and does not get a cantilever'
+    assert any('floor joist' in ln.description.lower() for ln in lean.lines)
+
+    porch = MaterialEstimator().run(
+        [], EstimatorSettings(
+            building_type='porch', waste_pct=0,
+            building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 37}]))
+    assert any('cantilever beam' in ln.description for ln in porch.lines), \
+        'a porch over 8 ft still gets the dropped beam'
+
+def s17_rail_framing_and_truss_spacing():
+    """12x37 deck rails between 6x6 posts at 8 ft, and trusses at 4 ft."""
+    def rails(mode, cap='2x6'):
+        return MaterialEstimator().run([], EstimatorSettings(
+            building_type='deck', waste_pct=0, surface_mode=mode,
+            rail_cap_size=cap, post_size='6x6',
+            post_spacing_x_ft=8, post_spacing_y_ft=8,
+            building_sections=[{'label': 'Deck', 'width_ft': 12, 'length_ft': 37}],
+            include_substructure=False, include_decking=False,
+            include_hardware=False, include_concrete=False,
+            include_walls=True, include_drywall=False, include_insulation=False,
+            include_flooring=False, include_doors_windows=False,
+            include_siding=False, include_roof=False,
+        ))
+
+    def pcs(report, needle):
+        return sum(int(ln.qty) for ln in report.lines if needle in ln.description)
+
+    report = rails('rails_4')
+    assert pcs(report, '2x4 bottom rail, on edge (top at 7")') == 14
+    assert pcs(report, '2x4 top rail, on edge (top at 36")') == 14
+    assert pcs(report, "2x6 cap rail, laid flat × 12'") == 2
+    assert pcs(report, "2x6 cap rail, laid flat × 16'") == 4
+    assert pcs(report, "2x6 cap rail, laid flat × 8'") == 2
+    assert pcs(report, '2x2 pre-cut baluster') == 266
+    assert not any('rail post' in ln.description.lower() for ln in report.lines)
+    notes = ' '.join(ln.notes for ln in report.lines)
+    assert '7"' in notes and '36"' in notes
+    assert 'post center' in notes
+    assert '4" on center' in notes
+
+    same = rails('rails')
+    assert pcs(same, '2x2 pre-cut baluster') == 266
+
+    wide = rails('rails_55', cap='2x8')
+    assert pcs(wide, '2x2 pre-cut baluster') == 192
+    assert pcs(wide, '2x8 cap rail, laid flat') == 8
+    assert any('5.5" on center' in ln.notes for ln in wide.lines)
+    assert any('4" clear' in ln.notes for ln in wide.lines)
+
+    truss = MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[{'label': 'M', 'width_ft': 20, 'length_ft': 30}],
+        roof_framing='truss', truss_spacing_in=48, roof_pitch=4,
+        include_roof=True, include_substructure=False, include_decking=False,
+        include_walls=False, include_hardware=False, include_concrete=False,
+        include_drywall=False, include_insulation=False, include_flooring=False,
+        include_doors_windows=False, include_siding=False, include_roofing=False,
+    ))
+    commons = [ln for ln in truss.lines if 'roof truss' in ln.description and 'gable' not in ln.description]
+    gables = [ln for ln in truss.lines if 'gable-end truss' in ln.description]
+    assert len(commons) == 1 and int(commons[0].qty) == 6, commons
+    assert len(gables) == 1 and int(gables[0].qty) == 2, gables
+    assert '4 ft o.c. (48")' in commons[0].notes, commons[0].notes
+
+def s17_metal_roof_sheets():
+    """20x30 gable, 4/12, 1.5 ft overhang → 10 sheets per slope at 147 in,
+    20 + 10% waste = 22 to order (owner, r8)."""
+    room = [{'type': 'room', 'x': 0, 'y': 0, 'w': 20 * 12, 'h': 30 * 12}]
+    settings = EstimatorSettings(
+        roofing_type='metal', roof_pitch=4, rafter_overhang_ft=1.5,
+        include_roofing=True, include_substructure=False, include_decking=False,
+        include_walls=False, include_hardware=False, include_concrete=False,
+        include_drywall=False, include_insulation=False, include_flooring=False,
+        include_doors_windows=False, include_siding=False,
+    )
+    report = MaterialEstimator().run(room, settings)
+    metal = [ln for ln in report.lines if ln.description.startswith('Metal roofing (')]
+    assert len(metal) == 1, metal
+    ln = metal[0]
+    assert '(10-sheets @ 147")' in ln.description, ln.description
+    assert int(ln.qty) == 22, ln.qty
+    assert '2 slopes' in ln.notes and '30 ft eave' in ln.notes
+    assert any('underlayment' in ln.description.lower() for ln in report.lines)
 
 for _name, _fn in [
     ('LumberSchedule.round_up basic',            s17_round_up_basic),
@@ -1642,6 +1861,9 @@ for _name, _fn in [
     ('synth window is 36" wide not diagonal',     s17_window_synth_is_width_not_square),
     ('slab skips joists/posts/hangers',           s17_slab_skips_joists_and_posts),
     ('stud cut respects plate count',             s17_stud_cut_uses_plate_count),
+    ('12x37 deck joists run 12 ft + cantilever',  s17_short_joists_and_cantilever),
+    ('rail bays, balusters, trusses at 4 ft',     s17_rail_framing_and_truss_spacing),
+    ('metal roof 30 ft eave is 10 sheets',        s17_metal_roof_sheets),
 ]:
     chk(_name, _fn)
 
@@ -1681,15 +1903,15 @@ def s18_blocking_rows():
     assert blocking_rows_required(120) == 1, '10 ft span → 1 row'
     assert blocking_rows_required(216) == 2, '18 ft span → 2 rows'
 
-# 18-05  max_cantilever: 2×10 → actual depth 9.25 in
+# 18-05  max_cantilever: 2×10 → nominal depth 10 in (IRC R502.3.3)
 def s18_max_cantilever_2x10():
     result = max_cantilever('2x10')
-    assert abs(result - 9.25) < 0.01, f'expected 9.25" for 2x10, got {result}'
+    assert abs(result - 10.0) < 0.01, f'expected 10" for 2x10, got {result}'
 
-# 18-06  max_cantilever: 2×12 → 11.25 in
+# 18-06  max_cantilever: 2×12 → nominal depth 12 in
 def s18_max_cantilever_2x12():
     result = max_cantilever('2x12')
-    assert abs(result - 11.25) < 0.01, f'expected 11.25" for 2x12, got {result}'
+    assert abs(result - 12.0) < 0.01, f'expected 12" for 2x12, got {result}'
 
 # 18-07  min_rafter: known 12 ft run @ 16" → should return 2x6 (16.2 ft table max)
 def s18_min_rafter():
@@ -1716,14 +1938,15 @@ def s18_codechecker_joist_ok():
 
 # 18-10  CodeChecker: joist oversized span → ERROR
 def s18_codechecker_joist_error():
-    items = [{'type': 'joist_fill', 'x': 0, 'y': 0, 'w': 360, 'h': 96,
+    # Short side is 12 ft. A 2x6 at 16" spans 9 ft, so this is an error.
+    items = [{'type': 'joist_fill', 'x': 0, 'y': 0, 'w': 360, 'h': 144,
               'direction': 'h', 'spacing': 16, 'joist_size': '2x6',
               'blocking_rows': 0, 'cantilever_in': 0}]
     settings = EstimatorSettings()
     report = CodeChecker().run(items, settings, KY_DEFAULTS)
     joist_issues = [i for i in report.issues if i.element == 'Joist Fill']
     assert joist_issues[0].severity == 'ERROR', \
-        f'30 ft span with 2x6 should be ERROR, got {joist_issues[0].severity}'
+        f'12 ft short side with 2x6 should be ERROR, got {joist_issues[0].severity}'
 
 # 18-11  CodeChecker: cantilever violation
 def s18_codechecker_cantilever():
@@ -1745,21 +1968,2952 @@ def s18_code_report_csv():
     csv_text = report.to_csv()
     lines = csv_text.strip().split('\n')
     assert lines[0].startswith('Element'), f'first CSV line should be header, got: {lines[0]}'
-    assert len(lines) == 3, f'expected 3 CSV lines (header + 2 data), got {len(lines)}'
+    assert len(lines) == 4, f'expected 4 CSV lines (header + 2 data + disclaimer), got {len(lines)}'
+    assert 'guides only' in lines[-1].lower(), lines[-1]
 
 for _name, _fn in [
     ('min_deck_joist: 12 ft @ 16" -> 2x8',        s18_min_deck_joist_known),
     ('min_deck_joist: 25 ft -> 2x12+',             s18_min_deck_joist_exceeds),
     ('min_footing_dia: boundary conditions',       s18_footing_dia_boundary),
     ('blocking_rows_required: short/mid/long',     s18_blocking_rows),
-    ('max_cantilever: 2x10 = 9.25"',               s18_max_cantilever_2x10),
-    ('max_cantilever: 2x12 = 11.25"',              s18_max_cantilever_2x12),
+    ('max_cantilever: 2x10 = 10" nominal',         s18_max_cantilever_2x10),
+    ('max_cantilever: 2x12 = 12" nominal',         s18_max_cantilever_2x12),
     ('min_rafter: 12 ft @ 16" -> 2x6/2x8',         s18_min_rafter),
     ('rafter_length flat: run + overhang',         s18_rafter_length_flat),
     ('CodeChecker: 8 ft joist span -> OK',          s18_codechecker_joist_ok),
-    ('CodeChecker: 30 ft with 2x6 -> ERROR',        s18_codechecker_joist_error),
+    ('CodeChecker: 12 ft short side with 2x6 -> ERROR', s18_codechecker_joist_error),
     ('CodeChecker: 36" cantilever on 2x8 -> ERROR', s18_codechecker_cantilever),
-    ('CodeReport.to_csv: header + 2 data rows',    s18_code_report_csv),
+    ('CodeReport.to_csv: header + 2 data + note',  s18_code_report_csv),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 19.  Fixtures takeoff · new project types · multi-story · auto-draw fix
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _fixtures_only_settings(**kw):
+    """EstimatorSettings with every trade off (isolate fixture takeoff)."""
+    base = dict(
+        include_substructure=False, include_decking=False, include_walls=False,
+        include_hardware=False, include_concrete=False, include_roof=False,
+        include_finish=False, include_electrical=False, include_drywall=False,
+        include_insulation=False, include_flooring=False,
+        include_doors_windows=False, include_siding=False, include_roofing=False,
+        include_trim=False, include_plumbing=False, include_hvac=False,
+    )
+    base.update(kw)
+    return EstimatorSettings(**base)
+
+# 19-1  Every fixture produces a takeoff line (explicit bill or category fallback);
+#        pure drawing symbols (annotation / layout / floor plans) are excluded.
+def s19_fixture_coverage_complete():
+    from fixtures import FIXTURE_SPECS
+    est = MaterialEstimator()
+    s = EstimatorSettings()
+    missing = []
+    for k, spec in FIXTURE_SPECS.items():
+        cat = spec[1]
+        if cat.startswith('Layout') or cat.startswith('Floor Plans') \
+                or cat == 'Annotation & Symbols':
+            continue
+        rep = MaterialReport()
+        est._calc_fixtures(rep, [{'type': 'fixture', 'fixture_type': k}], s)
+        if not rep.lines:
+            missing.append(k)
+    assert not missing, f'fixtures producing no takeoff: {missing[:10]}'
+
+# 19-2  A drawn toilet takes off its full rough-in (down to the last screw)
+def s19_fixture_toilet_components():
+    items = [{'type': 'fixture', 'fixture_type': 'toilet',
+              'x': 0, 'y': 0, 'w': 18, 'h': 30}]
+    r = MaterialEstimator().run(items, _fixtures_only_settings())
+    blob = ' '.join(ln.description.lower() for ln in r.lines)
+    for need in ('wax ring', 'closet flange', 'angle stop',
+                 'supply line', 'toilet seat'):
+        assert need in blob, f'toilet takeoff missing: {need}'
+
+# 19-3  Identical fixture components aggregate onto a single line
+def s19_fixture_aggregation():
+    items = [{'type': 'fixture', 'fixture_type': 'outlet_duplex',
+              'x': 0, 'y': 0, 'w': 8, 'h': 8} for _ in range(3)]
+    r = MaterialEstimator().run(items, _fixtures_only_settings())
+    boxes = [ln for ln in r.lines if 'device box' in ln.description.lower()]
+    assert boxes and int(boxes[0].qty) == 3, \
+        f'expected 3 boxes on one line, got {[(l.description, l.qty) for l in boxes]}'
+
+# 19-4  include_fixtures=False suppresses fixture takeoff
+def s19_fixture_toggle_off():
+    items = [{'type': 'fixture', 'fixture_type': 'toilet',
+              'x': 0, 'y': 0, 'w': 18, 'h': 30}]
+    r = MaterialEstimator().run(items, _fixtures_only_settings(include_fixtures=False))
+    assert not any('toilet' in ln.description.lower() for ln in r.lines)
+
+# 19-5  Fixtures are taken off even for a deck (every element counts)
+def s19_fixtures_counted_on_deck():
+    items = [{'type': 'fixture', 'fixture_type': 'hose_bib',
+              'x': 0, 'y': 0, 'w': 8, 'h': 8}]
+    r = MaterialEstimator().run(items, _fixtures_only_settings(building_type='deck'))
+    assert any('hose bib' in ln.description.lower() for ln in r.lines)
+
+# 19-6  Furniture is listed as owner-supplied FF&E, not construction material
+def s19_furniture_is_ffe():
+    items = [{'type': 'fixture', 'fixture_type': 'bed_queen',
+              'x': 0, 'y': 0, 'w': 60, 'h': 80}]
+    r = MaterialEstimator().run(items, _fixtures_only_settings())
+    assert any('FF&E' in ln.category or 'Furnishings' in ln.category
+               for ln in r.lines), 'bed should be FF&E'
+
+# 19-7  Every new open-structure project type produces material output
+def s19_new_project_types_produce_output():
+    for bt in ('pergola', 'carport', 'gazebo', 'porch', 'lean_to'):
+        s = EstimatorSettings(
+            building_type=bt,
+            building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}])
+        r = MaterialEstimator().run([], s)
+        assert r.lines, f'{bt} produced no material lines'
+
+# 19-8  Pergola takeoff includes posts, rafters and shade slats
+def s19_pergola_members():
+    s = EstimatorSettings(
+        building_type='pergola',
+        building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}])
+    r = MaterialEstimator().run([], s)
+    blob = ' '.join(ln.description.lower() for ln in r.lines)
+    assert 'post' in blob and 'rafter' in blob and 'slat' in blob
+
+# 19-9  Carport takeoff includes metal roofing and a slab
+def s19_carport_roof_and_slab():
+    s = EstimatorSettings(
+        building_type='carport',
+        building_sections=[{'label': 'M', 'width_ft': 20, 'length_ft': 20}])
+    r = MaterialEstimator().run([], s)
+    cats = set(r.categories())
+    assert any('Roofing' in c for c in cats), 'carport missing roofing'
+    assert any('Slab' in c for c in cats), 'carport missing slab'
+
+# 19-10  Two-story building scales the wall stud count vs single story
+def s19_two_story_more_studs():
+    base = dict(building_sections=[{'label': 'M', 'width_ft': 24, 'length_ft': 32}],
+                include_walls=True)
+    r1 = MaterialEstimator().run([], EstimatorSettings(num_stories=1, **base))
+    r2 = MaterialEstimator().run([], EstimatorSettings(num_stories=2, **base))
+    def studs(r):
+        return sum(float(ln.qty) for ln in r.lines
+                   if ln.category == 'Wall / Rail Framing'
+                   and 'stud' in ln.description.lower())
+    assert studs(r2) > studs(r1) * 1.5, \
+        f'2-story studs {studs(r2)} should exceed 1.5x 1-story {studs(r1)}'
+
+# 19-11  Auto-draw runs without the QtCore.QUndoCommand ImportError
+def s19_auto_draw_no_import_error():
+    from auto_draw import AutoDrawEngine
+    from code_tables import KY_DEFAULTS
+    canvas = CADCanvas()
+    jf = JoistFillItem(120, 200, 16, 'h')   # 10 ft span → 1 blocking row required
+    jf.setPos(0, 0)
+    canvas.scene().addItem(jf)
+    s = EstimatorSettings(joist_size='2x10')
+    report = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    assert any(i.element == 'Blocking' and i.auto_fixable for i in report.issues), \
+        'expected an auto-fixable blocking issue'
+    drawn = AutoDrawEngine().run(canvas, report, s)
+    assert drawn >= 1, f'auto-draw added {drawn} items, expected >= 1'
+# 19-12  The extended catalog provides 1000+ fixtures & symbols
+def s19_catalog_size():
+    from fixtures import FIXTURE_SPECS
+    assert len(FIXTURE_SPECS) >= 1000, \
+        f'expected 1000+ fixtures, got {len(FIXTURE_SPECS)}'
+
+# 19-13  Every fixture spec is a 5-tuple with a callable draw function
+def s19_catalog_specs_valid():
+    from fixtures import FIXTURE_SPECS, FIXTURE_CATEGORIES
+    bad = [k for k, s in FIXTURE_SPECS.items()
+           if len(s) != 5 or not callable(s[4]) or s[1] not in FIXTURE_CATEGORIES]
+    assert not bad, f'malformed specs: {bad[:10]}'
+
+# 19-14  A catalog fixture round-trips and paints without error
+def s19_catalog_roundtrip():
+    from fixtures import FixtureItem
+    from PyQt6.QtGui import QImage, QPainter
+    for key in ('k_base2_36', 'e_rec_gfci', 'h_cond_3', 'hp_3br_1400', 'si_tree_dec_m'):
+        it = FixtureItem(key)
+        it.setPos(50, 60)
+        d = it.to_dict()
+        it2 = FixtureItem.from_dict(d)
+        assert it2._ftype == key
+        img = QImage(48, 48, QImage.Format.Format_ARGB32)
+        p = QPainter(img)
+        try:
+            it2.paint(p, None, None)
+        finally:
+            p.end()
+
+
+for _name, _fn in [
+    ('fixture toilet: full rough-in takeoff',      s19_fixture_toilet_components),
+    ('fixture aggregation: 3 outlets -> 3 boxes',  s19_fixture_aggregation),
+    ('fixture toggle off suppresses takeoff',      s19_fixture_toggle_off),
+    ('fixtures counted on a deck too',             s19_fixtures_counted_on_deck),
+    ('furniture listed as FF&E',                   s19_furniture_is_ffe),
+    ('new project types all produce output',       s19_new_project_types_produce_output),
+    ('pergola: posts + rafters + slats',           s19_pergola_members),
+    ('carport: roofing + slab',                    s19_carport_roof_and_slab),
+    ('two-story scales stud count',                s19_two_story_more_studs),
+    ('auto-draw: no QUndoCommand ImportError',     s19_auto_draw_no_import_error),
+    ('catalog: 1000+ fixtures & symbols',          s19_catalog_size),
+    ('catalog: every spec is a valid draw fn',     s19_catalog_specs_valid),
+    ('catalog: fixture roundtrips + paints',       s19_catalog_roundtrip),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 20.  50 drawing → material-list scenarios (accuracy to the last screw)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _E(items, **kw):
+    return MaterialEstimator().run(items, EstimatorSettings(**kw))
+
+def _find(r, *subs):
+    for ln in r.lines:
+        d = ln.description.lower()
+        if all(s.lower() in d for s in subs):
+            return ln
+    return None
+
+def _qsum(r, *subs):
+    return sum(float(ln.qty) for ln in r.lines
+               if all(s.lower() in ln.description.lower() for s in subs))
+
+def _wrect(w_ft, l_ft):
+    W, L = w_ft * 12, l_ft * 12
+    return [{'type': 'wall', 'x1': 0, 'y1': 0, 'x2': W, 'y2': 0},
+            {'type': 'wall', 'x1': W, 'y1': 0, 'x2': W, 'y2': L},
+            {'type': 'wall', 'x1': W, 'y1': L, 'x2': 0, 'y2': L},
+            {'type': 'wall', 'x1': 0, 'y1': L, 'x2': 0, 'y2': 0}]
+
+def _door(w=36, h=80):
+    return {'type': 'door', 'x': 0, 'y': 0, 'width': w, 'height': h}
+
+def _win(w=36, h=36):
+    return {'type': 'window', 'x1': 0, 'y1': 0, 'x2': w, 'y2': 0, 'height': h}
+
+def _room(w_ft, l_ft):
+    return {'type': 'room', 'x': 0, 'y': 0, 'w': w_ft * 12, 'h': l_ft * 12}
+
+def _joist(w_ft, l_ft, spacing=16, direction='h'):
+    return {'type': 'joist_fill', 'x': 0, 'y': 0, 'w': w_ft * 12, 'h': l_ft * 12,
+            'spacing': spacing, 'direction': direction}
+
+_ALL_TRADES = ['substructure', 'decking', 'walls', 'hardware', 'concrete', 'roof',
+               'finish', 'electrical', 'drywall', 'insulation', 'flooring',
+               'doors_windows', 'siding', 'roofing', 'trim', 'plumbing', 'hvac',
+               'fixtures']
+
+def _only(*trades, **kw):
+    flags = {f'include_{t}': (t in trades) for t in _ALL_TRADES}
+    flags.update(kw)
+    return flags
+
+# ── Framing / walls (1–12) ────────────────────────────────────────────────────
+def s20_01_plate_pieces():
+    r = _E(_wrect(40, 30), **_only('walls', waste_pct=10))
+    pcs = _qsum(r, 'plate')
+    assert 27 <= pcs <= 34, f'40x30 plate pieces {pcs} (expect ~30)'
+
+def s20_02_plates_scale():
+    small = _qsum(_E(_wrect(40, 30), **_only('walls')), 'plate')
+    big = _qsum(_E(_wrect(80, 60), **_only('walls')), 'plate')
+    assert big > small * 1.8, f'plates should scale with perimeter: {small} vs {big}'
+
+def s20_03_stud_count():
+    studs = _qsum(_E(_wrect(40, 30), **_only('walls', waste_pct=10)), 'stud ×')
+    assert 115 <= studs <= 150, f'40x30 studs {studs} (expect ~130)'
+
+def s20_04_stud_spacing():
+    s16 = _qsum(_E(_wrect(40, 30), **_only('walls', stud_spacing=16)), 'stud ×')
+    s24 = _qsum(_E(_wrect(40, 30), **_only('walls', stud_spacing=24)), 'stud ×')
+    assert s24 < s16, f'24" o.c. ({s24}) should need fewer studs than 16" ({s16})'
+
+def s20_05_door_header_2x6():
+    r = _E(_wrect(20, 20) + [_door(36, 80)], **_only('walls'))
+    h = _find(r, 'header', 'door')
+    assert h and '2x6' in h.description, f'36" door header should be 2x6'
+
+# qb-r10 (GC item 13): header rows read the rough opening, unit + 1".
+# _header_spec: <=4 ft 2x6, <=6 ft 2x8, <=8 ft 2x10, <=10 ft (2)-ply
+# 1-3/4x9-1/4 LVL.
+def s20_06_window_header_2x8():
+    # qb-r12: exterior bearing wall, IRC R602.7(1). 20 x 20 ft, 30 psf, roof
+    # and ceiling, 20 ft wide (interpolated 12 -> 24 ft): 2-2x6 60.67",
+    # 2-2x8 76.33", 2-2x10 90.67" (code_tables.header_span_r602_7_1). The
+    # 72" unit is a 73" RO: past the 2x6, inside the 2x8.
+    r = _E(_wrect(20, 20) + [_win(72, 48)], **_only('walls'))
+    h = _find(r, 'header', 'window')
+    assert h and '2x8' in h.description, f'72" window (73" RO) header should be 2x8'
+
+def s20_07_window_header_2x10():
+    # qb-r12: 30 x 20 ft house, roof span the 20 ft short side, 30 psf, one
+    # story: 2-2x10 90.67" is short of the 97" RO, 2-2x12 is 107" (R602.7(1),
+    # 12 ft 127", 24 ft 97", interpolated at 20 ft): doubled 2x12.
+    r = _E(_wrect(30, 20) + [_win(96, 60)], **_only('walls'))
+    h = _find(r, 'header', 'window')
+    assert h and '2x12' in h.description, f'96" window (97" RO) header should be 2x12'
+
+def s20_08_header_boundary():
+    # qb-r12: 20 ft wide, 30 psf (R602.7(1)): 2-2x6 spans 60.67", 2-2x8 76.33".
+    # 48" -> 49" RO fits the 2x6; 60" -> 61" RO is just past it: 2x8.
+    r48 = _E(_wrect(20, 20) + [_door(48, 80)], **_only('walls'))
+    r60 = _E(_wrect(20, 20) + [_door(60, 80)], **_only('walls'))
+    assert '2x6' in _find(r48, 'header', 'door').description, '48" (49" RO) -> 2x6'
+    assert '2x8' in _find(r60, 'header', 'door').description, '60" (61" RO) -> 2x8'
+
+def s20_09_door_adds_studs():
+    base = _qsum(_E(_wrect(20, 20), **_only('walls')), 'stud ×')
+    wd = _qsum(_E(_wrect(20, 20) + [_door(36, 80)], **_only('walls')), 'stud ×')
+    assert wd > base, f'door opening should add king/jack studs {base}->{wd}'
+
+def s20_10_window_sill():
+    r = _E(_wrect(20, 20) + [_win(36, 36)], **_only('walls'))
+    assert _find(r, 'rough sill'), 'window should add a rough sill'
+
+def s20_11_wall_sheathing():
+    r = _E(_wrect(40, 30), **_only('walls', ceiling_ht_ft=8, waste_pct=10))
+    sh = _qsum(r, 'osb wall sheathing')
+    assert 34 <= sh <= 44, f'40x30x8ft wall sheathing {sh} (expect ~39)'
+
+def s20_12_sheathing_nails():
+    r = _E(_wrect(40, 30), **_only('walls'))
+    assert _find(r, 'sheathing nails'), 'wall sheathing nails missing'
+
+# ── Foundations / concrete (13–20) ────────────────────────────────────────────
+def s20_13_slab_volume():
+    r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
+    cy = _qsum(r, 'concrete slab', 'ready-mix')
+    assert 14.0 <= cy <= 16.0, f'1200sf 4" slab {cy} cy (expect ~14.8)'
+
+def s20_14_post_footing_bags():
+    r = _E([_joist(8, 8)], **_only('concrete', foundation_type='posts',
+           post_spacing_x_ft=8, post_spacing_y_ft=8, footing_dia_in=12, footing_depth_in=42))
+    bags = _qsum(r, '80 lb concrete bags')
+    assert 16 <= bags <= 22, f'4x 12"x42" footings {bags} bags (expect ~19)'
+
+def s20_15_cmu_blocks():
+    r = _E([_room(40, 30)], **_only('concrete', foundation_type='footer_block'))
+    assert _find(r, 'cmu', 'block'), 'footer+block should list CMU blocks'
+
+def s20_16_wall_vert_rebar():
+    r = _E([_room(40, 30)], **_only('concrete', foundation_type='concrete_wall'))
+    assert _find(r, 'rebar', 'vertical'), 'poured wall needs vertical rebar'
+
+def s20_17_slab_vb_mesh():
+    r = _E([_room(30, 40)], **_only('concrete', foundation_type='slab'))
+    assert _find(r, 'vapor barrier') and _find(r, 'wire mesh')
+
+def s20_18_slab_anchors():
+    r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
+    ab = _qsum(r, 'anchor bolt')
+    assert 24 <= ab <= 34, f'140lf perimeter anchors {ab} (expect ~28)'
+
+def s20_19_post_base_jbolt():
+    r = _E([_joist(8, 8)], **_only('concrete', foundation_type='posts',
+           post_spacing_x_ft=8, post_spacing_y_ft=8))
+    assert _qsum(r, 'post base') >= 4 and _find(r, 'j-bolt')
+
+def s20_20_slab_rebar_grid():
+    r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
+    assert _find(r, 'rebar', 'slab grid'), 'slab needs rebar grid'
+
+# ── Substructure / deck (21–28) ───────────────────────────────────────────────
+def s20_21_deck_hangers():
+    r = _E([_joist(16, 12, 16, 'h')], **_only('substructure', 'hardware',
+           building_type='deck'))
+    h = _find(r, 'joist hanger (simpson')
+    # Short side is 12 ft, so joists are spaced along the 16 ft side:
+    # 192/16 = 12 spaces → 11 interior joists → 22 hangers.
+    assert h and float(h.qty) == 22, \
+        f'16x12 deck joist hangers {h.qty if h else None} (expect 22)'
+
+def s20_22_deck_boards():
+    r = _E([_joist(16, 12)], **_only('decking', building_type='deck',
+           decking_type='deck_board', deck_board_width=5.5))
+    assert _find(r, 'deck board') and _find(r, 'deck screws')
+
+def s20_23_plywood_subfloor():
+    r = _E([_joist(16, 12)], **_only('decking', decking_type='plywood'))
+    assert _find(r, 'advantech') and _find(r, 'adhesive')
+
+def s20_24_blocking_long_span():
+    r = _E([_joist(16, 12, 16, 'h')], **_only('substructure', building_type='deck'))
+    assert _find(r, 'blocking'), '12 ft short side is over 8 ft and needs blocking'
+
+def s20_25_rim_continuous():
+    r = _E([_joist(40, 30, 16, 'h')], **_only('substructure', building_type='deck'))
+    rim = _qsum(r, 'band/rim')
+    assert rim >= 6, f'large deck rim/band pieces {rim} (continuous run)'
+
+def s20_26_roof_members():
+    r = _E([_room(40, 30)], **_only('roof', roof_pitch=6))
+    assert _find(r, 'rafter') and _find(r, 'ridge') and _find(r, 'sheathing')
+
+def s20_27_ridge_continuous():
+    r = _E([_room(60, 40)], **_only('roof'))
+    ridge = _qsum(r, 'ridge board')
+    assert ridge >= 3, f'40ft ridge pieces {ridge} (continuous run)'
+
+def s20_28_roof_hclips_nails():
+    r = _E([_room(40, 30)], **_only('roof'))
+    assert _find(r, 'h-clip') and _find(r, 'sheathing nails')
+
+# ── Envelope / finish (29–40) ─────────────────────────────────────────────────
+def s20_29_drywall_sheets():
+    r = _E([_room(40, 30)] + _wrect(40, 30), **_only('drywall', ceiling_ht_ft=8, waste_pct=10))
+    walls = _find(r, 'drywall walls')
+    ceil = _find(r, 'drywall ceiling')
+    assert walls and ceil and float(walls.qty) >= 30 and float(ceil.qty) >= 38
+
+def s20_30_insulation_batts():
+    r = _E([_room(40, 30)] + _wrect(40, 30), **_only('insulation', stud_size='2x4'))
+    assert _find(r, 'batt')
+
+def s20_31_siding_vinyl():
+    r = _E([_room(40, 30)] + _wrect(40, 30), **_only('siding', siding_type='vinyl', ceiling_ht_ft=8))
+    assert _find(r, 'vinyl siding') and _find(r, 'housewrap')
+
+def s20_32_roofing_shingles():
+    r = _E([_room(40, 30)], **_only('roofing', roofing_type='shingles', roof_pitch=6))
+    assert _find(r, 'shingles') and _find(r, 'drip edge') and _find(r, 'underlayment')
+
+def s20_33_flooring_lvp():
+    r = _E([_room(40, 30)], **_only('flooring', flooring_type='lvp'))
+    box = _find(r, 'lvp flooring')
+    assert box and 58 <= float(box.qty) <= 74, f'1200sf LVP boxes {box.qty if box else None}'
+
+def s20_34_trim_baseboard():
+    r = _E([_room(40, 30)], **_only('trim'))
+    assert _find(r, 'baseboard')
+
+def s20_35_electrical_outlets():
+    r = _E([_room(40, 30)] + _wrect(40, 30), **_only('electrical'))
+    assert _find(r, 'outlet box')
+
+def s20_36_doors_windows_sizes():
+    r = _E(_wrect(30, 20) + [_door(36, 80), _win(48, 36)], **_only('doors_windows'))
+    d = _find(r, 'pre-hung door')
+    w = _find(r, 'window unit')
+    assert d and '36' in d.description and '80' in d.description, f'door label {d.description if d else None}'
+    assert w and '48' in w.description, f'window label {w.description if w else None}'
+
+def s20_37_hvac_tonnage():
+    r = _E([_room(40, 30)], **_only('hvac'))
+    unit = _find(r, 'ton', 'heat pump')
+    assert unit and '2 ton' in unit.description, f'1200sf -> 2 ton, got {unit.description if unit else None}'
+
+def s20_38_plumbing_rough():
+    r = _E([_room(20, 20)], **_only('plumbing'))
+    assert _find(r, 'pex') and _find(r, 'p-trap')
+
+def s20_39_finish_paint():
+    r = _E([_room(40, 30)] + _wrect(40, 30), **_only('finish', ceiling_ht_ft=8))
+    assert _find(r, 'paint')
+
+def s20_40_hardware_deck():
+    r = _E([_joist(16, 12)], **_only('hardware', building_type='deck'))
+    assert _find(r, 'joist hanger') or _find(r, 'hurricane') or _find(r, 'post cap')
+
+# ── Building types (41–47) ────────────────────────────────────────────────────
+def s20_41_pole_barn():
+    r = _E([], building_type='pole_barn',
+           building_sections=[{'label': 'M', 'width_ft': 40, 'length_ft': 60}])
+    assert _find(r, 'column')
+
+def s20_42_pergola():
+    r = _E([], building_type='pergola',
+           building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}])
+    b = ' '.join(l.description.lower() for l in r.lines)
+    assert 'post' in b and 'slat' in b and 'rafter' in b
+
+def s20_43_carport():
+    r = _E([], building_type='carport',
+           building_sections=[{'label': 'M', 'width_ft': 20, 'length_ft': 20}])
+    cats = set(r.categories())
+    assert any('Roofing' in c for c in cats) and any('Slab' in c for c in cats)
+
+def s20_44_gazebo():
+    r = _E([], building_type='gazebo',
+           building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 12}])
+    assert _find(r, 'baluster')
+
+def s20_45_porch():
+    r = _E([], building_type='porch',
+           building_sections=[{'label': 'M', 'width_ft': 10, 'length_ft': 20}])
+    assert _find(r, 'ledger')
+
+def s20_46_two_story():
+    base = dict(building_sections=[{'label': 'M', 'width_ft': 30, 'length_ft': 40}],
+                include_walls=True)
+    s1 = _qsum(_E([], num_stories=1, **base), 'stud ×')
+    s2 = _qsum(_E([], num_stories=2, **base), 'stud ×')
+    assert s2 > s1 * 1.5
+
+def s20_47_garage_slab():
+    r = _E([_room(24, 24)], **_only('concrete', building_type='garage', foundation_type='slab'))
+    assert _find(r, 'concrete slab')
+
+# ── Integration & robustness (48–50) ──────────────────────────────────────────
+def s20_48_multi_section_additive():
+    one = _E([], **_only('flooring',
+             building_sections=[{'label': 'A', 'width_ft': 24, 'length_ft': 32}]))
+    two = _E([], **_only('flooring',
+             building_sections=[{'label': 'A', 'width_ft': 24, 'length_ft': 32},
+                                {'label': 'B', 'width_ft': 20, 'length_ft': 22}]))
+    assert _qsum(two, 'lvp flooring') > _qsum(one, 'lvp flooring')
+
+def s20_49_waste_factor():
+    w0 = _qsum(_E(_wrect(40, 30), **_only('walls', waste_pct=0)), 'stud ×')
+    w20 = _qsum(_E(_wrect(40, 30), **_only('walls', waste_pct=20)), 'stud ×')
+    assert w20 > w0, f'20% waste ({w20}) should exceed 0% ({w0})'
+
+def s20_50_full_house():
+    items = (_wrect(40, 30) + [_room(40, 30), _door(36, 80), _door(32, 80),
+             _win(48, 36), _win(48, 36), _win(36, 48), _joist(40, 30)])
+    r = _E(items, building_type='building', foundation_type='slab', num_stories=1)
+    assert len(r.categories()) >= 6, f'full house categories {len(r.categories())}'
+    assert _qsum(r, 'plate') >= 24, 'plates must not be under-counted'
+
+for _name, _fn in [
+    ('S01 40x30 plate piece count',                s20_01_plate_pieces),
+    ('S02 plates scale with perimeter',            s20_02_plates_scale),
+    ('S03 40x30 stud count in range',              s20_03_stud_count),
+    ('S04 wider spacing = fewer studs',            s20_04_stud_spacing),
+    ('S05 36" door -> 2x6 header',                 s20_05_door_header_2x6),
+    ('S06 72" window (73" RO) -> 2x8 header',      s20_06_window_header_2x8),
+    ('S07 96" window (97" RO) -> 2x12 header',     s20_07_window_header_2x10),
+    ('S08 header boundary by RO 48 -> 2x6, 60 -> 2x8', s20_08_header_boundary),
+    ('S09 door adds king/jack studs',              s20_09_door_adds_studs),
+    ('S10 window adds rough sill',                 s20_10_window_sill),
+    ('S11 wall sheathing sheet count',             s20_11_wall_sheathing),
+    ('S12 wall sheathing nails present',           s20_12_sheathing_nails),
+    ('S13 slab volume (cu yd)',                    s20_13_slab_volume),
+    ('S14 post-footing concrete bags',             s20_14_post_footing_bags),
+    ('S15 footer+block CMU blocks',                s20_15_cmu_blocks),
+    ('S16 poured wall vertical rebar',             s20_16_wall_vert_rebar),
+    ('S17 slab vapor barrier + mesh',              s20_17_slab_vb_mesh),
+    ('S18 slab anchor bolt count',                 s20_18_slab_anchors),
+    ('S19 post base + J-bolt per post',            s20_19_post_base_jbolt),
+    ('S20 slab rebar grid',                        s20_20_slab_rebar_grid),
+    ('S21 16x12 deck joist hangers',               s20_21_deck_hangers),
+    ('S22 deck boards + screws',                   s20_22_deck_boards),
+    ('S23 Advantech subfloor + adhesive',          s20_23_plywood_subfloor),
+    ('S24 long span needs blocking',               s20_24_blocking_long_span),
+    ('S25 rim/band continuous run',                s20_25_rim_continuous),
+    ('S26 roof rafters/ridge/sheathing',           s20_26_roof_members),
+    ('S27 long ridge continuous run',              s20_27_ridge_continuous),
+    ('S28 roof H-clips + nails',                   s20_28_roof_hclips_nails),
+    ('S29 drywall wall+ceiling sheets',            s20_29_drywall_sheets),
+    ('S30 wall insulation batts',                  s20_30_insulation_batts),
+    ('S31 vinyl siding + housewrap',               s20_31_siding_vinyl),
+    ('S32 roofing shingles + trim',                s20_32_roofing_shingles),
+    ('S33 LVP flooring box count',                 s20_33_flooring_lvp),
+    ('S34 interior trim baseboard',                s20_34_trim_baseboard),
+    ('S35 electrical outlet boxes',                s20_35_electrical_outlets),
+    ('S36 door/window units carry sizes',          s20_36_doors_windows_sizes),
+    ('S37 HVAC tonnage from area',                 s20_37_hvac_tonnage),
+    ('S38 plumbing rough-in',                      s20_38_plumbing_rough),
+    ('S39 finish paint',                           s20_39_finish_paint),
+    ('S40 deck hardware',                          s20_40_hardware_deck),
+    ('S41 pole barn columns',                      s20_41_pole_barn),
+    ('S42 pergola members',                        s20_42_pergola),
+    ('S43 carport roofing + slab',                 s20_43_carport),
+    ('S44 gazebo railings',                        s20_44_gazebo),
+    ('S45 porch ledger',                           s20_45_porch),
+    ('S46 two-story scales studs',                 s20_46_two_story),
+    ('S47 garage slab',                            s20_47_garage_slab),
+    ('S48 multi-section additive',                 s20_48_multi_section_additive),
+    ('S49 waste factor increases count',           s20_49_waste_factor),
+    ('S50 full house all trades',                  s20_50_full_house),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 21.  House framing, insulation, siding, and 3D build stages
+# ═════════════════════════════════════════════════════════════════════════════
+
+def s21_2x10_rim():
+    r = _E([_joist(12, 20)], **_only(
+        'substructure', floor_system='2x10', foundation_type='footer_block',
+        waste_pct=0))
+    assert _find(r, '2x10 rim joist'), 'crawl 2x10 floor needs a matching rim'
+    assert _find(r, 'band/rim') is None
+    joists = [ln for ln in r.lines
+              if '2x10 joist' in ln.description and 'rim' not in ln.description]
+    assert joists, '2x10 joists should be listed apart from the rim'
+    assert _find(r, 'girder'), '12 ft crawl span still gets a girder'
+
+def s21_tji_osb_rim():
+    r = _E([_joist(12, 20)], **_only(
+        'substructure', floor_system='tji', foundation_type='footer_block',
+        waste_pct=0))
+    assert _find(r, 'tji joist')
+    assert _find(r, 'osb rim')
+    assert _find(r, '2x10 rim') is None
+    assert _find(r, 'girder')
+
+def s21_floor_truss_24():
+    # 12×20, short side is the span, joists spaced along 240 in at 24 in.
+    # ceil(240/24) - 1 = 9 trusses. Open-web trusses skip midspan blocking.
+    r = _E([_joist(12, 20)], **_only(
+        'substructure', floor_system='floor_truss', waste_pct=0,
+        foundation_type='posts'))
+    assert _qsum(r, 'open-web floor truss') == 9
+    assert _find(r, 'osb rim')
+    assert _find(r, '2x10 blocking') is None
+
+def s21_second_floor_on_slab():
+    r = _E([_room(20, 16)], **_only(
+        'substructure', 'decking', foundation_type='slab', num_stories=2,
+        floor_system='2x10', decking_type='plywood', waste_pct=0))
+    descs = [ln.description for ln in r.lines]
+    assert any(d.startswith('Second floor') and '2x10 rim joist' in d for d in descs)
+    assert any(d.startswith('Second floor') and 'Advantech' in d for d in descs)
+    for d in descs:
+        if 'joist' in d.lower():
+            assert d.startswith('Second floor'), d
+    # qb-r11: a 16 ft joist span needs girders; the upper-floor girder posts
+    # are listed on a slab too (base + cap on the floor framing, no footing).
+    # The first floor stays empty: no unprefixed posts, no footings.
+    assert any('girder post ×' in d for d in descs)
+    assert not any(('post ×' in d or 'post x' in d.lower()) and 'girder' not in d
+                   for d in descs)
+    assert not any(s in d.lower() for d in descs
+                   for s in ('sonotube', 'footing concrete', 'j-bolt', 'rebar'))
+
+def s21_corners_and_wall_t():
+    r = _E(_wrect(20, 20), **_only('walls', waste_pct=0))
+    stud = _find(r, 'stud ×')
+    # r7 (GC audit item 5): a corner is 3 studs (two ends + drywall nailer).
+    assert stud and '12 at exterior corners (3 studs each)' in stud.notes
+    part = {'type': 'wall', 'x1': 120, 'y1': 0, 'x2': 120, 'y2': 120}
+    r2 = _E(_wrect(20, 20) + [part], **_only('walls', waste_pct=0))
+    stud2 = _find(r2, 'stud ×')
+    assert stud2 and '3 at wall-T (3 studs each)' in stud2.notes
+
+def s21_window_rough_opening():
+    r = _E(_wrect(20, 20) + [_win(36, 48)], **_only('walls', waste_pct=0))
+    stud = _find(r, 'stud ×')
+    assert stud and 'king' in stud.notes and 'jack' in stud.notes
+    assert _find(r, 'header', 'window')
+    assert _find(r, 'rough sill')
+    crip = _find(r, 'cripple')
+    assert crip and 'stud' not in crip.description.lower()
+    assert int(crip.qty) == math.ceil(36 / 16) * 2
+    assert _find(r, 'plywood header spacer')
+
+def s21_insulation_r15_and_blowin():
+    items = _wrect(40, 30) + [_room(40, 30)]
+    r = _E(items, **_only(
+        'insulation', waste_pct=0, wall_insul='R-15',
+        ceiling_insul_r=30, attic_insul='blow_cellulose'))
+    batt = _find(r, 'batt', 'r-15')
+    assert batt and int(batt.qty) == 33, getattr(batt, 'qty', None)
+    cell = _find(r, 'blow-in cellulose')
+    assert cell and int(cell.qty) == 45, getattr(cell, 'qty', None)
+    r2 = _E(items, **_only(
+        'insulation', waste_pct=0, wall_insul='R-13',
+        ceiling_insul_r=30, attic_insul='blow_fiberglass'))
+    fg = _find(r2, 'blow-in fiberglass')
+    assert fg and int(fg.qty) == 18, getattr(fg, 'qty', None)
+
+def s21_vinyl_board_and_batten():
+    items = _wrect(20, 16) + [_room(20, 16)]
+    r = _E(items, **_only(
+        'siding', siding_type='vinyl', siding_profile='vinyl_batten'))
+    line = _find(r, 'vinyl siding', 'board and batten')
+    assert line and '1 square = 100 sqft' in line.description
+    assert _find(r, 'housewrap')
+
+def s21_3d_framing_stages():
+    from viewer3d import build_model, render_model_png, _stage_allows
+    items = _wrect(20, 16) + [_room(20, 16), _win(36, 36)]
+    faces = build_model(items, foundation='crawl', stories=2, include_roof=True)
+    mats = {f['m'] for f in faces}
+    assert 'stud' in mats and 'plate' in mats, sorted(mats)
+    assert 'joist' in mats and 'roof_frame' in mats
+    assert _stage_allows('stud', 0) and not _stage_allows('wall_ext', 0)
+    assert _stage_allows('wall_ext', 1) and not _stage_allows('stud', 1)
+    assert _stage_allows('fascia', 2) and not _stage_allows('wall_int', 2)
+    assert _stage_allows('wall_int', 3) and not _stage_allows('cabinet', 3)
+    assert _stage_allows('wall_ext', 4) and not _stage_allows('stud', 4)
+    fd, path = tempfile.mkstemp(suffix='.png', prefix='archcad_stage_')
+    os.close(fd)
+    try:
+        render_model_png(faces, path, filters={'stage': 'framing'})
+        assert os.path.getsize(path) > 1000
+        render_model_png(faces, path, filters={'stage': 'furnished'})
+        assert os.path.getsize(path) > 1000
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+def s21_pole_barn_garage_door():
+    r = _E([
+        {'type': 'door', 'x': 0, 'y': 0, 'width': 120, 'height': 96},
+        {'type': 'door', 'x': 200, 'y': 0, 'width': 192, 'height': 120},
+        {'type': 'door', 'x': 420, 'y': 0, 'width': 36, 'height': 80},
+    ], building_type='pole_barn',
+       building_sections=[{'label': 'M', 'width_ft': 40, 'length_ft': 60}])
+    ten = _find(r, '2x10', 'sandwich')
+    twelve = _find(r, '2x12', 'sandwich')
+    assert ten and int(ten.qty) == 2, ten
+    assert twelve and int(twelve.qty) == 2, twelve
+    assert _qsum(r, 'garage door jamb post') == 4
+    walk = _find(r, 'opening trimmer')
+    assert walk and 'stud' not in walk.description.lower()
+    blob = ' '.join(ln.description.lower() for ln in r.lines)
+    assert 'king' not in blob
+    assert any('36" o.c.' in (ln.notes or '') for ln in r.lines)
+    assert _find(r, 'truss')
+
+def s21_pole_barn_3d_frame():
+    from viewer3d import build_model, render_model_png
+    walls = _wrect(30, 40)
+    for wall in walls:
+        wall['wall_type'] = 'exterior_6'
+    items = walls + [_room(30, 40), _door(144, 96)]
+    faces = build_model(
+        items, wall_height_in=144, structure='pole', foundation='slab',
+        pole={'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5},
+        include_roof=True)
+    mats = {f['m'] for f in faces}
+    assert {'pole', 'girt', 'roof_frame', 'header'} <= mats, sorted(mats)
+    assert 'stud' not in mats
+    fd, path = tempfile.mkstemp(suffix='.png', prefix='archcad_pole_')
+    os.close(fd)
+    try:
+        render_model_png(faces, path, filters={'stage': 'framing'})
+        assert os.path.getsize(path) > 1000
+        render_model_png(faces, path, filters={'stage': 'furnished'})
+        assert os.path.getsize(path) > 1000
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+def _shift_items(items, dx, dy=0):
+    out = []
+    for src in items:
+        d = dict(src)
+        for key in ('x', 'y', 'x1', 'y1', 'x2', 'y2'):
+            if key in d:
+                d[key] = float(d[key]) + (dx if key.startswith('x') else dy)
+        out.append(d)
+    return out
+
+def s21_separate_buildings_keep_their_roofs():
+    from viewer3d import build_model
+    one = _wrect(20, 16) + [_room(20, 16)]
+    faces = build_model(one, roof_style='gable', stories=1)
+    assert sum(1 for f in faces if f['m'] == 'roof') == 2
+    gap = _shift_items(one, 20 * 12 + 60)
+    faces = build_model(one + gap, roof_style='gable', stories=1)
+    assert sum(1 for f in faces if f['m'] == 'roof') == 4, (
+        sum(1 for f in faces if f['m'] == 'roof'))
+    touching = _shift_items(one, 20 * 12)
+    faces = build_model(one + touching, roof_style='gable', stories=1)
+    assert sum(1 for f in faces if f['m'] == 'roof') == 2
+
+def s21_drawn_deck_follows_the_plan():
+    from viewer3d import build_model, deck_from_plan
+    house = _wrect(24, 40) + [_room(24, 40)]
+    deck = {'type': 'room', 'x': 0, 'y': -144, 'w': 24 * 12, 'h': 144,
+            'label': 'Deck'}
+    faces = build_model(house + [deck], roof_style='gable', stories=1,
+                        foundation='piers', deck='none')
+    mats = {f['m'] for f in faces}
+    assert {'deck', 'deck_frame', 'rail', 'porch'} <= mats, sorted(mats)
+    assert sum(1 for f in faces if f['m'] == 'roof') == 2
+    assert deck_from_plan(house + [deck]) == ('front', 144)
+    assert deck_from_plan(house) == (None, None)
+
+def s21_feet_tools_sheet_and_3d_bar():
+    from PyQt6.QtWidgets import QPushButton
+    from viewer3d import Viewer3DDialog, build_model
+    w = MainWindow()
+    w._prop_w.setValue(80)
+    assert abs(w._prop_w.value() - 80) < 0.01, w._prop_w.text()
+    assert w._prop_w.text() == '6\' 8"'
+    w._prop_x.setValue(0)
+    assert abs(w._prop_x.value()) < 0.01
+    w._prop_y.setValue(-24)
+    assert abs(w._prop_y.value() + 24) < 0.01, w._prop_y.text()
+    w._prop_h.setValue(80)
+    w._prop_h.setText('nope')
+    assert abs(w._prop_h.value() - 80) < 0.01
+
+    assert not w._sheet_start.isHidden()
+    assert 'Select:' in w._status.currentMessage()
+    w._on_canvas_status('X:  10\'-00"    Y:  4\'-00"  [snap]')
+    assert w._coord_lbl.text().startswith('X:')
+    assert '[' not in w._coord_lbl.text()
+    assert 'Select:' in w._status.currentMessage()
+    for name in ('_grp_wall', '_grp_door', '_grp_window', '_grp_joist',
+                 '_grp_post', '_grp_shape', '_grp_line', '_grp_text'):
+        assert getattr(w, name).isHidden(), name
+    assert w._el_size_host.isHidden()
+
+    w._set_tool(TOOL_WINDOW)
+    assert 'Window:' in w._status.currentMessage()
+    assert not w._grp_window.isHidden()
+    assert w._grp_door.isHidden() and w._grp_wall.isHidden()
+    assert not w._el_size_host.isHidden()
+    w._on_elements_size(4)
+    assert w._canvas._window_width == 60
+    assert w._cmb_window.currentIndex() == 4
+    w._cmb_window.setCurrentIndex(1)
+    assert w._canvas._window_width == 30
+    assert w._el_size_combo.currentIndex() == 1
+    w._set_tool(TOOL_JOIST)
+    assert not w._grp_joist.isHidden() and not w._grp_joist_dir.isHidden()
+    assert w._el_size_lbl.text() == 'Joist spacing'
+    w._set_tool(TOOL_SELECT)
+    assert w._grp_joist.isHidden() and w._el_size_host.isHidden()
+
+    buttons = {b.text(): b for b in w._sheet_start.findChildren(QPushButton)}
+    assert {'House', 'Pole barn', 'Blank plan'} <= set(buttons)
+    buttons['Blank plan'].click()
+    assert w._sheet_start.isHidden()
+    w._sheet_blank = False
+    w._refresh_sheet_start()
+    assert not w._sheet_start.isHidden()
+
+    sc = w._canvas.scene()
+    wall = WallItem(0, 0, 144, 0)
+    sc.addItem(wall)
+    hit = w._canvas._nearest_wall_hit(QPointF(72, 12))
+    assert hit is not None
+    assert w._canvas._nearest_wall_hit(QPointF(72, 80)) is None
+    door = DoorItem(36, 80)
+    sc.addItem(door)
+    w._canvas._place_opening_on_wall(door, hit, 36)
+    assert abs(door.pos().x() - 54) < 0.5, door.pos().x()
+    assert abs(door.rotation()) < 0.5
+    win = WindowItem(36, 0)
+    sc.addItem(win)
+    w._canvas._place_opening_on_wall(win, hit, 36)
+    assert abs(win.dx - 36) < 0.5 and abs(win.pos().x() - 54) < 0.5
+    for it in (wall, door, win):
+        sc.removeItem(it)
+    w._refresh_sheet_start()
+    assert not w._sheet_start.isHidden()
+
+    room = RoomItem(288, 480)
+    deck = RoomItem(288, 144)
+    deck.label = 'Deck'
+    deck.setPos(0, -144)
+    sc.addItem(room)
+    sc.addItem(deck)
+    assert w._plan_deck_choice() == ('front', 144)
+    sc.removeItem(room)
+    sc.removeItem(deck)
+    w._refresh_sheet_start()
+
+    tabs = w._properties_dock.widget()
+    assert tabs.tabText(0) == 'Properties'
+    assert tabs.tabText(1) == 'Layers'
+    assert w._btn_add_layer.text() == 'Add'
+    assert w._layer_tbl.horizontalHeaderItem(0).text() == 'Show'
+
+    buttons['House'].click()
+    assert any(isinstance(i, RoomItem) for i in sc.items())
+    assert w._sheet_start.isHidden()
+    assert w._est_preset_sel.currentText() == '2-bedroom, 1-bath house'
+
+    dlg = Viewer3DDialog(build_model(_wrect(12, 10) + [_room(12, 10)]))
+    assert dlg._stage.currentData() == 'furnished'
+    assert not dlg._framing.isChecked()
+    assert dlg._view._framing is False
+    assert dlg._framing.parentWidget() is not dlg
+    assert dlg._framing.parentWidget().isHidden()
+    assert dlg._siding.parentWidget() is dlg
+    dlg._stage.setCurrentText('Framing')
+    assert dlg._framing.isChecked() and dlg._view._framing is True
+    dlg._stage.setCurrentText('Exterior')
+    assert not dlg._framing.isChecked() and dlg._view._framing is False
+    dlg.close()
+    w.close()
+
+for _name, _fn in [
+    ('F01 2x10 joists use a 2x10 rim',             s21_2x10_rim),
+    ('F02 TJI floor uses a 1-3/4 OSB rim',         s21_tji_osb_rim),
+    ('F03 floor trusses at 24 in are 9 on 12x20',  s21_floor_truss_24),
+    ('F04 second floor on a slab, first floor empty', s21_second_floor_on_slab),
+    ('F05 corners are 3 studs, a wall-T is 3',     s21_corners_and_wall_t),
+    ('F06 window header, sill, kings, cripples',   s21_window_rough_opening),
+    ('F07 R-15 walls and blow-in attic bags',      s21_insulation_r15_and_blowin),
+    ('F08 vinyl board and batten',                 s21_vinyl_board_and_batten),
+    ('F09 3D framing stage through furnished',     s21_3d_framing_stages),
+    ('F10 pole barn garage door is a sandwich header', s21_pole_barn_garage_door),
+    ('F11 pole barn 3D is posts, girts, and trusses', s21_pole_barn_3d_frame),
+    ('F12 a house and a garage keep two roofs',    s21_separate_buildings_keep_their_roofs),
+    ('F13 a drawn deck is a deck, and names its side', s21_drawn_deck_follows_the_plan),
+    ('F14 feet, tools, sheet starts, and the 3D bar', s21_feet_tools_sheet_and_3d_bar),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 22 — Audit repairs (spacing, rafters, siding, headers, 3D axis)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def s22_spacing_uses_wider_column():
+    # 9 ft at 18" is between the 16" and 24" columns. The safe column is 24".
+    # 2x6 at 24" reaches 7.6 ft, so this needs a 2x8 (9.7 ft).
+    assert min_deck_joist(9.0, 18) == '2x8'
+    assert min_deck_joist(9.0, 16) == '2x6'
+    assert min_deck_joist(8.0, 32) == '2x12+'
+
+
+def s22_rafter_slopes_the_overhang():
+    # 10 ft run, 4/12, 18 in overhang: (10 + 1.5) * sqrt(1 + (4/12)^2)
+    length = rafter_length(10.0, 4, 18)
+    slope = math.sqrt(1 + (4 / 12) ** 2)
+    assert abs(length - 11.5 * slope) < 0.01, length
+
+
+def s22_stick_rafter_follows_span():
+    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12 column
+    # at 24" stops at 20 ft, so the order says to have it engineered.
+    r = _E([_room(50, 30)], **_only(
+        'roof', roof_pitch=4, rafter_spacing=24, rafter_overhang_ft=1.5, waste_pct=0))
+    line = _find(r, 'rafter')
+    assert line and line.description.startswith('2x12 rafter'), line.description
+    assert 'engineered' in (line.notes or '').lower()
+
+
+def s22_metal_eave_is_the_depth():
+    # 40 ft wide by 30 ft deep. Sheets run the 30 ft eave, 10 per slope.
+    r = _E([_room(40, 30)], **_only(
+        'roofing', roofing_type='metal', roof_pitch=4, rafter_overhang_ft=1.5,
+        waste_pct=0))
+    line = _find(r, 'metal roofing')
+    assert line and '10-sheets' in line.description, line.description if line else None
+    assert '30 ft eave' in (line.notes or '')
+    assert float(line.qty) == 22   # 2 x 10 + 10% sheet waste (owner, r8)
+
+
+def s22_partition_is_not_sided():
+    walls = _wrect(20, 16)
+    walls.append({'type': 'wall', 'x1': 0, 'y1': 96, 'x2': 240, 'y2': 96})
+    bare = _E([_room(20, 16)] + _wrect(20, 16), **_only(
+        'siding', siding_type='vinyl', ceiling_ht_ft=8, waste_pct=0))
+    parted = _E([_room(20, 16)] + walls, **_only(
+        'siding', siding_type='vinyl', ceiling_ht_ft=8, waste_pct=0))
+    assert float(_find(bare, 'vinyl siding').qty) == float(_find(parted, 'vinyl siding').qty)
+    dw = _E([_room(20, 16)] + walls, **_only(
+        'drywall', ceiling_ht_ft=8, waste_pct=0))
+    shell = _E([_room(20, 16)] + _wrect(20, 16), **_only(
+        'drywall', ceiling_ht_ft=8, waste_pct=0))
+    # The partition is 20 ft × 8 ft, both faces: 320 sqft, 10 sheets of 32.
+    assert float(_find(dw, 'drywall walls').qty) == float(_find(shell, 'drywall walls').qty) + 10
+
+
+def s22_header_uses_door_width():
+    items = [{'type': 'door', 'x': 0, 'y': 0, 'width': 96, 'height': 84}]
+    report = CodeChecker().run(items, EstimatorSettings(), KY_DEFAULTS)
+    headers = [i for i in report.issues if i.element == 'Header']
+    assert headers and headers[0].required == '2x10', headers[0].required if headers else None
+    assert headers[0].severity == 'OK'
+    assert '96' in headers[0].check
+
+
+def s22_footing_over_table_warns():
+    items = [{
+        'type': 'post', 'trib_area_ft2': 240, 'footing_dia_in': 28,
+        'footing_depth_in': 42, 'post_height_ft': 3, 'post_size': '6x6',
+    }]
+    report = CodeChecker().run(items, EstimatorSettings(), KY_DEFAULTS)
+    # IRC 2021 Table R507.3.1 stops at 160 ft² (Wren int-r1 L).
+    warns = [i for i in report.issues if i.severity == 'WARN' and '160' in i.check]
+    assert warns, [(i.check, i.severity) for i in report.issues]
+
+
+def s22_post_grid_drops_a_stub_bay():
+    pos = MaterialEstimator._grid_positions(98, 96)
+    assert pos == [0.0, 98], pos
+
+
+def s22_wide_gable_spans_the_front():
+    from viewer3d import _roof_gable
+    # 40 ft wide, 30 ft deep, 8 ft wall, 4/12, no overhang.
+    faces = _roof_gable(0, 0, 480, 360, 480, 360, 96, 4, 0, 1)
+    peak = max(v[2] for f in faces if f['m'] == 'roof' for v in f['v'])
+    # Rise is half of 480 in times 4/12 = 80. Peak = 176. A depth span would be 156.
+    assert abs(peak - 176.0) < 0.2, peak
+
+
+def s22_live_house_calculate_and_3d():
+    """Drive the real window: load the house card, calculate, open 3D, close it."""
+    from PyQt6.QtWidgets import QPushButton
+    from viewer3d import Viewer3DDialog
+    w = MainWindow()
+    w.show()
+    app.processEvents()
+    buttons = {b.text(): b for b in w._sheet_start.findChildren(QPushButton)}
+    buttons['House'].click()
+    app.processEvents()
+    assert any(isinstance(i, RoomItem) for i in w._canvas.scene().items())
+    w._est_click_calculate()
+    app.processEvents()
+    assert w._estimator_report is not None
+    assert w._est_table.rowCount() > 8
+    blob = ' '.join(ln.description.lower() for ln in w._estimator_report.lines)
+    assert 'stud' in blob and 'door' in blob
+    w._act_show_3d()
+    app.processEvents()
+    dlg = w._viewer3d_dialog
+    assert isinstance(dlg, Viewer3DDialog)
+    assert dlg._view._faces
+    dlg.close()
+    # The house load dirties the undo stack. A visible window would otherwise
+    # stop on the unsaved-changes question and never return.
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+for _name, _fn in [
+    ('S22 spacing 18" uses the 24" column',       s22_spacing_uses_wider_column),
+    ('S22 rafter length slopes the overhang',     s22_rafter_slopes_the_overhang),
+    ('S22 25 ft run at 24" orders an engineered 2x12', s22_stick_rafter_follows_span),
+    ('S22 metal eave follows the depth',          s22_metal_eave_is_the_depth),
+    ('S22 a partition is drywall, not siding',    s22_partition_is_not_sided),
+    ('S22 a 96" door checks as a 2x10 header',    s22_header_uses_door_width),
+    ('S22 footing past 160 sqft warns',           s22_footing_over_table_warns),
+    ('S22 a 2" stub bay is not an extra post',    s22_post_grid_drops_a_stub_bay),
+    ('S22 a wide gable spans the front wall',     s22_wide_gable_spans_the_front),
+    ('S22 live window: house, calculate, 3D',     s22_live_house_calculate_and_3d),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 23 — Remainder of the local app
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _s23_qty(report, needle):
+    hits = [ln for ln in report.lines if needle.lower() in ln.description.lower()]
+    assert hits, f'missing {needle}'
+    return sum(float(ln.qty) for ln in hits)
+
+
+def s23_blocking_is_perpendicular():
+    """Horizontal joists get a vertical blocking line, and the check clears."""
+    from auto_draw import AutoDrawEngine
+    from code_tables import KY_DEFAULTS
+    canvas = CADCanvas()
+    jf = JoistFillItem(120, 200, 16, 'h')
+    jf.setPos(0, 0)
+    canvas.scene().addItem(jf)
+    s = EstimatorSettings(joist_size='2x10')
+    report = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    drawn = AutoDrawEngine().run(canvas, report, s)
+    lines = [i for i in canvas.scene().items() if isinstance(i, LineItem)]
+    assert drawn == 1 and len(lines) == 1, (drawn, len(lines))
+    ln = lines[0].line()
+    assert abs(ln.x1() - ln.x2()) < 0.5, 'blocking should cross the joists'
+    assert abs(ln.y2() - ln.y1()) > 100
+    assert jf.blocking_rows == 1
+    again = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    assert not any(i.element == 'Blocking' and i.severity == 'ERROR' for i in again.issues)
+    saved = jf.to_dict()
+    assert saved['blocking_rows'] == 1
+    restored = JoistFillItem.from_dict(saved)
+    assert restored.blocking_rows == 1
+    canvas._undo_stack.undo()
+    assert jf.blocking_rows == 0
+    assert not any(isinstance(i, LineItem) for i in canvas.scene().items())
+
+
+def s23_vertical_joists_block_across():
+    from auto_draw import AutoDrawEngine
+    from code_tables import KY_DEFAULTS
+    canvas = CADCanvas()
+    jf = JoistFillItem(200, 120, 16, 'v')
+    canvas.scene().addItem(jf)
+    s = EstimatorSettings(joist_size='2x10')
+    report = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    drawn = AutoDrawEngine().run(canvas, report, s)
+    lines = [i for i in canvas.scene().items() if isinstance(i, LineItem)]
+    assert drawn == 1 and len(lines) == 1
+    ln = lines[0].line()
+    assert abs(ln.y1() - ln.y2()) < 0.5, 'blocking should be horizontal'
+    assert abs(ln.x2() - ln.x1()) > 100
+
+
+def s23_blocking_uses_the_short_side():
+    """A long drawn span still gets the short-side row count."""
+    from auto_draw import AutoDrawEngine
+    from code_tables import KY_DEFAULTS
+    canvas = CADCanvas()
+    jf = JoistFillItem(240, 120, 16, 'h')
+    canvas.scene().addItem(jf)
+    s = EstimatorSettings(joist_size='2x10')
+    report = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    drawn = AutoDrawEngine().run(canvas, report, s)
+    blocks = [i for i in canvas.scene().items()
+              if isinstance(i, LineItem) and 'Blocking' in i.toolTip()]
+    assert drawn == 1 and len(blocks) == 1, (drawn, len(blocks))
+    assert jf.blocking_rows == 1
+    ln = blocks[0].line()
+    assert abs(ln.x1() - ln.x2()) < 0.5
+
+
+def s23_beam_draws_once():
+    from auto_draw import AutoDrawEngine
+    from code_tables import KY_DEFAULTS
+    canvas = CADCanvas()
+    jf = JoistFillItem(240, 240, 16, 'h')
+    canvas.scene().addItem(jf)
+    s = EstimatorSettings(joist_size='2x10')
+    report = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    assert any(i.element == 'Beam' and i.auto_fixable for i in report.issues)
+    drawn = AutoDrawEngine().run(canvas, report, s)
+    lines = [i for i in canvas.scene().items() if isinstance(i, LineItem)]
+    beams = [i for i in lines if 'Beam' in i.toolTip()]
+    blocks = [i for i in lines if 'Blocking' in i.toolTip()]
+    assert len(beams) == 1 and len(blocks) == 2, (len(beams), len(blocks), drawn)
+    ln = beams[0].line()
+    assert abs(ln.x1() - ln.x2()) < 0.5, 'beam should cross horizontal joists'
+    assert '2x12' in jf.beam_size
+    again = CodeChecker().run([jf.to_dict()], s, KY_DEFAULTS.copy())
+    assert not any(i.auto_fixable and i.severity == 'ERROR' for i in again.issues)
+    assert AutoDrawEngine().run(canvas, again, s) == 0
+
+
+def s23_post_grid_reaches_the_far_edge():
+    c = CADCanvas()
+    c.place_post_grid(0, 0, 240, 96, 96, 96, 3.5)
+    posts = [i for i in c.scene().items() if isinstance(i, PostItem)]
+    xs = sorted({round(p.pos().x(), 1) for p in posts})
+    assert len(posts) == 8, len(posts)
+    assert 240.0 in xs, xs
+
+
+def s23_post_grid_zero_spacing():
+    c = CADCanvas()
+    c.place_post_grid(0, 0, 240, 96, 0, 96, 3.5)
+    posts = [i for i in c.scene().items() if isinstance(i, PostItem)]
+    assert posts == []
+
+
+def s23_implied_posts_match_the_grid():
+    """A 2 in leftover is not an extra footing past the bay."""
+    settings = EstimatorSettings(post_spacing_x_ft=8, post_spacing_y_ft=8)
+    posts = CodeChecker._implied_posts(
+        [{'w': 98, 'h': 96, 'x': 0, 'y': 0}], settings)
+    assert len(posts) == 4, len(posts)
+    assert max(p['x'] for p in posts) == 98
+
+
+def s23_gazebo_square_octagon():
+    r = MaterialEstimator().run([], EstimatorSettings(
+        building_type='gazebo',
+        building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 12}],
+        rafter_overhang_ft=1.5, roof_pitch=4, waste_pct=10))
+    assert _s23_qty(r, 'gazebo post') == 8
+    assert _s23_qty(r, 'baluster') == 105
+    assert _s23_qty(r, 'hip rafter') == 8
+    assert _s23_qty(r, 'common rafter') == 8
+    assert _s23_qty(r, 'jack rafter') == 16
+    hips = [ln for ln in r.lines if 'hip rafter' in ln.description.lower()]
+    assert any("10'" in ln.description for ln in hips), hips[0].description
+    assert _s23_qty(r, 'floor joist') == 8
+    assert _s23_qty(r, 'osb roof') == 8
+    notes = ' '.join(ln.notes for ln in r.lines)
+    assert '119 sqft' in notes
+    assert 'one side open' in notes
+    assert 'Jack rafters are not itemized' not in notes
+
+
+def s23_gazebo_uses_the_short_side():
+    r = MaterialEstimator().run([], EstimatorSettings(
+        building_type='gazebo',
+        building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 20}]))
+    notes = ' '.join(ln.notes for ln in r.lines)
+    assert '119 sqft' in notes, notes
+    assert '199' not in notes
+    assert _s23_qty(r, 'gazebo post') == 8
+
+
+def s23_selection_open_structure_uses_the_footprint():
+    wide = [{'label': 'M', 'width_ft': 40, 'length_ft': 60}]
+    room = [{'type': 'room', 'x': 0, 'y': 0, 'w': 144, 'h': 144, 'label': 'Gazebo'}]
+    got = MaterialEstimator().run(room, EstimatorSettings(
+        building_type='gazebo', drawn_only=True, building_sections=wide,
+        rafter_overhang_ft=1.5, roof_pitch=4, waste_pct=10))
+    notes = ' '.join(ln.notes for ln in got.lines)
+    assert '119 sqft' in notes, notes
+    assert _s23_qty(got, 'gazebo post') == 8
+
+    door = [{'type': 'door', 'x': 0, 'y': 0, 'width': 36, 'height': 80}]
+    bare = MaterialEstimator().run(door, EstimatorSettings(
+        building_type='pole_barn', drawn_only=True, building_sections=wide))
+    assert not any('column' in ln.description.lower() for ln in bare.lines)
+
+    bay = [{'type': 'room', 'x': 0, 'y': 0, 'w': 144, 'h': 240, 'label': 'Bay'}]
+    barn = MaterialEstimator().run(bay, EstimatorSettings(
+        building_type='pole_barn', drawn_only=True, building_sections=wide,
+        pb_col_spacing_ft=10))
+    # r7 (GC audit item 23): a 12 ft wall at 10 ft spacing is 2 bays, so
+    # 3 posts a side: 2 x 3 + 2 x 3 - 4 = 8 (was floor(): 6, a 12 ft bay).
+    assert _s23_qty(barn, 'column ×') == 8
+
+
+def s23_hip_note_when_depth_is_short():
+    from viewer3d import Viewer3DWidget, _roof_faces
+    view = Viewer3DWidget()
+    view.set_roof_style('hip')
+    faces = _roof_faces((0, 0, 480, 360), 96, 4, 'hip', 0, 1)
+    view.set_model(faces)
+    note = view._hud().get('note') or ''
+    assert 'steeper' not in note, note
+    peak = max(v[2] for f in faces if f['m'] == 'roof' for v in f['v'])
+    assert abs(peak - 156.0) < 0.6, peak
+    view.set_model(_roof_faces((0, 0, 288, 480), 96, 6, 'hip', 0, 1))
+    assert not view._hud().get('note')
+    view.set_roof_style('gable')
+    view.set_model(_roof_faces((0, 0, 480, 360), 96, 4, 'gable', 0, 1))
+    assert not view._hud().get('note')
+    view.close()
+
+
+def _s23_inside(x, y, poly, tol=0.45):
+    n = len(poly)
+    if n < 3:
+        return False
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        if L2 < 1e-9:
+            if (x - x1) ** 2 + (y - y1) ** 2 <= tol * tol:
+                return True
+            continue
+        t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+        px, py = x1 + t * dx, y1 + t * dy
+        if (x - px) ** 2 + (y - py) ** 2 <= tol * tol:
+            return True
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y):
+            den = (yj - yi) or 1e-12
+            if x < (xj - xi) * (y - yi) / den + xi:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _s23_plane_z(verts, x, y):
+    for i in range(len(verts)):
+        a = verts[i]
+        b = verts[(i + 1) % len(verts)]
+        c = verts[(i + 2) % len(verts)]
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        if abs(nz) < 1e-6:
+            continue
+        return a[2] - (nx * (x - a[0]) + ny * (y - a[1])) / nz
+    return None
+
+
+def _s23_roof_z(faces, x, y):
+    best = None
+    for f in faces:
+        if f.get('m') != 'roof':
+            continue
+        poly = [(v[0], v[1]) for v in f['v']]
+        if not _s23_inside(x, y, poly):
+            continue
+        z = _s23_plane_z(f['v'], x, y)
+        if z is None:
+            continue
+        best = z if best is None else min(best, z)
+    return best
+
+
+def s23_hip_valley_on_an_l():
+    """An L gets a valley. A second pitch moves it. Gable sticks stay on gables."""
+    from viewer3d import build_model, Viewer3DWidget
+    main = {'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 240, 'label': 'Main'}
+    wing = {'type': 'room', 'x': 0, 'y': 240, 'w': 192, 'h': 240, 'label': 'Wing'}
+    hip = build_model([main, wing], wall_height_in=96, roof_pitch=6,
+                       roof_style='hip', eave_in=0, include_roof=True)
+    mats = {f['m'] for f in hip}
+    assert 'roof' in mats and 'roof_frame' not in mats, sorted(mats)
+    z = _s23_roof_z(hip, 144, 192)
+    assert z is not None and abs(z - 120.0) < 1.0, z
+    assert abs(_s23_roof_z(hip, 100, 120) - 146.0) < 1.0
+    assert _s23_roof_z(hip, 300, 360) is None
+    view = Viewer3DWidget()
+    view.set_roof_style('hip')
+    view.set_model(hip)
+    assert not (view._hud().get('note') or '')
+    wing12 = dict(wing, roof_pitch=12)
+    mixed = build_model([main, wing12], wall_height_in=96, roof_pitch=6,
+                         roof_style='hip', eave_in=0, include_roof=True)
+    mz = _s23_roof_z(mixed, 168, 192)
+    assert mz is not None and abs(mz - 120.0) < 1.0, mz
+    view.set_model(mixed)
+    assert view._hud().get('note') == 'This roof uses more than one pitch.'
+    view.close()
+    eave = build_model(
+        [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'R'}],
+        wall_height_in=96, roof_pitch=4, roof_style='hip', eave_in=12)
+    zs = [v[2] for f in eave if f['m'] == 'roof' for v in f['v']]
+    assert abs(min(zs) - 92.0) < 0.6 and abs(max(zs) - 156.0) < 0.6, (min(zs), max(zs))
+    gable = build_model([main, wing], wall_height_in=96, roof_pitch=6,
+                         roof_style='gable', eave_in=0)
+    assert 'roof_frame' in {f['m'] for f in gable}
+    room = RoomItem(120, 96)
+    room.roof_pitch = 8
+    saved = room.to_dict()
+    assert saved['roof_pitch'] == 8
+    assert RoomItem.from_dict(saved).roof_pitch == 8.0
+    room.roof_pitch = None
+    assert 'roof_pitch' not in room.to_dict()
+    w = MainWindow()
+    drawn = RoomItem(480, 360)
+    drawn.setPos(0, 0)
+    w._canvas.scene().addItem(drawn)
+    drawn.setSelected(True)
+    w._on_selection_changed([drawn])
+    assert not w._prop_pitch_frame.isHidden()
+    assert w._prop_pitch.currentText() == 'Same as building'
+    w._prop_pitch.setCurrentText('8/12')
+    assert drawn.roof_pitch == 8
+    w._canvas._undo_stack.undo()
+    assert drawn.roof_pitch is None
+    assert w._prop_pitch.currentText() == 'Same as building'
+    w._on_selection_changed([])
+    assert w._prop_pitch_frame.isHidden()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_selection_empty_stays_empty():
+    from mainwindow import MainWindow
+    w = MainWindow()
+    rows = len(w._est_sections_rows)
+    w._est_scope.setCurrentText('Selection only')
+    w._act_calculate_materials()
+    assert w._estimator_report.lines == []
+    assert len(w._est_sections_rows) == rows
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_selection_door_is_not_the_house():
+    from mainwindow import MainWindow
+    w = MainWindow()
+    room = RoomItem(288, 480)
+    room.setPos(0, 0)
+    door = DoorItem(36, 80)
+    door.setPos(40, 0)
+    w._canvas.scene().addItem(room)
+    w._canvas.scene().addItem(door)
+    w._est_scope.setCurrentText('Selection only')
+    door.setSelected(True)
+    w._act_calculate_materials()
+    blob = ' '.join(ln.description.lower() for ln in w._estimator_report.lines)
+    assert 'door' in blob
+    assert 'stud' not in blob
+    assert len(w._est_sections_rows) >= 1
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_print_page_has_ink():
+    from PyQt6.QtGui import QImage, QPainter, QColor
+    from mainwindow import MainWindow
+    w = MainWindow()
+    wall = WallItem(12, 24, 240, 24, 'exterior_6')
+    w._canvas.scene().addItem(wall)
+    img = QImage(480, 360, QImage.Format.Format_RGB32)
+    img.fill(QColor('#ffffff'))
+    painter = QPainter(img)
+    try:
+        w._render_page(painter, QRectF(0, 0, 480, 360))
+    finally:
+        painter.end()
+    dark = 0
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.red() < 250 or c.green() < 250 or c.blue() < 250:
+                dark += 1
+    assert dark > 8, dark
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_pdf_export_writes_bytes():
+    import os
+    import tempfile
+    from PyQt6.QtGui import QPdfWriter, QPainter, QPageSize
+    from PyQt6.QtCore import QSizeF, QMarginsF
+    from PyQt6.QtGui import QPageLayout
+    from mainwindow import MainWindow
+    w = MainWindow()
+    w._canvas.scene().addItem(WallItem(12, 24, 240, 24, 'exterior_6'))
+    path = os.path.join(tempfile.gettempdir(), 'archcad_s23_page.pdf')
+    writer = QPdfWriter(path)
+    writer.setResolution(72)
+    pw = w._canvas._paper_phys_w
+    ph = w._canvas._paper_phys_h
+    writer.setPageSize(QPageSize(QSizeF(pw * 25.4, ph * 25.4), QPageSize.Unit.Millimeter))
+    writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Unit.Millimeter)
+    painter = QPainter(writer)
+    try:
+        w._render_page(painter, QRectF(painter.viewport()))
+    finally:
+        painter.end()
+    size = os.path.getsize(path)
+    os.remove(path)
+    assert size > 800, size
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_materials_csv_and_clipboard():
+    from PyQt6.QtWidgets import QApplication
+    from mainwindow import MainWindow
+    r = MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}],
+        include_walls=True))
+    csv_text = r.to_csv()
+    assert csv_text.startswith('Category,Description,Qty,Unit,Notes')
+    assert 'stud' in csv_text.lower()
+    plain = r.to_plain_text()
+    assert plain.startswith('DennCad - Material Estimate')
+    w = MainWindow()
+    w._estimator_report = r
+    w._est_job_text = ''
+    import store_license
+    store_license.force(True)
+    try:
+        w._est_copy_clipboard()
+        copied = QApplication.clipboard().text()
+    finally:
+        store_license.force(None)
+    # Copy list uses the owner format when list_style is set.
+    assert 'stud' in copied.lower()
+    assert any(h in copied for h in ('Walls', 'Footings', 'Floor', 'Sill'))
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def _s23_plan_ok(items, w_ft, l_ft, tag):
+    from items import RoomItem as _Room
+    rooms = [i for i in items if isinstance(i, _Room)]
+    target = w_ft * l_ft * 144.0
+    area = sum(i.rect().width() * i.rect().height() for i in rooms)
+    assert abs(area - target) < 5.0, f'{tag} area {area:.1f} vs {target:.1f}'
+    for room in rooms:
+        assert room.rect().width() > 12 and room.rect().height() > 12, tag
+    for wall in (i for i in items if isinstance(i, WallItem)):
+        assert wall.line().length() > 1, tag
+    doors = [i for i in items if isinstance(i, DoorItem)]
+    assert doors, f'{tag} has no door'
+    from floorplan import _is_circulation
+    for room in rooms:
+        if _is_circulation(room.label):
+            continue
+        box = QRectF(room.pos().x(), room.pos().y(),
+                     room.rect().width(), room.rect().height()).adjusted(-36, -36, 36, 36)
+        assert any(box.contains(d.pos()) for d in doors), f'{tag} {room.label} has no door'
+
+
+def s23_floorplans_tile():
+    from floorplan import LAYOUTS, program_footprint, build_floorplan
+    bad = []
+    for key, (_label, bands) in LAYOUTS.items():
+        w_ft, l_ft = program_footprint(key)
+        try:
+            _s23_plan_ok(build_floorplan(w_ft, l_ft, bands), w_ft, l_ft, key)
+        except AssertionError as exc:
+            bad.append(f'{key}: {exc}')
+    assert not bad, '; '.join(bad)
+
+
+def s23_two_story_plans_tile():
+    from floorplan import TWO_STORY, build_floorplan_2story
+    sizes = {
+        'ts_26x40': (26, 40), 'ts_28x44': (28, 44), 'ts_32x44': (32, 44),
+        'ts_36x48': (36, 48), 'ts_36x60': (36, 60),
+    }
+    bad = []
+    for key, (_label, main, upper) in TWO_STORY.items():
+        w_ft, l_ft = sizes[key]
+        try:
+            main_items, upper_items = build_floorplan_2story(w_ft, l_ft, main, upper)
+            _s23_plan_ok(main_items, w_ft, l_ft, key + ' main')
+            _s23_plan_ok(upper_items, w_ft, l_ft, key + ' upper')
+        except AssertionError as exc:
+            bad.append(str(exc))
+    assert not bad, '; '.join(bad)
+
+
+def s23_room_resize_moves_the_neighbor():
+    from mainwindow import MainWindow
+    w = MainWindow()
+    a = RoomItem(120, 120)
+    b = RoomItem(120, 120)
+    b.setPos(120, 0)
+    w._canvas.scene().addItem(a)
+    w._canvas.scene().addItem(b)
+    w._est_resize_room(a, 144, 120)
+    assert abs(a.rect().width() - 144) < 1, a.rect().width()
+    assert abs(b.pos().x() - 144) < 1, b.pos().x()
+    w._canvas._undo_stack.undo()
+    assert abs(a.rect().width() - 120) < 1
+    assert abs(b.pos().x() - 120) < 1
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_roof_styles_have_a_mass():
+    from viewer3d import _roof_faces
+    bb = (0, 0, 480, 360)
+    h, pitch = 96.0, 4.0
+    for style in ('gable', 'hip', 'shed', 'gambrel', 'mansard', 'flat'):
+        faces = _roof_faces(bb, h, pitch, style, 12, 1)
+        assert faces, style
+        top = max(v[2] for f in faces for v in f['v'])
+        assert top > h, (style, top)
+    shed = _roof_faces(bb, h, pitch, 'shed', 0, 1)
+    high = max(v[2] for f in shed if f['m'] == 'roof' for v in f['v'])
+    assert abs(high - (h + 480 * pitch / 12.0)) < 0.5, high
+    mans = _roof_faces(bb, h, pitch, 'mansard', 0, 1)
+    front = next(f for f in mans if f['m'] == 'roof')
+    eave = [v for v in front['v'] if v[2] < h + 1]
+    deck = [v for v in front['v'] if v[2] > h + 1]
+    assert eave and deck, 'mansard skirt missing'
+    run = abs(eave[0][1] - deck[0][1])
+    rise = abs(deck[0][2] - eave[0][2])
+    assert run > 1 and (rise / run) * 12 >= 17.5, (rise, run)
+    flat = _roof_faces(bb, h, pitch, 'flat', 0, 1)
+    assert any(f['m'] == 'parapet' for f in flat)
+
+
+def s23_viewer_controls_render():
+    import os
+    import tempfile
+    from viewer3d import Viewer3DWidget, _roof_faces, render_model_png
+    faces = _roof_faces((0, 0, 288, 480), 96, 4, 'gable', 18, 1)
+    view = Viewer3DWidget()
+    view._faces = faces
+    view.set_walk(True)
+    view.set_cutaway(True)
+    view.set_explode(40)
+    view.set_reflection(True)
+    assert view._walk and view._cutaway and view._reflect
+    assert abs(view._cam['explode'] - 40) < 0.1
+    path = os.path.join(tempfile.gettempdir(), 'archcad_s23_3d.png')
+    render_model_png(faces, path, w=320, h=200, explode=24,
+                     filters={'cutaway': True, 'framing': False,
+                              'fixtures': True, 'stage': 'furnished'})
+    size = os.path.getsize(path)
+    os.remove(path)
+    assert size > 1000, size
+    view.close()
+
+
+def s23_rulers_paint():
+    from PyQt6.QtGui import QImage, QPainter
+    from rulers import HRuler, VRuler, _nice_step, RULER_W
+    assert _nice_step(50) == 1
+    assert _nice_step(10) == 5
+    assert _nice_step(0.05) == 500
+    c = CADCanvas()
+    c.resize(640, 480)
+    hr = HRuler(c)
+    vr = VRuler(c)
+    hr.resize(640, RULER_W)
+    vr.resize(RULER_W, 480)
+    img = QImage(hr.size(), QImage.Format.Format_RGB32)
+    p = QPainter(img)
+    try:
+        hr.render(p)
+    finally:
+        p.end()
+    img2 = QImage(vr.size(), QImage.Format.Format_RGB32)
+    p = QPainter(img2)
+    try:
+        vr.render(p)
+    finally:
+        p.end()
+    assert img.width() == 640 and img2.height() == 480
+    c.close()
+
+
+def s23_concrete_slab_formula():
+    """20×30 ft, 4 in slab, #4 at 18 in, anchors per sill plate (ends 12 in, 6 ft o.c.)."""
+    report = MaterialReport()
+    room = [{'x': 0, 'y': 0, 'w': 240, 'h': 360}]
+    settings = EstimatorSettings(foundation_type='slab', footing_depth_in=24)
+    MaterialEstimator()._calc_concrete(report, 0, room, settings)
+    mix = [ln for ln in report.lines if 'ready-mix' in ln.description.lower()][0]
+    assert abs(float(mix.qty) - (200 / 27)) < 0.02, mix.qty
+    rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()][0]
+    assert int(rebar.qty) == 85, rebar.qty
+    bolts = [ln for ln in report.lines if 'anchor bolt' in ln.description.lower()][0]
+    # Per plate, max(2, ceil((L-2)/6)+1): 20 ft plate 4, 30 ft plate 6 → 20.
+    assert int(bolts.qty) == 20, bolts.qty
+
+
+def s23_plumbing_bath_allowance():
+    report = MaterialReport()
+    rooms = [{'w': 240, 'h': 600}]  # 20×50 = 1000 sqft → 5 baths
+    MaterialEstimator()._calc_plumbing_stub(report, rooms, EstimatorSettings())
+    pipe = [ln for ln in report.lines if 'drain pipe' in ln.description.lower()][0]
+    assert int(pipe.qty) == 15, pipe.qty
+    assert pipe.description.startswith('Allowance')
+    assert '5 bath' in pipe.notes
+
+
+def s23_hvac_ton_allowance():
+    report = MaterialReport()
+    rooms = [{'w': 240, 'h': 600}, {'w': 120, 'h': 120}]
+    MaterialEstimator()._calc_hvac_stub(report, rooms, EstimatorSettings(ceiling_ht_ft=8))
+    unit = [ln for ln in report.lines if 'ton' in ln.description.lower()][0]
+    # 1000 + 100 = 1100 sqft → 2 tons. Supplies (qb-r5 item 8): 1 per room
+    # +1 per full 200 sqft over 200 → 1000 sqft room 5 + 100 sqft room 1 = 6.
+    # Two rooms → 1 return.
+    assert '2 ton' in unit.description, unit.description
+    supply = [ln for ln in report.lines if 'Supply register' in ln.description][0]
+    ret = [ln for ln in report.lines if 'Return air' in ln.description][0]
+    assert supply.description.startswith('Allowance')
+    assert int(supply.qty) == 6 and int(ret.qty) == 1
+
+
+def s23_electrical_outlet_allowance():
+    report = MaterialReport()
+    walls = [
+        {'x1': 0, 'y1': 0, 'x2': 240, 'y2': 0},
+        {'x1': 240, 'y1': 0, 'x2': 240, 'y2': 360},
+        {'x1': 240, 'y1': 360, 'x2': 0, 'y2': 360},
+        {'x1': 0, 'y1': 360, 'x2': 0, 'y2': 0},
+    ]
+    MaterialEstimator()._calc_electrical_stub(
+        report, [], walls, [], EstimatorSettings(ceiling_ht_ft=8))
+    outlets = [ln for ln in report.lines if 'Outlet box' in ln.description][0]
+    assert outlets.description.startswith('Allowance')
+    assert int(outlets.qty) == 9, outlets.qty
+
+
+def s23_fixture_bills():
+    def take(key):
+        return MaterialEstimator().run(
+            [{'type': 'fixture', 'fixture_type': key}],
+            EstimatorSettings(include_fixtures=True, building_type='deck',
+                              include_substructure=False, include_decking=False,
+                              include_walls=False, include_concrete=False,
+                              include_hardware=False, include_drywall=False,
+                              include_insulation=False, include_flooring=False,
+                              include_doors_windows=False, include_siding=False))
+    heater = take('water_heater_tank')
+    assert any('T&P' in ln.description for ln in heater.lines)
+    furnace = take('furnace')
+    assert any('flue' in ln.description.lower() for ln in furnace.lines)
+    stairs = take('stairs_straight')
+    notes = ' '.join(ln.notes for ln in stairs.lines)
+    assert '14 risers' in notes
+    assert _s23_qty(stairs, 'stringer') == 3
+
+
+def s23_style_apply_undo():
+    c = CADCanvas()
+    shape = ShapeItem(40, 30)
+    shape.fill = '#112233'
+    shape.border = '#abcdef'
+    c.scene().addItem(shape)
+    old_f, old_b = shape.fill, shape.border
+    new_f, new_b = '#ff8800', '#001122'
+
+    def _apply(it=shape, f=new_f, b=new_b):
+        it.fill = f
+        it.border = b
+        it.update()
+
+    def _revert(it=shape, f=old_f, b=old_b):
+        it.fill = f
+        it.border = b
+        it.update()
+
+    _apply()
+    c._undo_stack.push(_PropCmd('Style', _apply, _revert))
+    assert shape.fill == new_f and shape.border == new_b
+    c._undo_stack.undo()
+    assert shape.fill == old_f and shape.border == old_b
+    c._undo_stack.redo()
+    assert shape.fill == new_f
+
+
+def s23_drawn_roof_hips():
+    """A dragged roof piece hips in 3D. Rooms stay the fallback."""
+    import os
+    import tempfile
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from viewer3d import build_model, Viewer3DDialog
+
+    saved = RoofItem(240, 120, 5)
+    saved.setPos(12, 24)
+    d = saved.to_dict()
+    assert d['type'] == 'roof' and d['pitch'] == 5
+    back = RoofItem.from_dict(d)
+    assert back.pitch == 5 and abs(back.rect().width() - 240) < 0.1
+
+    fd, path = tempfile.mkstemp(suffix='.acad')
+    os.close(fd)
+    try:
+        c = CADCanvas()
+        c.scene().addItem(saved)
+        c.project_path = path
+        assert c.save_project()
+        c2 = CADCanvas()
+        assert c2.open_project(path)
+        loaded = [i for i in c2.scene().items() if isinstance(i, RoofItem)]
+        assert len(loaded) == 1 and loaded[0].pitch == 5
+        assert abs(loaded[0].pos().x() - 12) < 0.1
+        pasted = c2.paste_items([d])
+        assert pasted and isinstance(pasted[0], RoofItem) and pasted[0].pitch == 5
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    room = {'type': 'room', 'x': 0, 'y': 0, 'w': 120, 'h': 120, 'label': 'R'}
+    one = {'type': 'roof', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'pitch': 4}
+    hip = build_model([room, one], wall_height_in=96, roof_pitch=6,
+                       roof_style='hip', eave_in=0)
+    zs = [v[2] for f in hip if f.get('m') == 'roof' for v in f['v']]
+    assert zs and abs(max(zs) - 156.0) < 0.6, (min(zs), max(zs))
+    main = {'type': 'roof', 'x': 0, 'y': 0, 'w': 480, 'h': 240, 'pitch': 6}
+    wing = {'type': 'roof', 'x': 0, 'y': 240, 'w': 192, 'h': 240, 'pitch': 6}
+    ell = build_model([main, wing], wall_height_in=96, roof_pitch=4,
+                       roof_style='hip', eave_in=0)
+    z = _s23_roof_z(ell, 144, 192)
+    assert z is not None and abs(z - 120.0) < 1.0, z
+    assert _s23_roof_z(ell, 300, 360) is None
+
+    w = MainWindow()
+    w.show()
+    app.processEvents()
+    assert TOOL_ROOF in w._tool_btns
+    w._set_tool(TOOL_ROOF)
+    assert w._canvas._tool == TOOL_ROOF
+    assert w._tool_btns[TOOL_ROOF].isChecked()
+    assert not w._grp_roof.isHidden()
+    w._cmb_roof_pitch.setCurrentText('6/12')
+    assert w._canvas._roof_pitch == 6
+    canvas = w._canvas
+    p0 = canvas.mapFromScene(QPointF(0, 0))
+    p1 = canvas.mapFromScene(QPointF(480, 240))
+
+    def _mouse(kind, pos, button, buttons):
+        return QMouseEvent(
+            kind, QPointF(pos), button, buttons, Qt.KeyboardModifier.NoModifier)
+
+    canvas.mousePressEvent(_mouse(
+        QEvent.Type.MouseButtonPress, p0,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
+    canvas.mouseMoveEvent(_mouse(
+        QEvent.Type.MouseMove, p1,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton))
+    canvas.mouseReleaseEvent(_mouse(
+        QEvent.Type.MouseButtonRelease, p1,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
+    roofs = [i for i in canvas.scene().items() if isinstance(i, RoofItem)]
+    assert len(roofs) == 1, len(roofs)
+    drawn = roofs[0]
+    assert drawn.pitch == 6
+    assert drawn.rect().width() >= 120 and drawn.rect().height() >= 120
+    app.processEvents()
+    assert w._sheet_start.isHidden()
+    drawn.setSelected(True)
+    w._on_selection_changed([drawn])
+    assert not w._prop_pitch_frame.isHidden()
+    assert w._prop_pitch.currentText() == '6/12'
+    w._prop_pitch.setCurrentText('8/12')
+    assert drawn.pitch == 8
+    w._canvas._undo_stack.undo()
+    assert drawn.pitch == 6
+    w._act_show_3d()
+    app.processEvents()
+    dlg = w._viewer3d_dialog
+    assert isinstance(dlg, Viewer3DDialog)
+    assert dlg._roof.currentText() == 'hip'
+    assert any(f.get('m') == 'roof' for f in dlg._view._faces)
+    dlg.close()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s23_indent_house_elevations():
+    """The 116×50 indent preset keeps its second story and both roof peaks."""
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from viewer3d import Viewer3DDialog
+
+    saved = RoofItem(672, 492, 4)
+    saved.story = 2
+    saved.plate_in = 216
+    saved.ridge = 'x'
+    saved.ridge_at = 192 / 492
+    saved.overhang_in = 12
+    saved.setPos(360, 108)
+    back = RoofItem.from_dict(saved.to_dict())
+    assert back.story == 2 and back.ridge == 'x'
+    assert abs(back.plate_in - 216) < 0.1
+    assert abs(back.ridge_at - (192 / 492)) < 0.001
+    assert abs(back.peak_inches() - 280) < 0.6
+
+    w = MainWindow()
+    w.show()
+    app.processEvents()
+    assert w._load_preset_by_label('116×50 indent, 56×41 upper (4/12)')
+    app.processEvents()
+    scene = w._canvas.scene()
+    rooms = [i for i in scene.items() if isinstance(i, RoomItem)]
+    roofs = [i for i in scene.items() if isinstance(i, RoofItem)]
+    walls = [i for i in scene.items() if isinstance(i, WallItem)]
+    assert len(rooms) == 4, len(rooms)
+    assert sum(1 for r in rooms if r.story == 2) == 1
+    upper = next(r for r in rooms if r.story == 2)
+    assert abs(upper.elev_in - 108) < 0.1
+    assert abs(upper.pos().y() - 108) < 0.1
+    assert abs(upper.rect().width() - 672) < 1 and abs(upper.rect().height() - 492) < 1
+    assert len(roofs) == 4, len(roofs)
+    front = next(r for r in roofs if r.story == 1 and abs(r.pos().y()) < 1
+                 and abs(r.rect().height() - 108) < 1)
+    assert abs(front.pos().x() - 360) < 1
+    assert abs(front.rect().width() - 672) < 1
+    assert abs(front.ridge_at - (300 / 108)) < 0.001
+    assert abs(front.peak_inches() - 208) < 0.6
+    up_roof = next(r for r in roofs if r.story == 2)
+    assert up_roof.pitch == 4 and up_roof.ridge == 'x'
+    assert abs(up_roof.plate_in - 216) < 0.1
+    assert abs(up_roof.peak_inches() - 280) < 0.6
+    assert all(r.pitch == 4 and r.ridge == 'x' for r in roofs)
+    assert sum(1 for r in walls if r.story == 2) == 4
+    dicts = w._scene_dicts_for_3d()
+    assert not any(d.get('_upper_ref') for d in dicts)
+    assert sum(1 for d in dicts if d.get('type') == 'room' and d.get('_story') == 2) == 1
+    faces, stories, _fdn, _h, _p = w._build_3d_faces('gable')
+    assert stories == 2
+
+    def peak(x0, x1):
+        zs = []
+        for f in faces:
+            if f.get('m') != 'roof':
+                continue
+            cx = sum(v[0] for v in f['v']) / len(f['v'])
+            if x0 <= cx <= x1:
+                zs.append(max(v[2] for v in f['v']))
+        return max(zs) if zs else None
+
+    low = peak(0, 400)
+    high = peak(500, 900)
+    assert low is not None and abs(low - 208) < 1.0, low
+    assert high is not None and abs(high - 280) < 1.0, high
+
+    def _near(x, y, z, mat='roof'):
+        for f in faces:
+            if f.get('m') != mat:
+                continue
+            for v in f['v']:
+                if abs(v[0] - x) < 1.5 and abs(v[1] - y) < 1.5 and abs(v[2] - z) < 1.5:
+                    return True
+        return False
+
+    assert _near(360, -12, 104) and _near(360, 108, 144) and _near(1032, 108, 144)
+    assert not any(
+        f.get('m') == 'gable'
+        and max(v[0] for v in f['v']) - min(v[0] for v in f['v']) < 3
+        and min(abs(sum(v[0] for v in f['v']) / len(f['v']) - edge) for edge in (360, 1032)) < 3
+        and max(v[2] for v in f['v']) < 212
+        for f in faces)
+    wz = [v[2] for f in faces if f.get('m') == 'wall_ext' and f.get('lift') == 2
+          for v in f['v']]
+    assert wz and abs(max(wz) - 216) < 1.5 and abs(min(wz) - 108) < 1.5, (min(wz), max(wz))
+    assert not any(
+        v[0] < 100 for f in faces if f.get('m') == 'wall_ext' and f.get('lift') == 2
+        for v in f['v'])
+
+    up_roof.setSelected(True)
+    w._on_selection_changed([up_roof])
+    assert not w._prop_elev_frame.isHidden()
+    assert w._prop_story.currentIndex() == 1
+    assert abs(w._prop_elev.value() - 216) < 1
+    assert w._prop_ridge.currentIndex() == 1
+    assert abs(w._prop_ridge_at.value() - 192) < 1.5
+
+    w._set_tool(TOOL_ROOF)
+    assert not w._grp_elev.isHidden()
+    assert not w._grp_roof.isHidden()
+    w._cmb_elev_story.setCurrentIndex(1)
+    w._elev_plate.setValue(18 * 12)
+    w._cmb_ridge.setCurrentIndex(1)
+    assert w._canvas._elev_story == 2
+    assert w._canvas._roof_ridge == 'x'
+    assert abs(w._canvas._elev_plate_in - 216) < 1
+    canvas = w._canvas
+    p0 = canvas.mapFromScene(QPointF(2000, 2000))
+    p1 = canvas.mapFromScene(QPointF(2240, 2120))
+
+    def _mouse(kind, pos, button, buttons):
+        return QMouseEvent(
+            kind, QPointF(pos), button, buttons, Qt.KeyboardModifier.NoModifier)
+
+    canvas.mousePressEvent(_mouse(
+        QEvent.Type.MouseButtonPress, p0,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
+    canvas.mouseMoveEvent(_mouse(
+        QEvent.Type.MouseMove, p1,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton))
+    canvas.mouseReleaseEvent(_mouse(
+        QEvent.Type.MouseButtonRelease, p1,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
+    extra = [i for i in canvas.scene().items()
+             if isinstance(i, RoofItem) and i.pos().x() > 1800]
+    assert len(extra) == 1, len(extra)
+    assert extra[0].story == 2 and extra[0].ridge == 'x'
+    assert abs(extra[0].plate_in - 216) < 1
+
+    w._act_show_3d()
+    app.processEvents()
+    dlg = w._viewer3d_dialog
+    assert isinstance(dlg, Viewer3DDialog)
+    assert dlg._roof.currentText() == 'gable'
+    assert any(f.get('m') == 'roof' for f in dlg._view._faces)
+    dlg.close()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+for _name, _fn in [
+    ('S23 blocking crosses horizontal joists',     s23_blocking_is_perpendicular),
+    ('S23 blocking crosses vertical joists',       s23_vertical_joists_block_across),
+    ('S23 blocking uses the short side',           s23_blocking_uses_the_short_side),
+    ('S23 a beam is drawn once',                   s23_beam_draws_once),
+    ('S23 post grid keeps the far edge',           s23_post_grid_reaches_the_far_edge),
+    ('S23 post grid rejects zero spacing',         s23_post_grid_zero_spacing),
+    ('S23 implied posts match the takeoff grid',   s23_implied_posts_match_the_grid),
+    ('S23 gazebo is a regular octagon',            s23_gazebo_square_octagon),
+    ('S23 a long gazebo uses the short side',      s23_gazebo_uses_the_short_side),
+    ('S23 selection only uses the open footprint', s23_selection_open_structure_uses_the_footprint),
+    ('S23 a hip rises from the short span',        s23_hip_note_when_depth_is_short),
+    ('S23 an L hip has a valley',                  s23_hip_valley_on_an_l),
+    ('S23 a drawn roof hips in 3D',                s23_drawn_roof_hips),
+    ('S23 the indent house keeps both roof peaks', s23_indent_house_elevations),
+    ('S23 an empty selection estimates nothing',   s23_selection_empty_stays_empty),
+    ('S23 a selected door is not the whole house', s23_selection_door_is_not_the_house),
+    ('S23 print render puts ink on the page',      s23_print_page_has_ink),
+    ('S23 PDF export writes a page',               s23_pdf_export_writes_bytes),
+    ('S23 materials CSV and clipboard',            s23_materials_csv_and_clipboard),
+    ('S23 every floor plan tiles and has doors',   s23_floorplans_tile),
+    ('S23 every two-story plan tiles',             s23_two_story_plans_tile),
+    ('S23 resizing a room moves its neighbor',     s23_room_resize_moves_the_neighbor),
+    ('S23 each roof style has a mass',             s23_roof_styles_have_a_mass),
+    ('S23 walk, cutaway, explode, reflection',     s23_viewer_controls_render),
+    ('S23 rulers paint',                           s23_rulers_paint),
+    ('S23 slab concrete, rebar, and anchors',      s23_concrete_slab_formula),
+    ('S23 plumbing allowance is one bath per 200', s23_plumbing_bath_allowance),
+    ('S23 HVAC allowance is one ton per 600',      s23_hvac_ton_allowance),
+    ('S23 outlets follow the wall line',           s23_electrical_outlet_allowance),
+    ('S23 water heater, furnace, and stair bills', s23_fixture_bills),
+    ('S23 style apply undoes',                     s23_style_apply_undo),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 24 — Professional 3D view
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _s24_box():
+    def quad(pts, mat, lift=1):
+        return {'m': mat, 'v': pts, 'lift': lift}
+    w, d, h = 240.0, 180.0, 96.0
+    return [
+        quad([(-500, -80, 0), (700, -80, 0), (700, d + 80, 0), (-500, d + 80, 0)], 'ground'),
+        quad([(0, 0, 0), (w, 0, 0), (w, d, 0), (0, d, 0)], 'floor'),
+        quad([(0, 0, 0), (w, 0, 0), (w, 0, h), (0, 0, h)], 'wall_ext'),
+        quad([(w, 0, 0), (w, d, 0), (w, d, h), (w, 0, h)], 'wall_ext'),
+        quad([(w, d, 0), (0, d, 0), (0, d, h), (w, d, h)], 'wall_ext'),
+        quad([(0, d, 0), (0, 0, 0), (0, 0, h), (0, d, h)], 'wall_ext'),
+        quad([(0, 0, h), (w, 0, h), (w, d, h), (0, d, h)], 'roof'),
+        quad([(0, 0, h), (w, 0, h), (w, 0, h + 80), (0, 0, h + 80)], 'wall_ext', 2),
+    ]
+
+
+def _s24_cam(faces, w=180, h=130):
+    from viewer3d import _model_bounds
+    center, diag = _model_bounds(faces)
+    return {'az': 0.85, 'el': 0.55, 'center': center,
+            'scale': 0.60 * min(w, h) / diag, 'dist': 2.6 * diag,
+            'panx': 0, 'pany': 0, 'explode': 0}
+
+
+def _s24_paint(faces, cam, filters=None, w=180, h=130):
+    from PyQt6.QtGui import QImage, QPainter
+    from viewer3d import paint_faces, COLOR_PRESETS, DEFAULT_PRESET
+    img = QImage(w, h, QImage.Format.Format_RGB32)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    try:
+        paint_faces(p, faces, w, h, cam, COLOR_PRESETS[DEFAULT_PRESET],
+                    filters=filters)
+    finally:
+        p.end()
+    return img
+
+
+def _s24_delta(a, b):
+    changed = 0
+    for y in range(0, a.height(), 3):
+        for x in range(0, a.width(), 3):
+            if a.pixel(x, y) != b.pixel(x, y):
+                changed += 1
+    return changed
+
+
+def s24_ortho_ignores_depth():
+    import numpy as np
+    from viewer3d import _camera_matrix, _project
+    R = _camera_matrix(0.0, 0.0)
+    assert abs(float(R[0, 0]) - 1.0) < 1e-9
+    center = np.zeros(3)
+    _cv, ortho = _project(R, center, 500.0, 800.0, 100.0, 80.0,
+                          (40.0, 300.0, 10.0), 'ortho')
+    assert abs(ortho.x() - 125.0) < 1e-6
+    assert abs(ortho.y() - 73.75) < 1e-6
+    _cv, persp = _project(R, center, 500.0, 800.0, 100.0, 80.0,
+                          (40.0, 300.0, 10.0), 'persp')
+    assert abs(persp.x() - (100.0 + 500.0 * 40.0 / 1100.0)) < 1e-6
+    assert abs(persp.x() - ortho.x()) > 1.0
+
+
+def s24_lens_keeps_center_size():
+    import numpy as np
+    from viewer3d import _camera_matrix, _project, Viewer3DWidget
+    R = _camera_matrix(0.0, 0.0)
+    center = np.zeros(3)
+    _cv, near = _project(R, center, 500.0, 800.0, 100.0, 80.0, (40.0, 0.0, 0.0), 'persp')
+    _cv, tele = _project(R, center, 1000.0, 1600.0, 100.0, 80.0, (40.0, 0.0, 0.0), 'persp')
+    assert abs(near.x() - tele.x()) < 1e-6
+    _cv, near_d = _project(R, center, 500.0, 800.0, 100.0, 80.0, (40.0, 300.0, 0.0), 'persp')
+    _cv, tele_d = _project(R, center, 1000.0, 1600.0, 100.0, 80.0, (40.0, 300.0, 0.0), 'persp')
+    assert abs(near_d.x() - tele_d.x()) > 1.0
+    view = Viewer3DWidget()
+    assert abs(view._cam['fov'] - 1.0) < 1e-9
+    view.set_perspective(2)
+    assert abs(view._cam['fov'] - 2.0) < 1e-9
+    view.reset_view()
+    assert abs(view._cam['fov'] - 1.0) < 1e-9
+    assert view._cam['proj'] == 'persp'
+    view.close()
+
+
+def s24_section_cuts_the_far_half():
+    from viewer3d import _section_planes, _clip_planes
+    faces = _s24_box()
+    planes = _section_planes(faces, {'axis': 'x', 'keep': 0.5})
+    assert len(planes) == 1
+    origin, _normal = planes[0]
+    # The pad runs from -500 to 700. The walls run 0 to 240. The cut is the wall.
+    assert abs(float(origin[0]) - 120.0) < 0.2, float(origin[0])
+    front = [(0, 0, 0), (240, 0, 0), (240, 0, 96), (0, 0, 96)]
+    clipped, cuts = _clip_planes(front, planes)
+    assert clipped and cuts
+    assert max(v[0] for v in clipped) <= 120.2
+    assert any(abs(v[0] - 120.0) < 0.2 for v in clipped)
+    side = [(240, 0, 0), (240, 180, 0), (240, 180, 96), (240, 0, 96)]
+    gone, _cuts = _clip_planes(side, planes)
+    assert gone == []
+    box = _section_planes(faces, {'x0': 0.25, 'x1': 0.75})
+    gone, _cuts = _clip_planes(side, box)
+    assert gone == []
+
+
+def s24_story_keeps_one_floor():
+    from viewer3d import _story_keeps
+    assert _story_keeps('ground', 1, 1, 2)
+    assert _story_keeps('wall_ext', 1, 1, 2)
+    assert not _story_keeps('wall_ext', 2, 1, 2)
+    assert not _story_keeps('roof', 1, 1, 2)
+    assert _story_keeps('roof', 1, 2, 2)
+    assert _story_keeps('joist', 2, 0, 2)
+
+
+def s24_styles_sun_and_sky_change_the_picture():
+    from viewer3d import _sun_from_hour
+    noon = _sun_from_hour(12)
+    morn = _sun_from_hour(8)
+    aft = _sun_from_hour(16)
+    assert float(noon[2]) > float(morn[2])
+    assert float(morn[0]) > 0.4
+    assert float(aft[0]) < -0.4
+    faces = _s24_box()
+    cam = _s24_cam(faces)
+    base = _s24_paint(faces, cam, None)
+    assert _s24_delta(base, _s24_paint(faces, cam, {'style': 'clay'})) > 15
+    assert _s24_delta(base, _s24_paint(faces, cam, {'style': 'lines'})) > 15
+    assert _s24_delta(base, _s24_paint(faces, cam, {'ghost': 0.72})) > 5
+    assert _s24_delta(base, _s24_paint(faces, cam, {'hour': 12})) > 5
+    assert _s24_delta(base, _s24_paint(faces, cam, {'sky': 'night'})) > 15
+    assert _s24_delta(base, _s24_paint(faces, cam, {'edges': True})) > 0
+    assert _s24_delta(base, _s24_paint(faces, cam, {'story': 2})) > 5
+
+
+def s24_defaults_leave_the_picture():
+    faces = _s24_box()
+    cam = _s24_cam(faces)
+    plain = _s24_paint(faces, cam, None)
+    explicit = _s24_paint(faces, cam, {
+        'style': 'shaded', 'edges': False, 'ghost': 0, 'hour': None,
+        'story': 0, 'sky': None, 'section': None, 'cutaway': False,
+        'framing': True, 'fixtures': True, 'stage': 'furnished',
+    })
+    assert _s24_delta(plain, explicit) == 0
+    same = dict(cam)
+    same['proj'] = 'persp'
+    same['fov'] = 1.0
+    assert _s24_delta(plain, _s24_paint(faces, same, None)) == 0
+
+
+def s24_elevations_are_orthographic():
+    from viewer3d import Viewer3DWidget, ELEVATION_VIEWS, ELEV_LIMIT
+    view = Viewer3DWidget()
+    view._faces = _s24_box()
+    for name, (proj, az, el) in ELEVATION_VIEWS.items():
+        view.set_elevation(name)
+        assert view._cam['proj'] == proj == 'ortho'
+        assert abs(view._cam['az'] - az) < 1e-9
+        assert abs(view._cam['el'] - el) < 1e-9
+        assert -1.5 <= view._cam['el'] <= ELEV_LIMIT
+    view.set_view(0.4, 0.3)
+    assert view._cam['proj'] == 'persp'
+    faces = view._faces
+    cam = _s24_cam(faces)
+    base = _s24_paint(faces, cam)
+    elev = dict(cam)
+    elev['proj'] = 'ortho'
+    elev['az'] = 0.0
+    elev['el'] = 0.0
+    assert _s24_delta(base, _s24_paint(faces, elev)) > 15
+    view.close()
+
+
+def s24_hud_reads_the_building():
+    from viewer3d import Viewer3DWidget, _roof_faces
+    view = Viewer3DWidget()
+    view._faces = _roof_faces((0, 0, 288, 480), 96, 6, 'gable', 0, 1)
+    hud = view._hud()
+    assert "24'-0\"" in hud['size'], hud['size']
+    assert "40'-0\"" in hud['size'], hud['size']
+    assert 'wide' in hud['size'] and 'deep' in hud['size'] and 'peak' in hud['size']
+    view._roof_style = 'hip'
+    view._faces = _roof_faces((0, 0, 480, 240), 96, 6, 'hip', 0, 1)
+    note = view._hud()['note']
+    assert 'steeper' not in (note or '')
+    assert not note
+    view.close()
+
+
+def s24_scene_restores_the_camera():
+    from viewer3d import Viewer3DWidget
+    view = Viewer3DWidget()
+    view._faces = _s24_box()
+    view._cam['az'] = 1.25
+    view.set_style('clay')
+    view.set_hour(8)
+    view.set_section({'axis': 'y', 'keep': 0.4})
+    name = view.remember_scene()
+    assert name == 'Scene 1'
+    view._cam['az'] = 0.2
+    view.set_style('lines')
+    view.set_hour(None)
+    view.set_section(None)
+    view.restore_scene(0)
+    assert abs(view._cam['az'] - 1.25) < 1e-9
+    assert view._style == 'clay'
+    assert abs(view._hour - 8) < 1e-9
+    assert view._section['axis'] == 'y'
+    assert abs(view._section['keep'] - 0.4) < 1e-9
+    view.close()
+
+
+def s24_menu_lists_the_view_tools():
+    from viewer3d import Viewer3DDialog
+
+    def texts(menu):
+        found = []
+        for act in menu.actions():
+            found.append(act.text().replace('&', ''))
+            child = act.menu()
+            if child is not None:
+                found.extend(texts(child))
+        return found
+
+    dlg = Viewer3DDialog(_s24_box(), stories=2)
+    names = texts(dlg._build_menu())
+    for needle in (
+        'Elevation', 'Front elevation', 'Plan', 'Display', 'Clay', 'Hidden line',
+        'Profile edges', 'Transparent walls', 'Day', 'Sun', 'Noon', 'Section',
+        'Section box', 'Perspective', 'Telephoto', 'Floor', 'Second floor',
+        'Scenes', 'Remember this view', 'Roof off',
+    ):
+        assert any(needle == item for item in names), needle
+    dlg.close()
+
+
+def s24_roof_off_shows_the_plan_at_every_stage():
+    """The lid comes off. Framing, sheathing, drywall, and furnished still differ."""
+    from PyQt6.QtGui import QColor
+    from viewer3d import Viewer3DWidget
+    faces = _s24_box()
+    faces.append({
+        'm': 'ceiling', 'lift': 1, 'rgb': '#00ff00',
+        'v': [(2, 2, 90), (238, 2, 90), (238, 178, 90), (2, 178, 90)],
+    })
+    cam = _s24_cam(faces, 200, 160)
+    cam['proj'] = 'ortho'
+    cam['az'] = 0.0
+    cam['el'] = 1.55
+    cam['explode'] = 40
+    covered = _s24_paint(faces, cam, None, 200, 160)
+    opened = _s24_paint(faces, cam, {'roof_off': True}, 200, 160)
+    assert _s24_delta(covered, opened) > 20
+    # Straight down through the middle: the floor, not the green ceiling.
+    mid = QColor(opened.pixel(100, 80))
+    assert mid.green() < 220 or mid.red() > 80, (mid.red(), mid.green(), mid.blue())
+    assert mid.green() < 250
+    framing = _s24_paint(faces, cam, {'roof_off': True, 'stage': 'framing'}, 200, 160)
+    sheathing = _s24_paint(faces, cam, {'roof_off': True, 'stage': 'sheathing'}, 200, 160)
+    drywall = _s24_paint(faces, cam, {'roof_off': True, 'stage': 'drywall'}, 200, 160)
+    furnished = _s24_paint(faces, cam, {'roof_off': True, 'stage': 'furnished'}, 200, 160)
+    assert _s24_delta(framing, sheathing) > 5
+    assert _s24_delta(sheathing, drywall) > 5
+    assert _s24_delta(drywall, furnished) > 0 or _s24_delta(sheathing, furnished) > 5
+    view = Viewer3DWidget()
+    view._faces = faces
+    view.set_roof_off(True)
+    assert view._filters()['roof_off'] is True
+    assert 'roof off' in view._hud()['line']
+    view.remember_scene()
+    view.set_roof_off(False)
+    view.restore_scene(0)
+    assert view._roof_off is True
+    view.close()
+
+
+def s24_section_edge_is_on_the_picture():
+    from PyQt6.QtGui import QColor
+    faces = _s24_box()
+    cam = _s24_cam(faces, 320, 220)
+    cam['az'] = 0.7
+    cam['el'] = 0.45
+    img = _s24_paint(faces, cam, {'section': {'axis': 'x', 'keep': 0.5}}, 320, 220)
+    warm = 0
+    for y in range(0, img.height(), 2):
+        for x in range(0, img.width(), 2):
+            c = QColor(img.pixel(x, y))
+            if (c.red() > 170 and c.green() > 80 and c.blue() < 140
+                    and c.red() > c.blue() + 30):
+                warm += 1
+    assert warm > 0, warm
+
+
+for _name, _fn in [
+    ('S24 ortho projection ignores depth',         s24_ortho_ignores_depth),
+    ('S24 a longer lens keeps the center size',    s24_lens_keeps_center_size),
+    ('S24 a section plane cuts the far half',      s24_section_cuts_the_far_half),
+    ('S24 story isolate keeps one floor',          s24_story_keeps_one_floor),
+    ('S24 styles, sun, and sky change the picture', s24_styles_sun_and_sky_change_the_picture),
+    ('S24 default view options leave the picture', s24_defaults_leave_the_picture),
+    ('S24 elevations are orthographic',            s24_elevations_are_orthographic),
+    ('S24 the HUD reads width, depth, and peak',   s24_hud_reads_the_building),
+    ('S24 a scene restores the camera',            s24_scene_restores_the_camera),
+    ('S24 the view menu lists the new tools',      s24_menu_lists_the_view_tools),
+    ('S24 a section cut draws its edge',           s24_section_edge_is_on_the_picture),
+    ('S24 roof off shows the plan at every stage', s24_roof_off_shows_the_plan_at_every_stage),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 25 — Fixture meshes
+# ═════════════════════════════════════════════════════════════════════════════
+
+_S25_MATS = {
+    'cabinet', 'appliance', 'furniture', 'plumb', 'stair',
+    'tree', 'trunk', 'shrub', 'vehicle', 'shape',
+}
+
+
+def _s25_build(key, rot=0.0, x=0.0, y=0.0):
+    from fixture3d import build_placed
+    from fixtures import FIXTURE_SPECS
+    spec = FIXTURE_SPECS[key]
+    draw = spec[4] if len(spec) > 4 else None
+    faces = []
+    kind = build_placed(
+        faces, key, spec[0], spec[1], float(spec[2]), float(spec[3]),
+        rot, x, y, 1, 96.0, draw)
+    return kind, faces
+
+
+def _s25_zs(faces):
+    zs = [p[2] for face in faces for p in face['v']]
+    return min(zs), max(zs)
+
+
+def s25_named_pieces_have_a_real_body():
+    """A fridge, range, hood, and the small wall devices are not one cube."""
+    checks = (
+        ('fridge_std', lambda z0, z1, faces: z1 - z0 > 60),
+        ('range_4b', lambda z0, z1, faces: 30 < z1 - z0 < 50 and any(
+            max(int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)) < 80
+            for c in {f['rgb'] for f in faces})),
+        ('hood_vent', lambda z0, z1, faces: z0 > 50),
+        ('cooktop_4', lambda z0, z1, faces: 30 < z0 and z1 < 42),
+        ('microwave', lambda z0, z1, faces: z0 > 30),
+        ('outlet_duplex', lambda z0, z1, faces: z1 - z0 < 8 and z0 > 10),
+        ('column_steel', lambda z0, z1, faces: z1 > 90),
+        ('ceiling_fan_elec', lambda z0, z1, faces: z0 > 70),
+        ('beam_steel', lambda z0, z1, faces: z0 > 70),
+    )
+    for key, ok in checks:
+        kind, faces = _s25_build(key)
+        assert len(faces) >= 8, (key, len(faces))
+        assert len({f.get('rgb') for f in faces}) >= 2, key
+        z0, z1 = _s25_zs(faces)
+        assert ok(z0, z1, faces), (key, kind, round(z0, 1), round(z1, 1))
+
+
+def s25_every_catalog_item_is_closed():
+    """Every selectable symbol builds a closed, two-tone solid."""
+    from fixtures import FIXTURE_SPECS
+    bad = []
+    for key in FIXTURE_SPECS:
+        try:
+            kind, faces = _s25_build(key)
+        except Exception as exc:
+            bad.append(f'{key}: {type(exc).__name__}: {exc}')
+            continue
+        if len(faces) < 8:
+            bad.append(f'{key}: {len(faces)} faces')
+            continue
+        colors = {f.get('rgb') for f in faces}
+        mats = {f.get('m') for f in faces}
+        if len(colors) < 2 or None in colors:
+            bad.append(f'{key}: colors {colors}')
+        if not mats <= _S25_MATS:
+            bad.append(f'{key}: mats {mats - _S25_MATS}')
+        if kind == 'layout':
+            z0, z1 = _s25_zs(faces)
+            if z1 - z0 > 4.5:
+                bad.append(f'{key}: layout is {z1 - z0:.1f} in tall')
+    assert not bad, bad[:6]
+
+
+def s25_plans_pads_and_machines_stay_in_scale():
+    """A dropped plan is a curb. A pool, stall, washer, and rack keep their size."""
+    kind, faces = _s25_build('fp_home_4br_2000')
+    z0, z1 = _s25_zs(faces)
+    assert kind == 'layout' and z1 - z0 < 4.5, (kind, z1 - z0)
+    kind, faces = _s25_build('si_pool_kidney')
+    assert kind == 'pool' and any(f['rgb'] == '#b7c9d4' for f in faces)
+    assert _s25_zs(faces)[1] - _s25_zs(faces)[0] < 24
+    kind, faces = _s25_build('v_stall_std')
+    assert kind == 'stall' and _s25_zs(faces)[1] < 8
+    kind, faces = _s25_build('l_washer_front')
+    assert kind == 'laundry' and _s25_zs(faces)[1] < 48
+    kind, _faces = _s25_build('f_patio_tbl_x')
+    assert kind == 'table', kind
+    _kind, faces = _s25_build('f_umbrella')
+    assert _s25_zs(faces)[1] > 70
+    _kind, faces = _s25_build('l_water_softener')
+    assert _s25_zs(faces)[1] > 36
+    _kind, faces = _s25_build('e_pw_inverter')
+    assert _s25_zs(faces)[0] > 30
+    _kind, faces = _s25_build('lv_rack')
+    assert _s25_zs(faces)[1] > 70
+    _kind, faces = _s25_build('cm_booth')
+    assert _s25_zs(faces)[1] < 55
+    _kind, faces = _s25_build('e_pw_gen')
+    assert _s25_zs(faces)[1] < 40
+    _kind, faces = _s25_build('s_slab')
+    assert _s25_zs(faces)[1] < 12
+
+
+def s25_turning_an_item_keeps_its_height():
+    _k0, upright = _s25_build('range_4b', 0, 30, 40)
+    _k1, turned = _s25_build('range_4b', 90, 30, 40)
+    assert len(upright) == len(turned)
+    a0, a1 = _s25_zs(upright)
+    b0, b1 = _s25_zs(turned)
+    assert abs((a1 - a0) - (b1 - b0)) < 0.05
+    p0 = upright[0]['v'][0]
+    p1 = turned[0]['v'][0]
+    assert abs(p0[0] - p1[0]) > 1 or abs(p0[1] - p1[1]) > 1
+
+
+def s25_a_range_paints_dark_and_light():
+    """The shaded picture of a range and a TV is not one gray prism."""
+    from PyQt6.QtGui import QColor
+    from viewer3d import _prism
+    _k, stove = _s25_build('range_4b', 15, 0, 0)
+    _k, tv = _s25_build('tv_unit', 0, 70, 10)
+    faces = stove + tv
+    cam = _s24_cam(faces, 220, 160)
+    img = _s24_paint(faces, cam, None, 220, 160)
+    sky = _s24_paint([], cam, None, 220, 160)
+    dark = light = 0
+    for y in range(0, img.height(), 2):
+        for x in range(0, img.width(), 2):
+            if img.pixel(x, y) == sky.pixel(x, y):
+                continue
+            c = QColor(img.pixel(x, y))
+            tone = c.red() + c.green() + c.blue()
+            if tone < 90:
+                dark += 1
+            if tone > 320:
+                light += 1
+    assert dark > 4 and light > 4, (dark, light)
+    plain = []
+    _prism(plain, [(0, 0), (30, 0), (30, 26), (0, 26)], 0, 36, 'appliance', 1)
+    block = _s24_paint(plain, _s24_cam(plain, 220, 160), None, 220, 160)
+    assert _s24_delta(img, block) > 20
+
+
+def s25_stairs_have_separate_treads():
+    _kind, faces = _s25_build('stairs_straight')
+    zs = {round(p[2], 1) for face in faces for p in face['v']}
+    assert len(zs) >= 8, len(zs)
+    assert len(faces) >= 20
+
+
+def s25_the_viewer_uses_the_fixture_mesh():
+    from viewer3d import _fixtures
+    faces = []
+    _fixtures(faces, [{
+        'type': 'fixture', 'fixture_type': 'fridge_std',
+        'w': 36, 'h': 30, 'x': 40, 'y': 50, 'rotation': 15,
+    }], 96)
+    assert len(faces) >= 12
+    assert len({f.get('rgb') for f in faces}) >= 2
+    trees = []
+    _fixtures(trees, [{
+        'type': 'fixture', 'fixture_type': 'si_tree_palm',
+        'w': 144, 'h': 144, 'x': 0, 'y': 0, 'rotation': 0,
+    }], 96)
+    assert {f['m'] for f in trees} <= {'tree', 'trunk'}
+    assert all(not f.get('rgb') for f in trees)
+    stump = []
+    _fixtures(stump, [{
+        'type': 'fixture', 'fixture_type': 'si_stump',
+        'w': 36, 'h': 36, 'x': 0, 'y': 0, 'rotation': 0,
+    }], 96)
+    assert any(f.get('rgb') for f in stump)
+
+
+for _name, _fn in [
+    ('S25 named pieces have a real body',          s25_named_pieces_have_a_real_body),
+    ('S25 every catalog item is a closed solid',   s25_every_catalog_item_is_closed),
+    ('S25 plans, pads, and machines stay in scale', s25_plans_pads_and_machines_stay_in_scale),
+    ('S25 turning an item keeps its height',       s25_turning_an_item_keeps_its_height),
+    ('S25 a range paints dark and light',          s25_a_range_paints_dark_and_light),
+    ('S25 stairs have separate treads',            s25_stairs_have_separate_treads),
+    ('S25 the viewer uses the fixture mesh',       s25_the_viewer_uses_the_fixture_mesh),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 26: Disclaimer, local defaults, samples, R key
+# ═════════════════════════════════════════════════════════════════════════════
+
+def s26_material_report_carries_disclaimer():
+    report = MaterialReport()
+    report.add('Framing', 'Stud 2x4', 10, 'pcs', '')
+    text = report.to_plain_text()
+    csv_text = report.to_csv()
+    assert text.startswith('DennCad - Material Estimate')
+    assert 'guides only' in text.lower()
+    assert csv_text.startswith('Category,Description,Qty,Unit,Notes')
+    assert 'Unit price' not in csv_text.splitlines()[0]
+    assert 'guides only' in csv_text.lower()
+
+
+def s26_code_report_carries_disclaimer():
+    report = CodeReport()
+    report.add('Joist', 'bay 1', 'span', '2x10', '2x8', 'OK')
+    text = report.to_plain_text()
+    assert text.startswith('DennCad - Code Compliance Report')
+    assert 'guides only' in text.lower()
+    lines = report.to_csv().strip().splitlines()
+    assert lines[0].startswith('Element')
+    assert 'guides only' in lines[-1].lower()
+
+
+def s26_defaults_roundtrip_and_price():
+    import os
+    import tempfile
+    from app_defaults import (
+        apply_prices, builtin_defaults, load_defaults, save_defaults,
+    )
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, 'defaults.json')
+    data = builtin_defaults()
+    assert data['code']['frost_depth_in'] == 24
+    assert data['prices'] == []
+    data['code']['frost_depth_in'] = 36
+    data['labor_rate'] = 45
+    data['prices'] = [{
+        'match': 'Stud', 'unit': 'pcs', 'price': 3.5, 'labor_hours': 0.1,
+    }]
+    save_defaults(data, path)
+    got = load_defaults(path)
+    assert got['code']['frost_depth_in'] == 36
+    assert got['code']['ground_snow_psf'] == 20
+    assert got['labor_rate'] == 45
+    report = MaterialReport()
+    report.add('Framing', 'Stud 2x4', 10, 'pcs')
+    report.add('Roof', 'Shingles', 2, 'squares')
+    apply_prices(report, got)
+    assert report.lines[0].unit_price == 3.5
+    assert report.lines[0].labor_hours == 0.1
+    assert report.lines[1].unit_price == 0
+    csv_text = report.to_csv()
+    header = csv_text.splitlines()[0]
+    assert 'Unit price' in header
+    assert 'guides only' in csv_text.lower()
+    assert '35.00' in csv_text or '35.0' in csv_text
+
+
+def s26_r_rotates_without_changing_tool():
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtTest import QTest
+    from mainwindow import MainWindow
+    w = MainWindow()
+    w.show()
+    QApplication.processEvents()
+    door = DoorItem(36, 80)
+    door.setPos(100, 100)
+    w._canvas.scene().addItem(door)
+    w._canvas.setFocus()
+    QTest.keyClick(w._canvas, Qt.Key.Key_R)
+    assert w._canvas._tool == TOOL_SELECT, w._canvas._tool
+    assert abs(door.rotation()) < 0.1, door.rotation()
+    door.setSelected(True)
+    QTest.keyClick(w._canvas, Qt.Key.Key_R)
+    assert abs(door.rotation() - 90) < 0.1, door.rotation()
+    assert w._canvas._tool == TOOL_SELECT, w._canvas._tool
+    QTest.keyClick(w, Qt.Key.Key_M)
+    assert w._canvas._tool == TOOL_ROOM, w._canvas._tool
+    assert abs(door.rotation() - 90) < 0.1, door.rotation()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s26_shortcut_override_takes_bare_r():
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from mainwindow import MainWindow
+    w = MainWindow()
+    bare = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_R,
+                     Qt.KeyboardModifier.NoModifier)
+    assert w._canvas.event(bare) is True
+    assert bare.isAccepted()
+    shifted = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_R,
+                        Qt.KeyboardModifier.ShiftModifier)
+    assert w._canvas.event(shifted) is True
+    assert shifted.isAccepted()
+    controlled = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_R,
+                           Qt.KeyboardModifier.ControlModifier)
+    w._canvas.event(controlled)
+    assert not controlled.isAccepted()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s26_samples_are_demo_plans():
+    from pathlib import Path
+    from mainwindow import MainWindow
+    root = Path(__file__).resolve().parent / 'samples'
+    for name in ('garage.acad', 'deck.acad', 'house.acad'):
+        path = root / name
+        assert path.is_file(), name
+        text = path.read_text(encoding='utf-8').lower()
+        assert 'sheindel' not in text
+        assert 'james' not in text
+        w = MainWindow()
+        assert w._canvas.open_project(str(path))
+        w._refresh_sheet_start()
+        assert w._sheet_has_structure(), name
+        w._canvas._undo_stack.setClean()
+        w.close()
+
+
+def s26_settings_frost_reaches_the_checker():
+    import os
+    import tempfile
+    from app_defaults import builtin_defaults, load_defaults, save_defaults
+    from mainwindow import MainWindow
+    from settings_dialog import SettingsDialog
+    path = os.path.join(tempfile.mkdtemp(), 'defaults.json')
+    save_defaults(builtin_defaults(), path)
+    os.environ['DENNCAD_DEFAULTS'] = path
+    w = None
+    try:
+        dlg = SettingsDialog(path=path)
+        dlg._frost.setValue(42)
+        dlg.save_to_disk()
+        assert load_defaults(path)['code']['frost_depth_in'] == 42
+        w = MainWindow()
+        ky = w._build_ky_settings()
+        assert ky['frost_depth_in'] == 42, ky
+        assert ky['floor_live_psf'] == 40
+        assert ky['dead_load_psf'] == 10
+        assert 'saved' in w._est_ky_frost.currentText()
+    finally:
+        os.environ.pop('DENNCAD_DEFAULTS', None)
+        if w is not None:
+            w._canvas._undo_stack.setClean()
+            w.close()
+
+
+def s26_changed_snow_warns_about_span_tables():
+    import os
+    import tempfile
+    from app_defaults import builtin_defaults, save_defaults
+    from mainwindow import MainWindow
+    path = os.path.join(tempfile.mkdtemp(), 'defaults.json')
+    save_defaults(builtin_defaults(), path)
+    os.environ['DENNCAD_DEFAULTS'] = path
+    w = None
+    try:
+        w = MainWindow()
+        w._canvas.scene().addItem(RoomItem(240, 240))
+        quiet = w._run_code_check(show_summary=False)
+        assert not any(i.element == 'Span tables' for i in quiet.issues)
+        w._est_ky_snow.setCurrentText('30 psf')
+        loud = w._run_code_check(show_summary=False)
+        notes = [i for i in loud.issues if i.element == 'Span tables']
+        assert notes and notes[0].severity == 'WARN'
+        assert 'published IRC' in notes[0].check
+    finally:
+        os.environ.pop('DENNCAD_DEFAULTS', None)
+        if w is not None:
+            w._canvas._undo_stack.setClean()
+            w.close()
+
+
+def s26_about_and_print_carry_the_disclaimer():
+    from PyQt6.QtGui import QImage, QPainter, QColor
+    from mainwindow import MainWindow, about_text
+    assert 'guides only' in about_text().lower()
+    assert 'does not collect data' in about_text().lower()
+    w = MainWindow()
+    wall = WallItem(12, 24, 240, 24, 'exterior_6')
+    w._canvas.scene().addItem(wall)
+    img = QImage(640, 480, QImage.Format.Format_RGB32)
+    img.fill(QColor('#ffffff'))
+    painter = QPainter(img)
+    try:
+        w._render_page(painter, QRectF(0, 0, 640, 480))
+    finally:
+        painter.end()
+    dark = 0
+    for y in range(img.height() - 36, img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.red() < 250 or c.green() < 250 or c.blue() < 250:
+                dark += 1
+    assert dark > 20, dark
+    texts = []
+
+    def walk(menu):
+        for act in menu.actions():
+            texts.append(act.text())
+            if act.menu():
+                walk(act.menu())
+
+    for top in w.menuBar().actions():
+        if top.menu():
+            walk(top.menu())
+    blob = ' '.join(texts)
+    assert 'Manual' in blob
+    assert 'About' in blob
+    assert 'Privacy' in blob
+    assert 'Garage' in blob and 'Deck' in blob and 'house' in blob.lower()
+    assert 'prices and code' in blob.lower()
+    w._canvas._undo_stack.setClean()
+    w.close()
+
+
+def s26_manual_and_privacy_ship_beside_the_app():
+    from pathlib import Path
+    root = Path(__file__).resolve().parent
+    manual = root / 'DennCad-Manual.pdf'
+    privacy = root / 'privacy.html'
+    assert manual.is_file() and manual.stat().st_size > 20000, manual
+    page = privacy.read_text(encoding='utf-8').lower()
+    assert 'does not collect' in page
+    assert 'support@denntech.io' in page
+    assert 'universal' not in page
+    assert 'realty' not in page
+
+
+for _name, _fn in [
+    ('S26 material report carries the disclaimer', s26_material_report_carries_disclaimer),
+    ('S26 code report carries the disclaimer',     s26_code_report_carries_disclaimer),
+    ('S26 defaults round-trip and a price matches', s26_defaults_roundtrip_and_price),
+    ('S26 R rotates and the tool stays Select',    s26_r_rotates_without_changing_tool),
+    ('S26 bare R accepts ShortcutOverride',        s26_shortcut_override_takes_bare_r),
+    ('S26 sample garage, deck, and house open',    s26_samples_are_demo_plans),
+    ('S26 a saved frost depth reaches the checker', s26_settings_frost_reaches_the_checker),
+    ('S26 a different snow load warns on spans',   s26_changed_snow_warns_about_span_tables),
+    ('S26 About, print, and the menus carry it',   s26_about_and_print_carry_the_disclaimer),
+    ('S26 the manual and privacy page ship',       s26_manual_and_privacy_ship_beside_the_app),
+]:
+    chk(_name, _fn)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Section 27 — Store trial lock  (4 tests)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def s27_store_sku_required_and_prompt_text():
+    import store_license
+
+    class Lic:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    dummy = Lic(is_active=True, is_trial=False, sku_store_id='')
+    assert store_license.license_is_paid(dummy) is False
+    trial = Lic(is_active=True, is_trial=True, sku_store_id='9NABC')
+    assert store_license.license_is_paid(trial) is False
+    inactive = Lic(is_active=False, is_trial=False, sku_store_id='9NABC')
+    assert store_license.license_is_paid(inactive) is False
+    paid = Lic(is_active=True, is_trial=False, sku_store_id='9NABC')
+    assert store_license.license_is_paid(paid) is True
+    assert store_license.PROMPT == (
+        'Printing and export unlock when you buy DennCad ($29.99, one time).')
+    assert store_license.unlock_prompt() == store_license.PROMPT
+
+
+def s27_trial_blocks_print_and_export():
+    import store_license
+    from PyQt6.QtWidgets import QApplication
+    from viewer3d import Viewer3DDialog
+    store_license.force(False)
+    store_license.suppress_prompt(True)
+    w = None
+    view = None
+    try:
+        w = MainWindow()
+        wall = WallItem(12, 24, 240, 24, 'exterior_6')
+        w._canvas.scene().addItem(wall)
+        assert any(isinstance(i, WallItem) for i in w._canvas.scene().items())
+        report = MaterialEstimator().run([], EstimatorSettings(
+            building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}],
+            include_walls=True))
+        assert 'Material Estimate' in report.to_plain_text()
+        w._estimator_report = report
+        w._est_job_text = ''
+        QApplication.clipboard().setText('sentinel-locked')
+        w._est_copy_clipboard()
+        assert QApplication.clipboard().text() == 'sentinel-locked'
+        assert w._canvas.export_png() is False
+        w._est_export_csv()
+        w._est_export_code_csv()
+        w._act_print()
+        w._act_print_preview()
+        w._act_export_pdf()
+        view = Viewer3DDialog([])
+        view._on_save()
+        assert store_license.is_unlocked() is False
+    finally:
+        store_license.suppress_prompt(False)
+        store_license.force(None)
+        if view is not None:
+            view.close()
+        if w is not None:
+            w._canvas._undo_stack.setClean()
+            w.close()
+
+
+def s27_purchase_copies_the_list():
+    import store_license
+    from PyQt6.QtWidgets import QApplication
+    report = MaterialEstimator().run([], EstimatorSettings(
+        building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}],
+        include_walls=True))
+    store_license.force(True)
+    w = MainWindow()
+    try:
+        w._estimator_report = report
+        w._est_job_text = ''
+        QApplication.clipboard().setText('')
+        w._est_copy_clipboard()
+        copied = QApplication.clipboard().text()
+        assert 'stud' in copied.lower()
+        assert any(h in copied for h in ('Walls', 'Footings', 'Floor', 'Sill'))
+        assert store_license.is_unlocked() is True
+    finally:
+        store_license.force(None)
+        w._canvas._undo_stack.setClean()
+        w.close()
+
+
+class _MemSettings:
+    def __init__(self):
+        self.data = {}
+
+    def value(self, key, default=None):
+        return self.data.get(key, default)
+
+    def setValue(self, key, value):
+        self.data[key] = value
+
+    def remove(self, key):
+        self.data.pop(key, None)
+
+
+def s27_review_waits_until_the_third_open():
+    import store_license
+    mem = _MemSettings()
+    asked = []
+
+    def ask(_parent):
+        asked.append(1)
+        return 'later'
+
+    assert store_license.maybe_ask_review(
+        None, mem, showed_disclaimer=True, ask_fn=ask,
+        install_id='unpackaged') is False
+    assert asked == []
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, install_id='unpackaged') is False
+    assert asked == []
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, install_id='unpackaged') is False
+    assert asked == [1]
+    assert mem.data['review/unpackaged/review_prompts'] == 1
+    assert mem.data['review/unpackaged/review_snooze_until'] == 8
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, install_id='unpackaged') is False
+    assert asked == [1]
+
+
+def s27_a_review_answer_is_remembered():
+    import store_license
+    mem = _MemSettings()
+    mem.data['review/unpackaged/review_launches'] = 2
+    calls = []
+    notes = []
+
+    def ask(_parent):
+        return 'review'
+
+    def store():
+        calls.append(1)
+        return False
+
+    def note(_parent, text):
+        notes.append(text)
+
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, review_fn=store, note_fn=note,
+        install_id='unpackaged') is True
+    assert calls == [1]
+    assert notes == [store_license.REVIEW_UNAVAILABLE]
+    assert mem.data['review/unpackaged/review_done'] is True
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, review_fn=store, note_fn=note,
+        install_id='unpackaged') is False
+    assert calls == [1]
+    assert store_license.REVIEW_TEXT.startswith('If DennCad has been useful')
+
+
+def s27_store_install_does_not_inherit_stop_asking():
+    import store_license
+    mem = _MemSettings()
+    mem.data['review_done'] = True
+    mem.data['review_launches'] = 9
+    asked = []
+
+    def ask(_parent):
+        asked.append(1)
+        return 'later'
+
+    assert store_license.current_install_id() == 'unpackaged'
+    for _ in range(3):
+        store_license.maybe_ask_review(
+            None, mem, ask_fn=ask, install_id='store-DennCad_publisher')
+    assert asked == [1]
+    assert mem.data.get('review/store-DennCad_publisher/review_done') is None
+    assert mem.data['review_done'] is True
+    assert store_license.maybe_ask_review(
+        None, mem, ask_fn=ask, install_id='unpackaged') is False
+    assert asked == [1]
+    assert mem.data['review/unpackaged/review_done'] is True
+    assert 'review_done' not in mem.data
+
+
+def s27_unreadable_license_stays_locked():
+    import store_license
+    store_license.force(None)
+    original = store_license._read_license
+
+    def _boom():
+        raise RuntimeError('license unreadable')
+
+    store_license._read_license = _boom
+    try:
+        assert store_license.refresh() is False
+        assert store_license.is_unlocked() is False
+    finally:
+        store_license._read_license = original
+        store_license.force(None)
+
+
+for _name, _fn in [
+    ('S27 a paid license needs a Store SKU', s27_store_sku_required_and_prompt_text),
+    ('S27 trial blocks print and export',    s27_trial_blocks_print_and_export),
+    ('S27 a purchase copies the list',       s27_purchase_copies_the_list),
+    ('S27 an unreadable license stays locked', s27_unreadable_license_stays_locked),
+    ('S27 the review ask waits until the third open', s27_review_waits_until_the_third_open),
+    ('S27 a review answer is remembered', s27_a_review_answer_is_remembered),
+    ('S27 a Store install does not inherit stop asking', s27_store_install_does_not_inherit_stop_asking),
 ]:
     chk(_name, _fn)
 
@@ -1773,11 +4927,17 @@ _passed = sum(1 for r in _results if r[0] == 'PASS')
 _failed = sum(1 for r in _results if r[0] == 'FAIL')
 _total  = len(_results)
 
+def _safe_print(s):
+    try:
+        print(s)
+    except UnicodeEncodeError:
+        print(str(s).encode('ascii', 'replace').decode('ascii'))
+
 for r in _results:
     mark = 'PASS' if r[0] == 'PASS' else 'FAIL'
-    print(f'  {mark}  {r[1]}')
+    _safe_print(f'  {mark}  {r[1]}')
     if r[0] == 'FAIL':
-        print(f'        ERROR: {r[2]}')
+        _safe_print(f'        ERROR: {r[2]}')
 
 print()
 print('=' * 60)

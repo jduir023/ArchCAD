@@ -1,5 +1,5 @@
 """
-ArchCAD — Ruler widgets (HRuler + VRuler)
+DennCad — Ruler widgets (HRuler + VRuler)
 
 Placed in a QGridLayout around the CADCanvas.
 Scene unit = 1 inch.  Rulers display real-world feet.

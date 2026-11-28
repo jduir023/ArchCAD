@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+      Id="*"
+      Name="DennCad"
+      Language="1033"
+      Version="1.0.1"
+      Manufacturer="DennTech"
+      UpgradeCode="A4C8E1B7-2D65-4F90-8C31-6B9E0A4D17F2">
+    <Package
+        InstallerVersion="500"
+        Compressed="yes"
+        InstallScope="perMachine"
+        Platform="x64"
+        Description="DennCad 1.0.1"
+        Comments="Embeddable Python runtime. Not a frozen .exe."
+        Manufacturer="DennTech" />
+
+    <MajorUpgrade
+        DowngradeErrorMessage="A newer version of DennCad is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPCOMMENTS" Value="DennCad drawing and material estimator." />
+    <Property Id="ARPCONTACT" Value="DennTech" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <Feature Id="MainFeature" Title="DennCad" Level="1" Absent="disallow">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="Shortcuts" />
+      <ComponentRef Id="FileAssoc" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseFile)" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="DennCad" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="DennCad" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="Shortcuts" Guid="E6B14A83-9C27-4D5E-A0F8-1C3B7D92E456" Win64="yes">
+        <Shortcut
+            Id="StartMenuShortcut"
+            Name="DennCad"
+            Description="Open DennCad"
+            Target="[INSTALLFOLDER]Launch.vbs"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon"
+            IconIndex="0" />
+        <Shortcut
+            Id="DesktopShortcut"
+            Directory="DesktopFolder"
+            Name="DennCad"
+            Description="Open DennCad"
+            Target="[INSTALLFOLDER]Launch.vbs"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon"
+            IconIndex="0" />
+        <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\DennTech\DennCad"
+            Name="InstallDir"
+            Type="string"
+            Value="[INSTALLFOLDER]"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="FileAssoc" Guid="F09C2D74-8A16-4B3E-95D1-7E4A0C6B28F3" Win64="yes">
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\Classes\.acad"
+            Type="string"
+            Value="DennCad.Project"
+            KeyPath="yes" />
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\Classes\DennCad.Project"
+            Type="string"
+            Value="DennCad Project" />
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\Classes\DennCad.Project\DefaultIcon"
+            Type="string"
+            Value="[INSTALLFOLDER]icon.ico,0" />
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\Classes\DennCad.Project\shell\open\command"
+            Type="string"
+            Value="&quot;wscript.exe&quot; &quot;[INSTALLFOLDER]Launch.vbs&quot; &quot;%1&quot;" />
+      </Component>
+    </DirectoryRef>
+  </Product>
+</Wix>
