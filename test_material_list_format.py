@@ -284,13 +284,13 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'b5f93ff389dce25427c86841892da3cdac92868a154719b1989b54e3c95bc597',  # 276 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
-    'wren_fixture': '9a6fb236dc3ea6d48da90812c8b5f1b26e750daf4aba41a8e034030428dd1104',  # 218 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
-    'wren_entered': 'c1baa8b6959c80149a68b97c03d851015c71ef854753445d1ab0ceb52dd7edc6',  # 229 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
-    'wren_entered_story': 'c1baa8b6959c80149a68b97c03d851015c71ef854753445d1ab0ceb52dd7edc6',  # 229 lines, qb-r10 item 13: king/jack rows and header size by rough opening (unit + 1"); Wren 72" openings 2x8 -> 2x10, 42" door +2 kings, 60" window +2 jacks
-    'kyle2_concrete_wall': '55ebe538752de37a968566f59fb8d135b8c092a173afe4685448e369d8a95274',  # 101 lines, r9 crawl girder post footings
-    'kyle2_footer_block': '680390afe2534bdfa798269abb25b383c5f7a00f1d98a0b00e53cd9b74d9b12c',  # 98 lines, r9 crawl girder post footings
-    'kyle2_slab': 'c88d39b228551c4c0589ee5ba875df4331b0a5dde014c127348446c33432a006',  # 71 lines, r8 Wren E girders by Table R602.7(2)
+    'wren_acad': '3feb50e50ae0cc08b336ec4a868363e882ccf96915e6eaa27448daa8d16b2b7b',  # 276 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'wren_fixture': '986a23084ba7281944eb43542fb02f9157253ee85bc4718ccd8144d8ff46f15d',  # 218 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'wren_entered': '3dbe5631645ab6459c269b1c83458ab4d7cc0803967d1c0a02b558f429c7c04f',  # 229 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'wren_entered_story': '3dbe5631645ab6459c269b1c83458ab4d7cc0803967d1c0a02b558f429c7c04f',  # 229 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'kyle2_concrete_wall': '61d4ce5ae947206236fa5c57abd742e0b3a923f60104b177be1275ce01cc28d6',  # 101 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'kyle2_footer_block': '858bf6ef6144f5528d610386b89da3ed2b793fefa2c314d08704e239cee2ac73',  # 98 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'kyle2_slab': '94b5e5a21fb3041c3cd9bf66794264757f238445a9da34b6ade284568e511051',  # 71 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
     'pole_barn': 'd5e9da4a0d9e5da1ed2fa199ddcb594b7f2878bc23c05b5f5591978911d70ab5',  # 26 lines, r8 Wren D full-length gable sheets + 2 spares
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A

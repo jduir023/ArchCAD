@@ -3684,7 +3684,8 @@ class MaterialEstimator:
             f'the joists, {design_span:.1f} ft bays (IRC R502.5, Table '
             f'R602.7(2), one floor); joists '
             f'lap over the girder. Posts about every {post_sp:g} ft '
-            f'({n_posts} under each girder).{girder_extra}') if house_floor else ''
+            f'({n_posts} under each girder).{girder_extra}'
+            f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
@@ -3743,6 +3744,11 @@ class MaterialEstimator:
     # 3-ply 2x12 (CQ r8 Wren E).
     _GIRDER_ORDER = ((2, '2x8'), (2, '2x10'), (3, '2x8'), (2, '2x12'),
                      (3, '2x10'), (3, '2x12'))
+
+    # CQ r10 (GC int-r9): the girder size is a one-floor table read.
+    _GIRDER_PRELIM = ('Sizing is preliminary, verify with the building department '
+                      'or a PE for point loads, a 2nd floor bearing on it, or a '
+                      'width over 36 ft.')
 
     def _house_girder(self, bay_ft: float, drawn_sp_ft: float):
         """(spec, post_sp_ft, table_width_ft, note) for a house floor girder.

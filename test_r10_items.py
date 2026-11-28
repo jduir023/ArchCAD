@@ -139,3 +139,31 @@ def test_trimmer_rows_and_header_by_rough_opening():
     est = MaterialEstimator()
     assert est._header_len_in(60) == 67.0
     assert est._header_len_in(96) == 97 + 6 * 1.5
+
+
+# -- c) preliminary girder note ---------------------------------------------
+
+def test_girder_note_is_preliminary_and_code_check_still_reads_it():
+    import code_checks_irc as C
+    rep = F.wren_report()
+    g = [ln for ln in rep.lines if ln.description.startswith('3-ply 2x12 girder')][0]
+    assert 'preliminary, verify with the building department or a PE' in g.notes
+    assert g.notes.endswith('Posts about every 8 ft (6 under each girder). Sizing is '
+                            'preliminary, verify with the building department or a PE '
+                            'for point loads, a 2nd floor bearing on it, or a width '
+                            'over 36 ft.'), g.notes
+    # Prince's parse: 28 ft span / (1 + 1) = 14.0 ft bays, 1 girder 3-2x12,
+    # posts 8 ft - unchanged by the added sentence.
+    assert C.takeoff_girder_groups(rep.lines) == [
+        {'place': 'crawl space', 'story': 1, 'joist_span_ft': 28.0, 'n': 1,
+         'plies': 3, 'size': '2x12', 'bay_ft': 14.0, 'post_ft': 8.0}]
+
+
+def test_barn_bands_stay_supplier_pe_without_the_girder_table():
+    import test_r7_cq_items as R7
+    barn = R7._barn()
+    assert not [ln for ln in barn.lines
+                if 'R602.7' in ln.description + (ln.notes or '')]
+    bands = [ln for ln in barn.lines if ln.description.startswith('Band (truss carrier)')]
+    assert bands and all(ln.notes.endswith('Size per supplier/PE.') for ln in bands)
+    assert not [ln for ln in barn.lines if 'preliminary, verify' in (ln.notes or '')]
