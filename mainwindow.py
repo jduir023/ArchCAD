@@ -7323,12 +7323,32 @@ class MainWindow(QMainWindow):
 
     # ── File actions ──────────────────────────────────────────────────────────
 
+    def _clear_estimate_results(self):
+        """Drop cached takeoff and code-check results (File > New, FAIL 10)."""
+        self._estimator_report = None
+        self._code_report = None
+        if hasattr(self, '_est_table'):
+            self._est_table.setRowCount(0)
+        if hasattr(self, '_code_table'):
+            self._code_table.setRowCount(0)
+        self._est_job_text = ''
+        if hasattr(self, '_est_job'):
+            self._est_job.setText('')
+        if hasattr(self, '_est_cat_combo'):
+            self._est_cat_combo.blockSignals(True)
+            self._est_cat_combo.clear()
+            self._est_cat_combo.addItem('All')
+            self._est_cat_combo.setCurrentIndex(0)
+            self._est_cat_combo.blockSignals(False)
+        self._est_rebuild_result_chips()
+
     def _act_new(self):
         if QMessageBox.question(
                 self, 'New Project', 'Start a new project? Unsaved changes will be lost.',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) == QMessageBox.StandardButton.Yes:
             self._canvas.new_project()
+            self._clear_estimate_results()
             self._sheet_blank = False
             self._refresh_sheet_start()
             self._canvas.centerOn(0, 0)
