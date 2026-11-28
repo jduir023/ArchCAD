@@ -216,3 +216,35 @@ def test_eave_walls_get_one_girt_row_less_than_end_walls():
         building_type='pole_barn', building_width_ft=30, building_length_ft=40,
         pb_col_height_ft=16, pb_col_spacing_ft=8, pb_girt_spacing_in=36))
     assert int(_girts(rep)[0].qty) == 55 + 53 == 108
+
+
+# -- e) girder-post footings: rebar, post base, J-bolt, post cap --------------
+
+def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
+    import test_r9_girder_footings as G
+    # kyle2 crawl (footer_block and concrete_wall): 48 first-floor girder
+    # posts on 48 footings, 12" x 42" (3.5 ft). Posts-foundation rules:
+    #   rebar: 2 bars x (3.5 + 1) ft = 9 lf per footing x 48 = 432 lf
+    #          -> ceil(432 / 10) = 44 #4 x 10 ft
+    #   post base: 4x4 post -> Simpson ABA44, 1 per post = 48, + 48 J-bolts
+    #   post cap: Simpson BC, 1 per post = 48
+    for fd in ('footer_block', 'concrete_wall'):
+        rep = G._kyle2(foundation_type=fd)
+        rb = _lines(rep, 'girder post #4 rebar')
+        assert [(r.qty, r.notes) for r in rb] == [
+            (44, '432 lf total, 2 per girder post footing')], rb
+        assert int(_q(rep, 'simpson aba44 girder post base')) == 48
+        assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
+        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48
+        # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
+        # the J-bolt up.
+        assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
+                    and 'anchor' in ln.description.lower()]
+    # Wren: 6 girder posts: 6 x 9 = 54 lf -> 6 bars; 6 bases, 6 caps.
+    w = F.wren_report()
+    assert int(_q(w, 'girder post #4 rebar')) == 6
+    assert int(_q(w, 'girder post base')) == 6 == int(_q(w, 'post cap (girder-to-post)'))
+    # A 6x6 post takes the CB66 base, as on a posts foundation.
+    six = G._kyle2(foundation_type='footer_block', post_size='6x6')
+    assert int(_q(six, 'simpson cb66 girder post base')) == 48
+

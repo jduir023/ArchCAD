@@ -284,12 +284,12 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '3feb50e50ae0cc08b336ec4a868363e882ccf96915e6eaa27448daa8d16b2b7b',  # 276 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'wren_fixture': '986a23084ba7281944eb43542fb02f9157253ee85bc4718ccd8144d8ff46f15d',  # 218 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'wren_entered': '3dbe5631645ab6459c269b1c83458ab4d7cc0803967d1c0a02b558f429c7c04f',  # 229 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'wren_entered_story': '3dbe5631645ab6459c269b1c83458ab4d7cc0803967d1c0a02b558f429c7c04f',  # 229 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'kyle2_concrete_wall': '61d4ce5ae947206236fa5c57abd742e0b3a923f60104b177be1275ce01cc28d6',  # 101 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
-    'kyle2_footer_block': '858bf6ef6144f5528d610386b89da3ed2b793fefa2c314d08704e239cee2ac73',  # 98 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
+    'wren_acad': '0a0b27eb6e1340a273d943886d4a4e6f2a1d585ae706ec12bb29adb9ed24bb29',  # 280 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'wren_fixture': '5571be3b751095115a64fbf1f31e7b1007b4e6d9611cc6fe71fd6aba501526ed',  # 222 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'wren_entered': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'wren_entered_story': 'ceda8003a866e9bb4b03932a0b3356cb566b260f933423da8a8ecc07f3883716',  # 233 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'kyle2_concrete_wall': '545802d07edb8b3fa1f16085e4e34da3bc71338853fa07881772022402c623a6',  # 105 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
+    'kyle2_footer_block': '8c9c02cfbf51eba97f22812d029c84c00dcbf80d135d650647bda913dfb608ca',  # 102 lines, qb-r10 e: girder-post footings get #4 rebar, post base + J-bolt and BC post cap by the posts-foundation rules
     'kyle2_slab': '94b5e5a21fb3041c3cd9bf66794264757f238445a9da34b6ade284568e511051',  # 71 lines, qb-r10 c: house girder note adds 'Sizing is preliminary, verify with the building department or a PE ...'
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': 'abe6475642a05dfe33ea66550bdf7a8e1b1b1705944e8f78eabaccd9b69feec8',  # 55 lines, r8 item 17 thresholds, no hinges/stops

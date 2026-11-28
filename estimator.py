@@ -5772,6 +5772,20 @@ class MaterialEstimator:
                    math.ceil(depth_ft / 4) * n, 'each',
                    f'{n} girder post footings × {depth_ft:.1f} ft depth',
                    section='Footings')
+        # Rebar, post base and post cap by the posts-foundation rules
+        # (_calc_concrete 'posts', _calc_hardware): 2 #4 bars of depth + 1 ft
+        # per footing; ABA44 for a 4x4 post, else CB66, with its J-bolt; one
+        # BC post cap per post (CQ r10 e).
+        rebar_lf = (depth_ft + 1) * 2 * n
+        report.add(self.CAT_CONC, 'Girder post #4 rebar (10 ft lengths)',
+                   math.ceil(rebar_lf / 10), 'each',
+                   f'{rebar_lf:.0f} lf total, 2 per girder post footing',
+                   section='Footings')
+        base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
+        report.add(self.CAT_CONC, f'{base_model} girder post base', n, 'each')
+        report.add(self.CAT_CONC, 'Girder post 1/2" J-bolt (cast in the footing)',
+                   n, 'each')
+        report.add(self.CAT_HW, 'Simpson BC post cap (girder-to-post)', n, 'each')
         note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
                 f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
         if self._use_ready_mix(settings, cuyd, True):
