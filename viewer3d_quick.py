@@ -1342,19 +1342,27 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         fwd = R.T @ np.array([0.0, 1.0, 0.0])
         up = R.T @ np.array([0.0, 0.0, 1.0])
         dist = self.FRAME_DIST * diag
-        rel = pts - center
-        z = np.maximum(dist + rel @ fwd, dist * 0.05)
-        x = dist * (rel @ right) / z
-        y = dist * (rel @ up) / z
-        sx = float(x.max() - x.min())
-        sy = float(y.max() - y.min())
-        if sx < 1.0 and sy < 1.0:
-            scale = 0.60 * min(w, h) / diag
-        else:
-            scale = min(self.FRAME_W * w / max(sx, 1e-6), self.FRAME_H * h / max(sy, 1e-6))
-        self._cam.update({'az': az, 'el': el, 'center': center, 'scale': scale, 'dist': dist,
-                          'panx': -scale * float(x.max() + x.min()) / 2.0,
-                          'pany': scale * float(y.max() + y.min()) / 2.0,
+        focal = 1.0
+        # Exact perspective fit: re-aim at the projected box centre a few
+        # times (moving the camera sideways shifts near points more than far).
+        for _ in range(4):
+            d = pts - (center - fwd * dist)
+            z = np.maximum(d @ fwd, dist * 0.05)
+            x = (d @ right) / z
+            y = (d @ up) / z
+            sx = float(x.max() - x.min())
+            sy = float(y.max() - y.min())
+            if sx < 1e-6 and sy < 1e-6:
+                focal = 0.60 * min(w, h) / diag * dist
+                break
+            focal = min(self.FRAME_W * w / max(sx, 1e-9), self.FRAME_H * h / max(sy, 1e-9))
+            xc = float(x.max() + x.min()) / 2.0
+            yc = float(y.max() + y.min()) / 2.0
+            if abs(xc) * focal < 0.5 and abs(yc) * focal < 0.5:
+                break
+            center = center + right * (xc * dist) + up * (yc * dist)
+        self._cam.update({'az': az, 'el': el, 'center': center, 'scale': focal / dist,
+                          'dist': dist, 'panx': 0.0, 'pany': 0.0,
                           'proj': 'persp', 'fov': 1.0})
 
     def framing(self):
@@ -1389,15 +1397,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def release(self):
         """Free the GPU scene and caches held by this view (window closing)."""
+        # Stop syncing only. The QQuickWidget and its QML tree go with the
+        # dialog's deleteLater; the Python-owned geometry is freed after that
+        # (freeing it here, while QML Models still point at it, can crash).
         self._failed = True
-        self._scene = None
         self._bpts = None
         self._op_boxes = None
-        try:
-            self._quick.setSource(QUrl())
-        except Exception:
-            pass
-        self._bridge.release()
 
     # -- drawing -------------------------------------------------------------
     def paintEvent(self, _e):
