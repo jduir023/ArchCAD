@@ -136,6 +136,74 @@ def _plain_hyphens(text) -> str:
     return (text or '').replace('\u2014', '-').replace('\u2013', '-')
 
 
+PB_BAND_SIZE_DEFAULT = ''
+PB_HOLE_DIA_DEFAULT = 0.0
+PB_HOLE_DIA_MIN = 0.0
+PB_HOLE_DIA_MAX = 36.0
+PB_BAGS_DEFAULT = 0.0
+PB_BAGS_MIN = 0.0
+PB_BAGS_MAX = 40.0
+PB_BAND_SIZES = ('', '2x8', '2x10', '2x12', '2x14')
+
+
+def _norm_lumber_size(raw) -> str:
+    return re.sub(r'\s+', '', str(raw or '').strip().lower().replace('X', 'x'))
+
+
+def parse_pb_band_size(raw, allowed=None, default: str = PB_BAND_SIZE_DEFAULT):
+    """(allowed size or default, warning_or_None). Blank / per-supplier is OK."""
+    allowed = list(allowed if allowed is not None else PB_BAND_SIZES)
+    if raw is None or not str(raw).strip():
+        return default, None
+    text = str(raw).strip()
+    if text.lower() in ('per supplier/pe', 'auto', 'none'):
+        return default, None
+    want = _norm_lumber_size(text)
+    for item in allowed:
+        if _norm_lumber_size(item) == want:
+            return item, None
+    shown = 'Per supplier/PE' if default in ('', None) else default
+    return default, f"Unknown pole-barn band size '{text}'; using {shown}."
+
+
+def parse_pb_hole_dia(raw, lo=PB_HOLE_DIA_MIN, hi=PB_HOLE_DIA_MAX,
+                      default=PB_HOLE_DIA_DEFAULT):
+    """(inches, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return default, (
+            f"Invalid pole-barn hole diameter '{raw}'; using {default:g} in."
+        )
+    if n < float(lo) or n > float(hi):
+        return default, (
+            f"Pole-barn hole diameter {n:g} in is outside {lo:g}–{hi:g}; "
+            f"using {default:g} in."
+        )
+    return n, None
+
+
+def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
+                           default=PB_BAGS_DEFAULT):
+    """(bags, warning_or_None). Missing/blank uses default with no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return default, (
+            f"Invalid pole-barn bags per hole '{raw}'; using {default:g}."
+        )
+    if n < float(lo) or n > float(hi):
+        return default, (
+            f"Pole-barn bags per hole {n:g} is outside {lo:g}–{hi:g}; "
+            f"using {default:g}."
+        )
+    return n, None
+
+
 def about_text() -> str:
     from app_defaults import DISCLAIMER
     return (
@@ -2291,6 +2359,14 @@ class MainWindow(QMainWindow):
         self._prop_elev_h_lbl = QLabel('Height:')
         evf.addRow('Story:', self._prop_story)
         evf.addRow(self._prop_elev_lbl, self._prop_elev)
+        self._prop_deck_height = QLineEdit()
+        self._prop_deck_height.setFixedWidth(108)
+        self._prop_deck_height.setPlaceholderText('unknown')
+        self._prop_deck_height.setToolTip(
+            'Walking-surface height above grade for a deck or porch, in feet '
+            'or inches. Leave blank if unknown.')
+        self._prop_deck_height_lbl = QLabel('Deck height:')
+        evf.addRow(self._prop_deck_height_lbl, self._prop_deck_height)
         evl.addLayout(evf)
         self._prop_h_row = QWidget()
         hform = QFormLayout(self._prop_h_row)
@@ -2402,6 +2478,7 @@ class MainWindow(QMainWindow):
         self._prop_story.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_elev.editingFinished.connect(self._prop_commit_elev)
         self._prop_elev_h.editingFinished.connect(self._prop_commit_elev)
+        self._prop_deck_height.editingFinished.connect(self._prop_commit_deck_height)
         self._prop_ridge.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
@@ -6152,17 +6229,16 @@ class MainWindow(QMainWindow):
         data = self._est_pb_band_size.currentData()
         return '' if data is None else str(data).strip()
 
+    def _est_allowed_pb_band_sizes(self) -> list:
+        return [self._est_pb_band_size.itemData(i)
+                for i in range(self._est_pb_band_size.count())]
+
     def _est_set_pb_band_size(self, v) -> None:
-        val = '' if v is None else str(v).strip()
-        if val.lower() in ('', 'per supplier/pe', 'auto', 'none'):
-            val = ''
+        allowed = self._est_allowed_pb_band_sizes()
+        val, _warn = parse_pb_band_size(v, allowed=allowed)
         idx = self._est_pb_band_size.findData(val)
         if idx < 0:
-            if val:
-                self._est_pb_band_size.addItem(val, val)
-                idx = self._est_pb_band_size.findData(val)
-            else:
-                idx = 0
+            idx = self._est_pb_band_size.findData(PB_BAND_SIZE_DEFAULT)
         self._est_pb_band_size.setCurrentIndex(max(0, idx))
 
     def _est_pb_hole_dia_value(self) -> float:
@@ -6173,11 +6249,12 @@ class MainWindow(QMainWindow):
         return n if n > 0 else 0.0
 
     def _est_set_pb_hole_dia(self, v) -> None:
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            n = 0.0
-        self._est_pb_hole_dia.setValue(n if n > 0 else 0.0)
+        n, _warn = parse_pb_hole_dia(
+            v,
+            lo=self._est_pb_hole_dia.minimum(),
+            hi=self._est_pb_hole_dia.maximum(),
+        )
+        self._est_pb_hole_dia.setValue(n)
 
     def _est_pb_bags_value(self) -> float:
         try:
@@ -6187,11 +6264,12 @@ class MainWindow(QMainWindow):
         return n if n > 0 else 0.0
 
     def _est_set_pb_bags(self, v) -> None:
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            n = 0.0
-        self._est_pb_bags.setValue(n if n > 0 else 0.0)
+        n, _warn = parse_pb_bags_per_hole(
+            v,
+            lo=self._est_pb_bags.minimum(),
+            hi=self._est_pb_bags.maximum(),
+        )
+        self._est_pb_bags.setValue(n)
 
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
@@ -6225,11 +6303,13 @@ class MainWindow(QMainWindow):
 
     def _est_emit_load_warnings(self, warnings: list[str]) -> None:
         self._est_load_warnings = list(warnings)
+        status = getattr(self, '_status', None)
         if not warnings:
+            if status is not None:
+                status.clearMessage()
             return
         line = ' '.join(warnings)
         _log.warning(line)
-        status = getattr(self, '_status', None)
         if status is not None:
             status.showMessage(line)
 
@@ -6246,9 +6326,9 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
             self._est_set_pb_bags(0.0)
-            self._est_load_warnings = []
         finally:
             self._est_loading = was
+        self._est_emit_load_warnings([])
 
     def _est_write_settings_to_file(self, path: str) -> None:
         import json
@@ -6303,17 +6383,28 @@ class MainWindow(QMainWindow):
                     if warn:
                         warnings.append(warn)
                 if 'pb_band_size' in est:
-                    band = est.get('pb_band_size') or ''
+                    band, warn = parse_pb_band_size(
+                        est.get('pb_band_size'),
+                        allowed=self._est_allowed_pb_band_sizes(),
+                    )
+                    if warn:
+                        warnings.append(warn)
                 if 'pb_hole_dia_in' in est:
-                    try:
-                        hole = float(est.get('pb_hole_dia_in') or 0)
-                    except (TypeError, ValueError):
-                        hole = 0.0
+                    hole, warn = parse_pb_hole_dia(
+                        est.get('pb_hole_dia_in'),
+                        lo=self._est_pb_hole_dia.minimum(),
+                        hi=self._est_pb_hole_dia.maximum(),
+                    )
+                    if warn:
+                        warnings.append(warn)
                 if 'pb_bags_per_hole' in est:
-                    try:
-                        bags = float(est.get('pb_bags_per_hole') or 0)
-                    except (TypeError, ValueError):
-                        bags = 0.0
+                    bags, warn = parse_pb_bags_per_hole(
+                        est.get('pb_bags_per_hole'),
+                        lo=self._est_pb_bags.minimum(),
+                        hi=self._est_pb_bags.maximum(),
+                    )
+                    if warn:
+                        warnings.append(warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -6603,7 +6694,8 @@ class MainWindow(QMainWindow):
         for issue in issues:
             row = tbl.rowCount()
             tbl.insertRow(row)
-            tbl.setItem(row, 0, _cell(f'{issue.element} — {issue.location}'))
+            tbl.setItem(row, 0, _cell(_plain_hyphens(
+                f'{issue.element} - {issue.location}')))
             tbl.setItem(row, 1, _cell(issue.required))
             tbl.setItem(row, 2, _cell(issue.provided))
             status_item = _cell(issue.severity)
@@ -7073,6 +7165,7 @@ class MainWindow(QMainWindow):
             self._prop_elev.setValue(float(item.elev_in or 0))
             self._prop_h_row.setVisible(False)
             self._prop_ridge_row.setVisible(False)
+            self._fill_prop_deck_height(item)
         elif isinstance(item, WallItem):
             self._prop_elev_lbl.setText('Base:')
             self._prop_elev.setValue(float(item.elev_in or 0))
@@ -7080,6 +7173,7 @@ class MainWindow(QMainWindow):
             self._prop_elev_h.setValue(float(item.height_in or 0))
             self._prop_h_row.setVisible(True)
             self._prop_ridge_row.setVisible(False)
+            self._fill_prop_deck_height(None)
         else:
             self._prop_elev_lbl.setText('Plate:')
             self._prop_elev.setValue(float(item.plate_in or 0))
@@ -7092,7 +7186,73 @@ class MainWindow(QMainWindow):
             self._prop_overhang.setValue(float(item.overhang_in or 0))
             self._prop_h_row.setVisible(True)
             self._prop_ridge_row.setVisible(True)
+            self._fill_prop_deck_height(None)
         self._prop_elev_frame.setVisible(True)
+
+    def _fill_prop_deck_height(self, item):
+        from items import RoomItem, is_deck_or_porch_label, _ft
+        show = isinstance(item, RoomItem) and (
+            is_deck_or_porch_label(getattr(item, 'label', ''))
+            or getattr(item, 'deck_height_in', None) is not None
+        )
+        self._prop_deck_height_lbl.setVisible(show)
+        self._prop_deck_height.setVisible(show)
+        if not show:
+            return
+        inches = getattr(item, 'deck_height_in', None)
+        self._prop_deck_height.blockSignals(True)
+        if inches is None:
+            self._prop_deck_height.clear()
+        else:
+            self._prop_deck_height.setText(_ft(float(inches) / 12.0))
+        self._prop_deck_height.blockSignals(False)
+
+    def _prop_deck_height_value(self):
+        text = self._prop_deck_height.text().strip()
+        if not text:
+            return None
+        parsed = self._parse_length_to_inches(text)
+        if parsed is None:
+            try:
+                parsed = float(text)
+            except (TypeError, ValueError):
+                return None
+        if parsed < 0:
+            return None
+        return float(parsed)
+
+    def _prop_commit_deck_height(self):
+        if getattr(self, '_props_updating', False):
+            return
+        from items import RoomItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], RoomItem):
+            return
+        item = items[0]
+        new = self._prop_deck_height_value()
+        old = getattr(item, 'deck_height_in', None)
+        if old == new or (old is None and new is None):
+            return
+        if old is not None and new is not None and abs(float(old) - float(new)) < 0.01:
+            return
+
+        def _a(it=item, v=new):
+            it.deck_height_in = v
+            it.update()
+
+        def _r(it=item, v=old):
+            it.deck_height_in = v
+            it.update()
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Deck height', _a, _r))
+        if hasattr(item, 'info_str'):
+            self._prop_info.setText(item.info_str())
+        self._props_updating = True
+        try:
+            self._fill_prop_deck_height(item)
+        finally:
+            self._props_updating = False
 
     def _refresh_properties_after_edit(self, *_):
         """Refresh the Properties panel after an undoable edit (handle drag)."""
