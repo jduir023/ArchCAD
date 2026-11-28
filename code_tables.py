@@ -298,7 +298,10 @@ def footing_depth_required(frost_depth_in: int = 24) -> int:
 # so every Code Check row can cite where its limit comes from.
 
 # ── R311.7 Stairways ─────────────────────────────────────────────────────────
-STAIR_MIN_WIDTH_IN: float = 36.0        # R311.7.1 width
+STAIR_MIN_WIDTH_IN: float = 36.0        # R311.7.1 width (clear, above the handrail)
+DRYWALL_PER_SIDE_IN: float = 0.5        # 1/2" drywall each side of a stair wall
+# Drawn width is to the framing, so clear width = drawn - 2 x drywall.
+STAIR_MIN_DRAWN_WIDTH_IN: float = STAIR_MIN_WIDTH_IN + 2 * DRYWALL_PER_SIDE_IN   # 37"
 STAIR_MIN_HEADROOM_IN: float = 80.0     # R311.7.2 headroom, 6'-8"
 STAIR_MAX_FLIGHT_RISE_IN: float = 151.0 # R311.7.3 vertical rise of one flight, 12'-7"
 STAIR_MAX_RISER_IN: float = 7.75        # R311.7.5.1 riser height

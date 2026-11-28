@@ -72,7 +72,7 @@ def test_stair_math():
 
 def test_straight_stair_too_short_run_is_error():
     # 8 ft ceiling + 2x10 floor = 106" rise needs 130" of run; 120" drawn.
-    report = _run([_stair(w=36, h=120)], floor_system='2x10', ceiling_ht_ft=8.0)
+    report = _run([_stair(w=37, h=120)], floor_system='2x10', ceiling_ht_ft=8.0)
     run = _rows(report, 'Stair riser/tread R311.7.5')
     assert len(run) == 1 and run[0].severity == 'ERROR'
     width = _rows(report, 'Stair width R311.7.1')
@@ -88,6 +88,20 @@ def test_straight_stair_long_enough_is_ok():
 def test_narrow_stair_is_error():
     report = _run([_stair(w=30, h=140)])
     assert _rows(report, 'Stair width R311.7.1')[0].severity == 'ERROR'
+
+
+@pytest.mark.parametrize('w, sev', [
+    (35.9, 'ERROR'), (30, 'ERROR'),
+    (36, 'WARN'), (36.5, 'WARN'), (36.9, 'WARN'),
+    (37, 'OK'), (42, 'OK'),
+])
+def test_stair_width_is_framed_width_with_drywall_allowance(w, sev):
+    # Drawn to the framing: 37" less 1/2" drywall each side is 36" clear.
+    row = _rows(_run([_stair(w=w, h=140)]), 'Stair width R311.7.1')[0]
+    assert row.severity == sev, (w, row)
+    assert '37"' in row.required and '36" clear' in row.required
+    if sev == 'WARN':
+        assert 'clear width not modeled' in row.check
 
 
 def test_tall_flight_needs_landing():
@@ -291,14 +305,49 @@ def test_anchor_bolts_poured_wall_ok():
     items = [_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480)
     report = _run(items, foundation_type='concrete_wall')
     row = _rows(report, 'Anchor bolts R403.1.6')
-    assert len(row) == 1 and row[0].severity == 'OK'
-    assert row[0].required.startswith('≥ 24 ')   # 6+8+6+8 - 4 corners
+    assert len(row) == 1
+    # Strict: 6+8+6+8 = 28 (corners count per plate). The takeoff orders 24
+    # (corners once), short only by the 4 corners: WARN, not ERROR.
+    assert row[0].required.startswith('≥ 28 ')
+    assert row[0].severity == 'WARN'
+    assert 'takeoff 24' in row[0].provided
+    assert 'counts corners once' in row[0].provided
+    assert 'one per plate end' in row[0].provided
+
+
+def _bolt_report(ordered, items=None, **kw):
+    from estimator import MaterialReport
+    take = MaterialReport()
+    take.add('Concrete & Footings', '1/2"×10" anchor bolt (embedded in wall)', ordered, 'each')
+    items = items or ([_room(0, 0, 336, 480, 'Living')] + _box_walls(0, 0, 336, 480))
+    report = CodeReport()
+    irc.run_irc_checks(report, items,
+                       EstimatorSettings(foundation_type='concrete_wall', **kw),
+                       KY_DEFAULTS.copy(), takeoff=take)
+    return _rows(report, 'Anchor bolts R403.1.6')[0]
+
+
+def test_bolts_strict_count_ok_warn_error_boundaries():
+    # 28 strict, 24 once-per-corner, 4 shared corners.
+    assert _bolt_report(28).severity == 'OK'
+    assert _bolt_report(30).severity == 'OK'
+    assert _bolt_report(27).severity == 'WARN'
+    assert _bolt_report(24).severity == 'WARN'      # short by exactly the corners
+    assert _bolt_report(23).severity == 'ERROR'     # short beyond the corners
+    assert _bolt_report(10).severity == 'ERROR'
+
+
+def test_bolts_corners_counted_per_plate_not_shared():
+    strict, once, lf, basis = irc._required_bolts(_box_walls(0, 0, 336, 480))
+    assert (strict, once) == (28, 24)
+    assert strict - once == 4                       # four corners
 
 
 def test_split_wall_counts_as_one_plate():
-    whole = irc._required_bolts(_box_walls(0, 0, 336, 480))[0]
+    whole = irc._required_bolts(_box_walls(0, 0, 336, 480))
     split = [_wall(0, 0, 168, 0), _wall(168, 0, 336, 0)] + _box_walls(0, 0, 336, 480)[1:]
-    assert irc._required_bolts(split)[0] == whole == 24
+    assert irc._required_bolts(split) == whole
+    assert whole[:2] == (28, 24)
 
 
 def test_notched_outline_needs_more_bolts_than_its_box():
@@ -306,9 +355,9 @@ def test_notched_outline_needs_more_bolts_than_its_box():
     walls = [_wall(0, 0, 360, 0), _wall(360, 0, 360, 108), _wall(360, 108, 1032, 108),
              _wall(1032, 108, 1032, 0), _wall(1032, 0, 1392, 0), _wall(1392, 0, 1392, 600),
              _wall(1392, 600, 0, 600), _wall(0, 600, 0, 0)]
-    need, lf, basis = irc._required_bolts(walls)
+    strict, once, lf, basis = irc._required_bolts(walls)
     assert basis == 'exterior walls' and round(lf) == 350
-    assert need == 58
+    assert once == 58 and strict == 58 + 8          # eight corners
 
 
 def test_anchor_bolts_short_takeoff_is_error():
@@ -343,13 +392,15 @@ def test_2x4_at_16_two_story_ok_and_2x6_at_24_ok():
                  'Studs R602.3(5)')[0].severity == 'OK'
 
 
-def test_tall_walls_warn_height_and_fail_fireblocking():
+def test_tall_walls_warn_height_and_warn_fireblocking():
     items = _box_walls(0, 0, 240, 240)
     for size in ('2x4', '2x6'):
         report = _run(items, ceiling_ht_ft=12.0, stud_size=size)
         # R602.3.1 / Table R602.3(6) can allow it: WARN, never a false ERROR.
         assert _rows(report, 'Stud height R602.3(5)')[0].severity == 'WARN'
-        assert _rows(report, 'Fireblocking R602.8')[0].severity == 'ERROR'
+        fb = _rows(report, 'Fireblocking R602.8')[0]
+        assert fb.severity == 'WARN'                 # fireblocking is not modeled
+        assert 'R302.11' in fb.check and '12 ft' in fb.check
 
 
 def test_normal_walls_fireblocking_ok():

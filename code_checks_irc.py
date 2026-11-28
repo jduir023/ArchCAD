@@ -30,7 +30,7 @@ import re
 
 from code_tables import (
     NOMINAL_TO_ACTUAL,
-    STAIR_MIN_WIDTH_IN, STAIR_MIN_HEADROOM_IN, STAIR_MAX_FLIGHT_RISE_IN,
+    STAIR_MIN_WIDTH_IN, STAIR_MIN_DRAWN_WIDTH_IN, STAIR_MIN_HEADROOM_IN, STAIR_MAX_FLIGHT_RISE_IN,
     STAIR_MAX_RISER_IN, STAIR_MIN_TREAD_IN, SPIRAL_MIN_WIDTH_IN,
     HANDRAIL_MIN_RISERS, HANDRAIL_HEIGHT_IN,
     STAIR_FIXTURE_KINDS, HANDRAIL_FIXTURES, GUARD_FIXTURES,
@@ -302,12 +302,19 @@ def check_stairs(report, items: list[dict], settings) -> None:
                        f'{_fmt_in(radius)} radius drawn',
                        'ERROR' if radius < SPIRAL_MIN_WIDTH_IN else 'WARN')
         else:
+            # Drawn width is to the framing; 1/2" drywall per side takes 1" off.
+            if width + 0.05 < STAIR_MIN_WIDTH_IN:
+                wsev, wnote = 'ERROR', 'under 36" even before drywall'
+            elif width + 0.05 < STAIR_MIN_DRAWN_WIDTH_IN:
+                wsev, wnote = 'WARN', 'clear width not modeled; drywall may leave < 36"'
+            else:
+                wsev, wnote = 'OK', 'clear ≥ 36" after 1/2" drywall each side'
             report.add('Stair width R311.7.1', loc,
-                       'Stair width (drawn symbol width; clear width at the '
-                       'handrail is not modeled)',
-                       f'≥ {_fmt_in(STAIR_MIN_WIDTH_IN)}',
-                       f'{_fmt_in(width)} drawn',
-                       'ERROR' if width + 0.05 < STAIR_MIN_WIDTH_IN else 'OK')
+                       'Stair width, drawn to the framing; clear width at the '
+                       f'handrail is not modeled ({wnote})',
+                       f'≥ {_fmt_in(STAIR_MIN_DRAWN_WIDTH_IN)} framed '
+                       f'(≥ {_fmt_in(STAIR_MIN_WIDTH_IN)} clear)',
+                       f'{_fmt_in(width)} drawn', wsev)
 
         if kind == 'straight':
             min_run = stair_min_run_in(rise)
@@ -577,12 +584,17 @@ def _merge_collinear(segs: list[tuple]) -> list[tuple]:
     return result
 
 
-def _required_bolts(items: list[dict]) -> tuple[int, float, str]:
-    """(bolts, lf, basis) for story-1 exterior walls, else the room outline.
+def _required_bolts(items: list[dict]) -> tuple[int, int, float, str]:
+    """(strict, once_per_corner, lf, basis) for story-1 exterior walls.
 
     Story 1 sits on the sill plate whether the foundation is a crawl wall or
-    the top of a basement wall. A corner bolt is counted once for both plates,
-    the same convention as the estimator's _anchor_bolt_count.
+    the top of a basement wall. Falls back to the room outline with no walls.
+
+    strict           R403.1.6: every plate piece has its own bolts within 12"
+                     of each end, so a corner takes one bolt per plate.
+    once_per_corner  strict minus the corner double count: one bolt serves both
+                     plates at a corner, the convention of the estimator's
+                     _anchor_bolt_count. The difference is the shared corners.
     """
     walls = [d for d in items if d.get('type') == 'wall'
              and str(d.get('wall_type', '')) in _EXTERIOR_WALLS
@@ -602,15 +614,15 @@ def _required_bolts(items: list[dict]) -> tuple[int, float, str]:
                 key = (int(round(px / 2.0)), int(round(py / 2.0)))
                 ends[key] = ends.get(key, 0) + 1
         shared = sum(c - 1 for c in ends.values() if c > 1)
-        return max(0, total - shared), lf, 'exterior walls'
+        return total, max(0, total - shared), lf, 'exterior walls'
     rooms = [d for d in items if d.get('type') == 'room' and _story_of(d) == 1]
     if not rooms:
-        return 0, 0.0, ''
+        return 0, 0, 0.0, ''
     xs = [_f(r['x']) for r in rooms] + [_f(r['x']) + _f(r['w']) for r in rooms]
     ys = [_f(r['y']) for r in rooms] + [_f(r['y']) + _f(r['h']) for r in rooms]
     w_ft, l_ft = (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
-    total = anchor_bolts_for_plate(w_ft) * 2 + anchor_bolts_for_plate(l_ft) * 2 - 4
-    return max(0, total), 2 * (w_ft + l_ft), 'room outline'
+    strict = anchor_bolts_for_plate(w_ft) * 2 + anchor_bolts_for_plate(l_ft) * 2
+    return strict, max(0, strict - 4), 2 * (w_ft + l_ft), 'room outline'
 
 
 def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
@@ -618,10 +630,10 @@ def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -
     btype = str(getattr(settings, 'building_type', '') or '')
     if ftype not in _BOLTED_FOUNDATIONS or btype in _DECKISH + _OPEN_STRUCTURES:
         return
-    need, lf, basis = _required_bolts(items)
+    need, once, lf, basis = _required_bolts(items)
     if need <= 0:
         return
-    req = (f'≥ {need} × 1/2" bolts, ≤ {ANCHOR_BOLT_MAX_SPACING_FT:g} ft o.c., '
+    req = (f'≥ {need} × 1/2" bolts (one per plate end), ≤ {ANCHOR_BOLT_MAX_SPACING_FT:g} ft o.c., '
            f'≤ {ANCHOR_BOLT_END_MAX_IN:g}" from plate ends, ≥ 2 per plate, '
            f'{ANCHOR_BOLT_EMBED_IN:g}" embed')
     check = (f'Sill anchor bolts on {lf:.0f} lf of {basis}; count only — '
@@ -646,9 +658,18 @@ def check_anchor_bolts(report, items: list[dict], settings, takeoff: _Takeoff) -
         report.add('Anchor bolts R403.1.6', 'foundation', check, req,
                    'no anchor-bolt line in takeoff', 'WARN')
         return
-    report.add('Anchor bolts R403.1.6', 'foundation', check, req,
-               f'takeoff {bolts} × 1/2" bolts',
-               'ERROR' if bolts < need else 'OK')
+    prov = f'takeoff {bolts} × 1/2" bolts'
+    if bolts >= need:
+        sev = 'OK'
+    elif bolts >= once:
+        # Short only by the corner double count: the takeoff puts one bolt at
+        # each corner for both plates; R403.1.6 wants one per plate end.
+        sev = 'WARN'
+        prov += (f' (takeoff counts corners once; R403.1.6 needs one per '
+                 f'plate end, {need - once} corner bolts)')
+    else:
+        sev = 'ERROR'
+    report.add('Anchor bolts R403.1.6', 'foundation', check, req, prov, sev)
 
 
 # ── R602.3 Studs ─────────────────────────────────────────────────────────────
@@ -727,10 +748,13 @@ def check_fireblocking(report, items: list[dict], settings) -> None:
     prov = (f'bottom + {plates} top plate(s) each of {stories} story(ies); '
             f'{height_ft:g} ft cavities')
     if height_ft > FIREBLOCK_MAX_HORIZONTAL_FT + 0.01:
+        # Fireblocking is not modeled (no horizontal blocking in plan or
+        # takeoff), so a tall cavity is a WARN to verify, not a failure.
         report.add('Fireblocking R602.8', 'stud walls',
-                   f'Stud cavity is taller than {FIREBLOCK_MAX_HORIZONTAL_FT:g} ft; '
-                   'an intermediate fireblock row is needed and is not in the takeoff',
-                   req, prov, 'ERROR')
+                   f'R302.11: {height_ft:g} ft stud cavity is taller than '
+                   f'{FIREBLOCK_MAX_HORIZONTAL_FT:g} ft; verify an intermediate '
+                   'horizontal fireblock (not modeled)',
+                   req, prov, 'WARN')
     else:
         report.add('Fireblocking R602.8', 'stud walls',
                    'Plates close the stud cavities at each floor and ceiling '
