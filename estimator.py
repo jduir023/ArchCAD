@@ -4852,7 +4852,10 @@ class MaterialEstimator:
             depth_ft = settings.footing_depth_in / 12.0
             report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
                        math.ceil(depth_ft / 4) * n_posts, 'pcs',
-                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1)')
+                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1) '
+                       '2015 IRC (KY) has no deck footing table; sized per '
+                       '2021 R507.3.1 / AWC DCA 6; confirm with the local '
+                       'building official.')
             cuft = math.pi * (dia / 24.0) ** 2 * depth_ft * n_posts
             self._add_concrete(report, f'{pre}Deck footing concrete (ready-mix)', cuft,
                                settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft',

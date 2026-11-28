@@ -284,10 +284,10 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '49d49d652ded7eff7866d0fe61383de58a7de0c9bc09b7fda24b9dd356968b7e',  # 288 lines, qb-r15
-    'wren_fixture': '4b9a8e72b1e1455db0a85fac539a89ce516a53108baaebf15b4aa6453d809b3f',  # 230 lines, qb-r15
-    'wren_entered': '2491c9809a53fed65d2511cfd6e71eeff6bf67e18babc1b1c60ad4c92b240b75',  # 233 lines, qb-r15
-    'wren_entered_story': '2491c9809a53fed65d2511cfd6e71eeff6bf67e18babc1b1c60ad4c92b240b75',  # 233 lines, qb-r15
+    'wren_acad': 'e17e0f4a7a0094b65ef8eb1f40f0022e7c5f6e719bcb3dba3d3da38c08172a25',  # 288 lines, qb-r15
+    'wren_fixture': 'dbd3e25ef68044f3acb2a65af1b4f3aa6e824001689c782eb57de786d4596619',  # 230 lines, qb-r15
+    'wren_entered': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
+    'wren_entered_story': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
     'kyle2_concrete_wall': '2a5538f90d443274595f40eae820018a114b4048204a5732d6b0a42f07cec76f',  # 104 lines, qb-r13-gc
     'kyle2_footer_block': '7b1e03732127fd337445139e72e175fc6fff68c8dc28339c644ea69b86170fa9',  # 101 lines, qb-r13-gc
     'kyle2_slab': '8bdbe1f23c0aff4b82b7c9f4440dd630c7ab8428ade90a3fd2e32a306ea626d1',  # 73 lines, qb-r13-gc
