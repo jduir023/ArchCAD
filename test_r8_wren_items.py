@@ -161,3 +161,38 @@ def test_kyle2_dock_defaults_use_subfloor_for_every_foundation():
         rep = _kyle2(foundation_type=fd, **dock)
         assert _rows_of(rep, 'deck board') == [], fd
         assert _rows_of(rep, 'subfloor sheet') == ref, fd
+
+
+# -- C) exterior walls frame with the Walls page stud setting -----------------
+# kyle2's 12 walls are all drawn 'exterior_6'.  The stud, plate and cripple
+# lines follow EstimatorSettings.stud_size, and the wall's framed depth for
+# corner / T geometry is the stud depth + 1" (2x4: 4.5", 2x6: 6.5"), not
+# the drawn 6".  Pole barn framing does not read stud_size.
+
+def _framing(rep):
+    return [ln.description for ln in rep.lines
+            if any(k in ln.description for k in (' stud', ' plate', ' cripple'))
+            and ln.description[:2] == '2x']
+
+
+def test_exterior_6_walls_use_the_stud_setting():
+    for sz, other in (('2x4', '2x6'), ('2x6', '2x4')):
+        rows = _framing(_kyle2(foundation_type='concrete_wall', stud_size=sz))
+        assert any(r.startswith(f'{sz} stud') for r in rows), rows
+        assert any(r.startswith(f'{sz} bottom plate') for r in rows), rows
+        assert any(r.startswith(f'{sz} top plate') for r in rows), rows
+        assert not any(r.startswith(other) for r in rows), rows
+    est = MaterialEstimator()
+    ext6 = {'wall_type': 'exterior_6'}
+    assert est._wall_thick_in(ext6, 3.5) == 4.5
+    assert est._wall_thick_in(ext6, 5.5) == 6.5
+    assert est._wall_thick_in({'wall_type': 'exterior_8'}, 3.5) == 8.0
+
+
+def test_pole_barn_headers_ignore_the_stud_setting():
+    def rows(sz):
+        rep = MaterialEstimator().run([], EstimatorSettings(
+            building_sections=[dict(label='Main', width_ft=30, length_ft=40)],
+            **dict(PB_KW, stud_size=sz)))
+        return [(ln.description, ln.qty, ln.notes) for ln in rep.lines]
+    assert rows('2x4') == rows('2x6')

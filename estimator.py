@@ -4639,8 +4639,17 @@ class MaterialEstimator:
     # 2x sandwich header on jamb posts either way.
     _PB_GIRT_HEADERS = False
 
+    # Exterior wall types frame with the Walls page stud setting (owner,
+    # Nov 28 2026 3:30 AM): an 'exterior_6' wall with 2x4 studs is a 2x4
+    # wall. Its framed depth is the stud depth plus a 1/2" face each side.
+    # 'exterior_8' keeps its drawn 8" (r7 snap test: the face of a 2x8 wall).
+    _EXT_WALL_TYPES = ('exterior', 'exterior_6')
+
     def _wall_thick_in(self, w: dict, stud_depth: float = 3.5) -> float:
-        t = self._WALL_THICK_IN.get(str(w.get('wall_type') or ''))
+        wt = str(w.get('wall_type') or '')
+        if wt in self._EXT_WALL_TYPES:
+            return stud_depth + 1.0
+        t = self._WALL_THICK_IN.get(wt)
         return float(t) if t else stud_depth + 1.0
 
     def _dedupe_walls(self, walls: list[dict]) -> tuple[list[dict], list[str]]:
