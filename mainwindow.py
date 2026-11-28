@@ -3054,7 +3054,22 @@ class MainWindow(QMainWindow):
         self._est_disclaimer.setObjectName('est_disclaimer')
         mat_lay.addWidget(self._est_disclaimer)
         mat_lay.addWidget(self._est_find)
-        mat_lay.addWidget(self._est_chip_host)
+        # Cap chip overflow so it cannot shove the table and footer off
+        # screen at 1280x720 (FAIL 5).
+        self._est_chip_scroll = QScrollArea()
+        self._est_chip_scroll.setObjectName('est_chip_scroll')
+        self._est_chip_scroll.setWidgetResizable(True)
+        self._est_chip_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._est_chip_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._est_chip_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._est_chip_scroll.setWidget(self._est_chip_host)
+        self._est_chip_scroll.setMaximumHeight(80)
+        self._est_chip_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        mat_lay.addWidget(self._est_chip_scroll)
+        self._est_table.setMinimumHeight(80)
         mat_lay.addWidget(self._est_table, 1)
         export_row = QHBoxLayout()
         copy_btn = QPushButton('Copy list')
@@ -3067,6 +3082,8 @@ class MainWindow(QMainWindow):
         export_row.addWidget(copy_btn)
         export_row.addWidget(exp_btn)
         mat_lay.addLayout(export_row)
+        self._est_copy_btn = copy_btn
+        self._est_export_csv_btn = exp_btn
 
         code_page = QWidget()
         code_lay = QVBoxLayout(code_page)
@@ -3076,6 +3093,7 @@ class MainWindow(QMainWindow):
         code_note = QLabel(_CODE_DISCLAIMER)
         code_note.setWordWrap(True)
         code_lay.addWidget(code_note)
+        self._code_table.setMinimumHeight(80)
         code_lay.addWidget(self._code_table, 1)
         code_btn_host = QWidget()
         code_btns = _FlowLayout(code_btn_host, 8)
@@ -3089,13 +3107,33 @@ class MainWindow(QMainWindow):
         code_btns.addWidget(auto_draw_btn)
         code_btns.addWidget(code_export_btn)
         code_lay.addWidget(code_btn_host)
+        self._est_auto_draw_btn = auto_draw_btn
+        self._est_export_code_csv_btn = code_export_btn
+        self._code_btn_host = code_btn_host
+
+        def _wrap_results_page(page, name):
+            sc = QScrollArea()
+            sc.setObjectName(name)
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.Shape.NoFrame)
+            sc.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sc.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            page.setMinimumHeight(260)
+            sc.setWidget(page)
+            return sc
+
+        self._est_mat_scroll = _wrap_results_page(mat_page, 'est_mat_scroll')
+        self._est_code_scroll = _wrap_results_page(code_page, 'est_code_scroll')
 
         self._est_results_stack = QStackedWidget()
         self._est_results_stack.setMinimumWidth(0)
+        self._est_results_stack.setMinimumHeight(200)
         self._est_results_stack.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self._est_results_stack.addWidget(mat_page)
-        self._est_results_stack.addWidget(code_page)
+        self._est_results_stack.addWidget(self._est_mat_scroll)
+        self._est_results_stack.addWidget(self._est_code_scroll)
         results.addWidget(self._est_results_stack, 1)
 
         body.addWidget(self._est_stack, 1)
@@ -3321,8 +3359,12 @@ class MainWindow(QMainWindow):
                 f'{n} lines in the materials list' if n
                 else 'Materials list and code check')
         width = max(240, self._est_chip_host.width())
-        self._est_chip_host.setMinimumHeight(
-            max(32, self._est_chip_lay.heightForWidth(width)))
+        needed = max(32, self._est_chip_lay.heightForWidth(width))
+        # Grow the host so leftover chips stay reachable inside the
+        # height-capped chip scroll (FAIL 5).
+        self._est_chip_host.setMinimumHeight(needed)
+        if hasattr(self, '_est_chip_scroll'):
+            self._est_chip_scroll.setMaximumHeight(80)
         self._est_chip_host.updateGeometry()
 
     def _act_calculate_materials(self):
