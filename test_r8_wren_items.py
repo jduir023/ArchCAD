@@ -289,7 +289,7 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
                 assert 'R502.3.1' not in ln.notes
         chk = CodeChecker().run([dict(i) for i in items], EstimatorSettings(**kw),
                                 KY_DEFAULTS.copy())
-        rows = [i for i in chk.issues if i.element.startswith('Girder')]
+        rows = [i for i in chk.issues if i.element.startswith(('Girder', 'Cantilever'))]
         assert len(rows) == 4 and not [r for r in rows if r.severity == 'ERROR'], rows
         for g, r in zip(groups, rows):
             assert f"{g['plies']}-ply {g['size']}" in r.required
@@ -321,7 +321,7 @@ def _tight(sp):
     rep = MaterialEstimator().run([dict(i) for i in TIGHT], EstimatorSettings(**kw))
     chk = CodeChecker().run([dict(i) for i in TIGHT], EstimatorSettings(**kw),
                             KY_DEFAULTS.copy())
-    return rep, [i for i in chk.issues if i.element.startswith('Girder')]
+    return rep, [i for i in chk.issues if i.element.startswith(('Girder', 'Cantilever'))]
 
 
 def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():

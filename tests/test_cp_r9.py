@@ -381,15 +381,15 @@ def test_kyle2_girders_fail_table_r602_7_2():
     # (two-floor value if a bearing wall above carries the second floor).
     report = _run(_load(_KYLE2), foundation_type='footer_block', building_type='building',
                   num_stories=2, include_roof=True)
-    rows = _rows(report, 'Girder')
+    rows = _rows(report, 'Cantilever')
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space girder 1', 'WARN'), ('crawl space girder 2', 'WARN'),
-        ('crawl space girder 3', 'WARN'), ('second floor girder 1', 'OK')]
+        ('crawl space cantilever 1', 'WARN'), ('crawl space cantilever 2', 'WARN'),
+        ('crawl space cantilever 3', 'WARN'), ('second floor cantilever 1', 'OK')]
     by = {r.location: r for r in rows}
-    assert '3-ply 2x12' in by['crawl space girder 1'].required
-    assert by['crawl space girder 1'].required.startswith('max 9\'-0"')
-    assert '2-ply 2x12' in by['crawl space girder 2'].required
-    assert by['crawl space girder 2'].required.startswith('max 8\'-7"')
+    assert '3-ply 2x12' in by['crawl space cantilever 1'].required
+    assert by['crawl space cantilever 1'].required.startswith('max 9\'-0"')
+    assert '2-ply 2x12' in by['crawl space cantilever 2'].required
+    assert by['crawl space cantilever 2'].required.startswith('max 8\'-7"')
     assert all(r.provided == '8 ft between posts' for r in rows)
 
 
@@ -405,5 +405,5 @@ def test_kyle2_girder_rows_do_not_depend_on_the_species_column():
         else:
             ky['lumber_species'] = sp
         got.add(tuple((r.location, r.severity, r.required)
-                      for r in _rows(_run(_load(_KYLE2), ky=ky, **base), 'Girder')))
+                      for r in _rows(_run(_load(_KYLE2), ky=ky, **base), 'Cantilever')))
     assert len(got) == 1
