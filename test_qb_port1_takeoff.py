@@ -402,7 +402,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = 'e769416bd72e2f8c7001e7ebb12a6acf5969407e81f584ed63f57b9093a7e815'  # qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness
+ALL_KEYS_DIGEST = '2c7e7e9fbfbd3856279c837973ed3be90ca2b96798d8e507f0727b980c72fdf7'  # qb-port1g: wall drywall sheets by wall height and hang
 
 
 def _all_keys():

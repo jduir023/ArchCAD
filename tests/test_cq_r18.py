@@ -31,8 +31,8 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 WREN_FIXTURE_BODY = "05b58d96b69a096fa3f7fda0c2e5e79d359259add5c2e74c8ef38a08b218986a"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
 WREN_ACAD_BODY = "56ceb3dffe732ceed1fe4ea7f3b3ff306705ef6fd2e19e5dd7da364472a2de48"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "250275e5350e594c90499a68493dca3941a3ffb0efa6df342e5db0fb5f68ba1e"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
-WREN_ACAD_CSV = "475d9087ca960ea9b7eb2d0119173be34b64044d5d7a0c332a711bde44ed7513"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
+WREN_FIXTURE_CSV = "b3b7ed07dabe38cfb82c924984c7438932d0cef7ca3e1ddb122509f250f980b2"  # qb-port1g: wall drywall sheets by wall height and hang
+WREN_ACAD_CSV = "fcbbf15f5f3b017cb6966207949e679132edda0ceb8e415ccb96c3b2ef5dec55"  # qb-port1g: wall drywall sheets by wall height and hang
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 

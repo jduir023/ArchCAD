@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '83153d32528d6007e2d3f8fed825f171f9c902c9056a0da9641d60dca156f251',  # 289 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 288 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft))
-    'wren_fixture': 'e90456f8874e1a878d2caaed2a7a94d3742265fc3618a92165d838bafb137e54',  # 231 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 230 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft))
-    'wren_entered': '4c31f660ef7992a4fec3395e70b86ebfb10f5ff77b0cb6c56b2dd2c4ea1ba65c',  # 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 233 lines, qb-r15)
-    'wren_entered_story': '4c31f660ef7992a4fec3395e70b86ebfb10f5ff77b0cb6c56b2dd2c4ea1ba65c',  # 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 233 lines, qb-r15)
-    'kyle2_concrete_wall': 'a24fb6ca558512746d0cadc7c58489c931d7c96bc1c02dda30fadd31251777ee',  # 104 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 104 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
-    'kyle2_footer_block': '95c2c6a05e325788a3c4112cdec88e05c6e38168b2992cc540f32c8beab4135f',  # 101 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 101 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
-    'kyle2_slab': '23f56262c5ec7e53101568fddd26140885db61626f3bc3b533e13dcc81442446',  # 73 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 73 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
+    'wren_acad': '0b0065d8e5752ea628624813e3b30fa70010158583392425b77173baf66d17cd',  # 289 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 289 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
+    'wren_fixture': '9673b5abc970e6e107ee1b7eb6aae2c0c318b15333a16697f964d1f4cba36d3e',  # 231 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 231 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
+    'wren_entered': '4b5fc53a306ef7077ce4880a723c2f34b88e7291f149ec2cf807f4759f3c099a',  # 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
+    'wren_entered_story': '4b5fc53a306ef7077ce4880a723c2f34b88e7291f149ec2cf807f4759f3c099a',  # 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
+    'kyle2_concrete_wall': 'b6331f91823911cdf2a2b747d657a6db6c6cb72b976cf88284ccfb576f5b66e3',  # 104 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 104 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 1)
+    'kyle2_footer_block': '97009e9bd5502feb0201e28bab52cfbb692f480e877a4817e34c98d949417ee6',  # 101 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 101 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 1)
+    'kyle2_slab': 'e26412f26894693638ea09362afb2659fa199cc4ffa0f24b309ba30b5b64915d',  # 73 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 73 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 73)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': 'e096f578f3f162515fe8a84a28432efcf0aae2b20bf15f12c18b965f7cf41bde',  # 21 lines, cq-r20 gazebo hurricane-tie note
     'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
-    'garage': '8f41c6fca7aa3c1515cbce610159b7bc56e9b6ba5d8050758c7d31e2f84fefde',  # 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69 lines, qb-r13-gc)
-    'shed': '8f41c6fca7aa3c1515cbce610159b7bc56e9b6ba5d8050758c7d31e2f84fefde',  # 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69 lines, qb-r13-gc)
+    'garage': 'ad9bf26bad8cffdd9d960bb24db4883b4382d8c8914d20bcbe223892add5730f',  # 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69)
+    'shed': 'ad9bf26bad8cffdd9d960bb24db4883b4382d8c8914d20bcbe223892add5730f',  # 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69)
 }
 
 

@@ -7874,6 +7874,83 @@ class MaterialEstimator:
                 best = (bought, ft, n)
         return best[1], best[2]
 
+    @classmethod
+    def _dw_wall_sheets(cls, area_sqft: float, height_in: float):
+        """(sheet length ft, sheets, how) for the wall drywall of one height.
+
+        Rule (port1g): a sheet is hung one of two ways. Vertical (floor to
+        ceiling, no butt seam) needs a sheet at least as long as the wall is
+        high and gives 4 ft of wall per sheet, so a sheet yields 4 x H sqft
+        and the rest of its length is waste (a 4x10 on a 9 ft wall wastes 1
+        ft). Horizontal (the long edge along the wall, 4 ft courses) needs
+        ceil(H / 4) courses, so a sheet yields its area times H over the
+        course height (a 9 ft wall is 3 courses = 12 ft, 25% waste). Over
+        the 4x8 / 4x10 / 4x12 sheets and both hangs, pick the least board
+        bought; a tie keeps the shortest sheet (4x8), and at the same length
+        the vertical hang. Sheet lengths are the ones the takeoff already
+        figures; there is no 54 in sheet."""
+        if area_sqft <= 0:
+            return cls._DW_SHEET_FT[0], 0, ''
+        h_ft = max(float(height_in), 1.0) / 12.0
+        courses = max(1, math.ceil(h_ft / 4.0 - 1e-9))
+        best = None
+        for ft in cls._DW_SHEET_FT:
+            opts = []
+            if ft + 1e-9 >= h_ft - 0.02:
+                opts.append(('vertical', 4.0 * h_ft))
+            opts.append(('horizontal', 4.0 * ft * h_ft / (4.0 * courses)))
+            for way, yield_sf in opts:
+                n = math.ceil(area_sqft / yield_sf - 1e-9)
+                key = (n * 4 * ft, ft, 0 if way == 'vertical' else 1)
+                if best is None or key < best[0]:
+                    best = (key, ft, n, way)
+        _key, ft, n, way = best
+        hung = ('hung vertically, floor to ceiling' if way == 'vertical'
+                else f'hung horizontally in {courses} courses')
+        return ft, n, f'{hung} on {h_ft:g} ft walls'
+
+    def _dw_wall_area_by_height(self, walls: list[dict], openings: list[dict],
+                                settings: EstimatorSettings, kinds: bool,
+                                wall_area: float) -> dict:
+        """{wall height in: drywall sqft}, summing to wall_area. Each wall's
+        faces count by its own height; an opening comes off its host wall's
+        height (else the tallest group). Groups are scaled to wall_area."""
+        groups: dict = {}
+        ext_ids = {id(w) for w in self._split_walls(walls)[0]}
+        faces_of = {'ext': 1, 'ext_unc': 0, 'sep': 2, 'int': 2}
+        for w in walls:
+            h = round(self._wall_height_in(w, settings), 3)
+            faces = (faces_of.get(w.get('_wkind'), 2) if kinds
+                     else (1.0 if id(w) in ext_ids else 2.0))
+            groups[h] = groups.get(h, 0.0) + (
+                self._wall_len_ft(w) * faces * h / 12.0)
+        if not groups:
+            return {}
+        for opening in openings:
+            if opening.get('type') == CASED_OPENING_KEYS['type']:
+                ow, oh, _t = _cased_wh(opening)
+            else:
+                default_h = 80 if opening.get('type') == 'door' else 36
+                ow, oh = self._opening_wh(opening, default_h=default_h)
+            hole = self._ft(ow) * self._ft(oh)
+            host = self._opening_host(opening, walls)
+            if kinds:
+                faces = faces_of.get((host or {}).get('_wkind'), 2) if host else 1
+            else:
+                faces = 1 if self._opening_is_exterior(opening, list(
+                    self._split_walls(walls)[0])) else 2
+            h = (round(self._wall_height_in(host, settings), 3) if host
+                 else max(groups, key=lambda k: groups[k]))
+            if h not in groups:
+                h = max(groups, key=lambda k: groups[k])
+            groups[h] -= hole * faces
+        clamped = {h: max(0.0, a) for h, a in groups.items()}
+        total = sum(clamped.values())
+        if total <= 1e-9 or wall_area <= 0:
+            return {}
+        k = wall_area / total
+        return {h: a * k for h, a in clamped.items() if a > 0}
+
     def _dw_ceiling_parts(self, rooms: list[dict],
                           settings: EstimatorSettings) -> list[tuple]:
         """[(thickness_in, sqft, note)] for the ceilings. A ceiling under
@@ -7946,6 +8023,9 @@ class MaterialEstimator:
                 faces = 1 if self._opening_is_exterior(opening, ext) else 2
             wall_area -= hole * faces
         wall_area = max(0.0, wall_area)
+        wall_by_ht = self._dw_wall_area_by_height(
+            walls, list(doors) + list(windows) + list(cased), settings,
+            kinds, wall_area)
 
         ceiling_area = self._floor_area(rooms)
         total_area   = wall_area + ceiling_area
@@ -7957,14 +8037,23 @@ class MaterialEstimator:
         # area (a tie keeps 4x8). Thickness: walls 1/2" unless set; a ceiling
         # by its framing o.c. (owner, Nov 28), unless set (port1f).
         wall_t = self._dw_override(settings, 'drywall_wall_in') or 0.5
-        wall_ft, wall_sheets = self._dw_sheets(self._waste(wall_area, waste))
-        if wall_sheets:
+        # Wall sheets follow the wall height and the way they hang (port1g):
+        # one line per sheet length, the hang named in the note.
+        by_len: dict = {}
+        for h_in, h_area in sorted(wall_by_ht.items()):
+            ft, n, how = self._dw_wall_sheets(self._waste(h_area, waste), h_in)
+            if n:
+                got = by_len.setdefault(ft, [0, []])
+                got[0] += n
+                if how not in got[1]:
+                    got[1].append(how)
+        for wall_ft, (wall_sheets, hows) in sorted(by_len.items()):
             report.add(self.CAT_DW,
                        f'{self._dw_label(wall_t)} drywall walls (4x{wall_ft} sheet)',
                        wall_sheets, 'sheets',
                        f'{wall_area:.0f} sqft walls + {waste:.0f}% waste'
                        + (' (set)' if self._dw_override(settings, 'drywall_wall_in')
-                          else ''))
+                          else '') + ' (' + '; '.join(hows) + ')')
         for ceil_t, c_area, c_note in self._dw_ceiling_parts(rooms, settings):
             c_ft, c_sheets = self._dw_sheets(self._waste(c_area, waste))
             if c_sheets:
