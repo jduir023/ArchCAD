@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '83153d32528d6007e2d3f8fed825f171f9c902c9056a0da9641d60dca156f251',  # 289 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 288 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft))
-    'wren_fixture': 'e90456f8874e1a878d2caaed2a7a94d3742265fc3618a92165d838bafb137e54',  # 231 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 230 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft))
-    'wren_entered': '4c31f660ef7992a4fec3395e70b86ebfb10f5ff77b0cb6c56b2dd2c4ea1ba65c',  # 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 233 lines, qb-r15)
-    'wren_entered_story': '4c31f660ef7992a4fec3395e70b86ebfb10f5ff77b0cb6c56b2dd2c4ea1ba65c',  # 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 233 lines, qb-r15)
-    'kyle2_concrete_wall': 'a24fb6ca558512746d0cadc7c58489c931d7c96bc1c02dda30fadd31251777ee',  # 104 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 104 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
-    'kyle2_footer_block': '95c2c6a05e325788a3c4112cdec88e05c6e38168b2992cc540f32c8beab4135f',  # 101 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 101 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
-    'kyle2_slab': '23f56262c5ec7e53101568fddd26140885db61626f3bc3b533e13dcc81442446',  # 73 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 73 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108)
+    'wren_acad': 'e2c43d409de1b2aab3602692678fb90a43157fd92b9e4cfeab0fcd219b2bd2d4',  # 286 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 287 lines, port1h c2: cripples and jacks nested boards (was: 286 lines, port1h c)
+    'wren_fixture': 'ab8c318d26335bdd768aca4ca0bc3c1699abe883acf428dbefbfbe9e6431cb09',  # 228 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 229 lines, port1h c2: cripples and jacks nested boards (was: 228 lines, port1h c)
+    'wren_entered': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'wren_entered_story': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'kyle2_concrete_wall': '643fbffbb72a279fe83edc5a9d2d3c96fcfc519716706fc703c2030c6a59af72',  # 106 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 105 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 106)
+    'kyle2_footer_block': 'f06f85c3b14fa6c925bcfb54f6f69d471df9df3d1686adcbddfb4005da3a70c7',  # 103 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 102 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 103)
+    'kyle2_slab': '1936cf1eab47eacbadae65bb89fbce09242623836195ed3d3c8026e795cc120c',  # 75 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 74 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 75 l)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
+    'deck': '2f935bca44750809de293fd87bf66afdc99e1d877983dc993217f7361a013afe',  # 53 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 53 lines, port1h c2: cripples and jacks nested boards (was: 53 lines, port1h c1:)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': 'e096f578f3f162515fe8a84a28432efcf0aae2b20bf15f12c18b965f7cf41bde',  # 21 lines, cq-r20 gazebo hurricane-tie note
     'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
-    'garage': '8f41c6fca7aa3c1515cbce610159b7bc56e9b6ba5d8050758c7d31e2f84fefde',  # 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69 lines, qb-r13-gc)
-    'shed': '8f41c6fca7aa3c1515cbce610159b7bc56e9b6ba5d8050758c7d31e2f84fefde',  # 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69 lines, qb-r13-gc)
+    'garage': '55433f21016988b1276100cc4187ba8b2b8f5c358a2193d8f6d1ab527c3d15cc',  # 64 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1:)
+    'shed': '55433f21016988b1276100cc4187ba8b2b8f5c358a2193d8f6d1ab527c3d15cc',  # 64 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1:)
 }
 
 

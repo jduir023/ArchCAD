@@ -10,6 +10,7 @@
    then '4-1-3/4"x9-1/4"x8''. One format check for every depth in the
    estimator's LVL ladder.
 """
+import math
 import re
 
 import test_takeoff_accuracy as T
@@ -27,7 +28,11 @@ def _kings_jacks(rep):
     ln = _stud_line(rep)
     m = re.search(r'(\d+) king \+ (\d+) jack', ln.notes or '')
     assert m, ln.notes
-    return int(ln.qty), int(m.group(1)), int(m.group(2))
+    # port1h: jacks cut shorter than the stud are on the cripple and jack
+    # lines; the stud count here is the old one, line qty + those jacks + 10%.
+    cut = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+    return (int(ln.qty) + math.ceil(cut * 1.1), int(m.group(1)),
+            int(m.group(2)) + cut)
 
 
 def test_entered_wren_studs_within_10pct_of_r3():
@@ -200,7 +205,7 @@ def test_interior_cased_opening_uses_r602_7_2_via_code_tables():
     s.ceiling_ht_ft = 8
     s.waste_pct = 10
     rep = MaterialEstimator().run([room, *walls, co, roof], s)
-    hdr = [ln for ln in rep.lines if 'cased opening' in ln.description
+    hdr = [ln for ln in rep.cut_lines if 'cased opening' in ln.description
            and 'header' in ln.description]
     assert hdr and hdr[0].description.startswith('2x6 header'), hdr
     assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes

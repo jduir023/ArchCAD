@@ -50,6 +50,13 @@ def wren():
     return _CACHE['w']
 
 
+def _cuts(rep, *subs):
+    """Per-opening header/sill cuts (port1g): the board lines are nested
+    job-wide, the per-opening size, plies and note are in report.cut_lines."""
+    return [ln for ln in rep.cut_lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
 def _lines(rep, *subs):
     return [ln for ln in rep.lines
             if all(x.lower() in ln.description.lower() for x in subs)]
@@ -281,7 +288,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     assert _door_bits(cased) == _door_bits(plain)
     # qb-r13: interior bearing cased openings use IRC 2021 Table R602.7(2)
     # (Wren ~28 ft wide, one floor). 49" RO: doubled 2x8, preliminary.
-    hdr = _lines(cased, 'header', '(cased opening)')
+    hdr = _cuts(cased, 'header', '(cased opening)')
     assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')
     assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes
     assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
@@ -291,7 +298,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     stud = lambda r: int(_lines(r, "stud × ")[0].qty)  # noqa: E731
     narrow = MaterialEstimator().run(_items() + [_cased(36)], _settings())
     assert stud(narrow) > stud(plain) and stud(cased) > stud(narrow)
-    crip = lambda r: int(_lines(r, 'cripple')[0].qty)  # noqa: E731
+    crip = lambda r: sum(int(c.qty) for c in _cuts(r, 'cripple'))  # noqa: E731
     assert crip(cased) - crip(plain) == 3                 # ceil(48 / 16)
     casing = _lines(cased, 'cased opening casing')
     assert casing and '2 legs + head' in casing[0].notes
@@ -308,7 +315,7 @@ def test_cased_opening_key_names_are_one_constant(monkeypatch=None):
         item = {'type': 'open_case', 'x': 0, 'y': 0, 'w_in': 36,
                 keys['wall']: 6.5}
         rep = MaterialEstimator().run(_items() + [item], _settings())
-        hdr = _lines(rep, '(cased opening)')
+        hdr = _cuts(rep, '(cased opening)')
         assert hdr and '36" cased opening' in hdr[0].notes
         assert _lines(rep, 'flat jamb 6.5"')
     finally:

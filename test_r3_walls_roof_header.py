@@ -50,10 +50,18 @@ TWO_ROOMS = [
 STUB = [{'type': 'wall', 'x1': 0, 'y1': 0, 'x2': 120, 'y2': 0}]
 
 
+def _studs_with_jacks(rep):
+    # port1h: the jacks cut to length are on the cripple and jack lines; the
+    # hand counts below are all studs, so add them back (+ 10%).
+    import math
+    cut = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+    return T._q(rep, 'stud ×') + math.ceil(cut * 1.1)
+
+
 def _wall_keys(rep):
     return {
         'wall_drywall_sheets': T._q(rep, 'drywall walls'),
-        'studs': T._q(rep, 'stud ×'),
+        'studs': _studs_with_jacks(rep),
         'plate_pcs': T._q(rep, 'plate ×'),
     }
 
