@@ -1691,8 +1691,15 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
-        # Both APIs start at warmStage 0 and ramp effects after the first
-        # frames so device/swapchain creation is not stacked with IBL/AO/MSAA.
+        # Staging the effects is for D3D11, where a full first compile
+        # stacked past 400 ms. Vulkan starts at a full environment;
+        # ramping it and pushing geometry before stage 4 made D3D11
+        # early-open stalls worse (700-950 ms).
+        try:
+            if str(CHOSEN_API or '').lower() == 'vulkan':
+                self._set_warm_stage(4)
+        except Exception:
+            pass
         self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
 
     def recycle(self):
@@ -1783,10 +1790,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         if self._warm_stage < 4:
             if not getattr(self, '_warm_bumping', False):
                 self._warm_bumping = True
-                # First bump waits for the first frame to finish plus a
-                # gap so device/swapchain creation is not stacked with shadows.
-                QTimer.singleShot(80 if self._frames <= 2 else 40, self._bump_warm_stage)
-        if getattr(self, '_sync_after_warm', False) and self._warm_stage >= 4:
+                QTimer.singleShot(40, self._bump_warm_stage)
+            return
+        if getattr(self, '_sync_after_warm', False):
             self._sync_after_warm = False
             QTimer.singleShot(40, self._finish_sync)
             return
@@ -2160,9 +2166,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _finish_sync(self):
         if self._failed or self._scene is None:
             return
-        # Push geometry at the current warm stage so effects can compile
-        # on a small scene (or a batched material) instead of landing in
-        # one stall when the stage later jumps to 4.
+        if getattr(self, '_warm_stage', 4) < 4:
+            self._sync_after_warm = True
+            self._request_frame()
+            return
         try:
             self._push_staged()
         except Exception as exc:              # never crash: fall back to Classic
