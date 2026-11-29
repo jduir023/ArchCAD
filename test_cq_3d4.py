@@ -1,0 +1,92 @@
+"""cq-3d4: first-run DXBC seed/flush, IBL sky, roughness maps."""
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+import d3d_shader_cache as D
+
+
+def test_install_seed_copies_missing_only(tmp_path, monkeypatch):
+    shipped = tmp_path / 'ship'
+    shipped.mkdir()
+    (shipped / D.SEED_QSBC).write_bytes(b'seed-qsbc')
+    (shipped / D.SEED_SIDE).write_bytes(b'seed-dxbc')
+    monkeypatch.setattr(D, 'seed_paths', lambda: (
+        str(shipped / D.SEED_QSBC), str(shipped / D.SEED_SIDE)))
+    dest = tmp_path / 'cache'
+    q = dest / 'q3dshadercache.qsbc'
+    s = dest / 'denncad-dxbc.bin'
+    assert D.install_seed(str(q), str(s)) == 2
+    assert q.read_bytes() == b'seed-qsbc' and s.read_bytes() == b'seed-dxbc'
+    q.write_bytes(b'user-qsbc')
+    s.unlink()
+    assert D.install_seed(str(q), str(s)) == 1
+    assert q.read_bytes() == b'user-qsbc' and s.read_bytes() == b'seed-dxbc'
+
+
+def test_cache_paths_honours_override(tmp_path, monkeypatch):
+    monkeypatch.setenv('DENNCAD_SHADER_CACHE_DIR', str(tmp_path))
+    q, s = D.cache_paths()
+    assert q is not None and s is not None
+    assert str(tmp_path) in q and q.endswith('q3dshadercache.qsbc')
+    assert s.endswith('denncad-dxbc.bin')
+
+
+def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_compile(qsbc, side, stop=None, pause=0.0, limit=None):
+        calls.append('compile')
+        Path(side).write_bytes(b'side')
+        return 2
+
+    def fake_merge(qsbc, side):
+        calls.append('merge')
+        return 2
+
+    monkeypatch.setattr(D, 'compile_missing', fake_compile)
+    monkeypatch.setattr(D, 'merge_into_cache', fake_merge)
+    D._thread = None
+    D._stop = threading.Event()
+    q = tmp_path / 'q3dshadercache.qsbc'
+    q.write_bytes(b'x')
+    side = tmp_path / 'denncad-dxbc.bin'
+    D.start_background_compile(delay_s=0, qsbc=str(q), side=str(side))
+    assert D._thread is not None
+    D._thread.join(5)
+    assert calls == ['compile', 'merge']
+    D._thread = None
+    D._stop = threading.Event()
+
+
+def test_roughness_maps_and_glass_transmission():
+    import viewer3d_quick as vq
+    a = vq.texture_rgba('lap:4:bottom', 'roughness')
+    assert len(a) == vq._TEX_SIZE * vq._TEX_SIZE * 4
+    assert a == vq.texture_rgba('lap:4:bottom', 'roughness')
+    assert len(vq.texture_rgba('shingle', 'roughness')) == len(a)
+    assert len(vq.texture_rgba('grass', 'roughness')) == len(a)
+    glass = vq.MaterialResolver({}).spec('glass')
+    assert glass.emissive[0] > glass.emissive[2] > 0
+    m = glass.to_map()
+    assert m['roughnessMap'] == '' and glass.emissive[0] > 0
+    sid = vq.MaterialResolver({'wall': '#f8f6f0'}, siding_id='lap4', wall_hex='#f8f6f0')
+    # key_for of a default exterior wall; just make a siding spec directly
+    spec = sid._make('siding:lap4:#f8f6f0')
+    assert spec.roughness_map and spec.normal_strength >= 2.0
+    assert spec.base.lower() != '#f8f6f0'  # pulled back from near-white
+
+
+def test_sky_is_larger_hdr_and_still_cached():
+    import viewer3d_quick as vq
+    assert (vq.SKY_W, vq.SKY_H) == (1024, 512)
+    look = vq.sun_params(None, None)
+    assert look['fillBright'] > 0 and look['sunBright'] < 2.0
+    b = vq.sky_rgba(look)
+    assert len(b) == vq.SKY_W * vq.SKY_H * 8
+    assert b is vq.sky_rgba(vq.sun_params(None, None))
+    assert vq.sky_rgba(vq.sun_params(None, 'dusk')) is not b

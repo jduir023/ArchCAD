@@ -166,6 +166,7 @@ def _shader_bytecode(d3d11):
         if d3d11:
             qsbc, side = dsc.cache_paths()
             if qsbc:
+                dsc.install_seed(qsbc, side)
                 n = dsc.merge_into_cache(qsbc, side)
                 if n:
                     LOG.info('added D3D11 bytecode to %d cached Quick 3D shaders', n)
@@ -215,20 +216,42 @@ class MaterialSpec:
     blend: bool = False
     specular: float = 0.5
     clearcoat: float = 0.0
+    roughness_map: str | None = None
+    transmission: float = 0.0
+    ior: float = 1.5
+    thickness: float = 0.0
+    emissive: tuple = (0.0, 0.0, 0.0)
 
     def to_map(self):
+        er, eg, eb = self.emissive
         return {
             'key': self.key, 'base': self.base, 'roughness': self.roughness,
             'metalness': self.metalness, 'opacity': self.opacity,
             'albedo': self.albedo or '', 'normal': self.normal or '',
+            'roughnessMap': self.roughness_map or '',
             'normalStrength': self.normal_strength, 'blend': self.blend,
             'specular': self.specular, 'clearcoat': self.clearcoat,
+            'transmission': self.transmission, 'ior': self.ior,
+            'thickness': self.thickness,
+            'emissiveR': er, 'emissiveG': eg, 'emissiveB': eb,
         }
 
 
 def _hexn(c, fallback='#888888'):
     q = QColor(str(c or ''))
     return q.name() if q.isValid() else fallback
+
+
+def _tone_white(c, limit=0.90, target=0.86):
+    """Pull near-white siding/paint back so filmic tonemapping does not clip."""
+    q = QColor(str(c or ''))
+    if not q.isValid():
+        return c
+    m = min(q.redF(), q.greenF(), q.blueF())
+    if m <= limit:
+        return q.name()
+    s = target / m
+    return QColor.fromRgbF(q.redF() * s, q.greenF() * s, q.blueF() * s).name()
 
 
 def siding_texture(sid):
@@ -367,15 +390,16 @@ class MaterialResolver:
     def _make(self, key):
         kind, _, arg = key.partition(':')
         if kind == 'glass':
-            # Dark, reflective insulated glass (no interiors are modelled).
-            # Slight blue-green tint; the sky probe gives the reflection.
-            return MaterialSpec(key, '#3a5660', roughness=0.015, metalness=0.0, opacity=0.84,
+            # Tint + transmission so the pane refracts; a warm emissive stands
+            # in for interior light (no rooms are modelled behind the glass).
+            return MaterialSpec(key, '#2e4a56', roughness=0.03, metalness=0.0, opacity=0.55,
                                 albedo='glassrefl', tile=(84.0, 84.0),
-                                blend=True, specular=1.0, clearcoat=1.0)
+                                blend=True, specular=1.0, clearcoat=0.7,
+                                emissive=(0.14, 0.08, 0.03))
         if kind == 'grass':
-            return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.95,
-                                albedo='grass', normal='grass', normal_strength=0.6,
-                                tile=(120.0, 120.0), specular=0.2)
+            return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.92,
+                                albedo='grass', normal='grass', roughness_map='grass',
+                                normal_strength=0.85, tile=(180.0, 180.0), specular=0.18)
         if kind == 'clay':
             return MaterialSpec(key, '#d9d3c7', roughness=0.9, specular=0.3)
         if kind == 'lines':
@@ -404,19 +428,20 @@ class MaterialResolver:
             sid = v3.SIDING_BY_ID.get(sid_id, v3.SIDING_BY_ID[v3.DEFAULT_SIDING])
             alb, nrm, tile = siding_texture(sid)
             masonry = sid.get('kind') == 'masonry'
-            return MaterialSpec(key, '#ffffff' if masonry else col,
-                                roughness=0.9 if masonry else 0.74, albedo=alb, normal=nrm,
-                                normal_strength=1.5, tile=tile, specular=0.28)
+            return MaterialSpec(key, '#ffffff' if masonry else _tone_white(col),
+                                roughness=0.9 if masonry else 0.62, albedo=alb, normal=nrm,
+                                roughness_map=alb, normal_strength=2.1, tile=tile, specular=0.28)
         if kind == 'stucco':
             return MaterialSpec(key, arg, roughness=0.95, albedo='stucco', normal='stucco',
                                 normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
         if kind == 'paint':
-            return MaterialSpec(key, arg, roughness=0.78, specular=0.3)
+            return MaterialSpec(key, _tone_white(arg), roughness=0.62, specular=0.28)
         if kind == 'drywall':
             return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
         if kind == 'shingle':
-            return MaterialSpec(key, arg, roughness=0.95, albedo='shingle', normal='shingle',
-                                normal_strength=1.6, tile=(36.0, 33.75), specular=0.25)
+            return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
+                                roughness_map='shingle', normal_strength=2.2,
+                                tile=(36.0, 33.75), specular=0.25)
         if kind == 'doorpaint':
             return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
         if kind == 'garage':
@@ -509,10 +534,13 @@ def texture_maps(name):
         courses = max(1, int(round(48.0 / e)))
         t = (vv * courses) % 1.0                     # 0 at the butt, 1 at the top
         height = 1.0 - t
+        # A sharp step at the course butt so clapboard reads in the normal map.
+        height = np.where(t < 0.08, 0.05 + 3.0 * t, 0.45 + 0.55 * (1.0 - t))
         if joint == 'top':                            # dutch lap cove
             height = np.where(t > 0.55, 0.45 - (t - 0.55), 1.0 - t * 0.6)
-        lum = 0.9 + 0.1 * t
-        lum = np.where(t < 0.06, 0.62 + t * 3.0, lum)
+            height = np.where(t < 0.06, height + 0.4, height)
+        lum = 0.86 + 0.1 * t
+        lum = np.where(t < 0.06, 0.55 + t * 3.0, lum)
         lum *= 0.96 + 0.06 * fine
     elif kind == 'batten':
         sp_s, _, bw_s = arg.partition(':')
@@ -555,7 +583,9 @@ def texture_maps(name):
         lum = np.where(t < 0.07, lum * 0.55, lum)
         grit = rng.random((n, n)).astype(np.float32)
         lum *= 0.9 + 0.2 * grit
-        height = (1.0 - t) * 0.8 + 0.2 * grit
+        height = (1.0 - t) * 1.15 + 0.35 * grit
+        height = np.where(np.abs(x - 0.5) > 0.49, height * 0.25, height)
+        height = np.where(t < 0.07, height * 0.3, height)
     elif kind == 'metalrib':
         ribs = METAL_COVER_IN / METAL_RIB_OC_IN       # tile = one 3' sheet
         x = (uu * ribs) % 1.0 * METAL_RIB_OC_IN       # major rib every 12 in
@@ -615,9 +645,14 @@ def texture_maps(name):
         lum = 0.88 + 0.16 * fine
     elif kind == 'grass':
         blades = rng.random((n, n)).astype(np.float32)
-        lum = 0.7 + 0.35 * fine + 0.15 * blades
-        tint = np.stack([lum * 0.95, lum * 1.05, lum * 0.8], -1)
-        height = blades * 0.7 + fine * 0.3
+        patches = _noise(_rng(name + ':patches'), n, 3)
+        dry = _noise(_rng(name + ':dry'), n, 2)
+        lum = 0.55 + 0.40 * fine + 0.18 * blades
+        lum *= 0.78 + 0.40 * patches
+        green = np.stack([lum * 0.70, lum * 1.05, lum * 0.48], -1)
+        khaki = np.stack([lum * 1.05, lum * 0.95, lum * 0.45], -1)
+        tint = green * (1.0 - dry[..., None] * 0.55) + khaki * (dry[..., None] * 0.55)
+        height = blades * 0.85 + fine * 0.35 + 0.2 * patches
     elif kind == 'boards':
         cols = 9
         x = (uu * cols) % 1.0
@@ -643,7 +678,19 @@ def texture_maps(name):
         height = flakes * 0.3
     if tint is None:
         tint = np.repeat(lum[..., None], 3, axis=2)
-    return np.asarray(height, np.float32), np.clip(np.asarray(tint, np.float32), 0, 1)
+    if kind == 'lap':
+        courses_t = (vv * max(1, int(round(48.0 / float(arg.partition(':')[0] or 4))))) % 1.0
+        rough = 0.48 + 0.28 * (1.0 - courses_t) + 0.08 * fine
+        rough = np.where(courses_t < 0.06, np.minimum(rough + 0.18, 1.0), rough)
+    elif kind == 'shingle':
+        rough = 0.70 + 0.25 * grit + 0.08 * (1.0 - t)
+    elif kind == 'grass':
+        rough = 0.82 + 0.14 * blades
+    else:
+        rough = np.clip(0.55 + 0.3 * (1.0 - lum) + 0.15 * height, 0.0, 1.0)
+    return (np.asarray(height, np.float32),
+            np.clip(np.asarray(tint, np.float32), 0, 1),
+            np.clip(np.asarray(rough, np.float32), 0, 1))
 
 
 def normal_from_height(height, strength=3.0):
@@ -664,9 +711,11 @@ def texture_rgba(name, kind):
     key = (name, kind, _TEX_SIZE)
     b = _TEX_CACHE.get(key)
     if b is None:
-        height, tint = texture_maps(name)
-        for k, arr in (('normal', normal_from_height(height, 6.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
-                       ('albedo', tint)):
+        height, tint, rough = texture_maps(name)
+        rough_rgb = np.repeat(rough[..., None], 3, axis=2)
+        for k, arr in (('normal', normal_from_height(height, 8.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
+                       ('albedo', tint),
+                       ('roughness', rough_rgb)):
             rgba = np.concatenate([arr, np.ones(arr.shape[:2] + (1,), np.float32)], -1)
             rgba = (np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8)
             _TEX_CACHE[(name, k, _TEX_SIZE)] = np.ascontiguousarray(rgba[::-1]).tobytes()
@@ -692,7 +741,7 @@ def ground_fade_rgba(n=256):
 
 # -- sky: equirectangular gradient (light probe + background) --------------
 
-SKY_W, SKY_H = 512, 256
+SKY_W, SKY_H = 1024, 512
 _SKY_CACHE: dict = {}
 
 
@@ -709,10 +758,11 @@ def _mix(a, b, t):
 
 
 def sky_rgba(look):
-    """RGBA16F bytes: zenith -> horizon gradient, haze band, sun glow, and a
-    ground half that matches the fog colour so the ground edge melts away."""
+    """RGBA16F bytes: HDR sky + visible clouds for IBL, plus a ground half
+    that matches the fog colour so the ground edge melts away."""
     key = (look['skyTop'], look['skyHorizon'], look['fogColor'], look['groundBottom'],
-           round(look['sunElev']), round(look['sunAzim']), bool(look.get('night')))
+           round(look['sunElev']), round(look['sunAzim']), bool(look.get('night')),
+           'ibl2')
     b = _SKY_CACHE.get(key)
     if b is not None:
         return b
@@ -722,39 +772,56 @@ def sky_rgba(look):
     sl = np.sin(LAT)
     top, hor = _lin(look['skyTop']), _lin(look['skyHorizon'])
     fogc, gb = _lin(look['fogColor']), _lin(look['groundBottom'])
-    t = np.clip(sl, 0.0, 1.0) ** 0.5
+    t = np.clip(sl, 0.0, 1.0) ** 0.45
     sky = hor[None, None, :] * (1 - t[..., None]) + top[None, None, :] * t[..., None]
-    # The filmic tonemapper greys skies out; push the blue back before it.
+    # Filmic tonemap greys skies out; push saturation and lift into HDR.
     lum = sky.mean(axis=-1, keepdims=True)
-    sky = np.clip(lum + (sky - lum) * 1.8, 0.0, None)
-    haze = np.exp(-(np.maximum(sl, 0.0) / 0.08) ** 2)[..., None]
-    sky = sky * (1 - 0.6 * haze) + fogc[None, None, :] * (0.6 * haze)
+    sky = np.clip(lum + (sky - lum) * 2.2, 0.0, None) * 1.55
+    haze = np.exp(-(np.maximum(sl, 0.0) / 0.10) ** 2)[..., None]
+    sky = sky * (1 - 0.35 * haze) + fogc[None, None, :] * (0.55 * haze)
     g = np.clip(-sl, 0.0, 1.0) ** 0.6
     ground = fogc[None, None, :] * (1 - g[..., None]) + gb[None, None, :] * g[..., None]
     dirs = np.stack([np.cos(LAT) * np.sin(LON), sl, np.cos(LAT) * np.cos(LON)], -1)
     rng = np.random.default_rng(1729)
     if not look.get('night'):
-        # Soft fair-weather clouds: a few random plane waves on the sphere
-        # (seamless, no texture assets), thresholded and faded at both ends.
+        # Fair-weather cumulus: warped spherical fbm with a clear threshold
+        # so puffs read as clouds, not as grey haze, in both the skybox and IBL.
         n = np.zeros(sl.shape, np.float32)
         amp = 1.0
-        for octave in range(4):
-            for _ in range(3):
-                k = rng.normal(size=3) * (2.2 * (2.0 ** octave))
+        for octave in range(5):
+            for _ in range(4):
+                k = rng.normal(size=3) * (1.6 * (2.0 ** octave))
                 n += amp * np.sin(dirs @ k + rng.uniform(0, 2 * math.pi)).astype(np.float32)
+            amp *= 0.52
+        n = n / 6.5
+        # Domain-warp a second pass so the edges are clumpy, not sinusoidal.
+        w = np.zeros(sl.shape, np.float32)
+        amp = 1.0
+        for octave in range(3):
+            for _ in range(3):
+                k = rng.normal(size=3) * (3.0 * (2.0 ** octave))
+                w += amp * np.sin(dirs @ k + rng.uniform(0, 2 * math.pi)).astype(np.float32)
             amp *= 0.5
-        n = n / 5.0
-        cover = np.clip((n - 0.18) / 0.35, 0.0, 1.0) ** 1.5
-        cover *= np.clip((sl - 0.04) / 0.18, 0.0, 1.0) * np.clip((0.85 - sl) / 0.4, 0.0, 1.0)
-        cloud = np.array([1.0, 1.0, 1.0], np.float32) * 0.9 * (hor.mean() * 0.5 + 0.55)
-        sky = sky * (1 - 0.55 * cover[..., None]) + cloud * (0.55 * cover[..., None])
+        n = n + 0.22 * (w / 4.0)
+        cover = np.clip((n - 0.02) / 0.38, 0.0, 1.0)
+        cover = cover * cover * (3.0 - 2.0 * cover)
+        fade = np.clip((sl - 0.05) / 0.14, 0.0, 1.0) * np.clip((0.92 - sl) / 0.28, 0.0, 1.0)
+        cover *= fade
+        top_c = np.array([2.6, 2.55, 2.45], np.float32)
+        under_c = np.array([1.05, 1.12, 1.25], np.float32)
+        lift = np.clip((n + 0.15) / 0.6, 0.0, 1.0)[..., None]
+        cloud = under_c * (1.0 - lift) + top_c * lift
+        # Shade the sky slightly under a cloud so siding/glass see a contrasty probe.
+        sky = sky * (1.0 - 0.78 * cover[..., None]) + cloud * cover[..., None]
+        sky = sky * (1.0 - 0.12 * cover[..., None])
     col = np.where((sl >= 0)[..., None], sky, ground)
     if not look.get('night'):
         e, a = math.radians(look['sunElev']), math.radians(look['sunAzim'])
         sd = np.array([math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a)])
         c = np.clip(dirs @ sd, 0.0, 1.0)
-        glow = (0.25 * c ** 6 + 0.6 * c ** 64)[..., None] * (sl >= -0.02)[..., None]
-        col = col + glow * np.array([1.0, 0.92, 0.78], np.float32)
+        glow = (0.45 * c ** 4 + 1.8 * c ** 32 + 6.0 * c ** 256)[..., None]
+        glow = glow * (sl >= -0.02)[..., None]
+        col = col + glow * np.array([1.0, 0.90, 0.68], np.float32)
     rgba = np.concatenate([col, np.ones(col.shape[:2] + (1,), np.float32)], -1)
     # Built zenith-first; QQuick3DTextureData's first row is the bottom (nadir).
     b = np.ascontiguousarray(rgba[::-1].astype(np.float16)).tobytes()
@@ -1276,15 +1343,17 @@ def sun_params(hour, sky):
     elev = math.degrees(math.asin(max(-1.0, min(1.0, d[1]))))
     azim = math.degrees(math.atan2(d[0], d[2]))
     look = {'sunDir': d, 'sunElev': elev, 'sunAzim': azim,
-            'skyTop': '#4f7fae', 'skyHorizon': '#c9d9e6', 'groundHorizon': '#c3cab9',
-            'groundBottom': '#8e977f', 'sunBright': 2.0, 'probe': 0.9, 'night': False}
+            'skyTop': '#3a7ec4', 'skyHorizon': '#c5def3', 'groundHorizon': '#c3cab9',
+            'groundBottom': '#8e977f', 'sunBright': 1.65, 'probe': 1.08, 'night': False,
+            'fillBright': 0.85, 'fillColor': '#c8daf0', 'sunAmbient': '#2c3846'}
     if sky == 'dusk':
-        look.update(skyTop='#2a1d3a', skyHorizon='#d9825a', sunBright=1.1, probe=0.55)
+        look.update(skyTop='#2a1d3a', skyHorizon='#d9825a', sunBright=1.05, probe=0.6,
+                    fillBright=0.35, fillColor='#c99570', sunAmbient='#1a1014')
     elif sky == 'night':
         look.update(skyTop='#05080f', skyHorizon='#1b2638', sunBright=0.25, probe=0.18,
-                    night=True)
+                    night=True, fillBright=0.12, fillColor='#1a2740', sunAmbient='#07090e')
     elif sky == 'day':
-        look.update(skyTop='#5d93c6', skyHorizon='#dce8f1')
+        look.update(skyTop='#4a8fd0', skyHorizon='#d4e8f7')
     if sky == 'night':
         look['fogColor'] = look['skyHorizon']
     else:
@@ -1957,5 +2026,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             'groundHorizon': look['groundHorizon'], 'groundBottom': look['groundBottom'],
             'fogColor': look['fogColor'],
             'sunBright': look['sunBright'], 'probe': look['probe'],
+            'fillBright': look.get('fillBright', 0.85),
+            'fillColor': look.get('fillColor', '#c8daf0'),
+            'sunAmbient': look.get('sunAmbient', '#2c3846'),
             'cx': c[0], 'cy': c[1], 'cz': c[2], 'radius': r,
             'flat': style == 'lines', 'ao': style != 'lines', 'hud': hud})

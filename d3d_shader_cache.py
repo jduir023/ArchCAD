@@ -23,8 +23,10 @@ import hashlib
 import io
 import logging
 import os
+import shutil
 import struct
 import threading
+import time
 import zlib
 
 LOG = logging.getLogger(__name__)
@@ -413,12 +415,61 @@ def compile_hlsl(source, entry, target):
 
 def cache_paths():
     from PyQt6.QtCore import QStandardPaths, QSysInfo
-    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    if override:
+        base = override
+    else:
+        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
     if not base:
         return None, None
     sub = 'q3dshadercache-' + QSysInfo.buildAbi()
     d = os.path.join(base, sub)
     return os.path.join(d, 'q3dshadercache.qsbc'), os.path.join(d, 'denncad-dxbc.bin')
+
+
+SEED_QSBC = 'q3dshadercache.qsbc'
+SEED_SIDE = 'denncad-dxbc.bin'
+
+
+def seed_paths():
+    """Read-only DXBC/qsbc seed shipped next to the app, or (None, None)."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    q = os.path.join(d, SEED_QSBC)
+    s = os.path.join(d, SEED_SIDE)
+    return (q if os.path.isfile(q) else None,
+            s if os.path.isfile(s) else None)
+
+
+def install_seed(qsbc=None, side=None):
+    """Copy the shipped seed into the writable cache if a file is missing.
+
+    Never overwrites a cache the user (or a later session) already wrote.
+    Returns the number of files copied.
+    """
+    src_q, src_s = seed_paths()
+    if qsbc is None or side is None:
+        dest_q, dest_s = cache_paths()
+        if qsbc is None:
+            qsbc = dest_q
+        if side is None:
+            side = dest_s
+    if not qsbc:
+        return 0
+    try:
+        os.makedirs(os.path.dirname(qsbc), exist_ok=True)
+    except OSError:
+        return 0
+    n = 0
+    try:
+        if src_q and not os.path.exists(qsbc):
+            shutil.copyfile(src_q, qsbc)
+            n += 1
+        if src_s and side and not os.path.exists(side):
+            shutil.copyfile(src_s, side)
+            n += 1
+    except OSError:
+        LOG.exception('could not install the Quick 3D shader seed')
+    return n
 
 
 def _lock(qsbc):
@@ -551,27 +602,42 @@ def _low_priority():
         pass
 
 
-def start_background_compile(delay_s=15.0):
-    """Compile new cached HLSL off the UI thread for the next launch."""
+def start_background_compile(delay_s=0.0, qsbc=None, side=None):
+    """Compile cached HLSL off the UI thread and flush DXBC into the
+    cache file as soon as that finishes, not only when the view is destroyed.
+    """
     global _thread
-    if os.name != 'nt' or _thread is not None:
+    if os.name != 'nt':
         return
     if os.environ.get('DENNCAD_NO_DXBC', '').strip() not in ('', '0'):
         return
-    qsbc, side = cache_paths()
+    if _thread is not None and _thread.is_alive():
+        return
+    if qsbc is None or side is None:
+        qsbc, side = cache_paths()
     if not qsbc:
         return
+    _stop.clear()
 
     def work():
         _low_priority()
-        if _stop.wait(delay_s):
+        if delay_s and _stop.wait(delay_s):
             return
         try:
-            # One shader at a time with a pause: it must never compete with
-            # drawing, it only has to be done by the next launch.
+            # Seed (or a previous session) may already have the file. If not,
+            # wait until Quick 3D writes it (on view destroy) so this session
+            # can still compile and flush, rather than only the next launch.
+            deadline = time.monotonic() + 180.0
+            while not os.path.exists(qsbc):
+                if _stop.wait(0.25) or time.monotonic() > deadline:
+                    return
             n = compile_missing(qsbc, side, stop=_stop, pause=0.15)
             if n:
                 LOG.info('compiled %d Quick 3D shaders to D3D11 bytecode', n)
+            if os.path.exists(side):
+                m = merge_into_cache(qsbc, side)
+                if m:
+                    LOG.info('flushed D3D11 bytecode into %d cached Quick 3D shaders', m)
         except Exception:
             LOG.exception('D3D11 shader bytecode compile failed')
 

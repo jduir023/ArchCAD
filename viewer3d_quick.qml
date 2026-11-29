@@ -42,9 +42,9 @@ Item {
             antialiasingQuality: SceneEnvironment.High
             specularAAEnabled: true
             aoEnabled: true
-            aoStrength: 85
-            aoDistance: 40
-            aoSoftness: 45
+            aoStrength: 90
+            aoDistance: 32
+            aoSoftness: 30
             aoSampleRate: 3
             aoDither: true
             tonemapMode: SceneEnvironment.TonemapModeFilmic
@@ -65,15 +65,15 @@ Item {
         DirectionalLight {
             id: sun
             color: "#fff4e2"
-            brightness: 2.0
+            brightness: 1.65
             castsShadow: true
             shadowMapQuality: Light.ShadowMapQualityVeryHigh
             softShadowQuality: Light.PCF16
-            pcfFactor: 2.0
-            shadowFactor: 92
-            shadowBias: 6
+            pcfFactor: 2.5
+            shadowFactor: 78
+            shadowBias: 8
             shadowMapFar: 8000
-            ambientColor: "#000000"
+            ambientColor: "#3a4a5c"
         }
 
         Node { id: sceneRoot }
@@ -82,6 +82,8 @@ Item {
         Texture { id: gAlb; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
                   generateMipmaps: true; mipFilter: Texture.Linear }
         Texture { id: gNrm; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
+                  generateMipmaps: true; mipFilter: Texture.Linear }
+        Texture { id: gRgh; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
                   generateMipmaps: true; mipFilter: Texture.Linear }
         Texture { id: gFade; textureData: bridge.texture("groundfade", "alpha") }
         Model {
@@ -177,6 +179,15 @@ Item {
             m.normalMap = texture(s.normal, "normal")
             m.normalStrength = s.normalStrength
         }
+        if (s.roughnessMap !== "")
+            m.roughnessMap = texture(s.roughnessMap, "roughness")
+        if (s.transmission > 0) {
+            m.transmissionFactor = s.transmission
+            m.indexOfRefraction = s.ior
+            m.thicknessFactor = s.thickness
+        }
+        if (s.emissiveR || s.emissiveG || s.emissiveB)
+            m.emissiveFactor = Qt.vector3d(s.emissiveR, s.emissiveG, s.emissiveB)
         mats[key] = m
         return m
     }
@@ -189,7 +200,11 @@ Item {
             baseColor: base.baseColor, roughness: base.roughness,
             metalness: base.metalness, opacity: base.opacity,
             baseColorMap: base.baseColorMap, normalMap: base.normalMap,
+            roughnessMap: base.roughnessMap,
             normalStrength: base.normalStrength,
+            transmissionFactor: base.transmissionFactor,
+            indexOfRefraction: base.indexOfRefraction,
+            thicknessFactor: base.thicknessFactor,
             emissiveFactor: Qt.vector3d(0.10, 0.22, 0.30)
         })
         hiMats[key] = h
@@ -275,10 +290,13 @@ Item {
                 gMat.roughness = s.roughness
                 gMat.specularAmount = s.specular
                 gAlb.scaleU = rep; gAlb.scaleV = rep; gNrm.scaleU = rep; gNrm.scaleV = rep
+                gRgh.scaleU = rep; gRgh.scaleV = rep
                 if (s.albedo !== "") { gAlb.textureData = bridge.texture(s.albedo, "albedo"); gMat.baseColorMap = gAlb }
                 else gMat.baseColorMap = null
                 if (s.normal !== "") { gNrm.textureData = bridge.texture(s.normal, "normal"); gMat.normalMap = gNrm; gMat.normalStrength = s.normalStrength }
                 else gMat.normalMap = null
+                if (s.roughnessMap !== "") { gRgh.textureData = bridge.texture(s.roughnessMap, "roughness"); gMat.roughnessMap = gRgh }
+                else gMat.roughnessMap = null
             }
             for (var a = 0; a < dropM.length; ++a) dropM[a].destroy()
             for (var b = 0; b < dropH.length; ++b) dropH[b].destroy()
@@ -304,6 +322,8 @@ Item {
             env.aoEnabled = l.ao
             env.probeExposure = l.probe
             sun.brightness = l.sunBright
+            if (l.sunAmbient)
+                sun.ambientColor = l.sunAmbient
             var r = Math.max(200, l.radius)
             sun.shadowMapFar = r * 6
             sun.position = Qt.vector3d(l.cx + l.sx * r * 3, l.cy + l.sy * r * 3, l.cz + l.sz * r * 3)
