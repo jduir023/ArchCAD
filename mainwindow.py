@@ -9845,7 +9845,23 @@ class MainWindow(QMainWindow):
         if self.isVisible() and not self._confirm_save_discard_cancel('closing'):
             event.ignore()
             return
+        self._drop_3d_on_exit()
         event.accept()
+
+    def _drop_3d_on_exit(self):
+        """Delete the 3D window now, not at interpreter teardown: Quick 3D
+        writes its material shader cache only when its view is destroyed, and
+        the next launch opens 3D without compiling those shaders again."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        try:
+            self._retire_3d_dialog()
+            from PyQt6 import sip
+            if not sip.isdeleted(dlg):
+                sip.delete(dlg)
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'

@@ -489,7 +489,7 @@ def read_collection_bytes(data):
             pass
 
 
-def compile_missing(qsbc, side, stop=None, limit=None):
+def compile_missing(qsbc, side, stop=None, limit=None, pause=0.0):
     """Compile the cache's HLSL that has no bytecode yet. Returns count."""
     if not os.path.exists(qsbc):
         return 0
@@ -525,6 +525,8 @@ def compile_missing(qsbc, side, stop=None, limit=None):
         if k in seen:
             continue
         seen.add(k)
+        if pause and stop is not None and stop.wait(pause):
+            break
         code = compile_hlsl(src, entry, tgt)
         if code:
             table[k] = code
@@ -540,7 +542,16 @@ _thread = None
 _stop = threading.Event()
 
 
-def start_background_compile(delay_s=8.0):
+def _low_priority():
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetThreadPriority(k.GetCurrentThread(), -2)       # THREAD_PRIORITY_LOWEST
+    except Exception:
+        pass
+
+
+def start_background_compile(delay_s=15.0):
     """Compile new cached HLSL off the UI thread for the next launch."""
     global _thread
     if os.name != 'nt' or _thread is not None:
@@ -552,10 +563,13 @@ def start_background_compile(delay_s=8.0):
         return
 
     def work():
+        _low_priority()
         if _stop.wait(delay_s):
             return
         try:
-            n = compile_missing(qsbc, side, stop=_stop)
+            # One shader at a time with a pause: it must never compete with
+            # drawing, it only has to be done by the next launch.
+            n = compile_missing(qsbc, side, stop=_stop, pause=0.15)
             if n:
                 LOG.info('compiled %d Quick 3D shaders to D3D11 bytecode', n)
         except Exception:
