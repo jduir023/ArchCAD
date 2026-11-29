@@ -1509,7 +1509,7 @@ def _cpp_owned(obj):
 _WARM_KEYS: set = set()
 WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
 # Cap geometry uploaded in one GUI turn so a house swap does not stall 400 ms.
-MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 16)
+MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 1)
 SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
                'foundation', 'floor', 'fascia', 'ridge', 'soffit')
 
