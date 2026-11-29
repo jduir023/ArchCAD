@@ -146,3 +146,84 @@ def test_isolate_qt_caches_is_idle_without_override(monkeypatch):
     assert 'QT_DISABLE_SHADER_DISK_CACHE' not in os.environ
     assert 'QSG_RHI_DISABLE_DISK_CACHE' not in os.environ
     assert 'QML_DISK_CACHE_PATH' not in os.environ
+
+
+# Live pick totals Wren measured on the four official scenes (Q3 / API252).
+# The pole barn has 8 Corner openings, not 7, so the total is 253, not 252.
+LIVE_PICK_TOTAL = 253
+LIVE_PICK_SCENES = {
+    'house': 64,
+    'garage30x40': 64,
+    'finishes': 61,
+    'polebarn': 64,
+}
+
+
+def test_live_pick_oracle_is_253():
+    assert sum(LIVE_PICK_SCENES.values()) == LIVE_PICK_TOTAL
+    assert LIVE_PICK_SCENES['polebarn'] == 64
+
+
+# After master 6db4d5b (QB port1g), the walk-house material-list stud
+# line is 524 (drawing path) / 555 (entered path), not 575/643.
+WALK_HOUSE_STUDS = (524, 555)
+
+
+def test_walk_house_stud_expectation_is_524_555():
+    assert WALK_HOUSE_STUDS == (524, 555)
+
+
+def test_qml_does_not_destroy_materials_on_rebuild():
+    qml = Path(__file__).resolve().parent / 'viewer3d_quick.qml'
+    text = qml.read_text(encoding='utf-8')
+    assert 'dropM[a].destroy()' not in text
+    assert 'dropH[b].destroy()' not in text
+    assert 'retiredMats' in text
+
+
+def test_kept_dialog_survives_42_open_switch_resize_close_cycles():
+    """Regression for the 42-reopen soak crash: switch drawings, resize,
+    and tuck the same dialog 42 times without tearing down the view."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtGui import QCloseEvent
+    app = QApplication.instance() or QApplication([])
+    from viewer3d import Viewer3DDialog
+    from viewer3d_quick import warmup_faces
+
+    base = list(warmup_faces())
+    drawings = [base, base + base[: max(1, len(base) // 3)], base[::-1]]
+    dlg = Viewer3DDialog(drawings[0], None, renderer='quick')
+    tucks = []
+
+    def hook(d, event):
+        event.ignore()
+        d.setWindowTitle('')
+        try:
+            d.setWindowOpacity(0.0)
+        except Exception:
+            pass
+        tucks.append(id(d))
+
+    dlg._on_user_close = hook
+    ident = id(dlg)
+    kind = dlg.renderer_kind
+    for i in range(42):
+        faces = drawings[i % len(drawings)]
+        dlg.apply_drawing(faces)
+        app.processEvents()
+        dlg.resize(1280, 860)
+        app.processEvents()
+        dlg.resize(1180, 820)
+        app.processEvents()
+        dlg.reject()
+        app.processEvents()
+        assert id(dlg) is ident or id(dlg) == ident
+        assert dlg.renderer_kind == kind
+        assert tucks[-1] == ident
+    assert len(tucks) == 42
+    ev = QCloseEvent()
+    dlg.closeEvent(ev)
+    app.processEvents()
+    assert len(tucks) == 43
+

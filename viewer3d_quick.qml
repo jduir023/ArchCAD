@@ -22,6 +22,9 @@ Item {
     property int selUid: -999999
     property string selPart: ""
     property var hiMats: ({})
+    // 0=bare, 1=shadows, 2=IBL, 3=AO, 4=MSAA. Ramped from Python so the
+    // first realize does not compile every effect in one GUI freeze.
+    property int warmStage: 0
 
     View3D {
         id: view
@@ -32,16 +35,16 @@ Item {
 
         environment: SceneEnvironment {
             id: env
-            backgroundMode: root.flat ? SceneEnvironment.Color : SceneEnvironment.SkyBox
+            backgroundMode: (root.flat || root.warmStage < 2) ? SceneEnvironment.Color : SceneEnvironment.SkyBox
             clearColor: "#f7f5f0"
             // Sky gradient generated (and cached) in viewer3d_quick.sky_rgba.
-            lightProbe: Texture { id: skyTex; textureData: bridge.skyTexture() }
+            lightProbe: Texture { id: skyTex; textureData: root.warmStage >= 2 ? bridge.skyTexture() : null }
             probeExposure: 0.9
 
-            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingMode: root.warmStage >= 4 ? SceneEnvironment.MSAA : SceneEnvironment.NoAA
             antialiasingQuality: SceneEnvironment.High
-            specularAAEnabled: true
-            aoEnabled: true
+            specularAAEnabled: root.warmStage >= 4
+            aoEnabled: root.warmStage >= 3 && !root.flat
             aoStrength: 90
             aoDistance: 32
             aoSoftness: 30
@@ -66,7 +69,7 @@ Item {
             id: sun
             color: "#fff4e2"
             brightness: 1.65
-            castsShadow: true
+            castsShadow: root.warmStage >= 1
             shadowMapQuality: Light.ShadowMapQualityHigh
             softShadowQuality: Light.PCF4
             pcfFactor: 2.5
@@ -252,10 +255,11 @@ Item {
             m.materials = [isSelected(m) ? highlight(info.material) : material(info.material)]
         }
         for (var k = n; k < pool.length; ++k) {
+            // Hide only. Clearing geometry or materials here can free GPU
+            // objects while a frame is still in flight (hard crash on a
+            // drawing switch after resize / orbit).
             pool[k].visible = false
             pool[k].pickable = false
-            pool[k].geometry = null
-            pool[k].materials = []
         }
         modelPool = pool
         models = pool.slice(0, n)
@@ -298,8 +302,13 @@ Item {
                 if (s.roughnessMap !== "") { gRgh.textureData = bridge.texture(s.roughnessMap, "roughness"); gMat.roughnessMap = gRgh }
                 else gMat.roughnessMap = null
             }
-            for (var a = 0; a < dropM.length; ++a) dropM[a].destroy()
-            for (var b = 0; b < dropH.length; ++b) dropH[b].destroy()
+            // Keep retired materials alive as children of sceneRoot.
+            // destroy() while the render thread still holds them is the
+            // hard-exit seen on a kept-dialog drawing switch.
+            if (!root.retiredMats)
+                root.retiredMats = []
+            for (var a = 0; a < dropM.length; ++a) root.retiredMats.push(dropM[a])
+            for (var b = 0; b < dropH.length; ++b) root.retiredMats.push(dropH[b])
         }
         function onSelectionChanged(uid, part) { root.selUid = uid; root.selPart = part; root.applySelection() }
         function onCameraChanged(c) {

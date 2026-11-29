@@ -1372,6 +1372,16 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
     add(ckey, 'site', cb)
 
 
+def minimal_warmup_faces():
+    """One ground plane and one wall: just enough to realize the swapchain."""
+    return [
+        {'v': [(-200.0, -200.0, 0.0), (200.0, -200.0, 0.0),
+               (200.0, 200.0, 0.0), (-200.0, 200.0, 0.0)], 'm': 'ground'},
+        {'v': [(0.0, 0.0, 0.0), (40.0, 0.0, 0.0), (40.0, 0.0, 60.0), (0.0, 0.0, 60.0)],
+         'm': 'wall_ext', 'side': 'ext', 'ext_wall': True},
+    ]
+
+
 def warmup_faces():
     """Small face list with every Quick 3D material kind, for the start-up
     warm-up render (compiles the shader pipelines before the first open)."""
@@ -1497,7 +1507,7 @@ def _cpp_owned(obj):
 # New keys are brought in a couple per frame so a cold open never stalls the
 # UI for seconds compiling every shader at once (see QuickViewer3DWidget).
 _WARM_KEYS: set = set()
-WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 2)
+WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
 
 
 class SceneBridge(QObject):
@@ -1536,10 +1546,8 @@ class SceneBridge(QObject):
                 pool[i].load(m)
             else:
                 pool.append(_cpp_owned(Geo(m)))
-        for g in pool[n:]:
-            if getattr(g, '_filled', True):
-                g.load(None)
-                g._filled = False
+        # Do not clear leftover geometries here: load(None) frees the GPU
+        # buffer while QML Models or a frame in flight may still point at it.
         for g in pool[:n]:
             g._filled = True
         self._geoms = pool[:n]
@@ -1654,6 +1662,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._staged = False
         self._pending_keys = None
         self._pending_frame = 0
+        self._warm_stage = 0
         self.build_ms = 0.0
         self.selection = None
         self._bridge = SceneBridge(self)
@@ -1682,6 +1691,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
+        # Both APIs start at warmStage 0 and ramp effects after the first
+        # frames so device/swapchain creation is not stacked with IBL/AO/MSAA.
         self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
 
     def recycle(self):
@@ -1743,18 +1754,53 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         except Exception:
             return None
 
+    def _bump_warm_stage(self):
+        self._warm_bumping = False
+        if self._warm_stage < 4:
+            self._set_warm_stage(self._warm_stage + 1)
+
+    def _set_warm_stage(self, stage):
+        stage = int(stage)
+        if stage == 2 and not getattr(self, '_sky_ready', False):
+            try:
+                self._bridge.skyTexture()
+            except Exception:
+                pass
+            self._sky_ready = True
+            QTimer.singleShot(40, lambda: self._set_warm_stage(2))
+            return
+        self._warm_stage = stage
+        try:
+            root = self._quick.rootObject()
+            if root is not None:
+                root.setProperty('warmStage', self._warm_stage)
+        except Exception:
+            pass
+        self._request_frame()
+
     def _count_frame(self):
         self._frames += 1
+        if self._warm_stage < 4:
+            if not getattr(self, '_warm_bumping', False):
+                self._warm_bumping = True
+                # First bump waits for the first frame to finish plus a
+                # gap so device/swapchain creation is not stacked with shadows.
+                QTimer.singleShot(80 if self._frames <= 2 else 40, self._bump_warm_stage)
+        if getattr(self, '_sync_after_warm', False) and self._warm_stage >= 4:
+            self._sync_after_warm = False
+            QTimer.singleShot(40, self._finish_sync)
+            return
         if self._pending_keys is None:
             return
         if self._frames >= self._pending_frame + 2:
             _WARM_KEYS.update(self._pending_keys)
             self._pending_keys = None
             if self._staged:
-                QTimer.singleShot(0, self._push_staged)
+                # Yield so a compile and the next material cannot land in one stall.
+                QTimer.singleShot(50, self._push_staged)
         else:
             # A still scene draws once; ask for the next frame explicitly.
-            QTimer.singleShot(0, self._request_frame)
+            QTimer.singleShot(50, self._request_frame)
 
     def _request_frame(self):
         try:
@@ -1764,8 +1810,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             pass
 
     def warm_done(self):
-        """True once every material of the current scene has been drawn."""
-        return self._scene is not None and not self._staged and self._pending_keys is None
+        """True once effect pipelines and every material have been drawn."""
+        return (self._scene is not None and not self._staged
+                and self._pending_keys is None
+                and getattr(self, '_warm_stage', 4) >= 4)
 
     def _push_staged(self):
         """Send the scene to QML; materials not yet compiled come in
@@ -1814,13 +1862,21 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 return True
             if t == QEvent.Type.KeyPress and e.key() == Qt.Key.Key_Escape:
                 win = self.window()
+                # Same path as the X button: tuck, never hide / recreate HWND.
+                if win is not None and hasattr(win, 'reject'):
+                    win.reject()
+                    return True
                 if win is not None:
                     win.close()
                     return True
             if (t == QEvent.Type.KeyPress
                     and e.modifiers() & Qt.KeyboardModifier.AltModifier
                     and e.key() == Qt.Key.Key_V):
-                # Let the dialog / main window handle Alt+V (View menu).
+                win = self.window()
+                fn = getattr(win, '_forward_alt_v', None)
+                if fn is not None:
+                    fn()
+                    return True
                 return False
             if t == QEvent.Type.MouseMove:
                 self.mouseMoveEvent(e)
@@ -2104,6 +2160,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _finish_sync(self):
         if self._failed or self._scene is None:
             return
+        # Push geometry at the current warm stage so effects can compile
+        # on a small scene (or a batched material) instead of landing in
+        # one stall when the stage later jumps to 4.
         try:
             self._push_staged()
         except Exception as exc:              # never crash: fall back to Classic

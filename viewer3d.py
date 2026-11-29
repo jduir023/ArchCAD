@@ -6208,6 +6208,111 @@ class Viewer3DDialog(QDialog):
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                     stories, siding, deck, deck_depth_in, items, renderer)
 
+    def apply_drawing(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
+                      rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
+                      deck_depth_in=None, items=None, renderer='quick'):
+        """Swap the model in the kept QQuickWidget. Do not rebuild chrome,
+        delete the layout, or recreate the HWND / swapchain."""
+        if deck_depth_in is None:
+            deck_depth_in = DEFAULT_DECK_DEPTH_IN
+        view = getattr(self, '_view', None)
+        if (view is None or getattr(view, '_failed', False)
+                or (renderer == 'classic' and self.renderer_kind != 'classic')
+                or (renderer != 'classic' and self.renderer_kind != 'quick')):
+            self.reload(faces, wall_height_in=wall_height_in, roof_pitch=roof_pitch,
+                        roof_style=roof_style, rebuild=rebuild, foundation=foundation,
+                        stories=stories, siding=siding, deck=deck,
+                        deck_depth_in=deck_depth_in, items=items, renderer=renderer)
+            return
+        self._rebuild = rebuild
+        self._wall_h = wall_height_in
+        self._pitch = roof_pitch
+        self._roof_style = roof_style if roof_style in ROOF_STYLES else 'gable'
+        self._stories = 2 if int(stories or 1) >= 2 else 1
+        try:
+            fc0 = int(view.frame_count() or 0)
+        except Exception:
+            fc0 = 0
+        self._denncad_house_fc0 = fc0
+        # Invalidate warmup-scene warm_done immediately so a reveal cannot
+        # race ahead of the new drawing's first compiled frame.
+        try:
+            view._scene = None
+            view._staged = True
+            view._pending_keys = {'__pending__'}
+            view._geo_key = None
+        except Exception:
+            pass
+        # Update existing bars in place; never sip.delete the layout.
+        def _set_combo(attr, value, by_data=False):
+            w = getattr(self, attr, None)
+            if w is None:
+                return
+            try:
+                w.blockSignals(True)
+                if by_data:
+                    i = w.findData(value)
+                    if i >= 0:
+                        w.setCurrentIndex(i)
+                elif isinstance(value, str) and w.findText(value) >= 0:
+                    w.setCurrentText(value)
+            except Exception:
+                pass
+            finally:
+                try:
+                    w.blockSignals(False)
+                except Exception:
+                    pass
+        _set_combo('_roof', self._roof_style)
+        _set_combo('_fdn', foundation, by_data=True)
+        if siding:
+            _set_combo('_siding', siding, by_data=True)
+        view.set_model(faces, reset=True, items=items)
+        if items is not None:
+            try:
+                view.set_story_items(items)
+            except Exception:
+                pass
+        try:
+            view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
+        except Exception:
+            pass
+        try:
+            view._request_frame()
+        except Exception:
+            pass
+
+    def reject(self):
+        """Esc (and reject) must tuck through the same hook as the X button."""
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            from PyQt6.QtGui import QCloseEvent
+            ev = QCloseEvent()
+            hook(self, ev)
+            return
+        super().reject()
+
+    def done(self, result):
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            from PyQt6.QtGui import QCloseEvent
+            ev = QCloseEvent()
+            hook(self, ev)
+            return
+        super().done(result)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self.reject()
+            e.accept()
+            return
+        if (e.key() == Qt.Key.Key_V
+                and e.modifiers() & Qt.KeyboardModifier.AltModifier):
+            self._forward_alt_v()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
     def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                stories, siding, deck, deck_depth_in, items, renderer):
         self.setWindowTitle('DennCad 3D')
@@ -6403,7 +6508,7 @@ class Viewer3DDialog(QDialog):
         # dialog holds focus (menu mnemonics otherwise stay on the parent).
         try:
             sc = QShortcut(QKeySequence('Alt+V'), self)
-            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
             sc.activated.connect(self._forward_alt_v)
             self._alt_v_shortcut = sc
         except Exception:
