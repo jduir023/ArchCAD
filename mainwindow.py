@@ -6040,17 +6040,25 @@ class MainWindow(QMainWindow):
                 self._tuck_3d_stealth(dlg, first=False)
 
     def _3d_house_ready(self, dlg, key):
-        """True once this drawing is compiled and a house frame has presented."""
+        """True once the first house geometry slice has presented.
+
+        Remaining materials and meshes keep compiling in idle slices after
+        the dialog is revealed, so early-open visible time is not the full
+        warm_done wait.
+        """
         if dlg is None or key is None:
             return False
         try:
             if getattr(dlg, '_denncad_primed_key', None) != key:
                 return False
-            if not dlg._view.warm_done():
+            view = dlg._view
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
                 return False
-            fc = int(dlg._view.frame_count() or 0)
-            fc0 = int(getattr(dlg, '_denncad_house_fc0', 0) or 0)
-            return fc > fc0
+            fc = int(view.frame_count() or 0)
+            pushed = getattr(view, '_house_push_fc', None)
+            if pushed is None:
+                return False
+            return fc > int(pushed)
         except Exception:
             return False
 
@@ -10406,6 +10414,49 @@ class MainWindow(QMainWindow):
             painter.end()
 
         QMessageBox.information(self, 'PDF Export', f'Saved:\n{path}')
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        try:
+            from PyQt6.QtCore import QEvent
+            if event.type() == QEvent.Type.WindowStateChange:
+                self._park_tucked_3d_for_minimize()
+        except Exception:
+            pass
+
+    def _park_tucked_3d_for_minimize(self):
+        """Keep the tucked swapchain, but do not leave a zero-opacity tool
+        window on the desktop while main is minimized."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None or not getattr(dlg, '_denncad_prewarm', False):
+            return
+        if self.isMinimized():
+            try:
+                dlg._denncad_pos_before_min = (int(dlg.x()), int(dlg.y()))
+            except Exception:
+                dlg._denncad_pos_before_min = None
+            try:
+                # hide() can drop a QQuickWidget swapchain; park off-screen.
+                dlg.move(-32000, -32000)
+            except Exception:
+                pass
+            return
+        pos = getattr(dlg, '_denncad_pos_before_min', None)
+        if pos:
+            try:
+                dlg.move(pos[0], pos[1])
+            except Exception:
+                pass
+            dlg._denncad_pos_before_min = None
+        else:
+            try:
+                _place_3d_inside_main(self, dlg)
+            except Exception:
+                pass
+        try:
+            _pin_window_beneath(self, dlg)
+        except Exception:
+            pass
 
     def closeEvent(self, event):
         # Skip the prompt for never-shown windows (headless tests).

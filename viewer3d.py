@@ -6242,6 +6242,9 @@ class Viewer3DDialog(QDialog):
             view._staged = True
             view._pending_keys = {'__pending__'}
             view._geo_key = None
+            view._uploaded_n = 0
+            view._house_push_fc = None
+            view._push_scheduled = False
         except Exception:
             pass
         # Update existing bars in place; never sip.delete the layout.

@@ -1508,6 +1508,10 @@ def _cpp_owned(obj):
 # UI for seconds compiling every shader at once (see QuickViewer3DWidget).
 _WARM_KEYS: set = set()
 WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
+# Cap geometry uploaded in one GUI turn so a house swap does not stall 400 ms.
+MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 16)
+SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
+               'foundation', 'floor', 'fascia', 'ridge', 'soffit')
 
 
 class SceneBridge(QObject):
@@ -1801,6 +1805,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             QTimer.singleShot(40, self._finish_sync)
             return
         if self._pending_keys is None:
+            # Keep uploading remaining house meshes after reveal, even when
+            # every material in this slice was already compiled.
+            if self._staged and not getattr(self, '_push_scheduled', False):
+                self._push_scheduled = True
+                QTimer.singleShot(50, self._push_staged)
             return
         if self._frames >= self._pending_frame + 2:
             _WARM_KEYS.update(self._pending_keys)
@@ -1825,30 +1834,36 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 and self._pending_keys is None
                 and getattr(self, '_warm_stage', 4) >= 4)
 
+    def _ordered_meshes(self, sc):
+        shell, rest = [], []
+        for m in sc.meshes:
+            (shell if (m.part in SHELL_PARTS) else rest).append(m)
+        return shell + rest
+
     def _push_staged(self):
-        """Send the scene to QML; materials not yet compiled come in
-        WARM_BATCH at a time, biggest first, one batch per drawn frame."""
+        """Send the scene to QML in mesh slices so one upload cannot stall
+        the GUI 400 ms. The shell is first; remaining pieces follow after
+        the first house frame has been shown."""
+        self._push_scheduled = False
         sc = self._scene
         if sc is None or self._failed:
             self._staged = False
             return
-        area = {}
-        for m in sc.meshes:
-            if m.material not in _WARM_KEYS:
-                # The shell (walls, roof, openings) first, then by size.
-                w = m.triangles + (1 << 20 if m.part in ('wall', 'roof', 'gable', 'opening') else 0)
-                area[m.material] = area.get(m.material, 0) + w
-        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS:
-            area[sc.ground['key']] = 1 << 30
-        new = sorted(area, key=lambda k: -area[k])
-        allow = set(new[:WARM_BATCH])
-        self._staged = len(new) > WARM_BATCH
+        ordered = self._ordered_meshes(sc)
+        already = int(getattr(self, '_uploaded_n', 0) or 0)
+        nxt = ordered[: already + MESH_UPLOAD_BATCH]
+        new_slice = ordered[already:already + MESH_UPLOAD_BATCH]
+        self._uploaded_n = len(nxt)
+        self._staged = self._uploaded_n < len(ordered)
         if self._staged:
-            keep = _WARM_KEYS | allow
-            part = _dc_replace(sc, meshes=[m for m in sc.meshes if m.material in keep])
-            self._bridge.set_scene(part)
+            self._bridge.set_scene(_dc_replace(sc, meshes=nxt))
         else:
             self._bridge.set_scene(sc)
+        if already == 0 and nxt:
+            self._house_push_fc = self._frames
+        allow = {m.material for m in new_slice if m.material not in _WARM_KEYS}
+        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS and already == 0:
+            allow.add(sc.ground['key'])
         self._pending_keys = allow if allow else None
         self._pending_frame = self._frames
         self._request_frame()
@@ -2168,6 +2183,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 return
             self.build_ms = (time.perf_counter() - t0) * 1000.0
             self._geo_key = key
+            self._uploaded_n = 0
+            self._house_push_fc = None
+            self._push_scheduled = False
             # Hand it to QML on the next event-loop turn: building and
             # uploading in one go would stall the UI twice as long.
             QTimer.singleShot(12, self._finish_sync)
