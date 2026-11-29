@@ -5660,7 +5660,9 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            QTimer.singleShot(40, self._prewarm_3d)
+            # First idle tick after show, before anything else: realize the
+            # real QQuickWidget / swapchain on the tucked dialog.
+            QTimer.singleShot(0, self._prewarm_3d)
         self._hook_3d_screen_changes()
 
     def moveEvent(self, e):
@@ -5748,17 +5750,11 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(30, check)
                 except RuntimeError:
                     pass
-            def start_tuck():
-                try:
-                    if self._viewer3d_dialog is not dlg:
-                        return
-                    self._tuck_3d_stealth(dlg, first=True)
-                    QTimer.singleShot(40, check)
-                except RuntimeError:
-                    pass
-            # Tuck on a later turn so construct and first realize do not
-            # land in the same GUI stall.
-            QTimer.singleShot(40, start_tuck)
+            # Realize the surface immediately, as on d122cc3, so first
+            # swapchain creation lands at the first idle tick, not later
+            # on the user's early-open path.
+            self._tuck_3d_stealth(dlg, first=True)
+            QTimer.singleShot(30, check)
         except Exception:
             logging.getLogger('denncad.3d').exception('3D warm-up failed')
 
