@@ -763,5 +763,26 @@ def start_background_compile(delay_s=0.0, qsbc=None, side=None):
         _thread = None
 
 
-def stop_background_compile():
+def stop_background_compile(join=True, timeout=3.0):
+    """Stop the dxbc-compile worker and wait so interpreter exit is clean."""
+    global _thread
     _stop.set()
+    t = _thread
+    if join and t is not None and t.is_alive():
+        try:
+            t.join(timeout)
+        except Exception:
+            pass
+    if t is not None and not t.is_alive():
+        _thread = None
+
+
+def _atexit_stop_compile():
+    stop_background_compile(join=True, timeout=3.0)
+
+
+try:
+    import atexit
+    atexit.register(_atexit_stop_compile)
+except Exception:
+    pass
