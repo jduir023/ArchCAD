@@ -88,7 +88,12 @@ _API_SET = False
 
 
 def _vulkan_ok():
-    """True when a Vulkan instance with at least one GPU can be created."""
+    """True when a Vulkan instance with at least one GPU can be created.
+
+    DENNCAD_3D_NO_VULKAN=1 makes it report False (tests of the fallback).
+    """
+    if os.environ.get('DENNCAD_3D_NO_VULKAN', '').strip() not in ('', '0'):
+        return False
     try:
         import ctypes
         vk = ctypes.WinDLL('vulkan-1.dll') if os.name == 'nt' else ctypes.CDLL('libvulkan.so.1')
@@ -123,23 +128,67 @@ def _choose_graphics_api():
     always wins. If the chosen API cannot start, the scene-graph error falls
     back to Classic 3D.
     """
-    global _API_SET
+    global _API_SET, CHOSEN_API
     if _API_SET:
         return
     _API_SET = True
-    if os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND'):
+    user = (os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND') or '')
+    if user:
+        CHOSEN_API = 'user'
+        _shader_bytecode(user.strip().lower() in ('d3d11', 'direct3d11'))
         return
     api = os.environ.get('DENNCAD_3D_API', '').strip().lower()
-    if not api:
+    if api not in _API_NAMES:
         api = 'vulkan' if _vulkan_ok() else 'd3d11'
+    _shader_bytecode(api == 'd3d11')
     try:
         from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
         G = QSGRendererInterface.GraphicsApi
-        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d12': G.Direct3D12}
-        if api in m:
-            QQuickWindow.setGraphicsApi(m[api])
+        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d11': G.Direct3D11,
+             'd3d12': G.Direct3D12}
+        QQuickWindow.setGraphicsApi(m[api])
+        CHOSEN_API = api
     except Exception:
         LOG.exception('could not choose the 3D graphics API')
+
+
+_API_NAMES = ('opengl', 'vulkan', 'd3d11', 'd3d12')
+
+
+def _shader_bytecode(d3d11):
+    """Direct3D 11: give Quick 3D's material cache precompiled bytecode, so a
+    cold open does not run D3DCompile on the UI thread (d3d_shader_cache).
+    Every API: compile newly cached shaders in the background for later."""
+    if os.name != 'nt':
+        return
+    try:
+        import d3d_shader_cache as dsc
+        if d3d11:
+            qsbc, side = dsc.cache_paths()
+            if qsbc:
+                n = dsc.merge_into_cache(qsbc, side)
+                if n:
+                    LOG.info('added D3D11 bytecode to %d cached Quick 3D shaders', n)
+        dsc.start_background_compile()
+    except Exception:
+        LOG.exception('D3D11 shader bytecode cache')
+CHOSEN_API = ''                       # what _choose_graphics_api() picked
+
+
+def graphics_api_in_use(widget=None):
+    """Name of the API the Quick 3D view actually draws with ('' if unknown)."""
+    try:
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        G = QSGRendererInterface.GraphicsApi
+        names = {G.OpenGL: 'opengl', G.Vulkan: 'vulkan', G.Direct3D11: 'd3d11',
+                 G.Direct3D12: 'd3d12', G.Software: 'software'}
+        if widget is not None:
+            ri = widget.quickWindow().rendererInterface()
+            if ri is not None:
+                return names.get(ri.graphicsApi(), '')
+        return names.get(QQuickWindow.graphicsApi(), '')
+    except Exception:
+        return ''
 
 
 # ── coordinates ─────────────────────────────────────────────────────────────
@@ -320,7 +369,8 @@ class MaterialResolver:
         if kind == 'glass':
             # Dark, reflective insulated glass (no interiors are modelled).
             # Slight blue-green tint; the sky probe gives the reflection.
-            return MaterialSpec(key, '#2e4d57', roughness=0.02, metalness=0.0, opacity=0.7,
+            return MaterialSpec(key, '#3a5660', roughness=0.015, metalness=0.0, opacity=0.84,
+                                albedo='glassrefl', tile=(84.0, 84.0),
                                 blend=True, specular=1.0, clearcoat=1.0)
         if kind == 'grass':
             return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.95,
@@ -355,20 +405,20 @@ class MaterialResolver:
             alb, nrm, tile = siding_texture(sid)
             masonry = sid.get('kind') == 'masonry'
             return MaterialSpec(key, '#ffffff' if masonry else col,
-                                roughness=0.9 if masonry else 0.62, albedo=alb, normal=nrm,
-                                normal_strength=1.5, tile=tile, specular=0.35)
+                                roughness=0.9 if masonry else 0.74, albedo=alb, normal=nrm,
+                                normal_strength=1.5, tile=tile, specular=0.28)
         if kind == 'stucco':
             return MaterialSpec(key, arg, roughness=0.95, albedo='stucco', normal='stucco',
                                 normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
         if kind == 'paint':
-            return MaterialSpec(key, arg, roughness=0.7, specular=0.35)
+            return MaterialSpec(key, arg, roughness=0.78, specular=0.3)
         if kind == 'drywall':
             return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
         if kind == 'shingle':
             return MaterialSpec(key, arg, roughness=0.95, albedo='shingle', normal='shingle',
                                 normal_strength=1.6, tile=(36.0, 33.75), specular=0.25)
         if kind == 'doorpaint':
-            return MaterialSpec(key, arg, roughness=0.34, specular=0.55, clearcoat=0.45)
+            return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
         if kind == 'garage':
             return MaterialSpec(key, arg, roughness=0.38, metalness=0.2, specular=0.55,
                                 clearcoat=0.3)
@@ -382,7 +432,7 @@ class MaterialResolver:
             q = QColor(arg)
             if q.isValid() and min(q.redF(), q.greenF(), q.blueF()) > 0.93:
                 arg = '#ecebe6'
-            return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.15)
+            return MaterialSpec(key, arg, roughness=0.55, specular=0.4)
         if kind == 'concrete':
             return MaterialSpec(key, arg, roughness=0.93, albedo='concrete', normal='concrete',
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
@@ -402,8 +452,7 @@ class MaterialResolver:
             return MaterialSpec(key, arg, roughness=0.95, albedo='grain', tile=(12.0, 36.0),
                                 specular=0.2)
         if kind == 'gutter':
-            return MaterialSpec(key, arg, roughness=0.35, metalness=0.2, specular=0.6,
-                                clearcoat=0.3)
+            return MaterialSpec(key, arg, roughness=0.45, metalness=0.2, specular=0.5)
         if kind == 'enamel':
             return MaterialSpec(key, arg, roughness=0.3, metalness=0.1, specular=0.6)
         return MaterialSpec(key, arg or '#888888', roughness=0.8, specular=0.35)
@@ -580,6 +629,14 @@ def texture_maps(name):
     elif kind == 'grain':
         g = np.sin((vv * 40.0 + fine * 6.0) * math.pi) * 0.5 + 0.5
         lum = 0.88 + 0.14 * g
+    elif kind == 'glassrefl':
+        # Soft diagonal light streaks, as on real panes by day. Periodic in
+        # u + v, so it tiles with no seam whatever the pane size.
+        d = (uu + vv) % 1.0
+        b1 = np.exp(-((d - 0.30) / 0.07) ** 2)
+        b2 = np.exp(-((d - 0.44) / 0.025) ** 2)
+        b3 = np.exp(-((d - 0.80) / 0.12) ** 2)
+        lum = 0.5 + 0.38 * b1 + 0.3 * b2 + 0.14 * b3 + 0.04 * fine
     elif kind == 'osb':
         flakes = _noise(rng, n, 6)
         lum = 0.8 + 0.35 * flakes
@@ -674,11 +731,27 @@ def sky_rgba(look):
     sky = sky * (1 - 0.6 * haze) + fogc[None, None, :] * (0.6 * haze)
     g = np.clip(-sl, 0.0, 1.0) ** 0.6
     ground = fogc[None, None, :] * (1 - g[..., None]) + gb[None, None, :] * g[..., None]
+    dirs = np.stack([np.cos(LAT) * np.sin(LON), sl, np.cos(LAT) * np.cos(LON)], -1)
+    rng = np.random.default_rng(1729)
+    if not look.get('night'):
+        # Soft fair-weather clouds: a few random plane waves on the sphere
+        # (seamless, no texture assets), thresholded and faded at both ends.
+        n = np.zeros(sl.shape, np.float32)
+        amp = 1.0
+        for octave in range(4):
+            for _ in range(3):
+                k = rng.normal(size=3) * (2.2 * (2.0 ** octave))
+                n += amp * np.sin(dirs @ k + rng.uniform(0, 2 * math.pi)).astype(np.float32)
+            amp *= 0.5
+        n = n / 5.0
+        cover = np.clip((n - 0.18) / 0.35, 0.0, 1.0) ** 1.5
+        cover *= np.clip((sl - 0.04) / 0.18, 0.0, 1.0) * np.clip((0.85 - sl) / 0.4, 0.0, 1.0)
+        cloud = np.array([1.0, 1.0, 1.0], np.float32) * 0.9 * (hor.mean() * 0.5 + 0.55)
+        sky = sky * (1 - 0.55 * cover[..., None]) + cloud * (0.55 * cover[..., None])
     col = np.where((sl >= 0)[..., None], sky, ground)
     if not look.get('night'):
         e, a = math.radians(look['sunElev']), math.radians(look['sunAzim'])
         sd = np.array([math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a)])
-        dirs = np.stack([np.cos(LAT) * np.sin(LON), sl, np.cos(LAT) * np.cos(LON)], -1)
         c = np.clip(dirs @ sd, 0.0, 1.0)
         glow = (0.25 * c ** 6 + 0.6 * c ** 64)[..., None] * (sl >= -0.02)[..., None]
         col = col + glow * np.array([1.0, 0.92, 0.78], np.float32)
@@ -1265,7 +1338,7 @@ def _cpp_owned(obj):
 # New keys are brought in a couple per frame so a cold open never stalls the
 # UI for seconds compiling every shader at once (see QuickViewer3DWidget).
 _WARM_KEYS: set = set()
-WARM_BATCH = 2
+WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 2)
 
 
 class SceneBridge(QObject):
