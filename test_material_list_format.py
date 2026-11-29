@@ -284,8 +284,8 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'e17e0f4a7a0094b65ef8eb1f40f0022e7c5f6e719bcb3dba3d3da38c08172a25',  # 288 lines, qb-r15
-    'wren_fixture': 'dbd3e25ef68044f3acb2a65af1b4f3aa6e824001689c782eb57de786d4596619',  # 230 lines, qb-r15
+    'wren_acad': '5abce3e20de8bf294b8e21e67ee73c8b1d590fbc7cd188182ea3e6a8a7d63462',  # 288 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft)
+    'wren_fixture': '4a316f5950fc4af51fe9428f97fbffa78ec988c62f472ee30b579774aae002cf',  # 230 lines, qb-port1d: the 4 ft story-2 stub off the rooms is in siding and housewrap (+32 sqft)
     'wren_entered': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
     'wren_entered_story': '41d1fab6734d58a1139d858df013815c6d8408f8e978a79b5cdd097d05d65de9',  # 233 lines, qb-r15
     'kyle2_concrete_wall': 'c921fa94b197b2e458912068dc559c4f4c0d7d73c015f324ca36e6b5c6a17bcb',  # 104 lines, qb-port1b: studs/drywall/insulation/corner posts use height_in=108

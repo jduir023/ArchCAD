@@ -28,11 +28,11 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "638ca74907f55d67d0d934d324e3849a776ac18e5d95de69c2fffc39d492747c"
-WREN_ACAD_BODY = "9e3fb72057280d19a2d506db892d822101fcb92c52ec172840ed9b19278c7ff2"
+WREN_FIXTURE_BODY = "61bfefc3f539f0e69bc07e37a56a7d589532efcad383f91a2c9b5dabaa7dd395"  # qb-port1d: 4 ft story-2 stub in siding/housewrap
+WREN_ACAD_BODY = "e44c8a435f86e3587acd999cf1c74d1bcdfcad141736516473c835c2b2a20aef"  # qb-port1d: 4 ft story-2 stub in siding/housewrap
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "99877cecd60230b134d5207e4e2c0dffc2af78a70109ca8d92ea0ad2e642edf3"
-WREN_ACAD_CSV = "9565ebc12654fef31aeb2380f57e6a012e5b203948bdb35892a6090d74acd104"
+WREN_FIXTURE_CSV = "ef0171460814fffcc2180360474a68390a7d980508caff37ea6d191a1974c165"  # qb-port1d: 4 ft story-2 stub in siding/housewrap
+WREN_ACAD_CSV = "0c8de5754a65e66e223c0423fde39bb230e0bab4d04d4b8450dc7cbffb33f56c"  # qb-port1d: 4 ft story-2 stub in siding/housewrap
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 
