@@ -88,7 +88,12 @@ _API_SET = False
 
 
 def _vulkan_ok():
-    """True when a Vulkan instance with at least one GPU can be created."""
+    """True when a Vulkan instance with at least one GPU can be created.
+
+    DENNCAD_3D_NO_VULKAN=1 makes it report False (tests of the fallback).
+    """
+    if os.environ.get('DENNCAD_3D_NO_VULKAN', '').strip() not in ('', '0'):
+        return False
     try:
         import ctypes
         vk = ctypes.WinDLL('vulkan-1.dll') if os.name == 'nt' else ctypes.CDLL('libvulkan.so.1')
@@ -123,23 +128,67 @@ def _choose_graphics_api():
     always wins. If the chosen API cannot start, the scene-graph error falls
     back to Classic 3D.
     """
-    global _API_SET
+    global _API_SET, CHOSEN_API
     if _API_SET:
         return
     _API_SET = True
-    if os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND'):
+    user = (os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND') or '')
+    if user:
+        CHOSEN_API = 'user'
+        _shader_bytecode(user.strip().lower() in ('d3d11', 'direct3d11'))
         return
     api = os.environ.get('DENNCAD_3D_API', '').strip().lower()
-    if not api:
+    if api not in _API_NAMES:
         api = 'vulkan' if _vulkan_ok() else 'd3d11'
+    _shader_bytecode(api == 'd3d11')
     try:
         from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
         G = QSGRendererInterface.GraphicsApi
-        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d12': G.Direct3D12}
-        if api in m:
-            QQuickWindow.setGraphicsApi(m[api])
+        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d11': G.Direct3D11,
+             'd3d12': G.Direct3D12}
+        QQuickWindow.setGraphicsApi(m[api])
+        CHOSEN_API = api
     except Exception:
         LOG.exception('could not choose the 3D graphics API')
+
+
+_API_NAMES = ('opengl', 'vulkan', 'd3d11', 'd3d12')
+
+
+def _shader_bytecode(d3d11):
+    """Direct3D 11: give Quick 3D's material cache precompiled bytecode, so a
+    cold open does not run D3DCompile on the UI thread (d3d_shader_cache).
+    Every API: compile newly cached shaders in the background for later."""
+    if os.name != 'nt':
+        return
+    try:
+        import d3d_shader_cache as dsc
+        if d3d11:
+            qsbc, side = dsc.cache_paths()
+            if qsbc:
+                n = dsc.merge_into_cache(qsbc, side)
+                if n:
+                    LOG.info('added D3D11 bytecode to %d cached Quick 3D shaders', n)
+        dsc.start_background_compile()
+    except Exception:
+        LOG.exception('D3D11 shader bytecode cache')
+CHOSEN_API = ''                       # what _choose_graphics_api() picked
+
+
+def graphics_api_in_use(widget=None):
+    """Name of the API the Quick 3D view actually draws with ('' if unknown)."""
+    try:
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        G = QSGRendererInterface.GraphicsApi
+        names = {G.OpenGL: 'opengl', G.Vulkan: 'vulkan', G.Direct3D11: 'd3d11',
+                 G.Direct3D12: 'd3d12', G.Software: 'software'}
+        if widget is not None:
+            ri = widget.quickWindow().rendererInterface()
+            if ri is not None:
+                return names.get(ri.graphicsApi(), '')
+        return names.get(QQuickWindow.graphicsApi(), '')
+    except Exception:
+        return ''
 
 
 # ── coordinates ─────────────────────────────────────────────────────────────
@@ -1265,7 +1314,7 @@ def _cpp_owned(obj):
 # New keys are brought in a couple per frame so a cold open never stalls the
 # UI for seconds compiling every shader at once (see QuickViewer3DWidget).
 _WARM_KEYS: set = set()
-WARM_BATCH = 2
+WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 2)
 
 
 class SceneBridge(QObject):
