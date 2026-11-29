@@ -2797,7 +2797,8 @@ class MaterialEstimator:
             # partitions; drawn wall stubs alone are partial geometry.
             partial_thick: set = set()
             merged = self._walls_with_rooms(
-                walls, model, self._wall_height_in({}, settings), partial_thick)
+                walls, model, self._wall_height_in({}, settings), partial_thick,
+                settings.stud_size)
             if merged is not None:
                 floating = self._floating_exterior_walls(walls, model)
                 if partial_thick:
@@ -2808,7 +2809,8 @@ class MaterialEstimator:
                            f'Confirm by hand.')
                     if msg not in report.warnings:
                         report.warnings.append(msg)
-                dropped = self._unframed_thick_walls(walls, merged)
+                dropped = self._unframed_thick_walls(walls, merged,
+                                                     settings.stud_size)
                 if dropped:
                     msg = (f'{dropped} wall(s) with a thickness sit outside '
                            f'the framed outline and were not framed at that '
@@ -3919,7 +3921,8 @@ class MaterialEstimator:
 
     def _walls_with_rooms(self, drawn: list[dict], model: dict,
                           ceiling_in: float | None = None,
-                          partial: set | None = None):
+                          partial: set | None = None,
+                          stud_size: str | None = None):
         """Drawing path: the walls to take off when rooms are drawn.
 
         Drawn walls that already cover the room outline (90 % or more) are
@@ -3978,7 +3981,7 @@ class MaterialEstimator:
                         out[i] = dict(d, **{k: w[k] for k in copy_keys
                                             if k in w})
         out = self._apply_drawn_segments(out, drawn, ceiling_in,
-                                         partial=partial)
+                                         partial=partial, stud_size=stud_size)
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
                 continue
@@ -5669,7 +5672,8 @@ class MaterialEstimator:
     def _apply_drawn_segments(self, dest: list[dict], drawn: list[dict],
                               ceiling_in: float | None = None,
                               keys: tuple = ('height_in', 'thickness_in'),
-                              partial: set | None = None) -> list[dict]:
+                              partial: set | None = None,
+                              stud_size: str | None = None) -> list[dict]:
         """Walls rebuilt from rooms, with each drawn wall's height_in (qb-port1c)
         and thickness_in (qb-port1d) on the length that wall covers. A drawn
         wall that runs the whole room edge sets the edge. A shorter one splits
@@ -5678,7 +5682,10 @@ class MaterialEstimator:
         one piece, so nothing counts twice. A height_in equal to the ceiling is
         the same as no height_in and splits nothing (qb-port1d). ``partial``
         collects the id of each drawn wall with a thickness that covers only
-        part of an edge. No such key on a drawn wall: dest comes back as is."""
+        part of an edge. No such key on a drawn wall: dest comes back as is.
+        A thickness that frames at the Walls setting's own stud size (4.0" or
+        5.4" under a 2x4 setting) is the same as no thickness and splits
+        nothing (qb-port1e); ``stud_size`` is that setting."""
         def usable(k, w):
             if k == 'height_in':
                 h = self._wall_height_key(w)
@@ -5687,7 +5694,7 @@ class MaterialEstimator:
                 if ceiling_in is not None and abs(h - ceiling_in) < 1e-6:
                     return None
                 return h
-            if k == 'thickness_in' and self._wall_stud_override(w) is not None:
+            if k == 'thickness_in' and self._stud_differs(w, stud_size):
                 return w['thickness_in']
             return None
         src = {k: [(w, usable(k, w)) for w in drawn if usable(k, w) is not None]
@@ -5745,14 +5752,23 @@ class MaterialEstimator:
                                 x2=ax + ux * p1, y2=ay + uy * p1, **vals))
         return out
 
+    def _stud_differs(self, w: dict, stud_size: str | None = None) -> bool:
+        """True when the wall's own thickness_in frames at a different stud
+        size than the Walls setting. With no setting given, any usable
+        thickness counts."""
+        over = self._wall_stud_override(w)
+        return over is not None and (stud_size is None
+                                     or over != str(stud_size))
+
     def _unframed_thick_walls(self, drawn: list[dict],
-                              merged: list[dict]) -> int:
+                              merged: list[dict],
+                              stud_size: str | None = None) -> int:
         """Drawn walls that carry a usable thickness_in but did not make it
         into the framed set (they sit outside the outline rebuilt from the
         rooms). The takeoff does not frame those walls on that path."""
         n = 0
         for w in drawn:
-            if self._wall_stud_override(w) is None:
+            if not self._stud_differs(w, stud_size):
                 continue
             if any(d is w for d in merged):
                 continue

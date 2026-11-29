@@ -856,6 +856,75 @@ def test_floating_exterior_wall_loses_its_door_and_wainscot_once():
     assert _sq(w1, 'vinyl siding') - _sq(base, 'vinyl siding') == 160 - 60
 
 
+# -- qb-port1e: a thickness that frames at the Walls setting splits nothing ---
+
+_PART_MSG = ('1 wall(s) with a thickness cover only part of a room edge and are '
+             'framed at that thickness for their own length only; the rest of '
+             'that edge uses the Walls setting. Confirm by hand.')
+
+
+def _short_thick(thickness, **kw):
+    s = T._settings([], num_stories=1, building_type='building', **kw)
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    short = dict(type='wall', x1=0, y1=288, x2=48, y2=288)
+    if thickness is not None:
+        short['thickness_in'] = thickness
+    return MaterialEstimator().run(items + [short], s)
+
+
+def _warnings_and_rows(rep):
+    return rows(rep), list(rep.warnings)
+
+
+def test_short_wall_under_5_5_in_is_the_same_as_no_thickness():
+    unset = _short_thick(None)
+    for t in (4.0, 5.4):
+        r = _short_thick(t)
+        assert _warnings_and_rows(r) == _warnings_and_rows(unset), t
+        assert _PART_MSG not in r.warnings
+        assert qty(r, '2x6 stud') == 0
+        assert named(r, 'stud × 8')[0].qty == named(unset, 'stud × 8')[0].qty
+        assert digest(r) == digest(unset)
+
+
+def test_short_wall_at_5_5_in_and_6_in_split_and_warn_as_in_port1d():
+    unset = _short_thick(None)
+    for t in (5.5, 6.0):
+        r = _short_thick(t)
+        assert _PART_MSG in r.warnings, t
+        assert '4 lf run' in named(r, '2x6 bottom plate')[0].notes
+        assert qty(r, '2x6 stud') == 7
+        assert qty(r, '2x4 stud') > 0
+        assert rows(r) != rows(unset)
+    assert digest(_short_thick(5.5)) == digest(_short_thick(6.0))
+
+
+def test_a_stray_thin_wall_outside_the_outline_does_not_warn():
+    # 4.0" frames at the Walls setting, so it is the same as no thickness: no
+    # "sit outside the framed outline" warning. 6.0" still warns.
+    s = T._settings([], num_stories=1, building_type='building')
+    base = MaterialEstimator().run([dict(ROOM)], s)
+    for t, warns in ((4.0, False), (5.4, False), (6.0, True)):
+        out = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=-80,
+                   thickness_in=t)
+        r = MaterialEstimator().run([dict(ROOM), out], s)
+        assert rows(r) == rows(base), t
+        new = [w for w in r.warnings if w not in base.warnings]
+        assert bool(new) is warns, (t, new)
+
+
+def test_under_a_2x6_walls_setting_a_4_in_short_wall_is_a_2x4_piece():
+    # The guard compares with the Walls setting: under 2x6 a 4.0" wall frames
+    # at a different size, so it splits (2x4 for its own length) and warns.
+    r = _short_thick(4.0, stud_size='2x6')
+    unset = _short_thick(None, stud_size='2x6')
+    assert _PART_MSG in r.warnings and _PART_MSG not in unset.warnings
+    assert qty(r, '2x4 stud') > 0
+    # 5.5" under 2x6 is the setting itself: nothing splits.
+    same = _short_thick(5.5, stud_size='2x6')
+    assert _warnings_and_rows(same) == _warnings_and_rows(unset)
+
+
 def test_crlf_in_this_file_and_the_estimator():
     for name in ('estimator.py', 'test_qb_port1_takeoff.py'):
         with open(os.path.join(HERE, name), 'rb') as fh:
