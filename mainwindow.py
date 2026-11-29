@@ -9627,16 +9627,27 @@ class MainWindow(QMainWindow):
     def _start_pole(self):
         """Replace the current plan with a fresh pole-barn drawing.
 
-        The estimator preset keep-operator-items path would otherwise leave
-        the previous house or finishes on the canvas, so a kept 3D dialog
-        would show both models.
+        This is a Start-a-plan action (sibling of House and Blank plan),
+        not "add a pole barn onto the current site." Estimator preset
+        apply keeps operator items when switching presets, which is why
+        a kept 3D dialog used to show both models; we still clear the
+        sheet first. If the drawing has unsaved changes, prompt exactly
+        as File > New. Cancel leaves the drawing untouched.
         """
+        if not self._confirm_save_discard_cancel('starting a pole barn plan'):
+            return
         self._canvas.new_project()
         try:
             self._clear_estimate_results()
         except Exception:
             pass
+        self._sheet_blank = False
         self._load_preset_by_label('30x40x12 + Shop/Office')
+        self._refresh_sheet_start()
+        try:
+            self._sync_title()
+        except Exception:
+            pass
 
     def _start_blank(self):
         self._sheet_blank = True
