@@ -5994,8 +5994,24 @@ class MainWindow(QMainWindow):
                   stories=story_levels, siding=siding,
                   deck=deck_side, deck_depth_in=deck_depth,
                   items=item_dicts, renderer=kind)
-        key = (len(item_dicts), open_style, deck_side, int(deck_depth or 0), kind, siding)
+        key = self._3d_drawing_key(
+            item_dicts, open_style, deck_side, deck_depth, kind, siding)
         return faces, kw, key
+
+    def _3d_drawing_key(self, item_dicts, open_style, deck_side, deck_depth, kind, siding):
+        """Fingerprint the current drawing so a kept 3D dialog is not reused
+        for a different project that happens to have the same item count."""
+        import hashlib
+        path = getattr(self._canvas, 'project_path', None) or ''
+        chunks = [path, str(open_style), str(deck_side), str(int(deck_depth or 0)),
+                  str(kind), str(siding), str(len(item_dicts))]
+        for d in item_dicts:
+            chunks.append('|'.join(str(d.get(k, '')) for k in
+                                   ('type', 'uid', 'id', 'x', 'y', 'x1', 'y1',
+                                    'w', 'width', 'h', 'height')))
+        digest = hashlib.sha256('\n'.join(chunks).encode('utf-8', 'replace')).hexdigest()
+        return (path, len(item_dicts), open_style, deck_side,
+                int(deck_depth or 0), kind, siding, digest)
 
     def _prime_stealth_3d(self):
         """Load the current drawing into the tucked 3D window, still unseen."""
@@ -9598,6 +9614,17 @@ class MainWindow(QMainWindow):
         self._load_preset_by_label('House 2BR/1BA - 24x40')
 
     def _start_pole(self):
+        """Replace the current plan with a fresh pole-barn drawing.
+
+        The estimator preset keep-operator-items path would otherwise leave
+        the previous house or finishes on the canvas, so a kept 3D dialog
+        would show both models.
+        """
+        self._canvas.new_project()
+        try:
+            self._clear_estimate_results()
+        except Exception:
+            pass
         self._load_preset_by_label('30x40x12 + Shop/Office')
 
     def _start_blank(self):

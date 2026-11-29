@@ -227,3 +227,157 @@ def test_kept_dialog_survives_42_open_switch_resize_close_cycles():
     app.processEvents()
     assert len(tucks) == 43
 
+
+
+
+def _official_3d_scenes():
+    root = Path(__file__).resolve().parent
+    return (
+        ('house', root / 'test_data' / 'wren-test-house-20261127.acad'),
+        ('garage30x40', root / 'Garage_30x40.acad'),
+        ('finishes', root / 'test_data' / 'finishes-3d.acad'),
+        ('polebarn', None),
+    )
+
+
+def _open_official_scene(win, path):
+    if path is not None:
+        assert win._canvas.open_project(str(path))
+    else:
+        win._start_pole()
+
+
+def _rich_payload(win):
+    """Build the same faces the live Quick path uses, even offscreen."""
+    item_dicts = win._scene_dicts_for_3d()
+    assert any(d.get('type') in ('room', 'wall', 'post', 'roof') for d in item_dicts)
+    set_roof = any(
+        d.get('type') == 'roof' and (
+            d.get('ridge') == 'x'
+            or d.get('plate_in') not in (None, '', 0, 0.0)
+            or d.get('peak_in') not in (None, '', 0, 0.0)
+            or d.get('ridge_at') not in (None, ''))
+        for d in item_dicts)
+    open_style = (
+        'gable' if set_roof
+        else 'hip' if any(d.get('type') == 'roof' for d in item_dicts)
+        else 'gable')
+    deck_side, deck_depth = 'none', 144
+    choice = win._plan_deck_choice()
+    if choice:
+        deck_side, deck_depth = choice
+    faces, story_levels, foundation, wall_h, pitch = win._build_3d_faces(
+        open_style, deck=deck_side, deck_depth_in=deck_depth, rich=True)
+    siding = win._est_viewer_siding()
+    kw = dict(wall_height_in=wall_h, roof_pitch=pitch,
+              roof_style=open_style, foundation=foundation,
+              stories=story_levels, siding=siding,
+              deck=deck_side, deck_depth_in=deck_depth,
+              items=item_dicts, renderer='quick')
+    key = win._3d_drawing_key(
+        item_dicts, open_style, deck_side, deck_depth, 'quick', siding)
+    return faces, kw, key
+
+
+def _counts_from_payload(win):
+    from viewer3d_quick import build_scene
+    payload = _rich_payload(win)
+    assert payload is not None
+    faces, kw, key = payload
+    sc = build_scene(faces)
+    openings = sorted({int(m.uid) for m in sc.meshes
+                       if getattr(m, 'part', '') == 'opening'
+                       and int(getattr(m, 'uid', -1)) >= 0})
+    return (len(sc.meshes), int(getattr(sc, 'triangles', 0) or 0),
+            len(openings), tuple(openings)), key
+
+
+def _apply_and_count(dlg, win):
+    """Same path as a kept-dialog reveal: skip only when primed_key matches."""
+    from viewer3d_quick import build_scene
+    faces, kw, key = _rich_payload(win)
+    if getattr(dlg, '_denncad_primed_key', None) != key:
+        dlg.apply_drawing(faces, **kw)
+        dlg._denncad_primed_key = key
+    view = dlg._view
+    # If primed_key skipped apply, _faces is still the previous drawing.
+    used = getattr(view, '_faces', None) or faces
+    sc = build_scene(used)
+    openings = sorted({int(m.uid) for m in sc.meshes
+                       if getattr(m, 'part', '') == 'opening'
+                       and int(getattr(m, 'uid', -1)) >= 0})
+    return (len(sc.meshes), int(getattr(sc, 'triangles', 0) or 0),
+            len(openings), tuple(openings))
+
+
+def test_inprocess_official_scene_switch_matches_fresh():
+    """Every pair of the four official scenes, switched on the same dialog,
+    must match a fresh build's mesh, triangle, and opening counts."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    scenes = _official_3d_scenes()
+    for _tag, path in scenes:
+        if path is not None:
+            assert path.is_file(), path
+    from PyQt6.QtWidgets import QApplication
+    from viewer3d import Viewer3DDialog
+    import mainwindow as mw
+    app = QApplication.instance() or QApplication([])
+    fresh = {}
+    keys = {}
+    for tag, path in scenes:
+        win = mw.MainWindow()
+        try:
+            _open_official_scene(win, path)
+            app.processEvents()
+            counts, key = _counts_from_payload(win)
+            fresh[tag] = counts
+            keys[tag] = key
+        finally:
+            try:
+                win.close()
+            except Exception:
+                pass
+            app.processEvents()
+    def ident(c):
+        # Wren's stale-model bar: mesh count, unique openings, opening uids.
+        # Triangle counts can move slightly with leftover estimator settings.
+        return (c[0], c[2], c[3])
+    assert keys['house'] != keys['finishes']
+    assert keys['house'] != keys['polebarn']
+    assert fresh['polebarn'][0] == 83
+    assert fresh['polebarn'][2] == 18
+    assert ident(fresh['finishes']) != ident(fresh['house'])
+    assert fresh['house'][0] == 125
+    assert fresh['finishes'][0] == 130
+
+    win = mw.MainWindow()
+    dlg = None
+    try:
+        first = True
+        for src_tag, src_path in scenes:
+            for dst_tag, dst_path in scenes:
+                if first:
+                    _open_official_scene(win, src_path)
+                    app.processEvents()
+                    faces, kw, key = _rich_payload(win)
+                    dlg = Viewer3DDialog(faces, None, **kw)
+                    dlg._denncad_primed_key = key
+                    got = _apply_and_count(dlg, win)
+                    assert ident(got) == ident(fresh[src_tag]), (src_tag, got, fresh[src_tag])
+                    first = False
+                _open_official_scene(win, dst_path)
+                app.processEvents()
+                got = _apply_and_count(dlg, win)
+                assert ident(got) == ident(fresh[dst_tag]), (
+                    'switch %s -> %s' % (src_tag, dst_tag), got, fresh[dst_tag])
+    finally:
+        try:
+            if dlg is not None:
+                dlg.close()
+        except Exception:
+            pass
+        try:
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
