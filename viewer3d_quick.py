@@ -1807,15 +1807,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         if self._pending_keys is None:
             # Keep uploading remaining house meshes after reveal, even when
             # every material in this slice was already compiled.
-            if self._staged and not getattr(self, '_push_scheduled', False):
+            if ((self._staged or getattr(self, '_maps_pending', None)
+                 or getattr(self, '_ground_pending', False))
+                    and not getattr(self, '_push_scheduled', False)):
                 self._push_scheduled = True
                 QTimer.singleShot(50, self._push_staged)
             return
         if self._frames >= self._pending_frame + 2:
             _WARM_KEYS.update(self._pending_keys)
             self._pending_keys = None
-            if self._staged:
+            if (self._staged or getattr(self, '_maps_pending', None)
+                    or getattr(self, '_ground_pending', False)):
                 # Yield so a compile and the next material cannot land in one stall.
+                self._push_scheduled = True
                 QTimer.singleShot(50, self._push_staged)
         else:
             # A still scene draws once; ask for the next frame explicitly.
@@ -1832,6 +1836,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         """True once effect pipelines and every material have been drawn."""
         return (self._scene is not None and not self._staged
                 and self._pending_keys is None
+                and not getattr(self, '_maps_pending', None)
+                and not getattr(self, '_ground_pending', False)
                 and getattr(self, '_warm_stage', 4) >= 4)
 
     def _ordered_meshes(self, sc):
@@ -1839,6 +1845,21 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         for m in sc.meshes:
             (shell if (m.part in SHELL_PARTS) else rest).append(m)
         return shell + rest
+
+    def _stripped_new_materials(self, sc, new_keys):
+        """First publish of a textured material is color-only so the
+        untextured pipeline and the map compile are separate stalls."""
+        pending = set()
+        mats = dict(sc.materials)
+        for k in new_keys:
+            spec = mats.get(k)
+            if spec is None:
+                continue
+            if spec.albedo or spec.normal or spec.roughness_map:
+                mats[k] = _dc_replace(
+                    spec, albedo=None, normal=None, roughness_map=None)
+                pending.add(k)
+        return _dc_replace(sc, materials=mats), pending
 
     def _push_staged(self):
         """Send the scene to QML in mesh slices so one upload cannot stall
@@ -1851,20 +1872,51 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             return
         ordered = self._ordered_meshes(sc)
         already = int(getattr(self, '_uploaded_n', 0) or 0)
+        maps_pending = set(getattr(self, '_maps_pending', None) or ())
+        # Enrichment pass: re-publish already-uploaded meshes with their
+        # texture maps so the first (untextured) compile and the textured
+        # compile cannot land in the same stall.
+        if maps_pending:
+            self._maps_pending = None
+            part = _dc_replace(
+                sc, meshes=ordered[:already] or sc.meshes[:already],
+                ground=(sc.ground if getattr(self, '_ground_sent', False) else None))
+            self._bridge.set_scene(part)
+            self._pending_keys = maps_pending
+            self._pending_frame = self._frames
+            self._request_frame()
+            return
+        # Ground is its own slice after the first house mesh has presented.
+        if already > 0 and sc.ground and not getattr(self, '_ground_sent', False):
+            self._ground_sent = True
+            self._ground_pending = False
+            gkey = sc.ground.get('key')
+            part = _dc_replace(sc, meshes=ordered[:already], ground=sc.ground)
+            bare = self._stripped_new_materials(part, {gkey} if gkey else set())
+            self._bridge.set_scene(bare[0])
+            self._maps_pending = bare[1]
+            allow = set()
+            if gkey and gkey not in _WARM_KEYS:
+                allow.add(gkey)
+            self._pending_keys = allow if allow else None
+            self._pending_frame = self._frames
+            self._request_frame()
+            return
         nxt = ordered[: already + MESH_UPLOAD_BATCH]
         new_slice = ordered[already:already + MESH_UPLOAD_BATCH]
         self._uploaded_n = len(nxt)
         self._staged = self._uploaded_n < len(ordered)
-        if self._staged:
-            self._bridge.set_scene(_dc_replace(sc, meshes=nxt))
-        else:
-            self._bridge.set_scene(sc)
+        self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
+        part = _dc_replace(
+            sc, meshes=nxt,
+            ground=(sc.ground if getattr(self, '_ground_sent', False) else None))
+        new_keys = {m.material for m in new_slice if m.material not in _WARM_KEYS}
+        bare, pending_maps = self._stripped_new_materials(part, new_keys)
+        self._bridge.set_scene(bare)
+        self._maps_pending = pending_maps
         if already == 0 and nxt:
             self._house_push_fc = self._frames
-        allow = {m.material for m in new_slice if m.material not in _WARM_KEYS}
-        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS and already == 0:
-            allow.add(sc.ground['key'])
-        self._pending_keys = allow if allow else None
+        self._pending_keys = new_keys if new_keys else None
         self._pending_frame = self._frames
         self._request_frame()
 
@@ -2186,6 +2238,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._uploaded_n = 0
             self._house_push_fc = None
             self._push_scheduled = False
+            self._maps_pending = None
+            self._ground_sent = False
+            self._ground_pending = bool(getattr(self, '_scene', None) and self._scene.ground)
             # Hand it to QML on the next event-loop turn: building and
             # uploading in one go would stall the UI twice as long.
             QTimer.singleShot(12, self._finish_sync)
@@ -2206,8 +2261,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             LOG.exception('Quick 3D scene upload failed')
             self._fail(f'scene upload failed: {exc}')
             return
-        self._push_camera()
-        self._push_look()
+        QTimer.singleShot(50, self._push_camera)
+        QTimer.singleShot(50, self._push_look)
 
     def _push_camera(self):
         p = camera_params(self._cam, self.width(), self.height())
