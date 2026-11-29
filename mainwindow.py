@@ -5772,11 +5772,13 @@ class MainWindow(QMainWindow):
                         _pin_window_beneath(self, dlg)
                     except Exception:
                         pass
-                    # After the warmup scene has compiled, load the current
-                    # drawing into the tucked window so the user's click is
-                    # only a reveal. Do not start this until warm_done():
-                    # packing the house at fc>=4 freezes the GUI (~0.7 s).
-                    if (dlg._view.warm_done() and fc >= 8
+                    # After effect pipelines have compiled (warm stage 4),
+                    # load the current drawing into the tucked window so
+                    # the user's click is only a reveal. Do not wait for
+                    # the warmup scene's deferred ground/maps: those are
+                    # replaced by the house slices anyway.
+                    stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
+                    if (stage >= 4 and fc >= 8
                             and not getattr(dlg, '_denncad_primed_key', None)
                             and not getattr(dlg, '_denncad_priming', False)):
                         self._prime_stealth_3d()
@@ -6186,11 +6188,12 @@ class MainWindow(QMainWindow):
             if (key is not None
                     and getattr(dlg, '_denncad_primed_key', None) != key
                     and not getattr(dlg, '_denncad_priming', False)):
-                # Wait until the current (usually warmup) scene has compiled
-                # so packing the house does not freeze the UI.
+                # Wait until effect pipelines have compiled (stage 4). The
+                # house itself is uploaded in later idle slices.
                 try:
                     fc = int(dlg._view.frame_count() or 0)
-                    can_apply = (bool(dlg._view.warm_done()) and fc >= 8) or n > 80
+                    stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
+                    can_apply = (stage >= 4 and fc >= 8) or n > 80
                 except Exception:
                     can_apply = n > 80
                 if can_apply:
