@@ -70,7 +70,7 @@ $appFiles = @(
     "fixture_panel.py", "estimator.py", "code_tables.py", "floorplan.py",
     "fixtures.py", "fixtures_catalog.py", "fixtures_render.py", "fixture3d.py",
     "viewer3d.py", "viewer3d_gl.py", "auto_draw.py",
-    "viewer3d_quick.py", "viewer3d_quick.qml", "viewer3d_units.py", "d3d_shader_cache.py", "q3dshadercache.qsbc", "denncad-dxbc.bin",
+    "viewer3d_quick.py", "viewer3d_quick.qml", "viewer3d_units.py", "d3d_shader_cache.py", "q3dshadercache.qsbc", "denncad-dxbc.bin", "qtpipelinecache-d3d11.bin", "qtpipelinecache-vulkan.bin",
     "catalog_data_kitchen.py", "catalog_data_plumbing.py", "catalog_data_electrical.py",
     "catalog_data_hvac.py", "catalog_data_furniture.py", "catalog_data_openings.py",
     "catalog_data_structural.py", "catalog_data_site.py", "catalog_data_misc.py",

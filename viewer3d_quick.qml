@@ -67,10 +67,10 @@ Item {
             color: "#fff4e2"
             brightness: 1.65
             castsShadow: true
-            shadowMapQuality: Light.ShadowMapQualityVeryHigh
-            softShadowQuality: Light.PCF16
-            pcfFactor: 2.5
-            shadowFactor: 78
+            shadowMapQuality: Light.ShadowMapQualityHigh
+            softShadowQuality: Light.PCF4
+            pcfFactor: 2
+            shadowFactor: 75
             shadowBias: 8
             shadowMapFar: 8000
             ambientColor: "#3a4a5c"

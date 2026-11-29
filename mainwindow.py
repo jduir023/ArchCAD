@@ -5537,10 +5537,12 @@ class MainWindow(QMainWindow):
         if dlg is None:
             return None
         try:
-            if dlg.isVisible() and dlg.pos().x() > -10000:
+            if dlg.isVisible() and not getattr(dlg, '_denncad_prewarm', False):
                 dlg.close()
-            if dlg.pos().x() < -10000:          # the off-screen warm-up window
+            if getattr(dlg, '_denncad_prewarm', False):
+                dlg._denncad_prewarm = False
                 dlg.hide()
+                dlg.setWindowOpacity(1.0)
                 g = self.frameGeometry()
                 dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
             return dlg
@@ -5573,18 +5575,24 @@ class MainWindow(QMainWindow):
                 dlg.deleteLater()
                 return
             dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            dlg.move(-32000, -32000)
+            # QQuickView does not render at -32000; keep it on a real screen
+            # at opacity 0 so pipelines compile without a visible flash.
+            dlg._denncad_prewarm = True
+            dlg.setWindowOpacity(0.0)
+            dlg.move(80, 80)
             dlg.show()
             self._viewer3d_dialog = dlg
             state = {'n': 0}
 
             def check():
                 try:
-                    if self._viewer3d_dialog is not dlg or dlg.pos().x() > -10000:
+                    if self._viewer3d_dialog is not dlg or not getattr(dlg, '_denncad_prewarm', False):
                         return
                     state['n'] += 1
                     if dlg._view.warm_done() or state['n'] > 400:
-                        dlg.hide()
+                        # Destroy the hidden warm-up window so Qt writes the
+                        # pipeline cache now, not only when the app exits.
+                        self._flush_prewarm_3d(dlg)
                         return
                     QTimer.singleShot(30, check)
                 except RuntimeError:
@@ -5592,6 +5600,21 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(30, check)
         except Exception:
             logging.getLogger('denncad.3d').exception('3D warm-up failed')
+
+    def _flush_prewarm_3d(self, dlg):
+        """After warm-up compiles, keep this window for reuse and flush the
+        pipeline cache through a throwaway QQuickView (QQuickWidget cannot
+        write one, and destroying this window would lose the live GPU device).
+        """
+        try:
+            dlg.hide()
+        except RuntimeError:
+            return
+        try:
+            from viewer3d_quick import flush_pipeline_cache_now
+            flush_pipeline_cache_now()
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D pipeline-cache flush failed')
 
     def _retire_3d_dialog(self):
         """Close and delete the previous 3D window before a new one opens.

@@ -413,13 +413,25 @@ def compile_hlsl(source, entry, target):
 
 # -- the two jobs ---------------------------------------------------------------
 
-def cache_paths():
-    from PyQt6.QtCore import QStandardPaths, QSysInfo
+def cache_dir():
+    """Writable cache root: DENNCAD_SHADER_CACHE_DIR, else Qt CacheLocation.
+
+    The env override is for tests and probes. Production leaves it unset so
+    the user cache is %LOCALAPPDATA%\\DennTech\\DennCad\\cache. Callers that
+    construct a QQuickWindow must also route Qt's pipeline cache through
+    this same directory (see pipeline_cache_files); the override alone does
+    not change Qt's default CacheLocation.
+    """
     override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
     if override:
-        base = override
-    else:
-        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+        return override
+    from PyQt6.QtCore import QStandardPaths
+    return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation) or ''
+
+
+def cache_paths():
+    from PyQt6.QtCore import QSysInfo
+    base = cache_dir()
     if not base:
         return None, None
     sub = 'q3dshadercache-' + QSysInfo.buildAbi()
@@ -429,6 +441,12 @@ def cache_paths():
 
 SEED_QSBC = 'q3dshadercache.qsbc'
 SEED_SIDE = 'denncad-dxbc.bin'
+SEED_PIPE = {
+    'd3d11': 'qtpipelinecache-d3d11.bin',
+    'vulkan': 'qtpipelinecache-vulkan.bin',
+    'd3d12': 'qtpipelinecache-d3d12.bin',
+    'opengl': 'qtpipelinecache-opengl.bin',
+}
 
 
 def seed_paths():
@@ -438,6 +456,67 @@ def seed_paths():
     s = os.path.join(d, SEED_SIDE)
     return (q if os.path.isfile(q) else None,
             s if os.path.isfile(s) else None)
+
+
+def _app_dir():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def pipeline_seed_path(api):
+    """Read-only per-API pipeline-cache seed next to the app, or None."""
+    name = SEED_PIPE.get(api)
+    if not name:
+        return None
+    p = os.path.join(_app_dir(), name)
+    return p if os.path.isfile(p) else None
+
+
+def pipeline_user_path(api):
+    """Writable per-API pipeline-cache file under cache_dir(), or None."""
+    from PyQt6.QtCore import QSysInfo
+    base = cache_dir()
+    name = SEED_PIPE.get(api)
+    if not base or not name:
+        return None
+    d = os.path.join(base, 'qtpipelinecache-' + QSysInfo.buildAbi())
+    return os.path.join(d, name)
+
+
+def install_pipeline_seed(api, dest=None):
+    """Copy the shipped pipeline-cache seed into the writable cache if missing.
+
+    Never overwrites a cache the user (or a later session) already wrote.
+    Returns 1 if a file was copied, else 0.
+    """
+    src = pipeline_seed_path(api)
+    if dest is None:
+        dest = pipeline_user_path(api)
+    if not src or not dest or os.path.exists(dest):
+        return 0
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(src, dest)
+        return 1
+    except OSError:
+        LOG.exception('could not install the Quick 3D pipeline-cache seed')
+        return 0
+
+
+def pipeline_cache_files(api):
+    """(load_file or None, save_file or None) for QQuickGraphicsConfiguration.
+
+    Load the user cache if it exists (after a seed install or a previous
+    session); otherwise the read-only shipped seed. Always save to the
+    writable user path so Qt does not write its default CacheLocation file.
+    """
+    save = pipeline_user_path(api)
+    if save:
+        try:
+            os.makedirs(os.path.dirname(save), exist_ok=True)
+        except OSError:
+            save = None
+    load = save if (save and os.path.isfile(save)) else pipeline_seed_path(api)
+    return load, save
 
 
 def install_seed(qsbc=None, side=None):

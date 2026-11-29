@@ -81,12 +81,44 @@ def test_roughness_maps_and_glass_transmission():
     assert spec.base.lower() != '#f8f6f0'  # pulled back from near-white
 
 
-def test_sky_is_larger_hdr_and_still_cached():
+def test_sky_is_hdr_and_still_cached():
     import viewer3d_quick as vq
-    assert (vq.SKY_W, vq.SKY_H) == (1024, 512)
+    assert (vq.SKY_W, vq.SKY_H) == (256, 128)
     look = vq.sun_params(None, None)
     assert look['fillBright'] > 0 and look['sunBright'] < 2.0
     b = vq.sky_rgba(look)
     assert len(b) == vq.SKY_W * vq.SKY_H * 8
     assert b is vq.sky_rgba(vq.sun_params(None, None))
     assert vq.sky_rgba(vq.sun_params(None, 'dusk')) is not b
+
+def test_pipeline_cache_honours_override_and_keeps_existing(tmp_path, monkeypatch):
+    monkeypatch.setenv('DENNCAD_SHADER_CACHE_DIR', str(tmp_path))
+    user = D.pipeline_user_path('vulkan')
+    assert user is not None and str(tmp_path) in user
+    assert user.endswith('qtpipelinecache-vulkan.bin')
+    load, save = D.pipeline_cache_files('vulkan')
+    assert save == user and (load is None or load == user or load.endswith('qtpipelinecache-vulkan.bin'))
+    shipped = tmp_path / 'ship'
+    shipped.mkdir()
+    seed = shipped / D.SEED_PIPE['d3d11']
+    seed.write_bytes(b'seed-pipe')
+    monkeypatch.setattr(D, 'pipeline_seed_path', lambda api: str(seed) if api == 'd3d11' else None)
+    dest = tmp_path / 'user-pipe.bin'
+    assert D.install_pipeline_seed('d3d11', str(dest)) == 1
+    assert dest.read_bytes() == b'seed-pipe'
+    dest.write_bytes(b'user-pipe')
+    assert D.install_pipeline_seed('d3d11', str(dest)) == 0
+    assert dest.read_bytes() == b'user-pipe'
+    load, save = D.pipeline_cache_files('d3d11')
+    assert save is not None and str(tmp_path) in save
+    assert os.path.isfile(load) or load is None
+
+
+def test_pipeline_config_disables_automatic_and_uses_override(tmp_path, monkeypatch):
+    monkeypatch.setenv('DENNCAD_SHADER_CACHE_DIR', str(tmp_path))
+    import viewer3d_quick as vq
+    cfg = vq.make_pipeline_cache_config('d3d11')
+    assert not cfg.isAutomaticPipelineCacheEnabled()
+    save = cfg.pipelineCacheSaveFile()
+    assert save and str(tmp_path) in save
+    assert 'qtpipelinecache-d3d11.bin' in save
