@@ -6572,7 +6572,7 @@ class Viewer3DDialog(QDialog):
 
     def _forward_alt_v(self):
         """Open the main window's View menu (Alt+V) from this dialog."""
-        p = self.parent()
+        p = self.parent() or getattr(self, '_denncad_host', None)
         while p is not None and not hasattr(p, 'menuBar'):
             try:
                 p = p.parent()

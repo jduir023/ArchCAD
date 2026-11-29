@@ -1738,15 +1738,39 @@ def _win32_styles(hwnd, style=None, exstyle=None, frame=False):
     return st, ex
 
 
+def _native_hwnd(widget):
+    """Top-level HWND for a Qt widget (64-bit safe)."""
+    try:
+        wh = widget.windowHandle()
+        if wh is not None:
+            return int(wh.winId())
+    except Exception:
+        pass
+    return int(widget.winId())
+
+
 def _pin_window_beneath(main, dlg):
-    """Place the tucked 3D window immediately below the main window."""
+    """Place the tucked 3D window immediately below the main window.
+
+    A Windows owned window is always above its owner, so the 3D dialog is
+    constructed with parent=None and then pinned here.
+    """
     if sys.platform != 'win32':
         return
     import ctypes
+    from ctypes import wintypes
     user32 = ctypes.windll.user32
+    if not getattr(user32.SetWindowPos, '_denncad_typed', False):
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowPos._denncad_typed = True
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE = 0x0010, 0x0002, 0x0001
     try:
-        user32.SetWindowPos(int(dlg.winId()), int(main.winId()), 0, 0, 0, 0,
+        user32.SetWindowPos(_native_hwnd(dlg), _native_hwnd(main), 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
     except Exception:
         pass
@@ -5716,8 +5740,10 @@ class MainWindow(QMainWindow):
             if not quick_available()[0]:
                 return
             from viewer3d import Viewer3DDialog
-            dlg = Viewer3DDialog(minimal_warmup_faces(), self, renderer='quick',
+            # parent=None so Windows will let us pin this window beneath main.
+            dlg = Viewer3DDialog(minimal_warmup_faces(), None, renderer='quick',
                                  load_qml=False)
+            dlg._denncad_host = self
             if dlg.renderer_kind != 'quick':
                 dlg.deleteLater()
                 return
@@ -5789,6 +5815,7 @@ class MainWindow(QMainWindow):
     def _tuck_3d_stealth(self, dlg, first=False):
         """Keep the real 3D dialog realized but invisible: no taskbar, no Alt+Tab."""
         try:
+            dlg._denncad_host = self
             dlg._denncad_prewarm = True
             if first:
                 # Set Qt flags only before the first show. Changing them later
@@ -5807,11 +5834,16 @@ class MainWindow(QMainWindow):
             dlg.show()
             try:
                 _stealth_window_styles(int(dlg.winId()))
-                _pin_window_beneath(self, dlg)
             except Exception:
                 pass
             try:
                 self.raise_()
+            except Exception:
+                pass
+            try:
+                # Pin after raise_ so the tucked window stays immediately
+                # beneath main (owned windows cannot do this).
+                _pin_window_beneath(self, dlg)
             except Exception:
                 pass
         except RuntimeError:
@@ -6158,7 +6190,8 @@ class MainWindow(QMainWindow):
             if key is None or getattr(dlg, '_denncad_primed_key', None) != key:
                 self._apply_3d_drawing(dlg, faces, kw, key)
         else:
-            dlg = Viewer3DDialog(faces, self, **kw)
+            dlg = Viewer3DDialog(faces, None, **kw)
+            dlg._denncad_host = self
             if key is not None:
                 dlg._denncad_primed_key = key
         dlg._on_user_close = self._on_3d_user_close
