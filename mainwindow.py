@@ -5664,8 +5664,13 @@ class MainWindow(QMainWindow):
                 rich = quick_available()[0]
             except Exception:
                 rich = False
+        deck_side, deck_depth = 'none', 144
+        choice = self._plan_deck_choice()
+        if choice:
+            deck_side, deck_depth = choice
+        # One build (a drawn deck used to build the whole model twice).
         faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
-            open_style, rich=rich)
+            open_style, deck=deck_side, deck_depth_in=deck_depth, rich=rich)
 
         def rebuild(style, foundation=None, stories=None, shutters='louver',
                     deck='none', deck_depth_in=144):
@@ -5674,13 +5679,6 @@ class MainWindow(QMainWindow):
                 deck=deck, deck_depth_in=deck_depth_in)
             return built
 
-        deck_side, deck_depth = 'none', 144
-        choice = self._plan_deck_choice()
-        if choice:
-            deck_side, deck_depth = choice
-            faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
-                open_style, foundation=foundation, stories=story_levels,
-                deck=deck_side, deck_depth_in=deck_depth, rich=rich)
         kw = dict(wall_height_in=wall_h, roof_pitch=pitch,
                   roof_style=open_style, rebuild=rebuild, foundation=foundation,
                   stories=story_levels, siding=self._est_viewer_siding(),

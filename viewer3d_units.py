@@ -196,11 +196,15 @@ def _leaf(faces, P, a0, a1, za, zb, y0, y1, style, lift, color):
             if style == 'entry' and r == 2:
                 pane(faces, P, sa, sb, ym, za2, zb2, lift, detail='door_glass')
                 continue
-            # Raised panel: thinner than the frame, with a raised field.
-            box(faces, P, sa, sb, y0 + 0.45, y1 - 0.45, za2, zb2, 'door', lift,
+            # Raised panel: recessed well, a bevel step, then the raised
+            # field (deep enough to catch light at normal viewing distance).
+            rec = min(0.7, (y1 - y0) * 0.38)
+            box(faces, P, sa, sb, y0 + rec, y1 - rec, za2, zb2, 'door', lift,
                 f'panel_{style}', color)
-            box(faces, P, sa + 1.6, sb - 1.6, y0 + 0.2, y1 - 0.2, za2 + 1.6, zb2 - 1.6,
-                'door', lift, f'panel_{style}', color)
+            box(faces, P, sa + 0.9, sb - 0.9, y0 + rec * 0.6, y1 - rec * 0.6,
+                za2 + 0.9, zb2 - 0.9, 'door', lift, f'panel_{style}', color)
+            box(faces, P, sa + 2.0, sb - 2.0, y0 + rec * 0.25, y1 - rec * 0.25,
+                za2 + 2.0, zb2 - 2.0, 'door', lift, f'panel_{style}', color)
 
 
 def _hardware(faces, P, latch_s, toward, za, y0, y1, lift, style):

@@ -5668,6 +5668,10 @@ class Viewer3DWidget(QWidget):
         super().__init__(parent)
         self.setMinimumSize(640, 460)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._init_state()
+
+    def _init_state(self):
+        """View state of a just-built viewer (also used to recycle one)."""
         self._faces: list[dict] = []
         self._story_items: list[dict] = []
         self._colors = dict(COLOR_PRESETS[DEFAULT_PRESET])
@@ -6164,16 +6168,27 @@ class Viewer3DDialog(QDialog):
         under a second instead of compiling everything again.
         """
         old_view = getattr(self, '_view', None)
-        rel = getattr(old_view, 'release', None)
-        if rel is not None:
-            rel()
+        # A working Quick 3D view is kept and reset (a new one costs a new
+        # QML scene and ~0.4 s of stalled UI); anything else is rebuilt.
+        keep = None
+        if (renderer != 'classic' and self.renderer_kind == 'quick'
+                and getattr(old_view, 'recycle', None) is not None
+                and not getattr(old_view, '_failed', True)):
+            keep = old_view
+        else:
+            rel = getattr(old_view, 'release', None)
+            if rel is not None:
+                rel()
         self._view = None
         self._hint = None
-        # Old controls and view are hidden now and deleted on a later event
-        # loop turn, so the new view is up before the old scene is torn down.
+        # Old controls (and a replaced view) are hidden now and deleted on a
+        # later event loop turn, so the new view is up first.
         for ch in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if ch is keep:
+                continue
             ch.hide()
             ch.deleteLater()
+        self._recycled_view = keep.recycle() if keep is not None else None
         lay = self.layout()
         if lay is not None:
             from PyQt6 import sip
@@ -6400,6 +6415,12 @@ class Viewer3DDialog(QDialog):
     # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────
     def _make_view(self, renderer):
         """Quick 3D when it can start, else Classic 3D with a note why."""
+        view = getattr(self, '_recycled_view', None)
+        self._recycled_view = None
+        if view is not None and renderer != 'classic':
+            view.failed.connect(self._quick_failed)
+            self.renderer_kind = 'quick'
+            return view
         if renderer != 'classic':
             try:
                 from viewer3d_quick import QuickViewer3DWidget, quick_available

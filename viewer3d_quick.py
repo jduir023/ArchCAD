@@ -80,7 +80,38 @@ def quick_available():
         return False, f'Qt Quick 3D missing ({type(exc).__name__})'
     if not QML_PATH.exists():
         return False, 'viewer3d_quick.qml missing'
+    _choose_graphics_api()
     return True, ''
+
+
+_API_SET = False
+
+
+def _choose_graphics_api():
+    """Draw Quick 3D through OpenGL unless told otherwise.
+
+    With Direct3D 11 every shader is compiled again on each launch (Qt keeps
+    no disk cache for a QQuickWidget), ~0.3 s per material variant with the
+    UI frozen. The OpenGL driver keeps its own shader disk cache, so after
+    the first run a cold open compiles in a few ms. DENNCAD_3D_API=d3d11 (or
+    vulkan) overrides; QSG_RHI_BACKEND set by the user always wins. If the
+    chosen API cannot start, the scene-graph error falls back to Classic 3D.
+    """
+    global _API_SET
+    if _API_SET:
+        return
+    _API_SET = True
+    if os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND'):
+        return
+    api = os.environ.get('DENNCAD_3D_API', 'opengl').strip().lower()
+    try:
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        G = QSGRendererInterface.GraphicsApi
+        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d12': G.Direct3D12}
+        if api in m:
+            QQuickWindow.setGraphicsApi(m[api])
+    except Exception:
+        LOG.exception('could not choose the 3D graphics API')
 
 
 # ── coordinates ─────────────────────────────────────────────────────────────
@@ -827,6 +858,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     drawn = 0
     ground = None
     fascias = []          # eave fascia faces -> gutters + downspouts
+    soffits = []          # flat soffit faces -> wall line under each eave
     garages = {}          # garage door uid -> points -> driveway
     entries = {}          # entry door uid -> points -> front walk
 
@@ -888,6 +920,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             zs = [p[2] for p in vs]
             if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
                 fascias.append((vs, n))
+        elif mat == 'soffit' and abs(n[2]) > 0.9:
+            soffits.append(vs)
         elif mat == 'door':
             det = fc.get('detail') or ''
             if det in ('garage', 'garage_panel'):
@@ -931,7 +965,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
-    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res)
+    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits)
     keys = {m.material for m in meshes}
     if ground is not None:
         keys.add(ground['key'])
@@ -955,7 +989,7 @@ def _prism(bucket, pts_lo, z0, z1, tile, mat):
             _emit(bucket, side, nn, tile, mat)
 
 
-def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res):
+def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=()):
     """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
     on eave fascias, a driveway in front of garage doors and a walk in front
     of entry doors."""
@@ -984,6 +1018,8 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res):
     gkey = f'gutter:{trim}'
     res.spec(gkey)
     gb = _Bucket()
+    fb = _Bucket()
+    vb = _Bucket()
     for vs, n in fascias[:400]:
         ux, uy, _mx, _my = out_dir(vs, n)
         z1 = max(p[2] for p in vs)
@@ -1000,11 +1036,46 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res):
         # K-style gutter, 5 in wide x 4.5 in tall, top 1 in under the fascia top.
         _prism(gb, [P(s0, 0.0), P(s1, 0.0), P(s1, 5.0), P(s0, 5.0)], z1 - 5.5, z1 - 1.0,
                (48.0, 48.0), 'trim')
+        # The wall line under this eave, from the soffit's inner edge.
+        e, ws0, ws1 = 0.0, s0, s1
+        for sv in soffits:
+            if abs(sv[0][2] - z1) > 2.0:
+                continue
+            ds = [p[0] * ux + p[1] * uy - off for p in sv]
+            if max(ds) < -2.0 or max(ds) > 2.0 or min(ds) > -1.0:
+                continue
+            ss2 = [p[0] * tx + p[1] * ty for p in sv]
+            if max(ss2) < s0 or min(ss2) > s1:
+                continue
+            inner = [q for q, d in zip(ss2, ds) if abs(d - min(ds)) < 0.5]
+            e = -min(ds)
+            ws0, ws1 = max(s0, min(inner)), min(s1, max(inner))
+            break
+        if e >= 4.0 and ws1 - ws0 > 24.0:
+            # Frieze board on the wall under the soffit, and a vent strip.
+            _prism(fb, [P(ws0, -e), P(ws1, -e), P(ws1, -e + 1.0), P(ws0, -e + 1.0)],
+                   z1 - 7.25, z1, (48.0, 48.0), 'trim')
+            if e >= 9.0:
+                c0 = -e / 2.0
+                _prism(vb, [P(ws0 + 6.0, c0 - 1.5), P(ws1 - 6.0, c0 - 1.5),
+                            P(ws1 - 6.0, c0 + 1.5), P(ws0 + 6.0, c0 + 1.5)],
+                       z1 - 0.3, z1 - 0.05, (48.0, 48.0), 'trim')
         if z1 - gz > 48.0:
-            for s in (s0 + 3.0, s1 - 6.0):
-                _prism(gb, [P(s, 1.0), P(s + 3.0, 1.0), P(s + 3.0, 3.0), P(s, 3.0)],
-                       gz, z1 - 5.5, (48.0, 48.0), 'trim')
+            # Downspouts hug the wall corners; a leader runs out to the gutter.
+            # Clear of the siding and base band (the soffit edge is the frame line).
+            dw = -e + 2.75 if e >= 4.0 else 1.0
+            ztop = z1 - 5.5
+            for s in ((ws0 + 4.5, ws1 - 7.5) if e >= 4.0 else (s0 + 3.0, s1 - 6.0)):
+                _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, dw + 2.0), P(s, dw + 2.0)],
+                       gz, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
+                if e >= 4.0:
+                    _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, 3.0), P(s, 3.0)],
+                           ztop - 5.0, ztop - 2.0, (48.0, 48.0), 'trim')
     add(gkey, 'gutter', gb)
+    add(gkey, 'trim', fb)
+    vkey = 'trimpaint:#3d4248'
+    res.spec(vkey)
+    add(vkey, 'trim', vb)
 
     ckey = f"concrete:{_hexn(res.pal.get('porch'), '#bdb8ae')}"
     res.spec(ckey)
@@ -1322,6 +1393,34 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
+        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
+
+    def recycle(self):
+        """Reset to a just-built view for the next drawing, keeping the QML
+        scene and GPU window. Returns self."""
+        for sig in (self.failed, self.menu_requested, self.picked):
+            try:
+                sig.disconnect()
+            except TypeError:
+                pass
+        if getattr(self, '_walk', False):
+            try:
+                self.set_walk(False)
+            except Exception:
+                pass
+        for k in [k for k in vars(self) if k not in self._fresh_keys]:
+            delattr(self, k)
+        self._init_state()
+        self._sync_pending = False
+        self._geo_key = None
+        self._scene = None
+        self._staged = False
+        self._pending_keys = None
+        self._failed = False
+        self.build_ms = 0.0
+        self.selection = None
+        self._bridge.selectionChanged.emit(-999999, '')
+        return self
 
     # -- failure -> Classic ------------------------------------------------
     def _on_status(self, status):
@@ -1656,20 +1755,42 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         if self._failed:
             return
         key = self._geometry_key()
+        if key != self._geo_key and not getattr(self, '_build_armed', False):
+            # Let queued input and paints run first (a 0 ms timer can fire
+            # before them, chaining the open and the build into one stall).
+            self._build_armed = True
+            QTimer.singleShot(12, self._sync)
+            return
         if key != self._geo_key:
+            self._build_armed = False
             import time
             t0 = time.perf_counter()
             try:
                 self._scene = build_scene(
                     self._faces, self._cam, self._mode, self._filters(),
                     self._paint_colors(), self._siding_id, self._wall_hex)
-                self._push_staged()
             except Exception as exc:          # never crash: fall back to Classic
                 LOG.exception('Quick 3D scene build failed')
                 self._fail(f'scene build failed: {exc}')
                 return
             self.build_ms = (time.perf_counter() - t0) * 1000.0
             self._geo_key = key
+            # Hand it to QML on the next event-loop turn: building and
+            # uploading in one go would stall the UI twice as long.
+            QTimer.singleShot(12, self._finish_sync)
+            return
+        self._push_camera()
+        self._push_look()
+
+    def _finish_sync(self):
+        if self._failed or self._scene is None:
+            return
+        try:
+            self._push_staged()
+        except Exception as exc:              # never crash: fall back to Classic
+            LOG.exception('Quick 3D scene upload failed')
+            self._fail(f'scene upload failed: {exc}')
+            return
         self._push_camera()
         self._push_look()
 
