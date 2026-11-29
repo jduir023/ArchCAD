@@ -28,11 +28,11 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "642ecd1e205e0abd71d45397625b6206c04e0d891d53cfec6e87010c1fc6e551"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-WREN_ACAD_BODY = "c93dd85591eb652b93ead07382ca794e02a968aa748e4a110643996f49b604d8"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
+WREN_FIXTURE_BODY = "da65329e748b4e034318a650945bdd5dee2dcf55f5ee461e03b83a37a344b4f6"  # cq-gc1: house girder lines renamed Cantilever
+WREN_ACAD_BODY = "b444f220123fa9e0cf8aa022fb98c848b8305541157de64683252606df3057dd"  # cq-gc1: house girder lines renamed Cantilever
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "a9492c3b25206912e7e07104b1328f90455e77a78113f11bac132c346f61b705"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-WREN_ACAD_CSV = "e4a66d43ad0eb82e4267ece4c2ae51720cfae1c9d1b4d344c2bec8918e2fc183"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
+WREN_FIXTURE_CSV = "14bd50b8edd4fb443d0067fe9cf4a3d037d73907ed231cc3545e93dac60d8e57"  # cq-gc1: house girder lines renamed Cantilever
+WREN_ACAD_CSV = "f959a652f42e301fcc606c0b3fd28148d0e3fcfbfb116b7407cfbe65645217be"  # cq-gc1: house girder lines renamed Cantilever
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 
@@ -71,7 +71,7 @@ def test_cq_r18_classifier_accepts_code_safety_and_engineering_notes():
 
 def test_cq_r18_classifier_rejects_routine_notes():
     rejected = [
-        "1 girder line, 3-ply 2x12",
+        "1 cantilever line, 3-ply 2x12",
         "Before waste factor",
         "1 tube per 4 sheets",
         '24x24 garage, 4" slab',

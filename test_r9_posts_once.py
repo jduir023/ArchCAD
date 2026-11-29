@@ -48,19 +48,19 @@ def _kyle2(**kw):
 
 def test_kyle2_posts_foundation_posts_equal_footings():
     rep = _kyle2(foundation_type='posts')
-    # qb-r11: 16 upper-floor girder posts are a separate line (with their
+    # qb-r11: 16 upper-floor cantilever posts are a separate line (with their
     # own base and cap, no footing). The first-floor grid is still 134.
     assert int(_q(rep, '4x4 post ×')) == 134
-    assert int(_q(rep, 'girder post ×')) == 16
+    assert int(_q(rep, 'cantilever post ×')) == 16
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
     assert int(sum(ln.qty for ln in _lines(rep, 'post base')
-                   if 'girder' not in ln.description.lower())) == 134
-    assert int(_q(rep, 'girder post base')) == 16
+                   if 'cantilever' not in ln.description.lower())) == 134
+    assert int(_q(rep, 'cantilever post base')) == 16
     assert '(134 footings)' in _lines(rep, 'post footing concrete')[0].notes
     # The 2x10 floor package counts the same distinct grid, plus the 16.
     rep2 = _kyle2(foundation_type='posts', floor_system='2x10')
     assert int(_q(rep2, '4x4 post ×')) == 134
-    assert int(_q(rep2, 'girder post ×')) == 16
+    assert int(_q(rep2, 'cantilever post ×')) == 16
 
 
 def test_one_region_grid_is_unchanged():
@@ -75,14 +75,14 @@ def test_one_region_grid_is_unchanged():
 # -- 2) Wren test house: the deck's drawn posts are the deck's only ----------
 # test_data Wren house, concrete_wall, 8 ft posts, 2x10 floor package.
 # House: Main 28 x 40 ft, joist span 28 ft -> 1 girder along the 40 ft side,
-#   posts 0, 8, 16, 24, 32, 40 = 6 under the girder, 6 girder post footings.
+#   posts 0, 8, 16, 24, 32, 40 = 6 under the girder, 6 cantilever post footings.
 # Rear Deck room (-14, 28) to (-3, 44) ft, 11 x 16 ft. Drawn posts at
 #   (-14, 28), (-2, 28), (-14, 44), (-2, 44) ft: all at the deck room (the
 #   two at x = -2 ft are 1 ft past its edge, inside the 2 ft tolerance) = 4.
-# Before: house line 6 + 4 = 10 "under the girders"; deck line its own beam
+# Before: house line 6 + 4 = 10 "under the cantilevers"; deck line its own beam
 #   layout, 3 posts, 3 footings (the drawn 4 never on the deck).
 # After: house 6, deck 4 (4 footings, 4 bases, 4 caps); 6 + 4 = 10 drawn and
-#   girder posts, each listed once.
+#   cantilever posts, each listed once.
 
 import test_r3_list_cleanup_allowances as R3  # noqa: E402
 
@@ -93,8 +93,8 @@ def test_wren_deck_posts_leave_the_house_girder_line():
     assert len([i for i in items if i.get('type') == 'post']) == 4
     rep = MaterialEstimator().run(items, R3.T._settings(R3.T._sections(False)))
     house = [ln for ln in _lines(rep, "4x4 post ×") if ':' not in ln.description]
-    assert [(ln.qty, 'under the girders' in ln.notes) for ln in house] == [(6, True)]
-    assert int(_q(rep, 'girder post 12" dia. sonotube')) == 6
+    assert [(ln.qty, 'under the cantilevers' in ln.notes) for ln in house] == [(6, True)]
+    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 6
     deck = _lines(rep, 'rear deck: pt 4x4 post ×')
     assert [int(ln.qty) for ln in deck] == [4] and '4 drawn posts' in deck[0].notes
     assert int(_q(rep, 'rear deck:', 'footing tube form')) == 4

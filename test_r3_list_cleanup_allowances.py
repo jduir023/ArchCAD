@@ -178,7 +178,7 @@ def test_floor_framing_quantities_are_sane():
                  for m in [re.search(r"joist × (\d+)'", ln.description)] if m]
     assert joist_len and max(joist_len) <= 16, joist_len   # no 2x10x28
     posts = sum(ln.qty for ln in first if re.search(r'\bpost\b', ln.description.lower()))
-    # qb-r9: 6 girder posts; the 4 drawn Rear Deck posts are on the deck
+    # qb-r9: 6 cantilever posts; the 4 drawn Rear Deck posts are on the deck
     # line only (was 10, 43 before r3).
     assert posts == 6, posts
     assert not _lines(rep, 'outrigger')         # hip roof: no gable outriggers
@@ -252,9 +252,9 @@ def test_section_order_follows_the_sample():
                         "2-28' 6/12 hip girder trusses", "2-24' 6/12 hip girder trusses"], roof
     floor = _section(rep, 'Floor')
     # r4 item 2: girder, its blocking and its posts first (own group), then joists.
-    # r8 Wren E: 3-ply 2x12 girder (Table R602.7(2), 14 ft bays at 8 ft posts).
-    assert floor[0].endswith('3-ply girder') and floor[1].endswith('3-ply girder'), floor
-    assert 'blocking at girder' in floor[2] and 'post' in floor[3], floor
+    # r8 Wren E: 3-ply 2x12 cantilever (Table R602.7(2), 14 ft bays at 8 ft posts).
+    assert floor[0].endswith('3-ply cantilever') and floor[1].endswith('3-ply cantilever'), floor
+    assert 'blocking at cantilever' in floor[2] and 'post' in floor[3], floor
     assert floor[4].endswith(' joist'), floor
 
 

@@ -333,9 +333,9 @@ def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
         if not name.startswith('kyle2_'):
             continue
         caps = [ln for ln in rep.lines
-                if ln.description == 'Simpson BC post cap (girder-to-post)']
+                if ln.description == 'Simpson BC post cap (cantilever-to-post)']
         bases = [ln for ln in rep.lines
-                 if ln.description == 'Simpson ABA44 girder post base']
+                 if ln.description == 'Simpson ABA44 cantilever post base']
         want = 16 if name.endswith('_slab') else 64
         assert len(caps) == 1 and int(caps[0].qty) == want, (name, caps)
         assert len(bases) == 1 and int(bases[0].qty) == want, (name, bases)

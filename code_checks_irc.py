@@ -74,10 +74,11 @@ _log = logging.getLogger(__name__)
 #   Tie nails (category 'Roof Framing'): 'nail' AND ('connector' OR 'teco')
 #       AND '1-1/2' - the capacity only holds for 0.131" x 1-1/2" nails.
 #   Stair handrail (FIXTURE_MATERIALS[fixture_type] descriptions): 'handrail'.
-#   House floor girders (category 'Substructure'): the note on the first line of
-#       each girder group, '<place>: joist span N ft is over 8 ft, so K dropped
-#       girder(s) (P-2xS) carry the joists, B ft bays ... Posts about every
-#       S ft'. <place> is 'crawl space', 'second floor', 'third floor'.
+#   House floor cantilevers (category 'Substructure'): the note on the first
+#       line of each group, '<place>: joist span N ft is over 8 ft, so K dropped
+#       cantilever(s) (P-2xS) carry the joists, B ft bays ... Posts about every
+#       S ft'. Older files may still say girder(s). <place> is 'crawl space',
+#       'second floor', 'third floor'.
 _TAKEOFF_CAT_CONC = 'Concrete & Footings'
 _TAKEOFF_CAT_ROOF = 'Roof Framing'
 
@@ -1437,7 +1438,7 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
 
 _GIRDER_NOTE_RE = re.compile(
     r'^\s*([a-z][a-z ]*?):\s*joist span\s*([\d.]+)\s*ft.*?'
-    r'so\s+(\d+)\s+dropped\s+girders?\s*\((\d)-(2x\d+)\).*?'
+    r'so\s+(\d+)\s+dropped\s+(?:girders?|cantilevers?)\s*\((\d)-(2x\d+)\).*?'
     r',\s*([\d.]+)\s*ft bays.*?posts about every\s+([\d.]+)\s*ft',
     re.IGNORECASE | re.DOTALL)
 _STORY_WORDS = {'second': 2, 'third': 3, 'fourth': 4}
@@ -1458,7 +1459,13 @@ def takeoff_girder_groups(lines) -> list[dict]:
     out = []
     for ln in lines or []:
         m = _GIRDER_NOTE_RE.match(str(getattr(ln, 'notes', '') or ''))
-        if not m or 'girder' not in str(ln.description).lower():
+        desc = str(ln.description).lower()
+        # House floor members were renamed Cantilever (cq-gc1); older
+        # reports still say girder. Skip deck "cantilever beam" lines and
+        # hip girder trusses (those notes do not match this regex anyway).
+        is_house = (('girder' in desc and 'hip girder' not in desc)
+                    or ('cantilever' in desc and 'cantilever beam' not in desc))
+        if not m or not is_house:
             continue
         place = ' '.join(m.group(1).lower().split())
         story = 1
