@@ -2371,7 +2371,13 @@ def s20_29_drywall_sheets():
     r = _E([_room(40, 30)] + _wrect(40, 30), **_only('drywall', ceiling_ht_ft=8, waste_pct=10))
     walls = _find(r, 'drywall walls')
     ceil = _find(r, 'drywall ceiling')
-    assert walls and ceil and float(walls.qty) >= 30 and float(ceil.qty) >= 38
+    # port1f: 4x8, 4x10 or 4x12 sheets; count 4x8 equivalents.
+    import re as _re
+
+    def _eq8(ln):
+        m = _re.search(r'\(4x(\d+) sheet\)', ln.description)
+        return float(ln.qty) * (int(m.group(1)) / 8.0 if m else 1.0)
+    assert walls and ceil and _eq8(walls) >= 30 and _eq8(ceil) >= 38
 
 def s20_30_insulation_batts():
     r = _E([_room(40, 30)] + _wrect(40, 30), **_only('insulation', stud_size='2x4'))

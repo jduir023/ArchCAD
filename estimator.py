@@ -1718,6 +1718,10 @@ class EstimatorSettings:
     truss_type:        str    = 'fink'    # fink|king_post|queen|howe|double_fink|scissor|attic|mono|gambrel|hip
     truss_spacing_in:  float  = 24.0      # o.c. (engineered trusses)
     truss_chord:       str    = ''        # '' = auto (2x4 ≤32' span, else 2x6)
+    # Drywall thickness override (inches; 0 = the rule). Rule (owner, Nov 28):
+    # walls 1/2"; a ceiling framed at 24" o.c. 5/8", at 16" o.c. 1/2".
+    drywall_wall_in:   float  = 0.0
+    drywall_ceiling_in: float = 0.0
 
     # Concrete / footings
     footing_dia_in:    int    = 12        # inches (tube form)
@@ -2842,16 +2846,17 @@ class MaterialEstimator:
                            if self._center_inside(jf, open_rooms)]
                 deck_ids = {id(jf) for jf in deck_jf}
                 house_jf = [jf for jf in joistfills if id(jf) not in deck_ids]
-                for r in ground_cond:
-                    if any(self._rects_overlap(r, jf) for jf in house_jf):
-                        continue
-                    house_jf.append({
-                        'type': 'joist_fill', 'x': float(r.get('x', 0) or 0),
-                        'y': float(r.get('y', 0) or 0),
-                        'w': float(r.get('w', 0) or 0),
-                        'h': float(r.get('h', 0) or 0),
-                        'spacing': 16, 'direction': 'h',
-                    })
+                # Rooms with no drawn joist fill share ONE floor when they
+                # fill their bounding rectangle (owner, Nov 29: joists span
+                # the shortest width of the structure and the cantilever runs
+                # the other way, one beam down the middle). A footprint that
+                # is not a filled rectangle keeps one floor per room.
+                bare = [r for r in ground_cond
+                        if not any(self._rects_overlap(r, jf)
+                                   for jf in house_jf)]
+                for reg in self._regions_for_rooms(bare):
+                    house_jf.append(dict(reg, type='joist_fill',
+                                         direction='h'))
                 joistfills = house_jf + deck_jf
             elif not joistfills:
                 y_offset = 0.0
@@ -4430,8 +4435,10 @@ class MaterialEstimator:
         # A house floor carries a girder; a deck or porch a cantilever beam.
         beam_name = 'girder' if house_floor else 'cantilever beam'
         # The girder's size and bays are in its report notes; the list
-        # carries a plain 'Girder' sub-header only (CQ r6).
-        sub = ({'subsection': (f'{prefix}girder' if prefix else 'Girder').capitalize()}
+        # carries a plain 'Cantilever' sub-header only (CQ r6; owner Nov 28
+        # renamed the house Girder section, port1f). The line names and
+        # notes keep 'girder': the Code Check reads them.
+        sub = ({'subsection': (f'{prefix}cantilever' if prefix else 'Cantilever').capitalize()}
                if house_floor else {})
         for stock_len, count in sorted(counts.items()):
             report.add(cat_l, f'{prefix}{plies}-ply {member} {beam_name} × {stock_len}\'',
@@ -7835,6 +7842,65 @@ class MaterialEstimator:
 
     # ── Phase 1.13 — Drywall & Finishing ─────────────────────────────────────
 
+    # Drywall sheet lengths (ft) the takeoff figures, all 4 ft wide (owner).
+    _DW_SHEET_FT = (8, 10, 12)
+    _DW_LABELS = {0.375: '3/8"', 0.5: '1/2"', 0.625: '5/8"', 0.75: '3/4"'}
+
+    @classmethod
+    def _dw_label(cls, thickness_in: float) -> str:
+        return cls._DW_LABELS.get(round(float(thickness_in), 3),
+                                  f'{float(thickness_in):g}"')
+
+    @staticmethod
+    def _dw_override(settings: EstimatorSettings, key: str) -> float:
+        """The drywall thickness the user set (inches), else 0."""
+        try:
+            v = float(getattr(settings, key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if v > 0 else 0.0
+
+    @classmethod
+    def _dw_sheets(cls, area_sqft: float) -> tuple[int, int]:
+        """(sheet length ft, sheets) buying the least board for the area;
+        a tie keeps the shortest (4x8)."""
+        if area_sqft <= 0:
+            return cls._DW_SHEET_FT[0], 0
+        best = None
+        for ft in cls._DW_SHEET_FT:
+            n = math.ceil(area_sqft / (4.0 * ft) - 1e-9)
+            bought = n * 4 * ft
+            if best is None or bought < best[0]:
+                best = (bought, ft, n)
+        return best[1], best[2]
+
+    def _dw_ceiling_parts(self, rooms: list[dict],
+                          settings: EstimatorSettings) -> list[tuple]:
+        """[(thickness_in, sqft, note)] for the ceilings. A ceiling under
+        another floor hangs on the floor framing (16" o.c., 24" for a floor
+        truss); the top ceiling on the trusses or the rafters/ceiling joists.
+        Over 16" o.c. is 5/8", 16" or less 1/2" (owner: 24 -> 5/8, 16 -> 1/2)."""
+        override = self._dw_override(settings, 'drywall_ceiling_in')
+        groups: dict = {}
+        for r in rooms:
+            groups.setdefault(self._story_of(r), []).append(r)
+        if not groups:
+            return []
+        top = max(max(groups), 1)
+        roof_oc = float((settings.truss_spacing_in
+                         if str(settings.roof_framing).lower() == 'truss'
+                         else settings.rafter_spacing) or 16)
+        floor_oc = 24.0 if self._floor_system_key(settings) == 'floor_truss' else 16.0
+        by_t: dict = {}
+        for story, grp in groups.items():
+            oc = roof_oc if story >= top else floor_oc
+            t = override or (0.625 if oc > 16.0 + 1e-9 else 0.5)
+            area, note = by_t.get(t, (0.0, ''))
+            by_t[t] = (area + self._rect_union(grp)[0],
+                       note or (' (set)' if override else
+                                f' (framing {oc:g}" o.c.)'))
+        return [(t, a, n) for t, (a, n) in sorted(by_t.items())]
+
     def _calc_drywall(self, report: MaterialReport,
                       rooms: list[dict],
                       walls: list[dict],
@@ -7887,16 +7953,26 @@ class MaterialEstimator:
         if total_area <= 0:
             return
 
-        wall_sheets = math.ceil(self._waste(wall_area, waste) / 32)
+        # Sheets: 4x8, 4x10 or 4x12, whichever buys the least board for the
+        # area (a tie keeps 4x8). Thickness: walls 1/2" unless set; a ceiling
+        # by its framing o.c. (owner, Nov 28), unless set (port1f).
+        wall_t = self._dw_override(settings, 'drywall_wall_in') or 0.5
+        wall_ft, wall_sheets = self._dw_sheets(self._waste(wall_area, waste))
         if wall_sheets:
-            report.add(self.CAT_DW, '1/2" drywall walls (4x8 sheet)',
+            report.add(self.CAT_DW,
+                       f'{self._dw_label(wall_t)} drywall walls (4x{wall_ft} sheet)',
                        wall_sheets, 'sheets',
-                       f'{wall_area:.0f} sqft walls + {waste:.0f}% waste')
-        ceil_sheets = math.ceil(self._waste(ceiling_area, waste) / 32)
-        if ceil_sheets:
-            report.add(self.CAT_DW, '1/2" drywall ceiling (4x8 sheet)',
-                       ceil_sheets, 'sheets',
-                       f'{ceiling_area:.0f} sqft ceiling area + {waste:.0f}% waste')
+                       f'{wall_area:.0f} sqft walls + {waste:.0f}% waste'
+                       + (' (set)' if self._dw_override(settings, 'drywall_wall_in')
+                          else ''))
+        for ceil_t, c_area, c_note in self._dw_ceiling_parts(rooms, settings):
+            c_ft, c_sheets = self._dw_sheets(self._waste(c_area, waste))
+            if c_sheets:
+                report.add(self.CAT_DW,
+                           f'{self._dw_label(ceil_t)} drywall ceiling (4x{c_ft} sheet)',
+                           c_sheets, 'sheets',
+                           f'{c_area:.0f} sqft ceiling area + {waste:.0f}% waste'
+                           f'{c_note}')
 
         # 5/8" Type-X for fire-rated areas (garage ceiling etc.) — 1 sheet note
         # Joint compound: 1 bucket (4.5 gal) per 200 sqft
