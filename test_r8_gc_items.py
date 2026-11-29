@@ -26,6 +26,13 @@ ROOM = dict(type='room', x=0, y=0, w=384, h=288, label='Living')
 FRONT_DOOR = dict(type='door', x=180, y=0, width=36, height=80)
 
 
+def _cuts(rep, *subs):
+    """Per-opening header/sill cuts (port1g): the board lines are nested
+    job-wide, the per-opening size, plies and note are in report.cut_lines."""
+    return [ln for ln in rep.cut_lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
 def _lines(rep, *subs):
     return [ln for ln in rep.lines
             if all(s.lower() in ln.description.lower() for s in subs)]
@@ -165,13 +172,13 @@ def test_header_length_runs_the_rough_opening_plus_jack_bearing():
     assert M._header_len_in(36) == 36 + 1 + 3.0
     # A 90" window: 91" RO + 2 x 2 x 1.5 = 97" > 8 ft (was 96" on 8 ft).
     rep = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=150, y2=0)])
-    hdr = _lines(rep, 'header ×', '(window)')[0]
+    hdr = _cuts(rep, 'header ×', '(window)')[0]
     assert "× 10' (window)" in hdr.description, hdr
     assert hdr.notes.endswith('91" RO, 97" header'), hdr.notes
     # qb-r10 item 13: size and trimmer rows follow the rough opening: a 72"
     # unit is a 73" RO, past the 6 ft doubled 2x8 row -> doubled 2x10 (<= 8 ft).
     six = _house(RECT, extra=[dict(type='window', x1=60, y1=0, x2=132, y2=0)])
-    assert _lines(six, 'header ×', '(window)')[0].description == "2x10 header × 8' (window)"
+    assert _cuts(six, 'header ×', '(window)')[0].description == "2x10 header × 8' (window)"
 
 
 # -- item 15: hip ridge cap = ridge + hips; one eave length -------------------

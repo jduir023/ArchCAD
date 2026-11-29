@@ -28,11 +28,11 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "05b58d96b69a096fa3f7fda0c2e5e79d359259add5c2e74c8ef38a08b218986a"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
-WREN_ACAD_BODY = "56ceb3dffe732ceed1fe4ea7f3b3ff306705ef6fd2e19e5dd7da364472a2de48"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
+WREN_FIXTURE_BODY = "b139dc98cc1374a778e63ebe3e21dcc4c01d653029cd3e6b46bb7e95784c1d5d"  # port1g c2: headers and rough sills nested boards
+WREN_ACAD_BODY = "0f6eca148c7b83becefff48c9f99fc287369f2bceb13352309ecd3732f74b609"  # port1g c2: headers and rough sills nested boards
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "b3b7ed07dabe38cfb82c924984c7438932d0cef7ca3e1ddb122509f250f980b2"  # qb-port1g: wall drywall sheets by wall height and hang
-WREN_ACAD_CSV = "fcbbf15f5f3b017cb6966207949e679132edda0ceb8e415ccb96c3b2ef5dec55"  # qb-port1g: wall drywall sheets by wall height and hang
+WREN_FIXTURE_CSV = "8e5f0e0343407f2709053092fcd5b9b2fc639cdff7362cdd8068c979090654e3"  # port1g c2: headers and rough sills nested boards
+WREN_ACAD_CSV = "0d2f39271cd774419b7b2d91d15c26b5ad2d0f1cfa7e45a9638dfea113c5ce6f"  # port1g c2: headers and rough sills nested boards
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 

@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '0b0065d8e5752ea628624813e3b30fa70010158583392425b77173baf66d17cd',  # 289 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 289 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
-    'wren_fixture': '9673b5abc970e6e107ee1b7eb6aae2c0c318b15333a16697f964d1f4cba36d3e',  # 231 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 231 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
-    'wren_entered': '4b5fc53a306ef7077ce4880a723c2f34b88e7291f149ec2cf807f4759f3c099a',  # 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
-    'wren_entered_story': '4b5fc53a306ef7077ce4880a723c2f34b88e7291f149ec2cf807f4759f3c099a',  # 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 2)
-    'kyle2_concrete_wall': 'b6331f91823911cdf2a2b747d657a6db6c6cb72b976cf88284ccfb576f5b66e3',  # 104 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 104 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 1)
-    'kyle2_footer_block': '97009e9bd5502feb0201e28bab52cfbb692f480e877a4817e34c98d949417ee6',  # 101 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 101 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 1)
-    'kyle2_slab': 'e26412f26894693638ea09362afb2659fa199cc4ffa0f24b309ba30b5b64915d',  # 73 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 73 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 73)
+    'wren_acad': '5593f2c9236fd2d94c4cb5feeb024e46c3521d5e8256cc6ca3af1c92ebed3573',  # 286 lines, port1g c2: headers and rough sills nested boards (was: 289 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 289 line)
+    'wren_fixture': '38adf58854f15c12bcc955d27a7782717fb49d7679b557c5f448694726ed1178',  # 228 lines, port1g c2: headers and rough sills nested boards (was: 231 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 231 line)
+    'wren_entered': '595bc64e72cb2d666b5bf27a4ac316a16caf982cd01ef3fef9a52e22012f4084',  # 229 lines, port1g c2: headers and rough sills nested boards (was: 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 line)
+    'wren_entered_story': '595bc64e72cb2d666b5bf27a4ac316a16caf982cd01ef3fef9a52e22012f4084',  # 229 lines, port1g c2: headers and rough sills nested boards (was: 234 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 234 line)
+    'kyle2_concrete_wall': '56d0f106f2d122d2450c056c4e4fdd5e10874d28b4e2d6b5c713ea29fee93c90',  # 104 lines, port1g c2: headers and rough sills nested boards (was: 104 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 104 line)
+    'kyle2_footer_block': '6a15693fa82aee6d01ae5ecaf0eb1bf7adbdc04d7c2dff1755f69919b74da221',  # 101 lines, port1g c2: headers and rough sills nested boards (was: 101 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 101 line)
+    'kyle2_slab': '8838ee4e7e4d230cb882c5c8e2fefa975792d4df833b3711f08715ec4bc8ad50',  # 73 lines, port1g c2: headers and rough sills nested boards (was: 73 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 73 lines,)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': '3bb10815140cf99fcff57e1cdee0331f3ea0358f0d5ce3f0b7699a4131e788d3',  # 58 lines, qb-r15
+    'deck': '1f1e875eaa7fd1a676a98d5b42f4ad4f3c35c188468c7c3eef03af476d18aacd',  # 53 lines, port1g c2: headers and rough sills nested boards (was: 58 lines, qb-r15)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': 'e096f578f3f162515fe8a84a28432efcf0aae2b20bf15f12c18b965f7cf41bde',  # 21 lines, cq-r20 gazebo hurricane-tie note
     'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
-    'garage': 'ad9bf26bad8cffdd9d960bb24db4883b4382d8c8914d20bcbe223892add5730f',  # 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69)
-    'shed': 'ad9bf26bad8cffdd9d960bb24db4883b4382d8c8914d20bcbe223892add5730f',  # 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines, qb-port1f: drywall sheets 4x8/4x10/4x12 and ceiling thickness (was: 69)
+    'garage': '5b57227bedf54d31a8347059a577a4b494e45db6c48a2cd5cfb5bce882e8ce21',  # 64 lines, port1g c2: headers and rough sills nested boards (was: 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines,)
+    'shed': '5b57227bedf54d31a8347059a577a4b494e45db6c48a2cd5cfb5bce882e8ce21',  # 64 lines, port1g c2: headers and rough sills nested boards (was: 69 lines, qb-port1g: wall drywall sheets by wall height and hang (was: 69 lines,)
 }
 
 

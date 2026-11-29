@@ -142,7 +142,8 @@ def test_trimmer_rows_and_header_by_rough_opening():
             [dict(w) for w in RECT] + [dict(ROOM), dict(DOOR),
              dict(type='window', x1=24, y1=288, x2=24 + unit, y2=288)],
             EstimatorSettings())
-        hdr = _lines(rep, 'header ×', '(window)')[0]
+        hdr = [ln for ln in rep.cut_lines if 'header ×' in ln.description
+                and '(window)' in ln.description][0]
         assert hdr.description.startswith(size + ' header'), (unit, hdr)
         stud = _lines(rep, 'stud ×')[0]
         # + the 36" front door (37" RO): 2 kings, 2 jacks.

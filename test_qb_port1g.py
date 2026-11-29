@@ -103,3 +103,119 @@ def test_wall_area_and_ceiling_lines_are_not_changed_by_the_hang():
     c = lines(rep, 'drywall ceiling')
     assert c and all(re.search(r'\(4x(8|10|12) sheet\)', l.description) for l in c)
     assert 'hung' not in c[0].notes
+
+
+# -- commit 2: headers and rough sills are nested boards ---------------------
+
+from estimator import LumberSchedule
+
+NEST = MaterialEstimator._nest_cuts
+
+
+def _boards(rep, word):
+    return [l for l in rep.lines if re.match(r"2x\d+ " + word + r" ", l.description)]
+
+
+def test_nest_cuts_is_first_fit_decreasing_then_shrinks_each_board():
+    sched = LumberSchedule()
+    # 5+5+5 share a 16 ft board (15 ft used), the 3 ft piece goes on a 8.
+    assert NEST(sched, [3.0, 5.0, 5.0, 5.0]) == {8: (1, 1), 16: (1, 3)}
+    assert NEST(sched, [3.33] * 10) == {8: (1, 2), 16: (2, 8)}
+    assert NEST(sched, []) == {}
+
+
+def test_nest_cuts_never_invents_a_stock_length():
+    sched = LumberSchedule([8, 12])
+    got = NEST(sched, [7.0, 4.5, 4.0, 3.9, 3.0, 0.5])
+    assert set(got) <= {8, 12}
+    assert sum(n for _b, n in got.values()) == 6
+    # nothing longer than the top stock: a 13 ft piece is a special order
+    big = NEST(sched, [13.0, 6.0])
+    assert big == {8: (1, 1), 14: (1, 1)}
+
+
+def test_nest_cuts_boards_never_overfull_and_pieces_all_kept():
+    sched = LumberSchedule()
+    import random
+    rnd = random.Random(5)
+    for _ in range(40):
+        ps = [round(rnd.uniform(1.0, 9.0), 2) for _ in range(rnd.randint(1, 25))]
+        got = NEST(sched, ps)
+        assert sum(n for _b, n in got.values()) == len(ps)
+        assert set(got) <= {8, 10, 12, 16}
+        boards = sum(b for b, _n in got.values())
+        assert boards <= len(ps)
+        # the boards bought hold at least all the cut length
+        assert sum(s * b for s, (b, _n) in got.items()) >= sum(ps) - 1e-6
+
+
+def test_headers_and_sills_list_boards_not_one_line_per_opening():
+    rep = go(house())
+    hdr = _boards(rep, 'header')
+    sill = _boards(rep, 'rough sill')
+    assert hdr and sill
+    cuts_h = [c for c in rep.cut_lines if 'header' in c.description]
+    cuts_s = [c for c in rep.cut_lines if 'rough sill' in c.description]
+    pieces_h = sum(int(c.qty) for c in cuts_h)
+    pieces_s = sum(int(c.qty) for c in cuts_s)
+    # fewer boards than cut pieces, and each line says so
+    assert sum(int(l.qty) for l in hdr) < pieces_h
+    assert sum(int(l.qty) for l in sill) <= pieces_s
+    for l in hdr:                               # the totals are per lumber size
+        size = l.description.split(' ')[0]
+        n_p = sum(int(c.qty) for c in cuts_h if c.description.startswith(size + ' '))
+        n_b = sum(int(x.qty) for x in hdr if x.description.startswith(size + ' '))
+        assert f'{n_p} piece' in l.notes and f'from {n_b} board' in l.notes
+    assert re.search(r'\d+ cut pieces? from \d+ boards?', hdr[0].notes)
+    assert 'nested job-wide' in hdr[0].notes
+    assert any('cut pieces from' in l.notes for l in hdr)
+    assert f'{pieces_s} piece' in ' '.join(l.notes for l in sill)
+    # the old per-opening lines are no longer in the list
+    assert not [l for l in rep.lines if '(window)' in l.description
+                and 'header' in l.description]
+    assert not [l for l in rep.lines if 'cut to opening' in l.description]
+
+
+def test_nesting_is_job_wide_across_walls_and_door_window_cased_headers():
+    rep = go(house())
+    kinds = {c.description.split('(')[1].split(')')[0] for c in rep.cut_lines
+             if 'header' in c.description}
+    assert len(kinds) >= 2                      # doors and windows together
+    by_size = {}
+    for l in _boards(rep, 'header'):
+        by_size.setdefault(l.description.split(' ')[0], []).append(l)
+    for size, ls in by_size.items():
+        want = sum(int(c.qty) for c in rep.cut_lines
+                   if c.description.startswith(size + ' ') and 'header' in c.description)
+        got = sum(int(re.match(r'(\d+) cut piece', l.notes).group(1)) for l in ls)
+        assert got == want, (size, got, want)
+
+
+def test_board_lines_use_only_the_job_stock_lengths():
+    for kw in ({}, {'ceiling_ht_ft': 9.0}):
+        rep = go(house(), **kw)
+        for l in _boards(rep, 'header') + _boards(rep, 'rough sill'):
+            assert int(re.search(r"× (\d+)'", l.description).group(1)) in (8, 10, 12, 16)
+
+
+def test_descriptions_keep_the_words_code_check_orders_by():
+    rep = go(house())
+    descs = [l.description for l in rep.lines]
+    assert any(re.match(r"2x\d+ header × ", d) for d in descs)
+    assert any(re.match(r"2x\d+ rough sill × ", d) for d in descs)
+
+
+def test_an_lvl_header_stays_one_line_per_opening():
+    import test_r12_items as R12
+    rep, y = R12._house(36, [R12._win(96, 0)])
+    rep, y = R12._house(36, [R12._win(96, y)])
+    assert [l for l in rep.lines if 'LVL' in l.description and 'header' in l.description]
+
+
+def test_header_list_is_the_same_whatever_order_the_scene_is_in():
+    items = house()
+    a = go(items)
+    b = go(list(reversed([dict(i) for i in items])))
+    pick = lambda r: [(l.description, l.qty, l.notes) for l in r.lines
+                      if 'header ×' in l.description or 'rough sill' in l.description]
+    assert pick(a) == pick(b)

@@ -200,7 +200,7 @@ def test_interior_cased_opening_uses_r602_7_2_via_code_tables():
     s.ceiling_ht_ft = 8
     s.waste_pct = 10
     rep = MaterialEstimator().run([room, *walls, co, roof], s)
-    hdr = [ln for ln in rep.lines if 'cased opening' in ln.description
+    hdr = [ln for ln in rep.cut_lines if 'cased opening' in ln.description
            and 'header' in ln.description]
     assert hdr and hdr[0].description.startswith('2x6 header'), hdr
     assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes

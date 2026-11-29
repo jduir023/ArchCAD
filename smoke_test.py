@@ -2182,6 +2182,15 @@ def _find(r, *subs):
             return ln
     return None
 
+def _find_cut(r, *subs):
+    # port1g: header and sill board lines are nested job-wide; the
+    # per-opening size and note are in report.cut_lines.
+    for ln in r.cut_lines:
+        d = ln.description.lower()
+        if all(s.lower() in d for s in subs):
+            return ln
+    return None
+
 def _qsum(r, *subs):
     return sum(float(ln.qty) for ln in r.lines
                if all(s.lower() in ln.description.lower() for s in subs))
@@ -2238,7 +2247,7 @@ def s20_04_stud_spacing():
 
 def s20_05_door_header_2x6():
     r = _E(_wrect(20, 20) + [_door(36, 80)], **_only('walls'))
-    h = _find(r, 'header', 'door')
+    h = _find_cut(r, 'header', 'door')
     assert h and '2x6' in h.description, f'36" door header should be 2x6'
 
 # qb-r10 (GC item 13): header rows read the rough opening, unit + 1".
@@ -2250,7 +2259,7 @@ def s20_06_window_header_2x8():
     # 2-2x8 76.33", 2-2x10 90.67" (code_tables.header_span_r602_7_1). The
     # 72" unit is a 73" RO: past the 2x6, inside the 2x8.
     r = _E(_wrect(20, 20) + [_win(72, 48)], **_only('walls'))
-    h = _find(r, 'header', 'window')
+    h = _find_cut(r, 'header', 'window')
     assert h and '2x8' in h.description, f'72" window (73" RO) header should be 2x8'
 
 def s20_07_window_header_2x10():
@@ -2258,7 +2267,7 @@ def s20_07_window_header_2x10():
     # story: 2-2x10 90.67" is short of the 97" RO, 2-2x12 is 107" (R602.7(1),
     # 12 ft 127", 24 ft 97", interpolated at 20 ft): doubled 2x12.
     r = _E(_wrect(30, 20) + [_win(96, 60)], **_only('walls'))
-    h = _find(r, 'header', 'window')
+    h = _find_cut(r, 'header', 'window')
     assert h and '2x12' in h.description, f'96" window (97" RO) header should be 2x12'
 
 def s20_08_header_boundary():
@@ -2266,8 +2275,8 @@ def s20_08_header_boundary():
     # 48" -> 49" RO fits the 2x6; 60" -> 61" RO is just past it: 2x8.
     r48 = _E(_wrect(20, 20) + [_door(48, 80)], **_only('walls'))
     r60 = _E(_wrect(20, 20) + [_door(60, 80)], **_only('walls'))
-    assert '2x6' in _find(r48, 'header', 'door').description, '48" (49" RO) -> 2x6'
-    assert '2x8' in _find(r60, 'header', 'door').description, '60" (61" RO) -> 2x8'
+    assert '2x6' in _find_cut(r48, 'header', 'door').description, '48" (49" RO) -> 2x6'
+    assert '2x8' in _find_cut(r60, 'header', 'door').description, '60" (61" RO) -> 2x8'
 
 def s20_09_door_adds_studs():
     base = _qsum(_E(_wrect(20, 20), **_only('walls')), 'stud ×')
@@ -2610,7 +2619,7 @@ def s21_window_rough_opening():
     r = _E(_wrect(20, 20) + [_win(36, 48)], **_only('walls', waste_pct=0))
     stud = _find(r, 'stud ×')
     assert stud and 'king' in stud.notes and 'jack' in stud.notes
-    assert _find(r, 'header', 'window')
+    assert _find_cut(r, 'header', 'window')
     assert _find(r, 'rough sill')
     crip = _find(r, 'cripple')
     assert crip and 'stud' not in crip.description.lower()

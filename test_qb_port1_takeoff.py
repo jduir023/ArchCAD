@@ -60,6 +60,13 @@ def digest(rep):
     return hashlib.sha256(blob.encode('utf-8')).hexdigest()
 
 
+def cuts(rep, *subs):
+    """Per-opening header/sill cuts (port1g): the board lines are nested
+    job-wide, the per-opening size, plies and note are in report.cut_lines."""
+    return [ln for ln in rep.cut_lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
 def named(rep, *subs):
     return [ln for ln in rep.lines
             if all(s.lower() in ln.description.lower() for s in subs)]
@@ -124,10 +131,10 @@ def test_overhead_door_is_a_garage_door_unit_with_its_header_and_no_hardware():
     assert qty(r, 'hinge') == 0
     assert qty(r, 'door casing') == 0 and qty(r, 'threshold') == 0
     # The framing stays: kings, jacks and a header sized for the opening.
-    hdr = named(r, 'header', '(door)')
+    hdr = cuts(r, 'header', '(door)')
     assert len(hdr) == 1 and hdr[0].qty >= 2
     assert 'overhead door, plies sandwich the jacks' in hdr[0].notes
-    assert named(base, 'header', '(door)')[0].notes != hdr[0].notes
+    assert cuts(base, 'header', '(door)')[0].notes != hdr[0].notes
     assert qty(r, 'stud') > 0
 
 
@@ -158,7 +165,7 @@ def test_open_passage_has_no_unit_or_hardware_but_keeps_header_and_framing():
     assert qty(r, 'threshold') == 0
     framing = lambda rep: [x for x in rows(rep) if x[0] == 'Wall / Rail Framing']
     assert framing(r) == framing(base)
-    assert named(r, 'header', '(door)')
+    assert cuts(r, 'header', '(door)')
 
 
 def test_glass_and_storefront_doors_are_a_glass_door_unit_line():
@@ -255,7 +262,7 @@ def test_door_on_a_thick_wall_gets_the_2x6_wall_header_rule_and_no_spacer():
     # The door is on the south wall, the window on the north wall.
     r = run(walls=rect(s=dict(thickness_in=6.0)))
     all6 = run(stud_size='2x6')
-    assert named(r, 'header', '(door)')[0].notes == named(all6, 'header', '(door)')[0].notes
+    assert cuts(r, 'header', '(door)')[0].notes == cuts(all6, 'header', '(door)')[0].notes
     # A 2x6 wall needs no 1/2" spacer: only the window header (2x4 wall) has one.
     assert qty(run(), 'header spacer') == 2
     assert qty(r, 'header spacer') == 1
@@ -402,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '2c7e7e9fbfbd3856279c837973ed3be90ca2b96798d8e507f0727b980c72fdf7'  # qb-port1g: wall drywall sheets by wall height and hang
+ALL_KEYS_DIGEST = 'bdc3e7cfa195088fd6c0ef06b507f053b5db463b5dfcc117034691b3505984c8'  # port1g c2: headers and rough sills nested boards
 
 
 def _all_keys():

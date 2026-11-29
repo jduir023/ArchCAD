@@ -1359,6 +1359,11 @@ class MaterialReport:
     # ends that miss the wall they face, overruns).
     # Plain sentences; not material lines.
     warnings: list[str] = field(default_factory=list)
+    # Per-cut records the nested board lines were built from (port1g): one
+    # ReportLine per opening header or rough sill, with the per-opening
+    # description and note. Not material lines; for tests and the notes.
+    cut_lines: list[ReportLine] = field(default_factory=list, repr=False,
+                                        compare=False)
 
     def add(self, category: str, description: str, qty: float,
             unit: str, notes: str = '', **list_overrides):
@@ -6503,6 +6508,8 @@ class MaterialEstimator:
 
         if not walls and _ctx is None:
             return
+        if _ctx is None:
+            self._cut_pool = {'header': {}, 'sill': {}}
         # A wall with its own thickness_in is framed at that size (qb-port1);
         # the rest keep the Walls setting. No wall carries the key on an old
         # drawing, so that path never leaves this function.
@@ -6731,10 +6738,15 @@ class MaterialEstimator:
 
         if windows:
             n_sill = self._SILLS_PER_WINDOW
-            report.add(self.CAT_WALL, f'{sz} rough sill (cut to opening)',
-                       len(windows) * n_sill, 'pcs',
-                       'One rough sill per window' if n_sill == 1
-                       else f'{n_sill} rough sills per window')
+            sill_note = ('One rough sill per window' if n_sill == 1
+                         else f'{n_sill} rough sills per window')
+            for wn in windows:
+                w_in = self._opening_wh(wn)[0]
+                ro_in = w_in + self._RO_SHIM_IN
+                self._pool_cut(
+                    report, 'sill', sz, n_sill, ro_in / 12.0, 'window',
+                    f'{sz} rough sill (cut to opening)',
+                    f'{sill_note}; {ro_in:g}" cut to the rough opening')
 
         # Headers sized per opening — dimensional to 8 ft, LVL for wider spans.
         # Header length runs the rough opening (the unit plus 1/2 in each
@@ -6747,10 +6759,12 @@ class MaterialEstimator:
             opening_in, _ = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
                 stock = sched.round_up(self._ft(opening_in) + 0.5)
-                report.add(self.CAT_WALL, f'{sz} flat header × {stock}\' (door, non-bearing wall)',
-                           1, 'pcs',
-                           f'{int(opening_in)}" opening in a non-bearing partition: '
-                           f'one flat 2x, no load-bearing header (IRC R602.7)')
+                self._pool_cut(
+                    report, 'header', sz, 1, self._ft(opening_in) + 0.5,
+                    'door, non-bearing wall',
+                    f'{sz} flat header × {stock}\' (door, non-bearing wall)',
+                    f'{int(opening_in)}" opening in a non-bearing partition: '
+                    f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             size, plies, note, nj = self._opening_header(
                 d, opening_in, walls_all, settings, top_floor, ext_ids, sz,
@@ -6759,12 +6773,13 @@ class MaterialEstimator:
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
-            report.add(self.CAT_WALL, f'{size} header × {stock}\' (door)',
-                       plies, 'pcs',
-                       f'{int(opening_in)}" opening → {note}; '
-                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header'
-                       + ('; overhead door, plies sandwich the jacks'
-                          if self._door_style(d) == 'overhead' else ''))
+            self._pool_cut(
+                report, 'header', size, plies, hdr_in / 12.0, 'door',
+                f'{size} header × {stock}\' (door)',
+                f'{int(opening_in)}" opening → {note}; '
+                f'{opening_in + ro:g}" RO, {hdr_in:g}" header'
+                + ('; overhead door, plies sandwich the jacks'
+                   if self._door_style(d) == 'overhead' else ''))
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
 
@@ -6777,21 +6792,23 @@ class MaterialEstimator:
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock  = sched.round_up(self._ft(hdr_in))
-            report.add(self.CAT_WALL, f'{size} header × {stock}\' (window)',
-                       plies, 'pcs',
-                       f'{int(opening_in)}" opening → {note}; '
-                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
+            self._pool_cut(
+                report, 'header', size, plies, hdr_in / 12.0, 'window',
+                f'{size} header × {stock}\' (window)',
+                f'{int(opening_in)}" opening → {note}; '
+                f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
         for co in cased:
             opening_in = _cased_wh(co)[0]
             if id(co) in nonbearing:
                 stock = sched.round_up(self._ft(opening_in) + 0.5)
-                report.add(self.CAT_WALL,
-                           f'{sz} flat header × {stock}\' (cased opening, non-bearing wall)',
-                           1, 'pcs',
-                           f'{int(opening_in)}" cased opening in a non-bearing partition: '
-                           f'one flat 2x, no load-bearing header (IRC R602.7)')
+                self._pool_cut(
+                    report, 'header', sz, 1, self._ft(opening_in) + 0.5,
+                    'cased opening, non-bearing wall',
+                    f'{sz} flat header × {stock}\' (cased opening, non-bearing wall)',
+                    f'{int(opening_in)}" cased opening in a non-bearing partition: '
+                    f'one flat 2x, no load-bearing header (IRC R602.7)')
                 continue
             # Interior bearing cased openings: IRC 2021 Table R602.7(2)
             # (qb-r13). Exterior cased openings stay on R602.7(1).
@@ -6802,10 +6819,11 @@ class MaterialEstimator:
             self._maybe_jurisdiction_note(report)
             hdr_in = self._header_len_in(opening_in, nj)
             stock = sched.round_up(self._ft(hdr_in))
-            report.add(self.CAT_WALL, f'{size} header × {stock}\' (cased opening)',
-                       plies, 'pcs',
-                       f'{int(opening_in)}" cased opening (no door) → {note}; '
-                       f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
+            self._pool_cut(
+                report, 'header', size, plies, hdr_in / 12.0, 'cased opening',
+                f'{size} header × {stock}\' (cased opening)',
+                f'{int(opening_in)}" cased opening (no door) → {note}; '
+                f'{opening_in + ro:g}" RO, {hdr_in:g}" header')
             if sz == '2x4' and str(size).startswith('2x'):
                 spacers += 1
         if spacers:
@@ -6817,6 +6835,7 @@ class MaterialEstimator:
         if _ctx is not None:
             _ctx['adj'] = _ctx.get('adj', 0) + adj_studs
             return
+        self._emit_cut_pool(report, sched)
         self._emit_wall_sheathing(report, walls, band_sqft, settings)
 
         wall_screws = adj_studs * 6
@@ -6869,6 +6888,104 @@ class MaterialEstimator:
                 out[key[kind]] += n
         return out
 
+    # Headers and rough sills are cut pieces; the list shows the boards to
+    # buy (owner, Nov 28: "list only the boards to buy"). Pieces collect here
+    # across every wall group and are nested once, job-wide per lumber size.
+    _cut_pool: dict | None = None
+
+    @staticmethod
+    def _nest_cuts(sched: LumberSchedule, pieces_ft: list[float]) -> dict:
+        """{stock ft: (boards, pieces)} for the cut pieces, first-fit
+        decreasing. Each piece goes in the first board with room, boards being
+        the longest stock the job carries; every board is then bought at the
+        shortest stock length that holds what is on it (never a length the
+        job does not carry). A piece longer than every stock length is its
+        own special-order board (LumberSchedule.round_up). No kerf."""
+        stocks = sorted(getattr(sched, '_stock', None) or [8, 10, 12, 16])
+        top = float(stocks[-1])
+        bins: list[list] = []                    # [used_ft, pieces]
+        special: dict = {}
+        for p in sorted((float(x) for x in pieces_ft if x > 0), reverse=True):
+            if p > top + 1e-9:
+                s = sched.round_up(p)
+                got = special.setdefault(s, [0, 0])
+                got[0] += 1
+                got[1] += 1
+                continue
+            for b in bins:
+                if b[0] + p <= top + 1e-9:
+                    b[0] += p
+                    b[1] += 1
+                    break
+            else:
+                bins.append([p, 1])
+        out: dict = {}
+        for used, n in bins:
+            s = sched.round_up(used - 1e-9)
+            got = out.setdefault(s, [0, 0])
+            got[0] += 1
+            got[1] += n
+        for s, (b, n) in special.items():
+            got = out.setdefault(s, [0, 0])
+            got[0] += b
+            got[1] += n
+        return {s: (b, n) for s, (b, n) in sorted(out.items())}
+
+    def _pool_cut(self, report: MaterialReport, kind: str, size: str,
+                  qty: int, piece_ft: float, opening: str,
+                  desc: str, note: str) -> None:
+        """Record one opening's header or sill cuts (qty pieces of piece_ft).
+        A dimensional 2xN is pooled and nested at the end; anything else
+        (an LVL) is listed per opening as before."""
+        report.cut_lines.append(
+            ReportLine(self.CAT_WALL, desc, qty, 'pcs', note))
+        if not re.match(r'^2x\d+$', str(size)):
+            report.add(self.CAT_WALL, desc, qty, 'pcs', note)
+            return
+        pool = self._cut_pool
+        if pool is None:
+            pool = self._cut_pool = {'header': {}, 'sill': {}}
+        pool[kind].setdefault(size, []).append(
+            {'qty': int(qty), 'ft': float(piece_ft), 'opening': opening,
+             'note': note})
+
+    def _emit_cut_pool(self, report: MaterialReport,
+                       sched: LumberSchedule) -> None:
+        """One line per lumber size and stock length: the boards to buy for
+        every header (and, separately, every rough sill) on the job."""
+        pool, self._cut_pool = self._cut_pool or {}, None
+        for kind, word in (('header', 'header'), ('sill', 'rough sill')):
+            for size, recs in pool.get(kind, {}).items():
+                pieces = [r['ft'] for r in recs for _ in range(r['qty'])]
+                nested = self._nest_cuts(sched, pieces)
+                boards_all = sum(b for b, _n in nested.values())
+                kinds: dict = {}
+                for r in recs:
+                    kinds[r['opening']] = kinds.get(r['opening'], 0) + 1
+                kind_txt = ', '.join(f'{n} {k}'
+                                     for k, n in sorted(kinds.items()))
+                distinct: dict = {}
+                for r in recs:
+                    distinct[r['note']] = distinct.get(r['note'], 0) + 1
+                detail = '; '.join(
+                    (f'{n}\u00d7 ' if n > 1 else '') + t
+                    for t, n in sorted(distinct.items()))
+                first = True
+                for stock, (boards, n_pcs) in nested.items():
+                    def _pl(n, w):
+                        return f'{n} {w}' + ('' if n == 1 else 's')
+                    note = (f"{_pl(n_pcs, 'cut piece')} from "
+                            f"{_pl(boards, 'board')} "
+                            f"({_pl(len(recs), 'opening')}: {kind_txt}; "
+                            f"{_pl(len(pieces), 'piece')} from "
+                            f"{_pl(boards_all, 'board')} in all, nested "
+                            f"job-wide)")
+                    if first:
+                        note += f'. {detail}'
+                        first = False
+                    report.add(self.CAT_WALL, f"{size} {word} × {stock}'",
+                               boards, 'pcs', note)
+
     def _calc_walls_by_size(self, report: MaterialReport, sched: LumberSchedule,
                             walls: list[dict], doors: list[dict],
                             windows: list[dict], settings: EstimatorSettings,
@@ -6898,6 +7015,7 @@ class MaterialEstimator:
                 [d for d in windows if osz[id(d)] == size],
                 replace(settings, stud_size=size), 0.0,
                 [d for d in cased if osz[id(d)] == size], _ctx=ctx)
+        self._emit_cut_pool(report, sched)
         self._emit_wall_sheathing(report, walls, band_sqft, settings)
         report.add(self.CAT_WALL, '3" framing screws / 16d sinkers',
                    math.ceil(ctx['adj'] * 6 / 50) * 50, 'each',
