@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = 'bdc3e7cfa195088fd6c0ef06b507f053b5db463b5dfcc117034691b3505984c8'  # port1g c2: headers and rough sills nested boards
+ALL_KEYS_DIGEST = '2f00d72212c9c021617756d4798069a16676c0e494e1c6f42bf48e4b9e43a8c5'  # port1h c1: least-length nesting, sill note, drywall share
 
 
 def _all_keys():

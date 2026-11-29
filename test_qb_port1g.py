@@ -118,9 +118,10 @@ def _boards(rep, word):
 
 def test_nest_cuts_is_first_fit_decreasing_then_shrinks_each_board():
     sched = LumberSchedule()
-    # 5+5+5 share a 16 ft board (15 ft used), the 3 ft piece goes on a 8.
-    assert NEST(sched, [3.0, 5.0, 5.0, 5.0]) == {8: (1, 1), 16: (1, 3)}
-    assert NEST(sched, [3.33] * 10) == {8: (1, 2), 16: (2, 8)}
+    # port1h: least total length bought. 5+5 fits a 10, 5+3 an 8 (18 ft);
+    # first-fit decreasing put 5+5+5 on a 16 and 3 on an 8 (24 ft).
+    assert NEST(sched, [3.0, 5.0, 5.0, 5.0]) == {8: (1, 2), 10: (1, 2)}
+    assert NEST(sched, [3.33] * 10) == {10: (2, 6), 16: (1, 4)}
     assert NEST(sched, []) == {}
 
 
@@ -169,7 +170,7 @@ def test_headers_and_sills_list_boards_not_one_line_per_opening():
     assert re.search(r'\d+ cut pieces? from \d+ boards?', hdr[0].notes)
     assert 'nested job-wide' in hdr[0].notes
     assert any('cut pieces from' in l.notes for l in hdr)
-    assert f'{pieces_s} piece' in ' '.join(l.notes for l in sill)
+    assert f'{pieces_s} sill' in ' '.join(l.notes for l in sill)
     # the old per-opening lines are no longer in the list
     assert not [l for l in rep.lines if '(window)' in l.description
                 and 'header' in l.description]
@@ -219,3 +220,138 @@ def test_header_list_is_the_same_whatever_order_the_scene_is_in():
     pick = lambda r: [(l.description, l.qty, l.notes) for l in r.lines
                       if 'header ×' in l.description or 'rough sill' in l.description]
     assert pick(a) == pick(b)
+
+
+# -- port1h commit 1: least total length, drywall share, sill note -----------
+
+def _bought(got):
+    return sum(s * b for s, (b, _n) in got.items())
+
+
+def _ffd_bought(sched, ps, top=16.0):
+    bins = []
+    for p in sorted(ps, reverse=True):
+        for i, u in enumerate(bins):
+            if u + p <= top + 1e-9:
+                bins[i] += p
+                break
+        else:
+            bins.append(p)
+    return sum(sched.round_up(u - 1e-9) for u in bins)
+
+
+def _brute_best(sched, ps):
+    """Independent check: every set partition of ps into boards of <= 16."""
+    best = [10 ** 9, 10 ** 9]
+
+    def go(i, bins):
+        if i == len(ps):
+            c = sum(sched.round_up(u - 1e-9) for u in bins)
+            if (c, len(bins)) < tuple(best):
+                best[:] = [c, len(bins)]
+            return
+        for k in range(len(bins)):
+            if bins[k] + ps[i] <= 16 + 1e-9:
+                bins[k] += ps[i]
+                go(i + 1, bins)
+                bins[k] -= ps[i]
+        bins.append(ps[i])
+        go(i + 1, bins)
+        bins.pop()
+    go(0, [])
+    return tuple(best)
+
+
+def test_wren_sills_buy_less_than_the_16_plus_8_first_fit_picked():
+    import test_material_list_format as F
+    sched = LumberSchedule()
+    sills = [(w + 1) / 12.0 for w in (24, 36, 60, 72)]      # Wren's 4 windows
+    got = NEST(sched, sills)
+    assert _bought(got) < _ffd_bought(sched, sills) == 24
+    assert got == {8: (1, 2), 10: (1, 2)} and _bought(got) == 18
+    rep = F.wren_report()
+    lines_ = [l for l in rep.lines if 'rough sill' in l.description]
+    stocks = sorted(int(re.search(r"× (\d+)'", l.description).group(1))
+                    for l in lines_)
+    assert stocks == [8, 10] and sum(int(l.qty) for l in lines_) == 2
+    assert 16 not in stocks
+
+
+def test_nesting_matches_a_brute_force_optimum_on_small_sets():
+    import random
+    sched = LumberSchedule()
+    rnd = random.Random(11)
+    for _ in range(25):
+        ps = [round(rnd.uniform(1.5, 9.5), 2) for _ in range(rnd.randint(1, 7))]
+        got = NEST(sched, ps)
+        assert (_bought(got), sum(b for b, _n in got.values())) == \
+            _brute_best(sched, sorted(ps, reverse=True)), ps
+
+
+def test_nesting_is_order_independent_and_never_worse_than_first_fit():
+    import random
+    sched = LumberSchedule()
+    rnd = random.Random(3)
+    for n in (6, 11, 14, 23, 40):
+        ps = [round(rnd.uniform(1.5, 8.5), 2) for _ in range(n)]
+        a = NEST(sched, ps)
+        b = NEST(sched, list(reversed(ps)))
+        c = NEST(sched, sorted(ps))
+        assert a == b == c, n
+        assert _bought(a) <= _ffd_bought(sched, ps), n
+        assert sum(k for _b, k in a.values()) == n
+        assert set(a) <= {8, 10, 12, 16}
+
+
+def test_visible_nested_lines_hold_every_cut_piece():
+    # The lines on the list (not cut_lines): boards x stock length covers
+    # the cut length, boards never exceed the pieces, stock is the job's.
+    rep = go(house())
+    for word in ('header', 'rough sill'):
+        for size in {l.description.split(' ')[0] for l in _boards(rep, word)}:
+            vis = [l for l in _boards(rep, word) if l.description.startswith(size + ' ')]
+            cuts = [c for c in rep.cut_lines if c.description.startswith(size + ' ')
+                    and word in c.description]
+            pieces = sum(int(c.qty) for c in cuts)
+            feet = sum(int(l.qty) * int(re.search(r"× (\d+)'", l.description).group(1))
+                       for l in vis)
+            assert sum(int(l.qty) for l in vis) <= pieces
+            assert feet >= 1                  # something is bought
+    sills = _boards(rep, 'rough sill')
+    assert len(sills) == 1 and int(sills[0].qty) == 1
+
+
+def test_sill_note_says_sills_lengths_and_boards():
+    rep = go(house())
+    s = _boards(rep, 'rough sill')[0]
+    assert s.notes == ('4 sills, one per window: 37" each '
+                       '(rough opening = unit + 1"), cut from 1 board.'), s.notes
+    one = go([R(0, 0, 240, 240, 'Main'), W(0, 0, 240, 0), W(240, 0, 240, 240),
+              W(240, 240, 0, 240), W(0, 240, 0, 0),
+              dict(type='window', x1=60, y1=0, x2=96, y2=0)])
+    s1 = _boards(one, 'rough sill')[0]
+    assert s1.notes == ('1 sill, one per window: 37" each '
+                        '(rough opening = unit + 1"), cut from 1 board.'), s1.notes
+    # mixed lengths on two lines: every line carries the whole sentence
+    import test_material_list_format as F
+    ws = _boards(F.wren_report(), 'rough sill')
+    assert all(l.notes.startswith('4 sills, one per window: 25", 37", 61", 73"')
+               for l in ws)
+    assert all('cut from 1 board of this length' in l.notes for l in ws)
+
+
+def test_drywall_note_shows_each_lines_own_wall_area():
+    walls = [dict(w) for w in (
+        W(0, 0, 324, 0), W(324, 0, 324, 540, height_in=120),
+        W(324, 540, 0, 540), W(0, 540, 0, 0))]
+    rep = go([R(0, 0, 324, 540, 'Main')] + walls)
+    w = lines(rep, 'drywall walls')
+    areas = [float(re.match(r'(\d+) sqft walls', l.notes).group(1)) for l in w]
+    assert len(areas) == 2 and areas[0] != areas[1]
+    ceil = sum(float(re.match(r'(\d+) sqft ceiling', l.notes).group(1))
+               for l in lines(rep, 'drywall ceiling'))
+    total = float(re.match(r'(\d+) sqft total', lines(rep, 'joint compound')[0].notes).group(1))
+    assert abs(sum(areas) + ceil - total) <= 2.0
+    # the single-length case is unchanged: the line shows the whole wall area
+    one = lines(room_house(27, 45), 'drywall walls')
+    assert len(one) == 1 and re.match(r'\d+ sqft walls', one[0].notes)

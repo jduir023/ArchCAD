@@ -6738,15 +6738,15 @@ class MaterialEstimator:
 
         if windows:
             n_sill = self._SILLS_PER_WINDOW
-            sill_note = ('One rough sill per window' if n_sill == 1
-                         else f'{n_sill} rough sills per window')
+            sill_note = ('1 sill per window' if n_sill == 1
+                         else f'{n_sill} sills per window')
             for wn in windows:
                 w_in = self._opening_wh(wn)[0]
                 ro_in = w_in + self._RO_SHIM_IN
                 self._pool_cut(
                     report, 'sill', sz, n_sill, ro_in / 12.0, 'window',
                     f'{sz} rough sill (cut to opening)',
-                    f'{sill_note}; {ro_in:g}" cut to the rough opening')
+                    f'{sill_note}: {ro_in:g}" (rough opening = unit + 1")')
 
         # Headers sized per opening — dimensional to 8 ft, LVL for wider spans.
         # Header length runs the rough opening (the unit plus 1/2 in each
@@ -6893,43 +6893,116 @@ class MaterialEstimator:
     # across every wall group and are nested once, job-wide per lumber size.
     _cut_pool: dict | None = None
 
+    # Up to this many pieces the nesting is solved exactly (every way to
+    # group them); beyond it, first-fit decreasing, then any two boards (or
+    # three, when few pieces are on them) are regrouped exactly if that
+    # buys less.
+    _NEST_EXACT_MAX = 10
+    _NEST_REGROUP_PAIR = 10
+    _NEST_REGROUP_TRIPLE = 9
+
     @staticmethod
-    def _nest_cuts(sched: LumberSchedule, pieces_ft: list[float]) -> dict:
-        """{stock ft: (boards, pieces)} for the cut pieces, first-fit
-        decreasing. Each piece goes in the first board with room, boards being
-        the longest stock the job carries; every board is then bought at the
-        shortest stock length that holds what is on it (never a length the
-        job does not carry). A piece longer than every stock length is its
-        own special-order board (LumberSchedule.round_up). No kerf."""
-        stocks = sorted(getattr(sched, '_stock', None) or [8, 10, 12, 16])
-        top = float(stocks[-1])
-        bins: list[list] = []                    # [used_ft, pieces]
-        special: dict = {}
-        for p in sorted((float(x) for x in pieces_ft if x > 0), reverse=True):
-            if p > top + 1e-9:
-                s = sched.round_up(p)
-                got = special.setdefault(s, [0, 0])
-                got[0] += 1
-                got[1] += 1
-                continue
-            for b in bins:
-                if b[0] + p <= top + 1e-9:
-                    b[0] += p
-                    b[1] += 1
+    def _nest_exact(fit: list[float], top: float, cost) -> list[list[float]]:
+        """The grouping of `fit` (sorted, each piece <= top) into boards that
+        buys the fewest feet, then the fewest boards. Ties keep the first
+        grouping found, so the answer is fixed by the sorted pieces."""
+        n = len(fit)
+        size = 1 << n
+        sums = [0.0] * size
+        for m in range(1, size):
+            low = m & -m
+            sums[m] = sums[m ^ low] + fit[low.bit_length() - 1]
+        dp: list = [None] * size
+        dp[0] = ((0, 0), 0)
+        for m in range(1, size):
+            low = m & -m
+            rest = m ^ low
+            sub = rest
+            best = None
+            while True:
+                s = sub | low
+                if sums[s] <= top:
+                    c, b = dp[m ^ s][0]
+                    cand = (c + cost(sums[s]), b + 1)
+                    if best is None or cand < best[0]:
+                        best = (cand, s)
+                if sub == 0:
                     break
-            else:
-                bins.append([p, 1])
+                sub = (sub - 1) & rest
+            dp[m] = best
+        out = []
+        m = size - 1
+        while m:
+            s = dp[m][1]
+            out.append([fit[i] for i in range(n) if s >> i & 1])
+            m ^= s
+        return out
+
+    @classmethod
+    def _nest_cuts(cls, sched: LumberSchedule, pieces_ft: list[float]) -> dict:
+        """{stock ft: (boards, pieces)} for the cut pieces, minimizing the
+        total length bought (port1h; first-fit decreasing alone bought 16'+8'
+        where 10'+8' holds the same four sills).
+
+        Every board is bought at the shortest stock length the job carries
+        that holds what is on it, never a length the job does not carry. No
+        board takes more than the longest stock length; a piece longer than
+        every stock length is its own special-order board
+        (LumberSchedule.round_up). No kerf.
+        Up to _NEST_EXACT_MAX pieces the best grouping is found exactly
+        (fewest total feet, then fewest boards). Past that: first-fit
+        decreasing, then boards are regrouped exactly in twos and threes
+        while that buys less. The pieces are sorted first, so the answer
+        does not depend on the order they arrive in."""
+        stocks = sorted(getattr(sched, '_stock', None) or [8, 10, 12, 16])
+        top = float(stocks[-1]) + 1e-9
+        ps = sorted((round(float(x), 6) for x in pieces_ft if x > 0),
+                    reverse=True)
+        special = [p for p in ps if p > top]
+        fit = [p for p in ps if p <= top]
+        cost = lambda used: sched.round_up(used - 1e-9)   # noqa: E731
+        bins: list[list[float]] = []
+        if fit and len(fit) <= cls._NEST_EXACT_MAX:
+            bins = cls._nest_exact(fit, top, cost)
+        elif fit:
+            for p in fit:                                  # first fit, decreasing
+                for b in bins:
+                    if sum(b) + p <= top:
+                        b.append(p)
+                        break
+                else:
+                    bins.append([p])
+            from itertools import combinations
+            improved = True
+            while improved:
+                improved = False
+                for k, cap in ((2, cls._NEST_REGROUP_PAIR),
+                               (3, cls._NEST_REGROUP_TRIPLE)):
+                    for ids in combinations(range(len(bins)), k):
+                        union = sorted((x for i in ids for x in bins[i]),
+                                       reverse=True)
+                        if len(union) > cap:
+                            continue
+                        now = (sum(cost(sum(bins[i])) for i in ids), k)
+                        new = cls._nest_exact(union, top, cost)
+                        if (sum(cost(sum(g)) for g in new), len(new)) < now:
+                            bins = [g for i, g in enumerate(bins)
+                                    if i not in ids] + new
+                            bins.sort(key=lambda g: (-sum(g), g), reverse=False)
+                            improved = True
+                            break
+                    if improved:
+                        break
         out: dict = {}
-        for used, n in bins:
-            s = sched.round_up(used - 1e-9)
-            got = out.setdefault(s, [0, 0])
+        for b in bins:
+            got = out.setdefault(cost(sum(b)), [0, 0])
             got[0] += 1
-            got[1] += n
-        for s, (b, n) in special.items():
-            got = out.setdefault(s, [0, 0])
-            got[0] += b
-            got[1] += n
-        return {s: (b, n) for s, (b, n) in sorted(out.items())}
+            got[1] += len(b)
+        for p in special:
+            got = out.setdefault(sched.round_up(p), [0, 0])
+            got[0] += 1
+            got[1] += 1
+        return {s: (b, k) for s, (b, k) in sorted(out.items())}
 
     def _pool_cut(self, report: MaterialReport, kind: str, size: str,
                   qty: int, piece_ft: float, opening: str,
@@ -6959,6 +7032,9 @@ class MaterialEstimator:
                 pieces = [r['ft'] for r in recs for _ in range(r['qty'])]
                 nested = self._nest_cuts(sched, pieces)
                 boards_all = sum(b for b, _n in nested.values())
+                if kind == 'sill':
+                    self._emit_sill_lines(report, size, recs, nested)
+                    continue
                 kinds: dict = {}
                 for r in recs:
                     kinds[r['opening']] = kinds.get(r['opening'], 0) + 1
@@ -6985,6 +7061,34 @@ class MaterialEstimator:
                         first = False
                     report.add(self.CAT_WALL, f"{size} {word} × {stock}'",
                                boards, 'pcs', note)
+
+    def _emit_sill_lines(self, report: MaterialReport, size: str,
+                         recs: list, nested: dict) -> None:
+        """The rough sill board lines and their note: how many sills, how
+        long, how many boards they are cut from (port1h)."""
+        def _pl(n, one, many=None):
+            return f'{n} ' + (one if n == 1 else (many or one + 's'))
+        lens = sorted({round(r['ft'] * 12, 2) for r in recs})
+        n_sills = sum(r['qty'] for r in recs)
+        per = recs[0]['qty'] if len({r['qty'] for r in recs}) == 1 else 0
+        if len(lens) == 1:
+            len_txt = f'{lens[0]:g}" each'
+        else:
+            len_txt = ', '.join(f'{x:g}"' for x in lens)
+        whole = (f"{_pl(n_sills, 'sill')}, "
+                 + ('one per window' if per == 1 else
+                    f'{per} per window' if per else 'per window')
+                 + f': {len_txt} (rough opening = unit + 1")')
+        boards_all = sum(b for b, _n in nested.values())
+        for stock, (boards, n_pcs) in nested.items():
+            if len(nested) == 1:
+                note = f"{whole}, cut from {_pl(boards_all, 'board')}."
+            else:
+                note = (f"{whole}; {n_pcs} of them cut from "
+                        f"{_pl(boards, 'board')} of this length "
+                        f"({_pl(boards_all, 'board')} in all).")
+            report.add(self.CAT_WALL, f"{size} rough sill × {stock}'",
+                       boards, 'pcs', note)
 
     def _calc_walls_by_size(self, report: MaterialReport, sched: LumberSchedule,
                             walls: list[dict], doors: list[dict],
@@ -8161,15 +8265,17 @@ class MaterialEstimator:
         for h_in, h_area in sorted(wall_by_ht.items()):
             ft, n, how = self._dw_wall_sheets(self._waste(h_area, waste), h_in)
             if n:
-                got = by_len.setdefault(ft, [0, []])
+                got = by_len.setdefault(ft, [0, [], 0.0])
                 got[0] += n
+                got[2] += h_area
                 if how not in got[1]:
                     got[1].append(how)
-        for wall_ft, (wall_sheets, hows) in sorted(by_len.items()):
+        for wall_ft, (wall_sheets, hows, share) in sorted(by_len.items()):
+            # Each line shows its own share of the wall area (port1h).
             report.add(self.CAT_DW,
                        f'{self._dw_label(wall_t)} drywall walls (4x{wall_ft} sheet)',
                        wall_sheets, 'sheets',
-                       f'{wall_area:.0f} sqft walls + {waste:.0f}% waste'
+                       f'{share:.0f} sqft walls + {waste:.0f}% waste'
                        + (' (set)' if self._dw_override(settings, 'drywall_wall_in')
                           else '') + ' (' + '; '.join(hows) + ')')
         for ceil_t, c_area, c_note in self._dw_ceiling_parts(rooms, settings):
