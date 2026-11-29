@@ -87,15 +87,41 @@ def quick_available():
 _API_SET = False
 
 
+def _vulkan_ok():
+    """True when a Vulkan instance with at least one GPU can be created."""
+    try:
+        import ctypes
+        vk = ctypes.WinDLL('vulkan-1.dll') if os.name == 'nt' else ctypes.CDLL('libvulkan.so.1')
+
+        class _CI(ctypes.Structure):
+            _fields_ = [('sType', ctypes.c_int), ('pNext', ctypes.c_void_p),
+                        ('flags', ctypes.c_uint), ('pApplicationInfo', ctypes.c_void_p),
+                        ('enabledLayerCount', ctypes.c_uint), ('ppEnabledLayerNames', ctypes.c_void_p),
+                        ('enabledExtensionCount', ctypes.c_uint),
+                        ('ppEnabledExtensionNames', ctypes.c_void_p)]
+        ci = _CI(1, None, 0, None, 0, None, 0, None)
+        inst = ctypes.c_void_p()
+        if vk.vkCreateInstance(ctypes.byref(ci), None, ctypes.byref(inst)) != 0 or not inst:
+            return False
+        n = ctypes.c_uint(0)
+        r = vk.vkEnumeratePhysicalDevices(inst, ctypes.byref(n), None)
+        vk.vkDestroyInstance(inst, None)
+        return r == 0 and n.value > 0
+    except Exception:
+        return False
+
+
 def _choose_graphics_api():
-    """Draw Quick 3D through OpenGL unless told otherwise.
+    """Draw Quick 3D through Vulkan when the machine has it.
 
     With Direct3D 11 every shader is compiled again on each launch (Qt keeps
     no disk cache for a QQuickWidget), ~0.3 s per material variant with the
-    UI frozen. The OpenGL driver keeps its own shader disk cache, so after
-    the first run a cold open compiles in a few ms. DENNCAD_3D_API=d3d11 (or
-    vulkan) overrides; QSG_RHI_BACKEND set by the user always wins. If the
-    chosen API cannot start, the scene-graph error falls back to Classic 3D.
+    UI frozen. The Vulkan driver keeps its own pipeline disk cache, so after
+    the first run a cold open compiles in a few ms. (OpenGL caches too, but
+    leaked ~5 MB per 3D open in a 40-open soak; Vulkan stays flat.)
+    DENNCAD_3D_API=d3d11 / opengl overrides; QSG_RHI_BACKEND set by the user
+    always wins. If the chosen API cannot start, the scene-graph error falls
+    back to Classic 3D.
     """
     global _API_SET
     if _API_SET:
@@ -103,7 +129,9 @@ def _choose_graphics_api():
     _API_SET = True
     if os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND'):
         return
-    api = os.environ.get('DENNCAD_3D_API', 'opengl').strip().lower()
+    api = os.environ.get('DENNCAD_3D_API', '').strip().lower()
+    if not api:
+        api = 'vulkan' if _vulkan_ok() else 'd3d11'
     try:
         from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
         G = QSGRendererInterface.GraphicsApi
@@ -755,26 +783,29 @@ def _emit(bucket, vs, n, tile, mat):
     """Fan-triangulate one polygon into the bucket, both sides."""
     along, up = _axes(n, mat)
     tu, tv = tile
-    base = len(bucket.rows)
-    qn = to_quick(n)
-    qt = to_quick(along)
-    qb = to_quick(up)
+    rows = bucket.rows
+    base = len(rows)
+    qn0, qn1, qn2 = float(n[0]), float(n[2]), -float(n[1])     # to_quick(n)
+    qt0, qt1, qt2 = float(along[0]), float(along[2]), -float(along[1])
+    qb0, qb1, qb2 = float(up[0]), float(up[2]), -float(up[1])
+    a0, a1, a2 = along
+    u0, u1, u2 = up
+    front = []
     for p in vs:
-        u = (p[0] * along[0] + p[1] * along[1] + p[2] * along[2]) / tu
-        v = (p[0] * up[0] + p[1] * up[1] + p[2] * up[2]) / tv
-        q = to_quick(p)
-        bucket.rows.append((q[0], q[1], q[2], qn[0], qn[1], qn[2], u, v,
-                            qt[0], qt[1], qt[2], qb[0], qb[1], qb[2]))
+        p0, p1, p2 = p[0], p[1], p[2]
+        front.append((float(p0), float(p2), -float(p1), qn0, qn1, qn2,
+                      (p0 * a0 + p1 * a1 + p2 * a2) / tu,
+                      (p0 * u0 + p1 * u1 + p2 * u2) / tv,
+                      qt0, qt1, qt2, qb0, qb1, qb2))
+    rows.extend(front)
     cnt = len(vs)
     # Back side: same corners, flipped normal and tangent frame.
-    back = len(bucket.rows)
-    for k in range(cnt):
-        r = bucket.rows[base + k]
-        bucket.rows.append((r[0], r[1], r[2], -r[3], -r[4], -r[5], -r[6], r[7],
-                            -r[8], -r[9], -r[10], r[11], r[12], r[13]))
+    back = len(rows)
+    rows.extend([(r[0], r[1], r[2], -r[3], -r[4], -r[5], -r[6], r[7],
+                  -r[8], -r[9], -r[10], r[11], r[12], r[13]) for r in front])
+    idx = bucket.idx
     for i in range(1, cnt - 1):
-        bucket.idx.extend((base, base + i, base + i + 1))
-        bucket.idx.extend((back, back + i + 1, back + i))
+        idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
     bucket.faces += 1
 
 
@@ -1207,9 +1238,17 @@ def _geometry_cls():
             self.addAttribute(A.Semantic.TangentSemantic, 32, A.ComponentType.F32Type)
             self.addAttribute(A.Semantic.BinormalSemantic, 44, A.ComponentType.F32Type)
             self.addAttribute(A.Semantic.IndexSemantic, 0, A.ComponentType.U32Type)
-            self.setVertexData(QByteArray(mesh.verts.tobytes()))
-            self.setIndexData(QByteArray(mesh.index.tobytes()))
-            self.setBounds(QVector3D(*mesh.bmin), QVector3D(*mesh.bmax))
+            self.load(mesh)
+
+        def load(self, mesh):
+            """Show another mesh in this same geometry object."""
+            if mesh is None:
+                self.setVertexData(QByteArray())
+                self.setIndexData(QByteArray())
+            else:
+                self.setVertexData(QByteArray(mesh.verts.tobytes()))
+                self.setIndexData(QByteArray(mesh.index.tobytes()))
+                self.setBounds(QVector3D(*mesh.bmin), QVector3D(*mesh.bmax))
             self.update()
 
     return _MeshGeometry
@@ -1242,6 +1281,7 @@ class SceneBridge(QObject):
         super().__init__(parent)
         self._meshes = []
         self._geoms = []
+        self._pool = []
         self._retired = []
         self._materials = {}
         self._textures = {}
@@ -1252,11 +1292,25 @@ class SceneBridge(QObject):
 
     def set_scene(self, scene: Scene):
         Geo = _geometry_cls()
-        old = self._geoms
         self._meshes = scene.meshes
         # QQuick3DGeometry only takes a QQuick3DObject parent, so Python holds
-        # the references and QML is told not to garbage-collect them.
-        self._geoms = [_cpp_owned(Geo(m)) for m in scene.meshes]
+        # the references and QML is told not to garbage-collect them. The
+        # objects are pooled and refilled: Quick 3D kept the GPU copy of every
+        # deleted geometry, so new objects per rebuild grew memory each open.
+        pool = self._pool
+        n = len(scene.meshes)
+        for i, m in enumerate(scene.meshes):
+            if i < len(pool):
+                pool[i].load(m)
+            else:
+                pool.append(_cpp_owned(Geo(m)))
+        for g in pool[n:]:
+            if getattr(g, '_filled', True):
+                g.load(None)
+                g._filled = False
+        for g in pool[:n]:
+            g._filled = True
+        self._geoms = pool[:n]
         self._materials.update({k: s.to_map() for k, s in scene.materials.items()})
         g = scene.ground
         if g is None:
@@ -1267,13 +1321,6 @@ class SceneBridge(QObject):
                             'size': max(4000.0, scene.radius * 40.0),
                             'tile': float(g['tile'] or 120.0), 'key': g['key']}
         self.sceneReady.emit()
-        # QML destroys the old Models on a later turn of the event loop and the
-        # render thread may still hold them for a frame, so old geometry is
-        # kept for one more rebuild before it is deleted.
-        self._retired.append(old)
-        while len(self._retired) > 2:
-            for g in self._retired.pop(0):
-                g.deleteLater()
 
     @pyqtSlot(result=int)
     def meshCount(self):
@@ -1311,6 +1358,11 @@ class SceneBridge(QObject):
         self._retired = []
         self._textures = {}
         self._sky = None
+        # Pooled geometry is C++-owned with no parent: free it once the QML
+        # scene that points at it is gone.
+        pool, self._pool = self._pool, []
+        if pool:
+            QTimer.singleShot(2000, lambda p=pool: [g.deleteLater() for g in p])
 
     @pyqtSlot(int, result=QObject)
     def meshGeometry(self, i):
@@ -1709,6 +1761,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._failed = True
         self._bpts = None
         self._op_boxes = None
+        # The pooled geometry outlives the QML scene (C++-owned, no parent).
+        b = self._bridge
+        pool, b._pool = getattr(b, '_pool', []), []
+        if pool:
+            QTimer.singleShot(2000, lambda p=pool: [g.deleteLater() for g in p])
 
     # -- drawing -------------------------------------------------------------
     def paintEvent(self, _e):

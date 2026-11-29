@@ -4131,7 +4131,14 @@ def _tuck_shell_under_roof(faces):
             normal = -normal
         if float(normal[2]) < 0.15:
             continue
-        roofs.append((origin, normal, [(float(p[0]), float(p[1])) for p in verts]))
+        poly = [(float(p[0]), float(p[1])) for p in verts]
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        # A point outside the padded box can't be within the pad of the
+        # outline, so the box test skips the full check without changing it.
+        roofs.append((float(origin[0]), float(origin[1]), float(origin[2]),
+                      float(normal[0]), float(normal[1]), float(normal[2]), poly,
+                      min(xs) - 8.0, max(xs) + 8.0, min(ys) - 8.0, max(ys) + 8.0))
     if not roofs:
         return
     for face in faces:
@@ -4149,12 +4156,14 @@ def _tuck_shell_under_roof(faces):
                 continue
             best_z = None
             best_poke = 8.0
-            for origin, normal, poly in roofs:
+            for ox, oy, oz, nx, ny, nz, poly, bx0, bx1, by0, by1 in roofs:
+                if x < bx0 or x > bx1 or y < by0 or y > by1:
+                    continue
                 if not _near_poly(x, y, poly, 8.0):
                     continue
-                rise = (float(normal[0]) * (x - float(origin[0]))
-                        + float(normal[1]) * (y - float(origin[1])))
-                z_plane = float(origin[2]) - rise / float(normal[2])
+                rise = (nx * (x - ox)
+                        + ny * (y - oy))
+                z_plane = oz - rise / nz
                 poke = z - z_plane
                 # On the plane counts. The cap's inner edge sits there and
                 # otherwise reads as a light line along the shingles.

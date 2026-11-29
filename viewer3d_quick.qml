@@ -12,6 +12,10 @@ Item {
     property bool ortho: false
     property bool flat: false
     property var models: []
+    // Model objects are reused across rebuilds (see rebuild()).
+    property var modelPool: []
+    // Spec string each cached material was built from.
+    property var matSpecs: ({})
     property var mats: ({})
     property var texs: ({})
     property string hud: ""
@@ -156,6 +160,7 @@ Item {
         if (mats[key])
             return mats[key]
         var s = bridge.materialSpec(key)
+        matSpecs[key] = JSON.stringify(s)
         var m = matComp.createObject(sceneRoot, {
             baseColor: s.base,
             roughness: s.roughness,
@@ -203,31 +208,61 @@ Item {
     }
 
     function rebuild() {
-        for (var i = 0; i < models.length; ++i)
-            models[i].destroy()
-        var list = []
+        // Reuse Model objects: creating and destroying a few hundred per open
+        // grew the process by several MB each time.
+        var pool = modelPool
         var n = bridge.meshCount()
         for (var j = 0; j < n; ++j) {
             var info = bridge.meshInfo(j)
-            var m = modelComp.createObject(sceneRoot, {
-                geometry: bridge.meshGeometry(j),
-                uid: info.uid,
-                part: info.part,
-                matKey: info.material,
-                objectName: info.part + ":" + info.uid
-            })
+            var m
+            if (j < pool.length) {
+                m = pool[j]
+                m.geometry = bridge.meshGeometry(j)
+                m.uid = info.uid
+                m.part = info.part
+                m.matKey = info.material
+                m.objectName = info.part + ":" + info.uid
+                m.visible = true
+                m.pickable = true
+            } else {
+                m = modelComp.createObject(sceneRoot, {
+                    geometry: bridge.meshGeometry(j),
+                    uid: info.uid,
+                    part: info.part,
+                    matKey: info.material,
+                    objectName: info.part + ":" + info.uid
+                })
+                pool.push(m)
+            }
             m.materials = [isSelected(m) ? highlight(info.material) : material(info.material)]
-            list.push(m)
         }
-        models = list
+        for (var k = n; k < pool.length; ++k) {
+            pool[k].visible = false
+            pool[k].pickable = false
+            pool[k].geometry = null
+            pool[k].materials = []
+        }
+        modelPool = pool
+        models = pool.slice(0, n)
     }
 
     Connections {
         target: bridge
         function onSceneReady() {
-            var oldM = root.mats, oldH = root.hiMats
-            root.mats = ({})
-            root.hiMats = ({})
+            // Keep materials whose spec did not change; rebuild the rest.
+            var oldM = root.mats, oldH = root.hiMats, keepM = ({}), keepH = ({}), dropM = [], dropH = []
+            for (var k in oldM) {
+                if (JSON.stringify(bridge.materialSpec(k)) === root.matSpecs[k]) {
+                    keepM[k] = oldM[k]
+                    if (oldH[k]) keepH[k] = oldH[k]
+                } else {
+                    dropM.push(oldM[k])
+                    if (oldH[k]) dropH.push(oldH[k])
+                }
+            }
+            for (var h in oldH) if (!keepH[h] && dropH.indexOf(oldH[h]) < 0) dropH.push(oldH[h])
+            root.mats = keepM
+            root.hiMats = keepH
             root.rebuild()
             var g = bridge.groundInfo()
             groundModel.visible = g.visible
@@ -245,8 +280,8 @@ Item {
                 if (s.normal !== "") { gNrm.textureData = bridge.texture(s.normal, "normal"); gMat.normalMap = gNrm; gMat.normalStrength = s.normalStrength }
                 else gMat.normalMap = null
             }
-            for (var a in oldM) oldM[a].destroy()
-            for (var b in oldH) oldH[b].destroy()
+            for (var a = 0; a < dropM.length; ++a) dropM[a].destroy()
+            for (var b = 0; b < dropH.length; ++b) dropH[b].destroy()
         }
         function onSelectionChanged(uid, part) { root.selUid = uid; root.selPart = part; root.applySelection() }
         function onCameraChanged(c) {
