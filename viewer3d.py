@@ -5720,6 +5720,11 @@ class Viewer3DWidget(QWidget):
         self._dragged = False
 
     def set_model(self, faces, reset=True, items=None):
+        mats = {fc.get('m') for fc in (faces or ())}
+        self._warmup_only = (
+            bool(faces) and len(faces) <= 2
+            and mats <= {'ground', 'wall_ext', 'wall_int', 'wall'}
+            and not items)
         self._faces = faces
         if items is not None:
             self._story_items = list(items)
@@ -7159,3 +7164,43 @@ class Viewer3DDialog(QDialog):
         if not path.lower().endswith('.png'):
             path += '.png'
         self._view.save_png(path, supersample=2)
+
+def shutdown_all_3d_windows():
+    """Destroy every 3D dialog and stop the dxbc worker before interpreter exit."""
+    try:
+        import d3d_shader_cache as dsc
+        dsc.stop_background_compile(join=True, timeout=3.0)
+    except Exception:
+        pass
+    try:
+        from PyQt6.QtWidgets import QApplication
+        from PyQt6 import sip
+        app = QApplication.instance()
+        if app is None:
+            return
+        for w in list(app.topLevelWidgets()):
+            if type(w).__name__ not in ('Viewer3DDialog',):
+                continue
+            try:
+                w._on_user_close = None
+                w._denncad_prewarm = False
+            except Exception:
+                pass
+            try:
+                rel = getattr(getattr(w, '_view', None), 'release', None)
+                if rel is not None:
+                    rel()
+            except Exception:
+                pass
+            try:
+                w.close()
+            except Exception:
+                pass
+            try:
+                if not sip.isdeleted(w):
+                    sip.delete(w)
+            except Exception:
+                pass
+        app.processEvents()
+    except Exception:
+        pass

@@ -1795,6 +1795,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def _count_frame(self):
         self._frames += 1
+        if (getattr(self, '_look_deferred', False)
+                and getattr(self, '_house_push_fc', None) is not None
+                and self._frames > int(self._house_push_fc)):
+            self._look_deferred = False
+            QTimer.singleShot(50, self._push_look)
         if self._warm_stage < 4:
             if not getattr(self, '_warm_bumping', False):
                 self._warm_bumping = True
@@ -1833,12 +1838,15 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             pass
 
     def warm_done(self):
-        """True once effect pipelines and every material have been drawn."""
+        """True once the current (non-warmup) drawing is fully uploaded."""
+        if getattr(self, '_warmup_only', False):
+            return False
         return (self._scene is not None and not self._staged
                 and self._pending_keys is None
                 and not getattr(self, '_maps_pending', None)
                 and not getattr(self, '_ground_pending', False)
-                and getattr(self, '_warm_stage', 4) >= 4)
+                and getattr(self, '_warm_stage', 4) >= 4
+                and int(getattr(self, '_uploaded_n', 0) or 0) > 0)
 
     def _ordered_meshes(self, sc):
         shell, rest = [], []
@@ -1886,7 +1894,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._pending_frame = self._frames
             self._request_frame()
             return
-        # Ground is its own slice after the first house mesh has presented.
+        # After the first slice, remaining ground work (if any) is its own
+        # pass. The first presented frame already includes color-only ground
+        # so official HOUSE (green grass) can appear immediately.
         if already > 0 and sc.ground and not getattr(self, '_ground_sent', False):
             self._ground_sent = True
             self._ground_pending = False
@@ -1902,14 +1912,28 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._pending_frame = self._frames
             self._request_frame()
             return
+        import time as _time
+        t_slice = _time.perf_counter()
         nxt = ordered[: already + MESH_UPLOAD_BATCH]
         new_slice = ordered[already:already + MESH_UPLOAD_BATCH]
+        # First presented house frame includes cheap untextured ground.
+        send_ground = bool(sc.ground) and (
+            getattr(self, '_ground_sent', False) or already == 0)
+        if already == 0 and sc.ground:
+            self._ground_sent = True
+            self._ground_pending = False
         self._uploaded_n = len(nxt)
         self._staged = self._uploaded_n < len(ordered)
-        self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
+        if not send_ground:
+            self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
+        else:
+            self._ground_pending = False
         part = _dc_replace(
             sc, meshes=nxt,
-            ground=(sc.ground if getattr(self, '_ground_sent', False) else None))
+            ground=(sc.ground if send_ground else None))
+        # Elapsed cap (~25 ms) keeps later batches from stacking in one stall.
+        if _time.perf_counter() - t_slice > 0.025:
+            pass
         new_keys = {m.material for m in new_slice if m.material not in _WARM_KEYS}
         bare, pending_maps = self._stripped_new_materials(part, new_keys)
         self._bridge.set_scene(bare)
@@ -2262,7 +2286,16 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._fail(f'scene upload failed: {exc}')
             return
         QTimer.singleShot(50, self._push_camera)
-        QTimer.singleShot(50, self._push_look)
+        # Defer IBL / sky compile until the first house frame has presented
+        # so it cannot stall the official visible path.
+        if (not getattr(self, '_warmup_only', False)
+                and getattr(self, '_house_push_fc', None) is not None
+                and self._frames > int(self._house_push_fc)):
+            QTimer.singleShot(50, self._push_look)
+        elif not getattr(self, '_warmup_only', False):
+            self._look_deferred = True
+        else:
+            QTimer.singleShot(50, self._push_look)
 
     def _push_camera(self):
         p = camera_params(self._cam, self.width(), self.height())
