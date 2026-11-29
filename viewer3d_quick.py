@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 
 import numpy as np
@@ -1150,6 +1150,14 @@ def _cpp_owned(obj):
     return obj
 
 
+# Material keys whose GPU pipelines are already compiled in this session. The
+# 3D window is reused, so its GPU device (and compiled pipelines) persist.
+# New keys are brought in a couple per frame so a cold open never stalls the
+# UI for seconds compiling every shader at once (see QuickViewer3DWidget).
+_WARM_KEYS: set = set()
+WARM_BATCH = 2
+
+
 class SceneBridge(QObject):
     """Python side of viewer3d_quick.qml."""
 
@@ -1288,6 +1296,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._scene = None
         self._frames = 0
         self._failed = False
+        self._staged = False
+        self._pending_keys = None
+        self._pending_frame = 0
         self.build_ms = 0.0
         self.selection = None
         self._bridge = SceneBridge(self)
@@ -1335,6 +1346,55 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def _count_frame(self):
         self._frames += 1
+        if self._pending_keys is None:
+            return
+        if self._frames >= self._pending_frame + 2:
+            _WARM_KEYS.update(self._pending_keys)
+            self._pending_keys = None
+            if self._staged:
+                QTimer.singleShot(0, self._push_staged)
+        else:
+            # A still scene draws once; ask for the next frame explicitly.
+            QTimer.singleShot(0, self._request_frame)
+
+    def _request_frame(self):
+        try:
+            if not self._failed:
+                self._quick.quickWindow().update()
+        except RuntimeError:
+            pass
+
+    def warm_done(self):
+        """True once every material of the current scene has been drawn."""
+        return self._scene is not None and not self._staged and self._pending_keys is None
+
+    def _push_staged(self):
+        """Send the scene to QML; materials not yet compiled come in
+        WARM_BATCH at a time, biggest first, one batch per drawn frame."""
+        sc = self._scene
+        if sc is None or self._failed:
+            self._staged = False
+            return
+        area = {}
+        for m in sc.meshes:
+            if m.material not in _WARM_KEYS:
+                # The shell (walls, roof, openings) first, then by size.
+                w = m.triangles + (1 << 20 if m.part in ('wall', 'roof', 'gable', 'opening') else 0)
+                area[m.material] = area.get(m.material, 0) + w
+        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS:
+            area[sc.ground['key']] = 1 << 30
+        new = sorted(area, key=lambda k: -area[k])
+        allow = set(new[:WARM_BATCH])
+        self._staged = len(new) > WARM_BATCH
+        if self._staged:
+            keep = _WARM_KEYS | allow
+            part = _dc_replace(sc, meshes=[m for m in sc.meshes if m.material in keep])
+            self._bridge.set_scene(part)
+        else:
+            self._bridge.set_scene(sc)
+        self._pending_keys = allow if allow else None
+        self._pending_frame = self._frames
+        self._request_frame()
 
     def frame_count(self):
         return self._frames
@@ -1603,7 +1663,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 self._scene = build_scene(
                     self._faces, self._cam, self._mode, self._filters(),
                     self._paint_colors(), self._siding_id, self._wall_hex)
-                self._bridge.set_scene(self._scene)
+                self._push_staged()
             except Exception as exc:          # never crash: fall back to Classic
                 LOG.exception('Quick 3D scene build failed')
                 self._fail(f'scene build failed: {exc}')

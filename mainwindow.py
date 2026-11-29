@@ -5583,7 +5583,7 @@ class MainWindow(QMainWindow):
                     if self._viewer3d_dialog is not dlg or dlg.pos().x() > -10000:
                         return
                     state['n'] += 1
-                    if dlg._view.frame_count() >= 2 or state['n'] > 100:
+                    if dlg._view.warm_done() or state['n'] > 400:
                         dlg.hide()
                         return
                     QTimer.singleShot(30, check)
