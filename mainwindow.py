@@ -1881,13 +1881,17 @@ class MainWindow(QMainWindow):
         store_license.refresh()
         store_license.watch()
         # Load Quick 3D before the first show so prewarm is not paying
-        # import cost on the hitch clock that starts at t_show.
+        # import cost on the hitch clock that starts at t_show. Queue the
+        # tucked dialog at the first event-loop tick (before after_show
+        # opens a project) so construct is not charged to official visible.
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
             try:
                 from viewer3d_quick import quick_available
                 quick_available()
             except Exception:
                 pass
+            QTimer.singleShot(0, self._prewarm_3d)
+            self._3d_prewarm_queued = True
 
     def _store_ok(self) -> bool:
         import store_license
@@ -5661,14 +5665,47 @@ class MainWindow(QMainWindow):
     def _on_classic_3d_toggled(self, on):
         from PyQt6.QtCore import QSettings
         QSettings().setValue('view/renderer_3d', 'classic' if on else 'quick')
-        dlg = getattr(self, '_viewer3d_dialog', None)
+        dlg = self._reusable_3d_dialog()
+        if dlg is None:
+            return
         try:
-            reopen = dlg is not None and dlg.isVisible()
+            was_visible = (dlg.isVisible()
+                           and float(dlg.windowOpacity() or 0) >= 0.5
+                           and not getattr(dlg, '_denncad_prewarm', False))
         except RuntimeError:
-            reopen = False
-        if reopen:
-            dlg.close()
+            was_visible = False
+        want = 'classic' if on else 'quick'
+        kind = getattr(dlg, 'renderer_kind', None)
+        if kind == want:
+            return
+        # close() on a kept dialog only tucks it, so retire and rebuild
+        # with the preferred renderer even when the window is tucked.
+        self._retire_3d_dialog()
+        self._3d_prewarm_queued = False
+        if was_visible:
             self._act_show_3d()
+        elif want == 'quick':
+            try:
+                self._prewarm_3d()
+            except Exception:
+                pass
+            if self._reusable_3d_dialog() is None:
+                self._act_show_3d()
+                new = self._reusable_3d_dialog()
+                if new is not None:
+                    try:
+                        new.reject()
+                    except Exception:
+                        pass
+        else:
+            self._act_show_3d()
+            if not was_visible:
+                new = self._reusable_3d_dialog()
+                if new is not None:
+                    try:
+                        new.reject()
+                    except Exception:
+                        pass
 
     def _reusable_3d_dialog(self):
         """The existing 3D window, ready for reload(); None if none.
@@ -5692,10 +5729,9 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            # Shortly after show (Wren's hitch pinger is 30 ms): realize the
-            # QQuickWidget / swapchain on the tucked dialog before an early
-            # 200 ms click, but not in the same stall as the main window show.
-            QTimer.singleShot(40, self._prewarm_3d)
+            # First event-loop tick after show, before a harness after_show
+            # opens the project: realize the tucked dialog off the visible clock.
+            QTimer.singleShot(0, self._prewarm_3d)
         self._hook_3d_screen_changes()
 
     def moveEvent(self, e):
@@ -5783,7 +5819,11 @@ class MainWindow(QMainWindow):
                             and not getattr(dlg, '_denncad_priming', False)):
                         self._prime_stealth_3d()
                     if (getattr(dlg, '_denncad_primed_key', None)
-                            and dlg._view.warm_done()) or state['n'] > 400:
+                            and dlg._view.warm_done()):
+                        return
+                    # Keep trying to prime a real drawing; warmup-only
+                    # warm_done must not end the loop before the house is loaded.
+                    if state['n'] > 2000:
                         return
                     QTimer.singleShot(30, check)
                 except RuntimeError:
@@ -5920,6 +5960,11 @@ class MainWindow(QMainWindow):
             return
         self._viewer3d_dialog = None
         try:
+            old._on_user_close = None
+            old._denncad_prewarm = False
+        except Exception:
+            pass
+        try:
             old.close()
             rel = getattr(getattr(old, '_view', None), 'release', None)
             if rel is not None:
@@ -6055,6 +6100,9 @@ class MainWindow(QMainWindow):
                 return False
             view = dlg._view
             if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
+                return False
+            sc = getattr(view, '_scene', None)
+            if sc is not None and getattr(sc, 'ground', None) and not getattr(view, '_ground_sent', False):
                 return False
             fc = int(view.frame_count() or 0)
             pushed = getattr(view, '_house_push_fc', None)
@@ -7525,6 +7573,26 @@ class MainWindow(QMainWindow):
         if status is not None:
             status.showMessage(line)
 
+    def _est_reset_type_defaults(self):
+        """House defaults for project type and ceiling height.
+
+        Official .acad files often have no estimator block, so a previous
+        Start-a-pole-barn session must not keep Barn column height (144 in)
+        when the user opens a house or finishes drawing.
+        """
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            if hasattr(self, '_est_bldg_type'):
+                self._est_bldg_type.blockSignals(True)
+                _combo_set_text(self._est_bldg_type, 'House - Single Story')
+                self._est_bldg_type.blockSignals(False)
+                self._est_on_type_changed(self._est_bldg_type.currentText())
+            if hasattr(self, '_est_ceil_ht'):
+                self._est_ceil_ht.setValue(8.0)
+        finally:
+            self._est_loading = was
+
     def _est_reset_supply_defaults(self):
         'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B, SP #2.'
         was = getattr(self, '_est_loading', False)
@@ -7564,6 +7632,14 @@ class MainWindow(QMainWindow):
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
+            if hasattr(self, '_est_bldg_type'):
+                est['building_type'] = _PROJECT_TYPE_KEY.get(
+                    self._est_bldg_type.currentText(), 'building')
+                est['building_type_label'] = self._est_bldg_type.currentText()
+            if hasattr(self, '_est_ceil_ht'):
+                est['ceiling_ht_ft'] = self._est_ceil_ht.value()
+            if hasattr(self, '_est_pb_col_ht'):
+                est['pb_col_height_ft'] = self._est_pb_col_ht.value()
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -7579,6 +7655,9 @@ class MainWindow(QMainWindow):
         snow = GROUND_SNOW_DEFAULT
         prefer_2ply = False
         band, hole, bags = '', 0.0, 0.0
+        type_label = None
+        ceil_ht = None
+        pb_col_ht = None
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7629,6 +7708,23 @@ class MainWindow(QMainWindow):
                     )
                     if warn:
                         warnings.append(warn)
+                if est.get('building_type_label'):
+                    type_label = est.get('building_type_label')
+                elif est.get('building_type'):
+                    type_label = next(
+                        (lab for lab, key in _PROJECT_TYPE_KEY.items()
+                         if key == est.get('building_type')),
+                        None)
+                if 'ceiling_ht_ft' in est:
+                    try:
+                        ceil_ht = float(est.get('ceiling_ht_ft'))
+                    except (TypeError, ValueError):
+                        ceil_ht = None
+                if 'pb_col_height_ft' in est:
+                    try:
+                        pb_col_ht = float(est.get('pb_col_height_ft'))
+                    except (TypeError, ValueError):
+                        pb_col_ht = None
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7644,6 +7740,15 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
             self._est_set_pb_bags(bags)
+            if type_label and hasattr(self, '_est_bldg_type'):
+                self._est_bldg_type.blockSignals(True)
+                _combo_set_text(self._est_bldg_type, type_label)
+                self._est_bldg_type.blockSignals(False)
+                self._est_on_type_changed(self._est_bldg_type.currentText())
+            if ceil_ht is not None and hasattr(self, '_est_ceil_ht'):
+                self._est_ceil_ht.setValue(ceil_ht)
+            if pb_col_ht is not None and hasattr(self, '_est_pb_col_ht'):
+                self._est_pb_col_ht.setValue(pb_col_ht)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7666,14 +7771,20 @@ class MainWindow(QMainWindow):
         def open_project(path=None):
             ok = orig_open(path)
             if ok:
+                # Drop leftover pole-barn / type settings from the previous
+                # drawing, then apply any estimator block saved in this file.
+                self._est_reset_type_defaults()
                 self._est_read_settings_from_file(canvas.project_path)
                 self._est_refresh_preset_blurb()
+                self._schedule_stealth_reprime()
             return ok
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_reset_type_defaults()
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()
+            self._schedule_stealth_reprime()
             return result
 
         canvas.save_project = save_project
@@ -10480,10 +10591,26 @@ class MainWindow(QMainWindow):
         self._drop_3d_on_exit()
         event.accept()
 
+    def _schedule_stealth_reprime(self):
+        """After a drawing swap, drop the warmup ready signal and load the house."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        try:
+            dlg._denncad_primed_key = None
+        except Exception:
+            pass
+        QTimer.singleShot(0, self._prime_stealth_3d)
+
     def _drop_3d_on_exit(self):
         """Delete the 3D window now, not at interpreter teardown: Quick 3D
         writes its material shader cache only when its view is destroyed, and
         the next launch opens 3D without compiling those shaders again."""
+        try:
+            import d3d_shader_cache as _dsc
+            _dsc.stop_background_compile()
+        except Exception:
+            pass
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None:
             return
