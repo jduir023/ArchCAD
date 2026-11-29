@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '22d37a4361df7a673eb280dee1a5a09a6132cc181f291e49402bc7194742eab7'  # port1h c2: cripples and jacks nested boards
+ALL_KEYS_DIGEST = 'd1da1eb7db9bf6767ad479f459c80b87b27996dba63a9a36f6326f592daf4311'  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
 
 
 def _all_keys():

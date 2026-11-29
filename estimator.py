@@ -6660,7 +6660,8 @@ class MaterialEstimator:
             nonlocal cut_jacks_all
             stay = self._pool_trim(report, sz, opening, kind, oh,
                                    _host_h_in(opening), n_plates, hdr_depth,
-                                   jack, above, below)
+                                   jack, above, below,
+                                   _opening_stock(opening))
             _grp(_opening_stock(opening))['cut_jacks'] += jack - stay
             cut_jacks_all += jack - stay
             return stay
@@ -6736,9 +6737,8 @@ class MaterialEstimator:
             stud_stock = (next(iter(live_groups)) if live_groups
                           else ceiling_stock)
             # Fasteners follow every stud, the cut jacks too.
-            adj_studs = int(math.ceil((total_studs + cut_jacks_all)
-                                      * (1 + waste / 100)))
-            adj_line = int(math.ceil(total_studs * (1 + waste / 100)))
+            adj_studs = self._waste_pcs(total_studs + cut_jacks_all, waste)
+            adj_line = self._waste_pcs(total_studs, waste)
             if total_studs or adj_line:
                 report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
                            adj_line, 'pcs',
@@ -6752,9 +6752,8 @@ class MaterialEstimator:
                 tot = (g['field'] + g['corner_studs'] + g['int_corner_studs']
                        + g['tee_studs'] + g['end_studs'] + g['kings']
                        + g['jacks'])
-                adj = int(math.ceil(tot * (1 + waste / 100)))
-                adj_studs += int(math.ceil((tot + g['cut_jacks'])
-                                           * (1 + waste / 100)))
+                adj = self._waste_pcs(tot, waste)
+                adj_studs += self._waste_pcs(tot + g['cut_jacks'], waste)
                 report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
                            adj, 'pcs',
                            self._stud_count_note(
@@ -6923,16 +6922,22 @@ class MaterialEstimator:
     # Up to this many pieces the nesting is solved exactly (every way to
     # group them); beyond it, first-fit decreasing, then any two boards (or
     # three, when few pieces are on them) are regrouped exactly if that
-    # buys less.
+    # buys less. The regrouping stops after a fixed amount of work
+    # (_NEST_WORK_MAX, counted in grouping steps, not seconds), so a large
+    # pool costs a bounded, repeatable time and gives the same answer every
+    # run.
     _NEST_EXACT_MAX = 10
     _NEST_REGROUP_PAIR = 10
     _NEST_REGROUP_TRIPLE = 9
+    _NEST_WORK_MAX = 3000000
 
     @staticmethod
-    def _nest_exact(fit: list[float], top: float, cost) -> list[list[float]]:
+    def _nest_exact(fit: list[float], top: float, cost,
+                    prefer: int | None = None) -> list[list[float]]:
         """The grouping of `fit` (sorted, each piece <= top) into boards that
-        buys the fewest feet, then the fewest boards. Ties keep the first
-        grouping found, so the answer is fixed by the sorted pieces."""
+        buys the fewest feet, then (with `prefer`) the fewest boards of any
+        other length, then the fewest boards. Ties keep the first grouping
+        found, so the answer is fixed by the sorted pieces."""
         n = len(fit)
         size = 1 << n
         sums = [0.0] * size
@@ -6943,7 +6948,7 @@ class MaterialEstimator:
             if sums[m] <= top:
                 cst[m] = cost(sums[m])
         dp: list = [None] * size
-        dp[0] = ((0, 0), 0)
+        dp[0] = ((0, 0, 0), 0)
         for m in range(1, size):
             low = m & -m
             rest = m ^ low
@@ -6953,8 +6958,10 @@ class MaterialEstimator:
                 s = sub | low
                 cs = cst[s]
                 if cs:
-                    c, b = dp[m ^ s][0]
-                    cand = (c + cs, b + 1)
+                    c, o, b = dp[m ^ s][0]
+                    cand = (c + cs,
+                            o + (1 if prefer is not None and cs != prefer else 0),
+                            b + 1)
                     if best is None or cand < best[0]:
                         best = (cand, s)
                 if sub == 0:
@@ -6970,7 +6977,8 @@ class MaterialEstimator:
         return out
 
     @classmethod
-    def _nest_cuts(cls, sched: LumberSchedule, pieces_ft: list[float]) -> dict:
+    def _nest_cuts(cls, sched: LumberSchedule, pieces_ft: list[float],
+                   prefer: int | None = None) -> dict:
         """{stock ft: (boards, pieces)} for the cut pieces, minimizing the
         total length bought (port1h; first-fit decreasing alone bought 16'+8'
         where 10'+8' holds the same four sills).
@@ -6980,11 +6988,14 @@ class MaterialEstimator:
         board takes more than the longest stock length; a piece longer than
         every stock length is its own special-order board
         (LumberSchedule.round_up). No kerf.
-        Up to _NEST_EXACT_MAX pieces the best grouping is found exactly
-        (fewest total feet, then fewest boards). Past that: first-fit
-        decreasing, then boards are regrouped exactly in twos and threes
-        while that buys less. The pieces are sorted first, so the answer
-        does not depend on the order they arrive in."""
+        Ties in feet bought go to the fewest boards, or, when `prefer` (a
+        stock length) is given, to the fewest boards of any other length
+        first (the jack and cripple pool prefers the stud length).
+        Up to _NEST_EXACT_MAX pieces the best grouping is found exactly.
+        Past that: first-fit decreasing, then boards are regrouped exactly
+        in twos and threes while that buys less, within _NEST_WORK_MAX
+        grouping steps. The pieces are sorted first, so the answer does not
+        depend on the order they arrive in."""
         stocks = sorted(getattr(sched, '_stock', None) or [8, 10, 12, 16])
         top = float(stocks[-1]) + 1e-9
         ps = sorted((round(float(x), 6) for x in pieces_ft if x > 0),
@@ -6992,9 +7003,10 @@ class MaterialEstimator:
         special = [p for p in ps if p > top]
         fit = [p for p in ps if p <= top]
         cost = lambda used: sched.round_up(used - 1e-9)   # noqa: E731
+        other = lambda g: (0 if prefer is None or cost(sum(g)) == prefer else 1)  # noqa: E731
         bins: list[list[float]] = []
         if fit and len(fit) <= cls._NEST_EXACT_MAX:
-            bins = cls._nest_exact(fit, top, cost)
+            bins = cls._nest_exact(fit, top, cost, prefer)
         elif fit:
             for p in fit:                                  # first fit, decreasing
                 for b in bins:
@@ -7005,31 +7017,39 @@ class MaterialEstimator:
                     bins.append([p])
             from itertools import combinations
             memo: dict = {}
+            work = 0
             improved = True
-            while improved:
+            while improved and work < cls._NEST_WORK_MAX:
                 improved = False
                 for k, cap in ((2, cls._NEST_REGROUP_PAIR),
                                (3, cls._NEST_REGROUP_TRIPLE)):
                     for ids in combinations(range(len(bins)), k):
+                        work += 1
+                        if work >= cls._NEST_WORK_MAX:
+                            break
+                        n_u = sum(len(bins[i]) for i in ids)
+                        if n_u > cap:
+                            continue
                         union = sorted((x for i in ids for x in bins[i]),
                                        reverse=True)
-                        if len(union) > cap:
-                            continue
-                        now = (sum(cost(sum(bins[i])) for i in ids), k)
+                        now = (sum(cost(sum(bins[i])) for i in ids),
+                               sum(other(bins[i]) for i in ids), k)
                         tot = sum(union)
-                        if now[0] <= tot + 1e-9:     # already bought == cut length
-                            continue          # no regrouping can buy less
+                        if now[0] <= tot + 1e-9 and now[1] == 0:
+                            continue          # nothing left to gain
                         key = tuple(union)
                         if key not in memo:
-                            memo[key] = cls._nest_exact(union, top, cost)
+                            work += 3 ** n_u
+                            memo[key] = cls._nest_exact(union, top, cost, prefer)
                         new = memo[key]
-                        if (sum(cost(sum(g)) for g in new), len(new)) < now:
+                        if (sum(cost(sum(g)) for g in new),
+                                sum(other(g) for g in new), len(new)) < now:
                             bins = [g for i, g in enumerate(bins)
                                     if i not in ids] + new
-                            bins.sort(key=lambda g: (-sum(g), g), reverse=False)
+                            bins.sort(key=lambda g: (-sum(g), g))
                             improved = True
                             break
-                    if improved:
+                    if improved or work >= cls._NEST_WORK_MAX:
                         break
         out: dict = {}
         for b in bins:
@@ -7065,7 +7085,8 @@ class MaterialEstimator:
 
     def _pool_trim(self, report: MaterialReport, sz: str, opening: dict,
                    kind: str, oh: float, host_h_in: float, n_plates: int,
-                   hdr_depth: float, jack: int, above: int, below: int) -> int:
+                   hdr_depth: float, jack: int, above: int, below: int,
+                   stud_stock: int = 8) -> int:
         """Record the jacks and cripples of one opening that are cut from
         longer stock; return how many jacks stay full-length studs.
 
@@ -7086,10 +7107,20 @@ class MaterialEstimator:
         jack_len = head - p
         pieces = []
         stay = jack
-        if jack and jack_len < stud_len - 0.5:
-            pieces.append(('jack stud', jack, jack_len))
-            stay = 0
         c_above = stud_len - jack_len - hdr_depth
+        at_plate = no_jack = False
+        if jack and jack_len < stud_len - 0.5:
+            stay = 0
+            if c_above < self._MIN_CRIPPLE_IN:
+                # the header reaches the top plate: no cripple over it, and
+                # a header deeper than the room left is seated on the plate
+                at_plate = True
+                if c_above < 0:
+                    jack_len = stud_len - hdr_depth
+            if jack_len >= self._MIN_CRIPPLE_IN:
+                pieces.append(('jack stud', jack, jack_len))
+            else:
+                no_jack = True               # under 3": no jack piece
         if above and c_above >= self._MIN_CRIPPLE_IN:
             pieces.append(('cripple above header', above, c_above))
         c_below = head - (oh + self._RO_SHIM_IN) - 2 * p
@@ -7098,15 +7129,37 @@ class MaterialEstimator:
         pool = self._cut_pool
         if pool is None:
             pool = self._cut_pool = {'header': {}, 'sill': {}, 'trim': {}}
+        recs = []
         for label, qty, ln in pieces:
+            if label == 'jack stud':
+                head_eff = ln + p
+                text = (f'{round(ln, 2):g}" jack ({round(head_eff, 2):g}" head), '
+                        f'{kind}')
+            else:
+                head_eff = 0.0
+                text = f'{label}: {ln:.1f}" long ({kind})'
             report.cut_lines.append(ReportLine(
-                self.CAT_WALL, f'{sz} {label}', qty, 'pcs',
-                f'{label}: {ln:.1f}" long ({kind})'))
-            pool['trim'].setdefault(sz, []).append(
+                self.CAT_WALL, f'{sz} {label}', qty, 'pcs', text))
+            recs.append(
                 {'qty': int(qty), 'ft': ln / 12.0, 'opening': kind,
-                 'oid': id(opening),
-                 'piece': label.split(' ')[0], 'len': round(ln, 1),
-                 'label': label, 'note': ''})
+                 'oid': id(opening), 'stock': int(stud_stock),
+                 'piece': label.split(' ')[0], 'len': round(ln, 2),
+                 'head': round(head_eff, 2),
+                 'label': label, 'note': '', 'plate': at_plate,
+                 'no_jack': no_jack})
+        if (at_plate or no_jack) and not pieces:
+            recs.append({'qty': 0, 'ft': 0.0, 'opening': kind,
+                         'oid': id(opening), 'stock': int(stud_stock),
+                         'piece': 'plate', 'len': 0.0, 'head': 0.0,
+                         'label': 'header on plate', 'note': '',
+                         'plate': at_plate, 'no_jack': no_jack})
+        if recs:
+            pool['trim'].setdefault(sz, []).extend(recs)
+        if at_plate or no_jack:
+            report.cut_lines.append(ReportLine(
+                self.CAT_WALL, f'{sz} header against the top plate', 0, 'pcs',
+                f'header against the top plate ({kind})'
+                + ('; jack under 3", none cut' if no_jack else '')))
         return stay
 
     def _pool_cut(self, report: MaterialReport, kind: str, size: str,
@@ -7136,7 +7189,15 @@ class MaterialEstimator:
                            ('trim', 'cripple and jack')):
             for size, recs in pool.get(kind, {}).items():
                 pieces = [r['ft'] for r in recs for _ in range(r['qty'])]
-                nested = self._nest_cuts(sched, pieces)
+                prefer = None
+                if kind == 'trim':
+                    # ties in feet go to the job's stud stock length (the
+                    # commonest on these openings, the shorter on a tie)
+                    seen_s: dict = {}
+                    for r in recs:
+                        seen_s[r['stock']] = seen_s.get(r['stock'], 0) + 1
+                    prefer = min(seen_s, key=lambda s: (-seen_s[s], s))
+                nested = self._nest_cuts(sched, pieces, prefer)
                 boards_all = sum(b for b, _n in nested.values())
                 if kind == 'sill':
                     self._emit_sill_lines(report, size, recs, nested)
@@ -7191,10 +7252,21 @@ class MaterialEstimator:
         n_open_all = sum(kinds.values())
         parts: dict = {}
         for r in recs:
-            key = (r['label'], r['len'])
-            parts[key] = parts.get(key, 0) + r['qty']
-        detail = '; '.join(f'{n}\u00d7 {lbl} {ln:g}"'
-                           for (lbl, ln), n in sorted(parts.items()))
+            if r['qty']:
+                key = (r['label'], r['len'], r['head'])
+                parts[key] = parts.get(key, 0) + r['qty']
+        detail = '; '.join(
+            (f'{n}\u00d7 {ln:g}" jack ({hd:g}" head)' if lbl == 'jack stud'
+             else f'{n}\u00d7 {lbl} {ln:g}"')
+            for (lbl, ln, hd), n in sorted(parts.items()))
+        plate_oids = {r['oid'] for r in recs if r['plate']}
+        nojack_oids = {r['oid'] for r in recs if r['no_jack']}
+        if plate_oids:
+            detail += (f'. {_pl(len(plate_oids), "opening")} with the header '
+                       f'against the top plate (no cripple over it)')
+        if nojack_oids:
+            detail += (f'; {_pl(len(nojack_oids), "opening")} with no jack '
+                       f'piece (under 3")')
         boards_all = sum(b for b, _n in nested.values())
         first = True
         for stock, (boards, n_pcs) in nested.items():

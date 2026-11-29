@@ -284,21 +284,21 @@ def test_pole_barn_run_uses_pole_barn_order():
 # (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': '663d6aca740e7bf0f71b53a0892b19966bbe50f8c98aa6401ae040d731da29fe',  # 287 lines, port1h c2: cripples and jacks nested boards (was: 286 lines, port1h c1: least-length nesting, sill note, drywall share (was: 286 l)
-    'wren_fixture': '594d4e62814681ba729fb319bf5575da6cf105999c5e4a678b424e701a37ddea',  # 229 lines, port1h c2: cripples and jacks nested boards (was: 228 lines, port1h c1: least-length nesting, sill note, drywall share (was: 228 l)
-    'wren_entered': '096c1bd72604c84ea559657322673cba135494c940c42e2617428d74177212b5',  # 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c1: least-length nesting, sill note, drywall share (was: 229 l)
-    'wren_entered_story': '096c1bd72604c84ea559657322673cba135494c940c42e2617428d74177212b5',  # 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c1: least-length nesting, sill note, drywall share (was: 229 l)
-    'kyle2_concrete_wall': 'ad52c0ca8fd64f96a6851c4f707d948efbe406b94b16b66a57f277f28e40629a',  # 106 lines, port1h c2: cripples and jacks nested boards (was: 104 lines, port1h c1: least-length nesting, sill note, drywall share (was: 104 l)
-    'kyle2_footer_block': 'e2d74c964902479bd649fa0cc6d46b0c63f8303977bcf9c2c2bfce279790019c',  # 103 lines, port1h c2: cripples and jacks nested boards (was: 101 lines, port1h c1: least-length nesting, sill note, drywall share (was: 101 l)
-    'kyle2_slab': 'fc39cfd852c9e0663386acf802d5e5e78dd6740975414f24d7fbdd3907b704fd',  # 75 lines, port1h c2: cripples and jacks nested boards (was: 73 lines, port1h c1: least-length nesting, sill note, drywall share (was: 73 lin)
+    'wren_acad': 'e2c43d409de1b2aab3602692678fb90a43157fd92b9e4cfeab0fcd219b2bd2d4',  # 286 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 287 lines, port1h c2: cripples and jacks nested boards (was: 286 lines, port1h c)
+    'wren_fixture': 'ab8c318d26335bdd768aca4ca0bc3c1699abe883acf428dbefbfbe9e6431cb09',  # 228 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 229 lines, port1h c2: cripples and jacks nested boards (was: 228 lines, port1h c)
+    'wren_entered': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'wren_entered_story': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'kyle2_concrete_wall': 'bea200925ab12c999b9007d9f9e33c82e57c28d58a70151c06f987727ee3ae4e',  # 105 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 106 lines, port1h c2: cripples and jacks nested boards (was: 104 lines, port1h c)
+    'kyle2_footer_block': '5d184d4d20e82a2fb2aac3f7ca148e68ae2913a51cc50a73597f9d84fca0a041',  # 102 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 103 lines, port1h c2: cripples and jacks nested boards (was: 101 lines, port1h c)
+    'kyle2_slab': '6cb5952b8386f92e7850488aafc8e027d11c044f6ee4d91c3ad3a4df4271e5a3',  # 74 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 75 lines, port1h c2: cripples and jacks nested boards (was: 73 lines, port1h c1:)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
-    'deck': 'ab8ed8963d4e36c17c473c9145198549d202f1c158e6bfe1783393397ef463d7',  # 53 lines, port1h c2: cripples and jacks nested boards (was: 53 lines, port1h c1: least-length nesting, sill note, drywall share (was: 53 lin)
+    'deck': '2f935bca44750809de293fd87bf66afdc99e1d877983dc993217f7361a013afe',  # 53 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 53 lines, port1h c2: cripples and jacks nested boards (was: 53 lines, port1h c1:)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A
     'carport': '373defb41b1a879b6248cf4910f13d2462e03eea29328d8d10d084cfc99e8b5c',  # 17 lines, r8 item 5 trim waste, trusses ceil+1
     'gazebo': 'e096f578f3f162515fe8a84a28432efcf0aae2b20bf15f12c18b965f7cf41bde',  # 21 lines, cq-r20 gazebo hurricane-tie note
     'porch': 'fc7f77552fb24c7123f148ed74627b04370352ffae862fef24c52d9cf115d770',  # 28 lines, qb-r15
-    'garage': '692d85efc50e07588a261aad41a1de7a06a15fcfde0073a55b3a0196ee301f8c',  # 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1: least-length nesting, sill note, drywall share (was: 64 lin)
-    'shed': '692d85efc50e07588a261aad41a1de7a06a15fcfde0073a55b3a0196ee301f8c',  # 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1: least-length nesting, sill note, drywall share (was: 64 lin)
+    'garage': '55433f21016988b1276100cc4187ba8b2b8f5c358a2193d8f6d1ab527c3d15cc',  # 64 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1:)
+    'shed': '55433f21016988b1276100cc4187ba8b2b8f5c358a2193d8f6d1ab527c3d15cc',  # 64 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 64 lines, port1h c2: cripples and jacks nested boards (was: 64 lines, port1h c1:)
 }
 
 

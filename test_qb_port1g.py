@@ -481,3 +481,82 @@ def test_trim_description_words_for_code_check_ordering():
     rep = go(house())
     assert any(re.match(r"2x\d+ cripple and jack × ", l.description) for l in rep.lines)
     assert any(re.match(r"2x\d+ stud × ", l.description) for l in rep.lines)
+
+
+# -- port1h commit 3: stud-length ties, head note, waste, runtime, 3" jack ----
+
+def test_trim_pool_breaks_cost_ties_toward_the_stud_length_board():
+    s = LumberSchedule()
+    ps = [4.0] * 4                    # 16 ft of pieces either way
+    assert NEST(s, ps) == {16: (1, 4)}           # headers/sills: fewest boards
+    assert NEST(s, ps, 8) == {8: (2, 4)}         # trim pool: stud boards
+    # the preference never costs more feet than the plain nesting
+    for ps in ([6.7] * 5, [6.7, 6.7, 3.1, 2.9, 5.0], [7.9, 7.9, 0.5, 0.5],
+               [4.2, 3.8, 3.8, 4.2, 6.9, 2.5]):
+        a, b = NEST(s, ps), NEST(s, ps, 8)
+        assert sum(k * v[0] for k, v in a.items()) == \
+            sum(k * v[0] for k, v in b.items())
+        assert sum(v[1] for v in b.values()) == len(ps)
+
+
+def test_trim_lines_on_an_8ft_job_use_8ft_boards_when_feet_tie():
+    rep = _run([dict(type='door', x=100, y=0, width=36, height=80),
+                dict(type='door', x=300, y=0, width=36, height=80)])
+    vis = _trim_lines(rep)
+    assert vis and all("\u00d7 8'" in l.description for l in vis)
+
+
+def test_jack_note_shows_the_jack_length_with_its_head_height():
+    rep = _win_house(36)
+    cl = [c for c in rep.cut_lines if 'jack stud' in c.description][0]
+    assert '80.5" jack (82" head)' in cl.notes
+    assert '2\u00d7 80.5" jack (82" head)' in _trim_lines(rep)[0].notes
+
+
+def test_stud_line_uses_the_waste_helper_at_exact_multiples_of_ten():
+    assert MaterialEstimator._waste_pcs(90, 10) == 99
+    assert MaterialEstimator._waste_pcs(91, 10) == 101
+    rep = room_house(21, 29, ceiling_ht_ft=8.0)
+    # 66 field + 12 corner + 12 king = 90 studs: 90 x 1.1 is 99, not 100
+    assert int(lines(rep, 'stud ×')[0].qty) == 99
+
+
+def test_nesting_runtime_is_capped_and_deterministic_at_200_pieces():
+    import random
+    import time
+    r = random.Random(7)
+    ps = [round(r.uniform(1.5, 9.0), 2) for _ in range(200)]
+    s = LumberSchedule()
+    t0 = time.time()
+    a = NEST(s, ps)
+    assert time.time() - t0 < 5.0
+    sh = ps[:]
+    random.Random(1).shuffle(sh)
+    assert NEST(s, sh) == a == NEST(s, ps)
+    assert sum(v[1] for v in a.values()) == 200
+    assert sum(k * v[0] for k, v in a.items()) >= sum(ps) - 1e-6
+
+
+def test_a_deep_header_on_a_short_wall_seats_on_the_plate_with_a_note():
+    # an 8' door on an 8' wall takes a doubled 2x12 (11-1/4"): 91-1/2 - 80-1/2
+    # leaves 11", 1/4" short of the header, so the jack is 80-1/4" and the
+    # header runs to the top plate (no cripple over it)
+    rep = _run([dict(type='door', x=60, y=0, width=96, height=80)])
+    jk = [c for c in rep.cut_lines if 'jack stud' in c.description]
+    assert jk and '80.25" jack (81.75" head)' in jk[0].notes
+    assert any('header against the top plate' in c.description
+               for c in rep.cut_lines)
+    assert not [c for c in rep.cut_lines if 'cripple' in c.description]
+    vis = _trim_lines(rep)
+    assert 'header against the top plate' in vis[0].notes
+
+
+def test_no_jack_piece_is_cut_under_three_inches():
+    from estimator import MaterialReport
+    est = MaterialEstimator()
+    rep = MaterialReport()
+    est._cut_pool = None
+    stay = est._pool_trim(rep, '2x4', {}, 'door', 80.0, 100.0, 3, 100.0, 2, 0, 0)
+    assert stay == 0
+    assert not [c for c in rep.cut_lines if 'jack stud' in c.description]
+    assert [c for c in rep.cut_lines if 'header against the top plate' in c.description]
