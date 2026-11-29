@@ -229,7 +229,7 @@ def test_supply_register_rule():
 def test_only_headers_are_non_count_lines():
     rep = wren()
     secs = {s for s, _, _ in rep.list_sections()}
-    subs = {'Girder', 'Joists and subfloor'}
+    subs = {'Cantilever', 'Joists and subfloor'}
     # The drawing-warnings block (qb-r8, GC N1) is last and is not material.
     # Notes (cq-r17) sit after the build-order sections and before warnings.
     body, _, warn = rep.render_list().partition('\n\n' + E.WARNINGS_HEADER + '\n')
@@ -344,7 +344,8 @@ def test_cased_opening_comes_off_the_wall_drywall_both_faces():
     a1, n1 = _dw_area(cased)
     # 48" x 80" = 26.7 sqft, both faces of the partition: 53 sqft less.
     # qb-r13: unframed openings still come off the drywall (units stay listed).
-    assert (a0, n0) == (4624, 159) and (a1, n1) == (4570, 158), (a0, n0, a1, n1)
+    # port1f: sheets are 4x8, 4x10 or 4x12, the least board bought (4x10 here).
+    assert (a0, n0) == (4624, 159) and (a1, n1) == (4570, 126), (a0, n0, a1, n1)
     tall = MaterialEstimator().run(_items() + [dict(co, height_in=96)], _settings())
     assert _dw_area(tall)[0] == 4560                     # 2 x 48 x 96 / 144 = 64
     assert _door_bits(cased) == _door_bits(plain)

@@ -167,6 +167,16 @@ def _q(rep, *subs):
                if all(x in ln.description.lower() for x in subs))
 
 
+def _q8(rep, *subs):
+    """Sheets as 4x8 equivalents: a '(4x10 sheet)' line counts 10/8 each."""
+    tot = 0.0
+    for ln in rep.lines:
+        if all(x in ln.description.lower() for x in subs):
+            m = re.search(r'\(4x(\d+) sheet\)', ln.description)
+            tot += float(ln.qty) * (int(m.group(1)) / 8.0 if m else 1.0)
+    return tot
+
+
 def _first(rep, *subs):
     for ln in rep.lines:
         if all(x in ln.description.lower() for x in subs):
@@ -182,7 +192,8 @@ def key_lines(rep):
     return {
         'conditioned_sf': float(re.match(r'(\d+)', lvp.notes).group(1)),
         'lvp_boxes': _q(rep, 'lvp flooring'),
-        'drywall_ceiling_sheets': _q(rep, 'drywall ceiling'),
+        # port1f: counted in 4x8 equivalents (the sheets may be 4x10 or 4x12).
+        'drywall_ceiling_sheets': _q8(rep, 'drywall ceiling'),
         'hvac_tons': float(re.search(r'\((\d+) ton', hvac.description).group(1)),
         # Allowance 'Toilet flange' plus a drawn toilet's '3" PVC closet flange'.
         'toilet_flanges': _q(rep, 'flange'),
