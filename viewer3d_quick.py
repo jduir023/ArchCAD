@@ -1651,7 +1651,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     failed = pyqtSignal(str)
     picked = pyqtSignal('QVariantMap')
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, load_qml=True):
         super().__init__(parent)
         from PyQt6.QtQuickWidgets import QQuickWidget
         self._sync_pending = False
@@ -1686,21 +1686,25 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(q)
         q.installEventFilter(self)
+        self._qml_loaded = False
+        # Both APIs start at warmStage 0 so first swapchain/device
+        # creation is not stacked with IBL/AO/MSAA. Geometry is still
+        # deferred until stage 4 (tiny warmup, then the house).
+        if load_qml:
+            self._load_qml()
+        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
+
+    def _load_qml(self):
+        """Load the QML source. Split from construct so hitch can tick."""
+        if getattr(self, '_qml_loaded', False):
+            return
+        self._qml_loaded = True
+        q = self._quick
         q.setSource(QUrl.fromLocalFile(str(QML_PATH)))
         try:
             q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
-        # Staging the effects is for D3D11, where a full first compile
-        # stacked past 400 ms. Vulkan starts at a full environment;
-        # ramping it and pushing geometry before stage 4 made D3D11
-        # early-open stalls worse (700-950 ms).
-        try:
-            if str(CHOSEN_API or '').lower() == 'vulkan':
-                self._set_warm_stage(4)
-        except Exception:
-            pass
-        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
 
     def recycle(self):
         """Reset to a just-built view for the next drawing, keeping the QML

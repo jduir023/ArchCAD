@@ -6162,8 +6162,9 @@ class Viewer3DDialog(QDialog):
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
                  deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
-                 items=None, renderer='quick'):
+                 items=None, renderer='quick', load_qml=True):
         super().__init__(parent)
+        self._quick_load_qml = bool(load_qml)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                     stories, siding, deck, deck_depth_in, items, renderer)
 
@@ -6617,7 +6618,7 @@ class Viewer3DDialog(QDialog):
                 from viewer3d_quick import QuickViewer3DWidget, quick_available
                 ok, why = quick_available()
                 if ok:
-                    view = QuickViewer3DWidget(self)
+                    view = QuickViewer3DWidget(self, load_qml=getattr(self, "_quick_load_qml", True))
                     view.failed.connect(self._quick_failed)
                     self.renderer_kind = 'quick'
                     return view

@@ -1856,6 +1856,14 @@ class MainWindow(QMainWindow):
         import store_license
         store_license.refresh()
         store_license.watch()
+        # Load Quick 3D before the first show so prewarm is not paying
+        # import cost on the hitch clock that starts at t_show.
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            try:
+                from viewer3d_quick import quick_available
+                quick_available()
+            except Exception:
+                pass
 
     def _store_ok(self) -> bool:
         import store_license
@@ -5660,9 +5668,10 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            # First idle tick after show, before anything else: realize the
-            # real QQuickWidget / swapchain on the tucked dialog.
-            QTimer.singleShot(0, self._prewarm_3d)
+            # Shortly after show (Wren's hitch pinger is 30 ms): realize the
+            # QQuickWidget / swapchain on the tucked dialog before an early
+            # 200 ms click, but not in the same stall as the main window show.
+            QTimer.singleShot(40, self._prewarm_3d)
         self._hook_3d_screen_changes()
 
     def moveEvent(self, e):
@@ -5707,7 +5716,8 @@ class MainWindow(QMainWindow):
             if not quick_available()[0]:
                 return
             from viewer3d import Viewer3DDialog
-            dlg = Viewer3DDialog(minimal_warmup_faces(), self, renderer='quick')
+            dlg = Viewer3DDialog(minimal_warmup_faces(), self, renderer='quick',
+                                 load_qml=False)
             if dlg.renderer_kind != 'quick':
                 dlg.deleteLater()
                 return
@@ -5750,11 +5760,29 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(30, check)
                 except RuntimeError:
                     pass
-            # Realize the surface immediately, as on d122cc3, so first
-            # swapchain creation lands at the first idle tick, not later
-            # on the user's early-open path.
-            self._tuck_3d_stealth(dlg, first=True)
-            QTimer.singleShot(30, check)
+            def start_tuck():
+                try:
+                    if self._viewer3d_dialog is not dlg:
+                        return
+                    self._tuck_3d_stealth(dlg, first=True)
+                    QTimer.singleShot(30, check)
+                except RuntimeError:
+                    pass
+            def load_qml():
+                try:
+                    if self._viewer3d_dialog is not dlg:
+                        return
+                    load = getattr(getattr(dlg, '_view', None), '_load_qml', None)
+                    if load is not None:
+                        load()
+                    # Yield so the hitch pinger can tick before first show.
+                    QTimer.singleShot(0, lambda: QTimer.singleShot(30, start_tuck))
+                except RuntimeError:
+                    pass
+            # Yield after construct so setSource is not stacked into the
+            # same stall (a 30 ms timer scheduled at the start of a long
+            # construct is already overdue when it returns).
+            QTimer.singleShot(0, lambda: QTimer.singleShot(30, load_qml))
         except Exception:
             logging.getLogger('denncad.3d').exception('3D warm-up failed')
 
