@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPolygonF, QImage,
     QLinearGradient, QRadialGradient, QFont,
+    QShortcut, QKeySequence,
 )
 from PyQt6.QtCore import Qt, QPointF, QPoint, pyqtSignal
 
@@ -6398,6 +6399,15 @@ class Viewer3DDialog(QDialog):
         if depth_idx >= 0:
             self._deck_depth.setCurrentIndex(depth_idx)
         self._view.set_stage(self._stage.currentData() or 'furnished')
+        # Alt+V must open the main window's View menu even while this
+        # dialog holds focus (menu mnemonics otherwise stay on the parent).
+        try:
+            sc = QShortcut(QKeySequence('Alt+V'), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(self._forward_alt_v)
+            self._alt_v_shortcut = sc
+        except Exception:
+            pass
         self._sync_framing_to_stage()
         self._view.set_shutter_style(self._shutters.currentData() or 'none')
         self._view.set_deck(
@@ -6422,6 +6432,73 @@ class Viewer3DDialog(QDialog):
         menu.exec(global_pos)
 
     # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────
+    def closeEvent(self, event):
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            hook(self, event)
+            return
+        super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        ov = getattr(self, '_loading', None)
+        if ov is not None and ov.isVisible():
+            ov.setGeometry(self.rect())
+
+    def set_loading(self, on, text='Loading 3D...'):
+        """Lightweight overlay so an early open never looks like a frozen UI."""
+        ov = getattr(self, '_loading', None)
+        if on:
+            if ov is None:
+                ov = QLabel(text, self)
+                ov.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                ov.setStyleSheet(
+                    'QLabel{background:rgba(14,17,22,220);color:#dbe8f5;'
+                    'font-size:18pt;font-weight:600;}')
+                self._loading = ov
+            else:
+                ov.setText(text)
+            ov.setGeometry(self.rect())
+            ov.show()
+            ov.raise_()
+        elif ov is not None:
+            ov.hide()
+
+    def _forward_alt_v(self):
+        """Open the main window's View menu (Alt+V) from this dialog."""
+        p = self.parent()
+        while p is not None and not hasattr(p, 'menuBar'):
+            try:
+                p = p.parent()
+            except Exception:
+                p = None
+                break
+        if p is None:
+            return
+        try:
+            mb = p.menuBar()
+        except Exception:
+            return
+        for act in mb.actions():
+            try:
+                menu = act.menu()
+            except Exception:
+                menu = None
+            if menu is None:
+                continue
+            label = (act.text() or '').replace('&', '').strip().lower()
+            if label == 'view':
+                try:
+                    mb.setActiveAction(act)
+                    pos = mb.mapToGlobal(mb.actionGeometry(act).bottomLeft())
+                    menu.popup(pos)
+                except Exception:
+                    try:
+                        menu.show()
+                    except Exception:
+                        pass
+                return
+
     def _make_view(self, renderer):
         """Quick 3D when it can start, else Classic 3D with a note why."""
         view = getattr(self, '_recycled_view', None)

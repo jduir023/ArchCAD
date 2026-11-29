@@ -1817,6 +1817,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 if win is not None:
                     win.close()
                     return True
+            if (t == QEvent.Type.KeyPress
+                    and e.modifiers() & Qt.KeyboardModifier.AltModifier
+                    and e.key() == Qt.Key.Key_V):
+                # Let the dialog / main window handle Alt+V (View menu).
+                return False
             if t == QEvent.Type.MouseMove:
                 self.mouseMoveEvent(e)
                 return True
