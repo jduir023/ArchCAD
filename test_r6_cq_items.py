@@ -117,7 +117,7 @@ def test_deck_joists_and_boards_from_the_same_room():
 
 def test_floor_header_is_plain():
     text = _drawing(_acad_items(), T._sections(False)).render_list()
-    assert '\nFloor\n\nGirder\n' in text
+    assert '\nFloor\n\nCantilever\n' in text
     assert 'Floor (' not in text and 'splices over posts' not in text
 
 
