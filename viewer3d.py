@@ -343,6 +343,13 @@ _ROOF_LID = _ROOF_MATS | {'roof_frame', 'ceiling'}
 
 _SPEC_CACHE = None
 
+# Quick 3D (viewer3d_quick.py) asks build_model(rich=True) for a richer model:
+# runtime item ids for picking, per-wall finishes, door styles, and real
+# window / door units. Off by default, so the Classic 3D face list is exactly
+# what it was. Nothing here is saved to the .acad file.
+_RICH = False
+_STAMP = None
+
 
 def _specs():
     global _SPEC_CACHE
@@ -385,10 +392,17 @@ def _add(faces, verts, material, lift=1, detail=None, rgb=None):
     n = len(verts)
     span = 0.0
     for i in range(n):
-        a = np.asarray(verts[i], float)
-        b = np.asarray(verts[(i + 1) % n], float)
-        c = np.asarray(verts[(i + 2) % n], float)
-        span = max(span, float(np.linalg.norm(np.cross(b - a, c - a))))
+        # Plain floats: same test as norm(cross(b - a, c - a)), ~10x faster.
+        a = verts[i]
+        b = verts[(i + 1) % n]
+        c = verts[(i + 2) % n]
+        a0, a1, a2 = float(a[0]), float(a[1]), float(a[2])
+        ux, uy, uz = float(b[0]) - a0, float(b[1]) - a1, float(b[2]) - a2
+        vx, vy, vz = float(c[0]) - a0, float(c[1]) - a1, float(c[2]) - a2
+        cx = uy * vz - uz * vy
+        cy = uz * vx - ux * vz
+        cz = ux * vy - uy * vx
+        span = max(span, math.sqrt(cx * cx + cy * cy + cz * cz))
         if span >= 0.2:
             break
     if span < 0.2:
@@ -402,6 +416,8 @@ def _add(faces, verts, material, lift=1, detail=None, rgb=None):
         f['detail'] = detail
     if rgb:
         f['rgb'] = rgb
+    if _STAMP:
+        f.update(_STAMP)
     faces.append(f)
 
 
@@ -722,6 +738,16 @@ def _cut_wall(faces, wall, openings, z0, z1, cx, cy, lift, shutters='none'):
 
 def _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
     """Door leaf or window unit sitting in a cut opening."""
+    if _RICH:
+        from viewer3d_units import opening_unit_rich
+        global _STAMP
+        prev = _STAMP
+        _STAMP = {'uid': op.get('uid'), 'part': 'opening'}
+        try:
+            opening_unit_rich(faces, P, s0, s1, oz0, oz1, ext, half, op, lift)
+        finally:
+            _STAMP = prev
+        return
     kind = op['kind']
     inset = 1.2
     if kind == 'cased_opening':
@@ -918,6 +944,8 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             'height': _item_height(d, wall_h),
             'ops': [],
         })
+        if _RICH:
+            _rich_wall(walls[-1], d, wt)
     claimed = set()
     for d in items:
         story = _item_story(d)
@@ -967,16 +995,22 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             'z0': zbase + z_lo, 'z1': zbase + min(z_hi, wh - 2),
             'kind': kind,
         })
+        if _RICH:
+            _rich_opening(walls[best_i]['ops'][-1], d, p0, p1)
     for wall in walls:
         story = wall['story']
         z0 = wall.get('z0', _story_z0(story, wall_h))
         z1 = z0 + wall.get('height', wall_h)
+        start = len(faces)
         _cut_wall(faces, wall, wall['ops'], z0, z1, cx, cy, story,
                   shutters)
+        if _RICH:
+            _rich_tag_wall(faces, start, wall, z0, cx, cy)
     # Openings that didn't land on a wall still get a freestanding leaf / pane.
     for d in items:
         if id(d) in claimed:
             continue
+        mark = len(faces)
         story = _item_story(d)
         zbase = _item_z0(d, wall_h)
         if d.get('type') == 'door':
@@ -997,7 +1031,76 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
                          (d['x2'], d['y2'], zbase + head),
                          (d['x1'], d['y1'], zbase + head)],
                  'glass', story)
+        if _RICH:
+            _rich_tag_run(faces, mark, d.get('_uid3d'), 'opening')
     return walls
+
+
+def _rich_wall(wall, d, wt):
+    """Quick 3D only: item id, per-wall finish, and the per-wall thickness."""
+    from wall_finish import finish_from_wall_dict
+    try:
+        fin = finish_from_wall_dict(d, float(wall.get('height') or 96.0))
+    except Exception:
+        fin = None
+    wall['uid'] = d.get('_uid3d')
+    wall['finish'] = fin.to_dict() if fin is not None else {}
+    if fin is not None and fin.thickness_in:
+        wall['t'] = max(2.0, float(fin.thickness_in))
+
+
+def _rich_opening(op, d, p0, p1):
+    """Quick 3D only: id, door style, hinge end, and the side the leaf swings to."""
+    op['uid'] = d.get('_uid3d')
+    if op['kind'] != 'door':
+        return
+    from door_styles import validate_door_style
+    ds = validate_door_style(d)
+    op['style'] = ds.style
+    op['swing'] = ds.swing
+    op['direction'] = ds.direction
+    rot = math.radians(float(d.get('rotation', 0)))
+    side = 1.0 if ds.direction == 'out' else -1.0
+    # Plan swing side: local (0, side) turned by the item rotation (items.py).
+    op['swing_vec'] = (-side * math.sin(rot), side * math.cos(rot))
+    op['hinge_xy'] = p1 if ds.swing == 'right' else p0
+
+
+def _rich_tag_wall(faces, start, wall, z0, cx, cy):
+    """Tag a wall's new faces with its id; mark the outside skin with its finish."""
+    length, ux, uy, nx, ny = wall['seg']
+    x1, y1 = wall['x1'], wall['y1']
+    mx, my = (x1 + wall['x2']) / 2.0, (y1 + wall['y2']) / 2.0
+    ext = -1.0 if (nx * (cx - mx) + ny * (cy - my)) > 0 else 1.0
+    half = wall['t'] / 2.0
+    uid = wall.get('uid')
+    fin = wall.get('finish') or {}
+    for f in faces[start:]:
+        if 'uid' not in f:
+            f['uid'] = uid
+            f['part'] = 'wall'
+        if f.get('part') != 'wall' or f['m'] not in ('wall_ext', 'wall_int'):
+            continue
+        vs = f['v']
+        px = sum(v[0] for v in vs) / len(vs)
+        py = sum(v[1] for v in vs) / len(vs)
+        off = _off(px, py, x1, y1, nx, ny)
+        if fin and f['m'] == 'wall_ext':
+            f['finish'] = fin          # end caps follow the cladding too
+        if abs(off - ext * half) < 0.35:
+            f['side'] = 'ext'
+            f['out'] = (ext * nx, ext * ny)
+            f['wz0'] = float(z0)
+            f['ext_wall'] = bool(wall.get('ext'))
+            if fin:
+                f['finish'] = fin
+
+
+def _rich_tag_run(faces, start, uid, part):
+    for f in faces[start:]:
+        if 'uid' not in f:
+            f['uid'] = uid
+            f['part'] = part
 
 
 def _stick(faces, x, y, ux, uy, nx, ny, z0, z1, mat, story, along=1.5, thick=3.5):
@@ -2998,9 +3101,12 @@ def _fixture_kind(ftype, label, cat):
 def _fixtures(faces, items, wall_h):
     from fixture3d import build_placed
     specs = _specs()
+    marks = []
     for d in items:
         if d.get('type') != 'fixture':
             continue
+        if _RICH:
+            marks.append((len(faces), d.get('_uid3d')))
         ftype = d.get('fixture_type', '')
         spec = specs.get(ftype)
         label = spec[0] if spec else ftype
@@ -3035,6 +3141,12 @@ def _fixtures(faces, items, wall_h):
         draw = spec[4] if spec and len(spec) > 4 else None
         build_placed(faces, ftype, label, cat, w, h, rot, px, py, story,
                      _item_height(d, wall_h), draw)
+    for k, (start, uid) in enumerate(marks):
+        end = marks[k + 1][0] if k + 1 < len(marks) else len(faces)
+        for f in faces[start:end]:
+            if 'uid' not in f:
+                f['uid'] = uid
+                f['part'] = 'fixture'
 
 
 def _shapes(faces, items, wall_h):
@@ -4019,7 +4131,14 @@ def _tuck_shell_under_roof(faces):
             normal = -normal
         if float(normal[2]) < 0.15:
             continue
-        roofs.append((origin, normal, [(float(p[0]), float(p[1])) for p in verts]))
+        poly = [(float(p[0]), float(p[1])) for p in verts]
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        # A point outside the padded box can't be within the pad of the
+        # outline, so the box test skips the full check without changing it.
+        roofs.append((float(origin[0]), float(origin[1]), float(origin[2]),
+                      float(normal[0]), float(normal[1]), float(normal[2]), poly,
+                      min(xs) - 8.0, max(xs) + 8.0, min(ys) - 8.0, max(ys) + 8.0))
     if not roofs:
         return
     for face in faces:
@@ -4037,12 +4156,14 @@ def _tuck_shell_under_roof(faces):
                 continue
             best_z = None
             best_poke = 8.0
-            for origin, normal, poly in roofs:
+            for ox, oy, oz, nx, ny, nz, poly, bx0, bx1, by0, by1 in roofs:
+                if x < bx0 or x > bx1 or y < by0 or y > by1:
+                    continue
                 if not _near_poly(x, y, poly, 8.0):
                     continue
-                rise = (float(normal[0]) * (x - float(origin[0]))
-                        + float(normal[1]) * (y - float(origin[1])))
-                z_plane = float(origin[2]) - rise / float(normal[2])
+                rise = (nx * (x - ox)
+                        + ny * (y - oy))
+                z_plane = oz - rise / nz
                 poke = z - z_plane
                 # On the plane counts. The cap's inner edge sits there and
                 # otherwise reads as a light line along the shingles.
@@ -4142,8 +4263,13 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 stories: int = 1, roofing: str = 'shingles',
                 shutters: str = 'louver', deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
-                structure: str = 'stick', pole: dict | None = None) -> list[dict]:
+                structure: str = 'stick', pole: dict | None = None,
+                rich: bool = False) -> list[dict]:
     """Build shaded faces from serialised scene items.
+
+    ``rich`` is for the Quick 3D view: faces also carry the runtime item id
+    (``_uid3d`` on the item dict), per-wall finish tags, and real window and
+    door units per door style. The Classic 3D list is unchanged when False.
 
     Each separate footprint keeps its own walls and roof, so a house, a
     garage, and a deck sit where they were drawn. A room named deck, or a
@@ -4157,6 +4283,21 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     deck is left as drawn.
     ``structure`` ``pole`` draws posts, girts, and trusses instead of studs.
     """
+    global _RICH, _STAMP
+    prev = (_RICH, _STAMP)
+    _RICH, _STAMP = bool(rich), None
+    try:
+        return _build_model_body(
+            item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
+            ground, eave_in, foundation, stories, roofing, shutters, deck,
+            deck_depth_in, structure, pole)
+    finally:
+        _RICH, _STAMP = prev
+
+
+def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
+                      roof_style, ground, eave_in, foundation, stories, roofing,
+                      shutters, deck, deck_depth_in, structure, pole):
     items, _n_stories = _prepare([dict(d) for d in item_dicts], int(stories))
     wall_h = max(72.0, float(wall_height_in))
     groups = _plan_groups(items)
@@ -5536,6 +5677,10 @@ class Viewer3DWidget(QWidget):
         super().__init__(parent)
         self.setMinimumSize(640, 460)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._init_state()
+
+    def _init_state(self):
+        """View state of a just-built viewer (also used to recycle one)."""
         self._faces: list[dict] = []
         self._story_items: list[dict] = []
         self._colors = dict(COLOR_PRESETS[DEFAULT_PRESET])
@@ -6016,9 +6161,57 @@ class Viewer3DDialog(QDialog):
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
                  deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
-                 items=None):
+                 items=None, renderer='quick'):
         super().__init__(parent)
+        self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+                    stories, siding, deck, deck_depth_in, items, renderer)
+
+    def reload(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
+               rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
+               deck_depth_in=DEFAULT_DECK_DEPTH_IN, items=None, renderer='quick'):
+        """Show a new drawing in this same window.
+
+        Every control and the view are rebuilt exactly as a new dialog would
+        build them; only the top-level window (and with it the GPU device and
+        its compiled shader pipelines) is kept, so Quick 3D opens in well
+        under a second instead of compiling everything again.
+        """
+        old_view = getattr(self, '_view', None)
+        # A working Quick 3D view is kept and reset (a new one costs a new
+        # QML scene and ~0.4 s of stalled UI); anything else is rebuilt.
+        keep = None
+        if (renderer != 'classic' and self.renderer_kind == 'quick'
+                and getattr(old_view, 'recycle', None) is not None
+                and not getattr(old_view, '_failed', True)):
+            keep = old_view
+        else:
+            rel = getattr(old_view, 'release', None)
+            if rel is not None:
+                rel()
+        self._view = None
+        self._hint = None
+        # Old controls (and a replaced view) are hidden now and deleted on a
+        # later event loop turn, so the new view is up first.
+        for ch in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if ch is keep:
+                continue
+            ch.hide()
+            ch.deleteLater()
+        self._recycled_view = keep.recycle() if keep is not None else None
+        lay = self.layout()
+        if lay is not None:
+            from PyQt6 import sip
+            while lay.count():
+                lay.takeAt(0)
+            sip.delete(lay)
+        self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+                    stories, siding, deck, deck_depth_in, items, renderer)
+
+    def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
+               stories, siding, deck, deck_depth_in, items, renderer):
         self.setWindowTitle('DennCad 3D')
+        self.renderer_kind = 'classic'
+        self.renderer_note = ''
         self.resize(1180, 820)
         self.setStyleSheet(
             'QDialog{background:#0e1116;} QLabel{color:#cfe0f0;font-size:9pt;} '
@@ -6183,7 +6376,7 @@ class Viewer3DDialog(QDialog):
             host.setLayout(extra)
             host.hide()
 
-        self._view = Viewer3DWidget(self)
+        self._view = self._make_view(renderer)
         self._view.menu_requested.connect(self._show_menu)
         self._story_items = list(items or ())
         self._view.set_model(faces, items=self._story_items)
@@ -6219,17 +6412,73 @@ class Viewer3DDialog(QDialog):
         self._deck_depth.currentIndexChanged.connect(self._on_deck)
         root.addWidget(self._view, 1)
 
-        hint = QLabel(
-            'Drag = orbit    Right-drag = pan    Right-click = menu    '
-            'Wheel = zoom    '
-            'Menu: elevations, section, clay, sun, floors    '
-            'Walk: click the view, then WASD, Q/E height, Shift = faster')
+        hint = QLabel(self._hint_text())
         hint.setStyleSheet('color:#8aa; font-size:8pt; padding:2px;')
+        self._hint = hint
         root.addWidget(hint)
 
     def _show_menu(self, global_pos):
         menu = self._build_menu()
         menu.exec(global_pos)
+
+    # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────
+    def _make_view(self, renderer):
+        """Quick 3D when it can start, else Classic 3D with a note why."""
+        view = getattr(self, '_recycled_view', None)
+        self._recycled_view = None
+        if view is not None and renderer != 'classic':
+            view.failed.connect(self._quick_failed)
+            self.renderer_kind = 'quick'
+            return view
+        if renderer != 'classic':
+            try:
+                from viewer3d_quick import QuickViewer3DWidget, quick_available
+                ok, why = quick_available()
+                if ok:
+                    view = QuickViewer3DWidget(self)
+                    view.failed.connect(self._quick_failed)
+                    self.renderer_kind = 'quick'
+                    return view
+                self.renderer_note = why
+            except Exception as exc:  # never crash the 3D window
+                self.renderer_note = f'{type(exc).__name__}: {exc}'
+        self.renderer_kind = 'classic'
+        return Viewer3DWidget(self)
+
+    def _hint_text(self):
+        tip = ('Drag = orbit    Right-drag = pan    Right-click = menu    '
+               'Wheel = zoom    '
+               'Menu: elevations, section, clay, sun, floors    '
+               'Walk: click the view, then WASD, Q/E height, Shift = faster')
+        if self.renderer_kind == 'quick':
+            return tip.replace('Wheel = zoom', 'Wheel = zoom to cursor    Click = pick')
+        if self.renderer_note:
+            return f'Classic 3D ({self.renderer_note})    ' + tip
+        return tip
+
+    def _quick_failed(self, reason):
+        """Quick 3D could not draw: swap in Classic 3D with the same state."""
+        old = self._view
+        if self.renderer_kind != 'quick' or old is None:
+            return
+        new = Viewer3DWidget(self)
+        for key in list(vars(new)):
+            if key in vars(old):
+                setattr(new, key, getattr(old, key))
+        lay = self.layout()
+        lay.replaceWidget(old, new)
+        old.hide()
+        old.deleteLater()
+        new.menu_requested.connect(self._show_menu)
+        self._view = new
+        self.renderer_kind = 'classic'
+        self.renderer_note = f'Quick 3D unavailable: {reason}'[:160]
+        hint = getattr(self, '_hint', None)
+        if hint is not None:
+            hint.setText(self._hint_text())
+        if self._rebuild is not None:
+            self._refresh()
+        new.update()
 
     def _build_menu(self):
         menu = QMenu(self)

@@ -1,0 +1,1888 @@
+"""Quick 3D view for DennCad (Qt Quick 3D, already inside PyQt6 6.11).
+
+Phase 0/1 of Wren's 3D rebuild spec (DENNCAD-3D-SPEC-wren.md):
+
+* The model still comes from viewer3d.build_model (same roof solver, same
+  wall cutting). build_model(rich=True) adds runtime item ids, per-wall
+  finishes and real window / door units (viewer3d_units.py).
+* build_scene() turns that face list into one GPU mesh per (item, material),
+  with PBR materials, UVs in inches and tangents for normal maps. It is pure
+  Python + NumPy, so it is tested without a GPU.
+* QuickViewer3DWidget is a Viewer3DWidget (same camera, menus, filters and
+  Save Image), but it draws through a QQuickWidget + View3D: retained GPU
+  scene, procedural sky as image-based light, soft sun shadows, SSAO, 4x MSAA
+  and filmic tonemapping. Clicks pick the drawing item under the cursor.
+* Classic 3D (viewer3d_gl.py / painter) stays selectable, and the dialog falls
+  back to it when Quick 3D cannot start.
+
+Nothing here is saved to the .acad file; ids are runtime only.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+from dataclasses import dataclass, field, replace as _dc_replace
+from pathlib import Path
+
+import numpy as np
+
+from PyQt6.QtCore import (
+    QByteArray, QObject, QSize, QTimer, QUrl, Qt, pyqtSignal, pyqtSlot,
+)
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QVBoxLayout
+
+import viewer3d as v3
+from metal_palette import (
+    DEFAULT_BASE_HEIGHT_IN, DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR,
+    normalize_metal_color,
+)
+
+LOG = logging.getLogger('denncad.3d')
+QML_PATH = Path(__file__).with_name('viewer3d_quick.qml')
+
+# Water-table / base band at the foot of outside walls (inches tall).
+BASE_BAND_IN = 7.25
+# Takeoff dimensions for the material cues: 3' metal panel cover with major
+# ribs 12" o.c. (3 per sheet); lap courses at the siding style's exposure.
+METAL_COVER_IN = 36.0
+METAL_RIB_OC_IN = 12.0
+
+# Floats per vertex: position 3, normal 3, uv 2, tangent 3, binormal 3.
+STRIDE_F = 14
+
+STONE_COLORS = {
+    'limestone': ('#b9b5ab', '#9d998f', '#cfcbc0'),
+    'fieldstone': ('#8f8274', '#6f6a62', '#a99a83', '#7d705f', '#b3a58f'),
+    'sandstone': ('#c8a77c', '#b38f63', '#d6bb92', '#a98659'),
+}
+
+
+# ── availability and fallback ───────────────────────────────────────────────
+
+def quick_available():
+    """(ok, reason). Offscreen runs and DENNCAD_3D=classic use Classic 3D."""
+    if os.environ.get('DENNCAD_3D', '').strip().lower() == 'classic':
+        return False, 'DENNCAD_3D=classic'
+    try:
+        from PyQt6.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        plat = app.platformName() if app is not None else ''
+    except Exception:
+        plat = ''
+    if plat == 'offscreen' or os.environ.get('QT_QPA_PLATFORM', '').lower().startswith('offscreen'):
+        return False, 'offscreen platform'
+    try:
+        from PyQt6 import QtQuick3D  # noqa: F401
+        from PyQt6.QtQuickWidgets import QQuickWidget  # noqa: F401
+    except Exception as exc:  # module missing from the package
+        return False, f'Qt Quick 3D missing ({type(exc).__name__})'
+    if not QML_PATH.exists():
+        return False, 'viewer3d_quick.qml missing'
+    _choose_graphics_api()
+    return True, ''
+
+
+_API_SET = False
+
+
+def _vulkan_ok():
+    """True when a Vulkan instance with at least one GPU can be created."""
+    try:
+        import ctypes
+        vk = ctypes.WinDLL('vulkan-1.dll') if os.name == 'nt' else ctypes.CDLL('libvulkan.so.1')
+
+        class _CI(ctypes.Structure):
+            _fields_ = [('sType', ctypes.c_int), ('pNext', ctypes.c_void_p),
+                        ('flags', ctypes.c_uint), ('pApplicationInfo', ctypes.c_void_p),
+                        ('enabledLayerCount', ctypes.c_uint), ('ppEnabledLayerNames', ctypes.c_void_p),
+                        ('enabledExtensionCount', ctypes.c_uint),
+                        ('ppEnabledExtensionNames', ctypes.c_void_p)]
+        ci = _CI(1, None, 0, None, 0, None, 0, None)
+        inst = ctypes.c_void_p()
+        if vk.vkCreateInstance(ctypes.byref(ci), None, ctypes.byref(inst)) != 0 or not inst:
+            return False
+        n = ctypes.c_uint(0)
+        r = vk.vkEnumeratePhysicalDevices(inst, ctypes.byref(n), None)
+        vk.vkDestroyInstance(inst, None)
+        return r == 0 and n.value > 0
+    except Exception:
+        return False
+
+
+def _choose_graphics_api():
+    """Draw Quick 3D through Vulkan when the machine has it.
+
+    With Direct3D 11 every shader is compiled again on each launch (Qt keeps
+    no disk cache for a QQuickWidget), ~0.3 s per material variant with the
+    UI frozen. The Vulkan driver keeps its own pipeline disk cache, so after
+    the first run a cold open compiles in a few ms. (OpenGL caches too, but
+    leaked ~5 MB per 3D open in a 40-open soak; Vulkan stays flat.)
+    DENNCAD_3D_API=d3d11 / opengl overrides; QSG_RHI_BACKEND set by the user
+    always wins. If the chosen API cannot start, the scene-graph error falls
+    back to Classic 3D.
+    """
+    global _API_SET
+    if _API_SET:
+        return
+    _API_SET = True
+    if os.environ.get('QSG_RHI_BACKEND') or os.environ.get('QT_WIDGETS_RHI_BACKEND'):
+        return
+    api = os.environ.get('DENNCAD_3D_API', '').strip().lower()
+    if not api:
+        api = 'vulkan' if _vulkan_ok() else 'd3d11'
+    try:
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        G = QSGRendererInterface.GraphicsApi
+        m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d12': G.Direct3D12}
+        if api in m:
+            QQuickWindow.setGraphicsApi(m[api])
+    except Exception:
+        LOG.exception('could not choose the 3D graphics API')
+
+
+# ── coordinates ─────────────────────────────────────────────────────────────
+# Model: plan X, plan Y, Z up (inches). Quick 3D: Y up, right-handed.
+# (x, y, z) -> (x, z, -y) keeps the handedness, so nothing is mirrored.
+
+def to_quick(p):
+    return (float(p[0]), float(p[2]), -float(p[1]))
+
+
+# ── materials ───────────────────────────────────────────────────────────────
+
+@dataclass
+class MaterialSpec:
+    key: str
+    base: str = '#888888'
+    roughness: float = 0.8
+    metalness: float = 0.0
+    opacity: float = 1.0
+    albedo: str | None = None        # procedural texture name
+    normal: str | None = None
+    normal_strength: float = 1.0
+    tile: tuple = (48.0, 48.0)       # inches per texture repeat (u, v)
+    blend: bool = False
+    specular: float = 0.5
+    clearcoat: float = 0.0
+
+    def to_map(self):
+        return {
+            'key': self.key, 'base': self.base, 'roughness': self.roughness,
+            'metalness': self.metalness, 'opacity': self.opacity,
+            'albedo': self.albedo or '', 'normal': self.normal or '',
+            'normalStrength': self.normal_strength, 'blend': self.blend,
+            'specular': self.specular, 'clearcoat': self.clearcoat,
+        }
+
+
+def _hexn(c, fallback='#888888'):
+    q = QColor(str(c or ''))
+    return q.name() if q.isValid() else fallback
+
+
+def siding_texture(sid):
+    """(albedo, normal, tile) for a Classic siding style dict."""
+    kind = sid.get('kind') or 'lap'
+    if kind == 'lap':
+        e = float(sid.get('exposure', 4.0) or 4.0)
+        n = max(1, int(round(48.0 / e)))
+        name = f"lap:{e:g}:{sid.get('joint', 'bottom')}"
+        return name, name, (48.0, e * n)
+    if kind == 'batten':
+        sp = float(sid.get('spacing', 12.0) or 12.0)
+        bw = float(sid.get('batten', 2.5) or 2.5)
+        n = max(1, int(round(48.0 / sp)))
+        name = f'batten:{sp:g}:{bw:g}'
+        return name, name, (sp * n, 48.0)
+    if kind in ('shake', 'scallop'):
+        e = float(sid.get('exposure', 7.0) or 7.0)
+        name = f'shake:{e:g}'
+        return name, name, (48.0, e * 6)
+    if kind == 'masonry':
+        if sid.get('bond') == 'stone':
+            return 'cutstone', 'cutstone', (48.0, 48.0)
+        return 'brick', 'brick', (32.0, 32.0)
+    return 'stucco', 'stucco', (60.0, 60.0)
+
+
+class MaterialResolver:
+    """Face -> material key; key -> MaterialSpec. Same keys share one material."""
+
+    def __init__(self, colors, siding_id=None, wall_hex=None, style='shaded',
+                 stage='furnished', mode='exterior', ghost=0.0):
+        pal = dict(v3.COLOR_PRESETS[v3.DEFAULT_PRESET])
+        pal.update(v3._palette(colors))
+        if wall_hex:
+            pal['wall_ext'] = wall_hex
+        pal['gable'] = pal.get('wall_ext', pal.get('gable', '#e4e0d6'))
+        self.pal = pal
+        self.siding = v3.SIDING_BY_ID.get(siding_id or '', None) or v3._siding_of(colors)
+        self.style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
+        self.stage = stage or 'furnished'
+        self.mode = mode
+        self.ghost = float(ghost or 0.0)
+        self.specs: dict[str, MaterialSpec] = {}
+
+    # -- key for one face -------------------------------------------------
+    def key_for(self, f, wainscot=False):
+        m = f['m']
+        det = f.get('detail') or ''
+        rgb = f.get('rgb')
+        if self.style == 'lines':
+            return 'glass' if m == 'glass' else ('lines_ground' if m == 'ground' else 'lines')
+        if self.style == 'clay' and m != 'glass':
+            return 'clay'
+        if m == 'glass':
+            return 'glass'
+        if m == 'ground':
+            return 'grass'
+        if self.stage == 'sheathing' and m in ('wall_ext', 'gable', 'roof'):
+            return 'osb'
+        if m in ('wall_ext', 'wall_int', 'gable'):
+            fin = f.get('finish') or {}
+            is_skin = (m == 'gable' or f.get('side') == 'ext'
+                       or (m == 'wall_ext' and 'side' not in f))
+            if is_skin and (m != 'wall_int' or fin):
+                if wainscot:
+                    kind = fin.get('wainscot')
+                    if kind == 'stone':
+                        return f"stone:{fin.get('stone_style') or 'limestone'}"
+                    col = normalize_metal_color(
+                        fin.get('wainscot_color') or fin.get('color'), DEFAULT_WALL_COLOR)
+                    return f'metalwall:{col}'
+                clad = fin.get('cladding')
+                if clad == 'metal':
+                    col = normalize_metal_color(fin.get('color'), DEFAULT_WALL_COLOR)
+                    return f'metalwall:{col}'
+                if clad == 'stone':
+                    return f"stone:{fin.get('stone_style') or 'limestone'}"
+                col = _hexn(fin.get('color') or rgb or self.pal.get('wall_ext'))
+                if clad == 'concrete':
+                    return f'stucco:{col}'
+                if clad == 'plain':
+                    return f'paint:{col}'
+                if clad == 'siding':
+                    return f"siding:lap4:{col}"
+                sid = self.siding.get('id', v3.DEFAULT_SIDING)
+                return f'siding:{sid}:{col}'
+            return f"drywall:{_hexn(rgb or self.pal.get('wall_int'))}"
+        if m == 'roof':
+            col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
+            return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
+        if m == 'door':
+            if det in ('garage', 'garage_panel'):
+                return f'garage:{_hexn(rgb)}'
+            if det.startswith(('leaf_storefront', 'panel_storefront')):
+                return f'alu:{_hexn(rgb)}'
+            return f"doorpaint:{_hexn(rgb or self.pal.get('door'))}"
+        if m == 'trim' and det in ('hardware', 'hinge'):
+            return f'hardware:{_hexn(rgb)}'
+        if m == 'sill' and det == 'threshold':
+            return f'alu:{_hexn(rgb)}'
+        if m in ('trim', 'frame', 'sill', 'fascia', 'soffit', 'rail', 'shutter', 'ridge', 'parapet'):
+            base = rgb or self.pal.get(m) or self.pal.get('trim')
+            if m in ('frame', 'sill') and not rgb:
+                base = self.pal.get('trim', '#ffffff')
+            return f'trimpaint:{_hexn(base)}'
+        if m in ('foundation', 'porch'):
+            return f"concrete:{_hexn(rgb or self.pal.get(m))}"
+        if m in ('deck', 'deck_frame'):
+            return f"deckwood:{_hexn(rgb or self.pal.get(m))}"
+        if m == 'floor':
+            return f"floorwood:{_hexn(rgb or self.pal.get('floor'))}"
+        if m in v3._FRAMING or m in ('ceiling',):
+            return f"lumber:{_hexn(rgb or self.pal.get(m))}" if m != 'ceiling' else \
+                f"drywall:{_hexn(rgb or self.pal.get('ceiling', '#f2efe8'))}"
+        if m in ('tree', 'shrub'):
+            return f"foliage:{_hexn(rgb or self.pal.get(m))}"
+        if m == 'trunk':
+            return f"bark:{_hexn(rgb or self.pal.get(m))}"
+        if m in ('appliance', 'vehicle'):
+            return f"enamel:{_hexn(rgb or self.pal.get(m))}"
+        return f"matte:{_hexn(rgb or self.pal.get(m))}"
+
+    # -- spec for a key ---------------------------------------------------
+    def spec(self, key):
+        s = self.specs.get(key)
+        if s is None:
+            s = self._make(key)
+            if self.ghost > 0.0 and key.split(':')[0] in (
+                    'siding', 'paint', 'stucco', 'metalwall', 'stone', 'drywall', 'trimpaint'):
+                s.opacity = max(0.12, 1.0 - self.ghost)
+                s.blend = True
+            self.specs[key] = s
+        return s
+
+    def _make(self, key):
+        kind, _, arg = key.partition(':')
+        if kind == 'glass':
+            # Dark, reflective insulated glass (no interiors are modelled).
+            # Slight blue-green tint; the sky probe gives the reflection.
+            return MaterialSpec(key, '#2e4d57', roughness=0.02, metalness=0.0, opacity=0.7,
+                                blend=True, specular=1.0, clearcoat=1.0)
+        if kind == 'grass':
+            return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.95,
+                                albedo='grass', normal='grass', normal_strength=0.6,
+                                tile=(120.0, 120.0), specular=0.2)
+        if kind == 'clay':
+            return MaterialSpec(key, '#d9d3c7', roughness=0.9, specular=0.3)
+        if kind == 'lines':
+            return MaterialSpec(key, '#f4f1ea', roughness=1.0, specular=0.0)
+        if kind == 'lines_ground':
+            return MaterialSpec(key, '#dedad2', roughness=1.0, specular=0.0)
+        if kind == 'osb':
+            return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=(48.0, 48.0))
+        if kind == 'metalwall':
+            # Exact palette hex as the base colour; ribs come from the normal map.
+            # Painted steel: a dielectric paint coat, not bare metal.
+            return MaterialSpec(key, arg, roughness=0.42, metalness=0.15, normal='metalrib',
+                                normal_strength=1.4, tile=(METAL_COVER_IN, METAL_COVER_IN),
+                                specular=0.6, clearcoat=0.25)
+        if kind == 'metalroof':
+            return MaterialSpec(key, arg, roughness=0.4, metalness=0.15, normal='metalrib',
+                                normal_strength=1.4, tile=(METAL_COVER_IN, METAL_COVER_IN),
+                                specular=0.6, clearcoat=0.3)
+        if kind == 'stone':
+            style = arg if arg in STONE_COLORS else 'limestone'
+            return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=f'stone:{style}',
+                                normal=f'stone:{style}', normal_strength=1.6,
+                                tile=(48.0, 48.0), specular=0.25)
+        if kind == 'siding':
+            sid_id, _, col = arg.partition(':')
+            sid = v3.SIDING_BY_ID.get(sid_id, v3.SIDING_BY_ID[v3.DEFAULT_SIDING])
+            alb, nrm, tile = siding_texture(sid)
+            masonry = sid.get('kind') == 'masonry'
+            return MaterialSpec(key, '#ffffff' if masonry else col,
+                                roughness=0.9 if masonry else 0.62, albedo=alb, normal=nrm,
+                                normal_strength=1.5, tile=tile, specular=0.35)
+        if kind == 'stucco':
+            return MaterialSpec(key, arg, roughness=0.95, albedo='stucco', normal='stucco',
+                                normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
+        if kind == 'paint':
+            return MaterialSpec(key, arg, roughness=0.7, specular=0.35)
+        if kind == 'drywall':
+            return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
+        if kind == 'shingle':
+            return MaterialSpec(key, arg, roughness=0.95, albedo='shingle', normal='shingle',
+                                normal_strength=1.6, tile=(36.0, 33.75), specular=0.25)
+        if kind == 'doorpaint':
+            return MaterialSpec(key, arg, roughness=0.34, specular=0.55, clearcoat=0.45)
+        if kind == 'garage':
+            return MaterialSpec(key, arg, roughness=0.38, metalness=0.2, specular=0.55,
+                                clearcoat=0.3)
+        if kind == 'alu':
+            return MaterialSpec(key, arg, roughness=0.32, metalness=0.85, specular=0.7)
+        if kind == 'hardware':
+            return MaterialSpec(key, arg, roughness=0.25, metalness=1.0, specular=0.8)
+        if kind == 'trimpaint':
+            # Pure white blows out under the tonemapper; keep a hair of value so
+            # trim edges and profiles read against light siding.
+            q = QColor(arg)
+            if q.isValid() and min(q.redF(), q.greenF(), q.blueF()) > 0.93:
+                arg = '#ecebe6'
+            return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.15)
+        if kind == 'concrete':
+            return MaterialSpec(key, arg, roughness=0.93, albedo='concrete', normal='concrete',
+                                normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
+        if kind == 'deckwood':
+            return MaterialSpec(key, arg, roughness=0.75, albedo='boards', normal='boards',
+                                normal_strength=1.2, tile=(48.0, 48.0), specular=0.3)
+        if kind == 'floorwood':
+            return MaterialSpec(key, arg, roughness=0.45, albedo='boards', normal='boards',
+                                normal_strength=0.5, tile=(48.0, 48.0), specular=0.5, clearcoat=0.3)
+        if kind == 'lumber':
+            return MaterialSpec(key, arg, roughness=0.8, albedo='grain', tile=(48.0, 12.0),
+                                specular=0.3)
+        if kind == 'foliage':
+            return MaterialSpec(key, arg, roughness=0.85, albedo='grass', normal='grass',
+                                normal_strength=1.2, tile=(40.0, 40.0), specular=0.2)
+        if kind == 'bark':
+            return MaterialSpec(key, arg, roughness=0.95, albedo='grain', tile=(12.0, 36.0),
+                                specular=0.2)
+        if kind == 'gutter':
+            return MaterialSpec(key, arg, roughness=0.35, metalness=0.2, specular=0.6,
+                                clearcoat=0.3)
+        if kind == 'enamel':
+            return MaterialSpec(key, arg, roughness=0.3, metalness=0.1, specular=0.6)
+        return MaterialSpec(key, arg or '#888888', roughness=0.8, specular=0.35)
+
+
+# ── procedural textures (no image assets, no licences) ─────────────────────
+
+_TEX_SIZE = 256
+# Generated texture bytes, keyed by (name, kind, size). Base colours are
+# applied in the material, so one texture serves every colour of a finish.
+_TEX_CACHE: dict = {}
+
+
+def _rng(name):
+    """Same texture every run (no hash randomisation)."""
+    return np.random.default_rng(sum(ord(c) * (i + 1) for i, c in enumerate(name)))
+
+
+def _noise(rng, n, octaves=4):
+    out = np.zeros((n, n), np.float32)
+    amp = 1.0
+    total = 0.0
+    for o in range(octaves):
+        cells = 4 * (2 ** o)
+        g = rng.random((cells + 1, cells + 1)).astype(np.float32)
+        g[-1, :] = g[0, :]
+        g[:, -1] = g[:, 0]
+        xs = np.linspace(0, cells, n, endpoint=False)
+        i = xs.astype(int)
+        t = xs - i
+        t = t * t * (3 - 2 * t)
+        a = g[i][:, i] * (1 - t)[None, :] + g[i][:, i + 1] * t[None, :]
+        b = g[i + 1][:, i] * (1 - t)[None, :] + g[i + 1][:, i + 1] * t[None, :]
+        out += amp * (a * (1 - t)[:, None] + b * t[:, None])
+        total += amp
+        amp *= 0.5
+    return out / total
+
+
+def texture_maps(name):
+    """(height, albedo_rgb) float arrays (rows = v from 0 at the bottom)."""
+    n = _TEX_SIZE
+    rng = _rng(name)
+    v = (np.arange(n) + 0.5) / n
+    vv, uu = np.meshgrid(v, v, indexing='ij')
+    fine = _noise(rng, n, 5)
+    kind, _, arg = name.partition(':')
+    lum = np.ones((n, n), np.float32)
+    height = np.zeros((n, n), np.float32)
+    tint = None
+    if kind == 'lap':
+        e_s, _, joint = arg.partition(':')
+        e = float(e_s)
+        courses = max(1, int(round(48.0 / e)))
+        t = (vv * courses) % 1.0                     # 0 at the butt, 1 at the top
+        height = 1.0 - t
+        if joint == 'top':                            # dutch lap cove
+            height = np.where(t > 0.55, 0.45 - (t - 0.55), 1.0 - t * 0.6)
+        lum = 0.9 + 0.1 * t
+        lum = np.where(t < 0.06, 0.62 + t * 3.0, lum)
+        lum *= 0.96 + 0.06 * fine
+    elif kind == 'batten':
+        sp_s, _, bw_s = arg.partition(':')
+        sp, bw = float(sp_s), float(bw_s)
+        cols = max(1, int(round(48.0 / sp)))
+        x = (uu * cols) % 1.0 * sp
+        on = np.abs(x - sp / 2.0) < bw / 2.0
+        height = np.where(on, 1.0, 0.0)
+        lum = np.where(on, 1.0, 0.94) * (0.97 + 0.05 * fine)
+    elif kind == 'shake':
+        rows = 6
+        t = (vv * rows) % 1.0
+        row = (vv * rows).astype(int)
+        widths = rng.uniform(5, 11, size=(rows, 16))
+        edges = np.cumsum(widths, axis=1) / 48.0
+        x = (uu + row * 0.37) % 1.0
+        idx = np.zeros_like(x, dtype=int)
+        for r in range(rows):
+            sel = row == r
+            idx[sel] = np.searchsorted(edges[r], x[sel])
+        shade = rng.uniform(0.82, 1.05, size=(rows, 17))
+        lum = shade[row, np.minimum(idx, 16)] * (0.92 + 0.12 * fine)
+        gap = np.zeros_like(x, bool)
+        for r in range(rows):
+            sel = row == r
+            d = np.min(np.abs(x[sel][:, None] - edges[r][None, :]), axis=1)
+            gap[sel] = d < 0.004
+        lum = np.where(gap, 0.45, lum)
+        lum = np.where(t < 0.05, lum * 0.6, lum)
+        height = 1.0 - t
+    elif kind == 'shingle':
+        rows = 6
+        t = (vv * rows) % 1.0
+        row = (vv * rows).astype(int)
+        x = (uu * 3.0 + (row % 2) * 0.5 + row * 0.13) % 1.0
+        tab = ((uu * 3.0 + (row % 2) * 0.5 + row * 0.13).astype(int) + row * 7) % 11
+        shade = rng.uniform(0.7, 1.15, size=11)[tab]
+        lum = shade * (0.85 + 0.3 * fine)
+        lum = np.where(np.abs(x - 0.5) > 0.49, 0.5, lum)
+        lum = np.where(t < 0.07, lum * 0.55, lum)
+        grit = rng.random((n, n)).astype(np.float32)
+        lum *= 0.9 + 0.2 * grit
+        height = (1.0 - t) * 0.8 + 0.2 * grit
+    elif kind == 'metalrib':
+        ribs = METAL_COVER_IN / METAL_RIB_OC_IN       # tile = one 3' sheet
+        x = (uu * ribs) % 1.0 * METAL_RIB_OC_IN       # major rib every 12 in
+        major = np.clip(1.0 - np.abs(x - METAL_RIB_OC_IN / 2) / 0.75, 0, 1)
+        minor = np.clip(1.0 - np.abs(((x + 3.0) % 6.0) - 3.0) / 0.35, 0, 1) * 0.25
+        height = np.maximum(major, minor)
+    elif kind == 'stone':
+        cols = STONE_COLORS.get(arg, STONE_COLORS['limestone'])
+        cells = rng.random((40, 2))
+        d = np.full((n, n), 9.0, np.float32)
+        d2 = np.full((n, n), 9.0, np.float32)
+        owner = np.zeros((n, n), int)
+        # Wrap-around distance to 40 seeds (tiles seamlessly, 9x fewer passes).
+        for k, (px, py) in enumerate(cells):
+            dx = np.abs(uu - px)
+            dx = np.minimum(dx, 1.0 - dx) * 1.4
+            dy = np.abs(vv - py)
+            dy = np.minimum(dy, 1.0 - dy)
+            dist = (dx * dx + dy * dy).astype(np.float32)
+            closer = dist < d
+            d2 = np.where(closer, d, np.minimum(d2, dist))
+            owner = np.where(closer, k, owner)
+            d = np.where(closer, dist, d)
+        edge = np.sqrt(d2) - np.sqrt(d)
+        mortar = edge < 0.012
+        pal = np.array([[QColor(c).redF(), QColor(c).greenF(), QColor(c).blueF()] for c in cols])
+        pick = rng.integers(0, len(cols), size=40)
+        tint = pal[pick[owner]] * (0.85 + 0.25 * fine)[..., None]
+        tint = np.where(mortar[..., None], np.array([0.62, 0.6, 0.56]), tint)
+        height = np.where(mortar, 0.0, np.clip(edge * 25.0, 0, 1) * (0.7 + 0.3 * fine))
+    elif kind == 'cutstone':
+        rows = 8
+        row = (vv * rows).astype(int)
+        t = (vv * rows) % 1.0
+        x = (uu * 3.0 + row * 0.41) % 1.0
+        joint = (t < 0.04) | (np.abs(x - 0.5) > 0.485)
+        lum = (0.8 + 0.3 * fine) * rng.uniform(0.85, 1.1, size=rows)[row]
+        lum = np.where(joint, 0.55, lum)
+        height = np.where(joint, 0.0, 0.8 + 0.2 * fine)
+        tint = np.stack([lum * 0.78, lum * 0.74, lum * 0.68], -1)
+    elif kind == 'brick':
+        rows = 12
+        row = (vv * rows).astype(int)
+        t = (vv * rows) % 1.0
+        x = (uu * 4.0 + (row % 2) * 0.5) % 1.0
+        brick_id = ((uu * 4.0 + (row % 2) * 0.5).astype(int) * 13 + row * 7) % 23
+        joint = (t < 0.14) | (x < 0.045)
+        shade = rng.uniform(0.75, 1.1, size=23)[brick_id] * (0.9 + 0.15 * fine)
+        tint = np.stack([0.62 * shade, 0.30 * shade, 0.24 * shade], -1)
+        tint = np.where(joint[..., None], np.array([0.72, 0.70, 0.66]), tint)
+        height = np.where(joint, 0.0, 1.0)
+    elif kind == 'stucco':
+        height = fine * 0.6 + 0.4 * rng.random((n, n)).astype(np.float32)
+        lum = 0.94 + 0.08 * fine
+    elif kind == 'concrete':
+        height = fine * 0.5
+        lum = 0.88 + 0.16 * fine
+    elif kind == 'grass':
+        blades = rng.random((n, n)).astype(np.float32)
+        lum = 0.7 + 0.35 * fine + 0.15 * blades
+        tint = np.stack([lum * 0.95, lum * 1.05, lum * 0.8], -1)
+        height = blades * 0.7 + fine * 0.3
+    elif kind == 'boards':
+        cols = 9
+        x = (uu * cols) % 1.0
+        b = (uu * cols).astype(int)
+        gap = x < 0.04
+        lum = (0.88 + 0.18 * fine) * rng.uniform(0.85, 1.1, size=cols)[b]
+        lum = np.where(gap, 0.35, lum)
+        height = np.where(gap, 0.0, 1.0)
+    elif kind == 'grain':
+        g = np.sin((vv * 40.0 + fine * 6.0) * math.pi) * 0.5 + 0.5
+        lum = 0.88 + 0.14 * g
+    elif kind == 'osb':
+        flakes = _noise(rng, n, 6)
+        lum = 0.8 + 0.35 * flakes
+        height = flakes * 0.3
+    if tint is None:
+        tint = np.repeat(lum[..., None], 3, axis=2)
+    return np.asarray(height, np.float32), np.clip(np.asarray(tint, np.float32), 0, 1)
+
+
+def normal_from_height(height, strength=3.0):
+    gy, gx = np.gradient(height.astype(np.float32))
+    nx = -gx * strength
+    ny = -gy * strength
+    nz = np.ones_like(nx)
+    ln = np.sqrt(nx * nx + ny * ny + nz * nz)
+    return np.stack([nx / ln, ny / ln, nz / ln], -1)
+
+
+def texture_rgba(name, kind):
+    """RGBA8 bytes, rows top-down for QQuick3DTextureData (v=0 is the bottom row).
+
+    Cached per (name, kind, size) for the whole session: reopening the 3D
+    window or rebuilding the scene never regenerates a texture.
+    """
+    key = (name, kind, _TEX_SIZE)
+    b = _TEX_CACHE.get(key)
+    if b is None:
+        height, tint = texture_maps(name)
+        for k, arr in (('normal', normal_from_height(height, 6.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
+                       ('albedo', tint)):
+            rgba = np.concatenate([arr, np.ones(arr.shape[:2] + (1,), np.float32)], -1)
+            rgba = (np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8)
+            _TEX_CACHE[(name, k, _TEX_SIZE)] = np.ascontiguousarray(rgba[::-1]).tobytes()
+        b = _TEX_CACHE[key]
+    return b
+
+
+def ground_fade_rgba(n=256):
+    """White RGBA8 whose alpha falls off radially: the ground plane's edge
+    melts into the sky's horizon haze instead of ending in a hard line."""
+    key = ('groundfade', 'alpha', n)
+    b = _TEX_CACHE.get(key)
+    if b is None:
+        v = (np.arange(n) + 0.5) / n - 0.5
+        r = np.sqrt(v[:, None] ** 2 + v[None, :] ** 2) / 0.5          # 0 centre, 1 edge
+        t = np.clip((r - 0.45) / 0.5, 0.0, 1.0)
+        a = 1.0 - t * t * (3 - 2 * t)
+        rgba = np.ones((n, n, 4), np.float32)
+        rgba[..., 3] = a
+        b = _TEX_CACHE[key] = (rgba * 255 + 0.5).astype(np.uint8).tobytes()
+    return b
+
+
+# -- sky: equirectangular gradient (light probe + background) --------------
+
+SKY_W, SKY_H = 512, 256
+_SKY_CACHE: dict = {}
+
+
+def _lin(hexc):
+    q = QColor(str(hexc))
+    return np.array([q.redF(), q.greenF(), q.blueF()], np.float32) ** 2.2
+
+
+def _mix(a, b, t):
+    qa, qb = QColor(a), QColor(b)
+    return QColor.fromRgbF(qa.redF() + (qb.redF() - qa.redF()) * t,
+                           qa.greenF() + (qb.greenF() - qa.greenF()) * t,
+                           qa.blueF() + (qb.blueF() - qa.blueF()) * t).name()
+
+
+def sky_rgba(look):
+    """RGBA16F bytes: zenith -> horizon gradient, haze band, sun glow, and a
+    ground half that matches the fog colour so the ground edge melts away."""
+    key = (look['skyTop'], look['skyHorizon'], look['fogColor'], look['groundBottom'],
+           round(look['sunElev']), round(look['sunAzim']), bool(look.get('night')))
+    b = _SKY_CACHE.get(key)
+    if b is not None:
+        return b
+    lat = (0.5 - (np.arange(SKY_H) + 0.5) / SKY_H) * math.pi          # zenith first
+    lon = ((np.arange(SKY_W) + 0.5) / SKY_W) * 2.0 * math.pi - math.pi
+    LAT, LON = np.meshgrid(lat, lon, indexing='ij')
+    sl = np.sin(LAT)
+    top, hor = _lin(look['skyTop']), _lin(look['skyHorizon'])
+    fogc, gb = _lin(look['fogColor']), _lin(look['groundBottom'])
+    t = np.clip(sl, 0.0, 1.0) ** 0.5
+    sky = hor[None, None, :] * (1 - t[..., None]) + top[None, None, :] * t[..., None]
+    # The filmic tonemapper greys skies out; push the blue back before it.
+    lum = sky.mean(axis=-1, keepdims=True)
+    sky = np.clip(lum + (sky - lum) * 1.8, 0.0, None)
+    haze = np.exp(-(np.maximum(sl, 0.0) / 0.08) ** 2)[..., None]
+    sky = sky * (1 - 0.6 * haze) + fogc[None, None, :] * (0.6 * haze)
+    g = np.clip(-sl, 0.0, 1.0) ** 0.6
+    ground = fogc[None, None, :] * (1 - g[..., None]) + gb[None, None, :] * g[..., None]
+    col = np.where((sl >= 0)[..., None], sky, ground)
+    if not look.get('night'):
+        e, a = math.radians(look['sunElev']), math.radians(look['sunAzim'])
+        sd = np.array([math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a)])
+        dirs = np.stack([np.cos(LAT) * np.sin(LON), sl, np.cos(LAT) * np.cos(LON)], -1)
+        c = np.clip(dirs @ sd, 0.0, 1.0)
+        glow = (0.25 * c ** 6 + 0.6 * c ** 64)[..., None] * (sl >= -0.02)[..., None]
+        col = col + glow * np.array([1.0, 0.92, 0.78], np.float32)
+    rgba = np.concatenate([col, np.ones(col.shape[:2] + (1,), np.float32)], -1)
+    # Built zenith-first; QQuick3DTextureData's first row is the bottom (nadir).
+    b = np.ascontiguousarray(rgba[::-1].astype(np.float16)).tobytes()
+    _SKY_CACHE[key] = b
+    return b
+
+
+# ── scene building (pure Python, testable) ─────────────────────────────────
+
+@dataclass
+class MeshSpec:
+    uid: int
+    part: str
+    material: str
+    verts: np.ndarray            # float32 (n, STRIDE_F)
+    index: np.ndarray            # uint32
+    bmin: tuple
+    bmax: tuple
+    faces: int = 0
+    names: set = field(default_factory=set)
+
+    @property
+    def triangles(self):
+        return int(len(self.index) // 3)
+
+
+@dataclass
+class Scene:
+    meshes: list
+    materials: dict              # key -> MaterialSpec
+    center: tuple
+    radius: float
+    faces_in: int = 0
+    faces_drawn: int = 0
+    ground: dict | None = None   # {'z', 'key', 'tile'}: drawn as one large faded plane
+
+    @property
+    def triangles(self):
+        return sum(m.triangles for m in self.meshes)
+
+
+def _normal(vs):
+    """Newell normal of a polygon; None when degenerate."""
+    nx = ny = nz = 0.0
+    n = len(vs)
+    for i in range(n):
+        x1, y1, z1 = vs[i]
+        x2, y2, z2 = vs[(i + 1) % n]
+        nx += (y1 - y2) * (z1 + z2)
+        ny += (z1 - z2) * (x1 + x2)
+        nz += (x1 - x2) * (y1 + y2)
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln < 1e-9:
+        return None
+    return (nx / ln, ny / ln, nz / ln)
+
+
+def _axes(n, mat):
+    """Texture axes in model space: along (u) and up-the-slope (v)."""
+    hx, hy = n[0], n[1]
+    span = math.hypot(hx, hy)
+    if span < 1e-4 or mat in ('ground', 'floor', 'deck', 'ceiling', 'foundation', 'porch') and span < 0.3:
+        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    along = (-hy / span, hx / span, 0.0)
+    d = n[2]
+    sx, sy, sz = -n[0] * d, -n[1] * d, 1.0 - n[2] * d
+    sl = math.sqrt(sx * sx + sy * sy + sz * sz)
+    if sl < 1e-6:
+        return along, (0.0, 0.0, 1.0)
+    return along, (sx / sl, sy / sl, sz / sl)
+
+
+def _clip_z(vs, cut, keep_below):
+    out = []
+    n = len(vs)
+    for i in range(n):
+        a = vs[i]
+        b = vs[(i + 1) % n]
+        ina = (a[2] <= cut) if keep_below else (a[2] >= cut)
+        inb = (b[2] <= cut) if keep_below else (b[2] >= cut)
+        if ina:
+            out.append(a)
+        if ina != inb:
+            t = (cut - a[2]) / (b[2] - a[2])
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, cut))
+    return out if len(out) >= 3 else []
+
+
+class _Bucket:
+    __slots__ = ('rows', 'idx', 'faces')
+
+    def __init__(self):
+        self.rows = []
+        self.idx = []
+        self.faces = 0
+
+
+def _emit(bucket, vs, n, tile, mat):
+    """Fan-triangulate one polygon into the bucket, both sides."""
+    along, up = _axes(n, mat)
+    tu, tv = tile
+    rows = bucket.rows
+    base = len(rows)
+    qn0, qn1, qn2 = float(n[0]), float(n[2]), -float(n[1])     # to_quick(n)
+    qt0, qt1, qt2 = float(along[0]), float(along[2]), -float(along[1])
+    qb0, qb1, qb2 = float(up[0]), float(up[2]), -float(up[1])
+    a0, a1, a2 = along
+    u0, u1, u2 = up
+    front = []
+    for p in vs:
+        p0, p1, p2 = p[0], p[1], p[2]
+        front.append((float(p0), float(p2), -float(p1), qn0, qn1, qn2,
+                      (p0 * a0 + p1 * a1 + p2 * a2) / tu,
+                      (p0 * u0 + p1 * u1 + p2 * u2) / tv,
+                      qt0, qt1, qt2, qb0, qb1, qb2))
+    rows.extend(front)
+    cnt = len(vs)
+    # Back side: same corners, flipped normal and tangent frame.
+    back = len(rows)
+    rows.extend([(r[0], r[1], r[2], -r[3], -r[4], -r[5], -r[6], r[7],
+                  -r[8], -r[9], -r[10], r[11], r[12], r[13]) for r in front])
+    idx = bucket.idx
+    for i in range(1, cnt - 1):
+        idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
+    bucket.faces += 1
+
+
+def visible_faces(faces, cam, mode='exterior', filters=None):
+    """The faces Classic 3D would draw, with storey lift and section clip applied.
+
+    Mirrors viewer3d_gl._Gpu._collect so both renderers show the same set.
+    """
+    filters = filters or {}
+    explode = float(cam.get('explode', 0) or 0)
+    rank = v3._STAGE_RANK.get(filters.get('stage') or 'furnished', 4)
+    story = int(filters.get('story') or 0)
+    cutaway = bool(filters.get('cutaway'))
+    style = filters.get('style') or 'shaded'
+    R = v3._camera_matrix(cam.get('az', 0.85), cam.get('el', 0.58))
+    center = np.asarray(cam.get('center', (0, 0, 0)), float)
+    view_world = R.T @ np.array([0.0, 1.0, 0.0])
+    top_lift = 1
+    if story:
+        lifts = [int(fc.get('lift', 1)) for fc in faces
+                 if fc.get('m') not in v3._ROOF_MATS and fc.get('m') != 'ground']
+        top_lift = max(lifts) if lifts else 1
+    planes = []
+    section = filters.get('section')
+    if section:
+        planes.extend(v3._section_planes(faces, section, explode))
+    if cutaway and mode == 'exterior':
+        planes.append((center, R.T @ np.array([1.0, 0.0, 0.0])))
+    out = []
+    for fc in faces:
+        mat = fc['m']
+        if not v3._stage_allows(mat, rank):
+            continue
+        if not filters.get('framing', True) and mat in v3._FRAMING:
+            continue
+        if not filters.get('fixtures', True) and mat in v3._FIXTURES:
+            continue
+        if filters.get('roof_off') and mat in v3._ROOF_LID:
+            continue
+        lift = fc.get('lift', 1)
+        if not v3._story_keeps(mat, lift, story, top_lift):
+            continue
+        vs = [v3._lifted(p, lift, explode) for p in fc['v']]
+        if len(vs) < 3:
+            continue
+        if (mode == 'exterior' and not cutaway and explode < 1.0
+                and mat in v3._INSIDE and rank != 0):
+            continue
+        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
+                                           'ridge', 'parapet', 'ground'):
+            continue
+        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
+            cx = sum(p[0] for p in vs) / len(vs)
+            cy = sum(p[1] for p in vs) / len(vs)
+            cz = sum(p[2] for p in vs) / len(vs)
+            if float(np.dot(np.array([cx, cy, cz]) - center, view_world)) < 0.0:
+                continue
+        if style == 'lines' and mat == 'glass':
+            continue
+        if planes and mat != 'ground':
+            vs, _cut = v3._clip_planes(vs, planes)
+            if len(vs) < 3:
+                continue
+            vs = [tuple(map(float, p)) for p in vs]
+        out.append((fc, vs))
+    return out
+
+
+def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
+                siding_id=None, wall_hex=None):
+    """Face list -> Scene of per-(item, material) meshes and PBR materials."""
+    cam = cam or {'az': 0.85, 'el': 0.58, 'center': np.zeros(3)}
+    filters = filters or {}
+    res = MaterialResolver(colors or {}, siding_id, wall_hex,
+                           style=filters.get('style') or 'shaded',
+                           stage=filters.get('stage') or 'furnished',
+                           mode=mode, ghost=filters.get('ghost') or 0.0)
+    buckets: dict = {}
+    lo = [1e18, 1e18, 1e18]
+    hi = [-1e18, -1e18, -1e18]
+    drawn = 0
+    ground = None
+    fascias = []          # eave fascia faces -> gutters + downspouts
+    soffits = []          # flat soffit faces -> wall line under each eave
+    garages = {}          # garage door uid -> points -> driveway
+    entries = {}          # entry door uid -> points -> front walk
+
+    def put(uid, part, key, vs, n, matname):
+        spec = res.spec(key)
+        b = buckets.get((uid, part, key))
+        if b is None:
+            b = buckets[(uid, part, key)] = _Bucket()
+        _emit(b, vs, n, spec.tile, matname)
+
+    plane_ids: dict = {}
+    base_key = f"trimpaint:{_hexn(res.pal.get('trim'), '#ffffff')}"
+
+    def band(uid, key, part, vs, n, fc, cut, off, mat):
+        """Split a skin face at ``cut``: the lower part steps out ``off``."""
+        upper = _clip_z(vs, cut, keep_below=False)
+        lower = _clip_z(vs, cut, keep_below=True)
+        if upper:
+            put(uid, fc.get('part') or 'wall', res.key_for(fc), upper, n, mat)
+        if not lower:
+            return
+        ox, oy = fc.get('out') or (n[0], n[1])
+        moved = [(p[0] + ox * off, p[1] + oy * off, p[2]) for p in lower]
+        put(uid, part, key, moved, n, mat)
+        top = [p for p in lower if abs(p[2] - cut) < 1e-6]
+        if len(top) >= 2:
+            a, b = top[0], top[-1]
+            cap = [a, b, (b[0] + ox * off, b[1] + oy * off, cut),
+                   (a[0] + ox * off, a[1] + oy * off, cut)]
+            cn = _normal(cap)
+            if cn is not None:
+                put(uid, part, key, cap, cn, mat)
+
+    for fc, vs in visible_faces(faces, cam, mode, filters):
+        n = _normal(vs)
+        if n is None:
+            continue
+        uid = fc.get('uid')
+        mat = fc['m']
+        if mat == 'ground':
+            # The viewer draws one large ground plane that fades into the fog
+            # instead of a lot-sized square with a hard edge.
+            gz = max(p[2] for p in vs)
+            gkey = res.key_for(fc)
+            if ground is None or gz > ground['z']:
+                ground = {'z': gz, 'key': gkey, 'tile': res.spec(gkey).tile[0]}
+            drawn += 1
+            continue
+        part = fc.get('part') or mat
+        if uid is None and mat in ('roof', 'gable'):
+            # Roof planes and gable ends get their own pick ids (runtime only).
+            d = n[0] * vs[0][0] + n[1] * vs[0][1] + n[2] * vs[0][2]
+            pk = (mat, round(n[0], 2), round(n[1], 2), round(n[2], 2), round(d / 6.0))
+            uid = plane_ids.setdefault(pk, -1000 - len(plane_ids))
+            part = mat
+        uid = -1 if uid is None else int(uid)
+        drawn += 1
+        if mat == 'fascia':
+            zs = [p[2] for p in vs]
+            if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
+                fascias.append((vs, n))
+        elif mat == 'soffit' and abs(n[2]) > 0.9:
+            soffits.append(vs)
+        elif mat == 'door':
+            det = fc.get('detail') or ''
+            if det in ('garage', 'garage_panel'):
+                garages.setdefault(uid, []).extend(vs)
+            elif det.startswith('leaf_entry'):
+                entries.setdefault(uid, []).extend(vs)
+        if mat != 'ground':
+            for p in vs:
+                for k in range(3):
+                    if p[k] < lo[k]:
+                        lo[k] = p[k]
+                    if p[k] > hi[k]:
+                        hi[k] = p[k]
+        fin = fc.get('finish') or {}
+        wk = fin.get('wainscot')
+        skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
+                and res.style == 'shaded' and res.stage != 'sheathing')
+        if skin and wk in ('metal', 'stone'):
+            cut = float(fc.get('wz0', 0.0)) + float(
+                fin.get('wainscot_height_in') or DEFAULT_BASE_HEIGHT_IN)
+            band(uid, res.key_for(fc, wainscot=True), 'wainscot', vs, n, fc, cut,
+                 1.25 if wk == 'stone' else 0.5, mat)
+            continue
+        if skin and fc.get('ext_wall') and fin.get('cladding') != 'stone':
+            # Water-table base band at the foot of every outside wall.
+            band(uid, base_key, 'base', vs, n, fc, float(fc.get('wz0', 0.0)) + BASE_BAND_IN,
+                 0.75, mat)
+            continue
+        put(uid, part, res.key_for(fc), vs, n, mat)
+
+    meshes = []
+    for (uid, part, key), b in buckets.items():
+        if not b.idx:
+            continue
+        arr = np.asarray(b.rows, np.float32)
+        idx = np.asarray(b.idx, np.uint32)
+        meshes.append(MeshSpec(uid, part, key, arr, idx,
+                               tuple(arr[:, 0:3].min(axis=0).tolist()),
+                               tuple(arr[:, 0:3].max(axis=0).tolist()), b.faces))
+    if lo[0] > hi[0]:
+        lo, hi = [0, 0, 0], [1, 1, 1]
+    c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
+    r = max(24.0, 0.5 * math.dist(lo, hi))
+    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits)
+    keys = {m.material for m in meshes}
+    if ground is not None:
+        keys.add(ground['key'])
+    mats = {k: res.specs[k] for k in keys}
+    return Scene(meshes, mats, c, r, len(faces), drawn, ground)
+
+
+def _prism(bucket, pts_lo, z0, z1, tile, mat):
+    """Closed vertical prism over a 4-point plan outline."""
+    top = [(p[0], p[1], z1) for p in pts_lo]
+    bot = [(p[0], p[1], z0) for p in reversed(pts_lo)]
+    for poly in (top, bot):
+        nn = _normal(poly)
+        if nn is not None:
+            _emit(bucket, poly, nn, tile, mat)
+    for i in range(4):
+        p, q = pts_lo[i], pts_lo[(i + 1) % 4]
+        side = [(p[0], p[1], z0), (q[0], q[1], z0), (q[0], q[1], z1), (p[0], p[1], z1)]
+        nn = _normal(side)
+        if nn is not None:
+            _emit(bucket, side, nn, tile, mat)
+
+
+def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=()):
+    """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
+    on eave fascias, a driveway in front of garage doors and a walk in front
+    of entry doors."""
+    if lo[0] > hi[0]:
+        return
+    cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+    gz = ground['z'] if ground is not None else lo[2]
+
+    def out_dir(pts, n):
+        mx = sum(p[0] for p in pts) / len(pts)
+        my = sum(p[1] for p in pts) / len(pts)
+        h = math.hypot(n[0], n[1]) or 1.0
+        ux, uy = n[0] / h, n[1] / h
+        if (mx - cx) * ux + (my - cy) * uy < 0:
+            ux, uy = -ux, -uy
+        return ux, uy, mx, my
+
+    def add(key, part, bucket):
+        if bucket.idx:
+            arr = np.asarray(bucket.rows, np.float32)
+            meshes.append(MeshSpec(-1, part, key, arr, np.asarray(bucket.idx, np.uint32),
+                                   tuple(arr[:, 0:3].min(axis=0).tolist()),
+                                   tuple(arr[:, 0:3].max(axis=0).tolist()), bucket.faces))
+
+    trim = _hexn(res.pal.get('trim'), '#ffffff')
+    gkey = f'gutter:{trim}'
+    res.spec(gkey)
+    gb = _Bucket()
+    fb = _Bucket()
+    vb = _Bucket()
+    for vs, n in fascias[:400]:
+        ux, uy, _mx, _my = out_dir(vs, n)
+        z1 = max(p[2] for p in vs)
+        # Fascia run along its plan direction (perpendicular to the normal).
+        tx, ty = -uy, ux
+        ss = [p[0] * tx + p[1] * ty for p in vs]
+        s0, s1 = min(ss), max(ss)
+        if s1 - s0 < 24.0:
+            continue
+        o = max(vs, key=lambda p: p[0] * ux + p[1] * uy)
+        off = o[0] * ux + o[1] * uy
+        def P(s, d):
+            return (tx * s + ux * (off + d), ty * s + uy * (off + d))
+        # K-style gutter, 5 in wide x 4.5 in tall, top 1 in under the fascia top.
+        _prism(gb, [P(s0, 0.0), P(s1, 0.0), P(s1, 5.0), P(s0, 5.0)], z1 - 5.5, z1 - 1.0,
+               (48.0, 48.0), 'trim')
+        # The wall line under this eave, from the soffit's inner edge.
+        e, ws0, ws1 = 0.0, s0, s1
+        for sv in soffits:
+            if abs(sv[0][2] - z1) > 2.0:
+                continue
+            ds = [p[0] * ux + p[1] * uy - off for p in sv]
+            if max(ds) < -2.0 or max(ds) > 2.0 or min(ds) > -1.0:
+                continue
+            ss2 = [p[0] * tx + p[1] * ty for p in sv]
+            if max(ss2) < s0 or min(ss2) > s1:
+                continue
+            inner = [q for q, d in zip(ss2, ds) if abs(d - min(ds)) < 0.5]
+            e = -min(ds)
+            ws0, ws1 = max(s0, min(inner)), min(s1, max(inner))
+            break
+        if e >= 4.0 and ws1 - ws0 > 24.0:
+            # Frieze board on the wall under the soffit, and a vent strip.
+            _prism(fb, [P(ws0, -e), P(ws1, -e), P(ws1, -e + 1.0), P(ws0, -e + 1.0)],
+                   z1 - 7.25, z1, (48.0, 48.0), 'trim')
+            if e >= 9.0:
+                c0 = -e / 2.0
+                _prism(vb, [P(ws0 + 6.0, c0 - 1.5), P(ws1 - 6.0, c0 - 1.5),
+                            P(ws1 - 6.0, c0 + 1.5), P(ws0 + 6.0, c0 + 1.5)],
+                       z1 - 0.3, z1 - 0.05, (48.0, 48.0), 'trim')
+        if z1 - gz > 48.0:
+            # Downspouts hug the wall corners; a leader runs out to the gutter.
+            # Clear of the siding and base band (the soffit edge is the frame line).
+            dw = -e + 2.75 if e >= 4.0 else 1.0
+            ztop = z1 - 5.5
+            for s in ((ws0 + 4.5, ws1 - 7.5) if e >= 4.0 else (s0 + 3.0, s1 - 6.0)):
+                _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, dw + 2.0), P(s, dw + 2.0)],
+                       gz, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
+                if e >= 4.0:
+                    _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, 3.0), P(s, 3.0)],
+                           ztop - 5.0, ztop - 2.0, (48.0, 48.0), 'trim')
+    add(gkey, 'gutter', gb)
+    add(gkey, 'trim', fb)
+    vkey = 'trimpaint:#3d4248'
+    res.spec(vkey)
+    add(vkey, 'trim', vb)
+
+    ckey = f"concrete:{_hexn(res.pal.get('porch'), '#bdb8ae')}"
+    res.spec(ckey)
+    cb = _Bucket()
+    for group, width_pad, length in ((garages, 24.0, 240.0), (entries, None, 120.0)):
+        for _uid, pts in list(group.items())[:12]:
+            z0 = min(p[2] for p in pts)
+            if z0 - gz > 24.0:
+                continue                      # raised floor: no slab at grade
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            if max(xs) - min(xs) > max(ys) - min(ys):
+                n = (0.0, 1.0)
+                w0, w1 = min(xs), max(xs)
+            else:
+                n = (1.0, 0.0)
+                w0, w1 = min(ys), max(ys)
+            ux, uy, mx, my = out_dir(pts, n)
+            if width_pad is None:             # 42 in walk centred on the door
+                mid = (w0 + w1) / 2.0
+                w0, w1 = mid - 21.0, mid + 21.0
+            else:
+                w0, w1 = w0 - width_pad / 2.0, w1 + width_pad / 2.0
+            base = mx * ux + my * uy
+            tx, ty = -uy, ux
+            # Plan point: along the wall (t) and outward (d) from the door face.
+            def Q(t, d):
+                if abs(ux) > 0.5:
+                    return (base * ux + d * ux, t)
+                return (t, base * uy + d * uy)
+            pts4 = [Q(w0, 0.0), Q(w1, 0.0), Q(w1, length), Q(w0, length)]
+            _prism(cb, pts4, gz, gz + 0.75, (72.0, 72.0), 'porch')
+    add(ckey, 'site', cb)
+
+
+def warmup_faces():
+    """Small face list with every Quick 3D material kind, for the start-up
+    warm-up render (compiles the shader pipelines before the first open)."""
+    def quad(x, m, **kw):
+        f = {'v': [(x, 0.0, 0.0), (x + 40.0, 0.0, 0.0), (x + 40.0, 0.0, 60.0), (x, 0.0, 60.0)], 'm': m}
+        f.update(kw)
+        return f
+    faces = [{'v': [(-200.0, -200.0, 0.0), (1400.0, -200.0, 0.0), (1400.0, 200.0, 0.0),
+                    (-200.0, 200.0, 0.0)], 'm': 'ground'}]
+    kinds = [
+        ('wall_ext', {'side': 'ext', 'ext_wall': True}),
+        ('wall_ext', {'side': 'ext', 'ext_wall': True,
+                      'finish': {'cladding': 'metal', 'color': '#36564a', 'wainscot': 'stone'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'stone'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'concrete'}}),
+        ('wall_ext', {'side': 'ext', 'finish': {'cladding': 'plain'}}),
+        ('wall_ext', {'side': 'ext', 'ext_wall': True, 'finish': {'wainscot': 'metal'}}),
+        ('roof', {}), ('roof', {'detail': 'metal'}), ('glass', {}), ('door', {}),
+        ('door', {'detail': 'garage'}), ('door', {'detail': 'leaf_storefront'}),
+        ('trim', {}), ('trim', {'detail': 'hardware'}), ('fascia', {}), ('foundation', {}),
+        ('deck', {}), ('floor', {}), ('stud', {}), ('tree', {}), ('trunk', {}),
+        ('appliance', {}), ('wall_int', {}), ('ceiling', {}),
+    ]
+    for i, (m, kw) in enumerate(kinds):
+        faces.append(quad(i * 50.0, m, **kw))
+    return faces
+
+
+def camera_params(cam, w, h):
+    """Classic camera dict -> Quick 3D camera (eye, target, fov, ortho, near/far)."""
+    R = v3._camera_matrix(cam['az'], cam['el'])
+    center = np.asarray(cam['center'], float)
+    right = R.T @ np.array([1.0, 0.0, 0.0])
+    fwd = R.T @ np.array([0.0, 1.0, 0.0])
+    up = R.T @ np.array([0.0, 0.0, 1.0])
+    fovm = float(cam.get('fov', 1.0) or 1.0)
+    fovm = max(0.35, min(3.0, fovm))
+    dist = float(cam.get('dist', 1000.0)) * fovm
+    scale = max(1e-6, float(cam.get('scale', 1.0)))
+    focal = scale * dist
+    shift = -right * (float(cam.get('panx', 0.0)) / scale) + up * (float(cam.get('pany', 0.0)) / scale)
+    target = center + shift
+    eye = target - fwd * dist
+    vfov = math.degrees(2.0 * math.atan((max(2.0, h) / 2.0) / max(1e-6, focal)))
+    ortho = (cam.get('proj') or 'persp') == 'ortho'
+    if ortho:
+        eye = target - fwd * max(dist, 4000.0)
+    return {
+        'eye': to_quick(eye), 'target': to_quick(target), 'up': to_quick(up),
+        'fov': max(1.0, min(150.0, vfov)), 'ortho': ortho, 'mag': scale,
+        'near': max(1.0, dist * 0.01), 'far': dist * 40.0 + 20000.0,
+    }
+
+
+def sun_params(hour, sky):
+    """Toward-the-sun direction in Quick 3D space plus sky colours."""
+    vec = v3._LIGHT if hour is None else v3._sun_from_hour(hour)
+    d = to_quick(vec)
+    elev = math.degrees(math.asin(max(-1.0, min(1.0, d[1]))))
+    azim = math.degrees(math.atan2(d[0], d[2]))
+    look = {'sunDir': d, 'sunElev': elev, 'sunAzim': azim,
+            'skyTop': '#4f7fae', 'skyHorizon': '#c9d9e6', 'groundHorizon': '#c3cab9',
+            'groundBottom': '#8e977f', 'sunBright': 2.0, 'probe': 0.9, 'night': False}
+    if sky == 'dusk':
+        look.update(skyTop='#2a1d3a', skyHorizon='#d9825a', sunBright=1.1, probe=0.55)
+    elif sky == 'night':
+        look.update(skyTop='#05080f', skyHorizon='#1b2638', sunBright=0.25, probe=0.18,
+                    night=True)
+    elif sky == 'day':
+        look.update(skyTop='#5d93c6', skyHorizon='#dce8f1')
+    if sky == 'night':
+        look['fogColor'] = look['skyHorizon']
+    else:
+        look['fogColor'] = _mix(look['skyHorizon'], '#aebba4', 0.22)
+    look['groundBottom'] = _mix(look['fogColor'], '#4d5a3c', 0.6)
+    return look
+
+
+# ── Qt Quick bridge and widget ──────────────────────────────────────────────
+
+def _geometry_cls():
+    from PyQt6.QtQuick3D import QQuick3DGeometry
+    from PyQt6.QtGui import QVector3D
+
+    class _MeshGeometry(QQuick3DGeometry):
+        def __init__(self, mesh: MeshSpec, parent=None):
+            super().__init__(parent)
+            A = QQuick3DGeometry.Attribute
+            self.setStride(STRIDE_F * 4)
+            self.setPrimitiveType(QQuick3DGeometry.PrimitiveType.Triangles)
+            self.addAttribute(A.Semantic.PositionSemantic, 0, A.ComponentType.F32Type)
+            self.addAttribute(A.Semantic.NormalSemantic, 12, A.ComponentType.F32Type)
+            self.addAttribute(A.Semantic.TexCoord0Semantic, 24, A.ComponentType.F32Type)
+            self.addAttribute(A.Semantic.TangentSemantic, 32, A.ComponentType.F32Type)
+            self.addAttribute(A.Semantic.BinormalSemantic, 44, A.ComponentType.F32Type)
+            self.addAttribute(A.Semantic.IndexSemantic, 0, A.ComponentType.U32Type)
+            self.load(mesh)
+
+        def load(self, mesh):
+            """Show another mesh in this same geometry object."""
+            if mesh is None:
+                self.setVertexData(QByteArray())
+                self.setIndexData(QByteArray())
+            else:
+                self.setVertexData(QByteArray(mesh.verts.tobytes()))
+                self.setIndexData(QByteArray(mesh.index.tobytes()))
+                self.setBounds(QVector3D(*mesh.bmin), QVector3D(*mesh.bmax))
+            self.update()
+
+    return _MeshGeometry
+
+
+def _cpp_owned(obj):
+    from PyQt6.QtQml import QQmlEngine
+    QQmlEngine.setObjectOwnership(obj, QQmlEngine.ObjectOwnership.CppOwnership)
+    return obj
+
+
+# Material keys whose GPU pipelines are already compiled in this session. The
+# 3D window is reused, so its GPU device (and compiled pipelines) persist.
+# New keys are brought in a couple per frame so a cold open never stalls the
+# UI for seconds compiling every shader at once (see QuickViewer3DWidget).
+_WARM_KEYS: set = set()
+WARM_BATCH = 2
+
+
+class SceneBridge(QObject):
+    """Python side of viewer3d_quick.qml."""
+
+    sceneReady = pyqtSignal()
+    cameraChanged = pyqtSignal('QVariantMap')
+    lookChanged = pyqtSignal('QVariantMap')
+    pickRequested = pyqtSignal(float, float)
+    selectionChanged = pyqtSignal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._meshes = []
+        self._geoms = []
+        self._pool = []
+        self._retired = []
+        self._materials = {}
+        self._textures = {}
+        self._sky = None
+        self._sky_key = None
+        self._ground = {'visible': False}
+        self.last_pick = None
+
+    def set_scene(self, scene: Scene):
+        Geo = _geometry_cls()
+        self._meshes = scene.meshes
+        # QQuick3DGeometry only takes a QQuick3DObject parent, so Python holds
+        # the references and QML is told not to garbage-collect them. The
+        # objects are pooled and refilled: Quick 3D kept the GPU copy of every
+        # deleted geometry, so new objects per rebuild grew memory each open.
+        pool = self._pool
+        n = len(scene.meshes)
+        for i, m in enumerate(scene.meshes):
+            if i < len(pool):
+                pool[i].load(m)
+            else:
+                pool.append(_cpp_owned(Geo(m)))
+        for g in pool[n:]:
+            if getattr(g, '_filled', True):
+                g.load(None)
+                g._filled = False
+        for g in pool[:n]:
+            g._filled = True
+        self._geoms = pool[:n]
+        self._materials.update({k: s.to_map() for k, s in scene.materials.items()})
+        g = scene.ground
+        if g is None:
+            self._ground = {'visible': False}
+        else:
+            c = to_quick(scene.center)
+            self._ground = {'visible': True, 'y': float(g['z']) - 0.05, 'cx': c[0], 'cz': c[2],
+                            'size': max(4000.0, scene.radius * 40.0),
+                            'tile': float(g['tile'] or 120.0), 'key': g['key']}
+        self.sceneReady.emit()
+
+    @pyqtSlot(result=int)
+    def meshCount(self):
+        return len(self._meshes)
+
+    @pyqtSlot(result='QVariantMap')
+    def groundInfo(self):
+        return dict(self._ground)
+
+    @pyqtSlot(result=QObject)
+    def skyTexture(self):
+        if self._sky is None:
+            from PyQt6.QtQuick3D import QQuick3DTextureData
+            td = _cpp_owned(QQuick3DTextureData())
+            td.setSize(QSize(SKY_W, SKY_H))
+            td.setFormat(QQuick3DTextureData.Format.RGBA16F)
+            td.setHasTransparency(False)
+            look = sun_params(None, None)
+            self._sky_key = sky_rgba(look)
+            td.setTextureData(QByteArray(self._sky_key))
+            self._sky = td
+        return self._sky
+
+    def set_sky(self, look):
+        b = sky_rgba(look)
+        if b is self._sky_key:
+            return
+        self._sky_key = b
+        self.skyTexture().setTextureData(QByteArray(b))
+
+    def release(self):
+        """Drop every scene reference (the window is closing)."""
+        self._meshes = []
+        self._geoms = []
+        self._retired = []
+        self._textures = {}
+        self._sky = None
+        # Pooled geometry is C++-owned with no parent: free it once the QML
+        # scene that points at it is gone.
+        pool, self._pool = self._pool, []
+        if pool:
+            QTimer.singleShot(2000, lambda p=pool: [g.deleteLater() for g in p])
+
+    @pyqtSlot(int, result=QObject)
+    def meshGeometry(self, i):
+        return self._geoms[i]
+
+    @pyqtSlot(int, result='QVariantMap')
+    def meshInfo(self, i):
+        m = self._meshes[i]
+        return {'uid': m.uid, 'part': m.part, 'material': m.material}
+
+    @pyqtSlot(str, result='QVariantMap')
+    def materialSpec(self, key):
+        return self._materials.get(key, {'key': key, 'base': '#888888', 'roughness': 0.8,
+                                         'metalness': 0.0, 'opacity': 1.0, 'albedo': '',
+                                         'normal': '', 'normalStrength': 1.0,
+                                         'blend': False, 'specular': 0.5, 'clearcoat': 0.0})
+
+    @pyqtSlot(str, str, result=QObject)
+    def texture(self, name, kind):
+        key = (name, kind)
+        td = self._textures.get(key)
+        if td is None:
+            from PyQt6.QtQuick3D import QQuick3DTextureData
+            td = _cpp_owned(QQuick3DTextureData())
+            td.setFormat(QQuick3DTextureData.Format.RGBA8)
+            if name == 'groundfade':
+                td.setSize(QSize(256, 256))
+                td.setHasTransparency(True)
+                td.setTextureData(QByteArray(ground_fade_rgba(256)))
+            else:
+                td.setSize(QSize(_TEX_SIZE, _TEX_SIZE))
+                td.setHasTransparency(False)
+                td.setTextureData(QByteArray(texture_rgba(name, kind)))
+            self._textures[key] = td
+        return td
+
+    @pyqtSlot(int, str, str, float, float, float, bool)
+    def reportPick(self, uid, part, material, x, y, z, hit):
+        self.last_pick = {'hit': bool(hit), 'uid': int(uid), 'part': part,
+                          'material': material, 'pos': (x, -z, y)}
+
+
+class QuickViewer3DWidget(v3.Viewer3DWidget):
+    """Viewer3DWidget drawn by Qt Quick 3D. Same state, menus and camera."""
+
+    failed = pyqtSignal(str)
+    picked = pyqtSignal('QVariantMap')
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PyQt6.QtQuickWidgets import QQuickWidget
+        self._sync_pending = False
+        self._geo_key = None
+        self._scene = None
+        self._frames = 0
+        self._failed = False
+        self._staged = False
+        self._pending_keys = None
+        self._pending_frame = 0
+        self.build_ms = 0.0
+        self.selection = None
+        self._bridge = SceneBridge(self)
+        q = QQuickWidget(self)
+        q.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
+        q.setClearColor(QColor('#9fb9cf'))
+        q.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        q.rootContext().setContextProperty('bridge', self._bridge)
+        q.statusChanged.connect(self._on_status)
+        try:
+            q.sceneGraphError.connect(self._on_sg_error)
+        except Exception:
+            pass
+        self._quick = q
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(q)
+        q.installEventFilter(self)
+        q.setSource(QUrl.fromLocalFile(str(QML_PATH)))
+        try:
+            q.quickWindow().afterRendering.connect(self._count_frame)
+        except Exception:
+            pass
+        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
+
+    def recycle(self):
+        """Reset to a just-built view for the next drawing, keeping the QML
+        scene and GPU window. Returns self."""
+        for sig in (self.failed, self.menu_requested, self.picked):
+            try:
+                sig.disconnect()
+            except TypeError:
+                pass
+        if getattr(self, '_walk', False):
+            try:
+                self.set_walk(False)
+            except Exception:
+                pass
+        for k in [k for k in vars(self) if k not in self._fresh_keys]:
+            delattr(self, k)
+        self._init_state()
+        self._sync_pending = False
+        self._geo_key = None
+        self._scene = None
+        self._staged = False
+        self._pending_keys = None
+        self._failed = False
+        self.build_ms = 0.0
+        self.selection = None
+        self._bridge.selectionChanged.emit(-999999, '')
+        return self
+
+    # -- failure -> Classic ------------------------------------------------
+    def _on_status(self, status):
+        from PyQt6.QtQuickWidgets import QQuickWidget
+        if status == QQuickWidget.Status.Error:
+            errs = '; '.join(e.toString() for e in self._quick.errors())[:300]
+            self._fail(f'QML error: {errs}')
+
+    def _on_sg_error(self, _err, message):
+        self._fail(f'scene graph: {message}')
+
+    def _fail(self, reason):
+        if self._failed:
+            return
+        self._failed = True
+        LOG.warning('Quick 3D unavailable, falling back to Classic 3D: %s', reason)
+        QTimer.singleShot(0, lambda: self.failed.emit(reason))
+
+    def is_ready(self):
+        from PyQt6.QtQuickWidgets import QQuickWidget
+        return (not self._failed) and self._quick.status() == QQuickWidget.Status.Ready
+
+    def _count_frame(self):
+        self._frames += 1
+        if self._pending_keys is None:
+            return
+        if self._frames >= self._pending_frame + 2:
+            _WARM_KEYS.update(self._pending_keys)
+            self._pending_keys = None
+            if self._staged:
+                QTimer.singleShot(0, self._push_staged)
+        else:
+            # A still scene draws once; ask for the next frame explicitly.
+            QTimer.singleShot(0, self._request_frame)
+
+    def _request_frame(self):
+        try:
+            if not self._failed:
+                self._quick.quickWindow().update()
+        except RuntimeError:
+            pass
+
+    def warm_done(self):
+        """True once every material of the current scene has been drawn."""
+        return self._scene is not None and not self._staged and self._pending_keys is None
+
+    def _push_staged(self):
+        """Send the scene to QML; materials not yet compiled come in
+        WARM_BATCH at a time, biggest first, one batch per drawn frame."""
+        sc = self._scene
+        if sc is None or self._failed:
+            self._staged = False
+            return
+        area = {}
+        for m in sc.meshes:
+            if m.material not in _WARM_KEYS:
+                # The shell (walls, roof, openings) first, then by size.
+                w = m.triangles + (1 << 20 if m.part in ('wall', 'roof', 'gable', 'opening') else 0)
+                area[m.material] = area.get(m.material, 0) + w
+        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS:
+            area[sc.ground['key']] = 1 << 30
+        new = sorted(area, key=lambda k: -area[k])
+        allow = set(new[:WARM_BATCH])
+        self._staged = len(new) > WARM_BATCH
+        if self._staged:
+            keep = _WARM_KEYS | allow
+            part = _dc_replace(sc, meshes=[m for m in sc.meshes if m.material in keep])
+            self._bridge.set_scene(part)
+        else:
+            self._bridge.set_scene(sc)
+        self._pending_keys = allow if allow else None
+        self._pending_frame = self._frames
+        self._request_frame()
+
+    def frame_count(self):
+        return self._frames
+
+    # -- input: same handlers as Classic, plus pick and zoom-to-cursor -----
+    def eventFilter(self, obj, e):
+        if obj is self._quick:
+            from PyQt6.QtCore import QEvent
+            t = e.type()
+            if t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
+                self._autoframe = None
+            if t == QEvent.Type.MouseButtonPress:
+                self.mousePressEvent(e)
+                return True
+            if t == QEvent.Type.MouseMove:
+                self.mouseMoveEvent(e)
+                return True
+            if t == QEvent.Type.MouseButtonRelease:
+                self.mouseReleaseEvent(e)
+                return True
+            if t == QEvent.Type.Wheel:
+                self.wheelEvent(e)
+                return True
+            if t == QEvent.Type.KeyPress:
+                self.keyPressEvent(e)
+                return True
+        return super().eventFilter(obj, e)
+
+    DEADZONE_PX = 4.0
+
+    def mouseMoveEvent(self, e):
+        # Orbit mode: a still click selects; a drag only orbits once it has
+        # moved past 4 px. Orbiting never clears the selection.
+        if (self._press is not None and not self._dragged
+                and self._btn == Qt.MouseButton.LeftButton):
+            moved = math.hypot(e.position().x() - self._press.x(),
+                               e.position().y() - self._press.y())
+            if moved < self.DEADZONE_PX:
+                return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        click = (self._btn == Qt.MouseButton.LeftButton and not self._dragged
+                 and not self._walk)
+        pos = e.position()
+        super().mouseReleaseEvent(e)
+        if click:
+            self.select_at(pos.x(), pos.y())
+
+    def select_at(self, x, y):
+        """Still click: pick and select (a miss clears the selection)."""
+        res = self.pick_at(x, y)
+        # Ground or sky clears, like Kyle's view.
+        self.selection = res if (res.get('hit') and res.get('part') != 'ground') else None
+        sel = self.selection or {}
+        self._bridge.selectionChanged.emit(
+            int(sel.get('plane', sel.get('uid', -999999))) if sel else -999999,
+            str(sel.get('part', '')))
+        return res
+
+    def wheelEvent(self, e):
+        """Zoom toward the cursor: the point under it stays put."""
+        f = 1.0015 ** e.angleDelta().y()
+        w, h = max(1, self.width()), max(1, self.height())
+        px = e.position().x() - w / 2.0
+        py = e.position().y() - h / 2.0
+        self._cam['panx'] = px - (px - self._cam.get('panx', 0.0)) * f
+        self._cam['pany'] = py - (py - self._cam.get('pany', 0.0)) * f
+        self._cam['scale'] *= f
+        self.update()
+
+    def pick_at(self, x, y):
+        """Ray-pick the drawing item at a widget point. Logged; ids are runtime only."""
+        self._bridge.last_pick = None
+        self._bridge.pickRequested.emit(float(x), float(y))
+        res = self._bridge.last_pick or {'hit': False, 'uid': -1, 'part': '', 'material': ''}
+        if res.get('hit') and res.get('part') in ('wall', 'wainscot', 'base'):
+            op = self._opening_at(res.get('pos'))
+            if op is not None:
+                res = dict(res, uid=op[0], part='opening', material=op[1])
+        if res.get('hit') and int(res.get('uid', -1)) <= -1000:
+            # Roof planes / gable ends have no drawing item: report no id; the
+            # plane id is kept only to highlight what was clicked.
+            res = dict(res, plane=int(res['uid']), uid=-1)
+        if res.get('hit'):
+            LOG.info('3D pick uid=%s part=%s material=%s', res['uid'], res['part'], res['material'])
+        else:
+            LOG.info('3D pick: miss')
+        self.picked.emit(res)
+        return res
+
+    def _opening_at(self, pos, pad=2.0):
+        """(uid, material) of the window/door unit whose box holds a wall hit."""
+        sc = self._scene
+        if sc is None or pos is None:
+            return None
+        q = to_quick(pos)
+        boxes = getattr(self, '_op_boxes', None)
+        if boxes is None or boxes[0] is not sc:
+            acc = {}
+            for m in sc.meshes:
+                if m.part != 'opening' or m.uid < 0:
+                    continue
+                b = acc.get(m.uid)
+                if b is None:
+                    acc[m.uid] = [list(m.bmin), list(m.bmax), m.material]
+                else:
+                    b[0] = [min(a, c) for a, c in zip(b[0], m.bmin)]
+                    b[1] = [max(a, c) for a, c in zip(b[1], m.bmax)]
+            boxes = self._op_boxes = (sc, acc)
+        best = None
+        for uid, (lo, hi, mat) in boxes[1].items():
+            if all(lo[k] - pad <= q[k] <= hi[k] + pad for k in range(3)):
+                vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+                if best is None or vol < best[0]:
+                    best = (vol, uid, mat)
+        return None if best is None else (best[1], best[2])
+
+    # -- framing: the building (walls, roof) fills ~60% of the view width ----
+    FRAME_W = 0.60
+    FRAME_H = 0.80
+    # Camera distance in model diagonals: ~30 deg lens (Classic uses 2.6, ~18 deg).
+    FRAME_DIST = 1.5
+    # Quick 3D eye heights for the low presets (radians): low enough that the
+    # sky and horizon are in the picture. Aerial and Top are unchanged.
+    LOW_VIEWS = {'Corner': 0.36, 'Front': 0.16, 'Left': 0.18, 'Rear': 0.18}
+    _SITE_MATS = frozenset(('ground', 'tree', 'shrub', 'trunk', 'vehicle'))
+
+    def _building_points(self):
+        explode = float(self._cam.get('explode', 0) or 0)
+        key = (id(self._faces), len(self._faces), round(explode, 2))
+        hit = getattr(self, '_bpts', None)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        pts = [v3._lifted(p, f.get('lift', 1), explode)
+               for f in self._faces if f.get('m') not in self._SITE_MATS for p in f['v']]
+        if not pts:
+            pts = [v3._lifted(p, f.get('lift', 1), explode) for f in self._faces for p in f['v']]
+        arr = np.asarray(pts, float).reshape(-1, 3) if pts else np.zeros((1, 3))
+        self._bpts = (key, arr)
+        return arr
+
+    def _fit(self, az, el):
+        """Aim at the building bounds and zoom so it spans FRAME_W of the width."""
+        w, h = max(1, self.width()), max(1, self.height())
+        pts = self._building_points()
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        center = (lo + hi) / 2.0
+        diag = float(np.linalg.norm(hi - lo)) or 1.0
+        R = v3._camera_matrix(az, el)
+        right = R.T @ np.array([1.0, 0.0, 0.0])
+        fwd = R.T @ np.array([0.0, 1.0, 0.0])
+        up = R.T @ np.array([0.0, 0.0, 1.0])
+        dist = self.FRAME_DIST * diag
+        focal = 1.0
+        # Exact perspective fit: re-aim at the projected box centre a few
+        # times (moving the camera sideways shifts near points more than far).
+        for _ in range(4):
+            d = pts - (center - fwd * dist)
+            z = np.maximum(d @ fwd, dist * 0.05)
+            x = (d @ right) / z
+            y = (d @ up) / z
+            sx = float(x.max() - x.min())
+            sy = float(y.max() - y.min())
+            if sx < 1e-6 and sy < 1e-6:
+                focal = 0.60 * min(w, h) / diag * dist
+                break
+            focal = min(self.FRAME_W * w / max(sx, 1e-9), self.FRAME_H * h / max(sy, 1e-9))
+            xc = float(x.max() + x.min()) / 2.0
+            yc = float(y.max() + y.min()) / 2.0
+            if abs(xc) * focal < 0.5 and abs(yc) * focal < 0.5:
+                break
+            center = center + right * (xc * dist) + up * (yc * dist)
+        self._cam.update({'az': az, 'el': el, 'center': center, 'scale': focal / dist,
+                          'dist': dist, 'panx': 0.0, 'pany': 0.0,
+                          'proj': 'persp', 'fov': 1.0})
+
+    def framing(self):
+        """(width fraction, height fraction) the building fills right now."""
+        w, h = max(1, self.width()), max(1, self.height())
+        p = camera_params(self._cam, w, h)
+        pts = np.array([to_quick(q) for q in self._building_points()])
+        eye, tgt, upv = (np.array(p[k]) for k in ('eye', 'target', 'up'))
+        fw = tgt - eye
+        fw /= np.linalg.norm(fw)
+        rt = np.cross(fw, upv)
+        rt /= np.linalg.norm(rt)
+        uu = np.cross(rt, fw)
+        ph = (h / 2.0) / math.tan(math.radians(p['fov']) / 2.0)
+        d = pts - eye
+        zz = np.maximum(d @ fw, 1e-3)
+        sx = (d @ rt) / zz * ph
+        sy = (d @ uu) / zz * ph
+        return float(sx.max() - sx.min()) / w, float(sy.max() - sy.min()) / h
+
+    def _quick_el(self, az, el):
+        for name, low in self.LOW_VIEWS.items():
+            a, e = v3.CAMERA_VIEWS.get(name, (None, None))
+            if a is not None and abs(a - az) < 1e-3 and abs(e - el) < 1e-3:
+                return low
+        return el
+
+    def set_view(self, az, el):
+        self._fit(az, self._quick_el(az, el))
+        self._autoframe = (max(1, self.width()), max(1, self.height()))
+        self.update()
+
+    def release(self):
+        """Free the GPU scene and caches held by this view (window closing)."""
+        # Stop syncing only. The QQuickWidget and its QML tree go with the
+        # dialog's deleteLater; the Python-owned geometry is freed after that
+        # (freeing it here, while QML Models still point at it, can crash).
+        self._failed = True
+        self._bpts = None
+        self._op_boxes = None
+        # The pooled geometry outlives the QML scene (C++-owned, no parent).
+        b = self._bridge
+        pool, b._pool = getattr(b, '_pool', []), []
+        if pool:
+            QTimer.singleShot(2000, lambda p=pool: [g.deleteLater() for g in p])
+
+    # -- drawing -------------------------------------------------------------
+    def paintEvent(self, _e):
+        pass
+
+    def update(self, *args):
+        if not getattr(self, '_sync_pending', True):
+            self._sync_pending = True
+            QTimer.singleShot(0, self._sync)
+
+    def reset_view(self):
+        # Auto-frame on the building bounds (walls and roof, not the ground or
+        # trees) at ~60% of the width; it follows the widget's real size until
+        # the user touches the camera.
+        self._fit(0.85, self.LOW_VIEWS['Corner'])
+        self._autoframe = (max(1, self.width()), max(1, self.height()))
+        self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        af = getattr(self, '_autoframe', None)
+        if af and (self._cam.get('proj') or 'persp') == 'persp':
+            self._fit(self._cam['az'], self._cam['el'])
+            self._autoframe = (max(1, self.width()), max(1, self.height()))
+        self.update()
+
+    def _geometry_key(self):
+        f = self._filters()
+        sec = f.get('section')
+        cam = self._cam
+        key = [id(self._faces), len(self._faces), self._mode, f.get('cutaway'),
+               f.get('framing'), f.get('fixtures'), f.get('stage'), f.get('style'),
+               round(float(f.get('ghost') or 0), 3), f.get('story'),
+               repr(sorted(sec.items())) if isinstance(sec, dict) else None,
+               f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),
+               repr(sorted(self._paint_colors().items())), self._wall_hex]
+        if self._mode == 'interior' or f.get('cutaway'):
+            key += [round(cam['az'], 2), round(cam['el'], 2),
+                    tuple(np.round(np.asarray(cam['center'], float), 0).tolist())]
+        return tuple(key)
+
+    def _sync(self):
+        self._sync_pending = False
+        if self._failed:
+            return
+        key = self._geometry_key()
+        if key != self._geo_key and not getattr(self, '_build_armed', False):
+            # Let queued input and paints run first (a 0 ms timer can fire
+            # before them, chaining the open and the build into one stall).
+            self._build_armed = True
+            QTimer.singleShot(12, self._sync)
+            return
+        if key != self._geo_key:
+            self._build_armed = False
+            import time
+            t0 = time.perf_counter()
+            try:
+                self._scene = build_scene(
+                    self._faces, self._cam, self._mode, self._filters(),
+                    self._paint_colors(), self._siding_id, self._wall_hex)
+            except Exception as exc:          # never crash: fall back to Classic
+                LOG.exception('Quick 3D scene build failed')
+                self._fail(f'scene build failed: {exc}')
+                return
+            self.build_ms = (time.perf_counter() - t0) * 1000.0
+            self._geo_key = key
+            # Hand it to QML on the next event-loop turn: building and
+            # uploading in one go would stall the UI twice as long.
+            QTimer.singleShot(12, self._finish_sync)
+            return
+        self._push_camera()
+        self._push_look()
+
+    def _finish_sync(self):
+        if self._failed or self._scene is None:
+            return
+        try:
+            self._push_staged()
+        except Exception as exc:              # never crash: fall back to Classic
+            LOG.exception('Quick 3D scene upload failed')
+            self._fail(f'scene upload failed: {exc}')
+            return
+        self._push_camera()
+        self._push_look()
+
+    def _push_camera(self):
+        p = camera_params(self._cam, self.width(), self.height())
+        self._bridge.cameraChanged.emit({
+            'ex': p['eye'][0], 'ey': p['eye'][1], 'ez': p['eye'][2],
+            'tx': p['target'][0], 'ty': p['target'][1], 'tz': p['target'][2],
+            'fov': p['fov'], 'ortho': p['ortho'], 'mag': p['mag'],
+            'near': p['near'], 'far': p['far']})
+
+    def _push_look(self):
+        look = sun_params(self._hour, self._sky)
+        if self._style != 'lines':
+            self._bridge.set_sky(look)
+        sc = self._scene
+        c = to_quick(sc.center) if sc else (0.0, 0.0, 0.0)
+        r = sc.radius if sc else 500.0
+        hud = ''
+        try:
+            hud = self._hud().get('line', '')
+        except Exception:
+            pass
+        style = self._style
+        sx, sy, sz = look['sunDir']
+        # A directional light shines down its -Z; aim it from the sun at the house.
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -sy))))
+        yaw = math.degrees(math.atan2(sx, sz))
+        self._bridge.lookChanged.emit({
+            'sunPitch': pitch, 'sunYaw': yaw,
+            'sx': look['sunDir'][0], 'sy': look['sunDir'][1], 'sz': look['sunDir'][2],
+            'sunElev': look['sunElev'], 'sunAzim': look['sunAzim'],
+            'skyTop': look['skyTop'], 'skyHorizon': look['skyHorizon'],
+            'groundHorizon': look['groundHorizon'], 'groundBottom': look['groundBottom'],
+            'fogColor': look['fogColor'],
+            'sunBright': look['sunBright'], 'probe': look['probe'],
+            'cx': c[0], 'cy': c[1], 'cz': c[2], 'radius': r,
+            'flat': style == 'lines', 'ao': style != 'lines', 'hud': hud})
