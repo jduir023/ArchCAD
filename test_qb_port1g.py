@@ -544,8 +544,8 @@ def test_a_deep_header_on_a_short_wall_seats_on_the_plate_with_a_note():
     rep = _run([dict(type='door', x=60, y=0, width=96, height=80)])
     jk = [c for c in rep.cut_lines if 'jack stud' in c.description]
     assert jk and '80.25" jack (81.75" head)' in jk[0].notes
-    assert any('header against the top plate' in c.description
-               for c in rep.cut_lines)
+    seat = [c for c in rep.cut_lines if 'seated on the top plate' in c.description]
+    assert seat and 'header against the top plate' in seat[0].notes
     assert not [c for c in rep.cut_lines if 'cripple' in c.description]
     vis = _trim_lines(rep)
     assert 'header against the top plate' in vis[0].notes
@@ -559,4 +559,119 @@ def test_no_jack_piece_is_cut_under_three_inches():
     stay = est._pool_trim(rep, '2x4', {}, 'door', 80.0, 100.0, 3, 100.0, 2, 0, 0)
     assert stay == 0
     assert not [c for c in rep.cut_lines if 'jack stud' in c.description]
-    assert [c for c in rep.cut_lines if 'header against the top plate' in c.description]
+    assert [c for c in rep.cut_lines if 'seated on the top plate' in c.description]
+
+
+# -- port1h commit 4: Wren F1-F4 ----------------------------------------------
+
+def _feet(got):
+    return sum(s * b for s, (b, _n) in got.items())
+
+
+def test_exact_fits_stay_exact_in_whole_units():
+    # F2: 3 x 32" and 12 x 8" fill an 8' exactly (6-decimal feet overflowed
+    # onto a 10')
+    s = LumberSchedule()
+    assert NEST(s, [32 / 12.0] * 3) == {8: (1, 3)}
+    assert NEST(s, [8 / 12.0] * 12) == {8: (1, 12)}
+    assert NEST(s, [32 / 12.0] * 3, 8) == {8: (1, 3)}
+    assert NEST(s, [8 / 12.0] * 12, 8) == {8: (1, 12)}
+    # 1/16" more than the board does not fit
+    assert NEST(s, [32 / 12.0, 32 / 12.0, (32 + 1 / 16.0) / 12.0]) == {10: (1, 3)}
+
+
+def test_stud_length_preference_never_buys_more_feet():
+    # F1: the preference is a last pass that costs nothing: never more feet
+    # than plain nesting or first-fit decreasing, same answer in any order
+    import random
+    s = LumberSchedule()
+    lens = [80.5, 80.25, 77.0, 5.5, 3.25, 11.0, 40.5, 50.0, 26.5]
+    for seed in range(40):
+        r = random.Random(seed)
+        ps = [r.choice(lens) / 12.0 for _ in range(r.randint(11, 40))]
+        plain, pref = NEST(s, ps), NEST(s, ps, 8)
+        assert _feet(pref) <= _feet(plain), seed
+        sh = ps[:]
+        r.shuffle(sh)
+        assert NEST(s, sh, 8) == pref
+        bins = []
+        for p in sorted(ps, reverse=True):
+            for b in bins:
+                if sum(b) + p <= 16 + 1e-9:
+                    b.append(p)
+                    break
+            else:
+                bins.append([p])
+        assert _feet(pref) <= sum(s.round_up(sum(b) - 1e-9) for b in bins)
+        assert sum(n for _b, n in pref.values()) == len(ps)
+
+
+def test_two_jacks_on_a_sixteen_become_two_eights_at_the_same_feet():
+    s = LumberSchedule()
+    ps = [80.5 / 12.0] * 12
+    assert NEST(s, ps, 8) == {8: (12, 12)}
+    assert _feet(NEST(s, ps, 8)) == _feet(NEST(s, ps))
+
+
+def test_kyle2_jacks_and_cripples_buy_148_ft_with_more_eights():
+    import json
+    with open(os.path.join(HERE, 'kyle2.acad'), encoding='utf-8') as fh:
+        k = json.load(fh)['items']
+    rep = MaterialEstimator().run([dict(i) for i in k], EstimatorSettings())
+    got = {}
+    for l in rep.lines:
+        m = re.match(r"2x4 cripple and jack \u00d7 (\d+)'$", l.description)
+        if m:
+            got[int(m.group(1))] = int(l.qty)
+    assert sum(s * b for s, b in got.items()) == 148
+    assert got.get(8, 0) > 2 and got != {8: 19}
+
+
+def test_a_header_that_does_not_fit_warns():
+    # F3: a 192" garage door under a 16" LVL on an 8' wall: the head lands
+    # at 77", 8" under the 85" rough opening
+    from estimator import MaterialReport
+    est = MaterialEstimator()
+    rep = MaterialReport()
+    est._cut_pool = None
+    est._pool_trim(rep, '2x4', {}, 'door', 84.0, 96.0, 3, 16.0, 3, 0, 0)
+    w = [m for m in rep.warnings if 'header does not fit' in m]
+    assert len(w) == 1 and 'wall needs 8" more height or a shallower header' in w[0]
+    jk = [c for c in rep.cut_lines if 'jack stud' in c.description]
+    assert jk and '75.5" jack (77" head)' in jk[0].notes
+    assert 'header does not fit: wall needs 8"' in jk[0].notes
+    # an 80" door under a doubled 2x12 on an 8' wall still clears its 81" RO
+    rep2 = MaterialReport()
+    est._cut_pool = None
+    est._pool_trim(rep2, '2x4', {}, 'door', 80.0, 96.0, 3, 11.25, 2, 0, 0)
+    assert not [m for m in rep2.warnings if 'does not fit' in m]
+
+
+def test_sample_garages_warn_where_the_header_does_not_fit():
+    import json
+    def run(p):
+        with open(os.path.join(HERE, p), encoding='utf-8') as fh:
+            d = json.load(fh)
+        items = d['items'] if isinstance(d, dict) else d
+        return MaterialEstimator().run([dict(i) for i in items], EstimatorSettings())
+    g = run(os.path.join('samples', 'garage.acad'))
+    assert [m for m in g.warnings if 'wall needs 8" more height' in m]
+    g2 = run('Garage_30x40.acad')
+    w2 = [m for m in g2.warnings if 'header does not fit' in m]
+    assert any('wall needs 1.25" more height' in m for m in w2)
+    trim = [l for l in g2.lines if 'cripple and jack' in l.description]
+    assert 'where the header does not fit' in trim[0].notes
+
+
+def test_the_plate_seat_line_is_not_read_as_a_header():
+    # F4: the zero-quantity seat line has no '<size> header' in it
+    from estimator import _HEADER_LVL_RE
+    rep = _run([dict(type='door', x=60, y=0, width=96, height=80)])
+    seat = [c for c in rep.cut_lines if c.qty == 0]
+    assert seat
+    for c in seat:
+        assert not re.search(r'(\d+x\d+)\s+header', c.description, re.I)
+        assert 'header' not in c.description.lower()
+        assert not _HEADER_LVL_RE.search(c.description)
+        for word in ('cripple', 'king', 'rough sill', 'stud'):
+            assert word not in c.description
