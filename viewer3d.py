@@ -6599,67 +6599,16 @@ class Viewer3DDialog(QDialog):
             ov.hide()
 
     def _install_alt_v_filters(self):
-        """Catch Alt+V even when the native Quick HWND has focus."""
+        """Catch Alt+V at the application level when this dialog is on top.
+
+        A native MSG hook was tried and crashed (bad voidptr cast on the
+        Qt event), so we only watch Qt application events here.
+        """
         try:
             from PyQt6.QtWidgets import QApplication
             app = QApplication.instance()
             if app is not None:
                 app.installEventFilter(self)
-        except Exception:
-            pass
-        try:
-            from PyQt6.QtCore import QAbstractNativeEventFilter, QCoreApplication
-            import ctypes
-            from ctypes import wintypes
-
-            class MSG(ctypes.Structure):
-                _fields_ = [
-                    ('hwnd', wintypes.HWND),
-                    ('message', wintypes.UINT),
-                    ('wParam', wintypes.WPARAM),
-                    ('lParam', wintypes.LPARAM),
-                    ('time', wintypes.DWORD),
-                    ('pt', wintypes.POINT),
-                ]
-
-            WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
-            WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
-            VK_MENU, VK_V = 0x12, 0x56
-
-            class _Filter(QAbstractNativeEventFilter):
-                def __init__(self, dialog):
-                    super().__init__()
-                    self._dialog = dialog
-
-                def nativeEventFilter(self, eventType, message):
-                    try:
-                        kind = eventType.data().decode() if hasattr(eventType, 'data') else str(eventType)
-                    except Exception:
-                        kind = str(eventType)
-                    if 'windows' not in kind.lower():
-                        return False
-                    try:
-                        msg = ctypes.cast(int(message), ctypes.POINTER(MSG)).contents
-                    except Exception:
-                        return False
-                    dlg = self._dialog
-                    if not dlg._alt_v_dialog_active():
-                        return False
-                    m, wp = int(msg.message), int(msg.wParam) & 0xFF
-                    if m in (WM_SYSKEYDOWN, WM_KEYDOWN) and wp == VK_V:
-                        alt = bool(ctypes.windll.user32.GetKeyState(VK_MENU) & 0x8000)
-                        if alt or getattr(dlg, '_alt_menu_armed', False):
-                            dlg._forward_alt_v()
-                            return True
-                    if m in (WM_KEYUP, WM_SYSKEYUP) and wp == VK_MENU:
-                        dlg._alt_menu_armed = True
-                    elif m in (WM_KEYDOWN, WM_SYSKEYDOWN) and wp not in (VK_MENU, VK_V):
-                        dlg._alt_menu_armed = False
-                    return False
-
-            flt = _Filter(self)
-            QCoreApplication.instance().installNativeEventFilter(flt)
-            self._alt_v_native_filter = flt
         except Exception:
             pass
 
