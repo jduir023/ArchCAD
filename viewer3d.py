@@ -6529,7 +6529,8 @@ class Viewer3DDialog(QDialog):
         try:
             # WindowShortcut fires while this dialog is focused; keep an
             # application shortcut too so Alt+V still works if a child
-            # widget holds focus.
+            # widget holds focus. The Quick window is a native HWND, so
+            # also watch application and native key events (below).
             sc = QShortcut(QKeySequence('Alt+V'), self)
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(self._forward_alt_v)
@@ -6540,6 +6541,7 @@ class Viewer3DDialog(QDialog):
             self._alt_v_shortcut_app = sc2
         except Exception:
             pass
+        self._install_alt_v_filters()
         self._sync_framing_to_stage()
         self._view.set_shutter_style(self._shutters.currentData() or 'none')
         self._view.set_deck(
@@ -6596,8 +6598,105 @@ class Viewer3DDialog(QDialog):
         elif ov is not None:
             ov.hide()
 
+    def _install_alt_v_filters(self):
+        """Catch Alt+V even when the native Quick HWND has focus."""
+        try:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+        except Exception:
+            pass
+        try:
+            from PyQt6.QtCore import QAbstractNativeEventFilter, QCoreApplication
+            import ctypes
+            from ctypes import wintypes
+
+            class MSG(ctypes.Structure):
+                _fields_ = [
+                    ('hwnd', wintypes.HWND),
+                    ('message', wintypes.UINT),
+                    ('wParam', wintypes.WPARAM),
+                    ('lParam', wintypes.LPARAM),
+                    ('time', wintypes.DWORD),
+                    ('pt', wintypes.POINT),
+                ]
+
+            WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
+            WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
+            VK_MENU, VK_V = 0x12, 0x56
+
+            class _Filter(QAbstractNativeEventFilter):
+                def __init__(self, dialog):
+                    super().__init__()
+                    self._dialog = dialog
+
+                def nativeEventFilter(self, eventType, message):
+                    try:
+                        kind = eventType.data().decode() if hasattr(eventType, 'data') else str(eventType)
+                    except Exception:
+                        kind = str(eventType)
+                    if 'windows' not in kind.lower():
+                        return False
+                    try:
+                        msg = ctypes.cast(int(message), ctypes.POINTER(MSG)).contents
+                    except Exception:
+                        return False
+                    dlg = self._dialog
+                    if not dlg._alt_v_dialog_active():
+                        return False
+                    m, wp = int(msg.message), int(msg.wParam) & 0xFF
+                    if m in (WM_SYSKEYDOWN, WM_KEYDOWN) and wp == VK_V:
+                        alt = bool(ctypes.windll.user32.GetKeyState(VK_MENU) & 0x8000)
+                        if alt or getattr(dlg, '_alt_menu_armed', False):
+                            dlg._forward_alt_v()
+                            return True
+                    if m in (WM_KEYUP, WM_SYSKEYUP) and wp == VK_MENU:
+                        dlg._alt_menu_armed = True
+                    elif m in (WM_KEYDOWN, WM_SYSKEYDOWN) and wp not in (VK_MENU, VK_V):
+                        dlg._alt_menu_armed = False
+                    return False
+
+            flt = _Filter(self)
+            QCoreApplication.instance().installNativeEventFilter(flt)
+            self._alt_v_native_filter = flt
+        except Exception:
+            pass
+
+    def _alt_v_dialog_active(self):
+        try:
+            if not self.isVisible() or float(self.windowOpacity()) < 0.5:
+                return False
+            if getattr(self, '_denncad_prewarm', False):
+                return False
+        except Exception:
+            return False
+        return True
+
+    def eventFilter(self, obj, e):
+        try:
+            from PyQt6.QtCore import QEvent
+            t = e.type()
+            if self._alt_v_dialog_active():
+                if t in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride, QEvent.Type.KeyRelease):
+                    if t != QEvent.Type.KeyRelease and (self._is_alt_v(e) or self._is_alt_then_v(e)):
+                        self._forward_alt_v()
+                        return True
+                    if t == QEvent.Type.KeyRelease and e.key() in (
+                            Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+                        self._alt_menu_armed = True
+        except Exception:
+            pass
+        return super().eventFilter(obj, e)
+
     def _forward_alt_v(self):
         """Open the main window's View menu (Alt+V) from this dialog."""
+        import time
+        now = time.perf_counter()
+        last = getattr(self, '_alt_v_last', 0.0)
+        if now - last < 0.25:
+            return
+        self._alt_v_last = now
         self._alt_menu_armed = False
         p = self.parent() or getattr(self, '_denncad_host', None)
         while p is not None and not hasattr(p, 'menuBar'):
@@ -6635,9 +6734,17 @@ class Viewer3DDialog(QDialog):
             if label == 'view':
                 try:
                     mb.setActiveAction(act)
-                    pos = mb.mapToGlobal(mb.actionGeometry(act).bottomLeft())
+                    # Pop over this dialog so an unparented 3D window does
+                    # not hide the main menu bar's popup.
+                    pos = self.mapToGlobal(self.rect().topLeft())
+                    pos.setY(pos.y() + 8)
+                    pos.setX(pos.x() + 8)
                     menu.popup(pos)
                     menu.raise_()
+                    try:
+                        menu.activateWindow()
+                    except Exception:
+                        pass
                 except Exception:
                     try:
                         menu.show()
