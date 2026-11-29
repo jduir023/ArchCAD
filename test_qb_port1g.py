@@ -155,7 +155,7 @@ def test_headers_and_sills_list_boards_not_one_line_per_opening():
     hdr = _boards(rep, 'header')
     sill = _boards(rep, 'rough sill')
     assert hdr and sill
-    cuts_h = [c for c in rep.cut_lines if 'header' in c.description]
+    cuts_h = [c for c in rep.cut_lines if 'header ×' in c.description]
     cuts_s = [c for c in rep.cut_lines if 'rough sill' in c.description]
     pieces_h = sum(int(c.qty) for c in cuts_h)
     pieces_s = sum(int(c.qty) for c in cuts_s)
@@ -180,14 +180,14 @@ def test_headers_and_sills_list_boards_not_one_line_per_opening():
 def test_nesting_is_job_wide_across_walls_and_door_window_cased_headers():
     rep = go(house())
     kinds = {c.description.split('(')[1].split(')')[0] for c in rep.cut_lines
-             if 'header' in c.description}
+             if 'header ×' in c.description}
     assert len(kinds) >= 2                      # doors and windows together
     by_size = {}
     for l in _boards(rep, 'header'):
         by_size.setdefault(l.description.split(' ')[0], []).append(l)
     for size, ls in by_size.items():
         want = sum(int(c.qty) for c in rep.cut_lines
-                   if c.description.startswith(size + ' ') and 'header' in c.description)
+                   if c.description.startswith(size + ' ') and 'header ×' in c.description)
         got = sum(int(re.match(r'(\d+) cut piece', l.notes).group(1)) for l in ls)
         assert got == want, (size, got, want)
 
@@ -355,3 +355,129 @@ def test_drywall_note_shows_each_lines_own_wall_area():
     # the single-length case is unchanged: the line shows the whole wall area
     one = lines(room_house(27, 45), 'drywall walls')
     assert len(one) == 1 and re.match(r'\d+ sqft walls', one[0].notes)
+
+
+# -- port1h commit 2: cripples and jacks as nested boards --------------------
+
+def _run(extra, **kw):
+    """A 20 x 20 ft room with only the openings in `extra` (go() adds the
+    settings' own default door and window; this does not)."""
+    w = 240
+    items = [R(0, 0, w, w, 'Main'), W(0, 0, w, 0), W(w, 0, w, w),
+             W(w, w, 0, w), W(0, w, 0, 0)] + [dict(e) for e in extra]
+    flags = {f'include_{t}': t == 'walls' for t in (
+        'substructure', 'decking', 'walls', 'hardware', 'concrete', 'roof',
+        'finish', 'electrical', 'drywall', 'insulation', 'flooring',
+        'doors_windows', 'siding', 'roofing', 'trim', 'plumbing', 'hvac',
+        'fixtures')}
+    flags.update(kw)
+    return MaterialEstimator().run(items, EstimatorSettings(**flags))
+
+
+def _win_house(unit=36, **kw):
+    return _run([dict(type='window', x1=60, y1=0, x2=60 + unit, y2=0)], **kw)
+
+
+def _trim_lines(rep):
+    return [l for l in rep.lines if re.match(r"2x\d+ cripple and jack × ", l.description)]
+
+
+def test_window_jacks_and_cripples_have_lengths_in_cut_lines():
+    rep = _win_house(36)
+    cl = {c.description.split(' ', 1)[1]: c for c in rep.cut_lines
+          if 'jack' in c.description or 'cripple' in c.description}
+    # 37" RO: 1 jack a side (2). Head 82", plates 1-1/2": jack 80-1/2".
+    assert int(cl['jack stud'].qty) == 2 and '80.5"' in cl['jack stud'].notes
+    # above the header: 91-1/2 stud - 80-1/2 - 5-1/2 (doubled 2x6) = 5-1/2"
+    assert int(cl['cripple above header'].qty) == 3
+    assert '5.5"' in cl['cripple above header'].notes
+    # under the sill: RO bottom 82 - 37 = 45", less plate and sill = 42"
+    assert int(cl['cripple below sill'].qty) == 3
+    assert '42.0"' in cl['cripple below sill'].notes
+
+
+def test_visible_trim_lines_say_pieces_boards_and_openings():
+    rep = _win_house(36)
+    vis = _trim_lines(rep)
+    assert vis, [l.description for l in rep.lines]
+    n_pieces = sum(int(c.qty) for c in rep.cut_lines
+                   if 'jack stud' in c.description or 'cripple' in c.description)
+    got = sum(int(re.match(r'(\d+) cut pieces? from', l.notes).group(1)) for l in vis)
+    assert got == n_pieces == 8
+    n = sum(int(l.qty) for l in vis)
+    assert re.search(r'\d+ cut pieces? from \d+ boards?', vis[0].notes)
+    assert '1 opening: 1 window' in vis[0].notes
+    assert '8 pieces = 2 jacks + 6 cripples' in vis[0].notes
+    assert f'from {n} board' in vis[0].notes and 'nested job-wide' in vis[0].notes
+    for l in vis:
+        stock = int(re.search(r"× (\d+)'", l.description).group(1))
+        assert stock in (8, 10, 12, 16)
+    # boards bought cover the cut length and never exceed the piece count
+    feet = sum(int(l.qty) * int(re.search(r"× (\d+)'", l.description).group(1))
+               for l in vis)
+    cut = sum(int(c.qty) * float(re.search(r'([\d.]+)"', c.notes).group(1)) / 12
+              for c in rep.cut_lines
+              if 'jack stud' in c.description or 'cripple' in c.description)
+    assert feet >= cut - 1e-6 and n <= n_pieces
+
+
+def test_cut_jacks_leave_the_stud_line_and_kings_stay_in_it():
+    rep = _win_house(36)
+    stud = lines(rep, 'stud ×')[0]
+    assert re.search(r'\+ 2 king \+ 0 jack', stud.notes), stud.notes
+    assert '2 more jacks are cut pieces, on the cripple and jack lines' in stud.notes
+    assert not [c for c in rep.cut_lines if 'king' in c.description]
+    # the stud line is the same house without the 2 jacks (+10%)
+    before = (stud.notes.split(' field')[0])
+    assert int(before) > 0
+
+
+def test_a_jack_as_long_as_the_stud_stays_in_the_stud_line():
+    rep = _run([dict(type='door', x=100, y=0, width=36, height=95)])
+    assert not [c for c in rep.cut_lines if 'jack stud' in c.description]
+    assert '2 jack' in lines(rep, 'stud ×')[0].notes
+    assert 'more jack' not in lines(rep, 'stud ×')[0].notes
+
+
+def test_a_cripple_under_three_inches_is_not_built_or_listed():
+    # an 84" door (85" RO) takes a doubled 2x10: 91-1/2 - 80-1/2 - 9-1/4 =
+    # 1-3/4" over the jacks, less than a 3" shim
+    rep = _run([dict(type='door', x=100, y=0, width=84, height=80)])
+    assert any('2x10 header' in c.description for c in rep.cut_lines)
+    assert not [c for c in rep.cut_lines if 'cripple' in c.description]
+
+
+def test_trim_boards_are_job_wide_across_openings_and_walls():
+    rep = go(house())
+    cl = [c for c in rep.cut_lines if 'jack stud' in c.description
+          or 'cripple' in c.description]
+    pieces = sum(int(c.qty) for c in cl)
+    vis = _trim_lines(rep)
+    assert len({l.description.split(' ')[0] for l in vis}) >= 1
+    assert sum(int(re.match(r'(\d+) cut pieces? from', l.notes).group(1))
+               for l in vis) == pieces
+    assert sum(int(l.qty) for l in vis) < pieces / 2
+
+
+def test_fasteners_still_count_the_cut_jacks():
+    rep = go(house())
+    stud = lines(rep, 'stud ×')[0]
+    jacks = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+    screws = int(lines(rep, 'framing screws')[0].qty)
+    want = math.ceil((int(stud.qty) + math.ceil(jacks * 1.1)) * 6 / 50) * 50
+    assert abs(screws - want) <= 50, (screws, want)
+
+
+def test_trim_lines_do_not_depend_on_scene_order():
+    items = house()
+    a = go(items)
+    b = go(list(reversed([dict(i) for i in items])))
+    pick = lambda r: [(l.description, l.qty, l.notes) for l in r.lines
+                      if 'cripple and jack' in l.description or 'stud ×' in l.description]
+    assert pick(a) == pick(b)
+
+
+def test_trim_description_words_for_code_check_ordering():
+    rep = go(house())
+    assert any(re.match(r"2x\d+ cripple and jack × ", l.description) for l in rep.lines)
+    assert any(re.match(r"2x\d+ stud × ", l.description) for l in rep.lines)

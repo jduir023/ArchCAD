@@ -298,7 +298,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     stud = lambda r: int(_lines(r, "stud × ")[0].qty)  # noqa: E731
     narrow = MaterialEstimator().run(_items() + [_cased(36)], _settings())
     assert stud(narrow) > stud(plain) and stud(cased) > stud(narrow)
-    crip = lambda r: int(_lines(r, 'cripple')[0].qty)  # noqa: E731
+    crip = lambda r: sum(int(c.qty) for c in _cuts(r, 'cripple'))  # noqa: E731
     assert crip(cased) - crip(plain) == 3                 # ceil(48 / 16)
     casing = _lines(cased, 'cased opening casing')
     assert casing and '2 legs + head' in casing[0].notes

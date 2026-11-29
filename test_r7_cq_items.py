@@ -169,7 +169,11 @@ def test_stud_packages():
     # kings and the 60" window (61" RO > 5 ft) 2 more jacks: 38 + 36 → 512,
     # + 10% → 564.
     # qb-r12: 10 more jacks from max(NJ, r10): 38 + 46 → 522, + 10% → 575.
-    assert int(stud.qty) == 575, stud
+    # port1h: the 46 jacks are cut to length, on the cripple and jack lines;
+    # the stud line keeps the rest: 575 - ceil(46 x 1.1) = 524.
+    import math
+    jacks = sum(int(c.qty) for c in wren().cut_lines if 'jack stud' in c.description)
+    assert jacks == 46 and int(stud.qty) == 575 - math.ceil(jacks * 1.1), stud
     assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes

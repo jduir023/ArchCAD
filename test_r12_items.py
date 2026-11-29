@@ -277,7 +277,8 @@ def test_cased_opening_jacks_follow_the_rough_opening():
     def kj(extra):
         rep, y = _house(24, extra)
         m = re.search(r'(\d+) king \+ (\d+) jack', _lines(rep, 'stud ×')[0].notes)
-        return int(m.group(1)), int(m.group(2))
+        cut = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+        return int(m.group(1)), int(m.group(2)) + cut
     base = kj([])
     rep, y = _house(24, [])
     for unit, want in ((36, (2, 2)), (42, (4, 2)), (96, (4, 6))):

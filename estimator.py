@@ -5646,7 +5646,7 @@ class MaterialEstimator:
 
     @staticmethod
     def _stud_count_note(field, corner_studs, int_corner_studs, tee_studs,
-                         end_studs, kings, jacks, waste) -> str:
+                         end_studs, kings, jacks, waste, cut_jacks=0) -> str:
         return (
             f'{field} field + {corner_studs} at exterior corners '
             f'(3 studs each) + '
@@ -5654,7 +5654,9 @@ class MaterialEstimator:
                if int_corner_studs else '')
             + f'{tee_studs} at wall-T (3 studs each) + '
             f'{end_studs} at ends (1 stud each) + {kings} king + {jacks} jack '
-            f'(+{waste:.0f}% waste)')
+            f'(+{waste:.0f}% waste)'
+            + (f'; {cut_jacks} more jack{"" if cut_jacks == 1 else "s"} are cut '
+               f'pieces, on the cripple and jack lines' if cut_jacks else ''))
 
     @staticmethod
     def _wall_height_key(w: dict):
@@ -6509,7 +6511,7 @@ class MaterialEstimator:
         if not walls and _ctx is None:
             return
         if _ctx is None:
-            self._cut_pool = {'header': {}, 'sill': {}}
+            self._cut_pool = {'header': {}, 'sill': {}, 'trim': {}}
         # A wall with its own thickness_in is framed at that size (qb-port1);
         # the rest keep the Walls setting. No wall carries the key on an old
         # drawing, so that path never leaves this function.
@@ -6559,7 +6561,8 @@ class MaterialEstimator:
 
         def _empty_grp():
             return dict(field=0, corner_studs=0, int_corner_studs=0,
-                        tee_studs=0, end_studs=0, kings=0, jacks=0)
+                        tee_studs=0, end_studs=0, kings=0, jacks=0,
+                        cut_jacks=0)
 
         stud_groups: dict = {}
 
@@ -6632,7 +6635,7 @@ class MaterialEstimator:
         roles = (_ctx['roles'] if _ctx is not None
                  else self._opening_wall_roles(
                      list(doors) + list(windows) + list(cased), walls))
-        kings = jacks = cripples = 0
+        kings = jacks = cut_jacks_all = 0
         # Kings by the r10 rough-opening row (unit + 1"). Jacks per side are
         # max(the R602.7(1) NJ, that same row) (qb-r12), and the table NJ
         # applies only to exterior bearing openings (qb-r13). A cased
@@ -6643,6 +6646,24 @@ class MaterialEstimator:
             if host is not None:
                 return _stock_of(host)
             return ceiling_stock
+
+        def _host_h_in(opening):
+            host = self._opening_host(opening, walls_all)
+            if host is not None:
+                return self._wall_height_in(host, settings)
+            return ht_ft * 12.0
+
+        def _trim(opening, kind, ow, oh, hdr_depth, jack, above, below):
+            """Jacks and cripples of one opening that are cut from longer
+            stock go to the job-wide cut pool; the rest of the jacks stay
+            in the stud line. Returns the jacks that stay."""
+            nonlocal cut_jacks_all
+            stay = self._pool_trim(report, sz, opening, kind, oh,
+                                   _host_h_in(opening), n_plates, hdr_depth,
+                                   jack, above, below)
+            _grp(_opening_stock(opening))['cut_jacks'] += jack - stay
+            cut_jacks_all += jack - stay
+            return stay
 
         def _take_field(opening, ow):
             nonlocal field
@@ -6655,49 +6676,55 @@ class MaterialEstimator:
             ow, _oh = self._opening_wh(d, default_h=80)
             if id(d) in nonbearing:
                 king, jack = 2, 2
+                hd = 1.5                         # one flat 2x
             else:
-                nj = self._opening_header(
+                hsz, _hp, _hn, nj = self._opening_header(
                     d, ow, walls_all, settings, top_floor, ext_ids, sz,
-                    role=roles.get(id(d)))[3]
+                    role=roles.get(id(d)))
+                hd = self._header_depth_in(hsz)
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
+            jack = _trim(d, 'door', ow, _oh, hd, jack, math.ceil(ow / ss), 0)
             kings += king
             jacks += jack
             _take_field(d, ow)
             g = _grp(_opening_stock(d))
             g['kings'] += king
             g['jacks'] += jack
-            cripples += math.ceil(ow / ss)
         for wn in windows:
             ow, _oh = self._opening_wh(wn)
-            nj = self._opening_header(
+            hsz, _hp, _hn, nj = self._opening_header(
                 wn, ow, walls_all, settings, top_floor, ext_ids, sz,
-                role=roles.get(id(wn)))[3]
+                role=roles.get(id(wn)))
             king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
+            jack = _trim(wn, 'window', ow, _oh, self._header_depth_in(hsz),
+                         jack, math.ceil(ow / ss), math.ceil(ow / ss))
             kings += king
             jacks += jack
             _take_field(wn, ow)
             g = _grp(_opening_stock(wn))
             g['kings'] += king
             g['jacks'] += jack
-            cripples += math.ceil(ow / ss) * 2
         for co in cased:
             # Framed like a door: the same king / jack rule, cripples over
             # the header only (no sill).
-            ow = _cased_wh(co)[0]
+            ow, _coh, _t = _cased_wh(co)
             if id(co) in nonbearing:
                 king, jack = 2, 2
+                hd = 1.5
             else:
-                nj = self._opening_header(
+                hsz, _hp, _hn, nj = self._opening_header(
                     co, ow, walls_all, settings, top_floor, ext_ids, sz,
-                    role=roles.get(id(co)), interior_table=True)[3]
+                    role=roles.get(id(co)), interior_table=True)
+                hd = self._header_depth_in(hsz)
                 king, jack = _jacks_both_ends(ow + self._RO_SHIM_IN, nj)
+            jack = _trim(co, 'cased opening', ow, _coh, hd, jack,
+                         math.ceil(ow / ss), 0)
             kings += king
             jacks += jack
             _take_field(co, ow)
             g = _grp(_opening_stock(co))
             g['kings'] += king
             g['jacks'] += jack
-            cripples += math.ceil(ow / ss)
 
         total_studs = (field + corner_studs + int_corner_studs + tee_studs
                        + end_studs + kings + jacks)
@@ -6708,13 +6735,16 @@ class MaterialEstimator:
         if len(live_groups) <= 1:
             stud_stock = (next(iter(live_groups)) if live_groups
                           else ceiling_stock)
-            adj_studs = int(math.ceil(total_studs * (1 + waste / 100)))
-            if total_studs or adj_studs:
+            # Fasteners follow every stud, the cut jacks too.
+            adj_studs = int(math.ceil((total_studs + cut_jacks_all)
+                                      * (1 + waste / 100)))
+            adj_line = int(math.ceil(total_studs * (1 + waste / 100)))
+            if total_studs or adj_line:
                 report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
-                           adj_studs, 'pcs',
+                           adj_line, 'pcs',
                            self._stud_count_note(
                                field, corner_studs, int_corner_studs, tee_studs,
-                               end_studs, kings, jacks, waste))
+                               end_studs, kings, jacks, waste, cut_jacks_all))
         else:
             adj_studs = 0
             for stud_stock in sorted(live_groups):
@@ -6723,18 +6753,15 @@ class MaterialEstimator:
                        + g['tee_studs'] + g['end_studs'] + g['kings']
                        + g['jacks'])
                 adj = int(math.ceil(tot * (1 + waste / 100)))
-                adj_studs += adj
+                adj_studs += int(math.ceil((tot + g['cut_jacks'])
+                                           * (1 + waste / 100)))
                 report.add(self.CAT_WALL, f'{sz} stud × {stud_stock}\'',
                            adj, 'pcs',
                            self._stud_count_note(
                                g['field'], g['corner_studs'],
                                g['int_corner_studs'], g['tee_studs'],
-                               g['end_studs'], g['kings'], g['jacks'], waste))
-
-        if cripples:
-            report.add(self.CAT_WALL, f'{sz} cripple',
-                       cripples, 'pcs',
-                       'Cut from drops. Above the header and under the window sill.')
+                               g['end_studs'], g['kings'], g['jacks'], waste,
+                               g['cut_jacks']))
 
         if windows:
             n_sill = self._SILLS_PER_WINDOW
@@ -6909,9 +6936,12 @@ class MaterialEstimator:
         n = len(fit)
         size = 1 << n
         sums = [0.0] * size
+        cst = [0] * size                  # feet bought for the group, 0 = no fit
         for m in range(1, size):
             low = m & -m
             sums[m] = sums[m ^ low] + fit[low.bit_length() - 1]
+            if sums[m] <= top:
+                cst[m] = cost(sums[m])
         dp: list = [None] * size
         dp[0] = ((0, 0), 0)
         for m in range(1, size):
@@ -6921,9 +6951,10 @@ class MaterialEstimator:
             best = None
             while True:
                 s = sub | low
-                if sums[s] <= top:
+                cs = cst[s]
+                if cs:
                     c, b = dp[m ^ s][0]
-                    cand = (c + cost(sums[s]), b + 1)
+                    cand = (c + cs, b + 1)
                     if best is None or cand < best[0]:
                         best = (cand, s)
                 if sub == 0:
@@ -6973,6 +7004,7 @@ class MaterialEstimator:
                 else:
                     bins.append([p])
             from itertools import combinations
+            memo: dict = {}
             improved = True
             while improved:
                 improved = False
@@ -6984,7 +7016,13 @@ class MaterialEstimator:
                         if len(union) > cap:
                             continue
                         now = (sum(cost(sum(bins[i])) for i in ids), k)
-                        new = cls._nest_exact(union, top, cost)
+                        tot = sum(union)
+                        if now[0] <= tot + 1e-9:     # already bought == cut length
+                            continue          # no regrouping can buy less
+                        key = tuple(union)
+                        if key not in memo:
+                            memo[key] = cls._nest_exact(union, top, cost)
+                        new = memo[key]
                         if (sum(cost(sum(g)) for g in new), len(new)) < now:
                             bins = [g for i, g in enumerate(bins)
                                     if i not in ids] + new
@@ -7004,6 +7042,73 @@ class MaterialEstimator:
             got[1] += 1
         return {s: (b, k) for s, (b, k) in sorted(out.items())}
 
+    # Standard rough-opening head height above the floor (a 6'-8" door unit
+    # + 2"), bottom plate and rough-sill thickness, for the jack and cripple
+    # lengths (port1h).
+    _STD_HEAD_IN = 82.0
+    _PLATE_IN = 1.5
+    _MIN_CRIPPLE_IN = 3.0
+    _HDR_DEPTH_IN = {'2x4': 3.5, '2x6': 5.5, '2x8': 7.25, '2x10': 9.25,
+                     '2x12': 11.25}
+
+    def _header_depth_in(self, size: str) -> float:
+        """Depth of a header member: a 2xN by its actual depth, an LVL by the
+        depth in its name (1-3/4x9-1/4 LVL = 9-1/4 in)."""
+        s = str(size)
+        if s in self._HDR_DEPTH_IN:
+            return self._HDR_DEPTH_IN[s]
+        m = re.search(r'x(\d+)(?:-(\d+)/(\d+))?', s)
+        if m and 'LVL' in s.upper():
+            return int(m.group(1)) + (int(m.group(2)) / int(m.group(3))
+                                      if m.group(2) else 0.0)
+        return 5.5
+
+    def _pool_trim(self, report: MaterialReport, sz: str, opening: dict,
+                   kind: str, oh: float, host_h_in: float, n_plates: int,
+                   hdr_depth: float, jack: int, above: int, below: int) -> int:
+        """Record the jacks and cripples of one opening that are cut from
+        longer stock; return how many jacks stay full-length studs.
+
+        Jack: bottom plate to the underside of the header, head height
+        max(82", sill + unit height + 1") less the plate. Cripples: above the
+        header (stud length - jack - header depth) and, under a window, from
+        the plate to the rough sill (RO bottom - plate - sill). A jack as long
+        as the stud stays in the stud line. A cripple under 3" is a shim, not
+        built (the header meets the plate), and is not listed."""
+        try:
+            from wall_hosting import opening_from_dict
+            sill = max(0.0, float(opening_from_dict(opening).sill_in))
+        except Exception:
+            sill = 0.0
+        p = self._PLATE_IN
+        stud_len = host_h_in - n_plates * p
+        head = max(self._STD_HEAD_IN, sill + oh + self._RO_SHIM_IN)
+        jack_len = head - p
+        pieces = []
+        stay = jack
+        if jack and jack_len < stud_len - 0.5:
+            pieces.append(('jack stud', jack, jack_len))
+            stay = 0
+        c_above = stud_len - jack_len - hdr_depth
+        if above and c_above >= self._MIN_CRIPPLE_IN:
+            pieces.append(('cripple above header', above, c_above))
+        c_below = head - (oh + self._RO_SHIM_IN) - 2 * p
+        if below and c_below >= self._MIN_CRIPPLE_IN:
+            pieces.append(('cripple below sill', below, c_below))
+        pool = self._cut_pool
+        if pool is None:
+            pool = self._cut_pool = {'header': {}, 'sill': {}, 'trim': {}}
+        for label, qty, ln in pieces:
+            report.cut_lines.append(ReportLine(
+                self.CAT_WALL, f'{sz} {label}', qty, 'pcs',
+                f'{label}: {ln:.1f}" long ({kind})'))
+            pool['trim'].setdefault(sz, []).append(
+                {'qty': int(qty), 'ft': ln / 12.0, 'opening': kind,
+                 'oid': id(opening),
+                 'piece': label.split(' ')[0], 'len': round(ln, 1),
+                 'label': label, 'note': ''})
+        return stay
+
     def _pool_cut(self, report: MaterialReport, kind: str, size: str,
                   qty: int, piece_ft: float, opening: str,
                   desc: str, note: str) -> None:
@@ -7017,7 +7122,7 @@ class MaterialEstimator:
             return
         pool = self._cut_pool
         if pool is None:
-            pool = self._cut_pool = {'header': {}, 'sill': {}}
+            pool = self._cut_pool = {'header': {}, 'sill': {}, 'trim': {}}
         pool[kind].setdefault(size, []).append(
             {'qty': int(qty), 'ft': float(piece_ft), 'opening': opening,
              'note': note})
@@ -7027,13 +7132,17 @@ class MaterialEstimator:
         """One line per lumber size and stock length: the boards to buy for
         every header (and, separately, every rough sill) on the job."""
         pool, self._cut_pool = self._cut_pool or {}, None
-        for kind, word in (('header', 'header'), ('sill', 'rough sill')):
+        for kind, word in (('header', 'header'), ('sill', 'rough sill'),
+                           ('trim', 'cripple and jack')):
             for size, recs in pool.get(kind, {}).items():
                 pieces = [r['ft'] for r in recs for _ in range(r['qty'])]
                 nested = self._nest_cuts(sched, pieces)
                 boards_all = sum(b for b, _n in nested.values())
                 if kind == 'sill':
                     self._emit_sill_lines(report, size, recs, nested)
+                    continue
+                if kind == 'trim':
+                    self._emit_trim_lines(report, size, recs, nested)
                     continue
                 kinds: dict = {}
                 for r in recs:
@@ -7061,6 +7170,44 @@ class MaterialEstimator:
                         first = False
                     report.add(self.CAT_WALL, f"{size} {word} × {stock}'",
                                boards, 'pcs', note)
+
+    def _emit_trim_lines(self, report: MaterialReport, size: str,
+                         recs: list, nested: dict) -> None:
+        """Jack and cripple board lines: pieces, boards and openings in the
+        note (port1h, item 5 round B)."""
+        def _pl(n, one, many=None):
+            return f'{n} ' + (one if n == 1 else (many or one + 's'))
+        n_jack = sum(r['qty'] for r in recs if r['piece'] == 'jack')
+        n_crip = sum(r['qty'] for r in recs if r['piece'] == 'cripple')
+        n_all = n_jack + n_crip
+        # an opening is counted once, however many piece types it has
+        kinds: dict = {}
+        seen: set = set()
+        for r in recs:
+            if r['oid'] not in seen:
+                seen.add(r['oid'])
+                kinds[r['opening']] = kinds.get(r['opening'], 0) + 1
+        kind_txt = ', '.join(f'{n} {k}' for k, n in sorted(kinds.items()))
+        n_open_all = sum(kinds.values())
+        parts: dict = {}
+        for r in recs:
+            key = (r['label'], r['len'])
+            parts[key] = parts.get(key, 0) + r['qty']
+        detail = '; '.join(f'{n}\u00d7 {lbl} {ln:g}"'
+                           for (lbl, ln), n in sorted(parts.items()))
+        boards_all = sum(b for b, _n in nested.values())
+        first = True
+        for stock, (boards, n_pcs) in nested.items():
+            note = (f"{_pl(n_pcs, 'cut piece')} from {_pl(boards, 'board')} "
+                    f"({_pl(n_open_all, 'opening')}: {kind_txt}; "
+                    f"{_pl(n_all, 'piece')} = {_pl(n_jack, 'jack')} + "
+                    f"{_pl(n_crip, 'cripple')} from "
+                    f"{_pl(boards_all, 'board')} in all, nested job-wide)")
+            if first:
+                note += f'. {detail}'
+                first = False
+            report.add(self.CAT_WALL, f"{size} cripple and jack \u00d7 {stock}'",
+                       boards, 'pcs', note)
 
     def _emit_sill_lines(self, report: MaterialReport, size: str,
                          recs: list, nested: dict) -> None:

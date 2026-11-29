@@ -2621,9 +2621,11 @@ def s21_window_rough_opening():
     assert stud and 'king' in stud.notes and 'jack' in stud.notes
     assert _find_cut(r, 'header', 'window')
     assert _find(r, 'rough sill')
-    crip = _find(r, 'cripple')
-    assert crip and 'stud' not in crip.description.lower()
-    assert int(crip.qty) == math.ceil(36 / 16) * 2
+    # port1h: cripples are nested boards; the per-piece records are cut_lines.
+    crip = [c for c in r.cut_lines if 'cripple' in c.description.lower()]
+    assert crip and all('stud' not in c.description.lower() for c in crip)
+    assert sum(int(c.qty) for c in crip) == math.ceil(36 / 16) * 2
+    assert _find(r, 'cripple and jack')
     assert _find(r, 'plywood header spacer')
 
 def s21_insulation_r15_and_blowin():

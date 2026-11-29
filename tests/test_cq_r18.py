@@ -28,11 +28,11 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "06f1676e0e3eef2b21ac2676636a2940a6444c6bfe740a6e7f4c2e93939ea9b4"  # port1h c1: least-length nesting, sill note, drywall share
-WREN_ACAD_BODY = "e846c278ab60502fc83662108446152ac31df10be90efa84c445611d78ec8f01"  # port1h c1: least-length nesting, sill note, drywall share
+WREN_FIXTURE_BODY = "b2c7b5d8d96c6b60f89cb1a26e460f7477296bfe23b95ec6c6aeadfa14cc0e98"  # port1h c2: cripples and jacks nested boards
+WREN_ACAD_BODY = "ec2b5412ce4c8997bb827552d3a76d9b6d287e6b4ca11ff65ab296b5fad7e904"  # port1h c2: cripples and jacks nested boards
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "76bae459943e363ce3e4539dd57d445317782ede54dbb9582a65568dd82e9939"  # port1h c1: least-length nesting, sill note, drywall share
-WREN_ACAD_CSV = "237186bb81d6dc48769d353e5ec48e0b17631d2789e42258cc25fcf5201a8313"  # port1h c1: least-length nesting, sill note, drywall share
+WREN_FIXTURE_CSV = "83629a3d996b20221a7ecd2c528b74d7cbf8cce6df9db8a00747fd58bbd3c865"  # port1h c2: cripples and jacks nested boards
+WREN_ACAD_CSV = "5b25cfe412320c82972592daf9298f338accac00f2b4fa9a6cb7fbbf1996b039"  # port1h c2: cripples and jacks nested boards
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 
