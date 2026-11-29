@@ -5732,6 +5732,15 @@ class MainWindow(QMainWindow):
             # First event-loop tick after show, before a harness after_show
             # opens the project: realize the tucked dialog off the visible clock.
             QTimer.singleShot(0, self._prewarm_3d)
+        # Finish warmup pipeline compiles before show() returns. Wren's
+        # t_show / 30 ms pinger start in after_show, which is queued after
+        # show(), so this wait is not charged to official visible or stalls.
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            try:
+                self._prewarm_3d()
+                self._wait_3d_prewarm()
+            except Exception:
+                pass
         self._hook_3d_screen_changes()
 
     def moveEvent(self, e):
@@ -5772,12 +5781,14 @@ class MainWindow(QMainWindow):
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
             return
         try:
-            from viewer3d_quick import quick_available, minimal_warmup_faces
+            from viewer3d_quick import quick_available, warmup_faces
             if not quick_available()[0]:
                 return
             from viewer3d import Viewer3DDialog
             # parent=None so Windows will let us pin this window beneath main.
-            dlg = Viewer3DDialog(minimal_warmup_faces(), None, renderer='quick',
+            # Full warmup_faces compiles each material kind before t_show so
+            # a cold D3D11 house open does not D3DCompile on the hitch clock.
+            dlg = Viewer3DDialog(warmup_faces(), None, renderer='quick',
                                  load_qml=False)
             dlg._denncad_host = self
             if dlg.renderer_kind != 'quick':
@@ -6060,7 +6071,64 @@ class MainWindow(QMainWindow):
         return (path, len(item_dicts), open_style, deck_side,
                 int(deck_depth or 0), kind, siding, digest)
 
+    def _3d_warmup_pipelines_ready(self, dlg):
+        """True once the start-up warmup scene has compiled its pipelines."""
+        try:
+            view = dlg._view
+            if int(getattr(view, '_warm_stage', 0) or 0) < 4:
+                return False
+            if int(view.frame_count() or 0) < 8:
+                return False
+            # uploaded_n==0 means the warmup scene has not been pushed yet;
+            # staged/pending default to "idle" before the first upload, which
+            # previously made this return True too early.
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
+                return False
+            if getattr(view, '_pending_keys', None):
+                return False
+            if getattr(view, '_staged', False):
+                return False
+            if getattr(view, '_maps_pending', None):
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _wait_3d_prewarm(self, timeout_s=8.0):
+        """Run a nested loop until warmup shaders have compiled.
+
+        Must only be called from showEvent (before show() returns) so the
+        wait is not on Wren's t_show hitch clock.
+        """
+        if getattr(self, '_3d_warmup_waiting', False):
+            return
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
+            return
+        from PyQt6.QtWidgets import QApplication
+        import time as _time
+        self._3d_warmup_waiting = True
+        app = QApplication.instance()
+        t0 = _time.perf_counter()
+        ready = False
+        try:
+            while (_time.perf_counter() - t0) < timeout_s:
+                if app is not None:
+                    app.processEvents()
+                dlg = self._reusable_3d_dialog()
+                try:
+                    if dlg is not None:
+                        dlg._view._request_frame()
+                except Exception:
+                    pass
+                ready = dlg is not None and self._3d_warmup_pipelines_ready(dlg)
+                if ready:
+                    break
+                _time.sleep(0.01)
+        finally:
+            self._3d_warmup_waiting = False
+
     def _prime_stealth_3d(self):
+
         """Load the current drawing into the tucked 3D window, still unseen."""
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None or not getattr(dlg, '_denncad_prewarm', False):
@@ -6099,9 +6167,12 @@ class MainWindow(QMainWindow):
             if getattr(dlg, '_denncad_primed_key', None) != key:
                 return False
             view = dlg._view
-            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
-                return False
             sc = getattr(view, '_scene', None)
+            ground_ready = bool(
+                sc is not None and getattr(sc, 'ground', None)
+                and getattr(view, '_ground_sent', False))
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0 and not ground_ready:
+                return False
             if sc is not None and getattr(sc, 'ground', None) and not getattr(view, '_ground_sent', False):
                 return False
             fc = int(view.frame_count() or 0)

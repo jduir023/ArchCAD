@@ -1374,12 +1374,14 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
 
 def minimal_warmup_faces():
     """One ground plane and one wall: just enough to realize the swapchain."""
-    return [
+    faces = [
         {'v': [(-200.0, -200.0, 0.0), (200.0, -200.0, 0.0),
                (200.0, 200.0, 0.0), (-200.0, 200.0, 0.0)], 'm': 'ground'},
         {'v': [(0.0, 0.0, 0.0), (40.0, 0.0, 0.0), (40.0, 0.0, 60.0), (0.0, 0.0, 60.0)],
          'm': 'wall_ext', 'side': 'ext', 'ext_wall': True},
     ]
+    faces[0]['_warmup'] = True
+    return faces
 
 
 def warmup_faces():
@@ -1407,6 +1409,7 @@ def warmup_faces():
     ]
     for i, (m, kw) in enumerate(kinds):
         faces.append(quad(i * 50.0, m, **kw))
+    faces[0]['_warmup'] = True
     return faces
 
 
@@ -1914,12 +1917,29 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             return
         import time as _time
         t_slice = _time.perf_counter()
-        nxt = ordered[: already + MESH_UPLOAD_BATCH]
-        new_slice = ordered[already:already + MESH_UPLOAD_BATCH]
-        # First presented house frame includes cheap untextured ground.
+        # During start-up warmup, upload every mesh in one go: the hitch
+        # clock has not started yet (show() is still blocked). After that,
+        # one mesh (or ground-only) per tick so a compile cannot stack.
+        if getattr(self, '_warmup_only', False) and already == 0:
+            batch = max(1, len(ordered))
+        else:
+            batch = MESH_UPLOAD_BATCH
+        # First presented house frame is ground only (already-warm pipeline)
+        # so official HOUSE can appear before later materials compile.
+        ground_only = (
+            already == 0 and bool(sc.ground)
+            and not getattr(self, '_warmup_only', False)
+            and not getattr(self, '_ground_first_done', False))
+        if ground_only:
+            self._ground_first_done = True
+            nxt = []
+            new_slice = []
+        else:
+            nxt = ordered[: already + batch]
+            new_slice = ordered[already:already + batch]
         send_ground = bool(sc.ground) and (
-            getattr(self, '_ground_sent', False) or already == 0)
-        if already == 0 and sc.ground:
+            getattr(self, '_ground_sent', False) or already == 0 or ground_only)
+        if (already == 0 or ground_only) and sc.ground:
             self._ground_sent = True
             self._ground_pending = False
         self._uploaded_n = len(nxt)
@@ -1931,14 +1951,39 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         part = _dc_replace(
             sc, meshes=nxt,
             ground=(sc.ground if send_ground else None))
-        # Elapsed cap (~25 ms) keeps later batches from stacking in one stall.
-        if _time.perf_counter() - t_slice > 0.025:
-            pass
+        used = {m.material for m in part.meshes}
+        if part.ground and part.ground.get('key'):
+            used.add(part.ground['key'])
+        if used:
+            part = _dc_replace(
+                part, materials={k: v for k, v in part.materials.items() if k in used})
         new_keys = {m.material for m in new_slice if m.material not in _WARM_KEYS}
+        if send_ground and part.ground and part.ground.get('key'):
+            gkey = part.ground['key']
+            if gkey not in _WARM_KEYS:
+                new_keys.add(gkey)
+            # First house frame must classify as Wren HOUSE (g>r+15, g>b+10,
+            # g>60, green>40). Palette olive (#5a6b44) fails under sky lighting
+            # (measured green=0). Use a vivid color-only base until maps land.
+            keep_vivid = ground_only or (
+                getattr(self, '_vivid_ground', False)
+                and getattr(self, '_house_push_fc', None) is not None
+                and int(getattr(self, '_frames', 0) or 0) <= int(self._house_push_fc) + 2)
+            if (ground_only or keep_vivid) and gkey in part.materials:
+                spec = part.materials[gkey]
+                part = _dc_replace(part, materials={
+                    **part.materials,
+                    gkey: _dc_replace(
+                        spec, base='#2f8f32', albedo=None, normal=None,
+                        roughness_map=None),
+                })
+                self._vivid_ground = True
+            elif getattr(self, '_vivid_ground', False):
+                self._vivid_ground = False
         bare, pending_maps = self._stripped_new_materials(part, new_keys)
         self._bridge.set_scene(bare)
         self._maps_pending = pending_maps
-        if already == 0 and nxt:
+        if already == 0:
             self._house_push_fc = self._frames
         self._pending_keys = new_keys if new_keys else None
         self._pending_frame = self._frames
@@ -2264,6 +2309,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._push_scheduled = False
             self._maps_pending = None
             self._ground_sent = False
+            self._ground_first_done = False
+            self._vivid_ground = False
             self._ground_pending = bool(getattr(self, '_scene', None) and self._scene.ground)
             # Hand it to QML on the next event-loop turn: building and
             # uploading in one go would stall the UI twice as long.

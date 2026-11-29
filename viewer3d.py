@@ -5722,9 +5722,12 @@ class Viewer3DWidget(QWidget):
     def set_model(self, faces, reset=True, items=None):
         mats = {fc.get('m') for fc in (faces or ())}
         self._warmup_only = (
-            bool(faces) and len(faces) <= 2
-            and mats <= {'ground', 'wall_ext', 'wall_int', 'wall'}
-            and not items)
+            bool(faces)
+            and not items
+            and (
+                any(isinstance(fc, dict) and fc.get('_warmup') for fc in faces)
+                or (len(faces) <= 2 and mats <= {'ground', 'wall_ext', 'wall_int', 'wall'})
+            ))
         self._faces = faces
         if items is not None:
             self._story_items = list(items)
@@ -6250,6 +6253,7 @@ class Viewer3DDialog(QDialog):
             view._uploaded_n = 0
             view._house_push_fc = None
             view._push_scheduled = False
+            view._ground_first_done = False
         except Exception:
             pass
         # Update existing bars in place; never sip.delete the layout.
