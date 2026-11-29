@@ -1807,10 +1807,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._pending_keys = None
             if self._staged:
                 # Yield so a compile and the next material cannot land in one stall.
-                QTimer.singleShot(50, self._push_staged)
+                QTimer.singleShot(80, self._push_staged)
         else:
             # A still scene draws once; ask for the next frame explicitly.
-            QTimer.singleShot(50, self._request_frame)
+            QTimer.singleShot(80, self._request_frame)
 
     def _request_frame(self):
         try:
