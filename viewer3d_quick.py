@@ -1879,15 +1879,23 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 if win is not None:
                     win.close()
                     return True
-            if (t == QEvent.Type.KeyPress
-                    and e.modifiers() & Qt.KeyboardModifier.AltModifier
-                    and e.key() == Qt.Key.Key_V):
+            if t in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
                 win = self.window()
-                fn = getattr(win, '_forward_alt_v', None)
-                if fn is not None:
-                    fn()
-                    return True
-                return False
+                is_alt_v = (e.key() == Qt.Key.Key_V
+                            and bool(e.modifiers() & Qt.KeyboardModifier.AltModifier))
+                is_armed = (t == QEvent.Type.KeyPress
+                            and getattr(win, '_is_alt_then_v', None) is not None
+                            and win._is_alt_then_v(e))
+                if is_alt_v or is_armed:
+                    fn = getattr(win, '_forward_alt_v', None)
+                    if fn is not None:
+                        fn()
+                        return True
+            if t == QEvent.Type.KeyRelease and e.key() in (
+                    Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+                win = self.window()
+                if win is not None:
+                    win._alt_menu_armed = True
             if t == QEvent.Type.MouseMove:
                 self.mouseMoveEvent(e)
                 return True

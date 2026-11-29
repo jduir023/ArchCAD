@@ -6307,12 +6307,28 @@ class Viewer3DDialog(QDialog):
             self.reject()
             e.accept()
             return
-        if (e.key() == Qt.Key.Key_V
-                and e.modifiers() & Qt.KeyboardModifier.AltModifier):
+        if self._is_alt_v(e) or self._is_alt_then_v(e):
             self._forward_alt_v()
             e.accept()
             return
         super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if e.key() in (Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+            self._alt_menu_armed = True
+        super().keyReleaseEvent(e)
+
+    def _is_alt_v(self, e):
+        return (e.key() == Qt.Key.Key_V
+                and bool(e.modifiers() & Qt.KeyboardModifier.AltModifier))
+
+    def _is_alt_then_v(self, e):
+        if e.key() == Qt.Key.Key_V and getattr(self, '_alt_menu_armed', False):
+            self._alt_menu_armed = False
+            return True
+        if e.key() not in (Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_V):
+            self._alt_menu_armed = False
+        return False
 
     def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                stories, siding, deck, deck_depth_in, items, renderer):
@@ -6508,10 +6524,17 @@ class Viewer3DDialog(QDialog):
         # Alt+V must open the main window's View menu even while this
         # dialog holds focus (menu mnemonics otherwise stay on the parent).
         try:
+            # WindowShortcut fires while this dialog is focused; keep an
+            # application shortcut too so Alt+V still works if a child
+            # widget holds focus.
             sc = QShortcut(QKeySequence('Alt+V'), self)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(self._forward_alt_v)
             self._alt_v_shortcut = sc
+            sc2 = QShortcut(QKeySequence('Alt+V'), self)
+            sc2.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            sc2.activated.connect(self._forward_alt_v)
+            self._alt_v_shortcut_app = sc2
         except Exception:
             pass
         self._sync_framing_to_stage()
@@ -6572,6 +6595,7 @@ class Viewer3DDialog(QDialog):
 
     def _forward_alt_v(self):
         """Open the main window's View menu (Alt+V) from this dialog."""
+        self._alt_menu_armed = False
         p = self.parent() or getattr(self, '_denncad_host', None)
         while p is not None and not hasattr(p, 'menuBar'):
             try:
@@ -6579,6 +6603,18 @@ class Viewer3DDialog(QDialog):
             except Exception:
                 p = None
                 break
+        if p is None:
+            try:
+                from PyQt6.QtWidgets import QApplication
+                for w in QApplication.topLevelWidgets():
+                    if w is self or not hasattr(w, 'menuBar'):
+                        continue
+                    title = (w.windowTitle() or '')
+                    if title.startswith('DennCad'):
+                        p = w
+                        break
+            except Exception:
+                p = None
         if p is None:
             return
         try:
@@ -6598,9 +6634,11 @@ class Viewer3DDialog(QDialog):
                     mb.setActiveAction(act)
                     pos = mb.mapToGlobal(mb.actionGeometry(act).bottomLeft())
                     menu.popup(pos)
+                    menu.raise_()
                 except Exception:
                     try:
                         menu.show()
+                        menu.raise_()
                     except Exception:
                         pass
                 return
