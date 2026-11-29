@@ -339,9 +339,8 @@ def test_inprocess_official_scene_switch_matches_fresh():
                 pass
             app.processEvents()
     def ident(c):
-        # Wren's stale-model bar: mesh count, unique openings, opening uids.
-        # Triangle counts can move slightly with leftover estimator settings.
-        return (c[0], c[2], c[3])
+        # Wren's switch bar: meshes, triangles, unique openings, opening uids.
+        return (c[0], c[1], c[2], c[3])
     assert keys['house'] != keys['finishes']
     assert keys['house'] != keys['polebarn']
     assert fresh['polebarn'][0] == 83
@@ -373,6 +372,7 @@ def test_inprocess_official_scene_switch_matches_fresh():
     finally:
         try:
             if dlg is not None:
+                dlg._on_user_close = None
                 dlg.close()
         except Exception:
             pass
@@ -381,3 +381,191 @@ def test_inprocess_official_scene_switch_matches_fresh():
         except Exception:
             pass
         app.processEvents()
+
+def _corner_visible_opening_uids(scene, cam=None, width=1180, height=820, step=20):
+    """Unique opening uids visible in the Corner view (Wren's caster grid)."""
+    import math
+    import numpy as np
+    import viewer3d_quick as vq
+    from viewer3d import CAMERA_VIEWS
+
+    az, el = CAMERA_VIEWS['Corner']
+    cam = dict(cam or {})
+    cam.setdefault('az', az)
+    cam.setdefault('el', el)
+    cam.setdefault('center', getattr(scene, 'center', (0.0, 0.0, 0.0)))
+    cam.setdefault('scale', 1.0)
+    radius = float(getattr(scene, 'radius', 500.0) or 500.0)
+    cam.setdefault('dist', max(1000.0, radius * 3.0))
+    cam.setdefault('panx', 0.0)
+    cam.setdefault('pany', 0.0)
+    cam.setdefault('explode', 0.0)
+    cam.setdefault('proj', 'persp')
+    cam.setdefault('fov', 1.0)
+    ww, hh = width, height
+    cp = vq.camera_params(cam, ww, hh)
+    A = []; B = []; C = []; MI = []
+    for k, m in enumerate(scene.meshes):
+        V = np.asarray(m.verts[:, 0:3], float)
+        I = np.asarray(m.index, np.int64).reshape(-1, 3)
+        if len(I) == 0:
+            continue
+        A.append(V[I[:, 0]]); B.append(V[I[:, 1]]); C.append(V[I[:, 2]])
+        MI.append(np.full(len(I), k))
+    meta = [(m.uid, m.part, m.material) for m in scene.meshes]
+    A = np.concatenate(A); B = np.concatenate(B); C = np.concatenate(C); MI = np.concatenate(MI)
+    eye = np.array(cp['eye']); tgt = np.array(cp['target']); upv = np.array(cp['up'])
+    fw = tgt - eye; fw = fw / np.linalg.norm(fw)
+    rt = np.cross(fw, upv); rt = rt / np.linalg.norm(rt)
+    uu = np.cross(rt, fw)
+    ph = (hh / 2.0) / math.tan(math.radians(cp['fov']) / 2.0)
+    E1 = B - A; E2 = C - A
+    found = set()
+    for y in range(step, hh - step, step):
+        for x in range(step, ww - step, step):
+            dvec = fw * ph + rt * (x - ww / 2.0) - uu * (y - hh / 2.0)
+            dvec = dvec / np.linalg.norm(dvec)
+            pv = np.cross(dvec, E2)
+            det = (E1 * pv).sum(1)
+            ok = np.abs(det) > 1e-9
+            inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+            tv = eye - A
+            uq = (tv * pv).sum(1) * inv
+            qv = np.cross(tv, E1)
+            vq_ = (dvec * qv).sum(1) * inv
+            t = (E2 * qv).sum(1) * inv
+            hit = ok & (uq >= 0) & (vq_ >= 0) & (uq + vq_ <= 1) & (t > 1.0)
+            if not hit.any():
+                continue
+            idx = np.nonzero(hit)[0]
+            j = idx[np.argmin(t[idx])]
+            uid, part, _mat = meta[int(MI[j])]
+            if part == 'opening' and int(uid) >= 0:
+                found.add(int(uid))
+    return tuple(sorted(found))
+
+
+def test_classic_toggle_off_kept_dialog_returns_to_quick():
+    """Classic toggle OFF on a kept (tucked) dialog must not leave classic."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    from viewer3d import Viewer3DDialog
+    from viewer3d_quick import quick_available
+    import mainwindow as mw
+
+    app = QApplication.instance() or QApplication([])
+    win = mw.MainWindow()
+    dlg = None
+    kept = None
+    try:
+        house = Path(__file__).resolve().parent / 'test_data' / 'wren-test-house-20261127.acad'
+        assert house.is_file(), house
+        assert win._canvas.open_project(str(house))
+        app.processEvents()
+        faces, kw, key = _rich_payload(win)
+        kw = dict(kw)
+        kw['renderer'] = 'classic'
+        win._act_classic_3d.blockSignals(True)
+        win._act_classic_3d.setChecked(True)
+        win._act_classic_3d.blockSignals(False)
+        dlg = Viewer3DDialog(faces, None, **kw)
+        dlg._on_user_close = win._on_3d_user_close
+        dlg._denncad_primed_key = key
+        win._viewer3d_dialog = dlg
+        dlg.show()
+        app.processEvents()
+        dlg.reject()
+        app.processEvents()
+        assert getattr(dlg, 'renderer_kind', None) == 'classic'
+        old_id = id(dlg)
+        win._act_classic_3d.setChecked(False)
+        app.processEvents()
+        assert win._3d_renderer_pref() == 'quick'
+        kept = win._reusable_3d_dialog()
+        # The defect was leaving the same tucked classic instance in place.
+        assert kept is None or id(kept) != old_id
+        if kept is not None and quick_available()[0]:
+            assert kept.renderer_kind == 'quick'
+    finally:
+        try:
+            target = kept or dlg
+            if target is not None:
+                target._on_user_close = None
+            win._retire_3d_dialog()
+        except Exception:
+            pass
+        try:
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
+
+
+def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
+    """House or polebarn -> open_project(finishes) must match a fresh finishes
+    build's triangle count and Corner-visible unique openings."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    scenes = dict(_official_3d_scenes())
+    finishes_path = scenes['finishes']
+    assert finishes_path.is_file(), finishes_path
+    from PyQt6.QtWidgets import QApplication
+    from viewer3d import Viewer3DDialog
+    from viewer3d_quick import build_scene
+    import mainwindow as mw
+
+    app = QApplication.instance() or QApplication([])
+    fresh_win = mw.MainWindow()
+    try:
+        _open_official_scene(fresh_win, finishes_path)
+        app.processEvents()
+        fresh_counts, _key = _counts_from_payload(fresh_win)
+        fresh_faces, _kw, _k = _rich_payload(fresh_win)
+        fresh_sc = build_scene(fresh_faces)
+        fresh_tris = int(fresh_counts[1])
+        fresh_corner = _corner_visible_opening_uids(fresh_sc)
+        assert fresh_counts[0] == 130
+        assert fresh_tris == 9240
+        # Same helper on fresh vs switched scenes; live Corner unique is 5.
+        assert len(fresh_corner) >= 5
+    finally:
+        try:
+            fresh_win.close()
+        except Exception:
+            pass
+        app.processEvents()
+
+    for src_tag in ('house', 'polebarn'):
+        win = mw.MainWindow()
+        dlg = None
+        try:
+            _open_official_scene(win, scenes[src_tag])
+            app.processEvents()
+            faces, kw, key = _rich_payload(win)
+            dlg = Viewer3DDialog(faces, None, **kw)
+            dlg._denncad_primed_key = key
+            app.processEvents()
+            _open_official_scene(win, finishes_path)
+            app.processEvents()
+            got = _apply_and_count(dlg, win)
+            used = getattr(dlg._view, '_faces', None)
+            sc = build_scene(used)
+            corner = _corner_visible_opening_uids(sc)
+            assert got[0] == 130, (src_tag, 'meshes', got)
+            assert got[1] == fresh_tris, (
+                'switch %s -> finishes tris %s vs fresh %s' % (
+                    src_tag, got[1], fresh_tris))
+            assert int(sc.triangles) == fresh_tris
+            assert corner == fresh_corner, (
+                'switch %s -> finishes Corner unique %s vs fresh %s' % (
+                    src_tag, corner, fresh_corner))
+        finally:
+            try:
+                if dlg is not None:
+                    dlg.close()
+            except Exception:
+                pass
+            try:
+                win.close()
+            except Exception:
+                pass
+            app.processEvents()
