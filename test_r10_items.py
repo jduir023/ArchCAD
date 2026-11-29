@@ -28,6 +28,16 @@ def _lines(rep, *subs):
             if all(s.lower() in ln.description.lower() for s in subs)]
 
 
+def _kj(rep):
+    """(kings, jacks) of a report: kings from the stud line note, jacks from
+    the cut jack pieces (port1h) plus any left in the stud line."""
+    import re
+    stud = _lines(rep, 'stud ×')[0]
+    m = re.search(r'(\d+) king \+ (\d+) jack', stud.notes)
+    cut = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+    return int(m.group(1)), int(m.group(2)) + cut
+
+
 def _q(rep, *subs):
     return sum(float(ln.qty) for ln in _lines(rep, *subs))
 
@@ -81,8 +91,7 @@ def test_overlapping_and_off_wall_openings_are_not_framed():
            int(_q(one, 'pre-hung door unit')) + int(_q(one, 'exterior door')) + 1
     # Framed: the door and the 36" north window, each 37" RO <= 3'-6":
     # 1 king + 1 jack each end -> 4 kings, 4 jacks.
-    stud = _lines(one, 'stud ×')[0]
-    assert '+ 4 king + 4 jack' in stud.notes, stud.notes
+    assert _kj(one) == (4, 4), _kj(one)
 
 
 def test_overlap_order_is_stable_and_frames_one():
@@ -117,8 +126,7 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
     # ten more jacks (46) on the openings whose table NJ is above the r10 row
     # (the 60" window at 27 ft is 3 jacks a side, and several 2-2x / LVL
     # headers pick up a second jack a side).
-    stud = _lines(F.wren_report(), 'stud ×')[0]
-    assert '+ 38 king + 46 jack' in stud.notes, stud.notes
+    assert _kj(F.wren_report()) == (38, 46), _kj(F.wren_report())
     w = F.wren_report().warnings
     assert sum(1 for m in w if m.endswith('not framed.')) == 8
 
@@ -142,12 +150,12 @@ def test_trimmer_rows_and_header_by_rough_opening():
             [dict(w) for w in RECT] + [dict(ROOM), dict(DOOR),
              dict(type='window', x1=24, y1=288, x2=24 + unit, y2=288)],
             EstimatorSettings())
-        hdr = _lines(rep, 'header ×', '(window)')[0]
+        hdr = [ln for ln in rep.cut_lines if 'header ×' in ln.description
+                and '(window)' in ln.description][0]
         assert hdr.description.startswith(size + ' header'), (unit, hdr)
-        stud = _lines(rep, 'stud ×')[0]
         # + the 36" front door (37" RO): 2 kings, 2 jacks.
         k, j = kj[0] + 2, kj[1] + 2
-        assert f'+ {k} king + {j} jack' in stud.notes, (unit, stud.notes)
+        assert _kj(rep) == (k, j), (unit, _kj(rep))
     # Header length: RO + 1-1/2" per jack; 60" unit, 2 jacks a side now:
     # 61 + 4 x 1.5 = 67" (was 64" on the unit-width row).
     est = MaterialEstimator()

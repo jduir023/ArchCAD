@@ -44,6 +44,13 @@ def _j(walls, **kw):
     return M._wall_junctions(walls, 16, **kw)
 
 
+def _cuts(rep, *subs):
+    """Per-opening header/sill cuts (port1g): the board lines are nested
+    job-wide, the per-opening size, plies and note are in report.cut_lines."""
+    return [ln for ln in rep.cut_lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
 def _lines(rep, *subs):
     return [ln for ln in rep.lines
             if all(s.lower() in ln.description.lower() for s in subs)]
@@ -162,7 +169,11 @@ def test_stud_packages():
     # kings and the 60" window (61" RO > 5 ft) 2 more jacks: 38 + 36 → 512,
     # + 10% → 564.
     # qb-r12: 10 more jacks from max(NJ, r10): 38 + 46 → 522, + 10% → 575.
-    assert int(stud.qty) == 575, stud
+    # port1h: the 46 jacks are cut to length, on the cripple and jack lines;
+    # the stud line keeps the rest: 575 - ceil(46 x 1.1) = 524.
+    import math
+    jacks = sum(int(c.qty) for c in wren().cut_lines if 'jack stud' in c.description)
+    assert jacks == 46 and int(stud.qty) == 575 - math.ceil(jacks * 1.1), stud
     assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes
@@ -199,16 +210,16 @@ def _one_story(**kw):
 
 def test_door_in_a_top_floor_partition_under_trusses_is_non_bearing():
     rep = MaterialEstimator().run([dict(i) for i in TWO], _one_story())
-    flat = _lines(rep, 'flat header', 'non-bearing')
+    flat = _cuts(rep, 'flat header', 'non-bearing')
     assert len(flat) == 1 and int(flat[0].qty) == 1, flat
-    assert not _lines(rep, 'header', '(door)', '2x6')
+    assert not _cuts(rep, 'header', '(door)', '2x6')
     stick = MaterialEstimator().run([dict(i) for i in TWO], _one_story(roof_framing='stick'))
-    assert not _lines(stick, 'flat header') and _lines(stick, '2x6 header', '(door)')
+    assert not _cuts(stick, 'flat header') and _cuts(stick, '2x6 header', '(door)')
     marked = [dict(i) for i in TWO] + [W(240, 0, 240, 240, bearing=True)]
     w = M._opening_host(TWO[2], marked[-1:])
     assert M._wall_is_bearing(w, 1, _one_story())
     # Wren: the interior doors are under the 2nd floor: left bearing.
-    assert not _lines(wren(), 'flat header')
+    assert not _cuts(wren(), 'flat header')
 
 
 # ── 8) pole barn ─────────────────────────────────────────────────────────────
@@ -329,7 +340,7 @@ def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
 def test_one_rough_sill_per_window_unchanged():
     assert M._SILLS_PER_WINDOW == 1
     # qb-r10 item 11: 4 framed windows (5 of 9 off a wall or overlapping).
-    assert int(_q(wren(), 'rough sill')) == 4
+    assert sum(int(ln.qty) for ln in _cuts(wren(), 'rough sill')) == 4
 
 
 # ── Wren's add-ons via CQ (2:11 AM): a) hyphens, b) symbol order, c) deck boards

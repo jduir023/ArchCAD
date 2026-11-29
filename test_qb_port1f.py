@@ -272,8 +272,8 @@ def test_drywall_thickness_override_changes_the_label_not_the_sheets():
     over = go(house(), drywall_wall_in=0.625, drywall_ceiling_in=0.5)
     (bw,), (bc,) = _dw(base)
     (ow,), (oc,) = _dw(over)
-    assert ow.description.startswith('5/8" drywall walls') and ow.notes.endswith('(set)')
-    assert oc.description.startswith('1/2" drywall ceiling') and oc.notes.endswith('(set)')
+    assert ow.description.startswith('5/8" drywall walls') and '(set)' in ow.notes
+    assert oc.description.startswith('1/2" drywall ceiling') and '(set)' in oc.notes
     assert (ow.qty, oc.qty) == (bw.qty, bc.qty)
     assert ow.description.split('(')[1] == bw.description.split('(')[1]
     odd = go(house(), drywall_ceiling_in=0.75)

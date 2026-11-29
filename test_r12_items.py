@@ -59,6 +59,13 @@ def _lines(rep, *subs):
             if all(s.lower() in ln.description.lower() for s in subs)]
 
 
+def _cuts(rep, *subs):
+    """Per-opening header cuts (port1g: the board lines are nested job-wide,
+    so the per-opening size, plies and note live in report.cut_lines)."""
+    return [ln for ln in rep.cut_lines
+            if all(s.lower() in ln.description.lower() for s in subs)]
+
+
 def W(x1, y1, x2, y2):
     return dict(type='wall', x1=x1, y1=y1, x2=x2, y2=y2)
 
@@ -81,13 +88,13 @@ def _win(unit, y):
 def _window_header(unit, width_ft, **kw):
     rep, y = _house(width_ft, [], **kw)
     rep, y = _house(width_ft, [_win(unit, y)], **kw)
-    return [ln for ln in _lines(rep, 'header', '(window)')][0]
+    return [ln for ln in _cuts(rep, 'header', '(window)')][0]
 
 
 def _door_header(unit, width_ft, **kw):
     rep, y = _house(width_ft, [dict(type='door', x=20, y=0, width=unit,
                                     height=80)], **kw)
-    return [ln for ln in _lines(rep, 'header', '(door)')
+    return [ln for ln in _cuts(rep, 'header', '(door)')
             if ln.notes.startswith(f'{unit}" opening')][0]
 
 
@@ -256,7 +263,7 @@ def test_cased_opening_in_a_bearing_wall_uses_ro_and_the_table():
     for width, want in ((24, '2x12'), (36, 'LVL')):
         rep, y = _house(width, [])
         rep, y = _house(width, [_cased(96, y)])
-        hdr = _lines(rep, 'header', '(cased opening)')
+        hdr = _cuts(rep, 'header', '(cased opening)')
         assert len(hdr) == 1, hdr
         assert want in hdr[0].description, (width, hdr[0])
         assert '97" RO' in hdr[0].notes and '106" header' in hdr[0].notes, hdr[0].notes
@@ -270,7 +277,8 @@ def test_cased_opening_jacks_follow_the_rough_opening():
     def kj(extra):
         rep, y = _house(24, extra)
         m = re.search(r'(\d+) king \+ (\d+) jack', _lines(rep, 'stud ×')[0].notes)
-        return int(m.group(1)), int(m.group(2))
+        cut = sum(int(c.qty) for c in rep.cut_lines if 'jack stud' in c.description)
+        return int(m.group(1)), int(m.group(2)) + cut
     base = kj([])
     rep, y = _house(24, [])
     for unit, want in ((36, (2, 2)), (42, (4, 2)), (96, (4, 6))):

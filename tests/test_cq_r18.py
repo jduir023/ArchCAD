@@ -28,11 +28,11 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "05b58d96b69a096fa3f7fda0c2e5e79d359259add5c2e74c8ef38a08b218986a"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
-WREN_ACAD_BODY = "56ceb3dffe732ceed1fe4ea7f3b3ff306705ef6fd2e19e5dd7da364472a2de48"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
+WREN_FIXTURE_BODY = "642ecd1e205e0abd71d45397625b6206c04e0d891d53cfec6e87010c1fc6e551"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
+WREN_ACAD_BODY = "c93dd85591eb652b93ead07382ca794e02a968aa748e4a110643996f49b604d8"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
 POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "250275e5350e594c90499a68493dca3941a3ffb0efa6df342e5db0fb5f68ba1e"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
-WREN_ACAD_CSV = "475d9087ca960ea9b7eb2d0119173be34b64044d5d7a0c332a711bde44ed7513"  # qb-port1f: drywall sheet size/thickness (was qb-port1d)
+WREN_FIXTURE_CSV = "a9492c3b25206912e7e07104b1328f90455e77a78113f11bac132c346f61b705"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
+WREN_ACAD_CSV = "e4a66d43ad0eb82e4267ece4c2ae51720cfae1c9d1b4d344c2bec8918e2fc183"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
 POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
 
 
