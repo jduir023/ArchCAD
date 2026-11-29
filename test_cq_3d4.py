@@ -122,3 +122,27 @@ def test_pipeline_config_disables_automatic_and_uses_override(tmp_path, monkeypa
     save = cfg.pipelineCacheSaveFile()
     assert save and str(tmp_path) in save
     assert 'qtpipelinecache-d3d11.bin' in save
+
+
+def test_isolate_qt_caches_redirects_writers(tmp_path, monkeypatch):
+    monkeypatch.setenv('DENNCAD_SHADER_CACHE_DIR', str(tmp_path))
+    for k in ('QT_DISABLE_SHADER_DISK_CACHE', 'QSG_RHI_DISABLE_DISK_CACHE',
+              'QT_QUICK3D_NO_SHADER_CACHE_LOAD', 'QML_DISK_CACHE_PATH'):
+        monkeypatch.delenv(k, raising=False)
+    assert D.isolate_qt_caches() is True
+    assert os.environ.get('QT_DISABLE_SHADER_DISK_CACHE') == '1'
+    assert os.environ.get('QT_QUICK3D_NO_SHADER_CACHE_LOAD') == '1'
+    assert 'QSG_RHI_DISABLE_DISK_CACHE' not in os.environ
+    qml = os.environ.get('QML_DISK_CACHE_PATH', '')
+    assert qml and str(tmp_path) in qml
+
+
+def test_isolate_qt_caches_is_idle_without_override(monkeypatch):
+    monkeypatch.delenv('DENNCAD_SHADER_CACHE_DIR', raising=False)
+    for k in ('QT_DISABLE_SHADER_DISK_CACHE', 'QSG_RHI_DISABLE_DISK_CACHE',
+              'QT_QUICK3D_NO_SHADER_CACHE_LOAD', 'QML_DISK_CACHE_PATH'):
+        monkeypatch.delenv(k, raising=False)
+    assert D.isolate_qt_caches() is False
+    assert 'QT_DISABLE_SHADER_DISK_CACHE' not in os.environ
+    assert 'QSG_RHI_DISABLE_DISK_CACHE' not in os.environ
+    assert 'QML_DISK_CACHE_PATH' not in os.environ

@@ -208,6 +208,11 @@ def _startup_path() -> str:
 
 
 def main():
+    try:
+        import d3d_shader_cache as dsc
+        dsc.isolate_qt_caches()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName('DennCad')
     app.setOrganizationName('DennTech')

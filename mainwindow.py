@@ -1695,6 +1695,80 @@ class _FeetBox(QLineEdit):
 # Main Window
 # ─────────────────────────────────────────────────────────────────────────────
 
+
+def _offscreen_on_window_screen(widget, width, height):
+    """(x, y) just outside the visible area of widget's screen.
+
+    The prewarm window must belong to the same QScreen as the main window
+    (so a QQuickWidget will render) but must not overlap any connected
+    display — never at (80, 80) on the primary over other apps.
+    """
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QGuiApplication
+    w = max(64, int(width or 1180))
+    h = max(64, int(height or 820))
+    screen = None
+    try:
+        if widget is not None:
+            screen = widget.screen()
+    except Exception:
+        screen = None
+    if screen is None:
+        try:
+            screen = QGuiApplication.screenAt(widget.frameGeometry().center()) if widget is not None else None
+        except Exception:
+            screen = None
+    if screen is None:
+        screen = QGuiApplication.primaryScreen()
+    geo = screen.geometry() if screen is not None else QRect(0, 0, 1920, 1080)
+    cands = (
+        (geo.x() - w - 32, geo.y() + 40),
+        (geo.x() + 40, geo.y() - h - 32),
+        (geo.x() + 40, geo.y() + geo.height() + 32),
+        (geo.x() + geo.width() + 32, geo.y() + 40),
+    )
+    screens = list(QGuiApplication.screens() or [])
+
+    def overlaps(x, y):
+        r = QRect(int(x), int(y), w, h)
+        for s in screens:
+            if r.intersects(s.geometry()):
+                return True
+        return False
+
+    for x, y in cands:
+        if not overlaps(x, y):
+            return int(x), int(y)
+    return int(geo.x() - w - 32), int(geo.y() + 40)
+
+
+def _place_prewarm_behind_main(main, dlg):
+    """Stack the prewarm dialog fully behind the main window.
+
+    An off-screen QQuickWidget can render a few frames but never gets a
+    real on-screen swapchain, so the first visible 3D open still pays the
+    realize hitch. Behind the already-shown main window it is on the same
+    QScreen, compiles and presents, and never appears over other apps.
+    Sized to sit strictly inside the main frame so it cannot peek.
+    """
+    g = main.frameGeometry()
+    # Insets are large enough that the dialog's frame chrome stays inside
+    # the main window, so no sliver peeks below a shorter main window.
+    inset = 40
+    w = max(320, g.width() - inset * 2)
+    h = max(240, g.height() - inset * 2)
+    dlg.resize(w, h)
+    dlg.move(g.x() + inset, g.y() + inset)
+    try:
+        dlg.lower()
+    except Exception:
+        pass
+    try:
+        main.raise_()
+    except Exception:
+        pass
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self):
@@ -5541,10 +5615,15 @@ class MainWindow(QMainWindow):
                 dlg.close()
             if getattr(dlg, '_denncad_prewarm', False):
                 dlg._denncad_prewarm = False
-                dlg.hide()
+                # Do not hide(): that would drop the live swapchain.
                 dlg.setWindowOpacity(1.0)
+                dlg.resize(1180, 820)
                 g = self.frameGeometry()
                 dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+                try:
+                    dlg.raise_()
+                except Exception:
+                    pass
             return dlg
         except RuntimeError:
             self._viewer3d_dialog = None
@@ -5554,7 +5633,7 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            QTimer.singleShot(250, self._prewarm_3d)
+            QTimer.singleShot(0, self._prewarm_3d)
 
     def _prewarm_3d(self):
         """Open the 3D window once, off screen, right after start-up.
@@ -5575,12 +5654,14 @@ class MainWindow(QMainWindow):
                 dlg.deleteLater()
                 return
             dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            # QQuickView does not render at -32000; keep it on a real screen
-            # at opacity 0 so pipelines compile without a visible flash.
             dlg._denncad_prewarm = True
-            dlg.setWindowOpacity(0.0)
-            dlg.move(80, 80)
+            _place_prewarm_behind_main(self, dlg)
             dlg.show()
+            try:
+                dlg.lower()
+                self.raise_()
+            except Exception:
+                pass
             self._viewer3d_dialog = dlg
             state = {'n': 0}
 
@@ -5589,9 +5670,12 @@ class MainWindow(QMainWindow):
                     if self._viewer3d_dialog is not dlg or not getattr(dlg, '_denncad_prewarm', False):
                         return
                     state['n'] += 1
+                    try:
+                        dlg._view._request_frame()
+                    except Exception:
+                        pass
                     if dlg._view.warm_done() or state['n'] > 400:
-                        # Destroy the hidden warm-up window so Qt writes the
-                        # pipeline cache now, not only when the app exits.
+                        # Hide the warm-up window; keep the GPU widget alive.
                         self._flush_prewarm_3d(dlg)
                         return
                     QTimer.singleShot(30, check)
@@ -5602,19 +5686,17 @@ class MainWindow(QMainWindow):
             logging.getLogger('denncad.3d').exception('3D warm-up failed')
 
     def _flush_prewarm_3d(self, dlg):
-        """After warm-up compiles, keep this window for reuse and flush the
-        pipeline cache through a throwaway QQuickView (QQuickWidget cannot
-        write one, and destroying this window would lose the live GPU device).
+        """Keep the warm-up surface shown behind the main window.
+
+        hide() drops the D3D11 swapchain, and the first user show() then
+        pays the realize hitch again. lower() keeps the surface alive
+        without covering other windows.
         """
         try:
-            dlg.hide()
+            dlg.lower()
+            self.raise_()
         except RuntimeError:
             return
-        try:
-            from viewer3d_quick import flush_pipeline_cache_now
-            flush_pipeline_cache_now()
-        except Exception:
-            logging.getLogger('denncad.3d').exception('3D pipeline-cache flush failed')
 
     def _retire_3d_dialog(self):
         """Close and delete the previous 3D window before a new one opens.

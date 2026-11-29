@@ -76,7 +76,7 @@ def quick_available():
         return False, 'offscreen platform'
     try:
         from PyQt6 import QtQuick3D  # noqa: F401
-        from PyQt6.QtQuick import QQuickView  # noqa: F401
+        from PyQt6.QtQuickWidgets import QQuickWidget  # noqa: F401
     except Exception as exc:  # module missing from the package
         return False, f'Qt Quick 3D missing ({type(exc).__name__})'
     if not QML_PATH.exists():
@@ -122,13 +122,18 @@ def _choose_graphics_api():
 
     With Direct3D 11 every shader is compiled again on each launch (Qt keeps
     no disk cache for a QQuickWidget), ~0.3 s per material variant with the
-    UI frozen. A QQuickView can load and save Qt's pipeline cache, so after
+    UI frozen. The Vulkan driver keeps its own pipeline disk cache, so after
     the first run a cold open compiles in a few ms. (OpenGL caches too, but
     leaked ~5 MB per 3D open in a 40-open soak; Vulkan stays flat.)
     DENNCAD_3D_API=d3d11 / opengl overrides; QSG_RHI_BACKEND set by the user
     always wins. If the chosen API cannot start, the scene-graph error falls
     back to Classic 3D.
     """
+    try:
+        import d3d_shader_cache as dsc
+        dsc.isolate_qt_caches()
+    except Exception:
+        pass
     global _API_SET, CHOSEN_API
     if _API_SET:
         return
@@ -252,66 +257,6 @@ def apply_pipeline_cache(window, api=None):
         window.setGraphicsConfiguration(make_pipeline_cache_config(api))
     except Exception:
         LOG.exception('could not apply the Quick 3D pipeline-cache configuration')
-
-
-def flush_pipeline_cache_now():
-    """Destroy a hidden Quick 3D view so Qt writes the pipeline cache now.
-
-    The live 3D window is left alone: QQuickView only saves its cache when
-    that window is destroyed, and we still need the pre-warm window for a
-    fast same-session open. This throwaway view loads the current cache,
-    draws the warm-up materials, and is then destroyed. Never writes the
-    owner's cache when DENNCAD_SHADER_CACHE_DIR is set.
-    """
-    try:
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6.QtCore import Qt
-        from PyQt6 import sip
-        import viewer3d as v3
-        app = QApplication.instance()
-        if app is None:
-            return
-        dlg = v3.Viewer3DDialog(warmup_faces(), renderer='quick')
-        if getattr(dlg, 'renderer_kind', '') != 'quick':
-            dlg.deleteLater()
-            return
-        dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        dlg.setWindowOpacity(0.0)
-        dlg.move(80, 80)
-        dlg.show()
-        view = getattr(dlg, '_view', None)
-        deadline = time.perf_counter() + 8.0
-        while time.perf_counter() < deadline:
-            app.processEvents()
-            try:
-                if view is not None and (view.warm_done() or int(view.frame_count() or 0) > 0):
-                    # A couple of frames so pipelines actually exist.
-                    if int(view.frame_count() or 0) >= 2 or view.warm_done():
-                        break
-            except Exception:
-                break
-            time.sleep(0.02)
-        try:
-            rel = getattr(view, 'release', None)
-            if rel is not None:
-                rel()
-        except Exception:
-            pass
-        try:
-            dlg.close()
-        except Exception:
-            pass
-        try:
-            if not sip.isdeleted(dlg):
-                sip.delete(dlg)
-        except Exception:
-            try:
-                dlg.deleteLater()
-            except Exception:
-                pass
-        app.processEvents()
-    except Exception:
-        LOG.exception('could not flush the Quick 3D pipeline cache')
 
 
 def graphics_api_in_use(widget=None):
@@ -1700,7 +1645,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        from PyQt6.QtQuick import QQuickView
+        from PyQt6.QtQuickWidgets import QQuickWidget
         self._sync_pending = False
         self._geo_key = None
         self._scene = None
@@ -1712,33 +1657,29 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self.build_ms = 0.0
         self.selection = None
         self._bridge = SceneBridge(self)
-        # QQuickWidget never writes Qt's pipeline cache, even with
-        # setPipelineCacheSaveFile set. A QQuickView does, so the second
-        # launch can load what this session compiled.
-        q = QQuickView()
-        apply_pipeline_cache(q)
-        q.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
-        try:
-            q.setColor(QColor('#9fb9cf'))
-        except Exception:
-            pass
+        q = QQuickWidget(self)
+        # Disable automatic CacheLocation pipeline-cache writes and point
+        # any explicit file at cache_dir() before the window initializes.
+        apply_pipeline_cache(q.quickWindow())
+        q.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
+        q.setClearColor(QColor('#9fb9cf'))
+        # ClickFocus so a 3D click does not leave focus on the dialog's
+        # Home button (Tab, Esc, Alt+V then go nowhere).
+        q.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         q.rootContext().setContextProperty('bridge', self._bridge)
         q.statusChanged.connect(self._on_status)
         try:
             q.sceneGraphError.connect(self._on_sg_error)
         except Exception:
             pass
-        q.setSource(QUrl.fromLocalFile(str(QML_PATH)))
-        container = QWidget.createWindowContainer(q, self)
-        container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        container.installEventFilter(self)
         self._quick = q
-        self._quick_container = container
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(container)
+        lay.addWidget(q)
+        q.installEventFilter(self)
+        q.setSource(QUrl.fromLocalFile(str(QML_PATH)))
         try:
-            q.afterRendering.connect(self._count_frame)
+            q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
         self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
@@ -1772,8 +1713,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     # -- failure -> Classic ------------------------------------------------
     def _on_status(self, status):
-        from PyQt6.QtQuick import QQuickView
-        if status == QQuickView.Status.Error:
+        from PyQt6.QtQuickWidgets import QQuickWidget
+        if status == QQuickWidget.Status.Error:
             errs = '; '.join(e.toString() for e in self._quick.errors())[:300]
             self._fail(f'QML error: {errs}')
 
@@ -1788,13 +1729,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         QTimer.singleShot(0, lambda: self.failed.emit(reason))
 
     def is_ready(self):
-        from PyQt6.QtQuick import QQuickView
+        from PyQt6.QtQuickWidgets import QQuickWidget
         q = getattr(self, '_quick', None)
-        return (not self._failed) and q is not None and q.status() == QQuickView.Status.Ready
+        return (not self._failed) and q is not None and q.status() == QQuickWidget.Status.Ready
 
     def quickWindow(self):
-        """The QQuickView (a QQuickWindow) drawing this widget, if still alive."""
-        return getattr(self, '_quick', None)
+        """The QQuickWindow inside this view, if still alive."""
+        q = getattr(self, '_quick', None)
+        if q is None:
+            return None
+        try:
+            return q.quickWindow()
+        except Exception:
+            return None
 
     def _count_frame(self):
         self._frames += 1
@@ -1812,7 +1759,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _request_frame(self):
         try:
             if not self._failed:
-                self._quick.update()
+                self._quick.quickWindow().update()
         except RuntimeError:
             pass
 
@@ -1853,14 +1800,23 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     # -- input: same handlers as Classic, plus pick and zoom-to-cursor -----
     def eventFilter(self, obj, e):
-        if obj is getattr(self, '_quick_container', None):
+        if obj is getattr(self, '_quick', None):
             from PyQt6.QtCore import QEvent
             t = e.type()
             if t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
                 self._autoframe = None
             if t == QEvent.Type.MouseButtonPress:
+                try:
+                    self._quick.setFocus(Qt.FocusReason.MouseFocusReason)
+                except Exception:
+                    pass
                 self.mousePressEvent(e)
                 return True
+            if t == QEvent.Type.KeyPress and e.key() == Qt.Key.Key_Escape:
+                win = self.window()
+                if win is not None:
+                    win.close()
+                    return True
             if t == QEvent.Type.MouseMove:
                 self.mouseMoveEvent(e)
                 return True
@@ -2056,28 +2012,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def release(self):
         """Free the GPU scene and caches held by this view (window closing)."""
-        # Close the QQuickView now so Qt writes the pipeline cache immediately,
-        # not only when the process exits. Python-owned geometry is freed after
-        # that (freeing it while QML Models still point at it can crash).
+        # Stop syncing only. The QQuickWidget and its QML tree go with the
+        # dialog's deleteLater; the Python-owned geometry is freed after that
+        # (freeing it here, while QML Models still point at it, can crash).
         self._failed = True
         self._bpts = None
         self._op_boxes = None
-        q = getattr(self, '_quick', None)
-        self._quick = None
-        if q is not None:
-            try:
-                q.close()
-            except Exception:
-                pass
-            try:
-                from PyQt6 import sip
-                if not sip.isdeleted(q):
-                    sip.delete(q)
-            except Exception:
-                try:
-                    q.deleteLater()
-                except Exception:
-                    pass
         # The pooled geometry outlives the QML scene (C++-owned, no parent).
         b = self._bridge
         pool, b._pool = getattr(b, '_pool', []), []

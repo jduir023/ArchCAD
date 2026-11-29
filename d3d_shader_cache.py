@@ -422,11 +422,47 @@ def cache_dir():
     this same directory (see pipeline_cache_files); the override alone does
     not change Qt's default CacheLocation.
     """
+    isolate_qt_caches()
     override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
     if override:
         return override
     from PyQt6.QtCore import QStandardPaths
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation) or ''
+
+
+
+def isolate_qt_caches():
+    """Stop Qt writing the owner's CacheLocation when tests/probes set
+    DENNCAD_SHADER_CACHE_DIR.
+
+    Quick 3D's qsbc, the automatic RHI pipeline cache, the QShader baker
+    cache and the QML disk cache all default to Qt's CacheLocation.
+    The env override only redirected our own seed/merge paths. This turns
+    those writers off or points them at the override directory. Production
+    leaves the override unset, so the user's own cache is unchanged. Call
+    before QApplication (and again later is safe).
+    """
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    if not override:
+        return False
+    os.environ['QT_DISABLE_SHADER_DISK_CACHE'] = '1'
+    # Do not set QSG_RHI_DISABLE_DISK_CACHE: that also blocks the explicit
+    # setPipelineCacheLoadFile seeds. Automatic CacheLocation writes are
+    # already off via setAutomaticPipelineCache(False).
+    os.environ['QT_QUICK3D_NO_SHADER_CACHE_LOAD'] = '1'
+    qml = os.path.join(override, 'qmlcache')
+    try:
+        os.makedirs(qml, exist_ok=True)
+    except OSError:
+        qml = override
+    os.environ['QML_DISK_CACHE_PATH'] = qml
+    return True
+
+
+# Apply on import if a probe/test already set the override, so a late
+# QApplication still does not write the owner's cache.
+if os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+    isolate_qt_caches()
 
 
 def cache_paths():

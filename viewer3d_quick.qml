@@ -69,8 +69,8 @@ Item {
             castsShadow: true
             shadowMapQuality: Light.ShadowMapQualityHigh
             softShadowQuality: Light.PCF4
-            pcfFactor: 2
-            shadowFactor: 75
+            pcfFactor: 2.5
+            shadowFactor: 78
             shadowBias: 8
             shadowMapFar: 8000
             ambientColor: "#3a4a5c"
