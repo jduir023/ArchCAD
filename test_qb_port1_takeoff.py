@@ -755,6 +755,107 @@ def test_metal_clad_wall_wainscot_still_does_not_touch_the_building_siding():
     assert _sq(a, 'vinyl siding') == _sq(b, 'vinyl siding')
 
 
+# -- qb-port1d: ceiling height = unset, short thick walls, floating walls ------
+
+def test_explicit_height_equal_to_the_ceiling_is_the_same_as_no_height():
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    short = dict(type='wall', x1=0, y1=288, x2=96, y2=288)
+    plain = MaterialEstimator().run(items + [dict(short)], s)
+    same = MaterialEstimator().run(items + [dict(short, height_in=96)], s)
+    assert rows(same) == rows(plain)
+    # Two walls end to end, one at the ceiling and one taller: only the
+    # taller one is a segment of its own.
+    a = dict(type='wall', x1=0, y1=288, x2=192, y2=288, height_in=96)
+    b = dict(type='wall', x1=192, y1=288, x2=384, y2=288, height_in=120)
+    only_b = MaterialEstimator().run(items + [dict(b, height_in=120)], s)
+    both = MaterialEstimator().run(items + [a, dict(b)], s)
+    assert rows(both) == rows(only_b)
+    # A building ceiling of 9 ft: 108" is the ceiling, not a height.
+    s9 = T._settings([], num_stories=1, building_type='building',
+                     ceiling_ht_ft=9)
+    p9 = MaterialEstimator().run(items + [dict(short)], s9)
+    h9 = MaterialEstimator().run(items + [dict(short, height_in=108)], s9)
+    assert rows(h9) == rows(p9)
+
+
+def test_short_thick_wall_is_2x6_for_its_own_length_with_a_warning():
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    short = dict(type='wall', x1=0, y1=288, x2=48, y2=288)      # 4 ft of 32
+    base = MaterialEstimator().run(items + [dict(short)], s)
+    thick = MaterialEstimator().run(items + [dict(short, thickness_in=6.0)], s)
+    whole = MaterialEstimator().run(
+        items + [dict(short, x2=384, thickness_in=6.0)], s)
+    assert qty(thick, '2x6 stud') > 0 and qty(base, '2x6 stud') == 0
+    # The whole 32 ft edge at 2x6 is what it used to give; 4 ft is far less.
+    assert qty(thick, '2x6 stud') < qty(whole, '2x6 stud') / 2
+    assert '4 lf run' in named(thick, '2x6 bottom plate')[0].notes
+    assert '32 lf run' in named(whole, '2x6 bottom plate')[0].notes
+    msg = ('1 wall(s) with a thickness cover only part of a room edge and are '
+           'framed at that thickness for their own length only; the rest of '
+           'that edge uses the Walls setting. Confirm by hand.')
+    assert msg in thick.warnings
+    assert msg not in whole.warnings and msg not in base.warnings
+    # A thickness under the cutoff is 2x4: still no 2x6.
+    thin = MaterialEstimator().run(items + [dict(short, thickness_in=4.0)], s)
+    assert qty(thin, '2x6 stud') == 0
+
+
+def test_floating_exterior_wall_counts_once_in_siding_and_housewrap():
+    # A 20 ft exterior_6 wall, 8 ft tall, off every room: 160 sqft more
+    # siding and housewrap, nothing more in sheathing (it is not framed).
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    flo = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=40,
+               wall_type='exterior_6')
+    base = MaterialEstimator().run(items, s)
+    one = MaterialEstimator().run(items + [dict(flo)], s)
+    assert _sq(one, 'vinyl siding') - _sq(base, 'vinyl siding') == 160
+    assert _sq(one, 'housewrap') - _sq(base, 'housewrap') == 160
+    assert _sq(one, 'wall sheathing') == _sq(base, 'wall sheathing')
+    assert 'includes 160 sqft on 1 floating exterior wall(s)' in \
+        named(one, 'vinyl siding')[0].notes
+    # Its own height_in counts, and a wall with no exterior type does not.
+    tall = MaterialEstimator().run(items + [dict(flo, height_in=120)], s)
+    assert _sq(tall, 'vinyl siding') - _sq(base, 'vinyl siding') == 200
+    plain = MaterialEstimator().run(
+        items + [dict(flo, wall_type='interior')], s)
+    assert rows(plain) == rows(base)
+    # A wall on the outline is not floating: no change from the same wall
+    # drawn on the room edge.
+    edge = MaterialEstimator().run(
+        items + [dict(type='wall', x1=0, y1=0, x2=384, y2=0,
+                      wall_type='exterior_6')], s)
+    assert _sq(edge, 'vinyl siding') == _sq(base, 'vinyl siding')
+    # The four outline walls cover the rooms: the floating wall rides along
+    # as a partition in the framing list, and siding still counts it once.
+    drawn = [dict(w) for w in rect()]
+    d_base = MaterialEstimator().run(items + drawn, s)
+    d_one = MaterialEstimator().run(items + drawn + [dict(flo)], s)
+    assert _sq(d_one, 'vinyl siding') - _sq(d_base, 'vinyl siding') == 160
+    assert _sq(d_one, 'housewrap') - _sq(d_base, 'housewrap') == 160
+
+
+def test_floating_exterior_wall_loses_its_door_and_wainscot_once():
+    s = T._settings([], num_stories=1, building_type='building')
+    items = [dict(ROOM), dict(WINDOW), dict(DOOR)]
+    flo = dict(type='wall', x1=-200, y1=-200, x2=-200, y2=40,
+               wall_type='exterior_6')
+    door = dict(type='door', x=-200, y=-100, width=36, height=80)
+    base = MaterialEstimator().run(items, s)
+    with_door = MaterialEstimator().run(items + [dict(flo), door], s)
+    # 160 sqft wall less the 36" x 80" door (20 sqft); the door is an
+    # extra door on the list but is not one of the building's.
+    d_base = MaterialEstimator().run(items + [door], s)
+    assert (_sq(with_door, 'vinyl siding') - _sq(d_base, 'vinyl siding')
+            == 160 - 20)
+    wain = dict(flo, wainscot='stone', stone_style='sandstone',
+                wainscot_height_in=36)
+    w1 = MaterialEstimator().run(items + [wain], s)
+    assert _sq(w1, 'vinyl siding') - _sq(base, 'vinyl siding') == 160 - 60
+
+
 def test_crlf_in_this_file_and_the_estimator():
     for name in ('estimator.py', 'test_qb_port1_takeoff.py'):
         with open(os.path.join(HERE, name), 'rb') as fh:

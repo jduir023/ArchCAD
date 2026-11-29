@@ -263,4 +263,4 @@ def test_n5_rounding_note_shows_the_net():
     assert 'net 9, rounded up to 10 with 10% waste' in out.notes
     hw = next(ln for ln in rep.lines if 'Housewrap / Tyvek' in ln.description)
     assert int(hw.qty) == 4
-    assert 'net 3.09 rolls, rounded up to 4 with 10% waste' in hw.notes
+    assert 'net 3.13 rolls, rounded up to 4 with 10% waste' in hw.notes  # qb-port1d: 2560 sqft (was 3.09 at 2528)

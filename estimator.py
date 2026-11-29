@@ -2781,6 +2781,7 @@ class MaterialEstimator:
 
         walls_layered = False
         walls_derived = False
+        floating: list = []      # exterior walls off every room edge (siding)
         need_walls = (want_walls or want_siding or want_dw or want_insul
                       or want_fin or want_elec or want_roof)
         enclosed_type = btype in ('building', 'garage', 'shed')
@@ -2794,8 +2795,19 @@ class MaterialEstimator:
               and any(not r.get('_synth') for r in rooms)):
             # Drawing path: the rooms give the whole shell and the shared
             # partitions; drawn wall stubs alone are partial geometry.
-            merged = self._walls_with_rooms(walls, model)
+            partial_thick: set = set()
+            merged = self._walls_with_rooms(
+                walls, model, self._wall_height_in({}, settings), partial_thick)
             if merged is not None:
+                floating = self._floating_exterior_walls(walls, model)
+                if partial_thick:
+                    msg = (f'{len(partial_thick)} wall(s) with a thickness '
+                           f'cover only part of a room edge and are framed at '
+                           f'that thickness for their own length only; the '
+                           f'rest of that edge uses the Walls setting. '
+                           f'Confirm by hand.')
+                    if msg not in report.warnings:
+                        report.warnings.append(msg)
                 dropped = self._unframed_thick_walls(walls, merged)
                 if dropped:
                     msg = (f'{dropped} wall(s) with a thickness sit outside '
@@ -3023,7 +3035,7 @@ class MaterialEstimator:
             shell = (self._shell_outline(model, settings)
                      if enclosed and not drawn_only else None)
             self._calc_siding(report, foot_rooms, walls_m, doors_m, windows_m,
-                              settings, shell=shell)
+                              settings, shell=shell, floating=floating)
             self._calc_wall_finish(
                 report, walls_m, settings, rooms=foot_rooms,
                 roofs=[d for d in scene_items if d.get('type') == 'roof'])
@@ -3905,7 +3917,9 @@ class MaterialEstimator:
         return (self._dist_point_seg(p[0], p[1], a, b) <= tol
                 and self._dist_point_seg(q[0], q[1], a, b) <= tol)
 
-    def _walls_with_rooms(self, drawn: list[dict], model: dict):
+    def _walls_with_rooms(self, drawn: list[dict], model: dict,
+                          ceiling_in: float | None = None,
+                          partial: set | None = None):
         """Drawing path: the walls to take off when rooms are drawn.
 
         Drawn walls that already cover the room outline (90 % or more) are
@@ -3952,10 +3966,10 @@ class MaterialEstimator:
             boxes.extend(self._box(r) for r in rooms)
         out = list(derived)
         # A drawn wall that is the room's own wall keeps its port1 finish
-        # keys on the rebuilt wall (qb-port1). Its height_in applies only to
-        # the length it covers (qb-port1c). None of these keys on an old
-        # drawing.
-        copy_keys = self._FINISH_KEYS
+        # keys on the rebuilt wall (qb-port1). Its height_in (qb-port1c) and
+        # thickness_in (qb-port1d) apply only to the length it covers. None of
+        # these keys on an old drawing.
+        copy_keys = tuple(k for k in self._FINISH_KEYS if k != 'thickness_in')
         for w in drawn:
             if any(k in w for k in copy_keys):
                 for i, d in enumerate(out):
@@ -3963,7 +3977,8 @@ class MaterialEstimator:
                             and self._seg_covers(d, w)):
                         out[i] = dict(d, **{k: w[k] for k in copy_keys
                                             if k in w})
-        out = self._apply_drawn_heights(out, drawn)
+        out = self._apply_drawn_segments(out, drawn, ceiling_in,
+                                         partial=partial)
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
                 continue
@@ -5651,56 +5666,83 @@ class MaterialEstimator:
         end = length if hi >= length - tol else max(hi, 0.0)
         return start, end, length
 
-    def _apply_drawn_heights(self, dest: list[dict],
-                             drawn: list[dict]) -> list[dict]:
-        """Walls rebuilt from rooms, with each drawn wall's height_in on the
-        length that wall covers (qb-port1c). A drawn wall that runs the whole
-        room edge sets the edge, as before. A shorter one splits the edge
-        into pieces: its own length at its height, the rest at the ceiling.
-        Every inch of the edge is in exactly one piece, so nothing counts
-        twice. No height_in on a drawn wall: dest comes back untouched."""
-        tall = [w for w in drawn if self._wall_height_key(w) is not None]
-        if not tall:
+    def _apply_drawn_segments(self, dest: list[dict], drawn: list[dict],
+                              ceiling_in: float | None = None,
+                              keys: tuple = ('height_in', 'thickness_in'),
+                              partial: set | None = None) -> list[dict]:
+        """Walls rebuilt from rooms, with each drawn wall's height_in (qb-port1c)
+        and thickness_in (qb-port1d) on the length that wall covers. A drawn
+        wall that runs the whole room edge sets the edge. A shorter one splits
+        the edge into pieces: its own length with its key, the rest without
+        (the ceiling, the Walls setting). Every inch of the edge is in exactly
+        one piece, so nothing counts twice. A height_in equal to the ceiling is
+        the same as no height_in and splits nothing (qb-port1d). ``partial``
+        collects the id of each drawn wall with a thickness that covers only
+        part of an edge. No such key on a drawn wall: dest comes back as is."""
+        def usable(k, w):
+            if k == 'height_in':
+                h = self._wall_height_key(w)
+                if h is None:
+                    return None
+                if ceiling_in is not None and abs(h - ceiling_in) < 1e-6:
+                    return None
+                return h
+            if k == 'thickness_in' and self._wall_stud_override(w) is not None:
+                return w['thickness_in']
+            return None
+        src = {k: [(w, usable(k, w)) for w in drawn if usable(k, w) is not None]
+               for k in keys}
+        if not any(src.values()):
             return dest
         out: list[dict] = []
         for d in dest:
-            if d.get('_allow') or self._wall_height_key(d) is not None:
+            if d.get('_allow'):
                 out.append(d)
                 continue
-            spans = []
+            spans: dict = {}
             length = 0.0
-            for w in tall:
-                if self._seg_covers(d, w):
-                    s0, e0, length = self._wall_span_on(d, w)
-                    if e0 - s0 >= 1.0:
-                        spans.append((s0, e0, self._wall_height_key(w)))
+            for k in keys:
+                if k in d or (k == 'height_in'
+                              and self._wall_height_key(d) is not None):
+                    continue
+                for w, val in src[k]:
+                    if self._seg_covers(d, w):
+                        s0, e0, length = self._wall_span_on(d, w)
+                        if e0 - s0 >= 1.0:
+                            spans.setdefault(k, []).append((s0, e0, val, w))
             if not spans:
                 out.append(d)
                 continue
-            cuts = sorted({0.0, length} | {c for s0, e0, _h in spans
+            cuts = sorted({0.0, length} | {c for lst in spans.values()
+                                           for s0, e0, _v, _w in lst
                                            for c in (s0, e0)})
             pieces: list = []
-            for a, b in zip(cuts, cuts[1:]):
-                if b - a < 1e-6:
+            for p0, p1 in zip(cuts, cuts[1:]):
+                if p1 - p0 < 1e-6:
                     continue
-                mid = (a + b) / 2.0
-                h = next((hh for s0, e0, hh in spans if s0 <= mid <= e0), None)
-                if pieces and pieces[-1][2] == h:
-                    pieces[-1][1] = b
+                mid = (p0 + p1) / 2.0
+                vals = {}
+                for k, lst in spans.items():
+                    v = next((v for s0, e0, v, _w in lst if s0 <= mid <= e0),
+                             None)
+                    if v is not None:
+                        vals[k] = v
+                if pieces and pieces[-1][2] == vals:
+                    pieces[-1][1] = p1
                 else:
-                    pieces.append([a, b, h])
+                    pieces.append([p0, p1, vals])
+            if len(pieces) > 1 and partial is not None:
+                for s0, e0, _v, w in spans.get('thickness_in', []):
+                    if e0 - s0 < length - 1e-6:
+                        partial.add(id(w))
             if len(pieces) == 1:
-                h = pieces[0][2]
-                out.append(dict(d, height_in=h) if h is not None else d)
+                out.append(dict(d, **pieces[0][2]) if pieces[0][2] else d)
                 continue
             (ax, ay), (bx, by) = self._wall_pts(d)
             ux, uy = (bx - ax) / length, (by - ay) / length
-            for a, b, h in pieces:
-                piece = dict(d, x1=ax + ux * a, y1=ay + uy * a,
-                             x2=ax + ux * b, y2=ay + uy * b)
-                if h is not None:
-                    piece['height_in'] = h
-                out.append(piece)
+            for p0, p1, vals in pieces:
+                out.append(dict(d, x1=ax + ux * p0, y1=ay + uy * p0,
+                                x2=ax + ux * p1, y2=ay + uy * p1, **vals))
         return out
 
     def _unframed_thick_walls(self, drawn: list[dict],
@@ -8112,7 +8154,7 @@ class MaterialEstimator:
                      doors: list[dict],
                      windows: list[dict],
                      settings: EstimatorSettings,
-                     shell=None):
+                     shell=None, floating=()):
         ht    = settings.ceiling_ht_ft
         waste = settings.waste_pct
 
@@ -8147,7 +8189,9 @@ class MaterialEstimator:
             area_walls = [dict(w) for w in shell[1]]
             # A drawn wall's height_in covers its own length of the outline
             # (qb-port1c), not the whole edge it sits on.
-            area_walls = self._apply_drawn_heights(area_walls, walls)
+            area_walls = self._apply_drawn_segments(
+                area_walls, walls, self._wall_height_in({}, settings),
+                keys=('height_in',))
             if not any(not r.get('_synth') for r in rooms):
                 # No drawn rooms: the outline is the entered size and the drawn
                 # walls are partial. A drawn exterior wall that is not on that
@@ -8204,6 +8248,47 @@ class MaterialEstimator:
                 area_walls, [(d, 80) for d in ext_doors]
                 + [(x, 36) for x in ext_windows], settings,
                 skip_ids=self._metal_clad_ids(walls, settings))
+        # Floating exterior walls (off every room edge) are in the siding and
+        # the housewrap once, at their own height, less their openings and
+        # wainscot (qb-port1d). Metal-clad ones are panels, housewrap only.
+        fl_note = ''
+        fl_open: list = []
+        if floating:
+            fl_lf = fl_siding = fl_wrap = 0.0
+            fl_ids = set()
+            for w in floating:
+                fin = self._wall_finish(w, settings)
+                area = (self._wall_len_ft(w)
+                        * self._wall_height_in(w, settings) / 12.0)
+                fl_wrap += area
+                if fin is not None and fin.cladding == 'metal':
+                    continue
+                fl_ids.add(id(w))
+                fl_lf += self._wall_len_ft(w)
+                fl_siding += area
+                if fin is not None and fin.wainscot in ('metal', 'stone'):
+                    fl_siding -= (float(fin.wainscot_height_in or 0) / 12.0
+                                  * self._wall_len_ft(w))
+            on_fl = [w for w in floating if id(w) in fl_ids]
+            for o, dh in ([(d, 80) for d in doors]
+                          + [(x, 36) for x in windows]):
+                if o.get('_unplaced') or any(o is e for e in ext_doors) \
+                        or any(o is e for e in ext_windows):
+                    continue
+                host = self._opening_host(o, on_fl) if on_fl else None
+                if host is None:
+                    continue
+                w_in, h_in = self._opening_wh(o, default_h=dh)
+                fl_siding -= self._ft(w_in) * self._ft(h_in)
+                fl_siding += self._wainscot_opening_overlap_sqft(
+                    on_fl, [(o, dh)], settings)
+                fl_open.append((o, dh))
+            wall_area += max(0.0, fl_siding)
+            wrap_area += fl_wrap
+            total_lf += fl_lf
+            fl_note = (f'; includes {max(0.0, fl_siding):.0f} sqft on '
+                       f'{len(on_fl)} floating exterior wall(s)'
+                       if on_fl else '')
         wall_area = max(0.0, wall_area)
         self._add_overhead_door_trim(report, doors, ext, settings)
         if wall_area <= 0:
@@ -8228,7 +8313,7 @@ class MaterialEstimator:
                        squares, 'squares',
                        f'{wall_area:.0f} sqft net wall area + {waste:.0f}% waste'
                        + (f' (includes {band:.0f} sqft rim band at the floor lines)'
-                          if band > 0 else ''))
+                          if band > 0 else '') + fl_note)
             # J-channel: around every window/door + top of wall
             jchannel_lf = total_lf
             for d in ext_doors:
@@ -8236,6 +8321,9 @@ class MaterialEstimator:
                 jchannel_lf += (w_in + h_in) * 2 / 12
             for wn in ext_windows:
                 w_in, h_in = self._opening_wh(wn)
+                jchannel_lf += (w_in + h_in) * 2 / 12
+            for o, dh in fl_open:
+                w_in, h_in = self._opening_wh(o, default_h=dh)
                 jchannel_lf += (w_in + h_in) * 2 / 12
             report.add(self.CAT_EXT, 'Vinyl J-channel (12 ft length)',
                        self._waste_pcs(jchannel_lf / 12, waste), 'each',
@@ -8307,6 +8395,29 @@ class MaterialEstimator:
                        f'{wall_area:.0f} sqft + {waste:.0f}% waste')
 
         self._siding_housewrap(report, wrap_area, waste)
+
+    _FLOATING_WALL_TYPES = ('exterior', 'exterior_6', 'exterior_8')
+
+    def _floating_exterior_walls(self, drawn: list[dict], model: dict) -> list:
+        """Drawn exterior-type walls (wall_type exterior, exterior_6 or
+        exterior_8) whose middle is off every room, so they are on no outline
+        or room edge. The rooms rebuild the outline without them; siding and
+        housewrap still cover them (qb-port1d)."""
+        boxes = [self._box(r) for r in model['foot_rooms']]
+        for rooms in model['upper_rooms'].values():
+            boxes.extend(self._box(r) for r in rooms)
+        out = []
+        for w in drawn:
+            if str(w.get('wall_type') or '') not in self._FLOATING_WALL_TYPES:
+                continue
+            if self._wall_len_ft(w) <= 0:
+                continue
+            p, q = self._wall_pts(w)
+            mx, my = (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0
+            if not any(b[0] - 6 <= mx <= b[2] + 6 and b[1] - 6 <= my <= b[3] + 6
+                       for b in boxes):
+                out.append(w)
+        return out
 
     def _shell_corner_heights(self, walls: list[dict], rooms: list[dict],
                               out_n: int, in_n: int, settings):
