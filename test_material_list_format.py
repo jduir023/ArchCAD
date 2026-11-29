@@ -280,17 +280,17 @@ def test_pole_barn_run_uses_pole_barn_order():
 # Round 8 Wren D (owner's pick 11/28 3:32 AM CT): pole barn gable-end wall
 # sheets ordered full length (eave panel + rise), eave walls per wall run,
 # 2 spare full-height sheets (was 4 extra). Pole barn only.
-# qb-r9 (CQ 11/28 3:47 AM): crawl girder posts each on a 12" x 3.5 ft footing
-# (tube form + concrete); kyle2 crawl posts are the girder posts only (48,
+# qb-r9 (CQ 11/28 3:47 AM): crawl cantilever posts each on a 12" x 3.5 ft footing
+# (tube form + concrete); kyle2 crawl posts are the cantilever posts only (48,
 # was the 136 grid). Wren and kyle2 crawl only.
 PINNED_DIGESTS = {
-    'wren_acad': 'e2c43d409de1b2aab3602692678fb90a43157fd92b9e4cfeab0fcd219b2bd2d4',  # 286 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 287 lines, port1h c2: cripples and jacks nested boards (was: 286 lines, port1h c)
-    'wren_fixture': 'ab8c318d26335bdd768aca4ca0bc3c1699abe883acf428dbefbfbe9e6431cb09',  # 228 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 229 lines, port1h c2: cripples and jacks nested boards (was: 228 lines, port1h c)
-    'wren_entered': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
-    'wren_entered_story': '688a49e39a9cded8c94ca2199fd5b083ac85c8cb33208aa11df57160903c4f5c',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
-    'kyle2_concrete_wall': '643fbffbb72a279fe83edc5a9d2d3c96fcfc519716706fc703c2030c6a59af72',  # 106 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 105 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 106)
-    'kyle2_footer_block': 'f06f85c3b14fa6c925bcfb54f6f69d471df9df3d1686adcbddfb4005da3a70c7',  # 103 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 102 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 103)
-    'kyle2_slab': '1936cf1eab47eacbadae65bb89fbce09242623836195ed3d3c8026e795cc120c',  # 75 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 74 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 75 l)
+    'wren_acad': '0c277e21f64cfe200f24d567a4cf5912200481d188cda25de445ea11c0871aef',  # 286 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 287 lines, port1h c2: cripples and jacks nested boards (was: 286 lines, port1h c)
+    'wren_fixture': '19a56c8d8d79f64f41e573d3ad8dc35988a1437216ab7c29faf5b3f4cd2d33eb',  # 228 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 229 lines, port1h c2: cripples and jacks nested boards (was: 228 lines, port1h c)
+    'wren_entered': 'd87f2efbda9b2606f683f08747c29061ed8af7421a438abf3115a4b391a4d2d5',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'wren_entered_story': 'd87f2efbda9b2606f683f08747c29061ed8af7421a438abf3115a4b391a4d2d5',  # 230 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 231 lines, port1h c2: cripples and jacks nested boards (was: 230 lines, port1h c)
+    'kyle2_concrete_wall': '2892c65e53f3ea3c24769287db27d66a15e5509a52bdec16666be9ffbe8a1a6c',  # 106 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 105 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 106)
+    'kyle2_footer_block': 'cdbd4a2fb7646e344a755bee545548bf7f0c9296920a2016724263db7ada7c21',  # 103 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 102 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 103)
+    'kyle2_slab': '77be5b6bbe5da014c3df7637fbafb67f73a0c09afd757463b0a4f853d8799d1f',  # 75 lines, port1h c4: last-pass stud-length preference, whole-unit nesting, header-fit warning (was: 74 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 75 l)
     'pole_barn': '637916552423caa89a7afef44115d4af29d589e32b0af5413c42cc4b88f94df2',  # 26 lines, qb-r10 girts: eave walls get one girt row less (the truss-carrier band is the top row); 30x40x16 at 36in 119 -> 108
     'deck': '2f935bca44750809de293fd87bf66afdc99e1d877983dc993217f7361a013afe',  # 53 lines, port1h c3: stud-length ties, jack head note, waste helper, plate seat (was: 53 lines, port1h c2: cripples and jacks nested boards (was: 53 lines, port1h c1:)
     'pergola': 'bdb7e37ac8d23b08ff1f77a930d830255b036b5435bb96502eb353bd49f44e55',  # 12 lines, commit A

@@ -328,10 +328,10 @@ def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
     rep, rows = _tight(10)
     g = takeoff_girder_groups(rep.lines)
     assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x12', 9.0)]
-    note = _lines(rep, '3-ply 2x12 girder')[0].notes
+    note = _lines(rep, '3-ply 2x12 cantilever')[0].notes
     assert 'tightened to 9 ft' in note and "max 9'-0\"" in note, note
     assert not _lines(rep, 'footing (added posts)')
-    assert int(_q(rep, 'girder post 12" dia. sonotube')) == 16
+    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 16
     assert int(_q(rep, 'post ×')) == 16
     assert [(r.severity, r.provided) for r in rows] == [('OK', '9 ft between posts')]
     # At 8 ft the same girder spans: nothing added.

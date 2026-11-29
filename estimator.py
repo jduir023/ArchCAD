@@ -830,10 +830,11 @@ def _house_words(fmt: str, sec: str) -> str:
 
 # (word, slot): the first word found in the description sets the slot.
 _HOUSE_RANK = {
-    'Floor': (('blocking at girder', 1), ('blocking over', 1), ('blocking', 5),
+    'Floor': (('blocking at cantilever', 1), ('blocking at girder', 1),
+              ('blocking over', 1), ('blocking', 5),
               ('bridging', 5), ('adhesive', 8), ('subfloor', 7), ('screw', 9),
               ('rim', 3), ('band', 3), ('joist', 2), ('post', 6),
-              ('girder', 0), ('beam', 0)),
+              ('cantilever', 0), ('girder', 0), ('beam', 0)),
     'Roof': (('top-chord', 0.1), ('bottom-chord', 0.2), ('web lumber', 0.3),
              ('adhesive', 0.5), ('gusset', 0.4),
              ('hip rafter', 4.3), ('jack rafter', 4.6), ('girder', 2), ('jack', 3),
@@ -1423,7 +1424,7 @@ class MaterialReport:
                         first = next((g for g in girders
                                       if not g.lower().startswith('second')), girders[0])
                         for o in bucket:
-                            if (not o.subsection and 'under the girders' in (o.notes or '')
+                            if (not o.subsection and 'under the cantilever' in (o.notes or '')
                                     and re.search(r'\bpost\b', o.description.lower())):
                                 o.subsection = first
                         g_order = list(dict.fromkeys(o.subsection for o in bucket
@@ -3106,7 +3107,8 @@ class MaterialEstimator:
         report.lines[:] = [ln for ln in report.lines
                            if not (ln.unit == 'bags'
                                    and ln.description.startswith('80lb bags per ')
-                                   and 'girder post hole' in ln.description)]
+                                   and ('cantilever post hole' in ln.description
+                                        or 'girder post hole' in ln.description))]
         for ln in report.lines:
             d = ln.description
             m = re.search(r'\(([\d.]+) cu yd, 0\.60 cu ft per bag\)', ln.notes or '')
@@ -4428,28 +4430,26 @@ class MaterialEstimator:
         )
         girder_note = (
             f'{place}: joist span {span_ft:.1f} ft is over 8 ft, so {n_beams} '
-            f'dropped {"girder" if n_beams == 1 else "girders"} ({spec}) carry '
+            f'dropped {"cantilever" if n_beams == 1 else "cantilevers"} ({spec}) carry '
             f'the joists, {design_span:.1f} ft bays (IRC R502.5, Table '
             f'R602.7(2), one floor); joists '
-            f'lap over the girder. Posts about every {post_sp:g} ft '
-            f'({n_posts} under each girder).{girder_extra}'
+            f'lap over the cantilever. Posts about every {post_sp:g} ft '
+            f'({n_posts} under each cantilever).{girder_extra}'
             f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
-        # A house floor carries a girder; a deck or porch a cantilever beam.
-        beam_name = 'girder' if house_floor else 'cantilever beam'
-        # The girder's size and bays are in its report notes; the list
-        # carries a plain 'Cantilever' sub-header only (CQ r6; owner Nov 28
-        # renamed the house Girder section, port1f). The line names and
-        # notes keep 'girder': the Code Check reads them.
+        # A house floor carries a cantilever (owner, via GC); a deck or porch
+        # a cantilever beam. Line names and notes follow the Cantilever
+        # section header. The Code Check reads cantilever or girder.
+        beam_name = 'cantilever' if house_floor else 'cantilever beam'
         sub = ({'subsection': (f'{prefix}cantilever' if prefix else 'Cantilever').capitalize()}
                if house_floor else {})
         for stock_len, count in sorted(counts.items()):
             report.add(cat_l, f'{prefix}{plies}-ply {member} {beam_name} × {stock_len}\'',
                        count, 'pcs',
                        (girder_note if house_floor else cant_note) if first else (
-                           f'{n_beams} {"girder" if house_floor else "beam"} '
+                           f'{n_beams} {"cantilever" if house_floor else "beam"} '
                            f'{"line" if n_beams == 1 else "lines"}, '
                            f'{plies}-ply {member}'), **sub)
             first = False
@@ -4463,9 +4463,9 @@ class MaterialEstimator:
         for stock_len, count in sorted(summary.items()):
             if house_floor:
                 report.add(
-                    cat_l, f'{prefix}{joist_size} blocking at girder × {stock_len}\'',
+                    cat_l, f'{prefix}{joist_size} blocking at cantilever × {stock_len}\'',
                     count, 'pcs',
-                    'Solid blocking at the girder so the joists cannot roll '
+                    'Solid blocking at the cantilever so the joists cannot roll '
                     f'(IRC R502.7). {num_blocks} blocks.', **sub)
             else:
                 report.add(
@@ -4477,7 +4477,7 @@ class MaterialEstimator:
         nails = interfaces * 2 * math.ceil(bay_in / 16.0) * n_beams
         report.add(cat_h, f'10d hot-dip nails ({beam_name} plies)', nails, 'each',
                    'Two rows at 16 in o.c. along each edge between plies'
-                   + (' (IRC R502.9 built-up girder).' if house_floor else ' (IRC R507.5).'))
+                   + (' (IRC R502.9).' if house_floor else ' (IRC R507.5).'))
         if not house_floor:
             # Deck/porch joists crossing a dropped beam get a tie (R507). A
             # house floor joist bears on its girder and is nailed down.
@@ -4543,14 +4543,14 @@ class MaterialEstimator:
         if mx is None:
             return ('3-2x12', drawn_sp_ft, table_w,
                     f' Over the 36 ft table width ({table_w:.1f} ft): no Table '
-                    f'R602.7(2) value; engineer the girder.')
+                    f'R602.7(2) value; engineer the cantilever.')
         inch = int(math.floor(mx + 1e-6))
         sp = math.floor(inch / 12.0 * 100.0) / 100.0
         return ('3-2x12', sp, table_w,
-                f' No girder up to 3-ply 2x12 spans the drawn {drawn_sp_ft:g} ft '
+                f' No cantilever up to 3-ply 2x12 spans the drawn {drawn_sp_ft:g} ft '
                 f'post spacing at a {table_w:.1f} ft table width (3-ply 2x12 max '
                 f'{inch // 12}\'-{inch % 12}"), so the posts are tightened to '
-                f'{sp:g} ft; every girder post gets a footing.')
+                f'{sp:g} ft; every cantilever post gets a footing.')
 
     def _deck_cantilever(self, span_in: float, n_beams: int, joist_size: str,
                          settings: EstimatorSettings):
@@ -4830,7 +4830,7 @@ class MaterialEstimator:
                     # Posts added where a girder's posts were tightened.
                     total_posts += getattr(self, '_girder_added_posts', 0) if beam_posts else 0
             elif force_cant:
-                # Every foundation: upper-floor girder posts are counted
+                # Every foundation: upper-floor cantilever posts are counted
                 # (CQ r11). They get a cap and a base on the floor framing,
                 # not a footing (_add_upper_girder_posts).
                 self._upper_girder_posts += beam_posts
@@ -4876,7 +4876,7 @@ class MaterialEstimator:
             report.add(self.CAT_SUB, f'{settings.post_size} post × {post_stock}\'',
                        total_posts, 'pcs',
                        f'{total_posts} posts × {post_stock} ft stock'
-                       + ('  (under the girders)' if crawl else ''))
+                       + ('  (under the cantilevers)' if crawl else ''))
 
     def _calc_substructure(self, report: MaterialReport,
                            sched: LumberSchedule,
@@ -5010,7 +5010,7 @@ class MaterialEstimator:
             report.add(self.CAT_SUB, f'{post_size} post × {post_stock}\'',
                        total_post_count, 'pcs',
                        f'{total_post_count} posts × {post_stock} ft stock'
-                       + ('  (under the girders)' if crawl_house else ''))
+                       + ('  (under the cantilevers)' if crawl_house else ''))
 
     # ── Deck on a house (its own section) ────────────────────────────────────
 
@@ -7756,8 +7756,8 @@ class MaterialEstimator:
 
         They go on the girder post line (added to the first-floor crawl
         line when it exists; otherwise a line of their own). Each gets a
-        BC post cap at the girder and a post base nailed or bolted to the
-        floor framing. They bear on the girder or blocking below: no
+        BC post cap at the cantilever and a post base nailed or bolted to the
+        floor framing. They bear on the cantilever or blocking below: no
         footing, rebar or J-bolt. kyle2: 16 upper posts, 16 caps, 16 bases
         on crawl, posts and slab."""
         up = int(getattr(self, '_upper_girder_posts', 0) or 0)
@@ -7768,39 +7768,39 @@ class MaterialEstimator:
         found = False
         for ln in report.lines:
             if (ln.category == self.CAT_SUB and ' post × ' in ln.description
-                    and (ln.notes or '').endswith('  (under the girders)')):
+                    and (ln.notes or '').endswith('  (under the cantilevers)')):
                 first = int(ln.qty)
                 ln.qty = first + up
                 stock = ln.notes.split(' posts × ', 1)[1].split(' ft stock', 1)[0]
-                ln.notes = (f'{first + up} posts × {stock} ft stock  (under the girders: '
+                ln.notes = (f'{first + up} posts × {stock} ft stock  (under the cantilevers: '
                             f'{first} first floor on footings + {up} upper floor, '
-                            f'bear on the girder or blocking below)')
+                            f'bear on the cantilever or blocking below)')
                 ln.refresh_list_fields(report._style_for(ln.category))
                 found = True
                 break
         if not found:
             post_stock = (sched.round_up(settings.post_height_ft + 0.5)
                           if sched is not None else 8)
-            report.add(self.CAT_SUB, f'{settings.post_size} girder post × {post_stock}\'',
+            report.add(self.CAT_SUB, f'{settings.post_size} cantilever post × {post_stock}\'',
                        up, 'pcs',
-                       f'{up} posts × {post_stock} ft stock  (under the girders: '
-                       f'{up} upper floor, bear on the girder or blocking below)')
+                       f'{up} posts × {post_stock} ft stock  (under the cantilevers: '
+                       f'{up} upper floor, bear on the cantilever or blocking below)')
         base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
-        up_base_note = (f'{up} upper-floor girder posts, nailed or bolted to the floor '
-                        f'framing; bear on the girder or blocking below')
-        up_cap_note = (f'{up} upper-floor girder posts, cap at the girder; bear on the '
-                       f'girder or blocking below')
+        up_base_note = (f'{up} upper-floor cantilever posts, nailed or bolted to the floor '
+                        f'framing; bear on the cantilever or blocking below')
+        up_cap_note = (f'{up} upper-floor cantilever posts, cap at the cantilever; bear on the '
+                       f'cantilever or blocking below')
         self._add_or_sum_line(
-            report, self.CAT_CONC, f'{base_model} girder post base', up, 'each',
+            report, self.CAT_CONC, f'{base_model} cantilever post base', up, 'each',
             up_base_note,
-            lambda first: (f'{first} first-floor + {up} upper-floor girder posts, '
+            lambda first: (f'{first} first-floor + {up} upper-floor cantilever posts, '
                            f'nailed or bolted to the floor framing; bear on the '
-                           f'girder or blocking below'))
+                           f'cantilever or blocking below'))
         self._add_or_sum_line(
-            report, self.CAT_HW, 'Simpson BC post cap (girder-to-post)', up, 'each',
+            report, self.CAT_HW, 'Simpson BC post cap (cantilever-to-post)', up, 'each',
             up_cap_note,
-            lambda first: (f'{first} first-floor + {up} upper-floor girder posts, '
-                           f'cap at the girder; bear on the girder or blocking below'))
+            lambda first: (f'{first} first-floor + {up} upper-floor cantilever posts, '
+                           f'cap at the cantilever; bear on the cantilever or blocking below'))
 
     def _girder_post_footings(self, report: MaterialReport,
                               settings: EstimatorSettings):
@@ -7823,44 +7823,44 @@ class MaterialEstimator:
         total_cuft = each_cuft * n
         cuyd = total_cuft / 27.0
         report.add(self.CAT_CONC,
-                   f'Girder post {dia_in}" dia. Sonotube tube form (4 ft section)',
+                   f'Cantilever post {dia_in}" dia. Sonotube tube form (4 ft section)',
                    math.ceil(depth_ft / 4) * n, 'each',
-                   f'{n} girder post footings × {depth_ft:.1f} ft depth',
+                   f'{n} cantilever post footings × {depth_ft:.1f} ft depth',
                    section='Footings')
         # Rebar, post base and post cap by the posts-foundation rules
         # (_calc_concrete 'posts', _calc_hardware): 2 #4 bars of depth + 1 ft
         # per footing; ABA44 for a 4x4 post, else CB66, with its J-bolt; one
         # BC post cap per post (CQ r10 e).
         rebar_lf = (depth_ft + 1) * 2 * n
-        report.add(self.CAT_CONC, 'Girder post #4 rebar (10 ft lengths)',
+        report.add(self.CAT_CONC, 'Cantilever post #4 rebar (10 ft lengths)',
                    math.ceil(rebar_lf / 10), 'each',
-                   f'{rebar_lf:.0f} lf total, 2 per girder post footing',
+                   f'{rebar_lf:.0f} lf total, 2 per cantilever post footing',
                    section='Footings')
         base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
         self._add_or_sum_line(
-            report, self.CAT_CONC, f'{base_model} girder post base', n, 'each',
+            report, self.CAT_CONC, f'{base_model} cantilever post base', n, 'each',
             '',
-            lambda first: (f'{n} first-floor + {first} upper-floor girder posts, '
+            lambda first: (f'{n} first-floor + {first} upper-floor cantilever posts, '
                            f'nailed or bolted to the floor framing; bear on the '
-                           f'girder or blocking below'))
-        report.add(self.CAT_CONC, 'Girder post 1/2" J-bolt (cast in the footing)',
+                           f'cantilever or blocking below'))
+        report.add(self.CAT_CONC, 'Cantilever post 1/2" J-bolt (cast in the footing)',
                    n, 'each')
         self._add_or_sum_line(
-            report, self.CAT_HW, 'Simpson BC post cap (girder-to-post)', n, 'each',
+            report, self.CAT_HW, 'Simpson BC post cap (cantilever-to-post)', n, 'each',
             '',
-            lambda first: (f'{n} first-floor + {first} upper-floor girder posts, '
-                           f'cap at the girder; bear on the girder or blocking below'))
-        note = (f'{n} girder post footings, {dia_in}" × {depth_ft:.1f} ft = '
+            lambda first: (f'{n} first-floor + {first} upper-floor cantilever posts, '
+                           f'cap at the cantilever; bear on the cantilever or blocking below'))
+        note = (f'{n} cantilever post footings, {dia_in}" × {depth_ft:.1f} ft = '
                 f'{each_cuft:.2f} cu ft each, {total_cuft:.1f} cu ft total')
         if self._use_ready_mix(settings, cuyd, True):
-            report.add(self.CAT_CONC, 'Girder post footing concrete (ready-mix)',
+            report.add(self.CAT_CONC, 'Cantilever post footing concrete (ready-mix)',
                        round(cuyd, 2), 'cu yd', note, section='Footings')
             return
-        report.add(self.CAT_CONC, f'80lb bags per {dia_in}" girder post hole x{n}',
+        report.add(self.CAT_CONC, f'80lb bags per {dia_in}" cantilever post hole x{n}',
                    per_hole, 'bags',
-                   f'Girder post footing: {each_cuft:.2f} cu ft per hole / 0.60 cu ft '
+                   f'Cantilever post footing: {each_cuft:.2f} cu ft per hole / 0.60 cu ft '
                    f'per bag', section='Footings')
-        report.add(self.CAT_CONC, 'Girder post footing concrete 80 lb bags',
+        report.add(self.CAT_CONC, 'Cantilever post footing concrete 80 lb bags',
                    per_hole * n, 'bags',
                    f'{note}; {per_hole} bags per hole x {n}  ({cuyd:.2f} cu yd, '
                    f'0.60 cu ft per bag)', section='Footings')
@@ -9343,6 +9343,64 @@ class MaterialEstimator:
             return 'color not set'
         return color_name(hexcode) or str(hexcode)
 
+
+    # House metal-siding nailers (cq-gc1): 2x4 laid flat at 24" o.c.
+    _SIDING_NAILER_SIZE = '2x4'
+    _SIDING_NAILER_OC_IN = 24.0
+
+    def _add_metal_siding_nailers(self, report: MaterialReport,
+                                  walls: list[dict],
+                                  settings: EstimatorSettings) -> None:
+        """Horizontal 2x4 flat stringers / furring on exterior metal-clad walls.
+
+        Default (cq-gc1, owner via GC): 2x4 laid flat, 24 in o.c. vertically
+        across the wall height, including a row at the bottom and the top so
+        the spacing stays at most 24 in
+        (rows = ceil(height_in / 24) + 1). Each row is a wall-length run
+        broken into the job's stock boards by LumberSchedule.fill_run.
+        Off-cuts are the waste; no extra 10% is added (the fill_run
+        convention for continuous lumber runs). The metal-panel 10% rule
+        applies to panels, not this lumber. Only walls with cladding ==
+        'metal' get the line; metal wainscot on a vinyl (or other) wall
+        does not. Pole barn girts are unchanged (separate path).
+        """
+        ids = self._metal_clad_ids(walls, settings)
+        if not ids:
+            return
+        sched = LumberSchedule(getattr(settings, 'stock_lengths_ft', None))
+        oc = self._SIDING_NAILER_OC_IN
+        counts: dict[int, int] = {}
+        n_walls = 0
+        total_rows = 0
+        total_lf = 0.0
+        for w in walls:
+            if id(w) not in ids:
+                continue
+            lf = self._wall_len_ft(w)
+            if lf <= 0:
+                continue
+            h_in = self._wall_height_in(w, settings)
+            rows = max(2, int(math.ceil(h_in / oc - 1e-9)) + 1)
+            n_walls += 1
+            total_rows += rows
+            total_lf += rows * lf
+            for _ in range(rows):
+                for stock, cnt in sched.fill_run(lf).items():
+                    counts[stock] = counts.get(stock, 0) + cnt
+        if not counts:
+            return
+        size = self._SIDING_NAILER_SIZE
+        for stock_len, count in sorted(counts.items()):
+            report.add(
+                self.CAT_EXT,
+                f"{size} flat siding nailer × {stock_len}'",
+                count, 'pcs',
+                f'{n_walls} metal-clad exterior wall(s), {total_rows} rows of '
+                f'{size} laid flat at 24" o.c. (top and bottom included so '
+                f'spacing stays at most 24"). Wall-length runs in stock '
+                f'boards; off-cuts are the waste, no extra 10% (lumber '
+                f'fill_run convention). {total_lf:.0f} lf net.')
+
     def _calc_wall_finish(self, report: MaterialReport, walls: list[dict],
                           settings: EstimatorSettings, rooms=None, roofs=None):
         """Metal wall panels, metal wainscot and stone wainscot from the
@@ -9359,6 +9417,7 @@ class MaterialEstimator:
         owner's 10% waste, rounded up. Stone is sqft + 10%, rounded up."""
         if not any(k in w for w in walls for k in self._FINISH_KEYS):
             return
+        self._add_metal_siding_nailers(report, walls, settings)
         from metal_palette import CLADDING, STONE_STYLES
         ext_ids = {id(w) for w in self._exterior_walls(walls)}
         cover = self._CLAD_PANEL_COVER_FT

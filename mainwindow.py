@@ -249,6 +249,37 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
 
 
 
+# Drywall thickness override: 0 = Auto (the framing rule). Only 1/2" and
+# 5/8" are offered in the UI; junk or a missing field is Auto.
+_DRYWALL_IN_AUTO = 0.0
+_DRYWALL_IN_CHOICES = (0.5, 0.625)
+_DRYWALL_IN_LABELS = {0.0: 'Auto', 0.5: '1/2"', 0.625: '5/8"'}
+
+
+def parse_drywall_in(raw, default: float = _DRYWALL_IN_AUTO):
+    """(inches, warning_or_None). Missing/blank/0 is Auto, no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    s = str(raw).strip().lower().replace('in', '').replace('"', '').strip()
+    if s in ('auto', '0', '0.0', 'rule'):
+        return 0.0, None
+    if s in ('1/2', '0.5', '.5', '0.50'):
+        return 0.5, None
+    if s in ('5/8', '0.625', '.625'):
+        return 0.625, None
+    try:
+        n = float(s)
+    except (TypeError, ValueError):
+        return default, f"Invalid drywall thickness '{raw}'; using Auto."
+    if abs(n) < 1e-9:
+        return 0.0, None
+    for choice in _DRYWALL_IN_CHOICES:
+        if abs(n - choice) < 1e-6:
+            return choice, None
+    return default, "Drywall thickness %r is not Auto, 1/2 in, or 5/8 in; using Auto." % (raw,)
+
+
+
 _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
 DECK_HEIGHT_RANGE_ERR = (
@@ -3133,7 +3164,7 @@ class MainWindow(QMainWindow):
         self._est_floor_system.setToolTip(
             'Crawlspace and upper floors. A 2x10 floor gets a 2x10 rim joist. '
             'A TJI or open-web floor truss gets a 1-3/4" OSB rim. '
-            'A span over 8 ft still gets the girder.')
+            'A span over 8 ft still gets the cantilever.')
         self._est_fdn_row      = _row('🏗️  Foundation:',   self._est_foundation)
         self._est_concrete_supply = _combo_data([
             ('Auto', 'auto'),
@@ -3467,10 +3498,27 @@ class MainWindow(QMainWindow):
         self._est_siding_type_row    = _row('🏠  Siding:',      self._est_siding_type)
         self._est_roofing_type_row   = _row('🔺  Roofing:',     self._est_roofing_type)
         self._est_ceiling_insul_row  = _row('🧥  Ceiling insul:', self._est_ceiling_insul)
+        self._est_drywall_wall = _combo_data([
+            ('Auto', 0.0), ('1/2"', 0.5), ('5/8"', 0.625),
+        ], 0.0)
+        self._est_drywall_ceiling = _combo_data([
+            ('Auto', 0.0), ('1/2"', 0.5), ('5/8"', 0.625),
+        ], 0.0)
+        dw_tip = (
+            'Auto follows the rule: 1/2" on walls; ceilings 5/8" when the '
+            'framing is 24" o.c., 1/2" when it is 16" o.c. Pick 1/2" or '
+            '5/8" to override that thickness. Old drawings with no saved '
+            'field stay Auto.')
+        self._est_drywall_wall.setToolTip(dw_tip)
+        self._est_drywall_ceiling.setToolTip(dw_tip)
+        self._est_drywall_wall_row = _row('🧱  Drywall walls:', self._est_drywall_wall)
+        self._est_drywall_ceiling_row = _row('🧱  Drywall ceiling:', self._est_drywall_ceiling)
         self._est_sec_mat_types.add_widget(self._est_flooring_type_row)
         self._est_sec_mat_types.add_widget(self._est_siding_type_row)
         self._est_sec_mat_types.add_widget(self._est_roofing_type_row)
         self._est_sec_mat_types.add_widget(self._est_ceiling_insul_row)
+        self._est_sec_mat_types.add_widget(self._est_drywall_wall_row)
+        self._est_sec_mat_types.add_widget(self._est_drywall_ceiling_row)
 
         # Scope stays the source of truth. The footer menu drives it.
         self._est_scope = _combo(['Full project', 'Selection only'], 'Full project')
@@ -4241,6 +4289,8 @@ class MainWindow(QMainWindow):
             include_finish      = self._est_chk_finish.isChecked(),
             include_electrical  = self._est_chk_electrical.isChecked(),
             include_drywall     = self._est_chk_drywall.isChecked(),
+            drywall_wall_in     = self._est_drywall_in_value(self._est_drywall_wall),
+            drywall_ceiling_in  = self._est_drywall_in_value(self._est_drywall_ceiling),
             include_insulation  = self._est_chk_insulation.isChecked(),
             include_flooring    = self._est_chk_flooring.isChecked(),
             include_doors_windows = self._est_chk_doors_windows.isChecked(),
@@ -4805,7 +4855,8 @@ class MainWindow(QMainWindow):
         # ── Material Types ───────────────────────────────────────────────
         for w in (self._est_sec_mat_types, self._est_flooring_type_row,
                   self._est_siding_type_row, self._est_roofing_type_row,
-                  self._est_ceiling_insul_row):
+                  self._est_ceiling_insul_row,
+                  self._est_drywall_wall_row, self._est_drywall_ceiling_row):
             w.setVisible(is_enclosed)
 
         # ── Include checkboxes — interior trades only for enclosed types ──
@@ -5117,6 +5168,8 @@ class MainWindow(QMainWindow):
             'pb_band_size':      lambda v: self._est_set_pb_band_size(v),
             'pb_hole_dia_in':    lambda v: self._est_set_pb_hole_dia(v),
             'pb_bags_per_hole':  lambda v: self._est_set_pb_bags(v),
+            'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
+            'drywall_ceiling_in': lambda v: self._est_set_drywall_in(self._est_drywall_ceiling, v),
         }
         deferred = []
         for k, v in p.items():
@@ -6182,6 +6235,7 @@ class MainWindow(QMainWindow):
             self._est_rafter_sp, self._est_ftg_dia, self._est_flooring_type,
             self._est_floor_system, self._est_wall_insul,
             self._est_siding_type, self._est_roofing_type, self._est_ceiling_insul,
+            self._est_drywall_wall, self._est_drywall_ceiling,
             self._est_os_post_size, self._est_os_beam, self._est_os_rafter,
             self._est_os_rafter_sp, self._est_os_roof, self._est_pb_col_size,
             self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
@@ -6859,6 +6913,23 @@ class MainWindow(QMainWindow):
             setattr(settings, 'prefer_2ply_beams', val)
         return settings
 
+
+    def _est_drywall_in_value(self, combo) -> float:
+        data = combo.currentData()
+        try:
+            v = float(data)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if v > 0 else 0.0
+
+    def _est_set_drywall_in(self, combo, inches) -> None:
+        v, _warn = parse_drywall_in(inches)
+        idx = combo.findData(v)
+        if idx < 0:
+            idx = combo.findData(0.0)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
         extra = {
@@ -6973,6 +7044,8 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
             self._est_set_pb_bags(0.0)
+            self._est_set_drywall_in(self._est_drywall_wall, 0.0)
+            self._est_set_drywall_in(self._est_drywall_ceiling, 0.0)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings([])
@@ -6997,6 +7070,16 @@ class MainWindow(QMainWindow):
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
+            wall_in = self._est_drywall_in_value(self._est_drywall_wall)
+            ceil_in = self._est_drywall_in_value(self._est_drywall_ceiling)
+            if wall_in:
+                est['drywall_wall_in'] = wall_in
+            else:
+                est.pop('drywall_wall_in', None)
+            if ceil_in:
+                est['drywall_ceiling_in'] = ceil_in
+            else:
+                est.pop('drywall_ceiling_in', None)
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -7012,6 +7095,7 @@ class MainWindow(QMainWindow):
         snow = GROUND_SNOW_DEFAULT
         prefer_2ply = False
         band, hole, bags = '', 0.0, 0.0
+        dw_wall, dw_ceil = 0.0, 0.0
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7062,6 +7146,14 @@ class MainWindow(QMainWindow):
                     )
                     if warn:
                         warnings.append(warn)
+                if 'drywall_wall_in' in est:
+                    dw_wall, warn = parse_drywall_in(est.get('drywall_wall_in'))
+                    if warn:
+                        warnings.append(warn)
+                if 'drywall_ceiling_in' in est:
+                    dw_ceil, warn = parse_drywall_in(est.get('drywall_ceiling_in'))
+                    if warn:
+                        warnings.append(warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7077,6 +7169,8 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
             self._est_set_pb_bags(bags)
+            self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
+            self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7313,6 +7407,8 @@ class MainWindow(QMainWindow):
             include_finish     = self._est_chk_finish.isChecked(),
             include_electrical = self._est_chk_electrical.isChecked(),
             include_drywall    = self._est_chk_drywall.isChecked(),
+            drywall_wall_in    = self._est_drywall_in_value(self._est_drywall_wall),
+            drywall_ceiling_in = self._est_drywall_in_value(self._est_drywall_ceiling),
             include_insulation = self._est_chk_insulation.isChecked(),
             include_flooring   = self._est_chk_flooring.isChecked(),
             include_doors_windows = self._est_chk_doors_windows.isChecked(),

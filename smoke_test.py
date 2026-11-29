@@ -1742,7 +1742,7 @@ def s17_short_joists_and_cantilever():
         'a post foundation is not a crawl space'
 
     crawl = takeoff(144, 444, 'h', building_type='building', foundation_type='footer_block')
-    assert any('girder' in ln.description for ln in crawl.lines)
+    assert any('cantilever' in ln.description for ln in crawl.lines)
     assert any('crawl space' in (ln.notes or '') for ln in crawl.lines)
 
     slab = takeoff(144, 444, 'h', building_type='building', foundation_type='slab')
@@ -2565,7 +2565,7 @@ def s21_2x10_rim():
     joists = [ln for ln in r.lines
               if '2x10 joist' in ln.description and 'rim' not in ln.description]
     assert joists, '2x10 joists should be listed apart from the rim'
-    assert _find(r, 'girder'), '12 ft crawl span still gets a girder'
+    assert _find(r, 'cantilever'), '12 ft crawl span still gets a cantilever'
 
 def s21_tji_osb_rim():
     r = _E([_joist(12, 20)], **_only(
@@ -2574,7 +2574,7 @@ def s21_tji_osb_rim():
     assert _find(r, 'tji joist')
     assert _find(r, 'osb rim')
     assert _find(r, '2x10 rim') is None
-    assert _find(r, 'girder')
+    assert _find(r, 'cantilever')
 
 def s21_floor_truss_24():
     # 12×20, short side is the span, joists spaced along 240 in at 24 in.
@@ -2596,11 +2596,11 @@ def s21_second_floor_on_slab():
     for d in descs:
         if 'joist' in d.lower():
             assert d.startswith('Second floor'), d
-    # qb-r11: a 16 ft joist span needs girders; the upper-floor girder posts
+    # qb-r11: a 16 ft joist span needs girders; the upper-floor cantilever posts
     # are listed on a slab too (base + cap on the floor framing, no footing).
     # The first floor stays empty: no unprefixed posts, no footings.
-    assert any('girder post ×' in d for d in descs)
-    assert not any(('post ×' in d or 'post x' in d.lower()) and 'girder' not in d
+    assert any('cantilever post ×' in d for d in descs)
+    assert not any(('post ×' in d or 'post x' in d.lower()) and 'cantilever' not in d
                    for d in descs)
     assert not any(s in d.lower() for d in descs
                    for s in ('sonotube', 'footing concrete', 'j-bolt', 'rebar'))

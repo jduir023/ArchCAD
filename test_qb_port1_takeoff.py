@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '63a5bcf8c6700124389de1a637ba35d9984f8b1915509c3779b86a5651b0f5ae'  # port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
+ALL_KEYS_DIGEST = 'a5c279edd7c6989adff87848b616c4a79b7cce3661e15507cc556b8ec0a00873'  # port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
 
 
 def _all_keys():

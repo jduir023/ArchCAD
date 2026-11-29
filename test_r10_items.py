@@ -168,9 +168,9 @@ def test_trimmer_rows_and_header_by_rough_opening():
 def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     import code_checks_irc as C
     rep = F.wren_report()
-    g = [ln for ln in rep.lines if ln.description.startswith('3-ply 2x12 girder')][0]
+    g = [ln for ln in rep.lines if ln.description.startswith('3-ply 2x12 cantilever')][0]
     assert 'preliminary, verify with the building department or a PE' in g.notes
-    assert g.notes.endswith('Posts about every 8 ft (6 under each girder). Sizing is '
+    assert g.notes.endswith('Posts about every 8 ft (6 under each cantilever). Sizing is '
                             'preliminary, verify with the building department or a PE '
                             'for point loads, a 2nd floor bearing on it, or a width '
                             'over 36 ft.'), g.notes
@@ -252,27 +252,27 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
     #   post cap: Simpson BC, 1 per post = 48
     for fd in ('footer_block', 'concrete_wall'):
         rep = G._kyle2(foundation_type=fd)
-        rb = _lines(rep, 'girder post #4 rebar')
+        rb = _lines(rep, 'cantilever post #4 rebar')
         assert [(r.qty, r.notes) for r in rb] == [
-            (44, '432 lf total, 2 per girder post footing')], rb
+            (44, '432 lf total, 2 per cantilever post footing')], rb
         # qb-r11: + 16 upper-floor bases and caps (no extra J-bolts).
-        assert int(_q(rep, 'simpson aba44 girder post base')) == 48 + 16
-        assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
-        assert int(_q(rep, 'simpson bc post cap (girder-to-post)')) == 48 + 16
+        assert int(_q(rep, 'simpson aba44 cantilever post base')) == 48 + 16
+        assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 48
+        assert int(_q(rep, 'simpson bc post cap (cantilever-to-post)')) == 48 + 16
         # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
         # the J-bolt up.
         assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
                     and 'anchor' in ln.description.lower()]
-    # Wren: 6 girder posts: 6 x 9 = 54 lf -> 6 bars; 6 bases, 6 caps.
+    # Wren: 6 cantilever posts: 6 x 9 = 54 lf -> 6 bars; 6 bases, 6 caps.
     w = F.wren_report()
-    assert int(_q(w, 'girder post #4 rebar')) == 6
-    assert int(_q(w, 'girder post base')) == 6 == int(_q(w, 'post cap (girder-to-post)'))
+    assert int(_q(w, 'cantilever post #4 rebar')) == 6
+    assert int(_q(w, 'cantilever post base')) == 6 == int(_q(w, 'post cap (cantilever-to-post)'))
     # A 6x6 post takes the CB66 base, as on a posts foundation.
     six = G._kyle2(foundation_type='footer_block', post_size='6x6')
-    assert int(_q(six, 'simpson cb66 girder post base')) == 48 + 16  # r11: +16 upper
+    assert int(_q(six, 'simpson cb66 cantilever post base')) == 48 + 16  # r11: +16 upper
 
 
-# -- f) second-floor girder posts in the girder post line ---------------------
+# -- f) second-floor cantilever posts in the cantilever post line ---------------------
 
 def test_second_floor_girder_posts_are_counted_in_the_post_line():
     import test_r9_girder_footings as G
@@ -285,12 +285,12 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             rep = G._kyle2(foundation_type=fd, floor_system=fs)
             post = _lines(rep, 'post ×')
             assert len(post) == 1 and int(post[0].qty) == 64, (fd, fs, post)
-            assert post[0].notes == ('64 posts × 8 ft stock  (under the girders: 48 '
+            assert post[0].notes == ('64 posts × 8 ft stock  (under the cantilevers: 48 '
                                      'first floor on footings + 16 upper floor, '
-                                     'bear on the girder or blocking below)')
+                                     'bear on the cantilever or blocking below)')
             assert post[0].display == '64-4x4x8 post'
-            assert int(_q(rep, 'girder post 12" dia. sonotube tube form')) == 48
+            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 48
     # One-story Wren: no upper girder, line unchanged.
     w = _lines(F.wren_report(), 'post ×')
     assert [(ln.qty, ln.notes) for ln in w if ln.category == 'Substructure'] == [
-        (6, '6 posts × 8 ft stock  (under the girders)')]
+        (6, '6 posts × 8 ft stock  (under the cantilevers)')]
