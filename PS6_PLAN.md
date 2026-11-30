@@ -91,3 +91,16 @@ Notes
   list entries; owner must OK editing them beyond "list-only". No packaging runs in any case.
 - Other tests that only import app modules need no edit.
 - Merge order proposal: CQ core first (app launches with 3D fallback), then CP 3D, then QB tests.
+
+## CQ status (cq-ps6-core)
+- Core ported (799ec43); qt_compat.py shim (7085686): PySide6 6.11.0/6.11.3 drop scene ownership when
+  QGraphicsItem.parentItem()/parentWidget() is called on a top-level item (plan items deleted on GC).
+  qt_compat is imported by items.py, canvas.py, main.py. CP/QB: do not call the raw methods before
+  items is imported; any module may `import qt_compat`.
+- QB: add "qt_compat.py" to the MSI/MSIX allow-lists (test_packaging_allow_lists fails without it).
+- QB: PySide6 differences seen in tests: QWidget.render(painter) needs a targetOffset (smoke S23
+  rulers); QImage.bits() is a memoryview (no .asarray) in test_port1_door_styles / test_port1_followups;
+  smoke teardown sip.delete on top-levels AVs when mapped to shiboken6.delete.
+- CP: d3d_shader_cache import fails until ported, so main.py/MainWindow skip isolate_qt_caches and
+  assert_cache_location_isolated (both wrapped in try/except ImportError). 3D View raises
+  ModuleNotFoundError('PyQt6') until cp-ps6-3d lands.
