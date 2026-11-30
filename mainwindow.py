@@ -5577,12 +5577,18 @@ class MainWindow(QMainWindow):
             stories = max(int(stories), item_stories)
         roofing = ('metal' if 'Metal' in self._est_roofing_type.currentText()
                    else 'shingles')
+        # Roof system combo holds the document's estimator.roof_framing
+        # (roof_framing_from_acad on open: missing = stick). Same aliases.
+        roof_sys = getattr(self, '_est_roof_system', None)
+        roof_framing = normalize_roof_framing(
+            roof_sys.currentText() if roof_sys is not None else None)
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
             stories=int(stories), roofing=roofing, shutters=shutters or 'none',
             deck=deck or 'none', deck_depth_in=deck_depth_in,
-            structure=structure, pole=pole, rich=bool(rich))
+            structure=structure, pole=pole, rich=bool(rich),
+            roof_framing=roof_framing)
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):

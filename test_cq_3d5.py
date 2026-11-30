@@ -13,11 +13,11 @@ import viewer3d_roof_hw as hw
 ROOM = [{'type': 'room', 'x': 0, 'y': 0, 'w': 288, 'h': 360, 'label': 'Main'}]
 
 
-def _faces(eave_in=24.0, pitch=6, structure='stick', pole=None):
+def _faces(eave_in=24.0, pitch=6, structure='stick', pole=None, roof_framing=None):
     return build_model(
         ROOM, wall_height_in=96.0, roof_pitch=pitch, include_roof=True,
         roof_style='gable', ground=False, eave_in=eave_in, foundation='slab',
-        stories=1, structure=structure, pole=pole)
+        stories=1, structure=structure, pole=pole, roof_framing=roof_framing)
 
 
 def _xs(faces, material='roof_frame'):
@@ -63,7 +63,9 @@ def test_pole_barn_truss_tails_use_the_same_overhang():
 
 
 def test_two_hurricane_ties_per_truss_and_bracing_present():
-    faces = _faces(eave_in=16.0)
+    # Truss bracing is drawn for trusses; stick-built roofs (the missing
+    # roof_framing default) have ties only (cp-3d-roof).
+    faces = _faces(eave_in=16.0, roof_framing='truss')
     ties = [f for f in faces if f.get('part') == 'tie']
     braces = [f for f in faces if f.get('part') == 'brace']
     assert ties, 'expected hurricane ties'
