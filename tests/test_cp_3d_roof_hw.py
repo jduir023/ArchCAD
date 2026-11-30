@@ -479,3 +479,61 @@ def test_stick_old_file_is_base_minus_truss_bracing_only():
         assert not any(f.get('part') in NEW_PARTS for f in stick)
         assert _digest(stick) == _digest(_brace_free(truss))
         assert len(truss) - len(stick) == 7 * FACES_PER_BOARD
+
+
+# ------------------------------------------------- mainwindow 3D build path
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _doc_with(tmp_path, name, estimator):
+    """Copy Garage_30x40.acad (30x40 gable, no estimator block) and set the
+    estimator block (None = leave it missing)."""
+    with open(os.path.join(_ROOT, 'Garage_30x40.acad'), encoding='utf-8') as f:
+        data = json.load(f)
+    data.pop('estimator', None)
+    if estimator is not None:
+        data['estimator'] = estimator
+    path = tmp_path / name
+    path.write_text(json.dumps(data), encoding='utf-8')
+    return str(path)
+
+
+@pytest.mark.parametrize('estimator, framing, mode', [
+    ({'roof_framing': 'truss'}, 'truss', 'dropped'),
+    ({'roof_framing': 'Trusses'}, 'truss', 'dropped'),
+    ({'roof_framing': 'stick'}, 'stick', None),
+    ({'roof_framing': ''}, 'stick', None),
+    ({}, 'stick', None),
+    (None, 'stick', None),
+])
+def test_mainwindow_3d_build_passes_document_roof_framing(tmp_path, estimator,
+                                                          framing, mode):
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    import mainwindow as mw
+    app = QApplication.instance() or QApplication([])
+    path = _doc_with(tmp_path, 'doc.acad', estimator)
+    win = mw.MainWindow()
+    try:
+        assert win._canvas.open_project(path)
+        app.processEvents()
+        calls = []
+
+        def spy(**kw):
+            out = rhd.roof_hardware_points(**kw)
+            calls.append((kw.get('roof_framing'), out.get('gable_mode')))
+            return out
+
+        with _Provider(spy):
+            for rich in (False, True):
+                faces = win._build_3d_faces('gable', rich=rich)[0]
+                assert _boards(faces, 'barge') == 4
+                assert _boards(faces, 'lookout') == 32
+        assert calls and all(c == (framing, mode) for c in calls), calls
+    finally:
+        try:
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
