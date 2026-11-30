@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import math
 
-from PyQt6.QtCore import QPointF
+import qt_compat  # noqa: F401  PySide6 shims (CQ); load before any item code
+from PySide6.QtCore import QPointF
 
 JOIN_EPS_IN = 0.5
 MOVE_EPS_IN = 0.01
@@ -25,6 +26,18 @@ def snap_dist(dist, canvas, fine=False):
     if step <= 0:
         step = 1.0 / 16.0
     return round(float(dist) / step) * step
+
+
+def _is_top_level(item):
+    """True if the scene item has no parent item.
+
+    Uses topLevelItem(), not parentItem(): under PySide6 6.11 a raw
+    parentItem() call that returns None hands the C++ item to Python, so
+    the scene item is destroyed when the last Python reference drops.
+    qt_compat (imported above) patches parentItem() too; this stays so the
+    walk is safe even if edit3d is imported before qt_compat is installed.
+    """
+    return item.topLevelItem() is item
 
 
 def scene_line(wall):
@@ -116,7 +129,7 @@ def hosted_on_walls(walls):
     for it in sc.items():
         if not hasattr(it, 'host_state') or not hasattr(it, 'apply_host_pose'):
             continue
-        if it.parentItem() is not None:
+        if not _is_top_level(it):
             continue
         last = getattr(it, '_host_last', None)
         if getattr(it, 'wall_id', None) in ids or (last and last[0] in ids):
@@ -130,7 +143,7 @@ def scene_opening_states(scene):
         return []
     return [it.host_state() for it in scene.items()
             if hasattr(it, 'host_state') and hasattr(it, 'apply_host_pose')
-            and it.parentItem() is None]
+            and _is_top_level(it)]
 
 
 def _restore_hosted(states):
@@ -353,7 +366,7 @@ class Drag3DController:
         self._st = None
         if self.host is None:
             return False
-        from PyQt6.QtCore import Qt
+        from PySide6.QtCore import Qt
         if e.button() != Qt.MouseButton.LeftButton:
             return False
         if getattr(self.view, '_walk', False):
@@ -401,7 +414,7 @@ class Drag3DController:
         return [it for it in sc.items() if isinstance(it, WallItem)]
 
     def _fine(self, e):
-        from PyQt6.QtCore import Qt
+        from PySide6.QtCore import Qt
         return bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
     def on_move(self, e):

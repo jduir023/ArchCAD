@@ -16,12 +16,13 @@ import os
 import traceback
 
 import numpy as np
-from PyQt6.QtCore import QRect
-from PyQt6.QtGui import (
+from shiboken6 import VoidPtr
+from PySide6.QtCore import QRect
+from PySide6.QtGui import (
     QColor, QGuiApplication, QImage, QOffscreenSurface, QOpenGLContext,
     QSurfaceFormat,
 )
-from PyQt6.QtOpenGL import (
+from PySide6.QtOpenGL import (
     QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
     QOpenGLFunctions_4_1_Core, QOpenGLShader, QOpenGLShaderProgram,
     QOpenGLVertexArrayObject,
@@ -648,7 +649,8 @@ class _Gpu:
         raw = tri.tobytes()
         self.sky_buf.allocate(raw, len(raw))
         gl.glEnableVertexAttribArray(0)
-        gl.glVertexAttribPointer(0, 2, 0x1406, False, 8, 0)
+        # PySide6 takes the buffer offset as a void* (VoidPtr), not an int.
+        gl.glVertexAttribPointer(0, 2, 0x1406, False, 8, VoidPtr(0))
         self.sky_vao.release()
         self.sky_buf.release()
         return True
@@ -870,7 +872,7 @@ class _Gpu:
         for name in ('ground', 'opaque', 'ghost', 'glass'):
             block = buckets.get(name) or []
             blocks[name] = np.ascontiguousarray(block, np.uint32) if block else None
-        # No element buffer on the VAO. This PyQt build treats the draw
+        # No element buffer on the VAO. This Qt binding treats the draw
         # pointer as client indices, and a bound buffer would read it as an offset.
         self.blocks = blocks
         self.edge_range = (len(pack), len(line))
@@ -887,7 +889,7 @@ class _Gpu:
         sizes = (3, 3, 3, 1, 1, 1)
         for loc, size, offset in zip(range(6), sizes, offsets):
             gl.glEnableVertexAttribArray(loc)
-            gl.glVertexAttribPointer(loc, size, 0x1406, False, stride, offset)
+            gl.glVertexAttribPointer(loc, size, 0x1406, False, stride, VoidPtr(offset))
         self.vao.release()
         self.pos = np.ascontiguousarray(arr[:, 0:3])
         self.ground_z = float(np.median(ground_z)) if ground_z else 0.0
