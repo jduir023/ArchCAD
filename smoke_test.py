@@ -2367,9 +2367,13 @@ def s20_26_roof_members():
     assert _find(r, 'rafter') and _find(r, 'ridge') and _find(r, 'sheathing')
 
 def s20_27_ridge_continuous():
+    # Owner LVL ridge rule (f6c919d): a long run lists an LVL x 43'
+    # instead of a ridge board.
     r = _E([_room(60, 40)], **_only('roof'))
-    ridge = _qsum(r, 'ridge board')
-    assert ridge >= 3, f'40ft ridge pieces {ridge} (continuous run)'
+    assert _qsum(r, 'ridge board') == 0
+    line = _find(r, 'engineered ridge beam')
+    assert line and 'lvl' in line.description.lower()
+    assert "× 43'" in line.description or "x 43'" in line.description.lower()
 
 def s20_28_roof_hclips_nails():
     r = _E([_room(40, 30)], **_only('roof'))
