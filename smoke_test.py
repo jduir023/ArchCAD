@@ -2367,9 +2367,13 @@ def s20_26_roof_members():
     assert _find(r, 'rafter') and _find(r, 'ridge') and _find(r, 'sheathing')
 
 def s20_27_ridge_continuous():
+    # Owner LVL ridge rule (f6c919d): a long run lists an LVL x 43'
+    # instead of a ridge board.
     r = _E([_room(60, 40)], **_only('roof'))
-    ridge = _qsum(r, 'ridge board')
-    assert ridge >= 3, f'40ft ridge pieces {ridge} (continuous run)'
+    assert _qsum(r, 'ridge board') == 0
+    line = _find(r, 'engineered ridge beam')
+    assert line and 'lvl' in line.description.lower()
+    assert "× 43'" in line.description or "x 43'" in line.description.lower()
 
 def s20_28_roof_hclips_nails():
     r = _E([_room(40, 30)], **_only('roof'))
@@ -2903,13 +2907,16 @@ def s22_rafter_slopes_the_overhang():
 
 
 def s22_stick_rafter_follows_span():
-    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12 column
-    # at 24" stops at 20 ft, so the order says to have it engineered.
+    # Owner 2x8 cap with the PE note instead of a 2x12 (f6c919d).
+    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12
+    # column at 24" stops at 20 ft; listed as 2x8 with a PE note.
     r = _E([_room(50, 30)], **_only(
         'roof', roof_pitch=4, rafter_spacing=24, rafter_overhang_ft=1.5, waste_pct=0))
-    line = _find(r, 'rafter')
-    assert line and line.description.startswith('2x12 rafter'), line.description
-    assert 'engineered' in (line.notes or '').lower()
+    line = _find(r, '2x8 rafter')
+    assert line and line.description.startswith('2x8 rafter'), line.description
+    notes = (line.notes or '').lower()
+    assert '2x12+' in notes or 'past the rafter table' in notes
+    assert 'pe' in notes or 'have the rafters checked' in notes
 
 
 def s22_metal_eave_is_the_depth():
@@ -3601,12 +3608,22 @@ def s23_concrete_slab_formula():
 
 def s23_plumbing_bath_allowance():
     report = MaterialReport()
-    rooms = [{'w': 240, 'h': 600}]  # 20×50 = 1000 sqft → 5 baths
+    # qb-gc3 fix 2: baths are counted from the drawn or named ones only (was
+    # 1 per 200 sqft: 20x50 = 1000 sqft -> 5). None drawn or named: a
+    # 1-bath allowance with a warning to draw or name them.
+    rooms = [{'w': 240, 'h': 600}]
     MaterialEstimator()._calc_plumbing_stub(report, rooms, EstimatorSettings())
     pipe = [ln for ln in report.lines if 'drain pipe' in ln.description.lower()][0]
-    assert int(pipe.qty) == 15, pipe.qty
+    assert int(pipe.qty) == 3, pipe.qty
     assert pipe.description.startswith('Allowance')
-    assert '5 bath' in pipe.notes
+    assert '1 bath' in pipe.notes and 'no bathroom drawn or named' in pipe.notes
+    assert any('no bathroom is drawn or named' in w for w in report.warnings)
+    named = MaterialReport()
+    MaterialEstimator()._calc_plumbing_stub(
+        named, rooms + [{'w': 96, 'h': 96, 'label': 'Bath'},
+                        {'w': 96, 'h': 96, 'label': 'Master Bath'}], EstimatorSettings())
+    pipe = [ln for ln in named.lines if 'drain pipe' in ln.description.lower()][0]
+    assert int(pipe.qty) == 6 and '2 bath' in pipe.notes, (pipe.qty, pipe.notes)
 
 
 def s23_hvac_ton_allowance():
@@ -3958,7 +3975,7 @@ for _name, _fn in [
     ('S23 walk, cutaway, explode, reflection',     s23_viewer_controls_render),
     ('S23 rulers paint',                           s23_rulers_paint),
     ('S23 slab concrete, rebar, and anchors',      s23_concrete_slab_formula),
-    ('S23 plumbing allowance is one bath per 200', s23_plumbing_bath_allowance),
+    ('S23 plumbing allowance counts drawn or named baths', s23_plumbing_bath_allowance),
     ('S23 HVAC allowance is one ton per 600',      s23_hvac_ton_allowance),
     ('S23 outlets follow the wall line',           s23_electrical_outlet_allowance),
     ('S23 water heater, furnace, and stair bills', s23_fixture_bills),

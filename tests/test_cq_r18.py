@@ -28,12 +28,14 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "da65329e748b4e034318a650945bdd5dee2dcf55f5ee461e03b83a37a344b4f6"  # cq-gc1: house girder lines renamed Cantilever
-WREN_ACAD_BODY = "b444f220123fa9e0cf8aa022fb98c848b8305541157de64683252606df3057dd"  # cq-gc1: house girder lines renamed Cantilever
-POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "14bd50b8edd4fb443d0067fe9cf4a3d037d73907ed231cc3545e93dac60d8e57"  # cq-gc1: house girder lines renamed Cantilever
-WREN_ACAD_CSV = "f959a652f42e301fcc606c0b3fd28148d0e3fcfbfb116b7407cfbe65645217be"  # cq-gc1: house girder lines renamed Cantilever
-POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
+# Owner truss ties/bracing rule (75d28a9): Wren body/CSV pins move to the
+# post-bracing hashes. Pole-barn pins are unchanged.
+WREN_FIXTURE_BODY = "0f93b64ccc54d6ac5a3d7783ee9fcfbc4d6f47e0bdc33ae02475e1ed689cce26"  # owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
+WREN_ACAD_BODY = "876d1a922abf70d449c0981b0049d17adec08f40da33a7533fe5f57a151d42f2"  # owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_BODY_BEFORE_X = "9ee07c78d9ca1c3662e356fc8c9406fbdea522181910e263de6584519c5da3cb"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
+WREN_FIXTURE_CSV = "500acd380a91fcd192b644e370265c6ebb8f87bc95283a3fbf2587a40424b5d7"  # owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+WREN_ACAD_CSV = "415928a9f93a0366c66bfa248c173e2ef3c280a754e2823751f0ab7ceab2bcd1"  # owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_CSV = "bd596acfb7cfda85661410b86ab83b9c82b47ae8f35a46ea82723eabf2b5b801"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
 
 
 def _sha(text: str) -> str:

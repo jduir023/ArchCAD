@@ -311,7 +311,10 @@ def test_pole_barn_headers_stay_as_built():
     # doors and windows (owner, 3:30 AM).
     assert "2x10 header × 8' (garage door, sandwich)" in hdr
     assert "2x12 header × 16' (garage door, sandwich)" in hdr
-    assert "2x6 header × 8' (door)" in hdr and "2x6 header × 8' (window)" in hdr
+    # qb-gc3 fix 8: the walk door and window 2x6 header plies (4 x 3.5 ft)
+    # nest into one 16 ft board.
+    assert "2x6 header × 16' (door & window)" in hdr
+    assert int(hdr["2x6 header × 16' (door & window)"].qty) == 1
 
 
 # -- _plan_span of nothing --------------------------------------------------------
@@ -325,7 +328,8 @@ def test_plan_span_of_no_rooms_is_zero_not_a_crash():
 
 
 def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
-    # Two same-name cap (and base) lines of 48 and 16 become one line of 64.
+    # Two same-name cap (and base) lines of 32 and 16 become one line of 48
+    # (qb-gc3 owner default B: 32 first-floor girder posts, was 48 + 16 = 64).
     # Slab keeps the 16 upper-floor line only. The over-36 ft list note is
     # present once (kyle2 roofs span 50 ft).
     note = M.MaterialEstimator._WIDE_BUILDING_NOTE
@@ -336,7 +340,7 @@ def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
                 if ln.description == 'Simpson BC post cap (cantilever-to-post)']
         bases = [ln for ln in rep.lines
                  if ln.description == 'Simpson ABA44 cantilever post base']
-        want = 16 if name.endswith('_slab') else 64
+        want = 16 if name.endswith('_slab') else 48
         assert len(caps) == 1 and int(caps[0].qty) == want, (name, caps)
         assert len(bases) == 1 and int(bases[0].qty) == want, (name, bases)
         assert note in rep.warnings and rep.warnings.count(note) == 1

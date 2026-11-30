@@ -306,7 +306,10 @@ def test_pole_barn_list_is_unchanged():
     # was 9c993aa36e9fe25c9a340eb1d947776e360b160bce425821af8c3d6192910d62.
     # cq-r18 classifier: snow+psf, frost/embed/bearing, qualified per-supplier.
     # was c5116cff8d9323948ae1724d75174e33e19a31c268d7faa35d85c91d038577c4.
-    assert got == '5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d'
+    # qb-gc3: owner default D (wall sheet = wall height, 156" -> 144" on
+    # 12 ft) and fix 10 (purlin size per supplier/PE note).
+    # was 5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d.
+    assert got == 'fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

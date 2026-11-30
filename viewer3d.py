@@ -41,6 +41,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtCore import Qt, QPointF, QPoint, pyqtSignal
 
+import viewer3d_roof_hw as _roof_hw
+
 
 # ── Colour presets ────────────────────────────────────────────────────────────
 # material keys: ground, floor, wall_ext, wall_int, roof, gable, door, glass, trim
@@ -103,6 +105,7 @@ MATERIAL_DEFAULTS = {
     'deck': '#c4a06a', 'deck_frame': '#8d6239', 'rail': '#f4f1ea',
     'stud': '#e6d3a1', 'plate': '#d7c08a', 'header': '#c4a36a',
     'roof_frame': '#b9926a', 'pole': '#8d6239', 'girt': '#c9a36a',
+    'hurricane': '#8a9096',
 }
 
 # Profiles follow installed vinyl: Royal / Westlake Royal lap, dutch lap,
@@ -286,7 +289,7 @@ _WALL_T = {
     'interior': 4.0, 'exterior_6': 6.0, 'exterior_8': 8.0, 'structural': 12.0,
 }
 _FRAMING = {'joist', 'post', 'beam', 'stud', 'plate', 'header', 'roof_frame',
-            'pole', 'girt'}
+            'pole', 'girt', 'hurricane'}
 _FIXTURES = {
     'cabinet', 'appliance', 'furniture', 'plumb', 'stair',
     'tree', 'trunk', 'shrub', 'vehicle', 'shape',
@@ -300,7 +303,7 @@ _CUT = _SHELL | {
     'glass', 'frame', 'sill', 'door', 'shutter',
     'joist', 'post', 'beam', 'floor',
     'deck', 'deck_frame', 'rail', 'porch',
-    'stud', 'plate', 'header', 'roof_frame', 'pole', 'girt',
+    'stud', 'plate', 'header', 'roof_frame', 'pole', 'girt', 'hurricane',
 }
 # Inclusive ranks: 0 framing, 1 sheathing, 2 exterior, 3 drywall, 4 furnished.
 _STAGE_RANK = {
@@ -309,6 +312,7 @@ _STAGE_RANK = {
 _STAGE_SPAN = {
     'stud': (0, 0), 'plate': (0, 0), 'header': (0, 0),
     'roof_frame': (0, 0), 'joist': (0, 0), 'pole': (0, 0), 'girt': (0, 0),
+    'hurricane': (0, 0),
     'beam': (0, 1),
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
     'porch': (0, 4), 'deck_frame': (0, 4),
@@ -350,6 +354,8 @@ _SPEC_CACHE = None
 # what it was. Nothing here is saved to the .acad file.
 _RICH = False
 _STAMP = None
+# Estimator roof framing for the Framing view gable ends (build_model sets it).
+_ROOF_FRAMING = 'stick'
 
 
 def _specs():
@@ -3665,14 +3671,141 @@ def _fink_webs(faces, a0, a1, station, z_chord, rise, along_y):
         board(xa, za, xb, zb)
 
 
-def _build_roof_frame(faces, bb, plate_z, pitch):
-    """Gable truss sticks under the roof sheathing. The roof quads stay whole."""
+def _mark_part(faces, start, part):
+    for f in faces[start:]:
+        f['part'] = part
+
+
+def _rafter_tails(faces, a0, a1, station, z_heel, pitch, eave_in, along_y):
+    """Extend each top chord past the wall by the Roof-page overhang.
+
+    The in-wall heel-to-ridge stick is unchanged. The tail drops
+    eave_in * (pitch/12) in z, same slope as the rafter.
+    """
+    e = max(0.0, float(eave_in or 0.0))
+    if e < 0.2:
+        return
+    drop = e * (float(pitch) / 12.0)
+    z_tail = z_heel - drop
+    z_floor = z_tail - 6.0
+    if along_y:
+        _sloped_board(faces, (a0, station, z_heel), (a0 - e, station, z_tail),
+                      1.5, 5.5, z_floor, 'roof_frame')
+        _sloped_board(faces, (a1, station, z_heel), (a1 + e, station, z_tail),
+                      1.5, 5.5, z_floor, 'roof_frame')
+    else:
+        _sloped_board(faces, (station, a0, z_heel), (station, a0 - e, z_tail),
+                      1.5, 5.5, z_floor, 'roof_frame')
+        _sloped_board(faces, (station, a1, z_heel), (station, a1 + e, z_tail),
+                      1.5, 5.5, z_floor, 'roof_frame')
+
+
+def _draw_hurricane_tie(faces, x, y, z, along_y, bb):
+    """Small galvanized L at a truss-to-plate bearing."""
+    minx, miny, maxx, maxy = bb
+    thick, wide, tall = 0.125, 3.0, 6.0
+    flange = 2.5
+    start = len(faces)
+    if along_y:
+        mid = (minx + maxx) / 2.0
+        outward = -1.0 if x <= mid else 1.0
+        # Strap on the exterior wall face, up the heel.
+        _axis_box(faces, x + outward * (thick / 2.0), y, thick, wide,
+                  z, z + tall, 'hurricane', 1)
+        # Flange on top of the plate, toward the span.
+        _axis_box(faces, x - outward * (flange / 2.0), y, flange, wide,
+                  z + 3.5 - thick, z + 3.5, 'hurricane', 1)
+    else:
+        mid = (miny + maxy) / 2.0
+        outward = -1.0 if y <= mid else 1.0
+        _axis_box(faces, x, y + outward * (thick / 2.0), wide, thick,
+                  z, z + tall, 'hurricane', 1)
+        _axis_box(faces, x, y - outward * (flange / 2.0), wide, flange,
+                  z + 3.5 - thick, z + 3.5, 'hurricane', 1)
+    _mark_part(faces, start, 'tie')
+
+
+def _add_overhang_members(faces, spec, bb, plate_z, pitch):
+    """Subfascia, corner returns, fly rafters and lookouts (parts eave /
+    barge / lookout). Nothing is drawn when the spec has no optional keys."""
+    members = _roof_hw.overhang_members(spec, plate_z, pitch, bb)
+    for kind, part in (('subfascia', 'eave'), ('return', 'eave'),
+                       ('barge', 'barge'), ('lookout', 'lookout')):
+        start = len(faces)
+        for b in members[kind]:
+            p0, p1 = b['p0'], b['p1']
+            z_floor = min(p0[2], p1[2]) - b['d'] - 1.0
+            _sloped_board(faces, p0, p1, b['w'], b['d'], z_floor, 'roof_frame')
+        _mark_part(faces, start, part)
+    return members
+
+
+def _drop_faces(faces, ranges, dz):
+    """Lower the faces in each (start, end) index range by dz inches."""
+    for a, b in ranges:
+        for f in faces[a:b]:
+            f['v'] = [(v[0], v[1], v[2] - dz) for v in f['v']]
+
+
+def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
+                       spacing_in=24.0, overhang=False, roof_style=None,
+                       roof_framing=None):
+    """Hurricane ties and truss bracing, streamed as part tie/brace.
+
+    Drawn from the plan-inch adapter (QB's schema, or the local fallback).
+    These parts are not walls or roof, so they upload after the shell.
+    With overhang=True the optional eave / rake keys (if the provider sent
+    them) are drawn too. Returns the normalized spec, or None.
+    """
+    if not stations:
+        return None
+    spec = _roof_hw.resolve_roof_hardware(
+        bb, plate_z, pitch, eave_in, stations,
+        along_y=along_y, spacing_in=spacing_in, roof_style=roof_style,
+        roof_framing=roof_framing)
+    for t in spec['ties']:
+        _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
+    start = len(faces)
+    for run in spec['laterals']:
+        z = run['z']
+        _sloped_board(faces, (run['x1'], run['y1'], z), (run['x2'], run['y2'], z),
+                      1.5, 3.5, z - 4.0, 'roof_frame')
+    for run in spec['diagonals']:
+        zlo = min(run['z1'], run['z2'])
+        _sloped_board(faces,
+                      (run['x1'], run['y1'], run['z1']),
+                      (run['x2'], run['y2'], run['z2']),
+                      1.5, 3.5, zlo - 4.0, 'roof_frame')
+    for run in spec['gable_braces']:
+        zlo = min(run['z1'], run['z2'])
+        _sloped_board(faces,
+                      (run['x1'], run['y1'], run['z1']),
+                      (run['x2'], run['y2'], run['z2']),
+                      1.5, 3.5, zlo - 4.0, 'roof_frame')
+    _mark_part(faces, start, 'brace')
+    if overhang:
+        _add_overhang_members(faces, spec, bb, plate_z, pitch)
+    return spec
+
+
+def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None):
+    """Gable truss sticks under the roof sheathing. The roof quads stay whole.
+
+    roof_framing is 'stick' or 'truss' (missing = stick, as the estimator
+    reads it). Trusses get gable_mode 'dropped' from the provider, so the
+    end trusses sit one lookout depth low; stick (gable_mode None) keeps
+    the gable-end rafter full height with the lookouts over it.
+    """
+    roof_framing = _roof_hw.normalize_roof_framing(roof_framing)
     minx, miny, maxx, maxy = bb
     W, D = maxx - minx, maxy - miny
     if W < 24 or D < 24:
         return
     pitch = max(1, int(pitch or 4))
     along_y = True  # stick rafters span the width, matching the takeoff
+    stations = []
+    end_chords = []  # top chords of the two gable-end trusses
+    z_heel = plate_z + 3.5
     if along_y:
         run = D
         rise = (W / 2.0) * (pitch / 12.0)
@@ -3681,16 +3814,21 @@ def _build_roof_frame(faces, bb, plate_z, pitch):
         midx = (minx + maxx) / 2.0
         for i in range(n):
             y = miny + i * step
+            stations.append(y)
             _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
                            (maxx, y + 0.75), (minx, y + 0.75)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
-            _sloped_board(faces, (minx, y, plate_z + 3.5),
-                          (midx, y, plate_z + 3.5 + rise),
+            c0 = len(faces)
+            _sloped_board(faces, (minx, y, z_heel),
+                          (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (maxx, y, plate_z + 3.5),
-                          (midx, y, plate_z + 3.5 + rise),
+            _sloped_board(faces, (maxx, y, z_heel),
+                          (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _fink_webs(faces, minx, maxx, y, plate_z + 3.5, rise, True)
+            if i in (0, n - 1):
+                end_chords.append((c0, len(faces)))
+            _rafter_tails(faces, minx, maxx, y, z_heel, pitch, eave_in, True)
+            _fink_webs(faces, minx, maxx, y, z_heel, rise, True)
     else:
         run = W
         rise = (D / 2.0) * (pitch / 12.0)
@@ -3699,16 +3837,29 @@ def _build_roof_frame(faces, bb, plate_z, pitch):
         midy = (miny + maxy) / 2.0
         for i in range(n):
             x = minx + i * step
+            stations.append(x)
             _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
                            (x + 0.75, maxy), (x - 0.75, maxy)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
-            _sloped_board(faces, (x, miny, plate_z + 3.5),
-                          (x, midy, plate_z + 3.5 + rise),
+            c0 = len(faces)
+            _sloped_board(faces, (x, miny, z_heel),
+                          (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (x, maxy, plate_z + 3.5),
-                          (x, midy, plate_z + 3.5 + rise),
+            _sloped_board(faces, (x, maxy, z_heel),
+                          (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _fink_webs(faces, miny, maxy, x, plate_z + 3.5, rise, False)
+            if i in (0, n - 1):
+                end_chords.append((c0, len(faces)))
+            _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
+            _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+    spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
+                              along_y, overhang=True, roof_framing=roof_framing)
+    # Dropped gable truss: the end trusses sit one lookout depth low so the
+    # 2x4 flat lookouts pass over them to the fly rafter. Only when the
+    # provider sent lookouts; old specs draw the end trusses as before.
+    if (spec and spec.get('gable_mode') == 'dropped' and spec.get('lookouts')
+            and _roof_hw.overhang_members(spec, plate_z, pitch, bb)['lookout']):
+        _drop_faces(faces, end_chords, _roof_hw.LOOKOUT_D)
 
 
 def _pole_shell(walls, bb):
@@ -3735,7 +3886,7 @@ def _pole_shell(walls, bb):
     return out
 
 
-def _build_trusses(faces, bb, plate_z, pitch, spacing_in):
+def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0):
     """Post-frame trusses along the depth. The roof quads stay whole."""
     minx, miny, maxx, maxy = bb
     W, D = maxx - minx, maxy - miny
@@ -3744,6 +3895,8 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in):
     pitch = max(1, int(pitch or 4))
     spacing_in = max(24.0, float(spacing_in or 48.0))
     along_y = True  # trusses span the width, same axis as the metal takeoff
+    stations = []
+    z_heel = plate_z + 3.5
     if along_y:
         run, span = D, W
         rise = (span / 2.0) * (pitch / 12.0)
@@ -3752,16 +3905,18 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in):
         midx = (minx + maxx) / 2.0
         for i in range(n):
             y = miny + i * step
+            stations.append(y)
             _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
                            (maxx, y + 0.75), (minx, y + 0.75)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
-            _sloped_board(faces, (minx, y, plate_z + 3.5),
-                          (midx, y, plate_z + 3.5 + rise),
+            _sloped_board(faces, (minx, y, z_heel),
+                          (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (maxx, y, plate_z + 3.5),
-                          (midx, y, plate_z + 3.5 + rise),
+            _sloped_board(faces, (maxx, y, z_heel),
+                          (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _fink_webs(faces, minx, maxx, y, plate_z + 3.5, rise, True)
+            _rafter_tails(faces, minx, maxx, y, z_heel, pitch, eave_in, True)
+            _fink_webs(faces, minx, maxx, y, z_heel, rise, True)
     else:
         run, span = W, D
         rise = (span / 2.0) * (pitch / 12.0)
@@ -3770,20 +3925,24 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in):
         midy = (miny + maxy) / 2.0
         for i in range(n):
             x = minx + i * step
+            stations.append(x)
             _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
                            (x + 0.75, maxy), (x - 0.75, maxy)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
-            _sloped_board(faces, (x, miny, plate_z + 3.5),
-                          (x, midy, plate_z + 3.5 + rise),
+            _sloped_board(faces, (x, miny, z_heel),
+                          (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (x, maxy, plate_z + 3.5),
-                          (x, midy, plate_z + 3.5 + rise),
+            _sloped_board(faces, (x, maxy, z_heel),
+                          (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
-            _fink_webs(faces, miny, maxy, x, plate_z + 3.5, rise, False)
+            _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
+            _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+    _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
+                       spacing_in=spacing_in)
 
 
 def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
-                      pitch, face, include_roof):
+                      pitch, face, include_roof, eave_in=0.0):
     """Posts, girts, and trusses. A pole barn is not a stud wall."""
     shell = _pole_shell(walls, bb)
     face = max(3.5, float(face or 5.5))
@@ -3866,7 +4025,7 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                        wall['y1'] + uy * mid + ny * off,
                        ux, uy, nx, ny, bot, top, 'header', 1, span, 1.5)
     if include_roof and bb:
-        _build_trusses(faces, bb, wall_h, pitch, truss_in)
+        _build_trusses(faces, bb, wall_h, pitch, truss_in, eave_in)
 
 
 def _footprint(d):
@@ -4202,7 +4361,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             float(spec.get('col_in', 96.0)),
             float(spec.get('girt_in', 36.0)),
             float(spec.get('truss_in', 48.0)),
-            roof_pitch, float(spec.get('face', 5.5)), include_roof)
+            roof_pitch, float(spec.get('face', 5.5)), include_roof, eave_in)
         interior = [w for w in framed if not w.get('ext')]
         if interior:
             _build_studs(faces, interior, wall_h, bb, 1)
@@ -4252,7 +4411,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # Gable sticks run straight across. They would cut through a hip valley
         # and through a second roof that carries its own plate.
         if structure != 'pole' and roof_style != 'hip' and not explicit:
-            _build_roof_frame(faces, bb, plate_z, roof_pitch)
+            _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
+                              roof_framing=_ROOF_FRAMING)
     _tuck_shell_under_roof(faces)
     return faces
 
@@ -4265,7 +4425,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 shutters: str = 'louver', deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
-                rich: bool = False) -> list[dict]:
+                rich: bool = False, roof_framing: str | None = None) -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -4283,17 +4443,24 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     far that side projects from the wall. A side that already has a drawn
     deck is left as drawn.
     ``structure`` ``pole`` draws posts, girts, and trusses instead of studs.
+    ``roof_framing`` is the estimator's stick / truss setting (or a .acad
+    dict to read it from). Missing or None is stick, as the estimator reads
+    it; it picks the gable-end detail in the Framing view.
     """
-    global _RICH, _STAMP
-    prev = (_RICH, _STAMP)
+    global _RICH, _STAMP, _ROOF_FRAMING
+    prev = (_RICH, _STAMP, _ROOF_FRAMING)
     _RICH, _STAMP = bool(rich), None
+    if isinstance(roof_framing, dict):
+        _ROOF_FRAMING = _roof_hw.roof_framing_from_acad(roof_framing)
+    else:
+        _ROOF_FRAMING = _roof_hw.normalize_roof_framing(roof_framing)
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP = prev
+        _RICH, _STAMP, _ROOF_FRAMING = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,

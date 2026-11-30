@@ -213,12 +213,14 @@ def test_takeoff_floor_joist_is_the_species_table_not_the_legacy_one():
 
 def test_half_the_short_width_is_what_the_joist_is_checked_at():
     # 27 ft wide: one beam leaves 13.5 ft, inside 2x10 at 16" o.c. for SP
-    # No. 2 (14'-0"), so one beam line; a 31 ft width leaves 15.5 ft, over it
-    # for SP, so two beam lines.
+    # No. 2 (14'-0"), so one beam line. qb-gc3 owner default B: a 31 ft
+    # width (15.5 ft, over it for SP) keeps the one center beam and warns;
+    # past 40 ft the joist table count stands (41 ft: 2).
     M = MaterialEstimator()
     s = T._settings([], foundation_type='footer_block')
     assert M._floor_beam_lines(27 * 12.0, '2x10', 16, s) == 1
-    assert M._floor_beam_lines(31 * 12.0, '2x10', 16, s) == 2
+    assert M._floor_beam_lines(31 * 12.0, '2x10', 16, s) == 1
+    assert M._floor_beam_lines(41 * 12.0, '2x10', 16, s) == 2
 
 
 # ── item 4: drywall sheets and thickness ─────────────────────────────────────

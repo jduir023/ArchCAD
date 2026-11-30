@@ -72,11 +72,11 @@ def test_house_girder_is_one_group_named_girder():
     assert any('cantilever' in d for d in house)
     assert not any('girder' in d for d in house), \
         [d for d in house if 'girder' in d]
-    # r8 Wren E: Table R602.7(2) at 14 ft bays (28 ft table width), 8 ft
-    # posts: 3-ply 2x10 max 7'-7", 3-ply 2x12 max 8'-11" -> 3-ply 2x12.
-    g = _lines(rep, '3-ply 2x12 cantilever')
+    # qb-gc3 owner default A: 3-ply 2x10 with posts every 8 ft (Table
+    # R602.7(2) max 7'-7" at the 28 ft table width: a code warning, kept).
+    g = _lines(rep, '3-ply 2x10 cantilever')
     assert sorted((ln.description, int(ln.qty)) for ln in g) == [
-        ("3-ply 2x12 cantilever × 16'", 6), ("3-ply 2x12 cantilever × 8'", 3)]
+        ("3-ply 2x10 cantilever × 16'", 6), ("3-ply 2x10 cantilever × 8'", 3)]
     assert len({ln.subsection for ln in g}) == 1
     # r5 item 9 / r6 item 3: plain Floor header (no girder parenthetical);
     # Girder and Joists and subfloor are plain sub-headers, Metal style.
@@ -84,7 +84,7 @@ def test_house_girder_is_one_group_named_girder():
     assert "\nFloor\n\nCantilever\n" in text, text
     assert 'Floor (' not in text
     floor = _block(text, 'Cantilever')
-    assert floor[1:5] == ['3-2x12x8 3-ply cantilever', '6-2x12x16 3-ply cantilever',
+    assert floor[1:5] == ['3-2x10x8 3-ply cantilever', '6-2x10x16 3-ply cantilever',
                           '30-2x10x8 blocking at cantilever', '6-4x4x8 post'], floor  # qb-r9: deck posts off
     assert '\n\nJoists and subfloor\n' in text
     assert _lines(rep, 'blocking at cantilever') and _lines(rep, 'nails (cantilever plies)')
@@ -130,17 +130,32 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
 
 
 def test_gable_stick_roof_is_unchanged():
+    # Owner 2x8 rafter cap plus LVL ridge when the plumb cut is over
+    # 7.25" (f6c919d). A 40x30 shop at 6/12 and 16" o.c. lists 2x8
+    # rafters and an engineered LVL ridge, not a 2x10 ridge board.
     r = MaterialEstimator().run(
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Shop'}],
         EstimatorSettings(building_type='building', roof_framing='stick',
                           include_roof=True, roof_pitch=6, waste_pct=0))
     assert not _lines(r, 'hip rafter') and not _lines(r, 'jack rafter')
-    ridge = sum(float(re.search(r"× (\d+)'", ln.description).group(1)) * ln.qty
-                for ln in _lines(r, 'ridge board'))
+    assert not _lines(r, 'ridge board')
+    lvl = _lines(r, 'engineered ridge beam')
+    assert lvl and all('lvl' in ln.description.lower() for ln in lvl)
     ov = EstimatorSettings().rafter_overhang_ft
-    assert ridge >= 30 + 2 * ov, ridge   # full 30 ft eave + both rakes
-    commons = _lines(r, 'rafter ×')
-    assert commons and all('hip' not in ln.description for ln in commons)
+    # 30 ft eave + both overhangs (33 lf at the 1.5 ft default).
+    want = 30 + 2 * ov
+    assert abs(want - 33) < 0.01, want
+    assert any(
+        ("× 33'" in (ln.description or '')
+         or "x 33'" in (ln.description or '').lower())
+        for ln in lvl
+    ), [ln.description for ln in lvl]
+    assert any('7.25' in (ln.notes or '') for ln in lvl)
+    commons = [ln for ln in _lines(r, 'rafter ×')
+               if 'hip' not in ln.description.lower()
+               and 'barge' not in ln.description.lower()
+               and 'jack' not in ln.description.lower()]
+    assert commons and all(ln.description.startswith('2x8 rafter') for ln in commons)
 
 
 def test_drawn_roof_piece_with_a_set_ridge_stays_gable():
