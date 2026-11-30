@@ -130,17 +130,32 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
 
 
 def test_gable_stick_roof_is_unchanged():
+    # Owner 2x8 rafter cap plus LVL ridge when the plumb cut is over
+    # 7.25" (f6c919d). A 40x30 shop at 6/12 and 16" o.c. lists 2x8
+    # rafters and an engineered LVL ridge, not a 2x10 ridge board.
     r = MaterialEstimator().run(
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Shop'}],
         EstimatorSettings(building_type='building', roof_framing='stick',
                           include_roof=True, roof_pitch=6, waste_pct=0))
     assert not _lines(r, 'hip rafter') and not _lines(r, 'jack rafter')
-    ridge = sum(float(re.search(r"× (\d+)'", ln.description).group(1)) * ln.qty
-                for ln in _lines(r, 'ridge board'))
+    assert not _lines(r, 'ridge board')
+    lvl = _lines(r, 'engineered ridge beam')
+    assert lvl and all('lvl' in ln.description.lower() for ln in lvl)
     ov = EstimatorSettings().rafter_overhang_ft
-    assert ridge >= 30 + 2 * ov, ridge   # full 30 ft eave + both rakes
-    commons = _lines(r, 'rafter ×')
-    assert commons and all('hip' not in ln.description for ln in commons)
+    # 30 ft eave + both overhangs (33 lf at the 1.5 ft default).
+    want = 30 + 2 * ov
+    assert abs(want - 33) < 0.01, want
+    assert any(
+        ("× 33'" in (ln.description or '')
+         or "x 33'" in (ln.description or '').lower())
+        for ln in lvl
+    ), [ln.description for ln in lvl]
+    assert any('7.25' in (ln.notes or '') for ln in lvl)
+    commons = [ln for ln in _lines(r, 'rafter ×')
+               if 'hip' not in ln.description.lower()
+               and 'barge' not in ln.description.lower()
+               and 'jack' not in ln.description.lower()]
+    assert commons and all(ln.description.startswith('2x8 rafter') for ln in commons)
 
 
 def test_drawn_roof_piece_with_a_set_ridge_stays_gable():
