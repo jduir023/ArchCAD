@@ -1775,12 +1775,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _bump_warm_stage(self):
         self._warm_bumping = False
         # Hold IBL / AO / MSAA (stages 2-4) until the house shell has
-        # presented, so those compiles cannot delay walls and roof.
+        # presented and remaining meshes have drained. Tucked warmup
+        # stays at stage 1 so those compiles cannot freeze launch or
+        # the first house slices (they used to land as 700 ms stalls
+        # after t_show once showEvent stopped blocking on them).
+        if self._warm_stage >= 1 and getattr(self, '_warmup_only', False):
+            return
         if (self._warm_stage >= 1
-                and not getattr(self, '_warmup_only', False)
                 and (getattr(self, '_house_push_fc', None) is None
                      or int(getattr(self, '_frames', 0) or 0)
-                     <= int(self._house_push_fc))):
+                     <= int(self._house_push_fc)
+                     or getattr(self, '_staged', False)
+                     or getattr(self, '_pending_keys', None)
+                     or getattr(self, '_maps_pending', None))):
             return
         if self._warm_stage < 4:
             self._set_warm_stage(self._warm_stage + 1)
