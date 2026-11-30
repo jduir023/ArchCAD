@@ -1,0 +1,351 @@
+"""Shared plumbing (veg_lib.common) for QB's DennGL vegetation, lot dressing and atmosphere passes (qb-rend-veg).
+
+Everything here is CPU-only and runtime-only: it reads a scene3d.Scene (or the
+Scene-shaped objects the headless checks build) and never writes to it, to the
+document, to QSettings or to disk.  The .acad file never sees any of it.
+
+* `site_from_scene(scene, scatter)` -> `Site`: plan-space (inches, Z up) ground z, the
+  house footprint (tall meshes that reach the ground), exterior wall faces, paved rects
+  (drive, walks, slabs), planting beds and the lawn polygon.  The seed is a CRC of the
+  rounded footprint, so the same house always grows the same yard.
+* `veg_tier(tier)` -> the veg/props/decal/atmos knobs for a quality tier.  It reads the
+  attribute from CP's `tiers.Tier` when he adds it (the proposed keys are VEG_TIER_KEYS)
+  and falls back to the table below until then, so tiers.py stays CP's.
+* `PASS_SLOTS`: the slots CP's loader runs (veg_*.py / atmos_*.py export PASSES).
+"""
+from __future__ import annotations
+
+import math
+import zlib
+from dataclasses import dataclass, field
+
+import numpy as np
+
+FT = 12.0
+PASS_SLOTS = ('veg', 'post_hdr')
+
+# Proposed tier keys (CP adds them to tiers.Tier; until then this table is used).
+# Plants are off on Low, reduced on Medium, full on High (Ultra = High + more).
+VEG_TIER_KEYS = {
+    'low': dict(
+        veg_plants=False, veg_max_plants=0, veg_trees=0, veg_palms=0, veg_treeline=0,
+        veg_lod_near_ft=0.0, veg_cull_ft=0.0, veg_shadows=False,
+        grass_breakup=True,
+        props_on=True, props_power_lines=False,
+        decals_on=False, decal_max=0,
+        atmos_height_fog=True, atmos_aerial=False,
+        atmos_bloom=False, atmos_bloom_levels=0,
+        atmos_shafts=False, atmos_shaft_samples=0),
+    'medium': dict(
+        veg_plants=True, veg_max_plants=60, veg_trees=1, veg_palms=2, veg_treeline=0,
+        veg_lod_near_ft=60.0, veg_cull_ft=250.0, veg_shadows=False,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=8,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=4,
+        atmos_shafts=False, atmos_shaft_samples=0),
+    'high': dict(
+        veg_plants=True, veg_max_plants=140, veg_trees=1, veg_palms=4, veg_treeline=24,
+        veg_lod_near_ft=90.0, veg_cull_ft=400.0, veg_shadows=True,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=16,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=5,
+        atmos_shafts=True, atmos_shaft_samples=24),
+    'ultra': dict(
+        veg_plants=True, veg_max_plants=220, veg_trees=2, veg_palms=6, veg_treeline=40,
+        veg_lod_near_ft=120.0, veg_cull_ft=500.0, veg_shadows=True,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=16,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=5,
+        atmos_shafts=True, atmos_shaft_samples=32),
+}
+
+# Design estimates (ms) on High at 720p, RTX 5060 class; GPU timing is still held
+# (no GPU runs until CQ's isolation fix and F:\ArchCAD-gpu.lock land).
+BUDGET_MS_HIGH = {
+    'veg_plants': 0.60, 'props_lot': 0.15, 'decal_lot': 0.10,
+    'atmos_fog': 0.15, 'atmos_shafts': 0.15, 'atmos_bloom': 0.25,
+    'grass_breakup': 0.0,          # CPU at grass build; no GPU work of its own
+}
+BUDGET_MS_TOTAL_HIGH = 3.0
+
+
+def veg_tier(tier) -> dict:
+    """Veg/props/decal/atmos knobs for a tiers.Tier (or a tier name)."""
+    name = tier if isinstance(tier, str) else getattr(tier, 'name', 'high')
+    if name == 'auto':
+        name = 'high'
+    base = dict(VEG_TIER_KEYS.get(name, VEG_TIER_KEYS['high']))
+    if not isinstance(tier, str):
+        for k in base:
+            if hasattr(tier, k):          # CP's tiers.py wins once it carries the key
+                base[k] = getattr(tier, k)
+    base['name'] = name
+    return base
+
+
+def _get(o, k, d=None):
+    return o.get(k, d) if isinstance(o, dict) else getattr(o, k, d)
+
+
+def plan_rect(m):
+    """Mesh bounds (Quick frame x, y-up, -plan y) -> plan rect (x0, y0, x1, y1), z0, z1."""
+    lo, hi = m.bmin, m.bmax
+    return (float(lo[0]), -float(hi[2]), float(hi[0]), -float(lo[2])), float(lo[1]), float(hi[1])
+
+
+_FLAT_GROUND = ('grass', 'ground', 'lawn')
+_BEDS = ('soil', 'mulch', 'bed', 'gravel')
+
+
+@dataclass
+class Wall:
+    a: tuple          # plan start (x, y) on the outer face
+    b: tuple          # plan end
+    n: tuple          # outward unit normal (x, y)
+    z0: float
+    z1: float
+
+    @property
+    def length(self):
+        return math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
+
+
+@dataclass
+class Site:
+    ground_z: float
+    center: tuple                       # plan (x, y)
+    house: tuple                        # union rect of the footprint (x0, y0, x1, y1)
+    house_rects: list = field(default_factory=list)
+    house_top: float = 108.0            # plan z of the tallest wall top (eave line estimate)
+    walls: list = field(default_factory=list)       # exterior Wall faces
+    paved: list = field(default_factory=list)       # rects
+    paved_z: list = field(default_factory=list)     # plan z of each paved rect's top
+    beds: list = field(default_factory=list)        # rects
+    lawn: list = field(default_factory=list)        # plan polygon [(x, y), ...]
+    front: tuple = (0.0, -1.0)          # unit vector toward the street (drive side)
+    seed: int = 1
+
+    def rng(self, salt: str):
+        return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
+
+
+def footprint_seed(house_rects, paved) -> int:
+    a = np.round(np.asarray(list(house_rects) + list(paved) or [(0, 0, 0, 0)], 'f8')).astype('<i4')
+    return int(zlib.crc32(a.tobytes()) or 1)
+
+
+def _rect_union(rects):
+    r = np.asarray(rects, 'f8')
+    return (float(r[:, 0].min()), float(r[:, 1].min()), float(r[:, 2].max()), float(r[:, 3].max()))
+
+
+def _seg_hits_rect(p, q, r, pad=0.0):
+    """Does segment p->q cross rect r (x0, y0, x1, y1)? (slab test)"""
+    x0, y0, x1, y1 = r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad
+    t0, t1 = 0.0, 1.0
+    d = (q[0] - p[0], q[1] - p[1])
+    for k, (lo, hi) in enumerate(((x0, x1), (y0, y1))):
+        if abs(d[k]) < 1e-9:
+            if p[k] < lo or p[k] > hi:
+                return False
+            continue
+        a, b = (lo - p[k]) / d[k], (hi - p[k]) / d[k]
+        if a > b:
+            a, b = b, a
+        t0, t1 = max(t0, a), min(t1, b)
+        if t0 > t1:
+            return False
+    return True
+
+
+def point_in_rects(x, y, rects, pad=0.0):
+    for r in rects:
+        if r[0] - pad <= x <= r[2] + pad and r[1] - pad <= y <= r[3] + pad:
+            return True
+    return False
+
+
+def point_in_poly(x, y, poly):
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _walls_from_rects(rects, z0s, z1s, center):
+    """Thin rects are wall items; thick ones (merged meshes) give their 4 sides.
+    Only faces with open ground in front (exterior) are kept."""
+    cands = []
+    for r, z0, z1 in zip(rects, z0s, z1s):
+        w, d = r[2] - r[0], r[3] - r[1]
+        if min(w, d) < 14.0 and max(w, d) >= 24.0:
+            if w >= d:      # runs along x; outer face is the side away from the centre
+                ym = (r[1] + r[3]) / 2
+                s = 1.0 if ym >= center[1] else -1.0
+                y = r[3] if s > 0 else r[1]
+                cands.append(Wall((r[0], y), (r[2], y), (0.0, s), z0, z1))
+            else:
+                xm = (r[0] + r[2]) / 2
+                s = 1.0 if xm >= center[0] else -1.0
+                x = r[2] if s > 0 else r[0]
+                cands.append(Wall((x, r[1]), (x, r[3]), (s, 0.0), z0, z1))
+        elif min(w, d) >= 14.0:
+            cands += [Wall((r[0], r[1]), (r[2], r[1]), (0.0, -1.0), z0, z1),
+                      Wall((r[0], r[3]), (r[2], r[3]), (0.0, 1.0), z0, z1),
+                      Wall((r[0], r[1]), (r[0], r[3]), (-1.0, 0.0), z0, z1),
+                      Wall((r[2], r[1]), (r[2], r[3]), (1.0, 0.0), z0, z1)]
+    out = []
+    for wl in cands:
+        mx, my = (wl.a[0] + wl.b[0]) / 2, (wl.a[1] + wl.b[1]) / 2
+        p = (mx + wl.n[0] * 3.0, my + wl.n[1] * 3.0)
+        q = (mx + wl.n[0] * 40 * FT, my + wl.n[1] * 40 * FT)
+        blocked = False
+        for r in rects:
+            if _seg_hits_rect(p, q, r, pad=-0.5):
+                blocked = True
+                break
+        if not blocked:
+            out.append(wl)
+    return out
+
+
+def site_from_scene(scene, scatter=None) -> Site | None:
+    """Plan-space site summary for a scene3d.Scene (read only).  None when the scene
+    has no ground-reaching geometry."""
+    if scene is None:
+        return None
+    meshes = [m for m in (getattr(scene, 'meshes', None) or []) if not getattr(m, 'pick_only', False)]
+    specs = list(scatter or []) or list(getattr(scene, 'scatter', None) or [])
+    grass = next((s for s in specs if _get(s, 'kind', 'grass') == 'grass'), None)
+    gnd = getattr(scene, 'ground', None)
+    if gnd:
+        gz = float(_get(gnd, 'z', 0.0))
+    elif grass is not None:
+        gz = float(_get(grass, 'z', _get(grass, 'ground_z', 0.0)) or 0.0)
+    elif meshes:
+        gz = min(float(m.bmin[1]) for m in meshes)
+    else:
+        return None
+    house, z0s, z1s, paved, paved_z, beds = [], [], [], [], [], []
+    for m in meshes:
+        r, z0, z1 = plan_rect(m)
+        key = str(getattr(m, 'material', '') or '').lower()
+        part = str(getattr(m, 'part', '') or '').lower()
+        if z0 > gz + 30.0:
+            continue
+        span = max(r[2] - r[0], r[3] - r[1])
+        if z1 - z0 < 12.0:
+            if key.startswith(_FLAT_GROUND) or span > 150 * FT:
+                continue
+            if key.startswith(_BEDS):
+                beds.append(r)
+            else:
+                paved.append(r)
+                paved_z.append(float(z1))
+            continue
+        if part in ('gutter',) or z1 - z0 < 36.0:
+            continue
+        house.append(r)
+        z0s.append(z0)
+        z1s.append(z1)
+    if not house:
+        return None
+    hb = _rect_union(house)
+    center = ((hb[0] + hb[2]) / 2, (hb[1] + hb[3]) / 2)
+    walls = _walls_from_rects(house, z0s, z1s, center)
+    # tallest wall top under the roof: the most common high z among wall items
+    tops = sorted(z1s)
+    top = float(tops[len(tops) // 2]) if tops else gz + 108.0
+    lawn = list(_get(grass, 'ground_poly', ()) or []) if grass is not None else []
+    if len(lawn) < 3:
+        h = max(60 * FT, max(hb[2] - hb[0], hb[3] - hb[1]) * 0.5 + 35 * FT)
+        lawn = [(center[0] - h, center[1] - h), (center[0] + h, center[1] - h),
+                (center[0] + h, center[1] + h), (center[0] - h, center[1] + h)]
+    lawn = [(float(x), float(y)) for x, y in lawn]
+    # street side: the biggest paved rect that touches the house points away from it
+    front = (0.0, -1.0)
+    if paved:
+        big = max(paved, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]))
+        dx, dy = (big[0] + big[2]) / 2 - center[0], (big[1] + big[3]) / 2 - center[1]
+        if abs(dx) > abs(dy):
+            front = (1.0 if dx > 0 else -1.0, 0.0)
+        else:
+            front = (0.0, 1.0 if dy > 0 else -1.0)
+    return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
+                paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved))
+
+
+def lawn_bounds(site):
+    P = np.asarray(site.lawn, 'f8')
+    return (float(P[:, 0].min()), float(P[:, 1].min()), float(P[:, 0].max()), float(P[:, 1].max()))
+
+
+def site_for_gpu(gpu, frame=None, cache=None):
+    """Site for the GpuHandle's uploaded scene (cached on `cache` dict by scene id)."""
+    gscene = getattr(gpu, 'scene', None) if gpu is not None else None
+    sc = getattr(gscene, 'scene', None) if gscene is not None else None
+    if sc is None and frame is not None:
+        sc = getattr(frame, 'scene', None)
+    if sc is None:
+        return None
+    key = id(sc)
+    if cache is not None and cache.get('key') == key:
+        return cache.get('site')
+    scatter = getattr(frame, 'scatter', None) if frame is not None else None
+    s = site_from_scene(sc, scatter)
+    if cache is not None:
+        cache['key'], cache['site'] = key, s
+    return s
+
+
+# -- shared GL helpers (lazy moderngl) -----------------------------------------
+
+def frustum_planes(vp):
+    m = np.asarray(vp, 'f8')
+    planes = [m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[3] + m[2], m[3] - m[2]]
+    return np.asarray([p / np.linalg.norm(p[:3]) for p in planes])
+
+
+def spheres_visible(planes, centers, radii):
+    """Vectorised sphere-vs-frustum: centers (n, 3) world, radii (n,) -> bool (n,)."""
+    c = np.asarray(centers, 'f8')
+    d = c @ planes[:, :3].T + planes[:, 3]
+    return np.all(d >= -np.asarray(radii, 'f8')[:, None], axis=1)
+
+
+def plan_to_world(p):
+    p = np.asarray(p, 'f8')
+    return np.stack([p[..., 0], p[..., 2], -p[..., 1]], axis=-1)
+
+
+def world_to_plan(q):
+    q = np.asarray(q, 'f8')
+    return np.stack([q[..., 0], -q[..., 2], q[..., 1]], axis=-1)
+
+
+def asset_path(*parts):
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(root, 'assets', 'veg', *parts)
+
+
+def discover_passes():
+    """{slot: [pass classes]} for QB's plug-ins, through CP's denngl_passes.plugins.discover
+    (the same loader the widget uses); used by the QB tests and the box previews."""
+    from denngl_passes import plugins
+    out = {s: [] for s in PASS_SLOTS}
+    for slot, order, mod, cls in sorted(plugins.discover(status=[]), key=lambda t: (t[0], t[1], t[2])):
+        out.setdefault(slot, []).append(cls)
+    return out

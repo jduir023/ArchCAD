@@ -1,0 +1,281 @@
+"""Vegetation plug-in pass (QB, qb-rend-veg): instanced shade trees, palms and shrubs.
+
+Slot 'veg' (CP's plugins.py): runs right after GrassPass on targets['main_fbo'], writing
+all four MRT outputs like pbr.frag.  Plants come from veg_lib.scatter.place(site, knobs):
+deterministic from the house footprint, runtime only (never stored in the Scene, the
+document or a file).
+
+LOD per plant (veg_lib.scatter.lod_split): procedural mesh near, CPU-baked impostor card
+far, dithered cross-fade over a 15% band (no pop), culled past veg_cull_ft.  Draws per
+frame: one instanced draw per species in view (<= 3) + one card draw (far plants and the
+treeline) = at most 4 draw calls; instance tables are a few hundred rows (CPU numpy).
+
+Also publishes targets['veg_mask'] (grass breakup mask, veg_lib.breakup) so CP's ground
+and grass shaders can read it (PROPOSE_TO_CP.md) and `shadow_casters()` for his CSM.
+Budget (design, High 720p RTX 5060): 0.6 ms.  GPU timing pending.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ._mgl import moderngl
+from .base import Pass, set_all, bind_tex, camera_uniforms, bind_lighting
+from .veg_lib.common import (veg_tier, site_for_gpu, frustum_planes, spheres_visible, plan_to_world,
+                             world_to_plan, asset_path, BUDGET_MS_HIGH)
+from .veg_lib import meshes as vm
+from .veg_lib.scatter import place, lod_split, bounds_radius, INST_FLOATS, TREELINE_SPECIES_FLAG
+
+DRAW_FLOATS = 11            # instance row + LOD fade
+WIND_DIR = (0.8, 0.6)       # same plan wind as CP's grass
+WIND_STRENGTH = 0.35
+SWAY_IN = {vm.TREE: 10.0, vm.PALM: 16.0, vm.SHRUB: 2.5}
+FLUTTER_IN = {vm.TREE: 1.2, vm.PALM: 2.2, vm.SHRUB: 0.6}
+BARK_TINT = {vm.TREE: (0.95, 0.9, 0.85), vm.PALM: (0.95, 0.92, 0.88), vm.SHRUB: (0.8, 0.7, 0.6)}
+ALPHA_CUT = 0.5
+PROGRAMS = {
+    'veg_plant': ('veg_plant.vert', 'veg_plant.frag'),
+    'veg_shadow': ('veg_plant.vert', 'veg_shadow.frag'),
+    'veg_card': ('veg_card.vert', 'veg_card.frag'),
+}
+TEXTURES = ('veg_leaf_atlas.png', 'veg_bark.jpg', 'veg_impostors.png')
+
+
+def _vao(ctx, prog, parts, ibo=None, cache=None, key=None):
+    """VAO with attributes the program dropped turned into padding."""
+    if cache is not None and key in cache:
+        return cache[key]
+    content = []
+    for buf, layout, names in parts:
+        fmt, used = [], []
+        div = '/i' if layout.endswith('/i') else ''
+        comps = layout.replace('/i', '').split()
+        for c, n in zip(comps, names):
+            if n in prog:
+                fmt.append(c)
+                used.append(n)
+            else:
+                fmt.append(f'{int(c[:-1]) * 4}x')
+        if used:
+            content.append((buf, ' '.join(fmt) + div, *used))
+    v = ctx.vertex_array(prog, content, index_buffer=ibo, index_element_size=4) if ibo is not None \
+        else ctx.vertex_array(prog, content)
+    if cache is not None:
+        cache[key] = v
+    return v
+
+
+class VegPlantsPass(Pass):
+    name = 'veg_plants'
+    slot = 'veg'
+    order = 10
+    budget_ms = BUDGET_MS_HIGH['veg_plants']
+
+    def __init__(self):
+        super().__init__()
+        self._site_cache = {}
+        self.inst = np.zeros((0, INST_FLOATS), 'f4')
+        self._inst_key = None
+        self._gl = None
+        self._vaos = {}
+        self.drawn = {'near': 0, 'far': 0, 'draws': 0}
+        self.mask = None
+
+    # -- GL resources -----------------------------------------------------------------
+    def _ensure_gl(self):
+        if self._gl is not None:
+            return self._gl
+        from .textures import TextureCache
+        ctx = self.ctx
+        g = {'mesh': {}, 'ibuf': {}, 'tex': TextureCache(ctx, aniso=8.0)}
+        for sp in vm.BUILDERS:
+            v, i = vm.species_mesh(sp)
+            g['mesh'][sp] = (ctx.buffer(np.ascontiguousarray(v).tobytes()), ctx.buffer(i.tobytes()), len(i))
+            g['ibuf'][sp] = ctx.buffer(reserve=DRAW_FLOATS * 4 * 64, dynamic=True)
+        g['card_vbo'] = ctx.buffer(vm.CARD_CORNERS.tobytes())
+        g['card_ibo'] = ctx.buffer(vm.CARD_INDEX.tobytes())
+        g['card_ibuf'] = ctx.buffer(reserve=DRAW_FLOATS * 4 * 64, dynamic=True)
+        tex = {}
+        for fn in TEXTURES:
+            t = g['tex'].get(asset_path(fn))
+            t.repeat_x = t.repeat_y = fn == 'veg_bark.jpg'
+            tex[fn] = t
+        g['textures'] = tex
+        self._gl = g
+        return g
+
+    def _upload(self, buf_key, sp, rows):
+        g = self._gl
+        data = np.ascontiguousarray(rows, 'f4').tobytes()
+        buf = g['ibuf'][sp] if buf_key == 'near' else g['card_ibuf']
+        if len(data) > buf.size:
+            buf.orphan(max(len(data), buf.size * 2))     # same GL buffer name: VAOs stay valid
+        buf.write(data)
+        return buf
+
+    def program(self, key, frame, extra=None):
+        from . import tiers
+        d = tiers.shader_defines(frame.tier)
+        if extra:
+            d.update(extra)
+        vs, fs = PROGRAMS[key]
+        return self.res.program(vs, fs, d)
+
+    # -- placement -----------------------------------------------------------------
+    def instances(self, frame):
+        vt = veg_tier(frame.tier)
+        site = site_for_gpu(self.gpu, frame, self._site_cache)
+        key = (None if site is None else site.seed, vt['name'], id(site))
+        if key != self._inst_key:
+            self.inst = place(site, vt)
+            self._inst_key = key
+        return site, vt, self.inst
+
+    def _rows(self, frame):
+        site, vt, inst = self.instances(frame)
+        if not len(inst):
+            return None
+        cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
+        near, nf, far, ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
+        planes = frustum_planes(frame.view_proj)
+        rad = bounds_radius(inst)
+        ctr = inst[:, :3].astype('f8').copy()
+        ctr[:, 2] += rad * 0.8
+        vis = spheres_visible(planes, plan_to_world(ctr), rad)
+        return inst, near[vis[near]], nf[vis[near]], far[vis[far]], ff[vis[far]]
+
+    # -- draw ------------------------------------------------------------------------
+    def _run(self, frame):
+        T = frame.targets
+        vt = veg_tier(frame.tier)
+        self._publish_mask(frame)
+        self.drawn = {'near': 0, 'far': 0, 'draws': 0}
+        T['veg_drawn'] = self.drawn
+        if not vt['veg_plants']:
+            return
+        r = self._rows(frame)
+        if r is None:
+            return
+        inst, near, nf, far, ff = r
+        g = self._ensure_gl()
+        ctx = self.ctx
+        T['main_fbo'].use()
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.depth_func = '<='
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.disable(moderngl.BLEND)
+        cu = camera_uniforms(frame)
+        common = {'u_time': float(frame.time), 'u_prev_time': float(frame.time - frame.dt),
+                  'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
+                  'u_translucency': 0.55}
+        sp_col = inst[:, 8]
+        if len(near):
+            p = self.program('veg_plant', frame)
+            set_all(p, cu)
+            set_all(p, common)
+            u = bind_lighting(p, frame, first_unit=8)
+            bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
+            bind_tex(p, 'u_bark', g['textures']['veg_bark.jpg'], 1)
+            for sp in vm.BUILDERS:
+                m = sp_col[near] == sp
+                if not np.any(m):
+                    continue
+                rows = np.hstack([inst[near[m]], nf[m][:, None]])
+                buf = self._upload('near', sp, rows)
+                set_all(p, {'u_sway_amp': SWAY_IN[sp], 'u_flutter': FLUTTER_IN[sp], 'u_bark_tint': BARK_TINT[sp]})
+                vbo, ibo, _n = g['mesh'][sp]
+                v = _vao(ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
+                                  (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                         (id(p), ('near', sp)))
+                v.render(moderngl.TRIANGLES, instances=int(m.sum()))
+                self.drawn['near'] += int(m.sum())
+                self.drawn['draws'] += 1
+        if len(far):
+            p = self.program('veg_card', frame)
+            set_all(p, cu)
+            set_all(p, common)
+            bind_lighting(p, frame, first_unit=8)
+            bind_tex(p, 'u_impostors', g['textures']['veg_impostors.png'], 0)
+            ext = np.asarray([vm.impostor_extent(s) for s in (vm.TREE, vm.PALM, vm.SHRUB)], 'f4')
+            set_all(p, {'u_card_ext': ext, 'u_cells': 3.0, 'u_sway_amp': 8.0})
+            rows = np.hstack([inst[far], ff[:, None]])
+            buf = self._upload('far', 0, rows)
+            v = _vao(ctx, p, [(g['card_vbo'], '2f', ('in_corner',)),
+                              (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
+                     (id(p), ('far', 0)))
+            v.render(moderngl.TRIANGLES, instances=len(far))
+            self.drawn['far'] = len(far)
+            self.drawn['draws'] += 1
+        ctx.disable(moderngl.DEPTH_TEST)
+
+    def shadow_casters(self, frame, view_proj, max_dist_in=None):
+        """Depth-only near plants for one shadow cascade (CP's ShadowCSMPass calls this with
+        its cascade view_proj while the cascade FBO/viewport is bound; see PROPOSE_TO_CP.md).
+        Returns the instances drawn."""
+        vt = veg_tier(frame.tier)
+        if not vt['veg_plants'] or not vt.get('veg_shadows'):
+            return 0
+        site, vt, inst = self.instances(frame)
+        if not len(inst):
+            return 0
+        g = self._ensure_gl()
+        cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
+        near, nf, _f, _ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
+        keep = inst[near, 8] < TREELINE_SPECIES_FLAG
+        near, nf = near[keep], np.ones(int(keep.sum()), 'f4')
+        p = self.program('veg_shadow', frame)
+        set_all(p, {'u_view_proj': np.asarray(view_proj, 'f4'), 'u_cur_view_proj': np.asarray(view_proj, 'f4'),
+                    'u_prev_view_proj': np.asarray(view_proj, 'f4'), 'u_time': float(frame.time),
+                    'u_prev_time': float(frame.time), 'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH,
+                    'u_alpha_cut': ALPHA_CUT, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos)})
+        bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
+        n = 0
+        for sp in vm.BUILDERS:
+            m = inst[near, 8] == sp
+            if not np.any(m):
+                continue
+            buf = self._upload('near', sp, np.hstack([inst[near[m]], nf[m][:, None]]))
+            set_all(p, {'u_sway_amp': SWAY_IN[sp], 'u_flutter': 0.0})
+            vbo, ibo, _ = g['mesh'][sp]
+            v = _vao(self.ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
+                                   (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                     (id(p), ('near', sp)))
+            v.render(moderngl.TRIANGLES, instances=int(m.sum()))
+            n += int(m.sum())
+        return n
+
+    def _publish_mask(self, frame):
+        vt = veg_tier(frame.tier)
+        if not vt.get('grass_breakup'):
+            return
+        site = site_for_gpu(self.gpu, frame, self._site_cache)
+        if site is None:
+            return
+        from .veg_lib import breakup
+        if self.mask is None or self.mask.seed != site.seed:
+            if self.mask is not None:
+                self.mask.release()
+            self.mask = breakup.MaskTexture(self.ctx, site)
+        frame.targets['veg_mask'] = self.mask.as_target()
+        frame.targets['veg_pass'] = self
+
+    def _release(self):
+        for v in self._vaos.values():
+            v.release()
+        self._vaos = {}
+        g = self._gl
+        if g is not None:
+            for vbo, ibo, _ in g['mesh'].values():
+                vbo.release()
+                ibo.release()
+            for b in g['ibuf'].values():
+                b.release()
+            for k in ('card_vbo', 'card_ibo', 'card_ibuf'):
+                g[k].release()
+            g['tex'].release()
+        self._gl = None
+        if self.mask is not None:
+            self.mask.release()
+            self.mask = None
+
+
+PASSES = [VegPlantsPass]

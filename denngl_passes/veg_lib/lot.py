@@ -1,0 +1,298 @@
+"""Lot dressing for DennGL (QB, qb-rend-veg): procedural props and decal placement.
+
+Everything is derived from the plan footprint (veg_lib.common.Site) and its seed, at
+runtime only; nothing is written back to the document, so .acad files stay identical.
+
+Props (one static VBO, one draw): AC condenser, mailbox on a post, 2 roll-out trash
+cans, a satellite dish on a fascia bracket, and a wood utility pole with street lines and
+a catenary service drop (power lines gated by tier key props_power_lines).
+Prop vertex: pos (3f, plan inches, Z up), normal (3f), colour (3f linear), rough, metal.
+
+Decals (one instanced draw, multiplicative): oil stains + cracks on the driveway, rust
+streaks under the eave and a dirt-splash band along the wall base.
+Decal instance: centre (3f), axis u (3f), axis v (3f), atlas cell (1f), strength (1f).
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .common import FT
+
+PROP_FLOATS = 11
+DECAL_FLOATS = 11
+OIL, CRACK, RUST, DIRT = 0, 1, 2, 3
+
+# linear albedo
+C_AC = (0.42, 0.43, 0.42)
+C_AC_TOP = (0.05, 0.05, 0.05)
+C_PAD = (0.35, 0.34, 0.32)
+C_MAILBOX = (0.03, 0.03, 0.03)
+C_POST = (0.55, 0.53, 0.5)
+C_CAN = ((0.06, 0.12, 0.07), (0.07, 0.08, 0.1))
+C_LID = (0.05, 0.05, 0.05)
+C_DISH = (0.62, 0.62, 0.6)
+C_POLE = (0.16, 0.11, 0.07)
+C_WIRE = (0.02, 0.02, 0.02)
+
+
+class _Mesh:
+    def __init__(self):
+        self.v = []
+
+    def tri(self, a, b, c, n, col, rough, metal):
+        for p in (a, b, c):
+            self.v.append((*p, *n, *col, rough, metal))
+
+    def quad(self, a, b, c, d, col, rough=0.6, metal=0.0, n=None):
+        a, b, c, d = (np.asarray(x, 'f8') for x in (a, b, c, d))
+        if n is None:
+            n = np.cross(b - a, d - a)
+            n = n / max(np.linalg.norm(n), 1e-9)
+        self.tri(a, b, c, n, col, rough, metal)
+        self.tri(a, c, d, n, col, rough, metal)
+
+    def box(self, c, size, yaw, col, rough=0.6, metal=0.0, top=None):
+        cx, cy, z0 = c
+        sx, sy, sz = (s / 2 for s in size)
+        cs, sn = math.cos(yaw), math.sin(yaw)
+
+        def P(x, y, z):
+            return (cx + x * cs - y * sn, cy + x * sn + y * cs, z0 + z)
+        h = sz * 2
+        pts = {(i, j, k): P(i * sx, j * sy, k * h) for i in (-1, 1) for j in (-1, 1) for k in (0, 1)}
+        q = self.quad
+        q(pts[-1, -1, 0], pts[1, -1, 0], pts[1, -1, 1], pts[-1, -1, 1], col, rough, metal)
+        q(pts[1, -1, 0], pts[1, 1, 0], pts[1, 1, 1], pts[1, -1, 1], col, rough, metal)
+        q(pts[1, 1, 0], pts[-1, 1, 0], pts[-1, 1, 1], pts[1, 1, 1], col, rough, metal)
+        q(pts[-1, 1, 0], pts[-1, -1, 0], pts[-1, -1, 1], pts[-1, 1, 1], col, rough, metal)
+        q(pts[-1, -1, 1], pts[1, -1, 1], pts[1, 1, 1], pts[-1, 1, 1], top or col, rough, metal)
+
+    def cyl(self, base, r0, r1, h, col, rough=0.6, metal=0.0, segs=10, cap=True, axis=None):
+        base = np.asarray(base, 'f8')
+        ax = np.asarray(axis if axis is not None else (0, 0, 1), 'f8')
+        ax = ax / np.linalg.norm(ax)
+        t = np.cross(ax, (1, 0, 0) if abs(ax[0]) < 0.9 else (0, 1, 0))
+        t /= np.linalg.norm(t)
+        b = np.cross(ax, t)
+        top = base + ax * h
+        for i in range(segs):
+            a0, a1 = 2 * math.pi * i / segs, 2 * math.pi * (i + 1) / segs
+            d0, d1 = t * math.cos(a0) + b * math.sin(a0), t * math.cos(a1) + b * math.sin(a1)
+            p0, p1 = base + d0 * r0, base + d1 * r0
+            q0, q1 = top + d0 * r1, top + d1 * r1
+            nm = (d0 + d1) / np.linalg.norm(d0 + d1)
+            self.tri(p0, p1, q1, nm, col, rough, metal)
+            self.tri(p0, q1, q0, nm, col, rough, metal)
+            if cap:
+                self.tri(top, q0, q1, ax, col, rough, metal)
+
+    def wire(self, p0, p1, sag, col, thick=0.9, segs=14):
+        """Catenary-ish wire (parabola, sag inches at mid span) as two crossed ribbons."""
+        p0, p1 = np.asarray(p0, 'f8'), np.asarray(p1, 'f8')
+        d = p1 - p0
+        side = np.cross(d, (0, 0, 1))
+        side = side / max(np.linalg.norm(side), 1e-9) * thick * 0.5
+        up = np.array((0, 0, thick * 0.5))
+        pts = [p0 + d * (i / segs) - np.array((0, 0, 4 * sag * (i / segs) * (1 - i / segs))) for i in range(segs + 1)]
+        for a, b in zip(pts[:-1], pts[1:]):
+            for o in (side, up):
+                self.quad(a - o, b - o, b + o, a + o, col, 0.5, 0.0, n=(0.0, 0.0, 1.0))
+
+    def array(self):
+        return np.asarray(self.v, 'f4').reshape(-1, PROP_FLOATS)
+
+
+# -- site helpers ---------------------------------------------------------------------
+
+def _drive(site):
+    if not site.paved:
+        return None, site.ground_z
+    i = int(np.argmax([(r[2] - r[0]) * (r[3] - r[1]) for r in site.paved]))
+    z = site.paved_z[i] if i < len(getattr(site, 'paved_z', []) or []) else site.ground_z
+    return site.paved[i], float(z)
+
+
+def _street_dist(site):
+    """Distance from the house centre to the lot's street edge along site.front."""
+    f = np.asarray(site.front, 'f8')
+    P = np.asarray(site.lawn, 'f8') - np.asarray(site.center, 'f8')
+    return float(np.max(P @ f))
+
+
+def _walls_by(site, sign, tol=0.3):
+    f = np.asarray(site.front, 'f8')
+    out = []
+    for w in site.walls:
+        d = float(np.dot(w.n, f))
+        if (sign > 0 and d > 1 - tol) or (sign < 0 and d < -1 + tol) or (sign == 0 and abs(d) < tol):
+            out.append(w)
+    return sorted(out, key=lambda w: -w.length)
+
+
+def _on_wall(w, t, out_in):
+    a, b, n = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8'), np.asarray(w.n, 'f8')
+    p = a + (b - a) * t + n * out_in
+    return p, (b - a) / max(np.linalg.norm(b - a), 1e-9), n
+
+
+# -- props ------------------------------------------------------------------------------
+
+def build_props(site, vt) -> tuple[np.ndarray, dict]:
+    """(vertices (n, PROP_FLOATS) float32, placements) for the lot; empty when off/None."""
+    if site is None or not vt.get('props_on'):
+        return np.zeros((0, PROP_FLOATS), 'f4'), {}
+    rng = site.rng('props')
+    m = _Mesh()
+    gz = site.ground_z
+    f = np.asarray(site.front, 'f8')
+    side = np.array((-f[1], f[0]))
+    where = {}
+    sides = _walls_by(site, 0) or list(site.walls)
+    backs = _walls_by(site, -1) or sides
+    fronts = _walls_by(site, 1) or sides
+    # AC condenser on a pad, 30 in off a side wall, towards the back
+    if sides:
+        w = sides[int(rng.integers(len(sides)))]
+        p, t, n = _on_wall(w, float(rng.uniform(0.55, 0.8)) if np.dot(np.asarray(w.b) - np.asarray(w.a), f) > 0 else float(rng.uniform(0.2, 0.45)), 30.0)
+        yaw = math.atan2(t[1], t[0])
+        m.box((p[0], p[1], gz), (40, 40, 4), yaw, C_PAD, 0.9)
+        m.box((p[0], p[1], gz + 4), (30, 30, 30), yaw, C_AC, 0.45, 0.6, top=C_AC_TOP)
+        m.cyl((p[0], p[1], gz + 34), 11.0, 11.0, 1.0, C_AC_TOP, 0.6, 0.3, segs=12)
+        # refrigerant line set into the wall
+        q = p - n * 30.0
+        m.cyl((p[0] - n[0] * 15, p[1] - n[1] * 15, gz + 20), 0.6, 0.6, 15.0, (0.55, 0.35, 0.2), 0.4, 1.0, 6, False,
+              axis=(-n[0], -n[1], 0.0))
+        where['ac'] = (float(p[0]), float(p[1]))
+        del q
+    # mailbox at the street edge, beside the drive
+    drive, dz = _drive(site)
+    sd = _street_dist(site) - 2 * FT
+    if drive is not None:
+        dc = np.array(((drive[0] + drive[2]) / 2, (drive[1] + drive[3]) / 2))
+        half = abs(np.dot((drive[2] - drive[0], drive[3] - drive[1]), side)) / 2
+        base = np.asarray(site.center) + f * sd
+        base = base + side * (np.dot(dc - base, side) + half + 30.0)
+    else:
+        base = np.asarray(site.center) + f * sd + side * 8 * FT
+    yaw = math.atan2(f[1], f[0])
+    m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
+    m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
+    where['mailbox'] = (float(base[0]), float(base[1]))
+    # trash cans by the front corner of a side wall (garage side if any)
+    if sides:
+        w = max(sides, key=lambda w: np.dot((np.asarray(w.a) + np.asarray(w.b)) / 2 - np.asarray(site.center), f))
+        a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
+        tfront = 1.0 if np.dot(b - a, f) > 0 else 0.0
+        for k in range(2):
+            t = abs(tfront - (3.5 + k * 2.6) * FT / max(w.length, 1.0))
+            p, tt, n = _on_wall(w, float(np.clip(t, 0.05, 0.95)), 20.0)
+            col = C_CAN[k % 2]
+            yaw2 = math.atan2(tt[1], tt[0]) + float(rng.normal(0, 0.12))
+            m.box((p[0], p[1], gz), (24, 27, 40), yaw2, col, 0.55)
+            m.box((p[0], p[1], gz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
+        where['trash'] = 2
+    # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
+    if backs:
+        w = backs[0]
+        p, t, n = _on_wall(w, float(rng.uniform(0.2, 0.8)), 4.0)
+        z = site.house_top - 10.0
+        m.box((p[0], p[1], z - 4), (3, 3, 14), 0.0, C_DISH, 0.5, 0.8)
+        aim = np.array((0.25, -0.6, 0.76))            # plan: south-ish (-y) at ~50 deg up (Florida)
+        aim /= np.linalg.norm(aim)
+        c = np.array((p[0] + n[0] * 10, p[1] + n[1] * 10, z + 10))
+        m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=aim)
+        m.cyl(c - aim * 4, 15.0, 1.0, 5.0, C_DISH, 0.45, 0.6, segs=14, cap=False, axis=-aim)
+        m.cyl(c, 0.6, 0.6, 14.0, C_DISH, 0.5, 0.8, 6, False, axis=aim)
+        m.box((c[0] + aim[0] * 14, c[1] + aim[1] * 14, c[2] + aim[2] * 14 - 2), (4, 3, 4), 0.0, C_AC_TOP, 0.5)
+        m.cyl((p[0], p[1], z), 0.8, 0.8, 12.0, C_DISH, 0.5, 0.8, 6, False, axis=(n[0], n[1], 0.25))
+        where['dish'] = (float(p[0]), float(p[1]))
+    # utility pole + street lines + service drop
+    if vt.get('props_power_lines'):
+        # at a side lot line (shared with the neighbour), just behind the street edge
+        P = np.asarray(site.lawn, 'f8') - np.asarray(site.center, 'f8')
+        edge = float(np.max(P @ -side))
+        pole = np.asarray(site.center) + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
+        H = 34 * FT
+        m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
+        arm_z = H - 18.0
+        m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)
+        m.cyl((pole[0] - side[0] * 2, pole[1] - side[1] * 2, gz + H - 70), 14.0, 14.0, 40.0, (0.36, 0.37, 0.36), 0.5, 0.7)
+        span = 140 * FT
+        for o in (-3.6 * FT, 0.0, 3.6 * FT):
+            tip = np.array((pole[0] + side[0] * 0 + f[0] * o, pole[1] + f[1] * o, gz + arm_z + 5))
+            for s in (-1, 1):
+                m.wire(tip, tip + np.array((side[0], side[1], 0.0)) * span * s, 40.0, C_WIRE, 0.9, 18)
+        low = np.array((pole[0], pole[1], gz + H - 84))
+        for s in (-1, 1):
+            m.wire(low, low + np.array((side[0], side[1], 0.0)) * span * s, 50.0, C_WIRE, 1.1, 18)
+        # service drop to a mast on the front-most wall nearest the pole
+        cand = fronts + sides
+        if cand:
+            w = min(cand, key=lambda w: np.linalg.norm((np.asarray(w.a) + np.asarray(w.b)) / 2 - pole))
+            a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
+            t = 0.1 if np.linalg.norm(a - pole) < np.linalg.norm(b - pole) else 0.9
+            mp, tt, n = _on_wall(w, t, 3.0)
+            mz = site.house_top + 30.0
+            m.cyl((mp[0], mp[1], site.house_top - 50.0), 1.2, 1.2, 80.0, (0.5, 0.5, 0.5), 0.4, 0.9, 8)
+            m.box((mp[0], mp[1], site.house_top - 70.0), (10, 6, 16), math.atan2(tt[1], tt[0]), (0.45, 0.46, 0.45), 0.5, 0.7)
+            m.wire(low + np.array((0, 0, -6.0)), (mp[0], mp[1], mz), 22.0, C_WIRE, 1.0, 16)
+            where['service_drop'] = True
+        where['pole'] = (float(pole[0]), float(pole[1]))
+    return m.array(), where
+
+
+# -- decals -----------------------------------------------------------------------------
+
+def place_decals(site, vt) -> np.ndarray:
+    """(n, DECAL_FLOATS) float32 decal quads, at most vt['decal_max']."""
+    cap = int(vt.get('decal_max') or 0) if vt.get('decals_on') else 0
+    if site is None or cap <= 0:
+        return np.zeros((0, DECAL_FLOATS), 'f4')
+    rng = site.rng('decals')
+    f = np.asarray(site.front, 'f8')
+    rows = []
+
+    def flat(c, size, yaw, cell, k):
+        u = np.array((math.cos(yaw), math.sin(yaw), 0.0)) * size[0] / 2
+        v = np.array((-math.sin(yaw), math.cos(yaw), 0.0)) * size[1] / 2
+        rows.append((*c, *u, *v, cell, k))
+
+    def wall(w, t, width, z0, height, cell, k):
+        p, tt, n = _on_wall(w, t, 0.25)
+        u = np.array((tt[0], tt[1], 0.0)) * width / 2
+        v = np.array((0.0, 0.0, height / 2))
+        rows.append((p[0], p[1], z0 + height / 2, *u, *v, cell, k))
+
+    drive, dz = _drive(site)
+    if drive is not None:
+        x0, y0, x1, y1 = drive
+        dc = np.array(((x0 + x1) / 2, (y0 + y1) / 2))
+        ext = np.array((x1 - x0, y1 - y0)) / 2
+        along = abs(np.dot(ext, f))
+        # oil where cars park: house end of the drive
+        for k in range(2):
+            p = dc - f * along * float(rng.uniform(0.35, 0.65)) + np.array((-f[1], f[0])) * float(rng.uniform(-0.4, 0.4)) * abs(np.dot(ext, (-f[1], f[0])))
+            s = float(rng.uniform(2.2, 3.6)) * FT
+            flat((p[0], p[1], dz + 0.15), (s, s * float(rng.uniform(0.7, 1.0))), float(rng.uniform(0, math.pi)), OIL, float(rng.uniform(0.6, 0.9)))
+        for k in range(3):
+            p = dc + (rng.uniform(-0.8, 0.8, 2) * ext)
+            s = float(rng.uniform(4, 7)) * FT
+            flat((p[0], p[1], dz + 0.16), (s, s * 0.6), float(rng.uniform(0, math.pi)), CRACK, float(rng.uniform(0.6, 1.0)))
+    walls = sorted(site.walls, key=lambda w: -w.length)
+    # dirt splash band along the base of each exterior wall (12 ft segments)
+    for w in walls:
+        nseg = max(1, int(w.length // (12 * FT)))
+        for i in range(nseg):
+            t = (i + 0.5) / nseg
+            wall(w, t, w.length / nseg, w.z0, 18.0, DIRT, float(rng.uniform(0.45, 0.75)))
+    # rust streaks below the eave (fasteners, gutter straps)
+    for w in walls[:4]:
+        t = float(rng.uniform(0.15, 0.85))
+        hgt = float(rng.uniform(3.5, 6.0)) * FT
+        wall(w, t, float(rng.uniform(1.4, 2.2)) * FT, min(w.z1, site.house_top) - hgt - 2.0, hgt, RUST, float(rng.uniform(0.35, 0.6)))
+    # cap: drive decals first, then alternate rust / dirt so small caps still show both
+    out = np.asarray(rows, 'f4').reshape(-1, DECAL_FLOATS)
+    pri = np.argsort(np.where(out[:, 9] <= CRACK, 0, np.where(out[:, 9] == RUST, 1, 2)), kind='stable')
+    return np.ascontiguousarray(out[pri][:cap])
