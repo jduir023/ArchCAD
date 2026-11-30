@@ -69,8 +69,10 @@ def test_plan_point_prefers_ray_at_and_matches_camera_params():
     import edit3d
 
     class _V:
+        # Same keys as the official pick _CAM (no 'explode': camera_params
+        # never reads it; the view's own _cam may carry it).
         _cam = {'az': 0.85, 'el': 0.58, 'center': (0.0, 0.0, 0.0), 'scale': 1.0,
-                'dist': 1000.0, 'panx': 0.0, 'pany': 0.0, 'explode': 0.0,
+                'dist': 1000.0, 'panx': 0.0, 'pany': 0.0,
                 'proj': 'persp', 'fov': 1.0}
 
         def width(self):
@@ -82,6 +84,9 @@ def test_plan_point_prefers_ray_at_and_matches_camera_params():
     v = _V()
     base = edit3d.plan_point_on_z(v, 410.0, 330.0, 0.0)
     assert base is not None
+    # 'explode' in a view _cam must not move the camera.
+    assert (scene3d.camera_params(dict(v._cam, explode=0.0), 800, 600)
+            == scene3d.camera_params(v._cam, 800, 600))
     cp = scene3d.camera_params(v._cam, 800, 600)
     import numpy as np
     eye = np.asarray(cp['eye'], float)

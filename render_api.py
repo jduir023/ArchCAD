@@ -104,8 +104,10 @@ class DennGLRenderer(Renderer3D, Protocol):
     """Extra members DennGL adds (NEW_MEMBERS)."""
 
     def ray_at(self, x, y) -> tuple:
-        """(origin, direction) in model inches for widget point (x, y), from
-        scene3d.camera_params(self._cam, w, h); same ray as pick_at."""
+        """(origin, direction) for widget point (x, y) in the Quick (QML) Y-up
+        frame of scene3d.camera_params / MeshSpec.verts (model (x, y, z) ->
+        (x, z, -y), units inches), from camera_params(self._cam, w, h); the
+        same ray as pick_at. edit3d converts it back with from_quick()."""
     def render_image(self, w, h): ...
     def stats(self) -> dict:
         """{'fps', 'frame_ms', 'pass_ms': {name: ms}, 'tris', 'draws', 'tier'}."""

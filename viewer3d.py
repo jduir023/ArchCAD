@@ -28,6 +28,7 @@ Coordinates: scene inches. Plan X → world X, plan Y → world Y, Z up.
 from __future__ import annotations
 
 import math
+import os
 import numpy as np
 
 from PySide6.QtWidgets import (
@@ -6330,6 +6331,21 @@ class Viewer3DWidget(QWidget):
         self.update()
 
 
+RENDERER_ENV = 'DENNCAD_RENDERER'
+
+
+def renderer_override():
+    """'denngl' | 'quick' | 'classic' from DENNCAD_RENDERER, else None."""
+    v = os.environ.get(RENDERER_ENV, '').strip().lower()
+    return v if v in ('denngl', 'quick', 'classic') else None
+
+
+def effective_renderer(renderer):
+    """The renderer a 3D window should use: the env override wins."""
+    r = renderer_override() or str(renderer or 'quick').lower()
+    return r if r in ('denngl', 'quick', 'classic') else 'quick'
+
+
 class Viewer3DDialog(QDialog):
     """3D window: colours, siding, shutters, deck, roof, cutaway, walk."""
 
@@ -6357,7 +6373,9 @@ class Viewer3DDialog(QDialog):
         # A working Quick 3D view is kept and reset (a new one costs a new
         # QML scene and ~0.4 s of stalled UI); anything else is rebuilt.
         keep = None
-        if (renderer != 'classic' and self.renderer_kind == 'quick'
+        want = effective_renderer(renderer)
+        if (want != 'classic' and self.renderer_kind in ('quick', 'denngl')
+                and self.renderer_kind == want
                 and getattr(old_view, 'recycle', None) is not None
                 and not getattr(old_view, '_failed', True)):
             keep = old_view
@@ -6393,8 +6411,7 @@ class Viewer3DDialog(QDialog):
             deck_depth_in = DEFAULT_DECK_DEPTH_IN
         view = getattr(self, '_view', None)
         if (view is None or getattr(view, '_failed', False)
-                or (renderer == 'classic' and self.renderer_kind != 'classic')
-                or (renderer != 'classic' and self.renderer_kind != 'quick')):
+                or self.renderer_kind != effective_renderer(renderer)):
             self.reload(faces, wall_height_in=wall_height_in, roof_pitch=roof_pitch,
                         roof_style=roof_style, rebuild=rebuild, foundation=foundation,
                         stories=stories, siding=siding, deck=deck,
@@ -6885,13 +6902,33 @@ class Viewer3DDialog(QDialog):
                 return
 
     def _make_view(self, renderer):
-        """Quick 3D when it can start, else Classic 3D with a note why."""
+        """Pick the 3D view: DennGL (opt-in), then Quick 3D, then Classic 3D.
+
+        ``DENNCAD_RENDERER`` (denngl | quick | classic) forces the choice.
+        DennGL stays opt-in until CQ-14 Phase 5: it is only built when asked
+        for. A view that cannot start, or later emits failed(), drops to
+        Classic 3D with a note why.
+        """
+        renderer = effective_renderer(renderer)
         view = getattr(self, '_recycled_view', None)
         self._recycled_view = None
         if view is not None and renderer != 'classic':
+            kind = 'denngl' if getattr(view, 'renderer_name', '') == 'denngl' else 'quick'
             view.failed.connect(self._quick_failed)
-            self.renderer_kind = 'quick'
+            self.renderer_kind = kind
             return view
+        if renderer == 'denngl':
+            try:
+                from viewer3d_denngl import DennGLWidget, denngl_available
+                ok, why = denngl_available()
+                if ok:
+                    view = DennGLWidget(self)
+                    view.failed.connect(self._quick_failed)
+                    self.renderer_kind = 'denngl'
+                    return view
+                self.renderer_note = f'DennGL unavailable: {why}'[:160]
+            except Exception as exc:  # never crash the 3D window
+                self.renderer_note = f'DennGL unavailable: {type(exc).__name__}: {exc}'[:160]
         if renderer != 'classic':
             try:
                 from viewer3d_quick import QuickViewer3DWidget, quick_available
@@ -6912,17 +6949,24 @@ class Viewer3DDialog(QDialog):
                'Wheel = zoom    '
                'Menu: elevations, section, clay, sun, floors    '
                'Walk: click the view, then WASD, Q/E height, Shift = faster')
-        if self.renderer_kind == 'quick':
+        if self.renderer_kind in ('quick', 'denngl'):
             return tip.replace('Wheel = zoom', 'Wheel = zoom to cursor    Click = pick')
         if self.renderer_note:
             return f'Classic 3D ({self.renderer_note})    ' + tip
         return tip
 
     def _quick_failed(self, reason):
-        """Quick 3D could not draw: swap in Classic 3D with the same state."""
+        """Quick 3D / DennGL could not draw: swap in Classic 3D with the same state."""
         old = self._view
-        if self.renderer_kind != 'quick' or old is None:
+        if self.renderer_kind not in ('quick', 'denngl') or old is None:
             return
+        failed_kind = 'DennGL' if self.renderer_kind == 'denngl' else 'Quick 3D'
+        rel = getattr(old, 'release', None) if failed_kind == 'DennGL' else None
+        if rel is not None:
+            try:
+                rel()
+            except Exception:
+                pass
         new = Viewer3DWidget(self)
         for key in list(vars(new)):
             if key in vars(old):
@@ -6934,7 +6978,7 @@ class Viewer3DDialog(QDialog):
         new.menu_requested.connect(self._show_menu)
         self._view = new
         self.renderer_kind = 'classic'
-        self.renderer_note = f'Quick 3D unavailable: {reason}'[:160]
+        self.renderer_note = f'{failed_kind} unavailable: {reason}'[:160]
         hint = getattr(self, '_hint', None)
         if hint is not None:
             hint.setText(self._hint_text())

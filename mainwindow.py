@@ -5505,7 +5505,7 @@ class MainWindow(QMainWindow):
         from viewer3d import build_model
         if rich is None:
             dlg = getattr(self, '_viewer3d_dialog', None)
-            rich = getattr(dlg, 'renderer_kind', 'classic') == 'quick'
+            rich = getattr(dlg, 'renderer_kind', 'classic') in ('quick', 'denngl')
         dicts = self._scene_dicts_for_3d(uids=bool(rich))
         bkey = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
         wall_h = float(self._est_ceil_ht.value()) * 12.0
@@ -5651,6 +5651,12 @@ class MainWindow(QMainWindow):
 
     # ── 3D renderer choice (QSettings, not the drawing) ───────────────
     def _3d_renderer_pref(self):
+        # DENNCAD_RENDERER (denngl | quick | classic) forces one; DennGL is
+        # opt-in this way only until CQ-14 Phase 5.
+        from viewer3d import renderer_override
+        forced = renderer_override()
+        if forced:
+            return forced
         act = getattr(self, '_act_classic_3d', None)
         if act is not None and act.isChecked():
             return 'classic'
@@ -6058,6 +6064,14 @@ class MainWindow(QMainWindow):
             else 'gable')
         renderer = self._3d_renderer_pref()
         rich = False
+        if renderer == 'denngl':
+            try:
+                from viewer3d_denngl import denngl_available
+                rich = denngl_available()[0]
+            except Exception:
+                rich = False
+            if not rich:
+                renderer = 'quick'
         if renderer == 'quick':
             try:
                 from viewer3d_quick import quick_available
