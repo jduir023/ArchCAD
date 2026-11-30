@@ -2730,6 +2730,15 @@ class MainWindow(QMainWindow):
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
         pifm.addRow('Pitch:', self._prop_pitch)
+        self._prop_ceiling = QComboBox()
+        self._prop_ceiling.setFixedWidth(148)
+        self._prop_ceiling.addItems(['Flat', 'Cathedral'])
+        self._prop_ceiling.setCurrentText('Flat')
+        self._prop_ceiling.setToolTip(
+            'Per-room ceiling. Flat is the default (and is omitted from '
+            'saved files). Cathedral is written as ceiling_type on the room.')
+        self._prop_ceiling_lbl = QLabel('Ceiling:')
+        pifm.addRow(self._prop_ceiling_lbl, self._prop_ceiling)
         pif.addLayout(pifm)
         pvl.addWidget(self._prop_pitch_frame)
 
@@ -2867,6 +2876,7 @@ class MainWindow(QMainWindow):
         self._prop_line_length.editingFinished.connect(self._prop_commit_line_length)
         self._prop_rotation.editingFinished.connect(self._prop_commit_rotation)
         self._prop_pitch.currentIndexChanged.connect(self._prop_commit_pitch)
+        self._prop_ceiling.currentIndexChanged.connect(self._prop_commit_ceiling)
         self._prop_story.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_elev.editingFinished.connect(self._prop_commit_elev)
         self._prop_elev_h.editingFinished.connect(self._prop_commit_elev)
@@ -3403,8 +3413,18 @@ class MainWindow(QMainWindow):
         self._est_pitch     = _combo(['3/12','4/12','5/12','6/12','8/12','12/12'], '4/12')
         self._est_rafter_overhang = QSpinBox()
         self._est_rafter_overhang.setRange(12, 96)
+        # Widget still opens at 24" (2 ft), the previous Roof-page init.
+        # EstimatorSettings default is RAFTER_OVERHANG_DEFAULT_FT (1.5 ft).
         self._est_rafter_overhang.setValue(24)
         self._est_rafter_overhang.setSuffix('"')
+        self._est_rafter_overhang.setToolTip(
+            'Eave / soffit overhang in inches (manual eave_in). '
+            'Presets: 1 ft, 2 ft, or 3 ft.')
+        self._est_overhang_preset = QComboBox()
+        self._est_overhang_preset.addItems(['1 ft', '2 ft', '3 ft', 'Custom'])
+        self._est_overhang_preset.setCurrentText('2 ft')
+        self._est_overhang_preset.setToolTip(
+            '1, 2 or 3 ft soffit, or Custom for a manual eave length.')
         self._est_rafter_sp = _combo(['12" o.c.','16" o.c.','19.2" o.c.','24" o.c.'], '16" o.c.')
         self._est_stick_style = _combo(['Gable', 'Hip'], 'Gable')
         self._est_stick_style.setToolTip(
@@ -3416,7 +3436,16 @@ class MainWindow(QMainWindow):
         self._est_stick_style_row = _row('🏠  Stick roof:',    self._est_stick_style)
         self._est_truss_sp_row    = _row('🔺  Truss spacing:',  self._est_truss_sp)
         self._est_pitch_row    = _row('📐  Roof pitch:',     self._est_pitch)
-        self._est_overhang_row = _row('➡️  Eave overhang:',  self._est_rafter_overhang)
+        _oh_wrap = QWidget()
+        _oh_lay = QHBoxLayout(_oh_wrap)
+        _oh_lay.setContentsMargins(0, 0, 0, 0)
+        _oh_lay.setSpacing(6)
+        _oh_lay.addWidget(self._est_overhang_preset)
+        _oh_lay.addWidget(self._est_rafter_overhang)
+        self._est_overhang_row = _row('➡️  Eave overhang:',  _oh_wrap)
+        self._est_overhang_preset.currentTextChanged.connect(self._est_on_overhang_preset)
+        self._est_rafter_overhang.valueChanged.connect(
+            lambda *_: self._est_sync_overhang_preset())
         self._est_rafter_row   = _row('🪵  Rafter spacing:', self._est_rafter_sp)
         self._est_cathedral = _chk('Cathedral ceiling (no ceiling joists)', False)
         self._est_cathedral.setToolTip(
@@ -5020,7 +5049,7 @@ class MainWindow(QMainWindow):
             'truss_spacing_in':  lambda v: self._est_truss_sp.setCurrentText(f'{int(v)}" o.c.'),
             'roof_pitch':        lambda v: self._est_pitch.setCurrentText(f'{int(v)}/12'),
             'rafter_spacing':    lambda v: self._est_rafter_sp.setCurrentText(f'{int(v)}" o.c.'),
-            'rafter_overhang_ft':lambda v: self._est_rafter_overhang.setValue(int(round(float(v) * 12))),
+            'rafter_overhang_ft':lambda v: self._est_set_rafter_overhang_ft(v),
             'footing_dia_in':    lambda v: self._est_set_footing_dia(v),
             'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
             'concrete_supply':   lambda v: self._est_set_concrete_supply(v),
@@ -7177,6 +7206,35 @@ class MainWindow(QMainWindow):
         key = normalize_stick_roof_style(style)
         self._est_stick_style.setCurrentText('Hip' if key == 'hip' else 'Gable')
 
+    def _est_sync_overhang_preset(self) -> None:
+        """Point the 1/2/3 ft combo at the spinbox, or Custom."""
+        combo = getattr(self, '_est_overhang_preset', None)
+        spin = getattr(self, '_est_rafter_overhang', None)
+        if combo is None or spin is None:
+            return
+        inches = int(spin.value())
+        label = {12: '1 ft', 24: '2 ft', 36: '3 ft'}.get(inches, 'Custom')
+        was = combo.blockSignals(True)
+        combo.setCurrentText(label)
+        combo.blockSignals(was)
+
+    def _est_set_rafter_overhang_ft(self, feet) -> None:
+        """Load a saved or preset overhang, including values that are not 1/2/3 ft."""
+        try:
+            inches = int(round(float(feet) * 12.0))
+        except (TypeError, ValueError):
+            return
+        self._est_rafter_overhang.setValue(max(12, min(96, inches)))
+        self._est_sync_overhang_preset()
+
+    def _est_on_overhang_preset(self, text: str) -> None:
+        if getattr(self, '_est_loading', False):
+            return
+        key = (text or '').strip().lower()
+        inches = {'1 ft': 12, '2 ft': 24, '3 ft': 36}.get(key)
+        if inches is not None:
+            self._est_rafter_overhang.setValue(inches)
+
     def _est_pick_data(self, combo, data):
         idx = combo.findData(data)
         if idx >= 0:
@@ -7693,6 +7751,8 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 1)
                     self._prop_pitch_frame.setVisible(True)
+                    self._prop_ceiling_lbl.setVisible(False)
+                    self._prop_ceiling.setVisible(False)
                 elif isinstance(item, ShapeItem):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
@@ -8211,6 +8271,44 @@ class MainWindow(QMainWindow):
 
         _a()
         self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+        self._sync_open_3d(reset=False)
+
+    def _prop_commit_ceiling(self, *_):
+        """Persist per-room ceiling_type (cathedral only written on save)."""
+        if self._props_updating:
+            return
+        from items import RoomItem, CEILING_TYPE_DEFAULT
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], RoomItem):
+            return
+        item = items[0]
+        text = (self._prop_ceiling.currentText() or 'Flat').strip().lower()
+        new = 'cathedral' if text.startswith('cathedral') else 'flat'
+        old = getattr(item, 'ceiling_type', CEILING_TYPE_DEFAULT) or 'flat'
+        if old == new:
+            return
+
+        def _write(it, v):
+            it.ceiling_type = v
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) != 1 or sel[0] is not it:
+                return
+            self._props_updating = True
+            try:
+                self._prop_ceiling.setCurrentText(
+                    'Cathedral' if v == 'cathedral' else 'Flat')
+            finally:
+                self._props_updating = False
+
+        def _a(it=item, v=new):
+            _write(it, v)
+
+        def _r(it=item, v=old):
+            _write(it, v)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Ceiling', _a, _r))
         self._sync_open_3d(reset=False)
 
     def _fill_prop_elev(self, item):

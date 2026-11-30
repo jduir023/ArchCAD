@@ -1829,7 +1829,7 @@ STICK_ROOF_STYLE_WHEN_MISSING = 'gable'
 STICK_ROOF_STYLE_NEW_DEFAULT = 'gable'
 # Each ceiling-joist line is two boards lapped over the center bearing.
 # A board must reach this far past mid-span; stock is 8/10/12/16 only.
-CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in
+CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in, IRC R802.3.2 minimum
 CEILING_JOIST_MAX_STOCK_FT = 16
 
 
@@ -1884,6 +1884,178 @@ def ceiling_joist_stock_ft(span_ft: float) -> int | None:
 
 
 
+
+
+# Roof-page presets are 1 / 2 / 3 ft plus a manual eave input. The class
+# and test default is 1.5 ft, which is none of those, so it is kept behind
+# this named constant so takeoffs do not change. Report it for the owner.
+RAFTER_OVERHANG_DEFAULT_FT = 1.5
+RAFTER_OVERHANG_PRESET_FT = (1.0, 2.0, 3.0)
+# Stick rafters size up to 2x8 when Table R802.4.1(1) requires it. Larger
+# tabulated sizes are not listed (no invented 2x10 / 2x12 takeoff).
+STICK_RAFTER_MAX_LISTED = '2x8'
+CEILING_JOIST_CENTER_BEARING_NOTE = (
+    'Ceiling joists need a center bearing wall or beam to lap on.')
+# Mid-span lap line: a wall or beam within this of center counts as bearing.
+CEILING_JOIST_BEARING_TOL_IN = 18.0  # 1.5 ft
+
+
+def room_ceiling_type(item) -> str:
+    """'flat' or 'cathedral' from a room dict. Missing field is flat."""
+    if not isinstance(item, dict):
+        return 'flat'
+    if 'ceiling_type' not in item:
+        return 'flat'
+    text = str(item.get('ceiling_type') or '').strip().lower()
+    if not text:
+        return 'flat'
+    if text in ('cathedral', 'vaulted', 'vault'):
+        return 'cathedral'
+    if text in ('flat', 'level', 'standard'):
+        return 'flat'
+    return 'flat'
+
+
+def write_ceiling_type(data: dict, value: str) -> dict:
+    """Set ceiling_type only when it is the non-default (cathedral).
+
+    Absent means flat, so old files stay unchanged and a flat value is
+    not written.
+    """
+    out = dict(data or {})
+    if room_ceiling_type({'ceiling_type': value}) == 'cathedral':
+        out['ceiling_type'] = 'cathedral'
+    else:
+        out.pop('ceiling_type', None)
+    return out
+
+
+def stick_listed_rafter_size(size_req: str) -> str:
+    """2x6, or 2x8 when the span table requires 2x8 or more. Never 2x10+."""
+    req = str(size_req or '').strip().lower()
+    if req in ('2x4', '2x6', ''):
+        return '2x6'
+    return STICK_RAFTER_MAX_LISTED
+
+
+def _room_is_open_ceiling(item) -> bool:
+    """Deck / porch / balcony labels do not get ceiling joists."""
+    label = str((item or {}).get('label', '') or '')
+    low = label.lower()
+    return any(w in low for w in (
+        'deck', 'porch', 'balcony', 'patio', 'carport', 'breezeway'))
+
+
+def ceiling_joists_have_center_bearing(
+        rooms, items, settings, *, span_is_x: bool = True) -> bool:
+    """True when a center bearing wall or Cantilever/beam sits under the lap.
+
+    Ceiling joists are two boards lapped at mid-span (R802.3.2). A bearing
+    is a wall near that mid-line (not an explicit non-bearing exterior
+    wall) or a joist-fill beam, or the house-floor Cantilever the
+    takeoff would place (crawl / foundation wall, one center beam up to
+    40 ft, when substructure is included).
+    """
+    rooms = [r for r in (rooms or [])
+             if isinstance(r, dict) and r.get('type', 'room') == 'room'
+             and not _room_is_open_ceiling(r)
+             and room_ceiling_type(r) != 'cathedral']
+    if not rooms:
+        return True
+    items = [d for d in (items or []) if isinstance(d, dict)]
+
+    def _xyxy(d):
+        if 'x1' in d or 'y1' in d:
+            x1 = float(d.get('x1', d.get('x', 0)) or 0)
+            y1 = float(d.get('y1', d.get('y', 0)) or 0)
+            x2 = float(d.get('x2', x1) or x1)
+            y2 = float(d.get('y2', y1) or y1)
+            return x1, y1, x2, y2
+        x = float(d.get('x', 0) or 0)
+        y = float(d.get('y', 0) or 0)
+        w = float(d.get('w', 0) or 0)
+        h = float(d.get('h', 0) or 0)
+        return x, y, x + w, y + h
+
+    def _room_box(r):
+        x = float(r.get('x', 0) or 0)
+        y = float(r.get('y', 0) or 0)
+        return x, y, x + float(r.get('w', 0) or 0), y + float(r.get('h', 0) or 0)
+
+    tol = CEILING_JOIST_BEARING_TOL_IN
+
+    def _covers(room, mid):
+        rx0, ry0, rx1, ry1 = _room_box(room)
+        # Walls near mid-span, running along the eave (the non-span axis).
+        for w in items:
+            if w.get('type') != 'wall':
+                continue
+            if w.get('bearing') is False:
+                continue
+            wtype = str(w.get('wall_type') or '').lower()
+            if wtype == 'exterior' and w.get('bearing') is not True:
+                continue
+            x1, y1, x2, y2 = _xyxy(w)
+            if span_is_x:
+                dist = min(abs(x1 - mid), abs(x2 - mid),
+                           abs(((x1 + x2) / 2.0) - mid))
+                # Also if the segment crosses mid.
+                if (x1 - mid) * (x2 - mid) <= 0:
+                    dist = min(dist, 0.0)
+                overlap = max(0.0, min(max(y1, y2), ry1) - max(min(y1, y2), ry0))
+            else:
+                dist = min(abs(y1 - mid), abs(y2 - mid),
+                           abs(((y1 + y2) / 2.0) - mid))
+                if (y1 - mid) * (y2 - mid) <= 0:
+                    dist = min(dist, 0.0)
+                overlap = max(0.0, min(max(x1, x2), rx1) - max(min(x1, x2), rx0))
+            if dist <= tol + 1e-6 and overlap >= 24.0:
+                return True
+        # Joist-fill with a beam size whose box covers the mid-line.
+        for jf in items:
+            if jf.get('type') != 'joist_fill':
+                continue
+            if not str(jf.get('beam_size') or '').strip():
+                continue
+            x0, y0, x1, y1 = _xyxy(jf)
+            if span_is_x:
+                if x0 - tol <= mid <= x1 + tol:
+                    overlap = max(0.0, min(y1, ry1) - max(y0, ry0))
+                    if overlap >= 24.0:
+                        return True
+            else:
+                if y0 - tol <= mid <= y1 + tol:
+                    overlap = max(0.0, min(x1, rx1) - max(x0, rx0))
+                    if overlap >= 24.0:
+                        return True
+        return False
+
+    # House-floor Cantilever: one center beam, crawl / foundation wall,
+    # span over 8 ft and not past 40 ft, when substructure is included.
+    fdn = str(getattr(settings, 'foundation_type', '') or '')
+    auto = (bool(getattr(settings, 'include_substructure', False))
+            and fdn in ('footer_block', 'concrete_wall')
+            and str(getattr(settings, 'building_type', 'building') or 'building')
+            not in ('deck', 'porch', 'pergola', 'gazebo', 'carport'))
+    if auto:
+        xs = [r['x'] for r in rooms] + [r['x'] + r['w'] for r in rooms]
+        span_in = (max(xs) - min(xs)) if span_is_x else 0.0
+        if not span_is_x:
+            ys = [r['y'] for r in rooms] + [r['y'] + r['h'] for r in rooms]
+            span_in = max(ys) - min(ys)
+        span_ft = span_in / 12.0
+        if 8.0 < span_ft <= 40.0 + 1e-6:
+            return True
+
+    for room in rooms:
+        x0, y0, x1, y1 = _room_box(room)
+        mid = (x0 + x1) / 2.0 if span_is_x else (y0 + y1) / 2.0
+        if not _covers(room, mid):
+            return False
+    return True
+
+
+
 @dataclass
 class EstimatorSettings:
     # Post / substructure
@@ -1917,7 +2089,7 @@ class EstimatorSettings:
     # Roof
     roof_pitch:        int    = 4         # in/12
     rafter_spacing:    int    = 16        # inches o.c.
-    rafter_overhang_ft: float = 1.5       # ft
+    rafter_overhang_ft: float = RAFTER_OVERHANG_DEFAULT_FT  # ft; not 1/2/3 (see constant)
     # Class default stays 'stick' so a missing .acad field (and any
     # EstimatorSettings() call that omits the key) matches d7bd24f.
     # New drawings and the Roof page use ROOF_FRAMING_NEW_DEFAULT ('truss').
@@ -3232,14 +3404,14 @@ class MaterialEstimator:
             roof_items = [d for d in scene_items if d.get('type') == 'roof']
             if len(masses) <= 1:
                 self._calc_roof(report, sched, foot_rooms, settings,
-                                roofs=roof_items)
+                                roofs=roof_items, scene_items=scene_items)
             else:
                 # House and garage are framed as their own roofs, each over
                 # its own span, not one truss across the box around both.
                 for mass in masses:
                     part = MaterialReport()
                     self._calc_roof(part, sched, [mass], settings,
-                                    roofs=roof_items)
+                                    roofs=roof_items, scene_items=scene_items)
                     self._merge_lines(report, part)
         if want_fin:
             self._calc_finish(report, finish_rooms, walls_m, settings)
@@ -8565,8 +8737,8 @@ class MaterialEstimator:
                 report.add(self.CAT_ROOF, f'{desc} × {stock}\'',
                            count, 'pcs', note)
 
-        _add_nested_runs(sub_runs, '2x6 subfascia',
-                         f'{sum(sub_runs):.0f} lf {cover}')
+        _add_nested_runs(sub_runs, '2x6 subfascia (gutter board)',
+                         f'{sum(sub_runs):.0f} lf {cover}; subfascia / gutter board')
         _add_nested_runs(sub_runs, '1x6 fascia',
                          f'{sum(sub_runs):.0f} lf fascia over the subfascia')
         if not hip:
@@ -8587,62 +8759,109 @@ class MaterialEstimator:
     def _add_stick_ceiling_and_ties(self, report: MaterialReport,
                                     sched: LumberSchedule, span_ft: float,
                                     eave_ft: float, settings: EstimatorSettings,
-                                    cathedral: bool) -> None:
-        """2x6 ceiling joists; they are the R802.3.1 rafter ties when present."""
+                                    cathedral: bool,
+                                    rooms=None, scene_items=None) -> None:
+        """2x6 ceiling joists; they are the R802.3.1 rafter ties when present.
+
+        Joists are listed only for non-cathedral rooms (global cathedral
+        still suppresses all of them). Each line is two stock boards
+        lapped over center (R802.3.2, 3 in past mid-span).
+        """
         if cathedral:
             return
         r_sp = float(settings.rafter_spacing or 16)
-        n = math.floor(eave_ft * 12 / r_sp) + 1
-        stock = ceiling_joist_stock_ft(span_ft)
-        half = float(span_ft or 0.0) / 2.0
-        need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
-        note = (
-            f'{n} ceiling joists at {r_sp:g}" o.c. spanning {span_ft:.1f} ft; '
-            f'each line is two boards lapped over the center bearing. '
-            f'They are the rafter ties (IRC R802.3.1) when nailed to the '
-            f'rafters at the plate. '
-            f'Ceiling-joist span Table R802.5 is not in this app; size and '
-            f'splice/lap are a supplier/PE check (no span value was invented)')
-        if stock is None:
-            note += (
-                f' Half-span plus lap is {need:.2f} ft, past '
-                f'{CEILING_JOIST_MAX_STOCK_FT:g} ft stock; length is a '
-                f'supplier/PE check (no size was invented).')
-            msg = (
-                f'Ceiling joists spanning {span_ft:.1f} ft: half-span plus '
-                f'lap is {need:.2f} ft, past {CEILING_JOIST_MAX_STOCK_FT:g} ft '
-                f'stock. Length by supplier or PE (no size was invented).')
+        jobs = []
+        room_list = [r for r in (rooms or [])
+                     if isinstance(r, dict) and r.get('type', 'room') == 'room']
+        if room_list:
+            for r in room_list:
+                if _room_is_open_ceiling(r):
+                    continue
+                if room_ceiling_type(r) == 'cathedral':
+                    continue
+                # Same axes as _plan_span: rafters/joists span X (width).
+                r_span = float(r.get('w', 0) or 0) / 12.0
+                r_eave = float(r.get('h', 0) or 0) / 12.0
+                if r_span <= 0 or r_eave <= 0:
+                    continue
+                jobs.append((r_span, r_eave, r))
+        else:
+            jobs.append((span_ft, eave_ft, None))
+        if not jobs:
+            return
+        listed = 0
+        for j_span, j_eave, _room in jobs:
+            n = math.floor(j_eave * 12 / r_sp) + 1
+            stock = ceiling_joist_stock_ft(j_span)
+            half = float(j_span or 0.0) / 2.0
+            need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
+            note = (
+                f'{n} ceiling joists at {r_sp:g}" o.c. spanning {j_span:.1f} ft; '
+                f'each line is two boards lapped over the center bearing '
+                f'(IRC R802.3.2, 3 in past mid-span). '
+                f'They are the rafter ties (IRC R802.3.1) when nailed to the '
+                f'rafters at the plate. '
+                f'Ceiling-joist span Table R802.5 is not in this app; size and '
+                f'splice/lap are a supplier/PE check (no span value was invented)')
+            if stock is None:
+                note += (
+                    f' Half-span plus lap is {need:.2f} ft, past '
+                    f'{CEILING_JOIST_MAX_STOCK_FT:g} ft stock; length is a '
+                    f'supplier/PE check (no size was invented).')
+                msg = (
+                    f'Ceiling joists spanning {j_span:.1f} ft: half-span plus '
+                    f'lap is {need:.2f} ft, past {CEILING_JOIST_MAX_STOCK_FT:g} ft '
+                    f'stock. Length by supplier or PE (no size was invented).')
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
+                if n > 0:
+                    report.add(self.CAT_ROOF, '2x6 ceiling joist',
+                               2 * n, 'pcs', note)
+                    listed += n
+            elif n > 0:
+                report.add(self.CAT_ROOF, f'2x6 ceiling joist × {stock}\'',
+                           2 * n, 'pcs', note)
+                listed += n
+        if listed and not ceiling_joists_have_center_bearing(
+                [j[2] for j in jobs if j[2] is not None] or rooms,
+                scene_items, settings):
+            msg = CEILING_JOIST_CENTER_BEARING_NOTE
             if msg not in report.warnings:
                 report.warnings.append(msg)
-            if n > 0:
-                report.add(self.CAT_ROOF, '2x6 ceiling joist',
-                           2 * n, 'pcs', note)
-        elif n > 0:
-            report.add(self.CAT_ROOF, f'2x6 ceiling joist × {stock}\'',
-                       2 * n, 'pcs', note)
+            # Append the same sentence to each joist note just added.
+            for ln in report.lines:
+                if ('ceiling joist' in (ln.description or '').lower()
+                        and msg not in (ln.notes or '')):
+                    ln.notes = ((ln.notes + ' ') if ln.notes else '') + msg
+
 
     def _stick_ridge_and_warnings(self, report: MaterialReport,
                                   sched: LumberSchedule, ridge_ft: float,
                                   run_ft: float, settings: EstimatorSettings,
-                                  basis: str, r_sp: float) -> str:
+                                  basis: str, r_sp: float,
+                                  rafter_size: str = '2x6',
+                                  cathedral: bool | None = None) -> str:
         """List the 2x8 ridge or an unsized LVL; emit code/PE warnings.
 
-        Returns the ridge_type schema value.
+        Returns the ridge_type schema value. Plumb-cut vs a 2x8 ridge uses
+        the listed rafter size (2x6 or 2x8).
         """
         from code_tables import min_rafter
-        cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
+        if cathedral is None:
+            cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
         pitch = float(settings.roof_pitch or 4)
-        rtype = ridge_type_for_stick(pitch, cathedral=cathedral, rafter_size='2x6')
-        plumb = plumb_cut_depth_in('2x6', pitch)
+        member = rafter_size or '2x6'
+        rtype = ridge_type_for_stick(pitch, cathedral=cathedral, rafter_size=member)
+        plumb = plumb_cut_depth_in(member, pitch)
         if ridge_ft > 0:
             if rtype == RIDGE_TYPE_LVL:
                 why = []
                 if cathedral:
                     why.append(
                         'cathedral ceiling (no ceiling joists or rafter ties)')
-                if ridge_needs_engineered(pitch, cathedral=False, rafter_size='2x6'):
+                if ridge_needs_engineered(pitch, cathedral=False, rafter_size=member):
                     why.append(
-                        f'2x6 plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
+                        f'{member} plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
                         f'({RIDGE_2X8_DEPTH_IN:g}", IRC R802.3)')
                 note = (
                     f'{ridge_ft:.0f} lf ridge, engineered ridge beam (LVL); '
@@ -8663,11 +8882,15 @@ class MaterialEstimator:
                     report.add(self.CAT_ROOF, f'2x8 ridge board × {stock}\'',
                                count, 'pcs', f'{ridge_ft:.0f} lf ridge (IRC R802.3)')
         size_req = min_rafter(run_ft, r_sp, getattr(settings, 'lumber_species', 'SP'))
-        if size_req not in ('2x4', '2x6'):
+        listed = stick_listed_rafter_size(size_req)
+        order = ('2x4', '2x6', '2x8', '2x10', '2x12', '2x12+')
+        req_i = order.index(size_req) if size_req in order else -1
+        got_i = order.index(listed) if listed in order else -1
+        if req_i > got_i:
             label = ('past Table R802.4.1(1)' if size_req == '2x12+'
                      else f'Table R802.4.1(1) requires {size_req}')
             msg = (
-                f'2x6 rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
+                f'{listed} rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
                 + (f'({basis}) ' if basis else '')
                 + f'is {label}. Have the rafters checked by a supplier or PE.')
             if msg not in report.warnings:
@@ -8698,7 +8921,8 @@ class MaterialEstimator:
                    sched: LumberSchedule,
                    rooms: list[dict],
                    settings: EstimatorSettings,
-                   roofs: list[dict] | None = None):
+                   roofs: list[dict] | None = None,
+                   scene_items: list[dict] | None = None):
         if not rooms:
             return
 
@@ -8725,11 +8949,22 @@ class MaterialEstimator:
             if drawn:
                 r_run, basis = drawn
                 slope_len_ft = rafter_length(r_run, pitch, ov_ft * 12.0)
-            # Owner (QB-11): stick rafters and ceiling joists stay 2x6;
-            # a span past Table R802.4.1 is a warning, not a size change.
-            size = min_rafter(r_run, r_sp)
-            over_table = size not in ('2x4', '2x6')
-            member = '2x6'
+            # Owner (2026-11-29): size up to 2x8 when Table R802.4.1(1)
+            # requires it. Do not invent a 2x10 / 2x12 takeoff.
+            size = min_rafter(r_run, r_sp, getattr(settings, 'lumber_species', 'SP'))
+            member = stick_listed_rafter_size(size)
+            over_table = size not in ('2x4', '2x6', '2x8')
+            all_items = list(scene_items or []) or list(rooms or []) + list(roofs or [])
+            room_cath = any(room_ceiling_type(r) == 'cathedral'
+                            and not _room_is_open_ceiling(r)
+                            for r in (rooms or [])
+                            if isinstance(r, dict) and r.get('type', 'room') == 'room')
+            # Global cathedral still suppresses every joist. Per-room
+            # cathedral only skips those rooms; LVL still fires if any
+            # room under the ridge is cathedral.
+            global_cath = bool(getattr(settings, 'cathedral_ceiling', False))
+            cathedral = bool(global_cath or room_cath)
+            joist_cathedral = global_cath
             if self._stick_roof_is_hip(settings, roofs):
                 # Hip roof: hip rafters, jacks, commons on the ridge
                 # section only, and a ridge board only L - W long.
@@ -8747,10 +8982,11 @@ class MaterialEstimator:
                 W, L = min(h_span, h_eave), max(h_span, h_eave)
                 ridge_ft = max(0.0, L - W)
                 self._stick_ridge_and_warnings(
-                    report, sched, ridge_ft, r_run, settings, basis, r_sp)
+                    report, sched, ridge_ft, r_run, settings, basis, r_sp,
+                    rafter_size=member, cathedral=cathedral)
                 self._add_stick_ceiling_and_ties(
-                    report, sched, W, L, settings,
-                    bool(getattr(settings, 'cathedral_ceiling', False)))
+                    report, sched, W, L, settings, joist_cathedral,
+                    rooms=rooms, scene_items=all_items)
                 self._add_stick_roof_accessories(
                     report, sched, W, L, slope_len_ft, n_rafters, settings,
                     hip=True)
@@ -8760,7 +8996,7 @@ class MaterialEstimator:
                 note = (f'{rafter_count} rafters × {rafter_stock} ft. '
                         f'IRC size for a {r_run:.1f} ft run '
                         + (f'({basis}) ' if basis else '')
-                        + f'at {r_sp}" o.c. is {size}; listed as 2x6.')
+                        + f'at {r_sp}" o.c. is {size}; listed as {member}.')
                 if over_table:
                     note += ' That run is past the rafter table. Have the rafters checked.'
                 report.add(self.CAT_ROOF, f'{member} rafter × {rafter_stock}\'',
@@ -8768,10 +9004,11 @@ class MaterialEstimator:
 
                 ridge_ft = eave_ft + 2 * ov_ft
                 self._stick_ridge_and_warnings(
-                    report, sched, ridge_ft, r_run, settings, basis, r_sp)
+                    report, sched, ridge_ft, r_run, settings, basis, r_sp,
+                    rafter_size=member, cathedral=cathedral)
                 self._add_stick_ceiling_and_ties(
-                    report, sched, span_ft, eave_ft, settings,
-                    bool(getattr(settings, 'cathedral_ceiling', False)))
+                    report, sched, span_ft, eave_ft, settings, joist_cathedral,
+                    rooms=rooms, scene_items=all_items)
                 self._add_stick_roof_accessories(
                     report, sched, span_ft, eave_ft, slope_len_ft,
                     rafter_count, settings, hip=False)

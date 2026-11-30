@@ -197,12 +197,17 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
     from roof_hardware_data import (
         RIDGE_2X8_DEPTH_IN, plumb_cut_depth_in, ridge_needs_engineered,
     )
+    from estimator import (
+        CEILING_JOIST_CENTER_BEARING_NOTE, ceiling_joists_have_center_bearing,
+        room_ceiling_type, stick_listed_rafter_size, _room_is_open_ceiling,
+    )
     pitch = float(getattr(settings, 'roof_pitch', 4) or 4)
     spacing = float(getattr(settings, 'rafter_spacing', 16) or 16)
-    cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
-    plumb = plumb_cut_depth_in('2x6', pitch)
-    # Horizontal run from the plan width when rooms are present.
     rooms = [d for d in (items or []) if d.get('type') == 'room']
+    room_cath = any(room_ceiling_type(r) == 'cathedral'
+                    and not _room_is_open_ceiling(r) for r in rooms)
+    cathedral = bool(getattr(settings, 'cathedral_ceiling', False) or room_cath)
+    # Horizontal run from the plan width when rooms are present.
     run_ft = 0.0
     if rooms:
         try:
@@ -211,15 +216,21 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
             run_ft = span_ft / 2.0
         except Exception:
             run_ft = 0.0
+    listed = '2x6'
     if run_ft > 0:
         size_req = min_rafter(run_ft, spacing, getattr(settings, 'lumber_species', 'SP'))
-        if size_req not in ('2x4', '2x6'):
+        listed = stick_listed_rafter_size(size_req)
+        order = ('2x4', '2x6', '2x8', '2x10', '2x12', '2x12+')
+        req_i = order.index(size_req) if size_req in order else -1
+        got_i = order.index(listed) if listed in order else -1
+        if req_i > got_i:
             req = ('past Table R802.4.1(1)' if size_req == '2x12+'
                    else f'{size_req} (Table R802.4.1(1))')
             report.add('Rafter span R802.4.1', 'roof',
-                       f'2x6 rafter at {spacing:g}" o.c. for a {run_ft:.1f} ft run',
-                       req, '2x6 listed; supplier/PE to confirm', 'WARN')
-    if cathedral or ridge_needs_engineered(pitch, cathedral=cathedral, rafter_size='2x6'):
+                       f'{listed} rafter at {spacing:g}" o.c. for a {run_ft:.1f} ft run',
+                       req, f'{listed} listed; supplier/PE to confirm', 'WARN')
+    plumb = plumb_cut_depth_in(listed, pitch)
+    if cathedral or ridge_needs_engineered(pitch, cathedral=cathedral, rafter_size=listed):
         why = []
         if cathedral:
             why.append('no ceiling joists or rafter ties (cathedral)')
@@ -238,6 +249,12 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
                    'supplier/PE check (no span value invented)',
                    '2x6 ceiling joists listed; PE/supplier to confirm span',
                    'WARN')
+        if rooms and not ceiling_joists_have_center_bearing(rooms, items, settings):
+            report.add('Ceiling joists R802.3.2', 'roof',
+                       CEILING_JOIST_CENTER_BEARING_NOTE,
+                       'lap at a center bearing wall or beam (IRC R802.3.2)',
+                       'no center bearing wall or Cantilever/beam under the lap',
+                       'WARN')
 
 
 def add_truss_roof_row(report, settings, span_ft: float) -> None:

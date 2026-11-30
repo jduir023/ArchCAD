@@ -310,6 +310,43 @@ def is_deck_or_porch_label(label) -> bool:
     return bool(_DECK_PORCH_RE.search(str(label or '')))
 
 
+
+# Per-room ceiling. Absent on old files; absent means flat. Only written
+# when set to the non-default (cathedral) so a round-trip of an old file
+# does not add the field. Code Queen can draw this in 3D from the same key.
+CEILING_TYPE_DEFAULT = 'flat'
+CEILING_TYPE_VALUES = ('flat', 'cathedral')
+
+
+def normalize_ceiling_type(value, *, missing=CEILING_TYPE_DEFAULT) -> str:
+    """Return 'flat' or 'cathedral'. None or a blank value uses *missing*."""
+    if value is None:
+        return missing
+    text = str(value).strip().lower()
+    if not text:
+        return missing
+    if text in ('cathedral', 'vaulted', 'vault'):
+        return 'cathedral'
+    if text in ('flat', 'level', 'standard'):
+        return 'flat'
+    return missing
+
+
+def ceiling_type_from_dict(d) -> str:
+    """Read ceiling_type from a room dict. A missing field is flat."""
+    if not isinstance(d, dict) or 'ceiling_type' not in d:
+        return CEILING_TYPE_DEFAULT
+    return normalize_ceiling_type(d.get('ceiling_type'))
+
+
+def write_ceiling_type(d: dict, value) -> None:
+    """Write ceiling_type only when it is cathedral. Flat is omitted."""
+    if normalize_ceiling_type(value) == 'cathedral':
+        d['ceiling_type'] = 'cathedral'
+    else:
+        d.pop('ceiling_type', None)
+
+
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
     item_type = 'room'
 
@@ -322,6 +359,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.story = 1
         self.elev_in = None           # floor elevation; None is story × ceiling
         self.deck_height_in = None    # walking-surface height; None/blank = unknown
+        self.ceiling_type = CEILING_TYPE_DEFAULT  # 'flat' | 'cathedral'
         pen = QPen(ROOM_BORDER, ROOM_BW)
         pen.setCosmetic(True)
         self.setPen(pen)
@@ -348,6 +386,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             d['elev_in'] = float(self.elev_in)
         if self.deck_height_in is not None:
             d['deck_height_in'] = float(self.deck_height_in)
+        write_ceiling_type(d, getattr(self, 'ceiling_type', CEILING_TYPE_DEFAULT))
         return d
 
     @classmethod
@@ -377,6 +416,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
                 item.deck_height_in = float(raw_dh)
             except (TypeError, ValueError):
                 item.deck_height_in = None
+        item.ceiling_type = ceiling_type_from_dict(d)
         item.setPos(d['x'], d['y'])
         return item
 
@@ -396,6 +436,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             text += f"\n  Deck height {_ft(float(self.deck_height_in) / 12)}"
         if self.roof_pitch:
             text += f"\n  Roof {int(round(float(self.roof_pitch)))}/12"
+        if getattr(self, 'ceiling_type', CEILING_TYPE_DEFAULT) == 'cathedral':
+            text += f"\n  Cathedral ceiling"
         return text
     def paint(self, painter, option, widget=None):
         if PRINT_MODE:

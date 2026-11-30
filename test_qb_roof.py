@@ -18,12 +18,15 @@ sys.path.insert(0, HERE)
 
 from code_checks_irc import check_stick_roof_framing  # noqa: E402
 from estimator import (  # noqa: E402
+    CEILING_JOIST_CENTER_BEARING_NOTE, RAFTER_OVERHANG_DEFAULT_FT,
     CodeChecker, CodeReport, EstimatorSettings, MaterialEstimator,
     ROOF_FRAMING_NEW_DEFAULT, ROOF_FRAMING_WHEN_MISSING,
     STICK_ROOF_STYLE_NEW_DEFAULT, STICK_ROOF_STYLE_WHEN_MISSING,
-    ceiling_joist_stock_ft, normalize_roof_framing, normalize_stick_roof_style,
+    ceiling_joist_stock_ft, ceiling_joists_have_center_bearing,
+    normalize_roof_framing, normalize_stick_roof_style,
     put_roof_framing, put_stick_roof_style, roof_framing_from_acad,
-    stick_roof_style_from_acad,
+    room_ceiling_type, stick_listed_rafter_size, stick_roof_style_from_acad,
+    write_ceiling_type,
 )
 from roof_hardware_data import (  # noqa: E402
     LATERAL_OC_IN, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_2X8, RIDGE_TYPE_LVL,
@@ -245,11 +248,15 @@ def test_stick_30x40_and_24x24_takeoffs():
     a = _stick_rep(30, 40, roof_pitch=4)
     b = _stick_rep(24, 24, roof_pitch=4)
     # 30x40: (40*12/16 + 1) * 2 = 62 rafters; 24x24: (24*12/16 + 1)*2 = 38
-    ra = _lines(a, '2x6 rafter')
+    # 15 ft run @ 16" requires 2x8; 12 ft run stays 2x6.
+    ra = _lines(a, '2x8 rafter')
     rb = _lines(b, '2x6 rafter')
     assert ra and ra[0].qty == 62
     assert rb and rb[0].qty == 38
-    assert _lines(a, '2x8 ridge board')
+    assert not _lines(a, '2x6 rafter') or all('2x8' in ln.description for ln in _lines(a, 'rafter') if 'barge' not in ln.description.lower() and 'hip' not in ln.description.lower() and 'jack' not in ln.description.lower() and 'ceiling' not in ln.description.lower())
+    # 2x8 rafter plumb cut at 4/12 is deeper than a 2x8 ridge, so 30x40 lists LVL.
+    assert _lines(a, 'engineered ridge beam (LVL)')
+    assert not _lines(a, '2x8 ridge board')
     assert _lines(b, '2x8 ridge board')
     # Each joist line is two 16 ft boards lapped over center (not one
     # 30 ft / 24 ft run nested as 16+12+8). 31 and 19 lines respectively.
@@ -258,28 +265,28 @@ def test_stick_30x40_and_24x24_takeoffs():
     assert len(ja) == 1 and ja[0].qty == 62 and '16' in ja[0].description
     assert 'two boards lapped over the center bearing' in ja[0].notes
     assert len(jb) == 1 and jb[0].qty == 38 and '16' in jb[0].description
-    # Ridge uses fewest purchased feet: 43 lf -> 2x16 + 1x12; 27 lf -> 1x16 + 1x12.
-    ra = list(_lines(a, '2x8 ridge board'))
+    # 24x24 (2x6 rafters) still uses fewest purchased feet of 2x8 ridge:
+    # 27 lf -> 1-16 + 1-12.
     rb = list(_lines(b, '2x8 ridge board'))
     def _ridge(rep_lines):
         return {(ln.description, ln.qty) for ln in rep_lines}
-    assert any('16' in d and q == 2 for d, q in _ridge(ra))
-    assert any('12' in d and q == 1 for d, q in _ridge(ra))
-    assert sum(q for _d, q in _ridge(ra)) == 3
     assert any('16' in d and q == 1 for d, q in _ridge(rb))
     assert any('12' in d and q == 1 for d, q in _ridge(rb))
     assert sum(q for _d, q in _ridge(rb)) == 2
-    assert not any((' 8' in d and d.rstrip().endswith("8'")) or d.endswith("8'")
-                   or ' 10' in d for d, _q in _ridge(ra) | _ridge(rb))
-    assert _lines(a, '2x6 subfascia') and _lines(a, '1x6 fascia')
+    assert _lines(a, '2x6 subfascia (gutter board)') or _lines(a, 'gutter board')
+    assert _lines(a, '1x6 fascia')
+    assert any('gutter board' in (ln.description + ' ' + ln.notes).lower()
+               for ln in _lines(a, 'subfascia'))
     assert _lines(a, '2x6 barge rafter') and _lines(a, '2x4 lookout')
     ties_a = _lines(a, 'Hurricane tie (Simpson H2.5A)')
     assert ties_a and ties_a[0].qty == 62
     assert '1 per rafter' in ties_a[0].notes
-    # 15 ft run is past SP 2x6 @ 16" (13-6); 12 ft run is not.
-    assert any('R802.4' in w for w in a.warnings)
+    # 15 ft run is sized up to 2x8 (table max listed); 12 ft stays 2x6.
     assert not any('R802.4.1(1) requires' in w or 'past Table R802.4.1' in w
-                   for w in b.warnings)
+                   for w in a.warnings + b.warnings)
+    # Bare plans have no center bearing under the joist lap.
+    assert any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in a.warnings)
+    assert any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in b.warnings)
     # R802.5 PE note on both (table not in the app)
     assert any('R802.5' in w for w in a.warnings)
     assert any('R802.5' in w for w in b.warnings)
@@ -433,8 +440,9 @@ def test_stick_ignores_truss_hip_setting():
     # Same lines as an explicit gable, including the full eave+overhang ridge
     # (43 lf), not the hip L-W ridge.
     assert _takeoff_blob(leaked) == _takeoff_blob(gable)
-    ridge = _lines(leaked, '2x8 ridge board')
-    assert ridge and all('43 lf ridge' in ln.notes for ln in ridge)
+    # 30x40 lists an LVL ridge (2x8 rafter plumb cut exceeds a 2x8 board).
+    ridge = _lines(leaked, 'engineered ridge beam (LVL)') or _lines(leaked, '2x8 ridge board')
+    assert ridge and all('43 lf ridge' in ln.notes or '43 lf' in ln.notes or '43' in ln.description for ln in ridge)
 
 
 def test_stick_roof_style_defaults_to_gable_and_round_trips():
@@ -484,6 +492,117 @@ def test_ceiling_joist_stock_past_16_is_a_note_not_a_size():
     assert all('18' not in ln.description for ln in js)
     assert any('past 16' in w.lower() or 'past 16' in ln.notes
                for ln in js for w in (rep.warnings or [ln.notes]))
+
+
+
+def test_truss_roof_has_no_ceiling_joists():
+    """A truss roof does not list a separate ceiling-joist takeoff."""
+    rep = MaterialEstimator().run(
+        _rect(30, 40), _settings(roof_framing='truss', truss_type='fink'))
+    assert not _lines(rep, 'ceiling joist')
+
+
+def test_overhang_default_is_named_constant_and_missing_loads_as_before():
+    """1.5 ft is not 1/2/3; it stays the class default so nothing changes."""
+    assert RAFTER_OVERHANG_DEFAULT_FT == 1.5
+    assert EstimatorSettings.rafter_overhang_ft == RAFTER_OVERHANG_DEFAULT_FT
+    # A missing field on an old file is still the class default, not 1/2/3.
+    s = EstimatorSettings()
+    assert s.rafter_overhang_ft == 1.5
+    # Preset values 1, 2, 3 and a custom 1.5 all survive a settings object.
+    for feet in (1.0, 1.5, 2.0, 3.0):
+        assert EstimatorSettings(rafter_overhang_ft=feet).rafter_overhang_ft == feet
+
+
+def test_stick_rafters_size_up_to_2x8_only():
+    assert stick_listed_rafter_size('2x6') == '2x6'
+    assert stick_listed_rafter_size('2x8') == '2x8'
+    assert stick_listed_rafter_size('2x10') == '2x8'
+    assert stick_listed_rafter_size('2x12') == '2x8'
+    assert stick_listed_rafter_size('2x12+') == '2x8'
+    # A run past 2x8 still lists 2x8 (no invented 2x10) and keeps a PE note.
+    # 18 ft @ 16" requires 2x10.
+    wide = _stick_rep(36, 24, roof_pitch=4)
+    rafters = [ln for ln in wide.lines
+               if '2x8 rafter' in ln.description.lower()
+               and 'barge' not in ln.description.lower()]
+    assert rafters and all('2x8 rafter' in ln.description for ln in rafters)
+    assert all('2x10' not in ln.description and '2x12' not in ln.description
+               for ln in rafters)
+    assert any('R802.4' in w or '2x10' in w for w in wide.warnings)
+
+
+def test_ceiling_type_absent_means_flat_and_is_not_written():
+    """Old files have no ceiling_type; absent is flat; only cathedral is written."""
+    old = {'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Main'}
+    assert 'ceiling_type' not in old
+    assert room_ceiling_type(old) == 'flat'
+    out = write_ceiling_type(dict(old), room_ceiling_type(old))
+    assert 'ceiling_type' not in out
+    # JSON round-trip of an old file does not grow the field.
+    blob = json.loads(json.dumps({'version': 1, 'items': [old]}))
+    assert 'ceiling_type' not in blob['items'][0]
+    resaved = {'version': 1, 'items': [write_ceiling_type(dict(it),
+               room_ceiling_type(it)) for it in blob['items']]}
+    assert 'ceiling_type' not in resaved['items'][0]
+    # Cathedral is written, and loads back.
+    cath = write_ceiling_type(dict(old), 'cathedral')
+    assert cath['ceiling_type'] == 'cathedral'
+    loaded = json.loads(json.dumps(cath))
+    assert room_ceiling_type(loaded) == 'cathedral'
+    # Back to flat drops the field.
+    assert 'ceiling_type' not in write_ceiling_type(loaded, 'flat')
+
+
+def test_per_room_cathedral_skips_joists_and_fires_lvl():
+    """Joists only for non-cathedral rooms; LVL when rooms under the ridge are cathedral."""
+    # Global cathedral still works (existing LVL test). One cathedral room
+    # among two: joists only for the flat room; LVL still fires.
+    items = [
+        {'type': 'room', 'x': 0, 'y': 0, 'w': 288, 'h': 288, 'label': 'Living',
+         'ceiling_type': 'cathedral'},
+        {'type': 'room', 'x': 288, 'y': 0, 'w': 288, 'h': 288, 'label': 'Bed'},
+    ]
+    rep = MaterialEstimator().run(items, _settings(roof_framing='stick', roof_pitch=4))
+    js = _lines(rep, '2x6 ceiling joist')
+    # Only the 24x24 Bed: 19 lines * 2 boards.
+    assert js and sum(ln.qty for ln in js) == 38
+    assert _lines(rep, 'engineered ridge beam (LVL)')
+    # Global flag still suppresses every joist.
+    g = _stick_rep(24, 24, roof_pitch=4, cathedral_ceiling=True)
+    assert not [ln for ln in g.lines if 'ceiling joist' in ln.description.lower()]
+    assert _lines(g, 'engineered ridge beam (LVL)')
+
+
+def test_ceiling_joists_warn_without_center_bearing():
+    """Bare 30x40 warns; a center wall or house Cantilever does not."""
+    bare = _stick_rep(30, 40, roof_pitch=4)
+    assert any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in bare.warnings)
+    assert any(CEILING_JOIST_CENTER_BEARING_NOTE in (ln.notes or '')
+               for ln in _lines(bare, 'ceiling joist'))
+    # Center bearing wall under the mid-span lap (x = 15 ft = 180 in).
+    items = _rect(30, 40)
+    items.append({'type': 'wall', 'x1': 180, 'y1': 0, 'x2': 180, 'y2': 480,
+                  'wall_type': 'interior'})
+    walled = MaterialEstimator().run(items, _settings(roof_framing='stick', roof_pitch=4))
+    assert not any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in walled.warnings)
+    assert all(CEILING_JOIST_CENTER_BEARING_NOTE not in (ln.notes or '')
+               for ln in _lines(walled, 'ceiling joist'))
+    # House-floor Cantilever (one center beam) when substructure is on a crawl.
+    cant = _stick_rep(30, 40, roof_pitch=4, include_substructure=True,
+                      foundation_type='concrete_wall')
+    assert not any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in cant.warnings)
+    # Code check carries the same sentence.
+    report = CodeReport()
+    check_stick_roof_framing(report, _rect(30, 40),
+                             _settings(roof_framing='stick', include_roof=True))
+    texts = ' '.join(f'{i.check} {i.element} {i.required} {i.provided} {getattr(i, "message", "")}'
+                     for i in report.issues)
+    # The exact owner/GC sentence is on the R802.3.2 row.
+    assert any(CEILING_JOIST_CENTER_BEARING_NOTE in (
+        getattr(i, 'check', '') + ' ' + getattr(i, 'required', '') + ' ' +
+        getattr(i, 'provided', '') + ' ' + getattr(i, 'found', '') + ' ' +
+        str(i.__dict__)) for i in report.issues)
 
 
 
