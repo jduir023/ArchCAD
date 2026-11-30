@@ -20,7 +20,10 @@ from code_checks_irc import check_stick_roof_framing  # noqa: E402
 from estimator import (  # noqa: E402
     CodeChecker, CodeReport, EstimatorSettings, MaterialEstimator,
     ROOF_FRAMING_NEW_DEFAULT, ROOF_FRAMING_WHEN_MISSING,
-    normalize_roof_framing, put_roof_framing, roof_framing_from_acad,
+    STICK_ROOF_STYLE_NEW_DEFAULT, STICK_ROOF_STYLE_WHEN_MISSING,
+    ceiling_joist_stock_ft, normalize_roof_framing, normalize_stick_roof_style,
+    put_roof_framing, put_stick_roof_style, roof_framing_from_acad,
+    stick_roof_style_from_acad,
 )
 from roof_hardware_data import (  # noqa: E402
     LATERAL_OC_IN, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_2X8, RIDGE_TYPE_LVL,
@@ -248,8 +251,26 @@ def test_stick_30x40_and_24x24_takeoffs():
     assert rb and rb[0].qty == 38
     assert _lines(a, '2x8 ridge board')
     assert _lines(b, '2x8 ridge board')
-    assert _lines(a, '2x6 ceiling joist')
-    assert _lines(b, '2x6 ceiling joist')
+    # Each joist line is two 16 ft boards lapped over center (not one
+    # 30 ft / 24 ft run nested as 16+12+8). 31 and 19 lines respectively.
+    ja = _lines(a, '2x6 ceiling joist')
+    jb = _lines(b, '2x6 ceiling joist')
+    assert len(ja) == 1 and ja[0].qty == 62 and '16' in ja[0].description
+    assert 'two boards lapped over the center bearing' in ja[0].notes
+    assert len(jb) == 1 and jb[0].qty == 38 and '16' in jb[0].description
+    # Ridge uses fewest purchased feet: 43 lf -> 2x16 + 1x12; 27 lf -> 1x16 + 1x12.
+    ra = list(_lines(a, '2x8 ridge board'))
+    rb = list(_lines(b, '2x8 ridge board'))
+    def _ridge(rep_lines):
+        return {(ln.description, ln.qty) for ln in rep_lines}
+    assert any('16' in d and q == 2 for d, q in _ridge(ra))
+    assert any('12' in d and q == 1 for d, q in _ridge(ra))
+    assert sum(q for _d, q in _ridge(ra)) == 3
+    assert any('16' in d and q == 1 for d, q in _ridge(rb))
+    assert any('12' in d and q == 1 for d, q in _ridge(rb))
+    assert sum(q for _d, q in _ridge(rb)) == 2
+    assert not any((' 8' in d and d.rstrip().endswith("8'")) or d.endswith("8'")
+                   or ' 10' in d for d, _q in _ridge(ra) | _ridge(rb))
     assert _lines(a, '2x6 subfascia') and _lines(a, '1x6 fascia')
     assert _lines(a, '2x6 barge rafter') and _lines(a, '2x4 lookout')
     ties_a = _lines(a, 'Hurricane tie (Simpson H2.5A)')
@@ -396,6 +417,73 @@ def test_new_drawing_defaults_to_trusses_and_round_trips():
     assert roof_framing_from_acad(old) == 'stick'
     resaved = put_roof_framing(old, roof_framing_from_acad(old))
     assert resaved['estimator']['roof_framing'] == 'stick'
+
+
+
+def test_stick_ignores_truss_hip_setting():
+    """A leftover Hip truss type must not turn a stick roof into a hip."""
+    items = _rect(30, 40)
+    leaked = _stick_rep(30, 40, truss_type='hip')
+    gable = _stick_rep(30, 40, truss_type='fink', stick_roof_style='gable')
+    # Gable takeoff: barges and lookouts, no hip jack / hip rafter lines.
+    assert _lines(leaked, '2x6 barge rafter')
+    assert _lines(leaked, '2x4 lookout')
+    assert not _lines(leaked, 'hip rafter')
+    assert not _lines(leaked, 'hip jack')
+    # Same lines as an explicit gable, including the full eave+overhang ridge
+    # (43 lf), not the hip L-W ridge.
+    assert _takeoff_blob(leaked) == _takeoff_blob(gable)
+    ridge = _lines(leaked, '2x8 ridge board')
+    assert ridge and all('43 lf ridge' in ln.notes for ln in ridge)
+
+
+def test_stick_roof_style_defaults_to_gable_and_round_trips():
+    """Gable is the new-drawing and missing-field default; hip persists."""
+    assert STICK_ROOF_STYLE_WHEN_MISSING == 'gable'
+    assert STICK_ROOF_STYLE_NEW_DEFAULT == 'gable'
+    assert EstimatorSettings.stick_roof_style == 'gable'
+    assert normalize_stick_roof_style(None) == 'gable'
+    assert stick_roof_style_from_acad({}) == 'gable'
+    assert stick_roof_style_from_acad({'version': 1, 'items': []}) == 'gable'
+    assert stick_roof_style_from_acad({'estimator': {}}) == 'gable'
+    # New drawing / save:
+    saved = put_stick_roof_style({'version': 1, 'items': []},
+                                 STICK_ROOF_STYLE_NEW_DEFAULT)
+    assert saved['estimator']['stick_roof_style'] == 'gable'
+    assert stick_roof_style_from_acad(saved) == 'gable'
+    s = EstimatorSettings(roof_framing='stick',
+                          stick_roof_style=stick_roof_style_from_acad(saved))
+    assert s.stick_roof_style == 'gable'
+    # Save / load round-trip, including after a JSON dump.
+    for value in ('gable', 'hip'):
+        data = put_stick_roof_style({'version': 1, 'items': []}, value)
+        loaded = json.loads(json.dumps(data))
+        assert stick_roof_style_from_acad(loaded) == value
+        s2 = EstimatorSettings(stick_roof_style=stick_roof_style_from_acad(loaded))
+        assert s2.stick_roof_style == value
+    # Explicit hip on the stick setting *does* produce a hip (truss type still ignored).
+    hip = _stick_rep(30, 40, truss_type='fink', stick_roof_style='hip')
+    assert not _lines(hip, '2x6 barge rafter')
+    assert not _lines(hip, '2x4 lookout')
+    # Re-saving a loaded old file (no field) stays gable.
+    old = {'version': 1, 'items': []}
+    resaved = put_stick_roof_style(old, stick_roof_style_from_acad(old))
+    assert resaved['estimator']['stick_roof_style'] == 'gable'
+
+
+def test_ceiling_joist_stock_past_16_is_a_note_not_a_size():
+    assert ceiling_joist_stock_ft(30) == 16
+    assert ceiling_joist_stock_ft(24) == 16
+    assert ceiling_joist_stock_ft(32) is None  # 16 + 0.25 lap
+    # A 36 ft span would have been invented as 18+18 or 16+12+8; it is not.
+    rep = _stick_rep(36, 24, roof_pitch=4)
+    js = _lines(rep, '2x6 ceiling joist')
+    assert js and js[0].qty == 2 * (math.floor(24 * 12 / 16) + 1)
+    assert '16' not in js[0].description or 'ceiling joist' == js[0].description
+    # No invented 18 ft stock in the description.
+    assert all('18' not in ln.description for ln in js)
+    assert any('past 16' in w.lower() or 'past 16' in ln.notes
+               for ln in js for w in (rep.warnings or [ln.notes]))
 
 
 

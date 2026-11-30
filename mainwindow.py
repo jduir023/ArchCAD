@@ -37,6 +37,8 @@ from estimator import (
     EstimatorSettings, MaterialEstimator, MaterialReport, CodeChecker, CodeReport,
     SIDING_CHOICES, SIDING_BY_ID,
     ROOF_FRAMING_NEW_DEFAULT, normalize_roof_framing, roof_framing_from_acad,
+    STICK_ROOF_STYLE_NEW_DEFAULT, normalize_stick_roof_style,
+    stick_roof_style_from_acad,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -3404,8 +3406,14 @@ class MainWindow(QMainWindow):
         self._est_rafter_overhang.setValue(24)
         self._est_rafter_overhang.setSuffix('"')
         self._est_rafter_sp = _combo(['12" o.c.','16" o.c.','19.2" o.c.','24" o.c.'], '16" o.c.')
+        self._est_stick_style = _combo(['Gable', 'Hip'], 'Gable')
+        self._est_stick_style.setToolTip(
+            'Stick-built roof shape. Independent of the truss type, so a '
+            'leftover Hip truss setting cannot turn a gable stick roof '
+            'into a hip.')
         self._est_roof_system_row = _row('🏗️  Roof system:',   self._est_roof_system)
         self._est_truss_type_row  = _row('🔺  Truss type:',     self._est_truss_type)
+        self._est_stick_style_row = _row('🏠  Stick roof:',    self._est_stick_style)
         self._est_truss_sp_row    = _row('🔺  Truss spacing:',  self._est_truss_sp)
         self._est_pitch_row    = _row('📐  Roof pitch:',     self._est_pitch)
         self._est_overhang_row = _row('➡️  Eave overhang:',  self._est_rafter_overhang)
@@ -3418,6 +3426,7 @@ class MainWindow(QMainWindow):
         self._est_cathedral_row = _row('🏠  Cathedral:', self._est_cathedral)
         self._est_sec_roof.add_widget(self._est_roof_system_row)
         self._est_sec_roof.add_widget(self._est_truss_type_row)
+        self._est_sec_roof.add_widget(self._est_stick_style_row)
         self._est_sec_roof.add_widget(self._est_truss_sp_row)
         self._est_sec_roof.add_widget(self._est_pitch_row)
         self._est_sec_roof.add_widget(self._est_overhang_row)
@@ -4609,6 +4618,7 @@ class MainWindow(QMainWindow):
         is_truss = txt.startswith('Truss')
         self._est_truss_type_row.setVisible(is_truss)
         self._est_truss_sp_row.setVisible(is_truss)
+        self._est_stick_style_row.setVisible(not is_truss)
         self._est_rafter_row.setVisible(not is_truss)
         self._est_cathedral_row.setVisible(not is_truss)
 
@@ -4740,6 +4750,7 @@ class MainWindow(QMainWindow):
         else:
             self._est_truss_type_row.setVisible(False)
             self._est_truss_sp_row.setVisible(False)
+            self._est_stick_style_row.setVisible(False)
             self._est_cathedral_row.setVisible(False)
 
         # ── Material Types ───────────────────────────────────────────────
@@ -5003,6 +5014,7 @@ class MainWindow(QMainWindow):
             'roof_framing':      lambda v: self._est_roof_system.setCurrentText(
                                      'Trusses' if v == 'truss' else 'Stick built'),
             'cathedral_ceiling': lambda v: self._est_cathedral.setChecked(bool(v)),
+            'stick_roof_style':  lambda v: self._est_set_stick_roof_style(v),
             'truss_type':        lambda v: self._est_truss_type.setCurrentText(
                                      truss_label.get(v, 'Fink (common)')),
             'truss_spacing_in':  lambda v: self._est_truss_sp.setCurrentText(f'{int(v)}" o.c.'),
@@ -6969,6 +6981,7 @@ class MainWindow(QMainWindow):
             self._est_set_drywall_in(self._est_drywall_wall, 0.0)
             self._est_set_drywall_in(self._est_drywall_ceiling, 0.0)
             self._est_set_roof_framing(ROOF_FRAMING_NEW_DEFAULT)
+            self._est_set_stick_roof_style(STICK_ROOF_STYLE_NEW_DEFAULT)
             self._est_cathedral.setChecked(False)
         finally:
             self._est_loading = was
@@ -6994,6 +7007,9 @@ class MainWindow(QMainWindow):
             est['roof_framing'] = (
                 'truss' if self._est_roof_system.currentText().startswith('Truss')
                 else 'stick')
+            est['stick_roof_style'] = (
+                'hip' if self._est_stick_style.currentText().startswith('Hip')
+                else 'gable')
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -7025,6 +7041,8 @@ class MainWindow(QMainWindow):
         dw_wall, dw_ceil = 0.0, 0.0
         # Missing roof_framing (old files) maps to stick, the d7bd24f default.
         roof_framing = 'stick'
+        # Missing stick_roof_style maps to gable (d7bd24f default path).
+        stick_style = 'gable'
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7084,6 +7102,7 @@ class MainWindow(QMainWindow):
                     if warn:
                         warnings.append(warn)
                 roof_framing = roof_framing_from_acad(data)
+                stick_style = stick_roof_style_from_acad(data)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7102,6 +7121,7 @@ class MainWindow(QMainWindow):
             self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
             self._est_set_roof_framing(roof_framing)
+            self._est_set_stick_roof_style(stick_style)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7151,6 +7171,11 @@ class MainWindow(QMainWindow):
         label = 'Trusses' if key == 'truss' else 'Stick built'
         self._est_roof_system.setCurrentText(label)
         self._est_on_roof_system_changed(self._est_roof_system.currentText())
+
+    def _est_set_stick_roof_style(self, style: str) -> None:
+        """Set the stick Gable/Hip combo. Does not touch truss type."""
+        key = normalize_stick_roof_style(style)
+        self._est_stick_style.setCurrentText('Hip' if key == 'hip' else 'Gable')
 
     def _est_pick_data(self, combo, data):
         idx = combo.findData(data)
@@ -7306,6 +7331,7 @@ class MainWindow(QMainWindow):
             rafter_overhang_ft = self._est_rafter_overhang.value() / 12.0,
             roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
             cathedral_ceiling  = self._est_cathedral.isChecked(),
+            stick_roof_style   = ('hip' if self._est_stick_style.currentText().startswith('Hip') else 'gable'),
             truss_type         = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
             truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
             footing_dia_in     = self._est_footing_dia_in(),

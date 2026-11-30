@@ -1820,6 +1820,69 @@ def put_roof_framing(data: dict, roof_framing: str) -> dict:
     return out
 
 
+# Stick-built Gable/Hip is its own setting. Old files never stored it.
+# At d7bd24f the EstimatorSettings.truss_type default was fink, so a
+# typical stick job was a gable unless the leftover Hip *truss* control
+# leaked in. A missing field maps to gable so those files stay
+# byte-identical; the truss hip setting no longer leaks into stick mode.
+STICK_ROOF_STYLE_WHEN_MISSING = 'gable'
+STICK_ROOF_STYLE_NEW_DEFAULT = 'gable'
+# Each ceiling-joist line is two boards lapped over the center bearing.
+# A board must reach this far past mid-span; stock is 8/10/12/16 only.
+CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in
+CEILING_JOIST_MAX_STOCK_FT = 16
+
+
+def normalize_stick_roof_style(value, *, missing=STICK_ROOF_STYLE_WHEN_MISSING) -> str:
+    """Return 'gable' or 'hip'. None or a blank value uses *missing*."""
+    if value is None:
+        return missing
+    text = str(value).strip().lower()
+    if not text:
+        return missing
+    if text in ('hip', 'hips'):
+        return 'hip'
+    if text in ('gable', 'gables'):
+        return 'gable'
+    return missing
+
+
+def stick_roof_style_from_acad(data) -> str:
+    """Gable or hip from a .acad JSON (or its estimator blob).
+
+    A missing stick_roof_style field is gable: that is what old stick
+    files effectively used at d7bd24f (truss_type defaulted to fink).
+    """
+    est = _estimator_blob(data)
+    if 'stick_roof_style' not in est:
+        return STICK_ROOF_STYLE_WHEN_MISSING
+    return normalize_stick_roof_style(est.get('stick_roof_style'))
+
+
+def put_stick_roof_style(data: dict, style: str) -> dict:
+    """Return a copy of *data* with estimator.stick_roof_style set."""
+    out = dict(data or {})
+    est = dict(out.get('estimator') or {})
+    est['stick_roof_style'] = normalize_stick_roof_style(
+        style, missing=STICK_ROOF_STYLE_NEW_DEFAULT)
+    out['estimator'] = est
+    return out
+
+
+def ceiling_joist_stock_ft(span_ft: float) -> int | None:
+    """Shortest 8/10/12/16 ft stock that reaches past mid-span with the lap.
+
+    Returns None when half-span plus lap exceeds 16 ft (do not invent a size).
+    """
+    need = float(span_ft or 0.0) / 2.0 + CEILING_JOIST_LAP_PAST_CENTER_FT
+    if need <= 0:
+        return None
+    for stock in (8, 10, 12, 16):
+        if stock + 1e-9 >= need:
+            return stock
+    return None
+
+
 
 @dataclass
 class EstimatorSettings:
@@ -1869,6 +1932,10 @@ class EstimatorSettings:
     # Stick-built cathedral / vaulted: no ceiling joists or rafter ties.
     # The ridge is an engineered LVL; size by the supplier or a PE.
     cathedral_ceiling:  bool   = False
+    # Stick-built plan shape. Independent of truss_type so a leftover Hip
+    # truss setting cannot turn a gable stick roof into a hip. Default
+    # gable matches old files at d7bd24f (truss_type defaulted to fink).
+    stick_roof_style:   str    = 'gable'  # 'gable' | 'hip'
 
     # Concrete / footings
     footing_dia_in:    int    = 12        # inches (tube form)
@@ -8282,10 +8349,21 @@ class MaterialEstimator:
 
     @staticmethod
     def _stick_roof_is_hip(settings: EstimatorSettings, roofs) -> bool:
-        """A stick roof is framed as a hip when the roof setting is Hip, or
-        when roof pieces are drawn and none sets a ridge direction, ridge
-        position, plate or peak (the same rule the 3D view opens with)."""
-        if str(getattr(settings, 'truss_type', '') or '').lower() == 'hip':
+        """Hip plan shape for stick framing, roofing, and trim.
+
+        Stick mode uses stick_roof_style and never truss_type, so a leftover
+        Hip truss setting cannot leak into a stick roof. Truss mode still
+        uses truss_type (section-only takeoffs, drip edge, ridge cap, soffit).
+        In both modes, drawn roof pieces with no ridge direction, ridge
+        position, plate or peak also count as a hip (the 3D view rule), so
+        old files that relied on that stay byte-identical.
+        """
+        framing = normalize_roof_framing(getattr(settings, 'roof_framing', None))
+        if framing == 'truss':
+            if str(getattr(settings, 'truss_type', '') or '').lower() == 'hip':
+                return True
+        elif normalize_stick_roof_style(
+                getattr(settings, 'stick_roof_style', None)) == 'hip':
             return True
         roofs = [r for r in (roofs or []) if r.get('type', 'roof') == 'roof']
         if not roofs:
@@ -8515,19 +8593,33 @@ class MaterialEstimator:
             return
         r_sp = float(settings.rafter_spacing or 16)
         n = math.floor(eave_ft * 12 / r_sp) + 1
-        net: dict[int, int] = {}
-        for _ in range(max(0, n)):
-            for stock, count in sched.fill_run(span_ft).items():
-                net[stock] = net.get(stock, 0) + count
+        stock = ceiling_joist_stock_ft(span_ft)
+        half = float(span_ft or 0.0) / 2.0
+        need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
         note = (
             f'{n} ceiling joists at {r_sp:g}" o.c. spanning {span_ft:.1f} ft; '
-            f'they are the rafter ties (IRC R802.3.1) when nailed to the '
-            f'rafters at the plate and joined over interior bearing. '
+            f'each line is two boards lapped over the center bearing. '
+            f'They are the rafter ties (IRC R802.3.1) when nailed to the '
+            f'rafters at the plate. '
             f'Ceiling-joist span Table R802.5 is not in this app; size and '
             f'splice/lap are a supplier/PE check (no span value was invented)')
-        for stock, count in sorted(net.items()):
+        if stock is None:
+            note += (
+                f' Half-span plus lap is {need:.2f} ft, past '
+                f'{CEILING_JOIST_MAX_STOCK_FT:g} ft stock; length is a '
+                f'supplier/PE check (no size was invented).')
+            msg = (
+                f'Ceiling joists spanning {span_ft:.1f} ft: half-span plus '
+                f'lap is {need:.2f} ft, past {CEILING_JOIST_MAX_STOCK_FT:g} ft '
+                f'stock. Length by supplier or PE (no size was invented).')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+            if n > 0:
+                report.add(self.CAT_ROOF, '2x6 ceiling joist',
+                           2 * n, 'pcs', note)
+        elif n > 0:
             report.add(self.CAT_ROOF, f'2x6 ceiling joist × {stock}\'',
-                       count, 'pcs', note)
+                       2 * n, 'pcs', note)
 
     def _stick_ridge_and_warnings(self, report: MaterialReport,
                                   sched: LumberSchedule, ridge_ft: float,
@@ -8565,7 +8657,9 @@ class MaterialEstimator:
                 if msg not in report.warnings:
                     report.warnings.append(msg)
             else:
-                for stock, count in sorted(sched.fill_run(ridge_ft).items()):
+                # Fewest purchased feet of 8/10/12/16 stock; leftover-board
+                # fill_run bought 50 lf for a 43 lf ridge.
+                for stock, count in sorted(sched.fill_run_best(ridge_ft).items()):
                     report.add(self.CAT_ROOF, f'2x8 ridge board × {stock}\'',
                                count, 'pcs', f'{ridge_ft:.0f} lf ridge (IRC R802.3)')
         size_req = min_rafter(run_ft, r_sp, getattr(settings, 'lumber_species', 'SP'))
