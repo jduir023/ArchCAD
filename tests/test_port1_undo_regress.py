@@ -7,8 +7,8 @@ top, right, bottom, left, middle; openings placed the way her script did.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtTest import QTest
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
 
 from tests._offscreen import app
 from items import DoorItem, WallItem, WindowItem, RoomItem
@@ -135,7 +135,7 @@ def test_h1_mouse_drag_48_then_undo_redo():
     b = c.mapFromScene(QPointF(60, 48))
     QTest.mousePress(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
     for k in range(1, 11):
-        from PyQt6.QtCore import QPoint
+        from PySide6.QtCore import QPoint
         QTest.mouseMove(vp, QPoint(a.x() + (b.x() - a.x()) * k // 10,
                                    a.y() + (b.y() - a.y()) * k // 10))
         app().processEvents()

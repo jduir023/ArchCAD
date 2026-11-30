@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import math
 
-from PyQt6.QtCore import QPointF, QSettings, QStandardPaths
-from PyQt6.QtWidgets import QMainWindow, QTableWidgetItem
+from PySide6.QtCore import QPointF, QSettings, QStandardPaths
+from PySide6.QtWidgets import QMainWindow, QTableWidgetItem
 
 
 def _room(x, y, w, h, story=1, **extra):

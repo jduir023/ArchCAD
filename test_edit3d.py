@@ -12,7 +12,7 @@ if not os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
 from d3d_shader_cache import isolate_qt_caches
 isolate_qt_caches()
 
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 
 import edit3d
 from items import WallItem, DoorItem
@@ -241,10 +241,10 @@ def test_esc_cancels_armed_or_live_drag_without_a_command():
                         return self._y
                 return P(self._x, self._y)
             def button(self):
-                from PyQt6.QtCore import Qt
+                from PySide6.QtCore import Qt
                 return Qt.MouseButton.LeftButton
             def modifiers(self):
-                from PyQt6.QtCore import Qt
+                from PySide6.QtCore import Qt
                 return Qt.KeyboardModifier.NoModifier
 
         class _View:
@@ -444,15 +444,15 @@ def test_garage_live_wall_drag_undo_restores_stored_poses_and_3d_hash():
                 self._x, self._y, self.plan = x, y, plan
 
             def position(self):
-                from PyQt6.QtCore import QPointF
+                from PySide6.QtCore import QPointF
                 return QPointF(self._x, self._y)
 
             def button(self):
-                from PyQt6.QtCore import Qt
+                from PySide6.QtCore import Qt
                 return Qt.MouseButton.LeftButton
 
             def modifiers(self):
-                from PyQt6.QtCore import Qt
+                from PySide6.QtCore import Qt
                 return Qt.KeyboardModifier.NoModifier
 
         class _View:

@@ -102,7 +102,7 @@ def test_no_vulkan_hook(monkeypatch):
 
 def _choose(monkeypatch, env):
     import viewer3d_quick as vq
-    from PyQt6.QtQuick import QQuickWindow
+    from PySide6.QtQuick import QQuickWindow
     got = []
     monkeypatch.setattr(QQuickWindow, 'setGraphicsApi', staticmethod(lambda a: got.append(a)))
     monkeypatch.setattr(vq, '_API_SET', False)
@@ -116,7 +116,7 @@ def _choose(monkeypatch, env):
 
 
 def test_api_map_has_d3d11(monkeypatch):
-    from PyQt6.QtQuick import QSGRendererInterface
+    from PySide6.QtQuick import QSGRendererInterface
     G = QSGRendererInterface.GraphicsApi
     chosen, got = _choose(monkeypatch, {'DENNCAD_3D_API': 'd3d11'})
     assert chosen == 'd3d11' and G.Direct3D11 in got and ('dxbc', True) in got
@@ -125,7 +125,7 @@ def test_api_map_has_d3d11(monkeypatch):
 
 
 def test_auto_falls_back_to_d3d11_without_vulkan(monkeypatch):
-    from PyQt6.QtQuick import QSGRendererInterface
+    from PySide6.QtQuick import QSGRendererInterface
     chosen, got = _choose(monkeypatch, {'DENNCAD_3D_NO_VULKAN': '1'})
     assert chosen == 'd3d11' and QSGRendererInterface.GraphicsApi.Direct3D11 in got
 

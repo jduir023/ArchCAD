@@ -2,7 +2,7 @@
 """cq-r9: span-table wording, plain preset names, code-check cell tooltips."""
 from types import SimpleNamespace
 
-from PyQt6.QtCore import Qt
+from PySide6.QtCore import Qt
 
 from tests._offscreen import app
 from items import RoomItem

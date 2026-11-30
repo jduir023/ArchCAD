@@ -1,12 +1,17 @@
 """Session teardown: join the dxbc-compile worker and exit before
 Qt/RHI static destructors can AV the process (0xC0000005, no Python
-frame) after a green pytest run. Do not sip.delete dialogs here.
+frame) after a green pytest run. Do not shiboken6.delete dialogs here.
 """
 from __future__ import annotations
 
 import atexit
 import os
 import tempfile
+
+# pytest-qt / Qt binding pin. Offscreen unless a caller already set a platform.
+os.environ.setdefault('QT_API', 'pyside6')
+os.environ.setdefault('PYTEST_QT_API', 'pyside6')
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 # Isolate Qt caches before any test can construct QApplication. Quick 3D
 # writes qsbc to CacheLocation under LOCALAPPDATA regardless of the
@@ -32,6 +37,24 @@ def _stop_dxbc_worker():
 atexit.register(_stop_dxbc_worker)
 
 
+
+
+def _log_pyqt6_modules():
+    """If PS6_CHECK_PYQT is set, report leftover PyQt6 modules (QB port check)."""
+    if not os.environ.get('PS6_CHECK_PYQT', '').strip():
+        return
+    import sys
+    mods = sorted(m for m in sys.modules if m == 'PyQt6' or m.startswith('PyQt6.'))
+    line = 'PYQT6_IN_MODULES: ' + (','.join(mods) if mods else 'NONE')
+    print(line, flush=True)
+    dest = os.environ.get('PS6_CHECK_PYQT_LOG', '').strip()
+    if dest:
+        try:
+            with open(dest, 'w', encoding='utf-8', newline='\n') as fh:
+                fh.write(line + '\n')
+        except Exception:
+            pass
+
 def pytest_sessionfinish(session, exitstatus):
     _stop_dxbc_worker()
     try:
@@ -43,6 +66,7 @@ def pytest_sessionfinish(session, exitstatus):
                 passed, failed, int(exitstatus or 0)), flush=True)
     except Exception:
         pass
+    _log_pyqt6_modules()
     _hard_exit(int(exitstatus or 0))
 
 

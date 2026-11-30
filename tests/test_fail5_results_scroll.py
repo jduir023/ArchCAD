@@ -1,7 +1,7 @@
 """FAIL 5 + FAIL 8 footer: Results and Code Check panels stay reachable."""
 from tests._offscreen import app
-from PyQt6.QtCore import QRect
-from PyQt6.QtWidgets import QTableWidgetItem, QScrollArea
+from PySide6.QtCore import QRect
+from PySide6.QtWidgets import QTableWidgetItem, QScrollArea
 
 
 class _Line:

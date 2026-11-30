@@ -11,8 +11,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF
-from PyQt6.QtGui import QImage, QPainter, QColor
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QImage, QPainter, QColor
 
 from tests._offscreen import app
 from items import DoorItem, WallItem

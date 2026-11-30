@@ -1,8 +1,8 @@
 """FAIL 9: Open/Save dialogs are sized sanely and centered, not maximized."""
 from tests._offscreen import app
 from pathlib import Path
-from PyQt6.QtCore import QRect, Qt
-from PyQt6.QtWidgets import QMainWindow, QFileDialog
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtWidgets import QMainWindow, QFileDialog
 
 
 def test_fail9_open_dialog_sized_and_centered():

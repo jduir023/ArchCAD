@@ -211,8 +211,8 @@ def test_kept_dialog_survives_42_open_switch_resize_close_cycles():
     """Regression for the 42-reopen soak crash: switch drawings, resize,
     and tuck the same dialog 42 times without tearing down the view."""
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QCloseEvent
     app = QApplication.instance() or QApplication([])
     from viewer3d import Viewer3DDialog
     from viewer3d_quick import warmup_faces
@@ -354,7 +354,7 @@ def test_inprocess_official_scene_switch_matches_fresh():
     for _tag, path in scenes:
         if path is not None:
             assert path.is_file(), path
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     from viewer3d import Viewer3DDialog
     import mainwindow as mw
     app = QApplication.instance() or QApplication([])
@@ -491,7 +491,7 @@ def _corner_visible_opening_uids(scene, cam=None, width=1180, height=820, step=2
 def test_classic_toggle_off_kept_dialog_returns_to_quick():
     """Classic toggle OFF on a kept (tucked) dialog must not leave classic."""
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     from viewer3d import Viewer3DDialog
     from viewer3d_quick import quick_available
     import mainwindow as mw
@@ -551,7 +551,7 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
     scenes = dict(_official_3d_scenes())
     finishes_path = scenes['finishes']
     assert finishes_path.is_file(), finishes_path
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     from viewer3d import Viewer3DDialog
     from viewer3d_quick import build_scene
     import mainwindow as mw
@@ -639,8 +639,8 @@ def test_showevent_does_not_block_on_prewarm():
 def test_posted_close_event_hides_main_window():
     """A posted QCloseEvent must accept and hide; File>Exit already uses close()."""
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QCloseEvent
     import mainwindow as mw
     app = QApplication.instance() or QApplication([])
     win = mw.MainWindow()
@@ -664,7 +664,7 @@ def test_posted_close_event_hides_main_window():
 def test_first_house_slices_put_walls_and_roof_before_furniture():
     """Official house: shell (walls, roof) is uploaded before furniture."""
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     import mainwindow as mw
     import viewer3d_quick as vq
     app = QApplication.instance() or QApplication([])
@@ -775,7 +775,7 @@ def test_assert_cache_location_aborts_when_not_isolated(tmp_path):
             os.environ.pop(k, None)
         sys.path.insert(0, sys.argv[1])
         import d3d_shader_cache as dsc
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
         app = QApplication([])
         app.setApplicationName("DennCad")
         app.setOrganizationName("DennTech")
@@ -813,8 +813,8 @@ def test_close_quits_the_app():
         os.chdir(sys.argv[1])
         import d3d_shader_cache as dsc
         dsc.isolate_qt_caches()
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
         app = QApplication([])
         app.setApplicationName("DennCad")
         app.setOrganizationName("DennTech")
@@ -874,7 +874,7 @@ def test_drop_3d_on_exit_joins_compile_thread(dxbc_state):
     """MainWindow.close() must join the worker even without pytest's hook."""
     import threading
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     import d3d_shader_cache as D
     import mainwindow as mw
 
@@ -918,7 +918,7 @@ def test_drop_3d_on_exit_joins_compile_thread(dxbc_state):
 def test_scene_survives_switch_after_garage():
     """House -> garage -> later drawing must not leave view._scene None."""
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     import mainwindow as mw
     from viewer3d_quick import QuickViewer3DWidget
 

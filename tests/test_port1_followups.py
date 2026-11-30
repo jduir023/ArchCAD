@@ -7,9 +7,9 @@ from __future__ import annotations
 import types
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF
-from PyQt6.QtGui import QColor, QImage, QPainter
-from PyQt6.QtWidgets import QStyleOptionGraphicsItem
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QStyleOptionGraphicsItem
 
 from tests._offscreen import app
 from items import DoorItem, WallItem
