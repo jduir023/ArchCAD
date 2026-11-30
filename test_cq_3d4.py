@@ -569,7 +569,7 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
             assert got[1] == fresh_tris, (
                 'switch %s -> finishes tris %s vs fresh %s' % (
                     src_tag, got[1], fresh_tris))
-            assert int(sc.triangles) == fresh_tris
+            assert _drawn_tris(sc) == fresh_tris
             assert corner == fresh_corner, (
                 'switch %s -> finishes Corner unique %s vs fresh %s' % (
                     src_tag, corner, fresh_corner))
