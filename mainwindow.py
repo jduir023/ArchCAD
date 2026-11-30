@@ -3416,7 +3416,6 @@ class MainWindow(QMainWindow):
         self._est_pitch     = _combo(['3/12','4/12','5/12','6/12','8/12','12/12'], '4/12')
         self._est_rafter_overhang = QSpinBox()
         self._est_rafter_overhang.setRange(12, 96)
-        # Widget still opens at 24" (2 ft), the previous Roof-page init.
         # New drawings and the Roof page open at 1.5 ft (18 in), the
         # estimator default. 18 in is not a 1/2/3 ft preset, so the
         # combo shows Custom.

@@ -60,7 +60,7 @@ def test_tji_24x40_crawl_takeoff():
     assert not any('TJI blocking' in (ln.description or '') for ln in rep.lines)
 
     j = _lines(rep, 'engineered i-joist')
-    assert len(j) == 1 and int(j[0].qty) == 31
+    assert len(j) == 1 and int(j[0].qty) == 29
     assert 'size by manufacturer/pe' in j[0].notes.lower()
     assert '24 ft span' in j[0].notes
     assert '16" o.c.' in j[0].notes
@@ -73,14 +73,17 @@ def test_tji_24x40_crawl_takeoff():
                                    _lines(rep, 'osb', 'band'))
 
     sq = _stock(rep, '2x6 squash block')
-    want = pack_cut_blocks(31 * 3, SQUASH_BLOCK_CUT_IN['tji'],
+    want = pack_cut_blocks(29 * 3, SQUASH_BLOCK_CUT_IN['tji'],
                            SQUASH_BLOCK_STOCK_FT)
-    assert sq == want == {16: 4, 12: 1, 10: 1, 8: 1}, (sq, want)
+    assert sq == want == {16: 5, 8: 1}, (sq, want)
     notes = _lines(rep, '2x6 squash block')[0].notes
-    assert '93 squash (smash) blocks' in notes
+    assert '87 squash (smash) blocks' in notes
     assert 'size by manufacturer/pe' in notes.lower()
     # Center beam still listed; posts under it stay.
     assert _lines(rep, '3-ply 2x10 cantilever')
+    cant_notes = ' '.join(ln.notes or '' for ln in _lines(rep, '3-ply 2x10 cantilever'))
+    assert 'continuous members bear on the Cantilever' in cant_notes
+    assert 'lap over the cantilever' not in cant_notes
     assert int(_q(rep, '4x4 post ×')) == 6
 
 
@@ -97,7 +100,7 @@ def test_floor_truss_24x40_crawl_takeoff():
     # Do not match roof trusses: description is 'Open-web floor truss'
     j = [ln for ln in j if 'open-web floor truss' in ln.description.lower()
          and 'roof' not in ln.description.lower()]
-    assert len(j) == 1 and int(j[0].qty) == 21
+    assert len(j) == 1 and int(j[0].qty) == 19
     assert 'size by manufacturer/pe' in j[0].notes.lower()
     assert '24" o.c.' in j[0].notes
     assert '24 ft span' in j[0].notes
@@ -106,10 +109,10 @@ def test_floor_truss_24x40_crawl_takeoff():
     assert rim == {16: 6, 8: 4}, rim
 
     sq = _stock(rep, '2x6 squash block')
-    want = pack_cut_blocks(21 * 3, SQUASH_BLOCK_CUT_IN['floor_truss'],
+    want = pack_cut_blocks(19 * 3, SQUASH_BLOCK_CUT_IN['floor_truss'],
                            SQUASH_BLOCK_STOCK_FT)
-    assert sq == want == {16: 4, 12: 1, 8: 1}, (sq, want)
-    assert '63 squash (smash) blocks' in _lines(rep, '2x6 squash block')[0].notes
+    assert sq == want == {16: 4, 12: 1}, (sq, want)
+    assert '57 squash (smash) blocks' in _lines(rep, '2x6 squash block')[0].notes
     assert _lines(rep, '3-ply 2x10 cantilever')
 
 
@@ -124,6 +127,9 @@ def test_sawn_24x40_floor_unchanged():
     assert int(_q(rep, '4x4 post ×')) == 6
     assert not _lines(rep, 'osb', 'band')
     assert not _lines(rep, 'squash block')
+    sawn_cant = ' '.join(ln.notes or '' for ln in _lines(rep, '3-ply 2x10 cantilever'))
+    assert 'lap over the cantilever' in sawn_cant
+    assert 'bear on the Cantilever' not in sawn_cant
     assert not _lines(rep, 'engineered i-joist')
     assert not _lines(rep, 'open-web floor truss')
 

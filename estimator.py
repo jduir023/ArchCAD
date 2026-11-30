@@ -4994,8 +4994,11 @@ class MaterialEstimator:
             f'{place}: joist span {span_ft:.1f} ft is over 8 ft, so {n_beams} '
             f'dropped {"cantilever" if n_beams == 1 else "cantilevers"} ({spec}) carry '
             f'the joists, {design_span:.1f} ft bays (IRC R502.5, Table '
-            f'R602.7(2), one floor); joists '
-            f'lap over the cantilever. Posts about every {post_sp:g} ft '
+            f'R602.7(2), one floor); '
+            + ('joists lap over the cantilever. '
+               if sawn_blocking else
+               'continuous members bear on the Cantilever. ')
+            + f'Posts about every {post_sp:g} ft '
             f'({n_posts} under each cantilever).{girder_extra}'
             f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
@@ -5550,10 +5553,9 @@ class MaterialEstimator:
                 pieces = max(girders + 1,
                              math.ceil(span_ft / max(1.0, max_stock - 0.5)))
             piece_ft = span_ft / pieces + (0.5 if pieces > 1 else 0.0)
-            # Sawn floors: the two side rims are the end joists.
-            # A TJI / floor-truss rim is 1-3/4" OSB, so the first and last
-            # members are engineered joists too.
-            n_joists = num_interior if lumber else num_interior + 2
+            # Side rims (sawn lumber or 1-3/4" OSB band) are the end
+            # members, same count as F03: ceil(bay/spacing) - 1.
+            n_joists = num_interior
             for _ in range(n_joists * pieces):
                 joist_lengths.append(piece_ft)
             band_lengths += [
@@ -5604,7 +5606,7 @@ class MaterialEstimator:
             total_posts += len(grid_pts) + len(posts_placed)
 
         if system == 'tji':
-            jname = 'Engineered I-joist (TJI)'
+            jname = 'Engineered I-joist (TJI joist)'
             jnote = (
                 'Size by manufacturer/PE. Running the short side at 16" o.c. '
                 'Rim is 1-3/4" OSB band board. 2x6 squash (smash) blocks at '
@@ -5658,7 +5660,7 @@ class MaterialEstimator:
                 for run in band_lengths:
                     for stock, cnt in rim_sched.fill_run_best(run).items():
                         band_counts[stock] = band_counts.get(stock, 0) + cnt
-                rname = '1-3/4" OSB band board'
+                rname = '1-3/4" OSB band board (OSB rim)'
                 rnote = (
                     '1-3/4" OSB band board (rim) for the TJI or open-web '
                     'floor truss. Nested from stock '
