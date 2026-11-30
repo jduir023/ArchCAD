@@ -1891,6 +1891,79 @@ def ceiling_joist_stock_ft(span_ft: float) -> int | None:
 # this named constant so takeoffs do not change. Report it for the owner.
 RAFTER_OVERHANG_DEFAULT_FT = 1.5
 RAFTER_OVERHANG_PRESET_FT = (1.0, 2.0, 3.0)
+
+# No dedicated OSB rim-board stock list lives in the repo. Same lengths
+# as the default LumberSchedule (8/10/12/16). Used only to nest 1-3/4"
+# OSB band boards on a TJI or floor-truss floor.
+OSB_RIM_STOCK_FT = (8, 10, 12, 16)
+
+# No I-joist or floor-truss span table is in the repo, so the takeoff
+# does not list a depth or series (note: "size by manufacturer/PE").
+# Squash-block yield only: each block is cut to the joist depth from
+# stock 2x6. These inches match the joist portion already used in
+# FLOOR_SYSTEM_DEPTH_IN (stair rise) and are not a listed joist size.
+SQUASH_BLOCK_STOCK_FT = OSB_RIM_STOCK_FT
+SQUASH_BLOCK_CUT_IN = {'tji': 11.875, 'floor_truss': 16.0}
+
+
+def pack_cut_blocks(n_blocks: int, cut_in: float,
+                    stock_ft: tuple[int, ...] = SQUASH_BLOCK_STOCK_FT
+                    ) -> dict[int, int]:
+    """Nest n short cuts of cut_in inches into stock boards.
+
+    Minimizes purchased LF, then board count. A board of L ft yields
+    floor(L * 12 / cut_in) blocks. Used for 2x6 squash (smash) blocks.
+    """
+    n = int(n_blocks)
+    cut = float(cut_in)
+    if n <= 0 or cut <= 0:
+        return {}
+    stock = sorted({int(s) for s in (stock_ft or ()) if int(s) > 0})
+    yields: list[tuple[int, int]] = []
+    for s in stock:
+        y = int((s * 12.0) // cut)
+        if y > 0:
+            yields.append((s, y))
+    if not yields:
+        return {max(stock) if stock else 8: n}
+    inf = 10 ** 9
+    max_y = max(y for _s, y in yields)
+    limit = n + max_y
+    best = [(inf, inf, -1, 0)] * (limit + 1)
+    best[0] = (0, 0, -1, 0)
+    for k in range(limit + 1):
+        lf, boards, _prev, _piece = best[k]
+        if lf >= inf:
+            continue
+        for s, y in yields:
+            nk = k + y
+            if nk > limit:
+                continue
+            cand = (lf + s, boards + 1, k, s)
+            if cand[:2] < best[nk][:2]:
+                best[nk] = cand
+    chosen = None
+    for k in range(n, limit + 1):
+        lf, boards, _prev, _piece = best[k]
+        if lf >= inf:
+            continue
+        key = (lf, boards, k)
+        if chosen is None or key < chosen[0]:
+            chosen = (key, k)
+    if chosen is None:
+        s0, y0 = yields[0]
+        return {s0: int(math.ceil(n / y0))}
+    counts: dict[int, int] = {}
+    k = chosen[1]
+    while k > 0:
+        _lf, _boards, prev, piece = best[k]
+        if piece <= 0 or prev < 0:
+            break
+        counts[piece] = counts.get(piece, 0) + 1
+        k = prev
+    return counts
+
+
 # Stick rafters size up to 2x8 when Table R802.4.1(1) requires it. Larger
 # tabulated sizes are not listed (no invented 2x10 / 2x12 takeoff).
 STICK_RAFTER_MAX_LISTED = '2x8'
@@ -3061,6 +3134,7 @@ class MaterialEstimator:
         self._deck_beam_post_total = None
         # Scene order never changes the report (Wren r7): same dicts, fixed order.
         scene_items = sorted(scene_items or [], key=_scene_key)
+        self._run_items = scene_items
         sched   = LumberSchedule(settings.stock_lengths_ft)
         btype   = settings.building_type
         is_deck = btype == 'deck'
@@ -4735,7 +4809,8 @@ class MaterialEstimator:
                         cat_hw: str | None = None,
                         where: str | None = None, force: bool = False,
                         prefix: str = '', post_sp_ft: float | None = None,
-                        joist_check: bool = True, end_beam: bool = False):
+                        joist_check: bool = True, end_beam: bool = False,
+                        sawn_blocking: bool = True):
         """Dropped-beam package when a deck, porch, or crawl-space span exceeds 8 ft.
 
         Joists stay the full short length. One beam line per 8 ft of span past
@@ -4885,21 +4960,22 @@ class MaterialEstimator:
             spacing = 16.0
         num_interior = max(0, math.ceil(bay_in / spacing) - 1)
         num_blocks = (num_interior + 1) * n_beams
-        block_len_ft = max(spacing - 1.5, 1.0) / 12.0
-        summary = sched.summarize([block_len_ft] * num_blocks)
-        for stock_len, count in sorted(summary.items()):
-            if house_floor:
-                report.add(
-                    cat_l, f'{prefix}{joist_size} blocking at cantilever × {stock_len}\'',
-                    count, 'pcs',
-                    'Solid blocking at the cantilever so the joists cannot roll '
-                    f'(IRC R502.7). {num_blocks} blocks.', **sub)
-            else:
-                report.add(
-                    cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
-                    count, 'pcs',
-                    'Solid blocking at the beam so the joists cannot roll '
-                    f'(IRC R507.6.2). {num_blocks} blocks.')
+        if sawn_blocking:
+            block_len_ft = max(spacing - 1.5, 1.0) / 12.0
+            summary = sched.summarize([block_len_ft] * num_blocks)
+            for stock_len, count in sorted(summary.items()):
+                if house_floor:
+                    report.add(
+                        cat_l, f'{prefix}{joist_size} blocking at cantilever × {stock_len}\'',
+                        count, 'pcs',
+                        'Solid blocking at the cantilever so the joists cannot roll '
+                        f'(IRC R502.7). {num_blocks} blocks.', **sub)
+                else:
+                    report.add(
+                        cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
+                        count, 'pcs',
+                        'Solid blocking at the beam so the joists cannot roll '
+                        f'(IRC R507.6.2). {num_blocks} blocks.')
         interfaces = max(plies - 1, 0)
         nails = interfaces * 2 * math.ceil(bay_in / 16.0) * n_beams
         report.add(cat_h, f'10d hot-dip nails ({beam_name} plies)', nails, 'each',
@@ -5287,6 +5363,89 @@ class MaterialEstimator:
             })
         return out
 
+
+    def _engineered_interior_bearings(
+            self, jf: dict, span_in: float, bay_in: float,
+            girders: int, settings: EstimatorSettings) -> int:
+        """Interior bearing lines under a TJI / floor-truss floor.
+
+        Each dropped Cantilever/beam line from _floor_beam_lines counts.
+        If that is zero, a mid-span wall or a joist-fill with beam_size
+        still counts as one interior line (18 in tol, 24 in overlap,
+        same idea as ceiling_joists_have_center_bearing). The two sill
+        plates are added by the caller.
+        """
+        if girders:
+            return int(girders)
+        items = [d for d in (getattr(self, '_run_items', None) or [])
+                 if isinstance(d, dict)]
+        if jf and jf not in items:
+            items = [jf] + items
+        w = float(jf.get('w', 0) or 0)
+        h = float(jf.get('h', 0) or 0)
+        x = float(jf.get('x', 0) or 0)
+        y = float(jf.get('y', 0) or 0)
+        if 'x' not in jf and 'y' not in jf:
+            rooms = [r for r in items
+                     if r.get('type', 'room') == 'room'
+                     and float(r.get('w', 0) or 0) > 1
+                     and float(r.get('h', 0) or 0) > 1]
+            if rooms:
+                x = min(float(r.get('x', 0) or 0) for r in rooms)
+                y = min(float(r.get('y', 0) or 0) for r in rooms)
+        span_is_x = w <= h
+        mid = (x + w / 2.0) if span_is_x else (y + h / 2.0)
+        x0, y0, x1, y1 = x, y, x + w, y + h
+        tol = CEILING_JOIST_BEARING_TOL_IN
+
+        def _xyxy(d):
+            if 'x1' in d or 'y1' in d:
+                a = float(d.get('x1', d.get('x', 0)) or 0)
+                b = float(d.get('y1', d.get('y', 0)) or 0)
+                c = float(d.get('x2', a) or a)
+                e = float(d.get('y2', b) or b)
+                return a, b, c, e
+            a = float(d.get('x', 0) or 0)
+            b = float(d.get('y', 0) or 0)
+            return a, b, a + float(d.get('w', 0) or 0), b + float(d.get('h', 0) or 0)
+
+        for wall in items:
+            if wall.get('type') != 'wall':
+                continue
+            if wall.get('bearing') is False:
+                continue
+            wtype = str(wall.get('wall_type') or '').lower()
+            if wtype == 'exterior' and wall.get('bearing') is not True:
+                continue
+            a, b, c, e = _xyxy(wall)
+            if span_is_x:
+                dist = min(abs(a - mid), abs(c - mid), abs(((a + c) / 2.0) - mid))
+                if (a - mid) * (c - mid) <= 0:
+                    dist = min(dist, 0.0)
+                overlap = max(0.0, min(max(b, e), y1) - max(min(b, e), y0))
+            else:
+                dist = min(abs(b - mid), abs(e - mid), abs(((b + e) / 2.0) - mid))
+                if (b - mid) * (e - mid) <= 0:
+                    dist = min(dist, 0.0)
+                overlap = max(0.0, min(max(a, c), x1) - max(min(a, c), x0))
+            if dist <= tol + 1e-6 and overlap >= 24.0:
+                return 1
+        for fill in items:
+            if fill.get('type') != 'joist_fill':
+                continue
+            if not str(fill.get('beam_size') or '').strip():
+                continue
+            a, b, c, e = _xyxy(fill)
+            if span_is_x:
+                if a - tol <= mid <= c + tol:
+                    if max(0.0, min(e, y1) - max(b, y0)) >= 24.0:
+                        return 1
+            else:
+                if b - tol <= mid <= e + tol:
+                    if max(0.0, min(c, x1) - max(a, x0)) >= 24.0:
+                        return 1
+        return 0
+
     def _emit_floor_package(self, report: MaterialReport, sched: LumberSchedule,
                             joistfills: list[dict], settings: EstimatorSettings,
                             *, system: str, prefix: str = '',
@@ -5311,6 +5470,7 @@ class MaterialEstimator:
         crawl = settings.foundation_type in ('footer_block', 'concrete_wall')
         max_stock = max(sched._stock) if getattr(sched, '_stock', None) else 16
         lumber = system in ('2x10', '2x12')
+        squash_n = 0
         joist = '2x12' if system == '2x12' else '2x10'
         oc12 = self._floor_joist_oc(settings) if lumber else None
         for jf in joistfills:
@@ -5330,21 +5490,30 @@ class MaterialEstimator:
                 pieces = max(girders + 1,
                              math.ceil(span_ft / max(1.0, max_stock - 0.5)))
             piece_ft = span_ft / pieces + (0.5 if pieces > 1 else 0.0)
-            for _ in range(num_interior * pieces):
+            # Sawn floors: the two side rims are the end joists.
+            # A TJI / floor-truss rim is 1-3/4" OSB, so the first and last
+            # members are engineered joists too.
+            n_joists = num_interior if lumber else num_interior + 2
+            for _ in range(n_joists * pieces):
                 joist_lengths.append(piece_ft)
             band_lengths += [
                 self._ft(bay_in), self._ft(bay_in),
                 self._ft(span_in), self._ft(span_in),
             ]
-            if system != 'floor_truss':
+            if lumber:
                 # Mid-span rows per bay between girders (the girder row is
-                # the cantilever-beam blocking line).
+                # the cantilever-beam blocking line). Not used on a TJI
+                # or floor-truss floor (OSB rim + 2x6 squash blocks).
                 bays = girders + 1
                 rows = blocking_rows_required(span_in / bays) * bays
                 if rows > 0:
                     block_len_in = max(spacing - 1.5, 1.0)
                     for _ in range(rows * (num_interior + 1)):
                         block_lengths.append(self._ft(block_len_in))
+            else:
+                interior = self._engineered_interior_bearings(
+                    jf, span_in, bay_in, girders, settings)
+                squash_n += n_joists * (2 + interior)
             # The girder runs along the bay (the long side): the drawn post
             # spacing along it is the one on that axis.
             along_ft = (settings.post_spacing_y_ft if float(w) <= float(h)
@@ -5353,7 +5522,7 @@ class MaterialEstimator:
                 report, sched, span_in, bay_in, spacing, joist, settings,
                 where='second floor' if force_cant else None,
                 force=force_cant, prefix=prefix, post_sp_ft=along_ft,
-                joist_check=lumber) or 0
+                joist_check=lumber, sawn_blocking=lumber) or 0
             if with_posts:
                 if crawl:
                     # Crawl space: posts stand under the girders only; the
@@ -5375,11 +5544,18 @@ class MaterialEstimator:
             total_posts += len(grid_pts) + len(posts_placed)
 
         if system == 'tji':
-            jname = '11-7/8" TJI joist'
-            jnote = 'Engineered I-joist, running the short side. Rim is 1-3/4" OSB.'
+            jname = 'Engineered I-joist (TJI)'
+            jnote = (
+                'Size by manufacturer/PE. Running the short side at 16" o.c. '
+                'Rim is 1-3/4" OSB band board. 2x6 squash (smash) blocks at '
+                'each bearing, sitting on the sill plate.')
         elif system == 'floor_truss':
             jname = 'Open-web floor truss'
-            jnote = 'Engineered floor truss at 24" o.c., running the short side. Rim is 1-3/4" OSB.'
+            jnote = (
+                'Size by manufacturer/PE. Engineered floor truss at 24" o.c., '
+                'running the short side. Rim is 1-3/4" OSB band board. '
+                '2x6 squash (smash) blocks at each bearing, sitting on the '
+                'sill plate.')
         elif system == '2x12' or oc12:
             jname = f'{joist} joist'
             jnote = (f'Running the short side'
@@ -5392,24 +5568,58 @@ class MaterialEstimator:
             jname = '2x10 joist'
             jnote = 'Running the short side. Rim is a matching 2x10.'
         if joist_lengths:
-            for stock_len, count in sorted(sched.summarize(joist_lengths).items()):
-                adj = int(math.ceil(count * (1 + waste / 100)))
-                report.add(self.CAT_SUB, f'{prefix}{jname} × {stock_len}\'',
-                           adj, 'pcs', f'{jnote}  (+{waste:.0f}% waste)')
+            if lumber:
+                for stock_len, count in sorted(sched.summarize(joist_lengths).items()):
+                    adj = int(math.ceil(count * (1 + waste / 100)))
+                    report.add(self.CAT_SUB, f'{prefix}{jname} × {stock_len}\'',
+                               adj, 'pcs', f'{jnote}  (+{waste:.0f}% waste)')
+            else:
+                # Manufacturer-ordered members: exact count, span in the
+                # note, no invented stock length or depth.
+                span_note = ''
+                spans = sorted({round(self._ft(self._joist_span_bay(j)[0]), 1)
+                                for j in joistfills})
+                if len(spans) == 1:
+                    span_note = f' {spans[0]:g} ft span.'
+                report.add(self.CAT_SUB, f'{prefix}{jname}',
+                           len(joist_lengths), 'pcs',
+                           f'{len(joist_lengths)} pcs.{span_note} {jnote}')
         if band_lengths:
             band_counts: dict = {}
-            for run in band_lengths:
-                for stock, cnt in sched.fill_run(run * (1 + waste / 100)).items():
-                    band_counts[stock] = band_counts.get(stock, 0) + cnt
             if lumber:
+                for run in band_lengths:
+                    for stock, cnt in sched.fill_run(run * (1 + waste / 100)).items():
+                        band_counts[stock] = band_counts.get(stock, 0) + cnt
                 rname = f'{joist} rim joist'
                 rnote = f'{joist} rim joist on all four sides, matching the floor joists.'
+                rim_extra = f' (+{waste:.0f}% waste)'
             else:
-                rname = '1-3/4" × 11-7/8" OSB rim board'
-                rnote = '1-3/4" OSB rim board for the TJI or open-web floor truss.'
+                rim_sched = LumberSchedule(list(OSB_RIM_STOCK_FT))
+                for run in band_lengths:
+                    for stock, cnt in rim_sched.fill_run_best(run).items():
+                        band_counts[stock] = band_counts.get(stock, 0) + cnt
+                rname = '1-3/4" OSB band board'
+                rnote = (
+                    '1-3/4" OSB band board (rim) for the TJI or open-web '
+                    'floor truss. Nested from stock '
+                    + '/'.join(f'{s:g}' for s in OSB_RIM_STOCK_FT)
+                    + ' ft (off-cuts are the waste).')
+                rim_extra = ''
             for stock_len, count in sorted(band_counts.items()):
                 report.add(self.CAT_SUB, f'{prefix}{rname} × {stock_len}\'',
-                           count, 'pcs', f'{rnote} (+{waste:.0f}% waste)')
+                           count, 'pcs', rnote + rim_extra)
+        if not lumber and squash_n:
+            cut_in = SQUASH_BLOCK_CUT_IN.get(system) or SQUASH_BLOCK_CUT_IN['tji']
+            packed = pack_cut_blocks(squash_n, cut_in, SQUASH_BLOCK_STOCK_FT)
+            snote = (
+                f'{squash_n} squash (smash) blocks at every joist bearing '
+                f'(sill plates plus any center beam or wall), cut to joist '
+                f'depth (size by manufacturer/PE) from stock 2x6. Yield is '
+                f'a takeoff aid only, not a listed joist size.')
+            for stock_len, count in sorted(packed.items()):
+                report.add(self.CAT_SUB,
+                           f'{prefix}2x6 squash block × {stock_len}\'',
+                           count, 'pcs', snote)
         if block_lengths:
             bname = f'{joist} blocking' if lumber else 'TJI blocking'
             for stock_len, count in sorted(sched.summarize(block_lengths).items()):
