@@ -6254,6 +6254,7 @@ class Viewer3DDialog(QDialog):
             view._house_push_fc = None
             view._push_scheduled = False
             view._ground_first_done = False
+            view._shell_sent = False
         except Exception:
             pass
         # Update existing bars in place; never sip.delete the layout.

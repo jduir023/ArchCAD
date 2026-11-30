@@ -569,3 +569,93 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
             except Exception:
                 pass
             app.processEvents()
+
+def test_showevent_does_not_block_on_prewarm():
+    """Launch must not compile inside showEvent (master 6db4d5b ~120 ms)."""
+    src = Path(__file__).resolve().parent / 'mainwindow.py'
+    text = src.read_text(encoding='utf-8')
+    start = text.index('    def showEvent(self, e):')
+    end = text.index('    def moveEvent(self, e):', start)
+    body = text[start:end]
+    assert '_wait_3d_prewarm' not in body
+    assert 'QTimer.singleShot(0, self._prewarm_3d)' in body
+
+
+def test_posted_close_event_hides_main_window():
+    """A posted QCloseEvent must accept and hide; File>Exit already uses close()."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtGui import QCloseEvent
+    import mainwindow as mw
+    app = QApplication.instance() or QApplication([])
+    win = mw.MainWindow()
+    try:
+        win.show()
+        app.processEvents()
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        app.processEvents()
+        assert ev.isAccepted()
+        assert not win.isVisible()
+    finally:
+        try:
+            win._denncad_exiting = True
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
+
+
+def test_first_house_slices_put_walls_and_roof_before_furniture():
+    """Official house: shell (walls, roof) is uploaded before furniture."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    import mainwindow as mw
+    import viewer3d_quick as vq
+    app = QApplication.instance() or QApplication([])
+    house = Path(__file__).resolve().parent / 'test_data' / 'wren-test-house-20261127.acad'
+    win = mw.MainWindow()
+    try:
+        assert win._canvas.open_project(str(house))
+        app.processEvents()
+        faces, _kw, _key = _rich_payload(win)
+        sc = vq.build_scene(faces)
+        ordered = vq.QuickViewer3DWidget._ordered_meshes(None, sc)
+        parts = [m.part for m in ordered]
+        shell_n = vq.QuickViewer3DWidget._shell_prefix_len(None, ordered)
+        shell = set(parts[:shell_n])
+        rest = set(parts[shell_n:])
+        assert 'wall' in shell and 'roof' in shell
+        assert 'wall' not in rest and 'roof' not in rest
+        assert parts.index('wall') < shell_n
+        assert parts.index('roof') < shell_n
+        shim = type('Shim', (), {'_warmup_only': False})()
+        shim._shell_prefix_len = lambda ordered, _s=shim: (
+            vq.QuickViewer3DWidget._shell_prefix_len(_s, ordered))
+        saved = set(vq._WARM_KEYS)
+        try:
+            vq._WARM_KEYS.clear()
+            already = 0
+            seen = set()
+            slices = 0
+            while already < shell_n and slices < 12:
+                n = vq.QuickViewer3DWidget._next_upload_batch(shim, ordered, already)
+                assert n >= 1
+                seen.update(m.part for m in ordered[already:already + n])
+                already += n
+                slices += 1
+                if 'wall' in seen and 'roof' in seen:
+                    break
+            assert 'wall' in seen and 'roof' in seen
+            # Walls and roof must land in the first few slices, not after
+            # a long furniture trickle.
+            assert slices <= 4
+        finally:
+            vq._WARM_KEYS.clear()
+            vq._WARM_KEYS.update(saved)
+    finally:
+        try:
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()

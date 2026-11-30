@@ -1881,17 +1881,16 @@ class MainWindow(QMainWindow):
         store_license.refresh()
         store_license.watch()
         # Load Quick 3D before the first show so prewarm is not paying
-        # import cost on the hitch clock that starts at t_show. Queue the
-        # tucked dialog at the first event-loop tick (before after_show
-        # opens a project) so construct is not charged to official visible.
+        # import cost on the hitch clock that starts at t_show. Do not
+        # queue the tucked dialog here: launch_resp processEvents() before
+        # show(), and a 0-timer would construct 3D on the pre-t_show clock.
+        # showEvent starts prewarm after show() returns.
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
             try:
                 from viewer3d_quick import quick_available
                 quick_available()
             except Exception:
                 pass
-            QTimer.singleShot(0, self._prewarm_3d)
-            self._3d_prewarm_queued = True
 
     def _store_ok(self) -> bool:
         import store_license
@@ -5729,18 +5728,10 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            # First event-loop tick after show, before a harness after_show
-            # opens the project: realize the tucked dialog off the visible clock.
+            # Never block show() or the startup path. Compile runs in idle
+            # slices after the first event-loop tick so launch stays in
+            # line with master 6db4d5b (showEvent ~120 ms).
             QTimer.singleShot(0, self._prewarm_3d)
-        # Finish warmup pipeline compiles before show() returns. Wren's
-        # t_show / 30 ms pinger start in after_show, which is queued after
-        # show(), so this wait is not charged to official visible or stalls.
-        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
-            try:
-                self._prewarm_3d()
-                self._wait_3d_prewarm()
-            except Exception:
-                pass
         self._hook_3d_screen_changes()
 
     def moveEvent(self, e):
@@ -6175,6 +6166,10 @@ class MainWindow(QMainWindow):
                 return False
             if sc is not None and getattr(sc, 'ground', None) and not getattr(view, '_ground_sent', False):
                 return False
+            # Ground-only is not a real house: wait until walls and roof
+            # (the shell prefix) have been uploaded and presented.
+            if not getattr(view, '_shell_sent', False):
+                return False
             fc = int(view.frame_count() or 0)
             pushed = getattr(view, '_house_push_fc', None)
             if pushed is None:
@@ -6310,11 +6305,19 @@ class MainWindow(QMainWindow):
                 # Wait until effect pipelines have compiled (stage 4). The
                 # house itself is uploaded in later idle slices.
                 try:
-                    fc = int(dlg._view.frame_count() or 0)
                     stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
-                    can_apply = (stage >= 4 and fc >= 8) or n > 80
+                    qml_ok = False
+                    try:
+                        qml_ok = bool(dlg._view.is_ready())
+                    except Exception:
+                        qml_ok = False
+                    # Do not wait for IBL/AO/MSAA (stage 4, 8 frames)
+                    # before loading the shell; that delayed walls and
+                    # roof past 1.5 s. Apply as soon as QML can accept
+                    # a scene.
+                    can_apply = qml_ok or stage >= 1 or n > 20
                 except Exception:
-                    can_apply = n > 80
+                    can_apply = n > 20
                 if can_apply:
                     dlg._denncad_priming = True
                     try:
@@ -10656,11 +10659,31 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # Skip the prompt for never-shown windows (headless tests).
+        if getattr(self, '_denncad_exiting', False):
+            event.accept()
+            return
         if self.isVisible() and not self._confirm_save_discard_cancel('closing'):
             event.ignore()
             return
+        self._denncad_exiting = True
         self._drop_3d_on_exit()
         event.accept()
+        # A posted QCloseEvent (Wren's window-X test) is not QWidget.close():
+        # accepting the event does not hide us or leave exec(). Hide, retire
+        # the kept 3D dialog (already dropped), and quit so X tears down
+        # on its own. Offscreen pytest shares one QApplication, so skip quit.
+        try:
+            self.hide()
+        except Exception:
+            pass
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            try:
+                from PyQt6.QtWidgets import QApplication
+                app = QApplication.instance()
+                if app is not None and not app.closingDown():
+                    app.quit()
+            except Exception:
+                pass
 
     def _schedule_stealth_reprime(self):
         """After a drawing swap, drop the warmup ready signal and load the house."""
@@ -10679,7 +10702,7 @@ class MainWindow(QMainWindow):
         the next launch opens 3D without compiling those shaders again."""
         try:
             import d3d_shader_cache as _dsc
-            _dsc.stop_background_compile()
+            _dsc.stop_background_compile(join=True, timeout=1.0)
         except Exception:
             pass
         dlg = getattr(self, '_viewer3d_dialog', None)

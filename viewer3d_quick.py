@@ -1774,6 +1774,14 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def _bump_warm_stage(self):
         self._warm_bumping = False
+        # Hold IBL / AO / MSAA (stages 2-4) until the house shell has
+        # presented, so those compiles cannot delay walls and roof.
+        if (self._warm_stage >= 1
+                and not getattr(self, '_warmup_only', False)
+                and (getattr(self, '_house_push_fc', None) is None
+                     or int(getattr(self, '_frames', 0) or 0)
+                     <= int(self._house_push_fc))):
+            return
         if self._warm_stage < 4:
             self._set_warm_stage(self._warm_stage + 1)
 
@@ -1807,7 +1815,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             if not getattr(self, '_warm_bumping', False):
                 self._warm_bumping = True
                 QTimer.singleShot(40, self._bump_warm_stage)
-            return
+            # House shell uploads must not wait for IBL/AO/MSAA.
+            if getattr(self, '_warmup_only', False):
+                return
         if getattr(self, '_sync_after_warm', False):
             self._sync_after_warm = False
             QTimer.singleShot(40, self._finish_sync)
@@ -1852,10 +1862,71 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 and int(getattr(self, '_uploaded_n', 0) or 0) > 0)
 
     def _ordered_meshes(self, sc):
-        shell, rest = [], []
+        """Shell (walls, roof) first, grouped by material so one compile
+        can present many wall or roof panels in the same slice. Furniture last."""
+        rank = {
+            'wall': 0, 'wainscot': 1, 'roof': 2, 'gable': 3,
+            'foundation': 4, 'floor': 5, 'base': 6, 'opening': 7,
+            'fascia': 8, 'ridge': 9, 'soffit': 10,
+        }
+        shell_groups = []
+        seen = {}
+        rest = []
         for m in sc.meshes:
-            (shell if (m.part in SHELL_PARTS) else rest).append(m)
+            if m.part in SHELL_PARTS:
+                key = m.material
+                if key not in seen:
+                    seen[key] = len(shell_groups)
+                    shell_groups.append([])
+                shell_groups[seen[key]].append(m)
+            else:
+                rest.append(m)
+        shell_groups.sort(key=lambda ms: min(rank.get(m.part, 20) for m in ms))
+        shell = []
+        for ms in shell_groups:
+            shell.extend(ms)
         return shell + rest
+
+    def _shell_prefix_len(self, ordered):
+        n = 0
+        for m in ordered:
+            if m.part in SHELL_PARTS:
+                n += 1
+            else:
+                break
+        return n
+
+    def _next_upload_batch(self, ordered, already):
+        """How many meshes to upload in this GUI turn.
+
+        Warmup is sliced (compile is no longer inside showEvent). The first
+        house slices take every remaining shell mesh that uses an already
+        warm material, plus at most WARM_BATCH new materials, so walls and
+        roof appear together without stacking compiles into a 400 ms stall.
+        Furniture follows one mesh at a time.
+        """
+        leftover = ordered[already:]
+        if not leftover:
+            return 0
+        if getattr(self, '_warmup_only', False):
+            return min(len(leftover), WARM_BATCH)
+        n_shell = self._shell_prefix_len(ordered)
+        if already < n_shell:
+            allowed_new = set()
+            n = 0
+            for m in leftover:
+                if already + n >= n_shell:
+                    break
+                if m.material in _WARM_KEYS or m.material in allowed_new:
+                    n += 1
+                    continue
+                if len(allowed_new) < WARM_BATCH:
+                    allowed_new.add(m.material)
+                    n += 1
+                    continue
+                break
+            return max(1, n)
+        return MESH_UPLOAD_BATCH
 
     def _stripped_new_materials(self, sc, new_keys):
         """First publish of a textured material is color-only so the
@@ -1917,32 +1988,23 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             return
         import time as _time
         t_slice = _time.perf_counter()
-        # During start-up warmup, upload every mesh in one go: the hitch
-        # clock has not started yet (show() is still blocked). After that,
-        # one mesh (or ground-only) per tick so a compile cannot stack.
-        if getattr(self, '_warmup_only', False) and already == 0:
-            batch = max(1, len(ordered))
-        else:
-            batch = MESH_UPLOAD_BATCH
-        # First presented house frame is ground only (already-warm pipeline)
-        # so official HOUSE can appear before later materials compile.
-        ground_only = (
-            already == 0 and bool(sc.ground)
-            and not getattr(self, '_warmup_only', False)
-            and not getattr(self, '_ground_first_done', False))
-        if ground_only:
+        # First house slices include the shell (walls, roof), not ground
+        # only. Warmup is also sliced: showEvent no longer blocks on it.
+        batch = self._next_upload_batch(ordered, already)
+        ground_only = False
+        if already == 0 and not getattr(self, '_warmup_only', False):
             self._ground_first_done = True
-            nxt = []
-            new_slice = []
-        else:
-            nxt = ordered[: already + batch]
-            new_slice = ordered[already:already + batch]
+        nxt = ordered[: already + batch]
+        new_slice = ordered[already:already + batch]
         send_ground = bool(sc.ground) and (
             getattr(self, '_ground_sent', False) or already == 0 or ground_only)
         if (already == 0 or ground_only) and sc.ground:
             self._ground_sent = True
             self._ground_pending = False
         self._uploaded_n = len(nxt)
+        n_shell = self._shell_prefix_len(ordered)
+        if n_shell == 0 or self._uploaded_n >= n_shell:
+            self._shell_sent = True
         self._staged = self._uploaded_n < len(ordered)
         if not send_ground:
             self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
@@ -1965,11 +2027,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             # First house frame must classify as Wren HOUSE (g>r+15, g>b+10,
             # g>60, green>40). Palette olive (#5a6b44) fails under sky lighting
             # (measured green=0). Use a vivid color-only base until maps land.
-            keep_vivid = ground_only or (
+            keep_vivid = (already == 0) or (
                 getattr(self, '_vivid_ground', False)
                 and getattr(self, '_house_push_fc', None) is not None
                 and int(getattr(self, '_frames', 0) or 0) <= int(self._house_push_fc) + 2)
-            if (ground_only or keep_vivid) and gkey in part.materials:
+            if keep_vivid and gkey in part.materials:
                 spec = part.materials[gkey]
                 part = _dc_replace(part, materials={
                     **part.materials,
@@ -2310,6 +2372,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._maps_pending = None
             self._ground_sent = False
             self._ground_first_done = False
+            self._shell_sent = False
             self._vivid_ground = False
             self._ground_pending = bool(getattr(self, '_scene', None) and self._scene.ground)
             # Hand it to QML on the next event-loop turn: building and
@@ -2322,10 +2385,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _finish_sync(self):
         if self._failed or self._scene is None:
             return
-        if getattr(self, '_warm_stage', 4) < 4:
-            self._sync_after_warm = True
-            self._request_frame()
-            return
+        # Push the house shell without waiting for IBL/AO/MSAA (stage 4).
         try:
             self._push_staged()
         except Exception as exc:              # never crash: fall back to Classic
