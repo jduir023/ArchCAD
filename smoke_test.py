@@ -4994,39 +4994,47 @@ def _smoke_teardown():
     Left to Python finalization, the MainWindows, any kept 3D dialog and
     the QApplication are destroyed in arbitrary order, which sometimes
     ended the run with 0xC0000005 after the report (also on 910639f).
+    Order (83b467d): 3D dialogs first, then the main windows, then
+    processEvents twice and gc; the script then returns normally.
+    Under PySide6, shiboken6.delete() on a top-level MainWindow here was
+    itself the 0xC0000005, so Qt owns the deletes (close + deferred
+    deletes in processEvents), never an explicit delete or os._exit.
     """
     import gc
     try:
-        import shiboken6
-    except Exception:
-        shiboken6 = None
-    try:
-        for w in list(app.topLevelWidgets()):
-            if isinstance(w, MainWindow):
-                try:
-                    w._drop_3d_on_exit()
-                except Exception:
-                    pass
-                w._denncad_exiting = True
+        mains = [w for w in app.topLevelWidgets() if isinstance(w, MainWindow)]
+        # 1) Every kept 3D dialog, before any main window goes away.
+        for w in mains:
+            w._denncad_exiting = True
+            try:
+                w._drop_3d_on_exit()
+            except Exception:
+                pass
         try:
             import viewer3d
             viewer3d.shutdown_all_3d_windows()
         except Exception:
             pass
-        for w in list(app.topLevelWidgets()):
+        app.processEvents()
+        # 2) Then the main windows (clean stacks: no save prompt), then
+        #    any other top-level left over from a section.
+        for w in mains:
             try:
-                if shiboken6 is None or shiboken6.isValid(w):
-                    w.close()
+                w._canvas._undo_stack.setClean()
             except Exception:
                 pass
-        app.processEvents()
-        if shiboken6 is not None:
-            for w in list(app.topLevelWidgets()):
+            try:
+                w.close()
+            except Exception:
+                pass
+        for w in list(app.topLevelWidgets()):
+            if w not in mains:
                 try:
-                    if shiboken6.isValid(w):
-                        shiboken6.delete(w)
+                    w.close()
                 except Exception:
                     pass
+        # 3) Let Qt run the closes and deferred deletes, twice.
+        app.processEvents()
         app.processEvents()
     except Exception:
         pass
