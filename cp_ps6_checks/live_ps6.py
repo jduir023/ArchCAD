@@ -49,7 +49,10 @@ ARGS = ap.parse_args()
 TAG = 'live-%s-%s-%s-%s-tier%s' % (
     ARGS.renderer, ARGS.api, ARGS.mode, ARGS.fallback,
     ARGS.tier if ARGS.tier else 'default')
+import _guard  # noqa: E402  (hard isolation guard + F:\ArchCAD-gpu.lock)
+_guard.acquire_gpu_lock(TAG)
 ROOT = _iso.isolate(TAG)
+_guard.pre_qt(ROOT)   # QSettings -> INI (tests/_iso_settings.py), env not in the real profile
 os.environ.pop('QT_QPA_PLATFORM', None)
 if ARGS.platform:
     os.environ['QT_QPA_PLATFORM'] = ARGS.platform
@@ -149,8 +152,10 @@ def _watchdog():
         print('FAIL watchdog last-resort os._exit(9)', flush=True)
         _write(dict(RESULT, watchdog=True, pass_=False,
                     watchdog_last_resort_exit=True))
+        _guard.release_gpu_lock()
         os._exit(9)
     _write(dict(RESULT, watchdog=True))
+    _guard.release_gpu_lock()
     os._exit(9)
 
 
@@ -165,6 +170,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 import PySide6  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
+_guard.post_qapp(app, ROOT)   # hard-fail: CacheLocation / QSettings in the real profile or HKCU
 CACHELOC = _iso.assert_isolated(app)
 QSettings().setValue('disclaimer_seen', True)
 QSettings().sync()

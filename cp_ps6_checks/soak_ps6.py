@@ -48,7 +48,10 @@ ARGS = ap.parse_args()
 TAG = "soak-%s-%s-r%s-tier%s" % (
     ARGS.renderer, ARGS.api, ARGS.rounds, ARGS.tier if ARGS.tier else "default",
 )
+import _guard  # noqa: E402  (hard isolation guard + F:\ArchCAD-gpu.lock)
+_guard.acquire_gpu_lock(TAG)
 ROOT = _iso.isolate(TAG)
+_guard.pre_qt(ROOT)   # QSettings -> INI (tests/_iso_settings.py), env not in the real profile
 os.environ.pop("QT_QPA_PLATFORM", None)
 # DENNCAD_RENDERER (final name) picks the 3D view; DENNCAD_3D is the older
 # Quick on/off switch and is never set here.
@@ -80,6 +83,7 @@ from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
+_guard.post_qapp(app, ROOT)   # hard-fail: CacheLocation / QSettings in the real profile or HKCU
 CACHELOC = _iso.assert_isolated(app)
 if hasattr(dsc, "assert_cache_location_isolated"):
     dsc.assert_cache_location_isolated()
