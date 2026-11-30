@@ -1,6 +1,7 @@
 """cq-3d4: first-run DXBC seed/flush, IBL sky, roughness maps."""
 from __future__ import annotations
 
+import gc
 import os
 import threading
 from pathlib import Path
@@ -8,6 +9,28 @@ from pathlib import Path
 import pytest
 
 import d3d_shader_cache as D
+
+
+@pytest.fixture
+def dxbc_state(monkeypatch):
+    """Fresh dxbc-compile worker state for one test.
+
+    Earlier tests in the suite open and close real windows; a real close
+    calls stop_background_compile(shutdown=True), which (by design) latches
+    _shutdown so the worker cannot restart while Qt tears down, and may
+    leave a stale _thread / set _stop. Reset all of it before and after.
+    """
+    monkeypatch.delenv('DENNCAD_NO_DXBC', raising=False)
+
+    def reset():
+        D.stop_background_compile(join=True, timeout=5.0)
+        D._thread = None
+        D._stop = threading.Event()
+        D.allow_background_compile()
+
+    reset()
+    yield D
+    reset()
 
 
 def test_install_seed_copies_missing_only(tmp_path, monkeypatch):
@@ -36,7 +59,7 @@ def test_cache_paths_honours_override(tmp_path, monkeypatch):
     assert s.endswith('denncad-dxbc.bin')
 
 
-def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch):
+def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch, dxbc_state):
     calls = []
 
     def fake_compile(qsbc, side, stop=None, pause=0.0, limit=None):
@@ -50,8 +73,6 @@ def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch
 
     monkeypatch.setattr(D, 'compile_missing', fake_compile)
     monkeypatch.setattr(D, 'merge_into_cache', fake_merge)
-    D._thread = None
-    D._stop = threading.Event()
     q = tmp_path / 'q3dshadercache.qsbc'
     q.write_bytes(b'x')
     side = tmp_path / 'denncad-dxbc.bin'
@@ -353,6 +374,8 @@ def test_inprocess_official_scene_switch_matches_fresh():
             except Exception:
                 pass
             app.processEvents()
+            win = None
+            gc.collect()
     def ident(c):
         # Wren's switch bar: meshes, triangles, unique openings, opening uids.
         return (c[0], c[1], c[2], c[3])
@@ -396,6 +419,11 @@ def test_inprocess_official_scene_switch_matches_fresh():
         except Exception:
             pass
         app.processEvents()
+        # Dialog before window; see the finishes-after-switch test.
+        dlg = None
+        gc.collect()
+        win = None
+        gc.collect()
 
 def _corner_visible_opening_uids(scene, cam=None, width=1180, height=820, step=20):
     """Unique opening uids visible in the Corner view (Wren's caster grid)."""
@@ -584,6 +612,18 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
             except Exception:
                 pass
             app.processEvents()
+            # Release the parentless 3D dialog before its MainWindow, then
+            # the window. Leaving both to frame teardown (arbitrary order,
+            # window first) was the 0xC0000005 seen after this test, also
+            # on 201b282. kw holds bound methods of win, so drop it too.
+            faces = kw = used = sc = None
+            dlg = None
+            gc.collect()
+            win = None
+            gc.collect()
+    fresh_faces = _kw = fresh_sc = None
+    fresh_win = None
+    gc.collect()
 
 def test_showevent_does_not_block_on_prewarm():
     """Launch must not compile inside showEvent (master 6db4d5b ~120 ms)."""
@@ -795,7 +835,7 @@ def test_close_quits_the_app():
     assert "EXEC_RETURN 0" in (proc.stdout or "")
 
 
-def test_stop_background_compile_joins_and_blocks_restart():
+def test_stop_background_compile_joins_and_blocks_restart(dxbc_state):
     """A real close must join the dxbc-compile thread and not let destroy
     start another one during Qt teardown. pytest already joins in conftest;
     this is the product stop(..., shutdown=True) path."""
@@ -830,7 +870,7 @@ def test_stop_background_compile_joins_and_blocks_restart():
         D._thread = None
 
 
-def test_drop_3d_on_exit_joins_compile_thread():
+def test_drop_3d_on_exit_joins_compile_thread(dxbc_state):
     """MainWindow.close() must join the worker even without pytest's hook."""
     import threading
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
