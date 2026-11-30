@@ -74,9 +74,9 @@ def lines(rep, *subs):
 
 
 def beam(rep):
-    """The girder plies lines, e.g. 3-ply 2x12 girder x 16 ft stock."""
+    """The cantilever plies lines, e.g. 3-ply 2x12 cantilever x 16 ft stock."""
     return [ln for ln in rep.lines
-            if re.match(r"\d-ply \S+ girder \u00d7 ", ln.description)]
+            if re.match(r"\d-ply \S+ cantilever × ", ln.description)]
 
 
 def qty(rep, *subs):
@@ -86,7 +86,7 @@ def qty(rep, *subs):
 def stock_lf(rep, *subs):
     """Total feet of the stock boards on the lines (qty x the x N' length)."""
     tot = 0.0
-    for ln in (beam(rep) if subs == ('girder ×',) else lines(rep, *subs)):
+    for ln in (beam(rep) if subs == ('cantilever ×',) else lines(rep, *subs)):
         m = re.search(r"× (\d+)'", ln.description)
         tot += float(ln.qty) * int(m.group(1))
     return tot
@@ -99,13 +99,13 @@ def test_rooms_filling_the_footprint_are_one_floor_and_one_beam():
     g = beam(rep)
     assert g and all(ln.subsection == 'Cantilever' for ln in g)
     assert g[0].notes.startswith('crawl space: joist span 27.0 ft is over 8 ft, '
-                                 'so 1 dropped girder'), g[0].notes
+                                 'so 1 dropped cantilever'), g[0].notes
     assert '13.5 ft bays' in g[0].notes
-    assert len({ln.description.split(' girder')[0] for ln in g}) == 1
+    assert len({ln.description.split(' cantilever')[0] for ln in g}) == 1
     plies = int(g[0].description[0])
     # The beam is the 45 ft side: at least 45 ft of every ply, and no more
     # than the stock boards that nest 45 ft (45 ft is never short-changed).
-    assert plies * 45 <= stock_lf(rep, 'girder ×') <= plies * 45 + plies * 12
+    assert plies * 45 <= stock_lf(rep, 'cantilever ×') <= plies * 45 + plies * 12
     # One girder line only (not one per room).
     assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
                 and ln.notes.startswith('crawl space') and ln is not g[0]]
@@ -119,9 +119,9 @@ def test_the_same_house_every_way_it_is_entered_gives_the_same_beam():
                                    'length_ft': 45}])
     d = go(house(rotate=True))
     for rep in (b, c, d):
-        for words in (('girder ×',), ('blocking at girder',), ('4x4 post',),
-                      ('nails (girder plies)',)):
-            pick = beam if words == ('girder ×',) else (lambda r: lines(r, *words))
+        for words in (('cantilever ×',), ('blocking at cantilever',), ('4x4 post',),
+                      ('nails (cantilever plies)',)):
+            pick = beam if words == ('cantilever ×',) else (lambda r: lines(r, *words))
             assert [(l.description, l.qty) for l in pick(rep)] == \
                 [(l.description, l.qty) for l in pick(a)], words
 
@@ -129,9 +129,9 @@ def test_the_same_house_every_way_it_is_entered_gives_the_same_beam():
 def test_27x45_beam_blocking_and_posts_are_not_per_room():
     rep = go(house())
     # Before (037ff84): five girder groups (one per room), 244+ LF, 18 posts.
-    assert qty(rep, 'blocking at girder') == 34
+    assert qty(rep, 'blocking at cantilever') == 34
     assert qty(rep, '4x4 post') == 7
-    assert qty(rep, 'girder post footing concrete') > 0
+    assert qty(rep, 'cantilever post footing concrete') > 0
 
 
 def test_posts_follow_the_beam_table_spacing():
@@ -140,18 +140,19 @@ def test_posts_follow_the_beam_table_spacing():
     assert mx == 74.25
     rep = go(house(), post_spacing_x_ft=6.0, post_spacing_y_ft=6.0)
     g = beam(rep)
-    assert all(ln.description.startswith('2-ply 2x10 girder') for ln in g)
+    assert all(ln.description.startswith('2-ply 2x10 cantilever') for ln in g)
     posts = int(qty(rep, '4x4 post'))
     assert posts == len(MaterialEstimator()._grid_positions(540.0, 72.0)) == 9
     assert 540.0 / (posts - 1) <= mx           # every gap inside the table
-    assert 90 <= stock_lf(rep, 'girder ×') <= 2 * (45 + 12)
+    assert 90 <= stock_lf(rep, 'cantilever ×') <= 2 * (45 + 12)
 
 
 def test_a_footprint_that_is_not_a_filled_rectangle_keeps_one_floor_per_room():
     rooms = [R(0, 0, 240, 360, 'Main'), R(240, 0, 120, 120, 'Wing')]
     rep = go([dict(r) for r in rooms])
     notes = [ln.notes for ln in rep.lines
-             if 'girder' in ln.description.lower()
+             if 'cantilever' in ln.description.lower()
+             and 'cantilever beam' not in ln.description.lower()
              and ln.notes.startswith('crawl space')]
     assert len(notes) == 2, notes            # 20 ft and 10 ft spans, each over 8
 
@@ -161,7 +162,8 @@ def test_drawn_joist_fills_are_kept_as_drawn():
              for y in (0, 180, 360)]
     rep = go(house() + fills)
     notes = [ln.notes for ln in rep.lines
-             if 'girder' in ln.description.lower()
+             if 'cantilever' in ln.description.lower()
+             and 'cantilever beam' not in ln.description.lower()
              and ln.notes.startswith('crawl space')]
     assert len(notes) == 3 and all('joist span 15.0 ft' in n for n in notes)
 
@@ -174,7 +176,7 @@ def test_house_floor_section_is_named_cantilever():
     assert '\nFloor\n\nCantilever\n' in text
     assert '\nGirder\n' not in text
     assert any(ln.subsection == 'Cantilever' for ln in rep.lines)
-    # The line names and notes keep 'girder': the Code Check reads them.
+    # Line names and notes say cantilever; the Code Check still reads them.
     from code_checks_irc import takeoff_girder_groups
     assert len(takeoff_girder_groups(rep.lines)) == 1
 
@@ -211,12 +213,14 @@ def test_takeoff_floor_joist_is_the_species_table_not_the_legacy_one():
 
 def test_half_the_short_width_is_what_the_joist_is_checked_at():
     # 27 ft wide: one beam leaves 13.5 ft, inside 2x10 at 16" o.c. for SP
-    # No. 2 (14'-0"), so one beam line; a 31 ft width leaves 15.5 ft, over it
-    # for SP, so two beam lines.
+    # No. 2 (14'-0"), so one beam line. qb-gc3 owner default B: a 31 ft
+    # width (15.5 ft, over it for SP) keeps the one center beam and warns;
+    # past 40 ft the joist table count stands (41 ft: 2).
     M = MaterialEstimator()
     s = T._settings([], foundation_type='footer_block')
     assert M._floor_beam_lines(27 * 12.0, '2x10', 16, s) == 1
-    assert M._floor_beam_lines(31 * 12.0, '2x10', 16, s) == 2
+    assert M._floor_beam_lines(31 * 12.0, '2x10', 16, s) == 1
+    assert M._floor_beam_lines(41 * 12.0, '2x10', 16, s) == 2
 
 
 # ── item 4: drywall sheets and thickness ─────────────────────────────────────

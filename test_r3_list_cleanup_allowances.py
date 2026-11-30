@@ -178,7 +178,7 @@ def test_floor_framing_quantities_are_sane():
                  for m in [re.search(r"joist × (\d+)'", ln.description)] if m]
     assert joist_len and max(joist_len) <= 16, joist_len   # no 2x10x28
     posts = sum(ln.qty for ln in first if re.search(r'\bpost\b', ln.description.lower()))
-    # qb-r9: 6 girder posts; the 4 drawn Rear Deck posts are on the deck
+    # qb-r9: 6 cantilever posts; the 4 drawn Rear Deck posts are on the deck
     # line only (was 10, 43 before r3).
     assert posts == 6, posts
     assert not _lines(rep, 'outrigger')         # hip roof: no gable outriggers
@@ -252,9 +252,9 @@ def test_section_order_follows_the_sample():
                         "2-28' 6/12 hip girder trusses", "2-24' 6/12 hip girder trusses"], roof
     floor = _section(rep, 'Floor')
     # r4 item 2: girder, its blocking and its posts first (own group), then joists.
-    # r8 Wren E: 3-ply 2x12 girder (Table R602.7(2), 14 ft bays at 8 ft posts).
-    assert floor[0].endswith('3-ply girder') and floor[1].endswith('3-ply girder'), floor
-    assert 'blocking at girder' in floor[2] and 'post' in floor[3], floor
+    # r8 Wren E: 3-ply 2x12 cantilever (Table R602.7(2), 14 ft bays at 8 ft posts).
+    assert floor[0].endswith('3-ply cantilever') and floor[1].endswith('3-ply cantilever'), floor
+    assert 'blocking at cantilever' in floor[2] and 'post' in floor[3], floor
     assert floor[4].endswith(' joist'), floor
 
 
@@ -306,7 +306,10 @@ def test_pole_barn_list_is_unchanged():
     # was 9c993aa36e9fe25c9a340eb1d947776e360b160bce425821af8c3d6192910d62.
     # cq-r18 classifier: snow+psf, frost/embed/bearing, qualified per-supplier.
     # was c5116cff8d9323948ae1724d75174e33e19a31c268d7faa35d85c91d038577c4.
-    assert got == '5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d'
+    # qb-gc3: owner default D (wall sheet = wall height, 156" -> 144" on
+    # 12 ft) and fix 10 (purlin size per supplier/PE note).
+    # was 5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d.
+    assert got == 'fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

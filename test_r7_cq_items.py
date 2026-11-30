@@ -238,7 +238,9 @@ def _barn(**kw):
 
 def test_pole_barn_posts_round_up_and_girts_follow_the_bay():
     rep = _barn()
-    assert int(_q(rep, 'column ×')) == 18          # 2x6 + 2x5 - 4
+    # 2x6 + 2x5 - 4 = 18 grid posts, less the one at 270" inside the 144"
+    # overhead door (180" to 324"): qb-gc3 fix 3.
+    assert int(_q(rep, 'column ×')) == 17
     girts = _lines(rep, '2x4 ×', 'lumber')
     assert [ln.description for ln in girts] == ["2x4 × 8' lumber"]
     assert 'one per bay' in girts[0].notes
@@ -260,28 +262,30 @@ def test_pole_barn_bands_both_faces():
 def test_pole_barn_wall_metal_gables_and_extra_sheets():
     rep = _barn()
     # r8 (owner's pick 11/28 3:32 AM CT): eave walls 2 x ceil(40 / 3) = 28
-    # full-height, gable-end sheets full length (204" + rise), 2 spares.
+    # full-height, gable-end sheets full length (192" + rise), 2 spares.
+    # qb-gc3 owner default D: the sheet is the 16 ft wall height, 192".
     full = _lines(rep, 'metal wall panel (3')
     assert int(full[0].qty) == 28 and '28 full-height sheets' in full[0].notes
     ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
-    assert ends == {f'Metal wall panel, gable end × {204 + n}"': 4
+    assert ends == {f'Metal wall panel, gable end × {192 + n}"': 4
                     for n in (60, 48, 36, 24, 12)}
     assert not _lines(rep, 'gable cut')
     spare = _lines(rep, 'wall panel, spare')
     assert int(spare[0].qty) == 2 and 'spares' in spare[0].notes.lower()
     text = rep.render_list()
-    assert '\n30@204"\n4@264"\n4@252"\n4@240"\n4@228"\n4@216"\n' in text
+    assert '\n30@192"\n4@252"\n4@240"\n4@228"\n4@216"\n4@204"\n' in text
 
 
 def test_pole_barn_post_holes_and_knee_braces():
     rep = _barn()
     holes = _lines(rep, 'post hole concrete')
-    assert int(holes[0].qty) == 18 and 'supplier/PE' in holes[0].notes
+    # qb-gc3 fix 3: 17 wall posts + 2 overhead door jamb posts.
+    assert int(holes[0].qty) == 19 and 'supplier/PE' in holes[0].notes
     knee = _lines(rep, 'knee brace')
     assert int(knee[0].qty) == 12 and knee[0].section == 'Bracing'
     bags = _barn(pb_hole_dia_in=24, pb_bags_per_hole=6)
     text = bags.render_list()
-    assert '6-80lb bags per 24" hole x18' in text and '108-80lb bags total' in text
+    assert '6-80lb bags per 24" hole x19' in text and '114-80lb bags total' in text
     low = _barn(pb_col_height_ft=10)
     assert not _lines(low, 'knee brace')
 
@@ -289,7 +293,8 @@ def test_pole_barn_post_holes_and_knee_braces():
 def test_pole_barn_header_switch_is_off():
     assert M._PB_GIRT_HEADERS is False
     rep = _barn()
-    assert _lines(rep, '2x6 header', '(door)') and _lines(rep, '2x6 header', '(window)')
+    # qb-gc3 fix 8: door and window 2x headers nest into one line per stock.
+    assert _lines(rep, '2x6 header', '(door & window)')
     assert _lines(rep, '2x12 header', 'sandwich')
     E.MaterialEstimator._PB_GIRT_HEADERS = True
     try:
@@ -502,8 +507,12 @@ def test_takeoff_girder_lines_follow_species():
     # girder lines, SPF (15-5) one, as the legacy table gave.
     s_sp = EstimatorSettings(foundation_type='concrete_wall')
     s_spf = EstimatorSettings(foundation_type='concrete_wall', lumber_species='SPF')
-    assert M._floor_beam_lines(360, '2x10', 16, s_sp) == 2
+    # qb-gc3 owner default B: one center beam up to 40 ft either species;
+    # SP warns that the 15 ft bay is past the 2x10 table (see the takeoff).
+    assert M._floor_beam_lines(360, '2x10', 16, s_sp) == 1
     assert M._floor_beam_lines(360, '2x10', 16, s_spf) == 1
+    # Past 40 ft the joist table count stands.
+    assert M._floor_beam_lines(492, '2x10', 16, s_sp) == 2
     # Wren's 28 ft: 14 ft bays fit SP 2x10, one girder either way.
     assert M._floor_beam_lines(336, '2x10', 16, s_sp) == 1
 

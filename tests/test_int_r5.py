@@ -1,4 +1,4 @@
-"""int-r5: common rafter size from takeoff; floor-system tooltip says girder."""
+"""int-r5: common rafter size from takeoff; floor-system tooltip says cantilever."""
 from tests._offscreen import app
 from estimator import MaterialReport, MaterialEstimator, EstimatorSettings, CodeChecker
 from code_tables import KY_DEFAULTS
@@ -6,14 +6,15 @@ from code_checks_irc import rafter_size_from_takeoff_lines, takeoff_rafter_size
 import test_takeoff_accuracy as T
 
 
-def test_int_r5_floor_system_tooltip_says_girder():
+def test_int_r5_floor_system_tooltip_says_cantilever():
     qapp = app()
     from mainwindow import MainWindow
     w = MainWindow()
     qapp.processEvents()
     tip = w._est_floor_system.toolTip()
-    assert "girder" in tip.lower(), tip
+    assert "cantilever" in tip.lower(), tip
     assert "cantilever beam" not in tip.lower(), tip
+    assert "girder" not in tip.lower(), tip
     w.close()
     qapp.processEvents()
 

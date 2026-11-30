@@ -36,6 +36,11 @@ from fixture_panel import FixturePanel
 from estimator import (
     EstimatorSettings, MaterialEstimator, MaterialReport, CodeChecker, CodeReport,
     SIDING_CHOICES, SIDING_BY_ID,
+    ROOF_FRAMING_NEW_DEFAULT, normalize_roof_framing, roof_framing_from_acad,
+    STICK_ROOF_STYLE_NEW_DEFAULT, normalize_stick_roof_style,
+    stick_roof_style_from_acad,
+    RAFTER_OVERHANG_DEFAULT_FT, RAFTER_OVERHANG_UI_INIT_IN,
+    rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -248,6 +253,37 @@ def parse_pb_bags_per_hole(raw, lo=PB_BAGS_MIN, hi=PB_BAGS_MAX,
             f"using {default:g}."
         )
     return n, None
+
+
+
+# Drywall thickness override: 0 = Auto (the framing rule). Only 1/2" and
+# 5/8" are offered in the UI; junk or a missing field is Auto.
+_DRYWALL_IN_AUTO = 0.0
+_DRYWALL_IN_CHOICES = (0.5, 0.625)
+_DRYWALL_IN_LABELS = {0.0: 'Auto', 0.5: '1/2"', 0.625: '5/8"'}
+
+
+def parse_drywall_in(raw, default: float = _DRYWALL_IN_AUTO):
+    """(inches, warning_or_None). Missing/blank/0 is Auto, no warning."""
+    if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+        return default, None
+    s = str(raw).strip().lower().replace('in', '').replace('"', '').strip()
+    if s in ('auto', '0', '0.0', 'rule'):
+        return 0.0, None
+    if s in ('1/2', '0.5', '.5', '0.50'):
+        return 0.5, None
+    if s in ('5/8', '0.625', '.625'):
+        return 0.625, None
+    try:
+        n = float(s)
+    except (TypeError, ValueError):
+        return default, f"Invalid drywall thickness '{raw}'; using Auto."
+    if abs(n) < 1e-9:
+        return 0.0, None
+    for choice in _DRYWALL_IN_CHOICES:
+        if abs(n - choice) < 1e-6:
+            return choice, None
+    return default, "Drywall thickness %r is not Auto, 1/2 in, or 5/8 in; using Auto." % (raw,)
 
 
 
@@ -2842,6 +2878,15 @@ class MainWindow(QMainWindow):
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
         pifm.addRow('Pitch:', self._prop_pitch)
+        self._prop_ceiling = QComboBox()
+        self._prop_ceiling.setFixedWidth(148)
+        self._prop_ceiling.addItems(['Flat', 'Cathedral'])
+        self._prop_ceiling.setCurrentText('Flat')
+        self._prop_ceiling.setToolTip(
+            'Per-room ceiling. Flat is the default (and is omitted from '
+            'saved files). Cathedral is written as ceiling_type on the room.')
+        self._prop_ceiling_lbl = QLabel('Ceiling:')
+        pifm.addRow(self._prop_ceiling_lbl, self._prop_ceiling)
         pif.addLayout(pifm)
         pvl.addWidget(self._prop_pitch_frame)
 
@@ -2979,6 +3024,7 @@ class MainWindow(QMainWindow):
         self._prop_line_length.editingFinished.connect(self._prop_commit_line_length)
         self._prop_rotation.editingFinished.connect(self._prop_commit_rotation)
         self._prop_pitch.currentIndexChanged.connect(self._prop_commit_pitch)
+        self._prop_ceiling.currentIndexChanged.connect(self._prop_commit_ceiling)
         self._prop_story.currentIndexChanged.connect(self._prop_commit_elev)
         self._prop_elev.editingFinished.connect(self._prop_commit_elev)
         self._prop_elev_h.editingFinished.connect(self._prop_commit_elev)
@@ -3070,6 +3116,7 @@ class MainWindow(QMainWindow):
         self._est_ready   = False   # gate auto-recalc until the dock is built
         self._est_loading = False   # True while a preset is being applied
         self._est_syncing = False   # True while drawing and panel copy each other
+        self._est_settings_dirty = False  # Materials options changed since last save
         self._est_rebuilding = False  # True while section rows are being replaced
         self._est_pending_section = None
         self._est_section_timer = QTimer(self)
@@ -3273,13 +3320,17 @@ class MainWindow(QMainWindow):
         self._est_joist_sz  = _combo(['2x6','2x8','2x10','2x12'], '2x10')
         self._est_floor_system = _combo_data([
             ('2x10 joists + 2x10 rim', '2x10'),
+            ('2x10 joists @ 12" o.c. + 2x10 rim', '2x10_12'),
+            ('2x12 joists + 2x12 rim', '2x12'),
+            ('2x12 joists @ 12" o.c. + 2x12 rim', '2x12_12'),
             ('TJI / I-joist + 1-3/4" OSB rim', 'tji'),
             ('Engineered floor truss + 1-3/4" OSB rim', 'floor_truss'),
         ], '2x10')
         self._est_floor_system.setToolTip(
             'Crawlspace and upper floors. A 2x10 floor gets a 2x10 rim joist. '
-            'A TJI or open-web floor truss gets a 1-3/4" OSB rim. '
-            'A span over 8 ft still gets the girder.')
+            'A TJI or open-web floor truss gets a 1-3/4" OSB band board '
+            'and 2x6 squash (smash) blocks at each bearing on the sill. '
+            'A span over 8 ft still gets the cantilever.')
         self._est_fdn_row      = _row('🏗️  Foundation:',   self._est_foundation)
         self._est_concrete_supply = _combo_data([
             ('Auto', 'auto'),
@@ -3497,8 +3548,8 @@ class MainWindow(QMainWindow):
         self._est_sec_concrete.add_widget(self._est_ftg_depth_row)
 
         self._est_sec_roof = _section('🏠  Roof Framing')
-        self._est_roof_system = _combo(['Stick-built (rafters)', 'Trusses'],
-                                       'Stick-built (rafters)')
+        self._est_roof_system = _combo(['Trusses', 'Stick built'],
+                                       'Trusses')
         self._est_roof_system.currentTextChanged.connect(self._est_on_roof_system_changed)
         self._est_truss_type = _combo(
             ['Fink (common)', 'King Post', 'Queen Post', 'Howe', 'Double Fink (WW)',
@@ -3511,21 +3562,56 @@ class MainWindow(QMainWindow):
         self._est_pitch     = _combo(['3/12','4/12','5/12','6/12','8/12','12/12'], '4/12')
         self._est_rafter_overhang = QSpinBox()
         self._est_rafter_overhang.setRange(12, 96)
-        self._est_rafter_overhang.setValue(24)
+        # Widget still opens at 24" (2 ft), the previous Roof-page init.
+        # New drawings and the Roof page open at 1.5 ft (18 in), the
+        # estimator default. 18 in is not a 1/2/3 ft preset, so the
+        # combo shows Custom.
+        self._est_rafter_overhang.setValue(RAFTER_OVERHANG_UI_INIT_IN)
         self._est_rafter_overhang.setSuffix('"')
+        self._est_rafter_overhang.setToolTip(
+            'Eave / soffit overhang in inches (manual eave_in). '
+            'Presets: 1 ft, 2 ft, or 3 ft.')
+        self._est_overhang_preset = QComboBox()
+        self._est_overhang_preset.addItems(['1 ft', '2 ft', '3 ft', 'Custom'])
+        self._est_overhang_preset.setCurrentText('Custom')
+        self._est_overhang_preset.setToolTip(
+            '1, 2 or 3 ft soffit, or Custom for a manual eave length.')
         self._est_rafter_sp = _combo(['12" o.c.','16" o.c.','19.2" o.c.','24" o.c.'], '16" o.c.')
+        self._est_stick_style = _combo(['Gable', 'Hip'], 'Gable')
+        self._est_stick_style.setToolTip(
+            'Stick-built roof shape. Independent of the truss type, so a '
+            'leftover Hip truss setting cannot turn a gable stick roof '
+            'into a hip.')
         self._est_roof_system_row = _row('🏗️  Roof system:',   self._est_roof_system)
         self._est_truss_type_row  = _row('🔺  Truss type:',     self._est_truss_type)
+        self._est_stick_style_row = _row('🏠  Stick roof:',    self._est_stick_style)
         self._est_truss_sp_row    = _row('🔺  Truss spacing:',  self._est_truss_sp)
         self._est_pitch_row    = _row('📐  Roof pitch:',     self._est_pitch)
-        self._est_overhang_row = _row('➡️  Eave overhang:',  self._est_rafter_overhang)
+        _oh_wrap = QWidget()
+        _oh_lay = QHBoxLayout(_oh_wrap)
+        _oh_lay.setContentsMargins(0, 0, 0, 0)
+        _oh_lay.setSpacing(6)
+        _oh_lay.addWidget(self._est_overhang_preset)
+        _oh_lay.addWidget(self._est_rafter_overhang)
+        self._est_overhang_row = _row('➡️  Eave overhang:',  _oh_wrap)
+        self._est_overhang_preset.currentTextChanged.connect(self._est_on_overhang_preset)
+        self._est_rafter_overhang.valueChanged.connect(
+            lambda *_: self._est_sync_overhang_preset())
         self._est_rafter_row   = _row('🪵  Rafter spacing:', self._est_rafter_sp)
+        self._est_cathedral = _chk('Cathedral ceiling (no ceiling joists)', False)
+        self._est_cathedral.setToolTip(
+            'Stick-built vaulted / cathedral roof: no ceiling joists or '
+            'rafter ties. The ridge is listed as an engineered LVL; size '
+            'by the LVL supplier or a licensed PE (IRC R802.3).')
+        self._est_cathedral_row = _row('🏠  Cathedral:', self._est_cathedral)
         self._est_sec_roof.add_widget(self._est_roof_system_row)
         self._est_sec_roof.add_widget(self._est_truss_type_row)
+        self._est_sec_roof.add_widget(self._est_stick_style_row)
         self._est_sec_roof.add_widget(self._est_truss_sp_row)
         self._est_sec_roof.add_widget(self._est_pitch_row)
         self._est_sec_roof.add_widget(self._est_overhang_row)
         self._est_sec_roof.add_widget(self._est_rafter_row)
+        self._est_sec_roof.add_widget(self._est_cathedral_row)
         self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
         self._est_sec_ky = _section('📘  Kentucky / IRC 2021')
@@ -3613,10 +3699,27 @@ class MainWindow(QMainWindow):
         self._est_siding_type_row    = _row('🏠  Siding:',      self._est_siding_type)
         self._est_roofing_type_row   = _row('🔺  Roofing:',     self._est_roofing_type)
         self._est_ceiling_insul_row  = _row('🧥  Ceiling insul:', self._est_ceiling_insul)
+        self._est_drywall_wall = _combo_data([
+            ('Auto', 0.0), ('1/2"', 0.5), ('5/8"', 0.625),
+        ], 0.0)
+        self._est_drywall_ceiling = _combo_data([
+            ('Auto', 0.0), ('1/2"', 0.5), ('5/8"', 0.625),
+        ], 0.0)
+        dw_tip = (
+            'Auto follows the rule: 1/2" on walls; ceilings 5/8" when the '
+            'framing is 24" o.c., 1/2" when it is 16" o.c. Pick 1/2" or '
+            '5/8" to override that thickness. Old drawings with no saved '
+            'field stay Auto.')
+        self._est_drywall_wall.setToolTip(dw_tip)
+        self._est_drywall_ceiling.setToolTip(dw_tip)
+        self._est_drywall_wall_row = _row('🧱  Drywall walls:', self._est_drywall_wall)
+        self._est_drywall_ceiling_row = _row('🧱  Drywall ceiling:', self._est_drywall_ceiling)
         self._est_sec_mat_types.add_widget(self._est_flooring_type_row)
         self._est_sec_mat_types.add_widget(self._est_siding_type_row)
         self._est_sec_mat_types.add_widget(self._est_roofing_type_row)
         self._est_sec_mat_types.add_widget(self._est_ceiling_insul_row)
+        self._est_sec_mat_types.add_widget(self._est_drywall_wall_row)
+        self._est_sec_mat_types.add_widget(self._est_drywall_ceiling_row)
 
         # Scope stays the source of truth. The footer menu drives it.
         self._est_scope = _combo(['Full project', 'Selection only'], 'Full project')
@@ -4307,129 +4410,7 @@ class MainWindow(QMainWindow):
         """Build EstimatorSettings from dock widgets and run the estimator."""
         c = self._canvas
 
-        stock_map = {
-            '8,10,12,16 ft':          [8, 10, 12, 16],
-            '8,10,12,14,16 ft':       [8, 10, 12, 14, 16],
-            '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
-        }
-        stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
-                       '6/12': 6, '8/12': 8, '12/12': 12}
-        plates_map  = {'Single (1)': 1, 'Double (2)': 2}
-        fdn_map     = {
-            'Posts (4x4)':          ('posts', '4x4'),
-            'Posts (6x6)':          ('posts', '6x6'),
-            'Footer & CMU Block':   ('footer_block', '4x4'),
-            'Concrete Pad (Slab)':  ('slab', '4x4'),
-            'Poured Concrete Wall': ('concrete_wall', '4x4'),
-        }
-        fdn_type, post_sz = fdn_map.get(self._est_foundation.currentText(), ('posts', '4x4'))
-        pb_cladding_map = {
-            'Metal panels': 'metal', 'Board & batten': 'board_batten',
-            'LP SmartSide': 'lp_smartside',
-        }
-        pb_skirt_map = {
-            'Pressure-treated skirt board': 'pt_skirt',
-            'Concrete grade beam': 'grade_beam', 'None': 'none',
-        }
-        pb_floor_map = {
-            'Full concrete floor': 'concrete', 'Gravel floor': 'gravel', 'None': 'none',
-        }
-        btype_raw = self._est_bldg_type.currentText()
-        btype_key = _PROJECT_TYPE_KEY.get(btype_raw, 'building')
-        num_stories = 2 if btype_raw in _TWO_STORY_LABELS else 1
-        pb_truss_map = {'4 ft': 4.0, '8 ft': 8.0, '10 ft': 10.0, '12 ft': 12.0}
-        pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
-        pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
-
-        d_specs, w_specs = self._est_get_openings()
-        settings = EstimatorSettings(
-            building_sections   = self._est_get_sections(),
-            door_specs          = d_specs,
-            window_specs        = w_specs,
-            door_count          = sum(s['qty'] for s in d_specs),
-            window_count        = sum(s['qty'] for s in w_specs),
-            foundation_type     = fdn_type,
-            post_size           = post_sz,
-            crawl_space_ht_in   = self._est_crawl_ht.value(),
-            post_spacing_x_ft   = self._est_post_sx.value(),
-            post_spacing_y_ft   = self._est_post_sy.value(),
-            post_height_ft      = self._est_post_ht.value(),
-            joist_size          = self._est_joist_sz.currentText(),
-            floor_system        = self._est_floor_system_value(),
-            decking_type        = self._est_decking_value(),
-            deck_board_width    = self._est_brd_width.value(),
-            waste_pct           = self._est_waste.value(),
-            surface_mode        = _SURFACE_MODE_KEY.get(
-                self._est_surface_mode.currentText(), 'walls'),
-            rail_cap_size       = ('2x8' if '2x8' in self._est_rail_cap.currentText()
-                                   else '2x6'),
-            stud_spacing        = stud_sp_map.get(self._est_stud_sp.currentText(), 16),
-            stud_size           = self._est_stud_sz.currentText(),
-            plate_count         = plates_map.get(self._est_plates.currentText(), 2),
-            ceiling_ht_ft       = self._est_ceil_ht.value(),
-            roof_pitch          = pitch_map.get(self._est_pitch.currentText(), 4),
-            rafter_spacing      = int(float(self._est_rafter_sp.currentText().split('"')[0])),
-            rafter_overhang_ft  = self._est_rafter_overhang.value() / 12.0,
-            roof_framing        = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
-            truss_type          = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
-            truss_spacing_in    = _truss_spacing_in(self._est_truss_sp.currentText()),
-            footing_dia_in      = self._est_footing_dia_in(),
-            footing_depth_in    = int(self._est_ftg_depth.value()),
-            concrete_supply     = self._est_concrete_supply_value(),
-            truss_source        = self._est_truss_source_value(),
-            include_substructure = self._est_chk_substructure.isChecked(),
-            include_decking     = self._est_chk_decking.isChecked(),
-            include_walls       = self._est_chk_walls.isChecked(),
-            include_hardware    = self._est_chk_hardware.isChecked(),
-            include_concrete    = self._est_chk_concrete.isChecked(),
-            include_roof        = self._est_chk_roof.isChecked(),
-            include_finish      = self._est_chk_finish.isChecked(),
-            include_electrical  = self._est_chk_electrical.isChecked(),
-            include_drywall     = self._est_chk_drywall.isChecked(),
-            include_insulation  = self._est_chk_insulation.isChecked(),
-            include_flooring    = self._est_chk_flooring.isChecked(),
-            include_doors_windows = self._est_chk_doors_windows.isChecked(),
-            include_siding      = self._est_chk_siding.isChecked(),
-            include_roofing     = self._est_chk_roofing.isChecked(),
-            include_trim        = self._est_chk_trim.isChecked(),
-            include_plumbing    = self._est_chk_plumbing.isChecked(),
-            include_hvac        = self._est_chk_hvac.isChecked(),
-            flooring_type       = self._est_flooring_type.currentText().split()[0].lower(),
-            siding_type         = self._est_siding_fields()[0],
-            siding_profile      = self._est_siding_fields()[1],
-            roofing_type        = self._est_roofing_type.currentText().lower(),
-            ceiling_insul_r     = self._est_insul_fields()[0],
-            attic_insul         = self._est_insul_fields()[1],
-            wall_insul          = self._est_insul_fields()[2],
-            stock_lengths_ft    = stock_map.get(
-                self._est_stock.currentText(), [8, 10, 12, 16]),
-            building_type       = btype_key,
-            num_stories         = num_stories,
-            include_fixtures    = self._est_chk_fixtures.isChecked(),
-            os_post_size        = self._est_os_post_size.currentText(),
-            os_post_height_ft   = self._est_os_post_ht.value(),
-            os_post_spacing_ft  = self._est_os_post_sp.value(),
-            os_beam_size        = self._est_os_beam.currentText(),
-            os_rafter_size      = self._est_os_rafter.currentText(),
-            os_rafter_spacing_in= float(self._est_os_rafter_sp.currentText().split('"')[0]),
-            os_slat_spacing_in  = self._est_os_slat_sp.value(),
-            os_roof_type        = _OS_ROOF_MAP.get(self._est_os_roof.currentText(), 'open'),
-            pb_col_size         = self._est_pb_col_size.currentText(),
-            pb_col_spacing_ft   = self._est_pb_col_sp.value(),
-            pb_col_embed_ft     = self._est_pb_col_embed.value(),
-            pb_col_height_ft    = self._est_pb_col_ht.value(),
-            pb_girt_spacing_in  = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
-            pb_truss_spacing_ft = pb_truss_map.get(self._est_pb_truss_sp.currentText(), 4.0),
-            pb_purlin_spacing_in= pb_purlin_map.get(self._est_pb_purlin_sp.currentText(), 24.0),
-            pb_roof_cladding    = pb_cladding_map.get(self._est_pb_roof_type.currentText(), 'metal'),
-            pb_wall_cladding    = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
-            pb_skirt_type       = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
-            pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
-            **self._est_optional_settings_kwargs(),
-        )
-        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
-        self._est_apply_prefer_2ply_beams(settings)
+        settings = self._build_est_settings()
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -4817,7 +4798,9 @@ class MainWindow(QMainWindow):
         is_truss = txt.startswith('Truss')
         self._est_truss_type_row.setVisible(is_truss)
         self._est_truss_sp_row.setVisible(is_truss)
+        self._est_stick_style_row.setVisible(not is_truss)
         self._est_rafter_row.setVisible(not is_truss)
+        self._est_cathedral_row.setVisible(not is_truss)
 
     def _est_on_type_changed(self, btype: str):
         """Show the rows for this project type, then refresh the materials list."""
@@ -4947,11 +4930,14 @@ class MainWindow(QMainWindow):
         else:
             self._est_truss_type_row.setVisible(False)
             self._est_truss_sp_row.setVisible(False)
+            self._est_stick_style_row.setVisible(False)
+            self._est_cathedral_row.setVisible(False)
 
         # ── Material Types ───────────────────────────────────────────────
         for w in (self._est_sec_mat_types, self._est_flooring_type_row,
                   self._est_siding_type_row, self._est_roofing_type_row,
-                  self._est_ceiling_insul_row):
+                  self._est_ceiling_insul_row,
+                  self._est_drywall_wall_row, self._est_drywall_ceiling_row):
             w.setVisible(is_enclosed)
 
         # ── Include checkboxes — interior trades only for enclosed types ──
@@ -5206,13 +5192,15 @@ class MainWindow(QMainWindow):
                                      '2x8 laid flat' if str(v).startswith('2x8')
                                      else '2x6 laid flat'),
             'roof_framing':      lambda v: self._est_roof_system.setCurrentText(
-                                     'Trusses' if v == 'truss' else 'Stick-built (rafters)'),
+                                     'Trusses' if v == 'truss' else 'Stick built'),
+            'cathedral_ceiling': lambda v: self._est_cathedral.setChecked(bool(v)),
+            'stick_roof_style':  lambda v: self._est_set_stick_roof_style(v),
             'truss_type':        lambda v: self._est_truss_type.setCurrentText(
                                      truss_label.get(v, 'Fink (common)')),
             'truss_spacing_in':  lambda v: self._est_truss_sp.setCurrentText(f'{int(v)}" o.c.'),
             'roof_pitch':        lambda v: self._est_pitch.setCurrentText(f'{int(v)}/12'),
             'rafter_spacing':    lambda v: self._est_rafter_sp.setCurrentText(f'{int(v)}" o.c.'),
-            'rafter_overhang_ft':lambda v: self._est_rafter_overhang.setValue(int(round(float(v) * 12))),
+            'rafter_overhang_ft':lambda v: self._est_set_rafter_overhang_ft(v),
             'footing_dia_in':    lambda v: self._est_set_footing_dia(v),
             'footing_depth_in':  lambda v: self._est_ftg_depth.setValue(float(v)),
             'concrete_supply':   lambda v: self._est_set_concrete_supply(v),
@@ -5263,6 +5251,8 @@ class MainWindow(QMainWindow):
             'pb_band_size':      lambda v: self._est_set_pb_band_size(v),
             'pb_hole_dia_in':    lambda v: self._est_set_pb_hole_dia(v),
             'pb_bags_per_hole':  lambda v: self._est_set_pb_bags(v),
+            'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
+            'drywall_ceiling_in': lambda v: self._est_set_drywall_in(self._est_drywall_ceiling, v),
         }
         deferred = []
         for k, v in p.items():
@@ -6840,9 +6830,39 @@ class MainWindow(QMainWindow):
         changes the 3D Foundation combo, and a file's saved key is used
         until this combo changes.
         """
+        self._est_mark_settings_dirty()
         if hasattr(self, '_canvas'):
             self._canvas._project_foundation = None
         self._est_refresh_preset_blurb()
+        self._est_on_materials_changed()
+
+    def _est_mark_settings_dirty(self):
+        """Mark the sheet modified for a Materials option change.
+
+        Does not push an undo command. Option changes are saved with the
+        .acad file, so a dirty title / Save prompt is enough.
+        """
+        if not getattr(self, '_est_ready', False):
+            return
+        if (getattr(self, '_est_loading', False)
+                or getattr(self, '_est_syncing', False)
+                or getattr(self, '_est_rebuilding', False)):
+            return
+        if getattr(self, '_est_settings_dirty', False):
+            return
+        self._est_settings_dirty = True
+        self._sync_title()
+
+    def _document_is_dirty(self) -> bool:
+        """True when the drawing or unsaved Materials options should prompt."""
+        stack = getattr(getattr(self, '_canvas', None), '_undo_stack', None)
+        if stack is not None and not stack.isClean():
+            return True
+        return bool(getattr(self, '_est_settings_dirty', False))
+
+    def _est_on_materials_option_edited(self, *_):
+        """A Materials control changed: mark dirty, then retake the list."""
+        self._est_mark_settings_dirty()
         self._est_on_materials_changed()
 
     def _est_on_materials_changed(self, *_):
@@ -6857,7 +6877,7 @@ class MainWindow(QMainWindow):
 
     def _est_wire_live_sync(self):
         """Any materials option edits the list immediately."""
-        poke = self._est_on_materials_changed
+        poke = self._est_on_materials_option_edited
         spins = (
             self._est_waste, self._est_crawl_ht, self._est_post_sx,
             self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
@@ -6878,6 +6898,7 @@ class MainWindow(QMainWindow):
             self._est_rafter_sp, self._est_ftg_dia, self._est_flooring_type,
             self._est_floor_system, self._est_wall_insul,
             self._est_siding_type, self._est_roofing_type, self._est_ceiling_insul,
+            self._est_drywall_wall, self._est_drywall_ceiling,
             self._est_os_post_size, self._est_os_beam, self._est_os_rafter,
             self._est_os_rafter_sp, self._est_os_roof, self._est_pb_col_size,
             self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
@@ -6892,6 +6913,7 @@ class MainWindow(QMainWindow):
             self._est_chk_roofing, self._est_chk_trim, self._est_chk_finish,
             self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
+            self._est_cathedral,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -7555,6 +7577,23 @@ class MainWindow(QMainWindow):
             setattr(settings, 'prefer_2ply_beams', val)
         return settings
 
+
+    def _est_drywall_in_value(self, combo) -> float:
+        data = combo.currentData()
+        try:
+            v = float(data)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if v > 0 else 0.0
+
+    def _est_set_drywall_in(self, combo, inches) -> None:
+        v, _warn = parse_drywall_in(inches)
+        idx = combo.findData(v)
+        if idx < 0:
+            idx = combo.findData(0.0)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
         extra = {
@@ -7689,6 +7728,11 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size('')
             self._est_set_pb_hole_dia(0.0)
             self._est_set_pb_bags(0.0)
+            self._est_set_drywall_in(self._est_drywall_wall, 0.0)
+            self._est_set_drywall_in(self._est_drywall_ceiling, 0.0)
+            self._est_set_roof_framing(ROOF_FRAMING_NEW_DEFAULT)
+            self._est_set_stick_roof_style(STICK_ROOF_STYLE_NEW_DEFAULT)
+            self._est_cathedral.setChecked(False)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings([])
@@ -7710,6 +7754,13 @@ class MainWindow(QMainWindow):
             est['ground_snow_psf'] = self._est_ground_snow_value()
             est['prefer_2ply_beams'] = self._est_prefer_2ply_beams_value()
             est['lumber_species'] = self._est_lumber_species_value()
+            est['roof_framing'] = (
+                'truss' if self._est_roof_system.currentText().startswith('Truss')
+                else 'stick')
+            est['stick_roof_style'] = (
+                'hip' if self._est_stick_style.currentText().startswith('Hip')
+                else 'gable')
+            est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -7721,6 +7772,16 @@ class MainWindow(QMainWindow):
                 est['ceiling_ht_ft'] = self._est_ceil_ht.value()
             if hasattr(self, '_est_pb_col_ht'):
                 est['pb_col_height_ft'] = self._est_pb_col_ht.value()
+            wall_in = self._est_drywall_in_value(self._est_drywall_wall)
+            ceil_in = self._est_drywall_in_value(self._est_drywall_ceiling)
+            if wall_in:
+                est['drywall_wall_in'] = wall_in
+            else:
+                est.pop('drywall_wall_in', None)
+            if ceil_in:
+                est['drywall_ceiling_in'] = ceil_in
+            else:
+                est.pop('drywall_ceiling_in', None)
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -7739,6 +7800,12 @@ class MainWindow(QMainWindow):
         type_label = None
         ceil_ht = None
         pb_col_ht = None
+        dw_wall, dw_ceil = 0.0, 0.0
+        # Missing roof_framing (old files) maps to stick, the d7bd24f default.
+        roof_framing = 'stick'
+        # Missing stick_roof_style maps to gable (d7bd24f default path).
+        stick_style = 'gable'
+        overhang_ft = RAFTER_OVERHANG_DEFAULT_FT
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7806,6 +7873,17 @@ class MainWindow(QMainWindow):
                         pb_col_ht = float(est.get('pb_col_height_ft'))
                     except (TypeError, ValueError):
                         pb_col_ht = None
+                if 'drywall_wall_in' in est:
+                    dw_wall, warn = parse_drywall_in(est.get('drywall_wall_in'))
+                    if warn:
+                        warnings.append(warn)
+                if 'drywall_ceiling_in' in est:
+                    dw_ceil, warn = parse_drywall_in(est.get('drywall_ceiling_in'))
+                    if warn:
+                        warnings.append(warn)
+                roof_framing = roof_framing_from_acad(data)
+                stick_style = stick_roof_style_from_acad(data)
+                overhang_ft = rafter_overhang_from_acad(data)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7830,6 +7908,11 @@ class MainWindow(QMainWindow):
                 self._est_ceil_ht.setValue(ceil_ht)
             if pb_col_ht is not None and hasattr(self, '_est_pb_col_ht'):
                 self._est_pb_col_ht.setValue(pb_col_ht)
+            self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
+            self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
+            self._est_set_roof_framing(roof_framing)
+            self._est_set_stick_roof_style(stick_style)
+            self._est_set_rafter_overhang_ft(overhang_ft)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7847,31 +7930,78 @@ class MainWindow(QMainWindow):
             ok = orig_save(force_dialog=force_dialog)
             if ok:
                 self._est_write_settings_to_file(canvas.project_path)
+                self._est_settings_dirty = False
+                self._sync_title()
             return ok
 
         def open_project(path=None):
             ok = orig_open(path)
             if ok:
+                self._est_settings_dirty = False
                 # Drop leftover pole-barn / type settings from the previous
                 # drawing, then apply any estimator block saved in this file.
                 self._est_reset_type_defaults()
                 self._est_read_settings_from_file(canvas.project_path)
                 self._est_refresh_preset_blurb()
                 self._schedule_stealth_reprime()
+                self._sync_title()
             return ok
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_settings_dirty = False
             self._est_reset_type_defaults()
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()
             self._schedule_stealth_reprime()
+            self._sync_title()
             return result
 
         canvas.save_project = save_project
         canvas.open_project = open_project
         canvas.new_project = new_project
         canvas._int4_est_io = True
+
+    def _est_set_roof_framing(self, framing: str) -> None:
+        """Set the Roof system combo from a stick/truss value."""
+        key = normalize_roof_framing(framing)
+        label = 'Trusses' if key == 'truss' else 'Stick built'
+        self._est_roof_system.setCurrentText(label)
+        self._est_on_roof_system_changed(self._est_roof_system.currentText())
+
+    def _est_set_stick_roof_style(self, style: str) -> None:
+        """Set the stick Gable/Hip combo. Does not touch truss type."""
+        key = normalize_stick_roof_style(style)
+        self._est_stick_style.setCurrentText('Hip' if key == 'hip' else 'Gable')
+
+    def _est_sync_overhang_preset(self) -> None:
+        """Point the 1/2/3 ft combo at the spinbox, or Custom."""
+        combo = getattr(self, '_est_overhang_preset', None)
+        spin = getattr(self, '_est_rafter_overhang', None)
+        if combo is None or spin is None:
+            return
+        inches = int(spin.value())
+        label = {12: '1 ft', 24: '2 ft', 36: '3 ft'}.get(inches, 'Custom')
+        was = combo.blockSignals(True)
+        combo.setCurrentText(label)
+        combo.blockSignals(was)
+
+    def _est_set_rafter_overhang_ft(self, feet) -> None:
+        """Load a saved or preset overhang, including values that are not 1/2/3 ft."""
+        try:
+            inches = int(round(float(feet) * 12.0))
+        except (TypeError, ValueError):
+            return
+        self._est_rafter_overhang.setValue(max(12, min(96, inches)))
+        self._est_sync_overhang_preset()
+
+    def _est_on_overhang_preset(self, text: str) -> None:
+        if getattr(self, '_est_loading', False):
+            return
+        key = (text or '').strip().lower()
+        inches = {'1 ft': 12, '2 ft': 24, '3 ft': 36}.get(key)
+        if inches is not None:
+            self._est_rafter_overhang.setValue(inches)
 
     def _est_pick_data(self, combo, data):
         idx = combo.findData(data)
@@ -8026,6 +8156,8 @@ class MainWindow(QMainWindow):
             rafter_spacing     = int(float(self._est_rafter_sp.currentText().split('"')[0])),
             rafter_overhang_ft = self._est_rafter_overhang.value() / 12.0,
             roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
+            cathedral_ceiling  = self._est_cathedral.isChecked(),
+            stick_roof_style   = ('hip' if self._est_stick_style.currentText().startswith('Hip') else 'gable'),
             truss_type         = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
             truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
             footing_dia_in     = self._est_footing_dia_in(),
@@ -8072,6 +8204,8 @@ class MainWindow(QMainWindow):
             include_finish     = self._est_chk_finish.isChecked(),
             include_electrical = self._est_chk_electrical.isChecked(),
             include_drywall    = self._est_chk_drywall.isChecked(),
+            drywall_wall_in    = self._est_drywall_in_value(self._est_drywall_wall),
+            drywall_ceiling_in = self._est_drywall_in_value(self._est_drywall_ceiling),
             include_insulation = self._est_chk_insulation.isChecked(),
             include_flooring   = self._est_chk_flooring.isChecked(),
             include_doors_windows = self._est_chk_doors_windows.isChecked(),
@@ -8376,6 +8510,13 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
                     self._prop_pitch_frame.setVisible(True)
+                    vis, ceil_val = room_ceiling_combo_state(item)
+                    self._prop_ceiling.blockSignals(True)
+                    self._prop_ceiling.setCurrentText(
+                        'Cathedral' if ceil_val == 'cathedral' else 'Flat')
+                    self._prop_ceiling.blockSignals(False)
+                    self._prop_ceiling_lbl.setVisible(vis)
+                    self._prop_ceiling.setVisible(vis)
                 elif isinstance(item, RoofItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())
@@ -8385,6 +8526,8 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 1)
                     self._prop_pitch_frame.setVisible(True)
+                    self._prop_ceiling_lbl.setVisible(False)
+                    self._prop_ceiling.setVisible(False)
                 elif isinstance(item, ShapeItem):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
@@ -8903,6 +9046,44 @@ class MainWindow(QMainWindow):
 
         _a()
         self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+        self._sync_open_3d(reset=False)
+
+    def _prop_commit_ceiling(self, *_):
+        """Persist per-room ceiling_type (cathedral only written on save)."""
+        if self._props_updating:
+            return
+        from items import RoomItem, CEILING_TYPE_DEFAULT
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], RoomItem):
+            return
+        item = items[0]
+        text = (self._prop_ceiling.currentText() or 'Flat').strip().lower()
+        new = 'cathedral' if text.startswith('cathedral') else 'flat'
+        old = getattr(item, 'ceiling_type', CEILING_TYPE_DEFAULT) or 'flat'
+        if old == new:
+            return
+
+        def _write(it, v):
+            it.ceiling_type = v
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) != 1 or sel[0] is not it:
+                return
+            self._props_updating = True
+            try:
+                self._prop_ceiling.setCurrentText(
+                    'Cathedral' if v == 'cathedral' else 'Flat')
+            finally:
+                self._props_updating = False
+
+        def _a(it=item, v=new):
+            _write(it, v)
+
+        def _r(it=item, v=old):
+            _write(it, v)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Ceiling', _a, _r))
         self._sync_open_3d(reset=False)
 
     def _fill_prop_elev(self, item):
@@ -10421,7 +10602,7 @@ class MainWindow(QMainWindow):
         a recent-files opener if one is added. Returns True if it is OK to
         proceed (nothing to save, or the user saved or discarded).
         """
-        if self._canvas._undo_stack.isClean():
+        if not self._document_is_dirty():
             return True
         r = QMessageBox.question(
             self, 'Unsaved Changes',
@@ -10725,7 +10906,10 @@ class MainWindow(QMainWindow):
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'
-        self.setWindowTitle(f'DennCad  -  {p}')
+        title = f'DennCad  -  {p}'
+        if self._document_is_dirty():
+            title += ' *'
+        self.setWindowTitle(title)
 
     # ── Auto-fill posts dialog ────────────────────────────────────────────────
 

@@ -20,6 +20,9 @@ Sections covered:
   R302.11 / R602.8  fireblocking
   R802.11   roof uplift ties
   R802.10   engineered trusses (replaces the rafter span row; see estimator)
+  R802.3    stick ridge: plumb cut vs 2x8, cathedral / no rafter ties
+  R802.4    stick rafter span (table values already in code_tables)
+  R802.5    stick ceiling joists: PE/supplier note when the table is not in the app
 """
 from __future__ import annotations
 
@@ -74,10 +77,11 @@ _log = logging.getLogger(__name__)
 #   Tie nails (category 'Roof Framing'): 'nail' AND ('connector' OR 'teco')
 #       AND '1-1/2' - the capacity only holds for 0.131" x 1-1/2" nails.
 #   Stair handrail (FIXTURE_MATERIALS[fixture_type] descriptions): 'handrail'.
-#   House floor girders (category 'Substructure'): the note on the first line of
-#       each girder group, '<place>: joist span N ft is over 8 ft, so K dropped
-#       girder(s) (P-2xS) carry the joists, B ft bays ... Posts about every
-#       S ft'. <place> is 'crawl space', 'second floor', 'third floor'.
+#   House floor cantilevers (category 'Substructure'): the note on the first
+#       line of each group, '<place>: joist span N ft is over 8 ft, so K dropped
+#       cantilever(s) (P-2xS) carry the joists, B ft bays ... Posts about every
+#       S ft'. Older files may still say girder(s). <place> is 'crawl space',
+#       'second floor', 'third floor'.
 _TAKEOFF_CAT_CONC = 'Concrete & Footings'
 _TAKEOFF_CAT_ROOF = 'Roof Framing'
 
@@ -175,6 +179,82 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
     check_girders(report, items, settings, lazy)
+    check_stick_roof_framing(report, items, settings)
+
+
+
+def check_stick_roof_framing(report, items: list[dict], settings) -> None:
+    """Stick-built ridge and span flags (R802.3 / R802.4 / R802.5).
+
+    Truss roofs are unchanged. Table R802.5 is not in the repo, so that
+    row is a supplier/PE note rather than an invented span.
+    """
+    if str(getattr(settings, 'roof_framing', 'stick')) == 'truss':
+        return
+    if not bool(getattr(settings, 'include_roof', False)):
+        return
+    from code_tables import min_rafter
+    from roof_hardware_data import (
+        RIDGE_2X8_DEPTH_IN, plumb_cut_depth_in, ridge_needs_engineered,
+    )
+    from estimator import (
+        CEILING_JOIST_CENTER_BEARING_NOTE, ceiling_joists_have_center_bearing,
+        room_ceiling_type, stick_listed_rafter_size, _room_is_open_ceiling,
+    )
+    pitch = float(getattr(settings, 'roof_pitch', 4) or 4)
+    spacing = float(getattr(settings, 'rafter_spacing', 16) or 16)
+    rooms = [d for d in (items or []) if d.get('type') == 'room']
+    room_cath = any(room_ceiling_type(r) == 'cathedral'
+                    and not _room_is_open_ceiling(r) for r in rooms)
+    cathedral = bool(getattr(settings, 'cathedral_ceiling', False) or room_cath)
+    # Horizontal run from the plan width when rooms are present.
+    run_ft = 0.0
+    if rooms:
+        try:
+            from estimator import MaterialEstimator
+            span_ft = MaterialEstimator._plan_span(rooms)[0]
+            run_ft = span_ft / 2.0
+        except Exception:
+            run_ft = 0.0
+    listed = '2x6'
+    if run_ft > 0:
+        size_req = min_rafter(run_ft, spacing, getattr(settings, 'lumber_species', 'SP'))
+        listed = stick_listed_rafter_size(size_req)
+        order = ('2x4', '2x6', '2x8', '2x10', '2x12', '2x12+')
+        req_i = order.index(size_req) if size_req in order else -1
+        got_i = order.index(listed) if listed in order else -1
+        if req_i > got_i:
+            req = ('past Table R802.4.1(1)' if size_req == '2x12+'
+                   else f'{size_req} (Table R802.4.1(1))')
+            report.add('Rafter span R802.4.1', 'roof',
+                       f'{listed} rafter at {spacing:g}" o.c. for a {run_ft:.1f} ft run',
+                       req, f'{listed} listed; supplier/PE to confirm', 'WARN')
+    plumb = plumb_cut_depth_in(listed, pitch)
+    if cathedral or ridge_needs_engineered(pitch, cathedral=cathedral, rafter_size=listed):
+        why = []
+        if cathedral:
+            why.append('no ceiling joists or rafter ties (cathedral)')
+        if plumb > RIDGE_2X8_DEPTH_IN + 1e-9:
+            why.append(
+                f'plumb cut {plumb:.2f}" deeper than a 2x8 ({RIDGE_2X8_DEPTH_IN:g}")')
+        report.add('Ridge R802.3', 'roof',
+                   '; '.join(why) or 'engineered ridge required',
+                   'ridge board not less in depth than the cut end, or a '
+                   'ridge beam where ties are omitted (IRC R802.3)',
+                   'engineered ridge beam (LVL), size by supplier or PE',
+                   'WARN')
+    if not cathedral:
+        report.add('Ceiling joists R802.5', 'roof',
+                   'Ceiling joist span Table R802.5 is not in this app',
+                   'supplier/PE check (no span value invented)',
+                   '2x6 ceiling joists listed; PE/supplier to confirm span',
+                   'WARN')
+        if rooms and not ceiling_joists_have_center_bearing(rooms, items, settings):
+            report.add('Ceiling joists R802.3.2', 'roof',
+                       CEILING_JOIST_CENTER_BEARING_NOTE,
+                       'lap at a center bearing wall or beam (IRC R802.3.2)',
+                       'no center bearing wall or Cantilever/beam under the lap',
+                       'WARN')
 
 
 def add_truss_roof_row(report, settings, span_ft: float) -> None:
@@ -249,6 +329,8 @@ def story_rise_in(settings) -> float:
     """Floor-to-floor rise of one story: ceiling height + floor framing."""
     ceiling = _f(getattr(settings, 'ceiling_ht_ft', 8.0), 8.0) * 12.0
     fs = str(getattr(settings, 'floor_system', '') or '')
+    if fs.endswith('_12'):
+        fs = fs[:-3]    # qb-gc3: '2x10_12' / '2x12_12' are 2x10 / 2x12 at 12" o.c.
     if fs in FLOOR_SYSTEM_DEPTH_IN:
         floor = FLOOR_SYSTEM_DEPTH_IN[fs]
     else:
@@ -1437,7 +1519,7 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
 
 _GIRDER_NOTE_RE = re.compile(
     r'^\s*([a-z][a-z ]*?):\s*joist span\s*([\d.]+)\s*ft.*?'
-    r'so\s+(\d+)\s+dropped\s+girders?\s*\((\d)-(2x\d+)\).*?'
+    r'so\s+(\d+)\s+dropped\s+(?:girders?|cantilevers?)\s*\((\d)-(2x\d+)\).*?'
     r',\s*([\d.]+)\s*ft bays.*?posts about every\s+([\d.]+)\s*ft',
     re.IGNORECASE | re.DOTALL)
 _STORY_WORDS = {'second': 2, 'third': 3, 'fourth': 4}
@@ -1455,20 +1537,49 @@ def takeoff_girder_groups(lines) -> list[dict]:
     Each: {'place', 'story', 'joist_span_ft', 'n', 'plies', 'size',
     'bay_ft', 'post_ft'}.
     """
+    return [g for g, _note in _takeoff_girder_groups_notes(lines)]
+
+
+# Owner default A (Nov 29 2026, via GC; CQ agreed): a 3-ply 2x10 house
+# girder with posts every 8 ft is kept as drawn even past Table R602.7(2);
+# Code Check shows that post-spacing case as a WARN, not an ERROR. The
+# estimator marks it in the girder note with this phrase.
+_OWNER_DEFAULT_A_RE = re.compile(
+    r'Owner default 3-ply 2x10 with posts every 8 ft', re.IGNORECASE)
+
+
+def _is_owner_default_a(g: dict, note: str) -> bool:
+    return (g['plies'] == 3 and g['size'] == '2x10'
+            and abs(g['post_ft'] - 8.0) < 1e-6
+            and bool(_OWNER_DEFAULT_A_RE.search(note or '')))
+
+
+def _takeoff_girder_groups_notes(lines) -> list[tuple]:
+    """(group, note) pairs; see takeoff_girder_groups."""
     out = []
     for ln in lines or []:
-        m = _GIRDER_NOTE_RE.match(str(getattr(ln, 'notes', '') or ''))
-        if not m or 'girder' not in str(ln.description).lower():
+        note = str(getattr(ln, 'notes', '') or '')
+        m = _GIRDER_NOTE_RE.match(note)
+        desc = str(ln.description).lower()
+        # House floor members were renamed Cantilever (cq-gc1); older
+        # reports still say girder. Skip deck "cantilever beam" lines and
+        # hip girder trusses (those notes do not match this regex anyway).
+        is_house = (('girder' in desc and 'hip girder' not in desc)
+                    or ('cantilever' in desc and 'cantilever beam' not in desc))
+        if not m or not is_house:
             continue
         place = ' '.join(m.group(1).lower().split())
         story = 1
         for word, n in _STORY_WORDS.items():
             if place.startswith(word):
                 story = n
-        out.append({'place': place, 'story': story,
-                    'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
-                    'plies': int(m.group(4)), 'size': m.group(5).lower(),
-                    'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7))})
+        kind = ('cantilever' if ('cantilever' in desc and 'cantilever beam' not in desc)
+                else 'girder')
+        out.append(({'place': place, 'story': story,
+                     'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
+                     'plies': int(m.group(4)), 'size': m.group(5).lower(),
+                     'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7)),
+                     'kind': kind}, note))
     return out
 
 
@@ -1481,19 +1592,26 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
     joist bay on each side). Required is the interpolated maximum span for the
     size, plies and floors supported; Provided is the post spacing the takeoff
     orders. ERROR when over, OK within, WARN when the size or width is not in
-    the table, or when a second floor could bear on the girder.
+    the table, or when a second floor could bear on the girder. Owner
+    default A (3-ply 2x10, posts every 8 ft) past the table is a WARN with
+    the same text; the girder is not changed.
     """
     lines = takeoff.lines()
     if lines is None:
         return
-    groups = takeoff_girder_groups(lines)
-    if not groups:
+    pairs = _takeoff_girder_groups_notes(lines)
+    if not pairs:
         return
     stories = _stories(items, settings)
     seen: dict[str, int] = {}
-    for g in groups:
+    for g, note in pairs:
         seen[g['place']] = seen.get(g['place'], 0) + 1
-        loc = f"{g['place']} girder {seen[g['place']]}"
+        # Houses now name the member Cantilever on the list; keep Girder
+        # when the takeoff still uses that word (and on non-house uses).
+        word = 'cantilever' if g.get('kind') == 'cantilever' else 'girder'
+        title = ('Cantilever R502.5 (Table R602.7(2))' if word == 'cantilever'
+                 else 'Girder R502.5 (Table R602.7(2))')
+        loc = f"{g['place']} {word} {seen[g['place']]}"
         spec = f"{g['plies']}-ply {g['size']}"
         post_in = g['post_ft'] * 12.0
         table_w = 2.0 * g['bay_ft']
@@ -1508,14 +1626,14 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
             known = max_girder_span_in(g['plies'], g['size'], 24.0, 1) is not None
             why = (f'{table_w:.1f} ft table width is outside 12-36 ft' if known
                    else f'{spec} is not a Table R602.7(2) size')
-            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+            report.add(title, loc, check,
                        f'no Table R602.7(2) value: {why}; engineer the girder',
                        prov, 'WARN')
             continue
         if post_in > max1 + 1e-6:
-            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+            report.add(title, loc, check,
                        f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
-                       prov, 'ERROR')
+                       prov, 'WARN' if _is_owner_default_a(g, note) else 'ERROR')
             continue
         floors_above = max(0, stories - g['story'])
         max2 = (max_girder_span_in(g['plies'], g['size'], table_w, 2)
@@ -1523,13 +1641,13 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         if floors_above and (max2 is None or post_in > max2 + 1e-6):
             lim = (f'{_fmt_ftin_down(max2)} for two floors' if max2 is not None
                    else 'no two-floor value')
-            report.add('Girder R502.5 (Table R602.7(2))', loc,
+            report.add(title, loc,
                        check + '; a bearing wall above is not in the plan',
                        f'max {_fmt_ftin_down(max1)} one floor ({basis}); '
                        f'{lim} if a bearing wall above carries a second floor',
                        prov, 'WARN')
             continue
-        report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+        report.add(title, loc, check,
                    f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
                    prov, 'OK')
 

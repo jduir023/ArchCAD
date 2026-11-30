@@ -2,7 +2,7 @@
 """
 DennCad qb-r11 (CQ, Nov 28 2026 4:26 AM) on top of 545c7c8.
 
-1) Upper-floor girder posts on every foundation: listed, with a BC post
+1) Upper-floor cantilever posts on every foundation: listed, with a BC post
    cap and a post base on the floor framing; no footing, rebar or J-bolt.
 2) Wren's 8 unframed openings appear as warnings in the list and the CSV.
 
@@ -35,16 +35,17 @@ def _footing_bits(rep):
     """Girder-post footing / rebar / J-bolt lines (not the upper-floor base)."""
     return [(ln.description, ln.qty) for ln in rep.lines
             if any(s in ln.description.lower() for s in
-                   ('girder post 12"', 'girder post #4', 'girder post 1/2"',
-                    'girder post footing', 'girder post hole'))]
+                   ('cantilever post 12"', 'cantilever post #4', 'cantilever post 1/2"',
+                    'cantilever post footing', 'cantilever post hole'))]
 
 
-# -- 1) upper-floor girder posts on every foundation --------------------------
+# -- 1) upper-floor cantilever posts on every foundation --------------------------
 
 # kyle2 first floor (test_r9_girder_footings): Left and Right wing 30 x 50,
-# Center 56 x 41. Two girders per area, posts every 8 ft along the long
-# side: wings 8 x 2 x 2 = 32, center 8 x 2 = 16, total 48 first-floor
-# girder posts (crawl only; posts foundation uses the 134-point grid).
+# Center 56 x 41. qb-gc3 owner default B: one girder per wing (30 ft),
+# the 41 ft center keeps 2; posts every 8 ft along the long side: wings
+# 8 x 2 = 16, center 8 x 2 = 16, total 32 first-floor
+# cantilever posts (crawl only; posts foundation uses the 134-point grid).
 # Second floor: Center 56 x 41, joist span 41 ft, 2 girders along 56 ft,
 # posts every 8 ft: 0, 8, ... 56 = 8 per girder x 2 = 16. Those 16 get a
 # cap and a base on the floor framing, no footing.
@@ -56,26 +57,27 @@ def test_upper_girder_posts_on_every_foundation():
             # 16 upper posts, 16 caps, 16 bases; note names the bearing.
             if fd in ('footer_block', 'concrete_wall'):
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
-                assert len(post) == 1 and int(post[0].qty) == 48 + 16, (fd, fs, post)
-                assert '48 first floor on footings + 16 upper floor, bear on the girder or blocking below' in post[0].notes
+                # qb-gc3 owner default B: 32 first-floor girder posts (was 48).
+                assert len(post) == 1 and int(post[0].qty) == 32 + 16, (fd, fs, post)
+                assert '32 first floor on footings + 16 upper floor, bear on the cantilever or blocking below' in post[0].notes
             else:
-                gp = _lines(rep, 'girder post ×')
+                gp = _lines(rep, 'cantilever post ×')
                 assert len(gp) == 1 and int(gp[0].qty) == 16, (fd, fs, gp)
-                assert gp[0].notes == ('16 posts × 8 ft stock  (under the girders: '
-                                       '16 upper floor, bear on the girder or blocking below)')
-            bases = _lines(rep, 'girder post base')
-            caps = _lines(rep, 'post cap (girder-to-post)')
-            assert all(ln.description == 'Simpson ABA44 girder post base' for ln in bases)
-            assert all(ln.description == 'Simpson BC post cap (girder-to-post)' for ln in caps)
+                assert gp[0].notes == ('16 posts × 8 ft stock  (under the cantilevers: '
+                                       '16 upper floor, bear on the cantilever or blocking below)')
+            bases = _lines(rep, 'cantilever post base')
+            caps = _lines(rep, 'post cap (cantilever-to-post)')
+            assert all(ln.description == 'Simpson ABA44 cantilever post base' for ln in bases)
+            assert all(ln.description == 'Simpson BC post cap (cantilever-to-post)' for ln in caps)
             if fd in ('footer_block', 'concrete_wall'):
-                # qb-r12: the 48 first-floor and 16 upper-floor caps (and
-                # bases) are one line of 64, not two same-name lines.
-                assert len(bases) == 1 and int(bases[0].qty) == 64, (fd, fs, bases)
-                assert len(caps) == 1 and int(caps[0].qty) == 64, (fd, fs, caps)
-                assert '48 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
-                assert '48 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
+                # qb-r12: the 32 first-floor (qb-gc3 default B, was 48) and
+                # 16 upper-floor caps (and bases) are one line of 48.
+                assert len(bases) == 1 and int(bases[0].qty) == 48, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 48, (fd, fs, caps)
+                assert '32 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
+                assert '32 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
                 assert 'nailed or bolted to the floor framing' in bases[0].notes
-                assert 'bear on the girder or blocking below' in bases[0].notes
+                assert 'bear on the cantilever or blocking below' in bases[0].notes
                 up_bases, up_caps = bases, caps
             else:
                 # Slab and posts: the 16 upper-floor caps and bases only.
@@ -83,17 +85,17 @@ def test_upper_girder_posts_on_every_foundation():
                 assert len(caps) == 1 and int(caps[0].qty) == 16, (fd, fs, caps)
                 assert 'upper-floor' in (bases[0].notes or '')
                 assert 'nailed or bolted to the floor framing' in bases[0].notes
-                assert 'bear on the girder or blocking below' in bases[0].notes
+                assert 'bear on the cantilever or blocking below' in bases[0].notes
                 up_bases, up_caps = bases, caps
             # No 'anchor' in the new names (Prince's sill-bolt substring).
             assert 'anchor' not in up_bases[0].description.lower()
             assert 'anchor' not in up_caps[0].description.lower()
             # No extra J-bolts, tubes, rebar or footing concrete for the 16.
             if fd in ('footer_block', 'concrete_wall'):
-                assert int(_q(rep, 'girder post 1/2" j-bolt')) == 48
-                assert int(_q(rep, 'girder post 12" dia. sonotube')) == 48
-                assert int(_q(rep, 'girder post #4 rebar')) == 44
-                assert _q(rep, 'girder post footing concrete (ready-mix)') == 4.89
+                assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 32
+                assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 32
+                assert int(_q(rep, 'cantilever post #4 rebar')) == 29
+                assert _q(rep, 'cantilever post footing concrete (ready-mix)') == 3.26
             else:
                 assert _footing_bits(rep) == []
             if fd == 'posts':
@@ -103,13 +105,13 @@ def test_upper_girder_posts_on_every_foundation():
 
 
 def test_one_story_house_adds_no_upper_girder_posts():
-    # Wren is one story: 6 first-floor girder posts, no upper line.
+    # Wren is one story: 6 first-floor cantilever posts, no upper line.
     w = F.wren_report()
     house = [ln for ln in _lines(w, 'post ×') if ln.category == 'Substructure']
     assert [(ln.qty, ln.notes) for ln in house] == [
-        (6, '6 posts × 8 ft stock  (under the girders)')]
-    assert int(_q(w, 'girder post base')) == 6
-    assert int(_q(w, 'post cap (girder-to-post)')) == 6
+        (6, '6 posts × 8 ft stock  (under the cantilevers)')]
+    assert int(_q(w, 'cantilever post base')) == 6
+    assert int(_q(w, 'post cap (cantilever-to-post)')) == 6
     assert not [ln for ln in w.lines if 'upper-floor' in (ln.notes or '')]
 
 

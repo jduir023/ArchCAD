@@ -28,12 +28,12 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
-WREN_FIXTURE_BODY = "642ecd1e205e0abd71d45397625b6206c04e0d891d53cfec6e87010c1fc6e551"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-WREN_ACAD_BODY = "c93dd85591eb652b93ead07382ca794e02a968aa748e4a110643996f49b604d8"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-POLE_BARN_BODY_BEFORE_X = "6a70228da5324d7e761f7e1e77aeda351b282499f3b34e30411afde571c4679b"
-WREN_FIXTURE_CSV = "a9492c3b25206912e7e07104b1328f90455e77a78113f11bac132c346f61b705"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-WREN_ACAD_CSV = "e4a66d43ad0eb82e4267ece4c2ae51720cfae1c9d1b4d344c2bec8918e2fc183"  # port1h c3: stud-length ties, jack head note, waste helper, plate seat
-POLE_BARN_CSV = "40ba4b3244ca21a31bf1324bd87b9296993296369e39a124066a0279eb36bf6a"
+WREN_FIXTURE_BODY = "0d9bf2af5ff3a972b11585add0a30290e102db8b8d40e298f262acc0fc24264e"  # qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste (was da65329e748b4e03..., cq-gc1: house girder lines renamed Cantilever)
+WREN_ACAD_BODY = "abae8caed0117e2226f656317846f23a645178c5813ccf29eea7ab4f00c18591"  # qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste (was b444f220123fa9e0..., cq-gc1)
+POLE_BARN_BODY_BEFORE_X = "9ee07c78d9ca1c3662e356fc8c9406fbdea522181910e263de6584519c5da3cb"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
+WREN_FIXTURE_CSV = "c521e9627979e2f639b8b46ba3825e968da0895f250df4e9334d1e9d3f919ae4"  # qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste (was 14bd50b8edd4fb44..., cq-gc1)
+WREN_ACAD_CSV = "df46f562c62c2b109735a5fb36995ce9a416d5afb73709ebb977cfe59ee836f2"  # qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste (was f959a652f42e301f..., cq-gc1)
+POLE_BARN_CSV = "bd596acfb7cfda85661410b86ab83b9c82b47ae8f35a46ea82723eabf2b5b801"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
 
 
 def _sha(text: str) -> str:
@@ -71,7 +71,7 @@ def test_cq_r18_classifier_accepts_code_safety_and_engineering_notes():
 
 def test_cq_r18_classifier_rejects_routine_notes():
     rejected = [
-        "1 girder line, 3-ply 2x12",
+        "1 cantilever line, 3-ply 2x12",
         "Before waste factor",
         "1 tube per 4 sheets",
         '24x24 garage, 4" slab',

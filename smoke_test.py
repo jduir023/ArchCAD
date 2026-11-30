@@ -1742,7 +1742,7 @@ def s17_short_joists_and_cantilever():
         'a post foundation is not a crawl space'
 
     crawl = takeoff(144, 444, 'h', building_type='building', foundation_type='footer_block')
-    assert any('girder' in ln.description for ln in crawl.lines)
+    assert any('cantilever' in ln.description for ln in crawl.lines)
     assert any('crawl space' in (ln.notes or '') for ln in crawl.lines)
 
     slab = takeoff(144, 444, 'h', building_type='building', foundation_type='slab')
@@ -2565,7 +2565,7 @@ def s21_2x10_rim():
     joists = [ln for ln in r.lines
               if '2x10 joist' in ln.description and 'rim' not in ln.description]
     assert joists, '2x10 joists should be listed apart from the rim'
-    assert _find(r, 'girder'), '12 ft crawl span still gets a girder'
+    assert _find(r, 'cantilever'), '12 ft crawl span still gets a cantilever'
 
 def s21_tji_osb_rim():
     r = _E([_joist(12, 20)], **_only(
@@ -2574,7 +2574,7 @@ def s21_tji_osb_rim():
     assert _find(r, 'tji joist')
     assert _find(r, 'osb rim')
     assert _find(r, '2x10 rim') is None
-    assert _find(r, 'girder')
+    assert _find(r, 'cantilever')
 
 def s21_floor_truss_24():
     # 12×20, short side is the span, joists spaced along 240 in at 24 in.
@@ -2596,11 +2596,11 @@ def s21_second_floor_on_slab():
     for d in descs:
         if 'joist' in d.lower():
             assert d.startswith('Second floor'), d
-    # qb-r11: a 16 ft joist span needs girders; the upper-floor girder posts
+    # qb-r11: a 16 ft joist span needs girders; the upper-floor cantilever posts
     # are listed on a slab too (base + cap on the floor framing, no footing).
     # The first floor stays empty: no unprefixed posts, no footings.
-    assert any('girder post ×' in d for d in descs)
-    assert not any(('post ×' in d or 'post x' in d.lower()) and 'girder' not in d
+    assert any('cantilever post ×' in d for d in descs)
+    assert not any(('post ×' in d or 'post x' in d.lower()) and 'cantilever' not in d
                    for d in descs)
     assert not any(s in d.lower() for d in descs
                    for s in ('sonotube', 'footing concrete', 'j-bolt', 'rebar'))
@@ -3601,12 +3601,22 @@ def s23_concrete_slab_formula():
 
 def s23_plumbing_bath_allowance():
     report = MaterialReport()
-    rooms = [{'w': 240, 'h': 600}]  # 20×50 = 1000 sqft → 5 baths
+    # qb-gc3 fix 2: baths are counted from the drawn or named ones only (was
+    # 1 per 200 sqft: 20x50 = 1000 sqft -> 5). None drawn or named: a
+    # 1-bath allowance with a warning to draw or name them.
+    rooms = [{'w': 240, 'h': 600}]
     MaterialEstimator()._calc_plumbing_stub(report, rooms, EstimatorSettings())
     pipe = [ln for ln in report.lines if 'drain pipe' in ln.description.lower()][0]
-    assert int(pipe.qty) == 15, pipe.qty
+    assert int(pipe.qty) == 3, pipe.qty
     assert pipe.description.startswith('Allowance')
-    assert '5 bath' in pipe.notes
+    assert '1 bath' in pipe.notes and 'no bathroom drawn or named' in pipe.notes
+    assert any('no bathroom is drawn or named' in w for w in report.warnings)
+    named = MaterialReport()
+    MaterialEstimator()._calc_plumbing_stub(
+        named, rooms + [{'w': 96, 'h': 96, 'label': 'Bath'},
+                        {'w': 96, 'h': 96, 'label': 'Master Bath'}], EstimatorSettings())
+    pipe = [ln for ln in named.lines if 'drain pipe' in ln.description.lower()][0]
+    assert int(pipe.qty) == 6 and '2 bath' in pipe.notes, (pipe.qty, pipe.notes)
 
 
 def s23_hvac_ton_allowance():
@@ -3958,7 +3968,7 @@ for _name, _fn in [
     ('S23 walk, cutaway, explode, reflection',     s23_viewer_controls_render),
     ('S23 rulers paint',                           s23_rulers_paint),
     ('S23 slab concrete, rebar, and anchors',      s23_concrete_slab_formula),
-    ('S23 plumbing allowance is one bath per 200', s23_plumbing_bath_allowance),
+    ('S23 plumbing allowance counts drawn or named baths', s23_plumbing_bath_allowance),
     ('S23 HVAC allowance is one ton per 600',      s23_hvac_ton_allowance),
     ('S23 outlets follow the wall line',           s23_electrical_outlet_allowance),
     ('S23 water heater, furnace, and stair bills', s23_fixture_bills),
