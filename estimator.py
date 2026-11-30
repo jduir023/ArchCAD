@@ -4282,6 +4282,28 @@ class MaterialEstimator:
             return 3
         return max(3, math.ceil(float(beam_len_ft) / float(post_sp_ft)) + 1)
 
+    # qb-gc3 owner (Nov 29 2026 8:27 PM CT): deck and porch beams get posts
+    # no more than 8 ft apart, on every beam line (the one opposite the
+    # ledger and a freestanding deck's back beam too), even where Table
+    # R507.5 would let the posts spread farther.
+    _DECK_POST_MAX_FT = 8.0
+    _DECK_POST_CAP_NOTE = ' Posts no more than 8 ft apart (owner rule).'
+
+    @classmethod
+    def _deck_posts_per_beam(cls, beam_len_ft, post_sp_ft) -> int:
+        """Posts per deck beam: the table spacing capped at 8 ft; a
+        supplier/PE beam (no table spacing) also gets posts every 8 ft."""
+        sp = cls._DECK_POST_MAX_FT
+        if post_sp_ft and float(post_sp_ft) > 0:
+            sp = min(float(post_sp_ft), sp)
+        return cls._posts_per_beam(beam_len_ft, sp)
+
+    @classmethod
+    def _deck_post_capped(cls, beam_len_ft, post_sp_ft) -> bool:
+        """True when the 8 ft cap adds posts over the table count."""
+        return (cls._deck_posts_per_beam(beam_len_ft, post_sp_ft)
+                > cls._posts_per_beam(beam_len_ft, post_sp_ft))
+
     def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
                               snow_psf=0.0, prefer_2ply=False):
         """Size a dropped deck beam from the governing 2015/2021 table.
@@ -4330,7 +4352,7 @@ class MaterialEstimator:
                 size, plies, joist_span_ft, species, round='up')
             if post_sp is None or post_sp <= 0:
                 continue
-            n = self._posts_per_beam(beam_len_ft, post_sp)
+            n = self._deck_posts_per_beam(beam_len_ft, post_sp)
             # End posts: no overhang. Spans are beam_len / (n-1).
             # If an overhang were used it would be capped at 1/4 of
             # that adjacent span (_max_beam_overhang_ft).
@@ -4483,12 +4505,13 @@ class MaterialEstimator:
             place = 'deck'
         else:
             place = 'crawl space'
+        cap_note = ''
         if house_floor:
             n_posts = len(self._grid_positions(bay_in, post_sp * 12.0))
-        elif post_sp:
-            n_posts = self._posts_per_beam(bay_in / 12.0, post_sp)
         else:
-            n_posts = 3
+            n_posts = self._deck_posts_per_beam(bay_in / 12.0, post_sp)
+            if self._deck_post_capped(bay_in / 12.0, post_sp):
+                cap_note = self._DECK_POST_CAP_NOTE
         beam_word = 'beam' if n_cant == 1 else 'beams'
         cap_txt = (f'capped at {table_max:.0f}" for {joist_size} at a '
                    f'{back_ft:.1f} ft back span' if table_max is not None else
@@ -4501,7 +4524,7 @@ class MaterialEstimator:
             f'joist span. '
             + ((beam_note + ' ') if beam_note else (
                 f'posts about every {post_sp:.0f} ft ' if post_sp else ''))
-            + f'({n_posts} posts under each beam). Bear the beam on the post row '
+            + f'({n_posts} posts under each beam).{cap_note} Bear the beam on the post row '
             f'already in this list.'
             + (f' Freestanding, no ledger: one more {spec} beam line at the back '
                f'end of the joists, {n_beams} beam lines in all; posts stand under '
@@ -5385,7 +5408,7 @@ class MaterialEstimator:
                 for stock, cnt in sorted(_run(L_ft).items()):
                     report.add(cat, f'{pre}PT dropped beam × {stock}\'',
                                cnt * beams, 'pcs', beam_note)
-                per_beam = 3
+                per_beam = self._deck_posts_per_beam(L_ft, None)
                 if beam_note and beam_note not in report.warnings:
                     report.warnings.append(beam_note)
             else:
@@ -5393,7 +5416,7 @@ class MaterialEstimator:
                 for stock, cnt in sorted(_run(L_ft).items()):
                     report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
                                cnt * plies * beams, 'pcs', beam_note)
-                per_beam = self._posts_per_beam(L_ft, post_sp)
+                per_beam = self._deck_posts_per_beam(L_ft, post_sp)
                 if plies >= 3:
                     # 3-ply is 4-1/2" wide: 6x6 post and cap, full bearing
                     # for each ply (IRC R507.5.1). Independent of height.
@@ -5418,7 +5441,9 @@ class MaterialEstimator:
 
             else:
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
-                           f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)')
+                           f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)'
+                           + (self._DECK_POST_CAP_NOTE if self._deck_post_capped(
+                               L_ft, None if is_pe else post_sp) else ''))
             # Footings: diameter from the tributary area (IRC R507.3.1).
             # Each beam carries joists from one side over the full joist
             # span, so do not divide by the beam count again.

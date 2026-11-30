@@ -168,12 +168,15 @@ def test_barn_headers_and_sills_nest_into_stock_boards():
     assert sill == {"2x4 window sill × 10'": 1}, sill            # 3 x 3 ft
 
 
-def test_wall_sheet_is_the_wall_height_and_purlins_say_supplier_pe():
+def test_wall_sheet_is_the_wall_height_and_purlins_are_2x4_at_24_with_pe_note():
     rep = _barn([])
     assert [ln.description for ln in _lines(rep, "metal wall panel (3'")] == [
         "Metal wall panel (3' wide × 16' tall)"]
     assert '\n28@192"\n' in rep.render_list() or '\n30@192"\n' in rep.render_list()
     p = _lines(rep, 'purlin')[0]
+    # Owner 8:35 PM CT: purlins stay 2x4 at 24" plus the supplier/PE note.
+    assert p.description == '2x4 purlin (roof nailer)'
+    assert p.notes.startswith('860 lf @ 24" o.c.')
     assert 'Purlin size and spacing per supplier/PE for the 8 ft truss spacing' in p.notes
     # C: the 2 spare sheets stand in for the waste (no extra 10%).
     assert int(_q(rep, 'wall panel, spare')) == 2
@@ -265,3 +268,53 @@ def test_default_a_code_check_is_a_warn_with_the_same_text():
     assert any('3-ply 2x10 cantilever' in ln.description for ln in rep8.lines)
     _rep10, r10 = rows(10)
     assert [(r.severity, r.provided) for r in r10] == [('ERROR', '10 ft between posts')]
+
+
+def test_every_deck_beam_has_posts_no_more_than_8ft_apart():
+    # Owner 8:27 PM CT: "we still need posts every 8 ft". Every deck beam
+    # (the one opposite the ledger, a freestanding deck's back beam, and
+    # supplier/PE beams) gets posts no more than 8 ft apart, even where
+    # Table R507.5 would let them spread farther.
+    from test_r15_items import _house_and_deck
+    M = MaterialEstimator
+    assert M._deck_posts_per_beam(16, 9.4) == 3      # 8 ft
+    assert M._deck_posts_per_beam(20, 10.75) == 4    # 6'-8" (was 3 at 10 ft)
+    assert M._deck_posts_per_beam(26, None) == 5     # PE beam: 6'-6" (was 3)
+    assert M._posts_per_beam(20, 10.75) == 3         # table helper unchanged
+
+    def deck(w, length):
+        s = T._settings([{'label': 'Deck', 'width_ft': w, 'length_ft': length}],
+                        building_type='deck', num_stories=1, foundation_type='posts',
+                        floor_system='', roof_framing='stick', include_roof=False,
+                        include_roofing=False)
+        return MaterialEstimator().run([], s)
+
+    # Freestanding standalone decks: 2 beam lines, same post count each.
+    for w, length, per_beam in ((12, 16, 3), (16, 24, 4), (12, 20, 4), (10, 26, 5)):
+        rep = deck(w, length)
+        beam = _lines(rep, 'cantilever beam ×')[0]
+        assert f'({per_beam} posts under each beam)' in beam.notes, beam.notes
+        assert '2 beam lines in all' in beam.notes
+        assert length / (per_beam - 1) <= 8.0
+        assert int(_q(rep, 'post ×')) == 2 * per_beam
+
+    def house_deck(hx=0, **kw):
+        s = T._settings([], post_height_ft=3.0, num_stories=1, **kw)
+        items = _house_and_deck(312, 144, hx=hx)
+        return MaterialEstimator().run(items, s)
+
+    def deck_posts(rep):
+        return [ln for ln in rep.lines if 'Deck' in (ln.category or '')
+                and 'post ×' in ln.description and 'guard' not in ln.description]
+
+    # 26 ft attached deck: one beam opposite the ledger, 5 posts (6'-6").
+    att = deck_posts(house_deck())
+    assert int(att[0].qty) == 5 and att[0].notes.startswith('5 per beam')
+    # Freestanding house deck: 2 beams (one where the ledger would be).
+    free = deck_posts(house_deck(hx=600))
+    assert int(free[0].qty) == 10 and free[0].notes.startswith('5 per beam')
+    # Supplier/PE beam (snow over 40 psf): still posts every 8 ft, noted.
+    pe = deck_posts(house_deck(ground_snow_psf=50))
+    assert int(pe[0].qty) == 5
+    assert pe[0].notes.endswith('Posts no more than 8 ft apart (owner rule).')
+
