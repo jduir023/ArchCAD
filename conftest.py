@@ -6,6 +6,19 @@ from __future__ import annotations
 
 import atexit
 import os
+import tempfile
+
+# Isolate Qt caches before any test can construct QApplication. Quick 3D
+# writes qsbc to CacheLocation under LOCALAPPDATA regardless of the
+# DENNCAD_SHADER_CACHE_DIR / QT_* variables alone.
+if not os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+    os.environ['DENNCAD_SHADER_CACHE_DIR'] = tempfile.mkdtemp(
+        prefix='denncad-pytest-isol-')
+try:
+    import d3d_shader_cache as _dsc
+    _dsc.isolate_qt_caches()
+except Exception:
+    pass
 
 
 def _stop_dxbc_worker():

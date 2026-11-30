@@ -659,3 +659,111 @@ def test_first_house_slices_put_walls_and_roof_before_furniture():
         except Exception:
             pass
         app.processEvents()
+
+def test_isolate_points_cache_location_off_the_owner():
+    """DENNCAD_SHADER_CACHE_DIR must also move LOCALAPPDATA so Qt
+    CacheLocation is not under the owner's AppData\\Local."""
+    import d3d_shader_cache as dsc
+    owner = dsc._real_user_localappdata()
+    assert owner
+    assert not dsc.cache_location_leaks_to_owner()
+    isol = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '')
+    loc_appdata = os.environ.get('LOCALAPPDATA', '')
+    assert isol and loc_appdata
+    owner_n = os.path.normcase(os.path.abspath(owner))
+    local_n = os.path.normcase(os.path.abspath(loc_appdata))
+    isol_n = os.path.normcase(os.path.abspath(isol))
+    assert local_n == isol_n or local_n.startswith(isol_n + os.sep)
+    assert not (local_n == owner_n or local_n.startswith(owner_n + os.sep))
+
+
+def test_assert_cache_location_aborts_when_not_isolated(tmp_path):
+    """A probe that sets the override after QApplication, without isolate,
+    must abort before a window is shown."""
+    import subprocess
+    import sys
+    import textwrap
+    isol = str(tmp_path / 'isol')
+    os.makedirs(isol, exist_ok=True)
+    root = str(Path(__file__).resolve().parent)
+    script = textwrap.dedent(r"""
+        import os, sys
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        up = os.environ.get("DENNCAD_OWNER_USERPROFILE", "").strip()
+        local = os.environ.get("DENNCAD_OWNER_LOCALAPPDATA", "").strip()
+        roam = os.environ.get("DENNCAD_OWNER_APPDATA", "").strip()
+        tmp = os.environ.get("DENNCAD_OWNER_TEMP", "").strip()
+        if up:
+            os.environ["USERPROFILE"] = up
+            os.environ["HOME"] = up
+        if local:
+            os.environ["LOCALAPPDATA"] = local
+        if roam:
+            os.environ["APPDATA"] = roam
+        if tmp:
+            os.environ["TEMP"] = tmp
+            os.environ["TMP"] = tmp
+        for k in ("DENNCAD_SHADER_CACHE_DIR", "DENNCAD_OWNER_LOCALAPPDATA",
+                  "DENNCAD_OWNER_APPDATA", "DENNCAD_OWNER_TEMP",
+                  "DENNCAD_OWNER_USERPROFILE"):
+            os.environ.pop(k, None)
+        sys.path.insert(0, sys.argv[1])
+        import d3d_shader_cache as dsc
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication([])
+        app.setApplicationName("DennCad")
+        app.setOrganizationName("DennTech")
+        os.environ["DENNCAD_SHADER_CACHE_DIR"] = sys.argv[2]
+        try:
+            dsc.assert_cache_location_isolated()
+        except RuntimeError as e:
+            print("ABORTED", e)
+            sys.exit(0)
+        print("NO_ABORT")
+        sys.exit(2)
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", script, root, isol],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ABORTED" in (proc.stdout or "")
+
+
+def test_close_quits_the_app():
+    """A real QWidget.close() (WM_CLOSE) must return from app.exec()."""
+    import subprocess
+    import sys
+    import textwrap
+    import tempfile
+    isol = tempfile.mkdtemp(prefix="denncad-close-isol-")
+    root = str(Path(__file__).resolve().parent)
+    script = textwrap.dedent(r"""
+        import os, sys
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+        os.environ["DENNCAD_SHADER_CACHE_DIR"] = sys.argv[2]
+        sys.path.insert(0, sys.argv[1])
+        os.chdir(sys.argv[1])
+        import d3d_shader_cache as dsc
+        dsc.isolate_qt_caches()
+        from PyQt6.QtWidgets import QApplication
+        from PyQt6.QtCore import QTimer
+        app = QApplication([])
+        app.setApplicationName("DennCad")
+        app.setOrganizationName("DennTech")
+        dsc.assert_cache_location_isolated()
+        from mainwindow import MainWindow
+        w = MainWindow()
+        w.show()
+        QTimer.singleShot(50, w.close)
+        rc = app.exec()
+        print("EXEC_RETURN", rc)
+        sys.exit(0 if rc in (0, None) else int(rc))
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", script, root, isol],
+        capture_output=True, text=True, timeout=45,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "EXEC_RETURN 0" in (proc.stdout or "")

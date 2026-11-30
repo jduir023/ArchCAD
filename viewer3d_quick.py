@@ -1976,8 +1976,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._request_frame()
             return
         # After the first slice, remaining ground work (if any) is its own
-        # pass. The first presented frame already includes color-only ground
-        # so official HOUSE (green grass) can appear immediately.
+        # pass so a textured-ground compile cannot stack on the shell.
         if already > 0 and sc.ground and not getattr(self, '_ground_sent', False):
             self._ground_sent = True
             self._ground_pending = False
@@ -2031,24 +2030,6 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             gkey = part.ground['key']
             if gkey not in _WARM_KEYS:
                 new_keys.add(gkey)
-            # First house frame must classify as Wren HOUSE (g>r+15, g>b+10,
-            # g>60, green>40). Palette olive (#5a6b44) fails under sky lighting
-            # (measured green=0). Use a vivid color-only base until maps land.
-            keep_vivid = (already == 0) or (
-                getattr(self, '_vivid_ground', False)
-                and getattr(self, '_house_push_fc', None) is not None
-                and int(getattr(self, '_frames', 0) or 0) <= int(self._house_push_fc) + 2)
-            if keep_vivid and gkey in part.materials:
-                spec = part.materials[gkey]
-                part = _dc_replace(part, materials={
-                    **part.materials,
-                    gkey: _dc_replace(
-                        spec, base='#2f8f32', albedo=None, normal=None,
-                        roughness_map=None),
-                })
-                self._vivid_ground = True
-            elif getattr(self, '_vivid_ground', False):
-                self._vivid_ground = False
         bare, pending_maps = self._stripped_new_materials(part, new_keys)
         self._bridge.set_scene(bare)
         self._maps_pending = pending_maps
@@ -2380,7 +2361,6 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             self._ground_sent = False
             self._ground_first_done = False
             self._shell_sent = False
-            self._vivid_ground = False
             self._ground_pending = bool(getattr(self, '_scene', None) and self._scene.ground)
             # Hand it to QML on the next event-loop turn: building and
             # uploading in one go would stall the UI twice as long.
@@ -2401,7 +2381,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             return
         QTimer.singleShot(50, self._push_camera)
         # Defer IBL / sky compile until the first house frame has presented
-        # so it cannot stall the official visible path.
+        # so it cannot stall the first view of the walls and roof.
         if (not getattr(self, '_warmup_only', False)
                 and getattr(self, '_house_push_fc', None) is not None
                 and self._frames > int(self._house_push_fc)):

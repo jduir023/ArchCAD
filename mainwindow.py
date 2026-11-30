@@ -1880,11 +1880,10 @@ class MainWindow(QMainWindow):
         import store_license
         store_license.refresh()
         store_license.watch()
-        # Load Quick 3D before the first show so prewarm is not paying
-        # import cost on the hitch clock that starts at t_show. Do not
-        # queue the tucked dialog here: launch_resp processEvents() before
-        # show(), and a 0-timer would construct 3D on the pre-t_show clock.
-        # showEvent starts prewarm after show() returns.
+        # Import Quick 3D here so the first show is not paying import
+        # cost. Do not start the tucked 3D dialog in __init__: that would
+        # stall the main window before it is on screen and can take input.
+        # showEvent queues prewarm after show() returns.
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
             try:
                 from viewer3d_quick import quick_available
@@ -5726,6 +5725,13 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        try:
+            import d3d_shader_cache as dsc
+            dsc.assert_cache_location_isolated()
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
             # Never block show() or the startup path. Compile runs in idle
@@ -5777,8 +5783,8 @@ class MainWindow(QMainWindow):
                 return
             from viewer3d import Viewer3DDialog
             # parent=None so Windows will let us pin this window beneath main.
-            # Full warmup_faces compiles each material kind before t_show so
-            # a cold D3D11 house open does not D3DCompile on the hitch clock.
+            # Warmup faces compile each material kind in idle slices after
+            # show, so a later 3D open does not freeze the main window.
             dlg = Viewer3DDialog(warmup_faces(), None, renderer='quick',
                                  load_qml=False)
             dlg._denncad_host = self
@@ -6088,8 +6094,7 @@ class MainWindow(QMainWindow):
     def _wait_3d_prewarm(self, timeout_s=8.0):
         """Run a nested loop until warmup shaders have compiled.
 
-        Must only be called from showEvent (before show() returns) so the
-        wait is not on Wren's t_show hitch clock.
+        Unused. Kept only as a helper; showEvent must never wait on prewarm.
         """
         if getattr(self, '_3d_warmup_waiting', False):
             return

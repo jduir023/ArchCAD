@@ -222,6 +222,13 @@ def main():
     app.setFont(QFont('Segoe UI', 9))
     if _ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(_ICON_PATH)))
+    try:
+        import d3d_shader_cache as dsc
+        dsc.assert_cache_location_isolated()
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
 
     w = MainWindow()
     if _ICON_PATH.exists():

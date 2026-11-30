@@ -431,20 +431,69 @@ def cache_dir():
 
 
 
+def _real_user_localappdata():
+    """The owner's Local AppData, even after isolate_qt_caches redirected it."""
+    saved = os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', '').strip()
+    if saved:
+        return saved
+    up = os.environ.get('DENNCAD_OWNER_USERPROFILE', '').strip()
+    if up:
+        return os.path.join(up, 'AppData', 'Local')
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    up = os.environ.get('USERPROFILE', '').strip()
+    if up and (not override or not os.path.normcase(os.path.abspath(up)).startswith(
+            os.path.normcase(os.path.abspath(override)))):
+        return os.path.join(up, 'AppData', 'Local')
+    return ''
+
+
 def isolate_qt_caches():
     """Stop Qt writing the owner's CacheLocation when tests/probes set
     DENNCAD_SHADER_CACHE_DIR.
 
-    Quick 3D's qsbc, the automatic RHI pipeline cache, the QShader baker
-    cache and the QML disk cache all default to Qt's CacheLocation.
-    The env override only redirected our own seed/merge paths. This turns
-    those writers off or points them at the override directory. Production
-    leaves the override unset, so the user's own cache is unchanged. Call
-    before QApplication (and again later is safe).
+    Quick 3D's C++ shader cache writes to QStandardPaths CacheLocation,
+    which is under LOCALAPPDATA, regardless of DENNCAD_SHADER_CACHE_DIR
+    or the QT_* variables. This also redirects LOCALAPPDATA, APPDATA,
+    TEMP and TMP into the override directory. Production leaves the
+    override unset, so the user's own cache is unchanged. Call before
+    QApplication (and again later is safe).
     """
     override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
     if not override:
         return False
+    if not os.environ.get('DENNCAD_OWNER_USERPROFILE', '').strip():
+        os.environ['DENNCAD_OWNER_USERPROFILE'] = os.environ.get(
+            'USERPROFILE', '') or os.environ.get('HOME', '')
+    if not os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', '').strip():
+        os.environ['DENNCAD_OWNER_LOCALAPPDATA'] = (
+            os.environ.get('LOCALAPPDATA', '') or _real_user_localappdata())
+    if not os.environ.get('DENNCAD_OWNER_APPDATA', '').strip():
+        os.environ['DENNCAD_OWNER_APPDATA'] = os.environ.get('APPDATA', '')
+    if not os.environ.get('DENNCAD_OWNER_TEMP', '').strip():
+        os.environ['DENNCAD_OWNER_TEMP'] = (
+            os.environ.get('TEMP') or os.environ.get('TMP') or '')
+    # Qt on Windows builds CacheLocation from USERPROFILE\\AppData\\Local
+    # (Known Folders / home layout), not from the LOCALAPPDATA variable
+    # alone. Give the override a fake profile so CacheLocation lands in
+    # the temp dir.
+    local = os.path.join(override, 'AppData', 'Local')
+    roaming = os.path.join(override, 'AppData', 'Roaming')
+    tmp = os.path.join(local, 'Temp')
+    for d in (local, roaming, tmp):
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    os.environ['USERPROFILE'] = override
+    os.environ['HOME'] = override
+    drive, path = os.path.splitdrive(os.path.abspath(override))
+    if drive:
+        os.environ['HOMEDRIVE'] = drive
+        os.environ['HOMEPATH'] = path or '\\'
+    os.environ['LOCALAPPDATA'] = local
+    os.environ['APPDATA'] = roaming
+    os.environ['TEMP'] = tmp
+    os.environ['TMP'] = tmp
     os.environ['QT_DISABLE_SHADER_DISK_CACHE'] = '1'
     # Do not set QSG_RHI_DISABLE_DISK_CACHE: that also blocks the explicit
     # setPipelineCacheLoadFile seeds. Automatic CacheLocation writes are
@@ -457,6 +506,46 @@ def isolate_qt_caches():
         qml = override
     os.environ['QML_DISK_CACHE_PATH'] = qml
     return True
+
+
+def cache_location_leaks_to_owner():
+    """True if Qt CacheLocation is under the owner's real Local AppData."""
+    try:
+        from PyQt6.QtCore import QStandardPaths
+        loc = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.CacheLocation) or ''
+    except Exception:
+        return False
+    if not loc:
+        return False
+    owner = _real_user_localappdata()
+    if not owner:
+        return False
+    loc_n = os.path.normcase(os.path.abspath(loc))
+    owner_n = os.path.normcase(os.path.abspath(owner))
+    return loc_n == owner_n or loc_n.startswith(owner_n + os.sep)
+
+
+def assert_cache_location_isolated():
+    """Abort when a probe would still write the owner's Qt cache.
+
+    Only applies when DENNCAD_SHADER_CACHE_DIR is set. Call after
+    QApplication exists (so QStandardPaths is valid) and before any
+    window is shown.
+    """
+    if not os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+        return
+    if cache_location_leaks_to_owner():
+        try:
+            from PyQt6.QtCore import QStandardPaths
+            loc = QStandardPaths.writableLocation(
+                QStandardPaths.StandardLocation.CacheLocation) or ''
+        except Exception:
+            loc = '?'
+        raise RuntimeError(
+            'QStandardPaths CacheLocation is under the owner path (%s). '
+            'Redirect LOCALAPPDATA, APPDATA, TEMP and TMP and call '
+            'isolate_qt_caches() before QApplication.' % loc)
 
 
 # Apply on import if a probe/test already set the override, so a late
