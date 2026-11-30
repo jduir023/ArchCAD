@@ -38,6 +38,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.argv = ['archcad']
 
 import json, math, tempfile
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
 
@@ -5010,7 +5011,8 @@ def _smoke_teardown():
             pass
         for w in list(app.topLevelWidgets()):
             try:
-                w.close()
+                if shiboken6 is None or shiboken6.isValid(w):
+                    w.close()
             except Exception:
                 pass
         app.processEvents()

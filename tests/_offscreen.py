@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import QApplication
 import store_license
 

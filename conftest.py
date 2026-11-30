@@ -13,6 +13,8 @@ os.environ.setdefault('QT_API', 'pyside6')
 os.environ.setdefault('PYTEST_QT_API', 'pyside6')
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
+
 # Isolate Qt caches before any test can construct QApplication. Quick 3D
 # writes qsbc to CacheLocation under LOCALAPPDATA regardless of the
 # DENNCAD_SHADER_CACHE_DIR / QT_* variables alone.
