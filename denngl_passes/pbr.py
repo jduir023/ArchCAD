@@ -14,8 +14,12 @@ from __future__ import annotations
 from ._mgl import moderngl
 import numpy as np
 
-from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder
+from .base import (Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos,
+                   bind_veg_mask)
 from .textures import TextureCache
+from .frame_view import has_uniform
+
+DIRT_TILE_IN = 54.0        # world inches per repeat of the Ground037 dirt albedo on the worn strip
 
 
 class DepthNormalPrepass(Pass):
@@ -55,8 +59,7 @@ class DepthNormalPrepass(Pass):
         frame.targets.update(depth=self.depth, vnormal=self.normal)
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
         for o in (self.fbo, self.depth, self.normal):
             if o is not None:
                 o.release()
@@ -72,6 +75,8 @@ class OpaquePBRPass(Pass):
         self.binder = None
         self._vaos = {}
         self._mats = {}
+        self._dirt_spec = {'key': 'dirt', 'base': '#ffffff', 'roughness': 0.95}
+        self._dirt = None          # (lawn spec, mask texture, plan rect) for the ground's worn-dirt strip
         self._alloc_key = None
         self.ss = {}
         self.ms = {}
@@ -111,23 +116,36 @@ class OpaquePBRPass(Pass):
             for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
                 self.ms['src_' + k] = ctx.framebuffer([self.ms[k]])
                 self.ss['dst_' + k] = ctx.framebuffer([self.ss[k]])
+            # hdr + MSAA depth: resolve() blits both, so T['depth'] gets grass / veg (Ultra)
+            self.ms['src_hdr_depth'] = ctx.framebuffer([self.ms['hdr']], self.ms['depth'])
         self._alloc_key = key
         self._depth_for = None
+        if getattr(self, '_resolve_depth', None) is not None:
+            self._resolve_depth[1].release()
+        self._resolve_depth = None     # (depth texture, dst fbo [ss hdr] + depth) for the MSAA depth resolve
 
     def material(self, spec_or_dict, tier):
         from pbr_materials import resolve
         if isinstance(spec_or_dict, dict) and 'uv_scale' in spec_or_dict:
             return spec_or_dict
+        # Keyed by id() for speed, but the entry keeps the spec and is checked by identity: a
+        # rebuilt scene's MaterialSpec can land on a freed spec's id(), and the stale entry gave
+        # the polebarn ground / walls the previous scene's materials (CQ 4:23 PM 'red-brown dirt').
         k = (id(spec_or_dict), tier.texture_res)
-        m = self._mats.get(k)
-        if m is None:
-            m = self._mats[k] = resolve(spec_or_dict, tier.texture_res)
+        e = self._mats.get(k)
+        if e is not None and e[0] is spec_or_dict:
+            return e[1]
+        if len(self._mats) > 4096:
+            self._mats.clear()
+        m = resolve(spec_or_dict, tier.texture_res)
+        self._mats[k] = (spec_or_dict, m)
         return m
 
     def _run(self, frame):
         ctx = self.ctx
         self._alloc(frame)
         depth = frame.targets['depth']
+        self._frame_depth = depth
         if self.ms:
             fbo = self.ms['fbo']
             sky_fbo = self.ms['sky_fbo']
@@ -165,28 +183,97 @@ class OpaquePBRPass(Pass):
         unit = bind_lighting(p, frame, first_unit=8)
         ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
+        veg_unit = unit + 1
+        dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
+        lawn = getattr(frame, 'lawn', None) is not None
+        ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
         for it in items:
             m = self.material(it.material, frame.tier)
             self.binder.bind(p, m, frame.tier)
-            set_all(p, {'u_model': it.model, 'u_ground_fade': tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))})
+            gf = tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))
+            set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
+            if gf[3] > 0.5:
+                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0})
+                bind_veg_mask(p, frame, veg_unit)
+                if dirt is not None:
+                    dirt[0].use(location=6)
+                    dirt[1].use(location=7)
+                    set_all(p, {'u_dirt_mask': 6, 'u_dirt_albedo': 7, 'u_dirt_rect': dirt[2],
+                                'u_dirt_uv': dirt[3], 'u_dirt_on': 1.0})
+                ground_set = True
+            elif ground_set:
+                set_all(p, {'u_lawn_on': 0.0, 'u_dirt_on': 0.0, 'u_veg_mask_on': 0.0})
+                ground_set = False
             mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
         return p
 
+    def dirt_binding(self, frame):
+        """(mask tex, dirt albedo tex, u_dirt_rect, u_dirt_uv) for frame.lawn, or None.
+
+        The mask is grass_scatter.lawn_dirt_mask (R8, linear, clamped), rebuilt only when the lawn
+        spec object changes.  u_dirt_rect = (plan x0, plan y0, 1/width, 1/height); the shader maps
+        world (x, z) -> plan (x, -z).  The dirt albedo is the Ground037 'dirt' set (CC0)."""
+        lawn = getattr(frame, 'lawn', None)
+        if lawn is None:
+            return None
+        d = self._dirt
+        if d is None or d[0] is not lawn:
+            from .grass_scatter import lawn_dirt_mask
+            if d is not None and d[1] is not None:
+                d[1].release()
+            mr = lawn_dirt_mask(lawn)
+            tex, rect = None, None
+            if mr is not None:
+                mask, (x0, y0, x1, y1) = mr
+                tex = self.ctx.texture((mask.shape[1], mask.shape[0]), 1,
+                                       (np.clip(mask, 0, 1) * 255 + 0.5).astype('u1').tobytes())
+                tex.repeat_x = tex.repeat_y = False
+                tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                rect = (x0, y0, 1.0 / max(x1 - x0, 1e-6), 1.0 / max(y1 - y0, 1e-6))
+            d = self._dirt = (lawn, tex, rect)
+        if d[1] is None:
+            return None
+        dm = self.material(self._dirt_spec, frame.tier)
+        path = dm.get('maps', {}).get('albedo')
+        alb = self.tex.get(path, min(frame.tier.texture_res, dm.get('max_size', 2048))) if path else self.res.white_tex()
+        return d[1], alb, d[2], (1.0 / DIRT_TILE_IN, 1.0 / DIRT_TILE_IN)
+
     def resolve(self):
+        """MSAA (Ultra): resolve the MRT set, and the MSAA depth into T['depth'] (the prepass
+        depth texture, unused by then).  ResolvePass runs after GrassPass and the 'veg' plug-in
+        slot, so the resolved depth holds the scene, grass, plants and props for SSR, glass,
+        edges and QB's atmos_fog.  Single-sample tiers draw grass / veg straight into T['depth'].
+        moderngl's copy_framebuffer blits depth only alongside a colour attachment, hence the
+        hdr + depth pair."""
         if not self.ms:
             return
-        for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
+        depth = getattr(self, '_frame_depth', None)
+        for k in ('normal_rough', 'velocity', 'specw'):
             self.ctx.copy_framebuffer(self.ss['dst_' + k], self.ms['src_' + k])
+        if depth is None:
+            self.ctx.copy_framebuffer(self.ss['dst_hdr'], self.ms['src_hdr'])
+            return
+        rd = self._resolve_depth
+        if rd is None or rd[0] is not depth:
+            if rd is not None:
+                rd[1].release()
+            rd = self._resolve_depth = (depth, self.ctx.framebuffer([self.ss['hdr']], depth))
+        self.ctx.copy_framebuffer(rd[1], self.ms['src_hdr_depth'])
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
+        if getattr(self, '_resolve_depth', None) is not None:
+            self._resolve_depth[1].release()
+            self._resolve_depth = None
         for d in (self.ss, self.ms):
             for o in d.values():
                 if hasattr(o, 'release'):
                     o.release()
         if self.tex:
             self.tex.release()
+        if self._dirt is not None and self._dirt[1] is not None:
+            self._dirt[1].release()
+        self._dirt = None
 
 
 class ResolvePass(Pass):
@@ -197,3 +284,6 @@ class ResolvePass(Pass):
         r = frame.targets.get('resolve')
         if r:
             r()
+        # T['depth'] now holds everything drawn so far (scene, grass, 'veg' slot) on every tier
+        if frame.targets.get('depth') is not None:
+            frame.targets['depth_full'] = frame.targets['depth']

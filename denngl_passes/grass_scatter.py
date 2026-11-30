@@ -8,6 +8,12 @@ is the test double).  Instances stay in plan space (Z up); grass.vert maps to th
 Deterministic: jittered-grid (blue-noise-like) per 10 ft chunk, seeded by (seed, chunk), so
 the same site always grows the same blades. Polygons are in model inches (XY), Z = ground z.
 Per instance: pos (3f), param (yaw, height, width, bend) (4f), tint (rgb, lod rank) (4f).
+
+Lawn look (task 5b): blades vary in height (clumps + rare tall tufts), lean (most upright, some
+flopped) and colour (mid / yellow / blue-green and a few dry straw blades).  params
+'dirt_margin_in' > 0 turns on a worn-dirt strip around every exclude rect / poly (building
+footprints, slabs, drives, paths): `lawn_dirt_mask(spec)` bakes it (plan raster, noisy edge,
+deterministic) for the ground shader, and the scatter thins / dries blades by the same mask.
 """
 from __future__ import annotations
 
@@ -59,6 +65,123 @@ def poly_area_ft2(poly):
     return abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) * 0.5 / 144.0
 
 
+# Blade colour families (rgb multipliers of the shader's root/tip albedo) and their weights.
+TINTS = np.array([[1.00, 1.00, 0.90],      # mid lawn green
+                  [1.16, 1.06, 0.62],      # yellow-green
+                  [0.84, 0.98, 1.02],      # blue-green
+                  [0.92, 0.86, 0.70]], 'f8')  # darker olive
+TINT_W = np.array([0.46, 0.22, 0.20, 0.12])
+DRY = np.array([1.65, 1.38, 0.78])         # straw (dry blade)
+
+
+def _lattice_noise(x, y, cell, seed):
+    """Bilinear value noise in [0, 1] on a `cell`-inch lattice (vectorised, deterministic)."""
+    gx, gy = x / cell, y / cell
+    ix, iy = np.floor(gx).astype(np.int64), np.floor(gy).astype(np.int64)
+    fx, fy = gx - ix, gy - iy
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+
+    def h(a, b):
+        v = (a * 374761393 + b * 668265263 + seed * 2654435761) & 0xFFFFFFFF
+        v = ((v ^ (v >> 13)) * 1274126177) & 0xFFFFFFFF
+        return (v & 0xFFFF) / 65535.0
+    a, b = h(ix, iy), h(ix + 1, iy)
+    c, d = h(ix, iy + 1), h(ix + 1, iy + 1)
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy
+
+
+def edge_noise(x, y, seed=0):
+    """3-octave value noise in [0, 1] for the dirt edge (plan inches)."""
+    return (0.55 * _lattice_noise(x, y, 46.0, seed) + 0.3 * _lattice_noise(x, y, 17.0, seed + 1)
+            + 0.15 * _lattice_noise(x, y, 6.5, seed + 2))
+
+
+DIRT_RES = 512
+
+
+def lawn_dirt_mask(spec, res: int = DIRT_RES):
+    """-> (mask float32 (res, res) in [0, 1], plan rect (x0, y0, x1, y1)) or None.
+
+    Row j / column i = plan (x0 + (i + .5) * dx, y0 + (j + .5) * dy).  1 = bare dirt (under and
+    right around footprints / paths), 0 = lawn.  Strip width params['dirt_margin_in'] varied by
+    edge noise (0.35..1.65 x).  None when the margin is 0 or there is nothing to wear.  Memoised in
+    params['_dirt'] (same spec -> same array)."""
+    params = _get(spec, 'params', None)
+    if not isinstance(params, dict):
+        return None
+    margin = float(params.get('dirt_margin_in', 0.0) or 0.0)
+    if margin <= 0.0:
+        return None
+    key = (int(res), margin)
+    memo = params.get('_dirt')
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    poly = _get(spec, 'ground_poly') or []
+    rects = np.asarray(params.get('exclude_rects', np.zeros((0, 4))), 'f8').reshape(-1, 4)
+    excl = [e for e in (_get(spec, 'exclude_polys') or []) if len(e) >= 3]
+    out = None
+    if len(poly) >= 3 and (len(rects) or excl):
+        P = np.asarray(poly, 'f8')
+        x0, y0 = P.min(0)
+        x1, y1 = P.max(0)
+        dx, dy = (x1 - x0) / res, (y1 - y0) / res
+        xs = x0 + (np.arange(res) + 0.5) * dx
+        ys = y0 + (np.arange(res) + 0.5) * dy
+        X, Y = np.meshgrid(xs, ys)
+        d = np.full(X.shape, np.inf)
+        reach = 1.7 * margin                     # past the widest strip the mask is 0 anyway
+        for r in rects:                          # exact distance to each box (0 inside), in its window only
+            i0 = max(int((r[0] - reach - x0) / dx), 0)
+            i1 = min(int((r[2] + reach - x0) / dx) + 2, res)
+            j0 = max(int((r[1] - reach - y0) / dy), 0)
+            j1 = min(int((r[3] + reach - y0) / dy) + 2, res)
+            if i0 >= i1 or j0 >= j1:
+                continue
+            xs_, ys_ = xs[i0:i1][None, :], ys[j0:j1][:, None]
+            ex = np.maximum(np.maximum(r[0] - xs_, xs_ - r[2]), 0.0)
+            ey = np.maximum(np.maximum(r[1] - ys_, ys_ - r[3]), 0.0)
+            sub = d[j0:j1, i0:i1]
+            np.minimum(sub, np.hypot(ex, ey), out=sub)
+        if excl:                                 # paths: inside raster + chessboard dilation
+            inside = np.zeros(X.shape, bool)
+            for e in excl:
+                inside |= points_in_poly(X, Y, e)
+            step = min(dx, dy)
+            dd = np.where(inside, 0.0, np.inf)
+            cur = inside.copy()
+            for k in range(1, int(math.ceil(1.5 * margin / step)) + 1):
+                g = cur.copy()
+                g[1:] |= cur[:-1]; g[:-1] |= cur[1:]
+                g[:, 1:] |= cur[:, :-1]; g[:, :-1] |= cur[:, 1:]
+                dd[g & ~cur] = k * step
+                cur = g
+            np.minimum(d, dd, out=d)
+        n = edge_noise(X, Y, int(_get(spec, 'seed', 1) or 0))
+        w = margin * (0.35 + 1.3 * n)
+        t = np.clip((d - 0.45 * w) / np.maximum(0.55 * w, 1e-6), 0.0, 1.0)
+        m = 1.0 - t * t * (3.0 - 2.0 * t)
+        out = (m.astype('f4'), (float(x0), float(y0), float(x1), float(y1)))
+    params['_dirt'] = (key, out)
+    return out
+
+
+def sample_mask(mask_rect, x, y):
+    """Bilinear sample of a lawn_dirt_mask result at plan points (0 outside the raster)."""
+    if mask_rect is None:
+        return np.zeros(np.shape(x), 'f8')
+    m, (x0, y0, x1, y1) = mask_rect
+    hgt, wid = m.shape
+    u = (np.asarray(x, 'f8') - x0) / (x1 - x0) * wid - 0.5
+    v = (np.asarray(y, 'f8') - y0) / (y1 - y0) * hgt - 0.5
+    ok = (u > -0.5) & (u < wid - 0.5) & (v > -0.5) & (v < hgt - 0.5)
+    u, v = np.clip(u, 0, wid - 1.001), np.clip(v, 0, hgt - 1.001)
+    i, j = u.astype(np.int64), v.astype(np.int64)
+    fu, fv = u - i, v - j
+    a = m[j, i] * (1 - fu) + m[j, i + 1] * fu
+    b = m[j + 1, i] * (1 - fu) + m[j + 1, i + 1] * fu
+    return np.where(ok, a * (1 - fv) + b * fv, 0.0)
+
+
 def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = None,
                   density_override: float | None = None, poly=None, chunk_in: float = CHUNK_IN):
     """-> (instances float32 (n, 11), chunks list of (bmin, bmax, start, count)).
@@ -74,6 +197,7 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
     gz = float(_get(spec, 'z', _get(spec, 'ground_z', 0.0)) or 0.0)
     params = _get(spec, 'params', None) or {}
     hmin, hmax = params.get('height_in', (2.5, 4.5))
+    dirt = lawn_dirt_mask(spec)
     wmin, wmax = params.get('width_in', (0.12, 0.22))
     excl = _get(spec, 'exclude_polys') or []
     rects = np.asarray(params.get('exclude_rects', np.zeros((0, 4))), 'f8').reshape(-1, 4)
@@ -105,20 +229,40 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
             if k == 0:
                 continue
             x, y = x[m], y[m]
+            # worn dirt: drop blades by the dirt mask (draws stay identical when there is none)
+            wear = sample_mask(dirt, x, y) if dirt is not None else np.zeros(k)
+            if dirt is not None:
+                keep = rng.uniform(0, 1, k) >= wear ** 0.8
+                x, y, wear = x[keep], y[keep], wear[keep]
+                k = len(x)
+                if k == 0:
+                    continue
             # clumping: low-frequency patches vary height and tint
             clump = 0.5 + 0.5 * np.sin(x * 0.031 + seed) * np.cos(y * 0.027 - seed)
+            patch = edge_noise(x, y, seed + 7)            # broad colour / height patches
             inst = np.empty((k, INST_FLOATS), 'f4')
             inst[:, 0], inst[:, 1], inst[:, 2] = x, y, gz
             inst[:, 3] = rng.uniform(0, 2 * math.pi, k)
-            inst[:, 4] = rng.uniform(hmin, hmax, k) * (0.75 + 0.5 * clump)
+            hgt = rng.uniform(hmin, hmax, k) * (0.7 + 0.6 * clump) * (0.85 + 0.3 * patch)
+            tall = rng.uniform(0, 1, k) < 0.04                       # seed-head tufts
+            hgt[tall] *= rng.uniform(1.4, 1.9, int(tall.sum()))
+            inst[:, 4] = hgt * (1.0 - 0.45 * wear)                   # trampled near the dirt
             inst[:, 5] = rng.uniform(wmin, wmax, k)
-            inst[:, 6] = rng.uniform(0.15, 0.75, k)
-            tint = 0.82 + 0.3 * clump[:, None] * rng.uniform(0.8, 1.2, (k, 1))
-            inst[:, 7:10] = tint * np.array([1.0, 1.0, 0.9]) * rng.uniform(0.9, 1.1, (k, 3))
+            lean = rng.beta(1.6, 2.6, k) * 0.95 + 0.08               # mostly upright, a tail of flopped
+            flop = rng.uniform(0, 1, k) < 0.07
+            lean[flop] = rng.uniform(0.95, 1.3, int(flop.sum()))
+            inst[:, 6] = lean
+            fam = np.searchsorted(np.cumsum(TINT_W), rng.uniform(0, 1, k) * TINT_W.sum())
+            fam = np.minimum(fam, len(TINTS) - 1)
+            base = TINTS[fam] * (0.86 + 0.26 * clump[:, None]) * (0.9 + 0.2 * patch[:, None])
+            base *= rng.uniform(0.92, 1.08, (k, 3))
+            dry = rng.uniform(0, 1, k) < (0.035 + 0.35 * wear)
+            base[dry] = DRY * rng.uniform(0.85, 1.1, (int(dry.sum()), 1))
+            inst[:, 7:10] = base
             inst[:, 10] = rng.uniform(0, 1, k)             # LOD rank
             inst = inst[np.argsort(inst[:, 10], kind='stable')]   # rank-sorted: a prefix is a LOD level
             out.append(inst)
-            chunks.append(((x.min(), y.min(), gz), (x.max(), y.max(), gz + hmax * 1.3), start, k))
+            chunks.append(((x.min(), y.min(), gz), (x.max(), y.max(), gz + float(inst[:, 4].max()) * 1.05), start, k))
             start += k
     if not out:
         return np.zeros((0, INST_FLOATS), 'f4'), []
@@ -126,5 +270,5 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
     if max_instances and len(inst) > max_instances * 4:
         keep = inst[:, 10] < (max_instances * 4) / len(inst)
         inst = inst[keep]
-        chunks = [((inst[:, 0].min(), inst[:, 1].min(), gz), (inst[:, 0].max(), inst[:, 1].max(), gz + hmax), 0, len(inst))]
+        chunks = [((inst[:, 0].min(), inst[:, 1].min(), gz), (inst[:, 0].max(), inst[:, 1].max(), gz + float(inst[:, 4].max()) * 1.05), 0, len(inst))]
     return inst, chunks

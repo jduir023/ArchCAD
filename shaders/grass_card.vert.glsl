@@ -3,6 +3,7 @@
 // tint + inside-the-blade-lawn flag).  Cards cross-fade in where blades fade out (u_ring.x .. u_ring.y) and fade out
 // toward u_ring.w; the fragment shader dithers that fade so the two never double up.
 #include "common.glsl"
+#include "veg_mask.glsl"
 in vec2 in_corner;            // (-1..1 across, 0..1 up)
 in vec3 in_ipos;
 in vec4 in_iparam;
@@ -38,13 +39,14 @@ void main() {
     to_cam /= max(length(to_cam), 1e-3);
     vec3 right = vec3(-to_cam.y, 0.0, to_cam.x);
     float w = u_card_size.x * (0.8 + 0.4 * in_iparam.z / 0.17);
-    float h = u_card_size.y * in_iparam.y / 3.5 * step(1e-3, v_fade);
+    vec4 vm = cp_veg_mask(in_ipos.xy);                         // QB breakup (neutral when off)
+    float h = u_card_size.y * in_iparam.y / 3.5 * step(1e-3, v_fade) * cp_veg_grass_scale(vm);
     float sway = sin(u_time * 1.7 + dot(in_ipos.xy, u_wind_dir) * 0.045) * u_wind_strength * 0.15 * h;
     vec3 wind = vec3(u_wind_dir.x, 0.0, -u_wind_dir.y) * sway * in_corner.y * in_corner.y;
     vec3 p = rootw + right * in_corner.x * 0.5 * w + WORLD_UP * in_corner.y * h + wind;
     v_world = p;
     v_uv = vec2(in_corner.x * 0.5 + 0.5, in_corner.y);
-    v_tint = in_itint.rgb;
+    v_tint = cp_veg_tint(in_itint.rgb, vm);
     v_seed = in_iparam.x;
     v_view_dist = dist;
     v_far = smoothstep(u_ring.y, u_ring.w, dist);

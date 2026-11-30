@@ -6,6 +6,7 @@
 #include "csm.glsl"
 #include "material.glsl"
 #include "ibl.glsl"
+#include "veg_mask.glsl"
 in vec3 v_world;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -23,6 +24,13 @@ uniform vec2 u_screen;             // target size in px
 uniform float u_fog_density;       // per inch
 uniform vec3 u_fog_color;
 uniform vec4 u_ground_fade;       // ground quad: (centre x, centre z, radius, on) - fades into the fog like Phase 1
+// Lawn worn-dirt strip (ground quad only): grass_scatter.lawn_dirt_mask raster over the lawn square.
+uniform float u_lawn_on;           // ground quad is the lawn: broad colour patches
+uniform float u_dirt_on;
+uniform sampler2D u_dirt_mask;     // R: 1 bare dirt .. 0 lawn
+uniform sampler2D u_dirt_albedo;   // Ground037 colour (sRGB)
+uniform vec4 u_dirt_rect;          // plan x0, y0, 1/width, 1/height (plan = world x, -z)
+uniform vec2 u_dirt_uv;            // dirt albedo repeats per inch
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -32,6 +40,34 @@ void main() {
     vec3 Ng = normalize(v_nrm);
     if (!gl_FrontFacing) Ng = -Ng;      // CAD faces can be single-sided
     Surface s = sample_surface(v_uv, Ng, v_tan, v_bin, V);
+    if (u_veg_mask_on > 0.5)            // QB grass-breakup mask (ground item only)
+        s.albedo = cp_veg_ground_tint(s.albedo, cp_veg_mask(vec2(v_world.x, -v_world.z)));
+    if (u_lawn_on > 0.5) {
+        // broad lawn patches (25 ft / 8 ft): yellower and bluer-darker areas so the far lawn
+        // is not one flat swatch; the blades carry their own per-blade variation
+        vec2 pl = vec2(v_world.x, -v_world.z);
+        float a = value_noise(pl / 300.0), b = value_noise(pl / 96.0 + 17.0);
+        vec3 tint = mix(vec3(0.86, 0.95, 0.92), vec3(1.12, 1.06, 0.78), smoothstep(0.2, 0.8, a));
+        s.albedo *= tint * (0.88 + 0.24 * b);
+    }
+    if (u_dirt_on > 0.5) {
+        vec2 pl = vec2(v_world.x, -v_world.z);
+        vec2 muv = (pl - u_dirt_rect.xy) * u_dirt_rect.zw;
+        float m = 0.0;
+        if (all(greaterThan(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0))))
+            m = texture(u_dirt_mask, muv).r;
+        if (m > 0.004) {                // almost all lawn pixels stop here (no noise, no dirt fetch)
+            // small-scale break-up: grass tufts poke into the dirt, bare spots into the lawn edge
+            float n = value_noise(pl * 0.07) * 0.55 + value_noise(pl * 0.23) * 0.3 + value_noise(pl * 0.9) * 0.15;
+            m = smoothstep(0.3, 0.7, m + (n - 0.5) * 1.1 * m * (1.0 - m) * 4.0);
+        }
+        if (m > 0.0) {
+            vec3 dirt = srgb_to_linear(texture(u_dirt_albedo, pl * u_dirt_uv, u_lod_bias).rgb);
+            s.albedo = mix(s.albedo, dirt * vec3(0.80, 0.68, 0.54), m);   // warm, darker soil
+            s.rough = mix(s.rough, 0.96, m);
+            s.N = normalize(mix(s.N, Ng, 0.6 * m));
+        }
+    }
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;

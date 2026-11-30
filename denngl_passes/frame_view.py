@@ -19,8 +19,10 @@ Phase 1 facts this relies on (viewer3d_denngl.py / denngl_scene.py / gpu.py at 7
 - Jitter: Frame.jitter stays (0, 0) in Phase 1, so adapt() applies Halton jitter for TAA tiers.
 - Frame.edges / prev_view_proj / dt / frame_index (Phase 2 fields, CQ 2:58 PM) are used when
   set; AdaptState keeps its own copies for frames that do not carry them (headless checks).
-- Frame.targets['still'] (render_image / Save Image): prev = current; TAA tiers get
-  still_frames() jittered frames (targets['still_index'] 0..n-1) averaged from a fresh history.
+- Frame.targets['still'] (render_image / Save Image): the still replays the screen's last
+  still_frames() frames (targets['still_index'] 0..n-1): the same times (grass wind), frame
+  indices (TAA jitter, GTAO rotation) and TAA blend, from a fresh history, so Save Image is
+  what the screen shows.  Supersampled stills bias texture LOD by log2(scale).
 - Forward pass: skipped by the widget while the passes run; it draws again if a pass fails.
 - Output: Frame.targets['screen'] is the widget's FBO (device px, Frame.width x height);
   PresentPass copies the final LDR image there.
@@ -172,6 +174,9 @@ class FrameView:
     cards: object = None              # CardField (grass-card ring) or None
     edges: object = None              # widget edges toggle (True / False / None = unknown)
     ortho: bool = False
+    lawn: object = None               # the lawn ScatterSpec (dirt mask for the ground shader) or None
+    lod_bias: float = 0.0             # texture LOD bias (supersampled stills match the screen's mips)
+    scene_gen: object = None          # gen_of(GpuScene): changes when the scene is rebuilt
 
     @property
     def view_proj(self):
@@ -229,6 +234,28 @@ def look_at(eye, target, up=(0, 1, 0)):
 def gl_mat(m):
     """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order."""
     return np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
+
+
+# DennGL default sun (no hour set).  Classic/Quick keep viewer3d._LIGHT, a key light that in
+# the Quick frame sits ~16 deg from the default Corner camera (azimuth -40 vs -56), so every
+# cast shadow fell straight behind the model.  This sun is world-fixed (orbits keep the
+# shadow cache) and side-lit for the Corner view: 75 deg round from the camera, 40 deg up.
+DEFAULT_SUN_AZ_EL = (19.0, 40.0)     # Quick frame: azimuth = atan2(x, z) in degrees, elevation
+
+
+def default_sun_dir():
+    """Toward-the-sun unit vector (Quick frame) for DennGL when no hour is set.
+    DENNCAD_DENNGL_SUN='az,el' (degrees) overrides it (look tuning only)."""
+    import os
+    az, el = DEFAULT_SUN_AZ_EL
+    env = os.environ.get('DENNCAD_DENNGL_SUN', '').strip()
+    if env:
+        try:
+            az, el = (float(x) for x in env.split(','))
+        except ValueError:
+            pass
+    a, e = math.radians(az), math.radians(max(5.0, min(89.0, el)))
+    return (math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a))
 
 
 def has_uniform(prog, name):
@@ -309,6 +336,10 @@ class AdaptState:
         self.lawn_key = None
         self.lawn = None
         self.current = None
+        self.screen_t = None           # last on-screen frame: time, width, index, dt (render_image
+        self.screen_w = None           # replays the screen's recent frames from these)
+        self.screen_fidx = None
+        self.screen_dt = 1.0 / 60.0
 
     def release(self):
         for o in (self.grass, self.cards):
@@ -347,11 +378,27 @@ def _bounds_by_material(scene):
     return out
 
 
+_GEN = iter(range(1, 1 << 62))
+
+
+def gen_of(obj):
+    """A process-unique tag for `obj` (set once on it).  Cache keys use this, not id(), so a
+    new scene that lands on a freed object's address never matches the old cache."""
+    g = getattr(obj, '_cp_gen', None)
+    if g is None:
+        g = next(_GEN)
+        try:
+            obj._cp_gen = g
+        except Exception:
+            return ('id', id(obj))
+    return g
+
+
 def draw_items(gscene, state):
     """GpuScene batches (+ ground quad) -> (opaque, glass) DrawItem lists, cached per GpuScene."""
     if gscene is None:
         return [], []
-    key = (id(gscene), len(gscene.batches), id(gscene.ground))
+    key = (gen_of(gscene), len(gscene.batches), gscene.ground is not None)
     if key == state.items_key:
         return state.items
     bounds = _bounds_by_material(gscene.scene)
@@ -376,8 +423,8 @@ def draw_items(gscene, state):
 
 
 def _is_lawn(spec):
-    if spec is None:
-        return False
+    if spec is None:                         # no ground material: the DennGL default ground is lawn
+        return True
     if getattr(spec, 'grass', False):
         return True
     k = str(getattr(spec, 'key', '') or '').lower()
@@ -406,6 +453,10 @@ def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
         return None
     return _lawn(gscene.scene, getattr(gscene, 'ground_info', {}) or {}, gscene.ground.spec,
                  half_ft, card_ft)
+
+
+LAWN_HEIGHT_IN = (2.2, 5.0)       # blade height range before clump / tuft variation
+LAWN_DIRT_IN = 16.0               # worn-dirt strip around footprints / slabs / paths (x 0.35..1.65 noise)
 
 
 def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
@@ -438,7 +489,7 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
     return ScatterSpec(kind='grass', ground_poly=tuple(sq(half)), exclude_polys=(), z=plan_z,
                        density_per_ft2=30.0, seed=11,
                        params={'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
-                               'derived': True})
+                               'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN})
 
 
 def adapt(frame, state, gpu=None):
@@ -452,6 +503,12 @@ def adapt(frame, state, gpu=None):
     tier = tiers.tier(frame.tier or 'high')
     t = float(frame.time_s or 0.0)
     still = bool((frame.targets or {}).get('still'))
+    si = int((frame.targets or {}).get('still_index', 0) or 0) if still else 0
+    if still:
+        from . import still_frames
+        back = still_frames(frame.tier or 'high') - 1 - si      # frames before the screen's last
+        if state.screen_t is not None:                           # replay the screen's recent past
+            t = state.screen_t - back * state.screen_dt
     f_dt = getattr(frame, 'dt', None)
     if f_dt is not None:
         dt = float(f_dt)
@@ -460,8 +517,8 @@ def adapt(frame, state, gpu=None):
     dt = min(max(dt, 1e-4), 0.25)
     f_idx = getattr(frame, 'frame_index', None)
     fidx = int(f_idx) if f_idx is not None else state.frame_index
-    if still:
-        fidx += int((frame.targets or {}).get('still_index', 0) or 0)   # GTAO rotation per still frame
+    if still:                         # the screen's frame index for that moment (jitter, GTAO)
+        fidx = (state.screen_fidx if state.screen_fidx is not None else fidx) - back
     sd = np.asarray(frame.sun_dir, 'f4')
     sd = sd / max(float(np.linalg.norm(sd)), 1e-6)
     scale = float(np.mean(frame.sun_color)) / SUN_COLOR_DAY_MEAN if frame.sun_color is not None else 1.0
@@ -471,12 +528,19 @@ def adapt(frame, state, gpu=None):
                    float(near), float(far), sd, sun_color(sd[1]) * scale, tier, time=t, dt=float(dt),
                    frame_index=fidx, opaque=opaque, glass=glass,
                    sky=sky_dict(frame.sky), fog_density=1.2e-5)
+    fv.scene_gen = gen_of(gscene) if gscene is not None else None
     fv.targets = frame.targets if frame.targets is not None else {}
+    if still:
+        sw = state.screen_w or fv.width
+        fv.lod_bias = math.log2(max(fv.width, 1) / float(max(sw, 1))) if fv.width > sw else 0.0
+    else:
+        state.screen_t, state.screen_w, state.screen_fidx, state.screen_dt = t, fv.width, fidx, dt
     fv.ortho = bool(getattr(frame, 'ortho', False))
     j = tuple(frame.jitter or (0.0, 0.0))
     if still:
-        si = int((frame.targets or {}).get('still_index', 0) or 0)
-        fv.jitter = taa_jitter(si, fv.width, fv.height) if tier.taa else (0.0, 0.0)
+        fv.jitter = taa_jitter(fidx, fv.width, fv.height) if tier.taa else (0.0, 0.0)
+        if still and state.screen_dt:
+            fv.dt = float(state.screen_dt)
     else:
         fv.jitter = j if any(j) else (taa_jitter(fidx, fv.width, fv.height) if tier.taa else (0.0, 0.0))
     f_prev = getattr(frame, 'prev_view_proj', None)
@@ -497,15 +561,16 @@ def adapt(frame, state, gpu=None):
     fv.edges = edges
     specs = [s for s in (frame.scatter or getattr(sc, 'scatter', None) or []) if getattr(s, 'kind', 'grass') == 'grass']
     if not specs and gscene is not None:
-        lk = id(gscene)
+        lk = gen_of(gscene)
         if lk != state.lawn_key:
             state.lawn = derive_lawn(gscene)
             state.lawn_key = lk
         if state.lawn is not None:
             specs = [state.lawn]
+    fv.lawn = specs[0] if specs else None
     ctx = gpu.ctx if gpu is not None else None
     if specs and ctx is not None and tier.grass_blades:
-        gk = (tuple(id(s) for s in specs), tier.name)
+        gk = (tuple(gen_of(s) for s in specs), tier.name)
         if gk != state.grass_key:
             from .grass import GrassField
             if state.grass is not None:
@@ -514,7 +579,7 @@ def adapt(frame, state, gpu=None):
             state.grass_key = gk
         fv.grass = state.grass
     if specs and ctx is not None and tier.grass_cards:
-        ck = (tuple(id(s) for s in specs), tier.name)
+        ck = (tuple(gen_of(s) for s in specs), tier.name)
         if ck != state.cards_key:
             from .grass import CardField
             if state.cards is not None:

@@ -12,8 +12,9 @@ Opt-in only until Phase 5: the dialog builds this view when
   click and the drawn pixel agree (pick = scene3d.cpu_pick on the CPU).
 * Forward pass: sky gradient + sun, Lambert / Blinn-GGX-lite PBR-ready shading
   (base colour x albedo map, roughness, metalness, opacity), ACES tonemap.
-  Shadows are off by default (Phase 2, CP). CP's passes plug in through
-  denngl_passes.PASS_ORDER and read a render_api.Frame.
+  The forward pass draws no shadows; cascaded shadows come from CP's passes
+  (denngl_passes.ShadowCSMPass), which plug in through denngl_passes.PASS_ORDER
+  and read a render_api.Frame.
 * Phase 2 (CP, CQ 2:58 PM): when the passes set up, they draw the whole frame
   and the forward pass is skipped; if any pass fails to set up, compile or run,
   every pass is released and the forward pass draws (this frame and after).
@@ -24,7 +25,11 @@ Opt-in only until Phase 5: the dialog builds this view when
   ``DENNCAD_DENNGL_FAIL`` forces that path: '1'/'construct' (on build),
   'init' (in initializeGL), 'paint' (first paintGL).
 
-Nothing here writes QSettings, the registry or any cache directory.
+Nothing here writes QSettings or the registry.  One cache directory is written, by CP's
+passes, not by this module: the IBL bake cache, denngl_passes/ibl_cache.py, at
+%LOCALAPPDATA%\\DennTech\\DennCad\\ibl\\<version-hash>\\ (async .npz writes; rebuilt when
+missing or corrupt; off with DENNCAD_IBL_CACHE=0, and off in tests unless the run proves
+isolation).  Qt / GL driver shader caches are outside DennCad's control.
 """
 from __future__ import annotations
 
@@ -654,6 +659,24 @@ class DennGLWidget(v3.Viewer3DWidget):
             return []
         return self._load_passes()
 
+    def _refine(self, passes):
+        """TAA static refinement (CP): once the view holds still, keep asking for frames
+        until TAA has converged (~48 frames), then idle.  While the camera moves only a
+        debounced timer is (re)armed, so interaction never draws extra frames."""
+        taa = next((p for p in passes if hasattr(p, 'converging')), None)
+        if taa is None or not taa.converging:
+            return
+        if getattr(taa, 'static_n', 0) >= 1:
+            QTimer.singleShot(0, self._request_frame)
+            return
+        t = getattr(self, '_refine_timer', None)
+        if t is None:
+            t = self._refine_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(80)
+            t.timeout.connect(self._request_frame)
+        t.start()
+
     def _run_passes(self, frame):
         """Run every pass on ``frame``. False (passes dropped) when one fails
         (compile errors surface here, on first use) or nothing was presented."""
@@ -686,6 +709,8 @@ class DennGLWidget(v3.Viewer3DWidget):
             frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=not passes)
             if passes and not self._run_passes(frame):
                 frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=True)
+            elif passes:
+                self._refine(passes)
             self._prev_vp_gl = frame.view_proj
             self._frame_index += 1
         except Exception as exc:
@@ -704,7 +729,15 @@ class DennGLWidget(v3.Viewer3DWidget):
 
     # -- drawing ---------------------------------------------------------------
     def _look(self):
-        return sun_params(self._hour, self._sky)
+        look = sun_params(self._hour, self._sky)
+        if self._hour is None:
+            # DennGL default sun (CP, CQ-authorised): the Classic/Quick key light sits behind
+            # the default camera and hid every cast shadow; use a side-lit world-fixed sun.
+            from denngl_passes.frame_view import default_sun_dir
+            d = default_sun_dir()
+            look = dict(look, sunDir=d, sunElev=math.degrees(math.asin(d[1])),
+                        sunAzim=math.degrees(math.atan2(d[0], d[2])))
+        return look
 
     def _draw(self, fbo, fw, fh, dpr, w, h, aspect=None, forward=True, still=False):
         """Sky + forward pass into ``fbo`` (fw x fh device px). Returns the Frame.
@@ -1218,6 +1251,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                 c.doneCurrent()
             except Exception:
                 pass
+            self._request_frame()   # passes were resized for the still: settle the screen again
 
     def save_png(self, path, supersample=2):
         img = self.render_image(max(1, self.width()) * supersample,

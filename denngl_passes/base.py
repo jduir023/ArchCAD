@@ -92,9 +92,21 @@ class Pass:
 
 
 def mesh_vao(ctx, prog, vbo, ibo, cache):
-    """VAO for a STRIDE_F=14 mesh buffer; attributes the program dropped are skipped."""
+    """VAO for a STRIDE_F=14 mesh buffer; attributes the program dropped are skipped.
+
+    The cache entry keeps (prog, vbo, ibo) and is checked by identity: after a scene rebuild a
+    new buffer can land on a freed buffer's id(), and a stale VAO would draw the old mesh."""
     key = (id(prog), id(vbo), id(ibo))
-    v = cache.get(key)
+    e = cache.get(key)
+    v = None
+    if e is not None:
+        if e[0] is prog and e[1] is vbo and e[2] is ibo:
+            v = e[3]
+        else:
+            try:
+                e[3].release()
+            except Exception:
+                pass
     if v is None:
         fmt, names = [], []
         for n, c in MESH_ATTRS:
@@ -104,8 +116,18 @@ def mesh_vao(ctx, prog, vbo, ibo, cache):
             else:
                 fmt.append(f'{c * 4}x')
         v = ctx.vertex_array(prog, [(vbo, ' '.join(fmt), *names)], index_buffer=ibo, index_element_size=4)
-        cache[key] = v
+        cache[key] = (prog, vbo, ibo, v)
     return v
+
+
+def release_vaos(cache):
+    """Release every VAO in a mesh_vao cache (entries are (prog, vbo, ibo, vao))."""
+    for e in list(cache.values()):
+        try:
+            (e[3] if isinstance(e, tuple) else e).release()
+        except Exception:
+            pass
+    cache.clear()
 
 
 def set_all(prog, values: dict):
@@ -128,7 +150,24 @@ def camera_uniforms(frame):
         'u_cam_pos': tuple(float(x) for x in frame.cam_pos), 'u_screen': (float(frame.width), float(frame.height)),
         'u_fog_density': float(frame.fog_density), 'u_fog_color': tuple(frame.fog_color),
         'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
+        'u_lod_bias': float(getattr(frame, 'lod_bias', 0.0)),
     }
+
+
+def bind_veg_mask(prog, frame, unit, on=True):
+    """QB's grass-breakup mask (frame.targets['veg_mask'] = {'tex', 'rect'}, PROPOSE_TO_CP sec. 1)
+    on texture `unit`; sets u_veg_mask_on.  Returns True when bound.  Neutral (on = 0) when
+    nothing is published or `on` is False."""
+    if not has_uniform(prog, 'u_veg_mask_on'):
+        return False
+    vm = frame.targets.get('veg_mask') if on else None
+    tex = vm.get('tex') if isinstance(vm, dict) else None
+    if tex is None or vm.get('rect') is None:
+        set_uniform(prog, 'u_veg_mask_on', 0.0)
+        return False
+    bind_tex(prog, 'u_veg_mask', tex, unit)
+    set_all(prog, {'u_veg_mask_rect': tuple(float(x) for x in vm['rect']), 'u_veg_mask_on': 1.0})
+    return True
 
 
 def bind_lighting(prog, frame, first_unit=8):
