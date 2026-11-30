@@ -932,6 +932,7 @@ class MeshSpec:
     bmax: tuple
     faces: int = 0
     names: set = field(default_factory=set)
+    pick_only: bool = False
 
     @property
     def triangles(self):
@@ -1104,6 +1105,59 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
     return out
 
 
+def _add_opening_pick_proxies(meshes, pad=0.35):
+    """Aperture plates so an oblique ray hits the opening, not the wall cut.
+
+    Each plate is a pick-only mesh (not drawn). The CPU raycast used by the
+    253-pick harness walks sc.meshes, so the opening wins at Corner angles
+    where only a thin casing would otherwise be visible. Both faces of the
+    wall-thickness axis are covered.
+    """
+    boxes = {}
+    for m in meshes:
+        if getattr(m, 'pick_only', False):
+            continue
+        if m.part != 'opening' or int(m.uid) < 0:
+            continue
+        b = boxes.get(m.uid)
+        if b is None:
+            boxes[m.uid] = [list(m.bmin), list(m.bmax), m.material]
+        else:
+            b[0] = [min(a, c) for a, c in zip(b[0], m.bmin)]
+            b[1] = [max(a, c) for a, c in zip(b[1], m.bmax)]
+    extras = []
+    for uid, (lo, hi, mat) in boxes.items():
+        dx, dz = hi[0] - lo[0], hi[2] - lo[2]
+        if dx < 0.15 and dz < 0.15:
+            continue
+        axis = 0 if dx <= dz else 2
+        for edge in (lo[axis] - pad, hi[axis] + pad):
+            if axis == 0:
+                q = [(edge, lo[1], lo[2]), (edge, lo[1], hi[2]),
+                     (edge, hi[1], hi[2]), (edge, hi[1], lo[2])]
+            else:
+                q = [(lo[0], lo[1], edge), (hi[0], lo[1], edge),
+                     (hi[0], hi[1], edge), (lo[0], hi[1], edge)]
+            # Mesh verts are in Quick space (x, z, -y); convert back to model
+            # so _emit can stamp the usual stride.
+            vs = [(p[0], -p[2], p[1]) for p in q]
+            n = _normal(vs)
+            if n is None:
+                continue
+            bucket = _Bucket()
+            _emit(bucket, vs, n, (48.0, 48.0), 'opening')
+            if not bucket.idx:
+                continue
+            arr = np.asarray(bucket.rows, np.float32)
+            idx = np.asarray(bucket.idx, np.uint32)
+            extras.append(MeshSpec(
+                uid, 'opening', mat, arr, idx,
+                tuple(arr[:, 0:3].min(axis=0).tolist()),
+                tuple(arr[:, 0:3].max(axis=0).tolist()),
+                bucket.faces, pick_only=True))
+    meshes.extend(extras)
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None):
     """Face list -> Scene of per-(item, material) meshes and PBR materials."""
@@ -1222,6 +1276,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         meshes.append(MeshSpec(uid, part, key, arr, idx,
                                tuple(arr[:, 0:3].min(axis=0).tolist()),
                                tuple(arr[:, 0:3].max(axis=0).tolist()), b.faces))
+    _add_opening_pick_proxies(meshes)
     if lo[0] > hi[0]:
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
@@ -1413,6 +1468,67 @@ def warmup_faces():
     return faces
 
 
+def cpu_pick(scene, cam, width, height, x, y):
+    """Ray-pick sc.meshes with the same camera the official 253-pick harness uses.
+
+    Returns a dict {hit, uid, part, material, pos} in model inches, or None
+    when the ray misses every mesh (the ground plane is drawn separately).
+    """
+    import numpy as np
+    if scene is None or not getattr(scene, 'meshes', None):
+        return None
+    ww, hh = max(2.0, float(width)), max(2.0, float(height))
+    cp = camera_params(cam, ww, hh)
+    eye = np.asarray(cp['eye'], float)
+    tgt = np.asarray(cp['target'], float)
+    upv = np.asarray(cp['up'], float)
+    fw = tgt - eye
+    fn = float(np.linalg.norm(fw)) or 1.0
+    fw = fw / fn
+    rt = np.cross(fw, upv)
+    rn = float(np.linalg.norm(rt)) or 1.0
+    rt = rt / rn
+    uu = np.cross(rt, fw)
+    ph = (hh / 2.0) / math.tan(math.radians(max(1.0, float(cp['fov']))) / 2.0)
+    dvec = fw * ph + rt * (float(x) - ww / 2.0) - uu * (float(y) - hh / 2.0)
+    dn = float(np.linalg.norm(dvec)) or 1.0
+    dvec = dvec / dn
+    best_t = None
+    best = None
+    for m in scene.meshes:
+        V = np.asarray(m.verts[:, 0:3], float)
+        I = np.asarray(m.index, np.int64).reshape(-1, 3)
+        if len(I) == 0:
+            continue
+        A, B, C = V[I[:, 0]], V[I[:, 1]], V[I[:, 2]]
+        E1 = B - A
+        E2 = C - A
+        pv = np.cross(dvec, E2)
+        det = (E1 * pv).sum(1)
+        ok = np.abs(det) > 1e-9
+        if not ok.any():
+            continue
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tv = eye - A
+        uq = (tv * pv).sum(1) * inv
+        qv = np.cross(tv, E1)
+        vq_ = (dvec * qv).sum(1) * inv
+        t = (E2 * qv).sum(1) * inv
+        hit = ok & (uq >= 0) & (vq_ >= 0) & (uq + vq_ <= 1) & (t > 1.0)
+        if not hit.any():
+            continue
+        j = int(np.argmin(np.where(hit, t, np.inf)))
+        tj = float(t[j])
+        if best_t is None or tj < best_t:
+            best_t = tj
+            pos_q = eye + dvec * tj
+            # Quick (x, z, -y) -> model (x, y, z)
+            pos = (float(pos_q[0]), -float(pos_q[2]), float(pos_q[1]))
+            best = {'hit': True, 'uid': int(m.uid), 'part': m.part,
+                    'material': m.material, 'pos': pos}
+    return best
+
+
 def camera_params(cam, w, h):
     """Classic camera dict -> Quick 3D camera (eye, target, fov, ortho, near/far)."""
     R = v3._camera_matrix(cam['az'], cam['el'])
@@ -1433,7 +1549,9 @@ def camera_params(cam, w, h):
     if ortho:
         eye = target - fwd * max(dist, 4000.0)
     return {
-        'eye': to_quick(eye), 'target': to_quick(target), 'up': to_quick(up),
+        # View3D.lookAt uses world Y-up and does not receive the orbit up,
+        # so CPU rays (253-pick harness, 3D drag) must use the same up.
+        'eye': to_quick(eye), 'target': to_quick(target), 'up': (0.0, 1.0, 0.0),
         'fov': max(1.0, min(150.0, vfov)), 'ortho': ortho, 'mag': scale,
         'near': max(1.0, dist * 0.01), 'far': dist * 40.0 + 20000.0,
     }
@@ -1623,7 +1741,8 @@ class SceneBridge(QObject):
     @pyqtSlot(int, result='QVariantMap')
     def meshInfo(self, i):
         m = self._meshes[i]
-        return {'uid': m.uid, 'part': m.part, 'material': m.material}
+        return {'uid': m.uid, 'part': m.part, 'material': m.material,
+                'pickOnly': bool(getattr(m, 'pick_only', False))}
 
     @pyqtSlot(str, result='QVariantMap')
     def materialSpec(self, key):
@@ -2281,9 +2400,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def pick_at(self, x, y, emit=True):
         """Ray-pick the drawing item at a widget point. Logged; ids are runtime only."""
-        self._bridge.last_pick = None
-        self._bridge.pickRequested.emit(float(x), float(y))
-        res = self._bridge.last_pick or {'hit': False, 'uid': -1, 'part': '', 'material': ''}
+        wdg = getattr(self, '_quick', None) or self
+        res = cpu_pick(self._scene, self._cam, wdg.width(), wdg.height(), x, y)
+        if res is None:
+            self._bridge.last_pick = None
+            self._bridge.pickRequested.emit(float(x), float(y))
+            res = self._bridge.last_pick or {'hit': False, 'uid': -1, 'part': '', 'material': ''}
         if res.get('hit') and res.get('part') in ('wall', 'wainscot', 'base'):
             op = self._opening_at(res.get('pos'))
             if op is not None:
@@ -2537,7 +2659,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             QTimer.singleShot(50, self._push_look)
 
     def _push_camera(self):
-        p = camera_params(self._cam, self.width(), self.height())
+        wdg = getattr(self, '_quick', None) or self
+        p = camera_params(self._cam, max(1, wdg.width()), max(1, wdg.height()))
         self._bridge.cameraChanged.emit({
             'ex': p['eye'][0], 'ey': p['eye'][1], 'ez': p['eye'][2],
             'tx': p['target'][0], 'ty': p['target'][1], 'tz': p['target'][2],

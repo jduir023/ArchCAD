@@ -240,15 +240,17 @@ Item {
                 m.part = info.part
                 m.matKey = info.material
                 m.objectName = info.part + ":" + info.uid
-                m.visible = true
-                m.pickable = true
+                m.visible = !info.pickOnly
+                m.pickable = !info.pickOnly
             } else {
                 m = modelComp.createObject(sceneRoot, {
                     geometry: bridge.meshGeometry(j),
                     uid: info.uid,
                     part: info.part,
                     matKey: info.material,
-                    objectName: info.part + ":" + info.uid
+                    objectName: info.part + ":" + info.uid,
+                    visible: !info.pickOnly,
+                    pickable: !info.pickOnly
                 })
                 pool.push(m)
             }
