@@ -5816,13 +5816,19 @@ class MainWindow(QMainWindow):
                         _pin_window_beneath(self, dlg)
                     except Exception:
                         pass
-                    # After effect pipelines have compiled (warm stage 4),
-                    # load the current drawing into the tucked window so
-                    # the user's click is only a reveal. Do not wait for
-                    # the warmup scene's deferred ground/maps: those are
-                    # replaced by the house slices anyway.
+                    # Load the current drawing into the tucked window as
+                    # soon as QML can accept a scene. Waiting for IBL/AO
+                    # (stage 4) meant a 1 s open still compiled the shell
+                    # after the click, so walls and roof missed 1.5 s from
+                    # t_show. Do not wait for the warmup scene's deferred
+                    # ground/maps: those are replaced by the house slices.
                     stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
-                    if (stage >= 4 and fc >= 8
+                    qml_ok = False
+                    try:
+                        qml_ok = bool(dlg._view.is_ready())
+                    except Exception:
+                        qml_ok = False
+                    if ((qml_ok or stage >= 1)
                             and not getattr(dlg, '_denncad_primed_key', None)
                             and not getattr(dlg, '_denncad_priming', False)):
                         self._prime_stealth_3d()
