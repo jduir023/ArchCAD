@@ -193,3 +193,16 @@ def test_shadow_casters_registry_and_cache_key():
     assert 'extra_rev)' in src and 'for cb in extra:' in src and 'gen_of(grass)' in src
 
 
+# -- 5. Ultra depth ----------------------------------------------------------------------
+def test_resolve_publishes_full_depth():
+    from denngl_passes.pbr import ResolvePass, OpaquePBRPass
+    d = object()
+    called = []
+    T = {'resolve': lambda: called.append(1), 'depth': d}
+    ResolvePass()._run(NS(targets=T))
+    assert called == [1] and T['depth_full'] is d
+    src = inspect.getsource(OpaquePBRPass._alloc) + inspect.getsource(OpaquePBRPass.resolve)
+    assert "self.ms['src_hdr_depth'] = ctx.framebuffer([self.ms['hdr']], self.ms['depth'])" in src
+    assert "self.ctx.copy_framebuffer(rd[1], self.ms['src_hdr_depth'])" in src
+    names = [c.__name__ for c in dp.CORE_PASS_ORDER]
+    assert names.index('GrassPass') < names.index('ResolvePass')   # veg slot sits between them

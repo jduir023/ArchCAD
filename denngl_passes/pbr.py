@@ -116,8 +116,13 @@ class OpaquePBRPass(Pass):
             for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
                 self.ms['src_' + k] = ctx.framebuffer([self.ms[k]])
                 self.ss['dst_' + k] = ctx.framebuffer([self.ss[k]])
+            # hdr + MSAA depth: resolve() blits both, so T['depth'] gets grass / veg (Ultra)
+            self.ms['src_hdr_depth'] = ctx.framebuffer([self.ms['hdr']], self.ms['depth'])
         self._alloc_key = key
         self._depth_for = None
+        if getattr(self, '_resolve_depth', None) is not None:
+            self._resolve_depth[1].release()
+        self._resolve_depth = None     # (depth texture, dst fbo [ss hdr] + depth) for the MSAA depth resolve
 
     def material(self, spec_or_dict, tier):
         from pbr_materials import resolve
@@ -140,6 +145,7 @@ class OpaquePBRPass(Pass):
         ctx = self.ctx
         self._alloc(frame)
         depth = frame.targets['depth']
+        self._frame_depth = depth
         if self.ms:
             fbo = self.ms['fbo']
             sky_fbo = self.ms['sky_fbo']
@@ -233,13 +239,32 @@ class OpaquePBRPass(Pass):
         return d[1], alb, d[2], (1.0 / DIRT_TILE_IN, 1.0 / DIRT_TILE_IN)
 
     def resolve(self):
+        """MSAA (Ultra): resolve the MRT set, and the MSAA depth into T['depth'] (the prepass
+        depth texture, unused by then).  ResolvePass runs after GrassPass and the 'veg' plug-in
+        slot, so the resolved depth holds the scene, grass, plants and props for SSR, glass,
+        edges and QB's atmos_fog.  Single-sample tiers draw grass / veg straight into T['depth'].
+        moderngl's copy_framebuffer blits depth only alongside a colour attachment, hence the
+        hdr + depth pair."""
         if not self.ms:
             return
-        for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
+        depth = getattr(self, '_frame_depth', None)
+        for k in ('normal_rough', 'velocity', 'specw'):
             self.ctx.copy_framebuffer(self.ss['dst_' + k], self.ms['src_' + k])
+        if depth is None:
+            self.ctx.copy_framebuffer(self.ss['dst_hdr'], self.ms['src_hdr'])
+            return
+        rd = self._resolve_depth
+        if rd is None or rd[0] is not depth:
+            if rd is not None:
+                rd[1].release()
+            rd = self._resolve_depth = (depth, self.ctx.framebuffer([self.ss['hdr']], depth))
+        self.ctx.copy_framebuffer(rd[1], self.ms['src_hdr_depth'])
 
     def _release(self):
         release_vaos(self._vaos)
+        if getattr(self, '_resolve_depth', None) is not None:
+            self._resolve_depth[1].release()
+            self._resolve_depth = None
         for d in (self.ss, self.ms):
             for o in d.values():
                 if hasattr(o, 'release'):
@@ -259,3 +284,6 @@ class ResolvePass(Pass):
         r = frame.targets.get('resolve')
         if r:
             r()
+        # T['depth'] now holds everything drawn so far (scene, grass, 'veg' slot) on every tier
+        if frame.targets.get('depth') is not None:
+            frame.targets['depth_full'] = frame.targets['depth']
