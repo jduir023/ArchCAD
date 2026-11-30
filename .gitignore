@@ -34,3 +34,5 @@ grok_logs.csv
 
 .venv-ps6/
 .venv-rend/
+.cp_scratch/
+_iso_work/

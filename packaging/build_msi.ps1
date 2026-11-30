@@ -41,7 +41,7 @@ $AppFiles = @(
     "catalog_data_layouts.py",
     "app_defaults.py", "settings_dialog.py", "store_license.py",
     "door_styles.py", "wall_finish.py", "metal_palette.py",
-    "wall_hosting.py", "room_detect.py", "code_checks_irc.py", "roof_hardware_data.py", "viewer3d_roof_hw.py", "scene3d.py",
+    "wall_hosting.py", "room_detect.py", "code_checks_irc.py", "roof_hardware_data.py", "viewer3d_roof_hw.py", "scene3d.py", "render_api.py",
     "DennCad-Manual.pdf", "privacy.html",
     "icon.ico", "logo.png"
 )
@@ -61,6 +61,12 @@ function Copy-AppPayload([string]$StageDir) {
     }
     Copy-Item (Join-Path $Pack "Launch.vbs") (Join-Path $StageDir "Launch.vbs") -Force
     Copy-Item (Join-Path $Pack "Launch.cmd") (Join-Path $StageDir "Launch.cmd") -Force
+    foreach ($dir in @("assets", "denngl_passes", "shaders")) {
+        $src = Join-Path $Root $dir
+        if (Test-Path $src) {
+            Copy-Item $src (Join-Path $StageDir $dir) -Recurse -Force
+        }
+    }
 }
 
 function Write-Step([string]$msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }

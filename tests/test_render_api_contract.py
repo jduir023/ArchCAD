@@ -101,3 +101,53 @@ def test_frame_and_tiers():
     fr = ra.Frame(800, 600, 1.0)
     assert fr.tier in ra.QUALITY_TIERS and fr.visible == [] and fr.targets == {}
     assert ra.RENDERER_KINDS == ('denngl', 'quick', 'classic')
+
+
+def test_missing_members_uses_tier_or_explicit_tuple():
+    """QB-14: missing_members(cls, tier) is the only contract helper (no parallel lists)."""
+    import inspect
+    sig = inspect.signature(ra.missing_members)
+    names = list(sig.parameters)
+    assert names[:2] == ['cls', 'tier']
+    assert sig.parameters['tier'].default == 'denngl'
+    from viewer3d_quick import QuickViewer3DWidget
+    from viewer3d import Viewer3DWidget
+    assert ra.missing_members(QuickViewer3DWidget, 'quick') == []
+    assert ra.missing_members(QuickViewer3DWidget, ra.GPU_MEMBERS) == []
+    assert ra.missing_members(Viewer3DWidget, 'classic') == []
+    assert ra.missing_members(Viewer3DWidget, ra.CLASSIC_MEMBERS) == []
+    assert set(ra.NEW_MEMBERS) <= set(ra.DENNGL_MEMBERS)
+    assert set(ra.LOOK_MEMBERS).isdisjoint(ra.GPU_MEMBERS)
+    assert ra.DENNGL_MEMBERS == ra.GPU_MEMBERS + ra.LOOK_MEMBERS + ra.NEW_MEMBERS
+
+
+def test_denngl_widget_meets_denngl_contract():
+    """DennGL must expose DENNGL_MEMBERS. Skip cleanly until Phase 1 lands the widget."""
+    import inspect
+    import pytest
+    try:
+        from viewer3d_denngl import DennGLWidget
+    except ImportError:
+        pytest.skip('DennGLWidget is Phase 1; not in this tree yet')
+    assert ra.missing_members(DennGLWidget, 'denngl') == []
+    assert ra.missing_members(DennGLWidget, ra.DENNGL_MEMBERS) == []
+    sig = inspect.signature(DennGLWidget.set_model)
+    names = list(sig.parameters)
+    assert 'faces' in names and 'reset' in names and 'items' in names
+    sig = inspect.signature(DennGLWidget.pick_at)
+    names = list(sig.parameters)
+    assert 'x' in names and 'y' in names and 'emit' in names
+    sig = inspect.signature(DennGLWidget.save_png)
+    names = list(sig.parameters)
+    assert 'path' in names and 'supersample' in names
+    sig = inspect.signature(DennGLWidget.ray_at)
+    names = list(sig.parameters)
+    assert 'x' in names and 'y' in names
+    sig = inspect.signature(DennGLWidget.set_quality)
+    names = list(sig.parameters)
+    assert 'tier' in names
+    sig = inspect.signature(DennGLWidget.render_image)
+    names = list(sig.parameters)
+    assert 'w' in names and 'h' in names
+    sig = inspect.signature(DennGLWidget.stats)
+    assert callable(DennGLWidget.stats)
