@@ -128,6 +128,7 @@ def camera_uniforms(frame):
         'u_cam_pos': tuple(float(x) for x in frame.cam_pos), 'u_screen': (float(frame.width), float(frame.height)),
         'u_fog_density': float(frame.fog_density), 'u_fog_color': tuple(frame.fog_color),
         'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
+        'u_lod_bias': float(getattr(frame, 'lod_bias', 0.0)),
     }
 
 

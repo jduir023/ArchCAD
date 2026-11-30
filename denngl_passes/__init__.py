@@ -40,6 +40,16 @@ PASS_ORDER: list = [
     PresentPass,         # final LDR -> Frame.targets['screen']
 ]
 
+# Plug-in slots (plugins.py): denngl_passes/veg_*.py and atmos_*.py with PASSES = [...].
+# 'veg' runs right after GrassPass (scene MRT bound, before Sky/Resolve/SSR/Glass/TAA);
+# 'post_hdr' runs right before TonemapPass (linear HDR, before exposure/bloom/ACES).
+CORE_PASS_ORDER: list = list(PASS_ORDER)
+PLUGIN_ANCHORS = {'veg': (GrassPass, 'after'), 'post_hdr': (TonemapPass, 'before')}
+from . import plugins as _plugins  # noqa: E402
+PLUGIN_PASSES = _plugins.discover()
+PLUGIN_STATUS = _plugins.PLUGIN_STATUS
+PASS_ORDER = _plugins.build_order(CORE_PASS_ORDER, PLUGIN_ANCHORS, PLUGIN_PASSES)
+
 # Every (vertex, fragment) program the passes build; compile-checked per tier by
 # cp_ps6_checks/check_rend_look.py.
 PROGRAMS = {
@@ -72,11 +82,15 @@ PROGRAMS = {
 }
 
 
+STILL_TAA_FRAMES = 24
+
+
 def still_frames(tier_name) -> int:
-    """How many frames render_image accumulates for one still (Save Image): TAA tiers average
-    8 jittered frames (what the screen converges to), the others need one."""
+    """How many frames render_image runs for one still (Save Image).  TAA tiers replay the
+    screen's last STILL_TAA_FRAMES frames (same times, jitter sequence and history blend, see
+    frame_view.adapt), so the still is what the screen shows; other tiers need one frame."""
     from . import tiers
-    return 8 if tiers.tier(tier_name or 'high').taa else 1
+    return STILL_TAA_FRAMES if tiers.tier(tier_name or 'high').taa else 1
 
 
 def create_passes():

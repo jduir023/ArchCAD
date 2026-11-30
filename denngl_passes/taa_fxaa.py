@@ -5,13 +5,23 @@ base.taa_jitter), HDR resolve with velocity reprojection + YCoCg variance clamp.
 MSAA (Ultra, 4x) lives in OpaquePBRPass/ResolvePass.  FXAAPass (Low/Medium): FXAA 3.11
 style on the tonemapped LDR target (luma in alpha).
 Jitter: Frame.jitter if the widget sets it, else adapt() applies base.taa_jitter; prev_view_proj
-is kept in adapt's AdaptState (Frame has no such field: CQ request).
+from Frame (Phase 2 field) or adapt's AdaptState.  Static accumulation: while the camera,
+sun, sky, scene and tier hold still, non-moving pixels average frames (1/(n+1), floor 1/32)
+without the clamp, so the image converges instead of shimmering; Save Image stills use the
+same rule (running mean over their replayed frames).
 """
 from __future__ import annotations
+
+import numpy as np
 
 from ._mgl import moderngl
 
 from .base import Pass, set_all, bind_tex
+
+
+STATIC_PX = 0.1          # px of motion below which a pixel counts as still
+STATIC_FLOOR = 1.0 / 32  # running mean over the last ~32 frames at most (4 jitter cycles)
+STATIC_SETTLE = 48       # frames of progressive refinement the widget asks for after a stop
 
 
 class TAAPass(Pass):
@@ -24,6 +34,9 @@ class TAAPass(Pass):
         self.fbos = [None, None]
         self.i = 0
         self.valid = False
+        self.static_n = 0          # frames the camera / lighting have held still
+        self._static_key = None
+        self.converging = False    # widget: request another frame (progressive refinement)
 
     def resize(self, w, h):
         super().resize(w, h)
@@ -42,6 +55,7 @@ class TAAPass(Pass):
     def _run(self, frame):
         if not frame.tier.taa:
             self.valid = False
+            self.converging = False
             return
         T = frame.targets
         still = bool(T.get('still'))
@@ -54,8 +68,19 @@ class TAAPass(Pass):
         bind_tex(p, 'u_current', T['hdr'], 0)
         bind_tex(p, 'u_history', self.hist[src], 1)
         bind_tex(p, 'u_velocity', T['velocity'], 2)
-        set_all(p, {'u_blend': max(0.1, 1.0 / (si + 1)) if still else 0.1,   # still: running mean
-                    'u_reset': 0 if self.valid else 1})
+        if still:
+            n = si
+        else:
+            key = (tuple(np.round(np.asarray(frame.view_proj, 'f8').ravel(), 5)),
+                   tuple(round(float(x), 4) for x in frame.sun_dir), getattr(frame, 'scene_gen', None),
+                   repr(sorted((frame.sky or {}).items())), frame.tier.name)
+            self.static_n = self.static_n + 1 if (key == self._static_key and self.valid) else 0
+            self._static_key = key
+            n = self.static_n
+            self.converging = n < STATIC_SETTLE
+        set_all(p, {'u_blend': 0.1, 'u_reset': 0 if self.valid else 1,
+                    'u_static_px': STATIC_PX if (still or n > 0) else 0.0,
+                    'u_static_blend': max(1.0 / (n + 1), STATIC_FLOOR)})
         self.res.fullscreen(p)
         T['hdr'] = self.hist[dst]
         self.i = src

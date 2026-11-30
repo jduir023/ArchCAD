@@ -20,18 +20,20 @@ uniform int u_tint_mode;            // 0: texture * base, 1: base * (texture lum
 uniform float u_tint_ref;
 uniform float u_stochastic;         // 0 off, 1 on
 uniform float u_pom_scale;          // 0 off
+uniform float u_lod_bias;           // log2(supersample) for Save Image stills, else 0
 
 bool has_map(int bit) { return ((u_has_maps >> bit) & 1) != 0; }
 
 // Two-sample stochastic tiling (Quilez "texture repetition" variant 3, cheap form).
 vec4 tex_tiled(sampler2D s, vec2 uv) {
-    if (u_stochastic <= 0.0) return texture(s, uv);
+    if (u_stochastic <= 0.0) return texture(s, uv, u_lod_bias);
     float k = value_noise(uv * 0.37);
     float l = k * 8.0;
     float i = floor(l), f = fract(l);
     vec2 offa = sin(vec2(3.0, 7.0) * (i + 0.0));
     vec2 offb = sin(vec2(3.0, 7.0) * (i + 1.0));
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    float gs = exp2(u_lod_bias);
+    vec2 dx = dFdx(uv) * gs, dy = dFdy(uv) * gs;
     vec4 a = textureGrad(s, uv + offa, dx, dy);
     vec4 b = textureGrad(s, uv + offb, dx, dy);
     return mix(a, b, smoothstep(0.2, 0.8, f - 0.1 * dot(a - b, vec4(1.0))));

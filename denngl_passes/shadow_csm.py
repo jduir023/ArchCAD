@@ -6,8 +6,16 @@ shimmer when the camera moves), PCF 3x3/5x5 with hardware compare, PCSS-lite on
 High/Ultra, normal-offset bias in the receiver (csm.glsl), polygon offset in
 the caster.  Grass blades cast into cascades 0-1 on High/Ultra.
 
-Open: per-cascade caster culling should use denngl_scene's AABB arrays (CQ);
-today every DrawItem is drawn into every cascade.
+Static-scene cache (Phase 2 gate, fps >= 55 on High): the scene does not move, so a
+cascade is re-rendered only when its fit changes, or when the casters (scene rebuild), the
+sun or the tier change.  A fit is the frustum slice's bounding sphere grown by FIT_MARGIN,
+with the radius quantised to quarter octaves and the centre snapped to whole shadow texels;
+it is kept while the slice's sphere stays inside it and is at least REFIT_SHRINK of it, so
+ordinary orbit/zoom steps reuse the maps (no shimmer: a kept fit never moves) and only big
+camera moves refit, one cascade at a time.  Grass shadows are drawn when cascade 0 is
+(re)rendered, so their wind sway is frozen in the cached map.
+Per-cascade caster culling uses each batch's AABB, all batches in one matmul
+(casters_in_cascade, CQ 014b896 CPU cut; corners cached per item list).
 """
 from __future__ import annotations
 
@@ -81,10 +89,21 @@ def casters_in_cascade(vp, corners, zero):
     return zero | ~out
 
 
-def fit_cascade(corners, light_dir, res, scene_radius):
+FIT_MARGIN = 1.35       # fit sphere = slice sphere x this (room to move before a refit)
+REFIT_SHRINK = 0.55     # refit when the slice sphere shrinks below this share (zoom in)
+
+
+def _quantise_radius(r):
+    """Quarter-octave steps: a kept radius (texel size) only changes on a refit."""
+    return float(2.0 ** (math.ceil(math.log2(max(r, 1e-3)) * 4.0) / 4.0))
+
+
+def fit_cascade(corners, light_dir, res, scene_radius, radius=None):
+    """(light view-proj, texel size, centre, radius) for a frustum slice.  ``radius`` forces the
+    fit radius (cache: FIT_MARGIN + quantisation); default = the slice sphere, 1/16 in steps."""
     c = corners.mean(0)
     r = float(np.max(np.linalg.norm(corners - c, axis=1)))
-    r = math.ceil(r * 16.0) / 16.0
+    r = float(radius) if radius is not None else math.ceil(r * 16.0) / 16.0
     L = np.asarray(light_dir, 'f8') / np.linalg.norm(light_dir)
     back = r + scene_radius
     view = look_at(c + L * back, c).astype('f8')
@@ -95,7 +114,17 @@ def fit_cascade(corners, light_dir, res, scene_radius):
     view[0, 3] += snap[0]
     view[1, 3] += snap[1]
     proj = ortho(-r, r, -r, r, 0.0, 2.0 * back).astype('f8')
-    return (proj @ view).astype('f4'), texel
+    return (proj @ view).astype('f4'), texel, c, r
+
+
+def fit_holds(fit, corners):
+    """True while a kept fit still covers the slice (no refit needed)."""
+    if fit is None:
+        return False
+    c = corners.mean(0)
+    r = float(np.max(np.linalg.norm(corners - c, axis=1)))
+    d = float(np.linalg.norm(c - fit['c']))
+    return d + r <= fit['r'] and r >= REFIT_SHRINK * fit['r'] / FIT_MARGIN
 
 
 class ShadowCSMPass(Pass):
@@ -109,7 +138,12 @@ class ShadowCSMPass(Pass):
         self.raw = None
         self._cfg = None
         self._vaos = {}
-        self._cc = None          # (items, n, corners, zero) caster AABB cache
+        self._cc = None          # (items, n, corners, zero) caster AABB cache (CQ)
+        self._fits = [None] * 4        # kept cascade fits (see module doc)
+        self._content = None           # (casters, sun, tier, ...) the cached maps were drawn for
+        self.renders = 0               # cascades drawn
+        self.reuses = 0                # cascades served from the cache
+        self.refits = 0
 
     def _alloc(self, n, res):
         import moderngl
@@ -128,7 +162,12 @@ class ShadowCSMPass(Pass):
                                     compare_func='', repeat_x=False, repeat_y=False)
         self.fbo = self.ctx.framebuffer(depth_attachment=self.atlas)
         self._cfg = (n, res)
+        self.invalidate()
         self._grid = (cols, rows)
+
+    def invalidate(self):
+        self._fits = [None] * 4
+        self._content = None
 
     def _run(self, frame):
         import moderngl
@@ -143,50 +182,75 @@ class ShadowCSMPass(Pass):
         far = min(frame.far, t.shadow_far)
         splits = cascade_splits(max(frame.near, 1.0), far, n)
         scene_r = float(frame.targets.get('scene_radius', far))
+        grass = frame.grass if (t.grass_shadows and frame.grass is not None) else None
+        content = (getattr(frame, 'scene_gen', None), len(frame.opaque), n, res, t.name,
+                   tuple(round(float(x), 4) for x in frame.sun_dir), round(scene_r, 1),
+                   None if grass is None else id(grass), tuple(round(x, 2) for x in splits))
+        if content != self._content:
+            self._fits = [None] * 4
+            self._content = content
+        todo = []
+        d0 = max(frame.near, 1.0)
+        for i in range(n):
+            corners = frustum_slice_corners(frame.view, frame.proj, d0, splits[i])
+            if not fit_holds(self._fits[i], corners):
+                cc = corners.mean(0)
+                rr = float(np.max(np.linalg.norm(corners - cc, axis=1)))
+                vp, texel, c, r = fit_cascade(corners, frame.sun_dir, res, scene_r,
+                                              radius=_quantise_radius(rr * FIT_MARGIN))
+                self._fits[i] = {'vp': vp, 'texel': texel, 'c': c, 'r': r}
+                self.refits += 1
+                todo.append(i)
+            d0 = splits[i]
+        if todo:
+            ctx.enable(moderngl.DEPTH_TEST)
+            ctx.depth_func = '<'
+            ctx.disable(moderngl.CULL_FACE)
+            try:
+                ctx.polygon_offset = (1.5, 2.0)
+            except AttributeError:
+                pass
+            self.fbo.use()
+            prog = self.prog('shadow_depth', frame)
+            gprog = self.prog('grass_shadow', frame) if grass is not None else None
+            items = frame.opaque
+            if self._cc is None or self._cc[0] is not items or self._cc[1] != len(items):
+                self._cc = (items, len(items)) + caster_corners(items)
+            cc, cz = self._cc[2], self._cc[3]
+            for i in todo:
+                vp = self._fits[i]['vp']
+                cx, cy = i % cols, i // cols
+                vpr = (cx * res, cy * res, res, res)
+                self.fbo.viewport = vpr
+                self.fbo.clear(depth=1.0, viewport=vpr)
+                set_uniform(prog, 'u_light_vp', vp)
+                inside = casters_in_cascade(vp, cc, cz)
+                for k, item in enumerate(items):
+                    if not item.cast_shadow or not inside[k]:
+                        continue
+                    set_uniform(prog, 'u_model', item.model)
+                    mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)
+                if gprog is not None and i == 0:     # blades self-shadow in the nearest cascade only
+                    grass.draw(gprog, frame, view_proj=vp, shadow=True, max_instances=GRASS_SHADOW_BUDGET)
+            try:
+                ctx.polygon_offset = (0.0, 0.0)
+            except AttributeError:
+                pass
+            ctx.disable(moderngl.DEPTH_TEST)
+            self.renders += len(todo)
+        self.reuses += n - len(todo)
         vps = np.zeros((4, 4, 4), 'f4')
         fars = np.full(4, 1e9, 'f4')
         rects = np.zeros((4, 4), 'f4')
         texels = np.ones(4, 'f4')
-        self.fbo.use()
-        self.fbo.clear(depth=1.0)
-        ctx.enable(moderngl.DEPTH_TEST)
-        ctx.depth_func = '<'
-        ctx.disable(moderngl.CULL_FACE)
-        try:
-            ctx.polygon_offset = (1.5, 2.0)
-        except AttributeError:
-            pass
-        prog = self.prog('shadow_depth', frame)
-        gprog = self.prog('grass_shadow', frame) if (t.grass_shadows and frame.grass is not None) else None
-        d0 = max(frame.near, 1.0)
-        items = frame.opaque
-        if self._cc is None or self._cc[0] is not items or self._cc[1] != len(items):
-            self._cc = (items, len(items)) + caster_corners(items)
-        cc, cz = self._cc[2], self._cc[3]
         for i in range(n):
-            corners = frustum_slice_corners(frame.view, frame.proj, d0, splits[i])
-            vp, texel = fit_cascade(corners, frame.sun_dir, res, scene_r)
-            vps[i], fars[i], texels[i] = vp, splits[i], texel
+            f = self._fits[i]
             cx, cy = i % cols, i // cols
+            vps[i], fars[i], texels[i] = f['vp'], splits[i], f['texel']
             rects[i] = (cx / cols, cy / rows, 1.0 / cols, 1.0 / rows)
-            self.fbo.viewport = (cx * res, cy * res, res, res)
-            set_uniform(prog, 'u_light_vp', vp)
-            inside = casters_in_cascade(vp, cc, cz)
-            for k, item in enumerate(items):
-                if not item.cast_shadow or not inside[k]:
-                    continue
-                set_uniform(prog, 'u_model', item.model)
-                mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)
-            if gprog is not None and i == 0:     # blades self-shadow in the nearest cascade only
-                frame.grass.draw(gprog, frame, view_proj=vp, shadow=True, max_instances=GRASS_SHADOW_BUDGET)
-            d0 = splits[i]
-        try:
-            ctx.polygon_offset = (0.0, 0.0)
-        except AttributeError:
-            pass
-        ctx.disable(moderngl.DEPTH_TEST)
         frame.targets['shadow'] = {'depth': self.atlas, 'raw_sampler': self.raw, 'vp': vps, 'far': fars,
                                    'rect': rects, 'texel': texels, 'n': n}
+        frame.targets['shadow_drawn'] = len(todo)
 
     def _release(self):
         for v in self._vaos.values():
