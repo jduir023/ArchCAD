@@ -154,3 +154,42 @@ def test_pre_opaque_slot():
     assert dp.PLUGIN_ANCHORS['pre_opaque'] == (dp.OpaquePBRPass, 'before')
 
 
+# -- 2. shadow casters -------------------------------------------------------------------
+class _Veg:
+    def __init__(self):
+        self._inst_key = (1, 'high')
+        self.calls = 0
+
+    def shadow_casters(self, frame, vp):
+        self.calls += 1
+        return 3
+
+
+def test_shadow_casters_registry_and_cache_key():
+    sp = shadow_csm.ShadowCSMPass()
+    T = {}
+    out, rev0 = sp._extra_casters(T)
+    assert out == [] and T['shadow_casters_extra'] is sp._extra
+    v = _Veg()
+    T['shadow_casters_extra'].append(v.shadow_casters)          # QB registers from its veg run
+    T['shadow_casters_extra'].append(v.shadow_casters)          # twice: deduped
+    T2 = {}
+    out, rev1 = sp._extra_casters(T2)
+    assert len(out) == 1 and out[0].__self__ is v and rev1 != rev0
+    assert T2['shadow_casters_extra'] is sp._extra and sp._extra == []
+    sp._extra.append(v.shadow_casters)
+    out, rev2 = sp._extra_casters({})
+    assert rev2 == rev1                                          # same veg revision: cache kept
+    v._inst_key = (1, 'ultra')                                   # re-placement / tier change
+    sp._extra.append(v.shadow_casters)
+    out, rev3 = sp._extra_casters({})
+    assert rev3 != rev2
+    sp._extra_bad.add(shadow_csm._cb_key(v.shadow_casters))      # a caster that raised
+    sp._extra.append(v.shadow_casters)
+    assert sp._extra_casters({})[0] == []
+    other = {'shadow_casters_extra': [lambda f, vp: 0]}           # a list someone else put there
+    assert len(sp._extra_casters(other)[0]) == 1
+    src = inspect.getsource(shadow_csm.ShadowCSMPass._run)
+    assert 'extra_rev)' in src and 'for cb in extra:' in src and 'gen_of(grass)' in src
+
+

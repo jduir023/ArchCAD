@@ -16,17 +16,35 @@ camera moves refit, one cascade at a time.  Grass shadows are drawn when cascade
 (re)rendered, so their wind sway is frozen in the cached map.
 Per-cascade caster culling uses each batch's AABB, all batches in one matmul
 (casters_in_cascade, CQ 014b896 CPU cut; corners cached per item list).
+
+Extra casters (QB plug-ins, qb-rend-veg PROPOSE_TO_CP.md sec. 2): callables in
+frame.targets['shadow_casters_extra'] are called as cb(frame, cascade_view_proj) per
+re-rendered cascade, after the meshes and grass, with the cascade FBO + viewport bound
+(depth-only).  The pass puts its own persistent list there every frame, so a plug-in that
+appends from a later slot (veg) is drawn from the next frame on; duplicates are dropped and a
+caster that raises is logged once and dropped.  The cache key includes the casters and their
+revision (owner._inst_key, owner.shadow_rev or targets['shadow_casters_rev']), so a veg
+re-placement or tier change redraws the maps; their wind sway is frozen like the grass.
 """
 from __future__ import annotations
+
+import logging
 
 import math
 
 import numpy as np
 
 from .base import Pass, mesh_vao, set_all, release_vaos
-from .frame_view import look_at, ortho, set_uniform
+from .frame_view import look_at, ortho, set_uniform, gen_of
 
 SPLIT_LAMBDA = 0.6
+LOG = logging.getLogger('denngl_passes.shadow_csm')
+
+
+def _cb_key(cb):
+    """Identity of a caster callable (bound methods are new objects on every attribute access)."""
+    owner = getattr(cb, '__self__', None)
+    return (id(owner), getattr(cb, '__name__', '')) if owner is not None else id(cb)
 
 
 def cascade_splits(near, far, n, lam=SPLIT_LAMBDA):
@@ -144,6 +162,9 @@ class ShadowCSMPass(Pass):
         self.renders = 0               # cascades drawn
         self.reuses = 0                # cascades served from the cache
         self.refits = 0
+        self._extra = []               # shadow_casters_extra registry handed to the plug-ins
+        self._extra_bad = set()        # id() of casters that raised (dropped)
+        self.extra_drawn = 0
 
     def _alloc(self, n, res):
         import moderngl
@@ -183,9 +204,10 @@ class ShadowCSMPass(Pass):
         splits = cascade_splits(max(frame.near, 1.0), far, n)
         scene_r = float(frame.targets.get('scene_radius', far))
         grass = frame.grass if (t.grass_shadows and frame.grass is not None) else None
+        extra, extra_rev = self._extra_casters(frame.targets)
         content = (getattr(frame, 'scene_gen', None), len(frame.opaque), n, res, t.name,
                    tuple(round(float(x), 4) for x in frame.sun_dir), round(scene_r, 1),
-                   None if grass is None else id(grass), tuple(round(x, 2) for x in splits))
+                   None if grass is None else gen_of(grass), tuple(round(x, 2) for x in splits), extra_rev)
         if content != self._content:
             self._fits = [None] * 4
             self._content = content
@@ -232,6 +254,17 @@ class ShadowCSMPass(Pass):
                     mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)
                 if gprog is not None and i == 0:     # blades self-shadow in the nearest cascade only
                     grass.draw(gprog, frame, view_proj=vp, shadow=True, max_instances=GRASS_SHADOW_BUDGET)
+                for cb in extra:                     # plug-in casters (QB veg), same FBO + viewport
+                    try:
+                        r = cb(frame, vp)
+                        self.extra_drawn += int(r or 0) if isinstance(r, (int, np.integer)) else 0
+                    except Exception as exc:
+                        self._extra_bad.add(_cb_key(cb))
+                        LOG.exception('shadow caster %r failed; dropped: %s', cb, exc)
+                    self.fbo.use()
+                    self.fbo.viewport = vpr
+                    ctx.enable(moderngl.DEPTH_TEST)
+                    ctx.depth_func = '<'
             try:
                 ctx.polygon_offset = (0.0, 0.0)
             except AttributeError:
@@ -251,6 +284,31 @@ class ShadowCSMPass(Pass):
         frame.targets['shadow'] = {'depth': self.atlas, 'raw_sampler': self.raw, 'vp': vps, 'far': fars,
                                    'rect': rects, 'texel': texels, 'n': n}
         frame.targets['shadow_drawn'] = len(todo)
+
+    def _extra_casters(self, T):
+        """-> (callables to draw this frame, cache-key revision); re-arms the registry."""
+        seen, out = set(), []
+        cur = T.get('shadow_casters_extra')
+        pool = list(self._extra) + (list(cur) if isinstance(cur, (list, tuple)) and cur is not self._extra else [])
+        for cb in pool:
+            if not callable(cb):
+                continue
+            k = _cb_key(cb)
+            if k in seen or k in self._extra_bad:
+                continue
+            seen.add(k)
+            out.append(cb)
+        self._extra.clear()
+        T['shadow_casters_extra'] = self._extra     # plug-ins append here (picked up next frame)
+        rev = []
+        for cb in out:
+            owner = getattr(cb, '__self__', None)
+            r = getattr(owner, '_inst_key', None)
+            if r is None:
+                r = getattr(owner, 'shadow_rev', None)
+            rev.append((getattr(cb, '__qualname__', repr(cb)), None if owner is None else gen_of(owner), repr(r)))
+        rev.append(repr(T.get('shadow_casters_rev')))
+        return out, hash(tuple(rev))
 
     def _release(self):
         release_vaos(self._vaos)
