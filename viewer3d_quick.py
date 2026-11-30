@@ -2173,6 +2173,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 self.mousePressEvent(e)
                 return True
             if t == QEvent.Type.KeyPress and e.key() == Qt.Key.Key_Escape:
+                ed = getattr(self, '_editor', None)
+                if ed is not None and ed.cancel():
+                    return True
                 win = self.window()
                 # Same path as the X button: tuck, never hide / recreate HWND.
                 if win is not None and hasattr(win, 'reject'):
@@ -2214,9 +2217,28 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     DEADZONE_PX = 4.0
 
+    def bind_edit_host(self, host):
+        """Attach the main window so left-drag can edit walls and openings."""
+        if getattr(self, '_editor', None) is None:
+            from edit3d import Drag3DController
+            self._editor = Drag3DController(self)
+        self._editor.bind_host(host)
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        ed = getattr(self, '_editor', None)
+        if ed is not None:
+            ed.on_press(e)
+
     def mouseMoveEvent(self, e):
         # Orbit mode: a still click selects; a drag only orbits once it has
-        # moved past 4 px. Orbiting never clears the selection.
+        # moved past 4 px. Orbiting never clears the selection. A left-drag
+        # on a wall or opening edits it instead of orbiting.
+        ed = getattr(self, '_editor', None)
+        if ed is not None and ed.on_move(e):
+            if ed.is_editing():
+                self._dragged = True
+            return
         if (self._press is not None and not self._dragged
                 and self._btn == Qt.MouseButton.LeftButton):
             moved = math.hypot(e.position().x() - self._press.x(),
@@ -2226,8 +2248,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        ed = getattr(self, '_editor', None)
+        edited = bool(ed is not None and ed.on_release(e))
         click = (self._btn == Qt.MouseButton.LeftButton and not self._dragged
-                 and not self._walk)
+                 and not self._walk and not edited)
         pos = e.position()
         super().mouseReleaseEvent(e)
         if click:
@@ -2255,7 +2279,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._cam['scale'] *= f
         self.update()
 
-    def pick_at(self, x, y):
+    def pick_at(self, x, y, emit=True):
         """Ray-pick the drawing item at a widget point. Logged; ids are runtime only."""
         self._bridge.last_pick = None
         self._bridge.pickRequested.emit(float(x), float(y))
@@ -2268,11 +2292,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             # Roof planes / gable ends have no drawing item: report no id; the
             # plane id is kept only to highlight what was clicked.
             res = dict(res, plane=int(res['uid']), uid=-1)
-        if res.get('hit'):
-            LOG.info('3D pick uid=%s part=%s material=%s', res['uid'], res['part'], res['material'])
-        else:
-            LOG.info('3D pick: miss')
-        self.picked.emit(res)
+        if emit:
+            if res.get('hit'):
+                LOG.info('3D pick uid=%s part=%s material=%s', res['uid'], res['part'], res['material'])
+            else:
+                LOG.info('3D pick: miss')
+            self.picked.emit(res)
         return res
 
     def _opening_at(self, pos, pad=2.0):

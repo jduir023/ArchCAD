@@ -5987,11 +5987,44 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             pass
 
-    def _on_3d_pick(self, res):
-        """Quick 3D click: log and show which drawing item is under the cursor."""
-        uid = int(res.get('uid', -1)) if res else -1
+    def _3d_item_for_pick(self, res):
+        """Drawing item under a 3D pick, or None (ground / sky / miss)."""
+        if not res or not res.get('hit'):
+            return None
+        part = res.get('part') or ''
+        if part in ('ground', 'tree', 'shrub', 'trunk', 'vehicle', 'sky'):
+            return None
+        try:
+            uid = int(res.get('uid', -1))
+        except (TypeError, ValueError):
+            return None
         item = getattr(self, '_3d_uid_items', {}).get(uid)
-        if res and res.get('hit'):
+        if item is None:
+            return None
+        from items import WallItem, DoorItem, WindowItem
+        if part == 'opening':
+            return item if isinstance(item, (DoorItem, WindowItem)) else None
+        if part.startswith('wall') or part in ('wainscot', 'base'):
+            return item if isinstance(item, WallItem) else item
+        return item
+
+    def _select_3d_item(self, item):
+        """Sync the 2D selection from a 3D pick without looping back."""
+        sc = self._canvas.scene()
+        self._3d_sel_guard = True
+        try:
+            sc.clearSelection()
+            if item is not None:
+                item.setSelected(True)
+        finally:
+            self._3d_sel_guard = False
+
+    def _on_3d_pick(self, res):
+        """Quick 3D click: select the drawing item and show it in Properties."""
+        item = self._3d_item_for_pick(res)
+        self._select_3d_item(item)
+        uid = int(res.get('uid', -1)) if res else -1
+        if res and res.get('hit') and (res.get('part') or '') != 'ground':
             what = type(item).__name__ if item is not None else (res.get('part') or 'model')
             msg = f"3D: {what} (pick id {uid}, {res.get('part', '')})"
         else:
@@ -6001,6 +6034,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg, 4000)
         except Exception:
             pass
+
 
     def _plan_deck_choice(self):
         """(side, depth_in) when a deck is drawn against a building."""
@@ -6198,11 +6232,70 @@ class MainWindow(QMainWindow):
         if getattr(dlg, '_denncad_prewarm', False):
             self._tuck_3d_stealth(dlg, first=False)
 
+    def _refresh_3d_from_plan(self, throttle=False):
+        """Rebuild the open 3D model from the drawing after a plan edit."""
+        from PyQt6.QtCore import QTimer
+        import time as _time
+        if throttle:
+            now = _time.perf_counter()
+            last = getattr(self, '_3d_edit_refresh_at', 0.0)
+            if now - last < 0.03:
+                if not getattr(self, '_3d_edit_refresh_pending', False):
+                    self._3d_edit_refresh_pending = True
+                    QTimer.singleShot(30, lambda: self._refresh_3d_from_plan(False))
+                return
+        self._3d_edit_refresh_pending = False
+        self._3d_edit_refresh_at = _time.perf_counter()
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        if getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible():
+            return
+        payload = self._prepare_3d_payload()
+        if payload is None:
+            return
+        faces, kw, key = payload
+        if getattr(dlg, '_denncad_primed_key', None) == key:
+            return
+        try:
+            self._apply_3d_drawing(dlg, faces, kw, key)
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D refresh after edit failed')
+
+    def _undo_from_3d(self):
+        self._canvas._undo_stack.undo()
+        self._refresh_3d_from_plan(throttle=False)
+
+    def _redo_from_3d(self):
+        self._canvas._undo_stack.redo()
+        self._refresh_3d_from_plan(throttle=False)
+
     def _bind_3d_signals(self, dlg):
-        picked = getattr(getattr(dlg, '_view', None), 'picked', None)
-        if picked is not None:
+        view = getattr(dlg, '_view', None)
+        picked = getattr(view, 'picked', None)
+        if picked is not None and not getattr(view, '_denncad_picked_bound', False):
             try:
                 picked.connect(self._on_3d_pick)
+                view._denncad_picked_bound = True
+            except Exception:
+                pass
+        bind = getattr(view, 'bind_edit_host', None)
+        if bind is not None:
+            try:
+                bind(self)
+            except Exception:
+                pass
+        if not getattr(dlg, '_denncad_3d_undo_shortcuts', False):
+            try:
+                from PyQt6.QtGui import QKeySequence, QShortcut
+                for seq, slot in (
+                    (QKeySequence.StandardKey.Undo, self._undo_from_3d),
+                    (QKeySequence.StandardKey.Redo, self._redo_from_3d),
+                ):
+                    sc = QShortcut(seq, dlg)
+                    sc.setContext(Qt.ShortcutContext.WindowShortcut)
+                    sc.activated.connect(slot)
+                dlg._denncad_3d_undo_shortcuts = True
             except Exception:
                 pass
         try:

@@ -1,0 +1,209 @@
+"""Offscreen 3D drag-edit tests: synthetic picks, plan, Estimate, undo, save."""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+if not os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+    os.environ['DENNCAD_SHADER_CACHE_DIR'] = str(
+        Path(__file__).resolve().parent / '_iso_work' / 'edit3d-iso')
+from d3d_shader_cache import isolate_qt_caches
+isolate_qt_caches()
+
+from PyQt6.QtWidgets import QApplication
+
+import edit3d
+from items import WallItem, DoorItem
+
+
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _win():
+    import mainwindow as mw
+    return mw.MainWindow()
+
+
+def _close(win, app):
+    try:
+        win._denncad_exiting = True
+        win.close()
+    except Exception:
+        pass
+    app.processEvents()
+
+
+def _plan(win):
+    """L of two exterior walls and a door on the first wall."""
+    sc = win._canvas.scene()
+    a = WallItem(0, 0, 192, 0, 'exterior_6')
+    b = WallItem(192, 0, 192, 192, 'exterior_6')
+    sc.addItem(a)
+    sc.addItem(b)
+    door = DoorItem(36, 80)
+    sc.addItem(door)
+    door.bind_to_wall(a, 48.0)
+    door.apply_host_pose()
+    return a, b, door
+
+
+def _est_hash(win):
+    win._act_calculate_materials()
+    r = win._estimator_report
+    text = r.to_csv() if r is not None else ''
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_opening_slide_updates_plan_estimate_undo_and_roundtrip(tmp_path):
+    app = _app()
+    win = _win()
+    try:
+        wall, _other, door = _plan(win)
+        app.processEvents()
+        assert abs(float(door.offset_in) - 48.0) < 1e-6
+        h0 = _est_hash(win)
+        idx0 = win._canvas._undo_stack.index()
+        # Point 24 in further along the wall (toward +x).
+        new_off = edit3d.opening_slide_offset(door, wall, 48.0 + 24.0, 0.0)
+        cmd = edit3d.commit_opening_slide(win._canvas, door, new_off)
+        app.processEvents()
+        assert cmd is not None
+        assert float(door.offset_in) > 48.0 + 1.0
+        slid = float(door.offset_in)
+        # Sliding a door along its host does not change material quantities,
+        # so the takeoff hash may stay the same. The undo signal still fired.
+        h1 = _est_hash(win)
+        assert win._canvas._undo_stack.index() == idx0 + 1
+        win._canvas._undo_stack.undo()
+        app.processEvents()
+        assert abs(float(door.offset_in) - 48.0) < 1e-6
+        assert _est_hash(win) == h0
+        win._canvas._undo_stack.redo()
+        app.processEvents()
+        assert abs(float(door.offset_in) - slid) < 1e-6
+        path = Path(tmp_path) / 'slide.acad'
+        win._canvas.project_path = str(path)
+        win._canvas.save_project()
+        win._canvas._undo_stack.setClean()
+        _close(win, app)
+        win2 = _win()
+        try:
+            assert win2._canvas.open_project(str(path))
+            doors = [it for it in win2._canvas.scene().items()
+                     if type(it).__name__ == 'DoorItem']
+            assert len(doors) == 1
+            assert abs(float(doors[0].offset_in) - slid) < 1e-6
+        finally:
+            _close(win2, app)
+    finally:
+        _close(win, app)
+
+
+def test_wall_perp_move_follows_connected_ends_and_undo(tmp_path):
+    app = _app()
+    win = _win()
+    try:
+        a, b, door = _plan(win)
+        app.processEvents()
+        # Wall A is along +X; normal is (0, 1) (or 0, -1). Move +24 in Y.
+        h0 = _est_hash(win)
+        old_a = edit3d.scene_line(a)
+        old_b = edit3d.scene_line(b)
+        off0 = float(door.offset_in)
+        idx0 = win._canvas._undo_stack.index()
+        cmd = edit3d.commit_wall_move(
+            win._canvas, a, 0.0, 24.0, [a, b], fine=True)
+        app.processEvents()
+        assert cmd is not None
+        new_a = edit3d.scene_line(a)
+        new_b = edit3d.scene_line(b)
+        # A translated in Y by 24 (fine snap is 1 in).
+        assert abs((new_a[1] - old_a[1]) - 24.0) < 1e-6
+        assert abs((new_a[3] - old_a[3]) - 24.0) < 1e-6
+        # Connected end of B (192, 0) followed to (192, 24); far end stays.
+        assert abs(new_b[1] - (old_b[1] + 24.0)) < 0.6 or abs(new_b[3] - (old_b[3] + 24.0)) < 0.6
+        # One end of B still near (192, 192).
+        ends = [(new_b[0], new_b[1]), (new_b[2], new_b[3])]
+        assert any(abs(x - 192.0) < 0.6 and abs(y - 192.0) < 0.6 for x, y in ends)
+        # Hosted door rode along (offset unchanged).
+        assert abs(float(door.offset_in) - off0) < 1e-6
+        h1 = _est_hash(win)
+        assert h1 != h0
+        assert win._canvas._undo_stack.index() == idx0 + 1
+        win._canvas._undo_stack.undo()
+        app.processEvents()
+        assert edit3d.scene_line(a) == old_a
+        assert edit3d.scene_line(b) == old_b
+        assert _est_hash(win) == h0
+        win._canvas._undo_stack.redo()
+        app.processEvents()
+        assert abs(edit3d.scene_line(a)[1] - new_a[1]) < 1e-6
+        path = Path(tmp_path) / 'wallmove.acad'
+        win._canvas.project_path = str(path)
+        win._canvas.save_project()
+        _close(win, app)
+        win2 = _win()
+        try:
+            assert win2._canvas.open_project(str(path))
+            walls = [it for it in win2._canvas.scene().items()
+                     if type(it).__name__ == 'WallItem']
+            ys = sorted(edit3d.scene_line(w)[1] for w in walls)
+            # One wall now sits at y=24.
+            assert any(abs(y - 24.0) < 0.6 for y in ys)
+        finally:
+            _close(win2, app)
+    finally:
+        _close(win, app)
+
+
+def test_no_move_and_cancel_keep_takeoff_bytes(tmp_path):
+    app = _app()
+    win = _win()
+    try:
+        a, b, door = _plan(win)
+        app.processEvents()
+        path = Path(tmp_path) / 'nomove.acad'
+        win._canvas.project_path = str(path)
+        win._canvas.save_project()
+        raw = path.read_bytes()
+        h0 = _est_hash(win)
+        idx0 = win._canvas._undo_stack.index()
+        # Zero delta: no command.
+        assert edit3d.commit_wall_move(win._canvas, a, 0.0, 0.0, [a, b]) is None
+        assert edit3d.commit_opening_slide(win._canvas, door, float(door.offset_in)) is None
+        # Preview then cancel (restore).
+        before = door.host_state()
+        edit3d.preview_opening_slide(door, a, 80.0, 0.0, before)
+        door.restore_host_state(before)
+        prev = edit3d.preview_wall_move(a, 0.0, 24.0, [a, b], win._canvas, fine=True)
+        if prev:
+            edit3d.revert_wall_lines(prev)
+        app.processEvents()
+        assert win._canvas._undo_stack.index() == idx0
+        win._canvas.save_project()
+        assert path.read_bytes() == raw
+        assert _est_hash(win) == h0
+    finally:
+        _close(win, app)
+
+
+def test_resolver_maps_opening_and_wall_parts():
+    app = _app()
+    win = _win()
+    try:
+        a, _b, door = _plan(win)
+        # Force uid map the same way the 3D path does.
+        win._scene_dicts_for_3d(uids=True)
+        wall_uid = next(u for u, it in win._3d_uid_items.items() if it is a)
+        door_uid = next(u for u, it in win._3d_uid_items.items() if it is door)
+        assert win._3d_item_for_pick({'hit': True, 'uid': wall_uid, 'part': 'wall'}) is a
+        assert win._3d_item_for_pick({'hit': True, 'uid': door_uid, 'part': 'opening'}) is door
+        assert win._3d_item_for_pick({'hit': True, 'uid': wall_uid, 'part': 'ground'}) is None
+        assert win._3d_item_for_pick({'hit': False, 'uid': wall_uid, 'part': 'wall'}) is None
+        assert edit3d.editable_kind(a) == 'wall'
+        assert edit3d.editable_kind(door) == 'opening'
+    finally:
+        _close(win, app)

@@ -1,0 +1,423 @@
+"""3D drag-edit (P6): walls and hosted openings, shared with the 2D stack.
+
+A 3D gesture ends in one QUndoCommand on canvas._undo_stack, using the
+same _MoveCmd / _PropCmd classes as a 2D edit. The drawing is the only
+model. No new saved fields. A click or a cancelled drag pushes nothing.
+"""
+from __future__ import annotations
+
+import math
+
+from PyQt6.QtCore import QPointF
+
+JOIN_EPS_IN = 0.5
+MOVE_EPS_IN = 0.01
+
+
+def snap_dist(dist, canvas, fine=False):
+    """Snap a 1-D distance. Fine (Shift) is 1 in; snap off is 1/16 in."""
+    if fine:
+        step = 1.0
+    elif getattr(canvas, '_snap_enabled', True):
+        step = float(getattr(canvas, '_snap', 12) or 12)
+    else:
+        step = 1.0 / 16.0
+    if step <= 0:
+        step = 1.0 / 16.0
+    return round(float(dist) / step) * step
+
+
+def scene_line(wall):
+    return tuple(float(v) for v in wall.scene_line())
+
+
+def set_scene_line(wall, x1, y1, x2, y2):
+    p = wall.pos()
+    wall.setLine(x1 - p.x(), y1 - p.y(), x2 - p.x(), y2 - p.y())
+
+
+def wall_endpoints(wall):
+    x1, y1, x2, y2 = scene_line(wall)
+    return (x1, y1), (x2, y2)
+
+
+def _near(a, b, eps=JOIN_EPS_IN):
+    return math.hypot(a[0] - b[0], a[1] - b[1]) <= eps
+
+
+def wall_normal(wall):
+    x1, y1, x2, y2 = scene_line(wall)
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy) or 1.0
+    return (-dy / length, dx / length)
+
+
+def perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=False):
+    """Project a plan delta onto the wall's normal and snap it."""
+    nx, ny = wall_normal(wall)
+    dist = float(plan_dx) * nx + float(plan_dy) * ny
+    dist = snap_dist(dist, canvas, fine=fine)
+    return nx * dist, ny * dist, dist
+
+
+def connected_wall_moves(wall, mx, my, walls, eps=JOIN_EPS_IN):
+    """Translate this wall; connected endpoints of other walls follow.
+
+    Returns {wall: (old_line, new_line)} including the moved wall.
+    """
+    if abs(mx) + abs(my) < MOVE_EPS_IN:
+        return {}
+    old = scene_line(wall)
+    p1, p2 = (old[0], old[1]), (old[2], old[3])
+    n1, n2 = (p1[0] + mx, p1[1] + my), (p2[0] + mx, p2[1] + my)
+    story = getattr(wall, 'story', 1)
+    out = {wall: (old, (n1[0], n1[1], n2[0], n2[1]))}
+    for other in walls:
+        if other is wall:
+            continue
+        if getattr(other, 'story', 1) != story:
+            continue
+        o1, o2 = wall_endpoints(other)
+        q1, q2 = o1, o2
+        if _near(o1, p1, eps):
+            q1 = n1
+        elif _near(o1, p2, eps):
+            q1 = n2
+        if _near(o2, p1, eps):
+            q2 = n1
+        elif _near(o2, p2, eps):
+            q2 = n2
+        if q1 != o1 or q2 != o2:
+            out[other] = (scene_line(other), (q1[0], q1[1], q2[0], q2[1]))
+    return out
+
+
+def apply_wall_lines(moves):
+    for wall, (_old, new) in moves.items():
+        set_scene_line(wall, *new)
+
+
+def revert_wall_lines(moves):
+    for wall, (old, _new) in moves.items():
+        set_scene_line(wall, *old)
+
+
+def commit_wall_move(canvas, wall, plan_dx, plan_dy, walls, fine=False):
+    """Apply a perpendicular wall move and push one _PropCmd, or None."""
+    from canvas import _PropCmd
+    mx, my, _dist = perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=fine)
+    moves = connected_wall_moves(wall, mx, my, walls)
+    if not moves:
+        return None
+    apply_wall_lines(moves)
+
+    def _a(m=dict(moves)):
+        apply_wall_lines(m)
+
+    def _r(m=dict(moves)):
+        revert_wall_lines(m)
+
+    cmd = _PropCmd('Move wall', _a, _r)
+    canvas._undo_stack.push(cmd)
+    return cmd
+
+
+def preview_wall_move(wall, plan_dx, plan_dy, walls, canvas, fine=False, previous=None):
+    """Temporarily apply a wall move for a live preview. Returns the moves dict."""
+    if previous:
+        revert_wall_lines(previous)
+    mx, my, _d = perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=fine)
+    moves = connected_wall_moves(wall, mx, my, walls)
+    if moves:
+        apply_wall_lines(moves)
+    return moves
+
+
+def opening_slide_offset(opening, wall, plan_x, plan_y):
+    from wall_hosting import offset_from_origin, clamp_offset
+    geom = wall.host_geom()
+    width = opening._host_width()
+    raw = offset_from_origin(geom, plan_x, plan_y, width,
+                             bool(getattr(opening, '_host_flip', False)))
+    return clamp_offset(geom, width, raw)
+
+
+def try_slide_opening(opening, wall, new_offset):
+    """Return the clamped offset, or raise wall_hosting.OpeningError."""
+    from wall_hosting import slide_opening, OpeningError
+    others = [op._host_obj() for op in wall.hosted_openings() if op is not opening]
+    moved = slide_opening(opening._host_obj(), wall.host_geom(),
+                          float(new_offset), others)
+    return float(moved.offset_in)
+
+
+def commit_opening_slide(canvas, opening, new_offset):
+    """Apply a host-offset slide and push _PropCmd, or None if unchanged/invalid."""
+    from canvas import _PropCmd
+    from wall_hosting import OpeningError
+    wall = opening.host_wall()
+    if wall is None:
+        return None
+    before = opening.host_state()
+    old = float(opening.offset_in)
+    try:
+        off = try_slide_opening(opening, wall, new_offset)
+    except OpeningError:
+        opening.restore_host_state(before)
+        return None
+    if abs(off - old) < MOVE_EPS_IN:
+        opening.restore_host_state(before)
+        return None
+
+    def _a(it=opening, o=off):
+        it.offset_in = o
+        it._host_pref = None
+        it.apply_host_pose()
+
+    def _r(it=opening, hs=before):
+        it.restore_host_state(hs)
+
+    _a()
+    cmd = _PropCmd('Slide opening', _a, _r)
+    canvas._undo_stack.push(cmd)
+    return cmd
+
+
+def preview_opening_slide(opening, wall, plan_x, plan_y, before):
+    """Live preview of a slide. Returns True if the offset is valid."""
+    from wall_hosting import OpeningError
+    opening.restore_host_state(before)
+    try:
+        off = try_slide_opening(opening, wall, opening_slide_offset(
+            opening, wall, plan_x, plan_y))
+    except OpeningError:
+        return False
+    opening.offset_in = off
+    opening._host_pref = None
+    opening.apply_host_pose()
+    return True
+
+
+def from_quick(p):
+    return (float(p[0]), -float(p[2]), float(p[1]))
+
+
+def plan_point_on_z(view, sx, sy, z):
+    """Intersect the camera ray at widget (sx, sy) with the plane Z = z.
+
+    Returns (x, y) in plan inches, or None.
+    """
+    import numpy as np
+    from viewer3d_quick import camera_params
+    q = getattr(view, '_quick', None) or view
+    w, h = max(1, int(q.width())), max(1, int(q.height()))
+    cam = getattr(view, '_cam', None)
+    if cam is None:
+        return None
+    cp = camera_params(cam, w, h)
+    eye = np.asarray(from_quick(cp['eye']), float)
+    tgt = np.asarray(from_quick(cp['target']), float)
+    upq = np.asarray(from_quick(cp['up']), float)
+    fw = tgt - eye
+    fn = float(np.linalg.norm(fw)) or 1.0
+    fw = fw / fn
+    rt = np.cross(fw, upq)
+    rn = float(np.linalg.norm(rt)) or 1.0
+    rt = rt / rn
+    uu = np.cross(rt, fw)
+    if cp.get('ortho'):
+        # Ortho: a ray parallel to fw through the pixel.
+        px = (sx - w / 2.0) / max(1e-6, float(cp.get('mag', 1.0)))
+        py = (h / 2.0 - sy) / max(1e-6, float(cp.get('mag', 1.0)))
+        origin = eye + rt * px + uu * py
+        direction = fw
+    else:
+        ph = (h / 2.0) / math.tan(math.radians(max(1.0, float(cp['fov']))) / 2.0)
+        direction = fw * ph + rt * (sx - w / 2.0) + uu * (h / 2.0 - sy)
+        dn = float(np.linalg.norm(direction)) or 1.0
+        direction = direction / dn
+        origin = eye
+    # origin + t * direction, z-component = z
+    dz = float(direction[2])
+    if abs(dz) < 1e-9:
+        return None
+    t = (float(z) - float(origin[2])) / dz
+    if t <= 0:
+        return None
+    hit = origin + t * direction
+    return (float(hit[0]), float(hit[1]))
+
+
+def editable_kind(item):
+    """'wall' or 'opening' if this item can be 3D-dragged in v1, else None."""
+    if item is None:
+        return None
+    name = type(item).__name__
+    if name == 'WallItem':
+        return 'wall'
+    if name in ('DoorItem', 'WindowItem') and getattr(item, 'wall_id', None):
+        return 'opening'
+    return None
+
+
+class Drag3DController:
+    """Left-press on a wall or opening, then drag, edits; else the view orbits.
+
+    Preview mutates the 2D items. A command is pushed only on release when
+    the snapped delta is at least MOVE_EPS_IN. Esc restores the press state
+    and does not tuck the 3D window.
+    """
+
+    def __init__(self, view):
+        self.view = view
+        self.host = None
+        self._st = None
+
+    def bind_host(self, host):
+        self.host = host
+        self.view._edit_host = host
+
+    def is_editing(self):
+        return bool(self._st and self._st.get('editing'))
+
+    def on_press(self, e):
+        self._st = None
+        if self.host is None:
+            return False
+        from PyQt6.QtCore import Qt
+        if e.button() != Qt.MouseButton.LeftButton:
+            return False
+        if getattr(self.view, '_walk', False):
+            return False
+        pos = e.position()
+        pick = getattr(self.view, 'pick_at', None)
+        if pick is None:
+            return False
+        res = pick(pos.x(), pos.y(), emit=False)
+        item = self.host._3d_item_for_pick(res)
+        kind = editable_kind(item)
+        if kind is None:
+            return False
+        z = 48.0
+        if res and res.get('pos') is not None:
+            try:
+                z = float(res['pos'][2])
+            except (TypeError, ValueError, IndexError):
+                z = 48.0
+        self._st = {
+            'item': item,
+            'kind': kind,
+            'press': (float(pos.x()), float(pos.y())),
+            'z': z,
+            'editing': False,
+            'preview': None,
+            'before': item.host_state() if kind == 'opening' else None,
+            'start_plan': None,
+            'fine': False,
+        }
+        return True
+
+    def _plan(self, e, st):
+        pos = e.position()
+        return plan_point_on_z(self.view, float(pos.x()), float(pos.y()), st['z'])
+
+    def _walls(self):
+        from items import WallItem
+        sc = self.host._canvas.scene()
+        return [it for it in sc.items() if isinstance(it, WallItem)]
+
+    def _fine(self, e):
+        from PyQt6.QtCore import Qt
+        return bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+    def on_move(self, e):
+        st = self._st
+        if not st:
+            return False
+        pos = e.position()
+        moved = math.hypot(pos.x() - st['press'][0], pos.y() - st['press'][1])
+        if not st['editing']:
+            if moved < 4.0:
+                return True
+            plan0 = self._plan(e, st)
+            if plan0 is None:
+                # Cannot start an edit without a plan hit; let orbit take over.
+                self._st = None
+                return False
+            st['editing'] = True
+            st['start_plan'] = plan0
+            st['fine'] = self._fine(e)
+            if st['kind'] == 'opening':
+                st['before'] = st['item'].host_state()
+        st['fine'] = self._fine(e)
+        self._preview(e, st)
+        return True
+
+    def _preview(self, e, st):
+        plan = self._plan(e, st)
+        if plan is None or st.get('start_plan') is None:
+            return
+        canvas = self.host._canvas
+        if st['kind'] == 'wall':
+            dx = plan[0] - st['start_plan'][0]
+            dy = plan[1] - st['start_plan'][1]
+            st['preview'] = preview_wall_move(
+                st['item'], dx, dy, self._walls(), canvas,
+                fine=st['fine'], previous=st.get('preview'))
+        else:
+            wall = st['item'].host_wall()
+            if wall is None:
+                return
+            preview_opening_slide(st['item'], wall, plan[0], plan[1], st['before'])
+        refresh = getattr(self.host, '_refresh_3d_from_plan', None)
+        if refresh is not None:
+            refresh(throttle=True)
+
+    def on_release(self, e):
+        st, self._st = self._st, None
+        if not st or not st.get('editing'):
+            return False
+        self._commit(e, st)
+        return True
+
+    def _commit(self, e, st):
+        canvas = self.host._canvas
+        # Revert the preview, then push one command that re-applies it
+        # (so _PropCmd's first redo is a no-op on already-applied state...
+        # no: we revert first, then commit applies and pushes).
+        if st['kind'] == 'wall':
+            if st.get('preview'):
+                revert_wall_lines(st['preview'])
+                st['preview'] = None
+            plan = self._plan(e, st) or st.get('start_plan')
+            start = st.get('start_plan')
+            if plan is not None and start is not None:
+                commit_wall_move(
+                    canvas, st['item'],
+                    plan[0] - start[0], plan[1] - start[1],
+                    self._walls(), fine=self._fine(e) or st['fine'])
+        else:
+            st['item'].restore_host_state(st['before'])
+            plan = self._plan(e, st)
+            wall = st['item'].host_wall()
+            if plan is not None and wall is not None:
+                off = opening_slide_offset(st['item'], wall, plan[0], plan[1])
+                commit_opening_slide(canvas, st['item'], off)
+        refresh = getattr(self.host, '_refresh_3d_from_plan', None)
+        if refresh is not None:
+            refresh(throttle=False)
+
+    def cancel(self):
+        """Esc during a drag: restore press state, no command. True if eaten."""
+        st, self._st = self._st, None
+        if not st:
+            return False
+        if st.get('editing'):
+            if st['kind'] == 'wall' and st.get('preview'):
+                revert_wall_lines(st['preview'])
+            elif st['kind'] == 'opening' and st.get('before') is not None:
+                st['item'].restore_host_state(st['before'])
+            refresh = getattr(self.host, '_refresh_3d_from_plan', None)
+            if refresh is not None:
+                refresh(throttle=False)
+        return bool(st.get('editing'))
