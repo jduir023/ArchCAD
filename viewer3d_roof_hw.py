@@ -47,6 +47,41 @@ CORNER_TOL_IN = 2.0
 # Viewer top chords sit 3.5 in above the plate (heel), see viewer3d.
 HEEL_IN = 3.5
 
+# Roof framing, read the same way as estimator.normalize_roof_framing /
+# estimator.roof_framing_from_acad (key estimator.roof_framing; a missing
+# or blank value is stick, as old files calculated at d7bd24f). Mirrored
+# here so the 3D view does not import the estimator.
+ROOF_FRAMING_WHEN_MISSING = 'stick'
+_TRUSS_WORDS = ('truss', 'trusses')
+_STICK_WORDS = ('stick', 'stick-built', 'stick built', 'rafter', 'rafters',
+                'stick-built (rafters)')
+
+
+def normalize_roof_framing(value, *, missing=ROOF_FRAMING_WHEN_MISSING):
+    """'stick' or 'truss'. None, blank, or unknown text uses *missing*."""
+    if value is None:
+        return missing
+    text = str(value).strip().lower()
+    if not text:
+        return missing
+    if text in _TRUSS_WORDS:
+        return 'truss'
+    if text in _STICK_WORDS:
+        return 'stick'
+    return missing
+
+
+def roof_framing_from_acad(data):
+    """Stick or truss from a .acad JSON (or a bare estimator blob)."""
+    if not isinstance(data, dict):
+        return ROOF_FRAMING_WHEN_MISSING
+    est = data.get('estimator')
+    if not isinstance(est, dict):
+        est = data if ('items' not in data and 'layers' not in data) else {}
+    if 'roof_framing' not in est:
+        return ROOF_FRAMING_WHEN_MISSING
+    return normalize_roof_framing(est.get('roof_framing'))
+
 # Optional callable, or a module attribute QB can drop later.
 # Signature: fn(*, bb, plate_z, pitch, eave_in, stations, along_y, spacing_in) -> dict
 _PROVIDER = None
@@ -403,11 +438,14 @@ def fallback_roof_hardware(bb, plate_z, pitch, eave_in, stations,
 
 def resolve_roof_hardware(bb, plate_z, pitch, eave_in, stations,
                           along_y=True, spacing_in=24.0, provider=None,
-                          roof_style=None):
+                          roof_style=None, roof_framing=None):
     """Return a normalized spec from the provider, or the local fallback.
 
     roof_style='hip' asks the provider for a hip (truss_type='hip') and
     always clears barge_lines and lookouts: a hip has no rakes.
+    roof_framing ('stick' / 'truss', already normalized by the caller) is
+    passed through as the provider's roof_framing kwarg. A provider that
+    does not take the extra kwargs is called with the seven base ones.
     """
     fn = provider if provider is not None else get_roof_hardware_provider()
     hip = str(roof_style or '').lower() == 'hip'
@@ -415,9 +453,16 @@ def resolve_roof_hardware(bb, plate_z, pitch, eave_in, stations,
     if fn is not None:
         kw = dict(bb=bb, plate_z=plate_z, pitch=pitch, eave_in=eave_in,
                   stations=stations, along_y=along_y, spacing_in=spacing_in)
+        extra = {}
+        if roof_framing is not None:
+            extra['roof_framing'] = roof_framing
         if hip:
+            extra['truss_type'] = 'hip'
+            if roof_framing == 'stick':
+                extra['stick_roof_style'] = 'hip'
+        if extra:
             try:
-                raw = fn(truss_type='hip', **kw)
+                raw = fn(**extra, **kw)
             except TypeError:
                 raw = fn(**kw)
         else:

@@ -354,6 +354,8 @@ _SPEC_CACHE = None
 # what it was. Nothing here is saved to the .acad file.
 _RICH = False
 _STAMP = None
+# Estimator roof framing for the Framing view gable ends (build_model sets it).
+_ROOF_FRAMING = 'stick'
 
 
 def _specs():
@@ -3746,7 +3748,8 @@ def _drop_faces(faces, ranges, dz):
 
 
 def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
-                       spacing_in=24.0, overhang=False, roof_style=None):
+                       spacing_in=24.0, overhang=False, roof_style=None,
+                       roof_framing=None):
     """Hurricane ties and truss bracing, streamed as part tie/brace.
 
     Drawn from the plan-inch adapter (QB's schema, or the local fallback).
@@ -3758,7 +3761,8 @@ def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
         return None
     spec = _roof_hw.resolve_roof_hardware(
         bb, plate_z, pitch, eave_in, stations,
-        along_y=along_y, spacing_in=spacing_in, roof_style=roof_style)
+        along_y=along_y, spacing_in=spacing_in, roof_style=roof_style,
+        roof_framing=roof_framing)
     for t in spec['ties']:
         _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     start = len(faces)
@@ -3784,8 +3788,15 @@ def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
     return spec
 
 
-def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
-    """Gable truss sticks under the roof sheathing. The roof quads stay whole."""
+def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None):
+    """Gable truss sticks under the roof sheathing. The roof quads stay whole.
+
+    roof_framing is 'stick' or 'truss' (missing = stick, as the estimator
+    reads it). Trusses get gable_mode 'dropped' from the provider, so the
+    end trusses sit one lookout depth low; stick (gable_mode None) keeps
+    the gable-end rafter full height with the lookouts over it.
+    """
+    roof_framing = _roof_hw.normalize_roof_framing(roof_framing)
     minx, miny, maxx, maxy = bb
     W, D = maxx - minx, maxy - miny
     if W < 24 or D < 24:
@@ -3842,7 +3853,7 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
             _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
             _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
     spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
-                              along_y, overhang=True)
+                              along_y, overhang=True, roof_framing=roof_framing)
     # Dropped gable truss: the end trusses sit one lookout depth low so the
     # 2x4 flat lookouts pass over them to the fly rafter. Only when the
     # provider sent lookouts; old specs draw the end trusses as before.
@@ -4400,7 +4411,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # Gable sticks run straight across. They would cut through a hip valley
         # and through a second roof that carries its own plate.
         if structure != 'pole' and roof_style != 'hip' and not explicit:
-            _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in)
+            _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
+                              roof_framing=_ROOF_FRAMING)
     _tuck_shell_under_roof(faces)
     return faces
 
@@ -4413,7 +4425,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 shutters: str = 'louver', deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
-                rich: bool = False) -> list[dict]:
+                rich: bool = False, roof_framing: str | None = None) -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -4431,17 +4443,24 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     far that side projects from the wall. A side that already has a drawn
     deck is left as drawn.
     ``structure`` ``pole`` draws posts, girts, and trusses instead of studs.
+    ``roof_framing`` is the estimator's stick / truss setting (or a .acad
+    dict to read it from). Missing or None is stick, as the estimator reads
+    it; it picks the gable-end detail in the Framing view.
     """
-    global _RICH, _STAMP
-    prev = (_RICH, _STAMP)
+    global _RICH, _STAMP, _ROOF_FRAMING
+    prev = (_RICH, _STAMP, _ROOF_FRAMING)
     _RICH, _STAMP = bool(rich), None
+    if isinstance(roof_framing, dict):
+        _ROOF_FRAMING = _roof_hw.roof_framing_from_acad(roof_framing)
+    else:
+        _ROOF_FRAMING = _roof_hw.normalize_roof_framing(roof_framing)
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP = prev
+        _RICH, _STAMP, _ROOF_FRAMING = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,

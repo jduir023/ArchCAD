@@ -63,12 +63,14 @@ def _digest(faces):
     return hashlib.sha256(blob).hexdigest()
 
 
-def _faces(w=360, h=480, eave=EAVE, structure='stick', style='gable', pole=None):
+def _faces(w=360, h=480, eave=EAVE, structure='stick', style='gable', pole=None,
+           roof_framing='truss'):
+    """Truss roof unless a test asks for stick (or None = missing)."""
     room = [{'type': 'room', 'x': 0, 'y': 0, 'w': w, 'h': h, 'label': 'Main'}]
     return build_model(
         room, wall_height_in=PLATE, roof_pitch=PITCH, include_roof=True,
         roof_style=style, ground=False, eave_in=eave, foundation='slab',
-        stories=1, structure=structure, pole=pole)
+        stories=1, structure=structure, pole=pole, roof_framing=roof_framing)
 
 
 def _required_only(**kw):
@@ -156,6 +158,7 @@ def test_30x40_gable_raw_keys_counts():
     # 40 ft at 24 in: 21 truss lines, a plumb-cut tail on each eave.
     assert len(raw['tail_ends']) == 2 * 21
     assert raw['gable_mode'] == 'dropped'
+    assert raw['laterals'] and raw['diagonals'] and raw['gable_braces']
     assert rhd.gable_lookout_count(360.0) == 32
 
 
@@ -167,7 +170,7 @@ def test_30x40_gable_draws_4_barges_32_lookouts_2_subfascia_4_returns():
     assert _boards(faces, 'eave') == 2 + 4
     spec = hw.resolve_roof_hardware(
         (0.0, 0.0, 360.0, 480.0), PLATE, PITCH, EAVE,
-        [i * 24.0 for i in range(21)], along_y=True)
+        [i * 24.0 for i in range(21)], along_y=True, roof_framing='truss')
     m = hw.overhang_members(spec, PLATE, PITCH, (0.0, 0.0, 360.0, 480.0))
     assert (len(m['barge']), len(m['lookout']), len(m['subfascia']),
             len(m['return'])) == (4, 32, 2, 4)
@@ -380,3 +383,99 @@ def test_new_model_only_adds_faces_after_the_base_frame():
     moved = sum(1 for a, b in zip(old, kept) if a != b)
     # Two end trusses x two top chords x 6 faces each.
     assert moved == 2 * 2 * FACES_PER_BOARD
+
+
+# ------------------------------------------------------------ stick gable
+
+def _brace_free(faces):
+    return [f for f in faces if f.get('part') != 'brace']
+
+
+def test_viewer_reads_roof_framing_like_the_estimator():
+    import estimator as est
+    values = [None, '', '  ', 'truss', 'Trusses', 'stick', 'Stick-built',
+              'stick built', 'rafter', 'Rafters', 'stick-built (rafters)',
+              'bogus', 0, 1]
+    for v in values:
+        assert hw.normalize_roof_framing(v) == est.normalize_roof_framing(v), v
+    blobs = [{}, {'items': []}, {'estimator': {}},
+             {'estimator': {'roof_framing': None}},
+             {'estimator': {'roof_framing': 'truss'}},
+             {'estimator': {'roof_framing': 'stick'}},
+             {'roof_framing': 'truss'}, {'items': [], 'roof_framing': 'truss'},
+             None, []]
+    for b in blobs:
+        assert hw.roof_framing_from_acad(b) == est.roof_framing_from_acad(b), b
+    assert hw.ROOF_FRAMING_WHEN_MISSING == est.ROOF_FRAMING_WHEN_MISSING == 'stick'
+
+
+def test_missing_roof_framing_is_stick():
+    stick = _faces(roof_framing='stick')
+    for missing in (None, {}, {'estimator': {}}, {'items': []}):
+        assert _digest(_faces(roof_framing=missing)) == _digest(stick)
+    truss = _faces(roof_framing={'estimator': {'roof_framing': 'trusses'}})
+    assert _digest(truss) == _digest(_faces(roof_framing='truss'))
+    assert _digest(truss) != _digest(stick)
+
+
+def test_30x40_stick_gable_counts():
+    with _Provider(rhd.roof_hardware_points) as spy:
+        faces = _faces(roof_framing='stick')
+    raw = spy.raw[0]
+    assert raw['gable_mode'] is None
+    assert len(raw['barge_lines']) == 4
+    assert len(raw['lookouts']) == 32
+    assert len(raw['subfascia_runs']) == 2
+    assert len(raw['tail_ends']) == 2 * 21
+    assert len(raw['ties']) == 2 * 21
+    # Stick-built: no truss laterals, diagonals or gable braces (schema).
+    assert raw['laterals'] == [] and raw['diagonals'] == [] and raw['gable_braces'] == []
+    assert _boards(faces, 'barge') == 4
+    assert _boards(faces, 'lookout') == 32
+    assert _boards(faces, 'eave') == 2 + 4
+    assert any(f.get('part') == 'tie' for f in faces)
+    assert not any(f.get('part') == 'brace' for f in faces)
+
+
+def test_stick_gable_has_no_dropped_truss():
+    peak = PLATE + 3.5 + 180.0 * PITCH / 12.0
+    faces = _faces(roof_framing='stick')
+    assert _end_chord_top(faces) == pytest.approx(peak)
+    assert _end_chord_top(faces, y=480.0) == pytest.approx(peak)
+
+
+def test_stick_lookouts_sit_over_the_gable_end_wall_and_rafter():
+    bb = (0.0, 0.0, 360.0, 480.0)
+    stations = [i * 24.0 for i in range(21)]
+    spec = hw.resolve_roof_hardware(bb, PLATE, PITCH, EAVE, stations,
+                                    along_y=True, roof_framing='stick')
+    assert spec['gable_mode'] is None
+    m = hw.overhang_members(spec, PLATE, PITCH, bb)
+    assert len(m['lookout']) == 32
+    z_heel = PLATE + 3.5
+    for b in m['lookout']:
+        (x0, y0, z0), (x1, y1, z1) = b['p0'], b['p1']
+        end_y = 0.0 if y1 < 240.0 else 480.0
+        # Runs from the first inside rafter across the gable-end line.
+        assert min(y0, y1) < end_y < max(y0, y1)
+        # Top on the gable-end rafter's top at that point (roof plane).
+        rafter_top = z_heel + min(x0, 360.0 - x0) * PITCH / 12.0
+        assert z0 == pytest.approx(rafter_top) and z1 == pytest.approx(rafter_top)
+        # Bottom is above the gable-end wall's top plate.
+        assert z0 - b['d'] >= PLATE - 1e-9
+
+
+def test_stick_old_file_is_base_minus_truss_bracing_only():
+    """Keys absent + stick: the only change from 41114d8 is that the truss
+    laterals / diagonals / gable braces go away, because roof_hardware_points
+    returns them empty for stick-built roofs (schema). Truss stays
+    byte-identical (test_old_file_keys_absent_renders_identical_to_base)."""
+    for name in ('gable_30x40_e18', 'gable_24x30_e24', 'gable_30x40_e0'):
+        with _Provider(_required_only):
+            truss = _faces(**CASES[name], roof_framing='truss')
+            stick = _faces(**CASES[name], roof_framing='stick')
+        n, dig = BASE_DIGESTS[name]
+        assert (len(truss), _digest(truss)) == (n, dig)
+        assert not any(f.get('part') in NEW_PARTS for f in stick)
+        assert _digest(stick) == _digest(_brace_free(truss))
+        assert len(truss) - len(stick) == 7 * FACES_PER_BOARD
