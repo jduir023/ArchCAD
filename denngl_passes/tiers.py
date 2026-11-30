@@ -57,6 +57,70 @@ class Tier:
     grass_card_density: float = 0.5   # cards per square foot in the ring
     grass_card_far: float = 160 * FT  # cards gone by (inches)
     edges_width: float = 1.0     # edge line width in px (EdgesPass)
+    # QB vegetation / lot / atmosphere knobs (qb-rend-veg PROPOSE_TO_CP.md sec. 5); QB's
+    # veg_lib.common.veg_tier() prefers these attributes.  Values per tier: VEG_TIER_KEYS.
+    veg_plants: bool = False
+    veg_max_plants: int = 0
+    veg_trees: int = 0
+    veg_palms: int = 0
+    veg_treeline: int = 0
+    veg_lod_near_ft: float = 0.0
+    veg_cull_ft: float = 0.0
+    veg_shadows: bool = False
+    grass_breakup: bool = True
+    props_on: bool = True
+    props_power_lines: bool = False
+    decals_on: bool = False
+    decal_max: int = 0
+    atmos_height_fog: bool = True
+    atmos_aerial: bool = False
+    atmos_bloom: bool = False
+    atmos_bloom_levels: int = 0
+    atmos_shafts: bool = False
+    atmos_shaft_samples: int = 0
+
+
+# QB's 19 tier keys, exactly as proposed (qb-rend-veg bf4ed0b veg_lib/common.py VEG_TIER_KEYS):
+# Low: plants off; Medium: reduced; High: full; Ultra: High + more.
+VEG_TIER_KEYS = {
+    'low': dict(
+        veg_plants=False, veg_max_plants=0, veg_trees=0, veg_palms=0, veg_treeline=0,
+        veg_lod_near_ft=0.0, veg_cull_ft=0.0, veg_shadows=False,
+        grass_breakup=True,
+        props_on=True, props_power_lines=False,
+        decals_on=False, decal_max=0,
+        atmos_height_fog=True, atmos_aerial=False,
+        atmos_bloom=False, atmos_bloom_levels=0,
+        atmos_shafts=False, atmos_shaft_samples=0),
+    'medium': dict(
+        veg_plants=True, veg_max_plants=60, veg_trees=1, veg_palms=2, veg_treeline=0,
+        veg_lod_near_ft=60.0, veg_cull_ft=250.0, veg_shadows=False,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=8,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=4,
+        atmos_shafts=False, atmos_shaft_samples=0),
+    'high': dict(
+        veg_plants=True, veg_max_plants=140, veg_trees=1, veg_palms=4, veg_treeline=24,
+        veg_lod_near_ft=90.0, veg_cull_ft=400.0, veg_shadows=True,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=16,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=5,
+        atmos_shafts=True, atmos_shaft_samples=24),
+    'ultra': dict(
+        veg_plants=True, veg_max_plants=220, veg_trees=2, veg_palms=6, veg_treeline=40,
+        veg_lod_near_ft=120.0, veg_cull_ft=500.0, veg_shadows=True,
+        grass_breakup=True,
+        props_on=True, props_power_lines=True,
+        decals_on=True, decal_max=16,
+        atmos_height_fog=True, atmos_aerial=True,
+        atmos_bloom=True, atmos_bloom_levels=5,
+        atmos_shafts=True, atmos_shaft_samples=32),
+}
+
 
 TIERS: dict[str, Tier] = {
     'low': Tier('low', 1.0, 1024, 4, False, 0, 2, 2048, 3, False, 120 * FT,
@@ -80,6 +144,8 @@ TIERS: dict[str, Tier] = {
                   True, 400_000, 60.0, 35 * FT, 80 * FT, 0.3, True, True,
                   'gtao', 3, 8, 0.8, 200 * FT, 1.0),
 }
+
+TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {

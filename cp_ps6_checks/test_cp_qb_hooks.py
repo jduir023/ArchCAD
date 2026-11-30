@@ -48,3 +48,19 @@ def test_cp_bloom_off_on_every_tier():
     assert 'if t.bloom:' in src and "0.04 if t.bloom else 0.0" in src
 
 
+# -- 4. QB's 19 tier keys ----------------------------------------------------------------
+def test_veg_tier_keys_exact():
+    keys = tiers.VEG_TIER_KEYS
+    assert set(keys) == set(tiers.TIER_NAMES)
+    assert all(len(v) == 19 and set(v) == set(keys['high']) for v in keys.values())
+    for n, t in tiers.TIERS.items():
+        for k, v in keys[n].items():
+            assert getattr(t, k) == v, (n, k)
+    lo, me, hi, ul = (tiers.TIERS[n] for n in tiers.TIER_NAMES)
+    assert not lo.veg_plants and lo.veg_max_plants == 0
+    assert me.veg_plants and me.veg_max_plants == 60 and not me.veg_shadows
+    assert hi.veg_max_plants == 140 and hi.veg_shadows and hi.atmos_shaft_samples == 24
+    assert ul.veg_max_plants == 220 and ul.atmos_shaft_samples == 32
+    assert all(t.grass_breakup for t in tiers.TIERS.values())
+
+
