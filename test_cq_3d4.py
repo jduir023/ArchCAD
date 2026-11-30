@@ -127,8 +127,13 @@ def test_pipeline_config_disables_automatic_and_uses_override(tmp_path, monkeypa
 def test_isolate_qt_caches_redirects_writers(tmp_path, monkeypatch):
     monkeypatch.setenv('DENNCAD_SHADER_CACHE_DIR', str(tmp_path))
     for k in ('QT_DISABLE_SHADER_DISK_CACHE', 'QSG_RHI_DISABLE_DISK_CACHE',
-              'QT_QUICK3D_NO_SHADER_CACHE_LOAD', 'QML_DISK_CACHE_PATH'):
-        monkeypatch.delenv(k, raising=False)
+              'QT_QUICK3D_NO_SHADER_CACHE_LOAD', 'QML_DISK_CACHE_PATH',
+              'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH',
+              'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP'):
+        if k in os.environ:
+            monkeypatch.setenv(k, os.environ[k])
+        else:
+            monkeypatch.delenv(k, raising=False)
     assert D.isolate_qt_caches() is True
     assert os.environ.get('QT_DISABLE_SHADER_DISK_CACHE') == '1'
     assert os.environ.get('QT_QUICK3D_NO_SHADER_CACHE_LOAD') == '1'
@@ -667,10 +672,14 @@ def test_isolate_points_cache_location_off_the_owner():
     """DENNCAD_SHADER_CACHE_DIR must also move LOCALAPPDATA so Qt
     CacheLocation is not under the owner's AppData\\Local."""
     import d3d_shader_cache as dsc
+    isol = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    if not isol:
+        isol = tempfile.mkdtemp(prefix='denncad-isol-point-')
+        os.environ['DENNCAD_SHADER_CACHE_DIR'] = isol
+    assert dsc.isolate_qt_caches() is True
     owner = dsc._real_user_localappdata()
     assert owner
     assert not dsc.cache_location_leaks_to_owner()
-    isol = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '')
     loc_appdata = os.environ.get('LOCALAPPDATA', '')
     assert isol and loc_appdata
     owner_n = os.path.normcase(os.path.abspath(owner))
