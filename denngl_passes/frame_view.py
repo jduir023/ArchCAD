@@ -17,11 +17,16 @@ Phase 1 facts this relies on (viewer3d_denngl.py / denngl_scene.py / gpu.py at 7
   intensity (day = 1.0) on top of the elevation-based sun colour.
 - Sky: Frame.sky is '' (default), 'day', 'dusk' or 'night' (viewer3d sky menu).
 - Jitter: Frame.jitter stays (0, 0) in Phase 1, so adapt() applies Halton jitter for TAA tiers.
-- prev_view_proj / dt / frame_index: kept in AdaptState (dt from Frame.time_s).
+- Frame.edges / prev_view_proj / dt / frame_index (Phase 2 fields, CQ 2:58 PM) are used when
+  set; AdaptState keeps its own copies for frames that do not carry them (headless checks).
+- Frame.targets['still'] (render_image / Save Image): prev = current; TAA tiers get
+  still_frames() jittered frames (targets['still_index'] 0..n-1) averaged from a fresh history.
+- Forward pass: skipped by the widget while the passes run; it draws again if a pass fails.
 - Output: Frame.targets['screen'] is the widget's FBO (device px, Frame.width x height);
   PresentPass copies the final LDR image there.
-- Scatter: Frame.scatter (scene3d.ScatterSpec) when CQ fills it, else a lawn ScatterSpec
-  derived from Scene.ground (grass material) minus mesh footprints (`derive_lawn`).
+- Scatter: the widget fills Scene.scatter at build with `scene_scatter(scene)` (runtime only,
+  never saved): a lawn ScatterSpec from Scene.ground (grass material) minus mesh footprints.
+  adapt() derives the same lawn itself when Frame.scatter is empty.
 Nothing here opens a window, touches QSettings or makes a network call.
 """
 from __future__ import annotations
@@ -35,6 +40,7 @@ import numpy as np
 
 SHADER_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'shaders')
 GLSL_VERSION = '#version 330 core'
+FORCE_FAIL_ENV = 'DENNCAD_DENNGL_PASS_FAIL'   # 'compile': every pass program fails to compile (fallback proof)
 _INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"\s*$', re.M)
 
 
@@ -83,8 +89,10 @@ class Resources:
         key = (vs, fs, tuple(sorted((defines or {}).items())))
         p = self._programs.get(key)
         if p is None:
-            p = self.ctx.program(vertex_shader=shader_source(vs, defines),
-                                 fragment_shader=shader_source(fs, defines))
+            fsrc = shader_source(fs, defines)
+            if os.environ.get(FORCE_FAIL_ENV, '').strip().lower() == 'compile':
+                fsrc += '\n#error forced compile failure (' + FORCE_FAIL_ENV + '=compile)\n'
+            p = self.ctx.program(vertex_shader=shader_source(vs, defines), fragment_shader=fsrc)
             self._programs[key] = p
         return p
 
@@ -361,18 +369,40 @@ def _is_lawn(spec):
     return k.startswith('grass') or str(getattr(spec, 'albedo', '') or '') == 'grass'
 
 
+def scene_scatter(scene):
+    """Scene.scatter for a scene3d.Scene, from its ground (CPU only, no GL): [lawn] or [].
+
+    Called by viewer3d_denngl at scene build.  Runtime only: the .acad file never sees it."""
+    if scene is None or not getattr(scene, 'ground', None):
+        return []
+    from denngl_scene import ground_quad
+    gq = ground_quad(scene)
+    if gq is None:
+        return []
+    info = gq[2]
+    spec = (getattr(scene, 'materials', {}) or {}).get(info.get('key'))
+    lawn = _lawn(scene, info, spec)
+    return [lawn] if lawn is not None else []
+
+
 def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
-    """A grass ScatterSpec (plan inches) from the ground quad when Frame.scatter is empty.
+    """The lawn ScatterSpec for an uploaded GpuScene (same result as scene_scatter)."""
+    if gscene is None or gscene.ground is None:
+        return None
+    return _lawn(gscene.scene, getattr(gscene, 'ground_info', {}) or {}, gscene.ground.spec,
+                 half_ft, card_ft)
+
+
+def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
+    """A grass ScatterSpec (plan inches) from the ground quad info.
 
     Lawn = square around the scene centre (half size from the scene radius, clamped to
     `half_ft`), minus the plan footprint of every mesh that reaches the ground (house, slabs,
     drives, decks).  params['card_poly'] = a larger square for the grass-card ring.
     Returns None when the ground is not a grass material."""
-    if gscene is None or gscene.ground is None or not _is_lawn(gscene.ground.spec):
+    if not _is_lawn(spec):
         return None
     from scene3d import ScatterSpec
-    gi = getattr(gscene, 'ground_info', {}) or {}
-    sc = gscene.scene
     cx, gy, cz = float(gi.get('cx', 0.0)), float(gi.get('y', 0.0)), float(gi.get('cz', 0.0))
     px, py = cx, -cz                       # Quick (x, y, z) -> plan (x, -z)
     r_ft = float(getattr(sc, 'radius', 600.0)) / 12.0
@@ -406,8 +436,17 @@ def adapt(frame, state, gpu=None):
     near, far = near_far(proj.astype('f8'))
     tier = tiers.tier(frame.tier or 'high')
     t = float(frame.time_s or 0.0)
-    dt = (t - state.prev_t) if state.prev_t is not None and t > state.prev_t else 1.0 / 60.0
-    dt = min(dt, 0.25)
+    still = bool((frame.targets or {}).get('still'))
+    f_dt = getattr(frame, 'dt', None)
+    if f_dt is not None:
+        dt = float(f_dt)
+    else:
+        dt = (t - state.prev_t) if state.prev_t is not None and t > state.prev_t else 1.0 / 60.0
+    dt = min(max(dt, 1e-4), 0.25)
+    f_idx = getattr(frame, 'frame_index', None)
+    fidx = int(f_idx) if f_idx is not None else state.frame_index
+    if still:
+        fidx += int((frame.targets or {}).get('still_index', 0) or 0)   # GTAO rotation per still frame
     sd = np.asarray(frame.sun_dir, 'f4')
     sd = sd / max(float(np.linalg.norm(sd)), 1e-6)
     scale = float(np.mean(frame.sun_color)) / SUN_COLOR_DAY_MEAN if frame.sun_color is not None else 1.0
@@ -415,17 +454,29 @@ def adapt(frame, state, gpu=None):
     opaque, glass = draw_items(gscene, state)
     fv = FrameView(int(frame.width), int(frame.height), view, proj, np.asarray(frame.eye, 'f4'),
                    float(near), float(far), sd, sun_color(sd[1]) * scale, tier, time=t, dt=float(dt),
-                   frame_index=state.frame_index, opaque=opaque, glass=glass,
+                   frame_index=fidx, opaque=opaque, glass=glass,
                    sky=sky_dict(frame.sky), fog_density=1.2e-5)
     fv.targets = frame.targets if frame.targets is not None else {}
     fv.ortho = bool(getattr(frame, 'ortho', False))
     j = tuple(frame.jitter or (0.0, 0.0))
-    fv.jitter = j if any(j) else (taa_jitter(state.frame_index, fv.width, fv.height) if tier.taa else (0.0, 0.0))
-    fv.prev_view_proj = state.prev_vp if state.prev_vp is not None else fv.view_proj
+    if still:
+        si = int((frame.targets or {}).get('still_index', 0) or 0)
+        fv.jitter = taa_jitter(si, fv.width, fv.height) if tier.taa else (0.0, 0.0)
+    else:
+        fv.jitter = j if any(j) else (taa_jitter(fidx, fv.width, fv.height) if tier.taa else (0.0, 0.0))
+    f_prev = getattr(frame, 'prev_view_proj', None)
+    if still:
+        fv.prev_view_proj = fv.view_proj
+    elif f_prev is not None:
+        fv.prev_view_proj = np.asarray(f_prev, 'f4').reshape(4, 4).T.copy()   # gl_mat layout
+    else:
+        fv.prev_view_proj = state.prev_vp if state.prev_vp is not None else fv.view_proj
     sc = frame.scene if frame.scene is not None else getattr(gscene, 'scene', None)
     if sc is not None:
         fv.targets.setdefault('scene_radius', float(getattr(sc, 'radius', 600.0)) * 1.5)
-    edges = fv.targets.get('edges')
+    edges = getattr(frame, 'edges', None)
+    if edges is None:
+        edges = fv.targets.get('edges')
     if edges is None and gpu is not None:
         edges = getattr(getattr(gpu, 'view', None), '_edges', None)
     fv.edges = edges

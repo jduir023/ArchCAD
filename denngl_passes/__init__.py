@@ -72,6 +72,13 @@ PROGRAMS = {
 }
 
 
+def still_frames(tier_name) -> int:
+    """How many frames render_image accumulates for one still (Save Image): TAA tiers average
+    8 jittered frames (what the screen converges to), the others need one."""
+    from . import tiers
+    return 8 if tiers.tier(tier_name or 'high').taa else 1
+
+
 def create_passes():
     return [cls() for cls in PASS_ORDER]
 

@@ -9,9 +9,10 @@ moderngl has no cube-face attachments or cube mip writes, hence equirect maps.
 SkyBackgroundPass draws the sky where depth == 1.
 
 Sun direction comes from Frame.sun_dir (scene3d.sun_params, Quick frame); colour from its elevation.
-Disk cache (ibl_cache.py): bakes are stored as .npz under the isolated
-QStandardPaths CacheLocation only (never the owner's; off when that cannot be proven), keyed
-by the bake inputs + shader sources, and loaded instead of re-baking.
+Disk cache (ibl_cache.py, written on a background thread): bakes are stored as .npz under the
+%LOCALAPPDATA%/DennTech/DennCad/ibl/<version-hash> (in our runs only when isolation is proven,
+never the owner's), keyed by the bake inputs; loaded instead of re-baking, re-baked when
+missing or corrupt.
 """
 from __future__ import annotations
 
@@ -139,19 +140,24 @@ class SkyIBLPass(Pass):
             frame.fog_color = tuple(float(x) for x in self.horizon * 0.9)
 
     def _bake(self, frame, key=None):
+        import time
         from . import ibl_cache
+        t0 = time.perf_counter()
         ck = ibl_cache.cache_key(key) if key is not None else None
         data = ibl_cache.load(ck) if ck else None
         if data is not None:
             try:
                 self._from_arrays(data)
                 self.cache_hits += 1
+                self.last_load_ms = (time.perf_counter() - t0) * 1000.0
                 return
             except Exception:
                 pass
         self._bake_gpu(frame)
-        if ck:
-            if ibl_cache.save(ck, self._to_arrays()):
+        self.ctx.finish()
+        self.last_bake_ms = (time.perf_counter() - t0) * 1000.0
+        if ck and ibl_cache.cache_dir():
+            if ibl_cache.save_async(ck, self._to_arrays()):
                 self.cache_writes += 1
 
     def _to_arrays(self):

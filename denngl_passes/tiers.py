@@ -160,5 +160,33 @@ class AutoTier:
         self.name = new
 
 
+def gpu_settings(t: 'Tier') -> dict:
+    """gpu.TIER_SETTINGS row for a tier (gpu.py reads this table; tiers.py is the source).
+
+    'shadows' is the forward pass's own shadows (it has none); the passes' CSM is
+    'pass_shadows' / 'shadow_cascades' / 'shadow_size'."""
+    ultra = TIERS['ultra'].grass_density_ft2
+    return {
+        'msaa': int(t.msaa) if t.msaa > 1 else 0,
+        'shadows': False,
+        'pass_shadows': t.shadow_cascades > 0,
+        'shadow_cascades': int(t.shadow_cascades),
+        'shadow_size': int(t.shadow_res),
+        'ssao': bool(t.ssao),
+        'ao_mode': t.ao_mode,
+        'grass_density': round(t.grass_density_ft2 / ultra, 3) if t.grass_blades else 0.0,
+        'grass_blades': bool(t.grass_blades),
+        'grass_cards': bool(t.grass_cards),
+        'aniso': int(t.aniso),
+        'render_scale': float(t.render_scale),
+        'taa': bool(t.taa),
+        'source': 'denngl_passes.tiers',
+    }
+
+
+def gpu_settings_table() -> dict:
+    return {n: gpu_settings(TIERS[n]) for n in ('ultra', 'high', 'medium', 'low')}
+
+
 def as_table() -> list[dict]:
     return [asdict(t) for t in TIERS.values()]

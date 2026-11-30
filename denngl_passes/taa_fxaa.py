@@ -44,13 +44,18 @@ class TAAPass(Pass):
             self.valid = False
             return
         T = frame.targets
+        still = bool(T.get('still'))
+        si = int(T.get('still_index', 0) or 0) if still else 0
+        if still and si == 0:              # render_image: no history from the screen
+            self.valid = False
         dst, src = self.i, 1 - self.i
         p = self.prog('taa', frame)
         self.fbos[dst].use()
         bind_tex(p, 'u_current', T['hdr'], 0)
         bind_tex(p, 'u_history', self.hist[src], 1)
         bind_tex(p, 'u_velocity', T['velocity'], 2)
-        set_all(p, {'u_blend': 0.1, 'u_reset': 0 if self.valid else 1})
+        set_all(p, {'u_blend': max(0.1, 1.0 / (si + 1)) if still else 0.1,   # still: running mean
+                    'u_reset': 0 if self.valid else 1})
         self.res.fullscreen(p)
         T['hdr'] = self.hist[dst]
         self.i = src

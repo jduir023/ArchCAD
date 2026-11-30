@@ -64,6 +64,9 @@ class HeadlessRenderer:
         if self.view._gpu_scene is not None:
             self.view._gpu_scene.release()
         self.scene = scene
+        if getattr(scene, 'ground', None) and not getattr(scene, 'scatter', None):
+            from .frame_view import scene_scatter      # as viewer3d_denngl does at scene build
+            scene.scatter = scene_scatter(scene)
         self.view._gpu_scene = GpuScene(self.ctx, scene, textures=False)
         return self.view._gpu_scene
 
@@ -115,7 +118,8 @@ class HeadlessRenderer:
             view_proj=v.gl_mat(vp), eye=tuple(float(x) for x in eye_q), ortho=ortho, sun_dir=sd,
             sun_color=tuple(sun_col), hour=float(hour), sky=str(sky or ''), tier=self.tier.name,
             time_s=float(t), stage='exterior', visible=list(range(len(sc.meshes))) if sc else [],
-            scatter=list(getattr(sc, 'scatter', []) or []) if sc else [], targets=targets, scene=sc)
+            scatter=list(getattr(sc, 'scatter', []) or []) if sc else [], targets=targets, scene=sc,
+            edges=getattr(self.view, '_edges', None))
 
     def capture_probe(self, frame):
         """Box-projected probe around the demo house (opaque + sky, no SSR/SSAO)."""

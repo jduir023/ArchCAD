@@ -111,19 +111,48 @@ def main(argv=None):
         import traceback
         res['tiers'][tn] = {'error': repr(ex), 'trace': traceback.format_exc()[-1500:]}
 
-    # 3b. IBL disk cache: a fresh renderer for the same sky must load, not bake
+    # 3b. IBL disk cache: a fresh renderer for the same sky must load, not bake; a corrupt
+    #     file must be dropped and re-baked; the directory is the production layout under the
+    #     isolated LOCALAPPDATA (never the owner's).
     try:
-        r = HeadlessRenderer(ctx, 320, 180, 'high')
-        r.load_demo()
+        ibl_cache.wait_writes()
+        d = res['ibl_cache_dir']
         eye, tgt, hour, sky = VIEWS['front_pm'][:4]
-        r.render(r.make_frame(eye, tgt, hour=hour, sky=sky))
-        st = r.stats()
-        r.release()
-        files = sorted(os.listdir(res['ibl_cache_dir'])) if res['ibl_cache_dir'] and os.path.isdir(res['ibl_cache_dir']) else []
-        res['ibl_cache'] = {'second_renderer': st, 'files': len(files),
-                            'under_iso_root': bool(res['ibl_cache_dir']) and os.path.normcase(res['ibl_cache_dir']).startswith(os.path.normcase(str(root)))}
+
+        def one():
+            r = HeadlessRenderer(ctx, 320, 180, 'high')
+            r.load_demo()
+            r.render(r.make_frame(eye, tgt, hour=hour, sky=sky))
+            sp = next(p for p in r.passes if p.name == 'sky_ibl')
+            st = dict(r.stats(), load_ms=round(getattr(sp, 'last_load_ms', -1.0), 2),
+                      bake_ms=round(getattr(sp, 'last_bake_ms', -1.0), 2))
+            r.release()
+            ibl_cache.wait_writes()
+            return st
+        hit = one()
+        files = sorted(f for f in os.listdir(d) if f.endswith('.npz')) if d and os.path.isdir(d) else []
+        corrupt = {}
+        if files:
+            for fn in files:                                          # every bake -> junk
+                with open(os.path.join(d, fn), 'wb') as fh:
+                    fh.write(b'PK\x03\x04 not a zip')
+            after = one()                                             # must drop + re-bake + rewrite
+            good = [fn for fn in sorted(os.listdir(d)) if fn.endswith('.npz')
+                    and ibl_cache.load(fn[:-4], d) is not None]
+            corrupt = {'after_corrupting': after, 'valid_after_rebake': len(good)}
+        res['ibl_cache'] = {'dir': d, 'production_dir': ibl_cache.production_dir(),
+                            'owner_dir': os.path.join(os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', ''), *ibl_cache.APP_PATH),
+                            'owner_dir_exists': os.path.isdir(os.path.join(os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', '?'), *ibl_cache.APP_PATH)),
+                            'second_renderer': hit, 'files': len(files), **corrupt, 'stats': dict(ibl_cache.stats),
+                            'under_iso_root': bool(d) and os.path.normcase(d).startswith(os.path.normcase(str(root)))}
     except Exception as ex:
-        res['ibl_cache'] = {'error': repr(ex)}
+        import traceback
+        res['ibl_cache'] = {'error': repr(ex), 'trace': traceback.format_exc()[-1500:]}
+    try:
+        import gpu
+        res['gpu_tier_settings'] = gpu.TIER_SETTINGS
+    except Exception as ex:
+        res['gpu_tier_settings'] = {'error': repr(ex)}
 
     # 4. a real scene3d scene (warm-up faces, scene.ground -> derived lawn + cards) at 640x360
     try:

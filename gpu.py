@@ -14,9 +14,11 @@ import re
 
 QUALITY_TIERS = ('ultra', 'high', 'medium', 'low')
 
-# Per-tier knobs. Phase 1 draws the forward pass only; the shadow / AO /
-# grass entries are the budgets CP's passes read from Frame.tier.
-TIER_SETTINGS = {
+# Per-tier knobs.  The source of truth is CP's denngl_passes/tiers.py (CQ 2:58 PM:
+# "tiers.py wins"); this module only detects the tier.  ``shadows`` stays the
+# forward pass's own shadows (none); the passes' cascades are ``pass_shadows``.
+# _PHASE1_SETTINGS is used only if denngl_passes cannot be imported.
+_PHASE1_SETTINGS = {
     'ultra':  {'msaa': 8, 'shadows': False, 'shadow_size': 4096, 'ssao': True,
                'grass_density': 1.0, 'aniso': 16, 'render_scale': 1.0},
     'high':   {'msaa': 4, 'shadows': False, 'shadow_size': 2048, 'ssao': True,
@@ -26,6 +28,17 @@ TIER_SETTINGS = {
     'low':    {'msaa': 0, 'shadows': False, 'shadow_size': 0, 'ssao': False,
                'grass_density': 0.0, 'aniso': 1, 'render_scale': 0.75},
 }
+
+
+def _tier_settings():
+    try:
+        from denngl_passes.tiers import gpu_settings_table
+        return gpu_settings_table()
+    except Exception:          # pragma: no cover - passes package missing
+        return {k: dict(v) for k, v in _PHASE1_SETTINGS.items()}
+
+
+TIER_SETTINGS = _tier_settings()
 
 MIN_GL = (3, 3)
 
