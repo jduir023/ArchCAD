@@ -7,10 +7,10 @@ Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 import math
 import re
 import uuid
-from PyQt6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem,
+from PySide6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem,
                              QGraphicsItemGroup, QStyleOptionGraphicsItem)
-from PyQt6.QtCore    import Qt, QRectF, QLineF, QPointF
-from PyQt6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
+from PySide6.QtCore    import Qt, QRectF, QLineF, QPointF
+from PySide6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
                               QPolygonF, QFont, QFontMetricsF, QUndoCommand)
 from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,

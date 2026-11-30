@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PyQt6.QtGui import QUndoCommand
+from PySide6.QtGui import QUndoCommand
 
 if TYPE_CHECKING:
     from canvas import CADCanvas
@@ -182,7 +182,7 @@ class AutoDrawEngine:
         code check pass, so a second auto-draw does not stack another line.
         """
         from items import LineItem
-        from PyQt6.QtGui import QPen, QColor
+        from PySide6.QtGui import QPen, QColor
 
         bay_idx = self._parse_bay(issue.location)
         if bay_idx < 0 or bay_idx >= len(joist_items):

@@ -136,7 +136,7 @@ def _purchase(parent) -> bool:
         ctx = _context()
         store_id = _store_id(ctx)
         if not store_id:
-            from PyQt6.QtWidgets import QMessageBox
+            from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(
                 parent,
                 "DennCad",
@@ -168,7 +168,7 @@ def unlock_prompt() -> str:
 
 
 def _prompt(parent) -> bool:
-    from PyQt6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QMessageBox
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Information)
     box.setWindowTitle("DennCad")
@@ -205,7 +205,7 @@ def review_due(launches, prompts, snooze_until, done) -> bool:
 
 
 def _review_settings():
-    from PyQt6.QtCore import QSettings
+    from PySide6.QtCore import QSettings
     return QSettings("DennTech", "DennCad")
 
 
@@ -272,7 +272,7 @@ def _migrate_legacy_review(settings, install_id: str) -> None:
 
 
 def _review_dialog(parent) -> str:
-    from PyQt6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QMessageBox
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Information)
     box.setWindowTitle("DennCad")
@@ -300,7 +300,7 @@ def request_review() -> bool:
 
 
 def _review_unavailable(parent, _text) -> None:
-    from PyQt6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QMessageBox
     QMessageBox.information(parent, "DennCad", REVIEW_UNAVAILABLE)
 
 

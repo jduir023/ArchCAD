@@ -8,16 +8,16 @@ import json
 import math
 import uuid
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,
 )
 from pathlib import Path as _Path
 
-from PyQt6.QtCore  import (
-    Qt, QPointF, QLineF, QRectF, pyqtSignal, QEvent, QSettings, QStandardPaths,
+from PySide6.QtCore  import (
+    Qt, QPointF, QLineF, QRectF, Signal, QEvent, QSettings, QStandardPaths,
 )
-from PyQt6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
+from PySide6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand, QPolygonF)
 
 from items import (RoomItem, RoofItem, WallItem, DoorItem, WindowItem,
@@ -30,7 +30,7 @@ from fixtures import FixtureItem
 
 def file_dialog_geometry(parent, max_w=900, max_h=640, min_w=640, min_h=480):
     """A sane, centered rect for Open/Save dialogs (FAIL 9)."""
-    from PyQt6.QtCore import QRect
+    from PySide6.QtCore import QRect
     host = parent.window() if parent is not None else None
     if host is not None:
         frame = host.frameGeometry()
@@ -394,13 +394,13 @@ class _NoticeUndoStack(QUndoStack):
 
 
 class CADCanvas(QGraphicsView):
-    status_notice = pyqtSignal(str)   # short message for the status bar
+    status_notice = Signal(str)   # short message for the status bar
 
-    status_message    = pyqtSignal(str)
-    selection_changed = pyqtSignal(list)    # list[QGraphicsItem]
-    viewport_changed  = pyqtSignal()        # scroll or resize
-    scale_changed     = pyqtSignal(float)   # scale_ratio updated
-    layers_changed    = pyqtSignal()        # layer list modified
+    status_message    = Signal(str)
+    selection_changed = Signal(list)    # list[QGraphicsItem]
+    viewport_changed  = Signal()        # scroll or resize
+    scale_changed     = Signal(float)   # scale_ratio updated
+    layers_changed    = Signal()        # layer list modified
 
     def __init__(self, parent=None):
         scene = QGraphicsScene()
@@ -1395,7 +1395,7 @@ class CADCanvas(QGraphicsView):
                 self._undo_stack.push(_AddCmd(self.scene(), item))
 
         elif act_del and chosen == act_del:
-            from PyQt6.QtGui import QUndoCommand
+            from PySide6.QtGui import QUndoCommand
 
             class _MultiDelCmd(QUndoCommand):
                 def __init__(self, sc, items):

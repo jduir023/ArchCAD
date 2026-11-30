@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import math
 
-from PyQt6.QtCore import Qt, QRectF, QPointF, QLineF
-from PyQt6.QtGui  import QPen, QBrush, QColor, QPainterPath, QPolygonF, QFont
+from PySide6.QtCore import Qt, QRectF, QPointF, QLineF
+from PySide6.QtGui  import QPen, QBrush, QColor, QPainterPath, QPolygonF, QFont
 
 import items as _items
 

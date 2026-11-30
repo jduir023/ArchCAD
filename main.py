@@ -20,8 +20,8 @@ def _per_monitor_v2() -> None:
 
 _per_monitor_v2()
 
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui     import QPalette, QColor, QFont, QIcon
+from PySide6.QtWidgets import QApplication
+from PySide6.QtGui     import QPalette, QColor, QFont, QIcon
 from mainwindow import MainWindow
 
 _ICON_PATH = Path(__file__).resolve().with_name('icon.ico')
@@ -247,8 +247,8 @@ def main():
 
 def _first_launch_note(window) -> bool:
     """One dialog the first time the app is opened. Tests do not call main()."""
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QMessageBox
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMessageBox
     from app_defaults import DISCLAIMER
     settings = QSettings()
     seen = settings.value('disclaimer_seen')

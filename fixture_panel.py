@@ -5,12 +5,12 @@ to show all fixtures for that category.  Clicking a tile activates
 placement mode on the canvas.
 """
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QGridLayout, QToolButton,
     QComboBox, QScrollArea, QStackedWidget, QFrame,
 )
-from PyQt6.QtCore    import Qt, QSize, pyqtSignal
-from PyQt6.QtGui     import QPixmap, QPainter, QColor, QIcon
+from PySide6.QtCore    import Qt, QSize, Signal
+from PySide6.QtGui     import QPixmap, QPainter, QColor, QIcon
 
 from fixtures import FIXTURE_SPECS, FIXTURE_CATEGORIES
 
@@ -116,7 +116,7 @@ class FixturePanel(QWidget):
     Category dropdown + scrollable tile grid.
     Emit fixture_selected(str key) when a tile is clicked.
     """
-    fixture_selected = pyqtSignal(str)
+    fixture_selected = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)

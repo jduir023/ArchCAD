@@ -9,7 +9,7 @@ if '--gui' in sys.argv:
 else:
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 import mainwindow
 from items import RoomItem, WallItem, DoorItem, WindowItem
 from estimator import MaterialEstimator

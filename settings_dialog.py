@@ -1,12 +1,12 @@
 """Settings for prices, the labor rate, and local code numbers."""
 from __future__ import annotations
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QDoubleSpinBox,
     QSpinBox, QTableWidget, QTableWidgetItem, QPushButton, QHeaderView,
     QAbstractItemView, QDialogButtonBox,
 )
-from PyQt6.QtCore import Qt
+from PySide6.QtCore import Qt
 
 from app_defaults import (
     DISCLAIMER, CODE_KEYS, load_defaults, save_defaults, defaults_path,
