@@ -12,8 +12,9 @@ Opt-in only until Phase 5: the dialog builds this view when
   click and the drawn pixel agree (pick = scene3d.cpu_pick on the CPU).
 * Forward pass: sky gradient + sun, Lambert / Blinn-GGX-lite PBR-ready shading
   (base colour x albedo map, roughness, metalness, opacity), ACES tonemap.
-  Shadows are off by default (Phase 2, CP). CP's passes plug in through
-  denngl_passes.PASS_ORDER and read a render_api.Frame.
+  The forward pass draws no shadows; cascaded shadows come from CP's passes
+  (denngl_passes.ShadowCSMPass), which plug in through denngl_passes.PASS_ORDER
+  and read a render_api.Frame.
 * Phase 2 (CP, CQ 2:58 PM): when the passes set up, they draw the whole frame
   and the forward pass is skipped; if any pass fails to set up, compile or run,
   every pass is released and the forward pass draws (this frame and after).
@@ -24,7 +25,11 @@ Opt-in only until Phase 5: the dialog builds this view when
   ``DENNCAD_DENNGL_FAIL`` forces that path: '1'/'construct' (on build),
   'init' (in initializeGL), 'paint' (first paintGL).
 
-Nothing here writes QSettings, the registry or any cache directory.
+Nothing here writes QSettings or the registry.  One cache directory is written, by CP's
+passes, not by this module: the IBL bake cache, denngl_passes/ibl_cache.py, at
+%LOCALAPPDATA%\\DennTech\\DennCad\\ibl\\<version-hash>\\ (async .npz writes; rebuilt when
+missing or corrupt; off with DENNCAD_IBL_CACHE=0, and off in tests unless the run proves
+isolation).  Qt / GL driver shader caches are outside DennCad's control.
 """
 from __future__ import annotations
 
