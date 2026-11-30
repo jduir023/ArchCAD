@@ -63,12 +63,82 @@ def isolate_settings(root, seed=True):
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(ini))
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.SystemScope, str(ini / 'system'))
+    _redirect_org_app_settings()
     if seed:
         s = QSettings(str(ini / 'DennTech' / 'DennCad.ini'), QSettings.Format.IniFormat)
         s.setValue('disclaimer_seen', True)
         s.setValue('review_prompt_seen', True)
         s.sync()
     return ini
+
+
+def _redirect_org_app_settings():
+    """QSettings("DennTech", "DennCad") (org/app form) is always NativeFormat,
+    i.e. HKCU on Windows, whatever setDefaultFormat says (store_license and
+    canvas use that form).  Swap PySide6.QtCore.QSettings for a subclass that
+    maps the org/app form to IniFormat, so it lands under setPath() above.
+    Must run before app modules do `from PySide6.QtCore import QSettings`."""
+    import PySide6.QtCore as QtCore
+    base = QtCore.QSettings
+    if getattr(base, '_cp_iso', False):
+        return
+
+    class IsoSettings(base):
+        _cp_iso = True
+
+        def __init__(self, *a, **k):
+            if a and isinstance(a[0], str) and not k and (
+                    len(a) == 1 or (len(a) == 2 and isinstance(a[1], str))):
+                if len(a) == 1 and a[0].lower().endswith('.ini'):
+                    super().__init__(*a)
+                    return
+                super().__init__(base.Format.IniFormat, base.Scope.UserScope, *a)
+                return
+            if (len(a) >= 2 and isinstance(a[0], base.Scope)):
+                super().__init__(base.Format.IniFormat, *a, **k)
+                return
+            if a and a[0] == base.Format.NativeFormat:
+                a = (base.Format.IniFormat,) + tuple(a[1:])
+            super().__init__(*a, **k)
+
+    IsoSettings.__name__ = IsoSettings.__qualname__ = 'QSettings'
+    QtCore.QSettings = IsoSettings
+
+
+def owner_registry_snapshot():
+    """Read-only dump of HKCU\\Software\\DennTech\\DennCad (all subkeys)."""
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    out = {}
+
+    def walk(path):
+        try:
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ)
+        except OSError:
+            return
+        with k:
+            i = 0
+            while True:
+                try:
+                    n, v, t = winreg.EnumValue(k, i)
+                except OSError:
+                    break
+                out[path + '\\' + n] = repr((v, t))
+                i += 1
+            i = 0
+            subs = []
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(k, i))
+                except OSError:
+                    break
+                i += 1
+        for sk in subs:
+            walk(path + '\\' + sk)
+    walk(r'Software\DennTech\DennCad')
+    return out
 
 
 def block_pyqt():

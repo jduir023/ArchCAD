@@ -31,6 +31,7 @@ _iso.use_tree()
 
 CALLS = []
 RES = dict(tag=TAG, negative=NEG)
+REG_BEFORE = _iso.owner_registry_snapshot()
 
 
 def _wrap(mod, name):
@@ -78,6 +79,8 @@ def main():
         RES['qsettings_format'] = str(__import__('PySide6.QtCore', fromlist=['QSettings'])
                                       .QSettings().format())
         RES['qsettings_file'] = __import__('PySide6.QtCore', fromlist=['QSettings']).QSettings().fileName()
+        import store_license
+        RES['review_settings_file'] = store_license._review_settings().fileName()
         app = QApplication.instance()
         RES['main_window_shown'] = any(type(w).__name__ == 'MainWindow' and w.isVisible()
                                        for w in app.topLevelWidgets())
@@ -95,17 +98,22 @@ def main():
     RES['calls'] = CALLS
     RES['pyqt6_loaded'] = [k for k, v in sys.modules.items() if k.startswith('PyQt6') and v is not None]
     RES['pyside6_qtcore_loaded'] = 'PySide6.QtCore' in sys.modules
+    reg_after = _iso.owner_registry_snapshot()
+    RES['owner_registry_values'] = len(REG_BEFORE)
+    RES['owner_registry_unchanged'] = (reg_after == REG_BEFORE)
+    RES['owner_registry_diff'] = sorted(k for k in set(REG_BEFORE) | set(reg_after)
+                                        if REG_BEFORE.get(k) != reg_after.get(k))
     owner = _iso.owner_cache_dir()
     n = lambda p: os.path.normcase(os.path.abspath(p or ''))
     loc = RES.get('cache_location', '')
     if NEG:
-        RES['pass_'] = (RES.get('exit', '').startswith('RuntimeError')
+        RES['pass_'] = (RES['owner_registry_unchanged'] and RES.get('exit', '').startswith('RuntimeError')
                         and any(c['fn'] == 'assert_cache_location_isolated' and 'raised' in c
                                 for c in CALLS)
                         and 'cache_location' not in RES)
     else:
         fns = [c['fn'] for c in CALLS if 'raised' not in c]
-        RES['pass_'] = (fns.count('isolate_qt_caches') >= 1
+        RES['pass_'] = (RES['owner_registry_unchanged'] and fns.count('isolate_qt_caches') >= 1
                         and fns.count('assert_cache_location_isolated') >= 2   # main() + showEvent
                         and '_ensure_quit_hook' in fns
                         and not any('raised' in c for c in CALLS)
