@@ -3,7 +3,9 @@
 Every check process calls isolate(tag) BEFORE importing Qt or any DennCad
 module.  It redirects USERPROFILE, HOME, LOCALAPPDATA, APPDATA, TEMP and TMP
 (plus DENNCAD_SHADER_CACHE_DIR) into .cp_scratch/iso/<tag> under this
-worktree, and blocks PyQt6 so the two bindings can never mix in one process.
+worktree, points QSettings at an INI file there (on Windows QSettings is the
+registry, which no env var redirects), and blocks PyQt6 so the two bindings
+can never mix in one process.
 After QApplication exists, assert_isolated(app) aborts unless Qt's
 CacheLocation is inside the scratch dir and not the owner's
 %LOCALAPPDATA%\\DennTech\\DennCad.
@@ -17,7 +19,7 @@ from pathlib import Path
 
 WT = Path(__file__).resolve().parents[1]
 SCRATCH = WT / '.cp_scratch'
-OVERLAY = SCRATCH / 'overlay'
+TESTTREE = SCRATCH / 'testtree'
 RESULTS = SCRATCH / 'results'
 _ROOT = None
 
@@ -49,7 +51,24 @@ def isolate(tag, fresh=True):
     sys.dont_write_bytecode = True
     block_pyqt()
     _ROOT = root
+    isolate_settings(root)
     return root
+
+
+def isolate_settings(root, seed=True):
+    """QSettings() -> INI under the scratch dir, never HKCU\\Software\\DennTech."""
+    from PySide6.QtCore import QSettings
+    ini = root / 'settings'
+    ini.mkdir(parents=True, exist_ok=True)
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(ini))
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.SystemScope, str(ini / 'system'))
+    if seed:
+        s = QSettings(str(ini / 'DennTech' / 'DennCad.ini'), QSettings.Format.IniFormat)
+        s.setValue('disclaimer_seen', True)
+        s.setValue('review_prompt_seen', True)
+        s.sync()
+    return ini
 
 
 def block_pyqt():
@@ -80,34 +99,9 @@ def assert_isolated(app):
     return loc
 
 
-def use_overlay():
-    """Import DennCad modules from the scratch overlay (see make_overlay.py)."""
-    sys.path.insert(0, str(OVERLAY))
-    os.chdir(str(OVERLAY))
+def use_tree(path=None):
+    """Import DennCad modules from `path` (default: this worktree itself)."""
+    p = str(path or WT)
+    sys.path.insert(0, p)
+    os.chdir(p)
 
-
-def keepalive_parent_item():
-    """HARNESS-ONLY workaround for CQ's not-yet-ported core in the overlay.
-
-    PySide6 6.11 (6.11.0 and 6.11.3 both): QGraphicsItem.parentItem() (and
-    parentWidget()) that returns None makes Python own the C++ item, so a
-    top-level scene item is deleted when its last Python ref drops (all
-    walls/openings vanish after canvas.open_project).  The CP-owned edit3d.py
-    avoids parentItem(); CQ's canvas/items/mainwindow still call it.  This
-    patch answers None for top-level items without touching the C++ call.
-    """
-    from PySide6.QtWidgets import QGraphicsItem
-    orig_item = QGraphicsItem.parentItem
-    orig_widget = QGraphicsItem.parentWidget
-    if getattr(orig_item, '_cp_keepalive', False):
-        return
-
-    def parentItem(self):
-        return None if self.topLevelItem() is self else orig_item(self)
-
-    def parentWidget(self):
-        return None if self.topLevelItem() is self else orig_widget(self)
-
-    parentItem._cp_keepalive = True
-    QGraphicsItem.parentItem = parentItem
-    QGraphicsItem.parentWidget = parentWidget

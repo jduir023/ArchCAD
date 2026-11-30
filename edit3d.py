@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import qt_compat  # noqa: F401  PySide6 shims (CQ); load before any item code
 from PySide6.QtCore import QPointF
 
 JOIN_EPS_IN = 0.5
@@ -30,9 +31,11 @@ def snap_dist(dist, canvas, fine=False):
 def _is_top_level(item):
     """True if the scene item has no parent item.
 
-    Uses topLevelItem(), not parentItem(): under PySide6 6.11 a
+    Uses topLevelItem(), not parentItem(): under PySide6 6.11 a raw
     parentItem() call that returns None hands the C++ item to Python, so
     the scene item is destroyed when the last Python reference drops.
+    qt_compat (imported above) patches parentItem() too; this stays so the
+    walk is safe even if edit3d is imported before qt_compat is installed.
     """
     return item.topLevelItem() is item
 

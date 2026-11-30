@@ -1,9 +1,10 @@
-"""Run existing 3D tests under PySide6 (offscreen, isolated, PyQt6 blocked).
+"""Run the existing 3D tests under PySide6 (offscreen, isolated, PyQt6 blocked).
 
+    .venv-ps6\\Scripts\\python.exe cp_ps6_checks\\make_testtree.py
     .venv-ps6\\Scripts\\python.exe cp_ps6_checks\\run_tests_ps6.py [pytest args]
 
-Tests run from the scratch overlay (make_overlay.py) because QB's test files
-and CQ's core still import PyQt6 on their branches.
+Runs in .cp_scratch/testtree (this branch's HEAD + QB's committed PySide6
+test files, see make_testtree.py): CQ's real ported core, no conversion.
 """
 from __future__ import annotations
 
@@ -21,14 +22,11 @@ DEFAULT = ['test_edit3d.py', 'test_cq_3d3.py', 'test_cq_3d4.py', 'test_picks_ope
 if __name__ == '__main__':
     _iso.isolate('pytest')
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
-    _iso.use_overlay()
-    _iso.keepalive_parent_item()  # CQ-core preview only, see _iso.py
+    _iso.use_tree(_iso.TESTTREE)
     import pytest
     args = sys.argv[1:] or DEFAULT
-    # --noconftest: QB's conftest os._exit()s before the report prints;
-    # its cache isolation is already done by _iso.isolate().
-    rc = pytest.main(['-q', '-rf', '-p', 'no:cacheprovider', '--noconftest', '-o', 'addopts=',
+    rc = pytest.main(['-q', '-rf', '-p', 'no:cacheprovider', '-o', 'addopts=',
                       '--tb=short'] + args)
     leaked = [k for k, v in sys.modules.items() if k.startswith('PyQt6') and v is not None]
-    print('PYQT6_LOADED', leaked)
+    print('PYQT6_LOADED', leaked, flush=True)
     sys.exit(int(rc))

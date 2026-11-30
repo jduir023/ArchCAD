@@ -2,8 +2,9 @@
 
     .venv-ps6\\Scripts\\python.exe cp_ps6_checks\\live_ps6.py --api vulkan --mode all
 
-Own isolated process (see _iso.py), PyQt6 blocked, runs from the scratch
-overlay (make_overlay.py) so MainWindow can open the four official scenes.
+Own isolated process (see _iso.py), PyQt6 blocked, QSettings in scratch INI.
+Runs the real app modules straight from this worktree (CQ's ported core +
+qt_compat, CP's 3D); MainWindow opens the four official scenes.
 Modes:
   picks  - Wren/CQ four-scene pick score (Corner+Front, 8 per class) -> 253
   fps    - official 5x house stress, fps_qtimer x3, median >= 55
@@ -57,7 +58,7 @@ elif ARGS.fallback == 'vkfail':
 elif ARGS.fallback == 'd3dfail':
     os.environ['DENNCAD_3D_API'] = 'd3d11'
 
-_iso.use_overlay()
+_iso.use_tree()
 import faulthandler  # noqa: E402
 import threading  # noqa: E402
 _iso.RESULTS.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,6 @@ dsc.isolate_qt_caches()
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
-_iso.keepalive_parent_item()  # CQ-core preview only, see _iso.py
 import PySide6  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
