@@ -290,7 +290,20 @@ def plan_point_on_z(view, sx, sy, z):
     Returns (x, y) in plan inches, or None.
     """
     import numpy as np
-    from viewer3d_quick import camera_params
+    try:
+        from scene3d import camera_params
+    except ImportError:  # pragma: no cover - older trees
+        from viewer3d_quick import camera_params
+    ray_at = getattr(view, 'ray_at', None)
+    if callable(ray_at):
+        # DennGL: the renderer's own ray (Quick Y-up frame, as camera_params).
+        r = ray_at(sx, sy)
+        if r is None:
+            return None
+        origin = np.asarray(from_quick(r[0]), float)
+        direction = np.asarray(from_quick(r[1]), float)
+        dn = float(np.linalg.norm(direction)) or 1.0
+        return _ray_hit_z(origin, direction / dn, z)
     q = getattr(view, '_quick', None) or view
     w, h = max(1, int(q.width())), max(1, int(q.height()))
     cam = getattr(view, '_cam', None)
@@ -319,7 +332,11 @@ def plan_point_on_z(view, sx, sy, z):
         dn = float(np.linalg.norm(direction)) or 1.0
         direction = direction / dn
         origin = eye
-    # origin + t * direction, z-component = z
+    return _ray_hit_z(origin, direction, z)
+
+
+def _ray_hit_z(origin, direction, z):
+    """origin + t * direction with z-component = z, t > 0 -> (x, y) or None."""
     dz = float(direction[2])
     if abs(dz) < 1e-9:
         return None

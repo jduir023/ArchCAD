@@ -96,8 +96,7 @@ and `scene3d.py` only, plus a contract-test update.
 Move the pure-NumPy pieces out of `viewer3d_quick.py` unchanged, and re-export them from
 `viewer3d_quick` so Quick keeps working:
 - `STRIDE_F = 14`. Per-vertex float32: position 3, normal 3, uv 2 (inches / tile), tangent 3, binormal 3.
-  Model space: inches, Z up (`edit3d.from_quick` maps Quick Y-up back to this). DennGL renders in
-  **model space Z-up** directly, so there's no Quick Y-up conversion.
+  ~~Model space: inches, Z up; DennGL renders in model space Z-up directly.~~ **Superseded, see Errata E1.**
 - `MeshSpec(uid, part, material, verts[n,14] f32, index u32, bmin, bmax, faces, names, pick_only)`
 - `Scene(meshes, materials{key: MaterialSpec}, center, radius, faces_in, faces_drawn, ground)`
 - `MaterialSpec(key, base, roughness, metalness, opacity, albedo, normal, normal_strength, tile,
@@ -243,6 +242,21 @@ Rules for all three:
    The owner decides the budget. 1K sets are the fallback.
 6. **Licence obligations for PySide6 (LGPL)** remain a packaging task: notices, source offer, EULA
    carve-out. That's owner and packaging work, not part of this renderer project.
+
+## Errata (QB review, 1:23 PM CT, 2026-11-30; applied in Phase 0)
+- **E1 Frame.** `scene3d.camera_params()` and `MeshSpec.verts` keep today's Quick (QML) frame,
+  **Y up**, unchanged (model (x, y, z) -> (x, z, -y) via `to_quick`, inches). DennGL renders in that
+  same frame, so picks stay 253/253. Every "Z-up" statement about DennGL/scene data above is
+  superseded. `ray_at` returns (origin, direction) in the same frame. `edit3d.from_quick` maps back.
+- **E2 cpu_pick** moved into `scene3d.py` unchanged; `viewer3d_quick` re-imports it.
+- **E3 edit3d.plan_point_on_z** imports `camera_params` from `scene3d` (falls back to
+  `viewer3d_quick`) and prefers `view.ray_at` when present; behaviour identical otherwise.
+- **E4 render_api** exports `GPU_MEMBERS`, `CLASSIC_MEMBERS`, `NEW_MEMBERS`, `DENNGL_MEMBERS` and
+  `missing_members(cls, tier)`. New members (`ray_at`, `set_quality`, `render_image`, `stats`) and
+  the look/stage setters are required of DennGL only; Quick is exempt until it is removed.
+- **E5** numpy follows the packaging pin **2.4.4** (not 2.5.5). The soak gate is **Wren's 7 rounds x 6
+  scenes**, not 2x6. `_cam` keys follow the fixture: az, el, center, **scale**, dist, **panx, pany**,
+  explode, **proj** ('persp'/'ortho'), fov (no `ortho`/`pan` keys).
 
 ## Requests
 (none yet)
