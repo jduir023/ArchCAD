@@ -82,3 +82,49 @@ Stick-built calls (`roof_framing='stick'`) still return the five keys, with
 The viewer's `normalize_roof_hardware` copies only the five required keys,
 so this extra key does not break its schema. Truss calls omit it, so the
 raw dict keys match the viewer's fallback.
+
+
+## Optional keys (eave, barge, lookouts)
+
+These keys are added so the 3D viewer can draw the eave, fly rafter and
+lookouts. They do not change the five required keys, their types, or their
+order. Units are plan inches; `z` is at the plate unless a key notes
+otherwise. Geometry uses the same `eave_in` / `overhang_in` already passed
+into the function.
+
+```text
+'tail_ends':       [ (x, y, z), ... ]
+                   One plumb-cut point per truss or rafter, at the
+                   overhang, on both eaves. z = plate_z.
+
+'subfascia_runs':  [ ((x1, y1, z), (x2, y2, z)), ... ]
+                   One run per eave, at the tail ends, for the full
+                   building length. The corners go out by the overhang
+                   so they meet the barge lines (the overhang returns).
+                   A hip roof has four eaves. z = plate_z.
+
+'barge_lines':     [ ((x_eave, y_eave, z_eave), (x_ridge, y_ridge, z_ridge)), ... ]
+                   One per rake side, offset past the gable wall by the
+                   overhang, at roof pitch, from the eave corner to the
+                   ridge. A gable has four (two rakes at each end).
+                   z_eave is plate_z; z_ridge is plate_z plus the rise
+                   over (half-span + overhang). Hip roofs have no rakes:
+                   the list is empty.
+
+'lookouts':        [ ((x1, y1, z), (x2, y2, z)), ... ]
+                   24 in o.c. across the span, from the first inside
+                   truss/rafter over the gable end to the barge, both
+                   ends. Count is (floor(span_in / 24) + 1) * 2, the
+                   same formula as the estimator takeoff. z follows the
+                   roof plane so the outer end meets the barge. Empty
+                   on a hip roof.
+
+'gable_mode':      'dropped' or 'outlooker' for a truss roof
+                   ('dropped' unless gable_mode is passed in),
+                   and None for stick.
+```
+
+The required-key layout rules above are unchanged. Stick-built calls still
+return the five required keys with `ties` filled and `laterals` /
+`diagonals` / `gable_braces` empty, plus `ridge_type` and these optional
+keys.

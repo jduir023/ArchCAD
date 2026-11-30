@@ -8942,6 +8942,9 @@ class MaterialEstimator:
             'cathedral_ceiling', bool(getattr(settings, 'cathedral_ceiling', False)))
         extra.setdefault(
             'truss_type', str(getattr(settings, 'truss_type', '') or ''))
+        extra.setdefault(
+            'stick_roof_style',
+            str(getattr(settings, 'stick_roof_style', '') or ''))
         return roof_hardware_points(
             bb=(0.0, 0.0, width_in, length_in),
             plate_z=0.0,

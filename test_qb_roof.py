@@ -33,7 +33,8 @@ from estimator import (  # noqa: E402
 from roof_hardware_data import (  # noqa: E402
     LATERAL_OC_IN, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_2X8, RIDGE_TYPE_LVL,
     hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
-    ridge_type_for_stick, roof_hardware_points, truss_stations_in,
+    gable_lookout_count, ridge_type_for_stick, roof_hardware_points,
+    truss_stations_in,
 )
 
 
@@ -174,7 +175,10 @@ def test_schema_along_x_and_short_span_mid_lateral():
         bb=bb, plate_z=0.0, pitch=6, eave_in=12.0, stations=stations,
         along_y=False, spacing_in=24.0)
     exp = _fallback_like(bb, 0.0, 6, 12.0, stations, False)
-    assert got == exp
+    # Compare only the required keys; optional eave/barge/lookout keys are
+    # extra and must not change the viewer fallback values.
+    for k in ('overhang_in', 'ties', 'laterals', 'diagonals', 'gable_braces'):
+        assert got[k] == exp[k]
     assert len(got['laterals']) == 1  # mid-span fallback, span == 96"
 
 
@@ -664,3 +668,125 @@ if __name__ == '__main__':
             print(f'  FAIL  {name}\n        {exc}')
     print(f'\n  {len(tests) - failed}/{len(tests)} passed')
     sys.exit(1 if failed else 0)
+
+def _opt_keys(got):
+    return {k: got[k] for k in ('tail_ends', 'subfascia_runs', 'barge_lines',
+                                'lookouts', 'gable_mode')}
+
+
+def test_schema_optional_keys_gable_and_hip_truss_and_stick():
+    """Gable and hip, truss and stick: tuple shapes, counts, hip has no rakes."""
+    bb = (0.0, 0.0, 360.0, 480.0)  # 30 ft span, 40 ft eave
+    eave = 18.0
+    plate = 96.0
+    truss_st = truss_stations_in(480.0, 24.0)
+    stick_st = truss_stations_in(480.0, 16.0)
+    span = 360.0
+    want_looks = gable_lookout_count(span)
+    assert want_looks == 32
+
+    cases = [
+        ('truss-gable', dict(stations=truss_st, spacing_in=24.0,
+                             roof_framing='truss'), 'dropped', False),
+        ('truss-hip', dict(stations=truss_st, spacing_in=24.0,
+                           roof_framing='truss', truss_type='hip'),
+         'dropped', True),
+        ('stick-gable', dict(stations=stick_st, spacing_in=16.0,
+                             roof_framing='stick'), None, False),
+        ('stick-hip', dict(stations=stick_st, spacing_in=16.0,
+                           roof_framing='stick', stick_roof_style='hip'),
+         None, True),
+    ]
+    for name, kw, mode, hip in cases:
+        got = roof_hardware_points(
+            bb=bb, plate_z=plate, pitch=4, eave_in=eave, along_y=True, **kw)
+        # Required keys stay first and unchanged in type.
+        assert list(got)[:5] == ['overhang_in', 'ties', 'laterals',
+                                 'diagonals', 'gable_braces']
+        assert got['overhang_in'] == eave
+        assert got['gable_mode'] is mode
+        st = kw['stations']
+        assert len(got['tail_ends']) == 2 * len(st)
+        assert all(isinstance(p, tuple) and len(p) == 3 for p in got['tail_ends'])
+        assert all(p[2] == plate for p in got['tail_ends'])
+        n_sub = 4 if hip else 2
+        assert len(got['subfascia_runs']) == n_sub, name
+        for run in got['subfascia_runs']:
+            assert isinstance(run, tuple) and len(run) == 2
+            assert all(isinstance(pt, tuple) and len(pt) == 3 for pt in run)
+            assert run[0][2] == run[1][2] == plate
+        if hip:
+            assert got['barge_lines'] == []
+            assert got['lookouts'] == []
+        else:
+            assert len(got['barge_lines']) == 4, name
+            for run in got['barge_lines']:
+                assert isinstance(run, tuple) and len(run) == 2
+                (xe, ye, ze), (xr, yr, zr) = run
+                assert ze == plate
+                assert zr > ze  # at roof pitch, up to the ridge
+            assert len(got['lookouts']) == want_looks, name
+            for run in got['lookouts']:
+                assert isinstance(run, tuple) and len(run) == 2
+                assert all(isinstance(pt, tuple) and len(pt) == 3 for pt in run)
+        if not hip:
+            # Corners of the eave subfascia meet the barge eave points.
+            barge_eaves = {run[0] for run in got['barge_lines']}
+            sub_pts = {pt for run in got['subfascia_runs'] for pt in run}
+            assert barge_eaves <= sub_pts, name
+
+
+def test_schema_overhang_keys_cross_check_takeoff_counts():
+    """Schema barge / lookout / eave-subfascia counts match the takeoff."""
+    # 30x40, 1.5 ft overhang, pitch 4. Span is the short side (30 ft).
+    looks_want = gable_lookout_count(30 * 12)
+    # Stick gable takeoff.
+    stick = _stick_rep(30, 40)
+    look_lines = [ln for ln in stick.lines
+                  if 'lookout' in ln.description.lower()
+                  and 'outrigger' not in ln.description.lower()]
+    assert look_lines and int(sum(ln.qty for ln in look_lines)) == looks_want
+    barge_lines = [ln for ln in stick.lines
+                   if 'barge rafter' in ln.description.lower()]
+    # Four barges, possibly nested into stock boards: total pieces cover 4 runs.
+    assert barge_lines and int(sum(ln.qty for ln in barge_lines)) >= 4
+    bb = (0.0, 0.0, 360.0, 480.0)
+    st_stick = truss_stations_in(480.0, 16.0)
+    spec_s = roof_hardware_points(
+        bb=bb, plate_z=0.0, pitch=4, eave_in=18.0, stations=st_stick,
+        along_y=True, spacing_in=16.0, roof_framing='stick')
+    assert len(spec_s['barge_lines']) == 4
+    assert len(spec_s['lookouts']) == looks_want
+    assert len(spec_s['subfascia_runs']) == 2
+    # Each eave run is building length + 2 * overhang = 40 + 3 = 43 ft.
+    def _run_ft(run):
+        (x1, y1, _z1), (x2, y2, _z2) = run
+        return ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 / 12.0
+    assert all(abs(_run_ft(r) - 43.0) < 1e-6 for r in spec_s['subfascia_runs'])
+
+    # Truss gable: same lookout formula (2x4 gable outrigger / lookout).
+    truss = MaterialEstimator().run(
+        _rect(30, 40), _settings(roof_framing='truss', truss_type='fink',
+                                 rafter_overhang_ft=1.5))
+    tlook = [ln for ln in truss.lines
+             if 'lookout' in ln.description.lower()]
+    assert tlook and int(sum(ln.qty for ln in tlook)) == looks_want
+    st_truss = truss_stations_in(480.0, 24.0)
+    spec_t = roof_hardware_points(
+        bb=bb, plate_z=0.0, pitch=4, eave_in=18.0, stations=st_truss,
+        along_y=True, spacing_in=24.0, roof_framing='truss')
+    assert len(spec_t['lookouts']) == looks_want
+    assert len(spec_t['barge_lines']) == 4
+    assert spec_t['gable_mode'] == 'dropped'
+
+    # Hip: no barges or lookouts in the schema or the takeoff.
+    hip = MaterialEstimator().run(
+        _rect(30, 40), _settings(roof_framing='truss', truss_type='hip',
+                                 rafter_overhang_ft=1.5))
+    assert not [ln for ln in hip.lines if 'barge rafter' in ln.description.lower()]
+    assert not [ln for ln in hip.lines if 'lookout' in ln.description.lower()]
+    spec_h = roof_hardware_points(
+        bb=bb, plate_z=0.0, pitch=4, eave_in=18.0, stations=st_truss,
+        along_y=True, spacing_in=24.0, roof_framing='truss', truss_type='hip')
+    assert spec_h['barge_lines'] == [] and spec_h['lookouts'] == []
+    assert len(spec_h['subfascia_runs']) == 4

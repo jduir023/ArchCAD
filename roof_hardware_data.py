@@ -97,6 +97,99 @@ def hardware_run_length_in(rec: dict) -> float:
     return math.hypot(dx, dy)
 
 
+def gable_lookout_count(span_in: float) -> int:
+    """Lookouts at 24 in o.c. across the span, both gable ends.
+
+    Same count the estimator uses: (floor(span_in / 24) + 1) * 2.
+    """
+    if span_in <= 0:
+        return 0
+    return (int(math.floor(float(span_in) / 24.0)) + 1) * 2
+
+
+def _overhang_draw_keys(*, bb, plate_z, pitch, eave, stations, along_y,
+                        is_stick, is_hip, gable_mode):
+    """Optional plan-inch keys so the 3D viewer can draw eaves, barges and lookouts.
+
+    Tuples are exactly the shapes Code Queen asked for. Z is at the plate
+    unless a key notes otherwise (barge and lookouts follow roof pitch).
+    """
+    minx, miny, maxx, maxy = (_f(v) for v in bb)
+    z_plate = _f(plate_z)
+    pitch = max(1.0, _f(pitch, 4.0))
+    eave = max(0.0, _f(eave))
+    stations = [_f(s) for s in (stations or [])]
+    tail_ends = []
+    subfascia_runs = []
+    barge_lines = []
+    lookouts = []
+    mode = None if is_stick else (gable_mode if gable_mode in ('dropped', 'outlooker')
+                                  else 'dropped')
+
+    if along_y:
+        s0, s1, r0, r1 = minx, maxx, miny, maxy
+
+        def xy(span_pos, ridge_pos):
+            return span_pos, ridge_pos
+    else:
+        s0, s1, r0, r1 = miny, maxy, minx, maxx
+
+        def xy(span_pos, ridge_pos):
+            return ridge_pos, span_pos
+
+    def xyz(span_pos, ridge_pos, z=z_plate):
+        x, y = xy(span_pos, ridge_pos)
+        return (x, y, z)
+
+    e_lo, e_hi = s0 - eave, s1 + eave
+    g_lo, g_hi = r0 - eave, r1 + eave
+    mid_s = (s0 + s1) / 2.0
+    half = abs(s1 - s0) / 2.0
+    z_ridge = z_plate + (half + eave) * (pitch / 12.0)
+
+    for r in stations:
+        tail_ends.append(xyz(e_lo, r, z_plate))
+        tail_ends.append(xyz(e_hi, r, z_plate))
+
+    # One run per eave, full building length, corners out to the barge.
+    subfascia_runs.append((xyz(e_lo, g_lo), xyz(e_lo, g_hi)))
+    subfascia_runs.append((xyz(e_hi, g_lo), xyz(e_hi, g_hi)))
+    if is_hip:
+        subfascia_runs.append((xyz(e_lo, g_lo), xyz(e_hi, g_lo)))
+        subfascia_runs.append((xyz(e_lo, g_hi), xyz(e_hi, g_hi)))
+
+    if (not is_hip) and stations:
+        for g in (g_lo, g_hi):
+            barge_lines.append((xyz(e_lo, g, z_plate), xyz(mid_s, g, z_ridge)))
+            barge_lines.append((xyz(e_hi, g, z_plate), xyz(mid_s, g, z_ridge)))
+
+        def z_plane(span_pos):
+            if span_pos <= mid_s:
+                den = mid_s - e_lo
+                t = 0.0 if abs(den) < 1e-9 else (span_pos - e_lo) / den
+                return z_plate + t * (z_ridge - z_plate)
+            den = e_hi - mid_s
+            t = 0.0 if abs(den) < 1e-9 else (span_pos - mid_s) / den
+            return z_ridge + t * (z_plate - z_ridge)
+
+        n_across = gable_lookout_count(abs(s1 - s0)) // 2
+        xs = [s0 + i * 24.0 for i in range(n_across)]
+        if len(stations) >= 2:
+            inner_lo, inner_hi = stations[1], stations[-2]
+            for s in xs:
+                z = z_plane(s)
+                lookouts.append((xyz(s, inner_lo, z), xyz(s, g_lo, z)))
+                lookouts.append((xyz(s, inner_hi, z), xyz(s, g_hi, z)))
+
+    return {
+        'tail_ends': tail_ends,
+        'subfascia_runs': subfascia_runs,
+        'barge_lines': barge_lines,
+        'lookouts': lookouts,
+        'gable_mode': mode,
+    }
+
+
 def roof_hardware_points(*, bb, plate_z, pitch, eave_in, stations,
                          along_y=True, spacing_in=24.0, **kwargs):
     """Return the plan-inch roof-hardware dict the 3D viewer draws.
@@ -150,6 +243,13 @@ def roof_hardware_points(*, bb, plate_z, pitch, eave_in, stations,
         want_gable = bool(kwargs.get('include_gable_braces'))
     else:
         want_gable = (truss_type != 'hip') and not is_stick
+    if is_stick:
+        is_hip = str(kwargs.get('stick_roof_style') or '').lower() == 'hip'
+        gable_mode = None
+    else:
+        is_hip = (truss_type == 'hip')
+        raw_mode = str(kwargs.get('gable_mode') or '').lower()
+        gable_mode = raw_mode if raw_mode in ('dropped', 'outlooker') else 'dropped'
 
     ties = []
     laterals = []
@@ -165,7 +265,14 @@ def roof_hardware_points(*, bb, plate_z, pitch, eave_in, stations,
             pitch, cathedral=cathedral,
             rafter_size=str(kwargs.get('rafter_size') or '2x6'))
 
+    def _attach_overhang():
+        empty.update(_overhang_draw_keys(
+            bb=(minx, miny, maxx, maxy), plate_z=z_plate, pitch=pitch,
+            eave=eave, stations=stations, along_y=along_y,
+            is_stick=is_stick, is_hip=is_hip, gable_mode=gable_mode))
+
     if len(stations) < 1:
+        _attach_overhang()
         return empty
 
     if along_y:
@@ -189,9 +296,11 @@ def roof_hardware_points(*, bb, plate_z, pitch, eave_in, stations,
         def span_pt(a, b):
             return b, a
 
-    # Stick-built roofs use this function for tie positions, overhang and
-    # ridge type only. Truss laterals / diagonals / gable braces stay off.
+    # Stick-built roofs use this function for tie positions, overhang,
+    # ridge type, and the optional eave/barge/lookout keys. Truss laterals
+    # / diagonals / gable braces stay off.
     if is_stick:
+        _attach_overhang()
         return empty
 
     y0, y1 = stations[0], stations[-1]
@@ -241,4 +350,5 @@ def roof_hardware_points(*, bb, plate_z, pitch, eave_in, stations,
                 'x2': ix2, 'y2': iy2, 'z2': z_chord,
             })
 
+    _attach_overhang()
     return empty
