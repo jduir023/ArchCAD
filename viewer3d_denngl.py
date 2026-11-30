@@ -724,7 +724,15 @@ class DennGLWidget(v3.Viewer3DWidget):
 
     # -- drawing ---------------------------------------------------------------
     def _look(self):
-        return sun_params(self._hour, self._sky)
+        look = sun_params(self._hour, self._sky)
+        if self._hour is None:
+            # DennGL default sun (CP, CQ-authorised): the Classic/Quick key light sits behind
+            # the default camera and hid every cast shadow; use a side-lit world-fixed sun.
+            from denngl_passes.frame_view import default_sun_dir
+            d = default_sun_dir()
+            look = dict(look, sunDir=d, sunElev=math.degrees(math.asin(d[1])),
+                        sunAzim=math.degrees(math.atan2(d[0], d[2])))
+        return look
 
     def _draw(self, fbo, fw, fh, dpr, w, h, aspect=None, forward=True, still=False):
         """Sky + forward pass into ``fbo`` (fw x fh device px). Returns the Frame.

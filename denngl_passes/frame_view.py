@@ -235,6 +235,28 @@ def gl_mat(m):
     return np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
 
 
+# DennGL default sun (no hour set).  Classic/Quick keep viewer3d._LIGHT, a key light that in
+# the Quick frame sits ~16 deg from the default Corner camera (azimuth -40 vs -56), so every
+# cast shadow fell straight behind the model.  This sun is world-fixed (orbits keep the
+# shadow cache) and side-lit for the Corner view: 75 deg round from the camera, 40 deg up.
+DEFAULT_SUN_AZ_EL = (19.0, 40.0)     # Quick frame: azimuth = atan2(x, z) in degrees, elevation
+
+
+def default_sun_dir():
+    """Toward-the-sun unit vector (Quick frame) for DennGL when no hour is set.
+    DENNCAD_DENNGL_SUN='az,el' (degrees) overrides it (look tuning only)."""
+    import os
+    az, el = DEFAULT_SUN_AZ_EL
+    env = os.environ.get('DENNCAD_DENNGL_SUN', '').strip()
+    if env:
+        try:
+            az, el = (float(x) for x in env.split(','))
+        except ValueError:
+            pass
+    a, e = math.radians(az), math.radians(max(5.0, min(89.0, el)))
+    return (math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a))
+
+
 def has_uniform(prog, name):
     """``name in prog`` without the linear scan: moderngl 5 Program has no
     __contains__, so ``in`` iterates every member (CQ perf, 3:43 PM profile:
