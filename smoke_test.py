@@ -4965,6 +4965,54 @@ else:
     print('  -- all tests passed')
 print('=' * 60)
 
+def _smoke_teardown():
+    """Free Qt objects in a fixed order before interpreter teardown.
+
+    Left to Python finalization, the MainWindows, any kept 3D dialog and
+    the QApplication are destroyed in arbitrary order, which sometimes
+    ended the run with 0xC0000005 after the report (also on 910639f).
+    """
+    import gc
+    try:
+        from PyQt6 import sip
+    except Exception:
+        sip = None
+    try:
+        for w in list(app.topLevelWidgets()):
+            if isinstance(w, MainWindow):
+                try:
+                    w._drop_3d_on_exit()
+                except Exception:
+                    pass
+                w._denncad_exiting = True
+        try:
+            import viewer3d
+            viewer3d.shutdown_all_3d_windows()
+        except Exception:
+            pass
+        for w in list(app.topLevelWidgets()):
+            try:
+                w.close()
+            except Exception:
+                pass
+        app.processEvents()
+        if sip is not None:
+            for w in list(app.topLevelWidgets()):
+                try:
+                    if not sip.isdeleted(w):
+                        sip.delete(w)
+                except Exception:
+                    pass
+        app.processEvents()
+    except Exception:
+        pass
+    gc.collect()
+
+
+sys.stdout.flush()
+_smoke_teardown()
+sys.stdout.flush()
+
 if _failed:
     sys.exit(1)
 

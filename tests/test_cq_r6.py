@@ -239,6 +239,89 @@ def test_cq_r6_open_sample_new_prompt_save_discard_cancel():
     print("test_cq_r6_open_sample_new_prompt_save_discard_cancel: PASS")
 
 
+def test_start_pole_prompts_like_file_new():
+    """_start_pole replaces the sheet, but Cancel must not drop unsaved work.
+
+    The Pole barn control is a Start-a-plan action. History shows the
+    old merge-into-current behavior was the estimator preset path
+    keeping operator items, not a deliberate "add a barn to this site."
+    """
+    qapp = app()
+    from mainwindow import MainWindow
+    from items import PostItem, RoomItem, RoofItem, WallItem
+
+    w = MainWindow()
+    qapp.processEvents()
+    asked = []
+
+    def _stub(result):
+        def _question(*a, **k):
+            asked.append((a, k))
+            return result
+        return staticmethod(_question)
+
+    orig = QMessageBox.question
+
+    def _structure(win):
+        return [i for i in win._canvas.scene().items()
+                if isinstance(i, (RoomItem, RoofItem, WallItem, PostItem))]
+
+    # Clean sheet: no prompt, loads the 30x40 shop/office pole barn.
+    asked.clear()
+    QMessageBox.question = _stub(QMessageBox.StandardButton.Cancel)
+    try:
+        w._canvas.new_project()
+        qapp.processEvents()
+        assert w._canvas._undo_stack.isClean()
+        w._start_pole()
+        qapp.processEvents()
+        assert asked == [], "clean Start pole barn should not prompt"
+        assert _structure(w), "pole barn preset should draw structure"
+    finally:
+        QMessageBox.question = orig
+
+    # Dirty + Cancel leaves the user's room and does not load the barn.
+    asked.clear()
+    QMessageBox.question = _stub(QMessageBox.StandardButton.Cancel)
+    try:
+        w._canvas.new_project()
+        qapp.processEvents()
+        room = _dirty(w, RoomItem(144, 120))
+        before = list(_structure(w))
+        w._start_pole()
+        qapp.processEvents()
+        assert asked, "dirty Start pole barn should prompt like File > New"
+        title = asked[0][0][1] if asked and asked[0][0] else ""
+        assert title == "Unsaved Changes"
+        msg = asked[0][0][2] if asked and len(asked[0][0]) > 2 else ""
+        assert "starting a pole barn plan" in msg
+        assert room.scene() is w._canvas.scene()
+        assert not w._canvas._undo_stack.isClean()
+        assert list(_structure(w)) == before
+    finally:
+        QMessageBox.question = orig
+
+    # Dirty + Discard replaces the sheet with the pole barn.
+    asked.clear()
+    QMessageBox.question = _stub(QMessageBox.StandardButton.Discard)
+    try:
+        w._start_pole()
+        qapp.processEvents()
+        assert asked
+        got = _structure(w)
+        rooms = [i for i in got if isinstance(i, RoomItem)]
+        walls = [i for i in got if isinstance(i, WallItem)]
+        assert len(rooms) == 4 and len(walls) == 9, (
+            "discard should load the 30x40 shop/office pole barn, got "
+            "rooms=%s walls=%s" % (len(rooms), len(walls)))
+    finally:
+        QMessageBox.question = orig
+
+    w.close()
+    qapp.processEvents()
+    print("test_start_pole_prompts_like_file_new: PASS")
+
+
 def test_cq_r6_est_get_sections_passes_room_story_including_basement():
     qapp = app()
     from mainwindow import MainWindow
@@ -286,4 +369,5 @@ def test_cq_r6_est_get_sections_passes_room_story_including_basement():
 
 if __name__ == "__main__":
     test_cq_r6_open_sample_new_prompt_save_discard_cancel()
+    test_start_pole_prompts_like_file_new()
     test_cq_r6_est_get_sections_passes_room_story_including_basement()

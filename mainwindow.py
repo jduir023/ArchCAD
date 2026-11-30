@@ -50,6 +50,8 @@ from floorplan import (
 )
 from pathlib import Path
 import logging
+import os
+import sys
 import re
 
 _log = logging.getLogger(__name__)
@@ -1726,6 +1728,140 @@ class _FeetBox(QLineEdit):
 # Main Window
 # ─────────────────────────────────────────────────────────────────────────────
 
+
+
+def _win32_styles(hwnd, style=None, exstyle=None, frame=False):
+    """Read or write GWL_STYLE / GWL_EXSTYLE without recreating the HWND.
+
+    Qt setWindowFlags() destroys the native window (and the QQuickWidget
+    swapchain with it). Stealth <-> visible must be done in place.
+    """
+    if sys.platform != 'win32':
+        return 0, 0
+    import ctypes
+    user32 = ctypes.windll.user32
+    GWL_STYLE, GWL_EXSTYLE = -16, -20
+    def _get(idx):
+        try:
+            return user32.GetWindowLongPtrW(int(hwnd), idx)
+        except Exception:
+            return user32.GetWindowLongW(int(hwnd), idx)
+    def _set(idx, val):
+        try:
+            user32.SetWindowLongPtrW(int(hwnd), idx, val)
+        except Exception:
+            user32.SetWindowLongW(int(hwnd), idx, val)
+    st = _get(GWL_STYLE) if style is None else style
+    ex = _get(GWL_EXSTYLE) if exstyle is None else exstyle
+    if style is not None:
+        _set(GWL_STYLE, style)
+    if exstyle is not None:
+        _set(GWL_EXSTYLE, exstyle)
+    if frame or style is not None or exstyle is not None:
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER = 0x0002, 0x0001, 0x0004
+        SWP_NOACTIVATE, SWP_FRAMECHANGED, SWP_SHOWWINDOW = 0x0010, 0x0020, 0x0040
+        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
+        if frame:
+            flags |= SWP_SHOWWINDOW
+        else:
+            flags |= SWP_NOACTIVATE
+        user32.SetWindowPos(int(hwnd), 0, 0, 0, 0, 0, flags)
+    return st, ex
+
+
+def _native_hwnd(widget):
+    """Top-level HWND for a Qt widget (64-bit safe)."""
+    try:
+        wh = widget.windowHandle()
+        if wh is not None:
+            return int(wh.winId())
+    except Exception:
+        pass
+    return int(widget.winId())
+
+
+def _pin_window_beneath(main, dlg):
+    """Place the tucked 3D window immediately below the main window.
+
+    A Windows owned window is always above its owner, so the 3D dialog is
+    constructed with parent=None and then pinned here.
+    """
+    if sys.platform != 'win32':
+        return
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    if not getattr(user32.SetWindowPos, '_denncad_typed', False):
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowPos._denncad_typed = True
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE = 0x0010, 0x0002, 0x0001
+    try:
+        user32.SetWindowPos(_native_hwnd(dlg), _native_hwnd(main), 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    except Exception:
+        pass
+
+
+def _pin_window_bottom(hwnd, main_hwnd=None):
+    # Back-compat wrapper; prefer _pin_window_beneath(main, dlg).
+    if sys.platform != 'win32':
+        return
+    import ctypes
+    user32 = ctypes.windll.user32
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE = 0x0010, 0x0002, 0x0001
+    insert = int(main_hwnd) if main_hwnd else 1  # HWND_BOTTOM fallback
+    try:
+        user32.SetWindowPos(int(hwnd), insert, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    except Exception:
+        pass
+
+
+# In-place style bits for stealth (no taskbar / Alt+Tab) vs a normal 3D window.
+_WS_CAPTION = 0x00C00000
+_WS_THICKFRAME = 0x00040000
+_WS_SYSMENU = 0x00080000
+_WS_MINIMIZEBOX = 0x00020000
+_WS_MAXIMIZEBOX = 0x00010000
+_WS_EX_APPWINDOW = 0x00040000
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_NOACTIVATE = 0x08000000
+_WS_EX_LAYERED = 0x00080000
+_WS_EX_TRANSPARENT = 0x00000020
+
+
+def _stealth_window_styles(hwnd):
+    st, ex = _win32_styles(hwnd)
+    st = st | _WS_CAPTION | _WS_THICKFRAME | _WS_SYSMENU
+    ex = (ex | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE | _WS_EX_TRANSPARENT) & ~_WS_EX_APPWINDOW
+    _win32_styles(hwnd, style=st, exstyle=ex, frame=False)
+
+
+def _visible_window_styles(hwnd):
+    st, ex = _win32_styles(hwnd)
+    st = st | _WS_CAPTION | _WS_THICKFRAME | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX
+    ex = (ex & ~_WS_EX_TOOLWINDOW & ~_WS_EX_NOACTIVATE & ~_WS_EX_TRANSPARENT) | _WS_EX_APPWINDOW
+    _win32_styles(hwnd, style=st, exstyle=ex, frame=True)
+
+
+def _place_3d_inside_main(main, dlg, width=1180, height=820):
+    """Park the (usually opacity-0) 3D window fully inside the main window."""
+    try:
+        tl = main.mapToGlobal(main.rect().topLeft())
+        cr = main.rect()
+        x = int(tl.x()) + 16
+        y = int(tl.y()) + 16
+        dlg.resize(int(width), int(height))
+        dlg.move(x, y)
+    except Exception:
+        pass
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self):
@@ -1775,6 +1911,16 @@ class MainWindow(QMainWindow):
         import store_license
         store_license.refresh()
         store_license.watch()
+        # Import Quick 3D here so the first show is not paying import
+        # cost. Do not start the tucked 3D dialog in __init__: that would
+        # stall the main window before it is on screen and can take input.
+        # showEvent queues prewarm after show() returns.
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            try:
+                from viewer3d_quick import quick_available
+                quick_available()
+            except Exception:
+                pass
 
     def _store_ok(self) -> bool:
         import store_license
@@ -5447,32 +5593,61 @@ class MainWindow(QMainWindow):
     def _on_classic_3d_toggled(self, on):
         from PyQt6.QtCore import QSettings
         QSettings().setValue('view/renderer_3d', 'classic' if on else 'quick')
-        dlg = getattr(self, '_viewer3d_dialog', None)
+        dlg = self._reusable_3d_dialog()
+        if dlg is None:
+            return
         try:
-            reopen = dlg is not None and dlg.isVisible()
+            was_visible = (dlg.isVisible()
+                           and float(dlg.windowOpacity() or 0) >= 0.5
+                           and not getattr(dlg, '_denncad_prewarm', False))
         except RuntimeError:
-            reopen = False
-        if reopen:
-            dlg.close()
+            was_visible = False
+        want = 'classic' if on else 'quick'
+        kind = getattr(dlg, 'renderer_kind', None)
+        if kind == want:
+            return
+        # close() on a kept dialog only tucks it, so retire and rebuild
+        # with the preferred renderer even when the window is tucked.
+        self._retire_3d_dialog()
+        self._3d_prewarm_queued = False
+        if was_visible:
             self._act_show_3d()
+        elif want == 'quick':
+            try:
+                self._prewarm_3d()
+            except Exception:
+                pass
+            if self._reusable_3d_dialog() is None:
+                self._act_show_3d()
+                new = self._reusable_3d_dialog()
+                if new is not None:
+                    try:
+                        new.reject()
+                    except Exception:
+                        pass
+        else:
+            self._act_show_3d()
+            if not was_visible:
+                new = self._reusable_3d_dialog()
+                if new is not None:
+                    try:
+                        new.reject()
+                    except Exception:
+                        pass
 
     def _reusable_3d_dialog(self):
-        """The existing 3D window, closed, ready for reload(); None if none.
+        """The existing 3D window, ready for reload(); None if none.
 
-        One 3D window is kept for the session. A new top-level window means
-        a new GPU device and recompiling every shader pipeline (~2-3 s with
-        the GUI frozen), so it is reused instead of recreated.
+        One 3D window is kept for the session (created at idle after start).
+        A new top-level window means a new GPU device and recompiling every
+        shader pipeline, so this instance is reused instead of recreated.
         """
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None:
             return None
         try:
-            if dlg.isVisible() and dlg.pos().x() > -10000:
-                dlg.close()
-            if dlg.pos().x() < -10000:          # the off-screen warm-up window
-                dlg.hide()
-                g = self.frameGeometry()
-                dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+            # Touch a property so a deleted C++ wrapper raises RuntimeError.
+            dlg.isVisible()
             return dlg
         except RuntimeError:
             self._viewer3d_dialog = None
@@ -5480,48 +5655,243 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        try:
+            import d3d_shader_cache as dsc
+            dsc.assert_cache_location_isolated()
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
         if not getattr(self, '_3d_prewarm_queued', False):
             self._3d_prewarm_queued = True
-            QTimer.singleShot(250, self._prewarm_3d)
+            # Never block show() or the startup path. Compile runs in idle
+            # slices after the first event-loop tick so launch stays in
+            # line with master 6db4d5b (showEvent ~120 ms).
+            QTimer.singleShot(0, self._prewarm_3d)
+        self._hook_3d_screen_changes()
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self._reposition_stealth_3d()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._reposition_stealth_3d()
+
+    def _hook_3d_screen_changes(self):
+        if getattr(self, '_3d_screen_hooked', False):
+            return
+        try:
+            wh = self.windowHandle()
+        except Exception:
+            wh = None
+        if wh is None:
+            return
+        self._3d_screen_hooked = True
+        try:
+            wh.screenChanged.connect(lambda *_: self._reposition_stealth_3d())
+        except Exception:
+            self._3d_screen_hooked = False
 
     def _prewarm_3d(self):
-        """Open the 3D window once, off screen, right after start-up.
+        """Create the real 3D dialog at idle and let it realize unseen.
 
-        It renders a small scene with every material kind, so the GPU device
-        exists and the shader pipelines are compiled before the first real
-        3D open. Skipped for Classic 3D, offscreen runs and missing Quick 3D.
+        A hidden QQuickWidget does not compile, and hide() / 1x1 resize /
+        setWindowFlags() drop or rebuild the swapchain (~0.7-1.2 s hitch).
+        The same Viewer3DDialog is shown at opacity 0 as a Tool window
+        (no taskbar, no Alt+Tab), full size, inside the main window. The
+        user's first 3D open reveals that instance in place.
+        Skipped for Classic 3D, offscreen runs and missing Quick 3D.
         """
         if getattr(self, '_viewer3d_dialog', None) is not None or self._3d_renderer_pref() != 'quick':
+            return
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
             return
         try:
             from viewer3d_quick import quick_available, warmup_faces
             if not quick_available()[0]:
                 return
             from viewer3d import Viewer3DDialog
-            dlg = Viewer3DDialog(warmup_faces(), self, renderer='quick')
+            # parent=None so Windows will let us pin this window beneath main.
+            # Warmup faces compile each material kind in idle slices after
+            # show, so a later 3D open does not freeze the main window.
+            dlg = Viewer3DDialog(warmup_faces(), None, renderer='quick',
+                                 load_qml=False)
+            dlg._denncad_host = self
             if dlg.renderer_kind != 'quick':
                 dlg.deleteLater()
                 return
-            dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            dlg.move(-32000, -32000)
-            dlg.show()
+            dlg._on_user_close = self._on_3d_user_close
             self._viewer3d_dialog = dlg
+            # Yield to the event loop between construct, first show/realize,
+            # and later house prime so no single GUI freeze stacks them.
             state = {'n': 0}
 
             def check():
                 try:
-                    if self._viewer3d_dialog is not dlg or dlg.pos().x() > -10000:
+                    if self._viewer3d_dialog is not dlg:
+                        return
+                    if not getattr(dlg, '_denncad_prewarm', False):
                         return
                     state['n'] += 1
-                    if dlg._view.warm_done() or state['n'] > 400:
-                        dlg.hide()
+                    try:
+                        dlg._view._request_frame()
+                    except Exception:
+                        pass
+                    try:
+                        fc = int(dlg._view.frame_count() or 0)
+                    except Exception:
+                        fc = 0
+                    try:
+                        _pin_window_beneath(self, dlg)
+                    except Exception:
+                        pass
+                    # Load the current drawing into the tucked window as
+                    # soon as QML can accept a scene. Waiting for IBL/AO
+                    # (stage 4) meant a 1 s open still compiled the shell
+                    # after the click, so walls and roof missed 1.5 s from
+                    # t_show. Do not wait for the warmup scene's deferred
+                    # ground/maps: those are replaced by the house slices.
+                    stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
+                    qml_ok = False
+                    try:
+                        qml_ok = bool(dlg._view.is_ready())
+                    except Exception:
+                        qml_ok = False
+                    if ((qml_ok or stage >= 1)
+                            and not getattr(dlg, '_denncad_primed_key', None)
+                            and not getattr(dlg, '_denncad_priming', False)):
+                        self._prime_stealth_3d()
+                    if (getattr(dlg, '_denncad_primed_key', None)
+                            and dlg._view.warm_done()):
+                        return
+                    # Keep trying to prime a real drawing; warmup-only
+                    # warm_done must not end the loop before the house is loaded.
+                    if state['n'] > 2000:
                         return
                     QTimer.singleShot(30, check)
                 except RuntimeError:
                     pass
-            QTimer.singleShot(30, check)
+            def start_tuck():
+                try:
+                    if self._viewer3d_dialog is not dlg:
+                        return
+                    self._tuck_3d_stealth(dlg, first=True)
+                    QTimer.singleShot(30, check)
+                except RuntimeError:
+                    pass
+            def load_qml():
+                try:
+                    if self._viewer3d_dialog is not dlg:
+                        return
+                    load = getattr(getattr(dlg, '_view', None), '_load_qml', None)
+                    if load is not None:
+                        load()
+                    # Yield so the hitch pinger can tick before first show.
+                    QTimer.singleShot(0, lambda: QTimer.singleShot(30, start_tuck))
+                except RuntimeError:
+                    pass
+            # Yield after construct so setSource is not stacked into the
+            # same stall (a 30 ms timer scheduled at the start of a long
+            # construct is already overdue when it returns).
+            QTimer.singleShot(0, lambda: QTimer.singleShot(30, load_qml))
         except Exception:
             logging.getLogger('denncad.3d').exception('3D warm-up failed')
+
+    def _tuck_3d_stealth(self, dlg, first=False):
+        """Keep the real 3D dialog realized but invisible: no taskbar, no Alt+Tab."""
+        try:
+            dlg._denncad_host = self
+            dlg._denncad_prewarm = True
+            if first:
+                # Set Qt flags only before the first show. Changing them later
+                # recreates the HWND and the swapchain.
+                flags = (Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+                dlg.setWindowFlags(flags)
+                dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            try:
+                dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            except Exception:
+                pass
+            dlg.setWindowTitle('')
+            dlg.setWindowOpacity(0.0)
+            dlg.resize(1180, 820)
+            _place_3d_inside_main(self, dlg)
+            dlg.show()
+            try:
+                _stealth_window_styles(int(dlg.winId()))
+            except Exception:
+                pass
+            try:
+                self.raise_()
+            except Exception:
+                pass
+            try:
+                # Pin after raise_ so the tucked window stays immediately
+                # beneath main (owned windows cannot do this).
+                _pin_window_beneath(self, dlg)
+            except Exception:
+                pass
+        except RuntimeError:
+            return
+
+    def _reveal_3d_dialog(self, dlg):
+        """Show the already-realized 3D dialog in place (no new swapchain)."""
+        try:
+            dlg._denncad_prewarm = False
+            try:
+                dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+            except Exception:
+                pass
+            dlg.setWindowTitle('DennCad 3D')
+            dlg.setWindowOpacity(1.0)
+            dlg.resize(1180, 820)
+            g = self.frameGeometry()
+            dlg.move(g.center().x() - dlg.width() // 2,
+                     g.center().y() - dlg.height() // 2)
+            try:
+                _visible_window_styles(int(dlg.winId()))
+            except Exception:
+                pass
+            dlg.show()
+            dlg.raise_()
+            try:
+                dlg.activateWindow()
+            except Exception:
+                pass
+            try:
+                dlg._view._request_frame()
+            except Exception:
+                pass
+        except RuntimeError:
+            return
+
+    def _reposition_stealth_3d(self):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None or not getattr(dlg, '_denncad_prewarm', False):
+            return
+        try:
+            _place_3d_inside_main(self, dlg)
+            _pin_window_beneath(self, dlg)
+        except Exception:
+            pass
+
+    def _on_3d_user_close(self, dlg, event):
+        """X on the 3D window: tuck it back to stealth, keep the swapchain."""
+        try:
+            from PyQt6.QtWidgets import QApplication
+            if QApplication.instance() is not None and QApplication.instance().closingDown():
+                event.accept()
+                return
+        except Exception:
+            pass
+        event.ignore()
+        try:
+            if getattr(dlg, 'set_loading', None):
+                dlg.set_loading(False)
+        except Exception:
+            pass
+        self._tuck_3d_stealth(dlg, first=False)
 
     def _retire_3d_dialog(self):
         """Close and delete the previous 3D window before a new one opens.
@@ -5534,6 +5904,11 @@ class MainWindow(QMainWindow):
             return
         self._viewer3d_dialog = None
         try:
+            old._on_user_close = None
+            old._denncad_prewarm = False
+        except Exception:
+            pass
+        try:
             old.close()
             rel = getattr(getattr(old, '_view', None), 'release', None)
             if rel is not None:
@@ -5542,11 +5917,44 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             pass
 
-    def _on_3d_pick(self, res):
-        """Quick 3D click: log and show which drawing item is under the cursor."""
-        uid = int(res.get('uid', -1)) if res else -1
+    def _3d_item_for_pick(self, res):
+        """Drawing item under a 3D pick, or None (ground / sky / miss)."""
+        if not res or not res.get('hit'):
+            return None
+        part = res.get('part') or ''
+        if part in ('ground', 'tree', 'shrub', 'trunk', 'vehicle', 'sky'):
+            return None
+        try:
+            uid = int(res.get('uid', -1))
+        except (TypeError, ValueError):
+            return None
         item = getattr(self, '_3d_uid_items', {}).get(uid)
-        if res and res.get('hit'):
+        if item is None:
+            return None
+        from items import WallItem, DoorItem, WindowItem
+        if part == 'opening':
+            return item if isinstance(item, (DoorItem, WindowItem)) else None
+        if part.startswith('wall') or part in ('wainscot', 'base'):
+            return item if isinstance(item, WallItem) else item
+        return item
+
+    def _select_3d_item(self, item):
+        """Sync the 2D selection from a 3D pick without looping back."""
+        sc = self._canvas.scene()
+        self._3d_sel_guard = True
+        try:
+            sc.clearSelection()
+            if item is not None:
+                item.setSelected(True)
+        finally:
+            self._3d_sel_guard = False
+
+    def _on_3d_pick(self, res):
+        """Quick 3D click: select the drawing item and show it in Properties."""
+        item = self._3d_item_for_pick(res)
+        self._select_3d_item(item)
+        uid = int(res.get('uid', -1)) if res else -1
+        if res and res.get('hit') and (res.get('part') or '') != 'ground':
             what = type(item).__name__ if item is not None else (res.get('part') or 'model')
             msg = f"3D: {what} (pick id {uid}, {res.get('part', '')})"
         else:
@@ -5557,6 +5965,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+
     def _plan_deck_choice(self):
         """(side, depth_in) when a deck is drawn against a building."""
         from viewer3d import deck_from_plan
@@ -5565,16 +5974,11 @@ class MainWindow(QMainWindow):
             return None
         return side, int(depth or 144)
 
-    def _act_show_3d(self):
-        """Render the current drawing as a solid 3D model."""
-        from viewer3d import Viewer3DDialog
+    def _prepare_3d_payload(self):
+        """(faces, kw, key) for the current drawing, or None if it has no 3D."""
         item_dicts = self._scene_dicts_for_3d()
         if not any(d.get('type') in ('room', 'wall', 'post', 'roof') for d in item_dicts):
-            QMessageBox.information(
-                self, '3D View',
-                'Draw a room, a wall, or a roof first,\n'
-                'then open the 3D view.')
-            return
+            return None
         set_roof = any(
             d.get('type') == 'roof' and (
                 d.get('ridge') == 'x'
@@ -5598,7 +6002,6 @@ class MainWindow(QMainWindow):
         choice = self._plan_deck_choice()
         if choice:
             deck_side, deck_depth = choice
-        # One build (a drawn deck used to build the whole model twice).
         faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
             open_style, deck=deck_side, deck_depth_in=deck_depth, rich=rich)
 
@@ -5609,23 +6012,409 @@ class MainWindow(QMainWindow):
                 deck=deck, deck_depth_in=deck_depth_in)
             return built
 
+        siding = self._est_viewer_siding()
+        kind = renderer if rich else 'classic'
         kw = dict(wall_height_in=wall_h, roof_pitch=pitch,
                   roof_style=open_style, rebuild=rebuild, foundation=foundation,
-                  stories=story_levels, siding=self._est_viewer_siding(),
+                  stories=story_levels, siding=siding,
                   deck=deck_side, deck_depth_in=deck_depth,
-                  items=item_dicts, renderer=renderer if rich else 'classic')
-        dlg = self._reusable_3d_dialog()
-        if dlg is not None:
-            # Same window, fresh controls and view: keeps the GPU pipelines.
-            dlg.reload(faces, **kw)
+                  items=item_dicts, renderer=kind)
+        key = self._3d_drawing_key(
+            item_dicts, open_style, deck_side, deck_depth, kind, siding)
+        return faces, kw, key
+
+    def _3d_drawing_key(self, item_dicts, open_style, deck_side, deck_depth, kind, siding):
+        """Fingerprint the current drawing so a kept 3D dialog is not reused
+        for a different project that happens to have the same item count."""
+        import hashlib
+        path = getattr(self._canvas, 'project_path', None) or ''
+        chunks = [path, str(open_style), str(deck_side), str(int(deck_depth or 0)),
+                  str(kind), str(siding), str(len(item_dicts))]
+        for d in item_dicts:
+            chunks.append('|'.join(str(d.get(k, '')) for k in
+                                   ('type', 'uid', 'id', 'x', 'y', 'x1', 'y1',
+                                    'w', 'width', 'h', 'height')))
+        digest = hashlib.sha256('\n'.join(chunks).encode('utf-8', 'replace')).hexdigest()
+        return (path, len(item_dicts), open_style, deck_side,
+                int(deck_depth or 0), kind, siding, digest)
+
+    def _3d_warmup_pipelines_ready(self, dlg):
+        """True once the start-up warmup scene has compiled its pipelines."""
+        try:
+            view = dlg._view
+            if int(getattr(view, '_warm_stage', 0) or 0) < 4:
+                return False
+            if int(view.frame_count() or 0) < 8:
+                return False
+            # uploaded_n==0 means the warmup scene has not been pushed yet;
+            # staged/pending default to "idle" before the first upload, which
+            # previously made this return True too early.
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
+                return False
+            if getattr(view, '_pending_keys', None):
+                return False
+            if getattr(view, '_staged', False):
+                return False
+            if getattr(view, '_maps_pending', None):
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _wait_3d_prewarm(self, timeout_s=8.0):
+        """Run a nested loop until warmup shaders have compiled.
+
+        Unused. Kept only as a helper; showEvent must never wait on prewarm.
+        """
+        if getattr(self, '_3d_warmup_waiting', False):
+            return
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
+            return
+        from PyQt6.QtWidgets import QApplication
+        import time as _time
+        self._3d_warmup_waiting = True
+        app = QApplication.instance()
+        t0 = _time.perf_counter()
+        ready = False
+        try:
+            while (_time.perf_counter() - t0) < timeout_s:
+                if app is not None:
+                    app.processEvents()
+                dlg = self._reusable_3d_dialog()
+                try:
+                    if dlg is not None:
+                        dlg._view._request_frame()
+                except Exception:
+                    pass
+                ready = dlg is not None and self._3d_warmup_pipelines_ready(dlg)
+                if ready:
+                    break
+                _time.sleep(0.01)
+        finally:
+            self._3d_warmup_waiting = False
+
+    def _prime_stealth_3d(self):
+
+        """Load the current drawing into the tucked 3D window, still unseen."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None or not getattr(dlg, '_denncad_prewarm', False):
+            return
+        if getattr(dlg, '_denncad_priming', False):
+            return
+        payload = self._prepare_3d_payload()
+        if payload is None:
+            return
+        faces, kw, key = payload
+        if getattr(dlg, '_denncad_primed_key', None) == key:
+            return
+        dlg._denncad_priming = True
+        try:
+            apply = getattr(dlg, 'apply_drawing', None) or dlg.reload
+            apply(faces, **kw)
+            dlg._on_user_close = self._on_3d_user_close
+            dlg._denncad_primed_key = key
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D stealth prime failed')
+        finally:
+            dlg._denncad_priming = False
+            if getattr(dlg, '_denncad_prewarm', False):
+                self._tuck_3d_stealth(dlg, first=False)
+
+    def _3d_house_ready(self, dlg, key):
+        """True once the first house geometry slice has presented.
+
+        Remaining materials and meshes keep compiling in idle slices after
+        the dialog is revealed, so early-open visible time is not the full
+        warm_done wait.
+        """
+        if dlg is None or key is None:
+            return False
+        try:
+            if getattr(dlg, '_denncad_primed_key', None) != key:
+                return False
+            view = dlg._view
+            # Ground is streamed after the shell so its compile cannot
+            # delay or stall the first view of walls and roof.
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
+                return False
+            # Ground-only is not a real house: wait until at least one
+            # wall mesh and one roof mesh have been uploaded.
+            if not getattr(view, '_shell_sent', False):
+                return False
+            fc = int(view.frame_count() or 0)
+            pushed = getattr(view, '_house_push_fc', None)
+            if pushed is None:
+                return False
+            return fc > int(pushed)
+        except Exception:
+            return False
+
+    def _apply_3d_drawing(self, dlg, faces, kw, key):
+        """Swap the model on the kept dialog without rebuilding the HWND."""
+        apply = getattr(dlg, 'apply_drawing', None)
+        if apply is not None:
+            apply(faces, **kw)
         else:
-            dlg = Viewer3DDialog(faces, self, **kw)
-        self._viewer3d_dialog = dlg      # keep a reference so it isn't GC'd
-        picked = getattr(dlg._view, 'picked', None)
-        if picked is not None:
-            picked.connect(self._on_3d_pick)
-        dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
-        dlg.show()
+            dlg.reload(faces, **kw)
+        dlg._on_user_close = self._on_3d_user_close
+        if key is not None:
+            dlg._denncad_primed_key = key
+        if getattr(dlg, '_denncad_prewarm', False):
+            self._tuck_3d_stealth(dlg, first=False)
+
+    def _refresh_3d_from_plan(self, throttle=False):
+        """Rebuild the open 3D model from the drawing after a plan edit."""
+        from PyQt6.QtCore import QTimer
+        import time as _time
+        if throttle:
+            now = _time.perf_counter()
+            last = getattr(self, '_3d_edit_refresh_at', 0.0)
+            if now - last < 0.03:
+                if not getattr(self, '_3d_edit_refresh_pending', False):
+                    self._3d_edit_refresh_pending = True
+                    QTimer.singleShot(30, lambda: self._refresh_3d_from_plan(False))
+                return
+        self._3d_edit_refresh_pending = False
+        self._3d_edit_refresh_at = _time.perf_counter()
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None:
+            return
+        if getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible():
+            return
+        payload = self._prepare_3d_payload()
+        if payload is None:
+            return
+        faces, kw, key = payload
+        if getattr(dlg, '_denncad_primed_key', None) == key:
+            return
+        try:
+            self._apply_3d_drawing(dlg, faces, kw, key)
+        except Exception:
+            logging.getLogger('denncad.3d').exception('3D refresh after edit failed')
+
+    def _undo_from_3d(self):
+        self._canvas._undo_stack.undo()
+        self._refresh_3d_from_plan(throttle=False)
+
+    def _redo_from_3d(self):
+        self._canvas._undo_stack.redo()
+        self._refresh_3d_from_plan(throttle=False)
+
+    def _bind_3d_signals(self, dlg):
+        view = getattr(dlg, '_view', None)
+        picked = getattr(view, 'picked', None)
+        if picked is not None and not getattr(view, '_denncad_picked_bound', False):
+            try:
+                picked.connect(self._on_3d_pick)
+                view._denncad_picked_bound = True
+            except Exception:
+                pass
+        bind = getattr(view, 'bind_edit_host', None)
+        if bind is not None:
+            try:
+                bind(self)
+            except Exception:
+                pass
+        if not getattr(dlg, '_denncad_3d_undo_shortcuts', False):
+            try:
+                from PyQt6.QtGui import QKeySequence, QShortcut
+                for seq, slot in (
+                    (QKeySequence.StandardKey.Undo, self._undo_from_3d),
+                    (QKeySequence.StandardKey.Redo, self._redo_from_3d),
+                ):
+                    sc = QShortcut(seq, dlg)
+                    sc.setContext(Qt.ShortcutContext.WindowShortcut)
+                    sc.activated.connect(slot)
+                dlg._denncad_3d_undo_shortcuts = True
+            except Exception:
+                pass
+        try:
+            dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
+        except Exception:
+            pass
+
+    def _act_show_3d(self):
+        """Render the current drawing as a solid 3D model."""
+        payload = self._prepare_3d_payload()
+        if payload is None:
+            QMessageBox.information(
+                self, '3D View',
+                'Draw a room, a wall, or a roof first,\n'
+                'then open the 3D view.')
+            return
+        faces, kw, key = payload
+        dlg = self._reusable_3d_dialog()
+        if dlg is not None and self._3d_house_ready(dlg, key):
+            self._viewer3d_dialog = dlg
+            try:
+                dlg.set_loading(False)
+            except Exception:
+                pass
+            self._hide_lightweight_3d_loading()
+            self._reveal_3d_dialog(dlg)
+            self._bind_3d_signals(dlg)
+            return
+        # Any open before warm_done and the first house frame: show a
+        # lightweight loader and keep the real dialog unrevealed.
+        if dlg is None:
+            try:
+                self._prewarm_3d()
+            except Exception:
+                pass
+            dlg = self._reusable_3d_dialog()
+        if dlg is None:
+            # Offscreen and other cases with no prewarm: create the real
+            # dialog now so callers (and tests) see it synchronously.
+            self._finish_show_3d(None, faces, kw, key, reveal=True)
+            return
+        self._viewer3d_dialog = dlg
+        self._show_lightweight_3d_loading()
+        QTimer.singleShot(0, lambda d=dlg, f=faces, k=kw, key=key:
+                          self._finish_3d_when_warm(d, f, k, key))
+        return
+
+    def _show_lightweight_3d_loading(self):
+        from PyQt6.QtWidgets import QLabel, QDialog, QVBoxLayout
+        box = getattr(self, '_3d_loading_box', None)
+        try:
+            if box is not None and box.isVisible():
+                return box
+        except RuntimeError:
+            box = None
+        box = QDialog(self)
+        box.setWindowTitle('DennCad')
+        box.setModal(False)
+        box.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        box.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        lab = QLabel('Loading 3D...')
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lab.setStyleSheet('QLabel{color:#dbe8f5;font-size:16pt;font-weight:600;padding:24px 36px;}')
+        box.setStyleSheet('QDialog{background:#0e1116;}')
+        lay = QVBoxLayout(box)
+        lay.addWidget(lab)
+        box.setFixedSize(320, 140)
+        g = self.frameGeometry()
+        box.move(g.center().x() - box.width() // 2, g.center().y() - box.height() // 2)
+        box.show()
+        box.raise_()
+        self._3d_loading_box = box
+        return box
+
+    def _hide_lightweight_3d_loading(self):
+        box = getattr(self, '_3d_loading_box', None)
+        if box is None:
+            return
+        try:
+            box.close()
+            box.deleteLater()
+        except RuntimeError:
+            pass
+        self._3d_loading_box = None
+
+    def _finish_3d_when_warm(self, dlg, faces, kw, key=None, n=0):
+        try:
+            if dlg is None:
+                dlg = self._reusable_3d_dialog() or getattr(self, '_viewer3d_dialog', None)
+                if dlg is None:
+                    if n > 800:
+                        self._hide_lightweight_3d_loading()
+                        return
+                    QTimer.singleShot(30, lambda: self._finish_3d_when_warm(None, faces, kw, key, n + 1))
+                    return
+                self._viewer3d_dialog = dlg
+            if self._viewer3d_dialog is not dlg:
+                self._hide_lightweight_3d_loading()
+                return
+            try:
+                dlg._view._request_frame()
+            except Exception:
+                pass
+            if (key is not None
+                    and getattr(dlg, '_denncad_primed_key', None) != key
+                    and not getattr(dlg, '_denncad_priming', False)):
+                # Wait until effect pipelines have compiled (stage 4). The
+                # house itself is uploaded in later idle slices.
+                try:
+                    stage = int(getattr(dlg._view, '_warm_stage', 0) or 0)
+                    qml_ok = False
+                    try:
+                        qml_ok = bool(dlg._view.is_ready())
+                    except Exception:
+                        qml_ok = False
+                    # Do not wait for IBL/AO/MSAA (stage 4, 8 frames)
+                    # before loading the shell; that delayed walls and
+                    # roof past 1.5 s. Apply as soon as QML can accept
+                    # a scene.
+                    can_apply = qml_ok or stage >= 1 or n > 20
+                except Exception:
+                    can_apply = n > 20
+                if can_apply:
+                    dlg._denncad_priming = True
+                    try:
+                        self._apply_3d_drawing(dlg, faces, kw, key)
+                    finally:
+                        dlg._denncad_priming = False
+            if self._3d_house_ready(dlg, key) or n > 800:
+                self._hide_lightweight_3d_loading()
+                self._finish_show_3d(dlg, faces, kw, key, reveal=True)
+                return
+            QTimer.singleShot(30, lambda: self._finish_3d_when_warm(dlg, faces, kw, key, n + 1))
+        except RuntimeError:
+            self._hide_lightweight_3d_loading()
+
+    def _finish_show_3d(self, dlg, faces, kw, key=None, reveal=None):
+        """Load the drawing into the (usually already realized) 3D dialog."""
+        from viewer3d import Viewer3DDialog
+        if dlg is not None:
+            if key is None or getattr(dlg, '_denncad_primed_key', None) != key:
+                self._apply_3d_drawing(dlg, faces, kw, key)
+        else:
+            dlg = Viewer3DDialog(faces, None, **kw)
+            dlg._denncad_host = self
+            if key is not None:
+                dlg._denncad_primed_key = key
+        dlg._on_user_close = self._on_3d_user_close
+        self._viewer3d_dialog = dlg
+        self._bind_3d_signals(dlg)
+        ready = self._3d_house_ready(dlg, key) if key is not None else True
+        if reveal is None:
+            reveal = ready
+        if not reveal:
+            if getattr(dlg, '_denncad_prewarm', False) or dlg.windowOpacity() < 0.5:
+                self._tuck_3d_stealth(dlg, first=False)
+            self._show_lightweight_3d_loading()
+            QTimer.singleShot(30, lambda: self._finish_3d_when_warm(dlg, faces, kw, key, 0))
+            return
+        if getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible() or dlg.windowOpacity() < 0.5:
+            self._reveal_3d_dialog(dlg)
+        else:
+            dlg.show()
+            dlg.raise_()
+        try:
+            dlg.set_loading(False)
+        except Exception:
+            pass
+        self._hide_lightweight_3d_loading()
+
+    def _watch_3d_loading(self, dlg):
+        state = {'n': 0}
+
+        def check():
+            try:
+                if self._viewer3d_dialog is not dlg or getattr(dlg, '_denncad_prewarm', False):
+                    return
+                state['n'] += 1
+                try:
+                    dlg._view._request_frame()
+                except Exception:
+                    pass
+                if dlg._view.warm_done() or state['n'] > 400:
+                    dlg.set_loading(False)
+                    return
+                QTimer.singleShot(30, check)
+            except RuntimeError:
+                pass
+        QTimer.singleShot(30, check)
 
     # ── Doors & Windows schedule ───────────────────────────────────
 
@@ -6936,6 +7725,26 @@ class MainWindow(QMainWindow):
         if status is not None:
             status.showMessage(line)
 
+    def _est_reset_type_defaults(self):
+        """House defaults for project type and ceiling height.
+
+        Official .acad files often have no estimator block, so a previous
+        Start-a-pole-barn session must not keep Barn column height (144 in)
+        when the user opens a house or finishes drawing.
+        """
+        was = getattr(self, '_est_loading', False)
+        self._est_loading = True
+        try:
+            if hasattr(self, '_est_bldg_type'):
+                self._est_bldg_type.blockSignals(True)
+                _combo_set_text(self._est_bldg_type, 'House - Single Story')
+                self._est_bldg_type.blockSignals(False)
+                self._est_on_type_changed(self._est_bldg_type.currentText())
+            if hasattr(self, '_est_ceil_ht'):
+                self._est_ceil_ht.setValue(8.0)
+        finally:
+            self._est_loading = was
+
     def _est_reset_supply_defaults(self):
         'EstimatorSettings defaults: concrete auto, manufactured trusses, 115 mph Exp B, SP #2.'
         was = getattr(self, '_est_loading', False)
@@ -6987,6 +7796,14 @@ class MainWindow(QMainWindow):
                 est['drywall_ceiling_in'] = ceil_in
             else:
                 est.pop('drywall_ceiling_in', None)
+            if hasattr(self, '_est_bldg_type'):
+                est['building_type'] = _PROJECT_TYPE_KEY.get(
+                    self._est_bldg_type.currentText(), 'building')
+                est['building_type_label'] = self._est_bldg_type.currentText()
+            if hasattr(self, '_est_ceil_ht'):
+                est['ceiling_ht_ft'] = self._est_ceil_ht.value()
+            if hasattr(self, '_est_pb_col_ht'):
+                est['pb_col_height_ft'] = self._est_pb_col_ht.value()
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -7003,6 +7820,9 @@ class MainWindow(QMainWindow):
         prefer_2ply = False
         band, hole, bags = '', 0.0, 0.0
         dw_wall, dw_ceil = 0.0, 0.0
+        type_label = None
+        ceil_ht = None
+        pb_col_ht = None
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7061,6 +7881,23 @@ class MainWindow(QMainWindow):
                     dw_ceil, warn = parse_drywall_in(est.get('drywall_ceiling_in'))
                     if warn:
                         warnings.append(warn)
+                if est.get('building_type_label'):
+                    type_label = est.get('building_type_label')
+                elif est.get('building_type'):
+                    type_label = next(
+                        (lab for lab, key in _PROJECT_TYPE_KEY.items()
+                         if key == est.get('building_type')),
+                        None)
+                if 'ceiling_ht_ft' in est:
+                    try:
+                        ceil_ht = float(est.get('ceiling_ht_ft'))
+                    except (TypeError, ValueError):
+                        ceil_ht = None
+                if 'pb_col_height_ft' in est:
+                    try:
+                        pb_col_ht = float(est.get('pb_col_height_ft'))
+                    except (TypeError, ValueError):
+                        pb_col_ht = None
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7076,6 +7913,15 @@ class MainWindow(QMainWindow):
             self._est_set_pb_band_size(band)
             self._est_set_pb_hole_dia(hole)
             self._est_set_pb_bags(bags)
+            if type_label and hasattr(self, '_est_bldg_type'):
+                self._est_bldg_type.blockSignals(True)
+                _combo_set_text(self._est_bldg_type, type_label)
+                self._est_bldg_type.blockSignals(False)
+                self._est_on_type_changed(self._est_bldg_type.currentText())
+            if ceil_ht is not None and hasattr(self, '_est_ceil_ht'):
+                self._est_ceil_ht.setValue(ceil_ht)
+            if pb_col_ht is not None and hasattr(self, '_est_pb_col_ht'):
+                self._est_pb_col_ht.setValue(pb_col_ht)
             self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
         finally:
@@ -7102,17 +7948,23 @@ class MainWindow(QMainWindow):
         def open_project(path=None):
             ok = orig_open(path)
             if ok:
+                # Drop leftover pole-barn / type settings from the previous
+                # drawing, then apply any estimator block saved in this file.
+                self._est_reset_type_defaults()
                 self._est_settings_dirty = False
                 self._est_read_settings_from_file(canvas.project_path)
                 self._est_refresh_preset_blurb()
+                self._schedule_stealth_reprime()
                 self._sync_title()
             return ok
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_reset_type_defaults()
             self._est_settings_dirty = False
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()
+            self._schedule_stealth_reprime()
             self._sync_title()
             return result
 
@@ -9067,7 +9919,29 @@ class MainWindow(QMainWindow):
         self._load_preset_by_label('House 2BR/1BA - 24x40')
 
     def _start_pole(self):
+        """Replace the current plan with a fresh pole-barn drawing.
+
+        This is a Start-a-plan action (sibling of House and Blank plan),
+        not "add a pole barn onto the current site." Estimator preset
+        apply keeps operator items when switching presets, which is why
+        a kept 3D dialog used to show both models; we still clear the
+        sheet first. If the drawing has unsaved changes, prompt exactly
+        as File > New. Cancel leaves the drawing untouched.
+        """
+        if not self._confirm_save_discard_cancel('starting a pole barn plan'):
+            return
+        self._canvas.new_project()
+        try:
+            self._clear_estimate_results()
+        except Exception:
+            pass
+        self._sheet_blank = False
         self._load_preset_by_label('30x40x12 + Shop/Office')
+        self._refresh_sheet_start()
+        try:
+            self._sync_title()
+        except Exception:
+            pass
 
     def _start_blank(self):
         self._sheet_blank = True
@@ -9849,28 +10723,117 @@ class MainWindow(QMainWindow):
 
         QMessageBox.information(self, 'PDF Export', f'Saved:\n{path}')
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        try:
+            from PyQt6.QtCore import QEvent
+            if event.type() == QEvent.Type.WindowStateChange:
+                self._park_tucked_3d_for_minimize()
+        except Exception:
+            pass
+
+    def _park_tucked_3d_for_minimize(self):
+        """Keep the tucked swapchain, but do not leave a zero-opacity tool
+        window on the desktop while main is minimized."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None or not getattr(dlg, '_denncad_prewarm', False):
+            return
+        if self.isMinimized():
+            try:
+                dlg._denncad_pos_before_min = (int(dlg.x()), int(dlg.y()))
+            except Exception:
+                dlg._denncad_pos_before_min = None
+            try:
+                # hide() can drop a QQuickWidget swapchain; park off-screen.
+                dlg.move(-32000, -32000)
+            except Exception:
+                pass
+            return
+        pos = getattr(dlg, '_denncad_pos_before_min', None)
+        if pos:
+            try:
+                dlg.move(pos[0], pos[1])
+            except Exception:
+                pass
+            dlg._denncad_pos_before_min = None
+        else:
+            try:
+                _place_3d_inside_main(self, dlg)
+            except Exception:
+                pass
+        try:
+            _pin_window_beneath(self, dlg)
+        except Exception:
+            pass
+
     def closeEvent(self, event):
         # Skip the prompt for never-shown windows (headless tests).
+        if getattr(self, '_denncad_exiting', False):
+            event.accept()
+            return
         if self.isVisible() and not self._confirm_save_discard_cancel('closing'):
             event.ignore()
             return
+        self._denncad_exiting = True
         self._drop_3d_on_exit()
         event.accept()
+        # A posted QCloseEvent (Wren's window-X test) is not QWidget.close():
+        # accepting the event does not hide us or leave exec(). Hide, retire
+        # the kept 3D dialog (already dropped), and quit so X tears down
+        # on its own. Offscreen pytest shares one QApplication, so skip quit.
+        try:
+            self.hide()
+        except Exception:
+            pass
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            try:
+                from PyQt6.QtWidgets import QApplication
+                app = QApplication.instance()
+                if app is not None and not app.closingDown():
+                    app.quit()
+            except Exception:
+                pass
 
-    def _drop_3d_on_exit(self):
-        """Delete the 3D window now, not at interpreter teardown: Quick 3D
-        writes its material shader cache only when its view is destroyed, and
-        the next launch opens 3D without compiling those shaders again."""
+    def _schedule_stealth_reprime(self):
+        """After a drawing swap, drop the warmup ready signal and load the house."""
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None:
             return
         try:
-            self._retire_3d_dialog()
-            from PyQt6 import sip
-            if not sip.isdeleted(dlg):
-                sip.delete(dlg)
+            dlg._denncad_primed_key = None
         except Exception:
-            logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
+            pass
+        QTimer.singleShot(0, self._prime_stealth_3d)
+
+    def _drop_3d_on_exit(self):
+        """Delete the 3D window now, not at interpreter teardown: Quick 3D
+        writes its material shader cache only when its view is destroyed, and
+        the next launch opens 3D without compiling those shaders again.
+
+        The dxbc-compile thread is stopped and joined before that delete,
+        and again after it, because destroying the view can write the
+        material cache and would otherwise start a new worker during Qt
+        teardown.
+        """
+        try:
+            import d3d_shader_cache as _dsc
+            _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+        except Exception:
+            pass
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is not None:
+            try:
+                self._retire_3d_dialog()
+                from PyQt6 import sip
+                if not sip.isdeleted(dlg):
+                    sip.delete(dlg)
+            except Exception:
+                logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
+        try:
+            import d3d_shader_cache as _dsc
+            _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+        except Exception:
+            pass
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'

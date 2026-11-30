@@ -22,6 +22,12 @@ Item {
     property int selUid: -999999
     property string selPart: ""
     property var hiMats: ({})
+    // Materials dropped by a drawing switch stay referenced here so the
+    // render thread never sees them garbage-collected mid-frame.
+    property var retiredMats: []
+    // 0=bare, 1=shadows, 2=IBL, 3=AO, 4=MSAA. Ramped from Python so the
+    // first realize does not compile every effect in one GUI freeze.
+    property int warmStage: 0
 
     View3D {
         id: view
@@ -32,19 +38,19 @@ Item {
 
         environment: SceneEnvironment {
             id: env
-            backgroundMode: root.flat ? SceneEnvironment.Color : SceneEnvironment.SkyBox
+            backgroundMode: (root.flat || root.warmStage < 2) ? SceneEnvironment.Color : SceneEnvironment.SkyBox
             clearColor: "#f7f5f0"
             // Sky gradient generated (and cached) in viewer3d_quick.sky_rgba.
-            lightProbe: Texture { id: skyTex; textureData: bridge.skyTexture() }
+            lightProbe: Texture { id: skyTex; textureData: root.warmStage >= 2 ? bridge.skyTexture() : null }
             probeExposure: 0.9
 
-            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingMode: root.warmStage >= 4 ? SceneEnvironment.MSAA : SceneEnvironment.NoAA
             antialiasingQuality: SceneEnvironment.High
-            specularAAEnabled: true
-            aoEnabled: true
-            aoStrength: 85
-            aoDistance: 40
-            aoSoftness: 45
+            specularAAEnabled: root.warmStage >= 4
+            aoEnabled: root.warmStage >= 3 && !root.flat
+            aoStrength: 90
+            aoDistance: 32
+            aoSoftness: 30
             aoSampleRate: 3
             aoDither: true
             tonemapMode: SceneEnvironment.TonemapModeFilmic
@@ -65,15 +71,15 @@ Item {
         DirectionalLight {
             id: sun
             color: "#fff4e2"
-            brightness: 2.0
-            castsShadow: true
-            shadowMapQuality: Light.ShadowMapQualityVeryHigh
-            softShadowQuality: Light.PCF16
-            pcfFactor: 2.0
-            shadowFactor: 92
-            shadowBias: 6
+            brightness: 1.65
+            castsShadow: root.warmStage >= 1
+            shadowMapQuality: Light.ShadowMapQualityHigh
+            softShadowQuality: Light.PCF4
+            pcfFactor: 2.5
+            shadowFactor: 78
+            shadowBias: 8
             shadowMapFar: 8000
-            ambientColor: "#000000"
+            ambientColor: "#3a4a5c"
         }
 
         Node { id: sceneRoot }
@@ -82,6 +88,8 @@ Item {
         Texture { id: gAlb; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
                   generateMipmaps: true; mipFilter: Texture.Linear }
         Texture { id: gNrm; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
+                  generateMipmaps: true; mipFilter: Texture.Linear }
+        Texture { id: gRgh; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
                   generateMipmaps: true; mipFilter: Texture.Linear }
         Texture { id: gFade; textureData: bridge.texture("groundfade", "alpha") }
         Model {
@@ -177,6 +185,15 @@ Item {
             m.normalMap = texture(s.normal, "normal")
             m.normalStrength = s.normalStrength
         }
+        if (s.roughnessMap !== "")
+            m.roughnessMap = texture(s.roughnessMap, "roughness")
+        if (s.transmission > 0) {
+            m.transmissionFactor = s.transmission
+            m.indexOfRefraction = s.ior
+            m.thicknessFactor = s.thickness
+        }
+        if (s.emissiveR || s.emissiveG || s.emissiveB)
+            m.emissiveFactor = Qt.vector3d(s.emissiveR, s.emissiveG, s.emissiveB)
         mats[key] = m
         return m
     }
@@ -189,7 +206,11 @@ Item {
             baseColor: base.baseColor, roughness: base.roughness,
             metalness: base.metalness, opacity: base.opacity,
             baseColorMap: base.baseColorMap, normalMap: base.normalMap,
+            roughnessMap: base.roughnessMap,
             normalStrength: base.normalStrength,
+            transmissionFactor: base.transmissionFactor,
+            indexOfRefraction: base.indexOfRefraction,
+            thicknessFactor: base.thicknessFactor,
             emissiveFactor: Qt.vector3d(0.10, 0.22, 0.30)
         })
         hiMats[key] = h
@@ -222,25 +243,28 @@ Item {
                 m.part = info.part
                 m.matKey = info.material
                 m.objectName = info.part + ":" + info.uid
-                m.visible = true
-                m.pickable = true
+                m.visible = !info.pickOnly
+                m.pickable = !info.pickOnly
             } else {
                 m = modelComp.createObject(sceneRoot, {
                     geometry: bridge.meshGeometry(j),
                     uid: info.uid,
                     part: info.part,
                     matKey: info.material,
-                    objectName: info.part + ":" + info.uid
+                    objectName: info.part + ":" + info.uid,
+                    visible: !info.pickOnly,
+                    pickable: !info.pickOnly
                 })
                 pool.push(m)
             }
             m.materials = [isSelected(m) ? highlight(info.material) : material(info.material)]
         }
         for (var k = n; k < pool.length; ++k) {
+            // Hide only. Clearing geometry or materials here can free GPU
+            // objects while a frame is still in flight (hard crash on a
+            // drawing switch after resize / orbit).
             pool[k].visible = false
             pool[k].pickable = false
-            pool[k].geometry = null
-            pool[k].materials = []
         }
         modelPool = pool
         models = pool.slice(0, n)
@@ -275,13 +299,21 @@ Item {
                 gMat.roughness = s.roughness
                 gMat.specularAmount = s.specular
                 gAlb.scaleU = rep; gAlb.scaleV = rep; gNrm.scaleU = rep; gNrm.scaleV = rep
+                gRgh.scaleU = rep; gRgh.scaleV = rep
                 if (s.albedo !== "") { gAlb.textureData = bridge.texture(s.albedo, "albedo"); gMat.baseColorMap = gAlb }
                 else gMat.baseColorMap = null
                 if (s.normal !== "") { gNrm.textureData = bridge.texture(s.normal, "normal"); gMat.normalMap = gNrm; gMat.normalStrength = s.normalStrength }
                 else gMat.normalMap = null
+                if (s.roughnessMap !== "") { gRgh.textureData = bridge.texture(s.roughnessMap, "roughness"); gMat.roughnessMap = gRgh }
+                else gMat.roughnessMap = null
             }
-            for (var a = 0; a < dropM.length; ++a) dropM[a].destroy()
-            for (var b = 0; b < dropH.length; ++b) dropH[b].destroy()
+            // Keep retired materials alive as children of sceneRoot.
+            // destroy() while the render thread still holds them is the
+            // hard-exit seen on a kept-dialog drawing switch.
+            if (!root.retiredMats)
+                root.retiredMats = []
+            for (var a = 0; a < dropM.length; ++a) root.retiredMats.push(dropM[a])
+            for (var b = 0; b < dropH.length; ++b) root.retiredMats.push(dropH[b])
         }
         function onSelectionChanged(uid, part) { root.selUid = uid; root.selPart = part; root.applySelection() }
         function onCameraChanged(c) {
@@ -304,8 +336,10 @@ Item {
             env.aoEnabled = l.ao
             env.probeExposure = l.probe
             sun.brightness = l.sunBright
+            if (l.sunAmbient)
+                sun.ambientColor = l.sunAmbient
             var r = Math.max(200, l.radius)
-            sun.shadowMapFar = r * 6
+            sun.shadowMapFar = Math.min(r * 6, 8000)
             sun.position = Qt.vector3d(l.cx + l.sx * r * 3, l.cy + l.sy * r * 3, l.cz + l.sz * r * 3)
             sun.eulerRotation = Qt.vector3d(l.sunPitch, l.sunYaw, 0)
         }

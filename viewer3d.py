@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPolygonF, QImage,
     QLinearGradient, QRadialGradient, QFont,
+    QShortcut, QKeySequence,
 )
 from PyQt6.QtCore import Qt, QPointF, QPoint, pyqtSignal
 
@@ -5719,6 +5720,14 @@ class Viewer3DWidget(QWidget):
         self._dragged = False
 
     def set_model(self, faces, reset=True, items=None):
+        mats = {fc.get('m') for fc in (faces or ())}
+        self._warmup_only = (
+            bool(faces)
+            and not items
+            and (
+                any(isinstance(fc, dict) and fc.get('_warmup') for fc in faces)
+                or (len(faces) <= 2 and mats <= {'ground', 'wall_ext', 'wall_int', 'wall'})
+            ))
         self._faces = faces
         if items is not None:
             self._story_items = list(items)
@@ -6161,8 +6170,9 @@ class Viewer3DDialog(QDialog):
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
                  deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
-                 items=None, renderer='quick'):
+                 items=None, renderer='quick', load_qml=True):
         super().__init__(parent)
+        self._quick_load_qml = bool(load_qml)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                     stories, siding, deck, deck_depth_in, items, renderer)
 
@@ -6206,6 +6216,137 @@ class Viewer3DDialog(QDialog):
             sip.delete(lay)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                     stories, siding, deck, deck_depth_in, items, renderer)
+
+    def apply_drawing(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
+                      rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
+                      deck_depth_in=None, items=None, renderer='quick'):
+        """Swap the model in the kept QQuickWidget. Do not rebuild chrome,
+        delete the layout, or recreate the HWND / swapchain."""
+        if deck_depth_in is None:
+            deck_depth_in = DEFAULT_DECK_DEPTH_IN
+        view = getattr(self, '_view', None)
+        if (view is None or getattr(view, '_failed', False)
+                or (renderer == 'classic' and self.renderer_kind != 'classic')
+                or (renderer != 'classic' and self.renderer_kind != 'quick')):
+            self.reload(faces, wall_height_in=wall_height_in, roof_pitch=roof_pitch,
+                        roof_style=roof_style, rebuild=rebuild, foundation=foundation,
+                        stories=stories, siding=siding, deck=deck,
+                        deck_depth_in=deck_depth_in, items=items, renderer=renderer)
+            return
+        self._rebuild = rebuild
+        self._wall_h = wall_height_in
+        self._pitch = roof_pitch
+        self._roof_style = roof_style if roof_style in ROOF_STYLES else 'gable'
+        self._stories = 2 if int(stories or 1) >= 2 else 1
+        try:
+            fc0 = int(view.frame_count() or 0)
+        except Exception:
+            fc0 = 0
+        self._denncad_house_fc0 = fc0
+        # Invalidate warmup-scene warm_done immediately so a reveal cannot
+        # race ahead of the new drawing's first compiled frame. The Quick
+        # view rebuilds _scene inside set_model so it is not left None.
+        swap = getattr(view, 'begin_model_swap', None)
+        if swap is not None:
+            swap()
+        else:
+            try:
+                view._scene = None
+                view._staged = True
+                view._pending_keys = {'__pending__'}
+                view._geo_key = None
+                view._uploaded_n = 0
+                view._house_push_fc = None
+                view._push_scheduled = False
+                view._ground_first_done = False
+                view._shell_sent = False
+            except Exception:
+                pass
+        # Update existing bars in place; never sip.delete the layout.
+        def _set_combo(attr, value, by_data=False):
+            w = getattr(self, attr, None)
+            if w is None:
+                return
+            try:
+                w.blockSignals(True)
+                if by_data:
+                    i = w.findData(value)
+                    if i >= 0:
+                        w.setCurrentIndex(i)
+                elif isinstance(value, str) and w.findText(value) >= 0:
+                    w.setCurrentText(value)
+            except Exception:
+                pass
+            finally:
+                try:
+                    w.blockSignals(False)
+                except Exception:
+                    pass
+        _set_combo('_roof', self._roof_style)
+        _set_combo('_fdn', foundation, by_data=True)
+        if siding:
+            _set_combo('_siding', siding, by_data=True)
+        view.set_model(faces, reset=True, items=items)
+        if items is not None:
+            try:
+                view.set_story_items(items)
+            except Exception:
+                pass
+        try:
+            view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
+        except Exception:
+            pass
+        try:
+            view._request_frame()
+        except Exception:
+            pass
+
+    def reject(self):
+        """Esc (and reject) must tuck through the same hook as the X button."""
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            from PyQt6.QtGui import QCloseEvent
+            ev = QCloseEvent()
+            hook(self, ev)
+            return
+        super().reject()
+
+    def done(self, result):
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            from PyQt6.QtGui import QCloseEvent
+            ev = QCloseEvent()
+            hook(self, ev)
+            return
+        super().done(result)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self.reject()
+            e.accept()
+            return
+        if self._is_alt_v(e) or self._is_alt_then_v(e):
+            self._forward_alt_v()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if e.key() in (Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+            self._alt_menu_armed = True
+        super().keyReleaseEvent(e)
+
+    def _is_alt_v(self, e):
+        return (e.key() == Qt.Key.Key_V
+                and bool(e.modifiers() & Qt.KeyboardModifier.AltModifier))
+
+    def _is_alt_then_v(self, e):
+        if e.key() == Qt.Key.Key_V and getattr(self, '_alt_menu_armed', False):
+            self._alt_menu_armed = False
+            return True
+        if e.key() not in (Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_V):
+            self._alt_menu_armed = False
+        return False
 
     def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                stories, siding, deck, deck_depth_in, items, renderer):
@@ -6398,6 +6539,24 @@ class Viewer3DDialog(QDialog):
         if depth_idx >= 0:
             self._deck_depth.setCurrentIndex(depth_idx)
         self._view.set_stage(self._stage.currentData() or 'furnished')
+        # Alt+V must open the main window's View menu even while this
+        # dialog holds focus (menu mnemonics otherwise stay on the parent).
+        try:
+            # WindowShortcut fires while this dialog is focused; keep an
+            # application shortcut too so Alt+V still works if a child
+            # widget holds focus. The Quick window is a native HWND, so
+            # also watch application and native key events (below).
+            sc = QShortcut(QKeySequence('Alt+V'), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(self._forward_alt_v)
+            self._alt_v_shortcut = sc
+            sc2 = QShortcut(QKeySequence('Alt+V'), self)
+            sc2.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            sc2.activated.connect(self._forward_alt_v)
+            self._alt_v_shortcut_app = sc2
+        except Exception:
+            pass
+        self._install_alt_v_filters()
         self._sync_framing_to_stage()
         self._view.set_shutter_style(self._shutters.currentData() or 'none')
         self._view.set_deck(
@@ -6422,6 +6581,142 @@ class Viewer3DDialog(QDialog):
         menu.exec(global_pos)
 
     # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────
+    def closeEvent(self, event):
+        hook = getattr(self, '_on_user_close', None)
+        if hook is not None:
+            hook(self, event)
+            return
+        super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        ov = getattr(self, '_loading', None)
+        if ov is not None and ov.isVisible():
+            ov.setGeometry(self.rect())
+
+    def set_loading(self, on, text='Loading 3D...'):
+        """Lightweight overlay so an early open never looks like a frozen UI."""
+        ov = getattr(self, '_loading', None)
+        if on:
+            if ov is None:
+                ov = QLabel(text, self)
+                ov.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                ov.setStyleSheet(
+                    'QLabel{background:rgba(14,17,22,220);color:#dbe8f5;'
+                    'font-size:18pt;font-weight:600;}')
+                self._loading = ov
+            else:
+                ov.setText(text)
+            ov.setGeometry(self.rect())
+            ov.show()
+            ov.raise_()
+        elif ov is not None:
+            ov.hide()
+
+    def _install_alt_v_filters(self):
+        """Catch Alt+V at the application level when this dialog is on top.
+
+        A native MSG hook was tried and crashed (bad voidptr cast on the
+        Qt event), so we only watch Qt application events here.
+        """
+        try:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+        except Exception:
+            pass
+
+    def _alt_v_dialog_active(self):
+        try:
+            if not self.isVisible() or float(self.windowOpacity()) < 0.5:
+                return False
+            if getattr(self, '_denncad_prewarm', False):
+                return False
+        except Exception:
+            return False
+        return True
+
+    def eventFilter(self, obj, e):
+        try:
+            from PyQt6.QtCore import QEvent
+            t = e.type()
+            if self._alt_v_dialog_active():
+                if t in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride, QEvent.Type.KeyRelease):
+                    if t != QEvent.Type.KeyRelease and (self._is_alt_v(e) or self._is_alt_then_v(e)):
+                        self._forward_alt_v()
+                        return True
+                    if t == QEvent.Type.KeyRelease and e.key() in (
+                            Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+                        self._alt_menu_armed = True
+        except Exception:
+            pass
+        return super().eventFilter(obj, e)
+
+    def _forward_alt_v(self):
+        """Open the main window's View menu (Alt+V) from this dialog."""
+        import time
+        now = time.perf_counter()
+        last = getattr(self, '_alt_v_last', 0.0)
+        if now - last < 0.25:
+            return
+        self._alt_v_last = now
+        self._alt_menu_armed = False
+        p = self.parent() or getattr(self, '_denncad_host', None)
+        while p is not None and not hasattr(p, 'menuBar'):
+            try:
+                p = p.parent()
+            except Exception:
+                p = None
+                break
+        if p is None:
+            try:
+                from PyQt6.QtWidgets import QApplication
+                for w in QApplication.topLevelWidgets():
+                    if w is self or not hasattr(w, 'menuBar'):
+                        continue
+                    title = (w.windowTitle() or '')
+                    if title.startswith('DennCad'):
+                        p = w
+                        break
+            except Exception:
+                p = None
+        if p is None:
+            return
+        try:
+            mb = p.menuBar()
+        except Exception:
+            return
+        for act in mb.actions():
+            try:
+                menu = act.menu()
+            except Exception:
+                menu = None
+            if menu is None:
+                continue
+            label = (act.text() or '').replace('&', '').strip().lower()
+            if label == 'view':
+                try:
+                    mb.setActiveAction(act)
+                    # Pop over this dialog so an unparented 3D window does
+                    # not hide the main menu bar's popup.
+                    pos = self.mapToGlobal(self.rect().topLeft())
+                    pos.setY(pos.y() + 8)
+                    pos.setX(pos.x() + 8)
+                    menu.popup(pos)
+                    menu.raise_()
+                    try:
+                        menu.activateWindow()
+                    except Exception:
+                        pass
+                except Exception:
+                    try:
+                        menu.show()
+                        menu.raise_()
+                    except Exception:
+                        pass
+                return
+
     def _make_view(self, renderer):
         """Quick 3D when it can start, else Classic 3D with a note why."""
         view = getattr(self, '_recycled_view', None)
@@ -6435,7 +6730,7 @@ class Viewer3DDialog(QDialog):
                 from viewer3d_quick import QuickViewer3DWidget, quick_available
                 ok, why = quick_available()
                 if ok:
-                    view = QuickViewer3DWidget(self)
+                    view = QuickViewer3DWidget(self, load_qml=getattr(self, "_quick_load_qml", True))
                     view.failed.connect(self._quick_failed)
                     self.renderer_kind = 'quick'
                     return view
@@ -6879,3 +7174,48 @@ class Viewer3DDialog(QDialog):
         if not path.lower().endswith('.png'):
             path += '.png'
         self._view.save_png(path, supersample=2)
+
+def shutdown_all_3d_windows():
+    """Destroy every 3D dialog and stop the dxbc worker before interpreter exit."""
+    try:
+        import d3d_shader_cache as dsc
+        dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+    except Exception:
+        pass
+    try:
+        from PyQt6.QtWidgets import QApplication
+        from PyQt6 import sip
+        app = QApplication.instance()
+        if app is None:
+            return
+        for w in list(app.topLevelWidgets()):
+            if type(w).__name__ not in ('Viewer3DDialog',):
+                continue
+            try:
+                w._on_user_close = None
+                w._denncad_prewarm = False
+            except Exception:
+                pass
+            try:
+                rel = getattr(getattr(w, '_view', None), 'release', None)
+                if rel is not None:
+                    rel()
+            except Exception:
+                pass
+            try:
+                w.close()
+            except Exception:
+                pass
+            try:
+                if not sip.isdeleted(w):
+                    sip.delete(w)
+            except Exception:
+                pass
+        app.processEvents()
+        try:
+            import d3d_shader_cache as dsc
+            dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+        except Exception:
+            pass
+    except Exception:
+        pass

@@ -208,6 +208,11 @@ def _startup_path() -> str:
 
 
 def main():
+    try:
+        import d3d_shader_cache as dsc
+        dsc.isolate_qt_caches()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName('DennCad')
     app.setOrganizationName('DennTech')
@@ -217,6 +222,14 @@ def main():
     app.setFont(QFont('Segoe UI', 9))
     if _ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(_ICON_PATH)))
+    try:
+        import d3d_shader_cache as dsc
+        dsc.assert_cache_location_isolated()
+        dsc._ensure_quit_hook()
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
 
     w = MainWindow()
     if _ICON_PATH.exists():

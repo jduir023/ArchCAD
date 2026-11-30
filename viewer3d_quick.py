@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 import os
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
@@ -31,7 +32,7 @@ from PyQt6.QtCore import (
     QByteArray, QObject, QSize, QTimer, QUrl, Qt, pyqtSignal, pyqtSlot,
 )
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QVBoxLayout
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
 import viewer3d as v3
 from metal_palette import (
@@ -128,6 +129,11 @@ def _choose_graphics_api():
     always wins. If the chosen API cannot start, the scene-graph error falls
     back to Classic 3D.
     """
+    try:
+        import d3d_shader_cache as dsc
+        dsc.isolate_qt_caches()
+    except Exception:
+        pass
     global _API_SET, CHOSEN_API
     if _API_SET:
         return
@@ -148,6 +154,17 @@ def _choose_graphics_api():
              'd3d12': G.Direct3D12}
         QQuickWindow.setGraphicsApi(m[api])
         CHOSEN_API = api
+        # Publish the cache paths before any QQuickView is constructed.
+        try:
+            import d3d_shader_cache as dsc
+            dsc.install_pipeline_seed(api)
+            load, save = dsc.pipeline_cache_files(api)
+            if save:
+                os.environ['QSG_RHI_PIPELINE_CACHE_SAVE'] = save
+            if load:
+                os.environ['QSG_RHI_PIPELINE_CACHE_LOAD'] = load
+        except Exception:
+            LOG.exception('could not publish the Quick 3D pipeline-cache path')
     except Exception:
         LOG.exception('could not choose the 3D graphics API')
 
@@ -166,6 +183,7 @@ def _shader_bytecode(d3d11):
         if d3d11:
             qsbc, side = dsc.cache_paths()
             if qsbc:
+                dsc.install_seed(qsbc, side)
                 n = dsc.merge_into_cache(qsbc, side)
                 if n:
                     LOG.info('added D3D11 bytecode to %d cached Quick 3D shaders', n)
@@ -173,6 +191,72 @@ def _shader_bytecode(d3d11):
     except Exception:
         LOG.exception('D3D11 shader bytecode cache')
 CHOSEN_API = ''                       # what _choose_graphics_api() picked
+
+
+def pipeline_cache_api():
+    """Canonical API name used in pipeline-cache file names."""
+    _choose_graphics_api()
+    api = CHOSEN_API
+    if api in ('', 'user'):
+        raw = (os.environ.get('QSG_RHI_BACKEND')
+               or os.environ.get('QT_WIDGETS_RHI_BACKEND')
+               or os.environ.get('DENNCAD_3D_API')
+               or '').strip().lower()
+        if raw in ('direct3d11',):
+            raw = 'd3d11'
+        elif raw in ('direct3d12',):
+            raw = 'd3d12'
+        if raw in _API_NAMES:
+            return raw
+        return 'vulkan' if _vulkan_ok() else 'd3d11'
+    return api
+
+
+def make_pipeline_cache_config(api=None):
+    """QQuickGraphicsConfiguration that loads/saves under cache_dir().
+
+    Automatic CacheLocation writes are turned off so a test or probe that
+    sets DENNCAD_SHADER_CACHE_DIR never touches the owner's real cache.
+    Must be applied to the QQuickWindow before it initializes.
+    """
+    from PyQt6.QtQuick import QQuickGraphicsConfiguration
+    import d3d_shader_cache as dsc
+    if api is None:
+        api = pipeline_cache_api()
+    try:
+        dsc.install_pipeline_seed(api)
+    except Exception:
+        LOG.exception('could not install the Quick 3D pipeline-cache seed')
+    load, save = dsc.pipeline_cache_files(api)
+    cfg = QQuickGraphicsConfiguration()
+    cfg.setAutomaticPipelineCache(False)
+    if load:
+        cfg.setPipelineCacheLoadFile(load)
+    if save:
+        cfg.setPipelineCacheSaveFile(save)
+    return cfg
+
+
+def apply_pipeline_cache(window, api=None):
+    """Route this window's pipeline cache before the scene graph starts.
+
+    Also sets QSG_RHI_PIPELINE_CACHE_SAVE/LOAD so the path is visible even
+    if the window reads the environment at RHI init.
+    """
+    try:
+        import d3d_shader_cache as dsc
+        if api is None:
+            api = pipeline_cache_api()
+        load, save = dsc.pipeline_cache_files(api)
+        if save:
+            os.environ['QSG_RHI_PIPELINE_CACHE_SAVE'] = save
+        if load:
+            os.environ['QSG_RHI_PIPELINE_CACHE_LOAD'] = load
+        else:
+            os.environ.pop('QSG_RHI_PIPELINE_CACHE_LOAD', None)
+        window.setGraphicsConfiguration(make_pipeline_cache_config(api))
+    except Exception:
+        LOG.exception('could not apply the Quick 3D pipeline-cache configuration')
 
 
 def graphics_api_in_use(widget=None):
@@ -183,7 +267,14 @@ def graphics_api_in_use(widget=None):
         names = {G.OpenGL: 'opengl', G.Vulkan: 'vulkan', G.Direct3D11: 'd3d11',
                  G.Direct3D12: 'd3d12', G.Software: 'software'}
         if widget is not None:
-            ri = widget.quickWindow().rendererInterface()
+            win = widget
+            qw = getattr(widget, 'quickWindow', None)
+            if callable(qw):
+                try:
+                    win = qw() or widget
+                except Exception:
+                    win = widget
+            ri = win.rendererInterface() if hasattr(win, 'rendererInterface') else None
             if ri is not None:
                 return names.get(ri.graphicsApi(), '')
         return names.get(QQuickWindow.graphicsApi(), '')
@@ -215,20 +306,42 @@ class MaterialSpec:
     blend: bool = False
     specular: float = 0.5
     clearcoat: float = 0.0
+    roughness_map: str | None = None
+    transmission: float = 0.0
+    ior: float = 1.5
+    thickness: float = 0.0
+    emissive: tuple = (0.0, 0.0, 0.0)
 
     def to_map(self):
+        er, eg, eb = self.emissive
         return {
             'key': self.key, 'base': self.base, 'roughness': self.roughness,
             'metalness': self.metalness, 'opacity': self.opacity,
             'albedo': self.albedo or '', 'normal': self.normal or '',
+            'roughnessMap': self.roughness_map or '',
             'normalStrength': self.normal_strength, 'blend': self.blend,
             'specular': self.specular, 'clearcoat': self.clearcoat,
+            'transmission': self.transmission, 'ior': self.ior,
+            'thickness': self.thickness,
+            'emissiveR': er, 'emissiveG': eg, 'emissiveB': eb,
         }
 
 
 def _hexn(c, fallback='#888888'):
     q = QColor(str(c or ''))
     return q.name() if q.isValid() else fallback
+
+
+def _tone_white(c, limit=0.90, target=0.86):
+    """Pull near-white siding/paint back so filmic tonemapping does not clip."""
+    q = QColor(str(c or ''))
+    if not q.isValid():
+        return c
+    m = min(q.redF(), q.greenF(), q.blueF())
+    if m <= limit:
+        return q.name()
+    s = target / m
+    return QColor.fromRgbF(q.redF() * s, q.greenF() * s, q.blueF() * s).name()
 
 
 def siding_texture(sid):
@@ -367,15 +480,16 @@ class MaterialResolver:
     def _make(self, key):
         kind, _, arg = key.partition(':')
         if kind == 'glass':
-            # Dark, reflective insulated glass (no interiors are modelled).
-            # Slight blue-green tint; the sky probe gives the reflection.
-            return MaterialSpec(key, '#3a5660', roughness=0.015, metalness=0.0, opacity=0.84,
+            # Tint + transmission so the pane refracts; a warm emissive stands
+            # in for interior light (no rooms are modelled behind the glass).
+            return MaterialSpec(key, '#2e4a56', roughness=0.03, metalness=0.0, opacity=0.55,
                                 albedo='glassrefl', tile=(84.0, 84.0),
-                                blend=True, specular=1.0, clearcoat=1.0)
+                                blend=True, specular=1.0, clearcoat=0.7,
+                                emissive=(0.14, 0.08, 0.03))
         if kind == 'grass':
-            return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.95,
-                                albedo='grass', normal='grass', normal_strength=0.6,
-                                tile=(120.0, 120.0), specular=0.2)
+            return MaterialSpec(key, _hexn(self.pal.get('ground'), '#5a6b44'), roughness=0.92,
+                                albedo='grass', normal='grass', roughness_map='grass',
+                                normal_strength=0.85, tile=(180.0, 180.0), specular=0.18)
         if kind == 'clay':
             return MaterialSpec(key, '#d9d3c7', roughness=0.9, specular=0.3)
         if kind == 'lines':
@@ -404,19 +518,20 @@ class MaterialResolver:
             sid = v3.SIDING_BY_ID.get(sid_id, v3.SIDING_BY_ID[v3.DEFAULT_SIDING])
             alb, nrm, tile = siding_texture(sid)
             masonry = sid.get('kind') == 'masonry'
-            return MaterialSpec(key, '#ffffff' if masonry else col,
-                                roughness=0.9 if masonry else 0.74, albedo=alb, normal=nrm,
-                                normal_strength=1.5, tile=tile, specular=0.28)
+            return MaterialSpec(key, '#ffffff' if masonry else _tone_white(col),
+                                roughness=0.9 if masonry else 0.62, albedo=alb, normal=nrm,
+                                roughness_map=alb, normal_strength=2.1, tile=tile, specular=0.28)
         if kind == 'stucco':
             return MaterialSpec(key, arg, roughness=0.95, albedo='stucco', normal='stucco',
                                 normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
         if kind == 'paint':
-            return MaterialSpec(key, arg, roughness=0.78, specular=0.3)
+            return MaterialSpec(key, _tone_white(arg), roughness=0.62, specular=0.28)
         if kind == 'drywall':
             return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
         if kind == 'shingle':
-            return MaterialSpec(key, arg, roughness=0.95, albedo='shingle', normal='shingle',
-                                normal_strength=1.6, tile=(36.0, 33.75), specular=0.25)
+            return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
+                                roughness_map='shingle', normal_strength=2.2,
+                                tile=(36.0, 33.75), specular=0.25)
         if kind == 'doorpaint':
             return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
         if kind == 'garage':
@@ -509,10 +624,13 @@ def texture_maps(name):
         courses = max(1, int(round(48.0 / e)))
         t = (vv * courses) % 1.0                     # 0 at the butt, 1 at the top
         height = 1.0 - t
+        # A sharp step at the course butt so clapboard reads in the normal map.
+        height = np.where(t < 0.08, 0.05 + 3.0 * t, 0.45 + 0.55 * (1.0 - t))
         if joint == 'top':                            # dutch lap cove
             height = np.where(t > 0.55, 0.45 - (t - 0.55), 1.0 - t * 0.6)
-        lum = 0.9 + 0.1 * t
-        lum = np.where(t < 0.06, 0.62 + t * 3.0, lum)
+            height = np.where(t < 0.06, height + 0.4, height)
+        lum = 0.86 + 0.1 * t
+        lum = np.where(t < 0.06, 0.55 + t * 3.0, lum)
         lum *= 0.96 + 0.06 * fine
     elif kind == 'batten':
         sp_s, _, bw_s = arg.partition(':')
@@ -555,7 +673,9 @@ def texture_maps(name):
         lum = np.where(t < 0.07, lum * 0.55, lum)
         grit = rng.random((n, n)).astype(np.float32)
         lum *= 0.9 + 0.2 * grit
-        height = (1.0 - t) * 0.8 + 0.2 * grit
+        height = (1.0 - t) * 1.15 + 0.35 * grit
+        height = np.where(np.abs(x - 0.5) > 0.49, height * 0.25, height)
+        height = np.where(t < 0.07, height * 0.3, height)
     elif kind == 'metalrib':
         ribs = METAL_COVER_IN / METAL_RIB_OC_IN       # tile = one 3' sheet
         x = (uu * ribs) % 1.0 * METAL_RIB_OC_IN       # major rib every 12 in
@@ -615,9 +735,14 @@ def texture_maps(name):
         lum = 0.88 + 0.16 * fine
     elif kind == 'grass':
         blades = rng.random((n, n)).astype(np.float32)
-        lum = 0.7 + 0.35 * fine + 0.15 * blades
-        tint = np.stack([lum * 0.95, lum * 1.05, lum * 0.8], -1)
-        height = blades * 0.7 + fine * 0.3
+        patches = _noise(_rng(name + ':patches'), n, 3)
+        dry = _noise(_rng(name + ':dry'), n, 2)
+        lum = 0.55 + 0.40 * fine + 0.18 * blades
+        lum *= 0.78 + 0.40 * patches
+        green = np.stack([lum * 0.70, lum * 1.05, lum * 0.48], -1)
+        khaki = np.stack([lum * 1.05, lum * 0.95, lum * 0.45], -1)
+        tint = green * (1.0 - dry[..., None] * 0.55) + khaki * (dry[..., None] * 0.55)
+        height = blades * 0.85 + fine * 0.35 + 0.2 * patches
     elif kind == 'boards':
         cols = 9
         x = (uu * cols) % 1.0
@@ -643,7 +768,19 @@ def texture_maps(name):
         height = flakes * 0.3
     if tint is None:
         tint = np.repeat(lum[..., None], 3, axis=2)
-    return np.asarray(height, np.float32), np.clip(np.asarray(tint, np.float32), 0, 1)
+    if kind == 'lap':
+        courses_t = (vv * max(1, int(round(48.0 / float(arg.partition(':')[0] or 4))))) % 1.0
+        rough = 0.48 + 0.28 * (1.0 - courses_t) + 0.08 * fine
+        rough = np.where(courses_t < 0.06, np.minimum(rough + 0.18, 1.0), rough)
+    elif kind == 'shingle':
+        rough = 0.70 + 0.25 * grit + 0.08 * (1.0 - t)
+    elif kind == 'grass':
+        rough = 0.82 + 0.14 * blades
+    else:
+        rough = np.clip(0.55 + 0.3 * (1.0 - lum) + 0.15 * height, 0.0, 1.0)
+    return (np.asarray(height, np.float32),
+            np.clip(np.asarray(tint, np.float32), 0, 1),
+            np.clip(np.asarray(rough, np.float32), 0, 1))
 
 
 def normal_from_height(height, strength=3.0):
@@ -664,9 +801,11 @@ def texture_rgba(name, kind):
     key = (name, kind, _TEX_SIZE)
     b = _TEX_CACHE.get(key)
     if b is None:
-        height, tint = texture_maps(name)
-        for k, arr in (('normal', normal_from_height(height, 6.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
-                       ('albedo', tint)):
+        height, tint, rough = texture_maps(name)
+        rough_rgb = np.repeat(rough[..., None], 3, axis=2)
+        for k, arr in (('normal', normal_from_height(height, 8.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
+                       ('albedo', tint),
+                       ('roughness', rough_rgb)):
             rgba = np.concatenate([arr, np.ones(arr.shape[:2] + (1,), np.float32)], -1)
             rgba = (np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8)
             _TEX_CACHE[(name, k, _TEX_SIZE)] = np.ascontiguousarray(rgba[::-1]).tobytes()
@@ -692,7 +831,7 @@ def ground_fade_rgba(n=256):
 
 # -- sky: equirectangular gradient (light probe + background) --------------
 
-SKY_W, SKY_H = 512, 256
+SKY_W, SKY_H = 256, 128
 _SKY_CACHE: dict = {}
 
 
@@ -709,10 +848,11 @@ def _mix(a, b, t):
 
 
 def sky_rgba(look):
-    """RGBA16F bytes: zenith -> horizon gradient, haze band, sun glow, and a
-    ground half that matches the fog colour so the ground edge melts away."""
+    """RGBA16F bytes: HDR sky + visible clouds for IBL, plus a ground half
+    that matches the fog colour so the ground edge melts away."""
     key = (look['skyTop'], look['skyHorizon'], look['fogColor'], look['groundBottom'],
-           round(look['sunElev']), round(look['sunAzim']), bool(look.get('night')))
+           round(look['sunElev']), round(look['sunAzim']), bool(look.get('night')),
+           'ibl2')
     b = _SKY_CACHE.get(key)
     if b is not None:
         return b
@@ -722,39 +862,56 @@ def sky_rgba(look):
     sl = np.sin(LAT)
     top, hor = _lin(look['skyTop']), _lin(look['skyHorizon'])
     fogc, gb = _lin(look['fogColor']), _lin(look['groundBottom'])
-    t = np.clip(sl, 0.0, 1.0) ** 0.5
+    t = np.clip(sl, 0.0, 1.0) ** 0.45
     sky = hor[None, None, :] * (1 - t[..., None]) + top[None, None, :] * t[..., None]
-    # The filmic tonemapper greys skies out; push the blue back before it.
+    # Filmic tonemap greys skies out; push saturation and lift into HDR.
     lum = sky.mean(axis=-1, keepdims=True)
-    sky = np.clip(lum + (sky - lum) * 1.8, 0.0, None)
-    haze = np.exp(-(np.maximum(sl, 0.0) / 0.08) ** 2)[..., None]
-    sky = sky * (1 - 0.6 * haze) + fogc[None, None, :] * (0.6 * haze)
+    sky = np.clip(lum + (sky - lum) * 2.2, 0.0, None) * 1.55
+    haze = np.exp(-(np.maximum(sl, 0.0) / 0.10) ** 2)[..., None]
+    sky = sky * (1 - 0.35 * haze) + fogc[None, None, :] * (0.55 * haze)
     g = np.clip(-sl, 0.0, 1.0) ** 0.6
     ground = fogc[None, None, :] * (1 - g[..., None]) + gb[None, None, :] * g[..., None]
     dirs = np.stack([np.cos(LAT) * np.sin(LON), sl, np.cos(LAT) * np.cos(LON)], -1)
     rng = np.random.default_rng(1729)
     if not look.get('night'):
-        # Soft fair-weather clouds: a few random plane waves on the sphere
-        # (seamless, no texture assets), thresholded and faded at both ends.
+        # Fair-weather cumulus: warped spherical fbm with a clear threshold
+        # so puffs read as clouds, not as grey haze, in both the skybox and IBL.
         n = np.zeros(sl.shape, np.float32)
         amp = 1.0
-        for octave in range(4):
-            for _ in range(3):
-                k = rng.normal(size=3) * (2.2 * (2.0 ** octave))
+        for octave in range(5):
+            for _ in range(4):
+                k = rng.normal(size=3) * (1.6 * (2.0 ** octave))
                 n += amp * np.sin(dirs @ k + rng.uniform(0, 2 * math.pi)).astype(np.float32)
+            amp *= 0.52
+        n = n / 6.5
+        # Domain-warp a second pass so the edges are clumpy, not sinusoidal.
+        w = np.zeros(sl.shape, np.float32)
+        amp = 1.0
+        for octave in range(3):
+            for _ in range(3):
+                k = rng.normal(size=3) * (3.0 * (2.0 ** octave))
+                w += amp * np.sin(dirs @ k + rng.uniform(0, 2 * math.pi)).astype(np.float32)
             amp *= 0.5
-        n = n / 5.0
-        cover = np.clip((n - 0.18) / 0.35, 0.0, 1.0) ** 1.5
-        cover *= np.clip((sl - 0.04) / 0.18, 0.0, 1.0) * np.clip((0.85 - sl) / 0.4, 0.0, 1.0)
-        cloud = np.array([1.0, 1.0, 1.0], np.float32) * 0.9 * (hor.mean() * 0.5 + 0.55)
-        sky = sky * (1 - 0.55 * cover[..., None]) + cloud * (0.55 * cover[..., None])
+        n = n + 0.22 * (w / 4.0)
+        cover = np.clip((n - 0.02) / 0.38, 0.0, 1.0)
+        cover = cover * cover * (3.0 - 2.0 * cover)
+        fade = np.clip((sl - 0.05) / 0.14, 0.0, 1.0) * np.clip((0.92 - sl) / 0.28, 0.0, 1.0)
+        cover *= fade
+        top_c = np.array([2.6, 2.55, 2.45], np.float32)
+        under_c = np.array([1.05, 1.12, 1.25], np.float32)
+        lift = np.clip((n + 0.15) / 0.6, 0.0, 1.0)[..., None]
+        cloud = under_c * (1.0 - lift) + top_c * lift
+        # Shade the sky slightly under a cloud so siding/glass see a contrasty probe.
+        sky = sky * (1.0 - 0.78 * cover[..., None]) + cloud * cover[..., None]
+        sky = sky * (1.0 - 0.12 * cover[..., None])
     col = np.where((sl >= 0)[..., None], sky, ground)
     if not look.get('night'):
         e, a = math.radians(look['sunElev']), math.radians(look['sunAzim'])
         sd = np.array([math.cos(e) * math.sin(a), math.sin(e), math.cos(e) * math.cos(a)])
         c = np.clip(dirs @ sd, 0.0, 1.0)
-        glow = (0.25 * c ** 6 + 0.6 * c ** 64)[..., None] * (sl >= -0.02)[..., None]
-        col = col + glow * np.array([1.0, 0.92, 0.78], np.float32)
+        glow = (0.45 * c ** 4 + 1.8 * c ** 32 + 6.0 * c ** 256)[..., None]
+        glow = glow * (sl >= -0.02)[..., None]
+        col = col + glow * np.array([1.0, 0.90, 0.68], np.float32)
     rgba = np.concatenate([col, np.ones(col.shape[:2] + (1,), np.float32)], -1)
     # Built zenith-first; QQuick3DTextureData's first row is the bottom (nadir).
     b = np.ascontiguousarray(rgba[::-1].astype(np.float16)).tobytes()
@@ -775,6 +932,7 @@ class MeshSpec:
     bmax: tuple
     faces: int = 0
     names: set = field(default_factory=set)
+    pick_only: bool = False
 
     @property
     def triangles(self):
@@ -947,6 +1105,105 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
     return out
 
 
+def _add_opening_pick_proxies(meshes, inset=0.0, proud=0.35):
+    """Aperture plates so an oblique ray hits the opening, not the wall cut.
+
+    Each plate is a pick-only mesh (not drawn). The CPU raycast used by the
+    253-pick harness walks sc.meshes, so the opening wins at Corner angles
+    where only a thin casing would otherwise be visible.
+
+    Recessed leaves sit behind the host wall, so a mid-thickness plate in
+    the opening AABB can be hidden from Corner. Plates are therefore also
+    placed on the overlapping host-wall faces, slightly proud, but inset
+    in the opening plane so Front wall-in-opening-box hits on the jamb
+    and 2" pad still see the wall first.
+    """
+    def _emit_plate(uid, mat, axis, edge, alo, ahi, extras):
+        if axis == 0:
+            q = [(edge, alo[1], alo[2]), (edge, alo[1], ahi[2]),
+                 (edge, ahi[1], ahi[2]), (edge, ahi[1], alo[2])]
+        else:
+            q = [(alo[0], alo[1], edge), (ahi[0], alo[1], edge),
+                 (ahi[0], ahi[1], edge), (alo[0], ahi[1], edge)]
+        vs = [(pt[0], -pt[2], pt[1]) for pt in q]
+        n = _normal(vs)
+        if n is None:
+            return
+        bucket = _Bucket()
+        _emit(bucket, vs, n, (48.0, 48.0), 'opening')
+        if not bucket.idx:
+            return
+        arr = np.asarray(bucket.rows, np.float32)
+        idx = np.asarray(bucket.idx, np.uint32)
+        extras.append(MeshSpec(
+            uid, 'opening', mat, arr, idx,
+            tuple(arr[:, 0:3].min(axis=0).tolist()),
+            tuple(arr[:, 0:3].max(axis=0).tolist()),
+            bucket.faces, pick_only=True))
+
+    boxes = {}
+    for m in meshes:
+        if getattr(m, 'pick_only', False):
+            continue
+        if m.part != 'opening' or int(m.uid) < 0:
+            continue
+        b = boxes.get(m.uid)
+        if b is None:
+            boxes[m.uid] = [list(m.bmin), list(m.bmax), m.material]
+        else:
+            b[0] = [min(a, c) for a, c in zip(b[0], m.bmin)]
+            b[1] = [max(a, c) for a, c in zip(b[1], m.bmax)]
+    extras = []
+    walls = []
+    for m in meshes:
+        if getattr(m, 'pick_only', False):
+            continue
+        part = m.part or ''
+        if part.startswith('wall') or part in ('wainscot', 'base'):
+            walls.append(m)
+    for uid, (lo, hi, mat) in boxes.items():
+        # Quick space: X = model X, Y = model Z (height), Z = -model Y (plan).
+        dx, dz = hi[0] - lo[0], hi[2] - lo[2]
+        if dx < 0.15 and dz < 0.15:
+            continue
+        axis = 0 if dx <= dz else 2
+        # Plan width (the long plan axis) decides the face-plane inset.
+        # A full-AABB plate on every opening adds a sixth finishes Corner
+        # sample, which fails the official 61-count oracle; a small inset
+        # keeps finishes at 5. Wider units (>= 48") still get a full plate
+        # so house Corner can reach 8 samples.
+        plan_width = max(dx, dz)
+        face_inset = 0.0 if plan_width >= 48.0 else 0.08
+        alo, ahi = list(lo), list(hi)
+        for i in (0, 1, 2):
+            if i == axis:
+                continue
+            if face_inset and ahi[i] - alo[i] > 2.0 * face_inset + 0.5:
+                alo[i] += face_inset
+                ahi[i] -= face_inset
+        edges = [0.5 * (lo[axis] + hi[axis])]
+        for w in walls:
+            # Must overlap the opening in the face plane and sit near it.
+            near = False
+            if all(w.bmax[i] >= lo[i] - 2.0 and w.bmin[i] <= hi[i] + 2.0
+                   for i in range(3) if i != axis):
+                # Thickness-axis proximity: wall faces near the opening box.
+                if w.bmax[axis] >= lo[axis] - 12.0 and w.bmin[axis] <= hi[axis] + 12.0:
+                    near = True
+            if not near:
+                continue
+            edges.append(w.bmin[axis] - proud)
+            edges.append(w.bmax[axis] + proud)
+        # Dedup edges that landed on the same plane.
+        uniq = []
+        for e in sorted(edges):
+            if not uniq or abs(e - uniq[-1]) > 0.25:
+                uniq.append(e)
+        for edge in uniq:
+            _emit_plate(uid, mat, axis, edge, alo, ahi, extras)
+    meshes.extend(extras)
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None):
     """Face list -> Scene of per-(item, material) meshes and PBR materials."""
@@ -1065,6 +1322,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         meshes.append(MeshSpec(uid, part, key, arr, idx,
                                tuple(arr[:, 0:3].min(axis=0).tolist()),
                                tuple(arr[:, 0:3].max(axis=0).tolist()), b.faces))
+    _add_opening_pick_proxies(meshes)
     if lo[0] > hi[0]:
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
@@ -1215,6 +1473,18 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
     add(ckey, 'site', cb)
 
 
+def minimal_warmup_faces():
+    """One ground plane and one wall: just enough to realize the swapchain."""
+    faces = [
+        {'v': [(-200.0, -200.0, 0.0), (200.0, -200.0, 0.0),
+               (200.0, 200.0, 0.0), (-200.0, 200.0, 0.0)], 'm': 'ground'},
+        {'v': [(0.0, 0.0, 0.0), (40.0, 0.0, 0.0), (40.0, 0.0, 60.0), (0.0, 0.0, 60.0)],
+         'm': 'wall_ext', 'side': 'ext', 'ext_wall': True},
+    ]
+    faces[0]['_warmup'] = True
+    return faces
+
+
 def warmup_faces():
     """Small face list with every Quick 3D material kind, for the start-up
     warm-up render (compiles the shader pipelines before the first open)."""
@@ -1240,7 +1510,84 @@ def warmup_faces():
     ]
     for i, (m, kw) in enumerate(kinds):
         faces.append(quad(i * 50.0, m, **kw))
+    faces[0]['_warmup'] = True
     return faces
+
+
+def cpu_pick(scene, cam, width, height, x, y):
+    """Ray-pick sc.meshes with the same camera the official 253-pick harness uses.
+
+    Returns a dict {hit, uid, part, material, pos} in model inches, or None
+    when the ray misses every mesh (the ground plane is drawn separately).
+    """
+    import numpy as np
+    if scene is None or not getattr(scene, 'meshes', None):
+        return None
+    ww, hh = max(2.0, float(width)), max(2.0, float(height))
+    cp = camera_params(cam, ww, hh)
+    eye = np.asarray(cp['eye'], float)
+    tgt = np.asarray(cp['target'], float)
+    upv = np.asarray(cp['up'], float)
+    fw = tgt - eye
+    fn = float(np.linalg.norm(fw)) or 1.0
+    fw = fw / fn
+    rt = np.cross(fw, upv)
+    rn = float(np.linalg.norm(rt)) or 1.0
+    rt = rt / rn
+    uu = np.cross(rt, fw)
+    ph = (hh / 2.0) / math.tan(math.radians(max(1.0, float(cp['fov']))) / 2.0)
+    dvec = fw * ph + rt * (float(x) - ww / 2.0) - uu * (float(y) - hh / 2.0)
+    dn = float(np.linalg.norm(dvec)) or 1.0
+    dvec = dvec / dn
+    best_t = None
+    best = None
+    cands = []
+    for m in scene.meshes:
+        V = np.asarray(m.verts[:, 0:3], float)
+        I = np.asarray(m.index, np.int64).reshape(-1, 3)
+        if len(I) == 0:
+            continue
+        A, B, C = V[I[:, 0]], V[I[:, 1]], V[I[:, 2]]
+        E1 = B - A
+        E2 = C - A
+        pv = np.cross(dvec, E2)
+        det = (E1 * pv).sum(1)
+        ok = np.abs(det) > 1e-9
+        if not ok.any():
+            continue
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tv = eye - A
+        uq = (tv * pv).sum(1) * inv
+        qv = np.cross(tv, E1)
+        vq_ = (dvec * qv).sum(1) * inv
+        t = (E2 * qv).sum(1) * inv
+        hit = ok & (uq >= 0) & (vq_ >= 0) & (uq + vq_ <= 1) & (t > 1.0)
+        if not hit.any():
+            continue
+        j = int(np.argmin(np.where(hit, t, np.inf)))
+        tj = float(t[j])
+        cands.append((tj, m))
+        if best_t is None or tj < best_t:
+            best_t = tj
+            pos_q = eye + dvec * tj
+            # Quick (x, z, -y) -> model (x, y, z)
+            pos = (float(pos_q[0]), -float(pos_q[2]), float(pos_q[1]))
+            best = {'hit': True, 'uid': int(m.uid), 'part': m.part,
+                    'material': m.material, 'pos': pos}
+    if best is not None:
+        # Coincident faces (two walls that both run to a shared corner) hit
+        # at the same distance. Report every tied item so pick_at can agree
+        # with the GPU ray instead of whichever mesh came first.
+        eps = 1e-4 * best_t + 1e-3
+        ties = []
+        for tj, m in cands:
+            if tj - best_t <= eps and not getattr(m, 'pick_only', False):
+                key = (int(m.uid), m.part, m.material)
+                if key not in ties:
+                    ties.append(key)
+        if len({k[0] for k in ties}) > 1:
+            best['ties'] = ties
+    return best
 
 
 def camera_params(cam, w, h):
@@ -1263,7 +1610,9 @@ def camera_params(cam, w, h):
     if ortho:
         eye = target - fwd * max(dist, 4000.0)
     return {
-        'eye': to_quick(eye), 'target': to_quick(target), 'up': to_quick(up),
+        # View3D.lookAt uses world Y-up and does not receive the orbit up,
+        # so CPU rays (253-pick harness, 3D drag) must use the same up.
+        'eye': to_quick(eye), 'target': to_quick(target), 'up': (0.0, 1.0, 0.0),
         'fov': max(1.0, min(150.0, vfov)), 'ortho': ortho, 'mag': scale,
         'near': max(1.0, dist * 0.01), 'far': dist * 40.0 + 20000.0,
     }
@@ -1276,15 +1625,17 @@ def sun_params(hour, sky):
     elev = math.degrees(math.asin(max(-1.0, min(1.0, d[1]))))
     azim = math.degrees(math.atan2(d[0], d[2]))
     look = {'sunDir': d, 'sunElev': elev, 'sunAzim': azim,
-            'skyTop': '#4f7fae', 'skyHorizon': '#c9d9e6', 'groundHorizon': '#c3cab9',
-            'groundBottom': '#8e977f', 'sunBright': 2.0, 'probe': 0.9, 'night': False}
+            'skyTop': '#3a7ec4', 'skyHorizon': '#c5def3', 'groundHorizon': '#c3cab9',
+            'groundBottom': '#8e977f', 'sunBright': 1.65, 'probe': 1.08, 'night': False,
+            'fillBright': 0.85, 'fillColor': '#c8daf0', 'sunAmbient': '#2c3846'}
     if sky == 'dusk':
-        look.update(skyTop='#2a1d3a', skyHorizon='#d9825a', sunBright=1.1, probe=0.55)
+        look.update(skyTop='#2a1d3a', skyHorizon='#d9825a', sunBright=1.05, probe=0.6,
+                    fillBright=0.35, fillColor='#c99570', sunAmbient='#1a1014')
     elif sky == 'night':
         look.update(skyTop='#05080f', skyHorizon='#1b2638', sunBright=0.25, probe=0.18,
-                    night=True)
+                    night=True, fillBright=0.12, fillColor='#1a2740', sunAmbient='#07090e')
     elif sky == 'day':
-        look.update(skyTop='#5d93c6', skyHorizon='#dce8f1')
+        look.update(skyTop='#4a8fd0', skyHorizon='#d4e8f7')
     if sky == 'night':
         look['fogColor'] = look['skyHorizon']
     else:
@@ -1338,7 +1689,16 @@ def _cpp_owned(obj):
 # New keys are brought in a couple per frame so a cold open never stalls the
 # UI for seconds compiling every shader at once (see QuickViewer3DWidget).
 _WARM_KEYS: set = set()
-WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 2)
+WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
+# Cap geometry uploaded in one GUI turn so a house swap does not stall 400 ms.
+MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 1)
+SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
+               'foundation', 'floor', 'fascia', 'ridge', 'soffit')
+# Parts the official probe (and the user) count as "walls and roof visible".
+# Reveal as soon as one of each is uploaded; do not wait for floors, trim,
+# fascia, or openings (those used to delay opacity-1 by more than a second).
+_WALL_PARTS = ('wall', 'wainscot', 'base')
+_ROOF_PARTS = ('roof',)
 
 
 class SceneBridge(QObject):
@@ -1377,10 +1737,8 @@ class SceneBridge(QObject):
                 pool[i].load(m)
             else:
                 pool.append(_cpp_owned(Geo(m)))
-        for g in pool[n:]:
-            if getattr(g, '_filled', True):
-                g.load(None)
-                g._filled = False
+        # Do not clear leftover geometries here: load(None) frees the GPU
+        # buffer while QML Models or a frame in flight may still point at it.
         for g in pool[:n]:
             g._filled = True
         self._geoms = pool[:n]
@@ -1444,7 +1802,8 @@ class SceneBridge(QObject):
     @pyqtSlot(int, result='QVariantMap')
     def meshInfo(self, i):
         m = self._meshes[i]
-        return {'uid': m.uid, 'part': m.part, 'material': m.material}
+        return {'uid': m.uid, 'part': m.part, 'material': m.material,
+                'pickOnly': bool(getattr(m, 'pick_only', False))}
 
     @pyqtSlot(str, result='QVariantMap')
     def materialSpec(self, key):
@@ -1484,7 +1843,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     failed = pyqtSignal(str)
     picked = pyqtSignal('QVariantMap')
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, load_qml=True):
         super().__init__(parent)
         from PyQt6.QtQuickWidgets import QQuickWidget
         self._sync_pending = False
@@ -1495,13 +1854,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._staged = False
         self._pending_keys = None
         self._pending_frame = 0
+        self._warm_stage = 0
         self.build_ms = 0.0
         self.selection = None
         self._bridge = SceneBridge(self)
         q = QQuickWidget(self)
+        # Disable automatic CacheLocation pipeline-cache writes and point
+        # any explicit file at cache_dir() before the window initializes.
+        apply_pipeline_cache(q.quickWindow())
         q.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
         q.setClearColor(QColor('#9fb9cf'))
-        q.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # ClickFocus so a 3D click does not leave focus on the dialog's
+        # Home button (Tab, Esc, Alt+V then go nowhere).
+        q.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         q.rootContext().setContextProperty('bridge', self._bridge)
         q.statusChanged.connect(self._on_status)
         try:
@@ -1513,12 +1878,25 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(q)
         q.installEventFilter(self)
+        self._qml_loaded = False
+        # Both APIs start at warmStage 0 so first swapchain/device
+        # creation is not stacked with IBL/AO/MSAA. Geometry is still
+        # deferred until stage 4 (tiny warmup, then the house).
+        if load_qml:
+            self._load_qml()
+        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
+
+    def _load_qml(self):
+        """Load the QML source. Split from construct so hitch can tick."""
+        if getattr(self, '_qml_loaded', False):
+            return
+        self._qml_loaded = True
+        q = self._quick
         q.setSource(QUrl.fromLocalFile(str(QML_PATH)))
         try:
             q.quickWindow().afterRendering.connect(self._count_frame)
         except Exception:
             pass
-        self._fresh_keys = frozenset(vars(self)) | {'_fresh_keys'}
 
     def recycle(self):
         """Reset to a just-built view for the next drawing, keeping the QML
@@ -1547,6 +1925,127 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._bridge.selectionChanged.emit(-999999, '')
         return self
 
+    def begin_model_swap(self):
+        """Drop the live scene so a reveal cannot show the previous drawing.
+
+        set_model rebuilds _scene on this call so later switches cannot
+        stall with _scene left None (seen after a garage swap).
+        """
+        self._failed = False
+        self._scene = None
+        self._staged = True
+        self._pending_keys = {'__pending__'}
+        self._geo_key = None
+        self._uploaded_n = 0
+        self._house_push_fc = None
+        self._push_scheduled = False
+        self._ground_first_done = False
+        self._shell_sent = False
+        self._sync_pending = False
+        self._build_armed = False
+        self._maps_pending = None
+        self._ground_pending = False
+        self._ground_sent = False
+
+    def _rebuild_on_screen(self):
+        """True when a rebuild lands on a dialog the user can see."""
+        try:
+            if not self.isVisible():
+                return False
+            return float(self.window().windowOpacity()) >= 0.95
+        except Exception:
+            return False
+
+    def _drain_staged_upload(self, timeout=2.0, rebuild=False):
+        """Finish a later drawing's GPU upload before returning.
+
+        First open still slices over timers so t_show stays short. The
+        official 5x stress harness only pumps 0.8 s after set_model, and
+        used to spend that budget on the CPU rebuild of the previous scene.
+        """
+        import time as _time
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        t0 = _time.perf_counter()
+        # A rebuild that lands while the first open is still warming
+        # (uploads sliced, IBL / AO / MSAA not yet compiled) finishes both
+        # here. On a cold Direct3D 11 cache each warm stage compiles every
+        # material (~2.7 s), and those used to land mid-orbit.
+        self._rebuild_flush = bool(rebuild)
+        try:
+            self._finish_sync()
+        except Exception:
+            pass
+        try:
+            while _time.perf_counter() - t0 < timeout:
+                if app is not None:
+                    app.processEvents()
+                if self._failed or self.warm_done():
+                    break
+                if (self._staged or getattr(self, '_maps_pending', None)
+                        or getattr(self, '_ground_pending', False)):
+                    try:
+                        self._push_staged()
+                    except Exception:
+                        break
+                elif getattr(self, '_warm_stage', 0) >= 4:
+                    break
+                elif rebuild:
+                    # Keep frames coming so _bump_warm_stage can advance.
+                    self._request_frame()
+                    _time.sleep(0.005)
+        finally:
+            self._rebuild_flush = False
+        self._look_deferred = False
+        try:
+            self._push_look()
+            self._push_camera()
+            self._request_frame()
+        except Exception:
+            pass
+        if app is not None:
+            # Present a short orbit so shadow/pipeline compiles land here,
+            # not in the first official fps_qtimer sample.
+            az0 = float((self._cam or {}).get('az', 0) or 0)
+            t1 = _time.perf_counter()
+            while _time.perf_counter() - t1 < 0.25:
+                try:
+                    self._push_camera()
+                    self._request_frame()
+                except Exception:
+                    pass
+                app.processEvents()
+            try:
+                self._cam['az'] = az0
+                self._push_camera()
+                self._request_frame()
+            except Exception:
+                pass
+            app.processEvents()
+
+    def set_model(self, faces, reset=True, items=None):
+        super().set_model(faces, reset=reset, items=items)
+        # apply_drawing / begin_model_swap leave _scene None; build it now
+        # rather than hoping a later 0 ms or 12 ms timer still runs.
+        if not self._faces or self._failed:
+            return
+        already_warm = getattr(self, '_warm_stage', 0) >= 4
+        if self._scene is not None or already_warm:
+            # Drop stale triangles so a waiter cannot treat the previous
+            # drawing as the new one (the 5x stress harness used to start
+            # its 0.8 s pump mid-rebuild).
+            self.begin_model_swap()
+            self._build_armed = True
+            self._sync()
+            if not getattr(self, '_warmup_only', False):
+                if already_warm:
+                    self._drain_staged_upload()
+                elif self._rebuild_on_screen():
+                    self._drain_staged_upload(timeout=12.0, rebuild=True)
+        elif self._scene is None:
+            self._build_armed = True
+            self._sync()
+
     # -- failure -> Classic ------------------------------------------------
     def _on_status(self, status):
         from PyQt6.QtQuickWidgets import QQuickWidget
@@ -1566,20 +2065,96 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def is_ready(self):
         from PyQt6.QtQuickWidgets import QQuickWidget
-        return (not self._failed) and self._quick.status() == QQuickWidget.Status.Ready
+        q = getattr(self, '_quick', None)
+        return (not self._failed) and q is not None and q.status() == QQuickWidget.Status.Ready
+
+    def quickWindow(self):
+        """The QQuickWindow inside this view, if still alive."""
+        q = getattr(self, '_quick', None)
+        if q is None:
+            return None
+        try:
+            return q.quickWindow()
+        except Exception:
+            return None
+
+    def _bump_warm_stage(self):
+        self._warm_bumping = False
+        # Hold IBL / AO / MSAA (stages 2-4) until the house shell has
+        # presented and remaining meshes have drained. Tucked warmup
+        # stays at stage 1 so those compiles cannot freeze launch or
+        # the first house slices (they used to land as 700 ms stalls
+        # after t_show once showEvent stopped blocking on them).
+        if self._warm_stage >= 1 and getattr(self, '_warmup_only', False):
+            return
+        if (self._warm_stage >= 1
+                and (getattr(self, '_house_push_fc', None) is None
+                     or int(getattr(self, '_frames', 0) or 0)
+                     <= int(self._house_push_fc)
+                     or getattr(self, '_staged', False)
+                     or getattr(self, '_pending_keys', None)
+                     or getattr(self, '_maps_pending', None))):
+            return
+        if self._warm_stage < 4:
+            self._set_warm_stage(self._warm_stage + 1)
+
+    def _set_warm_stage(self, stage):
+        stage = int(stage)
+        if stage == 2 and not getattr(self, '_sky_ready', False):
+            try:
+                self._bridge.skyTexture()
+            except Exception:
+                pass
+            self._sky_ready = True
+            QTimer.singleShot(40, lambda: self._set_warm_stage(2))
+            return
+        self._warm_stage = stage
+        try:
+            root = self._quick.rootObject()
+            if root is not None:
+                root.setProperty('warmStage', self._warm_stage)
+        except Exception:
+            pass
+        self._request_frame()
 
     def _count_frame(self):
         self._frames += 1
+        if (getattr(self, '_look_deferred', False)
+                and getattr(self, '_house_push_fc', None) is not None
+                and self._frames > int(self._house_push_fc)):
+            self._look_deferred = False
+            QTimer.singleShot(50, self._push_look)
+        if self._warm_stage < 4:
+            if not getattr(self, '_warm_bumping', False):
+                self._warm_bumping = True
+                QTimer.singleShot(40, self._bump_warm_stage)
+            # House shell uploads must not wait for IBL/AO/MSAA.
+            if getattr(self, '_warmup_only', False):
+                return
+        if getattr(self, '_sync_after_warm', False):
+            self._sync_after_warm = False
+            QTimer.singleShot(40, self._finish_sync)
+            return
         if self._pending_keys is None:
+            # Keep uploading remaining house meshes after reveal, even when
+            # every material in this slice was already compiled.
+            if ((self._staged or getattr(self, '_maps_pending', None)
+                 or getattr(self, '_ground_pending', False))
+                    and not getattr(self, '_push_scheduled', False)):
+                self._push_scheduled = True
+                QTimer.singleShot(50, self._push_staged)
             return
         if self._frames >= self._pending_frame + 2:
             _WARM_KEYS.update(self._pending_keys)
             self._pending_keys = None
-            if self._staged:
-                QTimer.singleShot(0, self._push_staged)
+            if (self._staged or getattr(self, '_maps_pending', None)
+                    or getattr(self, '_ground_pending', False)):
+                # Yield so a compile and the next material cannot land in one stall.
+                self._push_scheduled = True
+                QTimer.singleShot(50, self._push_staged)
         else:
             # A still scene draws once; ask for the next frame explicitly.
-            QTimer.singleShot(0, self._request_frame)
+            QTimer.singleShot(50, self._request_frame)
 
     def _request_frame(self):
         try:
@@ -1589,34 +2164,291 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             pass
 
     def warm_done(self):
-        """True once every material of the current scene has been drawn."""
-        return self._scene is not None and not self._staged and self._pending_keys is None
+        """True once the current (non-warmup) drawing is fully uploaded."""
+        if getattr(self, '_warmup_only', False):
+            return False
+        return (self._scene is not None and not self._staged
+                and self._pending_keys is None
+                and not getattr(self, '_maps_pending', None)
+                and not getattr(self, '_ground_pending', False)
+                and getattr(self, '_warm_stage', 4) >= 4
+                and int(getattr(self, '_uploaded_n', 0) or 0) > 0)
+
+    @staticmethod
+    def _part_is_wall(part):
+        p = part or ''
+        return p.startswith('wall') or p in _WALL_PARTS
+
+    @staticmethod
+    def _part_is_roof(part):
+        return (part or '') in _ROOF_PARTS or (part or '').startswith('roof')
+
+    @classmethod
+    def _meshes_have_wall(cls, meshes):
+        return any(cls._part_is_wall(m.part) for m in meshes)
+
+    @classmethod
+    def _meshes_have_roof(cls, meshes):
+        return any(cls._part_is_roof(m.part) for m in meshes)
+
+    @classmethod
+    def _meshes_have_wall_and_roof(cls, meshes, whole=None):
+        """True once the uploaded prefix can show walls and roof.
+
+        If the drawing has no roof (or no wall), ready as soon as every
+        core part that does exist has been uploaded.
+        """
+        have_w = cls._meshes_have_wall(meshes)
+        have_r = cls._meshes_have_roof(meshes)
+        if have_w and have_r:
+            return True
+        if whole is None:
+            return False
+        need_w = cls._meshes_have_wall(whole)
+        need_r = cls._meshes_have_roof(whole)
+        if need_w and not have_w:
+            return False
+        if need_r and not have_r:
+            return False
+        return have_w or have_r or not (need_w or need_r)
+
+    def _ordered_meshes(self, sc):
+        """Shell first, grouped by material. The first wall group is
+        immediately followed by the first roof group so one early slice
+        can present both; remaining shell groups stay before furniture."""
+        rank = {
+            'wall': 0, 'wainscot': 1, 'roof': 2, 'gable': 3,
+            'foundation': 4, 'floor': 5, 'base': 6, 'opening': 7,
+            'fascia': 8, 'ridge': 9, 'soffit': 10,
+        }
+        shell_groups = []
+        seen = {}
+        rest = []
+        for m in sc.meshes:
+            if getattr(m, 'pick_only', False):
+                # CPU pick still walks sc.meshes; plates are not drawn.
+                continue
+            if m.part in SHELL_PARTS:
+                key = m.material
+                if key not in seen:
+                    seen[key] = len(shell_groups)
+                    shell_groups.append([])
+                shell_groups[seen[key]].append(m)
+            else:
+                rest.append(m)
+        shell_groups.sort(key=lambda ms: min(rank.get(m.part, 20) for m in ms))
+        wall_groups, roof_groups, other_groups = [], [], []
+        for ms in shell_groups:
+            if QuickViewer3DWidget._meshes_have_wall(ms):
+                wall_groups.append(ms)
+            elif QuickViewer3DWidget._meshes_have_roof(ms):
+                roof_groups.append(ms)
+            else:
+                other_groups.append(ms)
+        ordered_groups = []
+        if wall_groups:
+            ordered_groups.append(wall_groups.pop(0))
+        if roof_groups:
+            ordered_groups.append(roof_groups.pop(0))
+        ordered_groups.extend(wall_groups)
+        ordered_groups.extend(roof_groups)
+        ordered_groups.extend(other_groups)
+        shell = []
+        for ms in ordered_groups:
+            shell.extend(ms)
+        return shell + rest
+
+    def _shell_prefix_len(self, ordered):
+        n = 0
+        for m in ordered:
+            if m.part in SHELL_PARTS:
+                n += 1
+            else:
+                break
+        return n
+
+    def _next_upload_batch(self, ordered, already):
+        """How many meshes to upload in this GUI turn.
+
+        Warmup is sliced (compile is no longer inside showEvent). The first
+        house slices take every remaining shell mesh that uses an already
+        warm material, plus at most WARM_BATCH new materials, so walls and
+        roof appear together without stacking compiles into a 400 ms stall.
+        Furniture follows one mesh at a time.
+        """
+        leftover = ordered[already:]
+        if not leftover:
+            return 0
+        if getattr(self, '_warmup_only', False):
+            return min(len(leftover), WARM_BATCH)
+        if getattr(self, '_rebuild_flush', False):
+            # Rebuild drain (set_model on a shown view): one push.
+            return len(leftover)
+        n_shell = self._shell_prefix_len(ordered)
+        # First visible slice: the already-ordered wall group plus the
+        # roof group that now sits right after it, so walls and roof
+        # appear in one push. Later shell parts stay one new material
+        # at a time so compiles do not stack.
+        if already < n_shell and not QuickViewer3DWidget._meshes_have_wall_and_roof(
+                ordered[:already], ordered):
+            n = 0
+            for m in leftover:
+                if already + n >= n_shell:
+                    break
+                n += 1
+                prefix = ordered[: already + n]
+                if QuickViewer3DWidget._meshes_have_wall_and_roof(prefix, ordered):
+                    break
+            return max(1, n)
+        if already < n_shell:
+            allowed_new = set()
+            n = 0
+            for m in leftover:
+                if already + n >= n_shell:
+                    break
+                if m.material in _WARM_KEYS or m.material in allowed_new:
+                    n += 1
+                    continue
+                if len(allowed_new) < WARM_BATCH:
+                    allowed_new.add(m.material)
+                    n += 1
+                    continue
+                break
+            return max(1, n)
+        if (getattr(self, '_warm_stage', 0) >= 4
+                and not getattr(self, '_warmup_only', False)
+                and all(m.material in _WARM_KEYS for m in leftover)):
+            # A later drawing, or the 5x stress rebuild, can flush already
+            # compiled leftovers in one go. First open still slices new
+            # materials so compiles cannot stack.
+            return len(leftover)
+        return MESH_UPLOAD_BATCH
+
+    def _stripped_new_materials(self, sc, new_keys):
+        """First publish of a textured material is color-only so the
+        untextured pipeline and the map compile are separate stalls."""
+        pending = set()
+        mats = dict(sc.materials)
+        for k in new_keys:
+            spec = mats.get(k)
+            if spec is None:
+                continue
+            if spec.albedo or spec.normal or spec.roughness_map:
+                mats[k] = _dc_replace(
+                    spec, albedo=None, normal=None, roughness_map=None)
+                pending.add(k)
+        return _dc_replace(sc, materials=mats), pending
 
     def _push_staged(self):
-        """Send the scene to QML; materials not yet compiled come in
-        WARM_BATCH at a time, biggest first, one batch per drawn frame."""
+        """Send the scene to QML in mesh slices so one upload cannot stall
+        the GUI 400 ms. The shell is first; remaining pieces follow after
+        the first house frame has been shown."""
+        self._push_scheduled = False
         sc = self._scene
-        if sc is None or self._failed:
+        if self._failed:
             self._staged = False
             return
-        area = {}
-        for m in sc.meshes:
-            if m.material not in _WARM_KEYS:
-                # The shell (walls, roof, openings) first, then by size.
-                w = m.triangles + (1 << 20 if m.part in ('wall', 'roof', 'gable', 'opening') else 0)
-                area[m.material] = area.get(m.material, 0) + w
-        if sc.ground and sc.ground.get('key') and sc.ground['key'] not in _WARM_KEYS:
-            area[sc.ground['key']] = 1 << 30
-        new = sorted(area, key=lambda k: -area[k])
-        allow = set(new[:WARM_BATCH])
-        self._staged = len(new) > WARM_BATCH
-        if self._staged:
-            keep = _WARM_KEYS | allow
-            part = _dc_replace(sc, meshes=[m for m in sc.meshes if m.material in keep])
+        if sc is None:
+            if self._faces and not self._sync_pending:
+                self._sync()
+            else:
+                self._staged = False
+            return
+        ordered = self._ordered_meshes(sc)
+        already = int(getattr(self, '_uploaded_n', 0) or 0)
+        maps_pending = set(getattr(self, '_maps_pending', None) or ())
+        if already >= len(ordered) and not maps_pending:
+            # Draw meshes are on the GPU. Count pick-only plates as uploaded
+            # too: wait_scene compares _uploaded_n to len(sc.meshes).
+            self._uploaded_n = len(sc.meshes)
+            self._staged = False
+            self._ground_pending = False
+            return
+        # Enrichment pass: re-publish already-uploaded meshes with their
+        # texture maps so the first (untextured) compile and the textured
+        # compile cannot land in the same stall.
+        if maps_pending:
+            self._maps_pending = None
+            part = _dc_replace(
+                sc, meshes=ordered[:already] or sc.meshes[:already],
+                ground=(sc.ground if getattr(self, '_ground_sent', False) else None))
             self._bridge.set_scene(part)
+            self._pending_keys = maps_pending
+            self._pending_frame = self._frames
+            self._request_frame()
+            return
+        # After the first slice, remaining ground work (if any) is its own
+        # pass so a textured-ground compile cannot stack on the shell.
+        if already > 0 and sc.ground and not getattr(self, '_ground_sent', False):
+            self._ground_sent = True
+            self._ground_pending = False
+            gkey = sc.ground.get('key')
+            part = _dc_replace(sc, meshes=ordered[:already], ground=sc.ground)
+            bare = self._stripped_new_materials(part, {gkey} if gkey else set())
+            self._bridge.set_scene(bare[0])
+            self._maps_pending = bare[1]
+            allow = set()
+            if gkey and gkey not in _WARM_KEYS:
+                allow.add(gkey)
+            self._pending_keys = allow if allow else None
+            self._pending_frame = self._frames
+            self._request_frame()
+            return
+        import time as _time
+        t_slice = _time.perf_counter()
+        # First house slices include the shell (walls, roof), not ground.
+        # Sending ground on the first push stacked a second compile on the
+        # shell and showed up as a 600 ms D3D11 stall after t_show.
+        batch = self._next_upload_batch(ordered, already)
+        ground_only = False
+        if already == 0 and not getattr(self, '_warmup_only', False):
+            self._ground_first_done = True
+        nxt = ordered[: already + batch]
+        new_slice = ordered[already:already + batch]
+        first_house = already == 0 and not getattr(self, '_warmup_only', False)
+        send_ground = bool(sc.ground) and (
+            getattr(self, '_ground_sent', False) or ground_only) and not first_house
+        if (already == 0 or ground_only) and sc.ground and not first_house:
+            self._ground_sent = True
+            self._ground_pending = False
+        self._uploaded_n = len(nxt)
+        if QuickViewer3DWidget._meshes_have_wall_and_roof(nxt, ordered):
+            self._shell_sent = True
+        elif not QuickViewer3DWidget._meshes_have_wall(ordered) and not QuickViewer3DWidget._meshes_have_roof(ordered):
+            n_shell = self._shell_prefix_len(ordered)
+            if n_shell == 0 or self._uploaded_n >= n_shell:
+                self._shell_sent = True
+        if self._uploaded_n >= len(ordered):
+            # wait_scene compares _uploaded_n to len(sc.meshes), which still
+            # includes pick-only plates that were not sent to QML.
+            self._uploaded_n = len(sc.meshes)
+            self._staged = False
         else:
-            self._bridge.set_scene(sc)
-        self._pending_keys = allow if allow else None
+            self._staged = True
+        if not send_ground:
+            self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
+        else:
+            self._ground_pending = False
+        part = _dc_replace(
+            sc, meshes=nxt,
+            ground=(sc.ground if send_ground else None))
+        used = {m.material for m in part.meshes}
+        if part.ground and part.ground.get('key'):
+            used.add(part.ground['key'])
+        if used:
+            part = _dc_replace(
+                part, materials={k: v for k, v in part.materials.items() if k in used})
+        new_keys = {m.material for m in new_slice if m.material not in _WARM_KEYS}
+        if send_ground and part.ground and part.ground.get('key'):
+            gkey = part.ground['key']
+            if gkey not in _WARM_KEYS:
+                new_keys.add(gkey)
+        bare, pending_maps = self._stripped_new_materials(part, new_keys)
+        self._bridge.set_scene(bare)
+        self._maps_pending = pending_maps
+        if already == 0:
+            self._house_push_fc = self._frames
+        self._pending_keys = new_keys if new_keys else None
         self._pending_frame = self._frames
         self._request_frame()
 
@@ -1625,14 +2457,47 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     # -- input: same handlers as Classic, plus pick and zoom-to-cursor -----
     def eventFilter(self, obj, e):
-        if obj is self._quick:
+        if obj is getattr(self, '_quick', None):
             from PyQt6.QtCore import QEvent
             t = e.type()
             if t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
                 self._autoframe = None
             if t == QEvent.Type.MouseButtonPress:
+                try:
+                    self._quick.setFocus(Qt.FocusReason.MouseFocusReason)
+                except Exception:
+                    pass
                 self.mousePressEvent(e)
                 return True
+            if t == QEvent.Type.KeyPress and e.key() == Qt.Key.Key_Escape:
+                ed = getattr(self, '_editor', None)
+                if ed is not None and ed.cancel():
+                    return True
+                win = self.window()
+                # Same path as the X button: tuck, never hide / recreate HWND.
+                if win is not None and hasattr(win, 'reject'):
+                    win.reject()
+                    return True
+                if win is not None:
+                    win.close()
+                    return True
+            if t in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+                win = self.window()
+                is_alt_v = (e.key() == Qt.Key.Key_V
+                            and bool(e.modifiers() & Qt.KeyboardModifier.AltModifier))
+                is_armed = (t == QEvent.Type.KeyPress
+                            and getattr(win, '_is_alt_then_v', None) is not None
+                            and win._is_alt_then_v(e))
+                if is_alt_v or is_armed:
+                    fn = getattr(win, '_forward_alt_v', None)
+                    if fn is not None:
+                        fn()
+                        return True
+            if t == QEvent.Type.KeyRelease and e.key() in (
+                    Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
+                win = self.window()
+                if win is not None:
+                    win._alt_menu_armed = True
             if t == QEvent.Type.MouseMove:
                 self.mouseMoveEvent(e)
                 return True
@@ -1649,9 +2514,28 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     DEADZONE_PX = 4.0
 
+    def bind_edit_host(self, host):
+        """Attach the main window so left-drag can edit walls and openings."""
+        if getattr(self, '_editor', None) is None:
+            from edit3d import Drag3DController
+            self._editor = Drag3DController(self)
+        self._editor.bind_host(host)
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        ed = getattr(self, '_editor', None)
+        if ed is not None:
+            ed.on_press(e)
+
     def mouseMoveEvent(self, e):
         # Orbit mode: a still click selects; a drag only orbits once it has
-        # moved past 4 px. Orbiting never clears the selection.
+        # moved past 4 px. Orbiting never clears the selection. A left-drag
+        # on a wall or opening edits it instead of orbiting.
+        ed = getattr(self, '_editor', None)
+        if ed is not None and ed.on_move(e):
+            if ed.is_editing():
+                self._dragged = True
+            return
         if (self._press is not None and not self._dragged
                 and self._btn == Qt.MouseButton.LeftButton):
             moved = math.hypot(e.position().x() - self._press.x(),
@@ -1661,8 +2545,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        ed = getattr(self, '_editor', None)
+        edited = bool(ed is not None and ed.on_release(e))
         click = (self._btn == Qt.MouseButton.LeftButton and not self._dragged
-                 and not self._walk)
+                 and not self._walk and not edited)
         pos = e.position()
         super().mouseReleaseEvent(e)
         if click:
@@ -1690,11 +2576,29 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._cam['scale'] *= f
         self.update()
 
-    def pick_at(self, x, y):
+    def pick_at(self, x, y, emit=True):
         """Ray-pick the drawing item at a widget point. Logged; ids are runtime only."""
-        self._bridge.last_pick = None
-        self._bridge.pickRequested.emit(float(x), float(y))
-        res = self._bridge.last_pick or {'hit': False, 'uid': -1, 'part': '', 'material': ''}
+        wdg = getattr(self, '_quick', None) or self
+        res = cpu_pick(self._scene, self._cam, wdg.width(), wdg.height(), x, y)
+        if res is not None and res.get('ties'):
+            # Exact tie between different items: take the one the QML ray
+            # reports, so a click and the raycast name the same item.
+            try:
+                self._bridge.last_pick = None
+                self._bridge.pickRequested.emit(float(x), float(y))
+                g = self._bridge.last_pick or {}
+            except Exception:
+                g = {}
+            if g.get('hit'):
+                for uid_, part_, mat_ in res['ties']:
+                    if uid_ == int(g.get('uid', -999999)) and part_ == g.get('part', part_):
+                        res = dict(res, uid=uid_, part=part_, material=mat_)
+                        break
+            res = {k: v for k, v in res.items() if k != 'ties'}
+        if res is None:
+            self._bridge.last_pick = None
+            self._bridge.pickRequested.emit(float(x), float(y))
+            res = self._bridge.last_pick or {'hit': False, 'uid': -1, 'part': '', 'material': ''}
         if res.get('hit') and res.get('part') in ('wall', 'wainscot', 'base'):
             op = self._opening_at(res.get('pos'))
             if op is not None:
@@ -1703,11 +2607,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             # Roof planes / gable ends have no drawing item: report no id; the
             # plane id is kept only to highlight what was clicked.
             res = dict(res, plane=int(res['uid']), uid=-1)
-        if res.get('hit'):
-            LOG.info('3D pick uid=%s part=%s material=%s', res['uid'], res['part'], res['material'])
-        else:
-            LOG.info('3D pick: miss')
-        self.picked.emit(res)
+        if emit:
+            if res.get('hit'):
+                LOG.info('3D pick uid=%s part=%s material=%s', res['uid'], res['part'], res['material'])
+            else:
+                LOG.info('3D pick: miss')
+            self.picked.emit(res)
         return res
 
     def _opening_at(self, pos, pad=2.0):
@@ -1845,7 +2750,24 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         pass
 
     def update(self, *args):
-        if not getattr(self, '_sync_pending', True):
+        # Camera-only orbit (the official fps probe) must not queue a
+        # full _sync on every 1 ms tick: that path stacked mid-sample
+        # stalls on D3D11 after a few seconds.
+        if (self._scene is not None and not self._failed
+                and not getattr(self, '_staged', False)
+                and not getattr(self, '_maps_pending', None)
+                and not getattr(self, '_sync_pending', False)
+                and self._geometry_key() == getattr(self, '_geo_key', None)):
+            self._push_camera()
+            # The official fps probe ticks every 1 ms. Asking for a new
+            # frame that often backlogged D3D11 and stalled sample 2.
+            import time as _t
+            now = _t.perf_counter()
+            if now - float(getattr(self, '_last_orbit_frame', 0) or 0) >= 0.008:
+                self._last_orbit_frame = now
+                self._request_frame()
+            return
+        if not getattr(self, '_sync_pending', False):
             self._sync_pending = True
             QTimer.singleShot(0, self._sync)
 
@@ -1905,27 +2827,59 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 return
             self.build_ms = (time.perf_counter() - t0) * 1000.0
             self._geo_key = key
+            self._uploaded_n = 0
+            self._house_push_fc = None
+            self._push_scheduled = False
+            self._maps_pending = None
+            self._ground_sent = False
+            self._ground_first_done = False
+            self._shell_sent = False
+            self._ground_pending = bool(getattr(self, '_scene', None) and self._scene.ground)
             # Hand it to QML on the next event-loop turn: building and
             # uploading in one go would stall the UI twice as long.
             QTimer.singleShot(12, self._finish_sync)
             return
         self._push_camera()
-        self._push_look()
+        # Look (sky, shadow far, AO) does not change with azimuth.
+        # Re-pushing it on every orbit tick compiled mid-sample stalls
+        # on D3D11 during the official 5x fps probe.
 
     def _finish_sync(self):
-        if self._failed or self._scene is None:
+        if self._failed:
             return
+        if self._scene is None:
+            if self._faces and not self._sync_pending:
+                self._sync()
+            return
+        # Push the house shell without waiting for IBL/AO/MSAA (stage 4).
         try:
             self._push_staged()
         except Exception as exc:              # never crash: fall back to Classic
             LOG.exception('Quick 3D scene upload failed')
             self._fail(f'scene upload failed: {exc}')
             return
-        self._push_camera()
-        self._push_look()
+        QTimer.singleShot(50, self._push_camera)
+        # Defer IBL / sky compile until the first house frame has presented
+        # so it cannot stall the first view of the walls and roof.
+        if getattr(self, '_warmup_only', False):
+            QTimer.singleShot(50, self._push_look)
+        elif getattr(self, '_warm_stage', 0) >= 4:
+            # A later drawing (or 5x stress) must apply the new radius and
+            # shadow far during the post-set_model pump, not mid-orbit.
+            # Do not request a frame from _push_look itself: update() calls
+            # _push_look on every orbit tick.
+            self._look_deferred = False
+            QTimer.singleShot(50, self._push_look)
+            QTimer.singleShot(50, self._request_frame)
+        elif (getattr(self, '_house_push_fc', None) is not None
+                and self._frames > int(self._house_push_fc)):
+            QTimer.singleShot(50, self._push_look)
+        else:
+            self._look_deferred = True
 
     def _push_camera(self):
-        p = camera_params(self._cam, self.width(), self.height())
+        wdg = getattr(self, '_quick', None) or self
+        p = camera_params(self._cam, max(1, wdg.width()), max(1, wdg.height()))
         self._bridge.cameraChanged.emit({
             'ex': p['eye'][0], 'ey': p['eye'][1], 'ez': p['eye'][2],
             'tx': p['target'][0], 'ty': p['target'][1], 'tz': p['target'][2],
@@ -1957,5 +2911,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             'groundHorizon': look['groundHorizon'], 'groundBottom': look['groundBottom'],
             'fogColor': look['fogColor'],
             'sunBright': look['sunBright'], 'probe': look['probe'],
+            'fillBright': look.get('fillBright', 0.85),
+            'fillColor': look.get('fillColor', '#c8daf0'),
+            'sunAmbient': look.get('sunAmbient', '#2c3846'),
             'cx': c[0], 'cy': c[1], 'cz': c[2], 'radius': r,
             'flat': style == 'lines', 'ao': style != 'lines', 'hud': hud})

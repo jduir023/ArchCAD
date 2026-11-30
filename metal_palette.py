@@ -9,8 +9,21 @@ without a format bump.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Optional
+
+
+def is_json_int(raw) -> bool:
+    """True when a JSON value was an integer (not bool, not 108.0)."""
+    return isinstance(raw, int) and not isinstance(raw, bool)
+
+
+def json_keep_num(value, keep_int):
+    """Write value as a JSON int when it was loaded as one and is still whole."""
+    f = float(value)
+    if keep_int and f.is_integer() and abs(f) <= 2 ** 53:
+        return int(f)
+    return f
 
 # palette.js — 21 named metal-panel colors, in listed order.
 METAL_COLORS: tuple[tuple[str, str], ...] = (
@@ -126,6 +139,9 @@ class WallFinish:
     wainscot_height_in: Optional[float] = None
     wainscot_color: Optional[str] = None
     stone_style: Optional[str] = None       # STONE_STYLES key, used when stone or stone wainscot
+    # Remember the JSON integer type of loaded numeric fields (not saved).
+    thickness_json_int: bool = field(default=False, compare=False, repr=False)
+    wainscot_height_json_int: bool = field(default=False, compare=False, repr=False)
 
     def to_dict(self) -> dict:
         """Only write set fields, so old readers can ignore them."""
@@ -135,11 +151,12 @@ class WallFinish:
         if self.color:
             d["color"] = self.color
         if self.thickness_in is not None:
-            d["thickness_in"] = float(self.thickness_in)
+            d["thickness_in"] = json_keep_num(self.thickness_in, self.thickness_json_int)
         if self.wainscot and self.wainscot != "none":
             d["wainscot"] = self.wainscot
             if self.wainscot_height_in is not None:
-                d["wainscot_height_in"] = float(self.wainscot_height_in)
+                d["wainscot_height_in"] = json_keep_num(
+                    self.wainscot_height_in, self.wainscot_height_json_int)
             if self.wainscot_color:
                 d["wainscot_color"] = self.wainscot_color
         if self.stone_style:
@@ -165,16 +182,19 @@ def validate_wall_finish(d: dict, wall_height_in: float = 96.0) -> WallFinish:
         if not color:
             color = None
     thickness = d.get("thickness_in", d.get("thickness"))
+    keep_thickness_int = "thickness_in" in d and is_json_int(d.get("thickness_in"))
     try:
         thickness = float(thickness) if thickness not in (None, "", 0, 0.0) else None
     except (TypeError, ValueError):
         thickness = None
     if thickness is not None and not (2.0 <= thickness <= 24.0):
         thickness = None
+        keep_thickness_int = False
     wainscot = d.get("wainscot") or d.get("baseType") or "none"
     if wainscot not in WAINSCOT_TYPES:
         wainscot = "none"
     height = d.get("wainscot_height_in", d.get("baseHeight"))
+    keep_height_int = "wainscot_height_in" in d and is_json_int(d.get("wainscot_height_in"))
     # USB baseHeight was in feet. Accept feet only when the key is baseHeight
     # and the value is clearly in feet (< 15 and wall is in inches).
     try:
@@ -183,9 +203,11 @@ def validate_wall_finish(d: dict, wall_height_in: float = 96.0) -> WallFinish:
         height = None
     if height is not None and "baseHeight" in d and "wainscot_height_in" not in d and height <= 15:
         height = height * 12.0
+        keep_height_int = False
     if wainscot != "none":
         if height is None or not (6.0 <= height < wall_height_in):
             height = min(DEFAULT_BASE_HEIGHT_IN, max(6.0, wall_height_in - 6.0))
+            keep_height_int = False
     else:
         height = None
     wcolor = d.get("wainscot_color") or d.get("baseColor")
@@ -204,6 +226,8 @@ def validate_wall_finish(d: dict, wall_height_in: float = 96.0) -> WallFinish:
         wainscot_height_in=height,
         wainscot_color=wcolor,
         stone_style=stone,
+        thickness_json_int=bool(keep_thickness_int and thickness is not None),
+        wainscot_height_json_int=bool(keep_height_int and height is not None),
     )
 
 

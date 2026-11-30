@@ -23,8 +23,10 @@ import hashlib
 import io
 import logging
 import os
+import shutil
 import struct
 import threading
+import time
 import zlib
 
 LOG = logging.getLogger(__name__)
@@ -411,14 +413,273 @@ def compile_hlsl(source, entry, target):
 
 # -- the two jobs ---------------------------------------------------------------
 
+def cache_dir():
+    """Writable cache root: DENNCAD_SHADER_CACHE_DIR, else Qt CacheLocation.
+
+    The env override is for tests and probes. Production leaves it unset so
+    the user cache is %LOCALAPPDATA%\\DennTech\\DennCad\\cache. Callers that
+    construct a QQuickWindow must also route Qt's pipeline cache through
+    this same directory (see pipeline_cache_files); the override alone does
+    not change Qt's default CacheLocation.
+    """
+    isolate_qt_caches()
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    if override:
+        return override
+    from PyQt6.QtCore import QStandardPaths
+    return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation) or ''
+
+
+
+def _real_user_localappdata():
+    """The owner's Local AppData, even after isolate_qt_caches redirected it."""
+    saved = os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', '').strip()
+    if saved:
+        return saved
+    up = os.environ.get('DENNCAD_OWNER_USERPROFILE', '').strip()
+    if up:
+        return os.path.join(up, 'AppData', 'Local')
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    up = os.environ.get('USERPROFILE', '').strip()
+    if up and (not override or not os.path.normcase(os.path.abspath(up)).startswith(
+            os.path.normcase(os.path.abspath(override)))):
+        return os.path.join(up, 'AppData', 'Local')
+    return ''
+
+
+def isolate_qt_caches():
+    """Stop Qt writing the owner's CacheLocation when tests/probes set
+    DENNCAD_SHADER_CACHE_DIR.
+
+    Quick 3D's C++ shader cache writes to QStandardPaths CacheLocation,
+    which is under LOCALAPPDATA, regardless of DENNCAD_SHADER_CACHE_DIR
+    or the QT_* variables. This also redirects LOCALAPPDATA, APPDATA,
+    TEMP and TMP into the override directory. Production leaves the
+    override unset, so the user's own cache is unchanged. Call before
+    QApplication (and again later is safe).
+    """
+    override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
+    if not override:
+        return False
+    if not os.environ.get('DENNCAD_OWNER_USERPROFILE', '').strip():
+        os.environ['DENNCAD_OWNER_USERPROFILE'] = os.environ.get(
+            'USERPROFILE', '') or os.environ.get('HOME', '')
+    if not os.environ.get('DENNCAD_OWNER_LOCALAPPDATA', '').strip():
+        os.environ['DENNCAD_OWNER_LOCALAPPDATA'] = (
+            os.environ.get('LOCALAPPDATA', '') or _real_user_localappdata())
+    if not os.environ.get('DENNCAD_OWNER_APPDATA', '').strip():
+        os.environ['DENNCAD_OWNER_APPDATA'] = os.environ.get('APPDATA', '')
+    if not os.environ.get('DENNCAD_OWNER_TEMP', '').strip():
+        os.environ['DENNCAD_OWNER_TEMP'] = (
+            os.environ.get('TEMP') or os.environ.get('TMP') or '')
+    # Qt on Windows builds CacheLocation from USERPROFILE\\AppData\\Local
+    # (Known Folders / home layout), not from the LOCALAPPDATA variable
+    # alone. Give the override a fake profile so CacheLocation lands in
+    # the temp dir.
+    local = os.path.join(override, 'AppData', 'Local')
+    roaming = os.path.join(override, 'AppData', 'Roaming')
+    tmp = os.path.join(local, 'Temp')
+    for d in (local, roaming, tmp):
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    os.environ['USERPROFILE'] = override
+    os.environ['HOME'] = override
+    drive, path = os.path.splitdrive(os.path.abspath(override))
+    if drive:
+        os.environ['HOMEDRIVE'] = drive
+        os.environ['HOMEPATH'] = path or '\\'
+    os.environ['LOCALAPPDATA'] = local
+    os.environ['APPDATA'] = roaming
+    os.environ['TEMP'] = tmp
+    os.environ['TMP'] = tmp
+    os.environ['QT_DISABLE_SHADER_DISK_CACHE'] = '1'
+    # Do not set QSG_RHI_DISABLE_DISK_CACHE: that also blocks the explicit
+    # setPipelineCacheLoadFile seeds. Automatic CacheLocation writes are
+    # already off via setAutomaticPipelineCache(False).
+    os.environ['QT_QUICK3D_NO_SHADER_CACHE_LOAD'] = '1'
+    qml = os.path.join(override, 'qmlcache')
+    try:
+        os.makedirs(qml, exist_ok=True)
+    except OSError:
+        qml = override
+    os.environ['QML_DISK_CACHE_PATH'] = qml
+    return True
+
+
+def cache_location_leaks_to_owner():
+    """True if Qt CacheLocation is under the owner's DennCad folder.
+
+    Isolated runs often put their temp tree in the user's %TEMP%, which
+    on Windows is already under Local AppData (Local\\Temp\\...). That
+    is not a leak: the folder we must never write is DennTech\\DennCad.
+    """
+    try:
+        from PyQt6.QtCore import QStandardPaths
+        loc = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.CacheLocation) or ''
+    except Exception:
+        return False
+    if not loc:
+        return False
+    owner = _real_user_localappdata()
+    if not owner:
+        return False
+    owner_denncad = os.path.join(owner, 'DennTech', 'DennCad')
+    loc_n = os.path.normcase(os.path.abspath(loc))
+    owner_n = os.path.normcase(os.path.abspath(owner_denncad))
+    return loc_n == owner_n or loc_n.startswith(owner_n + os.sep)
+
+
+def assert_cache_location_isolated():
+    """Abort when a probe would still write the owner's Qt cache.
+
+    Only applies when DENNCAD_SHADER_CACHE_DIR is set. Call after
+    QApplication exists (so QStandardPaths is valid) and before any
+    window is shown.
+    """
+    if not os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+        return
+    if cache_location_leaks_to_owner():
+        try:
+            from PyQt6.QtCore import QStandardPaths
+            loc = QStandardPaths.writableLocation(
+                QStandardPaths.StandardLocation.CacheLocation) or ''
+        except Exception:
+            loc = '?'
+        raise RuntimeError(
+            'QStandardPaths CacheLocation is under the owner path (%s). '
+            'Redirect LOCALAPPDATA, APPDATA, TEMP and TMP and call '
+            'isolate_qt_caches() before QApplication.' % loc)
+
+
+# Apply on import if a probe/test already set the override, so a late
+# QApplication still does not write the owner's cache.
+if os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
+    isolate_qt_caches()
+
+
 def cache_paths():
-    from PyQt6.QtCore import QStandardPaths, QSysInfo
-    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    from PyQt6.QtCore import QSysInfo
+    base = cache_dir()
     if not base:
         return None, None
     sub = 'q3dshadercache-' + QSysInfo.buildAbi()
     d = os.path.join(base, sub)
     return os.path.join(d, 'q3dshadercache.qsbc'), os.path.join(d, 'denncad-dxbc.bin')
+
+
+SEED_QSBC = 'q3dshadercache.qsbc'
+SEED_SIDE = 'denncad-dxbc.bin'
+SEED_PIPE = {
+    'd3d11': 'qtpipelinecache-d3d11.bin',
+    'vulkan': 'qtpipelinecache-vulkan.bin',
+    'd3d12': 'qtpipelinecache-d3d12.bin',
+    'opengl': 'qtpipelinecache-opengl.bin',
+}
+
+
+def seed_paths():
+    """Read-only DXBC/qsbc seed shipped next to the app, or (None, None)."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    q = os.path.join(d, SEED_QSBC)
+    s = os.path.join(d, SEED_SIDE)
+    return (q if os.path.isfile(q) else None,
+            s if os.path.isfile(s) else None)
+
+
+def _app_dir():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def pipeline_seed_path(api):
+    """Read-only per-API pipeline-cache seed next to the app, or None."""
+    name = SEED_PIPE.get(api)
+    if not name:
+        return None
+    p = os.path.join(_app_dir(), name)
+    return p if os.path.isfile(p) else None
+
+
+def pipeline_user_path(api):
+    """Writable per-API pipeline-cache file under cache_dir(), or None."""
+    from PyQt6.QtCore import QSysInfo
+    base = cache_dir()
+    name = SEED_PIPE.get(api)
+    if not base or not name:
+        return None
+    d = os.path.join(base, 'qtpipelinecache-' + QSysInfo.buildAbi())
+    return os.path.join(d, name)
+
+
+def install_pipeline_seed(api, dest=None):
+    """Copy the shipped pipeline-cache seed into the writable cache if missing.
+
+    Never overwrites a cache the user (or a later session) already wrote.
+    Returns 1 if a file was copied, else 0.
+    """
+    src = pipeline_seed_path(api)
+    if dest is None:
+        dest = pipeline_user_path(api)
+    if not src or not dest or os.path.exists(dest):
+        return 0
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(src, dest)
+        return 1
+    except OSError:
+        LOG.exception('could not install the Quick 3D pipeline-cache seed')
+        return 0
+
+
+def pipeline_cache_files(api):
+    """(load_file or None, save_file or None) for QQuickGraphicsConfiguration.
+
+    Load the user cache if it exists (after a seed install or a previous
+    session); otherwise the read-only shipped seed. Always save to the
+    writable user path so Qt does not write its default CacheLocation file.
+    """
+    save = pipeline_user_path(api)
+    if save:
+        try:
+            os.makedirs(os.path.dirname(save), exist_ok=True)
+        except OSError:
+            save = None
+    load = save if (save and os.path.isfile(save)) else pipeline_seed_path(api)
+    return load, save
+
+
+def install_seed(qsbc=None, side=None):
+    """Copy the shipped seed into the writable cache if a file is missing.
+
+    Never overwrites a cache the user (or a later session) already wrote.
+    Returns the number of files copied.
+    """
+    src_q, src_s = seed_paths()
+    if qsbc is None or side is None:
+        dest_q, dest_s = cache_paths()
+        if qsbc is None:
+            qsbc = dest_q
+        if side is None:
+            side = dest_s
+    if not qsbc:
+        return 0
+    try:
+        os.makedirs(os.path.dirname(qsbc), exist_ok=True)
+    except OSError:
+        return 0
+    n = 0
+    try:
+        if src_q and not os.path.exists(qsbc):
+            shutil.copyfile(src_q, qsbc)
+            n += 1
+        if src_s and side and not os.path.exists(side):
+            shutil.copyfile(src_s, side)
+            n += 1
+    except OSError:
+        LOG.exception('could not install the Quick 3D shader seed')
+    return n
 
 
 def _lock(qsbc):
@@ -540,6 +801,34 @@ def compile_missing(qsbc, side, stop=None, limit=None, pause=0.0):
 
 _thread = None
 _stop = threading.Event()
+# Once the app is closing, do not start another worker: destroying a
+# QQuickView writes the material cache and would otherwise restart the
+# thread after we had already joined it, then Qt teardown AVs.
+_shutdown = False
+_quit_hooked = False
+
+
+def _ensure_quit_hook():
+    """Join the worker from aboutToQuit, before Qt tears itself down."""
+    global _quit_hooked
+    if _quit_hooked:
+        return
+    try:
+        from PyQt6.QtCore import QCoreApplication
+        app = QCoreApplication.instance()
+        if app is None:
+            return
+        app.aboutToQuit.connect(
+            lambda: stop_background_compile(join=True, timeout=3.0, shutdown=True))
+        _quit_hooked = True
+    except Exception:
+        pass
+
+
+def allow_background_compile():
+    """Re-enable the worker after a test called stop(..., shutdown=True)."""
+    global _shutdown
+    _shutdown = False
 
 
 def _low_priority():
@@ -551,36 +840,83 @@ def _low_priority():
         pass
 
 
-def start_background_compile(delay_s=15.0):
-    """Compile new cached HLSL off the UI thread for the next launch."""
+def start_background_compile(delay_s=0.0, qsbc=None, side=None):
+    """Compile cached HLSL off the UI thread and flush DXBC into the
+    cache file as soon as that finishes, not only when the view is destroyed.
+    """
     global _thread
-    if os.name != 'nt' or _thread is not None:
+    if os.name != 'nt':
+        return
+    if _shutdown:
         return
     if os.environ.get('DENNCAD_NO_DXBC', '').strip() not in ('', '0'):
         return
-    qsbc, side = cache_paths()
+    if _thread is not None and _thread.is_alive():
+        return
+    if qsbc is None or side is None:
+        qsbc, side = cache_paths()
     if not qsbc:
         return
+    _stop.clear()
 
     def work():
         _low_priority()
-        if _stop.wait(delay_s):
+        if delay_s and _stop.wait(delay_s):
             return
         try:
-            # One shader at a time with a pause: it must never compete with
-            # drawing, it only has to be done by the next launch.
+            # Seed (or a previous session) may already have the file. If not,
+            # wait until Quick 3D writes it (on view destroy) so this session
+            # can still compile and flush, rather than only the next launch.
+            deadline = time.monotonic() + 180.0
+            while not os.path.exists(qsbc):
+                if _stop.wait(0.25) or time.monotonic() > deadline:
+                    return
             n = compile_missing(qsbc, side, stop=_stop, pause=0.15)
             if n:
                 LOG.info('compiled %d Quick 3D shaders to D3D11 bytecode', n)
+            if os.path.exists(side):
+                m = merge_into_cache(qsbc, side)
+                if m:
+                    LOG.info('flushed D3D11 bytecode into %d cached Quick 3D shaders', m)
         except Exception:
             LOG.exception('D3D11 shader bytecode compile failed')
 
     _thread = threading.Thread(target=work, name='dxbc-compile', daemon=True)
     try:
         _thread.start()
+        _ensure_quit_hook()
     except RuntimeError:
         _thread = None
 
 
-def stop_background_compile():
+def stop_background_compile(join=True, timeout=3.0, shutdown=False):
+    """Stop the dxbc-compile worker and wait so interpreter exit is clean.
+
+    ``shutdown=True`` also refuses later start_background_compile calls, so
+    a real close (window X / File>Exit) cannot restart the worker while Qt
+    is tearing down. Tests that need the worker again call
+    allow_background_compile().
+    """
+    global _thread, _shutdown
+    if shutdown:
+        _shutdown = True
     _stop.set()
+    t = _thread
+    if join and t is not None and t.is_alive():
+        try:
+            t.join(timeout)
+        except Exception:
+            pass
+    if t is not None and not t.is_alive():
+        _thread = None
+
+
+def _atexit_stop_compile():
+    stop_background_compile(join=True, timeout=3.0, shutdown=True)
+
+
+try:
+    import atexit
+    atexit.register(_atexit_stop_compile)
+except Exception:
+    pass
