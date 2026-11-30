@@ -41,7 +41,7 @@ $AppFiles = @(
     "catalog_data_layouts.py",
     "app_defaults.py", "settings_dialog.py", "store_license.py",
     "door_styles.py", "wall_finish.py", "metal_palette.py",
-    "wall_hosting.py", "room_detect.py", "code_checks_irc.py", "roof_hardware_data.py",
+    "wall_hosting.py", "room_detect.py", "code_checks_irc.py", "roof_hardware_data.py", "viewer3d_roof_hw.py",
     "DennCad-Manual.pdf", "privacy.html",
     "icon.ico", "logo.png"
 )
