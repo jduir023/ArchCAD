@@ -113,7 +113,42 @@ def test_tier_forced_and_old_gl(monkeypatch):
     monkeypatch.setenv('DENNCAD_TIER', 'auto')
     assert gpu.detect_tier({'renderer': 'NVIDIA GeForce RTX 4090', 'version': '3.1'}) == 'low'
     assert set(gpu.TIER_SETTINGS) == set(gpu.QUALITY_TIERS)
-    assert all(not s['shadows'] for s in gpu.TIER_SETTINGS.values())   # off by default
+
+
+def test_pass_shadows_follows_tiers_table():
+    """pass_shadows comes from denngl_passes.tiers, not a hard-coded False.
+
+    CP split pass CSM out of the forward-pass 'shadows' key (cp-rend-look
+    0d4218a). Skip when that table is not in this tree.
+    """
+    import inspect
+
+    import gpu
+    tiers = pytest.importorskip(
+        'denngl_passes.tiers',
+        reason='denngl_passes.tiers is not in this tree; pass_shadows is defined there (cp-rend-look 0d4218a)',
+    )
+    if not hasattr(tiers, 'gpu_settings_table'):
+        pytest.skip('denngl_passes.tiers has no gpu_settings_table()')
+    table = tiers.gpu_settings_table()
+    for name in gpu.QUALITY_TIERS:
+        expected = table[name]
+        got = gpu.TIER_SETTINGS[name]
+        # Derive expected pass_shadows from the imported table; do not pin True/False.
+        assert got['pass_shadows'] == expected['pass_shadows']
+        assert gpu.settings(name)['pass_shadows'] == expected['pass_shadows']
+        # Same predicate the table itself uses (Tier.shadow_cascades).
+        assert expected['pass_shadows'] == (tiers.TIERS[name].shadow_cascades > 0)
+        # Forward-pass 'shadows' also follows the table (not a hard-coded value).
+        assert got['shadows'] == expected['shadows']
+    # The renderer's pass config (GpuHandle.settings) is gpu.settings(view._tier).
+    from viewer3d_denngl import GpuHandle
+    # settings is a property; the getter is what the passes read.
+    assert 'gpu.settings' in inspect.getsource(GpuHandle.settings.fget)
+    # ShadowCSMPass uses the same predicate: no cascades means the pass is a no-op.
+    from denngl_passes.shadow_csm import ShadowCSMPass
+    src = inspect.getsource(ShadowCSMPass._run)
+    assert 'shadow_cascades' in src
 
 
 def test_effective_renderer(monkeypatch):
