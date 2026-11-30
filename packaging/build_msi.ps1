@@ -2,7 +2,7 @@
 param([switch]$SkipStage)
 <#
   Build dist\denncad-setup.msi
-  Embeddable CPython 3.14.4 + PyQt6 + numpy + Launch.vbs. Not a frozen .exe.
+  Embeddable CPython 3.14.4 + PySide6 + numpy + Launch.vbs. Not a frozen .exe.
   The MSI is unsigned. Sign it with packaging\sign_msi.ps1 when the token is unlocked.
 #>
 Set-StrictMode -Version Latest
@@ -111,7 +111,7 @@ import site
 
     Write-Step "Install pinned dependencies"
     & $python -m pip install --no-warn-script-location --disable-pip-version-check `
-        "PyQt6==6.11.0" "numpy==2.4.4" `
+        "PySide6==6.11.0" "numpy==2.4.4" `
         "winrt-Windows.Services.Store==3.2.1" "winrt-Windows.Foundation==3.2.1"
     if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
@@ -133,7 +133,7 @@ Publisher: $Publisher
 What was installed
 ------------------
 This folder is the Windows app:
-  python\          Official CPython $PyVersion embeddable runtime, PyQt6, and numpy
+  python\          Official CPython $PyVersion embeddable runtime, PySide6, and numpy
   *.py             DennCad source
   Launch.vbs       Start the app (pythonw.exe, no console)
   Launch.cmd       Start with a console (for errors)
@@ -171,7 +171,7 @@ DennCad builds a drawing and a material list. Check both before you order or bui
     Write-Step "Smoke import with staged runtime"
     $env:QT_QPA_PLATFORM = "offscreen"
     $env:PYTHONPATH = $Stage
-    & $python -c "import sys; sys.path.insert(0, r'$Stage'); import numpy, PyQt6; from PyQt6.QtWidgets import QApplication; import app_defaults, settings_dialog, fixture3d, viewer3d, estimator, mainwindow, store_license; app = QApplication([]); faces = []; fixture3d.build_placed(faces, 'fridge_std', 'Fridge', 'Kitchen Appliances', 36, 30, 0, 0, 0, 1, 96, None); print('ok', numpy.__version__, len(faces), 'guides' in app_defaults.DISCLAIMER.lower(), '$29' in store_license.PROMPT)"
+    & $python -c "import sys; sys.path.insert(0, r'$Stage'); import numpy, PySide6; from PySide6.QtWidgets import QApplication; import app_defaults, settings_dialog, fixture3d, viewer3d, estimator, mainwindow, store_license; app = QApplication([]); faces = []; fixture3d.build_placed(faces, 'fridge_std', 'Fridge', 'Kitchen Appliances', 36, 30, 0, 0, 0, 1, 96, None); print('ok', numpy.__version__, len(faces), 'guides' in app_defaults.DISCLAIMER.lower(), '$29' in store_license.PROMPT)"
     if ($LASTEXITCODE -ne 0) { throw "staged import smoke failed" }
     Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
@@ -189,7 +189,7 @@ Publisher: $Publisher
 What was installed
 ------------------
 This folder is the Windows app:
-  python\          Official CPython $PyVersion embeddable runtime, PyQt6, and numpy
+  python\          Official CPython $PyVersion embeddable runtime, PySide6, and numpy
   *.py             DennCad source
   Launch.vbs       Start the app (pythonw.exe, no console)
   Launch.cmd       Start with a console (for errors)

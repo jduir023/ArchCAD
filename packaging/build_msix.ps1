@@ -122,8 +122,8 @@ $assets = Join-Path $Layout "Assets"
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
 $logoPy = @"
 import sys
-from PyQt6.QtGui import QImage, QPainter, QColor
-from PyQt6.QtCore import Qt
+from PySide6.QtGui import QImage, QPainter, QColor
+from PySide6.QtCore import Qt
 src = QImage(r'$($Root.Replace('\','\\'))\logo.png')
 if src.isNull():
     sys.exit('logo unreadable')
