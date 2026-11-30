@@ -515,7 +515,7 @@ def test_overhang_default_is_named_constant_and_missing_loads_as_before():
     # Roof page / new drawings open at 18 in (Custom), not 24 in.
     assert RAFTER_OVERHANG_UI_INIT_IN == 18
     assert RAFTER_OVERHANG_UI_INIT_IN == int(RAFTER_OVERHANG_DEFAULT_FT * 12)
-    # A missing field on an old file is still the class default, not 1/2/3.
+    # An in-memory settings object (pins) is still the class default.
     s = EstimatorSettings()
     assert s.rafter_overhang_ft == 1.5
     # Preset values 1, 2, 3 and a custom 1.5 all survive a settings object.
@@ -523,20 +523,21 @@ def test_overhang_default_is_named_constant_and_missing_loads_as_before():
         assert EstimatorSettings(rafter_overhang_ft=feet).rafter_overhang_ft == feet
 
 
-def test_overhang_persists_in_estimator_blob_and_missing_stays_1_5():
-    """Old files with no field stay 1.5 ft; a save writes the value; round-trip."""
+def test_overhang_persists_in_estimator_blob_and_missing_stays_legacy():
+    """Old files with no field keep the legacy 2 ft (24 in) eave; a save
+    writes the value; round-trip. (Owner rule: new roofs 1.5 ft only.)"""
     old = {'version': 1, 'items': []}
     assert 'estimator' not in old
-    assert rafter_overhang_from_acad(old) == 1.5
-    assert rafter_overhang_from_acad({'estimator': {}}) == 1.5
+    assert rafter_overhang_from_acad(old) == 2.0
+    assert rafter_overhang_from_acad({'estimator': {}}) == 2.0
     # Writing 1.5 (a new drawing) and a user-picked 2 ft both round-trip.
     saved = put_rafter_overhang(old, RAFTER_OVERHANG_DEFAULT_FT)
     assert saved['estimator']['rafter_overhang_ft'] == 1.5
     assert rafter_overhang_from_acad(saved) == 1.5
     picked = put_rafter_overhang(saved, 2.0)
     assert rafter_overhang_from_acad(picked) == 2.0
-    # Reloading a blob that still has no field does not invent 2 ft.
-    assert rafter_overhang_from_acad({'estimator': {'roof_framing': 'truss'}}) == 1.5
+    # Reloading a blob that still has no field keeps the legacy 2 ft.
+    assert rafter_overhang_from_acad({'estimator': {'roof_framing': 'truss'}}) == 2.0
     # An in-memory settings object (pins, no file) still defaults to 1.5.
     assert EstimatorSettings().rafter_overhang_ft == 1.5
 

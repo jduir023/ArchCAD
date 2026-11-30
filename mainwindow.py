@@ -40,6 +40,7 @@ from estimator import (
     STICK_ROOF_STYLE_NEW_DEFAULT, normalize_stick_roof_style,
     stick_roof_style_from_acad,
     RAFTER_OVERHANG_DEFAULT_FT, RAFTER_OVERHANG_UI_INIT_IN,
+    RAFTER_OVERHANG_LEGACY_FT, RAFTER_OVERHANG_LEGACY_IN,
     rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
 )
 from code_tables import (
@@ -7830,6 +7831,9 @@ class MainWindow(QMainWindow):
             self._est_set_drywall_in(self._est_drywall_ceiling, 0.0)
             self._est_set_roof_framing(ROOF_FRAMING_NEW_DEFAULT)
             self._est_set_stick_roof_style(STICK_ROOF_STYLE_NEW_DEFAULT)
+            # New roof: 1.5 ft, set explicitly so the new file saves it.
+            self._est_set_rafter_overhang_ft(RAFTER_OVERHANG_DEFAULT_FT)
+            self._est_overhang_in_file = True
             self._est_cathedral.setChecked(False)
         finally:
             self._est_loading = was
@@ -7858,7 +7862,12 @@ class MainWindow(QMainWindow):
             est['stick_roof_style'] = (
                 'hip' if self._est_stick_style.currentText().startswith('Hip')
                 else 'gable')
-            est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
+            # Old files with no overhang field stay field-free unless the
+            # user moves the eave off the legacy 24 in.
+            if ('rafter_overhang_ft' in est
+                    or getattr(self, '_est_overhang_in_file', True)
+                    or self._est_rafter_overhang.value() != RAFTER_OVERHANG_LEGACY_IN):
+                est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -7903,7 +7912,8 @@ class MainWindow(QMainWindow):
         roof_framing = 'stick'
         # Missing stick_roof_style maps to gable (d7bd24f default path).
         stick_style = 'gable'
-        overhang_ft = RAFTER_OVERHANG_DEFAULT_FT
+        overhang_ft = RAFTER_OVERHANG_LEGACY_FT
+        overhang_in_file = False
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7982,6 +7992,7 @@ class MainWindow(QMainWindow):
                 roof_framing = roof_framing_from_acad(data)
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
+                overhang_in_file = 'rafter_overhang_ft' in est
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -8011,6 +8022,7 @@ class MainWindow(QMainWindow):
             self._est_set_roof_framing(roof_framing)
             self._est_set_stick_roof_style(stick_style)
             self._est_set_rafter_overhang_ft(overhang_ft)
+            self._est_overhang_in_file = overhang_in_file
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)

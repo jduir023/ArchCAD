@@ -1873,19 +1873,21 @@ def put_stick_roof_style(data: dict, style: str) -> dict:
 def rafter_overhang_from_acad(data) -> float:
     """Eave overhang in feet from a .acad JSON (or its estimator blob).
 
-    A missing rafter_overhang_ft field is RAFTER_OVERHANG_DEFAULT_FT
-    (1.5 ft): that is what old files effectively used, because the
-    value was never saved in the estimator blob.
+    A missing (or unreadable) rafter_overhang_ft field is
+    RAFTER_OVERHANG_LEGACY_FT (2 ft): old files opened with the Roof
+    page's legacy 24 in eave, and owner rule keeps old files unchanged.
+    Only newly created roofs get RAFTER_OVERHANG_DEFAULT_FT (1.5 ft),
+    written explicitly so it is saved with the new file.
     """
     est = _estimator_blob(data)
     if 'rafter_overhang_ft' not in est:
-        return float(RAFTER_OVERHANG_DEFAULT_FT)
+        return float(RAFTER_OVERHANG_LEGACY_FT)
     try:
         v = float(est.get('rafter_overhang_ft'))
     except (TypeError, ValueError):
-        return float(RAFTER_OVERHANG_DEFAULT_FT)
+        return float(RAFTER_OVERHANG_LEGACY_FT)
     if v < 0:
-        return float(RAFTER_OVERHANG_DEFAULT_FT)
+        return float(RAFTER_OVERHANG_LEGACY_FT)
     return v
 
 
@@ -1928,6 +1930,11 @@ RAFTER_OVERHANG_PRESET_FT = (1.0, 2.0, 3.0)
 # estimator default; it is not a 1/2/3 ft preset, so the combo shows
 # Custom and the spinbox shows 18.
 RAFTER_OVERHANG_UI_INIT_IN = 18
+# Old files with no saved rafter_overhang_ft keep the legacy Roof-page
+# eave (the spinbox used to open at 24 in). Owner rule: new roofs 1.5 ft,
+# old files unchanged.
+RAFTER_OVERHANG_LEGACY_FT = 2.0
+RAFTER_OVERHANG_LEGACY_IN = 24
 
 # No dedicated OSB rim-board stock list lives in the repo. Same lengths
 # as the default LumberSchedule (8/10/12/16). Used only to nest 1-3/4"
