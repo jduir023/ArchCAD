@@ -357,9 +357,10 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     rep = MaterialEstimator().run(items, s)
     blob = _takeoff_blob(rep)
     digest = hashlib.sha256(blob.encode('utf-8')).hexdigest()
-    # kyle2_slab pin is unchanged from d7bd24f (include_roof is False).
-    import test_material_list_format as F
-    assert digest == F.PINNED_DIGESTS['kyle2_slab']
+    # kyle2_slab PINNED_DIGESTS value is unchanged from d7bd24f
+    # (include_roof is False). Inlined so this test does not import the
+    # rest of the pin suite.
+    assert digest == '63c1051f1933cf4dcfeb99146fd7e8ad2831057633af8a2512ffd8a40fd43278'
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()
