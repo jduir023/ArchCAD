@@ -3564,6 +3564,7 @@ def s23_viewer_controls_render():
 
 
 def s23_rulers_paint():
+    from PySide6.QtCore import QPoint
     from PySide6.QtGui import QImage, QPainter
     from rulers import HRuler, VRuler, _nice_step, RULER_W
     assert _nice_step(50) == 1
@@ -3578,13 +3579,13 @@ def s23_rulers_paint():
     img = QImage(hr.size(), QImage.Format.Format_RGB32)
     p = QPainter(img)
     try:
-        hr.render(p)
+        hr.render(p, QPoint())
     finally:
         p.end()
     img2 = QImage(vr.size(), QImage.Format.Format_RGB32)
     p = QPainter(img2)
     try:
-        vr.render(p)
+        vr.render(p, QPoint())
     finally:
         p.end()
     assert img.width() == 640 and img2.height() == 480
