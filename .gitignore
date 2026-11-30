@@ -31,3 +31,5 @@ Thumbs.db
 # Backups / scratch
 *.bak.*.py
 grok_logs.csv
+
+.venv-ps6/
