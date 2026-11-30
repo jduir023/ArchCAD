@@ -1,0 +1,50 @@
+// veg_card.vert - QB: far-LOD impostor cards (one camera-facing quad per plant, yaw only),
+// the distant treeline too.  Same instance layout as veg_plant.vert.  The card covers the
+// impostor cell exactly (u_card_ext = veg_lib.meshes.impostor_extent per species).
+#include "common.glsl"
+#include "veg_wind.glsl"
+in vec2 in_corner;            // (-1..1 across, 0..1 up)
+in vec4 in_i0;
+in vec4 in_i1;
+in vec3 in_i2;
+uniform mat4 u_view_proj;
+uniform mat4 u_cur_view_proj;
+uniform mat4 u_prev_view_proj;
+uniform vec3 u_cam_pos;
+uniform float u_time;
+uniform float u_prev_time;
+uniform vec2 u_card_ext[3];   // (half width, height) inches at scale 1, per species
+uniform float u_cells;        // impostor cells in the atlas row (3)
+out vec3 v_world;
+out vec2 v_uv;
+out vec3 v_tint;
+out float v_fade;
+out float v_view_dist;
+out vec3 v_nrm;
+out vec4 v_cur_clip;
+out vec4 v_prev_clip;
+void main() {
+    int sp = int(mod(in_i2.x, 8.0) + 0.5);
+    vec2 ext = u_card_ext[sp] * in_i1.x;
+    vec3 rootw = zup_to_world(in_i0.xyz);
+    vec2 to_cam = u_cam_pos.xz - rootw.xz;
+    to_cam /= max(length(to_cam), 1e-3);
+    vec3 right = vec3(-to_cam.y, 0.0, to_cam.x);
+    float flip = in_i2.y > 0.5 ? -1.0 : 1.0;
+    float sway_c = sin(u_time * 0.9 + in_i2.y * 6.2831) * u_wind_strength * u_sway_amp * 0.5;
+    float sway_p = sin(u_prev_time * 0.9 + in_i2.y * 6.2831) * u_wind_strength * u_sway_amp * 0.5;
+    float t2 = in_corner.y * in_corner.y;
+    vec3 base = rootw + right * in_corner.x * ext.x + vec3(0.0, in_corner.y * ext.y, 0.0);
+    vec3 wd = zup_to_world(vec3(u_wind_dir, 0.0));
+    vec3 pc = base + wd * sway_c * t2;
+    vec3 pp = base + wd * sway_p * t2;
+    v_world = pc;
+    v_uv = vec2((float(sp) + 0.5 + 0.5 * in_corner.x * flip) / u_cells, in_corner.y);
+    v_tint = in_i1.yzw;
+    v_fade = in_i2.z;
+    v_view_dist = distance(pc, u_cam_pos);
+    v_nrm = normalize(vec3(to_cam.x, 0.0, to_cam.y) * 0.75 + right * in_corner.x * 0.45 + vec3(0.0, 0.45, 0.0));
+    v_cur_clip = u_cur_view_proj * vec4(pc, 1.0);
+    v_prev_clip = u_prev_view_proj * vec4(pp, 1.0);
+    gl_Position = u_view_proj * vec4(pc, 1.0);
+}

@@ -1,0 +1,43 @@
+// veg_card.frag - QB: impostor card shading (pre-lit side view x sun/sky balance), dithered
+// LOD fade.  Same MRT as pbr.frag.
+#include "common.glsl"
+#include "brdf.glsl"
+#include "lights.glsl"
+#include "csm.glsl"
+#include "ibl.glsl"
+in vec3 v_world;
+in vec2 v_uv;
+in vec3 v_tint;
+in float v_fade;
+in float v_view_dist;
+in vec3 v_nrm;
+in vec4 v_cur_clip;
+in vec4 v_prev_clip;
+uniform vec3 u_cam_pos;
+uniform mat4 u_view;
+uniform sampler2D u_impostors;
+uniform float u_alpha_cut;
+uniform float u_fog_density;
+uniform vec3 u_fog_color;
+layout(location = 0) out vec4 o_color;
+layout(location = 1) out vec4 o_normal_rough;
+layout(location = 2) out vec2 o_velocity;
+layout(location = 3) out vec4 o_spec_weight;
+void main() {
+    if (v_fade < 0.999 && v_fade <= hash12(gl_FragCoord.xy)) discard;
+    vec4 tx = texture(u_impostors, v_uv);
+    if (tx.a < u_alpha_cut) discard;
+    vec3 N = normalize(v_nrm);
+    vec3 L = normalize(u_sun_dir);
+    // the bake already holds the crown's own shading (0.45 .. 1.0); rebalance it to this sun
+    vec3 albedo = srgb_to_linear(tx.rgb) * v_tint * 1.35;
+    float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
+    float wrap = saturate((dot(N, L) + 0.6) / 1.6);
+    vec3 col = albedo * INV_PI * wrap * u_sun_color * sh + irradiance(N) * albedo * 0.8 * u_ibl_intensity;
+    float fog = 1.0 - exp(-u_fog_density * v_view_dist);
+    col = mix(col, u_fog_color, fog);
+    o_color = vec4(col, 1.0);
+    o_normal_rough = vec4(normalize(mat3(u_view) * N) * 0.5 + 0.5, 0.85);
+    o_velocity = (v_cur_clip.xy / v_cur_clip.w - v_prev_clip.xy / v_prev_clip.w) * 0.5;
+    o_spec_weight = vec4(0.0);
+}

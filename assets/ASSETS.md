@@ -214,3 +214,28 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 - **Cut stone / fieldstone, doors, garage doors, foliage**: stay on the procedural `scene3d.texture_maps` fallback.
 
 Total shipped asset bytes: 90,668,960 (86.5 MiB).
+
+## Vegetation (QB, qb-rend-veg) - `assets/veg/`
+
+Baked once on QB's dev box (2026-11-30) by `python -m denngl_passes.veg_lib.bake` (dev-only, Pillow);
+the app only loads the files below and never downloads anything. No reference images of any kind were used for any texture.
+
+### Sources (ambientCG, CC0 1.0)
+- Licence: https://docs.ambientcg.com/license/ - "All ambientCG assets are provided under the Creative
+  Commons CC0 1.0 Universal License" (checked 2026-11-30). Author (credit, not required): ambientCG / Lennart Demes.
+- **LeafSet024** - https://ambientcg.com/a/LeafSet024 - download https://ambientcg.com/get?file=LeafSet024_1K-JPG.zip
+  (zip SHA-256 `5038f0dfb53647b2eed16adb9043f530f82a4fde3321f91ae59df74ba2f7ace1`); used: `_Color.jpg`
+  (`f5c6cbf36de217af8ae06cf5d7badd035e04c341594aa618abacc2a9d8dbb8c8`) and `_Opacity.jpg`
+  (`1b8e15edfc3b28f7f7607097499768cc7110345a3611d9b75d4bf70c54faef0b`).
+- **Bark012** - https://ambientcg.com/a/Bark012 - download https://ambientcg.com/get?file=Bark012_1K-JPG.zip
+  (zip SHA-256 `6e26e4c24fe53cf564909b371afbfc84041d9077f39bf8eb4ae16951df1c4763`); used: `_Color.jpg`
+  (`772d7a35b1d93bce6de7ad8adeabfb6cc126ba52d07b7c9103ed9a7e65dac577`).
+
+### Shipped files
+| File | Bytes | SHA-256 | Made from | Licence |
+|---|---:|---|---|---|
+| `veg/veg_leaf_atlas.png` | 686,607 | `49cddfd229733a0450e1c6454b06980044bf54cc41ff82acd21e45a40cc6139d` | broadleaf + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
+| `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
+| `veg/veg_impostors.png` | 115,498 | `e59ecc4ce817ec2d369a308501bf2899e420b4aa1cb1bff2017a05b9b899c70c` | far-LOD cards: CPU side view of QB's procedural tree/palm/shrub meshes with the two files above | CC0-1.0 (derived) |
+
+Total `assets/veg/`: 849,985 bytes (0.81 MiB).
