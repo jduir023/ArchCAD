@@ -64,17 +64,19 @@ def main(argv=None):
                         else 'n/a (RenderPass not runtime_checkable; attribute check above)'),
     }
 
-    # 3. tier renders of the demo fixture (render_api.Frame path)
-    from denngl_passes._local_pipeline import LocalRenderer
+    # 3. tier renders of the demo fixture (real GpuScene / GpuHandle / Frame path, see _headless)
+    from denngl_passes._headless import HeadlessRenderer
+    from denngl_passes import ibl_cache
     from cp_ps6_checks.golden import VIEWS, write_png
     w, h = map(int, a.size.split('x'))
+    res['ibl_cache_dir'] = ibl_cache.cache_dir()
     res['tiers'] = {}
     outdir = WT / '.cp_scratch' / 'results' / 'tiers'
     for tn in tiers.TIER_NAMES:
       try:
-        r = LocalRenderer(ctx, w, h, tn)
+        r = HeadlessRenderer(ctx, w, h, tn)
         r.load_demo()
-        eye, tgt, hour, sky = VIEWS['front_pm']
+        eye, tgt, hour, sky = VIEWS['front_pm'][:4]
         f = r.make_frame(eye, tgt, hour=hour, sky=sky)
         if r.tier.probes:
             r.capture_probe(f)
@@ -89,50 +91,62 @@ def main(argv=None):
             ctx.finish()
             ms.append((time.perf_counter() - t0) * 1000)
         r.render(f, timing=True)
+        pass_ms = dict(r.pass_ms)
         img = r.read_rgb(f)
         write_png(outdir / f'front_pm_{tn}.png', img)
+        # far lawn view: blades -> grass-card ring hand-over
+        lf = VIEWS['lawn_far']
+        for i in range(4):
+            fl = r.make_frame(*lf[:2], hour=lf[2], sky=lf[3], t=0.0)
+            r.render(fl)
+        write_png(outdir / f'lawn_far_{tn}.png', r.read_rgb(fl))
         res['tiers'][tn] = {'frame_ms_median': round(float(np.median(ms)), 2), 'fps_median': round(1000 / float(np.median(ms)), 1),
-                            'pass_ms_serialised': {k: round(v, 2) for k, v in r.pass_ms.items()},
-                            'grass_drawn': f.targets.get('grass_drawn'), 'size': [w, h]}
+                            'frame_ms_p99': round(float(np.percentile(ms, 99)), 2),
+                            'pass_ms_serialised': {k: round(v, 2) for k, v in pass_ms.items()},
+                            'ao_mode': f.targets.get('ao_mode') if r.tier.ssao else 'off',
+                            'grass_drawn': f.targets.get('grass_drawn'), 'cards_drawn_lawn_far': fl.targets.get('cards_drawn'),
+                            'presented_to_screen': bool(f.targets.get('presented')), 'size': [w, h], **r.stats()}
         r.release()
       except Exception as ex:
         import traceback
         res['tiers'][tn] = {'error': repr(ex), 'trace': traceback.format_exc()[-1500:]}
 
-    # 4. a real scene3d scene through adapt() (warm-up faces from scene3d)
+    # 3b. IBL disk cache: a fresh renderer for the same sky must load, not bake
+    try:
+        r = HeadlessRenderer(ctx, 320, 180, 'high')
+        r.load_demo()
+        eye, tgt, hour, sky = VIEWS['front_pm'][:4]
+        r.render(r.make_frame(eye, tgt, hour=hour, sky=sky))
+        st = r.stats()
+        r.release()
+        files = sorted(os.listdir(res['ibl_cache_dir'])) if res['ibl_cache_dir'] and os.path.isdir(res['ibl_cache_dir']) else []
+        res['ibl_cache'] = {'second_renderer': st, 'files': len(files),
+                            'under_iso_root': bool(res['ibl_cache_dir']) and os.path.normcase(res['ibl_cache_dir']).startswith(os.path.normcase(str(root)))}
+    except Exception as ex:
+        res['ibl_cache'] = {'error': repr(ex)}
+
+    # 4. a real scene3d scene (warm-up faces, scene.ground -> derived lawn + cards) at 640x360
     try:
         import scene3d
+        from denngl_passes import pbr_materials_check
         faces = scene3d.warmup_faces()
         scene = scene3d.build_scene(faces)
-        bufs = {i: (ctx.buffer(np.ascontiguousarray(m.verts, 'f4').tobytes()),
-                    ctx.buffer(np.ascontiguousarray(m.index, 'u4').tobytes())) for i, m in enumerate(scene.meshes)}
-        from denngl_passes._local_api import LocalGPU, look_at, perspective
-        from denngl_passes import pbr_materials_check
-        rp = dp.create_passes()
-        gpu = LocalGPU(ctx)
-        for p in rp:
-            p.setup(gpu)
-            p.resize(640, 360)
-        c = np.asarray(scene.center, 'f4')
-        e = c + np.array([-1.0, 0.6, 1.4], 'f4') * float(scene.radius) * 1.6
-        view, proj = look_at(e, c), perspective(40.0, 640 / 360, 2.0, float(scene.radius) * 40)
-        fr = render_api.Frame(width=640, height=360, dpr=1.0, view=view.T.copy(), proj=proj.T.copy(),
-                              view_proj=(proj @ view).T.copy(), eye=tuple(float(x) for x in e),
-                              sun_dir=tuple(scene3d.sun_params(14.0, 'day')['sunDir']), tier='medium',
-                              visible=list(range(len(scene.meshes))), targets={'mesh_buffers': bufs}, scene=scene)
-        for p in rp:
-            p.run(fr)
-        ctx.finish()
-        img = np.frombuffer(fr.targets['output'].read(components=3), np.uint8).reshape(360, 640, 3)[::-1]
+        r = HeadlessRenderer(ctx, 640, 360, 'medium', edges=True)
+        g = r.load_scene(scene)
+        cam = {'az': 0.85, 'el': 0.38, 'center': tuple(scene.center), 'scale': 1.0, 'dist': float(scene.radius) * 3.2,
+               'panx': 0.0, 'pany': 0.0, 'proj': 'persp', 'fov': 1.0}
+        for i in range(3):
+            fr = r.make_frame(cam=cam, hour=14.0, sky='')
+            r.render(fr)
+        img = r.read_rgb(fr)
         write_png(outdir / 'scene3d_warmup_medium.png', img)
-        res['scene3d'] = {'meshes': len(scene.meshes), 'materials': len(scene.materials),
-                          'drawn_opaque': len(fr.targets['_cp_view'].opaque), 'drawn_glass': len(fr.targets['_cp_view'].glass),
+        fv = fr.targets['_cp_view']
+        res['scene3d'] = {'meshes': len(scene.meshes), 'materials': len(scene.materials), 'batches': len(g.batches),
+                          'ground': g.ground is not None, 'drawn_opaque': len(fv.opaque), 'drawn_glass': len(fv.glass),
+                          'grass_drawn': fr.targets.get('grass_drawn'), 'cards_drawn': fr.targets.get('cards_drawn'),
                           'mean_rgb': [round(float(x), 1) for x in img.mean((0, 1))],
                           'material_map': pbr_materials_check.summary(scene.materials)}
-        for p in rp:
-            p.release()
-        for vb, ib in bufs.values():
-            vb.release(); ib.release()
+        r.release()
     except Exception as ex:   # report, do not hide
         import traceback
         res['scene3d'] = {'error': repr(ex), 'trace': traceback.format_exc()[-1500:]}
@@ -144,7 +158,7 @@ def main(argv=None):
             if p.is_file() and p.suffix.lower() in ('.jpg', '.png', '.hdr'):
                 tot += p.stat().st_size
                 files += 1
-    lic = (WT / 'assets' / 'LICENSES.md').read_text(encoding='utf-8')
+    lic = (WT / 'assets' / 'ASSETS.md').read_text(encoding='utf-8')
     res['assets'] = {'files': files, 'mib': round(tot / 1048576, 1),
                      'every_file_listed': all(p.name in lic for p in (WT / 'assets').rglob('*')
                                               if p.is_file() and p.suffix.lower() in ('.jpg', '.hdr'))}

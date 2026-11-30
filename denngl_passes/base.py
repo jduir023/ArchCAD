@@ -1,10 +1,15 @@
-"""Shared pass plumbing (CP).  `gpu` is _local_api.LocalGPU until CQ's gpu.py lands (not in 8d28faf)."""
+"""Shared pass plumbing (CP).
+
+`gpu` is the real viewer3d_denngl.GpuHandle (7d33917): .ctx, .scene (denngl_scene.GpuScene),
+.tier, .settings, .view.  Shared GL helpers (program cache, fullscreen VAO, white texture) live
+in frame_view.Resources, hung on the handle and refcounted here; the per-widget AdaptState too.
+Targets are sized from the Frame (device px), so a resize() in logical px is only a hint."""
 from __future__ import annotations
 
 import numpy as np
 
 from . import tiers
-from ._local_api import set_uniform
+from .frame_view import set_uniform, resources
 
 MESH_ATTRS = (('in_pos', 3), ('in_nrm', 3), ('in_uv', 2), ('in_tan', 3), ('in_bin', 3))
 
@@ -20,19 +25,24 @@ class Pass:
 
     def setup(self, gpu):
         self.gpu = gpu
+        self.res = resources(gpu)
+        self.res.refs += 1
 
     def resize(self, w, h):
         self.size = (int(w), int(h))
 
     def run(self, frame):
         """render_api.RenderPass.run: accepts a render_api.Frame or a FrameView."""
-        self._run(self.view(frame))
+        fv = self.view(frame)
+        if (fv.width, fv.height) != tuple(self.size) and fv.width > 0 and fv.height > 0:
+            self.resize(fv.width, fv.height)
+        self._run(fv)
 
     def _run(self, fv):
         raise NotImplementedError
 
     def view(self, frame):
-        from ._local_api import FrameView, AdaptState, adapt
+        from .frame_view import FrameView, AdaptState, adapt
         if isinstance(frame, FrameView):
             return frame
         tg = frame.targets if frame.targets is not None else {}
@@ -44,13 +54,26 @@ class Pass:
             st = self.gpu._cp_state = AdaptState()
         if getattr(st, 'current', None) is not None:
             st.end_frame(st.current)
-        fv = adapt(frame, st, self.gpu.ctx)
+        fv = adapt(frame, st, self.gpu)
         st.current = fv
         tg['_cp_view'] = fv
         frame.targets = tg
         return fv
 
     def release(self):
+        self._release()
+        res = getattr(self, 'res', None)
+        if res is not None:
+            res.refs -= 1
+            if res.refs <= 0:
+                st = getattr(self.gpu, '_cp_state', None)
+                if st is not None:
+                    st.release()
+                    self.gpu._cp_state = None
+                res.release()
+            self.res = None
+
+    def _release(self):
         pass
 
     # helpers --------------------------------------------------------------
@@ -65,7 +88,7 @@ class Pass:
         if extra:
             d.update(extra)
         vs, fs = PROGRAMS[key]
-        return self.gpu.program(vs, fs, d)
+        return self.res.program(vs, fs, d)
 
 
 def mesh_vao(ctx, prog, vbo, ibo, cache):
@@ -149,8 +172,8 @@ class MaterialBinder:
     ROLES = (('albedo', 'u_albedo_map', 0), ('normal', 'u_normal_map', 1), ('roughness', 'u_rough_map', 2),
              ('ao', 'u_ao_map', 3), ('height', 'u_height_map', 4), ('metalness', 'u_metal_map', 5))
 
-    def __init__(self, gpu, tex_cache):
-        self.gpu = gpu
+    def __init__(self, res, tex_cache):
+        self.res = res
         self.tex = tex_cache
 
     def bind(self, prog, m, tier):
@@ -163,7 +186,7 @@ class MaterialBinder:
                 self.tex.get(path, min(tier.texture_res, m.get('max_size', 2048))).use(location=unit)
                 mask |= 1 << unit
             else:
-                self.gpu.white_tex().use(location=unit)
+                self.res.white_tex().use(location=unit)
             if uname in prog:
                 prog[uname].value = unit
         set_all(prog, {

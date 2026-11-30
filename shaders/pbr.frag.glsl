@@ -22,6 +22,7 @@ uniform sampler2D u_ssao;          // screen-space AO (1 = open); white texture 
 uniform vec2 u_screen;             // target size in px
 uniform float u_fog_density;       // per inch
 uniform vec3 u_fog_color;
+uniform vec4 u_ground_fade;       // ground quad: (centre x, centre z, radius, on) - fades into the fog like Phase 1
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -39,6 +40,10 @@ void main() {
     col += ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
     col += u_emissive;
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
+    if (u_ground_fade.w > 0.5) {
+        float r = length(v_world.xz - u_ground_fade.xy);
+        fog = max(fog, smoothstep(0.45 * u_ground_fade.z, 0.95 * u_ground_fade.z, r));
+    }
     col = mix(col, u_fog_color, fog);
     o_color = vec4(col, u_opacity);
     o_normal_rough = vec4(normalize(mat3(u_view) * s.N) * 0.5 + 0.5, s.rough);

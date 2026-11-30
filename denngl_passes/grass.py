@@ -7,9 +7,13 @@ chunk's instances are rank-sorted so drawing a prefix is a density level, and th
 vertex shader fades blades out by rank (no popping).  Shading: wrapped diffuse,
 back-light translucency, CSM shadow, IBL irradiance, root AO / clump tint.
 
-Not yet: the textured grass-card ring past grass_lod_far (Tier.grass_cards) and the
-optional GL 4.3 compute cull - Phase 4 items.
-Input: scene3d.ScatterSpec from Frame.scatter / Scene.scatter (FrameView.grass, built by _local_api.adapt).
+CardField: the far grass-card ring (Tier.grass_cards).  Camera-facing procedural tuft cards
+(grass_card.vert/.frag, no texture asset) scattered at Tier.grass_card_density over
+params['card_poly'] (or the lawn), 40 ft chunks.  Cards fade in over 0.75..1.0 x grass_lod_far
+while blades shrink out over 0.8..1.0 x grass_lod_far, and fade out by grass_card_far
+(dithered alpha test, so no sorting and no double cover).
+Not yet: the optional GL 4.3 compute cull.
+Input: scene3d.ScatterSpec from Frame.scatter / Scene.scatter or derived from Scene.ground (frame_view.derive_lawn).
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ from ._mgl import moderngl
 import numpy as np
 
 from .base import Pass, set_all, camera_uniforms, bind_lighting
-from .grass_scatter import scatter_grass, INST_FLOATS
+from .grass_scatter import scatter_grass, poly_area_ft2, INST_FLOATS
 
 # 7-vertex strip: (side, t) pairs root -> tip
 BLADE = np.array([(-1, 0.0), (1, 0.0), (-1, 0.3), (1, 0.3), (-1, 0.62), (1, 0.62), (0, 1.0)], 'f4')
@@ -48,7 +52,13 @@ class GrassField:
         self.ctx = ctx
         # Tier density wins (the LOD budget is per tier); ScatterSpec density scales it (30 = nominal).
         sd = spec.get('density_per_ft2', 0.0) if isinstance(spec, dict) else getattr(spec, 'density_per_ft2', 0.0)
-        inst, chunks = scatter_grass(spec, density_override=tier.grass_density_ft2 * ((float(sd) / 30.0) if sd else 1.0))
+        dens = tier.grass_density_ft2 * ((float(sd) / 30.0) if sd else 1.0)
+        poly = spec.get('ground_poly') if isinstance(spec, dict) else getattr(spec, 'ground_poly', ())
+        cap = tier.grass_max_instances * 2.0            # memory cap; the per-frame budget is grass_max_instances
+        est = dens * poly_area_ft2(poly or ())
+        if est > cap:
+            dens *= cap / est
+        inst, chunks = scatter_grass(spec, density_override=dens)
         self.count = len(inst)
         self.blade = ctx.buffer(BLADE.tobytes())
         self.chunks = []
@@ -77,7 +87,7 @@ class GrassField:
         k = min(max((d - t.grass_lod_near) / max(t.grass_lod_far - t.grass_lod_near, 1.0), 0.0), 1.0)
         return 1.0 + (t.grass_lod_min_density - 1.0) * (k * k * (3 - 2 * k))
 
-    def draw(self, prog, frame, view_proj=None, shadow=False):
+    def draw(self, prog, frame, view_proj=None, shadow=False, max_instances=None):
         t = frame.tier
         vp = view_proj if view_proj is not None else frame.view_proj
         planes = frustum_planes(vp)
@@ -90,7 +100,7 @@ class GrassField:
             'u_wind_gust_scale': 90.0, 'u_lod_dist': (t.grass_lod_near, t.grass_lod_far),
             'u_lod_min_density': t.grass_lod_min_density, 'u_lod_fade': 0.06,
         })
-        budget = t.grass_max_instances
+        budget = t.grass_max_instances if max_instances is None else min(t.grass_max_instances, int(max_instances))
         drawn = 0
         order = []
         for i, c in enumerate(self.chunks):
@@ -121,6 +131,78 @@ class GrassField:
         self.blade.release()
 
 
+CARD = np.array([(-1, 0.0), (1, 0.0), (-1, 1.0), (1, 1.0)], 'f4')
+CARD_CHUNK_IN = 480.0      # 40 ft
+OUTSIDE_FADE = (4 * 12.0, 10 * 12.0)   # card fade-in outside the blade lawn (inches)
+
+
+class CardField(GrassField):
+    """Grass-card ring past the blade LOD distance (see module doc)."""
+
+    def __init__(self, ctx, spec, tier):
+        self.ctx = ctx
+        self.tier = tier
+        params = (spec.get('params') if isinstance(spec, dict) else getattr(spec, 'params', None)) or {}
+        poly = params.get('card_poly') or (spec.get('ground_poly') if isinstance(spec, dict) else getattr(spec, 'ground_poly', ()))
+        inst, chunks = scatter_grass(spec, density_override=tier.grass_card_density, poly=poly, chunk_in=CARD_CHUNK_IN)
+        # alpha channel = 1 where blades grow (cards wait for the blade LOD ring), 0 outside the
+        # blade lawn (cards start near the camera there, so the lawn edge is never bare)
+        from .grass_scatter import points_in_poly
+        lawn = (spec.get('ground_poly') if isinstance(spec, dict) else getattr(spec, 'ground_poly', ())) or ()
+        if len(inst):
+            inst[:, 10] = points_in_poly(inst[:, 0].astype('f8'), inst[:, 1].astype('f8'), lawn).astype('f4') if len(lawn) >= 3 else 0.0
+        self.count = len(inst)
+        self.blade = ctx.buffer(CARD.tobytes())
+        self.chunks = []
+        for pmin, pmax, start, n in chunks:
+            bmin = (pmin[0] - 12.0, pmin[2], -pmax[1] - 12.0)
+            bmax = (pmax[0] + 12.0, pmax[2] + 12.0, -pmin[1] + 12.0)
+            buf = ctx.buffer(np.ascontiguousarray(inst[start:start + n]).tobytes())
+            self.chunks.append({'bmin': bmin, 'bmax': bmax, 'n': n, 'buf': buf})
+        self._vaos = {}
+        self.drawn = 0
+
+    def _vao(self, prog, i):
+        k = (id(prog), i)
+        v = self._vaos.get(k)
+        if v is None:
+            c = self.chunks[i]
+            v = self.ctx.vertex_array(prog, [(self.blade, '2f', 'in_corner'),
+                                            (c['buf'], '3f 4f 4f/i', 'in_ipos', 'in_iparam', 'in_itint')])
+            self._vaos[k] = v
+        return v
+
+    def ring(self):
+        t = self.tier
+        return (0.75 * t.grass_lod_far, t.grass_lod_far, 0.45 * t.grass_card_far, t.grass_card_far)
+
+    def draw(self, prog, frame, view_proj=None, shadow=False):
+        vp = view_proj if view_proj is not None else frame.view_proj
+        planes = frustum_planes(vp)
+        cam = np.asarray(frame.cam_pos, 'f8')
+        r0, r1, r2, r3 = self.ring()
+        set_all(prog, {
+            'u_view_proj': (frame.jittered_proj @ frame.view).astype('f4'),
+            'u_cur_view_proj': frame.view_proj,
+            'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
+            'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),
+            'u_wind_dir': (0.8, 0.6), 'u_wind_strength': 0.35, 'u_ring': (r0, r1, r2, r3),
+            'u_card_size': (14.0, 5.5), 'u_outside_fade': OUTSIDE_FADE,
+        })
+        drawn = 0
+        for i, c in enumerate(self.chunks):
+            lo, hi = np.asarray(c['bmin']), np.asarray(c['bmax'])
+            near = np.clip(cam, lo, hi)
+            dmin = float(np.linalg.norm(near - cam))
+            far = float(np.linalg.norm(np.maximum(np.abs(lo - cam), np.abs(hi - cam))))
+            if far < OUTSIDE_FADE[0] or dmin > r3 or not aabb_visible(planes, c['bmin'], c['bmax']):
+                continue
+            self._vao(prog, i).render(moderngl.TRIANGLE_STRIP, vertices=4, instances=c['n'])
+            drawn += c['n']
+        self.drawn = drawn
+        return drawn
+
+
 class GrassPass(Pass):
     name = 'grass'
     budget_ms = 2.5
@@ -140,5 +222,13 @@ class GrassPass(Pass):
         bind_lighting(p, frame, first_unit=8)
         set_all(p, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6})
         g.draw(p, frame)
-        ctx.disable(moderngl.DEPTH_TEST)
         frame.targets['grass_drawn'] = g.drawn
+        cf = getattr(frame, 'cards', None)
+        if cf is not None and frame.tier.grass_cards:
+            pc = self.prog('grass_card', frame)
+            set_all(pc, camera_uniforms(frame))
+            bind_lighting(pc, frame, first_unit=8)
+            set_all(pc, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6})
+            cf.draw(pc, frame)
+            frame.targets['cards_drawn'] = cf.drawn
+        ctx.disable(moderngl.DEPTH_TEST)

@@ -14,7 +14,7 @@ from ._mgl import moderngl
 import numpy as np
 
 from .base import Pass, set_all, bind_tex, bind_lighting
-from ._local_api import look_at, perspective
+from .frame_view import look_at, perspective
 
 # GL cube face order +X -X +Y -Y +Z -Z with GL's up vectors (Z-up world is fine: just directions)
 CUBE_FACES = [((1, 0, 0), (0, -1, 0)), ((-1, 0, 0), (0, -1, 0)), ((0, 1, 0), (0, 0, 1)),
@@ -88,7 +88,7 @@ class SSRPass(Pass):
         bind_tex(p, 'u_color', T['hdr'], 2)
         set_all(p, {'u_proj': proj, 'u_inv_proj': inv_proj, 'u_max_dist': 600.0, 'u_thickness': 18.0,
                     'u_max_rough': 0.35})
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         c = self.prog('ssr_composite', frame)
         self.f_out.use()
         bind_tex(c, 'u_color', T['hdr'], 0)
@@ -98,11 +98,11 @@ class SSRPass(Pass):
         bind_tex(c, 'u_depth', T['depth'], 4)
         bind_lighting(c, frame, first_unit=8)
         set_all(c, {'u_inv_proj': inv_proj, 'u_inv_view': np.linalg.inv(frame.view.astype('f8')).astype('f4')})
-        self.gpu.fullscreen(c)
+        self.res.fullscreen(c)
         T['hdr'] = self.out
         T['ssr'] = self.ssr
 
-    def release(self):
+    def _release(self):
         for o in (self.f_ssr, self.f_out, self.ssr, self.out):
             if o is not None:
                 o.release()

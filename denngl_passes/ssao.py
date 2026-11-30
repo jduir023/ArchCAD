@@ -1,8 +1,10 @@
 """Screen-space ambient occlusion (CP).  Plan section 4 row 4.
 
-Normal-oriented hemisphere SSAO at half resolution (8/12/16/32 samples by tier),
-4x4 depth-aware blur back to full res.  <= 2 ms budget at 1080p.
-Phase 4 upgrade: GTAO on High/Ultra (same inputs/outputs, swap the shader).
+Tier.ao_mode picks the estimator (same inputs, outputs and blur):
+- 'ssao': normal-oriented hemisphere SSAO (8/12/16/32 samples by tier)
+- 'gtao': horizon-based GTAO (gtao.frag, Tier.gtao_dirs x gtao_steps; High/Ultra default),
+  slice rotation advanced per frame when TAA is on so TAA integrates more directions.
+Half or full resolution by tier, 4x4 depth-aware blur back to full res.  <= 2 ms at 1080p.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import numpy as np
 from .base import Pass, set_all, bind_tex, ssao_kernel
 
 RADIUS_IN = 16.0
+GTAO_RADIUS_IN = 30.0
 
 
 class SSAOPass(Pass):
@@ -56,22 +59,30 @@ class SSAOPass(Pass):
             self._k[n] = ssao_kernel(n)
         proj = frame.jittered_proj
         inv = np.linalg.inv(proj.astype('f8')).astype('f4')
-        p = self.prog('ssao', frame)
         self.fh.use()
-        bind_tex(p, 'u_depth', frame.targets['depth'], 0)
-        bind_tex(p, 'u_normal', frame.targets['vnormal'], 1)
-        set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_kernel': self._k[n], 'u_radius': RADIUS_IN,
-                    'u_bias': 0.15, 'u_power': 1.6})
-        self.gpu.fullscreen(p)
+        if t.ao_mode == 'gtao':
+            p = self.prog('gtao', frame)
+            bind_tex(p, 'u_depth', frame.targets['depth'], 0)
+            bind_tex(p, 'u_normal', frame.targets['vnormal'], 1)
+            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_radius': GTAO_RADIUS_IN, 'u_power': 1.25,
+                        'u_frame': float(frame.frame_index % 8) if t.taa else 0.0})
+        else:
+            p = self.prog('ssao', frame)
+            bind_tex(p, 'u_depth', frame.targets['depth'], 0)
+            bind_tex(p, 'u_normal', frame.targets['vnormal'], 1)
+            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_kernel': self._k[n], 'u_radius': RADIUS_IN,
+                        'u_bias': 0.15, 'u_power': 1.6})
+        self.res.fullscreen(p)
+        frame.targets['ao_mode'] = t.ao_mode
         b = self.prog('ssao_blur', frame)
         self.ff.use()
         bind_tex(b, 'u_ao', self.half, 0)
         bind_tex(b, 'u_depth', frame.targets['depth'], 1)
         set_all(b, {'u_inv_proj': inv})
-        self.gpu.fullscreen(b)
+        self.res.fullscreen(b)
         frame.targets['ao'] = self.full
 
-    def release(self):
+    def _release(self):
         for o in (self.fh, self.ff, self.half, self.full):
             if o is not None:
                 o.release()

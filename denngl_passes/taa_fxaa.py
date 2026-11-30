@@ -51,12 +51,12 @@ class TAAPass(Pass):
         bind_tex(p, 'u_history', self.hist[src], 1)
         bind_tex(p, 'u_velocity', T['velocity'], 2)
         set_all(p, {'u_blend': 0.1, 'u_reset': 0 if self.valid else 1})
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         T['hdr'] = self.hist[dst]
         self.i = src
         self.valid = True
 
-    def release(self):
+    def _release(self):
         for o in self.fbos + self.hist:
             if o is not None:
                 o.release()
@@ -87,6 +87,6 @@ class FXAAPass(Pass):
         self.fbo.use()
         bind_tex(p, 'u_ldr', T['ldr'], 0)
         set_all(p, {'u_rcp_frame': (1.0 / self.size[0], 1.0 / self.size[1])})
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         T['output'] = self.fbo
         T['output_tex'] = self.out

@@ -31,14 +31,17 @@ import numpy as np
 
 WT = Path(__file__).resolve().parents[1]
 
-# Demo fixture views: name -> (plan eye, plan target, hour, sky)
+# Demo fixture views: name -> (plan eye, plan target, hour, sky[, edges])
+# sky: '' (default), 'day', 'dusk', 'night' = the viewer3d sky menu (Frame.sky).
 VIEWS = {
     'front_pm': ((-420.0, -620.0, 190.0), (0.0, 0.0, 70.0), 15.5, ''),
     'side_am': ((650.0, -300.0, 140.0), (0.0, 0.0, 60.0), 9.5, ''),
     'grass_low': ((-200.0, -420.0, 40.0), (0.0, 0.0, 40.0), 16.5, ''),
     'dusk_hdri': ((-420.0, -620.0, 190.0), (0.0, 0.0, 70.0), 18.0, 'dusk'),
     'window_glass': ((-150.0, -330.0, 70.0), (-150.0, 0.0, 60.0), 13.0, ''),
-    'aerial': ((-900.0, -900.0, 900.0), (0.0, 0.0, 0.0), 12.5, 'overcast'),
+    'aerial': ((-900.0, -900.0, 900.0), (0.0, 0.0, 0.0), 12.5, 'day'),
+    'front_edges': ((-420.0, -620.0, 190.0), (0.0, 0.0, 70.0), 15.5, '', True),
+    'lawn_far': ((60.0, -420.0, 62.0), (900.0, -4200.0, 0.0), 15.0, ''),   # away from the house: blades -> cards
 }
 
 
@@ -180,14 +183,15 @@ def _isolated_context(tag):
 
 
 def render_views(ctx, tier, size, views, frames=None):
-    from denngl_passes._local_pipeline import LocalRenderer
+    from denngl_passes._headless import HeadlessRenderer
     w, h = size
-    r = LocalRenderer(ctx, w, h, tier)
+    r = HeadlessRenderer(ctx, w, h, tier)
     r.load_demo()
     out = {}
     try:
         for name in views:
-            eye, tgt, hour, sky = VIEWS[name]
+            eye, tgt, hour, sky = VIEWS[name][:4]
+            r.view._edges = VIEWS[name][4] if len(VIEWS[name]) > 4 else None
             r.probe = None
             f = r.make_frame(eye, tgt, hour=hour, sky=sky)
             if r.tier.probes:
@@ -200,6 +204,7 @@ def render_views(ctx, tier, size, views, frames=None):
             ctx.finish()
             ms = (time.perf_counter() - t0) * 1000 / n
             out[name] = (r.read_rgb(f), round(ms, 2), f.targets.get('grass_drawn'))
+        render_views.last_stats = dict(r.stats(), cards_drawn=f.targets.get('cards_drawn'))
     finally:
         r.release()
     return out
@@ -251,9 +256,12 @@ def cmd_demo(a):
     write_png(out / 'test_front_pm_sun_moved.png', moved)
     low = render_views(ctx, 'low', (w, h), ['front_pm'])['front_pm'][0]
     write_png(out / 'test_front_pm_low_tier.png', low)
+    edges = render_views(ctx, 'high', (w, h), ['front_edges'])['front_edges'][0]
+    write_png(out / 'test_front_pm_edges_on.png', edges)
     ctx.release()
     rows = [compare(out / 'golden_front_pm_high.png', out / n, 0.98, diff=out / n.replace('.png', '_diff.png'))
-            for n in ('test_front_pm_high.png', 'test_front_pm_sun_moved.png', 'test_front_pm_low_tier.png')]
+            for n in ('test_front_pm_high.png', 'test_front_pm_sun_moved.png', 'test_front_pm_low_tier.png',
+                      'test_front_pm_edges_on.png')]
     # self-check of the codec + SSIM: identical arrays give 1.0
     rows.append({'self': 'golden vs itself', 'ssim': round(ssim(first, read_png(out / 'golden_front_pm_high.png')), 5)})
     print(json.dumps({'info': info, 'results': rows}, indent=1))

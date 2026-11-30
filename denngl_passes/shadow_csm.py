@@ -16,7 +16,7 @@ import math
 import numpy as np
 
 from .base import Pass, mesh_vao, set_all
-from ._local_api import look_at, ortho, set_uniform
+from .frame_view import look_at, ortho, set_uniform
 
 SPLIT_LAMBDA = 0.6
 
@@ -42,6 +42,21 @@ def frustum_slice_corners(view, proj, d0, d1):
         pts = [(sx * tx * d, sy * ty * d, -d) for d in (d0, d1) for sx in (-1, 1) for sy in (-1, 1)]
     p = np.c_[np.asarray(pts), np.ones(8)] @ inv.T
     return p[:, :3]
+
+
+GRASS_SHADOW_BUDGET = 60_000   # blades drawn into cascade 0 (nearest first)
+
+
+def caster_in_cascade(vp, bmin, bmax):
+    """False when the caster's AABB lies wholly outside the cascade's x or y range (light clip
+    space).  Depth is not tested: casters behind the cascade still shadow it.  Zero boxes pass."""
+    lo, hi = np.asarray(bmin, 'f8'), np.asarray(bmax, 'f8')
+    if not np.any(hi - lo):
+        return True
+    c = np.array([[x, y, z, 1.0] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    p = c @ np.asarray(vp, 'f8').T
+    xy = p[:, :2] / p[:, 3:4]
+    return not (np.all(xy[:, 0] < -1) or np.all(xy[:, 0] > 1) or np.all(xy[:, 1] < -1) or np.all(xy[:, 1] > 1))
 
 
 def fit_cascade(corners, light_dir, res, scene_radius):
@@ -130,12 +145,12 @@ class ShadowCSMPass(Pass):
             self.fbo.viewport = (cx * res, cy * res, res, res)
             set_uniform(prog, 'u_light_vp', vp)
             for item in frame.opaque:
-                if not item.cast_shadow:
+                if not item.cast_shadow or not caster_in_cascade(vp, item.bmin, item.bmax):
                     continue
                 set_uniform(prog, 'u_model', item.model)
                 mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)
-            if gprog is not None and i < 2:
-                frame.grass.draw(gprog, frame, view_proj=vp, shadow=True)
+            if gprog is not None and i == 0:     # blades self-shadow in the nearest cascade only
+                frame.grass.draw(gprog, frame, view_proj=vp, shadow=True, max_instances=GRASS_SHADOW_BUDGET)
             d0 = splits[i]
         try:
             ctx.polygon_offset = (0.0, 0.0)
@@ -145,7 +160,7 @@ class ShadowCSMPass(Pass):
         frame.targets['shadow'] = {'depth': self.atlas, 'raw_sampler': self.raw, 'vp': vps, 'far': fars,
                                    'rect': rects, 'texel': texels, 'n': n}
 
-    def release(self):
+    def _release(self):
         for v in self._vaos.values():
             v.release()
         for o in (self.fbo, self.atlas, self.raw):

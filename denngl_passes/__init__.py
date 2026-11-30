@@ -1,10 +1,12 @@
 """DennGL render passes (CP owns). PASS_ORDER lists pass classes in draw order.
 
-Contract: render_api.RenderPass (8d28faf) - each class has `name`, `budget_ms`,
-`setup(gpu)`, `resize(w, h)`, `run(frame)`, `release()`.  `run()` accepts a
-render_api.Frame (adapted once per frame by `_local_api.adapt`, cached on
-frame.targets['_cp_view']) or an already adapted FrameView.  Importing this
-package does not import moderngl (lazy, see _mgl.py).
+Contract: render_api.RenderPass - each class has `name`, `budget_ms`, `setup(gpu)`,
+`resize(w, h)`, `run(frame)`, `release()`.  viewer3d_denngl.DennGLWidget (7d33917)
+instantiates PASS_ORDER, calls setup(GpuHandle) and run(render_api.Frame) every paint.
+run() adapts the Frame once per frame (frame_view.adapt, cached on
+frame.targets['_cp_view']) or takes an already adapted FrameView.  PresentPass writes
+the result to Frame.targets['screen'].  Importing this package does not import
+moderngl (lazy, see _mgl.py).
 """
 from __future__ import annotations
 
@@ -17,21 +19,25 @@ from .ssr_probes import SSRPass
 from .glass import GlassPass
 from .taa_fxaa import TAAPass, FXAAPass
 from .tonemap import TonemapPass
+from .edges import EdgesPass
+from .present import PresentPass
 
 PASS_ORDER: list = [
     SkyIBLPass,          # env bake when sky/hour changes; publishes IBL textures
     ShadowCSMPass,       # 2-4 cascades in one depth atlas, meshes + grass casters
     DepthNormalPrepass,  # depth + view normals for SSAO
-    SSAOPass,            # half res + bilateral blur
+    SSAOPass,            # SSAO or GTAO (Tier.ao_mode), half res + bilateral blur
     OpaquePBRPass,       # GGX + CSM + IBL + SSAO, MRT (hdr, normal/rough, velocity, spec weight)
-    GrassPass,           # instanced blades, wind, LOD
+    GrassPass,           # instanced blades, wind, LOD + far grass-card ring
     SkyBackgroundPass,   # sky where depth == 1
     ResolvePass,         # MSAA resolve of the MRT set (Ultra); no-op otherwise
     SSRPass,             # SSR + env replacement of specular (High/Ultra)
     GlassPass,           # thin glass transmission + fresnel, back to front
     TAAPass,             # HDR temporal resolve (High/Ultra)
     TonemapPass,         # auto exposure, bloom, ACES, sRGB
+    EdgesPass,           # architectural edge lines (widget edges toggle)
     FXAAPass,            # LDR FXAA (Low/Medium)
+    PresentPass,         # final LDR -> Frame.targets['screen']
 ]
 
 # Every (vertex, fragment) program the passes build; compile-checked per tier by
@@ -45,6 +51,10 @@ PROGRAMS = {
     'glass': ('pbr.vert', 'glass.frag'),
     'ssao': ('fullscreen.vert', 'ssao.frag'),
     'ssao_blur': ('fullscreen.vert', 'ssao_blur.frag'),
+    'gtao': ('fullscreen.vert', 'gtao.frag'),
+    'grass_card': ('grass_card.vert', 'grass_card.frag'),
+    'edges': ('fullscreen.vert', 'edges.frag'),
+    'present': ('fullscreen.vert', 'present.frag'),
     'sky': ('sky.vert', 'sky.frag'),
     'ibl_env': ('fullscreen.vert', 'ibl_env.frag'),
     'ibl_irradiance': ('fullscreen.vert', 'ibl_irradiance.frag'),
@@ -70,7 +80,7 @@ def compile_all(ctx, tier_names=None):
     """Compile every program for every tier's #define set. Returns a list of result dicts."""
     import time
     from . import tiers
-    from ._local_api import shader_source
+    from .frame_view import shader_source
     res = []
     for tn in tier_names or tiers.TIER_NAMES:
         d = tiers.shader_defines(tiers.TIERS[tn])

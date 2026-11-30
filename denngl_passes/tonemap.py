@@ -34,7 +34,7 @@ class TonemapPass(Pass):
 
     def resize(self, w, h):
         super().resize(w, h)
-        self.release()
+        self._release()
         ctx = self.ctx
         self.ldr = ctx.texture((w, h), 4)
         self.ldr.repeat_x = self.ldr.repeat_y = False
@@ -63,7 +63,7 @@ class TonemapPass(Pass):
             p = self.prog('lum_log', frame)
             self.f_lum.use()
             bind_tex(p, 'u_hdr', hdr, 0)
-            self.gpu.fullscreen(p)
+            self.res.fullscreen(p)
             self.lum.build_mipmaps()
             self.lum.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
             a = self.prog('exposure_adapt', frame)
@@ -73,13 +73,13 @@ class TonemapPass(Pass):
             bind_tex(a, 'u_prev', self.exp[src], 1)
             set_all(a, {'u_lum_lod': float(int(math.log2(256))), 'u_dt': float(frame.dt), 'u_speed': 1.5,
                         'u_key': KEY, 'u_ev_clamp': (0.05, 8.0), 'u_reset': 1 if self.first else 0})
-            self.gpu.fullscreen(a)
+            self.res.fullscreen(a)
             exp_tex = self.exp[dst]
             self.ei = src
             self.first = False
         else:
-            exp_tex = self.gpu.white_tex()
-        bloom_tex = self.gpu.white_tex()
+            exp_tex = self.res.white_tex()
+        bloom_tex = self.res.white_tex()
         if t.bloom:
             d = self.prog('bloom_down', frame)
             src_tex = hdr
@@ -87,7 +87,7 @@ class TonemapPass(Pass):
                 self.f_bloom[i].use()
                 bind_tex(d, 'u_src', src_tex, 0)
                 set_all(d, {'u_threshold': 1.0 if i == 0 else 0.0})
-                self.gpu.fullscreen(d)
+                self.res.fullscreen(d)
                 src_tex = self.bloom[i]
             u = self.prog('bloom_up', frame)
             ctx.enable(moderngl.BLEND)
@@ -96,7 +96,7 @@ class TonemapPass(Pass):
                 self.f_bloom[i - 1].use()
                 bind_tex(u, 'u_src', self.bloom[i], 0)
                 set_all(u, {'u_radius': 1.0})
-                self.gpu.fullscreen(u)
+                self.res.fullscreen(u)
             ctx.disable(moderngl.BLEND)
             bloom_tex = self.bloom[0]
         p = self.prog('tonemap', frame)
@@ -106,12 +106,12 @@ class TonemapPass(Pass):
         bind_tex(p, 'u_exposure', exp_tex, 2)
         set_all(p, {'u_auto': 1 if t.auto_exposure else 0, 'u_manual_exposure': float(self.manual_exposure),
                     'u_bloom_strength': 0.04 if t.bloom else 0.0})
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         T['ldr'] = self.ldr
         T['output'] = self.f_ldr
         T['output_tex'] = self.ldr
 
-    def release(self):
+    def _release(self):
         objs = [self.f_ldr, self.ldr, self.f_lum, self.lum, *self.f_exp, *self.exp, *self.f_bloom, *self.bloom]
         for o in objs:
             if o is not None:

@@ -9,7 +9,9 @@ moderngl has no cube-face attachments or cube mip writes, hence equirect maps.
 SkyBackgroundPass draws the sky where depth == 1.
 
 Sun direction comes from Frame.sun_dir (scene3d.sun_params, Quick frame); colour from its elevation.
-An on-disk bake cache (isolated CacheLocation) is a later optimisation; bakes are < 50 ms on GPU.
+Disk cache (ibl_cache.py): bakes are stored as .npz under the isolated
+QStandardPaths CacheLocation only (never the owner's; off when that cannot be proven), keyed
+by the bake inputs + shader sources, and loaded instead of re-baking.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import os
 import numpy as np
 
 from .base import Pass, set_all, bind_tex
-from ._local_api import set_uniform
+from .frame_view import set_uniform
 
 LEVELS = 6
 SKY_INTENSITY = 0.55    # analytic sky radiance scale vs the sun (sun ~5x sky irradiance)
@@ -76,6 +78,8 @@ class SkyIBLPass(Pass):
         self.sh = np.zeros((9, 3), 'f4')
         self.dummy_cube = None
         self.bakes = 0
+        self.cache_hits = 0
+        self.cache_writes = 0
 
     def setup(self, gpu):
         super().setup(gpu)
@@ -87,7 +91,7 @@ class SkyIBLPass(Pass):
         fbo.use()
         fbo.viewport = (0, 0, 128, 128)
         from . import tiers
-        self.gpu.fullscreen(self.prog('brdf_lut', tiers.TIERS['low']))
+        self.res.fullscreen(self.prog('brdf_lut', tiers.TIERS['low']))
         fbo.release()
         self.dummy_cube = ctx.texture_cube((1, 1), 4, b'\x00' * 4 * 6)
 
@@ -113,7 +117,7 @@ class SkyIBLPass(Pass):
             'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
         })
         if 'u_hdri' in prog:
-            tex = self._hdri(sky['hdri']) if mode else self.gpu.white_tex()
+            tex = self._hdri(sky['hdri']) if mode else self.res.white_tex()
             bind_tex(prog, 'u_hdri', tex, 7)
 
     def _run(self, frame):
@@ -124,7 +128,7 @@ class SkyIBLPass(Pass):
                round(float(sky.get('turbidity', 2.6)), 2), round(float(sky.get('intensity', SKY_INTENSITY)), 3),
                tuple(round(float(x), 3) for x in frame.sun_dir))
         if key != self._key:
-            self._bake(frame)
+            self._bake(frame, key)
             self._key = key
         frame.targets['ibl'] = {'irradiance': self.irr, 'prefilter': self.pref, 'brdf_lut': self.lut,
                                 'levels': LEVELS, 'intensity': float(sky.get('ibl_intensity', 1.0)),
@@ -134,7 +138,49 @@ class SkyIBLPass(Pass):
         if sky.get('auto_fog', True) and getattr(self, 'horizon', None) is not None:
             frame.fog_color = tuple(float(x) for x in self.horizon * 0.9)
 
-    def _bake(self, frame):
+    def _bake(self, frame, key=None):
+        from . import ibl_cache
+        ck = ibl_cache.cache_key(key) if key is not None else None
+        data = ibl_cache.load(ck) if ck else None
+        if data is not None:
+            try:
+                self._from_arrays(data)
+                self.cache_hits += 1
+                return
+            except Exception:
+                pass
+        self._bake_gpu(frame)
+        if ck:
+            if ibl_cache.save(ck, self._to_arrays()):
+                self.cache_writes += 1
+
+    def _to_arrays(self):
+        es = self.env.size
+        return {'env': np.frombuffer(self.env.read(), 'f2').reshape(es[1], es[0], 4),
+                'irr': np.frombuffer(self.irr.read(), 'f2').reshape(self.irr.size[1], self.irr.size[0], 4),
+                'pref': np.frombuffer(self.pref.read(), 'f2').reshape(self.pref.size[1], self.pref.size[0], 4),
+                'sh': np.asarray(self.sh, 'f4'), 'horizon': np.asarray(self.horizon, 'f4')}
+
+    def _from_arrays(self, d):
+        import moderngl
+        ctx = self.ctx
+        for tex in (self.env, self.irr, self.pref):
+            if tex is not None:
+                tex.release()
+        self.env = self.irr = self.pref = None
+        env, irr, pref = (np.ascontiguousarray(d[k], 'f2') for k in ('env', 'irr', 'pref'))
+        self.env = ctx.texture((env.shape[1], env.shape[0]), 4, env.tobytes(), dtype='f2')
+        self.env.build_mipmaps()
+        self.env.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
+        self.env.repeat_y = False
+        self.irr = ctx.texture((irr.shape[1], irr.shape[0]), 4, irr.tobytes(), dtype='f2')
+        self.irr.repeat_y = False
+        self.pref = ctx.texture((pref.shape[1], pref.shape[0]), 4, pref.tobytes(), dtype='f2')
+        self.pref.repeat_y = False
+        self.sh = np.asarray(d['sh'], 'f4').reshape(9, 3)
+        self.horizon = np.asarray(d['horizon'], 'f4').reshape(3)
+
+    def _bake_gpu(self, frame):
         import moderngl
         ctx, t = self.ctx, frame.tier
         for tex in (self.env, self.irr, self.pref):
@@ -147,7 +193,7 @@ class SkyIBLPass(Pass):
         fbo.viewport = (0, 0, es, es // 2)
         p = self.prog('ibl_env', frame)
         self.sky_uniforms(p, frame)
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         fbo.release()
         self.env.build_mipmaps()
         self.env.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
@@ -170,7 +216,7 @@ class SkyIBLPass(Pass):
         p = self.prog('ibl_irradiance', frame)
         bind_tex(p, 'u_env', self.env, 0)
         set_uniform(p, 'u_env_lod', float(max(0, int(math.log2(es)) - 5)))
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         fbo.release()
         # prefilter atlas
         ps = t.prefilter_size
@@ -185,11 +231,11 @@ class SkyIBLPass(Pass):
             fbo.viewport = (0, rh * i, ps, rh)
             set_all(p, {'u_roughness': i / (LEVELS - 1), 'u_env_width': float(es),
                         'u_samples': int(t.prefilter_samples)})
-            self.gpu.fullscreen(p)
+            self.res.fullscreen(p)
         fbo.release()
         self.bakes += 1
 
-    def release(self):
+    def _release(self):
         for tex in [self.env, self.irr, self.pref, self.lut, self.dummy_cube, *self._hdri_tex.values()]:
             if tex is not None:
                 tex.release()
@@ -212,6 +258,6 @@ class SkyBackgroundPass(Pass):
         inv = np.linalg.inv(frame.jittered_proj.astype('f8') @ frame.view.astype('f8')).astype('f4')
         set_all(p, {'u_inv_view_proj': inv, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos),
                     'u_fog_density': float(frame.fog_density), 'u_fog_color': tuple(frame.fog_color)})
-        self.gpu.fullscreen(p)
+        self.res.fullscreen(p)
         fbo.depth_mask = True
         ctx.disable(moderngl.DEPTH_TEST)

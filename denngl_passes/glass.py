@@ -69,7 +69,7 @@ class GlassPass(Pass):
         fbo.depth_mask = True
         ctx.disable(moderngl.DEPTH_TEST)
 
-    def release(self):
+    def _release(self):
         for v in self._vaos.values():
             v.release()
         for f in self._fbos.values():

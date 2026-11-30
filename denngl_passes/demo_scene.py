@@ -1,8 +1,8 @@
 """Fixed demo scene for compile/goldens/perf checks (CP).  Not used by the app.
 
 A 24x16 ft box house (lap siding, brick wainscot, shingle gable roof, glass window,
-OSB + lumber + metal bits) on a 70x70 ft lawn with a concrete drive and a soil bed,
-plus a grass ScatterSpec.  Built in plan space (inches, Z up) and emitted
+OSB + lumber + metal bits) on a lawn with a concrete drive and a soil bed,
+plus a grass ScatterSpec (120x120 ft lawn) and a 280x280 ft grass-card area.  Built in plan space (inches, Z up) and emitted
 in the Quick Y-up frame like scene3d.MeshSpec.verts (STRIDE_F = 14: pos, nrm, uv in repeats of
 the MaterialSpec tile, tangent, binormal).  The grass ScatterSpec stays in plan coordinates.
 Real scenes come from scene3d.build_scene(); this one is a fixed golden/perf fixture.
@@ -121,13 +121,15 @@ def build():
                               box((win[0] - 3, y0 - 1, win[3]), (win[1] + 3, y0 + 4, win[3] + 3)) +
                               box((win[0] - 3, y0 - 1, win[2]), (win[0], y0 + 4, win[3])) +
                               box((win[1], y0 - 1, win[2]), (win[1] + 3, y0 + 4, win[3])))
-    grass = LocalScatterSpec(ground_poly=[(-35 * FT, -35 * FT), (35 * FT, -35 * FT), (35 * FT, 35 * FT), (-35 * FT, 35 * FT)],
+    grass = LocalScatterSpec(ground_poly=[(-60 * FT, -60 * FT), (60 * FT, -60 * FT), (60 * FT, 60 * FT), (-60 * FT, 60 * FT)],
                              exclude_polys=[[(x0 - 3, y0 - 3), (x0 + W + 3, y0 - 3), (x0 + W + 3, y0 + D + 3), (x0 - 3, y0 + D + 3)],
                                             [(W / 2, -6 * FT - 2), (W / 2 + 14 * FT + 2, -6 * FT - 2), (W / 2 + 14 * FT + 2, 6 * FT + 2), (W / 2, 6 * FT + 2)],
                                             [(x0 - 2, y0 - 32), (x0 + 10 * FT + 2, y0 - 32), (x0 + 10 * FT + 2, y0 - 2), (x0 - 2, y0 - 2)],
                                             [(W / 2 + 4 * FT - 2, D / 2 - 4 * FT - 2), (W / 2 + 10 * FT + 2, D / 2 - 4 * FT - 2),
                                              (W / 2 + 10 * FT + 2, D / 2 + 2 * FT + 2), (W / 2 + 4 * FT - 2, D / 2 + 2 * FT + 2)]],
-                             z=0.0, density_per_ft2=30.0, seed=7)
+                             z=0.0, density_per_ft2=30.0, seed=7,
+                             params={'card_poly': [(-140 * FT, -140 * FT), (140 * FT, -140 * FT), (140 * FT, 140 * FT),
+                                                   (-140 * FT, 140 * FT)]})
     def q(v, i):
         return to_quick_verts(v), i
     return {

@@ -49,34 +49,49 @@ class Tier:
     grass_lod_near: float        # full density until (inches)
     grass_lod_far: float         # min density at (inches); cards/ground texture beyond
     grass_lod_min_density: float
-    grass_cards: bool            # textured card ring past grass_lod_far (Phase 4)
+    grass_cards: bool            # procedural grass-card ring past grass_lod_far
     grass_shadows: bool          # blades cast into the first cascade
+    ao_mode: str = 'ssao'        # 'ssao' (hemisphere) or 'gtao' (horizon based); Tier.ssao gates both
+    gtao_dirs: int = 2           # GTAO slices per pixel
+    gtao_steps: int = 4          # GTAO steps per slice side
+    grass_card_density: float = 0.5   # cards per square foot in the ring
+    grass_card_far: float = 160 * FT  # cards gone by (inches)
+    edges_width: float = 1.0     # edge line width in px (EdgesPass)
 
 
 TIERS: dict[str, Tier] = {
     'low': Tier('low', 1.0, 1024, 4, False, 0, 2, 2048, 3, False, 120 * FT,
                 True, 8, True, 'sh', False, 128, 64, 16, 64, False, 0, True,
                 1, False, True, False, False, 'narkowicz',
-                True, 40_000, 20.0, 20 * FT, 45 * FT, 0.15, True, False),
+                True, 40_000, 20.0, 20 * FT, 45 * FT, 0.15, False, False,
+                'ssao', 2, 4, 0.35, 120 * FT, 1.0),
     'medium': Tier('medium', 1.0, 2048, 8, True, 0, 3, 2048, 5, False, 180 * FT,
                    True, 12, True, 'cube', True, 256, 128, 32, 128, False, 0, True,
                    1, False, True, True, True, 'hill',
-                   True, 120_000, 30.0, 25 * FT, 60 * FT, 0.2, True, False),
+                   True, 120_000, 30.0, 25 * FT, 60 * FT, 0.2, True, False,
+                   'ssao', 2, 4, 0.45, 140 * FT, 1.0),
     'high': Tier('high', 1.0, 2048, 16, True, 16, 4, 2048, 5, True, 250 * FT,
                  True, 16, True, 'cube', True, 512, 256, 32, 256, True, 48, True,
                  1, True, False, True, True, 'hill',
-                 True, 300_000, 45.0, 30 * FT, 60 * FT, 0.25, True, True),
+                 True, 300_000, 45.0, 30 * FT, 60 * FT, 0.25, True, True,
+                 'gtao', 2, 6, 0.6, 160 * FT, 1.0),
     'ultra': Tier('ultra', 1.0, 2048, 16, True, 32, 4, 4096, 5, True, 300 * FT,
                   True, 32, False, 'cube', True, 1024, 512, 32, 512, True, 96, True,
                   4, True, False, True, True, 'hill',
-                  True, 400_000, 60.0, 35 * FT, 80 * FT, 0.3, True, True),
+                  True, 400_000, 60.0, 35 * FT, 80 * FT, 0.3, True, True,
+                  'gtao', 3, 8, 0.8, 200 * FT, 1.0),
 }
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {
     'shadow_csm': 2.0, 'opaque': 4.0, 'grass': 2.5, 'ssao': 2.0,
-    'ssr': 1.5, 'taa_tonemap': 1.0, 'edges': 0.8,
+    'ssr': 1.5, 'taa_tonemap': 1.0, 'edges': 0.8, 'present': 0.2,
 }
+
+
+def with_overrides(t: 'Tier', **kw) -> 'Tier':
+    """A tier with some knobs changed (e.g. ao_mode='ssao' on High)."""
+    return replace(t, **kw)
 
 AUTO = {
     'start': 'high',
@@ -104,6 +119,8 @@ def shader_defines(t: Tier) -> dict:
         'SSR_STEPS': max(t.ssr_steps, 8),
         'POM_STEPS': t.pom_steps,
         'TONEMAP_NARKOWICZ': t.aces == 'narkowicz',
+        'GTAO_DIRS': t.gtao_dirs,
+        'GTAO_STEPS': t.gtao_steps,
     }
 
 

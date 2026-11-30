@@ -6,8 +6,8 @@ OpaquePBRPass: Cook-Torrance GGX metal/rough with CC0 texture sets (pbr_material
                Ultra: 4x MSAA scene targets (resolved by ResolvePass after grass + sky).
 ResolvePass:   MSAA resolve of every MRT attachment (no-op when MSAA is off).
 
-Draw list: FrameView.opaque, built by _local_api.adapt() from Frame.visible + Frame.scene
-meshes + Frame.targets['mesh_buffers'] (denngl_scene, CQ); materials via pbr_materials.resolve().
+Draw list: FrameView.opaque, built by frame_view.adapt() from GpuHandle.scene (denngl_scene.GpuScene)
+batches + ground quad; materials via pbr_materials.resolve().
 """
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class DepthNormalPrepass(Pass):
         ctx.disable(moderngl.DEPTH_TEST)
         frame.targets.update(depth=self.depth, vnormal=self.normal)
 
-    def release(self):
+    def _release(self):
         for v in self._vaos.values():
             v.release()
         for o in (self.fbo, self.depth, self.normal):
@@ -79,7 +79,7 @@ class OpaquePBRPass(Pass):
     def setup(self, gpu):
         super().setup(gpu)
         self.tex = TextureCache(self.ctx)
-        self.binder = MaterialBinder(gpu, self.tex)
+        self.binder = MaterialBinder(self.res, self.tex)
 
     def resize(self, w, h):
         super().resize(w, h)
@@ -163,12 +163,12 @@ class OpaquePBRPass(Pass):
         if extra_uniforms:
             set_all(p, extra_uniforms)
         unit = bind_lighting(p, frame, first_unit=8)
-        ao = frame.targets.get('ao') or self.gpu.white_tex()
+        ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
         for it in items:
             m = self.material(it.material, frame.tier)
             self.binder.bind(p, m, frame.tier)
-            set_all(p, {'u_model': it.model})
+            set_all(p, {'u_model': it.model, 'u_ground_fade': tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))})
             mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
         return p
 
@@ -178,7 +178,7 @@ class OpaquePBRPass(Pass):
         for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
             self.ctx.copy_framebuffer(self.ss['dst_' + k], self.ms['src_' + k])
 
-    def release(self):
+    def _release(self):
         for v in self._vaos.values():
             v.release()
         for d in (self.ss, self.ms):

@@ -51,10 +51,22 @@ def points_in_poly(x, y, poly):
     return inside
 
 
+def poly_area_ft2(poly):
+    P = np.asarray(poly, 'f8')
+    if len(P) < 3:
+        return 0.0
+    x, y = P[:, 0], P[:, 1]
+    return abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) * 0.5 / 144.0
+
+
 def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = None,
-                  density_override: float | None = None):
-    """-> (instances float32 (n, 11), chunks list of (bmin, bmax, start, count))."""
-    poly = _get(spec, 'ground_poly') or []
+                  density_override: float | None = None, poly=None, chunk_in: float = CHUNK_IN):
+    """-> (instances float32 (n, 11), chunks list of (bmin, bmax, start, count)).
+
+    `poly` overrides spec.ground_poly (the card ring uses params['card_poly']);
+    params['exclude_rects'] (n, 4) plan (x0, y0, x1, y1) boxes are removed like exclude_polys."""
+    CHUNK_IN = float(chunk_in)
+    poly = poly if poly is not None else (_get(spec, 'ground_poly') or [])
     if len(poly) < 3:
         return np.zeros((0, INST_FLOATS), 'f4'), []
     dens = float(density_override if density_override else (_get(spec, 'density_per_ft2', 0.0) or 30.0)) * density_scale
@@ -64,6 +76,7 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
     hmin, hmax = params.get('height_in', (2.5, 4.5))
     wmin, wmax = params.get('width_in', (0.12, 0.22))
     excl = _get(spec, 'exclude_polys') or []
+    rects = np.asarray(params.get('exclude_rects', np.zeros((0, 4))), 'f8').reshape(-1, 4)
     P = np.asarray(poly, 'f8')
     lo, hi = P.min(0), P.max(0)
     per_chunk = dens * (CHUNK_IN / 12.0) ** 2
@@ -81,6 +94,13 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
             for e in excl:
                 if len(e) >= 3:
                     m &= ~points_in_poly(x, y, e)
+            if len(rects):
+                c0, c1 = cx * CHUNK_IN, (cx + 1) * CHUNK_IN
+                r0, r1 = cy * CHUNK_IN, (cy + 1) * CHUNK_IN
+                rr = rects[(rects[:, 2] >= c0) & (rects[:, 0] <= c1) & (rects[:, 3] >= r0) & (rects[:, 1] <= r1)]
+                if len(rr):
+                    m &= ~((x[:, None] >= rr[:, 0]) & (x[:, None] <= rr[:, 2])
+                           & (y[:, None] >= rr[:, 1]) & (y[:, None] <= rr[:, 3])).any(1)
             k = int(m.sum())
             if k == 0:
                 continue
