@@ -16,6 +16,7 @@ from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
                          validate_door_style, preset_for)
 from metal_palette import (WallFinish, color_name, CLADDING, WAINSCOT_TYPES,
+                          is_json_int, json_keep_num,
                            STONE_STYLES)
 from wall_finish import finish_from_wall_dict
 
@@ -669,9 +670,11 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         }
         write_story(d, self.story)
         if self.elev_in:
-            d['elev_in'] = float(self.elev_in)
+            d['elev_in'] = json_keep_num(
+                self.elev_in, getattr(self, '_elev_in_json_int', False))
         if self.height_in:
-            d['height_in'] = float(self.height_in)
+            d['height_in'] = json_keep_num(
+                self.height_in, getattr(self, '_height_in_json_int', False))
         if self.bearing is not None:
             d['bearing'] = bool(self.bearing)
         d.update(self.finish.to_dict())   # only set fields; none by default
@@ -692,6 +695,9 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                 setattr(item, attr, float(raw) if raw not in (None, '', 0, 0.0) else None)
             except (TypeError, ValueError):
                 setattr(item, attr, None)
+            setattr(item, f'_{attr}_json_int',
+                    is_json_int(raw) and raw not in (None, '', 0, 0.0)
+                    and getattr(item, attr) is not None)
         flag = d.get('bearing', d.get('load_bearing'))
         item.bearing = flag if isinstance(flag, bool) else None
         if any(k in d for k in _WALL_FINISH_KEYS):
