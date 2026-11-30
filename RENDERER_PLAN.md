@@ -176,7 +176,7 @@ These match exactly what mainwindow, viewer3d's dialog, edit3d and the harness u
 
 | Phase | Work | Exit gates (Wren) |
 |---|---|---|
-| **0. Contract** (CQ, ~1-2 days) | `scene3d.py` move + re-exports, `render_api.py` (Protocol, `Frame`), empty `denngl_passes/__init__.py`, contract test skeleton, `.venv-rend` recipe, `view/renderer_3d=denngl` option hidden behind `DENNCAD_3D=denngl` | pytest 995+ / smoke 314 x3 unchanged; takeoffs on 4 files byte-identical to f310803; Quick + Classic gates unchanged (picks 253 Vk/D3D11, fps >= 55) |
+| **0. Contract** (CQ, ~1-2 days) | `scene3d.py` move + re-exports, `render_api.py` (Protocol, `Frame`), empty `denngl_passes/__init__.py`, contract test skeleton, `.venv-rend` recipe, `view/renderer_3d=denngl` option hidden behind `DENNCAD_RENDERER=denngl` | pytest 995+ / smoke 314 x3 unchanged; takeoffs on 4 files byte-identical to f310803; Quick + Classic gates unchanged (picks 253 Vk/D3D11, fps >= 55) |
 | **1. DennGL core** (CQ + QB; CP starts the PBR pass in parallel) | `DennGLWidget` (QOpenGLWidget + moderngl), scene upload (buckets, instancing tables, AABBs), camera parity via `camera_params`, flat-lit + Lambert pass, Save Image / `render_image`, `failed` + Classic fallback, readiness signals; QB: `pick_at`/`ray_at` on `cpu_pick`, harness `--renderer denngl` | picks 253/253 on DennGL (house 64, garage 64, finishes 61, polebarn 64); fps >= 55 at 5x stress (flat shading); forced-fail -> Classic; classic faces 51/51; registry and qsbc unchanged |
 | **2. Look I** (CP) | PBR + CC0 texture arrays, HDR target + ACES, HDRI/analytic sky IBL, CSM soft shadows, MSAA/FXAA, edges | Golden images (SSIM >= 0.98 against the approved set) for 6 views x 3 scenes; fps >= 55 at auto tier on both machines; no shadow acne / shimmer on a 360-degree orbit capture |
 | **3. Edit parity** (QB) | `Drag3DController` on DennGL (wall move, opening slide, Esc, one undo step), live preview at <= 1 frame latency, `plan_point_on_z` parity test against Quick | drag + undo garage on GL-hw and GL-tierLow (exact hashes as today); edit round-trip 5/5; Estimate unchanged by a no-op drag |
@@ -219,7 +219,7 @@ Rules for all three:
 | Soak | 12-open, 2 rounds x 6 scenes | Same, on both machines; private-memory growth reported; faulthandler empty; clean exit (no `os._exit` AV) |
 | Faces | classic faces 51/51 vs baseline | Unchanged (`build_model` untouched) |
 | Takeoffs | 4 files list/CSV/save hash identical to master | Same 4 files identical to f310803 (Garage 91b37670 / 6e914a77, wren-test-house 28e73791 / 21ceee9f, finishes 9a649447 / 50923db3, sample-house 823eb2b9 / 50056ee0) |
-| Fallback | vkfail / d3dfail -> Classic; novulkan -> D3D11 | GL init fail / forced `failed` -> Classic; `DENNCAD_3D=classic` honoured |
+| Fallback | vkfail / d3dfail -> Classic; novulkan -> D3D11 | GL init fail / forced `failed` -> Classic; `DENNCAD_RENDERER=classic` honoured |
 | Look (new) | n/a | Golden images SSIM >= 0.98; owner rubric 10/10 at Phase 4; grass LOD no-pop capture |
 | Isolation | env + CacheLocation assert, qsbc | Same + QSettings INI + registry before/after identical + program-binary cache only under scratch |
 | Suites | pytest 995 fwd/rev, smoke 314 x3 rc 0 | Same counts (+ new tests), PyQt6 never in sys.modules |

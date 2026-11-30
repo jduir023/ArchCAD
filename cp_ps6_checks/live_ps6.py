@@ -37,16 +37,34 @@ import _iso  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument('--api', default='vulkan', choices=['vulkan', 'd3d11', 'auto'])
 ap.add_argument('--mode', default='all')
-ap.add_argument('--fallback', default='none', choices=['none', 'novulkan', 'vkfail', 'd3dfail'])
+ap.add_argument('--renderer', default='quick', choices=['quick', 'denngl', 'classic'])
+ap.add_argument('--tier', default='', choices=['', 'ultra', 'high', 'medium', 'low', 'auto'])
+ap.add_argument('--fallback', default='none', choices=['none', 'novulkan', 'vkfail', 'd3dfail', 'glfail'])
 ap.add_argument('--watchdog', type=float, default=420.0)
 ARGS = ap.parse_args()
-TAG = 'live-%s-%s-%s' % (ARGS.api, ARGS.mode, ARGS.fallback)
+TAG = 'live-%s-%s-%s-%s-tier%s' % (
+    ARGS.renderer, ARGS.api, ARGS.mode, ARGS.fallback,
+    ARGS.tier if ARGS.tier else 'default')
 ROOT = _iso.isolate(TAG)
 os.environ.pop('QT_QPA_PLATFORM', None)
 os.environ.pop('QSG_RHI_BACKEND', None)
 os.environ.pop('QT_WIDGETS_RHI_BACKEND', None)
+# DENNCAD_RENDERER (final name) picks the 3D view; DENNCAD_3D is the older
+# Quick on/off switch (=classic disables Quick) and is never set here.
 os.environ.pop('DENNCAD_3D', None)
-if ARGS.api in ('vulkan', 'd3d11'):
+if ARGS.renderer == 'quick':
+    os.environ.pop('DENNCAD_RENDERER', None)
+else:
+    os.environ['DENNCAD_RENDERER'] = ARGS.renderer
+if ARGS.tier and ARGS.tier != 'auto':
+    os.environ['DENNCAD_TIER'] = ARGS.tier
+else:
+    os.environ.pop('DENNCAD_TIER', None)
+if ARGS.fallback == 'glfail':
+    os.environ['DENNCAD_DENNGL_FAIL'] = 'init'
+else:
+    os.environ.pop('DENNCAD_DENNGL_FAIL', None)
+if ARGS.api in ('vulkan', 'd3d11') and ARGS.renderer == 'quick':
     os.environ['DENNCAD_3D_API'] = ARGS.api
 else:
     os.environ.pop('DENNCAD_3D_API', None)
@@ -69,6 +87,22 @@ faulthandler.enable(FH)
 def _watchdog():
     time.sleep(ARGS.watchdog)
     print('WATCHDOG timeout', flush=True)
+    if ARGS.renderer == 'denngl':
+        try:
+            app.quit()
+            for w in list(app.topLevelWidgets()):
+                try:
+                    w.close()
+                except Exception:
+                    pass
+            app.processEvents()
+        except Exception as e:
+            print('WATCHDOG quit/teardown error', repr(e), flush=True)
+        time.sleep(10)
+        print('FAIL watchdog last-resort os._exit(9)', flush=True)
+        _write(dict(RESULT, watchdog=True, pass_=False,
+                    watchdog_last_resort_exit=True))
+        os._exit(9)
     _write(dict(RESULT, watchdog=True))
     os._exit(9)
 
@@ -92,6 +126,7 @@ import viewer3d_quick as vq  # noqa: E402
 from viewer3d import CAMERA_VIEWS  # noqa: E402,F401
 
 RESULT = dict(tag=TAG, api=ARGS.api, mode=ARGS.mode, fallback=ARGS.fallback,
+              renderer=ARGS.renderer, tier=ARGS.tier or 'default',
               pyside6=PySide6.__version__, cache_location=CACHELOC,
               pyqt6_loaded=any(k.startswith('PyQt6') and v is not None
                                for k, v in sys.modules.items()))
@@ -123,6 +158,11 @@ def discard_boxes():
 
 
 def api_in_use(view):
+    st = getattr(view, 'stats', None)
+    if callable(st):        # DennGL: GL renderer string and tier
+        s = st()
+        g = s.get('gl', {}) or {}
+        return 'opengl:%s|tier=%s|msaa=%s' % (g.get('renderer', ''), s.get('tier'), s.get('msaa'))
     return vq.graphics_api_in_use(getattr(view, '_quick', None))
 
 
@@ -552,6 +592,15 @@ def run_fallback():
     first = dict(st, api=api_in_use(v) if v is not None and st.get('kind') == 'quick' else '',
                  chosen=vq.CHOSEN_API)
     res = dict(first=first)
+    if ARGS.fallback == 'glfail':
+        # DENNCAD_DENNGL_FAIL=init: DennGL's initializeGL fails for real and
+        # the dialog must already be on Classic by the time it is shown.
+        pump(1.0)
+        d2 = getattr(WIN, '_viewer3d_dialog', None)
+        v2 = getattr(d2, '_view', None)
+        res['after'] = dict(kind=getattr(d2, 'renderer_kind', None),
+                            note=getattr(d2, 'renderer_note', ''),
+                            view_type=type(v2).__name__ if v2 is not None else None)
     if ARGS.fallback in ('vkfail', 'd3dfail') and st.get('kind') == 'quick':
         from PySide6.QtQuick import QQuickWindow
         # The signal Qt raises when the RHI device / swapchain cannot start;

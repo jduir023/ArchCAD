@@ -90,6 +90,12 @@ New-Item -ItemType Directory -Force -Path $sampleDir | Out-Null
 foreach ($name in @("garage.acad", "deck.acad", "house.acad")) {
     Copy-Item (Join-Path $Root "samples\$name") (Join-Path $sampleDir $name) -Force
 }
+foreach ($dir in @("assets", "denngl_passes", "shaders")) {
+    $src = Join-Path $Root $dir
+    if (Test-Path $src) {
+        Copy-Item $src (Join-Path $Layout $dir) -Recurse -Force
+    }
+}
 
 $pth = Get-Content (Join-Path $Layout "python\python314._pth")
 if ($pth -notcontains "..") { throw "python314._pth is missing .." }

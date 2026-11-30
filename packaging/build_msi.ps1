@@ -61,6 +61,12 @@ function Copy-AppPayload([string]$StageDir) {
     }
     Copy-Item (Join-Path $Pack "Launch.vbs") (Join-Path $StageDir "Launch.vbs") -Force
     Copy-Item (Join-Path $Pack "Launch.cmd") (Join-Path $StageDir "Launch.cmd") -Force
+    foreach ($dir in @("assets", "denngl_passes", "shaders")) {
+        $src = Join-Path $Root $dir
+        if (Test-Path $src) {
+            Copy-Item $src (Join-Path $StageDir $dir) -Recurse -Force
+        }
+    }
 }
 
 function Write-Step([string]$msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
