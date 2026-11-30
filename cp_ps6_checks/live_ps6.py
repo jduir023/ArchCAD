@@ -77,16 +77,57 @@ def _watchdog():
     time.sleep(ARGS.watchdog)
     print('WATCHDOG timeout', flush=True)
     if ARGS.renderer == 'denngl':
-        try:
-            app.quit()
-            for w in list(app.topLevelWidgets()):
+        def _teardown_on_gui():
+            # Must run on the GUI thread (posted below). Do not call
+            # quit/close/processEvents from this background thread.
+            try:
+                print('WATCHDOG denngl: clean teardown on GUI thread', flush=True)
                 try:
-                    w.close()
+                    if 'WIN' in globals() and WIN is not None:
+                        WIN._denncad_exiting = True
+                        try:
+                            WIN._drop_3d_on_exit()
+                        except Exception:
+                            pass
                 except Exception:
                     pass
-            app.processEvents()
+                try:
+                    import viewer3d
+                    viewer3d.shutdown_all_3d_windows()
+                except Exception:
+                    pass
+                try:
+                    app.quit()
+                except Exception:
+                    pass
+                for w in list(app.topLevelWidgets()):
+                    try:
+                        w.close()
+                    except Exception:
+                        pass
+            except Exception as e:
+                print('WATCHDOG quit/teardown error', repr(e), flush=True)
+
+        try:
+            from PySide6.QtCore import QTimer, QMetaObject, Qt
+            posted = False
+            inst = globals().get('app')
+            if inst is not None:
+                try:
+                    QTimer.singleShot(0, inst, _teardown_on_gui)
+                    posted = True
+                except Exception as e:
+                    print('WATCHDOG QTimer.singleShot failed', repr(e), flush=True)
+                    try:
+                        QMetaObject.invokeMethod(
+                            inst, 'quit', Qt.ConnectionType.QueuedConnection)
+                        posted = True
+                    except Exception as e2:
+                        print('WATCHDOG invokeMethod failed', repr(e2), flush=True)
+            if not posted:
+                print('WATCHDOG no GUI app yet; waiting for last-resort exit', flush=True)
         except Exception as e:
-            print('WATCHDOG quit/teardown error', repr(e), flush=True)
+            print('WATCHDOG post-to-gui error', repr(e), flush=True)
         time.sleep(10)
         print('FAIL watchdog last-resort os._exit(9)', flush=True)
         _write(dict(RESULT, watchdog=True, pass_=False,
@@ -622,12 +663,39 @@ except Exception:
     P('ERROR', RESULT['error'])
 RESULT['pyqt6_loaded_end'] = any(k.startswith('PyQt6') and v is not None for k, v in sys.modules.items())
 _write(RESULT)
+import gc
 try:
+    # Ordered close from master 83b467d (PySide6 form): 3D dialog first
+    # (sets the D._shutdown latch and joins the compile thread), then the
+    # main window, then processEvents twice, then gc.collect(), then a
+    # normal exit. No os._exit on this path.
     WIN._denncad_exiting = True
+    try:
+        WIN._drop_3d_on_exit()
+    except Exception:
+        pass
+    try:
+        import viewer3d
+        viewer3d.shutdown_all_3d_windows()
+    except Exception:
+        pass
+    try:
+        WIN._canvas._undo_stack.setClean()
+    except Exception:
+        pass
     WIN.close()
-    pump(0.5)
+    for w in list(app.topLevelWidgets()):
+        if w is not WIN:
+            try:
+                w.close()
+            except Exception:
+                pass
+    app.processEvents()
+    app.processEvents()
 except Exception:
     pass
+gc.collect()
 P('DONE', TAG)
 FH.flush()
-os._exit(0)
+# Same exit-code semantics as the previous last line: normal completion is 0.
+sys.exit(0)
