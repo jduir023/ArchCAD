@@ -654,6 +654,24 @@ class DennGLWidget(v3.Viewer3DWidget):
             return []
         return self._load_passes()
 
+    def _refine(self, passes):
+        """TAA static refinement (CP): once the view holds still, keep asking for frames
+        until TAA has converged (~48 frames), then idle.  While the camera moves only a
+        debounced timer is (re)armed, so interaction never draws extra frames."""
+        taa = next((p for p in passes if hasattr(p, 'converging')), None)
+        if taa is None or not taa.converging:
+            return
+        if getattr(taa, 'static_n', 0) >= 1:
+            QTimer.singleShot(0, self._request_frame)
+            return
+        t = getattr(self, '_refine_timer', None)
+        if t is None:
+            t = self._refine_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(80)
+            t.timeout.connect(self._request_frame)
+        t.start()
+
     def _run_passes(self, frame):
         """Run every pass on ``frame``. False (passes dropped) when one fails
         (compile errors surface here, on first use) or nothing was presented."""
@@ -686,6 +704,8 @@ class DennGLWidget(v3.Viewer3DWidget):
             frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=not passes)
             if passes and not self._run_passes(frame):
                 frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=True)
+            elif passes:
+                self._refine(passes)
             self._prev_vp_gl = frame.view_proj
             self._frame_index += 1
         except Exception as exc:
@@ -1218,6 +1238,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                 c.doneCurrent()
             except Exception:
                 pass
+            self._request_frame()   # passes were resized for the still: settle the screen again
 
     def save_png(self, path, supersample=2):
         img = self.render_image(max(1, self.width()) * supersample,
