@@ -64,3 +64,9 @@ def test_veg_tier_keys_exact():
     assert all(t.grass_breakup for t in tiers.TIERS.values())
 
 
+# -- 1. pre_opaque slot -------------------------------------------------------------
+def test_pre_opaque_slot():
+    assert plugins.SLOTS == ('pre_opaque', 'veg', 'post_hdr')
+    assert dp.PLUGIN_ANCHORS['pre_opaque'] == (dp.OpaquePBRPass, 'before')
+
+

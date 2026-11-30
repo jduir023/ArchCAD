@@ -57,6 +57,7 @@ FILES = {
     'atmos_syntax.py': 'def oops(:\n',
     'veg_nopasses.py': 'X = 1\n',
     'atmos_badslot.py': 'class A:\n    slot = "pre"\n    def run(self, f): pass\nPASSES = [A, 3]\n',
+    'veg_premask.py': 'class VegMask:\n    name = "veg_mask"\n    slot = "pre_opaque"\n    def run(self, f): pass\nPASSES = [VegMask]\n',
     'veg_exit.py': 'raise SystemExit(3)\n',
     'other_ignored.py': 'raise RuntimeError("must not be imported")\n',
 }
@@ -75,16 +76,34 @@ def _discover(d):
 
 
 def test_package_has_no_plugins_and_core_order_unchanged():
-    assert dp.PASS_ORDER == dp.CORE_PASS_ORDER
-    assert len(dp.CORE_PASS_ORDER) == 15
-    assert dp.PLUGIN_PASSES == []
+    """Core order only: QB's veg_*/atmos_* modules may be in the package (qb-rend-veg), so the
+    core 15 must stay an ordered subsequence of PASS_ORDER and every plug-in sits in its slot."""
+    core = list(dp.CORE_PASS_ORDER)
+    assert len(core) == 15
+    order = list(dp.PASS_ORDER)
+    it = iter(order)
+    assert all(c in it for c in core)                       # ordered subsequence
+    extra = [c for c in order if c not in core]
+    assert len(extra) == len(dp.PLUGIN_PASSES)
+    slot_of = {c: s for s, o, m, c in dp.PLUGIN_PASSES}
+    names = [c.__name__ for c in order]
+    for c in extra:
+        assert getattr(c, '_cp_plugin', False) and slot_of[c] in plugins.SLOTS
+        i = order.index(c)
+        s = slot_of[c]
+        if s == 'pre_opaque':
+            assert names.index('SSAOPass') < i < names.index('OpaquePBRPass')
+        elif s == 'veg':
+            assert names.index('GrassPass') < i < names.index('SkyBackgroundPass')
+        else:
+            assert names.index('TAAPass') < i < names.index('TonemapPass')
 
 
 def test_discovery_skips_bad_modules_never_fatal(plugdir, caplog):
     caplog.set_level(logging.WARNING, logger='denngl_passes.plugins')
     found, st = _discover(plugdir)
     names = sorted((s, c.__name__) for s, o, m, c in found)
-    assert names == [('post_hdr', 'BadSetup'), ('post_hdr', 'Bloomish'),
+    assert names == [('post_hdr', 'BadSetup'), ('post_hdr', 'Bloomish'), ('pre_opaque', 'VegMask'),
                      ('veg', 'VegDummy'), ('veg', 'VegFirst')]
     by = {r['module']: r for r in st}
     assert 'other_ignored' not in by
@@ -99,7 +118,9 @@ def test_slots_placed_in_pass_order(plugdir):
     found, _ = _discover(plugdir)
     order = plugins.build_order(dp.CORE_PASS_ORDER, dp.PLUGIN_ANCHORS, found)
     names = [c.__name__ for c in order]
-    assert len(order) == 15 + 4
+    assert len(order) == 15 + 5
+    o = names.index('OpaquePBRPass')
+    assert names[o - 1] == 'VegMask' and names[o - 2] == 'SSAOPass'   # pre_opaque: same-frame inputs
     g = names.index('GrassPass')
     assert names[g + 1:g + 3] == ['VegFirst', 'VegDummy']          # order attribute
     veg_last = g + 2

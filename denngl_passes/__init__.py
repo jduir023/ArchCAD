@@ -41,10 +41,12 @@ PASS_ORDER: list = [
 ]
 
 # Plug-in slots (plugins.py): denngl_passes/veg_*.py and atmos_*.py with PASSES = [...].
+# 'pre_opaque' runs right before OpaquePBRPass (publish veg_mask etc. for the same frame);
 # 'veg' runs right after GrassPass (scene MRT bound, before Sky/Resolve/SSR/Glass/TAA);
 # 'post_hdr' runs right before TonemapPass (linear HDR, before exposure/bloom/ACES).
 CORE_PASS_ORDER: list = list(PASS_ORDER)
-PLUGIN_ANCHORS = {'veg': (GrassPass, 'after'), 'post_hdr': (TonemapPass, 'before')}
+PLUGIN_ANCHORS = {'pre_opaque': (OpaquePBRPass, 'before'), 'veg': (GrassPass, 'after'),
+                  'post_hdr': (TonemapPass, 'before')}
 from . import plugins as _plugins  # noqa: E402
 PLUGIN_PASSES = _plugins.discover()
 PLUGIN_STATUS = _plugins.PLUGIN_STATUS

@@ -2,13 +2,18 @@
 
 Discovery: at import of denngl_passes every ``denngl_passes/veg_*.py`` and
 ``denngl_passes/atmos_*.py`` is imported (sorted by file name).  A module exposes
-``PASSES = [PassClass, ...]``; every class needs ``slot = 'veg'`` or ``slot = 'post_hdr'``
+``PASSES = [PassClass, ...]``; every class needs ``slot = 'pre_opaque'``, ``'veg'`` or ``'post_hdr'``
 and may set ``order`` (int, default 0; lower runs first inside its slot).
 A module that is missing, fails to import, has no PASSES, or a class with a bad slot is
 skipped and logged (PLUGIN_STATUS keeps the record), never fatal.
 DENNCAD_DENNGL_PLUGINS=0 turns discovery off.
 
 Slots in PASS_ORDER (see __init__.py):
+  'pre_opaque' - right before OpaquePBRPass (after shadows, prepass and SSAO): nothing of the
+               scene MRT is drawn yet.  Publish per-frame inputs the core passes read in the same
+               frame, e.g. frame.targets['veg_mask'] = {'tex', 'rect'} (ground + grass cards
+               sample it) or frame.targets['shadow_casters_extra'] (read by ShadowCSMPass, which
+               ran earlier: picked up from the next frame).  No drawing into the scene here.
   'veg'      - right after GrassPass: OpaquePBR + Grass have drawn, the scene MRT is bound as
                frame.targets['main_fbo'] (hdr, normal+rough, velocity, spec weight; depth
                attached), before SkyBackground, MSAA Resolve and the post chain
@@ -32,7 +37,7 @@ import sys
 from pathlib import Path
 
 LOG = logging.getLogger('denngl_passes.plugins')
-SLOTS = ('veg', 'post_hdr')
+SLOTS = ('pre_opaque', 'veg', 'post_hdr')
 PREFIXES = ('veg_', 'atmos_')
 PLUGIN_STATUS: list = []     # dicts: module, ok, passes / error
 
