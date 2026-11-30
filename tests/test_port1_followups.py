@@ -37,6 +37,16 @@ def _house(c, w=360, h=240, x=0, y=0, kind='exterior_6'):
     return walls
 
 
+
+def _image_bytes(img: QImage) -> bytes:
+    """Pixel bytes of a QImage. PySide6 constBits() is a memoryview."""
+    buf = img.constBits()
+    n = img.sizeInBytes()
+    if isinstance(buf, memoryview):
+        return bytes(buf[:n])
+    return bytes(memoryview(buf)[:n])
+
+
 def _render(item) -> bytes:
     r = item.boundingRect()
     img = QImage(int(r.width()) + 2, int(r.height()) + 2, QImage.Format.Format_ARGB32)
@@ -45,7 +55,7 @@ def _render(item) -> bytes:
     p.translate(-r.left() + 1, -r.top() + 1)
     item.paint(p, QStyleOptionGraphicsItem())
     p.end()
-    return bytes(img.constBits().asarray(img.sizeInBytes()))
+    return _image_bytes(img)
 
 
 # ── (c) ──────────────────────────────────────────────────────────────────────
