@@ -509,7 +509,12 @@ def isolate_qt_caches():
 
 
 def cache_location_leaks_to_owner():
-    """True if Qt CacheLocation is under the owner's real Local AppData."""
+    """True if Qt CacheLocation is under the owner's DennCad folder.
+
+    Isolated runs often put their temp tree in the user's %TEMP%, which
+    on Windows is already under Local AppData (Local\\Temp\\...). That
+    is not a leak: the folder we must never write is DennTech\\DennCad.
+    """
     try:
         from PyQt6.QtCore import QStandardPaths
         loc = QStandardPaths.writableLocation(
@@ -521,8 +526,9 @@ def cache_location_leaks_to_owner():
     owner = _real_user_localappdata()
     if not owner:
         return False
+    owner_denncad = os.path.join(owner, 'DennTech', 'DennCad')
     loc_n = os.path.normcase(os.path.abspath(loc))
-    owner_n = os.path.normcase(os.path.abspath(owner))
+    owner_n = os.path.normcase(os.path.abspath(owner_denncad))
     return loc_n == owner_n or loc_n.startswith(owner_n + os.sep)
 
 
