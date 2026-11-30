@@ -647,9 +647,12 @@ def test_first_house_slices_put_walls_and_roof_before_furniture():
                 if 'wall' in seen and 'roof' in seen:
                     break
             assert 'wall' in seen and 'roof' in seen
-            # Walls and roof must land in the first few slices, not after
-            # a long furniture trickle.
-            assert slices <= 4
+            # The first upload slice must include both a wall and a roof
+            # so the 3D dialog can be revealed under 1.5 s.
+            assert slices == 1
+            first_n = vq.QuickViewer3DWidget._next_upload_batch(shim, ordered, 0)
+            first = {m.part for m in ordered[:first_n]}
+            assert 'wall' in first and 'roof' in first
         finally:
             vq._WARM_KEYS.clear()
             vq._WARM_KEYS.update(saved)

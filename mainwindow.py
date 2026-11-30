@@ -6163,16 +6163,12 @@ class MainWindow(QMainWindow):
             if getattr(dlg, '_denncad_primed_key', None) != key:
                 return False
             view = dlg._view
-            sc = getattr(view, '_scene', None)
-            ground_ready = bool(
-                sc is not None and getattr(sc, 'ground', None)
-                and getattr(view, '_ground_sent', False))
-            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0 and not ground_ready:
+            # Ground is streamed after the shell so its compile cannot
+            # delay or stall the first view of walls and roof.
+            if int(getattr(view, '_uploaded_n', 0) or 0) <= 0:
                 return False
-            if sc is not None and getattr(sc, 'ground', None) and not getattr(view, '_ground_sent', False):
-                return False
-            # Ground-only is not a real house: wait until walls and roof
-            # (the shell prefix) have been uploaded and presented.
+            # Ground-only is not a real house: wait until at least one
+            # wall mesh and one roof mesh have been uploaded.
             if not getattr(view, '_shell_sent', False):
                 return False
             fc = int(view.frame_count() or 0)

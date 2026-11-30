@@ -1515,6 +1515,11 @@ WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
 MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 1)
 SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
                'foundation', 'floor', 'fascia', 'ridge', 'soffit')
+# Parts the official probe (and the user) count as "walls and roof visible".
+# Reveal as soon as one of each is uploaded; do not wait for floors, trim,
+# fascia, or openings (those used to delay opacity-1 by more than a second).
+_WALL_PARTS = ('wall', 'wainscot', 'base')
+_ROOF_PARTS = ('roof',)
 
 
 class SceneBridge(QObject):
@@ -1868,9 +1873,48 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                 and getattr(self, '_warm_stage', 4) >= 4
                 and int(getattr(self, '_uploaded_n', 0) or 0) > 0)
 
+    @staticmethod
+    def _part_is_wall(part):
+        p = part or ''
+        return p.startswith('wall') or p in _WALL_PARTS
+
+    @staticmethod
+    def _part_is_roof(part):
+        return (part or '') in _ROOF_PARTS or (part or '').startswith('roof')
+
+    @classmethod
+    def _meshes_have_wall(cls, meshes):
+        return any(cls._part_is_wall(m.part) for m in meshes)
+
+    @classmethod
+    def _meshes_have_roof(cls, meshes):
+        return any(cls._part_is_roof(m.part) for m in meshes)
+
+    @classmethod
+    def _meshes_have_wall_and_roof(cls, meshes, whole=None):
+        """True once the uploaded prefix can show walls and roof.
+
+        If the drawing has no roof (or no wall), ready as soon as every
+        core part that does exist has been uploaded.
+        """
+        have_w = cls._meshes_have_wall(meshes)
+        have_r = cls._meshes_have_roof(meshes)
+        if have_w and have_r:
+            return True
+        if whole is None:
+            return False
+        need_w = cls._meshes_have_wall(whole)
+        need_r = cls._meshes_have_roof(whole)
+        if need_w and not have_w:
+            return False
+        if need_r and not have_r:
+            return False
+        return have_w or have_r or not (need_w or need_r)
+
     def _ordered_meshes(self, sc):
-        """Shell (walls, roof) first, grouped by material so one compile
-        can present many wall or roof panels in the same slice. Furniture last."""
+        """Shell first, grouped by material. The first wall group is
+        immediately followed by the first roof group so one early slice
+        can present both; remaining shell groups stay before furniture."""
         rank = {
             'wall': 0, 'wainscot': 1, 'roof': 2, 'gable': 3,
             'foundation': 4, 'floor': 5, 'base': 6, 'opening': 7,
@@ -1889,8 +1933,24 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             else:
                 rest.append(m)
         shell_groups.sort(key=lambda ms: min(rank.get(m.part, 20) for m in ms))
-        shell = []
+        wall_groups, roof_groups, other_groups = [], [], []
         for ms in shell_groups:
+            if QuickViewer3DWidget._meshes_have_wall(ms):
+                wall_groups.append(ms)
+            elif QuickViewer3DWidget._meshes_have_roof(ms):
+                roof_groups.append(ms)
+            else:
+                other_groups.append(ms)
+        ordered_groups = []
+        if wall_groups:
+            ordered_groups.append(wall_groups.pop(0))
+        if roof_groups:
+            ordered_groups.append(roof_groups.pop(0))
+        ordered_groups.extend(wall_groups)
+        ordered_groups.extend(roof_groups)
+        ordered_groups.extend(other_groups)
+        shell = []
+        for ms in ordered_groups:
             shell.extend(ms)
         return shell + rest
 
@@ -1918,6 +1978,21 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         if getattr(self, '_warmup_only', False):
             return min(len(leftover), WARM_BATCH)
         n_shell = self._shell_prefix_len(ordered)
+        # First visible slice: the already-ordered wall group plus the
+        # roof group that now sits right after it, so walls and roof
+        # appear in one push. Later shell parts stay one new material
+        # at a time so compiles do not stack.
+        if already < n_shell and not QuickViewer3DWidget._meshes_have_wall_and_roof(
+                ordered[:already], ordered):
+            n = 0
+            for m in leftover:
+                if already + n >= n_shell:
+                    break
+                n += 1
+                prefix = ordered[: already + n]
+                if QuickViewer3DWidget._meshes_have_wall_and_roof(prefix, ordered):
+                    break
+            return max(1, n)
         if already < n_shell:
             allowed_new = set()
             n = 0
@@ -1994,23 +2069,28 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             return
         import time as _time
         t_slice = _time.perf_counter()
-        # First house slices include the shell (walls, roof), not ground
-        # only. Warmup is also sliced: showEvent no longer blocks on it.
+        # First house slices include the shell (walls, roof), not ground.
+        # Sending ground on the first push stacked a second compile on the
+        # shell and showed up as a 600 ms D3D11 stall after t_show.
         batch = self._next_upload_batch(ordered, already)
         ground_only = False
         if already == 0 and not getattr(self, '_warmup_only', False):
             self._ground_first_done = True
         nxt = ordered[: already + batch]
         new_slice = ordered[already:already + batch]
+        first_house = already == 0 and not getattr(self, '_warmup_only', False)
         send_ground = bool(sc.ground) and (
-            getattr(self, '_ground_sent', False) or already == 0 or ground_only)
-        if (already == 0 or ground_only) and sc.ground:
+            getattr(self, '_ground_sent', False) or ground_only) and not first_house
+        if (already == 0 or ground_only) and sc.ground and not first_house:
             self._ground_sent = True
             self._ground_pending = False
         self._uploaded_n = len(nxt)
-        n_shell = self._shell_prefix_len(ordered)
-        if n_shell == 0 or self._uploaded_n >= n_shell:
+        if QuickViewer3DWidget._meshes_have_wall_and_roof(nxt, ordered):
             self._shell_sent = True
+        elif not QuickViewer3DWidget._meshes_have_wall(ordered) and not QuickViewer3DWidget._meshes_have_roof(ordered):
+            n_shell = self._shell_prefix_len(ordered)
+            if n_shell == 0 or self._uploaded_n >= n_shell:
+                self._shell_sent = True
         self._staged = self._uploaded_n < len(ordered)
         if not send_ground:
             self._ground_pending = bool(sc.ground) and not getattr(self, '_ground_sent', False)
