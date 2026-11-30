@@ -16,6 +16,9 @@ import numpy as np
 
 from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos
 from .textures import TextureCache
+from .frame_view import has_uniform
+
+DIRT_TILE_IN = 54.0        # world inches per repeat of the Ground037 dirt albedo on the worn strip
 
 
 class DepthNormalPrepass(Pass):
@@ -71,6 +74,8 @@ class OpaquePBRPass(Pass):
         self.binder = None
         self._vaos = {}
         self._mats = {}
+        self._dirt_spec = {'key': 'dirt', 'base': '#ffffff', 'roughness': 0.95}
+        self._dirt = None          # (lawn spec, mask texture, plan rect) for the ground's worn-dirt strip
         self._alloc_key = None
         self.ss = {}
         self.ms = {}
@@ -171,12 +176,58 @@ class OpaquePBRPass(Pass):
         unit = bind_lighting(p, frame, first_unit=8)
         ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
+        dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
+        lawn = getattr(frame, 'lawn', None) is not None
+        ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
         for it in items:
             m = self.material(it.material, frame.tier)
             self.binder.bind(p, m, frame.tier)
-            set_all(p, {'u_model': it.model, 'u_ground_fade': tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))})
+            gf = tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))
+            set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
+            if gf[3] > 0.5:
+                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0})
+                if dirt is not None:
+                    dirt[0].use(location=6)
+                    dirt[1].use(location=7)
+                    set_all(p, {'u_dirt_mask': 6, 'u_dirt_albedo': 7, 'u_dirt_rect': dirt[2],
+                                'u_dirt_uv': dirt[3], 'u_dirt_on': 1.0})
+                ground_set = True
+            elif ground_set:
+                set_all(p, {'u_lawn_on': 0.0, 'u_dirt_on': 0.0})
+                ground_set = False
             mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
         return p
+
+    def dirt_binding(self, frame):
+        """(mask tex, dirt albedo tex, u_dirt_rect, u_dirt_uv) for frame.lawn, or None.
+
+        The mask is grass_scatter.lawn_dirt_mask (R8, linear, clamped), rebuilt only when the lawn
+        spec object changes.  u_dirt_rect = (plan x0, plan y0, 1/width, 1/height); the shader maps
+        world (x, z) -> plan (x, -z).  The dirt albedo is the Ground037 'dirt' set (CC0)."""
+        lawn = getattr(frame, 'lawn', None)
+        if lawn is None:
+            return None
+        d = self._dirt
+        if d is None or d[0] is not lawn:
+            from .grass_scatter import lawn_dirt_mask
+            if d is not None and d[1] is not None:
+                d[1].release()
+            mr = lawn_dirt_mask(lawn)
+            tex, rect = None, None
+            if mr is not None:
+                mask, (x0, y0, x1, y1) = mr
+                tex = self.ctx.texture((mask.shape[1], mask.shape[0]), 1,
+                                       (np.clip(mask, 0, 1) * 255 + 0.5).astype('u1').tobytes())
+                tex.repeat_x = tex.repeat_y = False
+                tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                rect = (x0, y0, 1.0 / max(x1 - x0, 1e-6), 1.0 / max(y1 - y0, 1e-6))
+            d = self._dirt = (lawn, tex, rect)
+        if d[1] is None:
+            return None
+        dm = self.material(self._dirt_spec, frame.tier)
+        path = dm.get('maps', {}).get('albedo')
+        alb = self.tex.get(path, min(frame.tier.texture_res, dm.get('max_size', 2048))) if path else self.res.white_tex()
+        return d[1], alb, d[2], (1.0 / DIRT_TILE_IN, 1.0 / DIRT_TILE_IN)
 
     def resolve(self):
         if not self.ms:
@@ -192,6 +243,9 @@ class OpaquePBRPass(Pass):
                     o.release()
         if self.tex:
             self.tex.release()
+        if self._dirt is not None and self._dirt[1] is not None:
+            self._dirt[1].release()
+        self._dirt = None
 
 
 class ResolvePass(Pass):

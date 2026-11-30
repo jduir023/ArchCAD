@@ -174,6 +174,7 @@ class FrameView:
     cards: object = None              # CardField (grass-card ring) or None
     edges: object = None              # widget edges toggle (True / False / None = unknown)
     ortho: bool = False
+    lawn: object = None               # the lawn ScatterSpec (dirt mask for the ground shader) or None
     lod_bias: float = 0.0             # texture LOD bias (supersampled stills match the screen's mips)
     scene_gen: object = None          # gen_of(GpuScene): changes when the scene is rebuilt
 
@@ -422,8 +423,8 @@ def draw_items(gscene, state):
 
 
 def _is_lawn(spec):
-    if spec is None:
-        return False
+    if spec is None:                         # no ground material: the DennGL default ground is lawn
+        return True
     if getattr(spec, 'grass', False):
         return True
     k = str(getattr(spec, 'key', '') or '').lower()
@@ -452,6 +453,10 @@ def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
         return None
     return _lawn(gscene.scene, getattr(gscene, 'ground_info', {}) or {}, gscene.ground.spec,
                  half_ft, card_ft)
+
+
+LAWN_HEIGHT_IN = (2.2, 5.0)       # blade height range before clump / tuft variation
+LAWN_DIRT_IN = 16.0               # worn-dirt strip around footprints / slabs / paths (x 0.35..1.65 noise)
 
 
 def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
@@ -484,7 +489,7 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
     return ScatterSpec(kind='grass', ground_poly=tuple(sq(half)), exclude_polys=(), z=plan_z,
                        density_per_ft2=30.0, seed=11,
                        params={'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
-                               'derived': True})
+                               'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN})
 
 
 def adapt(frame, state, gpu=None):
@@ -562,6 +567,7 @@ def adapt(frame, state, gpu=None):
             state.lawn_key = lk
         if state.lawn is not None:
             specs = [state.lawn]
+    fv.lawn = specs[0] if specs else None
     ctx = gpu.ctx if gpu is not None else None
     if specs and ctx is not None and tier.grass_blades:
         gk = (tuple(gen_of(s) for s in specs), tier.name)
