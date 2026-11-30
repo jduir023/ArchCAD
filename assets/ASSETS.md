@@ -215,10 +215,12 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 
 Total shipped asset bytes: 90,668,960 (86.5 MiB).
 
-## Vegetation (QB, qb-rend-veg) - `assets/veg/`
+## Vegetation, props and decals (QB, qb-rend-veg) - `assets/veg/`
 
 Baked once on QB's dev box (2026-11-30) by `python -m denngl_passes.veg_lib.bake` (dev-only, Pillow);
-the app only loads the files below and never downloads anything. No reference images of any kind were used for any texture.
+the app only loads the files below and never downloads anything. Props (AC unit, mailbox, trash
+cans, satellite dish, utility pole, lines) are procedural geometry in `denngl_passes/veg_lib/lot.py`:
+no asset files. No reference images of any kind were used for any texture.
 
 ### Sources (ambientCG, CC0 1.0)
 - Licence: https://docs.ambientcg.com/license/ - "All ambientCG assets are provided under the Creative
@@ -237,5 +239,6 @@ the app only loads the files below and never downloads anything. No reference im
 | `veg/veg_leaf_atlas.png` | 686,607 | `49cddfd229733a0450e1c6454b06980044bf54cc41ff82acd21e45a40cc6139d` | broadleaf + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
 | `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
 | `veg/veg_impostors.png` | 115,498 | `e59ecc4ce817ec2d369a308501bf2899e420b4aa1cb1bff2017a05b9b899c70c` | far-LOD cards: CPU side view of QB's procedural tree/palm/shrub meshes with the two files above | CC0-1.0 (derived) |
+| `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
-Total `assets/veg/`: 849,985 bytes (0.81 MiB).
+Total `assets/veg/`: 893,168 bytes (0.85 MiB).
