@@ -381,14 +381,15 @@ def test_kyle2_girders_fail_table_r602_7_2():
     # (two-floor value if a bearing wall above carries the second floor).
     # qb-gc3 (owner defaults A/B, "with code warnings"): 3-ply 2x10, posts
     # every 8 ft, one girder per 30 ft wing (15 ft bays, 30 ft table width,
-    # max 7'-4"), 2 on the 41 ft center (max 7'-7"). Past the table: 4 ERRORs,
-    # and the takeoff warns that the owner default is kept.
+    # max 7'-4"), 2 on the 41 ft center (max 7'-7"). Past the table: 4 rows,
+    # and the takeoff warns that the owner default is kept. qb-gc3 follow-up
+    # (owner/CQ): default A past the table is a WARN, not an ERROR.
     report = _run(_load(_KYLE2), foundation_type='footer_block', building_type='building',
                   num_stories=2, include_roof=True)
     rows = _rows(report, 'Cantilever')
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space cantilever 1', 'ERROR'), ('crawl space cantilever 2', 'ERROR'),
-        ('crawl space cantilever 3', 'ERROR'), ('second floor cantilever 1', 'ERROR')]
+        ('crawl space cantilever 1', 'WARN'), ('crawl space cantilever 2', 'WARN'),
+        ('crawl space cantilever 3', 'WARN'), ('second floor cantilever 1', 'WARN')]
     by = {r.location: r for r in rows}
     assert '3-ply 2x10' in by['crawl space cantilever 1'].required
     assert by['crawl space cantilever 1'].required.startswith('max 7\'-7"')

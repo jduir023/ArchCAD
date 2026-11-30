@@ -237,3 +237,31 @@ def test_freestanding_deck_has_no_ledger_and_posts_only_under_beams():
     assert int(_q(rep, '-ply', 'cantilever beam ×')) == 4       # 2 lines x 2 plies x 16'
     assert int(_q(rep, '4x4 post ×')) == 6 == int(_q(rep, 'sonotube tube form'))
     assert int(_q(rep, 'bc post cap')) == 6
+
+
+def test_default_a_code_check_is_a_warn_with_the_same_text():
+    # qb-gc3 follow-up (owner/CQ): the Code Check row for owner default A
+    # (3-ply 2x10, posts every 8 ft, past Table R602.7(2)) is a WARN with the
+    # same text; the beam is not changed. Other past-table girders (a drawn
+    # 10 ft spacing) stay ERROR.
+    from code_tables import KY_DEFAULTS
+    from estimator import CodeChecker
+    room = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 492, 'h': 720,
+             'label': 'Main'}]
+
+    def rows(sp):
+        kw = dict(foundation_type='footer_block', building_type='building',
+                  num_stories=1, post_spacing_x_ft=sp, post_spacing_y_ft=sp)
+        rep = MaterialEstimator().run([dict(i) for i in room], EstimatorSettings(**kw))
+        chk = CodeChecker().run([dict(i) for i in room], EstimatorSettings(**kw),
+                                KY_DEFAULTS.copy())
+        return rep, [i for i in chk.issues
+                     if i.element.startswith(('Girder', 'Cantilever'))]
+
+    rep8, r8 = rows(8)
+    assert [(r.severity, r.provided) for r in r8] == [('WARN', '8 ft between posts')]
+    assert r8[0].required.startswith('max 7\'-7" (13.7 ft tributary'), r8[0].required
+    assert r8[0].required.endswith('3-ply 2x10, one floor)'), r8[0].required
+    assert any('3-ply 2x10 cantilever' in ln.description for ln in rep8.lines)
+    _rep10, r10 = rows(10)
+    assert [(r.severity, r.provided) for r in r10] == [('ERROR', '10 ft between posts')]

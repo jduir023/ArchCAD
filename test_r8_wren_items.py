@@ -298,7 +298,8 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         # The owner kept 3-ply 2x10 at 8 ft "with code warnings": the Code
         # Check still reads the note and reports each as past Table
         # R602.7(2) (the takeoff warns too). Was 4 OK rows on 3-2x12/2-2x12.
-        assert len(rows) == 4 and all(r.severity == 'ERROR' for r in rows), rows
+        # qb-gc3 follow-up (owner/CQ): default A past the table is a WARN.
+        assert len(rows) == 4 and all(r.severity == 'WARN' for r in rows), rows
         assert all(r.provided == '8 ft between posts' for r in rows), rows
         assert any('past IRC Table R602.7(2)' in w for w in rep.warnings)
         for g, r in zip(groups, rows):
@@ -364,6 +365,8 @@ def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
             if i.element.startswith(('Girder', 'Cantilever'))] == [
         ('OK', '7.16 ft between posts')]
     # At 8 ft: 3-2x10 kept, 9 posts x 2 = 18, the same code warning.
+    # qb-gc3 follow-up: owner default A (3-2x10 at 8 ft) is a WARN; the
+    # drawn 10 ft above is not default A and stays an ERROR.
     rep8, rows8 = _tight(8)
     assert not _lines(rep8, 'footing (added posts)')
-    assert [r.severity for r in rows8] == ['ERROR']
+    assert [r.severity for r in rows8] == ['WARN']
