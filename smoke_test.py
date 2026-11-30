@@ -36,6 +36,10 @@ Sections:
 import sys, os
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.argv = ['archcad']
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# QSettings -> INI under the redirected APPDATA, never HKCU (test-only).
+from tests._iso_settings import install as _iso_settings_install
+_iso_settings_install()
 
 import json, math, tempfile
 import qt_compat  # noqa: F401  PySide6 shims; load before any item code

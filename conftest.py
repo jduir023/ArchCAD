@@ -13,6 +13,10 @@ os.environ.setdefault('QT_API', 'pyside6')
 os.environ.setdefault('PYTEST_QT_API', 'pyside6')
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+# QSettings -> INI under the redirected APPDATA, never HKCU (test-only).
+from tests._iso_settings import install as _iso_settings_install  # noqa: E402
+_iso_settings_install()
+
 import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 
 # Isolate Qt caches before any test can construct QApplication. Quick 3D

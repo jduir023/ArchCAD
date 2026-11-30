@@ -1,4 +1,4 @@
-﻿# PS6_PLAN — DennCad PySide6 port (sales copy), CQ-13
+# PS6_PLAN — DennCad PySide6 port (sales copy), CQ-13
 
 Owner OK 10:11 AM CT 2026-11-30 (relayed by Wren). Base: master `1f42fcc`.
 Branches (one owner per file, no cross-edits): CQ `cq-ps6-core` (F:\ArchCAD-wt-ps6core),
@@ -97,10 +97,12 @@ Notes
   QGraphicsItem.parentItem()/parentWidget() is called on a top-level item (plan items deleted on GC).
   qt_compat is imported by items.py, canvas.py, main.py. CP/QB: do not call the raw methods before
   items is imported; any module may `import qt_compat`.
-- QB: add "qt_compat.py" to the MSI/MSIX allow-lists (test_packaging_allow_lists fails without it).
-- QB: PySide6 differences seen in tests: QWidget.render(painter) needs a targetOffset (smoke S23
-  rulers); QImage.bits() is a memoryview (no .asarray) in test_port1_door_styles / test_port1_followups;
-  smoke teardown sip.delete on top-levels AVs when mapped to shiboken6.delete.
-- CP: d3d_shader_cache import fails until ported, so main.py/MainWindow skip isolate_qt_caches and
-  assert_cache_location_isolated (both wrapped in try/except ImportError). 3D View raises
-  ModuleNotFoundError('PyQt6') until cp-ps6-3d lands.
+- QB: qt_compat.py is in the MSI/MSIX allow-lists (done in qb-ps6-tests c132769).
+- QB: PySide6 test differences (rulers render targetOffset, QImage.bits() memoryview, smoke
+  teardown) are handled in qb-ps6-tests 69a8b15.
+- CP: d3d_shader_cache is ported (cp-ps6-3d 8c10592), so main.py/MainWindow now really run
+  isolate_qt_caches and assert_cache_location_isolated (the try/except guards stay as a safety
+  net), and the 3D View (Quick + Classic) works under PySide6.
+- cq-ps6-int: test harnesses (conftest.py, smoke_test.py) call tests/_iso_settings.install(), which
+  sends QSettings (org/app form included) to an INI under the redirected APPDATA instead of
+  HKCU\\Software\\DennTech. The real app is unchanged.
