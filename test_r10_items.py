@@ -178,7 +178,8 @@ def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     # posts 8 ft - unchanged by the added sentence.
     assert C.takeoff_girder_groups(rep.lines) == [
         {'place': 'crawl space', 'story': 1, 'joist_span_ft': 28.0, 'n': 1,
-         'plies': 3, 'size': '2x12', 'bay_ft': 14.0, 'post_ft': 8.0}]
+         'plies': 3, 'size': '2x12', 'bay_ft': 14.0, 'post_ft': 8.0,
+         'kind': 'cantilever'}]
 
 
 def test_barn_bands_stay_supplier_pe_without_the_girder_table():

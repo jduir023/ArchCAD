@@ -2955,6 +2955,7 @@ class MainWindow(QMainWindow):
         self._est_ready   = False   # gate auto-recalc until the dock is built
         self._est_loading = False   # True while a preset is being applied
         self._est_syncing = False   # True while drawing and panel copy each other
+        self._est_settings_dirty = False  # Materials options changed since last save
         self._est_rebuilding = False  # True while section rows are being replaced
         self._est_pending_section = None
         self._est_section_timer = QTimer(self)
@@ -4209,131 +4210,7 @@ class MainWindow(QMainWindow):
         """Build EstimatorSettings from dock widgets and run the estimator."""
         c = self._canvas
 
-        stock_map = {
-            '8,10,12,16 ft':          [8, 10, 12, 16],
-            '8,10,12,14,16 ft':       [8, 10, 12, 14, 16],
-            '8,10,12,14,16,18,20 ft': [8, 10, 12, 14, 16, 18, 20],
-        }
-        stud_sp_map = {'16" o.c.': 16, '24" o.c.': 24}
-        pitch_map   = {'3/12': 3, '4/12': 4, '5/12': 5,
-                       '6/12': 6, '8/12': 8, '12/12': 12}
-        plates_map  = {'Single (1)': 1, 'Double (2)': 2}
-        fdn_map     = {
-            'Posts (4x4)':          ('posts', '4x4'),
-            'Posts (6x6)':          ('posts', '6x6'),
-            'Footer & CMU Block':   ('footer_block', '4x4'),
-            'Concrete Pad (Slab)':  ('slab', '4x4'),
-            'Poured Concrete Wall': ('concrete_wall', '4x4'),
-        }
-        fdn_type, post_sz = fdn_map.get(self._est_foundation.currentText(), ('posts', '4x4'))
-        pb_cladding_map = {
-            'Metal panels': 'metal', 'Board & batten': 'board_batten',
-            'LP SmartSide': 'lp_smartside',
-        }
-        pb_skirt_map = {
-            'Pressure-treated skirt board': 'pt_skirt',
-            'Concrete grade beam': 'grade_beam', 'None': 'none',
-        }
-        pb_floor_map = {
-            'Full concrete floor': 'concrete', 'Gravel floor': 'gravel', 'None': 'none',
-        }
-        btype_raw = self._est_bldg_type.currentText()
-        btype_key = _PROJECT_TYPE_KEY.get(btype_raw, 'building')
-        num_stories = 2 if btype_raw in _TWO_STORY_LABELS else 1
-        pb_truss_map = {'4 ft': 4.0, '8 ft': 8.0, '10 ft': 10.0, '12 ft': 12.0}
-        pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
-        pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
-
-        d_specs, w_specs = self._est_get_openings()
-        settings = EstimatorSettings(
-            building_sections   = self._est_get_sections(),
-            door_specs          = d_specs,
-            window_specs        = w_specs,
-            door_count          = sum(s['qty'] for s in d_specs),
-            window_count        = sum(s['qty'] for s in w_specs),
-            foundation_type     = fdn_type,
-            post_size           = post_sz,
-            crawl_space_ht_in   = self._est_crawl_ht.value(),
-            post_spacing_x_ft   = self._est_post_sx.value(),
-            post_spacing_y_ft   = self._est_post_sy.value(),
-            post_height_ft      = self._est_post_ht.value(),
-            joist_size          = self._est_joist_sz.currentText(),
-            floor_system        = self._est_floor_system_value(),
-            decking_type        = self._est_decking_value(),
-            deck_board_width    = self._est_brd_width.value(),
-            waste_pct           = self._est_waste.value(),
-            surface_mode        = _SURFACE_MODE_KEY.get(
-                self._est_surface_mode.currentText(), 'walls'),
-            rail_cap_size       = ('2x8' if '2x8' in self._est_rail_cap.currentText()
-                                   else '2x6'),
-            stud_spacing        = stud_sp_map.get(self._est_stud_sp.currentText(), 16),
-            stud_size           = self._est_stud_sz.currentText(),
-            plate_count         = plates_map.get(self._est_plates.currentText(), 2),
-            ceiling_ht_ft       = self._est_ceil_ht.value(),
-            roof_pitch          = pitch_map.get(self._est_pitch.currentText(), 4),
-            rafter_spacing      = int(float(self._est_rafter_sp.currentText().split('"')[0])),
-            rafter_overhang_ft  = self._est_rafter_overhang.value() / 12.0,
-            roof_framing        = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
-            truss_type          = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
-            truss_spacing_in    = _truss_spacing_in(self._est_truss_sp.currentText()),
-            footing_dia_in      = self._est_footing_dia_in(),
-            footing_depth_in    = int(self._est_ftg_depth.value()),
-            concrete_supply     = self._est_concrete_supply_value(),
-            truss_source        = self._est_truss_source_value(),
-            include_substructure = self._est_chk_substructure.isChecked(),
-            include_decking     = self._est_chk_decking.isChecked(),
-            include_walls       = self._est_chk_walls.isChecked(),
-            include_hardware    = self._est_chk_hardware.isChecked(),
-            include_concrete    = self._est_chk_concrete.isChecked(),
-            include_roof        = self._est_chk_roof.isChecked(),
-            include_finish      = self._est_chk_finish.isChecked(),
-            include_electrical  = self._est_chk_electrical.isChecked(),
-            include_drywall     = self._est_chk_drywall.isChecked(),
-            drywall_wall_in     = self._est_drywall_in_value(self._est_drywall_wall),
-            drywall_ceiling_in  = self._est_drywall_in_value(self._est_drywall_ceiling),
-            include_insulation  = self._est_chk_insulation.isChecked(),
-            include_flooring    = self._est_chk_flooring.isChecked(),
-            include_doors_windows = self._est_chk_doors_windows.isChecked(),
-            include_siding      = self._est_chk_siding.isChecked(),
-            include_roofing     = self._est_chk_roofing.isChecked(),
-            include_trim        = self._est_chk_trim.isChecked(),
-            include_plumbing    = self._est_chk_plumbing.isChecked(),
-            include_hvac        = self._est_chk_hvac.isChecked(),
-            flooring_type       = self._est_flooring_type.currentText().split()[0].lower(),
-            siding_type         = self._est_siding_fields()[0],
-            siding_profile      = self._est_siding_fields()[1],
-            roofing_type        = self._est_roofing_type.currentText().lower(),
-            ceiling_insul_r     = self._est_insul_fields()[0],
-            attic_insul         = self._est_insul_fields()[1],
-            wall_insul          = self._est_insul_fields()[2],
-            stock_lengths_ft    = stock_map.get(
-                self._est_stock.currentText(), [8, 10, 12, 16]),
-            building_type       = btype_key,
-            num_stories         = num_stories,
-            include_fixtures    = self._est_chk_fixtures.isChecked(),
-            os_post_size        = self._est_os_post_size.currentText(),
-            os_post_height_ft   = self._est_os_post_ht.value(),
-            os_post_spacing_ft  = self._est_os_post_sp.value(),
-            os_beam_size        = self._est_os_beam.currentText(),
-            os_rafter_size      = self._est_os_rafter.currentText(),
-            os_rafter_spacing_in= float(self._est_os_rafter_sp.currentText().split('"')[0]),
-            os_slat_spacing_in  = self._est_os_slat_sp.value(),
-            os_roof_type        = _OS_ROOF_MAP.get(self._est_os_roof.currentText(), 'open'),
-            pb_col_size         = self._est_pb_col_size.currentText(),
-            pb_col_spacing_ft   = self._est_pb_col_sp.value(),
-            pb_col_embed_ft     = self._est_pb_col_embed.value(),
-            pb_col_height_ft    = self._est_pb_col_ht.value(),
-            pb_girt_spacing_in  = pb_girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
-            pb_truss_spacing_ft = pb_truss_map.get(self._est_pb_truss_sp.currentText(), 4.0),
-            pb_purlin_spacing_in= pb_purlin_map.get(self._est_pb_purlin_sp.currentText(), 24.0),
-            pb_roof_cladding    = pb_cladding_map.get(self._est_pb_roof_type.currentText(), 'metal'),
-            pb_wall_cladding    = pb_cladding_map.get(self._est_pb_siding.currentText(), 'metal'),
-            pb_skirt_type       = pb_skirt_map.get(self._est_pb_skirt.currentText(), 'pt_skirt'),
-            pb_floor_type       = pb_floor_map.get(self._est_pb_slab.currentText(), 'gravel'),
-            **self._est_optional_settings_kwargs(),
-        )
-        setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
-        self._est_apply_prefer_2ply_beams(settings)
+        settings = self._build_est_settings()
 
         # Collect scene items — auto-detect sections from drawn rooms first
         scene = c.scene()
@@ -6197,9 +6074,39 @@ class MainWindow(QMainWindow):
         changes the 3D Foundation combo, and a file's saved key is used
         until this combo changes.
         """
+        self._est_mark_settings_dirty()
         if hasattr(self, '_canvas'):
             self._canvas._project_foundation = None
         self._est_refresh_preset_blurb()
+        self._est_on_materials_changed()
+
+    def _est_mark_settings_dirty(self):
+        """Mark the sheet modified for a Materials option change.
+
+        Does not push an undo command. Option changes are saved with the
+        .acad file, so a dirty title / Save prompt is enough.
+        """
+        if not getattr(self, '_est_ready', False):
+            return
+        if (getattr(self, '_est_loading', False)
+                or getattr(self, '_est_syncing', False)
+                or getattr(self, '_est_rebuilding', False)):
+            return
+        if getattr(self, '_est_settings_dirty', False):
+            return
+        self._est_settings_dirty = True
+        self._sync_title()
+
+    def _document_is_dirty(self) -> bool:
+        """True when the drawing or unsaved Materials options should prompt."""
+        stack = getattr(getattr(self, '_canvas', None), '_undo_stack', None)
+        if stack is not None and not stack.isClean():
+            return True
+        return bool(getattr(self, '_est_settings_dirty', False))
+
+    def _est_on_materials_option_edited(self, *_):
+        """A Materials control changed: mark dirty, then retake the list."""
+        self._est_mark_settings_dirty()
         self._est_on_materials_changed()
 
     def _est_on_materials_changed(self, *_):
@@ -6214,7 +6121,7 @@ class MainWindow(QMainWindow):
 
     def _est_wire_live_sync(self):
         """Any materials option edits the list immediately."""
-        poke = self._est_on_materials_changed
+        poke = self._est_on_materials_option_edited
         spins = (
             self._est_waste, self._est_crawl_ht, self._est_post_sx,
             self._est_post_sy, self._est_post_ht, self._est_ceil_ht,
@@ -7188,19 +7095,25 @@ class MainWindow(QMainWindow):
             ok = orig_save(force_dialog=force_dialog)
             if ok:
                 self._est_write_settings_to_file(canvas.project_path)
+                self._est_settings_dirty = False
+                self._sync_title()
             return ok
 
         def open_project(path=None):
             ok = orig_open(path)
             if ok:
+                self._est_settings_dirty = False
                 self._est_read_settings_from_file(canvas.project_path)
                 self._est_refresh_preset_blurb()
+                self._sync_title()
             return ok
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_settings_dirty = False
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()
+            self._sync_title()
             return result
 
         canvas.save_project = save_project
@@ -9736,7 +9649,7 @@ class MainWindow(QMainWindow):
         a recent-files opener if one is added. Returns True if it is OK to
         proceed (nothing to save, or the user saved or discarded).
         """
-        if self._canvas._undo_stack.isClean():
+        if not self._document_is_dirty():
             return True
         r = QMessageBox.question(
             self, 'Unsaved Changes',
@@ -9961,7 +9874,10 @@ class MainWindow(QMainWindow):
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'
-        self.setWindowTitle(f'DennCad  -  {p}')
+        title = f'DennCad  -  {p}'
+        if self._document_is_dirty():
+            title += ' *'
+        self.setWindowTitle(title)
 
     # ── Auto-fill posts dialog ────────────────────────────────────────────────
 

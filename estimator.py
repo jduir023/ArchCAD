@@ -63,6 +63,65 @@ class LumberSchedule:
             remaining -= piece
         return counts
 
+    def fill_run_best(self, length_ft: float) -> dict[int, int]:
+        """Cover one continuous run with stock lengths, minimizing total
+        purchased LF and then board count.
+
+        Greedy fill_run on a 30 ft run with 8/10/12/16 buys 16+12+8 (36 ft).
+        This packs to a minimum cover (30 ft exactly, e.g. 10+10+10 or
+        12+10+8; 16+16 = 32 ft is better than greedy but not minimum LF).
+        Off-cuts are the waste; callers must not add a separate waste
+        factor. Used for house metal-siding nailers; fill_run stays the
+        default for other continuous runs.
+        """
+        counts: dict[int, int] = {}
+        if length_ft <= 0:
+            return counts
+        stock = [int(s) for s in self._stock if int(s) > 0]
+        if not stock:
+            return self.fill_run(length_ft)
+        stock = sorted(set(stock))
+        need = int(math.ceil(length_ft - 1e-9))
+        if need <= 0:
+            return counts
+        max_s = max(stock)
+        limit = need + max_s
+        inf = 10 ** 9
+        # dp[t] = (boards, -longest, prev_t, piece) for exact total t.
+        # Secondary key -longest prefers leftover mixes that use longer
+        # boards when LF and board count tie (12+10+8 over 10+10+10).
+        best = [(inf, 0, -1, 0)] * (limit + 1)
+        best[0] = (0, 0, -1, 0)
+        for t in range(limit + 1):
+            boards, longest, _, _ = best[t]
+            if boards >= inf:
+                continue
+            for piece in stock:
+                nt = t + piece
+                if nt > limit:
+                    continue
+                cand = (boards + 1, -max(longest, piece), t, piece)
+                if cand[:2] < best[nt][:2]:
+                    best[nt] = cand
+        chosen = None
+        for t in range(need, limit + 1):
+            boards, longest, _, _ = best[t]
+            if boards >= inf:
+                continue
+            key = (t, boards, longest)
+            if chosen is None or key < chosen[0]:
+                chosen = (key, t)
+        if chosen is None:
+            return self.fill_run(length_ft)
+        t = chosen[1]
+        while t > 0:
+            _boards, _longest, prev, piece = best[t]
+            if piece <= 0 or prev < 0:
+                break
+            counts[piece] = counts.get(piece, 0) + 1
+            t = prev
+        return counts or self.fill_run(length_ft)
+
     def summarize(self, raw_lengths_ft: list[float]) -> dict[int, int]:
         """
         Given a list of required piece lengths (ft), return a dict mapping
@@ -9357,9 +9416,10 @@ class MaterialEstimator:
         across the wall height, including a row at the bottom and the top so
         the spacing stays at most 24 in
         (rows = ceil(height_in / 24) + 1). Each row is a wall-length run
-        broken into the job's stock boards by LumberSchedule.fill_run.
-        Off-cuts are the waste; no extra 10% is added (the fill_run
-        convention for continuous lumber runs). The metal-panel 10% rule
+        broken into the job's stock boards by LumberSchedule.fill_run_best
+        (minimum purchased LF, then fewest boards; a 30 ft run buys 30 ft,
+        not greedy 16+12+8 = 36 ft). Off-cuts are the waste; no extra 10%
+        is added (the fill_run convention for continuous lumber runs). The metal-panel 10% rule
         applies to panels, not this lumber. Only walls with cladding ==
         'metal' get the line; metal wainscot on a vinyl (or other) wall
         does not. Pole barn girts are unchanged (separate path).
@@ -9385,7 +9445,7 @@ class MaterialEstimator:
             total_rows += rows
             total_lf += rows * lf
             for _ in range(rows):
-                for stock, cnt in sched.fill_run(lf).items():
+                for stock, cnt in sched.fill_run_best(lf).items():
                     counts[stock] = counts.get(stock, 0) + cnt
         if not counts:
             return
@@ -9399,7 +9459,7 @@ class MaterialEstimator:
                 f'{size} laid flat at 24" o.c. (top and bottom included so '
                 f'spacing stays at most 24"). Wall-length runs in stock '
                 f'boards; off-cuts are the waste, no extra 10% (lumber '
-                f'fill_run convention). {total_lf:.0f} lf net.')
+                f'fill_run_best, min LF then fewest boards). {total_lf:.0f} lf net.')
 
     def _calc_wall_finish(self, report: MaterialReport, walls: list[dict],
                           settings: EstimatorSettings, rooms=None, roofs=None):

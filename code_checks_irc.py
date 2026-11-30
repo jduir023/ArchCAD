@@ -1472,10 +1472,13 @@ def takeoff_girder_groups(lines) -> list[dict]:
         for word, n in _STORY_WORDS.items():
             if place.startswith(word):
                 story = n
+        kind = ('cantilever' if ('cantilever' in desc and 'cantilever beam' not in desc)
+                else 'girder')
         out.append({'place': place, 'story': story,
                     'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
                     'plies': int(m.group(4)), 'size': m.group(5).lower(),
-                    'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7))})
+                    'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7)),
+                    'kind': kind})
     return out
 
 
@@ -1500,7 +1503,12 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
     seen: dict[str, int] = {}
     for g in groups:
         seen[g['place']] = seen.get(g['place'], 0) + 1
-        loc = f"{g['place']} girder {seen[g['place']]}"
+        # Houses now name the member Cantilever on the list; keep Girder
+        # when the takeoff still uses that word (and on non-house uses).
+        word = 'cantilever' if g.get('kind') == 'cantilever' else 'girder'
+        title = ('Cantilever R502.5 (Table R602.7(2))' if word == 'cantilever'
+                 else 'Girder R502.5 (Table R602.7(2))')
+        loc = f"{g['place']} {word} {seen[g['place']]}"
         spec = f"{g['plies']}-ply {g['size']}"
         post_in = g['post_ft'] * 12.0
         table_w = 2.0 * g['bay_ft']
@@ -1515,12 +1523,12 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
             known = max_girder_span_in(g['plies'], g['size'], 24.0, 1) is not None
             why = (f'{table_w:.1f} ft table width is outside 12-36 ft' if known
                    else f'{spec} is not a Table R602.7(2) size')
-            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+            report.add(title, loc, check,
                        f'no Table R602.7(2) value: {why}; engineer the girder',
                        prov, 'WARN')
             continue
         if post_in > max1 + 1e-6:
-            report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+            report.add(title, loc, check,
                        f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
                        prov, 'ERROR')
             continue
@@ -1530,13 +1538,13 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         if floors_above and (max2 is None or post_in > max2 + 1e-6):
             lim = (f'{_fmt_ftin_down(max2)} for two floors' if max2 is not None
                    else 'no two-floor value')
-            report.add('Girder R502.5 (Table R602.7(2))', loc,
+            report.add(title, loc,
                        check + '; a bearing wall above is not in the plan',
                        f'max {_fmt_ftin_down(max1)} one floor ({basis}); '
                        f'{lim} if a bearing wall above carries a second floor',
                        prov, 'WARN')
             continue
-        report.add('Girder R502.5 (Table R602.7(2))', loc, check,
+        report.add(title, loc, check,
                    f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
                    prov, 'OK')
 
