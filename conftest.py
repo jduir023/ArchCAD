@@ -43,4 +43,26 @@ def pytest_sessionfinish(session, exitstatus):
                 passed, failed, int(exitstatus or 0)), flush=True)
     except Exception:
         pass
-    os._exit(int(exitstatus or 0))
+    _hard_exit(int(exitstatus or 0))
+
+
+def _hard_exit(code):
+    """Leave without DLL_PROCESS_DETACH. os._exit still runs ExitProcess,
+    whose Qt / RHI / driver static destructors were the access violation
+    printed after a green session."""
+    import sys
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.flush()
+        except Exception:
+            pass
+    if os.name == 'nt':
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.GetCurrentProcess.restype = ctypes.c_void_p
+            k.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+            k.TerminateProcess(k.GetCurrentProcess(), ctypes.c_uint(code & 0xFFFFFFFF))
+        except Exception:
+            pass
+    os._exit(code)
