@@ -250,6 +250,8 @@ def story_rise_in(settings) -> float:
     """Floor-to-floor rise of one story: ceiling height + floor framing."""
     ceiling = _f(getattr(settings, 'ceiling_ht_ft', 8.0), 8.0) * 12.0
     fs = str(getattr(settings, 'floor_system', '') or '')
+    if fs.endswith('_12'):
+        fs = fs[:-3]    # qb-gc3: '2x10_12' / '2x12_12' are 2x10 / 2x12 at 12" o.c.
     if fs in FLOOR_SYSTEM_DEPTH_IN:
         floor = FLOOR_SYSTEM_DEPTH_IN[fs]
     else:
@@ -1456,9 +1458,29 @@ def takeoff_girder_groups(lines) -> list[dict]:
     Each: {'place', 'story', 'joist_span_ft', 'n', 'plies', 'size',
     'bay_ft', 'post_ft'}.
     """
+    return [g for g, _note in _takeoff_girder_groups_notes(lines)]
+
+
+# Owner default A (Nov 29 2026, via GC; CQ agreed): a 3-ply 2x10 house
+# girder with posts every 8 ft is kept as drawn even past Table R602.7(2);
+# Code Check shows that post-spacing case as a WARN, not an ERROR. The
+# estimator marks it in the girder note with this phrase.
+_OWNER_DEFAULT_A_RE = re.compile(
+    r'Owner default 3-ply 2x10 with posts every 8 ft', re.IGNORECASE)
+
+
+def _is_owner_default_a(g: dict, note: str) -> bool:
+    return (g['plies'] == 3 and g['size'] == '2x10'
+            and abs(g['post_ft'] - 8.0) < 1e-6
+            and bool(_OWNER_DEFAULT_A_RE.search(note or '')))
+
+
+def _takeoff_girder_groups_notes(lines) -> list[tuple]:
+    """(group, note) pairs; see takeoff_girder_groups."""
     out = []
     for ln in lines or []:
-        m = _GIRDER_NOTE_RE.match(str(getattr(ln, 'notes', '') or ''))
+        note = str(getattr(ln, 'notes', '') or '')
+        m = _GIRDER_NOTE_RE.match(note)
         desc = str(ln.description).lower()
         # House floor members were renamed Cantilever (cq-gc1); older
         # reports still say girder. Skip deck "cantilever beam" lines and
@@ -1474,11 +1496,11 @@ def takeoff_girder_groups(lines) -> list[dict]:
                 story = n
         kind = ('cantilever' if ('cantilever' in desc and 'cantilever beam' not in desc)
                 else 'girder')
-        out.append({'place': place, 'story': story,
-                    'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
-                    'plies': int(m.group(4)), 'size': m.group(5).lower(),
-                    'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7)),
-                    'kind': kind})
+        out.append(({'place': place, 'story': story,
+                     'joist_span_ft': float(m.group(2)), 'n': int(m.group(3)),
+                     'plies': int(m.group(4)), 'size': m.group(5).lower(),
+                     'bay_ft': float(m.group(6)), 'post_ft': float(m.group(7)),
+                     'kind': kind}, note))
     return out
 
 
@@ -1491,17 +1513,19 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
     joist bay on each side). Required is the interpolated maximum span for the
     size, plies and floors supported; Provided is the post spacing the takeoff
     orders. ERROR when over, OK within, WARN when the size or width is not in
-    the table, or when a second floor could bear on the girder.
+    the table, or when a second floor could bear on the girder. Owner
+    default A (3-ply 2x10, posts every 8 ft) past the table is a WARN with
+    the same text; the girder is not changed.
     """
     lines = takeoff.lines()
     if lines is None:
         return
-    groups = takeoff_girder_groups(lines)
-    if not groups:
+    pairs = _takeoff_girder_groups_notes(lines)
+    if not pairs:
         return
     stories = _stories(items, settings)
     seen: dict[str, int] = {}
-    for g in groups:
+    for g, note in pairs:
         seen[g['place']] = seen.get(g['place'], 0) + 1
         # Houses now name the member Cantilever on the list; keep Girder
         # when the takeoff still uses that word (and on non-house uses).
@@ -1530,7 +1554,7 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         if post_in > max1 + 1e-6:
             report.add(title, loc, check,
                        f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
-                       prov, 'ERROR')
+                       prov, 'WARN' if _is_owner_default_a(g, note) else 'ERROR')
             continue
         floors_above = max(0, stories - g['story'])
         max2 = (max_girder_span_in(g['plies'], g['size'], table_w, 2)

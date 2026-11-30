@@ -3305,6 +3305,9 @@ class MainWindow(QMainWindow):
         self._est_joist_sz  = _combo(['2x6','2x8','2x10','2x12'], '2x10')
         self._est_floor_system = _combo_data([
             ('2x10 joists + 2x10 rim', '2x10'),
+            ('2x10 joists @ 12" o.c. + 2x10 rim', '2x10_12'),
+            ('2x12 joists + 2x12 rim', '2x12'),
+            ('2x12 joists @ 12" o.c. + 2x12 rim', '2x12_12'),
             ('TJI / I-joist + 1-3/4" OSB rim', 'tji'),
             ('Engineered floor truss + 1-3/4" OSB rim', 'floor_truss'),
         ], '2x10')

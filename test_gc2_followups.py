@@ -66,9 +66,11 @@ def test_fill_run_best_30ft_is_30_not_greedy_36():
 
 
 def test_metal_nailers_use_best_fit_on_30ft_walls():
-    rep = go(metal_house())
-    nail = [ln for ln in rep.lines if 'siding nailer' in ln.description.lower()]
-    assert nail, 'expected nailer lines on a metal-clad house'
+    # qb-gc3 owner default E: no stringers over OSB sheathing, so the walls
+    # package (which sheathes in OSB) is off here; renamed stringer / furring.
+    rep = go(metal_house(), include_walls=False)
+    nail = [ln for ln in rep.lines if 'flat stringer / furring' in ln.description.lower()]
+    assert nail, 'expected stringer lines on an unsheathed metal-clad house'
     bought = 0
     for ln in nail:
         # description like "2x4 flat siding nailer x 16'"

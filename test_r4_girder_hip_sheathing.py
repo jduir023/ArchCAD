@@ -72,11 +72,11 @@ def test_house_girder_is_one_group_named_girder():
     assert any('cantilever' in d for d in house)
     assert not any('girder' in d for d in house), \
         [d for d in house if 'girder' in d]
-    # r8 Wren E: Table R602.7(2) at 14 ft bays (28 ft table width), 8 ft
-    # posts: 3-ply 2x10 max 7'-7", 3-ply 2x12 max 8'-11" -> 3-ply 2x12.
-    g = _lines(rep, '3-ply 2x12 cantilever')
+    # qb-gc3 owner default A: 3-ply 2x10 with posts every 8 ft (Table
+    # R602.7(2) max 7'-7" at the 28 ft table width: a code warning, kept).
+    g = _lines(rep, '3-ply 2x10 cantilever')
     assert sorted((ln.description, int(ln.qty)) for ln in g) == [
-        ("3-ply 2x12 cantilever × 16'", 6), ("3-ply 2x12 cantilever × 8'", 3)]
+        ("3-ply 2x10 cantilever × 16'", 6), ("3-ply 2x10 cantilever × 8'", 3)]
     assert len({ln.subsection for ln in g}) == 1
     # r5 item 9 / r6 item 3: plain Floor header (no girder parenthetical);
     # Girder and Joists and subfloor are plain sub-headers, Metal style.
@@ -84,7 +84,7 @@ def test_house_girder_is_one_group_named_girder():
     assert "\nFloor\n\nCantilever\n" in text, text
     assert 'Floor (' not in text
     floor = _block(text, 'Cantilever')
-    assert floor[1:5] == ['3-2x12x8 3-ply cantilever', '6-2x12x16 3-ply cantilever',
+    assert floor[1:5] == ['3-2x10x8 3-ply cantilever', '6-2x10x16 3-ply cantilever',
                           '30-2x10x8 blocking at cantilever', '6-4x4x8 post'], floor  # qb-r9: deck posts off
     assert '\n\nJoists and subfloor\n' in text
     assert _lines(rep, 'blocking at cantilever') and _lines(rep, 'nails (cantilever plies)')

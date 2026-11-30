@@ -25,13 +25,15 @@ def _house_deck_footing_notes(rep):
 
 
 def test_attached_deck_footing_note_pins_full_ky_text():
-    # 20 ft beam, 12 ft joists, attached: 3 posts, 60 sf, 20" (unchanged).
+    # 20 ft beam, 12 ft joists, attached. qb-gc3 owner (posts no more than
+    # 8 ft apart): 2-2x10 on 4 posts at 6'-8", 40 sf (was 3-2x12 on 3 posts
+    # at 10 ft, 60 sf).
     s = T._settings([], post_height_ft=3.0, num_stories=1, post_size='4x4')
     rep = MaterialEstimator().run(R15._house_and_deck(240, 144), s)
     notes = _house_deck_footing_notes(rep)
     assert notes, 'expected a deck footing line'
     assert notes[0] == (
-        '3 footings, 60 sqft each (IRC R507.3.1) ' + KY_FOOTING)
+        '4 footings, 40 sqft each (IRC R507.3.1) ' + KY_FOOTING)
 
 
 def test_freestanding_deck_footing_note_pins_full_ky_text():
@@ -53,12 +55,13 @@ def _scenario(bt):
 
 
 def test_standalone_deck_scenario_footing_note_pins_full_ky_text():
-    # 30 x 40 posts-foundation deck: 20 footings, 12" tube, note on the
-    # existing Sonotube line; diameter unchanged.
+    # 30 x 40 posts-foundation deck: 15 footings (qb-gc3 fix 9: posts under
+    # the 3 beam lines only, 5 each; was the 20-point grid), 12" tube, note
+    # on the existing Sonotube line; diameter unchanged.
     notes = [ln.notes for ln in _scenario('deck').lines
              if 'sonotube tube form' in (ln.description or '').lower()]
     assert notes, 'expected a standalone-deck footing tube line'
-    assert notes[0] == ('20 posts × 3.5 ft depth ' + KY_FOOTING)
+    assert notes[0] == ('15 posts × 3.5 ft depth ' + KY_FOOTING)
 
 
 def test_standalone_porch_scenario_footing_note_pins_full_ky_text():

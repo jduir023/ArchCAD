@@ -253,9 +253,10 @@ def test_deck_post_shortfall_warns_without_changing_the_count():
     hits = [w for w in rep.warnings if '1 drawn deck posts' in w and 'beam table wants' in w]
     assert hits, [w for w in rep.warnings if 'post' in w.lower() or 'deck' in w.lower()]
     assert 'Count is the 1 drawn posts' in hits[0]
-    # 20 ft beam at a 12 ft joist span: 3-2x12 at 10'-9" covers 3 posts
-    # (min 3). One drawn post is still short; the count stays 1.
-    assert '3 per beam' in hits[0]
+    # 20 ft beam at a 12 ft joist span. qb-gc3 owner (posts no more than
+    # 8 ft apart): 2-2x10 on 4 posts (was 3-2x12 on 3 at 10 ft). One drawn
+    # post is still short; the count stays 1.
+    assert '4 per beam' in hits[0]
 
 
 def test_n5_rounding_note_shows_the_net():

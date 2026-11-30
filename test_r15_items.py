@@ -46,11 +46,13 @@ def test_prefer_2ply_beams_defaults_false():
 
 
 def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
-    # 20 ft beam, 12 ft joists, attached: fewest posts first is 3-2x12
-    # at 10'-9", 3 posts. 3-ply needs a 6x6, ABU66, and a 3-ply cap
-    # (R507.5.1), even when the post setting is 4x4.
+    # qb-gc3 owner (posts no more than 8 ft apart): the 20 x 12 deck now
+    # takes 2-2x10 on 4 posts, so this uses a 16 x 16 attached deck (16 ft
+    # beam, 16 ft joists): 3-2x12 at 9'-4", 3 posts at 8 ft. 3-ply needs a
+    # 6x6, ABU66, and a 3-ply cap (R507.5.1), even when the post setting is
+    # 4x4.
     s = T._settings([], post_height_ft=3.0, num_stories=1, post_size='4x4')
-    rep = MaterialEstimator().run(_house_and_deck(240, 144), s)
+    rep = MaterialEstimator().run(_house_and_deck(192, 192), s)
     beams = [ln for ln in rep.lines
              if 'Deck' in (ln.category or '') and '3-ply 2x12 beam' in ln.description]
     assert beams
@@ -76,7 +78,7 @@ def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
                 and 'BCS post-to-beam cap' in ln.description]
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
-    assert ftg and '20"' in ftg[0].description and '60 sqft' in ftg[0].notes
+    assert ftg and '20"' in ftg[0].description and '64 sqft' in ftg[0].notes
 
 
 def test_prefer_2ply_beams_picks_2ply_with_more_posts():

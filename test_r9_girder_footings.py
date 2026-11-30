@@ -43,38 +43,39 @@ def _kyle2(**kw):
 
 
 # kyle2 first floor: Left and Right wing 30 x 50 ft, Center 56 x 41 ft.
-# Each joist span is over 8 ft, so 2 girders per area (Wren E sizes).
-# Girders run the long side, posts every 8 ft along them:
-#   wings 50 ft: 0, 8, ... 48, 50 = 8 posts per girder x 2 = 16, x 2 wings = 32
-#   center 56 ft: 0, 8, ... 56 = 8 posts per girder x 2 = 16
-#   = 48 cantilever posts, 48 footings, 48 tube forms (3.5 ft / 4 ft = 1 each).
-# Concrete: 48 x 2.749 = 131.9 cu ft = 4.89 cu yd (ready-mix, over 1 cu yd);
-# bagged: 5 bags per hole x 48 = 240 bags.
+# qb-gc3 owner default B: a span up to 40 ft gets one center girder; the
+# 41 ft center keeps the joist table's 2. Girders run the long side, posts
+# every 8 ft along them (owner default A, 3-ply 2x10):
+#   wings 30 ft: 1 girder, 50 ft: 0, 8, ... 48, 50 = 8 posts x 2 wings = 16
+#   center 41 ft: 2 girders, 56 ft: 0, 8, ... 56 = 8 posts x 2 = 16
+#   = 32 cantilever posts, 32 footings, 32 tube forms (3.5 ft / 4 ft = 1 each).
+# Concrete: 32 x 2.749 = 88.0 cu ft = 3.26 cu yd (ready-mix, over 1 cu yd);
+# bagged: 5 bags per hole x 32 = 160 bags.
 
 def test_kyle2_crawl_girder_posts_each_get_one_footing():
     for fd in ('footer_block', 'concrete_wall'):
         for fs in ('', '2x10'):
             rep = _kyle2(foundation_type=fd, floor_system=fs)
             # qb-r10 f: + 16 second-floor cantilever posts in the line (no footing).
-            assert int(_q(rep, 'post ×')) == 48 + 16, (fd, fs)
-            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 48
+            assert int(_q(rep, 'post ×')) == 32 + 16, (fd, fs)
+            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 32
             conc = _lines(rep, 'cantilever post footing concrete')
             assert [(c.description, c.qty, c.unit) for c in conc] == [
-                ('Cantilever post footing concrete (ready-mix)', 4.89, 'cu yd')], conc
-            assert '2.75 cu ft each, 131.9 cu ft total' in conc[0].notes
+                ('Cantilever post footing concrete (ready-mix)', 3.26, 'cu yd')], conc
+            assert '2.75 cu ft each, 88.0 cu ft total' in conc[0].notes
             assert not _lines(rep, 'footing (added posts)')
 
 
 def test_kyle2_crawl_bagged_is_bags_per_hole_plus_a_total():
     rep = _kyle2(foundation_type='footer_block', concrete_supply='bags')
-    per = _lines(rep, '80lb bags per 12" cantilever post hole x48')
+    per = _lines(rep, '80lb bags per 12" cantilever post hole x32')
     assert [int(p.qty) for p in per] == [5]
     total = _lines(rep, 'cantilever post footing concrete 80 lb bags')
-    assert [int(t.qty) for t in total] == [240]
+    assert [int(t.qty) for t in total] == [160]
     # Ready-mix forced: one cu yd line, no per-hole line.
     rm = _kyle2(foundation_type='footer_block', concrete_supply='ready_mix')
     assert not _lines(rm, 'cantilever post hole')
-    assert _q(rm, 'cantilever post footing concrete (ready-mix)') == 4.89
+    assert _q(rm, 'cantilever post footing concrete (ready-mix)') == 3.26
 
 
 def test_kyle2_posts_and_slab_keep_their_own_footings():
@@ -113,15 +114,27 @@ def _tight(sp, **kw):
 
 
 def test_tightened_posts_are_footed_once():
-    for sp, n, cuyd in ((8, 18, 1.83), (10, 16, 1.63)):
+    # qb-gc3 owner default A: 3-ply 2x10 at the drawn post spacing, never
+    # tightened (a code warning instead): 8 ft is 9 x 2 = 18, 10 ft is
+    # 7 x 2 = 14 (38.5 cu ft = 1.43 cu yd).
+    for sp, n, cuyd in ((8, 18, 1.83), (10, 14, 1.43)):
         rep = _tight(sp)
         assert int(_q(rep, 'post ×')) == n, sp
         assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == n, sp
         assert _q(rep, 'cantilever post footing concrete (ready-mix)') == cuyd, sp
         assert len(_lines(rep, 'cantilever post', 'concrete')) == 1
         assert not _lines(rep, 'footing (added posts)')
-    note = _lines(_tight(10), '3-ply 2x12 cantilever')[0].notes
-    assert 'tightened to 9 ft; every cantilever post gets a footing' in note
-    bags = _tight(10, concrete_supply='bags')
-    assert int(_q(bags, '80lb bags per 12" cantilever post hole x16')) == 5
-    assert int(_q(bags, 'cantilever post footing concrete 80 lb bags')) == 80
+    note = _lines(_tight(10), '3-ply 2x10 cantilever')[0].notes
+    assert 'Owner default 3-ply 2x10 with posts every 10 ft' in note
+    # Prefer 2-ply tightens the posts (2-2x12 at 7'-2"): 10 per girder x 2 =
+    # 20 posts, each footed once (55.0 cu ft = 2.04 cu yd).
+    two = _tight(10, prefer_2ply_beams=True)
+    assert int(_q(two, 'post ×')) == 20
+    assert int(_q(two, 'cantilever post 12" dia. sonotube tube form')) == 20
+    assert _q(two, 'cantilever post footing concrete (ready-mix)') == 2.04
+    note = _lines(two, '2-ply 2x12 cantilever')[0].notes
+    assert 'tightened from 10 ft to 7.16 ft' in note
+    assert 'every cantilever post gets a footing' in note
+    bags = _tight(10, prefer_2ply_beams=True, concrete_supply='bags')
+    assert int(_q(bags, '80lb bags per 12" cantilever post hole x20')) == 5
+    assert int(_q(bags, 'cantilever post footing concrete 80 lb bags')) == 100
