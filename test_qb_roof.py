@@ -8,6 +8,7 @@ Run:  python -m pytest test_qb_roof.py
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import sys
@@ -18,6 +19,8 @@ sys.path.insert(0, HERE)
 from code_checks_irc import check_stick_roof_framing  # noqa: E402
 from estimator import (  # noqa: E402
     CodeChecker, CodeReport, EstimatorSettings, MaterialEstimator,
+    ROOF_FRAMING_NEW_DEFAULT, ROOF_FRAMING_WHEN_MISSING,
+    normalize_roof_framing, put_roof_framing, roof_framing_from_acad,
 )
 from roof_hardware_data import (  # noqa: E402
     LATERAL_OC_IN, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_2X8, RIDGE_TYPE_LVL,
@@ -316,6 +319,83 @@ def test_default_truss_takeoff_only_bracing_lines_change():
     assert _lines(rep, 'bottom-chord lateral')
     assert _lines(rep, 'diagonal truss brace')
     assert not _lines(rep, 'gable brace')  # hip
+
+
+def _takeoff_blob(rep):
+    return '\n'.join(f'{ln.category}|{ln.description}|{ln.qty!r}|{ln.unit}|{ln.notes}'
+                     for ln in rep.lines)
+
+
+def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
+    """An old .acad has no roof_framing field. At d7bd24f the Roof page and
+    EstimatorSettings both defaulted to stick, so a missing field maps to
+    stick and the takeoff stays byte-identical to the d7bd24f pin (kyle2
+    and garage did not include roof framing, so no bracing-line swap).
+    """
+    assert ROOF_FRAMING_WHEN_MISSING == 'stick'
+    assert normalize_roof_framing(None) == 'stick'
+    assert normalize_roof_framing('') == 'stick'
+    assert roof_framing_from_acad({}) == 'stick'
+    assert roof_framing_from_acad({'version': 1, 'items': [], 'layers': []}) == 'stick'
+    assert roof_framing_from_acad({'estimator': {}}) == 'stick'
+    assert roof_framing_from_acad({'estimator': {'concrete_supply': 'auto'}}) == 'stick'
+
+    kyle = os.path.join(HERE, 'kyle2.acad')
+    assert os.path.isfile(kyle), kyle
+    with open(kyle, encoding='utf-8') as fh:
+        data = json.load(fh)
+    assert 'estimator' not in data and 'roof_framing' not in json.dumps(data)
+    framing = roof_framing_from_acad(data)
+    assert framing == 'stick'
+
+    # Same constructor d7bd24f used, plus the mapped field (explicit stick).
+    items = [dict(i) for i in data['items']]
+    s = EstimatorSettings(foundation_type='slab', roof_framing=framing)
+    # Class default is still stick, so omitting the field matches too.
+    s_default = EstimatorSettings(foundation_type='slab')
+    assert s.roof_framing == s_default.roof_framing == 'stick'
+    rep = MaterialEstimator().run(items, s)
+    blob = _takeoff_blob(rep)
+    digest = hashlib.sha256(blob.encode('utf-8')).hexdigest()
+    # kyle2_slab pin is unchanged from d7bd24f (include_roof is False).
+    import test_material_list_format as F
+    assert digest == F.PINNED_DIGESTS['kyle2_slab']
+    assert digest == hashlib.sha256(
+        _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
+    ).hexdigest()
+
+    # A file that actually records trusses uses truss, not the missing default.
+    truss_file = put_roof_framing(dict(data), 'truss')
+    assert roof_framing_from_acad(truss_file) == 'truss'
+
+
+def test_new_drawing_defaults_to_trusses_and_round_trips():
+    """A new drawing, the Roof page, and a newly saved file all use Trusses."""
+    assert ROOF_FRAMING_NEW_DEFAULT == 'truss'
+    assert EstimatorSettings.roof_framing == 'stick'  # missing-field / class default
+    # Model + saved file for a new drawing:
+    saved = put_roof_framing({'version': 1, 'items': [], 'layers': []},
+                             ROOF_FRAMING_NEW_DEFAULT)
+    assert saved['estimator']['roof_framing'] == 'truss'
+    assert roof_framing_from_acad(saved) == 'truss'
+    # Settings built the way the Roof page does for a new drawing.
+    s = EstimatorSettings(roof_framing=roof_framing_from_acad(saved))
+    assert s.roof_framing == 'truss'
+    # Save / load round-trip of stick and truss, including after a JSON dump.
+    for value in ('truss', 'stick'):
+        data = put_roof_framing({'version': 1, 'items': []}, value)
+        raw = json.dumps(data)
+        loaded = json.loads(raw)
+        assert roof_framing_from_acad(loaded) == value
+        s2 = EstimatorSettings(roof_framing=roof_framing_from_acad(loaded))
+        assert s2.roof_framing == value
+    # Re-saving a loaded old file (no field) must not silently flip to truss
+    # unless the caller asks for the new-drawing default.
+    old = {'version': 1, 'items': []}
+    assert roof_framing_from_acad(old) == 'stick'
+    resaved = put_roof_framing(old, roof_framing_from_acad(old))
+    assert resaved['estimator']['roof_framing'] == 'stick'
+
 
 
 if __name__ == '__main__':

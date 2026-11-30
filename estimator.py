@@ -1756,6 +1756,71 @@ def describe_estimate(width_ft: float, length_ft: float, kind: str,
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 
+# Old .acad files never stored roof_framing. Before qb-roof the Roof page
+# and EstimatorSettings both defaulted to stick-built rafters, and the
+# estimator fell back to 'stick'. A missing field maps to stick so those
+# files calculate as they did at d7bd24f (except the intended truss-bracing
+# swap when the file actually records trusses).
+ROOF_FRAMING_WHEN_MISSING = 'stick'
+# New drawings, the Roof page, and a newly saved .acad default to trusses.
+ROOF_FRAMING_NEW_DEFAULT = 'truss'
+
+
+def normalize_roof_framing(value, *, missing=ROOF_FRAMING_WHEN_MISSING) -> str:
+    """Return 'stick' or 'truss'. None or a blank value uses *missing*."""
+    if value is None:
+        return missing
+    text = str(value).strip().lower()
+    if not text:
+        return missing
+    if text in ('truss', 'trusses'):
+        return 'truss'
+    if text in ('stick', 'stick-built', 'stick built', 'rafter', 'rafters',
+                'stick-built (rafters)'):
+        return 'stick'
+    return missing
+
+
+def _estimator_blob(data) -> dict:
+    """Return the estimator object from a .acad JSON or a bare blob."""
+    if not isinstance(data, dict):
+        return {}
+    est = data.get('estimator')
+    if isinstance(est, dict):
+        return est
+    # Bare estimator blob (no drawing payload).
+    if 'items' not in data and 'layers' not in data:
+        return data
+    return {}
+
+
+def roof_framing_from_acad(data) -> str:
+    """Stick or truss from a .acad JSON (or its estimator blob).
+
+    A missing roof_framing field is stick: that is what old files
+    effectively used at d7bd24f.
+    """
+    est = _estimator_blob(data)
+    if 'roof_framing' not in est:
+        return ROOF_FRAMING_WHEN_MISSING
+    return normalize_roof_framing(est.get('roof_framing'))
+
+
+def put_roof_framing(data: dict, roof_framing: str) -> dict:
+    """Return a copy of *data* with estimator.roof_framing set.
+
+    Used when saving a drawing. Pass ROOF_FRAMING_NEW_DEFAULT for a
+    new file that has not been edited.
+    """
+    out = dict(data or {})
+    est = dict(out.get('estimator') or {})
+    est['roof_framing'] = normalize_roof_framing(
+        roof_framing, missing=ROOF_FRAMING_NEW_DEFAULT)
+    out['estimator'] = est
+    return out
+
+
+
 @dataclass
 class EstimatorSettings:
     # Post / substructure
@@ -1790,6 +1855,9 @@ class EstimatorSettings:
     roof_pitch:        int    = 4         # in/12
     rafter_spacing:    int    = 16        # inches o.c.
     rafter_overhang_ft: float = 1.5       # ft
+    # Class default stays 'stick' so a missing .acad field (and any
+    # EstimatorSettings() call that omits the key) matches d7bd24f.
+    # New drawings and the Roof page use ROOF_FRAMING_NEW_DEFAULT ('truss').
     roof_framing:      str    = 'stick'   # 'stick' (rafters) | 'truss'
     truss_type:        str    = 'fink'    # fink|king_post|queen|howe|double_fink|scissor|attic|mono|gambrel|hip
     truss_spacing_in:  float  = 24.0      # o.c. (engineered trusses)

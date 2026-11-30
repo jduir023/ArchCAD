@@ -36,6 +36,7 @@ from fixture_panel import FixturePanel
 from estimator import (
     EstimatorSettings, MaterialEstimator, MaterialReport, CodeChecker, CodeReport,
     SIDING_CHOICES, SIDING_BY_ID,
+    ROOF_FRAMING_NEW_DEFAULT, normalize_roof_framing, roof_framing_from_acad,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -6967,6 +6968,8 @@ class MainWindow(QMainWindow):
             self._est_set_pb_bags(0.0)
             self._est_set_drywall_in(self._est_drywall_wall, 0.0)
             self._est_set_drywall_in(self._est_drywall_ceiling, 0.0)
+            self._est_set_roof_framing(ROOF_FRAMING_NEW_DEFAULT)
+            self._est_cathedral.setChecked(False)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings([])
@@ -6988,6 +6991,9 @@ class MainWindow(QMainWindow):
             est['ground_snow_psf'] = self._est_ground_snow_value()
             est['prefer_2ply_beams'] = self._est_prefer_2ply_beams_value()
             est['lumber_species'] = self._est_lumber_species_value()
+            est['roof_framing'] = (
+                'truss' if self._est_roof_system.currentText().startswith('Truss')
+                else 'stick')
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -7017,6 +7023,8 @@ class MainWindow(QMainWindow):
         prefer_2ply = False
         band, hole, bags = '', 0.0, 0.0
         dw_wall, dw_ceil = 0.0, 0.0
+        # Missing roof_framing (old files) maps to stick, the d7bd24f default.
+        roof_framing = 'stick'
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7075,6 +7083,7 @@ class MainWindow(QMainWindow):
                     dw_ceil, warn = parse_drywall_in(est.get('drywall_ceiling_in'))
                     if warn:
                         warnings.append(warn)
+                roof_framing = roof_framing_from_acad(data)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7092,6 +7101,7 @@ class MainWindow(QMainWindow):
             self._est_set_pb_bags(bags)
             self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
+            self._est_set_roof_framing(roof_framing)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7134,6 +7144,13 @@ class MainWindow(QMainWindow):
         canvas.open_project = open_project
         canvas.new_project = new_project
         canvas._int4_est_io = True
+
+    def _est_set_roof_framing(self, framing: str) -> None:
+        """Set the Roof system combo from a stick/truss value."""
+        key = normalize_roof_framing(framing)
+        label = 'Trusses' if key == 'truss' else 'Stick built'
+        self._est_roof_system.setCurrentText(label)
+        self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
     def _est_pick_data(self, combo, data):
         idx = combo.findData(data)
