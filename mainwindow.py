@@ -39,6 +39,8 @@ from estimator import (
     ROOF_FRAMING_NEW_DEFAULT, normalize_roof_framing, roof_framing_from_acad,
     STICK_ROOF_STYLE_NEW_DEFAULT, normalize_stick_roof_style,
     stick_roof_style_from_acad,
+    RAFTER_OVERHANG_DEFAULT_FT, RAFTER_OVERHANG_UI_INIT_IN,
+    rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -3415,15 +3417,17 @@ class MainWindow(QMainWindow):
         self._est_rafter_overhang = QSpinBox()
         self._est_rafter_overhang.setRange(12, 96)
         # Widget still opens at 24" (2 ft), the previous Roof-page init.
-        # EstimatorSettings default is RAFTER_OVERHANG_DEFAULT_FT (1.5 ft).
-        self._est_rafter_overhang.setValue(24)
+        # New drawings and the Roof page open at 1.5 ft (18 in), the
+        # estimator default. 18 in is not a 1/2/3 ft preset, so the
+        # combo shows Custom.
+        self._est_rafter_overhang.setValue(RAFTER_OVERHANG_UI_INIT_IN)
         self._est_rafter_overhang.setSuffix('"')
         self._est_rafter_overhang.setToolTip(
             'Eave / soffit overhang in inches (manual eave_in). '
             'Presets: 1 ft, 2 ft, or 3 ft.')
         self._est_overhang_preset = QComboBox()
         self._est_overhang_preset.addItems(['1 ft', '2 ft', '3 ft', 'Custom'])
-        self._est_overhang_preset.setCurrentText('2 ft')
+        self._est_overhang_preset.setCurrentText('Custom')
         self._est_overhang_preset.setToolTip(
             '1, 2 or 3 ft soffit, or Custom for a manual eave length.')
         self._est_rafter_sp = _combo(['12" o.c.','16" o.c.','19.2" o.c.','24" o.c.'], '16" o.c.')
@@ -7040,6 +7044,7 @@ class MainWindow(QMainWindow):
             est['stick_roof_style'] = (
                 'hip' if self._est_stick_style.currentText().startswith('Hip')
                 else 'gable')
+            est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
             est['pb_band_size'] = self._est_pb_band_size_value()
             est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
             est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -7073,6 +7078,7 @@ class MainWindow(QMainWindow):
         roof_framing = 'stick'
         # Missing stick_roof_style maps to gable (d7bd24f default path).
         stick_style = 'gable'
+        overhang_ft = RAFTER_OVERHANG_DEFAULT_FT
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -7133,6 +7139,7 @@ class MainWindow(QMainWindow):
                         warnings.append(warn)
                 roof_framing = roof_framing_from_acad(data)
                 stick_style = stick_roof_style_from_acad(data)
+                overhang_ft = rafter_overhang_from_acad(data)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError):
                 pass
         was = getattr(self, '_est_loading', False)
@@ -7152,6 +7159,7 @@ class MainWindow(QMainWindow):
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
             self._est_set_roof_framing(roof_framing)
             self._est_set_stick_roof_style(stick_style)
+            self._est_set_rafter_overhang_ft(overhang_ft)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -7743,6 +7751,13 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
                     self._prop_pitch_frame.setVisible(True)
+                    vis, ceil_val = room_ceiling_combo_state(item)
+                    self._prop_ceiling.blockSignals(True)
+                    self._prop_ceiling.setCurrentText(
+                        'Cathedral' if ceil_val == 'cathedral' else 'Flat')
+                    self._prop_ceiling.blockSignals(False)
+                    self._prop_ceiling_lbl.setVisible(vis)
+                    self._prop_ceiling.setVisible(vis)
                 elif isinstance(item, RoofItem):
                     r = item.rect()
                     self._prop_w.setValue(r.width())

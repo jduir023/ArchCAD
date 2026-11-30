@@ -1869,6 +1869,39 @@ def put_stick_roof_style(data: dict, style: str) -> dict:
     return out
 
 
+
+def rafter_overhang_from_acad(data) -> float:
+    """Eave overhang in feet from a .acad JSON (or its estimator blob).
+
+    A missing rafter_overhang_ft field is RAFTER_OVERHANG_DEFAULT_FT
+    (1.5 ft): that is what old files effectively used, because the
+    value was never saved in the estimator blob.
+    """
+    est = _estimator_blob(data)
+    if 'rafter_overhang_ft' not in est:
+        return float(RAFTER_OVERHANG_DEFAULT_FT)
+    try:
+        v = float(est.get('rafter_overhang_ft'))
+    except (TypeError, ValueError):
+        return float(RAFTER_OVERHANG_DEFAULT_FT)
+    if v < 0:
+        return float(RAFTER_OVERHANG_DEFAULT_FT)
+    return v
+
+
+def put_rafter_overhang(data: dict, feet) -> dict:
+    """Return a copy of *data* with estimator.rafter_overhang_ft set."""
+    out = dict(data or {})
+    est = dict(out.get('estimator') or {})
+    try:
+        v = float(feet)
+    except (TypeError, ValueError):
+        v = float(RAFTER_OVERHANG_DEFAULT_FT)
+    est['rafter_overhang_ft'] = v
+    out['estimator'] = est
+    return out
+
+
 def ceiling_joist_stock_ft(span_ft: float) -> int | None:
     """Shortest 8/10/12/16 ft stock that reaches past mid-span with the lap.
 
@@ -1891,6 +1924,10 @@ def ceiling_joist_stock_ft(span_ft: float) -> int | None:
 # this named constant so takeoffs do not change. Report it for the owner.
 RAFTER_OVERHANG_DEFAULT_FT = 1.5
 RAFTER_OVERHANG_PRESET_FT = (1.0, 2.0, 3.0)
+# Roof-page soffit widget opens here (inches). 18 in is the 1.5 ft
+# estimator default; it is not a 1/2/3 ft preset, so the combo shows
+# Custom and the spinbox shows 18.
+RAFTER_OVERHANG_UI_INIT_IN = 18
 
 # No dedicated OSB rim-board stock list lives in the repo. Same lengths
 # as the default LumberSchedule (8/10/12/16). Used only to nest 1-3/4"
@@ -2127,6 +2164,29 @@ def ceiling_joists_have_center_bearing(
             return False
     return True
 
+
+
+
+def room_ceiling_combo_state(item) -> tuple[bool, str]:
+    """(visible, 'flat'|'cathedral') for the Properties Ceiling combo.
+
+    Visible only for a room item. Absent or unknown ceiling_type means
+    'flat'. Does not write the field.
+    """
+    if item is None:
+        return False, 'flat'
+    if isinstance(item, dict):
+        typ = str(item.get('type') or 'room')
+        val = room_ceiling_type(item)
+    else:
+        typ = str(getattr(item, 'type', None) or type(item).__name__)
+        raw = {'type': 'room',
+               'ceiling_type': getattr(item, 'ceiling_type', None)}
+        val = room_ceiling_type(raw)
+    name = typ.lower().replace('_', '').replace('-', '')
+    if name in ('room', 'roomitem'):
+        return True, val if val in ('flat', 'cathedral') else 'flat'
+    return False, 'flat'
 
 
 @dataclass

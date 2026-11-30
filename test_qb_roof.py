@@ -19,6 +19,8 @@ sys.path.insert(0, HERE)
 from code_checks_irc import check_stick_roof_framing  # noqa: E402
 from estimator import (  # noqa: E402
     CEILING_JOIST_CENTER_BEARING_NOTE, RAFTER_OVERHANG_DEFAULT_FT,
+    RAFTER_OVERHANG_UI_INIT_IN, rafter_overhang_from_acad,
+    put_rafter_overhang, room_ceiling_combo_state,
     CodeChecker, CodeReport, EstimatorSettings, MaterialEstimator,
     ROOF_FRAMING_NEW_DEFAULT, ROOF_FRAMING_WHEN_MISSING,
     STICK_ROOF_STYLE_NEW_DEFAULT, STICK_ROOF_STYLE_WHEN_MISSING,
@@ -506,12 +508,55 @@ def test_overhang_default_is_named_constant_and_missing_loads_as_before():
     """1.5 ft is not 1/2/3; it stays the class default so nothing changes."""
     assert RAFTER_OVERHANG_DEFAULT_FT == 1.5
     assert EstimatorSettings.rafter_overhang_ft == RAFTER_OVERHANG_DEFAULT_FT
+    # Roof page / new drawings open at 18 in (Custom), not 24 in.
+    assert RAFTER_OVERHANG_UI_INIT_IN == 18
+    assert RAFTER_OVERHANG_UI_INIT_IN == int(RAFTER_OVERHANG_DEFAULT_FT * 12)
     # A missing field on an old file is still the class default, not 1/2/3.
     s = EstimatorSettings()
     assert s.rafter_overhang_ft == 1.5
     # Preset values 1, 2, 3 and a custom 1.5 all survive a settings object.
     for feet in (1.0, 1.5, 2.0, 3.0):
         assert EstimatorSettings(rafter_overhang_ft=feet).rafter_overhang_ft == feet
+
+
+def test_overhang_persists_in_estimator_blob_and_missing_stays_1_5():
+    """Old files with no field stay 1.5 ft; a save writes the value; round-trip."""
+    old = {'version': 1, 'items': []}
+    assert 'estimator' not in old
+    assert rafter_overhang_from_acad(old) == 1.5
+    assert rafter_overhang_from_acad({'estimator': {}}) == 1.5
+    # Writing 1.5 (a new drawing) and a user-picked 2 ft both round-trip.
+    saved = put_rafter_overhang(old, RAFTER_OVERHANG_DEFAULT_FT)
+    assert saved['estimator']['rafter_overhang_ft'] == 1.5
+    assert rafter_overhang_from_acad(saved) == 1.5
+    picked = put_rafter_overhang(saved, 2.0)
+    assert rafter_overhang_from_acad(picked) == 2.0
+    # Reloading a blob that still has no field does not invent 2 ft.
+    assert rafter_overhang_from_acad({'estimator': {'roof_framing': 'truss'}}) == 1.5
+    # An in-memory settings object (pins, no file) still defaults to 1.5.
+    assert EstimatorSettings().rafter_overhang_ft == 1.5
+
+
+def test_room_ceiling_combo_state_load_and_visibility():
+    """Headless stand-in for the Properties Ceiling combo.
+
+    Selecting a room shows the combo and reads ceiling_type (absent = Flat).
+    Selecting a roof (or anything else) hides it. Does not write the field.
+    """
+    room = {'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Main'}
+    vis, val = room_ceiling_combo_state(room)
+    assert vis is True and val == 'flat'
+    assert 'ceiling_type' not in room  # load must not write
+    cath = dict(room, ceiling_type='cathedral')
+    vis, val = room_ceiling_combo_state(cath)
+    assert vis is True and val == 'cathedral'
+    roof = {'type': 'roof', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'pitch': 4}
+    vis, val = room_ceiling_combo_state(roof)
+    assert vis is False and val == 'flat'
+    # After a roof, a room is visible again and still absent=flat.
+    vis, val = room_ceiling_combo_state(room)
+    assert vis is True and val == 'flat'
+    assert room_ceiling_combo_state(None) == (False, 'flat')
 
 
 def test_stick_rafters_size_up_to_2x8_only():
