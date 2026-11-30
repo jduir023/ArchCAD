@@ -66,7 +66,7 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }
 Get-ChildItem $Layout -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 
 $appFiles = @(
-    "main.py", "mainwindow.py", "canvas.py", "items.py", "rulers.py",
+    "main.py", "qt_compat.py", "mainwindow.py", "canvas.py", "items.py", "rulers.py",
     "fixture_panel.py", "estimator.py", "code_tables.py", "floorplan.py",
     "fixtures.py", "fixtures_catalog.py", "fixtures_render.py", "fixture3d.py",
     "viewer3d.py", "viewer3d_gl.py", "auto_draw.py",
