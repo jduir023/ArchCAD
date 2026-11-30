@@ -20,6 +20,9 @@ Sections covered:
   R302.11 / R602.8  fireblocking
   R802.11   roof uplift ties
   R802.10   engineered trusses (replaces the rafter span row; see estimator)
+  R802.3    stick ridge: plumb cut vs 2x8, cathedral / no rafter ties
+  R802.4    stick rafter span (table values already in code_tables)
+  R802.5    stick ceiling joists: PE/supplier note when the table is not in the app
 """
 from __future__ import annotations
 
@@ -176,6 +179,65 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
     check_girders(report, items, settings, lazy)
+    check_stick_roof_framing(report, items, settings)
+
+
+
+def check_stick_roof_framing(report, items: list[dict], settings) -> None:
+    """Stick-built ridge and span flags (R802.3 / R802.4 / R802.5).
+
+    Truss roofs are unchanged. Table R802.5 is not in the repo, so that
+    row is a supplier/PE note rather than an invented span.
+    """
+    if str(getattr(settings, 'roof_framing', 'stick')) == 'truss':
+        return
+    if not bool(getattr(settings, 'include_roof', False)):
+        return
+    from code_tables import min_rafter
+    from roof_hardware_data import (
+        RIDGE_2X8_DEPTH_IN, plumb_cut_depth_in, ridge_needs_engineered,
+    )
+    pitch = float(getattr(settings, 'roof_pitch', 4) or 4)
+    spacing = float(getattr(settings, 'rafter_spacing', 16) or 16)
+    cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
+    plumb = plumb_cut_depth_in('2x6', pitch)
+    # Horizontal run from the plan width when rooms are present.
+    rooms = [d for d in (items or []) if d.get('type') == 'room']
+    run_ft = 0.0
+    if rooms:
+        try:
+            from estimator import MaterialEstimator
+            span_ft = MaterialEstimator._plan_span(rooms)[0]
+            run_ft = span_ft / 2.0
+        except Exception:
+            run_ft = 0.0
+    if run_ft > 0:
+        size_req = min_rafter(run_ft, spacing, getattr(settings, 'lumber_species', 'SP'))
+        if size_req not in ('2x4', '2x6'):
+            req = ('past Table R802.4.1(1)' if size_req == '2x12+'
+                   else f'{size_req} (Table R802.4.1(1))')
+            report.add('Rafter span R802.4.1', 'roof',
+                       f'2x6 rafter at {spacing:g}" o.c. for a {run_ft:.1f} ft run',
+                       req, '2x6 listed; supplier/PE to confirm', 'WARN')
+    if cathedral or ridge_needs_engineered(pitch, cathedral=cathedral, rafter_size='2x6'):
+        why = []
+        if cathedral:
+            why.append('no ceiling joists or rafter ties (cathedral)')
+        if plumb > RIDGE_2X8_DEPTH_IN + 1e-9:
+            why.append(
+                f'plumb cut {plumb:.2f}" deeper than a 2x8 ({RIDGE_2X8_DEPTH_IN:g}")')
+        report.add('Ridge R802.3', 'roof',
+                   '; '.join(why) or 'engineered ridge required',
+                   'ridge board not less in depth than the cut end, or a '
+                   'ridge beam where ties are omitted (IRC R802.3)',
+                   'engineered ridge beam (LVL), size by supplier or PE',
+                   'WARN')
+    if not cathedral:
+        report.add('Ceiling joists R802.5', 'roof',
+                   'Ceiling joist span Table R802.5 is not in this app',
+                   'supplier/PE check (no span value invented)',
+                   '2x6 ceiling joists listed; PE/supplier to confirm span',
+                   'WARN')
 
 
 def add_truss_roof_row(report, settings, span_ft: float) -> None:

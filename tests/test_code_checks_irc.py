@@ -809,13 +809,13 @@ def test_stick_rafter_uses_drawn_roof_runs():
     assert '13.5 ft run' in size[0].check and '11.0 ft run' in size[1].check
     assert all('R802.4.1' in i.check for i in size)
     assert not [i for i in size if i.required == '2x12+']
-    assert not [i for i in size if i.severity == 'ERROR']
-    # Provided is the takeoff size, not an outline-derived 2x12+.
+    # Stick takeoff now always lists 2x6 rafters; undersize is a code-check
+    # flag, not a size-up on the list. Provided is the takeoff size, not
+    # an outline-derived 2x12+.
     assert all('takeoff' in i.provided and '2x12+' not in i.provided for i in size)
-    assert all(i.severity == 'OK' for i in size)
     assert size[0].required == '2x8' and size[1].required == '2x6'
-    # The shorter run is smaller than the takeoff member: OK with a note.
-    assert 'larger than required 2x6' in size[1].provided
+    assert size[0].provided == '2x6 (takeoff)' and size[0].severity == 'ERROR'
+    assert size[1].provided == '2x6 (takeoff)' and size[1].severity == 'OK'
 
 
 def test_rafter_run_follows_ridge_axis_and_offset():

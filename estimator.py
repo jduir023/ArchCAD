@@ -17,6 +17,12 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import List, Optional
 
+from roof_hardware_data import (
+    BRACE_STOCK_FT, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_LVL,
+    hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
+    ridge_type_for_stick, roof_hardware_points, truss_stations_in,
+)
+
 # ── Stock lumber lengths available for purchase ───────────────────────────────
 
 _ALL_STOCK_FT = [8, 10, 12, 14, 16, 18, 20]
@@ -894,7 +900,12 @@ _HOUSE_RANK = {
               ('bridging', 5), ('adhesive', 8), ('subfloor', 7), ('screw', 9),
               ('rim', 3), ('band', 3), ('joist', 2), ('post', 6),
               ('cantilever', 0), ('girder', 0), ('beam', 0)),
-    'Roof': (('top-chord', 0.1), ('bottom-chord', 0.2), ('web lumber', 0.3),
+    'Roof': (('top-chord', 0.1),
+             # Laterals/braces must not use the 'bottom-chord lumber' or
+             # 'gable-end truss' slots (those are earlier in the section).
+             ('bottom-chord lateral', 10), ('gable brace', 10),
+             ('diagonal truss', 10),
+             ('bottom-chord', 0.2), ('web lumber', 0.3),
              ('adhesive', 0.5), ('gusset', 0.4),
              ('hip rafter', 4.3), ('jack rafter', 4.6), ('girder', 2), ('jack', 3),
              ('step-down', 3), ('gable', 1),
@@ -1787,6 +1798,9 @@ class EstimatorSettings:
     # walls 1/2"; a ceiling framed at 24" o.c. 5/8", at 16" o.c. 1/2".
     drywall_wall_in:   float  = 0.0
     drywall_ceiling_in: float = 0.0
+    # Stick-built cathedral / vaulted: no ceiling joists or rafter ties.
+    # The ridge is an engineered LVL; size by the supplier or a PE.
+    cathedral_ceiling:  bool   = False
 
     # Concrete / footings
     footing_dia_in:    int    = 12        # inches (tube form)
@@ -3356,10 +3370,14 @@ class MaterialEstimator:
             add('2x3 downspout (10 ft)', spout_pcs, 'pcs',
                 f'{spouts} downspouts, 1 per 40 lf of gutter')
             fascia = eave_lf + rake_lf
-            add('2x6 sub-fascia (16 ft)', math.ceil(fascia / 16), 'pcs',
-                f'{fascia:.0f} lf eaves + rakes')
-            add('Aluminum fascia cover 6" (12 ft)', math.ceil(fascia / 12), 'pcs',
-                f'{fascia:.0f} lf')
+            # Stick-built roof framing already lists subfascia and fascia.
+            stick_roof = (str(getattr(settings, 'roof_framing', 'stick')) == 'stick'
+                          and bool(getattr(settings, 'include_roof', False)))
+            if not stick_roof:
+                add('2x6 sub-fascia (16 ft)', math.ceil(fascia / 16), 'pcs',
+                    f'{fascia:.0f} lf eaves + rakes')
+                add('Aluminum fascia cover 6" (12 ft)', math.ceil(fascia / 12), 'pcs',
+                    f'{fascia:.0f} lf')
             soffit_sf = fascia * ov
             add('Vented vinyl soffit panel 12" wide (12 ft length)', math.ceil(soffit_sf / 12), 'pcs',
                 f'{soffit_sf:.0f} sqft, {ov:.1f} ft overhang')
@@ -8268,6 +8286,7 @@ class MaterialEstimator:
 
         # Jacks: at each spacing step from each corner, both sides of each hip.
         jack_runs = []
+        jack_lengths = []
         i = 1
         while i * r_sp / 12.0 < run - 1e-6:
             jack_runs.append(i * r_sp / 12.0)
@@ -8284,21 +8303,234 @@ class MaterialEstimator:
                            f'at {r_sp:g}" o.c., runs {jack_runs[0]:.1f}-'
                            f'{jack_runs[-1]:.1f} ft (+{waste:.0f}% waste)')
 
-        # Ridge board only for the hip ridge, L - W, same depth as the hips.
+        # Ridge, ceiling joists, ties and fascia are added by _calc_roof
+        # after this returns, so a cathedral / LVL ridge is applied once.
+        n_rafters = _adj(commons) if False else (commons + 4 + (len(jack_lengths) if jack_lengths else 0))
+        return n_rafters
+
+    def _add_nested_brace_boards(self, report: MaterialReport, name: str,
+                                 lengths_in: list[float], waste: float,
+                                 note: str) -> None:
+        """Nest brace runs into 10/12/16 ft stock and add 10% waste."""
+        lengths_ft = [float(x) / 12.0 for x in lengths_in if x and x > 0]
+        if not lengths_ft:
+            return
+        brace = LumberSchedule(list(BRACE_STOCK_FT))
+        net: dict[int, int] = {}
+        top = max(brace._stock)
+        for lf in lengths_ft:
+            part = brace.fill_run(lf) if lf > top else {brace.round_up(lf): 1}
+            for stock, count in part.items():
+                net[stock] = net.get(stock, 0) + count
+        for stock, count in sorted(net.items()):
+            qty = self._waste_pcs(count, waste)
+            # Keep the note stable so two roof masses merge cleanly.
+            report.add(self.CAT_ROOF, f'2x4 {name} × {stock}\'',
+                       qty, 'pcs', note)
+
+    def _roof_hardware_spec(self, width_ft: float, length_ft: float,
+                            settings: EstimatorSettings, n_stations: int,
+                            along_y: bool = True, **extra) -> dict:
+        """Plan-inch hardware for a W x L rectangle origin at (0, 0)."""
+        width_in = float(width_ft) * 12.0
+        length_in = float(length_ft) * 12.0
+        spacing = float(extra.pop('spacing_in', 0) or 0)
+        if spacing <= 0:
+            if str(getattr(settings, 'roof_framing', 'stick')) == 'truss':
+                spacing = float(getattr(settings, 'truss_spacing_in', 24.0) or 24.0)
+            else:
+                spacing = float(getattr(settings, 'rafter_spacing', 16) or 16)
+        stations = truss_stations_in(length_in if along_y else width_in, spacing)
+        if n_stations and len(stations) != int(n_stations):
+            eave_in_len = length_in if along_y else width_in
+            if int(n_stations) <= 1:
+                stations = [0.0] if eave_in_len <= 0 else [0.0, eave_in_len][:int(n_stations)]
+            else:
+                step = eave_in_len / (int(n_stations) - 1)
+                stations = [i * step for i in range(int(n_stations) - 1)] + [eave_in_len]
+        extra.setdefault(
+            'roof_framing', str(getattr(settings, 'roof_framing', 'stick') or 'stick'))
+        extra.setdefault(
+            'cathedral_ceiling', bool(getattr(settings, 'cathedral_ceiling', False)))
+        extra.setdefault(
+            'truss_type', str(getattr(settings, 'truss_type', '') or ''))
+        return roof_hardware_points(
+            bb=(0.0, 0.0, width_in, length_in),
+            plate_z=0.0,
+            pitch=float(settings.roof_pitch or 4),
+            eave_in=float(settings.rafter_overhang_ft or 0.0) * 12.0,
+            stations=stations,
+            along_y=along_y,
+            spacing_in=spacing,
+            **extra)
+
+    def _add_truss_bracing(self, report: MaterialReport, bldg_w_ft: float,
+                           bldg_l_ft: float, settings: EstimatorSettings,
+                           total: int, hip: bool, waste: float = 10.0) -> None:
+        """Stock-board laterals, diagonals and gable braces from the schema."""
+        spec = self._roof_hardware_spec(
+            bldg_w_ft, bldg_l_ft, settings, total, along_y=True,
+            roof_framing='truss', include_gable_braces=not hip)
+        lat_note = (
+            'Bottom-chord laterals about 10 ft apart, nested 10/12/16 ft '
+            'with 10% waste. Placement and size per BCSI / truss supplier')
+        self._add_nested_brace_boards(
+            report, 'bottom-chord lateral brace',
+            [hardware_run_length_in(r) for r in spec.get('laterals') or []],
+            waste, lat_note)
+        diag_note = (
+            'Diagonal braces in the bottom-chord plane, one per bay between '
+            'laterals, nested 10/12/16 ft with 10% waste. Per BCSI / supplier')
+        self._add_nested_brace_boards(
+            report, 'diagonal truss brace',
+            [hardware_run_length_in(r) for r in spec.get('diagonals') or []],
+            waste, diag_note)
+        if not hip:
+            gable_note = (
+                'Gable brace, end-truss peak to first interior bottom chord '
+                'at mid-span, nested 10/12/16 ft with 10% waste. Per BCSI / supplier')
+            self._add_nested_brace_boards(
+                report, 'gable brace',
+                [hardware_run_length_in(r) for r in spec.get('gable_braces') or []],
+                waste, gable_note)
+
+    def _add_stick_roof_accessories(self, report: MaterialReport,
+                                    sched: LumberSchedule, span_ft: float,
+                                    eave_ft: float, slope_len_ft: float,
+                                    rafter_count: int, settings: EstimatorSettings,
+                                    hip: bool) -> None:
+        """Fascia, subfascia, barge rafters, lookouts, one hurricane tie each."""
+        ov_ft = float(settings.rafter_overhang_ft or 0.0)
+        eave_run = eave_ft + 2.0 * ov_ft
+        rake_run = slope_len_ft
+        sub_runs = [eave_run, eave_run]
+        if hip:
+            sub_runs.extend([span_ft + 2.0 * ov_ft, span_ft + 2.0 * ov_ft])
+        else:
+            sub_runs.extend([rake_run] * 4)
+        cover = 'eaves + rakes' if not hip else 'all eaves (hip)'
+
+        def _add_nested_runs(runs, desc, note):
+            net = {}
+            for run in runs:
+                for stock, count in sched.fill_run(run).items():
+                    net[stock] = net.get(stock, 0) + count
+            for stock, count in sorted(net.items()):
+                report.add(self.CAT_ROOF, f'{desc} × {stock}\'',
+                           count, 'pcs', note)
+
+        _add_nested_runs(sub_runs, '2x6 subfascia',
+                         f'{sum(sub_runs):.0f} lf {cover}')
+        _add_nested_runs(sub_runs, '1x6 fascia',
+                         f'{sum(sub_runs):.0f} lf fascia over the subfascia')
+        if not hip:
+            barges = [slope_len_ft] * 4
+            _add_nested_runs(barges, '2x6 barge rafter',
+                             'Two barge rafters on each gable rake')
+            looks = (math.floor(span_ft * 12 / 24) + 1) * 2
+            look_len = sched.round_up(max(6.0, ov_ft + 3.0))
+            report.add(self.CAT_ROOF, f'2x4 lookout × {look_len}\'',
+                       looks, 'pcs', 'Both gable overhangs @ 24" o.c.')
+        report.add(self.CAT_ROOF, 'Hurricane tie (Simpson H2.5A)',
+                   rafter_count, 'each', '1 per rafter')
+        if rafter_count:
+            report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
+                       max(1, math.ceil(rafter_count * 8 / 100)), 'lbs',
+                       '~8 nails per connector')
+
+    def _add_stick_ceiling_and_ties(self, report: MaterialReport,
+                                    sched: LumberSchedule, span_ft: float,
+                                    eave_ft: float, settings: EstimatorSettings,
+                                    cathedral: bool) -> None:
+        """2x6 ceiling joists; they are the R802.3.1 rafter ties when present."""
+        if cathedral:
+            return
+        r_sp = float(settings.rafter_spacing or 16)
+        n = math.floor(eave_ft * 12 / r_sp) + 1
+        net: dict[int, int] = {}
+        for _ in range(max(0, n)):
+            for stock, count in sched.fill_run(span_ft).items():
+                net[stock] = net.get(stock, 0) + count
+        note = (
+            f'{n} ceiling joists at {r_sp:g}" o.c. spanning {span_ft:.1f} ft; '
+            f'they are the rafter ties (IRC R802.3.1) when nailed to the '
+            f'rafters at the plate and joined over interior bearing. '
+            f'Ceiling-joist span Table R802.5 is not in this app; size and '
+            f'splice/lap are a supplier/PE check (no span value was invented)')
+        for stock, count in sorted(net.items()):
+            report.add(self.CAT_ROOF, f'2x6 ceiling joist × {stock}\'',
+                       count, 'pcs', note)
+
+    def _stick_ridge_and_warnings(self, report: MaterialReport,
+                                  sched: LumberSchedule, ridge_ft: float,
+                                  run_ft: float, settings: EstimatorSettings,
+                                  basis: str, r_sp: float) -> str:
+        """List the 2x8 ridge or an unsized LVL; emit code/PE warnings.
+
+        Returns the ridge_type schema value.
+        """
+        from code_tables import min_rafter
+        cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
+        pitch = float(settings.roof_pitch or 4)
+        rtype = ridge_type_for_stick(pitch, cathedral=cathedral, rafter_size='2x6')
+        plumb = plumb_cut_depth_in('2x6', pitch)
         if ridge_ft > 0:
-            ridge_sz = hip_sz.split('x')[-1]
-            pieces = ({sched.round_up(ridge_ft): 1} if ridge_ft <= max(sched._stock)
-                      else sched.fill_run(ridge_ft))
-            for stock, count in sorted(pieces.items()):
-                report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
-                           count, 'pcs', f'{ridge_ft:.1f} lf hip ridge (L {L:.0f} - W {W:.0f})')
-            pairs = per_side
-            collar_count = math.ceil(pairs / 2)
-            if collar_count:
-                collar_stock = sched.round_up(W * 0.33)
-                report.add(self.CAT_ROOF, f'2x4 collar tie × {collar_stock}\'',
-                           collar_count, 'pcs',
-                           'Every other common pair along the ridge')
+            if rtype == RIDGE_TYPE_LVL:
+                why = []
+                if cathedral:
+                    why.append(
+                        'cathedral ceiling (no ceiling joists or rafter ties)')
+                if ridge_needs_engineered(pitch, cathedral=False, rafter_size='2x6'):
+                    why.append(
+                        f'2x6 plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
+                        f'({RIDGE_2X8_DEPTH_IN:g}", IRC R802.3)')
+                note = (
+                    f'{ridge_ft:.0f} lf ridge, engineered ridge beam (LVL); '
+                    f'size by LVL supplier or licensed PE. '
+                    + '; '.join(why))
+                report.add(self.CAT_ROOF,
+                           f'engineered ridge beam (LVL) × {ridge_ft:.0f}\'',
+                           1, 'pcs', note)
+                msg = (
+                    'Engineered ridge beam (LVL) required: ' + '; '.join(why)
+                    + '. Size by LVL supplier or licensed PE (IRC R802.3).')
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
+            else:
+                for stock, count in sorted(sched.fill_run(ridge_ft).items()):
+                    report.add(self.CAT_ROOF, f'2x8 ridge board × {stock}\'',
+                               count, 'pcs', f'{ridge_ft:.0f} lf ridge (IRC R802.3)')
+        size_req = min_rafter(run_ft, r_sp, getattr(settings, 'lumber_species', 'SP'))
+        if size_req not in ('2x4', '2x6'):
+            label = ('past Table R802.4.1(1)' if size_req == '2x12+'
+                     else f'Table R802.4.1(1) requires {size_req}')
+            msg = (
+                f'2x6 rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
+                + (f'({basis}) ' if basis else '')
+                + f'is {label}. Have the rafters checked by a supplier or PE.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        if not cathedral:
+            msg = (
+                'Ceiling joist span is a supplier/PE check (2021 IRC Table '
+                'R802.5 is not in this app; no span value was invented).')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        else:
+            msg = (
+                'Cathedral ridge: no ceiling joists or rafter ties; '
+                'engineered ridge beam, size by LVL supplier or licensed PE '
+                '(IRC R802.3).')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        if plumb > RIDGE_2X8_DEPTH_IN + 1e-9:
+            msg = (
+                f'Rafter plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
+                f'({RIDGE_2X8_DEPTH_IN:g}"; IRC R802.3). Listed as an '
+                f'engineered ridge beam (LVL); size by LVL supplier or licensed PE.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        return rtype
 
     def _calc_roof(self, report: MaterialReport,
                    sched: LumberSchedule,
@@ -8331,9 +8563,11 @@ class MaterialEstimator:
             if drawn:
                 r_run, basis = drawn
                 slope_len_ft = rafter_length(r_run, pitch, ov_ft * 12.0)
+            # Owner (QB-11): stick rafters and ceiling joists stay 2x6;
+            # a span past Table R802.4.1 is a warning, not a size change.
             size = min_rafter(r_run, r_sp)
-            over_table = size == '2x12+'
-            member = '2x12' if over_table else size
+            over_table = size not in ('2x4', '2x6')
+            member = '2x6'
             if self._stick_roof_is_hip(settings, roofs):
                 # Hip roof: hip rafters, jacks, commons on the ridge
                 # section only, and a ridge board only L - W long.
@@ -8345,33 +8579,40 @@ class MaterialEstimator:
                     bx0, by0, bx1, by1 = self._box(rf)
                     if bx1 - bx0 > 12 and by1 - by0 > 12:
                         h_span, h_eave = (bx1 - bx0) / 12.0, (by1 - by0) / 12.0
-                self._calc_hip_rafters(report, sched, h_span, h_eave, r_run,
-                                       basis, member, size, settings)
+                n_rafters = self._calc_hip_rafters(
+                    report, sched, h_span, h_eave, r_run,
+                    basis, member, size, settings)
+                W, L = min(h_span, h_eave), max(h_span, h_eave)
+                ridge_ft = max(0.0, L - W)
+                self._stick_ridge_and_warnings(
+                    report, sched, ridge_ft, r_run, settings, basis, r_sp)
+                self._add_stick_ceiling_and_ties(
+                    report, sched, W, L, settings,
+                    bool(getattr(settings, 'cathedral_ceiling', False)))
+                self._add_stick_roof_accessories(
+                    report, sched, W, L, slope_len_ft, n_rafters, settings,
+                    hip=True)
             else:
                 rafter_stock = sched.round_up(slope_len_ft)
                 rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
-                adj_rafters  = int(math.ceil(rafter_count * (1 + waste / 100)))
-                note = (f'{rafter_count} rafters × {rafter_stock} ft '
-                        f'(+{waste:.0f}% waste). IRC size for a {r_run:.1f} ft run '
+                note = (f'{rafter_count} rafters × {rafter_stock} ft. '
+                        f'IRC size for a {r_run:.1f} ft run '
                         + (f'({basis}) ' if basis else '')
-                        + f'at {r_sp}" o.c. is {size}.')
+                        + f'at {r_sp}" o.c. is {size}; listed as 2x6.')
                 if over_table:
-                    note += ' That run is past the rafter table. Have the roof engineered.'
+                    note += ' That run is past the rafter table. Have the rafters checked.'
                 report.add(self.CAT_ROOF, f'{member} rafter × {rafter_stock}\'',
-                           adj_rafters, 'pcs', note)
+                           rafter_count, 'pcs', note)
 
-                # Ridge board — continuous run cut from stock, same depth as the rafter.
                 ridge_ft = eave_ft + 2 * ov_ft
-                ridge_sz = member.split('x')[-1]
-                for stock, count in sorted(sched.fill_run(ridge_ft).items()):
-                    report.add(self.CAT_ROOF, f'2x{ridge_sz} ridge board × {stock}\'',
-                               count, 'pcs', f'{ridge_ft:.0f} lf ridge')
-
-                # Collar ties: every other rafter pair
-                collar_count = math.ceil(rafter_count / 2 / 2)
-                collar_stock = sched.round_up(span_ft * 0.33)   # ~1/3 of the span
-                report.add(self.CAT_ROOF, f'2x4 collar tie × {collar_stock}\'',
-                           collar_count, 'pcs', 'Every other rafter pair')
+                self._stick_ridge_and_warnings(
+                    report, sched, ridge_ft, r_run, settings, basis, r_sp)
+                self._add_stick_ceiling_and_ties(
+                    report, sched, span_ft, eave_ft, settings,
+                    bool(getattr(settings, 'cathedral_ceiling', False)))
+                self._add_stick_roof_accessories(
+                    report, sched, span_ft, eave_ft, slope_len_ft,
+                    rafter_count, settings, hip=False)
 
         # Roof sheathing (both systems). Cover the rake overhang too.
         roof_area = slope_len_ft * (eave_ft + 2 * ov_ft) * 2
@@ -8508,16 +8749,13 @@ class MaterialEstimator:
         report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
                    max(1, math.ceil(ties * 8 / 100)), 'lbs', '~8 nails per connector')
 
-        # Permanent lateral bracing — bottom chord + webs (~3 continuous rows)
-        rows = 3
-        for stock, count in sorted(sched.fill_run(bldg_l_ft * rows).items()):
-            report.add(self.CAT_ROOF, f'2x4 continuous lateral truss bracing × {stock}\'',
-                       count, 'pcs', f'{rows} rows (bottom chord + webs), per BCSI B3')
-
-        # Diagonal (stabilizer) bracing — ~every 4th truss
-        diag = max(2, math.ceil(total / 4))
-        report.add(self.CAT_ROOF, f'2x4 diagonal stabilizer brace × {sched.round_up(8.0)}\'',
-                   diag, 'pcs', 'Diagonal run bracing (~every 4th truss)')
+        # Permanent truss bracing from the plan-inch hardware schema:
+        # bottom-chord laterals about 10 ft apart, diagonals, gable brace.
+        # Nested into 10/12/16 ft stock with 10% waste. Hip roofs have no
+        # gable brace (no gable).
+        self._add_truss_bracing(
+            report, bldg_w_ft, bldg_l_ft, settings, total, hip,
+            waste=float(getattr(settings, 'waste_pct', 10.0) or 10.0))
 
         # Gable-end outriggers / lookouts for the overhang, both ends.
         # A hip roof has no gable overhang to carry.
@@ -12233,6 +12471,36 @@ class CodeChecker:
             report.add(member, 'roof',
                        'Eave overhang check',
                        '<= 24"', f'{overhang_in:.0f}"', 'OK')
+        if not is_truss:
+            self._check_stick_ridge(report, rooms, settings, species, sp_txt,
+                                    scene_items, span_ft, rafter_spacing)
+
+    def _check_stick_ridge(self, report: CodeReport, rooms, settings, species,
+                           sp_txt, scene_items, span_ft, rafter_spacing):
+        """Plumb-cut vs 2x8, cathedral PE flag, and R802.5 availability."""
+        from code_checks_irc import rafter_runs
+        pitch = float(getattr(settings, 'roof_pitch', 4) or 4)
+        cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
+        plumb = plumb_cut_depth_in('2x6', pitch)
+        if cathedral:
+            report.add('Ridge R802.3', 'roof',
+                       'Cathedral ridge (no ceiling joists or rafter ties)',
+                       'ridge beam designed in accepted engineering practice',
+                       'engineered ridge beam (LVL), size by supplier or PE',
+                       'WARN')
+        if plumb > RIDGE_2X8_DEPTH_IN + 1e-9:
+            report.add('Ridge R802.3', 'roof',
+                       f'2x6 plumb cut {plumb:.2f}" vs 2x8 ridge '
+                       f'({RIDGE_2X8_DEPTH_IN:g}")',
+                       'ridge not less in depth than the cut end of the rafter',
+                       'engineered ridge beam (LVL), size by supplier or PE',
+                       'WARN')
+        if not cathedral:
+            report.add('Ceiling joists R802.5', 'roof',
+                       'Ceiling joist span Table R802.5 is not in this app',
+                       'supplier/PE check (no span value invented)',
+                       '2x6 ceiling joists listed; PE/supplier to confirm span',
+                       'WARN')
 
     @staticmethod
     def _rafter_rank(size: str) -> int:

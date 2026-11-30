@@ -3386,8 +3386,8 @@ class MainWindow(QMainWindow):
         self._est_sec_concrete.add_widget(self._est_ftg_depth_row)
 
         self._est_sec_roof = _section('🏠  Roof Framing')
-        self._est_roof_system = _combo(['Stick-built (rafters)', 'Trusses'],
-                                       'Stick-built (rafters)')
+        self._est_roof_system = _combo(['Trusses', 'Stick built'],
+                                       'Trusses')
         self._est_roof_system.currentTextChanged.connect(self._est_on_roof_system_changed)
         self._est_truss_type = _combo(
             ['Fink (common)', 'King Post', 'Queen Post', 'Howe', 'Double Fink (WW)',
@@ -3409,12 +3409,19 @@ class MainWindow(QMainWindow):
         self._est_pitch_row    = _row('📐  Roof pitch:',     self._est_pitch)
         self._est_overhang_row = _row('➡️  Eave overhang:',  self._est_rafter_overhang)
         self._est_rafter_row   = _row('🪵  Rafter spacing:', self._est_rafter_sp)
+        self._est_cathedral = _chk('Cathedral ceiling (no ceiling joists)', False)
+        self._est_cathedral.setToolTip(
+            'Stick-built vaulted / cathedral roof: no ceiling joists or '
+            'rafter ties. The ridge is listed as an engineered LVL; size '
+            'by the LVL supplier or a licensed PE (IRC R802.3).')
+        self._est_cathedral_row = _row('🏠  Cathedral:', self._est_cathedral)
         self._est_sec_roof.add_widget(self._est_roof_system_row)
         self._est_sec_roof.add_widget(self._est_truss_type_row)
         self._est_sec_roof.add_widget(self._est_truss_sp_row)
         self._est_sec_roof.add_widget(self._est_pitch_row)
         self._est_sec_roof.add_widget(self._est_overhang_row)
         self._est_sec_roof.add_widget(self._est_rafter_row)
+        self._est_sec_roof.add_widget(self._est_cathedral_row)
         self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
         self._est_sec_ky = _section('📘  Kentucky / IRC 2021')
@@ -4602,6 +4609,7 @@ class MainWindow(QMainWindow):
         self._est_truss_type_row.setVisible(is_truss)
         self._est_truss_sp_row.setVisible(is_truss)
         self._est_rafter_row.setVisible(not is_truss)
+        self._est_cathedral_row.setVisible(not is_truss)
 
     def _est_on_type_changed(self, btype: str):
         """Show the rows for this project type, then refresh the materials list."""
@@ -4731,6 +4739,7 @@ class MainWindow(QMainWindow):
         else:
             self._est_truss_type_row.setVisible(False)
             self._est_truss_sp_row.setVisible(False)
+            self._est_cathedral_row.setVisible(False)
 
         # ── Material Types ───────────────────────────────────────────────
         for w in (self._est_sec_mat_types, self._est_flooring_type_row,
@@ -4991,7 +5000,8 @@ class MainWindow(QMainWindow):
                                      '2x8 laid flat' if str(v).startswith('2x8')
                                      else '2x6 laid flat'),
             'roof_framing':      lambda v: self._est_roof_system.setCurrentText(
-                                     'Trusses' if v == 'truss' else 'Stick-built (rafters)'),
+                                     'Trusses' if v == 'truss' else 'Stick built'),
+            'cathedral_ceiling': lambda v: self._est_cathedral.setChecked(bool(v)),
             'truss_type':        lambda v: self._est_truss_type.setCurrentText(
                                      truss_label.get(v, 'Fink (common)')),
             'truss_spacing_in':  lambda v: self._est_truss_sp.setCurrentText(f'{int(v)}" o.c.'),
@@ -6160,6 +6170,7 @@ class MainWindow(QMainWindow):
             self._est_chk_roofing, self._est_chk_trim, self._est_chk_finish,
             self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
+            self._est_cathedral,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -7277,6 +7288,7 @@ class MainWindow(QMainWindow):
             rafter_spacing     = int(float(self._est_rafter_sp.currentText().split('"')[0])),
             rafter_overhang_ft = self._est_rafter_overhang.value() / 12.0,
             roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
+            cathedral_ceiling  = self._est_cathedral.isChecked(),
             truss_type         = _TRUSS_TYPE_KEY.get(self._est_truss_type.currentText(), 'fink'),
             truss_spacing_in   = _truss_spacing_in(self._est_truss_sp.currentText()),
             footing_dia_in     = self._est_footing_dia_in(),

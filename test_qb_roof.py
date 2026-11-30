@@ -1,0 +1,333 @@
+# -*- coding: utf-8 -*-
+"""
+DennCad qb-roof (Nov 29 2026): truss hurricane ties and bracing, stick-built
+roof option, and the plan-inch roof hardware schema the 3D viewer calls.
+
+Run:  python -m pytest test_qb_roof.py
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from code_checks_irc import check_stick_roof_framing  # noqa: E402
+from estimator import (  # noqa: E402
+    CodeChecker, CodeReport, EstimatorSettings, MaterialEstimator,
+)
+from roof_hardware_data import (  # noqa: E402
+    LATERAL_OC_IN, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_2X8, RIDGE_TYPE_LVL,
+    hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
+    ridge_type_for_stick, roof_hardware_points, truss_stations_in,
+)
+
+
+def _rect(w_ft, l_ft, label='Main'):
+    return [{'type': 'room', 'x': 0, 'y': 0, 'w': w_ft * 12, 'h': l_ft * 12,
+             'label': label}]
+
+
+def _settings(**kw):
+    base = dict(include_roof=True, include_roofing=False, include_trim=False,
+                include_siding=False, include_walls=False,
+                include_substructure=False, include_decking=False,
+                include_hardware=False, include_concrete=False,
+                include_drywall=False, include_insulation=False,
+                include_flooring=False, include_doors_windows=False,
+                include_finish=False, include_electrical=False,
+                include_plumbing=False, include_hvac=False,
+                include_fixtures=False, building_type='building',
+                roof_pitch=4, rafter_spacing=16, rafter_overhang_ft=1.5,
+                waste_pct=10.0)
+    base.update(kw)
+    return EstimatorSettings(**base)
+
+
+def _lines(rep, *subs):
+    return [ln for ln in rep.lines
+            if all(s.lower() in (ln.category + ' ' + ln.description + ' '
+                                 + ln.notes).lower()
+                   for s in subs)]
+
+
+def _descs(rep, *subs):
+    return [ln.description for ln in _lines(rep, *subs)]
+
+
+def _fallback_like(bb, plate_z, pitch, eave_in, stations, along_y=True):
+    """Reference layout matching cq-3d5 viewer3d_roof_hw.fallback_roof_hardware."""
+    minx, miny, maxx, maxy = (float(v) for v in bb)
+    z_plate = float(plate_z)
+    z_chord = z_plate + 3.5
+    pitch = max(1.0, float(pitch or 4))
+    eave = max(0.0, float(eave_in or 0.0))
+    stations = [float(s) for s in (stations or [])]
+    ties, laterals, diagonals, gable_braces = [], [], [], []
+    if len(stations) < 1:
+        return {'overhang_in': eave, 'ties': ties, 'laterals': laterals,
+                'diagonals': diagonals, 'gable_braces': gable_braces}
+    if along_y:
+        a0, a1 = minx, maxx
+        mid = (minx + maxx) / 2.0
+        rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
+        for y in stations:
+            ties.append({'x': minx, 'y': y, 'z': z_plate})
+            ties.append({'x': maxx, 'y': y, 'z': z_plate})
+
+        def span_pt(a, b):
+            return a, b
+    else:
+        a0, a1 = miny, maxy
+        mid = (miny + maxy) / 2.0
+        rise = ((maxy - miny) / 2.0) * (pitch / 12.0)
+        for x in stations:
+            ties.append({'x': x, 'y': miny, 'z': z_plate})
+            ties.append({'x': x, 'y': maxy, 'z': z_plate})
+
+        def span_pt(a, b):
+            return b, a
+
+    y0, y1 = stations[0], stations[-1]
+    xs = []
+    x = a0 + LATERAL_OC_IN
+    while x <= a1 - 18.0:
+        xs.append(x)
+        x += LATERAL_OC_IN
+    if not xs and (a1 - a0) >= 96.0:
+        xs.append((a0 + a1) / 2.0)
+    for a in xs:
+        x1, yA = span_pt(a, y0)
+        x2, yB = span_pt(a, y1)
+        laterals.append({'x1': x1, 'y1': yA, 'x2': x2, 'y2': yB, 'z': z_chord})
+    chain = [a0] + xs + [a1]
+    for i in range(len(chain) - 1):
+        a, b = chain[i], chain[i + 1]
+        if abs(b - a) < 24.0:
+            continue
+        x1, yA = span_pt(a, y0)
+        x2, yB = span_pt(b, y1)
+        diagonals.append({'x1': x1, 'y1': yA, 'z1': z_chord,
+                          'x2': x2, 'y2': yB, 'z2': z_chord})
+    z_peak = z_chord + rise
+    if len(stations) >= 2 and rise >= 4.0:
+        interior = stations[1]
+        gx, gy = span_pt(mid, stations[0])
+        ix, iy = span_pt(mid, interior)
+        gable_braces.append({'x1': gx, 'y1': gy, 'z1': z_peak,
+                             'x2': ix, 'y2': iy, 'z2': z_chord})
+        if stations[-1] != stations[0]:
+            interior2 = stations[-2]
+            gx2, gy2 = span_pt(mid, stations[-1])
+            ix2, iy2 = span_pt(mid, interior2)
+            gable_braces.append({'x1': gx2, 'y1': gy2, 'z1': z_peak,
+                                 'x2': ix2, 'y2': iy2, 'z2': z_chord})
+    return {'overhang_in': eave, 'ties': ties, 'laterals': laterals,
+            'diagonals': diagonals, 'gable_braces': gable_braces}
+
+
+def test_schema_matches_viewer_fallback_30x40():
+    bb = (0.0, 0.0, 360.0, 480.0)
+    stations = truss_stations_in(480.0, 24.0)
+    kwargs = dict(bb=bb, plate_z=96.0, pitch=4, eave_in=18.0,
+                  stations=stations, along_y=True, spacing_in=24.0)
+    got = roof_hardware_points(**kwargs)
+    exp = _fallback_like(bb, 96.0, 4, 18.0, stations, True)
+    assert list(got)[:5] == ['overhang_in', 'ties', 'laterals', 'diagonals',
+                             'gable_braces']
+    assert 'ridge_type' not in got
+    assert got['overhang_in'] == exp['overhang_in'] == 18.0
+    assert got['ties'] == exp['ties']
+    assert len(got['ties']) == 2 * 21
+    assert got['laterals'] == exp['laterals']
+    assert len(got['laterals']) == 2  # 120" and 240" on a 360" span
+    assert got['diagonals'] == exp['diagonals']
+    assert len(got['diagonals']) == 3
+    assert got['gable_braces'] == exp['gable_braces']
+    assert len(got['gable_braces']) == 2
+    # Types
+    assert isinstance(got['overhang_in'], float)
+    assert all(set(p) == {'x', 'y', 'z'} for p in got['ties'])
+    assert all(set(r) == {'x1', 'y1', 'x2', 'y2', 'z'} for r in got['laterals'])
+    assert all(set(r) == {'x1', 'y1', 'z1', 'x2', 'y2', 'z2'}
+               for r in got['diagonals'] + got['gable_braces'])
+
+
+def test_schema_along_x_and_short_span_mid_lateral():
+    bb = (0.0, 0.0, 480.0, 96.0)  # 8 ft span along Y
+    stations = truss_stations_in(480.0, 24.0)
+    got = roof_hardware_points(
+        bb=bb, plate_z=0.0, pitch=6, eave_in=12.0, stations=stations,
+        along_y=False, spacing_in=24.0)
+    exp = _fallback_like(bb, 0.0, 6, 12.0, stations, False)
+    assert got == exp
+    assert len(got['laterals']) == 1  # mid-span fallback, span == 96"
+
+
+def test_stick_schema_adds_ridge_type_only():
+    bb = (0.0, 0.0, 288.0, 288.0)
+    stations = truss_stations_in(288.0, 16.0)
+    got = roof_hardware_points(
+        bb=bb, plate_z=96.0, pitch=4, eave_in=18.0, stations=stations,
+        along_y=True, spacing_in=16.0, roof_framing='stick')
+    assert got['laterals'] == [] and got['diagonals'] == [] and got['gable_braces'] == []
+    assert len(got['ties']) == 2 * len(stations)
+    assert got['ridge_type'] == RIDGE_TYPE_2X8
+    vaulted = roof_hardware_points(
+        bb=bb, plate_z=96.0, pitch=4, eave_in=18.0, stations=stations,
+        along_y=True, spacing_in=16.0, roof_framing='stick',
+        cathedral_ceiling=True)
+    assert vaulted['ridge_type'] == RIDGE_TYPE_LVL
+
+
+def test_ridge_type_triggers_plumb_cut_and_cathedral():
+    assert plumb_cut_depth_in('2x6', 4) < RIDGE_2X8_DEPTH_IN
+    assert plumb_cut_depth_in('2x6', 12) > RIDGE_2X8_DEPTH_IN
+    assert not ridge_needs_engineered(4, cathedral=False)
+    assert ridge_needs_engineered(4, cathedral=True)
+    assert ridge_needs_engineered(12, cathedral=False)
+    assert ridge_type_for_stick(4, cathedral=False) == RIDGE_TYPE_2X8
+    assert ridge_type_for_stick(12, cathedral=False) == RIDGE_TYPE_LVL
+    assert ridge_type_for_stick(4, cathedral=True) == RIDGE_TYPE_LVL
+
+
+def test_truss_ties_two_per_truss_plus_nails():
+    items = _rect(30, 40)
+    s = _settings(roof_framing='truss', truss_type='fink', truss_spacing_in=24)
+    rep = MaterialEstimator().run(items, s)
+    ties = _lines(rep, 'Hurricane tie / truss clip (Simpson H2.5A)')
+    assert len(ties) == 1
+    # floor(40*12/24)+1 = 21 trusses, 2 ties each
+    assert ties[0].qty == 42
+    assert '2 per truss' in ties[0].notes
+    nails = _lines(rep, 'Teco / connector nails')
+    assert nails and nails[0].qty == max(1, math.ceil(42 * 8 / 100))
+
+
+def test_truss_bracing_stock_and_gable():
+    items = _rect(30, 40)
+    s = _settings(roof_framing='truss', truss_type='fink', truss_spacing_in=24)
+    rep = MaterialEstimator().run(items, s)
+    laterals = _lines(rep, 'bottom-chord lateral')
+    diags = _lines(rep, 'diagonal truss brace')
+    gables = _lines(rep, 'gable brace')
+    assert laterals and diags and gables
+    for ln in laterals + diags + gables:
+        assert '10/12/16' in ln.notes or 'BCSI' in ln.notes
+        # stock is 10, 12 or 16, never 8
+        assert any(f"× {n}'" in ln.description or f"x {n}'" in ln.description.lower()
+                   for n in (10, 12, 16))
+        assert "× 8'" not in ln.description
+    # Hip: no gable brace
+    hip = MaterialEstimator().run(
+        items, _settings(roof_framing='truss', truss_type='hip',
+                         truss_spacing_in=24))
+    assert not _lines(hip, 'gable brace')
+    assert _lines(hip, 'bottom-chord lateral')
+    assert _lines(hip, 'Hurricane tie / truss clip (Simpson H2.5A)')
+
+
+def _stick_rep(w, l, **kw):
+    return MaterialEstimator().run(
+        _rect(w, l), _settings(roof_framing='stick', **kw))
+
+
+def test_stick_30x40_and_24x24_takeoffs():
+    a = _stick_rep(30, 40, roof_pitch=4)
+    b = _stick_rep(24, 24, roof_pitch=4)
+    # 30x40: (40*12/16 + 1) * 2 = 62 rafters; 24x24: (24*12/16 + 1)*2 = 38
+    ra = _lines(a, '2x6 rafter')
+    rb = _lines(b, '2x6 rafter')
+    assert ra and ra[0].qty == 62
+    assert rb and rb[0].qty == 38
+    assert _lines(a, '2x8 ridge board')
+    assert _lines(b, '2x8 ridge board')
+    assert _lines(a, '2x6 ceiling joist')
+    assert _lines(b, '2x6 ceiling joist')
+    assert _lines(a, '2x6 subfascia') and _lines(a, '1x6 fascia')
+    assert _lines(a, '2x6 barge rafter') and _lines(a, '2x4 lookout')
+    ties_a = _lines(a, 'Hurricane tie (Simpson H2.5A)')
+    assert ties_a and ties_a[0].qty == 62
+    assert '1 per rafter' in ties_a[0].notes
+    # 15 ft run is past SP 2x6 @ 16" (13-6); 12 ft run is not.
+    assert any('R802.4' in w for w in a.warnings)
+    assert not any('R802.4.1(1) requires' in w or 'past Table R802.4.1' in w
+                   for w in b.warnings)
+    # R802.5 PE note on both (table not in the app)
+    assert any('R802.5' in w for w in a.warnings)
+    assert any('R802.5' in w for w in b.warnings)
+
+
+def test_stick_lvl_triggers():
+    # (a) plumb cut deeper than 2x8
+    steep = _stick_rep(24, 24, roof_pitch=12)
+    assert _lines(steep, 'engineered ridge beam (LVL)')
+    assert not _lines(steep, '2x8 ridge board')
+    assert any('plumb cut' in w.lower() or 'R802.3' in w for w in steep.warnings)
+    # (b) cathedral / no joists or ties
+    cath = _stick_rep(24, 24, roof_pitch=4, cathedral_ceiling=True)
+    assert _lines(cath, 'engineered ridge beam (LVL)')
+    assert not _lines(cath, '2x6 ceiling joist')
+    assert not _lines(cath, '2x8 ridge board')
+    assert any('cathedral' in w.lower() for w in cath.warnings)
+    # size is not invented
+    desc = _lines(cath, 'engineered ridge beam (LVL)')[0]
+    assert 'size by LVL supplier or licensed PE' in desc.notes
+    assert '2x10' not in desc.description and '2-ply' not in desc.notes.lower()
+
+
+def test_code_checks_stick_rows():
+    items = _rect(24, 24)
+    s = _settings(roof_framing='stick', roof_pitch=12, cathedral_ceiling=False)
+    report = CodeReport()
+    check_stick_roof_framing(report, items, s)
+    elems = [i.element for i in report.issues]
+    assert any('R802.3' in e for e in elems)
+    s2 = _settings(roof_framing='stick', roof_pitch=4)
+    report2 = CodeReport()
+    check_stick_roof_framing(report2, items, s2)
+    assert any('R802.5' in i.element for i in report2.issues)
+    # Truss path adds no stick rows
+    report3 = CodeReport()
+    check_stick_roof_framing(
+        report3, items, _settings(roof_framing='truss', truss_type='fink'))
+    assert report3.issues == []
+
+
+def test_default_truss_takeoff_only_bracing_lines_change():
+    """Wren-style truss takeoff: ties unchanged; only bracing lines move."""
+    # Reproduce the first wren roof mass: 28 ft span x 40 ft, hip, 6/12, 24"
+    items = _rect(28, 40)
+    s = _settings(roof_framing='truss', truss_type='hip', roof_pitch=6,
+                  truss_spacing_in=24, rafter_overhang_ft=2.0)
+    rep = MaterialEstimator().run(items, s)
+    ties = _lines(rep, 'Hurricane tie / truss clip (Simpson H2.5A)')
+    assert ties and '2 per truss' in ties[0].notes
+    # 21 trusses
+    assert ties[0].qty == 42
+    nails = _lines(rep, 'Teco / connector nails')
+    assert nails and nails[0].qty == max(1, math.ceil(42 * 8 / 100))
+    # Old continuous-lateral / every-4th wording is gone
+    assert not _lines(rep, 'continuous lateral truss bracing')
+    assert not _lines(rep, 'diagonal stabilizer brace')
+    assert _lines(rep, 'bottom-chord lateral')
+    assert _lines(rep, 'diagonal truss brace')
+    assert not _lines(rep, 'gable brace')  # hip
+
+
+if __name__ == '__main__':
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith('test_') and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f'  PASS  {name}')
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f'  FAIL  {name}\n        {exc}')
+    print(f'\n  {len(tests) - failed}/{len(tests)} passed')
+    sys.exit(1 if failed else 0)
