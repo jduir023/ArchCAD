@@ -6,6 +6,11 @@ For Wren's OMEGA-MINI capture. Read-only: makes a throw-away OpenGL context
 (moderngl standalone, then Qt's QOpenGLContext on a QOffscreenSurface for the
 3.3 core profile DennGL asks for) and writes what the driver reports. Writes
 nothing else: no QSettings, registry, cache or temp files.
+
+Needs no QT_QPA_PLATFORM setting and never hangs: each probe runs in its own
+child process with a timeout (PROBE_TIMEOUT_S).  The Qt probe tries the native
+'windows' platform first (QT_QPA_PLATFORM cleared), then 'offscreen'; the
+platform each probe used is recorded.  The main process never imports Qt.
 Default output: gl_info-<COMPUTERNAME>-<yyyymmdd-HHMMSS>.txt in the current dir.
 """
 from __future__ import annotations
@@ -14,6 +19,7 @@ import datetime as _dt
 import json
 import os
 import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -76,12 +82,54 @@ def _qt_info():
         ctx.doneCurrent()
 
 
+PROBE_TIMEOUT_S = 25.0
+
+
+def _probe_child(kind, qpa=None):
+    """Run one probe in a child process (timeout, never hangs). Returns a dict."""
+    env = dict(os.environ)
+    env.pop('QT_QPA_PLATFORM', None)
+    if qpa:
+        env['QT_QPA_PLATFORM'] = qpa
+    try:
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), '--probe', kind],
+                           env=env, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return {'error': f'probe {kind} timed out after {PROBE_TIMEOUT_S:.0f}s', 'qpa': qpa or 'native'}
+    for line in reversed((p.stdout or '').splitlines()):
+        if line.startswith('GLINFO '):
+            try:
+                d = json.loads(line[7:])
+                d.setdefault('qpa_requested', qpa or 'native')
+                return d
+            except ValueError:
+                break
+    tail = ((p.stderr or '') + (p.stdout or '')).strip().splitlines()[-3:]
+    return {'error': f'probe {kind} rc={p.returncode}: ' + ' | '.join(tail), 'qpa_requested': qpa or 'native'}
+
+
+def _qt_info_any():
+    tried = []
+    for qpa in (None, 'offscreen'):
+        r = _probe_child('qt', qpa)
+        if 'error' not in r:
+            if tried:
+                r['earlier_attempts'] = tried
+            return r
+        tried.append(r)
+    return {'error': 'no Qt 3.3 core context', 'attempts': tried}
+
+
 def main(argv):
+    if len(argv) > 2 and argv[1] == '--probe':
+        fn = {'mgl': _moderngl_info, 'qt': _qt_info}[argv[2]]
+        print('GLINFO ' + json.dumps(fn(), default=str), flush=True)
+        return 0
     stamp = _dt.datetime.now().strftime('%Y%m%d-%H%M%S')
     host = os.environ.get('COMPUTERNAME') or platform.node() or 'host'
     out = Path(argv[1]) if len(argv) > 1 else Path(f'gl_info-{host}-{stamp}.txt')
-    mg = _moderngl_info()
-    qt = _qt_info()
+    mg = _probe_child('mgl')
+    qt = _qt_info_any()
     exts = mg.pop('extensions', []) if isinstance(mg, dict) else []
     lines = [
         f'DennCad gl_info  {stamp}  host={host}',

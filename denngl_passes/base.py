@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import tiers
-from .frame_view import set_uniform, resources
+from .frame_view import set_uniform, resources, has_uniform
 
 MESH_ATTRS = (('in_pos', 3), ('in_nrm', 3), ('in_uv', 2), ('in_tan', 3), ('in_bin', 3))
 
@@ -98,7 +98,7 @@ def mesh_vao(ctx, prog, vbo, ibo, cache):
     if v is None:
         fmt, names = [], []
         for n, c in MESH_ATTRS:
-            if n in prog:
+            if has_uniform(prog, n):
                 fmt.append(f'{c}f')
                 names.append(n)
             else:
@@ -114,7 +114,7 @@ def set_all(prog, values: dict):
 
 
 def bind_tex(prog, name, tex, unit):
-    if name in prog:
+    if has_uniform(prog, name):
         tex.use(location=unit)
         prog[name].value = unit
 
@@ -137,10 +137,10 @@ def bind_lighting(prog, frame, first_unit=8):
     u = first_unit
     sh = t.get('shadow')
     if sh is not None:
-        if 'u_shadow' in prog:
+        if has_uniform(prog, 'u_shadow'):
             sh['depth'].use(location=u)
             prog['u_shadow'].value = u
-        if 'u_shadow_raw' in prog:
+        if has_uniform(prog, 'u_shadow_raw'):
             sh['raw_sampler'].use(location=u + 1)
             prog['u_shadow_raw'].value = u + 1
         set_all(prog, {'u_cascade_vp': sh['vp'], 'u_cascade_far': sh['far'], 'u_cascade_rect': sh['rect'],
@@ -161,7 +161,7 @@ def bind_lighting(prog, frame, first_unit=8):
         set_all(prog, {'u_probe_on': 1, 'u_probe_min': pr['min'], 'u_probe_max': pr['max'], 'u_probe_pos': pr['pos']})
     else:
         set_uniform(prog, 'u_probe_on', 0)
-        if 'u_probe' in prog and ibl is not None:
+        if has_uniform(prog, 'u_probe') and ibl is not None:
             ibl['dummy_cube'].use(location=u + 5)
             prog['u_probe'].value = u + 5
     return u + 6
@@ -187,7 +187,7 @@ class MaterialBinder:
                 mask |= 1 << unit
             else:
                 self.res.white_tex().use(location=unit)
-            if uname in prog:
+            if has_uniform(prog, uname):
                 prog[uname].value = unit
         set_all(prog, {
             'u_has_maps': mask, 'u_base_color': tuple(m['base']), 'u_roughness': m['roughness'],

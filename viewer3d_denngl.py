@@ -282,12 +282,23 @@ void main() {
 
 
 def _set(prog, name, value):
-    if name in prog:
+    if _has_uniform(prog, name):
         prog[name].value = value
 
 
+def _has_uniform(prog, name):
+    names = getattr(prog, '_dg_names', None)
+    if names is None:
+        names = frozenset(prog)      # Program has no __contains__: cache the member names
+        try:
+            prog._dg_names = names
+        except AttributeError:
+            pass
+    return name in names
+
+
 def _setm(prog, name, m):
-    if name in prog:
+    if _has_uniform(prog, name):
         prog[name].write(gl_mat(m).tobytes())
 
 

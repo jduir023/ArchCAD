@@ -231,9 +231,24 @@ def gl_mat(m):
     return np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
 
 
+def has_uniform(prog, name):
+    """``name in prog`` without the linear scan: moderngl 5 Program has no
+    __contains__, so ``in`` iterates every member (CQ perf, 3:43 PM profile:
+    ~37k member iterations per frame).  Member names are fixed at link time,
+    so they are cached on the program object."""
+    names = getattr(prog, '_dg_names', None)
+    if names is None:
+        names = frozenset(prog)
+        try:
+            prog._dg_names = names
+        except AttributeError:      # pragma: no cover - slotted Program
+            pass
+    return name in names
+
+
 def set_uniform(prog, name, value):
     """Set a uniform if the program uses it (unused uniforms are optimised out)."""
-    if name not in prog:
+    if not has_uniform(prog, name):
         return False
     u = prog[name]
     dim = getattr(u, 'dimension', 0)

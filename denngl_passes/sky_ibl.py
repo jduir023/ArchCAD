@@ -22,7 +22,7 @@ import os
 import numpy as np
 
 from .base import Pass, set_all, bind_tex
-from .frame_view import set_uniform
+from .frame_view import set_uniform, has_uniform
 
 LEVELS = 6
 SKY_INTENSITY = 0.55    # analytic sky radiance scale vs the sun (sun ~5x sky irradiance)
@@ -117,7 +117,7 @@ class SkyIBLPass(Pass):
             'u_turbidity': float(sky.get('turbidity', 2.6)), 'u_sky_intensity': float(sky.get('intensity', SKY_INTENSITY)),
             'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
         })
-        if 'u_hdri' in prog:
+        if has_uniform(prog, 'u_hdri'):
             tex = self._hdri(sky['hdri']) if mode else self.res.white_tex()
             bind_tex(prog, 'u_hdri', tex, 7)
 

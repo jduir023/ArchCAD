@@ -59,6 +59,28 @@ def caster_in_cascade(vp, bmin, bmax):
     return not (np.all(xy[:, 0] < -1) or np.all(xy[:, 0] > 1) or np.all(xy[:, 1] < -1) or np.all(xy[:, 1] > 1))
 
 
+def caster_corners(items):
+    """(N, 8, 4) AABB corners + zero-box flags for DrawItems (built once per item list)."""
+    lo = np.array([np.asarray(it.bmin, 'f8') for it in items], 'f8').reshape(-1, 3)
+    hi = np.array([np.asarray(it.bmax, 'f8') for it in items], 'f8').reshape(-1, 3)
+    sel = np.array([[i & 1, (i >> 1) & 1, (i >> 2) & 1] for i in range(8)], bool)
+    c = np.where(sel[None, :, :], hi[:, None, :], lo[:, None, :])
+    c = np.concatenate([c, np.ones(c.shape[:2] + (1,))], axis=2)
+    zero = ~np.any(hi - lo, axis=1)
+    return c, zero
+
+
+def casters_in_cascade(vp, corners, zero):
+    """caster_in_cascade for every item at once (same test, one matmul)."""
+    if not len(zero):
+        return zero.copy()
+    p = corners @ np.asarray(vp, 'f8').T
+    xy = p[..., :2] / p[..., 3:4]
+    out = (np.all(xy[..., 0] < -1, axis=1) | np.all(xy[..., 0] > 1, axis=1)
+           | np.all(xy[..., 1] < -1, axis=1) | np.all(xy[..., 1] > 1, axis=1))
+    return zero | ~out
+
+
 def fit_cascade(corners, light_dir, res, scene_radius):
     c = corners.mean(0)
     r = float(np.max(np.linalg.norm(corners - c, axis=1)))
@@ -87,6 +109,7 @@ class ShadowCSMPass(Pass):
         self.raw = None
         self._cfg = None
         self._vaos = {}
+        self._cc = None          # (items, n, corners, zero) caster AABB cache
 
     def _alloc(self, n, res):
         import moderngl
@@ -136,6 +159,10 @@ class ShadowCSMPass(Pass):
         prog = self.prog('shadow_depth', frame)
         gprog = self.prog('grass_shadow', frame) if (t.grass_shadows and frame.grass is not None) else None
         d0 = max(frame.near, 1.0)
+        items = frame.opaque
+        if self._cc is None or self._cc[0] is not items or self._cc[1] != len(items):
+            self._cc = (items, len(items)) + caster_corners(items)
+        cc, cz = self._cc[2], self._cc[3]
         for i in range(n):
             corners = frustum_slice_corners(frame.view, frame.proj, d0, splits[i])
             vp, texel = fit_cascade(corners, frame.sun_dir, res, scene_r)
@@ -144,8 +171,9 @@ class ShadowCSMPass(Pass):
             rects[i] = (cx / cols, cy / rows, 1.0 / cols, 1.0 / rows)
             self.fbo.viewport = (cx * res, cy * res, res, res)
             set_uniform(prog, 'u_light_vp', vp)
-            for item in frame.opaque:
-                if not item.cast_shadow or not caster_in_cascade(vp, item.bmin, item.bmax):
+            inside = casters_in_cascade(vp, cc, cz)
+            for k, item in enumerate(items):
+                if not item.cast_shadow or not inside[k]:
                     continue
                 set_uniform(prog, 'u_model', item.model)
                 mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)

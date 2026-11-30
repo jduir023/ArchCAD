@@ -28,6 +28,7 @@ import math
 import os
 import random
 import sys
+import re
 import time
 from pathlib import Path
 
@@ -41,12 +42,17 @@ ap.add_argument('--renderer', default='quick', choices=['quick', 'denngl', 'clas
 ap.add_argument('--tier', default='', choices=['', 'ultra', 'high', 'medium', 'low', 'auto'])
 ap.add_argument('--fallback', default='none', choices=['none', 'novulkan', 'vkfail', 'd3dfail', 'glfail'])
 ap.add_argument('--watchdog', type=float, default=420.0)
+# QPA platform for the run. Default: the native one (QT_QPA_PLATFORM is cleared).
+# 'offscreen' / 'minimal' only to reproduce a bad setup: fps is then INVALID.
+ap.add_argument('--platform', default='', choices=['', 'windows', 'offscreen', 'minimal'])
 ARGS = ap.parse_args()
 TAG = 'live-%s-%s-%s-%s-tier%s' % (
     ARGS.renderer, ARGS.api, ARGS.mode, ARGS.fallback,
     ARGS.tier if ARGS.tier else 'default')
 ROOT = _iso.isolate(TAG)
 os.environ.pop('QT_QPA_PLATFORM', None)
+if ARGS.platform:
+    os.environ['QT_QPA_PLATFORM'] = ARGS.platform
 os.environ.pop('QSG_RHI_BACKEND', None)
 os.environ.pop('QT_WIDGETS_RHI_BACKEND', None)
 # DENNCAD_RENDERER (final name) picks the 3D view; DENNCAD_3D is the older
@@ -484,6 +490,54 @@ def fps_qtimer(v, seconds=3.0, step=0.01):
     return (v.frame_count() - n0) / dt if dt > 0 else 0.0
 
 
+_SOFTWARE_GL = re.compile(r'llvmpipe|softpipe|swiftshader|gdi generic|microsoft basic render'
+                          r'|software rasterizer|mesa offscreen', re.I)
+
+
+def fps_environment(v, d):
+    """What the fps number was measured on: QPA platform, GL strings, core
+    profile, screen refresh.  valid=False unless the platform is 'windows' and
+    (DennGL) a hardware GL context drew the frames."""
+    from PySide6.QtGui import QSurfaceFormat
+    plat = QGuiApplication.platformName()
+    env = dict(platform=plat, kind=getattr(d, 'renderer_kind', None))
+    try:
+        scr = (d.screen() if d is not None else None) or QGuiApplication.primaryScreen()
+        env['screen'] = scr.name()
+        env['refresh_hz'] = round(float(scr.refreshRate()), 1)
+    except Exception:
+        pass
+    st = v.stats() if callable(getattr(v, 'stats', None)) else {}
+    g = st.get('gl', {}) or {}
+    env.update(gl_vendor=g.get('vendor', ''), gl_renderer=g.get('renderer', ''),
+               gl_version=g.get('version', ''), frame_ms_cpu=st.get('frame_ms'),
+               draws=st.get('draws'), passes=st.get('passes'), forward=st.get('forward'),
+               pass_ms={k: round(float(x), 3) for k, x in (st.get('pass_ms') or {}).items()})
+    try:
+        ctx = v._canvas.context()
+        fmt = ctx.format() if ctx is not None else None
+        if fmt is not None:
+            env['gl_profile'] = {QSurfaceFormat.OpenGLContextProfile.CoreProfile: 'core',
+                                 QSurfaceFormat.OpenGLContextProfile.CompatibilityProfile: 'compat'
+                                 }.get(fmt.profile(), 'none')
+            env['gl_format'] = '%d.%d' % (fmt.majorVersion(), fmt.minorVersion())
+            env['swap_interval'] = fmt.swapInterval()
+            env['core'] = env['gl_profile'] == 'core'
+    except Exception as e:
+        env['gl_profile_error'] = repr(e)
+    why = []
+    if plat != 'windows':
+        why.append('QPA platform %r (not windows)' % plat)
+    if ARGS.renderer == 'denngl':
+        if env['kind'] != 'denngl':
+            why.append('renderer %r drew, not denngl' % env['kind'])
+        if not env['gl_renderer'] or _SOFTWARE_GL.search(env['gl_renderer'] + ' ' + env['gl_vendor']):
+            why.append('software or unknown GL renderer %r' % env['gl_renderer'])
+    env['valid'] = not why
+    env['invalid_reason'] = '; '.join(why)
+    return env
+
+
 def run_fps():
     open_scene(SCENES[0][1])
     d, v, st = show_3d()
@@ -507,11 +561,26 @@ def run_fps():
             break
         time.sleep(0.1)
     pump(0.8)
+    if not callable(getattr(v, 'frame_count', None)):
+        # e.g. offscreen QPA: DennGL is unavailable and Classic drew.  No fps number.
+        env = fps_environment(v, d)
+        why = env['invalid_reason'] or 'view %s has no frame counter' % type(v).__name__
+        res = dict(api='', base_faces=len(base), stress_faces=len(big), fps_qtimer=[],
+                   fps_median=None, bar=55, env=env, valid=False, invalid_reason=why, pass_=False)
+        P('FPS INVALID', why)
+        P('FPS', res)
+        d.reject()
+        pump(0.3)
+        return res
     qt = [fps_qtimer(v) for _ in range(3)]
     med = sorted(qt)[1]
+    env = fps_environment(v, d)
     res = dict(api=api_in_use(v), base_faces=len(base), stress_faces=len(big),
                tris=getattr(v._scene, 'triangles', None), fps_qtimer=[round(x, 2) for x in qt],
-               fps_median=round(med, 2), bar=55, pass_=med >= 55)
+               fps_median=round(med, 2), bar=55, env=env, valid=env['valid'],
+               invalid_reason=env['invalid_reason'], pass_=bool(env['valid'] and med >= 55))
+    if not env['valid']:
+        P('FPS INVALID', env['invalid_reason'])
     P('FPS', res)
     d.reject()
     pump(0.3)
