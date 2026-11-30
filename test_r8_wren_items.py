@@ -89,14 +89,15 @@ def test_plain_30x40_barn_matches_the_hand_count():
     # Trusses: ceil(40 / 4) + 1 = 11.
     assert int(_q(rep, 'prefab roof truss')) == 11
     # Wall metal (item D): eave walls 2 x ceil(40 / 3) = 2 x 14 = 28
-    # full-height sheets (12 ft post + 1 ft = 13 ft = 156"), + 2 spares.
+    # full-height sheets (qb-gc3 owner default D: the 12 ft wall height,
+    # 144"; was 12 + 1 ft = 156"), + 2 spares.
     assert int(_q(rep, "metal wall panel (3' wide")) == 28
     assert int(_q(rep, 'wall panel, spare')) == 2
     # Gable metal: 30 ft end = 10 sheets; high-edge rise at 3, 6, 9, 12,
     # 15 ft x 4/12 = 12/24/36/48/60", mirrored: 2 each per end x 2 ends,
-    # each ordered full length: 156" + rise = 168/180/192/204/216".
+    # each ordered full length: 144" + rise = 156/168/180/192/204".
     ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
-    assert ends == {f'Metal wall panel, gable end × {156 + n}"': 4
+    assert ends == {f'Metal wall panel, gable end × {144 + n}"': 4
                     for n in (60, 48, 36, 24, 12)}, ends
     # Roof metal: eave 40 + 2 x 1.5 = 43 ft / 3 = 15 per slope x 2 = 30,
     # +10% = 33; length (15 + 1.5) x 1.054 = 17.39 ft = 208.7" + 1.5" = 210".
@@ -223,25 +224,26 @@ def _barn16():
 def test_gable_end_sheets_are_ordered_full_length():
     rep = _barn16()
     ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
+    # qb-gc3 owner default D: a 16 ft wall takes 192" sheets (was 204").
     assert ends == {f'Metal wall panel, gable end × {n}"': 4
-                    for n in (264, 252, 240, 228, 216)}, ends
+                    for n in (252, 240, 228, 216, 204)}, ends
     assert not _lines(rep, 'gable cut')
     for ln in _lines(rep, 'gable end'):
-        assert '204" eave panel +' in ln.notes and 'cuts the rake on site' in ln.notes
+        assert '192" eave panel +' in ln.notes and 'cuts the rake on site' in ln.notes
     full = _lines(rep, "metal wall panel (3' wide")
     assert [(ln.description, int(ln.qty)) for ln in full] == [
-        ("Metal wall panel (3' wide × 17' tall)", 28)]
+        ("Metal wall panel (3' wide × 16' tall)", 28)]
 
 
 def test_two_spare_full_height_wall_sheets():
     rep = _barn16()
     spare = _lines(rep, 'wall panel, spare')
     assert [(ln.description, int(ln.qty)) for ln in spare] == [
-        ("Metal wall panel, spare (3' wide × 17' tall)", 2)]
+        ("Metal wall panel, spare (3' wide × 16' tall)", 2)]
     assert "doesn't break where intended" in spare[0].notes
     assert MaterialEstimator._PB_EXTRA_WALL_SHEETS == 2
     text = rep.render_list()
-    assert '\n30@204"\n4@264"\n4@252"\n4@240"\n4@228"\n4@216"\n' in text
+    assert '\n30@192"\n4@252"\n4@240"\n4@228"\n4@216"\n4@204"\n' in text
 
 
 def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
@@ -253,7 +255,8 @@ def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
     monkeypatch.setattr(MaterialEstimator, '_PB_GABLE_WALLS_IN_FULL', True)
     rep = _barn16()
     assert int(_q(rep, "metal wall panel (3' wide")) == 47
-    assert '\n49@204"\n4@264"\n' in rep.render_list()
+    # qb-gc3 owner default D: 192" on the 16 ft wall (was 204").
+    assert '\n49@192"\n4@252"\n' in rep.render_list()
 
 
 # -- E) house floor girders sized by IRC R502.5 / Table R602.7(2) ------------
@@ -280,9 +283,11 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         kw = dict(K2_KW, foundation_type=fd)
         rep = MaterialEstimator().run([dict(i) for i in items], EstimatorSettings(**kw))
         groups = takeoff_girder_groups(rep.lines)
+        # qb-gc3 owner defaults A/B: 3-ply 2x10, posts every 8 ft, one
+        # girder per wing (15 ft bays), 2 on the 41 ft center.
         assert [(g['place'], g['plies'], g['size'], g['post_ft']) for g in groups] == [
-            ('crawl space', 3, '2x12', 8.0), ('crawl space', 2, '2x12', 8.0),
-            ('crawl space', 2, '2x12', 8.0), ('second floor', 3, '2x12', 8.0)]
+            ('crawl space', 3, '2x10', 8.0), ('crawl space', 3, '2x10', 8.0),
+            ('crawl space', 3, '2x10', 8.0), ('second floor', 3, '2x10', 8.0)]
         for ln in rep.lines:
             if 'girder' in ln.description and 'joist span' in (ln.notes or ''):
                 assert 'IRC R502.5, Table R602.7(2)' in ln.notes
@@ -290,7 +295,12 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         chk = CodeChecker().run([dict(i) for i in items], EstimatorSettings(**kw),
                                 KY_DEFAULTS.copy())
         rows = [i for i in chk.issues if i.element.startswith(('Girder', 'Cantilever'))]
-        assert len(rows) == 4 and not [r for r in rows if r.severity == 'ERROR'], rows
+        # The owner kept 3-ply 2x10 at 8 ft "with code warnings": the Code
+        # Check still reads the note and reports each as past Table
+        # R602.7(2) (the takeoff warns too). Was 4 OK rows on 3-2x12/2-2x12.
+        assert len(rows) == 4 and all(r.severity == 'ERROR' for r in rows), rows
+        assert all(r.provided == '8 ft between posts' for r in rows), rows
+        assert any('past IRC Table R602.7(2)' in w for w in rep.warnings)
         for g, r in zip(groups, rows):
             assert f"{g['plies']}-ply {g['size']}" in r.required
         assert not _lines(rep, 'footing (added posts)')
@@ -298,8 +308,12 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
 
 def test_house_girder_picks_the_smallest_that_spans():
     m = MaterialEstimator()
-    assert m._house_girder(10.0, 8.0)[:2] == ('2-2x12', 8.0)
-    assert m._house_girder(13.7, 8.0)[:2] == ('3-2x12', 8.0)
+    # qb-gc3 owner default A: from 2-2x8, 2-2x10, 3-2x8, 3-2x10 the smallest
+    # that spans; none does -> 3-2x10 at the drawn spacing (code warning).
+    assert m._house_girder(10.0, 8.0)[:2] == ('3-2x10', 8.0)   # 20 ft: fits
+    assert m._house_girder(13.7, 8.0)[:2] == ('3-2x10', 8.0)   # 27.4 ft: past, kept
+    assert 'Code warning; not changed' in m._house_girder(13.7, 8.0)[3]
+    assert m._house_girder(13.7, 8.0, True)[:2] == ('2-2x12', 7.16)   # Prefer 2-ply
     assert m._house_girder(6.0, 6.0)[:2] == ('2-2x8', 6.0)     # 12 ft: 7'-9"
     assert m._house_girder(4.0, 6.0)[:2] == ('2-2x8', 6.0)     # under 12 ft: read at 12
 
@@ -325,16 +339,31 @@ def _tight(sp):
 
 
 def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
+    # qb-gc3 owner default A: the 3-ply 2x10 stays at the drawn 10 ft (7
+    # posts x 2 girders = 14), a code warning, not tightened.
     rep, rows = _tight(10)
     g = takeoff_girder_groups(rep.lines)
-    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x12', 9.0)]
-    note = _lines(rep, '3-ply 2x12 cantilever')[0].notes
-    assert 'tightened to 9 ft' in note and "max 9'-0\"" in note, note
-    assert not _lines(rep, 'footing (added posts)')
-    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 16
-    assert int(_q(rep, 'post ×')) == 16
-    assert [(r.severity, r.provided) for r in rows] == [('OK', '9 ft between posts')]
-    # At 8 ft the same girder spans: nothing added.
+    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x10', 10.0)]
+    note = _lines(rep, '3-ply 2x10 cantilever')[0].notes
+    assert 'Owner default 3-ply 2x10 with posts every 10 ft' in note, note
+    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 14
+    assert int(_q(rep, 'post ×')) == 14
+    assert [(r.severity, r.provided) for r in rows] == [('ERROR', '10 ft between posts')]
+    # Prefer 2-ply tightens: 2-2x12 at 7'-2" (7.16 ft), 10 posts x 2 = 20,
+    # each on one footing, and the Code Check reads it OK.
+    kw = dict(foundation_type='footer_block', building_type='building', num_stories=1,
+              post_spacing_x_ft=10, post_spacing_y_ft=10, prefer_2ply_beams=True)
+    two = MaterialEstimator().run([dict(i) for i in TIGHT], EstimatorSettings(**kw))
+    chk = CodeChecker().run([dict(i) for i in TIGHT], EstimatorSettings(**kw),
+                            KY_DEFAULTS.copy())
+    g2 = takeoff_girder_groups(two.lines)
+    assert [(x['plies'], x['size'], x['post_ft']) for x in g2] == [(2, '2x12', 7.16)]
+    assert int(_q(two, 'post ×')) == 20
+    assert not _lines(two, 'footing (added posts)')
+    assert [(i.severity, i.provided) for i in chk.issues
+            if i.element.startswith(('Girder', 'Cantilever'))] == [
+        ('OK', '7.16 ft between posts')]
+    # At 8 ft: 3-2x10 kept, 9 posts x 2 = 18, the same code warning.
     rep8, rows8 = _tight(8)
     assert not _lines(rep8, 'footing (added posts)')
-    assert [r.severity for r in rows8] == ['OK']
+    assert [r.severity for r in rows8] == ['ERROR']

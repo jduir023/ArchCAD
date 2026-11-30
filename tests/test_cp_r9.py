@@ -379,17 +379,21 @@ def test_kyle2_girders_fail_table_r602_7_2():
     # qb-r8 Wren E: the takeoff now sizes with Table R602.7(2): wings 2-ply 2x12
     # (max 8'-7"), center 3-ply 2x12 (max 9'-0"). No ERROR; the crawl girders WARN
     # (two-floor value if a bearing wall above carries the second floor).
+    # qb-gc3 (owner defaults A/B, "with code warnings"): 3-ply 2x10, posts
+    # every 8 ft, one girder per 30 ft wing (15 ft bays, 30 ft table width,
+    # max 7'-4"), 2 on the 41 ft center (max 7'-7"). Past the table: 4 ERRORs,
+    # and the takeoff warns that the owner default is kept.
     report = _run(_load(_KYLE2), foundation_type='footer_block', building_type='building',
                   num_stories=2, include_roof=True)
     rows = _rows(report, 'Cantilever')
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space cantilever 1', 'WARN'), ('crawl space cantilever 2', 'WARN'),
-        ('crawl space cantilever 3', 'WARN'), ('second floor cantilever 1', 'OK')]
+        ('crawl space cantilever 1', 'ERROR'), ('crawl space cantilever 2', 'ERROR'),
+        ('crawl space cantilever 3', 'ERROR'), ('second floor cantilever 1', 'ERROR')]
     by = {r.location: r for r in rows}
-    assert '3-ply 2x12' in by['crawl space cantilever 1'].required
-    assert by['crawl space cantilever 1'].required.startswith('max 9\'-0"')
-    assert '2-ply 2x12' in by['crawl space cantilever 2'].required
-    assert by['crawl space cantilever 2'].required.startswith('max 8\'-7"')
+    assert '3-ply 2x10' in by['crawl space cantilever 1'].required
+    assert by['crawl space cantilever 1'].required.startswith('max 7\'-7"')
+    assert '3-ply 2x10' in by['crawl space cantilever 2'].required
+    assert by['crawl space cantilever 2'].required.startswith('max 7\'-4"')
     assert all(r.provided == '8 ft between posts' for r in rows)
 
 

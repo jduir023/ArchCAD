@@ -53,12 +53,13 @@ def _scenario(bt):
 
 
 def test_standalone_deck_scenario_footing_note_pins_full_ky_text():
-    # 30 x 40 posts-foundation deck: 20 footings, 12" tube, note on the
-    # existing Sonotube line; diameter unchanged.
+    # 30 x 40 posts-foundation deck: 15 footings (qb-gc3 fix 9: posts under
+    # the 3 beam lines only, 5 each; was the 20-point grid), 12" tube, note
+    # on the existing Sonotube line; diameter unchanged.
     notes = [ln.notes for ln in _scenario('deck').lines
              if 'sonotube tube form' in (ln.description or '').lower()]
     assert notes, 'expected a standalone-deck footing tube line'
-    assert notes[0] == ('20 posts × 3.5 ft depth ' + KY_FOOTING)
+    assert notes[0] == ('15 posts × 3.5 ft depth ' + KY_FOOTING)
 
 
 def test_standalone_porch_scenario_footing_note_pins_full_ky_text():

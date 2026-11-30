@@ -250,6 +250,8 @@ def story_rise_in(settings) -> float:
     """Floor-to-floor rise of one story: ceiling height + floor framing."""
     ceiling = _f(getattr(settings, 'ceiling_ht_ft', 8.0), 8.0) * 12.0
     fs = str(getattr(settings, 'floor_system', '') or '')
+    if fs.endswith('_12'):
+        fs = fs[:-3]    # qb-gc3: '2x10_12' / '2x12_12' are 2x10 / 2x12 at 12" o.c.
     if fs in FLOOR_SYSTEM_DEPTH_IN:
         floor = FLOOR_SYSTEM_DEPTH_IN[fs]
     else:

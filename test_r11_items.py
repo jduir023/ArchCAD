@@ -42,8 +42,9 @@ def _footing_bits(rep):
 # -- 1) upper-floor cantilever posts on every foundation --------------------------
 
 # kyle2 first floor (test_r9_girder_footings): Left and Right wing 30 x 50,
-# Center 56 x 41. Two girders per area, posts every 8 ft along the long
-# side: wings 8 x 2 x 2 = 32, center 8 x 2 = 16, total 48 first-floor
+# Center 56 x 41. qb-gc3 owner default B: one girder per wing (30 ft),
+# the 41 ft center keeps 2; posts every 8 ft along the long side: wings
+# 8 x 2 = 16, center 8 x 2 = 16, total 32 first-floor
 # cantilever posts (crawl only; posts foundation uses the 134-point grid).
 # Second floor: Center 56 x 41, joist span 41 ft, 2 girders along 56 ft,
 # posts every 8 ft: 0, 8, ... 56 = 8 per girder x 2 = 16. Those 16 get a
@@ -56,8 +57,9 @@ def test_upper_girder_posts_on_every_foundation():
             # 16 upper posts, 16 caps, 16 bases; note names the bearing.
             if fd in ('footer_block', 'concrete_wall'):
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
-                assert len(post) == 1 and int(post[0].qty) == 48 + 16, (fd, fs, post)
-                assert '48 first floor on footings + 16 upper floor, bear on the cantilever or blocking below' in post[0].notes
+                # qb-gc3 owner default B: 32 first-floor girder posts (was 48).
+                assert len(post) == 1 and int(post[0].qty) == 32 + 16, (fd, fs, post)
+                assert '32 first floor on footings + 16 upper floor, bear on the cantilever or blocking below' in post[0].notes
             else:
                 gp = _lines(rep, 'cantilever post ×')
                 assert len(gp) == 1 and int(gp[0].qty) == 16, (fd, fs, gp)
@@ -68,12 +70,12 @@ def test_upper_girder_posts_on_every_foundation():
             assert all(ln.description == 'Simpson ABA44 cantilever post base' for ln in bases)
             assert all(ln.description == 'Simpson BC post cap (cantilever-to-post)' for ln in caps)
             if fd in ('footer_block', 'concrete_wall'):
-                # qb-r12: the 48 first-floor and 16 upper-floor caps (and
-                # bases) are one line of 64, not two same-name lines.
-                assert len(bases) == 1 and int(bases[0].qty) == 64, (fd, fs, bases)
-                assert len(caps) == 1 and int(caps[0].qty) == 64, (fd, fs, caps)
-                assert '48 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
-                assert '48 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
+                # qb-r12: the 32 first-floor (qb-gc3 default B, was 48) and
+                # 16 upper-floor caps (and bases) are one line of 48.
+                assert len(bases) == 1 and int(bases[0].qty) == 48, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 48, (fd, fs, caps)
+                assert '32 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
+                assert '32 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
                 assert 'nailed or bolted to the floor framing' in bases[0].notes
                 assert 'bear on the cantilever or blocking below' in bases[0].notes
                 up_bases, up_caps = bases, caps
@@ -90,10 +92,10 @@ def test_upper_girder_posts_on_every_foundation():
             assert 'anchor' not in up_caps[0].description.lower()
             # No extra J-bolts, tubes, rebar or footing concrete for the 16.
             if fd in ('footer_block', 'concrete_wall'):
-                assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 48
-                assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 48
-                assert int(_q(rep, 'cantilever post #4 rebar')) == 44
-                assert _q(rep, 'cantilever post footing concrete (ready-mix)') == 4.89
+                assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 32
+                assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 32
+                assert int(_q(rep, 'cantilever post #4 rebar')) == 29
+                assert _q(rep, 'cantilever post footing concrete (ready-mix)') == 3.26
             else:
                 assert _footing_bits(rep) == []
             if fd == 'posts':

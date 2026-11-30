@@ -40,8 +40,9 @@ def _house_blobs(rep):
 
 
 def _nailers(rep):
+    # qb-gc3 owner default E: the flat nailers are named stringer / furring.
     return [ln for ln in rep.lines
-            if 'siding nailer' in ln.description.lower()]
+            if 'flat stringer / furring' in ln.description.lower()]
 
 
 def metal_house():
@@ -93,13 +94,20 @@ def test_pole_barn_girts_unchanged_and_no_house_cantilever_posts():
 
 def test_metal_siding_house_has_nailers_vinyl_does_not():
     vinyl = go(house())
-    metal = go(metal_house())
+    # qb-gc3 owner default E: stringers on metal siding only, and none when
+    # the house is sheathed with OSB (the framed walls list 7/16" OSB).
+    sheathed = go(metal_house())
+    assert any(ln.description.startswith('7/16" OSB wall sheathing') for ln in sheathed.lines)
+    assert _nailers(sheathed) == []
+    metal = go(metal_house(), include_walls=False)
+    assert not any(ln.description.startswith('7/16" OSB wall sheathing') for ln in metal.lines)
     assert _nailers(vinyl) == []
+    assert _nailers(go(house(), include_walls=False)) == []
     nails = _nailers(metal)
-    assert nails, 'expected 2x4 flat siding nailers on a metal-clad house'
+    assert nails, 'expected 2x4 flat stringers on an unsheathed metal-clad house'
     # 27 x 45 ft, 8 ft walls, 5 rows (0, 24, 48, 72, 96). Count-size-length.
-    assert all(ln.description.startswith('2x4 flat siding nailer × ') for ln in nails)
-    assert all(re.match(r'\d+-2x4x\d+ flat siding nailer', ln.display) for ln in nails)
+    assert all(ln.description.startswith('2x4 flat stringer / furring × ') for ln in nails)
+    assert all(re.match(r'\d+-2x4x\d+ flat stringer / furring', ln.display) for ln in nails)
     # fill_run, no extra 10% in the notes.
     assert all('no extra 10%' in (ln.notes or '') for ln in nails)
     assert all('24" o.c.' in (ln.notes or '') for ln in nails)
