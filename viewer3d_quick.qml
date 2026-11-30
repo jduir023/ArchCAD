@@ -22,6 +22,9 @@ Item {
     property int selUid: -999999
     property string selPart: ""
     property var hiMats: ({})
+    // Materials dropped by a drawing switch stay referenced here so the
+    // render thread never sees them garbage-collected mid-frame.
+    property var retiredMats: []
     // 0=bare, 1=shadows, 2=IBL, 3=AO, 4=MSAA. Ramped from Python so the
     // first realize does not compile every effect in one GUI freeze.
     property int warmStage: 0
@@ -336,7 +339,7 @@ Item {
             if (l.sunAmbient)
                 sun.ambientColor = l.sunAmbient
             var r = Math.max(200, l.radius)
-            sun.shadowMapFar = r * 6
+            sun.shadowMapFar = Math.min(r * 6, 8000)
             sun.position = Qt.vector3d(l.cx + l.sx * r * 3, l.cy + l.sy * r * 3, l.cz + l.sz * r * 3)
             sun.eulerRotation = Qt.vector3d(l.sunPitch, l.sunYaw, 0)
         }
