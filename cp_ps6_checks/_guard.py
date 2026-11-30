@@ -124,13 +124,15 @@ def post_qapp(app, root):
     SL = QStandardPaths.StandardLocation
     out = {}
     for name in ('CacheLocation', 'GenericCacheLocation', 'AppLocalDataLocation',
-                 'AppDataLocation', 'GenericDataLocation', 'TempLocation', 'HomeLocation'):
+                 'AppDataLocation', 'GenericDataLocation', 'TempLocation'):
         loc = QStandardPaths.writableLocation(getattr(SL, name)) or ''
         out[name] = loc
         if not loc:
             continue
         if _under(loc, real):
             _fail('QStandardPaths %s=%s is inside the real profile %s' % (name, loc, real))
+    # HomeLocation is FOLDERID_Profile on Windows (ignores USERPROFILE); recorded, not written.
+    out['HomeLocation'] = QStandardPaths.writableLocation(SL.HomeLocation) or ''
     owner_dc = os.path.join(real, 'AppData', 'Local', 'DennTech', 'DennCad')
     if _under(out.get('CacheLocation', ''), owner_dc):
         _fail('CacheLocation is the owner DennCad cache')
