@@ -20,6 +20,7 @@ def _per_monitor_v2() -> None:
 
 _per_monitor_v2()
 
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui     import QPalette, QColor, QFont, QIcon
 from mainwindow import MainWindow

@@ -8,6 +8,7 @@ import json
 import math
 import uuid
 
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QGraphicsItem,
     QInputDialog, QMenu,

@@ -7,6 +7,7 @@ Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 import math
 import re
 import uuid
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsItem,
                              QGraphicsItemGroup, QStyleOptionGraphicsItem)
 from PySide6.QtCore    import Qt, QRectF, QLineF, QPointF
