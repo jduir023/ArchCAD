@@ -303,8 +303,8 @@ def test_cq_r13_ui_chrome_has_no_fancy_dashes():
     assert not offenders, "fancy dashes in UI chrome:\n" + "\n".join(offenders)
 
     # Tooltips (preset item tips and widget tips) must also stay hyphenated.
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QComboBox, QWidget
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QComboBox, QWidget
     qapp, w = _window()
     try:
         tip_offenders = []

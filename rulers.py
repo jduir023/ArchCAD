@@ -7,9 +7,9 @@ Scene unit = 1 inch.  Rulers display real-world feet.
 
 import math
 
-from PyQt6.QtWidgets import QWidget
-from PyQt6.QtCore    import QPointF
-from PyQt6.QtGui     import QPainter, QPen, QColor, QFont
+from PySide6.QtWidgets import QWidget
+from PySide6.QtCore    import QPointF
+from PySide6.QtGui     import QPainter, QPen, QColor, QFont
 
 RULER_W = 20   # ruler strip width / height in pixels
 

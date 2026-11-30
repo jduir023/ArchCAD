@@ -329,8 +329,8 @@ def test_quick_failure_swaps_in_classic_with_same_state():
 
 def test_qml_scene_compiles():
     app()
-    from PyQt6.QtCore import QUrl
-    from PyQt6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
     eng = QQmlEngine()
     eng.rootContext().setContextProperty('bridge', vq.SceneBridge())
     comp = QQmlComponent(eng, QUrl.fromLocalFile(str(vq.QML_PATH)))

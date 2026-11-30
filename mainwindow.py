@@ -2,7 +2,7 @@
 DennCad — Main window  (Phase 4: Ribbon + Rulers + Scale + Page Boundary)
 """
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QMainWindow, QToolBar, QStatusBar, QDockWidget, QWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolButton,
     QButtonGroup, QComboBox, QDoubleSpinBox, QSpinBox, QDialog, QFormLayout,
@@ -12,11 +12,11 @@ from PyQt6.QtWidgets import (
     QHeaderView, QAbstractItemView, QMenu, QFileDialog, QLineEdit,
     QSizePolicy, QLayout, QCheckBox, QTabWidget, QPlainTextEdit,
 )
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     Qt, QSize, QPointF, QMarginsF, QSizeF, QRect, QRectF, QLineF, QTimer, QEvent,
     QObject,
 )
-from PyQt6.QtGui  import (
+from PySide6.QtGui  import (
     QAction, QFont, QKeySequence, QShortcut, QColor, QCursor,
     QPdfWriter, QPageSize, QPageLayout, QPainter, QUndoCommand,
     QIcon, QPixmap, QPen,
@@ -428,7 +428,7 @@ def _combo_set_text(combo, text: str) -> bool:
 
 def _install_combo_text_aliases(combo) -> None:
     """Let setCurrentText accept old en/em-dash and minus-sign labels."""
-    from PyQt6.QtWidgets import QComboBox
+    from PySide6.QtWidgets import QComboBox
 
     def _set(text, _combo=combo):
         if _combo.findText(text) >= 0:
@@ -2018,7 +2018,7 @@ class MainWindow(QMainWindow):
         vm.addAction(a3d)
         # Renderer: Quick 3D by default; Classic 3D stays selectable.
         # Kept in QSettings, never in the .acad file.
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         self._act_classic_3d = QAction('Classic 3D renderer', self)
         self._act_classic_3d.setCheckable(True)
         self._act_classic_3d.setChecked(
@@ -3110,7 +3110,7 @@ class MainWindow(QMainWindow):
     # ── Estimator dock ────────────────────────────────────────────────────────
 
     def _build_estimator_dock(self):
-        from PyQt6.QtWidgets import QCheckBox, QSpinBox, QSizePolicy
+        from PySide6.QtWidgets import QCheckBox, QSpinBox, QSizePolicy
         dock = _EstimatorDock(
             'Estimator', self, Qt.DockWidgetArea.RightDockWidgetArea)
         dock.setMinimumWidth(480)
@@ -4665,7 +4665,7 @@ class MainWindow(QMainWindow):
         view.setPlainText(self._est_owner_list_text() if has_style else '')
 
     def _est_populate_table(self, lines):
-        from PyQt6.QtGui import QFont, QColor
+        from PySide6.QtGui import QFont, QColor
         tbl = self._est_table
         tbl.setRowCount(0)
         current_cat = None
@@ -4763,7 +4763,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, 'Estimator', f'Saved: {path}')
 
     def _est_copy_clipboard(self):
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
         if not self._store_ok():
             return
         if not self._estimator_report:
@@ -4777,8 +4777,8 @@ class MainWindow(QMainWindow):
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        from PyQt6.QtGui import QTextDocument
-        from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+        from PySide6.QtGui import QTextDocument
+        from PySide6.QtPrintSupport import QPrinter, QPrintDialog
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         dlg = QPrintDialog(printer, self)
         if not dlg.exec():
@@ -5657,7 +5657,7 @@ class MainWindow(QMainWindow):
         return 'quick'
 
     def _on_classic_3d_toggled(self, on):
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         QSettings().setValue('view/renderer_3d', 'classic' if on else 'quick')
         dlg = self._reusable_3d_dialog()
         if dlg is None:
@@ -5945,7 +5945,7 @@ class MainWindow(QMainWindow):
     def _on_3d_user_close(self, dlg, event):
         """X on the 3D window: tuck it back to stealth, keep the swapchain."""
         try:
-            from PyQt6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication
             if QApplication.instance() is not None and QApplication.instance().closingDown():
                 event.accept()
                 return
@@ -6136,7 +6136,7 @@ class MainWindow(QMainWindow):
             return
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
             return
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
         import time as _time
         self._3d_warmup_waiting = True
         app = QApplication.instance()
@@ -6230,7 +6230,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_3d_from_plan(self, throttle=False):
         """Rebuild the open 3D model from the drawing after a plan edit."""
-        from PyQt6.QtCore import QTimer
+        from PySide6.QtCore import QTimer
         import time as _time
         if throttle:
             now = _time.perf_counter()
@@ -6283,7 +6283,7 @@ class MainWindow(QMainWindow):
                 pass
         if not getattr(dlg, '_denncad_3d_undo_shortcuts', False):
             try:
-                from PyQt6.QtGui import QKeySequence, QShortcut
+                from PySide6.QtGui import QKeySequence, QShortcut
                 for seq, slot in (
                     (QKeySequence.StandardKey.Undo, self._undo_from_3d),
                     (QKeySequence.StandardKey.Redo, self._redo_from_3d),
@@ -6340,7 +6340,7 @@ class MainWindow(QMainWindow):
         return
 
     def _show_lightweight_3d_loading(self):
-        from PyQt6.QtWidgets import QLabel, QDialog, QVBoxLayout
+        from PySide6.QtWidgets import QLabel, QDialog, QVBoxLayout
         box = getattr(self, '_3d_loading_box', None)
         try:
             if box is not None and box.isVisible():
@@ -8342,7 +8342,7 @@ class MainWindow(QMainWindow):
 
     def _fill_code_table(self, issues):
         """Populate the Code Check Results table with wrap, size, and full-text tooltips."""
-        from PyQt6.QtGui import QColor
+        from PySide6.QtGui import QColor
         tbl = self._code_table
         tbl.setRowCount(0)
         sev_colors = {
@@ -8379,7 +8379,7 @@ class MainWindow(QMainWindow):
     def _run_code_check(self, show_summary: bool = True):
 
         """Run CodeChecker on current scene and populate compliance table."""
-        from PyQt6.QtGui import QColor
+        from PySide6.QtGui import QColor
         item_dicts = self._collect_item_dicts()
         settings   = self._build_est_settings()
         ky         = self._build_ky_settings()
@@ -10473,7 +10473,7 @@ class MainWindow(QMainWindow):
 
     def _pick_near(self, scene_pt, radius: float = 8.0):
         """Return the topmost CAD item within a small radius of a scene point."""
-        from PyQt6.QtCore import QRectF
+        from PySide6.QtCore import QRectF
         r = QRectF(scene_pt.x() - radius, scene_pt.y() - radius,
                    radius * 2, radius * 2)
         for it in self._canvas.scene().items(r):
@@ -10788,8 +10788,8 @@ class MainWindow(QMainWindow):
         self._open_beside('privacy.html', 'Privacy')
 
     def _open_beside(self, filename: str, title: str):
-        from PyQt6.QtCore import QUrl
-        from PyQt6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
         path = Path(__file__).resolve().parent / filename
         if not path.is_file():
             QMessageBox.information(
@@ -10862,7 +10862,7 @@ class MainWindow(QMainWindow):
         """Print the current page (to-scale, black on white)."""
         if not self._store_ok():
             return
-        from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+        from PySide6.QtPrintSupport import QPrinter, QPrintDialog
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         self._configure_printer(printer)
         dlg = QPrintDialog(printer, self)
@@ -10873,7 +10873,7 @@ class MainWindow(QMainWindow):
     def _act_print_preview(self):
         if not self._store_ok():
             return
-        from PyQt6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+        from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         self._configure_printer(printer)
         preview = QPrintPreviewDialog(printer, self)
@@ -10915,7 +10915,7 @@ class MainWindow(QMainWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         try:
-            from PyQt6.QtCore import QEvent
+            from PySide6.QtCore import QEvent
             if event.type() == QEvent.Type.WindowStateChange:
                 self._park_tucked_3d_for_minimize()
         except Exception:
@@ -10976,7 +10976,7 @@ class MainWindow(QMainWindow):
             pass
         if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
             try:
-                from PyQt6.QtWidgets import QApplication
+                from PySide6.QtWidgets import QApplication
                 app = QApplication.instance()
                 if app is not None and not app.closingDown():
                     app.quit()
@@ -11013,9 +11013,9 @@ class MainWindow(QMainWindow):
         if dlg is not None:
             try:
                 self._retire_3d_dialog()
-                from PyQt6 import sip
-                if not sip.isdeleted(dlg):
-                    sip.delete(dlg)
+                import shiboken6
+                if shiboken6.isValid(dlg):
+                    shiboken6.delete(dlg)
             except Exception:
                 logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
         try:

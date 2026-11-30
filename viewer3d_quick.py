@@ -1,4 +1,4 @@
-"""Quick 3D view for DennCad (Qt Quick 3D, already inside PyQt6 6.11).
+"""Quick 3D view for DennCad (Qt Quick 3D, PySide6 6.11).
 
 Phase 0/1 of Wren's 3D rebuild spec (DENNCAD-3D-SPEC-wren.md):
 
@@ -28,11 +28,11 @@ from pathlib import Path
 
 import numpy as np
 
-from PyQt6.QtCore import (
-    QByteArray, QObject, QSize, QTimer, QUrl, Qt, pyqtSignal, pyqtSlot,
+from PySide6.QtCore import (
+    QByteArray, QObject, QSize, QTimer, QUrl, Qt, Signal, Slot,
 )
-from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 import viewer3d as v3
 from metal_palette import (
@@ -67,7 +67,7 @@ def quick_available():
     if os.environ.get('DENNCAD_3D', '').strip().lower() == 'classic':
         return False, 'DENNCAD_3D=classic'
     try:
-        from PyQt6.QtGui import QGuiApplication
+        from PySide6.QtGui import QGuiApplication
         app = QGuiApplication.instance()
         plat = app.platformName() if app is not None else ''
     except Exception:
@@ -75,8 +75,8 @@ def quick_available():
     if plat == 'offscreen' or os.environ.get('QT_QPA_PLATFORM', '').lower().startswith('offscreen'):
         return False, 'offscreen platform'
     try:
-        from PyQt6 import QtQuick3D  # noqa: F401
-        from PyQt6.QtQuickWidgets import QQuickWidget  # noqa: F401
+        from PySide6 import QtQuick3D  # noqa: F401
+        from PySide6.QtQuickWidgets import QQuickWidget  # noqa: F401
     except Exception as exc:  # module missing from the package
         return False, f'Qt Quick 3D missing ({type(exc).__name__})'
     if not QML_PATH.exists():
@@ -148,7 +148,7 @@ def _choose_graphics_api():
         api = 'vulkan' if _vulkan_ok() else 'd3d11'
     _shader_bytecode(api == 'd3d11')
     try:
-        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
         G = QSGRendererInterface.GraphicsApi
         m = {'opengl': G.OpenGL, 'vulkan': G.Vulkan, 'd3d11': G.Direct3D11,
              'd3d12': G.Direct3D12}
@@ -219,7 +219,7 @@ def make_pipeline_cache_config(api=None):
     sets DENNCAD_SHADER_CACHE_DIR never touches the owner's real cache.
     Must be applied to the QQuickWindow before it initializes.
     """
-    from PyQt6.QtQuick import QQuickGraphicsConfiguration
+    from PySide6.QtQuick import QQuickGraphicsConfiguration
     import d3d_shader_cache as dsc
     if api is None:
         api = pipeline_cache_api()
@@ -262,7 +262,7 @@ def apply_pipeline_cache(window, api=None):
 def graphics_api_in_use(widget=None):
     """Name of the API the Quick 3D view actually draws with ('' if unknown)."""
     try:
-        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
         G = QSGRendererInterface.GraphicsApi
         names = {G.OpenGL: 'opengl', G.Vulkan: 'vulkan', G.Direct3D11: 'd3d11',
                  G.Direct3D12: 'd3d12', G.Software: 'software'}
@@ -1647,8 +1647,8 @@ def sun_params(hour, sky):
 # ── Qt Quick bridge and widget ──────────────────────────────────────────────
 
 def _geometry_cls():
-    from PyQt6.QtQuick3D import QQuick3DGeometry
-    from PyQt6.QtGui import QVector3D
+    from PySide6.QtQuick3D import QQuick3DGeometry
+    from PySide6.QtGui import QVector3D
 
     class _MeshGeometry(QQuick3DGeometry):
         def __init__(self, mesh: MeshSpec, parent=None):
@@ -1679,7 +1679,7 @@ def _geometry_cls():
 
 
 def _cpp_owned(obj):
-    from PyQt6.QtQml import QQmlEngine
+    from PySide6.QtQml import QQmlEngine
     QQmlEngine.setObjectOwnership(obj, QQmlEngine.ObjectOwnership.CppOwnership)
     return obj
 
@@ -1704,11 +1704,11 @@ _ROOF_PARTS = ('roof',)
 class SceneBridge(QObject):
     """Python side of viewer3d_quick.qml."""
 
-    sceneReady = pyqtSignal()
-    cameraChanged = pyqtSignal('QVariantMap')
-    lookChanged = pyqtSignal('QVariantMap')
-    pickRequested = pyqtSignal(float, float)
-    selectionChanged = pyqtSignal(int, str)
+    sceneReady = Signal()
+    cameraChanged = Signal('QVariantMap')
+    lookChanged = Signal('QVariantMap')
+    pickRequested = Signal(float, float)
+    selectionChanged = Signal(int, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1753,18 +1753,18 @@ class SceneBridge(QObject):
                             'tile': float(g['tile'] or 120.0), 'key': g['key']}
         self.sceneReady.emit()
 
-    @pyqtSlot(result=int)
+    @Slot(result=int)
     def meshCount(self):
         return len(self._meshes)
 
-    @pyqtSlot(result='QVariantMap')
+    @Slot(result='QVariantMap')
     def groundInfo(self):
         return dict(self._ground)
 
-    @pyqtSlot(result=QObject)
+    @Slot(result=QObject)
     def skyTexture(self):
         if self._sky is None:
-            from PyQt6.QtQuick3D import QQuick3DTextureData
+            from PySide6.QtQuick3D import QQuick3DTextureData
             td = _cpp_owned(QQuick3DTextureData())
             td.setSize(QSize(SKY_W, SKY_H))
             td.setFormat(QQuick3DTextureData.Format.RGBA16F)
@@ -1795,29 +1795,29 @@ class SceneBridge(QObject):
         if pool:
             QTimer.singleShot(2000, lambda p=pool: [g.deleteLater() for g in p])
 
-    @pyqtSlot(int, result=QObject)
+    @Slot(int, result=QObject)
     def meshGeometry(self, i):
         return self._geoms[i]
 
-    @pyqtSlot(int, result='QVariantMap')
+    @Slot(int, result='QVariantMap')
     def meshInfo(self, i):
         m = self._meshes[i]
         return {'uid': m.uid, 'part': m.part, 'material': m.material,
                 'pickOnly': bool(getattr(m, 'pick_only', False))}
 
-    @pyqtSlot(str, result='QVariantMap')
+    @Slot(str, result='QVariantMap')
     def materialSpec(self, key):
         return self._materials.get(key, {'key': key, 'base': '#888888', 'roughness': 0.8,
                                          'metalness': 0.0, 'opacity': 1.0, 'albedo': '',
                                          'normal': '', 'normalStrength': 1.0,
                                          'blend': False, 'specular': 0.5, 'clearcoat': 0.0})
 
-    @pyqtSlot(str, str, result=QObject)
+    @Slot(str, str, result=QObject)
     def texture(self, name, kind):
         key = (name, kind)
         td = self._textures.get(key)
         if td is None:
-            from PyQt6.QtQuick3D import QQuick3DTextureData
+            from PySide6.QtQuick3D import QQuick3DTextureData
             td = _cpp_owned(QQuick3DTextureData())
             td.setFormat(QQuick3DTextureData.Format.RGBA8)
             if name == 'groundfade':
@@ -1831,7 +1831,7 @@ class SceneBridge(QObject):
             self._textures[key] = td
         return td
 
-    @pyqtSlot(int, str, str, float, float, float, bool)
+    @Slot(int, str, str, float, float, float, bool)
     def reportPick(self, uid, part, material, x, y, z, hit):
         self.last_pick = {'hit': bool(hit), 'uid': int(uid), 'part': part,
                           'material': material, 'pos': (x, -z, y)}
@@ -1840,12 +1840,12 @@ class SceneBridge(QObject):
 class QuickViewer3DWidget(v3.Viewer3DWidget):
     """Viewer3DWidget drawn by Qt Quick 3D. Same state, menus and camera."""
 
-    failed = pyqtSignal(str)
-    picked = pyqtSignal('QVariantMap')
+    failed = Signal(str)
+    picked = Signal('QVariantMap')
 
     def __init__(self, parent=None, load_qml=True):
         super().__init__(parent)
-        from PyQt6.QtQuickWidgets import QQuickWidget
+        from PySide6.QtQuickWidgets import QQuickWidget
         self._sync_pending = False
         self._geo_key = None
         self._scene = None
@@ -1901,10 +1901,15 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def recycle(self):
         """Reset to a just-built view for the next drawing, keeping the QML
         scene and GPU window. Returns self."""
+        import warnings
         for sig in (self.failed, self.menu_requested, self.picked):
+            # PySide6 warns (RuntimeWarning) instead of raising TypeError
+            # when a signal has no connections; both mean "nothing to drop".
             try:
-                sig.disconnect()
-            except TypeError:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', RuntimeWarning)
+                    sig.disconnect()
+            except (TypeError, RuntimeError):
                 pass
         if getattr(self, '_walk', False):
             try:
@@ -1964,7 +1969,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         used to spend that budget on the CPU rebuild of the previous scene.
         """
         import time as _time
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
         t0 = _time.perf_counter()
         # A rebuild that lands while the first open is still warming
@@ -2048,7 +2053,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     # -- failure -> Classic ------------------------------------------------
     def _on_status(self, status):
-        from PyQt6.QtQuickWidgets import QQuickWidget
+        from PySide6.QtQuickWidgets import QQuickWidget
         if status == QQuickWidget.Status.Error:
             errs = '; '.join(e.toString() for e in self._quick.errors())[:300]
             self._fail(f'QML error: {errs}')
@@ -2064,7 +2069,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         QTimer.singleShot(0, lambda: self.failed.emit(reason))
 
     def is_ready(self):
-        from PyQt6.QtQuickWidgets import QQuickWidget
+        from PySide6.QtQuickWidgets import QQuickWidget
         q = getattr(self, '_quick', None)
         return (not self._failed) and q is not None and q.status() == QQuickWidget.Status.Ready
 
@@ -2458,7 +2463,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     # -- input: same handlers as Classic, plus pick and zoom-to-cursor -----
     def eventFilter(self, obj, e):
         if obj is getattr(self, '_quick', None):
-            from PyQt6.QtCore import QEvent
+            from PySide6.QtCore import QEvent
             t = e.type()
             if t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
                 self._autoframe = None

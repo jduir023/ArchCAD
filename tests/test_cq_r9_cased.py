@@ -8,8 +8,8 @@ import math
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 
 from tests._offscreen import app
 from items import (
@@ -235,7 +235,7 @@ def test_cq_r9_cased_3d_is_empty_opening_with_header():
 
 def _ensure_offscreen_fonts():
     """The offscreen Qt platform starts with no system fonts (labels become tofu)."""
-    from PyQt6.QtGui import QFont, QFontDatabase
+    from PySide6.QtGui import QFont, QFontDatabase
     import items as items_mod
     for name in ("arial.ttf", "arialbd.ttf", "segoeui.ttf", "tahoma.ttf"):
         path = Path(r"C:\Windows\Fonts") / name

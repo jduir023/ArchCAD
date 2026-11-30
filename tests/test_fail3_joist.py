@@ -1,6 +1,6 @@
 """FAIL 3: JoistFill resize handles, Properties size, undo, save/open."""
 from tests._offscreen import app
-from PyQt6.QtCore import QPointF
+from PySide6.QtCore import QPointF
 from pathlib import Path
 import tempfile
 

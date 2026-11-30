@@ -1,6 +1,6 @@
 """FAIL 4: Dimension endpoint handles, Properties length, undo, save/open."""
 from tests._offscreen import app
-from PyQt6.QtCore import QPointF
+from PySide6.QtCore import QPointF
 from pathlib import Path
 import tempfile
 import math

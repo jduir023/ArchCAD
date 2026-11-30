@@ -1,6 +1,6 @@
 # DennCad Windows MSI
 
-64-bit per-machine WiX installer. It ships official CPython 3.14.4 embeddable, PyQt6 6.11.0, and numpy 2.4.4. Launch.vbs starts `python\pythonw.exe main.py` and sets `PYTHONDONTWRITEBYTECODE` so a standard user does not need to write cache files under Program Files. It is not a frozen executable.
+64-bit per-machine WiX installer. It ships official CPython 3.14.4 embeddable, PySide6 6.11.0, and numpy 2.4.4. Launch.vbs starts `python\pythonw.exe main.py` and sets `PYTHONDONTWRITEBYTECODE` so a standard user does not need to write cache files under Program Files. It is not a frozen executable.
 
 Product version is `1.0.0` in `Product.wxs` and `build_msi.ps1`. The UpgradeCode stays `A4C8E1B7-2D65-4F90-8C31-6B9E0A4D17F2`. A same-version MSI does not replace an installed copy. Bump both version strings together.
 

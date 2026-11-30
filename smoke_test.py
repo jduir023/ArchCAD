@@ -36,9 +36,14 @@ Sections:
 import sys, os
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.argv = ['archcad']
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# QSettings -> INI under the redirected APPDATA, never HKCU (test-only).
+from tests._iso_settings import install as _iso_settings_install
+_iso_settings_install()
 
 import json, math, tempfile
-from PyQt6.QtWidgets import QApplication
+import qt_compat  # noqa: F401  PySide6 shims; load before any item code
+from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
 
 # ── Test runner ──────────────────────────────────────────────────────────────
@@ -65,9 +70,9 @@ def chk(name: str, fn):
 
 # ── Imports ──────────────────────────────────────────────────────────────────
 
-from PyQt6.QtCore import QPointF, QLineF, QRectF
-from PyQt6.QtWidgets import QGraphicsItem as _GItemFlags, QGraphicsScene, QGraphicsView
-from PyQt6.QtGui import QUndoStack
+from PySide6.QtCore import QPointF, QLineF, QRectF
+from PySide6.QtWidgets import QGraphicsItem as _GItemFlags, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QUndoStack
 
 from items import (
     RoomItem, RoofItem, WallItem, DoorItem, WindowItem, DimensionItem,
@@ -830,7 +835,7 @@ def s10_init_attrs():
     assert callable(w._act_print)
     assert callable(w._act_print_preview)
     assert hasattr(w, '_estimator_dock')
-    from PyQt6.QtWidgets import QDockWidget as _QD
+    from PySide6.QtWidgets import QDockWidget as _QD
     feat = w._estimator_dock.features()
     assert not (feat & _QD.DockWidgetFeature.DockWidgetClosable), \
         'Estimator dock must not be closable — Redock instead of Close'
@@ -1122,7 +1127,7 @@ def s12_button_text():
     w.close()
 
 def s12_flag():
-    from PyQt6.QtWidgets import QGraphicsItem as _GI
+    from PySide6.QtWidgets import QGraphicsItem as _GI
     li = LineItem(0, 0, 120, 0)
     li.set_locked(True)
     assert li._locked and not (li.flags() & _GI.GraphicsItemFlag.ItemIsMovable)
@@ -1318,7 +1323,7 @@ for _name, _fn in [
 # ═════════════════════════════════════════════════════════════════════════════
 
 def s16_lock_all_types():
-    from PyQt6.QtWidgets import QGraphicsItem as _GI
+    from PySide6.QtWidgets import QGraphicsItem as _GI
     cases = [(RoomItem, (60, 48)), (WallItem, (0, 0, 60, 0)),
              (DoorItem, (36,)), (WindowItem, (36, 0)), (PostItem, (3.5,)),
              (ShapeItem, (60, 48, 'rect')), (LineItem, (0, 0, 60, 0)),
@@ -2135,7 +2140,7 @@ def s19_catalog_specs_valid():
 # 19-14  A catalog fixture round-trips and paints without error
 def s19_catalog_roundtrip():
     from fixtures import FixtureItem
-    from PyQt6.QtGui import QImage, QPainter
+    from PySide6.QtGui import QImage, QPainter
     for key in ('k_base2_36', 'e_rec_gfci', 'h_cond_3', 'hp_3br_1400', 'si_tree_dec_m'):
         it = FixtureItem(key)
         it.setPos(50, 60)
@@ -2762,7 +2767,7 @@ def s21_drawn_deck_follows_the_plan():
     assert deck_from_plan(house) == (None, None)
 
 def s21_feet_tools_sheet_and_3d_bar():
-    from PyQt6.QtWidgets import QPushButton
+    from PySide6.QtWidgets import QPushButton
     from viewer3d import Viewer3DDialog, build_model
     w = MainWindow()
     w._prop_w.setValue(80)
@@ -2982,7 +2987,7 @@ def s22_wide_gable_spans_the_front():
 
 def s22_live_house_calculate_and_3d():
     """Drive the real window: load the house card, calculate, open 3D, close it."""
-    from PyQt6.QtWidgets import QPushButton
+    from PySide6.QtWidgets import QPushButton
     from viewer3d import Viewer3DDialog
     w = MainWindow()
     w.show()
@@ -3368,7 +3373,7 @@ def s23_selection_door_is_not_the_house():
 
 
 def s23_print_page_has_ink():
-    from PyQt6.QtGui import QImage, QPainter, QColor
+    from PySide6.QtGui import QImage, QPainter, QColor
     from mainwindow import MainWindow
     w = MainWindow()
     wall = WallItem(12, 24, 240, 24, 'exterior_6')
@@ -3394,9 +3399,9 @@ def s23_print_page_has_ink():
 def s23_pdf_export_writes_bytes():
     import os
     import tempfile
-    from PyQt6.QtGui import QPdfWriter, QPainter, QPageSize
-    from PyQt6.QtCore import QSizeF, QMarginsF
-    from PyQt6.QtGui import QPageLayout
+    from PySide6.QtGui import QPdfWriter, QPainter, QPageSize
+    from PySide6.QtCore import QSizeF, QMarginsF
+    from PySide6.QtGui import QPageLayout
     from mainwindow import MainWindow
     w = MainWindow()
     w._canvas.scene().addItem(WallItem(12, 24, 240, 24, 'exterior_6'))
@@ -3420,7 +3425,7 @@ def s23_pdf_export_writes_bytes():
 
 
 def s23_materials_csv_and_clipboard():
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     from mainwindow import MainWindow
     r = MaterialEstimator().run([], EstimatorSettings(
         building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}],
@@ -3564,7 +3569,8 @@ def s23_viewer_controls_render():
 
 
 def s23_rulers_paint():
-    from PyQt6.QtGui import QImage, QPainter
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QPainter
     from rulers import HRuler, VRuler, _nice_step, RULER_W
     assert _nice_step(50) == 1
     assert _nice_step(10) == 5
@@ -3578,13 +3584,13 @@ def s23_rulers_paint():
     img = QImage(hr.size(), QImage.Format.Format_RGB32)
     p = QPainter(img)
     try:
-        hr.render(p)
+        hr.render(p, QPoint())
     finally:
         p.end()
     img2 = QImage(vr.size(), QImage.Format.Format_RGB32)
     p = QPainter(img2)
     try:
-        vr.render(p)
+        vr.render(p, QPoint())
     finally:
         p.end()
     assert img.width() == 640 and img2.height() == 480
@@ -3708,8 +3714,8 @@ def s23_drawn_roof_hips():
     """A dragged roof piece hips in 3D. Rooms stay the fallback."""
     import os
     import tempfile
-    from PyQt6.QtCore import QEvent, Qt
-    from PyQt6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
     from viewer3d import build_model, Viewer3DDialog
 
     saved = RoofItem(240, 120, 5)
@@ -3808,8 +3814,8 @@ def s23_drawn_roof_hips():
 
 def s23_indent_house_elevations():
     """The 116×50 indent preset keeps its second story and both roof peaks."""
-    from PyQt6.QtCore import QEvent, Qt
-    from PyQt6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
     from viewer3d import Viewer3DDialog
 
     saved = RoofItem(672, 492, 4)
@@ -4013,7 +4019,7 @@ def _s24_cam(faces, w=180, h=130):
 
 
 def _s24_paint(faces, cam, filters=None, w=180, h=130):
-    from PyQt6.QtGui import QImage, QPainter
+    from PySide6.QtGui import QImage, QPainter
     from viewer3d import paint_faces, COLOR_PRESETS, DEFAULT_PRESET
     img = QImage(w, h, QImage.Format.Format_RGB32)
     p = QPainter(img)
@@ -4227,7 +4233,7 @@ def s24_menu_lists_the_view_tools():
 
 def s24_roof_off_shows_the_plan_at_every_stage():
     """The lid comes off. Framing, sheathing, drywall, and furnished still differ."""
-    from PyQt6.QtGui import QColor
+    from PySide6.QtGui import QColor
     from viewer3d import Viewer3DWidget
     faces = _s24_box()
     faces.append({
@@ -4266,7 +4272,7 @@ def s24_roof_off_shows_the_plan_at_every_stage():
 
 
 def s24_section_edge_is_on_the_picture():
-    from PyQt6.QtGui import QColor
+    from PySide6.QtGui import QColor
     faces = _s24_box()
     cam = _s24_cam(faces, 320, 220)
     cam['az'] = 0.7
@@ -4419,7 +4425,7 @@ def s25_turning_an_item_keeps_its_height():
 
 def s25_a_range_paints_dark_and_light():
     """The shaded picture of a range and a TV is not one gray prism."""
-    from PyQt6.QtGui import QColor
+    from PySide6.QtGui import QColor
     from viewer3d import _prism
     _k, stove = _s25_build('range_4b', 15, 0, 0)
     _k, tv = _s25_build('tv_unit', 0, 70, 10)
@@ -4551,9 +4557,9 @@ def s26_defaults_roundtrip_and_price():
 
 
 def s26_r_rotates_without_changing_tool():
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
     from mainwindow import MainWindow
     w = MainWindow()
     w.show()
@@ -4577,8 +4583,8 @@ def s26_r_rotates_without_changing_tool():
 
 
 def s26_shortcut_override_takes_bare_r():
-    from PyQt6.QtCore import QEvent, Qt
-    from PyQt6.QtGui import QKeyEvent
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
     from mainwindow import MainWindow
     w = MainWindow()
     bare = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_R,
@@ -4670,7 +4676,7 @@ def s26_changed_snow_warns_about_span_tables():
 
 
 def s26_about_and_print_carry_the_disclaimer():
-    from PyQt6.QtGui import QImage, QPainter, QColor
+    from PySide6.QtGui import QImage, QPainter, QColor
     from mainwindow import MainWindow, about_text
     assert 'guides only' in about_text().lower()
     assert 'does not collect data' in about_text().lower()
@@ -4766,7 +4772,7 @@ def s27_store_sku_required_and_prompt_text():
 
 def s27_trial_blocks_print_and_export():
     import store_license
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     from viewer3d import Viewer3DDialog
     store_license.force(False)
     store_license.suppress_prompt(True)
@@ -4807,7 +4813,7 @@ def s27_trial_blocks_print_and_export():
 
 def s27_purchase_copies_the_list():
     import store_license
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     report = MaterialEstimator().run([], EstimatorSettings(
         building_sections=[{'label': 'M', 'width_ft': 12, 'length_ft': 16}],
         include_walls=True))
@@ -4988,38 +4994,47 @@ def _smoke_teardown():
     Left to Python finalization, the MainWindows, any kept 3D dialog and
     the QApplication are destroyed in arbitrary order, which sometimes
     ended the run with 0xC0000005 after the report (also on 910639f).
+    Order (83b467d): 3D dialogs first, then the main windows, then
+    processEvents twice and gc; the script then returns normally.
+    Under PySide6, shiboken6.delete() on a top-level MainWindow here was
+    itself the 0xC0000005, so Qt owns the deletes (close + deferred
+    deletes in processEvents), never an explicit delete or os._exit.
     """
     import gc
     try:
-        from PyQt6 import sip
-    except Exception:
-        sip = None
-    try:
-        for w in list(app.topLevelWidgets()):
-            if isinstance(w, MainWindow):
-                try:
-                    w._drop_3d_on_exit()
-                except Exception:
-                    pass
-                w._denncad_exiting = True
+        mains = [w for w in app.topLevelWidgets() if isinstance(w, MainWindow)]
+        # 1) Every kept 3D dialog, before any main window goes away.
+        for w in mains:
+            w._denncad_exiting = True
+            try:
+                w._drop_3d_on_exit()
+            except Exception:
+                pass
         try:
             import viewer3d
             viewer3d.shutdown_all_3d_windows()
         except Exception:
             pass
-        for w in list(app.topLevelWidgets()):
+        app.processEvents()
+        # 2) Then the main windows (clean stacks: no save prompt), then
+        #    any other top-level left over from a section.
+        for w in mains:
+            try:
+                w._canvas._undo_stack.setClean()
+            except Exception:
+                pass
             try:
                 w.close()
             except Exception:
                 pass
-        app.processEvents()
-        if sip is not None:
-            for w in list(app.topLevelWidgets()):
+        for w in list(app.topLevelWidgets()):
+            if w not in mains:
                 try:
-                    if not sip.isdeleted(w):
-                        sip.delete(w)
+                    w.close()
                 except Exception:
                     pass
+        # 3) Let Qt run the closes and deferred deletes, twice.
+        app.processEvents()
         app.processEvents()
     except Exception:
         pass

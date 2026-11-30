@@ -122,7 +122,7 @@ def test_cq_r8_preset_blurb_follows_current_drawing():
     qapp.processEvents()
     text = w._est_preset_desc.text()
     assert "116" not in text, text
-    from PyQt6.QtCore import Qt
+    from PySide6.QtCore import Qt
     tip = w._est_preset_sel.itemData(0, Qt.ItemDataRole.ToolTipRole)
     assert tip and "116" in tip
 

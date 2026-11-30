@@ -30,16 +30,16 @@ from __future__ import annotations
 import math
 import numpy as np
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QWidget, QDialog, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
     QLabel, QCheckBox, QSlider, QMenu, QColorDialog,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPolygonF, QImage,
     QLinearGradient, QRadialGradient, QFont,
     QShortcut, QKeySequence,
 )
-from PyQt6.QtCore import Qt, QPointF, QPoint, pyqtSignal
+from PySide6.QtCore import Qt, QPointF, QPoint, Signal
 
 import viewer3d_roof_hw as _roof_hw
 
@@ -5839,7 +5839,7 @@ class Viewer3DWidget(QWidget):
     still pans.
     """
 
-    menu_requested = pyqtSignal(QPoint)
+    menu_requested = Signal(QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -6377,10 +6377,10 @@ class Viewer3DDialog(QDialog):
         self._recycled_view = keep.recycle() if keep is not None else None
         lay = self.layout()
         if lay is not None:
-            from PyQt6 import sip
+            import shiboken6
             while lay.count():
                 lay.takeAt(0)
-            sip.delete(lay)
+            shiboken6.delete(lay)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
                     stories, siding, deck, deck_depth_in, items, renderer)
 
@@ -6429,7 +6429,7 @@ class Viewer3DDialog(QDialog):
                 view._shell_sent = False
             except Exception:
                 pass
-        # Update existing bars in place; never sip.delete the layout.
+        # Update existing bars in place; never shiboken6.delete the layout.
         def _set_combo(attr, value, by_data=False):
             w = getattr(self, attr, None)
             if w is None:
@@ -6472,7 +6472,7 @@ class Viewer3DDialog(QDialog):
         """Esc (and reject) must tuck through the same hook as the X button."""
         hook = getattr(self, '_on_user_close', None)
         if hook is not None:
-            from PyQt6.QtGui import QCloseEvent
+            from PySide6.QtGui import QCloseEvent
             ev = QCloseEvent()
             hook(self, ev)
             return
@@ -6481,7 +6481,7 @@ class Viewer3DDialog(QDialog):
     def done(self, result):
         hook = getattr(self, '_on_user_close', None)
         if hook is not None:
-            from PyQt6.QtGui import QCloseEvent
+            from PySide6.QtGui import QCloseEvent
             ev = QCloseEvent()
             hook(self, ev)
             return
@@ -6787,7 +6787,7 @@ class Viewer3DDialog(QDialog):
         Qt event), so we only watch Qt application events here.
         """
         try:
-            from PyQt6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
             if app is not None:
                 app.installEventFilter(self)
@@ -6806,7 +6806,7 @@ class Viewer3DDialog(QDialog):
 
     def eventFilter(self, obj, e):
         try:
-            from PyQt6.QtCore import QEvent
+            from PySide6.QtCore import QEvent
             t = e.type()
             if self._alt_v_dialog_active():
                 if t in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride, QEvent.Type.KeyRelease):
@@ -6838,7 +6838,7 @@ class Viewer3DDialog(QDialog):
                 break
         if p is None:
             try:
-                from PyQt6.QtWidgets import QApplication
+                from PySide6.QtWidgets import QApplication
                 for w in QApplication.topLevelWidgets():
                     if w is self or not hasattr(w, 'menuBar'):
                         continue
@@ -7333,7 +7333,7 @@ class Viewer3DDialog(QDialog):
         import store_license
         if not store_license.allow(self):
             return
-        from PyQt6.QtWidgets import QFileDialog
+        from PySide6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getSaveFileName(
             self, 'Save 3D Image', 'archcad_3d.png', 'PNG Image (*.png)')
         if not path:
@@ -7350,8 +7350,8 @@ def shutdown_all_3d_windows():
     except Exception:
         pass
     try:
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6 import sip
+        from PySide6.QtWidgets import QApplication
+        import shiboken6
         app = QApplication.instance()
         if app is None:
             return
@@ -7374,8 +7374,8 @@ def shutdown_all_3d_windows():
             except Exception:
                 pass
             try:
-                if not sip.isdeleted(w):
-                    sip.delete(w)
+                if shiboken6.isValid(w):
+                    shiboken6.delete(w)
             except Exception:
                 pass
         app.processEvents()

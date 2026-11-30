@@ -11,8 +11,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF
-from PyQt6.QtGui import QImage, QPainter, QColor
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QImage, QPainter, QColor
 
 from tests._offscreen import app
 from items import DoorItem, WallItem
@@ -37,6 +37,14 @@ def _render(item) -> QImage:
     item.paint(p, None)
     p.end()
     return img
+
+def _image_bytes(img: QImage) -> bytes:
+    """Pixel bytes of a QImage. PySide6 constBits() is a memoryview."""
+    buf = img.constBits()
+    n = img.sizeInBytes()
+    if isinstance(buf, memoryview):
+        return bytes(buf[:n])
+    return bytes(memoryview(buf)[:n])
 
 
 def test_default_door_dict_unchanged():
@@ -78,7 +86,7 @@ def test_every_style_paints_and_hand_direction_change_the_drawing():
                 d.set_style(style, swing, direction)
                 img = _render(d)
                 assert not img.isNull()
-                seen.add(bytes(img.constBits().asarray(img.sizeInBytes())))
+                seen.add(_image_bytes(img))
     assert len(seen) > 12
     # Defaults render the same as a fresh door.
     d = DoorItem(36)

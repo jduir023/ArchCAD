@@ -8,7 +8,7 @@ Walls: thickness_in (stud size), cladding + color (metal panels), wainscot
 
 Old drawings carry none of these keys and must take off exactly as before:
 the no-op tests below and test_material_list_format.PINNED_DIGESTS.
-Estimator only (no Qt), so this file also runs where PyQt6 is missing.
+Estimator only (no Qt), so this file also runs where PySide6 is missing.
 """
 import hashlib
 import math
