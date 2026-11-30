@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter
-from PyQt6.QtWidgets import QStyleOptionGraphicsItem
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QStyleOptionGraphicsItem
 
 from tests._offscreen import app
 from items import (
@@ -123,7 +123,7 @@ def test_cq_r10_view_lod_matches_canvas_scale():
 
 
 def _ensure_offscreen_fonts():
-    from PyQt6.QtGui import QFont, QFontDatabase
+    from PySide6.QtGui import QFont, QFontDatabase
     import items as items_mod
     for name in ("arial.ttf", "arialbd.ttf", "segoeui.ttf", "tahoma.ttf"):
         path = Path(r"C:\Windows\Fonts") / name

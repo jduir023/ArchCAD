@@ -11,7 +11,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtGui import QColor
+from PySide6.QtGui import QColor
 
 from tests._offscreen import app
 from items import WallItem, CasedOpeningItem

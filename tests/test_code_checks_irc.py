@@ -879,7 +879,7 @@ def test_auto_draw_picks_up_auto_fix_warn_blocking():
     """AutoDrawEngine selects WARN Blocking rows that carry auto_fixable / auto_fix.
 
     A live CADCanvas is not constructed here: QGraphicsScene access-violates
-    under pytest on this Windows/PyQt6/3.14 stack. Smoke s19/s23 (unchanged)
+    under pytest on this Windows/PySide6/3.14 stack. Smoke s19/s23 (unchanged)
     drive the real canvas with 2x10 bays, which are now WARN + auto_fixable.
     """
     from auto_draw import AutoDrawEngine

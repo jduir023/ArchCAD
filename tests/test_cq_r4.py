@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 import tempfile
 
-from PyQt6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QMainWindow
 
 
 HOUSE = Path(r"C:\Users\Jduir\wren-walk\denncad-20261127\wren-test-house-20261127.acad")

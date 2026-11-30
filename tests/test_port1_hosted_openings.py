@@ -13,7 +13,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QLineF, QPointF
+from PySide6.QtCore import QLineF, QPointF
 
 from tests._offscreen import app
 from items import DoorItem, WallItem, WindowItem, _LineResizeCmd

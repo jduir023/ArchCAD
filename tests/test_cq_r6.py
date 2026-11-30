@@ -3,7 +3,7 @@ from tests._offscreen import app
 from pathlib import Path
 import tempfile
 
-from PyQt6.QtWidgets import QMessageBox, QTableWidgetItem
+from PySide6.QtWidgets import QMessageBox, QTableWidgetItem
 from items import RoomItem
 from canvas import _AddCmd
 

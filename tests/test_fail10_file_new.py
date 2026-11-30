@@ -1,6 +1,6 @@
 """FAIL 10: File > New clears estimator/code tables, chips, and caches."""
 from tests._offscreen import app
-from PyQt6.QtWidgets import QMessageBox, QTableWidgetItem, QPushButton
+from PySide6.QtWidgets import QMessageBox, QTableWidgetItem, QPushButton
 
 
 class _Line:

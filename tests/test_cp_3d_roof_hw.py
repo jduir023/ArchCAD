@@ -123,7 +123,7 @@ def _end_chord_top(faces, y=0.0):
 def test_cache_location_is_not_the_owners_denncad_folder():
     """QStandardPaths CacheLocation must not be the owner's
     %LOCALAPPDATA%\\DennTech\\DennCad for any test run."""
-    from PyQt6.QtCore import QCoreApplication, QStandardPaths
+    from PySide6.QtCore import QCoreApplication, QStandardPaths
     import d3d_shader_cache as dsc
     owner_local = dsc._real_user_localappdata() or os.environ.get(
         'DENNCAD_OWNER_LOCALAPPDATA', '')
@@ -510,7 +510,7 @@ def _doc_with(tmp_path, name, estimator):
 def test_mainwindow_3d_build_passes_document_roof_framing(tmp_path, estimator,
                                                           framing, mode):
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
     import mainwindow as mw
     app = QApplication.instance() or QApplication([])
     path = _doc_with(tmp_path, 'doc.acad', estimator)
