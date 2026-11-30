@@ -2907,13 +2907,16 @@ def s22_rafter_slopes_the_overhang():
 
 
 def s22_stick_rafter_follows_span():
-    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12 column
-    # at 24" stops at 20 ft, so the order says to have it engineered.
+    # Owner 2x8 cap with the PE note instead of a 2x12 (f6c919d).
+    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12
+    # column at 24" stops at 20 ft; listed as 2x8 with a PE note.
     r = _E([_room(50, 30)], **_only(
         'roof', roof_pitch=4, rafter_spacing=24, rafter_overhang_ft=1.5, waste_pct=0))
-    line = _find(r, 'rafter')
-    assert line and line.description.startswith('2x12 rafter'), line.description
-    assert 'engineered' in (line.notes or '').lower()
+    line = _find(r, '2x8 rafter')
+    assert line and line.description.startswith('2x8 rafter'), line.description
+    notes = (line.notes or '').lower()
+    assert '2x12+' in notes or 'past the rafter table' in notes
+    assert 'pe' in notes or 'have the rafters checked' in notes
 
 
 def s22_metal_eave_is_the_depth():
