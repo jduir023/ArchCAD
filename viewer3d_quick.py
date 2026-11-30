@@ -1541,6 +1541,7 @@ def cpu_pick(scene, cam, width, height, x, y):
     dvec = dvec / dn
     best_t = None
     best = None
+    cands = []
     for m in scene.meshes:
         V = np.asarray(m.verts[:, 0:3], float)
         I = np.asarray(m.index, np.int64).reshape(-1, 3)
@@ -1565,6 +1566,7 @@ def cpu_pick(scene, cam, width, height, x, y):
             continue
         j = int(np.argmin(np.where(hit, t, np.inf)))
         tj = float(t[j])
+        cands.append((tj, m))
         if best_t is None or tj < best_t:
             best_t = tj
             pos_q = eye + dvec * tj
@@ -1572,6 +1574,19 @@ def cpu_pick(scene, cam, width, height, x, y):
             pos = (float(pos_q[0]), -float(pos_q[2]), float(pos_q[1]))
             best = {'hit': True, 'uid': int(m.uid), 'part': m.part,
                     'material': m.material, 'pos': pos}
+    if best is not None:
+        # Coincident faces (two walls that both run to a shared corner) hit
+        # at the same distance. Report every tied item so pick_at can agree
+        # with the GPU ray instead of whichever mesh came first.
+        eps = 1e-4 * best_t + 1e-3
+        ties = []
+        for tj, m in cands:
+            if tj - best_t <= eps and not getattr(m, 'pick_only', False):
+                key = (int(m.uid), m.part, m.material)
+                if key not in ties:
+                    ties.append(key)
+        if len({k[0] for k in ties}) > 1:
+            best['ties'] = ties
     return best
 
 
@@ -2448,6 +2463,21 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         """Ray-pick the drawing item at a widget point. Logged; ids are runtime only."""
         wdg = getattr(self, '_quick', None) or self
         res = cpu_pick(self._scene, self._cam, wdg.width(), wdg.height(), x, y)
+        if res is not None and res.get('ties'):
+            # Exact tie between different items: take the one the QML ray
+            # reports, so a click and the raycast name the same item.
+            try:
+                self._bridge.last_pick = None
+                self._bridge.pickRequested.emit(float(x), float(y))
+                g = self._bridge.last_pick or {}
+            except Exception:
+                g = {}
+            if g.get('hit'):
+                for uid_, part_, mat_ in res['ties']:
+                    if uid_ == int(g.get('uid', -999999)) and part_ == g.get('part', part_):
+                        res = dict(res, uid=uid_, part=part_, material=mat_)
+                        break
+            res = {k: v for k, v in res.items() if k != 'ties'}
         if res is None:
             self._bridge.last_pick = None
             self._bridge.pickRequested.emit(float(x), float(y))

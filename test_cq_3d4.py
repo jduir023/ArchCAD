@@ -284,16 +284,26 @@ def _rich_payload(win):
     return faces, kw, key
 
 
+def _drawn(sc):
+    """Meshes that are drawn. f55 added pick-only aperture plates to
+    sc.meshes for the CPU ray; Wren's switch bar counts what is drawn."""
+    return [m for m in sc.meshes if not getattr(m, 'pick_only', False)]
+
+
+def _drawn_tris(sc):
+    return int(sum(m.triangles for m in _drawn(sc)))
+
+
 def _counts_from_payload(win):
     from viewer3d_quick import build_scene
     payload = _rich_payload(win)
     assert payload is not None
     faces, kw, key = payload
     sc = build_scene(faces)
-    openings = sorted({int(m.uid) for m in sc.meshes
+    openings = sorted({int(m.uid) for m in _drawn(sc)
                        if getattr(m, 'part', '') == 'opening'
                        and int(getattr(m, 'uid', -1)) >= 0})
-    return (len(sc.meshes), int(getattr(sc, 'triangles', 0) or 0),
+    return (len(_drawn(sc)), _drawn_tris(sc),
             len(openings), tuple(openings)), key
 
 
@@ -308,10 +318,10 @@ def _apply_and_count(dlg, win):
     # If primed_key skipped apply, _faces is still the previous drawing.
     used = getattr(view, '_faces', None) or faces
     sc = build_scene(used)
-    openings = sorted({int(m.uid) for m in sc.meshes
+    openings = sorted({int(m.uid) for m in _drawn(sc)
                        if getattr(m, 'part', '') == 'opening'
                        and int(getattr(m, 'uid', -1)) >= 0})
-    return (len(sc.meshes), int(getattr(sc, 'triangles', 0) or 0),
+    return (len(_drawn(sc)), _drawn_tris(sc),
             len(openings), tuple(openings))
 
 
@@ -897,7 +907,7 @@ def test_scene_survives_switch_after_garage():
         faces, kw, _key = payloads['house']
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None
-        house_n = len(view._scene.meshes)
+        house_n = len(_drawn(view._scene))
         assert house_n == 125
 
         view.begin_model_swap()
@@ -912,13 +922,13 @@ def test_scene_survives_switch_after_garage():
         faces, kw, _key = payloads['finishes']
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None, 'finishes after garage left _scene None'
-        assert len(view._scene.meshes) == 130
+        assert len(_drawn(view._scene)) == 130
 
         view.begin_model_swap()
         faces, kw, _key = payloads['house']
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None, 'house after garage left _scene None'
-        assert len(view._scene.meshes) == house_n
+        assert len(_drawn(view._scene)) == house_n
     finally:
         try:
             view.release()
