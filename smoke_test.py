@@ -2367,9 +2367,13 @@ def s20_26_roof_members():
     assert _find(r, 'rafter') and _find(r, 'ridge') and _find(r, 'sheathing')
 
 def s20_27_ridge_continuous():
+    # Owner LVL ridge rule (f6c919d): a long run lists an LVL x 43'
+    # instead of a ridge board.
     r = _E([_room(60, 40)], **_only('roof'))
-    ridge = _qsum(r, 'ridge board')
-    assert ridge >= 3, f'40ft ridge pieces {ridge} (continuous run)'
+    assert _qsum(r, 'ridge board') == 0
+    line = _find(r, 'engineered ridge beam')
+    assert line and 'lvl' in line.description.lower()
+    assert "× 43'" in line.description or "x 43'" in line.description.lower()
 
 def s20_28_roof_hclips_nails():
     r = _E([_room(40, 30)], **_only('roof'))
@@ -2903,13 +2907,16 @@ def s22_rafter_slopes_the_overhang():
 
 
 def s22_stick_rafter_follows_span():
-    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12 column
-    # at 24" stops at 20 ft, so the order says to have it engineered.
+    # Owner 2x8 cap with the PE note instead of a 2x12 (f6c919d).
+    # 50 ft front at 24" o.c. The horizontal run is 25 ft. The 2x12
+    # column at 24" stops at 20 ft; listed as 2x8 with a PE note.
     r = _E([_room(50, 30)], **_only(
         'roof', roof_pitch=4, rafter_spacing=24, rafter_overhang_ft=1.5, waste_pct=0))
-    line = _find(r, 'rafter')
-    assert line and line.description.startswith('2x12 rafter'), line.description
-    assert 'engineered' in (line.notes or '').lower()
+    line = _find(r, '2x8 rafter')
+    assert line and line.description.startswith('2x8 rafter'), line.description
+    notes = (line.notes or '').lower()
+    assert '2x12+' in notes or 'past the rafter table' in notes
+    assert 'pe' in notes or 'have the rafters checked' in notes
 
 
 def s22_metal_eave_is_the_depth():
