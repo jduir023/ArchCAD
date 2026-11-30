@@ -207,3 +207,81 @@ def test_resolver_maps_opening_and_wall_parts():
         assert edit3d.editable_kind(door) == 'opening'
     finally:
         _close(win, app)
+
+def test_esc_cancels_armed_or_live_drag_without_a_command():
+    """Esc on an armed or live drag restores state and pushes nothing."""
+    app = _app()
+    win = _win()
+    try:
+        a, b, door = _plan(win)
+        app.processEvents()
+        idx0 = win._canvas._undo_stack.index()
+        old_a = edit3d.scene_line(a)
+        off0 = float(door.offset_in)
+
+        class _Host:
+            def __init__(self, win, walls):
+                self._canvas = win._canvas
+                self._walls = walls
+            def _3d_item_for_pick(self, res):
+                return res.get('_item')
+            def _refresh_3d_from_plan(self, throttle=False):
+                pass
+
+        class _E:
+            def __init__(self, x, y, item):
+                self._x, self._y, self._item = x, y, item
+            def position(self):
+                class P:
+                    def __init__(self, x, y):
+                        self._x, self._y = x, y
+                    def x(self):
+                        return self._x
+                    def y(self):
+                        return self._y
+                return P(self._x, self._y)
+            def button(self):
+                from PyQt6.QtCore import Qt
+                return Qt.MouseButton.LeftButton
+            def modifiers(self):
+                from PyQt6.QtCore import Qt
+                return Qt.KeyboardModifier.NoModifier
+
+        class _View:
+            _walk = False
+            _cam = {'az': 0.8, 'el': 0.5, 'dist': 800, 'center': (96, 96, 48),
+                    'scale': 1.0, 'panx': 0.0, 'pany': 0.0, 'fov': 1.0}
+            def pick_at(self, x, y, emit=True):
+                return {'hit': True, 'uid': 1, 'part': 'wall',
+                        'pos': (96.0, 0.0, 48.0), '_item': a}
+            def width(self):
+                return 800
+            def height(self):
+                return 600
+
+        view = _View()
+        ctl = edit3d.Drag3DController(view)
+        ctl.bind_host(_Host(win, [a, b]))
+        # Armed, not yet past the deadzone: Esc must still be eaten.
+        assert ctl.on_press(_E(10, 10, a))
+        assert ctl.cancel() is True
+        assert ctl._st is None
+        assert win._canvas._undo_stack.index() == idx0
+        assert edit3d.scene_line(a) == old_a
+
+        # Live wall preview, then Esc: geometry restored, no command.
+        assert ctl.on_press(_E(10, 10, a))
+        # Bypass pick/ray: start a preview directly, then cancel.
+        ctl._st['editing'] = True
+        ctl._st['start_plan'] = (96.0, 0.0)
+        ctl._st['preview'] = edit3d.preview_wall_move(
+            a, 0.0, 24.0, [a, b], win._canvas, fine=True)
+        assert ctl._st['preview']
+        assert edit3d.scene_line(a) != old_a
+        assert ctl.cancel() is True
+        assert edit3d.scene_line(a) == old_a
+        assert win._canvas._undo_stack.index() == idx0
+        assert abs(float(door.offset_in) - off0) < 1e-6
+    finally:
+        _close(win, app)
+

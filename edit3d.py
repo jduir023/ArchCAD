@@ -420,4 +420,6 @@ class Drag3DController:
             refresh = getattr(self.host, '_refresh_3d_from_plan', None)
             if refresh is not None:
                 refresh(throttle=False)
-        return bool(st.get('editing'))
+        # Eat Esc whenever a drag is armed, even before the 4 px deadzone,
+        # so a pending edit does not tuck the 3D window.
+        return True
