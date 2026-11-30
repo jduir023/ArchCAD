@@ -1,7 +1,8 @@
 """HDR -> display (CP).  Plan section 4 row 6.
 
-Auto exposure (log-luminance mip chain + temporal adaptation, Medium+), small bloom
-(13-tap down / tent up, Medium+), ACES fitted (Hill RRT+ODT; Narkowicz on Low), one sRGB
+Auto exposure (log-luminance mip chain + temporal adaptation, Medium+), legacy small bloom
+(13-tap down / tent up) only behind Tier.bloom, which is False on every tier: bloom belongs to
+QB's atmos_bloom plug-in (post_hdr), so there is no double bloom.  ACES fitted (Hill RRT+ODT; Narkowicz on Low), one sRGB
 encode with dither.  Output: RGBA8 'ldr' (luma in alpha for FXAA) and 'output' fbo.
 """
 from __future__ import annotations
@@ -44,15 +45,21 @@ class TonemapPass(Pass):
         for k in range(2):
             self.exp[k] = ctx.texture((1, 1), 1, dtype='f4')
             self.f_exp[k] = ctx.framebuffer([self.exp[k]])
-        bw, bh = w, h
-        self.bloom, self.f_bloom = [], []
+        self.bloom, self.f_bloom = [], []     # allocated on first use (Tier.bloom; off on every tier)
+        self.first = True
+
+    def _bloom_chain(self):
+        """Legacy CP bloom mip chain, only built when a tier turns Tier.bloom on.  Bloom belongs
+        to QB's atmos_bloom (post_hdr plug-in), so Tier.bloom is False on every tier."""
+        if self.bloom:
+            return
+        bw, bh = self.size
         for i in range(BLOOM_LEVELS):
             bw, bh = max(1, bw // 2), max(1, bh // 2)
-            t = ctx.texture((bw, bh), 4, dtype='f2')
+            t = self.ctx.texture((bw, bh), 4, dtype='f2')
             t.repeat_x = t.repeat_y = False
             self.bloom.append(t)
-            self.f_bloom.append(ctx.framebuffer([t]))
-        self.first = True
+            self.f_bloom.append(self.ctx.framebuffer([t]))
 
     def _run(self, frame):
         t = frame.tier
@@ -81,6 +88,7 @@ class TonemapPass(Pass):
             exp_tex = self.res.white_tex()
         bloom_tex = self.res.white_tex()
         if t.bloom:
+            self._bloom_chain()
             d = self.prog('bloom_down', frame)
             src_tex = hdr
             for i in range(BLOOM_LEVELS):

@@ -40,7 +40,7 @@ class Tier:
     msaa: int                    # 1 = off
     taa: bool
     fxaa: bool
-    bloom: bool
+    bloom: bool                  # CP TonemapPass bloom; False on every tier (bloom is QB's atmos_bloom)
     auto_exposure: bool
     aces: str                    # 'hill' (fitted RRT+ODT) or 'narkowicz'
     grass_blades: bool
@@ -58,7 +58,6 @@ class Tier:
     grass_card_far: float = 160 * FT  # cards gone by (inches)
     edges_width: float = 1.0     # edge line width in px (EdgesPass)
 
-
 TIERS: dict[str, Tier] = {
     'low': Tier('low', 1.0, 1024, 4, False, 0, 2, 2048, 3, False, 120 * FT,
                 True, 8, True, 'sh', False, 128, 64, 16, 64, False, 0, True,
@@ -67,17 +66,17 @@ TIERS: dict[str, Tier] = {
                 'ssao', 2, 4, 0.35, 120 * FT, 1.0),
     'medium': Tier('medium', 1.0, 2048, 8, True, 0, 3, 2048, 5, False, 180 * FT,
                    True, 12, True, 'cube', True, 256, 128, 32, 128, False, 0, True,
-                   1, False, True, True, True, 'hill',
+                   1, False, True, False, True, 'hill',
                    True, 120_000, 30.0, 25 * FT, 60 * FT, 0.2, True, False,
                    'ssao', 2, 4, 0.45, 140 * FT, 1.0),
     'high': Tier('high', 1.0, 2048, 16, True, 16, 4, 2048, 5, True, 250 * FT,
                  True, 16, True, 'cube', True, 512, 256, 32, 256, True, 48, True,
-                 1, True, False, True, True, 'hill',
+                 1, True, False, False, True, 'hill',
                  True, 300_000, 45.0, 30 * FT, 60 * FT, 0.25, True, True,
                  'gtao', 2, 6, 0.6, 160 * FT, 1.0),
     'ultra': Tier('ultra', 1.0, 2048, 16, True, 32, 4, 4096, 5, True, 300 * FT,
                   True, 32, False, 'cube', True, 1024, 512, 32, 512, True, 96, True,
-                  4, True, False, True, True, 'hill',
+                  4, True, False, False, True, 'hill',
                   True, 400_000, 60.0, 35 * FT, 80 * FT, 0.3, True, True,
                   'gtao', 3, 8, 0.8, 200 * FT, 1.0),
 }

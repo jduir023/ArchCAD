@@ -34,7 +34,7 @@ PASS_ORDER: list = [
     SSRPass,             # SSR + env replacement of specular (High/Ultra)
     GlassPass,           # thin glass transmission + fresnel, back to front
     TAAPass,             # HDR temporal resolve (High/Ultra)
-    TonemapPass,         # auto exposure, bloom, ACES, sRGB
+    TonemapPass,         # auto exposure, ACES, sRGB (legacy bloom behind Tier.bloom, off)
     EdgesPass,           # architectural edge lines (widget edges toggle)
     FXAAPass,            # LDR FXAA (Low/Medium)
     PresentPass,         # final LDR -> Frame.targets['screen']
