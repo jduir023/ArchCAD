@@ -14,7 +14,7 @@ from __future__ import annotations
 from ._mgl import moderngl
 import numpy as np
 
-from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder
+from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos
 from .textures import TextureCache
 
 
@@ -55,8 +55,7 @@ class DepthNormalPrepass(Pass):
         frame.targets.update(depth=self.depth, vnormal=self.normal)
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
         for o in (self.fbo, self.depth, self.normal):
             if o is not None:
                 o.release()
@@ -118,10 +117,17 @@ class OpaquePBRPass(Pass):
         from pbr_materials import resolve
         if isinstance(spec_or_dict, dict) and 'uv_scale' in spec_or_dict:
             return spec_or_dict
+        # Keyed by id() for speed, but the entry keeps the spec and is checked by identity: a
+        # rebuilt scene's MaterialSpec can land on a freed spec's id(), and the stale entry gave
+        # the polebarn ground / walls the previous scene's materials (CQ 4:23 PM 'red-brown dirt').
         k = (id(spec_or_dict), tier.texture_res)
-        m = self._mats.get(k)
-        if m is None:
-            m = self._mats[k] = resolve(spec_or_dict, tier.texture_res)
+        e = self._mats.get(k)
+        if e is not None and e[0] is spec_or_dict:
+            return e[1]
+        if len(self._mats) > 4096:
+            self._mats.clear()
+        m = resolve(spec_or_dict, tier.texture_res)
+        self._mats[k] = (spec_or_dict, m)
         return m
 
     def _run(self, frame):
@@ -179,8 +185,7 @@ class OpaquePBRPass(Pass):
             self.ctx.copy_framebuffer(self.ss['dst_' + k], self.ms['src_' + k])
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
         for d in (self.ss, self.ms):
             for o in d.values():
                 if hasattr(o, 'release'):

@@ -10,7 +10,7 @@ from __future__ import annotations
 from ._mgl import moderngl
 import numpy as np
 
-from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex
+from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, release_vaos
 
 
 class GlassPass(Pass):
@@ -32,7 +32,7 @@ class GlassPass(Pass):
         self.copy.repeat_x = self.copy.repeat_y = False
         self.f_copy = self.ctx.framebuffer([self.copy])
         for f in self._fbos.values():
-            f.release()
+            f[2].release()
         self._fbos.clear()
 
     def _run(self, frame):
@@ -42,9 +42,13 @@ class GlassPass(Pass):
         T = frame.targets
         hdr = T['hdr']
         key = (id(hdr), id(T['depth']))
-        fbo = self._fbos.get(key)
-        if fbo is None:
-            fbo = self._fbos[key] = ctx.framebuffer([hdr], T['depth'])
+        e = self._fbos.get(key)
+        fbo = e[2] if (e is not None and e[0] is hdr and e[1] is T['depth']) else None
+        if fbo is None:                     # identity-checked: a resized target can reuse an id()
+            if e is not None:
+                e[2].release()
+            fbo = ctx.framebuffer([hdr], T['depth'])
+            self._fbos[key] = (hdr, T['depth'], fbo)
         src = ctx.framebuffer([hdr])
         ctx.copy_framebuffer(self.f_copy, src)
         src.release()
@@ -70,10 +74,9 @@ class GlassPass(Pass):
         ctx.disable(moderngl.DEPTH_TEST)
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
         for f in self._fbos.values():
-            f.release()
+            f[2].release()
         for o in (self.f_copy, self.copy):
             if o is not None:
                 o.release()

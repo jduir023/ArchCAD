@@ -92,9 +92,21 @@ class Pass:
 
 
 def mesh_vao(ctx, prog, vbo, ibo, cache):
-    """VAO for a STRIDE_F=14 mesh buffer; attributes the program dropped are skipped."""
+    """VAO for a STRIDE_F=14 mesh buffer; attributes the program dropped are skipped.
+
+    The cache entry keeps (prog, vbo, ibo) and is checked by identity: after a scene rebuild a
+    new buffer can land on a freed buffer's id(), and a stale VAO would draw the old mesh."""
     key = (id(prog), id(vbo), id(ibo))
-    v = cache.get(key)
+    e = cache.get(key)
+    v = None
+    if e is not None:
+        if e[0] is prog and e[1] is vbo and e[2] is ibo:
+            v = e[3]
+        else:
+            try:
+                e[3].release()
+            except Exception:
+                pass
     if v is None:
         fmt, names = [], []
         for n, c in MESH_ATTRS:
@@ -104,8 +116,18 @@ def mesh_vao(ctx, prog, vbo, ibo, cache):
             else:
                 fmt.append(f'{c * 4}x')
         v = ctx.vertex_array(prog, [(vbo, ' '.join(fmt), *names)], index_buffer=ibo, index_element_size=4)
-        cache[key] = v
+        cache[key] = (prog, vbo, ibo, v)
     return v
+
+
+def release_vaos(cache):
+    """Release every VAO in a mesh_vao cache (entries are (prog, vbo, ibo, vao))."""
+    for e in list(cache.values()):
+        try:
+            (e[3] if isinstance(e, tuple) else e).release()
+        except Exception:
+            pass
+    cache.clear()
 
 
 def set_all(prog, values: dict):

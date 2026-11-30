@@ -23,7 +23,7 @@ import math
 
 import numpy as np
 
-from .base import Pass, mesh_vao, set_all
+from .base import Pass, mesh_vao, set_all, release_vaos
 from .frame_view import look_at, ortho, set_uniform
 
 SPLIT_LAMBDA = 0.6
@@ -253,8 +253,7 @@ class ShadowCSMPass(Pass):
         frame.targets['shadow_drawn'] = len(todo)
 
     def _release(self):
-        for v in self._vaos.values():
-            v.release()
+        release_vaos(self._vaos)
         for o in (self.fbo, self.atlas, self.raw):
             if o is not None:
                 o.release()
