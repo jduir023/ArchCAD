@@ -1,0 +1,59 @@
+// glass.frag - thin glass: Fresnel (dielectric, IOR) reflection of env/probe/SSR-less + sun glint,
+// transmission of the opaque scene behind (refraction offset), Beer-Lambert tint by thickness.
+// Drawn back-to-front after opaque + sky; writes final HDR (blend off).
+#include "common.glsl"
+#include "brdf.glsl"
+#include "lights.glsl"
+#include "csm.glsl"
+#include "ibl.glsl"
+in vec3 v_world;
+in vec3 v_nrm;
+in vec2 v_uv;
+in vec3 v_tan;
+in vec3 v_bin;
+in float v_view_dist;
+in vec4 v_cur_clip;
+in vec4 v_prev_clip;
+uniform vec3 u_cam_pos;
+uniform vec3 u_base_color;         // linear tint
+uniform float u_roughness;
+uniform float u_ior;
+uniform float u_thickness;         // inches
+uniform float u_transmission;      // 0..1
+uniform sampler2D u_scene;         // copy of opaque HDR
+uniform vec2 u_screen;
+uniform float u_refract_px;
+layout(location = 0) out vec4 o_color;
+float fresnel_dielectric(float cosi, float eta) {
+    float c = abs(cosi);
+    float g = eta * eta - 1.0 + c * c;
+    if (g < 0.0) return 1.0;
+    g = sqrt(g);
+    float a = (g - c) / (g + c);
+    float b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
+    return 0.5 * a * a * (1.0 + b * b);
+}
+void main() {
+    vec3 N = normalize(v_nrm);
+    vec3 V = normalize(u_cam_pos - v_world);
+    if (dot(N, V) < 0.0) N = -N;
+    float NoV = saturate(dot(N, V));
+    float F = fresnel_dielectric(NoV, u_ior);
+    vec3 R = reflect(-V, N);
+    vec3 refl = env_specular(v_world, R, u_roughness) * u_ibl_intensity;
+    vec3 L = normalize(u_sun_dir);
+    float sh = csm_shadow(v_world, N, L, v_view_dist);
+    vec3 H = normalize(L + V);
+    float a = max(u_roughness * u_roughness, 0.002);
+    refl += u_sun_color * sh * D_GGX(saturate(dot(N, H)), a) * V_SmithGGXCorrelated(NoV, saturate(dot(N, L)), a) * saturate(dot(N, L));
+    vec2 suv = gl_FragCoord.xy / u_screen + N.xy * u_refract_px / u_screen;
+    vec3 behind = texture(u_scene, clamp(suv, vec2(0.001), vec2(0.999))).rgb;
+    float path = u_thickness / max(NoV, 0.2);
+    vec3 absorb = exp(-(1.0 - u_base_color) * path * 0.35);
+    vec3 trans = behind * absorb * u_transmission;
+    // two interfaces of a thin pane: (1-F)^2 transmitted, F (1 + (1-F)^2 / (1 - F^2)) reflected
+    float Ft = (1.0 - F) * (1.0 - F);
+    float Fr = F + Ft * F / max(1.0 - F * F, 1e-3);
+    vec3 col = refl * Fr + trans * Ft + u_base_color * (1.0 - u_transmission) * 0.05;
+    o_color = vec4(col, 1.0);
+}

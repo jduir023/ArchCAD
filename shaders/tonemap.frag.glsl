@@ -1,0 +1,36 @@
+// tonemap.frag - exposure, small bloom, ACES fitted (Stephen Hill RRT+ODT), one sRGB encode.
+// Output alpha = luma (for FXAA). Defines: TONEMAP_NARKOWICZ for the cheap curve (Low tier).
+#include "common.glsl"
+in vec2 v_uv;
+uniform sampler2D u_hdr;
+uniform sampler2D u_bloom;
+uniform sampler2D u_exposure;     // 1x1 adapted exposure
+uniform float u_manual_exposure;  // used when u_auto == 0
+uniform int u_auto;
+uniform float u_bloom_strength;   // 0 off
+uniform float u_white_balance;    // unused placeholder for owner grading (0)
+out vec4 o_color;
+const mat3 ACES_IN = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+const mat3 ACES_OUT = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+vec3 rrt_odt(vec3 v) {
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    return a / b;
+}
+vec3 aces_hill(vec3 c) { return saturate(ACES_OUT * rrt_odt(ACES_IN * c)); }
+vec3 aces_narkowicz(vec3 x) { x *= 0.6; return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
+void main() {
+    vec3 c = texture(u_hdr, v_uv).rgb;
+    if (u_bloom_strength > 0.0) c = mix(c, texture(u_bloom, v_uv).rgb, u_bloom_strength);
+    float ex = u_auto != 0 ? texture(u_exposure, vec2(0.5)).r : u_manual_exposure;
+    c *= ex;
+#ifdef TONEMAP_NARKOWICZ
+    vec3 m = aces_narkowicz(c);
+#else
+    vec3 m = aces_hill(c);
+#endif
+    vec3 s = linear_to_srgb(m);
+    // tiny blue-noise style dither against 8-bit banding in the sky
+    s += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+    o_color = vec4(s, dot(s, vec3(0.299, 0.587, 0.114)));
+}

@@ -1,3 +1,87 @@
-"""DennGL render passes (CP owns). PASS_ORDER lists pass classes in draw order."""
+"""DennGL render passes (CP owns). PASS_ORDER lists pass classes in draw order.
 
-PASS_ORDER: list = []
+Contract: render_api.RenderPass (8d28faf) - each class has `name`, `budget_ms`,
+`setup(gpu)`, `resize(w, h)`, `run(frame)`, `release()`.  `run()` accepts a
+render_api.Frame (adapted once per frame by `_local_api.adapt`, cached on
+frame.targets['_cp_view']) or an already adapted FrameView.  Importing this
+package does not import moderngl (lazy, see _mgl.py).
+"""
+from __future__ import annotations
+
+from .sky_ibl import SkyIBLPass, SkyBackgroundPass
+from .shadow_csm import ShadowCSMPass
+from .pbr import DepthNormalPrepass, OpaquePBRPass, ResolvePass
+from .ssao import SSAOPass
+from .grass import GrassPass
+from .ssr_probes import SSRPass
+from .glass import GlassPass
+from .taa_fxaa import TAAPass, FXAAPass
+from .tonemap import TonemapPass
+
+PASS_ORDER: list = [
+    SkyIBLPass,          # env bake when sky/hour changes; publishes IBL textures
+    ShadowCSMPass,       # 2-4 cascades in one depth atlas, meshes + grass casters
+    DepthNormalPrepass,  # depth + view normals for SSAO
+    SSAOPass,            # half res + bilateral blur
+    OpaquePBRPass,       # GGX + CSM + IBL + SSAO, MRT (hdr, normal/rough, velocity, spec weight)
+    GrassPass,           # instanced blades, wind, LOD
+    SkyBackgroundPass,   # sky where depth == 1
+    ResolvePass,         # MSAA resolve of the MRT set (Ultra); no-op otherwise
+    SSRPass,             # SSR + env replacement of specular (High/Ultra)
+    GlassPass,           # thin glass transmission + fresnel, back to front
+    TAAPass,             # HDR temporal resolve (High/Ultra)
+    TonemapPass,         # auto exposure, bloom, ACES, sRGB
+    FXAAPass,            # LDR FXAA (Low/Medium)
+]
+
+# Every (vertex, fragment) program the passes build; compile-checked per tier by
+# cp_ps6_checks/check_rend_look.py.
+PROGRAMS = {
+    'pbr': ('pbr.vert', 'pbr.frag'),
+    'depth_normal': ('pbr.vert', 'depth_normal.frag'),
+    'shadow_depth': ('shadow_depth.vert', 'shadow_depth.frag'),
+    'grass': ('grass.vert', 'grass.frag'),
+    'grass_shadow': ('grass.vert', 'grass_shadow.frag'),
+    'glass': ('pbr.vert', 'glass.frag'),
+    'ssao': ('fullscreen.vert', 'ssao.frag'),
+    'ssao_blur': ('fullscreen.vert', 'ssao_blur.frag'),
+    'sky': ('sky.vert', 'sky.frag'),
+    'ibl_env': ('fullscreen.vert', 'ibl_env.frag'),
+    'ibl_irradiance': ('fullscreen.vert', 'ibl_irradiance.frag'),
+    'ibl_prefilter': ('fullscreen.vert', 'ibl_prefilter.frag'),
+    'brdf_lut': ('fullscreen.vert', 'brdf_lut.frag'),
+    'lum_log': ('fullscreen.vert', 'lum_log.frag'),
+    'exposure_adapt': ('fullscreen.vert', 'exposure_adapt.frag'),
+    'bloom_down': ('fullscreen.vert', 'bloom_down.frag'),
+    'bloom_up': ('fullscreen.vert', 'bloom_up.frag'),
+    'tonemap': ('fullscreen.vert', 'tonemap.frag'),
+    'fxaa': ('fullscreen.vert', 'fxaa.frag'),
+    'taa': ('fullscreen.vert', 'taa.frag'),
+    'ssr': ('fullscreen.vert', 'ssr.frag'),
+    'ssr_composite': ('fullscreen.vert', 'ssr_composite.frag'),
+}
+
+
+def create_passes():
+    return [cls() for cls in PASS_ORDER]
+
+
+def compile_all(ctx, tier_names=None):
+    """Compile every program for every tier's #define set. Returns a list of result dicts."""
+    import time
+    from . import tiers
+    from ._local_api import shader_source
+    res = []
+    for tn in tier_names or tiers.TIER_NAMES:
+        d = tiers.shader_defines(tiers.TIERS[tn])
+        for name, (vs, fs) in PROGRAMS.items():
+            t0 = time.perf_counter()
+            try:
+                p = ctx.program(vertex_shader=shader_source(vs, d), fragment_shader=shader_source(fs, d))
+                n = len(list(p))
+                p.release()
+                res.append({'tier': tn, 'program': name, 'ok': True, 'members': n,
+                            'ms': round((time.perf_counter() - t0) * 1000, 1)})
+            except Exception as e:  # report and continue
+                res.append({'tier': tn, 'program': name, 'ok': False, 'error': str(e)[:2000]})
+    return res

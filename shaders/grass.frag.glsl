@@ -1,0 +1,47 @@
+// grass.frag - blade shading: wrapped diffuse + back-lit translucency + small GGX spec,
+// CSM shadow, IBL irradiance, root darkening / clump AO tint.  MRT same as pbr.frag.
+#include "common.glsl"
+#include "brdf.glsl"
+#include "lights.glsl"
+#include "csm.glsl"
+#include "ibl.glsl"
+in vec3 v_world;
+in vec3 v_nrm;
+in float v_t;
+in vec3 v_tint;
+in float v_view_dist;
+in vec4 v_cur_clip;
+in vec4 v_prev_clip;
+uniform vec3 u_cam_pos;
+uniform mat4 u_view;
+uniform vec3 u_grass_root;        // linear albedo at the root
+uniform vec3 u_grass_tip;         // linear albedo at the tip
+uniform float u_translucency;
+uniform float u_fog_density;
+uniform vec3 u_fog_color;
+layout(location = 0) out vec4 o_color;
+layout(location = 1) out vec4 o_normal_rough;
+layout(location = 2) out vec2 o_velocity;
+layout(location = 3) out vec4 o_spec_weight;
+void main() {
+    vec3 N = normalize(v_nrm);
+    vec3 V = normalize(u_cam_pos - v_world);
+    if (!gl_FrontFacing) N = normalize(vec3(-N.x, N.y, -N.z));   // mirror the horizontal part (Y up)
+    vec3 L = normalize(u_sun_dir);
+    vec3 albedo = mix(u_grass_root, u_grass_tip, smoothstep(0.0, 1.0, v_t)) * v_tint;
+    float ao = mix(0.35, 1.0, smoothstep(0.0, 0.7, v_t));          // root self-occlusion
+    float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
+    float wrap = saturate((dot(N, L) + 0.4) / 1.4);
+    float back = pow(saturate(dot(-V, L)), 4.0) * u_translucency * (0.3 + v_t);
+    vec3 H = normalize(V + L);
+    float spec = D_GGX(saturate(dot(N, H)), 0.25) * 0.04 * saturate(dot(N, L));
+    vec3 col = (albedo * INV_PI * (wrap + back) + spec) * u_sun_color * sh;
+    vec3 irr = irradiance(N);
+    col += irr * albedo * ao * u_ibl_intensity;
+    float fog = 1.0 - exp(-u_fog_density * v_view_dist);
+    col = mix(col, u_fog_color, fog);
+    o_color = vec4(col, 1.0);
+    o_normal_rough = vec4(normalize(mat3(u_view) * N) * 0.5 + 0.5, 0.85);
+    o_velocity = (v_cur_clip.xy / v_cur_clip.w - v_prev_clip.xy / v_prev_clip.w) * 0.5;
+    o_spec_weight = vec4(0.0);
+}
