@@ -1,0 +1,4 @@
+# test_crlf_in_this_file_and_the_estimator needs CRLF in these two files on every
+# checkout or export, whatever core.autocrlf is (index stays LF).
+estimator.py text eol=crlf
+test_qb_port1_takeoff.py text eol=crlf
