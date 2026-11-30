@@ -124,6 +124,15 @@ def hosted_on_walls(walls):
     return out
 
 
+def scene_opening_states(scene):
+    """host_state() of every top-level door / window in the scene."""
+    if scene is None:
+        return []
+    return [it.host_state() for it in scene.items()
+            if hasattr(it, 'host_state') and hasattr(it, 'apply_host_pose')
+            and it.parentItem() is None]
+
+
 def _restore_hosted(states):
     for st in states:
         st[0].restore_host_state(st)
@@ -372,6 +381,11 @@ class Drag3DController:
             'editing': False,
             'preview': None,
             'before': item.host_state() if kind == 'opening' else None,
+            # A wall preview re-seats openings on the moved and the
+            # connected walls (setLine -> sync_hosted_openings). Keep their
+            # press poses so commit / Esc can put them back exactly.
+            'hosted_press': (scene_opening_states(item.scene())
+                             if kind == 'wall' else None),
             'start_plan': None,
             'fine': False,
         }
@@ -449,6 +463,9 @@ class Drag3DController:
             if st.get('preview'):
                 revert_wall_lines(st['preview'])
                 st['preview'] = None
+            # Back to the exact press state (openings included) so the
+            # command's undo snapshot is the stored poses, not re-seated ones.
+            _restore_hosted(st.get('hosted_press') or ())
             plan = self._plan(e, st) or st.get('start_plan')
             start = st.get('start_plan')
             if plan is not None and start is not None:
@@ -475,6 +492,7 @@ class Drag3DController:
         if st.get('editing'):
             if st['kind'] == 'wall' and st.get('preview'):
                 revert_wall_lines(st['preview'])
+                _restore_hosted(st.get('hosted_press') or ())
             elif st['kind'] == 'opening' and st.get('before') is not None:
                 st['item'].restore_host_state(st['before'])
             refresh = getattr(self.host, '_refresh_3d_from_plan', None)

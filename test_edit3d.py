@@ -376,3 +376,133 @@ def test_garage_wall_move_undo_restores_every_opening_exactly():
             assert _opening_dicts(win) == dicts0, wall.item_id
     finally:
         _close(win, app)
+
+
+def _scene3d_hash(win):
+    """Hash of the 3D scene built from the drawing (Wren's scene3d_snap)."""
+    import json
+    from viewer3d_quick import build_scene
+    payload = win._prepare_3d_payload()
+    assert payload is not None
+    faces, _kw, _key = payload
+    sc = build_scene(faces)
+    rows = []
+    for m in sc.meshes:
+        rec = dict(uid=int(getattr(m, 'uid', -999)), part=str(getattr(m, 'part', '')),
+                   material=str(getattr(m, 'material', '')))
+        try:
+            rec['bmin'] = tuple(round(float(x), 5) for x in m.bmin)
+            rec['bmax'] = tuple(round(float(x), 5) for x in m.bmax)
+        except Exception:
+            pass
+        rows.append(rec)
+    rows.sort(key=lambda r: (r['part'], r['uid'], r['material'], str(r.get('bmin'))))
+    raw = json.dumps(rows, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _opening_poses(win):
+    out = []
+    for it in win._canvas.scene().items():
+        if isinstance(it, (DoorItem,)) or type(it).__name__ == 'WindowItem':
+            if it.parentItem() is None:
+                out.append((type(it).__name__, str(it.wall_id), float(it.offset_in),
+                            float(it.pos().x()), float(it.pos().y()),
+                            float(it.rotation())))
+    return sorted(out)
+
+
+def test_garage_live_wall_drag_undo_restores_stored_poses_and_3d_hash():
+    """Wren's 726d32c case: Garage_30x40 wall (0,480)-(0,0) with 4 openings,
+    live-dragged in 3D (preview steps, then release), then undo / redo.
+    Undo must restore every opening (moved and connected walls) to its
+    stored pose and the 3D scene hash to the pre-drag one."""
+    root = Path(__file__).resolve().parent
+    app = _app()
+    win = _win()
+    try:
+        assert win._canvas.open_project(str(root / 'Garage_30x40.acad'))
+        app.processEvents()
+        walls = [it for it in win._canvas.scene().items() if isinstance(it, WallItem)]
+        wall = next(w for w in walls
+                    if all(abs(a - b) < 0.6 for a, b in zip(
+                        edit3d.scene_line(w), (0.0, 480.0, 0.0, 0.0))))
+        assert len(wall.hosted_openings()) == 4
+        refreshed = []
+
+        class _Host:
+            _canvas = win._canvas
+
+            def _3d_item_for_pick(self, res):
+                return res.get('_item')
+
+            def _refresh_3d_from_plan(self, throttle=False):
+                refreshed.append(throttle)
+
+        class _E:
+            def __init__(self, x, y, plan):
+                self._x, self._y, self.plan = x, y, plan
+
+            def position(self):
+                from PyQt6.QtCore import QPointF
+                return QPointF(self._x, self._y)
+
+            def button(self):
+                from PyQt6.QtCore import Qt
+                return Qt.MouseButton.LeftButton
+
+            def modifiers(self):
+                from PyQt6.QtCore import Qt
+                return Qt.KeyboardModifier.NoModifier
+
+        class _View:
+            _walk = False
+
+            def pick_at(self, x, y, emit=True):
+                return {'hit': True, 'uid': 13, 'part': 'wall',
+                        'pos': (0.0, 240.0, 48.0), '_item': wall}
+
+        poses0 = _opening_poses(win)
+        dicts0 = _opening_dicts(win)
+        hash0 = _scene3d_hash(win)
+        ctl = edit3d.Drag3DController(_View())
+        ctl.bind_host(_Host())
+        ctl._plan = lambda e, st: e.plan
+        assert ctl.on_press(_E(400, 300, (0.0, 240.0)))
+        # 14 preview steps out to +120 in X (the wall's normal), like the
+        # SendInput drag; snap is 12 in. The first move past the 4 px
+        # deadzone starts the edit at the press point.
+        assert ctl.on_move(_E(405, 300, (0.0, 240.0)))
+        for i in range(1, 15):
+            dx = 120.0 * i / 14
+            assert ctl.on_move(_E(400 + 8 * i, 300, (dx, 240.0)))
+        assert ctl.on_release(_E(512, 300, (120.0, 240.0)))
+        app.processEvents()
+        assert abs(edit3d.scene_line(wall)[0] - 120.0) < 1e-6
+        poses1 = _opening_poses(win)
+        hash1 = _scene3d_hash(win)
+        assert poses1 != poses0 and hash1 != hash0
+        stack = win._canvas._undo_stack
+        stack.undo()
+        app.processEvents()
+        assert _opening_poses(win) == poses0
+        assert _opening_dicts(win) == dicts0
+        assert _scene3d_hash(win) == hash0
+        stack.redo()
+        app.processEvents()
+        assert _opening_poses(win) == poses1
+        assert _scene3d_hash(win) == hash1
+        stack.undo()
+        app.processEvents()
+        assert _opening_poses(win) == poses0
+        assert _scene3d_hash(win) == hash0
+        # Esc mid-drag restores the stored poses too.
+        assert ctl.on_press(_E(400, 300, (0.0, 240.0)))
+        ctl.on_move(_E(405, 300, (0.0, 240.0)))
+        for i in range(1, 8):
+            ctl.on_move(_E(400 + 8 * i, 300, (120.0 * i / 7, 240.0)))
+        assert ctl.cancel() is True
+        assert _opening_poses(win) == poses0
+        assert _scene3d_hash(win) == hash0
+    finally:
+        _close(win, app)
