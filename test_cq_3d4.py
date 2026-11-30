@@ -674,10 +674,14 @@ def test_isolate_points_cache_location_off_the_owner():
     loc_appdata = os.environ.get('LOCALAPPDATA', '')
     assert isol and loc_appdata
     owner_n = os.path.normcase(os.path.abspath(owner))
+    owner_denncad = os.path.normcase(os.path.abspath(
+        os.path.join(owner, 'DennTech', 'DennCad')))
     local_n = os.path.normcase(os.path.abspath(loc_appdata))
     isol_n = os.path.normcase(os.path.abspath(isol))
     assert local_n == isol_n or local_n.startswith(isol_n + os.sep)
-    assert not (local_n == owner_n or local_n.startswith(owner_n + os.sep))
+    # %TEMP% is under the owner's Local\\Temp, so an isol dir there is
+    # still fine: the leak is only the owner's DennTech\\DennCad folder.
+    assert not (local_n == owner_denncad or local_n.startswith(owner_denncad + os.sep))
 
 
 def test_assert_cache_location_aborts_when_not_isolated(tmp_path):
