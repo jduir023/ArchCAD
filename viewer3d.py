@@ -3723,18 +3723,42 @@ def _draw_hurricane_tie(faces, x, y, z, along_y, bb):
     _mark_part(faces, start, 'tie')
 
 
+def _add_overhang_members(faces, spec, bb, plate_z, pitch):
+    """Subfascia, corner returns, fly rafters and lookouts (parts eave /
+    barge / lookout). Nothing is drawn when the spec has no optional keys."""
+    members = _roof_hw.overhang_members(spec, plate_z, pitch, bb)
+    for kind, part in (('subfascia', 'eave'), ('return', 'eave'),
+                       ('barge', 'barge'), ('lookout', 'lookout')):
+        start = len(faces)
+        for b in members[kind]:
+            p0, p1 = b['p0'], b['p1']
+            z_floor = min(p0[2], p1[2]) - b['d'] - 1.0
+            _sloped_board(faces, p0, p1, b['w'], b['d'], z_floor, 'roof_frame')
+        _mark_part(faces, start, part)
+    return members
+
+
+def _drop_faces(faces, ranges, dz):
+    """Lower the faces in each (start, end) index range by dz inches."""
+    for a, b in ranges:
+        for f in faces[a:b]:
+            f['v'] = [(v[0], v[1], v[2] - dz) for v in f['v']]
+
+
 def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
-                       spacing_in=24.0):
+                       spacing_in=24.0, overhang=False, roof_style=None):
     """Hurricane ties and truss bracing, streamed as part tie/brace.
 
     Drawn from the plan-inch adapter (QB's schema, or the local fallback).
     These parts are not walls or roof, so they upload after the shell.
+    With overhang=True the optional eave / rake keys (if the provider sent
+    them) are drawn too. Returns the normalized spec, or None.
     """
     if not stations:
-        return
+        return None
     spec = _roof_hw.resolve_roof_hardware(
         bb, plate_z, pitch, eave_in, stations,
-        along_y=along_y, spacing_in=spacing_in)
+        along_y=along_y, spacing_in=spacing_in, roof_style=roof_style)
     for t in spec['ties']:
         _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     start = len(faces)
@@ -3755,6 +3779,9 @@ def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
                       (run['x2'], run['y2'], run['z2']),
                       1.5, 3.5, zlo - 4.0, 'roof_frame')
     _mark_part(faces, start, 'brace')
+    if overhang:
+        _add_overhang_members(faces, spec, bb, plate_z, pitch)
+    return spec
 
 
 def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
@@ -3766,6 +3793,7 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
     pitch = max(1, int(pitch or 4))
     along_y = True  # stick rafters span the width, matching the takeoff
     stations = []
+    end_chords = []  # top chords of the two gable-end trusses
     z_heel = plate_z + 3.5
     if along_y:
         run = D
@@ -3779,12 +3807,15 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
             _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
                            (maxx, y + 0.75), (minx, y + 0.75)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
+            c0 = len(faces)
             _sloped_board(faces, (minx, y, z_heel),
                           (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
             _sloped_board(faces, (maxx, y, z_heel),
                           (midx, y, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
+            if i in (0, n - 1):
+                end_chords.append((c0, len(faces)))
             _rafter_tails(faces, minx, maxx, y, z_heel, pitch, eave_in, True)
             _fink_webs(faces, minx, maxx, y, z_heel, rise, True)
     else:
@@ -3799,15 +3830,25 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0):
             _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
                            (x + 0.75, maxy), (x - 0.75, maxy)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
+            c0 = len(faces)
             _sloped_board(faces, (x, miny, z_heel),
                           (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
             _sloped_board(faces, (x, maxy, z_heel),
                           (x, midy, z_heel + rise),
                           1.5, 5.5, plate_z, 'roof_frame')
+            if i in (0, n - 1):
+                end_chords.append((c0, len(faces)))
             _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
             _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
-    _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y)
+    spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
+                              along_y, overhang=True)
+    # Dropped gable truss: the end trusses sit one lookout depth low so the
+    # 2x4 flat lookouts pass over them to the fly rafter. Only when the
+    # provider sent lookouts; old specs draw the end trusses as before.
+    if (spec and spec.get('gable_mode') == 'dropped' and spec.get('lookouts')
+            and _roof_hw.overhang_members(spec, plate_z, pitch, bb)['lookout']):
+        _drop_faces(faces, end_chords, _roof_hw.LOOKOUT_D)
 
 
 def _pole_shell(walls, bb):
