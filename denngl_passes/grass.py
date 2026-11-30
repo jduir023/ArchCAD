@@ -22,13 +22,42 @@ import math
 from ._mgl import moderngl
 import numpy as np
 
-from .base import Pass, set_all, camera_uniforms, bind_lighting
+import logging
+
+from .base import Pass, set_all, camera_uniforms, bind_lighting, bind_veg_mask
 from .grass_scatter import scatter_grass, poly_area_ft2, INST_FLOATS
 
 # 7-vertex strip: (side, t) pairs root -> tip
 BLADE = np.array([(-1, 0.0), (1, 0.0), (-1, 0.3), (1, 0.3), (-1, 0.62), (1, 0.62), (0, 1.0)], 'f4')
 GRASS_ROOT = (0.035, 0.06, 0.018)
 GRASS_TIP = (0.16, 0.27, 0.06)
+
+
+LOG = logging.getLogger('denngl_passes.grass')
+_BREAKUP_FAILED = []
+
+
+def veg_breakup(inst, spec, tier):
+    """QB grass-breakup hook (qb-rend-veg PROPOSE_TO_CP.md sec. 1): veg_lib.breakup.apply(inst,
+    spec) returns a copy with the same shape / dtype / row order, so chunk starts, counts and the
+    rank-sorted LOD prefix stay valid.  Skipped when Tier.grass_breakup is False, when QB's module
+    is not in the package, or (logged once) when it fails or changes the shape."""
+    if not len(inst) or not getattr(tier, 'grass_breakup', True):
+        return inst
+    try:
+        from .veg_lib import breakup
+    except ImportError:
+        return inst
+    try:
+        out = np.asarray(breakup.apply(inst, spec), 'f4')
+        if out.shape != inst.shape:
+            raise ValueError(f'shape {out.shape} != {inst.shape}')
+        return out
+    except Exception as exc:
+        if not _BREAKUP_FAILED:
+            LOG.exception('grass breakup skipped: %s', exc)
+        _BREAKUP_FAILED.append(repr(exc))
+        return inst
 
 
 def frustum_planes(vp):
@@ -59,6 +88,7 @@ class GrassField:
         if est > cap:
             dens *= cap / est
         inst, chunks = scatter_grass(spec, density_override=dens)
+        inst = veg_breakup(inst, spec, tier)
         self.count = len(inst)
         self.blade = ctx.buffer(BLADE.tobytes())
         self.chunks = []
@@ -145,6 +175,7 @@ class CardField(GrassField):
         params = (spec.get('params') if isinstance(spec, dict) else getattr(spec, 'params', None)) or {}
         poly = params.get('card_poly') or (spec.get('ground_poly') if isinstance(spec, dict) else getattr(spec, 'ground_poly', ()))
         inst, chunks = scatter_grass(spec, density_override=tier.grass_card_density, poly=poly, chunk_in=CARD_CHUNK_IN)
+        inst = veg_breakup(inst, spec, tier)
         # alpha channel = 1 where blades grow (cards wait for the blade LOD ring), 0 outside the
         # blade lawn (cards start near the camera there, so the lawn edge is never bare)
         from .grass_scatter import points_in_poly
@@ -227,7 +258,8 @@ class GrassPass(Pass):
         if cf is not None and frame.tier.grass_cards:
             pc = self.prog('grass_card', frame)
             set_all(pc, camera_uniforms(frame))
-            bind_lighting(pc, frame, first_unit=8)
+            vu = bind_lighting(pc, frame, first_unit=8)
+            bind_veg_mask(pc, frame, vu)
             set_all(pc, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6})
             cf.draw(pc, frame)
             frame.targets['cards_drawn'] = cf.drawn

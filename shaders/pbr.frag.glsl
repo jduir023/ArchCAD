@@ -6,6 +6,7 @@
 #include "csm.glsl"
 #include "material.glsl"
 #include "ibl.glsl"
+#include "veg_mask.glsl"
 in vec3 v_world;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -39,6 +40,8 @@ void main() {
     vec3 Ng = normalize(v_nrm);
     if (!gl_FrontFacing) Ng = -Ng;      // CAD faces can be single-sided
     Surface s = sample_surface(v_uv, Ng, v_tan, v_bin, V);
+    if (u_veg_mask_on > 0.5)            // QB grass-breakup mask (ground item only)
+        s.albedo = cp_veg_ground_tint(s.albedo, cp_veg_mask(vec2(v_world.x, -v_world.z)));
     if (u_lawn_on > 0.5) {
         // broad lawn patches (25 ft / 8 ft): yellower and bluer-darker areas so the far lawn
         // is not one flat swatch; the blades carry their own per-blade variation

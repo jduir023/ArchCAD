@@ -154,6 +154,22 @@ def camera_uniforms(frame):
     }
 
 
+def bind_veg_mask(prog, frame, unit, on=True):
+    """QB's grass-breakup mask (frame.targets['veg_mask'] = {'tex', 'rect'}, PROPOSE_TO_CP sec. 1)
+    on texture `unit`; sets u_veg_mask_on.  Returns True when bound.  Neutral (on = 0) when
+    nothing is published or `on` is False."""
+    if not has_uniform(prog, 'u_veg_mask_on'):
+        return False
+    vm = frame.targets.get('veg_mask') if on else None
+    tex = vm.get('tex') if isinstance(vm, dict) else None
+    if tex is None or vm.get('rect') is None:
+        set_uniform(prog, 'u_veg_mask_on', 0.0)
+        return False
+    bind_tex(prog, 'u_veg_mask', tex, unit)
+    set_all(prog, {'u_veg_mask_rect': tuple(float(x) for x in vm['rect']), 'u_veg_mask_on': 1.0})
+    return True
+
+
 def bind_lighting(prog, frame, first_unit=8):
     """Shadow atlas + IBL textures published by ShadowCSMPass / SkyIBLPass."""
     t = frame.targets

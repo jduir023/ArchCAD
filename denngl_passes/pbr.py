@@ -14,7 +14,8 @@ from __future__ import annotations
 from ._mgl import moderngl
 import numpy as np
 
-from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos
+from .base import (Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos,
+                   bind_veg_mask)
 from .textures import TextureCache
 from .frame_view import has_uniform
 
@@ -176,6 +177,7 @@ class OpaquePBRPass(Pass):
         unit = bind_lighting(p, frame, first_unit=8)
         ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
+        veg_unit = unit + 1
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
         lawn = getattr(frame, 'lawn', None) is not None
         ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
@@ -186,6 +188,7 @@ class OpaquePBRPass(Pass):
             set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
             if gf[3] > 0.5:
                 set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0})
+                bind_veg_mask(p, frame, veg_unit)
                 if dirt is not None:
                     dirt[0].use(location=6)
                     dirt[1].use(location=7)
@@ -193,7 +196,7 @@ class OpaquePBRPass(Pass):
                                 'u_dirt_uv': dirt[3], 'u_dirt_on': 1.0})
                 ground_set = True
             elif ground_set:
-                set_all(p, {'u_lawn_on': 0.0, 'u_dirt_on': 0.0})
+                set_all(p, {'u_lawn_on': 0.0, 'u_dirt_on': 0.0, 'u_veg_mask_on': 0.0})
                 ground_set = False
             mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
         return p

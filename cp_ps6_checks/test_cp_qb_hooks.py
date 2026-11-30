@@ -64,7 +64,91 @@ def test_veg_tier_keys_exact():
     assert all(t.grass_breakup for t in tiers.TIERS.values())
 
 
-# -- 1. pre_opaque slot -------------------------------------------------------------
+# -- 1. grass breakup --------------------------------------------------------------------
+def _inst(n=50):
+    rng = np.random.default_rng(3)
+    return rng.uniform(0, 1, (n, 11)).astype('f4')
+
+
+@pytest.fixture
+def fake_breakup(monkeypatch):
+    calls = []
+    lib = types.ModuleType('denngl_passes.veg_lib')
+    mod = types.ModuleType('denngl_passes.veg_lib.breakup')
+
+    def apply(inst, spec=None, site=None):
+        calls.append(spec)
+        out = np.array(inst, copy=True)
+        out[:, 4] *= 0.5
+        return out
+    mod.apply = apply
+    lib.breakup = mod
+    monkeypatch.setitem(sys.modules, 'denngl_passes.veg_lib', lib)
+    monkeypatch.setitem(sys.modules, 'denngl_passes.veg_lib.breakup', mod)
+    return mod, calls
+
+
+def test_breakup_hook_applies_qb_module(fake_breakup):
+    mod, calls = fake_breakup
+    a = _inst()
+    b = grass.veg_breakup(a, 'spec', tiers.TIERS['high'])
+    assert calls == ['spec'] and b.shape == a.shape and b.dtype == np.float32
+    assert np.allclose(b[:, 4], a[:, 4] * 0.5) and np.array_equal(b[:, 10], a[:, 10])
+    assert grass.veg_breakup(a, 'spec', tiers.with_overrides(tiers.TIERS['high'], grass_breakup=False)) is a
+
+
+def test_breakup_hook_survives_bad_module(fake_breakup, caplog):
+    mod, _ = fake_breakup
+    a = _inst()
+    mod.apply = lambda inst, spec=None: inst[:10]                 # wrong shape
+    caplog.set_level(logging.ERROR, logger='denngl_passes.grass')
+    assert grass.veg_breakup(a, None, tiers.TIERS['high']) is a
+
+    def boom(inst, spec=None):
+        raise RuntimeError('qb')
+    mod.apply = boom
+    assert grass.veg_breakup(a, None, tiers.TIERS['high']) is a
+
+
+def test_breakup_hook_without_qb_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'denngl_passes.veg_lib', None)   # import fails
+    a = _inst()
+    assert grass.veg_breakup(a, None, tiers.TIERS['high']) is a
+
+
+def test_breakup_hook_after_scatter_in_both_fields():
+    for cls in (grass.GrassField, grass.CardField):
+        src = inspect.getsource(cls.__init__)
+        lines = [ln.strip() for ln in src.splitlines()]
+        i = next(k for k, ln in enumerate(lines) if ln.startswith('inst, chunks = scatter_grass('))
+        assert lines[i + 1] == 'inst = veg_breakup(inst, spec, tier)', cls
+
+
+def test_veg_mask_binding():
+    p = _Prog(['u_veg_mask', 'u_veg_mask_rect', 'u_veg_mask_on'])
+    tex = _Tex()
+    f = NS(targets={'veg_mask': {'tex': tex, 'rect': (1, 2, 0.5, 0.25)}})
+    assert base.bind_veg_mask(p, f, 15) is True
+    assert tex.units == [15] and p['u_veg_mask'].value == 15
+    assert p['u_veg_mask_on'].value == 1.0 and p['u_veg_mask_rect'].value == (1.0, 2.0, 0.5, 0.25)
+    assert base.bind_veg_mask(p, NS(targets={}), 15) is False and p['u_veg_mask_on'].value == 0.0
+    assert base.bind_veg_mask(p, f, 15, on=False) is False and p['u_veg_mask_on'].value == 0.0
+    assert base.bind_veg_mask(_Prog(['u_other']), f, 15) is False
+
+
+def test_shaders_sample_the_mask():
+    sh = ROOT / 'shaders'
+    inc = (sh / 'veg_mask.glsl').read_text()
+    for u in ('uniform sampler2D u_veg_mask;', 'uniform vec4 u_veg_mask_rect;', 'uniform float u_veg_mask_on;'):
+        assert u in inc
+    pbr = (sh / 'pbr.frag.glsl').read_text()
+    assert '#include "veg_mask.glsl"' in pbr and 'cp_veg_ground_tint(' in pbr
+    card = (sh / 'grass_card.vert.glsl').read_text()
+    assert '#include "veg_mask.glsl"' in card and 'cp_veg_grass_scale(vm)' in card and 'cp_veg_tint(' in card
+    for f in sh.glob('*.glsl'):                          # CP never includes QB's file
+        assert '"veg_breakup.glsl"' not in f.read_text(), f.name
+
+
 def test_pre_opaque_slot():
     assert plugins.SLOTS == ('pre_opaque', 'veg', 'post_hdr')
     assert dp.PLUGIN_ANCHORS['pre_opaque'] == (dp.OpaquePBRPass, 'before')
