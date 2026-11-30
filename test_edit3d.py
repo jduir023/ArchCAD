@@ -285,3 +285,94 @@ def test_esc_cancels_armed_or_live_drag_without_a_command():
     finally:
         _close(win, app)
 
+
+def _opening_dicts(win):
+    out = []
+    for d in win._scene_dicts_for_3d():
+        if d.get('type') in ('door', 'window'):
+            out.append(tuple(sorted((k, repr(v)) for k, v in d.items())))
+    return sorted(out)
+
+
+def _pose_err(op):
+    from wall_hosting import hosted_pose
+    w = op.host_wall()
+    p = hosted_pose(op._host_obj(), w.host_geom(), op._host_flip)
+    return abs(op.pos().x() - p['x']) + abs(op.pos().y() - p['y'])
+
+
+def test_wall_move_undo_redo_reposes_hosted_openings_and_3d():
+    """Undo / redo of a 3D wall move puts hosted openings back exactly (2D
+    pose and the dicts the 3D model is built from) and refreshes 3D."""
+    app = _app()
+    win = _win()
+    calls = []
+    try:
+        a, b, door = _plan(win)
+        app.processEvents()
+        win._refresh_3d_from_plan = (
+            lambda throttle=False: calls.append(_opening_dicts(win)))
+        pos0 = (door.pos().x(), door.pos().y())
+        off0 = float(door.offset_in)
+        dicts0 = _opening_dicts(win)
+        cmd = edit3d.commit_wall_move(win._canvas, a, 0.0, 24.0, [a, b], fine=True)
+        app.processEvents()
+        assert cmd is not None
+        pos1 = (door.pos().x(), door.pos().y())
+        dicts1 = _opening_dicts(win)
+        assert abs(abs(pos1[1] - pos0[1]) - 24.0) < 1e-6
+        assert dicts1 != dicts0
+        win._canvas._undo_stack.undo()   # the 2D stack, not the 3D shortcut
+        app.processEvents()
+        assert (door.pos().x(), door.pos().y()) == pos0
+        assert float(door.offset_in) == off0
+        assert _pose_err(door) < 1e-6
+        assert _opening_dicts(win) == dicts0
+        assert calls and calls[-1] == dicts0, 'undo did not refresh 3D'
+        n = len(calls)
+        win._canvas._undo_stack.redo()
+        app.processEvents()
+        assert (door.pos().x(), door.pos().y()) == pos1
+        assert _pose_err(door) < 1e-6
+        assert _opening_dicts(win) == dicts1
+        assert len(calls) == n + 1 and calls[-1] == dicts1, 'redo did not refresh 3D'
+    finally:
+        _close(win, app)
+
+
+def test_garage_wall_move_undo_restores_every_opening_exactly():
+    """Garage_30x40 openings sit up to ~1 in off their computed pose; undoing
+    a wall move must restore each one's saved pos, not a recomputed one."""
+    root = Path(__file__).resolve().parent
+    app = _app()
+    win = _win()
+    try:
+        assert win._canvas.open_project(str(root / 'Garage_30x40.acad'))
+        app.processEvents()
+        walls = [it for it in win._canvas.scene().items() if isinstance(it, WallItem)]
+        win._refresh_3d_from_plan = lambda throttle=False: None
+        for wall in walls:
+            if not wall.hosted_openings():
+                continue
+            dicts0 = _opening_dicts(win)
+            cmd = edit3d.commit_wall_move(
+                win._canvas, wall, 0.0, 24.0, walls, fine=True)
+            if cmd is None:
+                cmd = edit3d.commit_wall_move(
+                    win._canvas, wall, 24.0, 0.0, walls, fine=True)
+            assert cmd is not None
+            app.processEvents()
+            dicts1 = _opening_dicts(win)
+            win._canvas._undo_stack.undo()
+            app.processEvents()
+            assert _opening_dicts(win) == dicts0, wall.item_id
+            win._canvas._undo_stack.redo()
+            app.processEvents()
+            assert _opening_dicts(win) == dicts1, wall.item_id
+            for op in wall.hosted_openings():
+                assert _pose_err(op) < 1e-6
+            win._canvas._undo_stack.undo()
+            app.processEvents()
+            assert _opening_dicts(win) == dicts0, wall.item_id
+    finally:
+        _close(win, app)

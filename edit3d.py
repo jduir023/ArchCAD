@@ -102,20 +102,80 @@ def revert_wall_lines(moves):
         set_scene_line(wall, *old)
 
 
+def hosted_on_walls(walls):
+    """Doors / windows hosted on (or remembering) any of these walls."""
+    walls = list(walls)
+    if not walls:
+        return []
+    sc = walls[0].scene()
+    if sc is None:
+        return []
+    ids = {getattr(w, 'item_id', None) for w in walls}
+    ids.discard(None)
+    out = []
+    for it in sc.items():
+        if not hasattr(it, 'host_state') or not hasattr(it, 'apply_host_pose'):
+            continue
+        if it.parentItem() is not None:
+            continue
+        last = getattr(it, '_host_last', None)
+        if getattr(it, 'wall_id', None) in ids or (last and last[0] in ids):
+            out.append(it)
+    return out
+
+
+def _restore_hosted(states):
+    for st in states:
+        st[0].restore_host_state(st)
+
+
+def refresh_open_3d(canvas):
+    """Re-pose the open 3D model after a 3D edit's undo / redo.
+
+    The 2D undo stack (Ctrl+Z in the plan, Edit menu) does not know about
+    the 3D window, so a wall move's command refreshes it itself.
+    """
+    try:
+        win = canvas.window()
+    except Exception:
+        return
+    refresh = getattr(win, '_refresh_3d_from_plan', None)
+    if refresh is None:
+        return
+    try:
+        refresh(throttle=False)
+    except Exception:
+        pass
+
+
 def commit_wall_move(canvas, wall, plan_dx, plan_dy, walls, fine=False):
-    """Apply a perpendicular wall move and push one _PropCmd, or None."""
+    """Apply a perpendicular wall move and push one _PropCmd, or None.
+
+    Undo puts every hosted door and window on the moved walls back to its
+    exact press state (offset, scene pos, rotation, clamp memory), and
+    redo to its exact moved state, then refreshes an open 3D window so its
+    openings follow the walls.
+    """
     from canvas import _PropCmd
     mx, my, _dist = perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=fine)
     moves = connected_wall_moves(wall, mx, my, walls)
     if not moves:
         return None
+    hosted = hosted_on_walls(moves.keys())
+    before = [op.host_state() for op in hosted]
     apply_wall_lines(moves)
+    after = [op.host_state() for op in hosted]
 
-    def _a(m=dict(moves)):
+    # _PropCmd skips the first redo (push), so _a runs only on a real redo.
+    def _a(m=dict(moves), hs=after):
         apply_wall_lines(m)
+        _restore_hosted(hs)
+        refresh_open_3d(canvas)
 
-    def _r(m=dict(moves)):
+    def _r(m=dict(moves), hs=before):
         revert_wall_lines(m)
+        _restore_hosted(hs)
+        refresh_open_3d(canvas)
 
     cmd = _PropCmd('Move wall', _a, _r)
     canvas._undo_stack.push(cmd)
