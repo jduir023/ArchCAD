@@ -1745,6 +1745,36 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._bridge.selectionChanged.emit(-999999, '')
         return self
 
+    def begin_model_swap(self):
+        """Drop the live scene so a reveal cannot show the previous drawing.
+
+        set_model rebuilds _scene on this call so later switches cannot
+        stall with _scene left None (seen after a garage swap).
+        """
+        self._failed = False
+        self._scene = None
+        self._staged = True
+        self._pending_keys = {'__pending__'}
+        self._geo_key = None
+        self._uploaded_n = 0
+        self._house_push_fc = None
+        self._push_scheduled = False
+        self._ground_first_done = False
+        self._shell_sent = False
+        self._sync_pending = False
+        self._build_armed = False
+        self._maps_pending = None
+        self._ground_pending = False
+        self._ground_sent = False
+
+    def set_model(self, faces, reset=True, items=None):
+        super().set_model(faces, reset=reset, items=items)
+        # apply_drawing / begin_model_swap leave _scene None; build it now
+        # rather than hoping a later 0 ms or 12 ms timer still runs.
+        if self._scene is None and self._faces and not self._failed:
+            self._build_armed = True
+            self._sync()
+
     # -- failure -> Classic ------------------------------------------------
     def _on_status(self, status):
         from PyQt6.QtQuickWidgets import QQuickWidget
@@ -2031,8 +2061,14 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         the first house frame has been shown."""
         self._push_scheduled = False
         sc = self._scene
-        if sc is None or self._failed:
+        if self._failed:
             self._staged = False
+            return
+        if sc is None:
+            if self._faces and not self._sync_pending:
+                self._sync()
+            else:
+                self._staged = False
             return
         ordered = self._ordered_meshes(sc)
         already = int(getattr(self, '_uploaded_n', 0) or 0)
@@ -2374,7 +2410,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         pass
 
     def update(self, *args):
-        if not getattr(self, '_sync_pending', True):
+        if not getattr(self, '_sync_pending', False):
             self._sync_pending = True
             QTimer.singleShot(0, self._sync)
 
@@ -2450,7 +2486,11 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         self._push_look()
 
     def _finish_sync(self):
-        if self._failed or self._scene is None:
+        if self._failed:
+            return
+        if self._scene is None:
+            if self._faces and not self._sync_pending:
+                self._sync()
             return
         # Push the house shell without waiting for IBL/AO/MSAA (stage 4).
         try:

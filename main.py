@@ -225,6 +225,7 @@ def main():
     try:
         import d3d_shader_cache as dsc
         dsc.assert_cache_location_isolated()
+        dsc._ensure_quit_hook()
     except RuntimeError:
         raise
     except Exception:

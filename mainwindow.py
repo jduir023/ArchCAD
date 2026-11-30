@@ -10706,22 +10706,32 @@ class MainWindow(QMainWindow):
     def _drop_3d_on_exit(self):
         """Delete the 3D window now, not at interpreter teardown: Quick 3D
         writes its material shader cache only when its view is destroyed, and
-        the next launch opens 3D without compiling those shaders again."""
+        the next launch opens 3D without compiling those shaders again.
+
+        The dxbc-compile thread is stopped and joined before that delete,
+        and again after it, because destroying the view can write the
+        material cache and would otherwise start a new worker during Qt
+        teardown.
+        """
         try:
             import d3d_shader_cache as _dsc
-            _dsc.stop_background_compile(join=True, timeout=1.0)
+            _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
             pass
         dlg = getattr(self, '_viewer3d_dialog', None)
-        if dlg is None:
-            return
+        if dlg is not None:
+            try:
+                self._retire_3d_dialog()
+                from PyQt6 import sip
+                if not sip.isdeleted(dlg):
+                    sip.delete(dlg)
+            except Exception:
+                logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
         try:
-            self._retire_3d_dialog()
-            from PyQt6 import sip
-            if not sip.isdeleted(dlg):
-                sip.delete(dlg)
+            import d3d_shader_cache as _dsc
+            _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
-            logging.getLogger('denncad.3d').exception('3D window cleanup on exit')
+            pass
 
     def _sync_title(self):
         p = self._canvas.project_path or 'Untitled'

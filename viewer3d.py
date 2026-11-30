@@ -6244,19 +6244,24 @@ class Viewer3DDialog(QDialog):
             fc0 = 0
         self._denncad_house_fc0 = fc0
         # Invalidate warmup-scene warm_done immediately so a reveal cannot
-        # race ahead of the new drawing's first compiled frame.
-        try:
-            view._scene = None
-            view._staged = True
-            view._pending_keys = {'__pending__'}
-            view._geo_key = None
-            view._uploaded_n = 0
-            view._house_push_fc = None
-            view._push_scheduled = False
-            view._ground_first_done = False
-            view._shell_sent = False
-        except Exception:
-            pass
+        # race ahead of the new drawing's first compiled frame. The Quick
+        # view rebuilds _scene inside set_model so it is not left None.
+        swap = getattr(view, 'begin_model_swap', None)
+        if swap is not None:
+            swap()
+        else:
+            try:
+                view._scene = None
+                view._staged = True
+                view._pending_keys = {'__pending__'}
+                view._geo_key = None
+                view._uploaded_n = 0
+                view._house_push_fc = None
+                view._push_scheduled = False
+                view._ground_first_done = False
+                view._shell_sent = False
+            except Exception:
+                pass
         # Update existing bars in place; never sip.delete the layout.
         def _set_combo(attr, value, by_data=False):
             w = getattr(self, attr, None)
@@ -7174,7 +7179,7 @@ def shutdown_all_3d_windows():
     """Destroy every 3D dialog and stop the dxbc worker before interpreter exit."""
     try:
         import d3d_shader_cache as dsc
-        dsc.stop_background_compile(join=True, timeout=3.0)
+        dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
     except Exception:
         pass
     try:
@@ -7207,5 +7212,10 @@ def shutdown_all_3d_windows():
             except Exception:
                 pass
         app.processEvents()
+        try:
+            import d3d_shader_cache as dsc
+            dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+        except Exception:
+            pass
     except Exception:
         pass

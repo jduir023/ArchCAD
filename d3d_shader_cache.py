@@ -801,6 +801,34 @@ def compile_missing(qsbc, side, stop=None, limit=None, pause=0.0):
 
 _thread = None
 _stop = threading.Event()
+# Once the app is closing, do not start another worker: destroying a
+# QQuickView writes the material cache and would otherwise restart the
+# thread after we had already joined it, then Qt teardown AVs.
+_shutdown = False
+_quit_hooked = False
+
+
+def _ensure_quit_hook():
+    """Join the worker from aboutToQuit, before Qt tears itself down."""
+    global _quit_hooked
+    if _quit_hooked:
+        return
+    try:
+        from PyQt6.QtCore import QCoreApplication
+        app = QCoreApplication.instance()
+        if app is None:
+            return
+        app.aboutToQuit.connect(
+            lambda: stop_background_compile(join=True, timeout=3.0, shutdown=True))
+        _quit_hooked = True
+    except Exception:
+        pass
+
+
+def allow_background_compile():
+    """Re-enable the worker after a test called stop(..., shutdown=True)."""
+    global _shutdown
+    _shutdown = False
 
 
 def _low_priority():
@@ -818,6 +846,8 @@ def start_background_compile(delay_s=0.0, qsbc=None, side=None):
     """
     global _thread
     if os.name != 'nt':
+        return
+    if _shutdown:
         return
     if os.environ.get('DENNCAD_NO_DXBC', '').strip() not in ('', '0'):
         return
@@ -854,13 +884,22 @@ def start_background_compile(delay_s=0.0, qsbc=None, side=None):
     _thread = threading.Thread(target=work, name='dxbc-compile', daemon=True)
     try:
         _thread.start()
+        _ensure_quit_hook()
     except RuntimeError:
         _thread = None
 
 
-def stop_background_compile(join=True, timeout=3.0):
-    """Stop the dxbc-compile worker and wait so interpreter exit is clean."""
-    global _thread
+def stop_background_compile(join=True, timeout=3.0, shutdown=False):
+    """Stop the dxbc-compile worker and wait so interpreter exit is clean.
+
+    ``shutdown=True`` also refuses later start_background_compile calls, so
+    a real close (window X / File>Exit) cannot restart the worker while Qt
+    is tearing down. Tests that need the worker again call
+    allow_background_compile().
+    """
+    global _thread, _shutdown
+    if shutdown:
+        _shutdown = True
     _stop.set()
     t = _thread
     if join and t is not None and t.is_alive():
@@ -873,7 +912,7 @@ def stop_background_compile(join=True, timeout=3.0):
 
 
 def _atexit_stop_compile():
-    stop_background_compile(join=True, timeout=3.0)
+    stop_background_compile(join=True, timeout=3.0, shutdown=True)
 
 
 try:

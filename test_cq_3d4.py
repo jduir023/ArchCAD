@@ -783,3 +783,149 @@ def test_close_quits_the_app():
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "EXEC_RETURN 0" in (proc.stdout or "")
+
+
+def test_stop_background_compile_joins_and_blocks_restart():
+    """A real close must join the dxbc-compile thread and not let destroy
+    start another one during Qt teardown. pytest already joins in conftest;
+    this is the product stop(..., shutdown=True) path."""
+    import threading
+    import d3d_shader_cache as D
+
+    D.allow_background_compile()
+    started = threading.Event()
+    body_running = threading.Event()
+
+    def work():
+        started.set()
+        body_running.set()
+        D._stop.wait(5.0)
+
+    D._stop.clear()
+    t = threading.Thread(target=work, name='dxbc-compile')
+    D._thread = t
+    t.start()
+    assert started.wait(1.0)
+    try:
+        D.stop_background_compile(join=True, timeout=3.0, shutdown=True)
+        assert not t.is_alive()
+        assert D._thread is None or not D._thread.is_alive()
+        D.start_background_compile()
+        assert D._thread is None or not D._thread.is_alive()
+    finally:
+        D._stop.set()
+        if t.is_alive():
+            t.join(1.0)
+        D.allow_background_compile()
+        D._thread = None
+
+
+def test_drop_3d_on_exit_joins_compile_thread():
+    """MainWindow.close() must join the worker even without pytest's hook."""
+    import threading
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    import d3d_shader_cache as D
+    import mainwindow as mw
+
+    D.allow_background_compile()
+    started = threading.Event()
+
+    def work():
+        started.set()
+        D._stop.wait(5.0)
+
+    D._stop.clear()
+    t = threading.Thread(target=work, name='dxbc-compile')
+    D._thread = t
+    t.start()
+    assert started.wait(1.0)
+    app = QApplication.instance() or QApplication([])
+    win = mw.MainWindow()
+    try:
+        # Never shown, so closeEvent skips the save prompt but still
+        # drops 3D and joins the compile thread.
+        win.close()
+        app.processEvents()
+        assert not t.is_alive()
+        assert D._shutdown
+        D.start_background_compile()
+        assert D._thread is None or not D._thread.is_alive()
+    finally:
+        D._stop.set()
+        if t.is_alive():
+            t.join(1.0)
+        try:
+            win._denncad_exiting = True
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
+        D.allow_background_compile()
+        D._thread = None
+
+
+def test_scene_survives_switch_after_garage():
+    """House -> garage -> later drawing must not leave view._scene None."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    import mainwindow as mw
+    from viewer3d_quick import QuickViewer3DWidget
+
+    app = QApplication.instance() or QApplication([])
+    scenes = dict(_official_3d_scenes())
+    for tag in ('house', 'garage30x40', 'finishes'):
+        assert scenes[tag] is not None and scenes[tag].is_file(), tag
+    payloads = {}
+    win = mw.MainWindow()
+    try:
+        for tag in ('house', 'garage30x40', 'finishes'):
+            _open_official_scene(win, scenes[tag])
+            app.processEvents()
+            faces, kw, key = _rich_payload(win)
+            payloads[tag] = (faces, kw, key)
+    finally:
+        try:
+            win._denncad_exiting = True
+            win.close()
+        except Exception:
+            pass
+        app.processEvents()
+
+    view = QuickViewer3DWidget(load_qml=False)
+    try:
+        faces, kw, _key = payloads['house']
+        view.set_model(faces, reset=True, items=kw.get('items'))
+        assert view._scene is not None
+        house_n = len(view._scene.meshes)
+        assert house_n == 125
+
+        view.begin_model_swap()
+        assert view._scene is None
+        faces, kw, _key = payloads['garage30x40']
+        view.set_model(faces, reset=True, items=kw.get('items'))
+        assert view._scene is not None, 'garage left _scene None'
+        assert len(view._scene.meshes) >= 1
+
+        # The flake was the *later* switch after the garage.
+        view.begin_model_swap()
+        faces, kw, _key = payloads['finishes']
+        view.set_model(faces, reset=True, items=kw.get('items'))
+        assert view._scene is not None, 'finishes after garage left _scene None'
+        assert len(view._scene.meshes) == 130
+
+        view.begin_model_swap()
+        faces, kw, _key = payloads['house']
+        view.set_model(faces, reset=True, items=kw.get('items'))
+        assert view._scene is not None, 'house after garage left _scene None'
+        assert len(view._scene.meshes) == house_n
+    finally:
+        try:
+            view.release()
+        except Exception:
+            pass
+        try:
+            view.deleteLater()
+        except Exception:
+            pass
+        app.processEvents()
