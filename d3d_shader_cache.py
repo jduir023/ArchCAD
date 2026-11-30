@@ -426,7 +426,7 @@ def cache_dir():
     override = os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip()
     if override:
         return override
-    from PyQt6.QtCore import QStandardPaths
+    from PySide6.QtCore import QStandardPaths
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation) or ''
 
 
@@ -516,7 +516,7 @@ def cache_location_leaks_to_owner():
     is not a leak: the folder we must never write is DennTech\\DennCad.
     """
     try:
-        from PyQt6.QtCore import QStandardPaths
+        from PySide6.QtCore import QStandardPaths
         loc = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.CacheLocation) or ''
     except Exception:
@@ -543,7 +543,7 @@ def assert_cache_location_isolated():
         return
     if cache_location_leaks_to_owner():
         try:
-            from PyQt6.QtCore import QStandardPaths
+            from PySide6.QtCore import QStandardPaths
             loc = QStandardPaths.writableLocation(
                 QStandardPaths.StandardLocation.CacheLocation) or ''
         except Exception:
@@ -561,7 +561,7 @@ if os.environ.get('DENNCAD_SHADER_CACHE_DIR', '').strip():
 
 
 def cache_paths():
-    from PyQt6.QtCore import QSysInfo
+    from PySide6.QtCore import QSysInfo
     base = cache_dir()
     if not base:
         return None, None
@@ -604,7 +604,7 @@ def pipeline_seed_path(api):
 
 def pipeline_user_path(api):
     """Writable per-API pipeline-cache file under cache_dir(), or None."""
-    from PyQt6.QtCore import QSysInfo
+    from PySide6.QtCore import QSysInfo
     base = cache_dir()
     name = SEED_PIPE.get(api)
     if not base or not name:
@@ -683,7 +683,7 @@ def install_seed(qsbc=None, side=None):
 
 
 def _lock(qsbc):
-    from PyQt6.QtCore import QLockFile
+    from PySide6.QtCore import QLockFile
     lk = QLockFile(qsbc + '.lck')
     lk.setStaleLockTime(30000)
     return lk
@@ -814,7 +814,7 @@ def _ensure_quit_hook():
     if _quit_hooked:
         return
     try:
-        from PyQt6.QtCore import QCoreApplication
+        from PySide6.QtCore import QCoreApplication
         app = QCoreApplication.instance()
         if app is None:
             return
