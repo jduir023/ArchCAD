@@ -1,0 +1,180 @@
+{
+ "_note": "CC0 PBR sets for DennGL (CP). size_in = estimated real-world inches per texture repeat (verify on goldens). tint_ref = mean linear luminance of the albedo map.",
+ "sets": {
+  "Bricks076C": {
+   "maps": {
+    "ao": "Bricks076C_2K-JPG_AmbientOcclusion.jpg",
+    "albedo": "Bricks076C_2K-JPG_Color.jpg",
+    "height": "Bricks076C_2K-JPG_Displacement.jpg",
+    "normal": "Bricks076C_2K-JPG_NormalGL.jpg",
+    "roughness": "Bricks076C_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 40,
+   "tint_ref": 0.0873,
+   "use": "brick veneer (running bond)",
+   "source": "https://ambientcg.com/view?id=Bricks076C",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Chipboard005": {
+   "maps": {
+    "albedo": "Chipboard005_2K-JPG_Color.jpg",
+    "height": "Chipboard005_2K-JPG_Displacement.jpg",
+    "normal": "Chipboard005_2K-JPG_NormalGL.jpg",
+    "roughness": "Chipboard005_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 36,
+   "tint_ref": 0.4285,
+   "use": "OSB sheathing",
+   "source": "https://ambientcg.com/view?id=Chipboard005",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Concrete034": {
+   "maps": {
+    "albedo": "Concrete034_2K-JPG_Color.jpg",
+    "height": "Concrete034_2K-JPG_Displacement.jpg",
+    "normal": "Concrete034_2K-JPG_NormalGL.jpg",
+    "roughness": "Concrete034_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 80,
+   "tint_ref": 0.4815,
+   "use": "concrete foundation / slab / flatwork",
+   "source": "https://ambientcg.com/view?id=Concrete034",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "CorrugatedSteel007A": {
+   "maps": {
+    "ao": "CorrugatedSteel007A_2K-JPG_AmbientOcclusion.jpg",
+    "albedo": "CorrugatedSteel007A_2K-JPG_Color.jpg",
+    "height": "CorrugatedSteel007A_2K-JPG_Displacement.jpg",
+    "metalness": "CorrugatedSteel007A_2K-JPG_Metalness.jpg",
+    "normal": "CorrugatedSteel007A_2K-JPG_NormalGL.jpg",
+    "roughness": "CorrugatedSteel007A_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 48,
+   "tint_ref": 0.3663,
+   "use": "metal roofing and metal wall panels",
+   "source": "https://ambientcg.com/view?id=CorrugatedSteel007A",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Grass004": {
+   "maps": {
+    "ao": "Grass004_2K-JPG_AmbientOcclusion.jpg",
+    "albedo": "Grass004_2K-JPG_Color.jpg",
+    "height": "Grass004_2K-JPG_Displacement.jpg",
+    "normal": "Grass004_2K-JPG_NormalGL.jpg",
+    "roughness": "Grass004_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 60,
+   "tint_ref": 0.1375,
+   "use": "lawn ground under the grass blades",
+   "source": "https://ambientcg.com/view?id=Grass004",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Ground037": {
+   "maps": {
+    "ao": "Ground037_1K-JPG_AmbientOcclusion.jpg",
+    "albedo": "Ground037_1K-JPG_Color.jpg",
+    "height": "Ground037_1K-JPG_Displacement.jpg",
+    "normal": "Ground037_1K-JPG_NormalGL.jpg",
+    "roughness": "Ground037_1K-JPG_Roughness.jpg"
+   },
+   "size_in": 60,
+   "tint_ref": 0.2843,
+   "use": "soil / dirt",
+   "source": "https://ambientcg.com/view?id=Ground037",
+   "license": "CC0-1.0",
+   "res": "1K"
+  },
+  "Metal032": {
+   "maps": {
+    "albedo": "Metal032_1K-JPG_Color.jpg",
+    "height": "Metal032_1K-JPG_Displacement.jpg",
+    "metalness": "Metal032_1K-JPG_Metalness.jpg",
+    "normal": "Metal032_1K-JPG_NormalGL.jpg",
+    "roughness": "Metal032_1K-JPG_Roughness.jpg"
+   },
+   "size_in": 24,
+   "tint_ref": 0.2425,
+   "use": "aluminium, hardware, gutters",
+   "source": "https://ambientcg.com/view?id=Metal032",
+   "license": "CC0-1.0",
+   "res": "1K"
+  },
+  "Plaster001": {
+   "maps": {
+    "albedo": "Plaster001_1K-JPG_Color.jpg",
+    "height": "Plaster001_1K-JPG_Displacement.jpg",
+    "normal": "Plaster001_1K-JPG_NormalGL.jpg",
+    "roughness": "Plaster001_1K-JPG_Roughness.jpg"
+   },
+   "size_in": 60,
+   "tint_ref": 0.6569,
+   "use": "drywall, paint, stucco",
+   "source": "https://ambientcg.com/view?id=Plaster001",
+   "license": "CC0-1.0",
+   "res": "1K"
+  },
+  "RoofingTiles003": {
+   "maps": {
+    "albedo": "RoofingTiles003_2K-JPG_Color.jpg",
+    "height": "RoofingTiles003_2K-JPG_Displacement.jpg",
+    "normal": "RoofingTiles003_2K-JPG_NormalGL.jpg",
+    "roughness": "RoofingTiles003_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 60,
+   "tint_ref": 0.0379,
+   "use": "shingle roofing (closest CC0 square-tab match; no CC0 asphalt shingle set found)",
+   "source": "https://ambientcg.com/view?id=RoofingTiles003",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Wood049": {
+   "maps": {
+    "albedo": "Wood049_2K-JPG_Color.jpg",
+    "height": "Wood049_2K-JPG_Displacement.jpg",
+    "normal": "Wood049_2K-JPG_NormalGL.jpg",
+    "roughness": "Wood049_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 48,
+   "tint_ref": 0.1376,
+   "use": "wood framing / lumber, deck and floor boards",
+   "source": "https://ambientcg.com/view?id=Wood049",
+   "license": "CC0-1.0",
+   "res": "2K"
+  },
+  "Wood089": {
+   "maps": {
+    "albedo": "Wood089_1K-JPG_Color.jpg",
+    "height": "Wood089_1K-JPG_Displacement.jpg",
+    "normal": "Wood089_1K-JPG_NormalGL.jpg",
+    "roughness": "Wood089_1K-JPG_Roughness.jpg"
+   },
+   "size_in": 48,
+   "tint_ref": 0.137,
+   "use": "plywood",
+   "source": "https://ambientcg.com/view?id=Wood089",
+   "license": "CC0-1.0",
+   "res": "1K"
+  },
+  "WoodSiding008": {
+   "maps": {
+    "ao": "WoodSiding008_2K-JPG_AmbientOcclusion.jpg",
+    "albedo": "WoodSiding008_2K-JPG_Color.jpg",
+    "height": "WoodSiding008_2K-JPG_Displacement.jpg",
+    "normal": "WoodSiding008_2K-JPG_NormalGL.jpg",
+    "roughness": "WoodSiding008_2K-JPG_Roughness.jpg"
+   },
+   "size_in": 48,
+   "tint_ref": 0.0532,
+   "use": "lap / board siding",
+   "source": "https://ambientcg.com/view?id=WoodSiding008",
+   "license": "CC0-1.0",
+   "res": "2K"
+  }
+ }
+}

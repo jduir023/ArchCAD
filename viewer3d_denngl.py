@@ -14,6 +14,11 @@ Opt-in only until Phase 5: the dialog builds this view when
   (base colour x albedo map, roughness, metalness, opacity), ACES tonemap.
   Shadows are off by default (Phase 2, CP). CP's passes plug in through
   denngl_passes.PASS_ORDER and read a render_api.Frame.
+* Phase 2 (CP, CQ 2:58 PM): when the passes set up, they draw the whole frame
+  and the forward pass is skipped; if any pass fails to set up, compile or run,
+  every pass is released and the forward pass draws (this frame and after).
+  render_image / save_png run the same passes, so Save Image matches the screen.
+  scene3d.Scene.scatter is filled from the ground at build (runtime only).
 * Any GL failure (no 3.3 context, shader compile, a draw error) emits
   ``failed(reason)`` once; the dialog swaps in Classic 3D.
   ``DENNCAD_DENNGL_FAIL`` forces that path: '1'/'construct' (on build),
@@ -286,6 +291,25 @@ def _setm(prog, name, m):
         prog[name].write(gl_mat(m).tobytes())
 
 
+def _ground_scatter(scene):
+    """Scene.scatter from the ground (CP's derive, runtime only: never saved)."""
+    try:
+        from denngl_passes.frame_view import scene_scatter
+        return list(scene_scatter(scene))
+    except Exception:
+        LOG.exception('DennGL scatter from ground failed; no grass')
+        return []
+
+
+def _still_frames(tier):
+    """Frames render_image accumulates (CP: jittered TAA frames, like the screen)."""
+    try:
+        from denngl_passes import still_frames
+        return max(1, int(still_frames(tier)))
+    except Exception:
+        return 1
+
+
 class GpuHandle:
     """What a DennGL pass gets in setup(): the context and the view."""
 
@@ -370,6 +394,9 @@ class DennGLWidget(v3.Viewer3DWidget):
         self._gpu_scene = None
         self._passes = None
         self._pass_ms = {}
+        self._forward_only = False      # passes failed: forward pass draws
+        self._pass_fail = ''
+        self._frame_index = 0
         self._frames = 0
         self._frame_ms = 0.0
         self._fps_ema = 0.0
@@ -391,6 +418,8 @@ class DennGLWidget(v3.Viewer3DWidget):
             self._fail(f'forced failure ({ENV_FAIL}=construct)')
 
     def _reset_scene_state(self):
+        self._prev_vp_gl = None
+        self._prev_frame_t = None
         self._sync_pending = False
         self._geo_key = None
         self._scene = None
@@ -526,6 +555,8 @@ class DennGLWidget(v3.Viewer3DWidget):
                 except Exception:
                     pass
             self._passes = None
+            self._forward_only = False
+            self._pass_fail = ''
             if self._gpu_scene is not None:
                 self._gpu_scene.release()
                 self._gpu_scene = None
@@ -589,9 +620,45 @@ class DennGLWidget(v3.Viewer3DWidget):
                 p = cls()
                 p.setup(h)
                 self._passes.append(p)
-            except Exception:
-                LOG.exception('DennGL pass %r failed to set up; skipped', cls)
+            except Exception as exc:
+                LOG.exception('DennGL pass %r failed to set up', cls)
+                self._drop_passes(f'setup {getattr(cls, "__name__", cls)}: {type(exc).__name__}: {exc}')
+                break
         return self._passes
+
+    def _drop_passes(self, reason):
+        """Release every pass; the forward pass draws from now on (this context)."""
+        LOG.warning('DennGL passes off, forward pass draws: %s', reason)
+        for p in self._passes or ():
+            try:
+                p.release()
+            except Exception:
+                pass
+        self._passes = []
+        self._forward_only = True
+        self._pass_fail = str(reason)[:500]
+
+    def _active_passes(self):
+        if self._forward_only or self._style == 'lines':     # 'lines' style stays forward (flat)
+            return []
+        return self._load_passes()
+
+    def _run_passes(self, frame):
+        """Run every pass on ``frame``. False (passes dropped) when one fails
+        (compile errors surface here, on first use) or nothing was presented."""
+        for p in list(self._passes or ()):
+            tp = time.perf_counter()
+            try:
+                p.run(frame)
+            except Exception as exc:
+                LOG.exception('DennGL pass %s failed', getattr(p, 'name', p))
+                self._drop_passes(f'run {getattr(p, "name", type(p).__name__)}: {type(exc).__name__}: {exc}')
+                return False
+            self._pass_ms[getattr(p, 'name', type(p).__name__)] = (time.perf_counter() - tp) * 1000.0
+        if not (frame.targets or {}).get('presented'):
+            self._drop_passes('passes presented nothing')
+            return False
+        return True
 
     def _gl_paint(self):
         if self._failed or self._ctx is None:
@@ -603,15 +670,13 @@ class DennGLWidget(v3.Viewer3DWidget):
             fbo, fw, fh, dpr = self._screen_fbo()
             self._ensure_uploaded()
             c = self._canvas
-            frame = self._draw(fbo, fw, fh, dpr, max(1, c.width()), max(1, c.height()))
-            for p in self._load_passes():
-                tp = time.perf_counter()
-                try:
-                    p.run(frame)
-                except Exception:
-                    LOG.exception('DennGL pass %s failed; disabled', getattr(p, 'name', p))
-                    self._passes.remove(p)
-                self._pass_ms[getattr(p, 'name', type(p).__name__)] = (time.perf_counter() - tp) * 1000.0
+            cw, ch = max(1, c.width()), max(1, c.height())
+            passes = self._active_passes()
+            frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=not passes)
+            if passes and not self._run_passes(frame):
+                frame = self._draw(fbo, fw, fh, dpr, cw, ch, forward=True)
+            self._prev_vp_gl = frame.view_proj
+            self._frame_index += 1
         except Exception as exc:
             LOG.exception('DennGL paint failed')
             self._fail(f'GL draw failed: {type(exc).__name__}: {exc}')
@@ -630,8 +695,11 @@ class DennGLWidget(v3.Viewer3DWidget):
     def _look(self):
         return sun_params(self._hour, self._sky)
 
-    def _draw(self, fbo, fw, fh, dpr, w, h, aspect=None):
-        """Sky + forward pass into ``fbo`` (fw x fh device px). Returns the Frame."""
+    def _draw(self, fbo, fw, fh, dpr, w, h, aspect=None, forward=True, still=False):
+        """Sky + forward pass into ``fbo`` (fw x fh device px). Returns the Frame.
+
+        ``forward=False`` only clears and builds the Frame (the passes draw).
+        ``still`` marks a render_image frame (no TAA history, no frame step)."""
         import moderngl
         ctx = self._ctx
         view, proj, cp = camera_matrices(self._cam, w, h, aspect=aspect)
@@ -653,63 +721,69 @@ class DennGLWidget(v3.Viewer3DWidget):
             sun_col = sun_col * 0.35
         sd = tuple(float(x) for x in look['sunDir'])
         draws = 0
-        # Sky.
-        sky = self._progs['sky']
-        _setm(sky, 'u_inv_vp', np.linalg.inv(vp))
-        _set(sky, 'u_eye', tuple(eye))
-        _set(sky, 'u_view_dir', tuple(vdir))
-        _set(sky, 'u_ortho', bool(cp['ortho']))
-        _set(sky, 'u_sky_top', hex_rgb(look['skyTop']))
-        _set(sky, 'u_sky_hor', hex_rgb(look['skyHorizon']))
-        _set(sky, 'u_fog', hex_rgb(look['fogColor']))
-        _set(sky, 'u_gnd_bot', hex_rgb(look['groundBottom']))
-        _set(sky, 'u_sun_dir', sd)
-        _set(sky, 'u_sun_col', tuple(np.clip(sun_col / 2.0, 0, 1)))
-        _set(sky, 'u_flat', bool(flat))
-        _set(sky, 'u_flat_col', (0.93, 0.94, 0.95))
-        self._sky_vao.render(moderngl.TRIANGLES, vertices=3)
-        draws += 1
-        # Meshes.
         g = self._gpu_scene
         sc = self._scene
-        if g is not None:
-            prog = self._progs['mesh']
-            _setm(prog, 'u_vp', vp)
-            _set(prog, 'u_eye', tuple(eye))
-            _set(prog, 'u_view_dir', tuple(vdir))
-            _set(prog, 'u_ortho', bool(cp['ortho']))
-            _set(prog, 'u_sun_dir', sd)
-            _set(prog, 'u_sun_col', tuple(sun_col))
-            _set(prog, 'u_fill_dir', (-sd[0], 0.35, -sd[2]))
-            _set(prog, 'u_fill_col', tuple(np.asarray(hex_rgb(look.get('fillColor', '#c8daf0')))
-                                           * float(look.get('fillBright', 0.85))))
-            _set(prog, 'u_sky_top', hex_rgb(look['skyTop']))
-            _set(prog, 'u_sky_hor', hex_rgb(look['skyHorizon']))
-            _set(prog, 'u_gnd_col', hex_rgb(look['groundHorizon']))
-            _set(prog, 'u_ambient', hex_rgb(look.get('sunAmbient', '#2c3846')))
-            _set(prog, 'u_fog', hex_rgb(look['fogColor']))
-            _set(prog, 'u_fog_dist', float(max(2000.0, (sc.radius if sc else 500.0) * 30.0)))
-            _set(prog, 'u_probe', float(look.get('probe', 1.0)))
-            _set(prog, 'u_exposure', 1.0)
-            _set(prog, 'u_flat', bool(flat))
-            _set(prog, 'u_albedo', 0)
-            ctx.enable_only(moderngl.DEPTH_TEST)
-            ctx.depth_func = '<='
-            gi = getattr(g, 'ground_info', None) or {}
-            if g.ground is not None and not flat:
-                draws += self._draw_batch(prog, g, g.ground, ground=gi)
-            for b in g.batches:
-                if b.blend:
-                    continue
-                draws += self._draw_batch(prog, g, b)
-            blended = [b for b in g.batches if b.blend]
-            if blended:
-                ctx.enable_only(moderngl.DEPTH_TEST | moderngl.BLEND)
-                ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
-                for b in blended:
-                    draws += self._draw_batch(prog, g, b, depth_write=False)
-            ctx.enable_only(moderngl.NOTHING)
+        if forward:
+            # Sky.
+            sky = self._progs['sky']
+            _setm(sky, 'u_inv_vp', np.linalg.inv(vp))
+            _set(sky, 'u_eye', tuple(eye))
+            _set(sky, 'u_view_dir', tuple(vdir))
+            _set(sky, 'u_ortho', bool(cp['ortho']))
+            _set(sky, 'u_sky_top', hex_rgb(look['skyTop']))
+            _set(sky, 'u_sky_hor', hex_rgb(look['skyHorizon']))
+            _set(sky, 'u_fog', hex_rgb(look['fogColor']))
+            _set(sky, 'u_gnd_bot', hex_rgb(look['groundBottom']))
+            _set(sky, 'u_sun_dir', sd)
+            _set(sky, 'u_sun_col', tuple(np.clip(sun_col / 2.0, 0, 1)))
+            _set(sky, 'u_flat', bool(flat))
+            _set(sky, 'u_flat_col', (0.93, 0.94, 0.95))
+            self._sky_vao.render(moderngl.TRIANGLES, vertices=3)
+            draws += 1
+            # Meshes.
+            if g is not None:
+                prog = self._progs['mesh']
+                _setm(prog, 'u_vp', vp)
+                _set(prog, 'u_eye', tuple(eye))
+                _set(prog, 'u_view_dir', tuple(vdir))
+                _set(prog, 'u_ortho', bool(cp['ortho']))
+                _set(prog, 'u_sun_dir', sd)
+                _set(prog, 'u_sun_col', tuple(sun_col))
+                _set(prog, 'u_fill_dir', (-sd[0], 0.35, -sd[2]))
+                _set(prog, 'u_fill_col', tuple(np.asarray(hex_rgb(look.get('fillColor', '#c8daf0')))
+                                               * float(look.get('fillBright', 0.85))))
+                _set(prog, 'u_sky_top', hex_rgb(look['skyTop']))
+                _set(prog, 'u_sky_hor', hex_rgb(look['skyHorizon']))
+                _set(prog, 'u_gnd_col', hex_rgb(look['groundHorizon']))
+                _set(prog, 'u_ambient', hex_rgb(look.get('sunAmbient', '#2c3846')))
+                _set(prog, 'u_fog', hex_rgb(look['fogColor']))
+                _set(prog, 'u_fog_dist', float(max(2000.0, (sc.radius if sc else 500.0) * 30.0)))
+                _set(prog, 'u_probe', float(look.get('probe', 1.0)))
+                _set(prog, 'u_exposure', 1.0)
+                _set(prog, 'u_flat', bool(flat))
+                _set(prog, 'u_albedo', 0)
+                ctx.enable_only(moderngl.DEPTH_TEST)
+                ctx.depth_func = '<='
+                gi = getattr(g, 'ground_info', None) or {}
+                if g.ground is not None and not flat:
+                    draws += self._draw_batch(prog, g, g.ground, ground=gi)
+                for b in g.batches:
+                    if b.blend:
+                        continue
+                    draws += self._draw_batch(prog, g, b)
+                blended = [b for b in g.batches if b.blend]
+                if blended:
+                    ctx.enable_only(moderngl.DEPTH_TEST | moderngl.BLEND)
+                    ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+                    for b in blended:
+                        draws += self._draw_batch(prog, g, b, depth_write=False)
+                ctx.enable_only(moderngl.NOTHING)
         self._draws = draws
+        now = time.perf_counter()
+        dt = (1.0 / 60.0 if still or self._prev_frame_t is None
+              else min(0.25, max(1e-4, now - self._prev_frame_t)))
+        if not still:
+            self._prev_frame_t = now
         return Frame(width=fw, height=fh, dpr=dpr, view=gl_mat(view), proj=gl_mat(proj),
                      view_proj=gl_mat(vp), eye=tuple(eye), ortho=bool(cp['ortho']),
                      sun_dir=sd, sun_color=tuple(sun_col),
@@ -718,7 +792,12 @@ class DennGLWidget(v3.Viewer3DWidget):
                      time_s=time.perf_counter() - self._t0, stage=str(self._stage),
                      visible=list(range(len(sc.meshes))) if sc else [],
                      scatter=list(getattr(sc, 'scatter', []) or []) if sc else [],
-                     targets={'screen': fbo, 'size': (fw, fh)}, scene=sc)
+                     targets={'screen': fbo, 'size': (fw, fh), 'still': bool(still)}, scene=sc,
+                     edges=getattr(self, '_edges', None),
+                     prev_view_proj=(gl_mat(vp) if still or self._prev_vp_gl is None
+                                     else self._prev_vp_gl),
+                     dt=float(dt),
+                     frame_index=int(self._frame_index))
 
     def _draw_batch(self, prog, g, b, ground=None, depth_write=True):
         import moderngl
@@ -797,6 +876,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                 LOG.exception('DennGL scene build failed')
                 self._fail(f'scene build failed: {exc}')
                 return
+            self._scene.scatter = _ground_scatter(self._scene)
             self.build_ms = (time.perf_counter() - t0) * 1000.0
             self._geo_key = key
             self._uploaded_n = 0
@@ -1101,7 +1181,14 @@ class DennGLWidget(v3.Viewer3DWidget):
             dep = ctx.depth_renderbuffer((w, h))
             fbo = ctx.framebuffer(color_attachments=[col], depth_attachment=dep)
             cw, ch = self._wh()
-            self._draw(fbo, w, h, 1.0, cw, ch, aspect=w / float(h))
+            passes = self._active_passes()
+            for i in range(_still_frames(self._tier) if passes else 1):
+                frame = self._draw(fbo, w, h, 1.0, cw, ch, aspect=w / float(h),
+                                   forward=not passes, still=True)
+                frame.targets['still_index'] = i
+                if passes and not self._run_passes(frame):
+                    self._draw(fbo, w, h, 1.0, cw, ch, aspect=w / float(h), still=True)
+                    break
             data = fbo.read(components=4, alignment=1)
             img = QImage(data, w, h, w * 4, QImage.Format.Format_RGBA8888).mirrored(False, True)
             return img.convertToFormat(QImage.Format.Format_RGB32)
@@ -1142,6 +1229,8 @@ class DennGLWidget(v3.Viewer3DWidget):
                 'pass_ms': dict(self._pass_ms), 'tris': int(g.tris if g is not None else 0),
                 'draws': int(self._draws), 'tier': self._tier, 'frames': int(self._frames),
                 'msaa': int(self._msaa_req),
+                'passes': len(self._passes or ()), 'forward': bool(self._forward_only or not self._passes),
+                'pass_fail': self._pass_fail,
                 'gl': dict(self._gl_info), 'failed': self._fail_reason}
 
     def set_quality(self, tier):

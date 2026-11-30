@@ -122,6 +122,7 @@ class Frame:
     Quick (QML) Y-up frame of scene3d.camera_params / MeshSpec.verts, inches. ``targets`` names FBOs/textures from gpu.py by role
     ('hdr', 'depth', 'normal', 'shadow0'...). ``visible`` holds mesh indices
     after frustum culling; ``scatter`` the scatter chunks to draw.
+    ``targets['still']`` is True for render_image / Save Image frames (no TAA history).
     """
     width: int
     height: int
@@ -143,6 +144,11 @@ class Frame:
     scatter: list = field(default_factory=list)
     targets: dict = field(default_factory=dict)
     scene: Any = None
+    # CQ-14 Phase 2 (CP request, optional; passes fall back to their own state when None):
+    edges: Any = None              # edges toggle: bool or strength 0..1 (viewer3d set_edges)
+    prev_view_proj: Any = None     # previous frame's view_proj, same layout as view_proj
+    dt: Any = None                 # seconds since the previous frame (float)
+    frame_index: Any = None        # frames drawn by this view so far (int)
 
 
 class RenderPass(Protocol):

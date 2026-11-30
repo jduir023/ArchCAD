@@ -1,0 +1,120 @@
+"""HDR -> display (CP).  Plan section 4 row 6.
+
+Auto exposure (log-luminance mip chain + temporal adaptation, Medium+), small bloom
+(13-tap down / tent up, Medium+), ACES fitted (Hill RRT+ODT; Narkowicz on Low), one sRGB
+encode with dither.  Output: RGBA8 'ldr' (luma in alpha for FXAA) and 'output' fbo.
+"""
+from __future__ import annotations
+
+import math
+
+from ._mgl import moderngl
+
+from .base import Pass, set_all, bind_tex
+
+BLOOM_LEVELS = 5
+KEY = 0.18
+
+
+class TonemapPass(Pass):
+    name = 'tonemap'
+    budget_ms = 0.5
+
+    def __init__(self):
+        super().__init__()
+        self.ldr = self.f_ldr = None
+        self.lum = self.f_lum = None
+        self.exp = [None, None]
+        self.f_exp = [None, None]
+        self.ei = 0
+        self.bloom = []
+        self.f_bloom = []
+        self.first = True
+        self.manual_exposure = 1.4   # Low tier (no auto exposure): typical daylight value of the auto loop
+
+    def resize(self, w, h):
+        super().resize(w, h)
+        self._release()
+        ctx = self.ctx
+        self.ldr = ctx.texture((w, h), 4)
+        self.ldr.repeat_x = self.ldr.repeat_y = False
+        self.f_ldr = ctx.framebuffer([self.ldr])
+        self.lum = ctx.texture((256, 128), 1, dtype='f4')
+        self.f_lum = ctx.framebuffer([self.lum])
+        for k in range(2):
+            self.exp[k] = ctx.texture((1, 1), 1, dtype='f4')
+            self.f_exp[k] = ctx.framebuffer([self.exp[k]])
+        bw, bh = w, h
+        self.bloom, self.f_bloom = [], []
+        for i in range(BLOOM_LEVELS):
+            bw, bh = max(1, bw // 2), max(1, bh // 2)
+            t = ctx.texture((bw, bh), 4, dtype='f2')
+            t.repeat_x = t.repeat_y = False
+            self.bloom.append(t)
+            self.f_bloom.append(ctx.framebuffer([t]))
+        self.first = True
+
+    def _run(self, frame):
+        t = frame.tier
+        T = frame.targets
+        hdr = T['hdr']
+        ctx = self.ctx
+        if t.auto_exposure:
+            p = self.prog('lum_log', frame)
+            self.f_lum.use()
+            bind_tex(p, 'u_hdr', hdr, 0)
+            self.res.fullscreen(p)
+            self.lum.build_mipmaps()
+            self.lum.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
+            a = self.prog('exposure_adapt', frame)
+            dst, src = self.ei, 1 - self.ei
+            self.f_exp[dst].use()
+            bind_tex(a, 'u_lum', self.lum, 0)
+            bind_tex(a, 'u_prev', self.exp[src], 1)
+            set_all(a, {'u_lum_lod': float(int(math.log2(256))), 'u_dt': float(frame.dt), 'u_speed': 1.5,
+                        'u_key': KEY, 'u_ev_clamp': (0.05, 8.0), 'u_reset': 1 if self.first else 0})
+            self.res.fullscreen(a)
+            exp_tex = self.exp[dst]
+            self.ei = src
+            self.first = False
+        else:
+            exp_tex = self.res.white_tex()
+        bloom_tex = self.res.white_tex()
+        if t.bloom:
+            d = self.prog('bloom_down', frame)
+            src_tex = hdr
+            for i in range(BLOOM_LEVELS):
+                self.f_bloom[i].use()
+                bind_tex(d, 'u_src', src_tex, 0)
+                set_all(d, {'u_threshold': 1.0 if i == 0 else 0.0})
+                self.res.fullscreen(d)
+                src_tex = self.bloom[i]
+            u = self.prog('bloom_up', frame)
+            ctx.enable(moderngl.BLEND)
+            ctx.blend_func = moderngl.ONE, moderngl.ONE
+            for i in range(BLOOM_LEVELS - 1, 0, -1):
+                self.f_bloom[i - 1].use()
+                bind_tex(u, 'u_src', self.bloom[i], 0)
+                set_all(u, {'u_radius': 1.0})
+                self.res.fullscreen(u)
+            ctx.disable(moderngl.BLEND)
+            bloom_tex = self.bloom[0]
+        p = self.prog('tonemap', frame)
+        self.f_ldr.use()
+        bind_tex(p, 'u_hdr', hdr, 0)
+        bind_tex(p, 'u_bloom', bloom_tex, 1)
+        bind_tex(p, 'u_exposure', exp_tex, 2)
+        set_all(p, {'u_auto': 1 if t.auto_exposure else 0, 'u_manual_exposure': float(self.manual_exposure),
+                    'u_bloom_strength': 0.04 if t.bloom else 0.0})
+        self.res.fullscreen(p)
+        T['ldr'] = self.ldr
+        T['output'] = self.f_ldr
+        T['output_tex'] = self.ldr
+
+    def _release(self):
+        objs = [self.f_ldr, self.ldr, self.f_lum, self.lum, *self.f_exp, *self.exp, *self.f_bloom, *self.bloom]
+        for o in objs:
+            if o is not None:
+                o.release()
+        self.bloom, self.f_bloom = [], []
+        self.exp, self.f_exp = [None, None], [None, None]

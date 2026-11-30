@@ -1,0 +1,66 @@
+// grass_card.frag - procedural grass-tuft card (no texture asset): 9 tapered, leaning blade
+// silhouettes per card, alpha-tested with a dithered ring fade (so cards and blades cross-fade
+// without blending).  Shading matches grass.frag (wrapped diffuse + translucency + IBL + CSM).
+#include "common.glsl"
+#include "brdf.glsl"
+#include "lights.glsl"
+#include "csm.glsl"
+#include "ibl.glsl"
+in vec3 v_world;
+in vec2 v_uv;
+in vec3 v_tint;
+in float v_fade;
+in float v_seed;
+in float v_view_dist;
+in float v_far;
+in vec4 v_cur_clip;
+in vec4 v_prev_clip;
+uniform vec3 u_cam_pos;
+uniform mat4 u_view;
+uniform vec3 u_grass_root;
+uniform vec3 u_grass_tip;
+uniform float u_translucency;
+uniform float u_fog_density;
+uniform vec3 u_fog_color;
+layout(location = 0) out vec4 o_color;
+layout(location = 1) out vec4 o_normal_rough;
+layout(location = 2) out vec2 o_velocity;
+layout(location = 3) out vec4 o_spec_weight;
+float tuft(vec2 uv, float seed) {
+    float a = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        float fi = float(i);
+        vec2 h = hash22(vec2(seed * 13.1 + fi, fi * 7.7 + seed));
+        float x0 = 0.08 + 0.84 * h.x;                  // root position across the card
+        float hgt = 0.55 + 0.45 * h.y;                  // blade height (card fraction)
+        float lean = (hash12(vec2(fi, seed)) - 0.5) * 0.5;
+        float t = uv.y / hgt;
+        if (t > 1.0) continue;
+        float cx = x0 + lean * t * t;
+        float half_w = 0.035 * (1.0 - t);
+        a = max(a, 1.0 - smoothstep(half_w * 0.6, half_w, abs(uv.x - cx)));
+    }
+    return a;
+}
+void main() {
+    float dither = hash12(gl_FragCoord.xy);
+    if (v_fade <= dither) discard;
+    if (tuft(v_uv, v_seed) < 0.5) discard;
+    vec3 L = normalize(u_sun_dir);
+    vec3 V = normalize(u_cam_pos - v_world);
+    vec3 N = normalize(mix(WORLD_UP, V, 0.35));
+    vec3 albedo = mix(u_grass_root, u_grass_tip, smoothstep(0.0, 1.0, v_uv.y)) * v_tint;
+    albedo = mix(albedo, u_grass_tip * 1.1, 0.5 * v_far);       // far tufts flatten toward the lawn colour
+    float ao = mix(0.45, 1.0, smoothstep(0.0, 0.8, v_uv.y));
+    float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
+    float wrap = saturate((dot(N, L) + 0.4) / 1.4);
+    float back = pow(saturate(dot(-V, L)), 4.0) * u_translucency * (0.3 + v_uv.y);
+    vec3 col = albedo * INV_PI * (wrap + back) * u_sun_color * sh;
+    col += irradiance(N) * albedo * ao * u_ibl_intensity;
+    float fog = 1.0 - exp(-u_fog_density * v_view_dist);
+    col = mix(col, u_fog_color, fog);
+    o_color = vec4(col, 1.0);
+    o_normal_rough = vec4(normalize(mat3(u_view) * N) * 0.5 + 0.5, 0.9);
+    o_velocity = (v_cur_clip.xy / v_cur_clip.w - v_prev_clip.xy / v_prev_clip.w) * 0.5;
+    o_spec_weight = vec4(0.0);
+}

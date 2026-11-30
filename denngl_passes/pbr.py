@@ -1,0 +1,199 @@
+"""Opaque PBR (CP).  Plan section 4 rows 1-2, 8.
+
+DepthNormalPrepass: depth + view normals (feeds SSAO; the opaque pass reuses the depth, LEQUAL).
+OpaquePBRPass: Cook-Torrance GGX metal/rough with CC0 texture sets (pbr_materials), CSM sun,
+               split-sum IBL, SSAO, fog.  MRT: hdr, normal+rough, velocity, spec weight.
+               Ultra: 4x MSAA scene targets (resolved by ResolvePass after grass + sky).
+ResolvePass:   MSAA resolve of every MRT attachment (no-op when MSAA is off).
+
+Draw list: FrameView.opaque, built by frame_view.adapt() from GpuHandle.scene (denngl_scene.GpuScene)
+batches + ground quad; materials via pbr_materials.resolve().
+"""
+from __future__ import annotations
+
+from ._mgl import moderngl
+import numpy as np
+
+from .base import Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder
+from .textures import TextureCache
+
+
+class DepthNormalPrepass(Pass):
+    name = 'prepass'
+    budget_ms = 0.8
+
+    def __init__(self):
+        super().__init__()
+        self.depth = self.normal = self.fbo = None
+        self._vaos = {}
+
+    def resize(self, w, h):
+        super().resize(w, h)
+        for o in (self.fbo, self.depth, self.normal):
+            if o is not None:
+                o.release()
+        self.depth = self.ctx.depth_texture((w, h))
+        self.depth.compare_func = ''
+        self.depth.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.depth.repeat_x = self.depth.repeat_y = False
+        self.normal = self.ctx.texture((w, h), 4, dtype='f1')
+        self.normal.repeat_x = self.normal.repeat_y = False
+        self.fbo = self.ctx.framebuffer([self.normal], self.depth)
+
+    def _run(self, frame):
+        ctx = self.ctx
+        self.fbo.use()
+        self.fbo.clear(0.5, 0.5, 1.0, 0.0, depth=1.0)
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.depth_func = '<'
+        p = self.prog('depth_normal', frame)
+        set_all(p, camera_uniforms(frame))
+        for it in frame.opaque:
+            set_all(p, {'u_model': it.model})
+            mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
+        ctx.disable(moderngl.DEPTH_TEST)
+        frame.targets.update(depth=self.depth, vnormal=self.normal)
+
+    def _release(self):
+        for v in self._vaos.values():
+            v.release()
+        for o in (self.fbo, self.depth, self.normal):
+            if o is not None:
+                o.release()
+
+
+class OpaquePBRPass(Pass):
+    name = 'opaque'
+    budget_ms = 4.0
+
+    def __init__(self):
+        super().__init__()
+        self.tex = None
+        self.binder = None
+        self._vaos = {}
+        self._mats = {}
+        self._alloc_key = None
+        self.ss = {}
+        self.ms = {}
+
+    def setup(self, gpu):
+        super().setup(gpu)
+        self.tex = TextureCache(self.ctx)
+        self.binder = MaterialBinder(self.res, self.tex)
+
+    def resize(self, w, h):
+        super().resize(w, h)
+        self._alloc_key = None
+
+    def _alloc(self, frame):
+        w, h = self.size
+        samples = frame.tier.msaa if frame.tier.msaa > 1 else 0
+        key = (w, h, samples)
+        if key == self._alloc_key:
+            return
+        for d in (self.ss, self.ms):
+            for o in d.values():
+                if hasattr(o, 'release'):
+                    o.release()
+        ctx = self.ctx
+        mk = lambda c, dt: ctx.texture((w, h), c, dtype=dt)
+        self.ss = {'hdr': mk(4, 'f2'), 'normal_rough': mk(4, 'f2'), 'velocity': mk(2, 'f2'), 'specw': mk(4, 'f2')}
+        for t in self.ss.values():
+            t.repeat_x = t.repeat_y = False
+        self.ms = {}
+        if samples:
+            rb = lambda c, dt: ctx.renderbuffer((w, h), c, samples=samples, dtype=dt)
+            self.ms = {'hdr': rb(4, 'f2'), 'normal_rough': rb(4, 'f2'), 'velocity': rb(2, 'f2'),
+                       'specw': rb(4, 'f2'), 'depth': ctx.depth_renderbuffer((w, h), samples=samples)}
+            self.ms['fbo'] = ctx.framebuffer([self.ms[k] for k in ('hdr', 'normal_rough', 'velocity', 'specw')],
+                                             self.ms['depth'])
+            self.ms['sky_fbo'] = ctx.framebuffer([self.ms['hdr']], self.ms['depth'])
+            for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
+                self.ms['src_' + k] = ctx.framebuffer([self.ms[k]])
+                self.ss['dst_' + k] = ctx.framebuffer([self.ss[k]])
+        self._alloc_key = key
+        self._depth_for = None
+
+    def material(self, spec_or_dict, tier):
+        from pbr_materials import resolve
+        if isinstance(spec_or_dict, dict) and 'uv_scale' in spec_or_dict:
+            return spec_or_dict
+        k = (id(spec_or_dict), tier.texture_res)
+        m = self._mats.get(k)
+        if m is None:
+            m = self._mats[k] = resolve(spec_or_dict, tier.texture_res)
+        return m
+
+    def _run(self, frame):
+        ctx = self.ctx
+        self._alloc(frame)
+        depth = frame.targets['depth']
+        if self.ms:
+            fbo = self.ms['fbo']
+            sky_fbo = self.ms['sky_fbo']
+        else:
+            if self._depth_for is not depth:
+                for k in ('fbo', 'sky_fbo'):
+                    if self.ss.get(k) is not None:
+                        self.ss[k].release()
+                self.ss['fbo'] = ctx.framebuffer([self.ss[k] for k in ('hdr', 'normal_rough', 'velocity', 'specw')], depth)
+                self.ss['sky_fbo'] = ctx.framebuffer([self.ss['hdr']], depth)
+                self._depth_for = depth
+            fbo, sky_fbo = self.ss['fbo'], self.ss['sky_fbo']
+        fbo.use()
+        if self.ms:
+            fbo.clear(0, 0, 0, 0, depth=1.0)
+            ctx.depth_func = '<'
+        else:
+            # clear colour only; keep the prepass depth
+            fbo.depth_mask = False
+            fbo.clear(0.0, 0.0, 0.0, 0.0)
+            fbo.depth_mask = True
+            ctx.depth_func = '<='
+        ctx.enable(moderngl.DEPTH_TEST)
+        self.draw_items(frame, frame.opaque, 'pbr')
+        ctx.disable(moderngl.DEPTH_TEST)
+        frame.targets.update(main_fbo=fbo, sky_fbo=sky_fbo, hdr=self.ss['hdr'], normal_rough=self.ss['normal_rough'],
+                             velocity=self.ss['velocity'], specw=self.ss['specw'], resolve=self.resolve)
+
+    def draw_items(self, frame, items, prog_key, extra_uniforms=None):
+        ctx = self.ctx
+        p = self.prog(prog_key, frame)
+        set_all(p, camera_uniforms(frame))
+        if extra_uniforms:
+            set_all(p, extra_uniforms)
+        unit = bind_lighting(p, frame, first_unit=8)
+        ao = frame.targets.get('ao') or self.res.white_tex()
+        bind_tex(p, 'u_ssao', ao, unit)
+        for it in items:
+            m = self.material(it.material, frame.tier)
+            self.binder.bind(p, m, frame.tier)
+            set_all(p, {'u_model': it.model, 'u_ground_fade': tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))})
+            mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
+        return p
+
+    def resolve(self):
+        if not self.ms:
+            return
+        for k in ('hdr', 'normal_rough', 'velocity', 'specw'):
+            self.ctx.copy_framebuffer(self.ss['dst_' + k], self.ms['src_' + k])
+
+    def _release(self):
+        for v in self._vaos.values():
+            v.release()
+        for d in (self.ss, self.ms):
+            for o in d.values():
+                if hasattr(o, 'release'):
+                    o.release()
+        if self.tex:
+            self.tex.release()
+
+
+class ResolvePass(Pass):
+    name = 'resolve'
+    budget_ms = 0.2
+
+    def _run(self, frame):
+        r = frame.targets.get('resolve')
+        if r:
+            r()
