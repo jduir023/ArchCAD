@@ -71,7 +71,14 @@ def test_classic_faces_have_no_rich_keys_and_ignore_uids():
     tagged = v3.build_model(items)            # _uid3d present, rich off
     assert plain == tagged
     extra = {'uid', 'part', 'finish', 'side', 'out', 'wz0', 'ext_wall'}
-    assert not any(extra & set(f) for f in plain)
+    # Roof hardware boards (cq-3d5 ties/bracing, cp-3d-roof overhang
+    # members) carry a 'part' tag in both renderers by design; nothing
+    # else rich may leak into classic faces.
+    roof_hw = {'tie', 'brace', 'eave', 'barge', 'lookout'}
+    leaked = [f for f in plain
+              if (extra - {'part'}) & set(f)
+              or ('part' in f and f['part'] not in roof_hw)]
+    assert not leaked, leaked[:3]
     assert v3._RICH is False and v3._STAMP is None
 
 
