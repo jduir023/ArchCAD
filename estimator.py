@@ -9115,7 +9115,8 @@ class MaterialEstimator:
                                   run_ft: float, settings: EstimatorSettings,
                                   basis: str, r_sp: float,
                                   rafter_size: str = '2x6',
-                                  cathedral: bool | None = None) -> str:
+                                  cathedral: bool | None = None,
+                                  hip_lw: tuple[float, float] | None = None) -> str:
         """List the 2x8 ridge or an unsized LVL; emit code/PE warnings.
 
         Returns the ridge_type schema value. Plumb-cut vs a 2x8 ridge uses
@@ -9153,9 +9154,17 @@ class MaterialEstimator:
             else:
                 # Fewest purchased feet of 8/10/12/16 stock; leftover-board
                 # fill_run bought 50 lf for a 43 lf ridge.
+                if hip_lw is not None:
+                    L, W = hip_lw
+                    # Pre-75d28a9 wording, e.g. '11.0 lf hip ridge (L 38 - W 27)'.
+                    ridge_note = (
+                        f'{ridge_ft:.1f} lf hip ridge (L {L:.0f} - W {W:.0f}) '
+                        f'(IRC R802.3)')
+                else:
+                    ridge_note = f'{ridge_ft:.0f} lf ridge (IRC R802.3)'
                 for stock, count in sorted(sched.fill_run_best(ridge_ft).items()):
                     report.add(self.CAT_ROOF, f'2x8 ridge board × {stock}\'',
-                               count, 'pcs', f'{ridge_ft:.0f} lf ridge (IRC R802.3)')
+                               count, 'pcs', ridge_note)
         size_req = min_rafter(run_ft, r_sp, getattr(settings, 'lumber_species', 'SP'))
         listed = stick_listed_rafter_size(size_req)
         order = ('2x4', '2x6', '2x8', '2x10', '2x12', '2x12+')
@@ -9258,7 +9267,7 @@ class MaterialEstimator:
                 ridge_ft = max(0.0, L - W)
                 self._stick_ridge_and_warnings(
                     report, sched, ridge_ft, r_run, settings, basis, r_sp,
-                    rafter_size=member, cathedral=cathedral)
+                    rafter_size=member, cathedral=cathedral, hip_lw=(L, W))
                 self._add_stick_ceiling_and_ties(
                     report, sched, W, L, settings, joist_cathedral,
                     rooms=rooms, scene_items=all_items)
