@@ -127,9 +127,9 @@ void main() {
         s.ao *= 1.0 - 0.25 * w * foot;
     }
     float wet_k = max(u_wet_k, WET_SOIL_K * dirt_m);   // r6: bare soil in the lawn wets like soil
-    float puddle = 0.0;
+    float puddle = 0.0, film = 0.0;
     if (u_wet > 0.0 && wet_k > 0.0)      // task 9.4 (wet.glsl)
-        cp_wet_pool_m(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, wet_k, u_wet_pool, puddle);
+        cp_wet_pool_m(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, wet_k, u_wet_pool, puddle, film);
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
@@ -155,6 +155,8 @@ void main() {
         float gl = luminance(gi), cap = SSGI_CAP * max(luminance(amb), 0.0) + 1e-4;
         col += gl > 1e-6 ? gi * (cap * (1.0 - exp(-gl / cap)) / gl) : gi;
     }
+    if (film > 0.0)                     // r6: wet roof slopes: sky sheen of the water film
+        cp_film_reflect(col, specw, V, s.N, film, s.rough, u_ibl_intensity);
     if (puddle > 0.0)                   // r6: puddles mirror the sky (Schlick), SSR swaps in hits
         cp_puddle_reflect(col, specw, V, Ng, puddle, u_ibl_intensity);
     col += u_emissive;

@@ -27,6 +27,8 @@ def test_r6_wet_sky_grade_is_grey_finite_and_keyed():
     g = LK.wet_sky_grade(1.0)
     assert len(g) == 4 and 0.6 <= g[3] <= 1.0 and g == LK.wet_sky_grade(7.0)
     assert max(g[:3]) / min(g[:3]) < 1.2                     # near-neutral grey, not blue
+    assert 1.1 <= 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2] <= 2.0   # brighter than the clear sky
+    assert 0.45 <= LK.WET_SUN_DIM <= 0.8                       # the overcast is the main light
     assert LK.wet_sky_grade(0.5)[3] < g[3]
     assert sky_ibl.sky_grey({'grey': g}) == g
     assert sky_ibl.sky_grey(fv.sky_dict('overcast')) == (1.0, 1.0, 1.0, 0.0)
@@ -96,3 +98,10 @@ def test_r6_dusk_fill_and_amber_window_glow():
     r, g, b = LK.WINDOW_GLOW
     assert r == 1.0 and 0.4 <= g <= 0.6 and b <= 0.25 and r > g > b    # amber, not near-white
     assert LK.WINDOW_GLOW_GAIN > 0.3
+
+
+def test_r6_wet_roof_film_sheen_wired():
+    w = _src('shaders/wet.glsl')
+    assert 'void cp_film_reflect(' in w and 'u_puddle.y * WET_FILM_FLOOR' in w and 'define WET_FILM_FLOOR' in w
+    assert 'smoothstep(0.3, 0.6, Ng.y) * (1.0 - smoothstep(0.95, 0.99, Ng.y))' in w   # roof slopes only
+    assert 'cp_film_reflect(col, specw, V, s.N, film, s.rough, u_ibl_intensity);' in _src('shaders/pbr.frag.glsl')

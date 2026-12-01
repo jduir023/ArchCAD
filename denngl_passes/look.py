@@ -87,7 +87,8 @@ DUSK_SUN_GAIN = 3.2
 DUSK_TINT_MIX = 0.7
 DUSK_ZENITH = (0.30, 0.36, 0.62, 1.0)  # rgb multiplier at the zenith, w = strength (0 = off)
 NIGHT_EV_BIAS = 1.0
-WET_SUN_DIM = 0.35                    # r5 wet: sun x (1 - this x wet), after-rain light
+WET_SUN_DIM = 0.6                     # wet: sun x (1 - this x wet), after-rain light (r6: 0.35 -> 0.6, the
+                                      # bright overcast is the main light so puddles / sheen mirror it)
 WET_EV_BIAS = 0.6                     # r5.6: auto exposure keyed this many stops lower x wet, so the
                                       # darker wet finishes are not exposed back up to the dry look
 
@@ -153,9 +154,10 @@ def wet_ev_bias(wet) -> float:
 
 # ---- wet (CP round 6) -------------------------------------------------------------------------
 # After rain the sky is a grey overcast, not the clear blue of the preset's HDRI: the sky (background
-# and IBL bake alike) is eased toward a neutral grey of the same luminance by WET_SKY_STRENGTH x wet
+# and IBL bake alike) is eased toward a brighter neutral grey by WET_SKY_STRENGTH x wet
 # (sky_ibl.sky_grey -> u_sky_grey), and the sun disk fades with it.
-WET_SKY_GREY = (0.93, 0.98, 1.06)      # r6: cool overcast grey (luminance-neutral tint)
+WET_SKY_GREY = (1.30, 1.37, 1.48)      # r6: cool overcast grey; its luminance (~1.37) = how much brighter the
+                                      # overcast is than the clear sky (wet ground reads dark against it)
 WET_SKY_STRENGTH = 0.88
 
 
@@ -170,7 +172,7 @@ def puddle_uniforms(look=None):
     return {'u_puddle': (PUDDLE_F0, PUDDLE_REFL_MIN, PUDDLE_GAIN, 1.0 if on else 0.0)}
 
 
-DUSK_FILL = 1.6                        # r6: IBL (ambient + reflections) x this at night_k = 1; the sky
+DUSK_FILL = 2.2                        # r6: IBL (ambient + reflections) x this at night_k = 1; the sky
 
 
 def dusk_fill(night_k, look=None) -> float:

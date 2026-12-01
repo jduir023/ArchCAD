@@ -639,7 +639,7 @@ def test_r6_wet_sky_grey_grade_desaturates_and_stays_finite(ctx):
     def blue(a):
         return float((a[..., 2] - a[..., 0]).mean() / max(a.mean(), 1e-6))
     assert blue(clear) > 0.2 and blue(wet) < 0.35 * blue(clear)
-    assert 0.5 * clear.mean() < wet.mean() < 1.3 * clear.mean()
+    assert 0.9 * clear.mean() < wet.mean() < 2.0 * clear.mean()     # a brighter overcast (gain ~1.37)
     nan = float('nan')
     for g in ((nan, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, nan), (1e30, -1e30, 0.0, 1e30), (-5.0, 9.0, 0.0, -2.0)):
         _set(ps, u_sky_grey=g)
@@ -761,3 +761,44 @@ def test_r6_puddles_mirror_the_sky_brighter_than_dry_paving(ctx):
             _finite(_pbr_floor(ctx, p, vbo, ibo)[0][..., :3], 0.0, 60000.0)
     for t in keep + [vbo, ibo]:
         t.release()
+
+
+def test_r6_wet_roof_slope_sheen_brighter_and_finite(ctx):
+    """CP r6: a wet roof slope (N.y ~0.8) shows the water-film sky sheen (brighter than with the wet
+    reflections switched off); hostile u_puddle / u_wet stay finite."""
+    from denngl_passes.look import puddle_uniforms
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=1.0)
+    lut = ctx.texture((2, 2), 4, np.tile(np.array([1.0, 0.0, 0.0, 1.0], 'f4'), 4).tobytes(), dtype='f4')
+    lut.use(15)
+    p['u_brdf_lut'].value = 15
+    keep.append(lut)
+    n = np.array([0.0, 0.8, 0.6], 'f4')                       # slope facing the camera (+z), 37 deg pitch
+    du, dv = np.array([400.0, 0.0, 0.0], 'f4'), np.array([0.0, 240.0, -320.0], 'f4')
+    t, b = du / np.linalg.norm(du), dv / np.linalg.norm(dv)
+    p0 = np.array([-200.0, 0.0, 160.0], 'f4')
+    rows = [np.concatenate([p0 + a * du + c * dv, n, (a * 8.0, c * 8.0), t, b]) for a, c in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    vbo = ctx.buffer(np.asarray(rows, 'f4').tobytes())
+    ibo = ctx.buffer(np.array([0, 1, 2, 0, 2, 3], 'u4').tobytes())
+    _set(p, **_cam_uniforms())
+    _set(p, u_sun_color=(0.0, 0.0, 0.0), u_ibl_intensity=1.0, u_base_color=(0.08, 0.09, 0.1), u_roughness=0.8,
+         u_rough_min=0.6, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0),
+         u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0, u_pl_count=0, u_wet_k=0.95,
+         u_wet_pool=0.0, u_lawn_on=0.0, u_dirt_on=0.0, u_weather=0.0, u_ssgi_gain=0.0,
+         u_ground_fade=(0.0, 0.0, 0.0, 0.0), u_fog_density=0.0, u_wet=1.0)
+    _set(p, **puddle_uniforms())
+    on = _pbr_floor(ctx, p, vbo, ibo)[0]
+    _set(p, **puddle_uniforms({'puddle_refl': False}))
+    off = _pbr_floor(ctx, p, vbo, ibo)[0]
+    m = on[..., 3] > 0.5
+    assert m.sum() > 50
+    _finite(on[..., :3], 0.0, 60000.0)
+    assert on[m, :3].mean() > 1.3 * off[m, :3].mean(), (on[m, :3].mean(), off[m, :3].mean())
+    nan = float('nan')
+    for pu in ((nan, 0.2, 1.0, 1.0), (0.02, 1e30, -1e30, 1.0), (-5.0, -9.0, 2.0, 1.0)):
+        _set(p, u_puddle=pu)
+        for wet in (1.0, nan):
+            _set(p, u_wet=wet)
+            _finite(_pbr_floor(ctx, p, vbo, ibo)[0][..., :3], 0.0, 60000.0)
+    for x in keep + [vbo, ibo]:
+        x.release()

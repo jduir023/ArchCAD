@@ -13,13 +13,16 @@
 #define WET_SOIL_K 0.85         // r6: pbr.frag bare-soil (dirt mask) wet amount = pbr_materials WET_KIND soil
 #endif
 #ifndef WET_ROUGH_SLOPE
-#define WET_ROUGH_SLOPE 0.16    // r6 (r5: 0.28): wet roughness on vertical / steep faces .. flat
+#define WET_ROUGH_SLOPE 0.12    // r6 (r5: 0.28): wet roughness on vertical / steep faces .. flat
 #endif
 #ifndef WET_ROUGH_FLAT
 #define WET_ROUGH_FLAT 0.06     // r6 (r5: 0.09)
 #endif
 #ifndef WET_SPEC
-#define WET_SPEC 0.85           // r6 (r5: 0.8): specular floor (F0 = 0.16 x spec^2 ~0.12)
+#define WET_SPEC 1.0            // r6 (r5: 0.8): specular floor (F0 = 0.16 x spec^2 = 0.16)
+#endif
+#ifndef WET_FILM_FLOOR
+#define WET_FILM_FLOOR 0.6      // r6: roof-film reflectance floor = this x the puddle floor (u_puddle.y)
 #endif
 #ifndef WET_SATURATE
 #define WET_SATURATE 0.6        // r6: chroma x (1 + this x ...): wet lawn / soil / paving read saturated
@@ -27,14 +30,17 @@
 // r5: darker / glossier (roof, deck, paving), and puddles on flat parts by the material's pool
 // amount (pbr_materials.WET_POOL: paving 1, deck 0.6): mirror-flat, F0 ~0.09 so the sky reads
 // in them from the aerial view too (IBL / SSR pick the roughness up from o_normal_rough).
-// r6: puddle = the puddle mask (0..1) for cp_puddle_reflect (pbr.frag).
+// r6: puddle = the puddle mask (0..1), film = the wet-film amount on roof slopes, for
+// cp_puddle_reflect / cp_film_reflect (pbr.frag).
 void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
-                   vec3 Ng, vec3 world, float wet, float k, float pool, out float puddle) {
+                   vec3 Ng, vec3 world, float wet, float k, float pool, out float puddle, out float film) {
     puddle = 0.0;
+    film = 0.0;
     if (bad_f(wet) || bad_f(k) || !(wet > 0.0) || !(k > 0.0)) return;
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
     float wk = w * mix(0.3, 1.0, up);
+    film = wk * (1.0 - saturate(metal)) * smoothstep(0.3, 0.6, Ng.y) * (1.0 - smoothstep(0.95, 0.99, Ng.y));
     float porous = wk * (1.0 - saturate(metal));
     albedo *= 1.0 - WET_DARKEN * porous;                   // r5.6: darker so it reads from the air
     // r6: wet finishes are richer, not just darker (water fills the pores, less white scatter)
@@ -56,8 +62,8 @@ void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout flo
 }
 void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
                  vec3 Ng, vec3 world, float wet, float k, float pool) {
-    float pm;
-    cp_wet_pool_m(albedo, rough, N, spec, metal, Ng, world, wet, k, pool, pm);
+    float pm, fm;
+    cp_wet_pool_m(albedo, rough, N, spec, metal, Ng, world, wet, k, pool, pm, fm);
 }
 #ifdef DENNGL_IBL
 // r6: puddles mirror the sky.  x = water F0 (0.02), y = reflectance floor (ripples / thin film keep the
@@ -75,6 +81,16 @@ void cp_puddle_reflect(inout vec3 col, inout vec3 spec_w, vec3 V, vec3 Ng, float
     if (!(pm > 0.0) || !(u_puddle.w > 0.5) || bad_f(u_puddle.x + u_puddle.y + u_puddle.z) || bad_f(ibl_int)) return;
     float F = cp_puddle_fresnel(dot(Ng, V), u_puddle) * saturate(pm);
     vec3 sky = hdr_safe(env_prefilter(reflect(-V, Ng), 0.0)) * max(ibl_int, 0.0);
+    col = col * (1.0 - F) + sky * F;
+    spec_w = spec_w * (1.0 - F) + vec3(F);
+}
+// r6: the water film on wet roof slopes mirrors the sky as a sheen (blurred by the film roughness),
+// with a reflectance floor WET_FILM_FLOOR x u_puddle.y so it reads at eye level, not only at grazing.
+void cp_film_reflect(inout vec3 col, inout vec3 spec_w, vec3 V, vec3 N, float film, float rough, float ibl_int) {
+    if (!(film > 0.0) || !(u_puddle.w > 0.5) || bad_f(u_puddle.x + u_puddle.y + u_puddle.z) || bad_f(ibl_int) || bad_f(rough)) return;
+    vec4 pu = vec4(u_puddle.x, u_puddle.y * WET_FILM_FLOOR, u_puddle.z, u_puddle.w);
+    float F = cp_puddle_fresnel(dot(N, V), pu) * saturate(film);
+    vec3 sky = hdr_safe(env_prefilter(reflect(-V, N), saturate(rough))) * max(ibl_int, 0.0);
     col = col * (1.0 - F) + sky * F;
     spec_w = spec_w * (1.0 - F) + vec3(F);
 }
