@@ -159,3 +159,31 @@ def test_buildings_split_even_when_one_mesh_spans_them():
     sc = types.SimpleNamespace(meshes=[merged], ground={'z': GY}, radius=600.0)
     s = fv.site_metrics(sc)
     assert s['buildings'] == 2 and abs(s['footprint_ft2'] - (30 * 24 + 24 * 24)) < 1.0
+
+
+@pytest.mark.parametrize('name', sorted(SITES))
+def test_fog_fade_starts_past_the_lawn(name):
+    """Task 8.4: the ground fog fade (pbr.frag 0.45 .. 0.95 x radius) clears the whole lawn + 60 ft
+    with the ground quad CQ builds (size max(4000, 40 x scene radius)), and never reaches the quad edge."""
+    s = fv.site_metrics(SITES[name])
+    for radius in (s['radius'], 0.5 * s['radius'], 100.0):        # scene.radius as the app reports it
+        hs = max(4000.0, 40.0 * radius) / 2.0
+        cx, cz = s['cx'], s['cz']
+        fade = fv.ground_fade_radius(hs, cx, cz, s)
+        lx, lz, hx, hz = fv.lawn_rect(s)
+        reach = math.hypot(abs(lx - cx) + hx, abs(lz - cz) + hz)
+        assert 0.95 * fade <= hs + 1e-6
+        if reach + 720.0 <= 0.45 * hs / 0.95:
+            assert 0.45 * fade >= reach + 720.0 - 1e-6
+    assert fv.ground_fade_radius(5000.0, 0.0, 0.0, None) == 5000.0
+
+
+def test_lawn_has_no_fixed_70ft_cap():
+    for name in ('big_80x60', 'multi_3'):
+        s = fv.site_metrics(SITES[name])
+        lx, lz, hx, hz = fv.lawn_rect(s)
+        assert hx > 70 * 12 or hz > 70 * 12 or (hx >= s['hx'] + 360 and hz >= s['hz'] + 360)
+    huge = _scene(_building(0, 0, 200, 150))
+    s = fv.site_metrics(huge)
+    lx, lz, hx, hz = fv.lawn_rect(s)
+    assert hx >= 100 * 12 + 360 and hz >= 75 * 12 + 360

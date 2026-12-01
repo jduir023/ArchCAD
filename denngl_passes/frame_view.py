@@ -416,8 +416,9 @@ def draw_items(gscene, state):
         hs = float(gi.get('size', 4000.0)) / 2.0
         cx, cz, y = float(gi.get('cx', 0.0)), float(gi.get('cz', 0.0)), float(gi.get('y', 0.0))
         spec = g.spec if g.spec is not None else {'key': 'grass', 'base': '#5a6b44', 'roughness': 0.92}
+        fade = ground_fade_radius(hs, cx, cz, site_metrics(getattr(gscene, 'scene', None)))
         opaque.insert(0, DrawItem(g.vbo, g.ibo, spec, bmin=(cx - hs, y, cz - hs), bmax=(cx + hs, y, cz + hs),
-                                  cast_shadow=False, ground_fade=(cx, cz, hs, 1.0)))
+                                  cast_shadow=False, ground_fade=(cx, cz, fade, 1.0)))
     state.items_key, state.items = key, (opaque, glass)
     return opaque, glass
 
@@ -598,6 +599,17 @@ def lawn_rect(site, half_ft=(35.0, 70.0)):
     m = min(max(0.5 * max(site['hx'], site['hz']), 360.0), max(360.0, (half_ft[1] - 10.0) * 12.0))
     lo = half_ft[0] * 12.0
     return site['cx'], site['cz'], max(site['hx'] + m, lo), max(site['hz'] + m, lo)
+
+
+def ground_fade_radius(hs, cx, cz, site):
+    """Ground-quad fog fade radius (pbr.frag fades over 0.45 .. 0.95 x it), task 8.4: the fade
+    starts at least 60 ft past the far corner of the mown lawn, so a big or spread plan never has
+    its yard fogged; never past the quad edge (0.95 x <= the quad's half size)."""
+    if not site:
+        return float(hs)
+    lx, lz, hx, hz = lawn_rect(site)
+    reach = math.hypot(abs(lx - cx) + hx, abs(lz - cz) + hz) + 720.0
+    return float(min(max(hs, reach / 0.45), hs / 0.95))
 
 
 def edge_band_in(hx, hz):
