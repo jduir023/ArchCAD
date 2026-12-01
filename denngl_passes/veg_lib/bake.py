@@ -151,11 +151,15 @@ def bark(bark_dir, out_path):
     return out_path
 
 
-def _raster_species(sp, atlas, bark_rgb, cell=(256, 512)):
-    """CPU side view of a veg_meshes plant (orthographic, looking along +y)."""
+MOSS_RGB = (140, 145, 122)       # sRGB of veg_plant.frag's procedural moss (0.55, 0.57, 0.48)
+
+
+def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
+    """CPU side view of a veg_meshes mesh family (orthographic, looking along +y)."""
     Image, ImageDraw, _ = _pil()
-    from .meshes import species_mesh, impostor_extent
-    v, idx = species_mesh(sp)
+    from .meshes import family_mesh, impostor_extent
+    sp = m
+    v, idx = family_mesh(m)
     W, H = cell
     half, top = impostor_extent(sp, cell)
     sx = lambda x: (x / half * 0.5 + 0.5) * (W - 1)
@@ -179,6 +183,12 @@ def _raster_species(sp, atlas, bark_rgb, cell=(256, 512)):
             col = tuple(int(c * shade) for c in bark_rgb) + (255,)
             img.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
             continue
+        if mat == 4:                            # Spanish moss: a thin grey-green veil at card scale
+            col = tuple(int(c * shade) for c in MOSS_RGB) + (150,)
+            layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+            layer.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
+            img.alpha_composite(layer)
+            continue
         # affine dest(x, y) -> src(u px, v px) from the 3 vertices
         D = np.array([[P[0][0], P[0][1], 1], [P[1][0], P[1][1], 1], [P[2][0], P[2][1], 1]], 'f8')
         S = np.array([[v[k, 6] * AW, (1 - v[k, 7]) * AH] for k in t], 'f8')
@@ -197,13 +207,16 @@ def _raster_species(sp, atlas, bark_rgb, cell=(256, 512)):
 
 
 def impostors(atlas_path, bark_path, out_path):
+    """One 256 x 512 cell per mesh family (veg_lib.meshes.N_MESHES, one row).  Needs only the
+    two derived files (atlas, bark), so it re-bakes without the ambientCG sources:
+        python -m denngl_passes.veg_lib.bake --impostors"""
     Image, _, _ = _pil()
-    from .meshes import TREE, PALM, SHRUB
+    from .meshes import N_MESHES
     atlas = Image.open(atlas_path).convert('RGBA')
     b = np.asarray(Image.open(bark_path).convert('RGB'), 'f4').reshape(-1, 3).mean(0)
-    out = Image.new('RGBA', (768, 512), (0, 0, 0, 0))
-    for k, sp in enumerate((TREE, PALM, SHRUB)):
-        out.paste(_raster_species(sp, atlas, tuple(int(x) for x in b)), (k * 256, 0))
+    out = Image.new('RGBA', (256 * N_MESHES, 512), (0, 0, 0, 0))
+    for m in range(N_MESHES):
+        out.paste(_raster_species(m, atlas, tuple(int(x) for x in b)), (m * 256, 0))
     out.save(out_path, optimize=True)
     return out_path
 
@@ -299,6 +312,12 @@ def bake_all(leaf_dir, bark_dir, out_dir):
 
 if __name__ == '__main__':
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if sys.argv[1:2] == ['--impostors']:
+        d = os.path.join(here, 'assets', 'veg')
+        p = impostors(os.path.join(d, 'veg_leaf_atlas.png'), os.path.join(d, 'veg_bark.jpg'),
+                      os.path.join(d, 'veg_impostors.png'))
+        print(p, os.path.getsize(p))
+        sys.exit(0)
     out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(here, 'assets', 'veg')
     for p in bake_all(sys.argv[1], sys.argv[2], out):
         print(p, os.path.getsize(p))

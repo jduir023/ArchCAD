@@ -24,6 +24,7 @@ out float v_ao;
 out float v_mat;
 out float v_fade;
 flat out int v_sp;
+out float v_seed;
 out float v_view_dist;
 out vec4 v_cur_clip;
 out vec4 v_prev_clip;
@@ -41,6 +42,7 @@ void main() {
     v_ao = in_attr.y;
     v_mat = in_attr.z;
     v_fade = in_i2.w;
+    v_seed = in_i2.y;
     v_sp = int(clamp(mod(in_i2.z, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5);
     v_view_dist = distance(wc, u_cam_pos);
     v_cur_clip = u_cur_view_proj * vec4(wc, 1.0);

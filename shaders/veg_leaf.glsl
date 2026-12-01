@@ -12,8 +12,30 @@
 #ifndef VEG_NSP
 #define VEG_NSP 16
 #endif
-uniform vec4 u_sp_leaf[VEG_NSP];  // per species: translucency, bloom density, bloom size, unused
+uniform vec4 u_sp_leaf[VEG_NSP];  // per species: translucency, bloom density, bloom cells, impostor cell
+uniform vec3 u_sp_bloom[VEG_NSP]; // per species bloom colour (linear)
 uniform float u_trans_haze;
+float veg_hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// QB-15x7 Spanish moss (material 4): ~7 wavy hanging strands across the card (u), each its own
+// length from the top (v = 1), thinning toward the tip.  No texture.  Also used by veg_shadow.
+float veg_moss_alpha(vec2 uv) {
+    float wav = uv.x * 7.0 + 0.18 * sin(uv.y * 17.0 + uv.x * 3.0);
+    float id = floor(wav);
+    float f = abs(fract(wav) - 0.5);
+    float len = 0.45 + 0.55 * veg_hash(vec2(id, 7.0));
+    float down = 1.0 - uv.y;
+    float thick = 0.32 * (1.0 - 0.6 * down / len);
+    return (down < len && f < thick) ? 1.0 : 0.0;
+}
+// QB-15x7 blooms: round flower cells on the leaf texels, density per species (u_sp_leaf.y),
+// mostly on the outer / upper crown (outer 0..1), varied per instance (seed).  1 = flower.
+float veg_bloom(vec2 uv, int sp, float seed, float outer) {
+    vec4 lf = u_sp_leaf[sp];
+    if (lf.y <= 0.0) return 0.0;
+    vec2 g = uv * lf.z;
+    float h = veg_hash(floor(g) + vec2(seed * 91.7, seed * 13.1));
+    return (h < lf.y * outer && length(fract(g) - 0.5) < 0.38) ? 1.0 : 0.0;
+}
 float veg_transmission(vec3 N, vec3 V, vec3 L, float thick) {
     float back = saturate(0.6 * dot(-N, L) + 0.4);
     float lobe = 0.35 + 0.65 * pow(saturate(dot(-V, L)), 4.0);

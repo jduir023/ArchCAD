@@ -256,10 +256,10 @@ no asset files. No reference images of any kind were used for any texture.
 |---|---:|---|---|---|
 | `veg/veg_leaf_atlas.png` | 687,211 | `cb9dc5dc3f41202024e92862a06ceb5707e924427e20efd0cc76c9f2289b9fe1` | broadleaf (dense v2: 620 leaves, opaque dark core, lobed outline, darker lower edge) + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
 | `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
-| `veg/veg_impostors.png` | 105,095 | `0bc79836c99587d12887e081e0090ff0d7fa5ac761cdb3d03c441d306ada76ae` | far-LOD cards: CPU side view of QB's procedural tree/palm/shrub meshes with the two files above | CC0-1.0 (derived) |
+| `veg/veg_impostors.png` | 243,565 | `b99f64983978670b8b8bee5c60bc2ea1d6b07d0ac21db0b07b0a4e1d9d924321` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie; QB-15x7 re-bake, was 3 cells / 105,095 B) with the two files above | CC0-1.0 (derived) |
 | `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
-Total `assets/veg/`: 883,369 bytes (0.84 MiB).
+Total `assets/veg/`: 1,021,839 bytes (0.97 MiB) after the QB-15x7 impostor re-bake (was 883,369).
 
 ### Lot clutter and decals, QB-15x (GTA gap #9) - no new files
 All procedural geometry in `denngl_passes/veg_lib/clutter.py` + `lot.py`, drawn into the existing
@@ -274,3 +274,18 @@ existing procedural saw cuts in `lot._slab`.  No reference images of any kind we
 |---|---|---|
 | hose reel / cart, hose, doormat, pots + plants, splash blocks, leaf litter | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
 | tire tracks, wall grime | `veg/decal_atlas.png` (above, unchanged) | CC0-1.0 (QB, original) |
+
+### Florida species, QB-15x7 - no new source files
+Sabal palm, southern live oak with Spanish moss, crepe myrtle, hibiscus, coontie, firebush and
+Indian hawthorn are procedural meshes (`denngl_passes/veg_lib/meshes.py`, fixed seeds) on the
+three textures above.  Blooms and Spanish moss strands are drawn by the shaders
+(`shaders/veg_leaf.glsl`, no texture).  The only changed file is `veg/veg_impostors.png`,
+re-baked by `python -m denngl_passes.veg_lib.bake --impostors` from `veg_leaf_atlas.png` +
+`veg_bark.jpg` (both unchanged; deterministic, same SHA-256 on every run).  No photographs or
+reference images of any kind were used.
+
+| Item | Source | Licence |
+|---|---|---|
+| sabal, live oak, Spanish moss, crepe myrtle, coontie meshes; dome shrub reused for hibiscus / firebush / Indian hawthorn | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
+| blooms (crepe myrtle, hibiscus, firebush, Indian hawthorn), moss strands | procedural in shader (QB) | CC0-1.0 (QB, original) |
+| far-LOD cells for the new meshes | `veg/veg_impostors.png` (above, re-baked) | CC0-1.0 (derived) |

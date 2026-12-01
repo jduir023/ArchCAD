@@ -63,7 +63,7 @@ def test_qb_veg_translucency_term():
     assert 'return back * lobe * thick * u_trans_haze;' in lib
     for fs in ('veg_plant.frag.glsl', 'veg_card.frag.glsl'):
         s = _src(fs)
-        assert '#include "veg_leaf.glsl"' in s and 'veg_transmission(N, V, L, u_sp_leaf[v_sp].x)' in s
+        assert '#include "veg_leaf.glsl"' in s and 'u_sp_leaf[v_sp].x' in s and 'veg_transmission(N, V, L, ' in s
         assert 'u_sun_color * sh' in s                   # sun colour + CSM shadow (no glow in shade)
     T = VP.transmission
     assert T(-1.0, -1.0, 1.0) == pytest.approx(1.0)       # sun straight through the leaf at the eye
@@ -77,3 +77,160 @@ def test_qb_veg_translucency_term():
     assert VP.trans_haze({'turbidity': 2.2}) <= 1.0
     # transmitted colour: the leaf's own hue, a bit more saturated, never negative
     assert 'albedo + (albedo - vec3(y)) * 0.5' in lib and 'max(' in lib
+
+
+
+# -- x7 Florida species ---------------------------------------------------------------------
+import tests.test_qb_veg_clutter as C        # noqa: E402  (case loader + ALL: CQ plans + QB synthetic sweep)
+
+_SPECIES_SEEN = {}
+
+
+@pytest.fixture(autouse=True)
+def _switches_on():
+    from denngl_passes.veg_lib import toggles
+    toggles._reset_for_tests()
+    yield
+    toggles.set_foliage_enabled(True, save=False)
+    toggles.set_yard_props_enabled(True, save=False)
+    toggles._reset_for_tests()
+
+
+def _bed_of(site, x, y):
+    from denngl_passes.veg_lib.common import point_in_rects
+    for k, bd in enumerate(site.fbeds or ()):
+        if point_in_rects(x, y, [bd.rect], 0.5):
+            return k, bd
+    return None, None
+
+
+@pytest.mark.parametrize('case', C.ALL)
+def test_qb_veg_species_mix_rules(case):
+    from denngl_passes.veg_lib import meshes as vm, scatter as S, yard
+    from denngl_passes.veg_lib.common import veg_tier, FT
+    site, _ss, _sc, _spec, _f = C._sites(case)
+    if site is None:
+        return
+    fronts = yard.view_fronts(site.front)
+    for tier in ('medium', 'high', 'ultra'):
+        vt = veg_tier(tier)
+        inst = S.place(site, vt)
+        if not len(inst):
+            continue
+        cls = inst[:, 8]
+        spc = inst[:, S.SPECIES_COL].astype(int)
+        near = cls < S.TREELINE_SPECIES_FLAG
+        _SPECIES_SEEN.setdefault(case, set()).update(spc[near].tolist())
+        for c, s_ in zip(cls, spc):                                   # species <-> role class
+            assert vm.CLASS_OF[int(s_)] == int(c % S.TREELINE_SPECIES_FLAG), (case, tier, c, s_)
+        tl = ~near
+        assert set(spc[tl].tolist()) <= {vm.TREE, vm.LIVE_OAK, vm.PALM, vm.SABAL}      # far treeline
+        # framing trees: live oaks only where the crown has room, <= half (rounded up)
+        trees = near & (cls == vm.TREE)
+        oaks = trees & (spc == vm.LIVE_OAK)
+        assert oaks.sum() <= (int(vt['veg_trees']) + 1) // 2
+        for row in inst[oaks]:
+            x, y, scale = float(row[0]), float(row[1]), float(row[4])
+            assert S.live_oak_ok(site, x, y), (case, tier, 'oak without room', x, y)
+            crown = vm.nominal(vm.LIVE_OAK)[0] / 2 * scale
+            assert yard.solid_dist(site, x, y) >= crown + 4 * FT, (case, tier, 'oak crown over a wall')
+            assert scale <= S.SCALE[vm.LIVE_OAK][1] + 1e-6
+        # tall accents: sabal / feather palm / crepe myrtle; crepe <= 1 in 3, sabal leads
+        tall = near & (cls == vm.PALM)
+        ts = spc[tall]
+        assert set(ts.tolist()) <= {vm.PALM, vm.SABAL, vm.CREPE}
+        assert (ts == vm.CREPE).sum() <= len(ts) // 3
+        assert (ts == vm.SABAL).sum() >= (ts == vm.PALM).sum()
+        # foundation rows: one species per bed (+ hibiscus row ends on view-facing beds only)
+        per_bed = {}
+        for row, s_ in zip(inst[near & (cls == vm.SHRUB)], spc[near & (cls == vm.SHRUB)]):
+            k, bd = _bed_of(site, float(row[0]), float(row[1]))
+            if bd is None:                                            # drawn planting bed grid
+                assert s_ in (vm.FIREBUSH, vm.COONTIE), (case, tier, 'bed grid species', s_)
+                continue
+            viewed = max(bd.n[0] * e[0] + bd.n[1] * e[1] for e in fronts) > 0.5
+            if s_ in (vm.HIBISCUS, vm.HAWTHORN):
+                assert viewed, (case, tier, vm.SPECIES[s_], 'on a bed facing away from the views')
+            if s_ == vm.HIBISCUS:
+                ends = bd.row()
+                o = S.HIBISCUS_OUT - yard.BED_ROW_OUT
+                assert any(abs(float(row[0]) - (px + bd.n[0] * o)) < 0.5 and abs(float(row[1]) - (py + bd.n[1] * o)) < 0.5
+                           for px, py in (ends[0], ends[-1])), (case, tier, 'hibiscus not at a row end')
+                continue
+            per_bed.setdefault(k, set()).add(int(s_))
+        for k, ss in per_bed.items():
+            assert len(ss) == 1, (case, tier, 'mixed row', [vm.SPECIES[s] for s in ss])
+
+
+def test_qb_veg_species_sweep_covers_every_species():
+    from denngl_passes.veg_lib import meshes as vm
+    if len(_SPECIES_SEEN) < len(C.ALL) // 2:
+        pytest.skip('run with test_qb_veg_species_mix_rules')
+    seen = set().union(*_SPECIES_SEEN.values())
+    missing = [vm.SPECIES[s] for s in vm.SPECIES_IDS if s not in seen]
+    assert not missing, missing
+
+
+def test_qb_veg_species_meshes_and_draws_bounded():
+    import struct
+    from denngl_passes import veg_plants as VP
+    from denngl_passes.veg_lib import meshes as vm
+    assert len(vm.SPECIES) == 10 and vm.N_MESHES == 7 and set(vm.MESH_OF) == set(vm.SPECIES_IDS)
+    assert set(vm.MESH_OF.values()) == set(range(vm.N_MESHES)) == set(vm.BUILDERS)
+    st = vm.mesh_stats()
+    assert all(v['tris'] <= 2000 for v in st.values()), st
+    for m in range(vm.N_MESHES):
+        v, i = vm.family_mesh(m)
+        assert v.shape[1] == vm.VERT_FLOATS and i.max() < len(v) and np.all(np.isfinite(v))
+        w, h = vm.NOMINAL_MESH[m]
+        r = np.percentile(np.hypot(v[:, 0], v[:, 1]), 95) * 2
+        assert 0.8 * w <= r <= 1.2 * w and 0.85 * h <= v[:, 2].max() <= 1.15 * h, (vm.MESH_NAMES[m], r / 12, w / 12)
+        assert set(np.unique(v[:, 10]).tolist()) <= {0.0, 1.0, 2.0, 3.0, 4.0}
+    assert (vm.family_mesh(vm.M_OAK)[0][:, 10] == 4.0).any()               # Spanish moss on the live oak
+    head = (ROOT / 'assets' / 'veg' / 'veg_impostors.png').read_bytes()[:24]   # PNG IHDR (no Pillow in the app venv)
+    assert head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR'
+    assert struct.unpack('>II', head[16:24]) == (vm.IMPOSTOR_CELL[0] * vm.N_MESHES, vm.IMPOSTOR_CELL[1])
+    card = _src('veg_card.vert.glsl')
+    n_ext = int(re.search(r'u_card_ext\[(\d+)\]', card).group(1))
+    assert n_ext >= vm.N_MESHES and 'u_sp_leaf[spc].w' in card
+    a = VP.sp_leaf_array()
+    for sp in vm.SPECIES_IDS:
+        assert int(a[sp, 3]) == vm.MESH_OF[sp]
+    # draws: one per mesh family in view + one card draw, whatever the species mix
+    inst = np.zeros((len(vm.SPECIES_IDS) * 3, 11), 'f4')
+    inst[:, 10] = np.repeat(vm.SPECIES_IDS, 3)
+    assert len(set(VP.family_col(inst).tolist())) + 1 <= vm.N_MESHES + 1 == 8
+
+
+def test_qb_veg_blooms_and_moss_shaders():
+    from denngl_passes import veg_plants as VP
+    from denngl_passes.veg_lib import meshes as vm
+    lib = _src('veg_leaf.glsl')
+    assert 'float veg_moss_alpha(vec2 uv)' in lib and 'float veg_bloom(vec2 uv, int sp, float seed, float outer)' in lib
+    assert 'veg_moss_alpha(v_uv)' in _src('veg_plant.frag.glsl') and 'veg_moss_alpha(v_uv)' in _src('veg_shadow.frag.glsl')
+    assert 'veg_bloom(' in _src('veg_plant.frag.glsl') and 'veg_bloom(' in _src('veg_card.frag.glsl')
+    a, b = VP.sp_leaf_array(), VP.sp_bloom_array()
+    for sp in vm.SPECIES_IDS:
+        if sp in VP.SP_BLOOM:
+            assert 0.0 < a[sp, 1] <= VP.BLOOM_MAX and 3.0 <= a[sp, 2] <= 16.0
+            assert np.all((b[sp] > 0.0) & (b[sp] <= 1.0))
+        else:
+            assert a[sp, 1] == 0.0 and not b[sp].any()
+    assert b[vm.HIBISCUS][0] > b[vm.HIBISCUS][1] and b[vm.CREPE][0] > b[vm.CREPE][1]        # red / pink
+
+
+@pytest.mark.parametrize('case', ['gen:house_garage', 'gen:large', 'syn:angled'])
+def test_qb_veg_foliage_off_zeroes_every_species(case):
+    from denngl_passes.veg_lib import toggles, scatter as S
+    from denngl_passes.veg_lib.common import veg_tier
+    site, *_ = C._sites(case)
+    if site is None:
+        return
+    on = S.place(site, veg_tier('ultra'))
+    assert len(on) and len(set(on[:, S.SPECIES_COL].tolist())) >= 3
+    toggles.set_foliage_enabled(False, save=False)
+    vt = veg_tier('ultra')
+    assert not vt['veg_plants'] and vt['veg_max_plants'] == 0
+    assert len(S.place(site, vt)) == 0
+    toggles.set_foliage_enabled(True, save=False)
+    assert np.array_equal(S.place(site, veg_tier('ultra')), on)

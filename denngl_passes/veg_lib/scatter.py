@@ -25,7 +25,8 @@ import math
 import numpy as np
 
 from .common import FT, point_in_rects, point_in_poly, lawn_bounds
-from .meshes import TREE, PALM, SHRUB, NOMINAL
+from .meshes import (TREE, PALM, SHRUB, NOMINAL, SABAL, LIVE_OAK, CREPE, HIBISCUS, COONTIE, FIREBUSH,
+                     HAWTHORN, CLASS_OF)
 from . import yard
 
 INST_FLOATS = 11
@@ -33,17 +34,44 @@ SPECIES_COL = 10
 TREELINE_SPECIES_FLAG = 8.0      # species column += 8 for treeline rows (card-only)
 FAR_FRACTION = 0.4               # treeline rows actually placed per veg_treeline (60% cut)
 PALM_RING_FT = (16.0, 28.0)
+# QB-15x7 species mix by role (positions and every placement rule unchanged; only the species
+# and its scale are chosen per slot):
+# * framing trees (shade-tree slots): a slot becomes a live oak when its crown (23 ft radius at
+#   scale 1, scale <= 1.0) stays LIVE_OAK_CLEAR from every wall and 12 ft inside the lot, at
+#   most half the trees (rounded up); the rest stay the rounder shade tree;
+# * tall accents (palm-ring slots): sabal first (Florida's native palm), every third slot the
+#   feather palm, and the side-most slot(s) a crepe myrtle (small flowering tree), <= 1 in 3;
+# * foundation rows: one species per bed, so rows still match - beds facing the views get
+#   Indian hawthorn (stays low under windows), the others cycle firebush / shrub / coontie; on
+#   view-facing beds with >= 4 plants each row end is a hibiscus accent set a little further
+#   out (HIBISCUS_OUT), its row neighbour dropped so they do not merge; drawn planting beds
+#   alternate firebush / coontie.
+LIVE_OAK_CLEAR = 28 * FT
+LIVE_OAK_LOT_IN = 12 * FT
+HIBISCUS_OUT = 30.0             # row end, inches from the wall face (row is yard.BED_ROW_OUT)
+SCALE = {TREE: (0.85, 1.05), LIVE_OAK: (0.85, 1.0), PALM: (0.85, 1.1), SABAL: (0.85, 1.1),
+         CREPE: (0.85, 1.1), HIBISCUS: (1.05, 1.12), SHRUB: (0.82, 0.9), FIREBUSH: (0.9, 1.0),
+         HAWTHORN: (0.7, 0.78), COONTIE: (0.95, 1.1)}
+END_SCALE = {SHRUB: (0.98, 1.06), FIREBUSH: (1.05, 1.12), HAWTHORN: (0.8, 0.86), COONTIE: (1.1, 1.2)}
+BED_CYCLE = (FIREBUSH, SHRUB, COONTIE)
 
 # per-species tint ranges (multipliers on the texture albedo) - live greens with variety
 _TINTS = {
     TREE: ((0.80, 0.90, 0.72), (0.98, 1.02, 0.88)),
     PALM: ((0.92, 0.95, 0.75), (1.08, 1.06, 0.90)),
     SHRUB: ((0.82, 0.92, 0.78), (0.95, 1.02, 0.88)),     # tight range: a planted, matching row
+    SABAL: ((0.88, 0.95, 0.80), (1.00, 1.04, 0.90)),
+    LIVE_OAK: ((0.72, 0.80, 0.66), (0.85, 0.92, 0.76)),  # darker olive, leathery
+    CREPE: ((0.85, 0.95, 0.78), (0.98, 1.04, 0.88)),
+    HIBISCUS: ((0.74, 0.90, 0.70), (0.84, 0.98, 0.80)),  # glossy deep green
+    COONTIE: ((0.70, 0.85, 0.66), (0.82, 0.95, 0.74)),
+    FIREBUSH: ((0.86, 0.86, 0.70), (0.96, 0.95, 0.80)),  # a little red-bronze
+    HAWTHORN: ((0.70, 0.82, 0.74), (0.80, 0.90, 0.82)),  # dark blue-green
 }
 
 
 def _row(rng, x, y, z, sp, scale_rng, species=None):
-    lo, hi = _TINTS[sp]
+    lo, hi = _TINTS[sp if species is None else species]
     t = rng.uniform(lo, hi)
     return [x, y, z, rng.uniform(0, 2 * math.pi), rng.uniform(*scale_rng), t[0], t[1], t[2], float(sp),
             rng.uniform(0, 1), float(sp if species is None else species)]
@@ -75,6 +103,14 @@ def tall_ok(site, x, y, wall_clear=yard.TREE_WALL_CLEAR):
     return _clear(site, x, y, 4 * FT) and not point_in_rects(x, y, rects, 4 * FT)
 
 
+def live_oak_ok(site, x, y):
+    """A framing-tree slot that has room for a live oak's crown."""
+    if yard.solid_dist(site, x, y) < LIVE_OAK_CLEAR:
+        return False
+    lx0, ly0, lx1, ly1 = lawn_bounds(site)
+    return min(x - lx0, lx1 - x, y - ly0, ly1 - y) >= LIVE_OAK_LOT_IN
+
+
 def _shrubs(site, keep_out=()):
     """Foundation rows (beds facing the views first) + drawn-bed grids."""
     rng = site.rng('foundation')
@@ -83,18 +119,36 @@ def _shrubs(site, keep_out=()):
     def pri(b):
         return -max(b.n[0] * e[0] + b.n[1] * e[1] for e in fronts)
     rows = []
-    for bed in sorted(getattr(site, 'fbeds', ()) or (), key=lambda b: (round(pri(b), 3), b.rect)):
+    beds = sorted(getattr(site, 'fbeds', ()) or (), key=lambda b: (round(pri(b), 3), b.rect))
+    k_other = 0
+    for bed in beds:
+        viewed = pri(bed) < -0.5                       # faces a default view / the street
+        if viewed:
+            sp = HAWTHORN
+        else:
+            sp = BED_CYCLE[k_other % len(BED_CYCLE)]
+            k_other += 1
         pts = bed.row()
+        accent = viewed and len(pts) >= 4
+        drop = {1, len(pts) - 2} if accent and len(pts) >= 5 else set()
         for i, (x, y) in enumerate(pts):
+            end = i in (0, len(pts) - 1) and len(pts) >= 3
+            this, sc = sp, END_SCALE[sp] if end else SCALE[sp]
+            if accent and end:
+                o = HIBISCUS_OUT - yard.BED_ROW_OUT
+                x, y = x + bed.n[0] * o, y + bed.n[1] * o
+                this, sc = HIBISCUS, SCALE[HIBISCUS]
+            elif i in drop:
+                continue
             if any((x - kx) ** 2 + (y - ky) ** 2 < kr * kr for kx, ky, kr in keep_out):
                 continue
-            end = i in (0, len(pts) - 1) and len(pts) >= 3
-            rows.append(_row(rng, x, y, site.ground_z, SHRUB, (0.98, 1.06) if end else (0.82, 0.9)))
-    for r in site.beds:
+            rows.append(_row(rng, x, y, site.ground_z, SHRUB, sc, this))
+    for k, r in enumerate(site.beds):
         x0, y0, x1, y1 = r
+        sp = (FIREBUSH, COONTIE)[k % 2]
         for gx in np.arange(x0 + 15.0, x1 - 14.0, 30.0):
             for gy in np.arange(y0 + 15.0, y1 - 14.0, 30.0):
-                rows.append(_row(rng, float(gx), float(gy), site.ground_z, SHRUB, (0.7, 0.85)))
+                rows.append(_row(rng, float(gx), float(gy), site.ground_z, SHRUB, (0.7, 0.85), sp))
     return rows
 
 
@@ -125,11 +179,16 @@ def place(site, vt, keep_out=()) -> np.ndarray:
             score = backness(x, y) * 0.5 - abs(dh - 30 * FT) * 0.8 + rng.uniform(0, 2 * FT)
             cands.append((score, x, y))
     cands.sort(reverse=True)
+    n_trees = int(vt.get('veg_trees', 0))
+    oaks = 0
     for _s, x, y in cands:
-        if sum(1 for r in tall if r[8] == TREE) >= int(vt.get('veg_trees', 0)):
+        if sum(1 for r in tall if r[8] == TREE) >= n_trees:
             break
         if _far_from(used, x, y, 24 * FT):
-            tall.append(_row(rng, x, y, z, TREE, (0.85, 1.05)))
+            sp = TREE
+            if oaks < (n_trees + 1) // 2 and live_oak_ok(site, x, y):
+                sp, oaks = LIVE_OAK, oaks + 1
+            tall.append(_row(rng, x, y, z, TREE, SCALE[sp], sp))
             used.append((x, y))
     # 2. palms: ring 16-28 ft out, back / side first, spaced
     rng = site.rng('palms')
@@ -146,12 +205,25 @@ def place(site, vt, keep_out=()) -> np.ndarray:
         if tall_ok(site, x, y):
             pc.append((backness(x, y) + rng.uniform(0, 6 * FT), x, y))
     pc.sort(reverse=True)
+    picked = []
     for _s, x, y in pc:
-        if sum(1 for r in tall if r[8] == PALM) >= want:
+        if len(picked) >= want:
             break
         if _far_from(used, x, y, 12 * FT):
-            tall.append(_row(rng, x, y, z, PALM, (0.85, 1.1)))
+            picked.append((x, y))
             used.append((x, y))
+    # side-most slots (least behind the house) -> crepe myrtle, <= 1 in 3; the rest sabal /
+    # feather palm (every third)
+    n_crepe = len(picked) // 3
+    side = sorted(range(len(picked)), key=lambda i: backness(*picked[i]))[:n_crepe]
+    k_palm = 0
+    for i, (x, y) in enumerate(picked):
+        if i in side:
+            sp = CREPE
+        else:
+            sp = PALM if k_palm % 3 == 2 else SABAL
+            k_palm += 1
+        tall.append(_row(rng, x, y, z, PALM, SCALE[sp], sp))
     # 3. foundation shrubs (rows), thinned evenly per bed order if over the cap
     shrubs = _shrubs(site, keep_out)
     room = max(0, cap - len(tall)) if cap else len(shrubs)
@@ -173,7 +245,8 @@ def place(site, vt, keep_out=()) -> np.ndarray:
             if yard.in_front(site.house, x, y, fronts, margin=-20 * FT):
                 continue
             sp = PALM if rng.uniform() < 0.25 else TREE
-            row = _row(rng, x, y, z, sp, (0.8, 1.2))
+            species = (SABAL if rng.uniform() < 0.7 else PALM) if sp == PALM else (LIVE_OAK if rng.uniform() < 0.5 else TREE)
+            row = _row(rng, x, y, z, sp, (0.8, 1.2), species)
             row[8] += TREELINE_SPECIES_FLAG
             rows.append(row)
             placed += 1
@@ -182,15 +255,21 @@ def place(site, vt, keep_out=()) -> np.ndarray:
 
 def bounds_radius(inst):
     """Bounding-sphere radius per row (inches)."""
-    sp = (inst[:, 8] % TREELINE_SPECIES_FLAG).astype(int)
-    w = np.array([max(NOMINAL[s]) for s in (TREE, PALM, SHRUB)], 'f4')
-    return w[np.clip(sp, 0, 2)] * inst[:, 4] * 0.6
+    sp = inst[:, SPECIES_COL].astype(int)
+    w = np.array([max(NOMINAL[s]) for s in sorted(NOMINAL)], 'f4')
+    return w[np.clip(sp, 0, len(w) - 1)] * inst[:, 4] * 0.6
 
 
 def counts(inst):
+    from .meshes import SPECIES
     sp = inst[:, 8]
-    return {'shade_tree': int(np.sum(sp == TREE)), 'palm': int(np.sum(sp == PALM)),
-            'shrub': int(np.sum(sp == SHRUB)), 'treeline': int(np.sum(sp >= TREELINE_SPECIES_FLAG))}
+    near = sp < TREELINE_SPECIES_FLAG
+    out = {'shade_tree': int(np.sum(sp == TREE)), 'palm': int(np.sum(sp == PALM)),
+           'shrub': int(np.sum(sp == SHRUB)), 'treeline': int(np.sum(~near))}
+    # by species (near plants only; 'shade_tree' / 'palm' / 'shrub' above are the role classes)
+    out['species'] = {SPECIES[int(s)]: int(np.sum(near & (inst[:, SPECIES_COL] == s)))
+                      for s in sorted(set(inst[near, SPECIES_COL].astype(int).tolist()))} if len(inst) else {}
+    return out
 
 
 def lod_split(inst, cam_plan, near_in, cull_in, band=0.15):

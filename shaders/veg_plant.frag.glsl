@@ -18,6 +18,7 @@ in float v_ao;
 in float v_mat;
 in float v_fade;
 flat in int v_sp;
+in float v_seed;
 in float v_view_dist;
 in vec4 v_cur_clip;
 in vec4 v_prev_clip;
@@ -50,15 +51,21 @@ void main() {
         col = brdf_direct(N, V, L, albedo, 0.0, rough, 0.3) * u_sun_color * sh;
         col += irradiance(N) * albedo * v_ao * u_ibl_intensity;
     } else {
-        vec4 tx = texture(u_leaf_atlas, v_uv);
+        bool moss = v_mat > 3.5;                                 // Spanish moss: procedural strands
+        vec4 tx = moss ? vec4(0.55, 0.57, 0.48, veg_moss_alpha(v_uv)) : texture(u_leaf_atlas, v_uv);
         if (tx.a < u_alpha_cut) discard;
-        albedo = srgb_to_linear(tx.rgb) * v_tint;
-        if (v_mat > 2.5) albedo *= vec3(1.55, 1.05, 0.42);        // dry hanging fronds
+        albedo = srgb_to_linear(tx.rgb) * (moss ? vec3(1.0) : v_tint);
+        if (v_mat > 2.5 && !moss) albedo *= vec3(1.55, 1.05, 0.42);        // dry hanging fronds
+        // blooms on leaf cards (atlas leaf regions are 0.5 wide -> uv * 2 = cells per card)
+        float bl = v_mat < 1.5 ? veg_bloom(v_uv * 2.0, v_sp, v_seed, saturate(v_ao * 1.6 - 0.4)) : 0.0;
+        if (bl > 0.5) albedo = u_sp_bloom[v_sp] * (0.85 + 0.3 * veg_hash(floor(v_uv * 97.0)));
         if (v_mat > 1.5 && !gl_FrontFacing) N = -N;              // fronds are real strips
         rough = 0.7;
         sh = csm_shadow(v_world, N, L, v_view_dist);
         float wrap = saturate((dot(N, L) + 0.5) / 1.5);
-        float tr = veg_transmission(N, V, L, u_sp_leaf[v_sp].x);
+        // thickness: species (u_sp_leaf[v_sp].x); petals thinner, moss strands mostly air
+        float thick = u_sp_leaf[v_sp].x * (moss ? 0.4 : 1.0) * (bl > 0.5 ? 1.3 : 1.0);
+        float tr = veg_transmission(N, V, L, thick);
         vec3 H = normalize(V + L);
         float spec = D_GGX(saturate(dot(N, H)), 0.35) * 0.03 * saturate(dot(N, L));
         // transmission is lit through the leaf: half the crown AO (light crosses the outer shell)

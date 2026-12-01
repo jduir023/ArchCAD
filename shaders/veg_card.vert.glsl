@@ -3,6 +3,7 @@
 // impostor cell exactly (u_card_ext = veg_lib.meshes.impostor_extent per species).
 #include "common.glsl"
 #include "veg_wind.glsl"
+#include "veg_leaf.glsl"
 in vec2 in_corner;            // (-1..1 across, 0..1 up)
 in vec4 in_i0;
 in vec4 in_i1;
@@ -13,19 +14,21 @@ uniform mat4 u_prev_view_proj;
 uniform vec3 u_cam_pos;
 uniform float u_time;
 uniform float u_prev_time;
-uniform vec2 u_card_ext[3];   // (half width, height) inches at scale 1, per species
-uniform float u_cells;        // impostor cells in the atlas row (3)
+uniform vec2 u_card_ext[8];   // (half width, height) inches at scale 1, per mesh family (impostor cell)
+uniform float u_cells;        // impostor cells in the atlas row (veg_lib.meshes.N_MESHES)
 out vec3 v_world;
 out vec2 v_uv;
 out vec3 v_tint;
 out float v_fade;
 flat out int v_sp;
+out float v_seed;
 out float v_view_dist;
 out vec3 v_nrm;
 out vec4 v_cur_clip;
 out vec4 v_prev_clip;
 void main() {
-    int sp = int(mod(in_i2.x, 8.0) + 0.5);
+    int spc = int(clamp(mod(in_i2.z, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5);
+    int sp = int(u_sp_leaf[spc].w + 0.5);          // impostor cell = the species' mesh family
     vec2 ext = u_card_ext[sp] * in_i1.x;
     vec3 rootw = zup_to_world(in_i0.xyz);
     vec2 to_cam = u_cam_pos.xz - rootw.xz;
@@ -44,7 +47,8 @@ void main() {
     v_uv = vec2((float(sp) + 0.5 + 0.5 * in_corner.x * flip) / u_cells, in_corner.y);
     v_tint = in_i1.yzw;
     v_fade = in_i2.w;
-    v_sp = int(clamp(mod(in_i2.z, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5);
+    v_seed = in_i2.y;
+    v_sp = spc;
     v_view_dist = distance(pc, u_cam_pos);
     v_nrm = normalize(vec3(to_cam.x, 0.0, to_cam.y) * 0.75 + right * in_corner.x * 0.45 + vec3(0.0, 0.45, 0.0));
     v_cur_clip = u_cur_view_proj * vec4(pc, 1.0);
