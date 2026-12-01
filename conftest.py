@@ -42,6 +42,9 @@ def _stop_dxbc_worker():
 
 atexit.register(_stop_dxbc_worker)
 
+# CQ int6: per-test top-level widget reaper for every test dir (root test_*.py, tests/, cp_ps6_checks/).
+from tests.conftest import _cq_reap_top_levels  # noqa: E402,F401
+
 
 
 
