@@ -26,7 +26,7 @@ uniform vec3 u_cam_pos;
 uniform mat4 u_view;
 uniform sampler2D u_leaf_atlas;
 uniform sampler2D u_bark;
-uniform vec3 u_bark_tint;         // species bark multiplier (palm = lighter grey-brown)
+uniform vec3 u_bark_tints[8];     // bark multiplier per mesh family (u_sp_leaf[sp].w), QB-15x13: one static array, no per-draw write
 uniform float u_alpha_cut;
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
@@ -45,7 +45,7 @@ void main() {
     float sh;
     if (v_mat < 0.5) {
         if (!gl_FrontFacing) N = -N;
-        albedo = srgb_to_linear(texture(u_bark, v_uv).rgb) * u_bark_tint;
+        albedo = srgb_to_linear(texture(u_bark, v_uv).rgb) * u_bark_tints[int(u_sp_leaf[v_sp].w + 0.5)];
         rough = 0.9;
         sh = csm_shadow(v_world, N, L, v_view_dist);
         col = brdf_direct(N, V, L, albedo, 0.0, rough, 0.3) * u_sun_color * sh;

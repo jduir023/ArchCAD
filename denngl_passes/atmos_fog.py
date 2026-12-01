@@ -66,7 +66,7 @@ PROGRAMS = {
 def haze_scale(sky: dict) -> float:
     """Haze multiplier from CP's sky preset turbidity (2.2 clear .. 6 overcast)."""
     t = float((sky or {}).get('turbidity', 2.6))
-    return float(np.clip(t / 2.6, 0.6, 2.5))
+    return min(max(t / 2.6, 0.6), 2.5)              # scalar (was np.clip: per-frame overhead, QB-15x13)
 
 
 _WARM_SKY = None

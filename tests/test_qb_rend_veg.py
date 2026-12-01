@@ -895,3 +895,62 @@ def test_qb_veg_tier_table_matches_cp_tiers():
                 assert getattr(t, k) == v, (name, k, getattr(t, k), v)
                 assert veg_tier(name)[k] == veg_tier(t)[k], (name, k)
     assert VEG_TIER_KEYS['high']['decal_max'] == 24 and VEG_TIER_KEYS['ultra']['decal_max'] == 32
+
+
+# -- QB-15x13 foliage CPU: constant uniforms once, static camera = no rows / uploads / LOD ----
+
+def test_qb_veg_bark_tints_are_one_static_array():
+    from denngl_passes import veg_plants as vp
+    a = vp.bark_tint_array()
+    assert a.shape == (8, 3) and a.dtype == np.float32
+    for m, c in vp.BARK_TINT.items():
+        assert np.allclose(a[m], c)
+    st = vp.static_tables()
+    assert st is vp.static_tables()                                  # built once per process
+    for k in ('u_bark_tints', 'u_sp_leaf', 'u_card_uv', 'u_card_ext', 'u_card_inset', 'u_alpha_cut'):
+        assert k in st
+    fs = _shader('veg_plant.frag')
+    assert 'uniform vec3 u_bark_tints[8];' in fs and 'u_bark_tint;' not in fs
+    assert "u_bark_tint'" not in open(vp.__file__, encoding='utf-8').read()   # no per-draw tint write
+
+
+@pytest.mark.skipif(not GL, reason='QB_VEG_GL=1 runs the standalone-context GL check')
+def test_qb_veg_static_camera_skips_rows_uploads_and_lod(monkeypatch):
+    import moderngl
+    from denngl_passes._headless import HeadlessRenderer
+    from denngl_passes import veg_plants as vp
+    kw = {'backend': 'egl'} if os.name != 'nt' else {}
+    ctx = moderngl.create_standalone_context(require=330, **kw)
+    r = HeadlessRenderer(ctx, 320, 180, tier='high')
+    try:
+        r.load_demo()
+        plants = next(p for p in r.passes if p.name == 'veg_plants')
+        splits, rows, consts = [], [], []
+        real_split, real_rows = vp.lod_split, plants._rows
+        monkeypatch.setattr(vp, 'lod_split', lambda *a, **k: splits.append(1) or real_split(*a, **k))
+        monkeypatch.setattr(plants, '_rows', lambda *a, **k: rows.append(1) or real_rows(*a, **k))
+        real_set_all = vp.set_all
+        monkeypatch.setattr(vp, 'set_all', lambda p, d: consts.append('u_bark_tints' in d) or real_set_all(p, d))
+
+        def frame(k, eye=(-660.0, -840.0, 108.0)):
+            f = r.make_frame(eye=eye, target=(0.0, 0.0, 96.0), hour=16.5, t=k / 30.0)
+            f.frame_index = k
+            r.render(f)
+            return f
+        f0 = frame(0)
+        d0 = dict(f0.targets['veg_drawn'])
+        assert d0['near'] + d0['far'] > 0
+        assert len(splits) == 1, splits            # one LOD split shared by the draw + every cascade
+        n_const = sum(consts)
+        assert n_const >= 1
+        splits.clear(); rows.clear(); consts.clear()
+        up = plants.uploads
+        for k in range(1, 6):                                       # static camera, time moves
+            f = frame(k)
+        assert splits == [] and rows == [] and plants.uploads == up   # memo: no rows / uploads / LOD
+        assert sum(consts) == 0                                       # constant tables never rewritten
+        assert dict(f.targets['veg_drawn']) == d0                     # same draws
+        frame(6, eye=(-600.0, -900.0, 120.0))                         # camera moved: recomputed once
+        assert len(splits) == 1 and len(rows) == 1
+    finally:
+        r.release()

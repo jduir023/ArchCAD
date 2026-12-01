@@ -115,6 +115,34 @@ BARK_TINT = {vm.M_TREE: (0.95, 0.9, 0.85), vm.M_PALM: (0.95, 0.92, 0.88), vm.M_D
              vm.M_SABAL: (0.85, 0.80, 0.72), vm.M_OAK: (0.62, 0.58, 0.54),      # live oak: dark furrowed
              vm.M_CREPE: (1.25, 0.95, 0.72), vm.M_COONTIE: (0.8, 0.7, 0.6)}      # crepe: smooth cinnamon
 ALPHA_CUT = 0.5
+
+
+def bark_tint_array():
+    """(8, 3) float32 u_bark_tints, per mesh family."""
+    a = np.ones((8, 3), 'f4')
+    for m, c in BARK_TINT.items():
+        a[m] = c
+    return a
+
+
+_STATIC: dict = {}
+
+
+def static_tables():
+    """QB-15x13: the constant uniform tables, built once per process (were rebuilt every frame)."""
+    if not _STATIC:
+        ext = np.zeros((8, 2), 'f4')                       # u_card_ext[8] (N_MESHES used)
+        ext[:vm.N_MESHES] = [vm.impostor_extent(m) for m in range(vm.N_MESHES)]
+        uv = np.zeros((8, 4), 'f4')                        # u_card_uv[8]: aspect-fit cells (QB-15x10)
+        uv[:vm.N_MESHES] = [vm.impostor_uv(m) for m in range(vm.N_MESHES)]
+        _STATIC.update({
+            'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
+            'u_sp_leaf': sp_leaf_array(), 'u_sp_bloom': sp_bloom_array(), 'u_gust': GUST,
+            'u_sp_wind': sp_wind_array(), 'u_bark_tints': bark_tint_array(),
+            'u_card_ext': ext, 'u_card_uv': uv, 'u_card_inset': vm.impostor_inset_uv()})
+    return _STATIC
+
+
 PROGRAMS = {
     'veg_plant': ('veg_plant.vert', 'veg_plant.frag'),
     'veg_shadow': ('veg_plant.vert', 'veg_shadow.frag'),
@@ -148,6 +176,9 @@ def _vao(ctx, prog, parts, ibo=None, cache=None, key=None):
 
 
 class VegPlantsPass(Pass):
+    # class-level defaults so stub / __new__-built passes (tests) work before __init__ state exists
+    _vt_memo = _lod_memo = _draw_memo = None
+
     name = 'veg_plants'
     slot = 'veg'
     order = 10
@@ -167,6 +198,11 @@ class VegPlantsPass(Pass):
         self._progs = {}             # (key, tier name, defines) -> program
         self._spec_site = None       # (lawn spec, Site) for the published mask
         self._shadow_rows = None     # (frame key, [(species, count)]) shared by the cascades
+        self._static_done = {}       # id(program) -> (program, flutter) whose constant uniforms are set
+        self._dyn = {}               # id(program) -> last per-sky uniform values written
+        self._vt_memo = None         # (frame, tier, switch generation, veg_tier dict): once per frame
+        self._lod_memo = None        # (key, near, nf, far, ff): one LOD split per frame (main + cascades)
+        self._draw_memo = None       # (key, near draws [(family, count)], far count): static camera
 
     # -- GL resources -----------------------------------------------------------------
     def _ensure_gl(self):
@@ -239,7 +275,7 @@ class VegPlantsPass(Pass):
 
     # -- placement -----------------------------------------------------------------
     def instances(self, frame):
-        vt = veg_tier(frame.tier)
+        vt = self._vt(frame)
         site = site_for_gpu(self.gpu, frame, self._site_cache)
         key = (None if site is None else site.seed, vt['name'], id(site), vt['foliage'])
         if key != self._inst_key_raw:
@@ -256,18 +292,83 @@ class VegPlantsPass(Pass):
             self._inst_key_raw = key
         return site, vt, self.inst
 
+    def _vt(self, frame):
+        """veg_tier(frame.tier) once per frame (it was rebuilt by every caller: pre-pass, the
+        placement check, each shadow cascade, the draw)."""
+        m = self._vt_memo
+        gen = toggles.generation()
+        if m is not None and m[0] is frame and m[1] is frame.tier and m[2] == gen:
+            return m[3]
+        vt = veg_tier(frame.tier)
+        self._vt_memo = (frame, frame.tier, gen, vt)
+        return vt
+
+    def _lod(self, frame, inst, vt):
+        """One LOD split per camera position and placement, shared by the main draw and every
+        shadow cascade (each used to run lod_split itself)."""
+        cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
+        key = (self._inst_key, cam.tobytes(), vt['veg_lod_near_ft'], vt['veg_cull_ft'])
+        m = self._lod_memo
+        if m is None or m[0] != key:
+            m = self._lod_memo = (key, *lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0))
+        return m[1:]
+
     def _rows(self, frame):
         site, vt, inst = self.instances(frame)
         if not len(inst):
             return None
-        cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
-        near, nf, far, ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
+        near, nf, far, ff = self._lod(frame, inst, vt)
         planes = frustum_planes(frame.view_proj)
-        rad = bounds_radius(inst)
-        ctr = inst[:, :3].astype('f8').copy()
-        ctr[:, 2] += rad * 0.8
-        vis = spheres_visible(planes, plan_to_world(ctr), rad)
+        rad = self._radius(inst)
+        ctr = self._centres
+        vis = spheres_visible(planes, ctr, rad)
         return inst, near[vis[near]], nf[vis[near]], far[vis[far]], ff[vis[far]]
+
+    def _radius(self, inst):
+        """Cull radius + world-space sphere centres per row, once per placement."""
+        if getattr(self, '_rad_key', None) != self._inst_key_raw:
+            rad = bounds_radius(inst)
+            ctr = inst[:, :3].astype('f8').copy()
+            ctr[:, 2] += rad * 0.8
+            self._rad, self._centres = rad, plan_to_world(ctr)
+            self._rad_key = self._inst_key_raw
+        return self._rad
+
+    def _set_static(self, p, flutter):
+        """Constant uniforms once per program object (GL keeps them in the program)."""
+        hit = self.__dict__.setdefault('_static_done', {}).get(id(p))
+        if hit is not None and hit[0] is p and hit[1] == flutter:
+            return
+        st = static_tables()
+        set_all(p, st)
+        set_all(p, {'u_flutter_mul': flutter})
+        self._static_done[id(p)] = (p, flutter)
+        self.__dict__.setdefault('_dyn', {}).pop(id(p), None)
+
+    def _set_sky(self, p, frame):
+        th = trans_haze(frame.sky)
+        d = self.__dict__.setdefault('_dyn', {}).get(id(p))
+        if d is None or d[0] is not p or d[1] != th:
+            set_all(p, {'u_trans_haze': th})
+            self._dyn[id(p)] = (p, th)
+
+    def _near_draws(self, inst, near, nf):
+        """[(family, count)] for the near meshes with their instance buffers uploaded: one stable
+        sort by family and one row build instead of a mask + hstack per family."""
+        fam = family_col(inst)[near]
+        order = np.argsort(fam, kind='stable')
+        rows = np.empty((len(near), DRAW_FLOATS), 'f4')
+        rows[:, :INST_FLOATS] = inst[near[order]]
+        rows[:, INST_FLOATS] = nf[order]
+        counts = np.bincount(fam, minlength=vm.N_MESHES)
+        out, o = [], 0
+        for sp in range(vm.N_MESHES):
+            c = int(counts[sp])
+            if c:
+                self._upload('near', sp, rows[o:o + c])
+                out.append((sp, c))
+            o += c
+        return out
 
     # -- draw ------------------------------------------------------------------------
     def setup(self, gpu):
@@ -279,18 +380,36 @@ class VegPlantsPass(Pass):
 
     def _run(self, frame):
         T = frame.targets
-        vt = veg_tier(frame.tier)
+        vt = self._vt(frame)
         if 'veg_mask' not in T:                     # VegPrePass normally published it already
             self._publish_mask(frame)
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
         T['veg_drawn'] = self.drawn
         if not vt['veg_plants']:
             return
-        r = self._rows(frame)
-        if r is None:
+        site, vt, inst = self.instances(frame)
+        if not len(inst):
             return
-        inst, near, nf, far, ff = r
         g = self._ensure_gl()
+        # QB-15x13: a camera that did not move (same view_proj, placement, switches) reuses last
+        # frame's draw list and instance buffers: no LOD / cull / row work and no uploads
+        dkey = (self._inst_key, np.asarray(frame.view_proj, 'f4').tobytes(), np.asarray(frame.cam_pos, 'f4').tobytes(),
+                vt['veg_lod_near_ft'], vt['veg_cull_ft'])
+        dm = self._draw_memo
+        if dm is not None and dm[0] == dkey:
+            near_draws, n_far = dm[1], dm[2]
+        else:
+            inst, near, nf, far, ff = self._rows(frame)
+            near_draws = self._near_draws(inst, near, nf) if len(near) else []
+            n_far = len(far)
+            if n_far:
+                rows = np.empty((n_far, DRAW_FLOATS), 'f4')
+                rows[:, :INST_FLOATS] = inst[far]
+                rows[:, INST_FLOATS] = ff
+                self._upload('far', 0, rows)
+            self._draw_memo = (dkey, near_draws, n_far)
+        if not near_draws and not n_far:
+            return
         ctx = self.ctx
         T['main_fbo'].use()
         ctx.enable(moderngl.DEPTH_TEST)
@@ -298,49 +417,37 @@ class VegPlantsPass(Pass):
         ctx.disable(moderngl.CULL_FACE)
         ctx.disable(moderngl.BLEND)
         cu = camera_uniforms(frame)
-        common = {'u_time': float(frame.time), 'u_prev_time': float(frame.time - frame.dt),
-                  'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
-                  'u_sp_leaf': sp_leaf_array(), 'u_sp_bloom': sp_bloom_array(), 'u_trans_haze': trans_haze(frame.sky), 'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 1.0}
-        sp_col = family_col(inst)
-        if len(near):
+        tm = {'u_time': float(frame.time), 'u_prev_time': float(frame.time - frame.dt)}
+        if near_draws:
             p = self.program('veg_plant', frame)
+            self._set_static(p, 1.0)
+            self._set_sky(p, frame)
             set_all(p, cu)
-            set_all(p, common)
-            u = bind_lighting(p, frame, first_unit=8)
+            set_all(p, tm)
+            bind_lighting(p, frame, first_unit=8)
             bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
             bind_tex(p, 'u_bark', g['textures']['veg_bark.jpg'], 1)
-            for sp in vm.BUILDERS:
-                m = sp_col[near] == sp
-                if not np.any(m):
-                    continue
-                rows = np.hstack([inst[near[m]], nf[m][:, None]])
-                buf = self._upload('near', sp, rows)
-                set_all(p, {'u_bark_tint': BARK_TINT[sp]})
+            for sp, cnt in near_draws:
                 vbo, ibo, _n = g['mesh'][sp]
                 v = _vao(ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                  (buf, '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                                  (g['ibuf'][sp], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
                          (id(p), ('near', sp)))
-                v.render(moderngl.TRIANGLES, instances=int(m.sum()))
-                self.drawn['near'] += int(m.sum())
+                v.render(moderngl.TRIANGLES, instances=cnt)
+                self.drawn['near'] += cnt
                 self.drawn['draws'] += 1
-        if len(far):
+        if n_far:
             p = self.program('veg_card', frame)
+            self._set_static(p, 1.0)
+            self._set_sky(p, frame)
             set_all(p, cu)
-            set_all(p, common)
+            set_all(p, tm)
             bind_lighting(p, frame, first_unit=8)
             bind_tex(p, 'u_impostors', g['textures']['veg_impostors.png'], 0)
-            ext = np.zeros((8, 2), 'f4')                       # u_card_ext[8] (N_MESHES used)
-            ext[:vm.N_MESHES] = [vm.impostor_extent(m) for m in range(vm.N_MESHES)]
-            uv = np.zeros((8, 4), 'f4')                        # u_card_uv[8]: aspect-fit cells (QB-15x10)
-            uv[:vm.N_MESHES] = [vm.impostor_uv(m) for m in range(vm.N_MESHES)]
-            set_all(p, {'u_card_ext': ext, 'u_card_uv': uv, 'u_card_inset': vm.impostor_inset_uv()})
-            rows = np.hstack([inst[far], ff[:, None]])
-            buf = self._upload('far', 0, rows)
             v = _vao(ctx, p, [(g['card_vbo'], '2f', ('in_corner',)),
-                              (buf, '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
+                              (g['card_ibuf'], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
                      (id(p), ('far', 0)))
-            v.render(moderngl.TRIANGLES, instances=len(far))
-            self.drawn['far'] = len(far)
+            v.render(moderngl.TRIANGLES, instances=n_far)
+            self.drawn['far'] = n_far
             self.drawn['draws'] += 1
         ctx.disable(moderngl.DEPTH_TEST)
 
@@ -348,7 +455,7 @@ class VegPlantsPass(Pass):
         """Depth-only near plants for one shadow cascade (CP's ShadowCSMPass calls this with
         its cascade view_proj while the cascade FBO/viewport is bound; see PROPOSE_TO_CP.md).
         Returns the instances drawn."""
-        vt = veg_tier(frame.tier)
+        vt = self._vt(frame)
         if not vt['veg_plants'] or not vt.get('veg_shadows'):
             return 0
         site, vt, inst = self.instances(frame)
@@ -357,27 +464,36 @@ class VegPlantsPass(Pass):
         g = self._ensure_gl()
         fk = (self._inst_key, tuple(float(x) for x in frame.cam_pos), getattr(frame, 'frame_index', None))
         if self._shadow_rows is None or self._shadow_rows[0] != fk:
-            # once per frame for every cascade: near meshes (no treeline), own buffers
-            cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
-            near, _nf, _f, _ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
+            # once per frame for every cascade: near meshes (no treeline), own buffers; the LOD
+            # split is shared with the main draw (_lod) and the upload is skipped when the caster
+            # set did not change (same rows: compared by index, not by bytes)
+            near = self._lod(frame, inst, vt)[0]
             near = near[inst[near, 8] < TREELINE_SPECIES_FLAG]
-            fam = family_col(inst)
-            todo = []
-            for sp in vm.BUILDERS:
-                sel = near[fam[near] == sp]
-                if len(sel):
-                    self._upload('shadow', sp, np.hstack([inst[sel], np.ones((len(sel), 1), 'f4')]))
-                    todo.append((sp, len(sel)))
-            self._shadow_rows = (fk, todo)
+            skey = (self._inst_key, near.tobytes())
+            if self._shadow_rows is not None and self._shadow_rows[2] == skey:
+                todo = self._shadow_rows[1]
+            else:
+                fam = family_col(inst)[near]
+                order = np.argsort(fam, kind='stable')
+                rows = np.ones((len(near), DRAW_FLOATS), 'f4')
+                rows[:, :INST_FLOATS] = inst[near[order]]
+                counts = np.bincount(fam, minlength=vm.N_MESHES)
+                todo, o = [], 0
+                for sp in range(vm.N_MESHES):
+                    c = int(counts[sp])
+                    if c:
+                        self._upload('shadow', sp, rows[o:o + c])
+                        todo.append((sp, c))
+                    o += c
+            self._shadow_rows = (fk, todo, skey)
         todo = self._shadow_rows[1]
         if not todo:
             return 0
         p = self.program('veg_shadow', frame)
-        set_all(p, {'u_view_proj': np.asarray(view_proj, 'f4'), 'u_cur_view_proj': np.asarray(view_proj, 'f4'),
-                    'u_prev_view_proj': np.asarray(view_proj, 'f4'), 'u_time': float(frame.time),
-                    'u_prev_time': float(frame.time), 'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH,
-                    'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 0.0,
-                    'u_alpha_cut': ALPHA_CUT, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos)})
+        self._set_static(p, 0.0)
+        vp = np.asarray(view_proj, 'f4')
+        set_all(p, {'u_view_proj': vp, 'u_cur_view_proj': vp, 'u_prev_view_proj': vp, 'u_time': float(frame.time),
+                    'u_prev_time': float(frame.time), 'u_cam_pos': tuple(float(x) for x in frame.cam_pos)})
         bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
         n = 0
         for sp, cnt in todo:
@@ -390,7 +506,7 @@ class VegPlantsPass(Pass):
         return n
 
     def _publish_mask(self, frame):
-        vt = veg_tier(frame.tier)
+        vt = self._vt(frame)
         if not vt.get('grass_breakup'):
             return
         from .veg_lib import breakup
@@ -432,6 +548,10 @@ class VegPlantsPass(Pass):
         self._uploaded = {}
         self._progs = {}
         self._shadow_rows = None
+        self._static_done = {}
+        self._dyn = {}
+        self._lod_memo = self._draw_memo = self._vt_memo = None
+        self._rad_key = None
         if self.mask is not None:
             self.mask.release()
             self.mask = None
@@ -455,7 +575,7 @@ class VegPrePass(Pass):
         if plants is None:
             return
         plants._publish_mask(frame)
-        vt = veg_tier(frame.tier)
+        vt = plants._vt(frame) if hasattr(plants, '_vt') else veg_tier(frame.tier)
         if vt['veg_plants']:
             plants.instances(frame)
         # registered while Foliage is off too (shadow_casters() then returns 0 at once): the
