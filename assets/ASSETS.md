@@ -185,6 +185,24 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 | `WoodSiding008/WoodSiding008_2K-JPG_NormalGL.jpg` | 7,306,189 | `872fdf2fb4db7e1f57cbae328f673dfc2d8295965497f5e228b06bb3d52451fe` |
 | `WoodSiding008/WoodSiding008_2K-JPG_Roughness.jpg` | 168,592 | `118e5dd386e5d7fc4c51bbae95f1dd209270a657ff9eb8f261aea8b884263626` |
 
+## PBR sets (Poly Haven)
+
+### WhiteStucco02 (1K) - exterior stucco (rough render), task 6.3
+- Source: https://polyhaven.com/a/white_stucco_02
+- Download: https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_stucco_02/ (diff, nor_gl, rough, ao, disp `_1k.jpg`)
+- Licence: CC0-1.0 (https://polyhaven.com/license)
+- Authors (credit, not required): Dimitrios Savva
+- Real size per repeat: 71 in (Poly Haven: 1.8 m)
+- Shipped as downloaded (1K JPG, no edits); folder name WhiteStucco02, Poly Haven file names kept.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `WhiteStucco02/white_stucco_02_ao_1k.jpg` | 956,768 | `d62f66544379e3099781e6ec63be7e64f9064512501fd450ceb0bc837aa93277` |
+| `WhiteStucco02/white_stucco_02_diff_1k.jpg` | 704,132 | `1bd4c13b65d5a56615ef14d077f39b8907a71ea7cea6c2414cf55f900d03adbc` |
+| `WhiteStucco02/white_stucco_02_disp_1k.jpg` | 474,786 | `d4cd39b3cf14e5f9905acfb0feaa43a5e7618f5139257b6b232dab906399a97a` |
+| `WhiteStucco02/white_stucco_02_nor_gl_1k.jpg` | 1,223,733 | `539f968b2e74f111e5c4624151c1313725f9e2234b87462f8c0793513bdee669` |
+| `WhiteStucco02/white_stucco_02_rough_1k.jpg` | 453,400 | `2c147915ad5afaa1f43109c05a3a2bb1dfb685813829662706578d33f3b17a43` |
+
 ## HDRIs (Poly Haven)
 
 ### Kloofendal 48d Partly Cloudy (Pure Sky)
@@ -213,7 +231,7 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 - **Asphalt shingles**: no CC0 asphalt-shingle set was found on ambientCG/Poly Haven; RoofingTiles003 (square tabs) is the stand-in, tinted with the roof colour.
 - **Cut stone / fieldstone, doors, garage doors, foliage**: stay on the procedural `scene3d.texture_maps` fallback.
 
-Total shipped asset bytes: 90,668,960 (86.5 MiB).
+Total shipped asset bytes: 94,481,779 (90.1 MiB).
 
 ## Vegetation, props and decals (QB, qb-rend-veg) - `assets/veg/`
 

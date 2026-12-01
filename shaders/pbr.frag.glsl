@@ -28,7 +28,8 @@ uniform vec3 u_fog_color;
 uniform vec4 u_ground_fade;       // ground quad: (centre x, centre z, radius, on) - fades into the fog like Phase 1
 // Lawn worn-dirt strip (ground quad only): grass_scatter.lawn_dirt_mask raster over the lawn square.
 uniform float u_lawn_on;           // ground quad is the lawn: broad colour patches, anti-tiling, mow stripes
-uniform vec2 u_mow;                // mow stripes: (band width in, +/- brightness); y = 0 off
+uniform vec2 u_mow;
+uniform float u_ground_y;          // world Y of the ground quad (weathering: splash-back band)                // mow stripes: (band width in, +/- brightness); y = 0 off
 uniform float u_dirt_on;
 uniform sampler2D u_dirt_mask;     // R: 1 bare dirt .. 0 lawn
 uniform sampler2D u_dirt_albedo;   // Ground037 colour (sRGB)
@@ -83,6 +84,25 @@ void main() {
             s.rough = mix(s.rough, 0.96, m);
             s.N = normalize(mix(s.N, Ng, 0.6 * m));
         }
+    }
+    if (u_weather > 0.0) {
+        // task 6.3 weathering, world space (no UV seams, nothing repeats with the texture):
+        // splash-back grime at the wall foot (ragged top), run-off streaks on vertical faces,
+        // broad fading; all scaled by the material's weather amount
+        float w = u_weather;
+        float vert = 1.0 - smoothstep(0.35, 0.7, abs(Ng.y));
+        vec2 wp = vec2(v_world.x + v_world.z, v_world.y);
+        float h = v_world.y - u_ground_y;
+        float edge = 14.0 + 12.0 * value_noise(vec2(wp.x * 0.06, 3.7));
+        float foot = (1.0 - smoothstep(0.0, edge, h)) * vert * step(-2.0, h);
+        float st = value_noise(vec2(wp.x * 0.3, wp.y * 0.006)) * value_noise(vec2(wp.x * 0.07, wp.y * 0.012 + 5.0));
+        float streak = smoothstep(0.3, 0.7, st) * vert;
+        float blot = value_noise(v_world.xz * 0.004 + v_world.y * 0.003 + 7.0);
+        s.albedo *= mix(vec3(1.0), vec3(0.60, 0.53, 0.44), 0.7 * w * foot);
+        s.albedo *= 1.0 - 0.16 * w * streak;
+        s.albedo *= 1.0 + w * (0.08 * blot - 0.05);
+        s.rough = min(1.0, s.rough + 0.15 * w * max(foot, streak));
+        s.ao *= 1.0 - 0.25 * w * foot;
     }
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);

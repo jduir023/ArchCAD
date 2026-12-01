@@ -203,6 +203,8 @@ class OpaquePBRPass(Pass):
             bind_tex(p, 'u_ssgi', gi if gi is not None else self.res.white_tex(), unit + 2)
             set_all(p, {'u_ssgi_gain': float(frame.targets.get('ssgi_gain', 1.0)) if gi is not None else 0.0})
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
+        gy = next((float(it.bmin[1]) for it in items if tuple(getattr(it, 'ground_fade', (0, 0, 0, 0)))[3] > 0.5), 0.0)
+        set_all(p, {'u_ground_y': gy})
         lawn_spec = getattr(frame, 'lawn', None)
         lawn = lawn_spec is not None
         mow = mow_uniform(lawn_spec)

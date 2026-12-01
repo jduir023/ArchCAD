@@ -265,7 +265,9 @@ class MaterialBinder:
             'u_has_maps': mask, 'u_base_color': tuple(m['base']), 'u_roughness': m['roughness'],
             'u_metalness': m['metalness'], 'u_rough_min': float(m.get('rough_min', 0.0)), 'u_specular': m['specular'], 'u_normal_strength': m['normal_strength'],
             'u_uv_scale': tuple(m['uv_scale']), 'u_tint_mode': m['tint_mode'], 'u_tint_ref': m['tint_ref'],
-            'u_stochastic': 1.0 if tier.stochastic_tiling else 0.0, 'u_pom_scale': m['pom_scale'],
+            'u_stochastic': 1.0 if (tier.stochastic_tiling and m.get('stochastic', True)) else 0.0,
+            'u_pom_scale': m['pom_scale'], 'u_weather': float(m.get('weather', 0.0)),
+            'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))),
             'u_emissive': tuple(m['emissive']), 'u_opacity': m['opacity'],
         })
 

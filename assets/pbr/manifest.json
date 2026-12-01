@@ -175,6 +175,21 @@
    "source": "https://ambientcg.com/view?id=WoodSiding008",
    "license": "CC0-1.0",
    "res": "2K"
+  },
+  "WhiteStucco02": {
+   "maps": {
+    "albedo": "white_stucco_02_diff_1k.jpg",
+    "normal": "white_stucco_02_nor_gl_1k.jpg",
+    "roughness": "white_stucco_02_rough_1k.jpg",
+    "ao": "white_stucco_02_ao_1k.jpg",
+    "height": "white_stucco_02_disp_1k.jpg"
+   },
+   "size_in": 71,
+   "tint_ref": 0.4188,
+   "use": "exterior stucco (rough render)",
+   "source": "https://polyhaven.com/a/white_stucco_02",
+   "license": "CC0-1.0",
+   "res": "1K"
   }
  }
 }
