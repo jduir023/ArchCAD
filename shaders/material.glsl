@@ -24,7 +24,7 @@ uniform float u_lod_bias;           // log2(supersample) for Save Image stills, 
 uniform float u_weather;            // 0..1 world-space weathering (pbr.frag; siding / stucco / roof)
 uniform vec4 u_var;                 // per-tab variation: albedo +/-, roughness +/-, cells per repeat (u, v)
 
-uniform int u_proc;                 // procedural set: 0 none, 1 asphalt 3-tab shingles (task 7.2)
+uniform int u_proc;                 // procedural set: 0 none, 1 asphalt 3-tab shingles (task 7.2), 2 vinyl lap (r9)
 
 bool has_map(int bit) { return ((u_has_maps >> bit) & 1) != 0; }
 
@@ -109,6 +109,16 @@ void proc_asphalt(vec2 uv, mat3 tbn, inout Surface s) {
     s.rough = clamp(u_roughness + 0.10 * (h1 - 0.5) + 0.14 * gran + 0.06 * shadow + 0.05 * (0.5 - lot), 0.55, 0.98);
 }
 
+// r9 vinyl lap siding: one uniform satin colour, flat face (no grain, nails or seams); the courses,
+// their tilt and the soft shadow under each butt are pbr.frag u_lap.  Maps are ignored even if bound.
+void proc_vinyl(vec3 Nn, inout Surface s) {
+    s.albedo = max(u_base_color, vec3(0.0));
+    s.N = Nn;
+    s.rough = clamp(u_roughness, 0.45, 0.75);
+    s.metal = 0.0;
+    s.ao = 1.0;
+}
+
 Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     Surface s;
     vec3 Nn = normalize(Ng);
@@ -135,6 +145,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     s.metal = has_map(5) ? tex_tiled(u_metal_map, uv).r : u_metalness;
     s.ao = has_map(3) ? tex_tiled(u_ao_map, uv).r : 1.0;
     if (u_proc == 1) proc_asphalt(uv, tbn, s);
+    if (u_proc == 2) proc_vinyl(Nn, s);
     if (u_var.x > 0.0 || u_var.y > 0.0) {
         // tab-scale variation (shingles): smooth noise at the tab grid, so no hard cell edges
         float n1 = value_noise(uv * u_var.zw);

@@ -12,6 +12,13 @@ the app itself never downloads anything (no network calls).
 Edits: some maps were resized 2048 -> 1024 with Lanczos and re-saved as JPEG q90 (listed per set); 
 unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of WoodSiding008) were not shipped.
 
+## Procedural materials (no texture files)
+
+- `proc:asphalt3tab` - asphalt 3-tab shingles (task 7.2), `shaders/material.glsl` proc_asphalt; own code, no texture files.
+- `proc:vinyl_lap` - vinyl lap siding (CP r9): flat satin colour, courses / butt shadow from `pbr.frag` u_lap; own code,
+  no texture files (replaces WoodSiding008 on lap siding: no wood grain, nails or panel seams). WoodSiding008 stays on
+  shake / batten siding.
+
 ## PBR sets (ambientCG)
 
 ### Bricks076C (2K) - brick veneer (running bond)

@@ -49,8 +49,11 @@ KIND_SET = {
 # 'weather' (0..1): world-space weathering in pbr.frag (task 6.3) - splash-back grime at the wall
 # foot, run-off streaks on vertical faces, broad fading; the set's own AO / normal maps carry
 # the small-scale relief (WoodSiding008 AO, WhiteStucco02 AO + normal).
+VINYL_WEATHER = 0.3        # r9: vinyl lap siding weathering (splash-back at the foot, faint fading)
 SIDING_SET = {
-    'lap': ('WoodSiding008', 'tint', 0.5, {'weather': 1.0}),     # r8: 1.0 -> 0.5, u_lap carries the lap shape
+    # r9: lap siding is vinyl: procedural flat colour (no wood grain, nails or panel seams), u_lap draws
+    # the courses; light weathering only (vinyl does not streak like painted wood)
+    'lap': ('proc:vinyl_lap', 'tint', 1.0, {'weather': VINYL_WEATHER}),
     'batten': ('WoodSiding008', 'tint', 0.8, {'weather': 1.0}),
     'shake': ('WoodSiding008', 'tint', 0.6, {'weather': 1.0}),   # r8: 1.2 -> 0.6 (as lap)
     'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04, 'weather': 0.6}),
@@ -66,7 +69,7 @@ SIDING_SET = {
 # pbr.frag draws a soft shadow line under each course's butt (u_lap) along world up; the run-off streaks
 # are cut to LAP_STREAK on lap siding.
 LAP_TEX_COURSES = 24        # WoodSiding008: 24 laps per image (2 in courses at its 48 in size)
-LAP_SHADOW = 0.28           # u_lap.y: shadow-line strength under each butt (albedo x 0.5 of it, AO x it)
+LAP_SHADOW = 0.45           # u_lap.y: shadow-line strength under each butt (albedo x 0.5 of it, AO x it); r9: 0.28 -> 0.45 (crisp vinyl laps)
 LAP_TILT = 0.10             # u_lap.z: each course leans out at its butt, so its face looks a little up
 LAP_STREAK = 0.2            # weathering run-off streak share kept on lap siding (pbr.frag)
 DIRECTIONAL_SIDING = ('lap', 'batten', 'shake')    # no stochastic tiling (it breaks the board lines)
@@ -96,7 +99,10 @@ PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel
 
 # Procedural sets (no texture files): set id -> (shader id for u_proc, strip size in inches).
 # asphalt3tab: one 36 in strip of three 12 in tabs across, six 5-5/8 in courses up.
-PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75))}
+# r9 vinyl_lap: flat vinyl (uniform colour, satin), the lap profile and the shadow under each butt come
+# from pbr.frag u_lap; one 48 in strip so the uv is the spec's own (scene3d tile).
+PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75)), 'proc:vinyl_lap': (2, (48.0, 48.0))}
+VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 sits inside)
 
 # Task 9.4: how much each finish shows rain (look option 'wet' x this; pbr.frag u_wet_k).
 # Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
@@ -244,6 +250,12 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
             'normal_strength': float(nstr),      # the spec's 2.2 was for the classic height map
             'weather': float(extra.get('weather', 0.0)), 'stochastic': False,
         })
+        if kind == 'siding':               # r9: vinyl laps (u_lap) on the procedural set
+            lap = lap_params(_get(spec, 'albedo', ''), tile)
+            if lap is not None:
+                out['lap'] = lap
+        if pid == 2:
+            out['roughness'] = min(max(out['roughness'], VINYL_ROUGH[0]), VINYL_ROUGH[1])
         return out
     entry = manifest().get(sid)
     if not entry:
