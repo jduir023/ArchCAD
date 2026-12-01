@@ -140,3 +140,20 @@ def test_qb_stage_shadow_casters_skip_cpu_when_hidden():
     frame = NS(tier='high', targets={}, stage='sheathing')
     assert p.shadow_casters(frame, np.eye(4)) == 0
     assert not calls
+
+
+def test_qb_stage_key_reads_frameview_targets_and_gpu_view():
+    """CP adapt() drops Frame.stage onto a FrameView; we still read the stage
+    from targets['build_stage'] or gpu.view._stage (the viewer widget)."""
+    fv = NS(targets={'build_stage': 'framing'})
+    assert stage_key(fv) == 'framing' and not stage_shows_yard(fv)
+    assert stage_shows_ground(fv)
+    fv2 = NS(targets={})
+    gpu = NS(view=NS(_stage='drywall'))
+    assert stage_key(fv2, gpu) == 'drywall' and not stage_shows_yard(fv2, gpu)
+    gpu.view._stage = 'furnished'
+    assert stage_key(fv2, gpu) == FINISHED and stage_shows_yard(fv2, gpu)
+    # headless stamps both
+    fv3 = NS(targets={'build_stage': 'sheathing'})
+    gpu3 = NS(view=NS(_stage='sheathing'))
+    assert stage_key(fv3, gpu3) == 'sheathing' and not stage_shows_yard(fv3, gpu3)

@@ -398,14 +398,15 @@ class VegPlantsPass(Pass):
 
     def _run(self, frame):
         T = frame.targets
-        self._stage_key = stage_key(frame)
+        self._stage_key = stage_key(frame, getattr(self, 'gpu', None))
+        T['build_stage'] = self._stage_key
         vt = self._vt(frame)
         if 'veg_mask' not in T:                     # VegPrePass normally published it already
             self._publish_mask(frame)
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
         T['veg_drawn'] = self.drawn
         # finished / furnished only: skip draw and instance rebuilds when hidden
-        if not stage_shows_yard(frame) or not vt['veg_plants']:
+        if not stage_shows_yard(frame, getattr(self, 'gpu', None)) or not vt['veg_plants']:
             return
         site, vt, inst = self.instances(frame)
         if not len(inst):
@@ -473,9 +474,9 @@ class VegPlantsPass(Pass):
         """Depth-only near plants for one shadow cascade (CP's ShadowCSMPass calls this with
         its cascade view_proj while the cascade FBO/viewport is bound; see PROPOSE_TO_CP.md).
         Returns the instances drawn."""
-        self._stage_key = stage_key(frame)
+        self._stage_key = stage_key(frame, getattr(self, 'gpu', None))
         vt = self._vt(frame)
-        if not stage_shows_yard(frame) or not vt['veg_plants'] or not vt.get('veg_shadows'):
+        if not stage_shows_yard(frame, getattr(self, 'gpu', None)) or not vt['veg_plants'] or not vt.get('veg_shadows'):
             return 0
         site, vt, inst = self.instances(frame)
         if not len(inst):
@@ -592,11 +593,12 @@ class VegPrePass(Pass):
         T = frame.targets
         if plants is None:
             return
-        plants._stage_key = stage_key(frame)
+        plants._stage_key = stage_key(frame, getattr(self, 'gpu', None) or getattr(plants, 'gpu', None))
+        T['build_stage'] = plants._stage_key
         plants._publish_mask(frame)                 # grass / ground mask: every stage
         vt = plants._vt(frame) if hasattr(plants, '_vt') else veg_tier(frame.tier)
         # skip instance rebuilds when the yard is hidden (not furnished)
-        if vt['veg_plants'] and stage_shows_yard(frame):
+        if vt['veg_plants'] and stage_shows_yard(frame, getattr(self, 'gpu', None) or getattr(plants, 'gpu', None)):
             plants.instances(frame)
         # registered while Foliage is off or the stage is not finished too
         # (shadow_casters() then returns 0 at once): generation + stage in

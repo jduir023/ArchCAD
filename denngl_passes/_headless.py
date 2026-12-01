@@ -112,7 +112,9 @@ class HeadlessRenderer:
             sun_col = sun_col * 0.35
         sd = tuple(float(x) for x in look['sunDir'])
         sc = self.scene
-        targets = {'screen': self.screen, 'size': (self.w, self.h)}
+        stage = str(stage or 'furnished')
+        self.view._stage = stage
+        targets = {'screen': self.screen, 'size': (self.w, self.h), 'build_stage': stage}
         if self.probe is not None:
             targets['probe'] = self.probe.as_target()
         return render_api.Frame(

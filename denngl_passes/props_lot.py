@@ -74,7 +74,7 @@ class PropsLotPass(Pass):
     def _run(self, frame):
         T = frame.targets
         # finished / furnished only: keep any cached VBO, skip rebuild and draw
-        if not stage_shows_yard(frame):
+        if not stage_shows_yard(frame, getattr(self, 'gpu', None)):
             T['props_lot'] = {'verts': int(self.count), 'skipped': True, **self.where}
             return
         n = self.geometry(frame)

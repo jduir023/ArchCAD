@@ -4,42 +4,67 @@ Queries viewer3d's existing stage API (_STAGE_RANK, _stage_allows, BUILD_STAGES)
 so foliage and yard fixtures follow the same rule as Classic 3D fixtures:
 furnished (finished) only.  Ground / grass / lawn use the ground span and stay
 on in every stage.  This module does not edit viewer3d.py (CQ owns framing).
+
+The pass layer receives a FrameView (CP adapt() of render_api.Frame).  FrameView
+does not copy Frame.stage, so stage_key also reads targets['build_stage'] and
+gpu.view._stage (the viewer3d widget / headless view).
 """
 from __future__ import annotations
 
 FINISHED = 'furnished'  # last BUILD_STAGES key: the finished house
 
 
-def stage_key(frame_or_stage=None) -> str:
-    """Build-stage key on a Frame (or a stage string). Missing -> furnished."""
-    if frame_or_stage is None:
-        return FINISHED
+def _known(s):
+    if s is None:
+        return None
+    s = str(s)
+    if not s:
+        return None
+    import viewer3d as v3
+    return s if s in v3._STAGE_RANK else None
+
+
+def stage_key(frame_or_stage=None, gpu=None) -> str:
+    """Build-stage key: a stage string, Frame.stage, FrameView targets, or gpu.view._stage.
+    Missing / unknown -> furnished (the finished default)."""
     if isinstance(frame_or_stage, str):
-        s = frame_or_stage
-    else:
-        s = getattr(frame_or_stage, 'stage', None)
-        s = '' if s is None else str(s)
+        return _known(frame_or_stage) or FINISHED
+    s = None
+    if frame_or_stage is not None:
+        s = _known(getattr(frame_or_stage, 'stage', None))
+        if s is None:
+            t = getattr(frame_or_stage, 'targets', None) or {}
+            if isinstance(t, dict):
+                s = _known(t.get('build_stage'))
+    if s is None and gpu is not None:
+        view = getattr(gpu, 'view', None)
+        s = _known(getattr(view, '_stage', None))
+        if s is None and view is not None and callable(getattr(view, '_filters', None)):
+            try:
+                s = _known((view._filters() or {}).get('stage'))
+            except Exception:
+                s = None
     return s or FINISHED
 
 
-def stage_rank(frame_or_stage=None) -> int:
+def stage_rank(frame_or_stage=None, gpu=None) -> int:
     import viewer3d as v3
-    return int(v3._STAGE_RANK.get(stage_key(frame_or_stage), 4))
+    return int(v3._STAGE_RANK.get(stage_key(frame_or_stage, gpu), 4))
 
 
-def stage_shows_yard(frame_or_stage=None) -> bool:
+def stage_shows_yard(frame_or_stage=None, gpu=None) -> bool:
     """Trees, shrubs, yard props, pole, drop, AC, meter, wall extras.
 
     Same rule as viewer3d._stage_allows('tree', rank): fixtures, furnished only.
     """
     import viewer3d as v3
-    return bool(v3._stage_allows('tree', stage_rank(frame_or_stage)))
+    return bool(v3._stage_allows('tree', stage_rank(frame_or_stage, gpu)))
 
 
-def stage_shows_ground(frame_or_stage=None) -> bool:
+def stage_shows_ground(frame_or_stage=None, gpu=None) -> bool:
     """Grass, lawn and ground: visible in every build stage."""
     import viewer3d as v3
-    return bool(v3._stage_allows('ground', stage_rank(frame_or_stage)))
+    return bool(v3._stage_allows('ground', stage_rank(frame_or_stage, gpu)))
 
 
 def build_stages():
