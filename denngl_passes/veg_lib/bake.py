@@ -156,6 +156,36 @@ FAN_RGB = (92, 120, 69)          # sRGB of veg_leaf.glsl's sabal fan blade FAN_R
 DRY_MUL = (1.25, 0.95, 0.5)      # dry fronds / fans at card scale
 
 
+MOSS_TEX = (112, 256)            # px of the card-scale moss strand texture (u across, v up)
+
+
+def moss_alpha(u, v):
+    """numpy twin of veg_leaf.glsl veg_moss_alpha (uv 0..1, v = 1 at the top): ~7 wavy hanging
+    strands, each its own length, thinning toward the tip.  1 = strand."""
+    u, v = np.asarray(u, 'f8'), np.asarray(v, 'f8')
+    wav = u * 7.0 + 0.18 * np.sin(v * 17.0 + u * 3.0)
+    sid = np.floor(wav)
+    f = np.abs(wav - sid - 0.5)
+    hsh = np.sin(sid * 127.1 + 7.0 * 311.7) * 43758.5453
+    ln = 0.45 + 0.55 * (hsh - np.floor(hsh))
+    down = 1.0 - v
+    thick = 0.32 * (1.0 - 0.6 * down / ln)
+    return ((down < ln) & (f < thick)).astype('f8')
+
+
+def _moss_texture():
+    """QB-15x11: the moss strands as an RGBA texture for the impostor bake (was a solid alpha-150
+    veil over every moss card, which the card's alpha test turned into gray blocks)."""
+    Image, _, _ = _pil()
+    w, h = MOSS_TEX
+    vv, uu = np.mgrid[0:h, 0:w]
+    a = moss_alpha((uu + 0.5) / w, 1.0 - (vv + 0.5) / h)
+    arr = np.zeros((h, w, 4), 'u1')
+    arr[..., :3] = MOSS_RGB
+    arr[..., 3] = (a * 255).astype('u1')
+    return Image.fromarray(arr, 'RGBA')
+
+
 def _raster_species(m, atlas, bark_rgb):
     """CPU side view of a veg_meshes mesh family (orthographic, looking along +y) into its
     aspect-fit cell (meshes.impostor_rect_px / impostor_extent)."""
@@ -168,7 +198,7 @@ def _raster_species(m, atlas, bark_rgb):
     sz = lambda z: (1.0 - z / top) * (H - 1)
     img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     A = atlas
-    AW, AH = A.size
+    moss_tex = _moss_texture()
     L = np.array([-0.4, -0.6, 0.7])
     L /= np.linalg.norm(L)
     tris = idx.reshape(-1, 3)
@@ -190,22 +220,20 @@ def _raster_species(m, atlas, bark_rgb):
             col = tuple(int(min(255, c * k)) for c, k in zip(FAN_RGB, mul)) + (255,)
             img.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
             continue
-        if mat == 4:                            # Spanish moss: a thin grey-green veil at card scale
-            col = tuple(int(c * shade) for c in MOSS_RGB) + (150,)
-            layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-            layer.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
-            img.alpha_composite(layer)
-            continue
+        src = A
+        if mat == 4:                            # Spanish moss: the shader's strands (moss_alpha), not a veil
+            src = moss_tex
         # affine dest(x, y) -> src(u px, v px) from the 3 vertices
         D = np.array([[P[0][0], P[0][1], 1], [P[1][0], P[1][1], 1], [P[2][0], P[2][1], 1]], 'f8')
-        S = np.array([[v[k, 6] * AW, (1 - v[k, 7]) * AH] for k in t], 'f8')
+        SW, SH = src.size
+        S = np.array([[v[k, 6] * SW, (1 - v[k, 7]) * SH] for k in t], 'f8')
         try:
             coef = np.linalg.solve(D, S)
         except np.linalg.LinAlgError:
             continue
         a, b, c = coef[:, 0]
         d_, e, f = coef[:, 1]
-        tex = A.transform((W, H), Image.AFFINE, (a, b, c, d_, e, f), resample=Image.BILINEAR)
+        tex = src.transform((W, H), Image.AFFINE, (a, b, c, d_, e, f), resample=Image.BILINEAR)
         tex = _tint(tex, (shade, shade, shade) if mat != 3 else tuple(shade * k for k in DRY_MUL))
         al = np.minimum(np.asarray(tex)[..., 3], np.asarray(mask))
         tex.putalpha(Image.fromarray(al.astype('u1'), 'L'))

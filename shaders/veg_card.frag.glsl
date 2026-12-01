@@ -23,16 +23,28 @@ uniform sampler2D u_impostors;
 uniform float u_alpha_cut;
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
+#define IMP_GUTTER_TEXELS 4.0
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
 void main() {
+    // derivatives first, in uniform control flow (they are undefined after a non-uniform discard)
+    vec2 dx = dFdx(v_uv), dy = dFdy(v_uv);
     // complementary to veg_plant.frag (mesh keeps hash < its fade, the card keeps hash >= 1 - fade):
     // across the hand-over band every pixel shows exactly one LOD, no see-through speckle
     if (v_fade < 0.999 && v_fade <= 1.0 - hash12(gl_FragCoord.xy)) discard;
-    vec4 tx = texture(u_impostors, v_uv);
+    // QB-15x11: cap the sampling footprint at IMP_GUTTER_TEXELS (= veg_lib.meshes.IMPOSTOR_GUTTER) so a
+    // far card's mip never reaches across the gutter into the neighbouring cell of the packed atlas
+    vec2 tsz = vec2(textureSize(u_impostors, 0));
+    float rho = max(length(dx * tsz), length(dy * tsz));
+    float kf = rho > IMP_GUTTER_TEXELS ? IMP_GUTTER_TEXELS / rho : 1.0;
+    // (v_uv stays IMPOSTOR_INSET px inside the cell, veg_card.vert: the capped tap stays off the neighbour)
+    vec4 tx = textureGrad(u_impostors, v_uv, dx * kf, dy * kf);
     if (tx.a < u_alpha_cut) discard;
+    // the atlas's transparent texels are (0, 0, 0, 0): filtered rgb is alpha-weighted, so un-weight it
+    // (no dark fringes / specks where a mip blends crown edge texels with empty ones)
+    tx.rgb /= max(tx.a, 1e-3);
     vec3 N = normalize(v_nrm);
     vec3 L = normalize(u_sun_dir);
     // the bake already holds the crown's own shading (0.45 .. 1.0); rebalance it to this sun

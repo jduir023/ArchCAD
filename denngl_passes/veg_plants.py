@@ -333,7 +333,7 @@ class VegPlantsPass(Pass):
             ext[:vm.N_MESHES] = [vm.impostor_extent(m) for m in range(vm.N_MESHES)]
             uv = np.zeros((8, 4), 'f4')                        # u_card_uv[8]: aspect-fit cells (QB-15x10)
             uv[:vm.N_MESHES] = [vm.impostor_uv(m) for m in range(vm.N_MESHES)]
-            set_all(p, {'u_card_ext': ext, 'u_card_uv': uv})
+            set_all(p, {'u_card_ext': ext, 'u_card_uv': uv, 'u_card_inset': vm.impostor_inset_uv()})
             rows = np.hstack([inst[far], ff[:, None]])
             buf = self._upload('far', 0, rows)
             v = _vao(ctx, p, [(g['card_vbo'], '2f', ('in_corner',)),

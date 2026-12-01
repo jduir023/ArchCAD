@@ -529,6 +529,7 @@ IMPOSTOR_MAX_PX = {M_DOME: 256, M_COONTIE: 256}
 IMPOSTOR_MAX_DEFAULT = 512
 IMPOSTOR_ATLAS_W = 1664
 IMPOSTOR_GUTTER = 4
+IMPOSTOR_INSET = 2                 # px the card samples inside its cell (veg_card.vert u_card_inset, QB-15x11)
 _ATLAS: dict = {}
 
 
@@ -579,6 +580,12 @@ def impostor_uv(m):
     """(u0, v0, u1, v1) GL uv (v = 0 at the image bottom) of family m's cell (u_card_uv)."""
     (W, H), (x0, y0, w, h) = impostor_atlas()['size'], impostor_rect_px(m)
     return x0 / W, 1.0 - (y0 + h) / H, (x0 + w) / W, 1.0 - y0 / H
+
+
+def impostor_inset_uv():
+    """u_card_inset: IMPOSTOR_INSET px as atlas uv (x, y)."""
+    W, H = impostor_atlas()['size']
+    return IMPOSTOR_INSET / W, IMPOSTOR_INSET / H
 
 
 def impostor_extent(m):

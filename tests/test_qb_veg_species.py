@@ -1,4 +1,4 @@
-"""QB-15x5..x10 (qb-rend-veg): vegetation realism up close - wind sway, leaf translucency,
+"""QB-15x5..x11 (qb-rend-veg): vegetation realism up close - wind sway, leaf translucency,
 Florida species mix, cross-bed shrub spacing, sabal fans, impostor scale.  CPU only (shader sources are checked as text; GL renders are the
 QB_VEG_GL tests in test_qb_rend_veg.py)."""
 from __future__ import annotations
@@ -432,7 +432,7 @@ def test_qb_veg_impostor_extent_matches_mesh_bounds():
     ow, oht = vm.NOMINAL_MESH[vm.M_OAK]
     assert 0.9 <= 2 * oh / ow <= 1.15 and 0.9 <= ot / oht <= 1.15               # live oak card ~ 46 x 28 ft
     card = _src('veg_card.vert.glsl')
-    assert 'uniform vec4 u_card_uv[8]' in card and 'mix(r.xy, r.zw, v_luv)' in card and 'u_cells' not in card
+    assert 'uniform vec4 u_card_uv[8]' in card and 'mix(r.xy + u_card_inset, r.zw - u_card_inset, v_luv)' in card and 'u_cells' not in card
     assert 'u_cells' not in _src('veg_card.frag.glsl') and 'v_luv' in _src('veg_card.frag.glsl')
     vp = (ROOT / 'denngl_passes' / 'veg_plants.py').read_text(encoding='utf-8')
     assert "'u_card_uv': uv" in vp and 'vm.impostor_uv(m)' in vp
@@ -473,3 +473,69 @@ def test_qb_veg_impostor_bake_deterministic(tmp_path):
     out = tmp_path / 'veg_impostors.png'
     bake.impostors(str(d / 'veg_leaf_atlas.png'), str(d / 'veg_bark.jpg'), str(out))
     assert hashlib.sha256(out.read_bytes()).hexdigest() == hashlib.sha256((d / 'veg_impostors.png').read_bytes()).hexdigest()
+
+
+# -- x11 impostor artifacts: moss blocks, cross-cell mips, dark fringes --------------------
+def test_qb_veg_impostor_moss_is_strands_not_blocks():
+    """The gray blocks in the far tree line (v6 dusk shot) were the live oak impostor's Spanish
+    moss baked as solid alpha-150 veils (opaque after the card's alpha test).  The bake now draws
+    the shader's strands: moss texels in the oak cell are thin (<= 30% have a full 3x3 moss
+    neighbourhood; the veils were 82%) and no texel is a half-opaque veil."""
+    from denngl_passes.veg_lib import bake
+    from denngl_passes.veg_lib import meshes as vm
+    if 'a' not in _IMP:
+        _IMP['a'] = _png_rgba(ROOT / 'assets' / 'veg' / 'veg_impostors.png')
+    x0, y0, w, h = vm.impostor_rect_px(vm.M_OAK)
+    c = _IMP['a'][y0:y0 + h, x0:x0 + w].astype('f8')
+    mr, mg, mb = bake.MOSS_RGB
+    g1 = np.maximum(c[..., 1], 1.0)
+    m = (c[..., 3] > 127) & (np.abs(c[..., 0] / g1 - mr / mg) < 0.05) & (np.abs(c[..., 2] / g1 - mb / mg) < 0.05)
+    assert m.sum() > 500                                              # the moss is still there
+    inner = m[1:-1, 1:-1].copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            inner &= m[1 + dy:h - 1 + dy, 1 + dx:w - 1 + dx]
+    assert inner.sum() <= 0.3 * m.sum(), (int(inner.sum()), int(m.sum()))
+    veil = (c[..., 3] >= 145) & (c[..., 3] <= 155) & m
+    assert veil.sum() <= 0.05 * m.sum()
+    src = (ROOT / 'denngl_passes' / 'veg_lib' / 'bake.py').read_text(encoding='utf-8')
+    assert '+ (150,)' not in src and 'src = moss_tex' in src
+
+
+def test_qb_veg_moss_alpha_twin_matches_shader():
+    """bake.moss_alpha is the numpy twin of veg_leaf.glsl veg_moss_alpha (same constants)."""
+    from denngl_passes.veg_lib import bake
+    lib = _src('veg_leaf.glsl')
+    for frag in ('uv.x * 7.0 + 0.18 * sin(uv.y * 17.0 + uv.x * 3.0)', '0.45 + 0.55 * veg_hash(vec2(id, 7.0))',
+                 '0.32 * (1.0 - 0.6 * down / len)', 'vec2(127.1, 311.7)', '43758.5453'):
+        assert frag in lib, frag
+    u, v = np.meshgrid(np.linspace(0.01, 0.99, 64), np.linspace(0.01, 0.99, 64))
+    a = bake.moss_alpha(u, v)
+    assert set(np.unique(a).tolist()) <= {0.0, 1.0} and 0.2 < a.mean() < 0.7
+    assert a[v > 0.97].mean() > a[v < 0.1].mean()                     # strands hang from the top
+
+
+def test_qb_veg_card_mips_stay_in_cell_and_unweight_alpha():
+    """Card sampling: derivatives taken before any discard, footprint capped at the 4 px gutter
+    (textureGrad), uv inset IMPOSTOR_INSET px inside the cell with the quad shrunk by the same
+    fraction (scale unchanged), filtered rgb un-weighted by alpha (transparent texels are 0)."""
+    from denngl_passes.veg_lib import meshes as vm
+    frag = _src('veg_card.frag.glsl')
+    body = frag[frag.index('void main()'):]
+    assert body.index('dFdx(v_uv)') < body.index(') discard;')
+    assert re.search(r'#define IMP_GUTTER_TEXELS (\d+(\.\d*)?)', frag).group(1).startswith(str(vm.IMPOSTOR_GUTTER))
+    assert 'textureGrad(u_impostors, v_uv, dx * kf, dy * kf)' in frag and 'texture(u_impostors' not in frag
+    assert 'tx.rgb /= max(tx.a, 1e-3);' in frag
+    vert = _src('veg_card.vert.glsl')
+    assert 'uniform vec2 u_card_inset' in vert and 'mix(r.xy + u_card_inset, r.zw - u_card_inset, v_luv)' in vert
+    assert '(1.0 - 2.0 * fr.x)' in vert and '(fr.y + in_corner.y * (1.0 - 2.0 * fr.y))' in vert
+    vp = (ROOT / 'denngl_passes' / 'veg_plants.py').read_text(encoding='utf-8')
+    assert "'u_card_inset': vm.impostor_inset_uv()" in vp
+    # a mip-2 tap (4 px texel blocks, bilinear) from IMPOSTOR_INSET px inside never reaches the neighbour
+    assert vm.IMPOSTOR_INSET >= 2 and vm.IMPOSTOR_INSET + 2 <= vm.IMPOSTOR_GUTTER + 2 and vm.IMPOSTOR_GUTTER >= 4
+    W, H = vm.impostor_atlas()['size']
+    assert np.allclose(vm.impostor_inset_uv(), (vm.IMPOSTOR_INSET / W, vm.IMPOSTOR_INSET / H))
+    if 'a' not in _IMP:
+        _IMP['a'] = _png_rgba(ROOT / 'assets' / 'veg' / 'veg_impostors.png')
+    a = _IMP['a']
+    assert not a[a[..., 3] == 0][:, :3].any()                         # premise of the un-weighting

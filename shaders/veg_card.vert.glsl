@@ -17,6 +17,7 @@ uniform float u_time;
 uniform float u_prev_time;
 uniform vec2 u_card_ext[8];   // (half width, height) inches at scale 1, per mesh family (impostor cell)
 uniform vec4 u_card_uv[8];    // (u0, v0, u1, v1) per mesh family (veg_lib.meshes.impostor_uv)
+uniform vec2 u_card_inset;    // QB-15x11: IMPOSTOR_INSET px / atlas size (keeps mip taps off the gutter)
 out vec3 v_world;
 out vec2 v_uv;
 out vec2 v_luv;               // 0..1 across / up the cell (blooms)
@@ -32,6 +33,11 @@ void main() {
     int spc = int(clamp(mod(in_i2.z, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5);
     int sp = int(u_sp_leaf[spc].w + 0.5);          // impostor cell = the species' mesh family
     vec2 ext = u_card_ext[sp] * in_i1.x;
+    // QB-15x11: the card samples its cell inset by u_card_inset on every side and shrinks by the
+    // same fraction, so the px/in scale is unchanged and a mip-2 bilinear tap never reaches the
+    // neighbouring cell across the 4 px gutter of the packed atlas
+    vec4 r = u_card_uv[sp];
+    vec2 fr = u_card_inset / max(r.zw - r.xy, vec2(1e-6));      // inset as a fraction of the cell
     vec3 rootw = zup_to_world(in_i0.xyz);
     vec2 to_cam = u_cam_pos.xz - rootw.xz;
     to_cam /= max(length(to_cam), 1e-3);
@@ -41,14 +47,14 @@ void main() {
     float sway_c = veg_sway(in_i0.xyz, in_i2.z, in_i2.y, in_i1.x, u_time);
     float sway_p = veg_sway(in_i0.xyz, in_i2.z, in_i2.y, in_i1.x, u_prev_time);
     float t2 = in_corner.y * in_corner.y;
-    vec3 base = rootw + right * in_corner.x * ext.x + vec3(0.0, in_corner.y * ext.y, 0.0);
+    vec3 base = rootw + right * in_corner.x * ext.x * (1.0 - 2.0 * fr.x)
+              + vec3(0.0, (fr.y + in_corner.y * (1.0 - 2.0 * fr.y)) * ext.y, 0.0);
     vec3 wd = zup_to_world(vec3(u_wind_dir, 0.0));
     vec3 pc = base + wd * sway_c * in_i1.x * t2;
     vec3 pp = base + wd * sway_p * in_i1.x * t2;
     v_world = pc;
     v_luv = vec2(0.5 + 0.5 * in_corner.x * flip, in_corner.y);
-    vec4 r = u_card_uv[sp];
-    v_uv = mix(r.xy, r.zw, v_luv);
+    v_uv = mix(r.xy + u_card_inset, r.zw - u_card_inset, v_luv);
     v_tint = in_i1.yzw;
     v_fade = in_i2.w;
     v_seed = in_i2.y;
