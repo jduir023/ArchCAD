@@ -308,40 +308,31 @@ def clear_gl_upload_cache():
     _GL_UPLOAD_CACHE.clear()
 
 
-def _upload_sig(a):
-    """Cheap content fingerprint (uint32 sum) so an in-place write is not served stale."""
-    if a.size == 0:
-        return 0
-    return int(np.ascontiguousarray(a).view(np.uint32).sum(dtype=np.uint64))
-
-
 def gl_mat(m):
     """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order.
 
-    Identical inputs reuse the same bytes within a frame: each camera matrix is
-    uploaded to many passes, and static item.model is uploaded in prepass + opaque.
-    The cache is keyed by object identity plus a cheap checksum so an in-place
-    write is not served stale.  Cleared once per adapt() via _cache_mats.
+    Identical array objects reuse the same bytes within a frame: each camera
+    matrix is uploaded to many passes, and static item.model is uploaded in
+    prepass + opaque.  Keyed by object identity only (no checksum: that
+    allocated on every draw and lost the win).  The cache is cleared in
+    _cache_mats each adapt(), so a new frame never sees a stale entry.
+    In-place writes of a cached array in the same frame are not expected.
     """
-    a = np.asarray(m, 'f4')
-    sig = _upload_sig(a)
     hit = _GL_UPLOAD_CACHE.get(id(m))
-    if hit is not None and hit[0] is m and hit[1] == sig:
-        return hit[2]
-    buf = np.ascontiguousarray(a.T).tobytes()
-    _GL_UPLOAD_CACHE[id(m)] = (m, sig, buf)
+    if hit is not None and hit[0] is m:
+        return hit[1]
+    buf = np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
+    _GL_UPLOAD_CACHE[id(m)] = (m, buf)
     return buf
 
 
 def ndarray_upload_bytes(value):
     """tobytes() for a non-matrix uniform array, cached like gl_mat."""
-    a = np.ascontiguousarray(value, dtype='f4')
-    sig = _upload_sig(a)
     hit = _GL_UPLOAD_CACHE.get(id(value))
-    if hit is not None and hit[0] is value and hit[1] == sig:
-        return hit[2]
-    buf = a.tobytes()
-    _GL_UPLOAD_CACHE[id(value)] = (value, sig, buf)
+    if hit is not None and hit[0] is value:
+        return hit[1]
+    buf = np.ascontiguousarray(value, dtype='f4').tobytes()
+    _GL_UPLOAD_CACHE[id(value)] = (value, buf)
     return buf
 
 
