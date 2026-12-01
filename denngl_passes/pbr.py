@@ -22,6 +22,17 @@ from .frame_view import has_uniform
 DIRT_TILE_IN = 54.0        # world inches per repeat of the Ground037 dirt albedo on the worn strip
 
 
+def mow_uniform(lawn):
+    """u_mow for the ground: (stripe width in, +/- brightness) from the lawn ScatterSpec params
+    'mow_stripe_in' / 'mow_stripe_amp' (frame_view.LAWN_MOW_STRIPE); (1, 0) = no stripes."""
+    params = (lawn.get('params') if isinstance(lawn, dict) else getattr(lawn, 'params', None)) if lawn is not None else None
+    if not isinstance(params, dict):
+        return (1.0, 0.0)
+    w = float(params.get('mow_stripe_in', 0.0) or 0.0)
+    a = float(params.get('mow_stripe_amp', 0.0) or 0.0)
+    return (w, a) if w > 0.0 and a > 0.0 else (1.0, 0.0)
+
+
 class DepthNormalPrepass(Pass):
     name = 'prepass'
     budget_ms = 0.8
@@ -185,7 +196,9 @@ class OpaquePBRPass(Pass):
         bind_tex(p, 'u_ssao', ao, unit)
         veg_unit = unit + 1
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
-        lawn = getattr(frame, 'lawn', None) is not None
+        lawn_spec = getattr(frame, 'lawn', None)
+        lawn = lawn_spec is not None
+        mow = mow_uniform(lawn_spec)
         ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
         for it in items:
             m = self.material(it.material, frame.tier)
@@ -193,7 +206,7 @@ class OpaquePBRPass(Pass):
             gf = tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))
             set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
             if gf[3] > 0.5:
-                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0})
+                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0, 'u_mow': mow})
                 bind_veg_mask(p, frame, veg_unit)
                 if dirt is not None:
                     dirt[0].use(location=6)

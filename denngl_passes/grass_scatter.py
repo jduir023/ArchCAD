@@ -14,6 +14,12 @@ flopped) and colour (mid / yellow / blue-green and a few dry straw blades).  par
 'dirt_margin_in' > 0 turns on a worn-dirt strip around every exclude rect / poly (building
 footprints, slabs, drives, paths): `lawn_dirt_mask(spec)` bakes it (plan raster, noisy edge,
 deterministic) for the ground shader, and the scatter thins / dries blades by the same mask.
+
+Mown lawn (task 6.1, params['mown']): ~3 in, fine and upright blades with no random tall tufts;
+optional mow stripes (params['mow_stripe_in'] stripe width, ['mow_stripe_amp'] brightness) as
+alternating plan-x bands whose blades lean the same way and are a little lighter / darker (the
+ground shader draws the same bands).  Longer grass only along the lawn border: edge_band()
+(QB's breakup 'tall' channel does this when it runs; edge_band() is the fallback).
 """
 from __future__ import annotations
 
@@ -182,6 +188,39 @@ def sample_mask(mask_rect, x, y):
     return np.where(ok, a * (1 - fv) + b * fv, 0.0)
 
 
+def mow_stripe(x, width):
+    """+1 / -1 alternating plan-x mow bands of `width` inches (soft 0 at the seams)."""
+    return np.clip(np.sin(np.asarray(x, 'f8') * (math.pi / float(width))) * 6.0, -1.0, 1.0)
+
+
+EDGE_TALL_IN = 36.0       # unmown border band inside the lawn edge (fallback when QB's breakup is off)
+
+
+def edge_band(inst, spec, band_in: float = EDGE_TALL_IN):
+    """Copy of `inst` with blades along the lawn border grown 1.4..2.1 x (broken up by noise).
+
+    Same shape / row order (chunk starts and the rank-sorted LOD prefix stay valid).  Only for a
+    mown lawn; QB's breakup.apply does the same with its 'tall' channel when it runs."""
+    params = _get(spec, 'params', None) or {}
+    poly = _get(spec, 'ground_poly') or []
+    if not len(inst) or not params.get('mown') or len(poly) < 3:
+        return inst
+    x, y = inst[:, 0].astype('f8'), inst[:, 1].astype('f8')
+    P = np.asarray(poly, 'f8')
+    d = np.full(x.shape, np.inf)
+    for i in range(len(P)):
+        a, b = P[i], P[(i + 1) % len(P)]
+        ab = b - a
+        t = np.clip(((x - a[0]) * ab[0] + (y - a[1]) * ab[1]) / max(float(ab @ ab), 1e-9), 0.0, 1.0)
+        d = np.minimum(d, np.hypot(x - (a[0] + t * ab[0]), y - (a[1] + t * ab[1])))
+    n = edge_noise(x, y, int(_get(spec, 'seed', 1) or 0) + 31)
+    k = np.clip(1.0 - d / band_in, 0.0, 1.0) * np.clip((n - 0.25) * 2.5, 0.0, 1.0)
+    out = inst.copy()
+    out[:, 4] *= (1.0 + 1.1 * k).astype('f4')
+    out[:, 6] = np.clip(out[:, 6] + 0.35 * k, 0.0, 1.3)
+    return out
+
+
 def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = None,
                   density_override: float | None = None, poly=None, chunk_in: float = CHUNK_IN):
     """-> (instances float32 (n, 11), chunks list of (bmin, bmax, start, count)).
@@ -199,6 +238,9 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
     hmin, hmax = params.get('height_in', (2.5, 4.5))
     dirt = lawn_dirt_mask(spec)
     wmin, wmax = params.get('width_in', (0.12, 0.22))
+    mown = bool(params.get('mown', False))
+    stripe_w = float(params.get('mow_stripe_in', 0.0) or 0.0)
+    stripe_a = float(params.get('mow_stripe_amp', 0.0) or 0.0)
     excl = _get(spec, 'exclude_polys') or []
     rects = np.asarray(params.get('exclude_rects', np.zeros((0, 4))), 'f8').reshape(-1, 4)
     P = np.asarray(poly, 'f8')
@@ -243,21 +285,38 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
             inst = np.empty((k, INST_FLOATS), 'f4')
             inst[:, 0], inst[:, 1], inst[:, 2] = x, y, gz
             inst[:, 3] = rng.uniform(0, 2 * math.pi, k)
-            hgt = rng.uniform(hmin, hmax, k) * (0.7 + 0.6 * clump) * (0.85 + 0.3 * patch)
-            tall = rng.uniform(0, 1, k) < 0.04                       # seed-head tufts
-            hgt[tall] *= rng.uniform(1.4, 1.9, int(tall.sum()))
-            inst[:, 4] = hgt * (1.0 - 0.45 * wear)                   # trampled near the dirt
-            inst[:, 5] = rng.uniform(wmin, wmax, k)
-            lean = rng.beta(1.6, 2.6, k) * 0.95 + 0.08               # mostly upright, a tail of flopped
-            flop = rng.uniform(0, 1, k) < 0.07
-            lean[flop] = rng.uniform(0.95, 1.3, int(flop.sum()))
+            if mown:
+                # mown: tight height spread, upright, no random tall tufts (borders: edge_band / QB)
+                hgt = rng.uniform(hmin, hmax, k) * (0.88 + 0.24 * clump) * (0.92 + 0.16 * patch)
+                inst[:, 4] = hgt * (1.0 - 0.45 * wear)
+                inst[:, 5] = rng.uniform(wmin, wmax, k)
+                lean = rng.beta(2.0, 4.0, k) * 0.55 + 0.05
+                flop = rng.uniform(0, 1, k) < 0.02
+                lean[flop] = rng.uniform(0.7, 1.0, int(flop.sum()))
+            else:
+                hgt = rng.uniform(hmin, hmax, k) * (0.7 + 0.6 * clump) * (0.85 + 0.3 * patch)
+                tall = rng.uniform(0, 1, k) < 0.04                       # seed-head tufts
+                hgt[tall] *= rng.uniform(1.4, 1.9, int(tall.sum()))
+                inst[:, 4] = hgt * (1.0 - 0.45 * wear)                   # trampled near the dirt
+                inst[:, 5] = rng.uniform(wmin, wmax, k)
+                lean = rng.beta(1.6, 2.6, k) * 0.95 + 0.08               # mostly upright, a tail of flopped
+                flop = rng.uniform(0, 1, k) < 0.07
+                lean[flop] = rng.uniform(0.95, 1.3, int(flop.sum()))
             inst[:, 6] = lean
             fam = np.searchsorted(np.cumsum(TINT_W), rng.uniform(0, 1, k) * TINT_W.sum())
             fam = np.minimum(fam, len(TINTS) - 1)
             base = TINTS[fam] * (0.86 + 0.26 * clump[:, None]) * (0.9 + 0.2 * patch[:, None])
             base *= rng.uniform(0.92, 1.08, (k, 3))
-            dry = rng.uniform(0, 1, k) < (0.035 + 0.35 * wear)
+            dry = rng.uniform(0, 1, k) < ((0.02 if mown else 0.035) + 0.35 * wear)
             base[dry] = DRY * rng.uniform(0.85, 1.1, (int(dry.sum()), 1))
+            if stripe_w > 0.0 and stripe_a > 0.0:
+                sgn = mow_stripe(x, stripe_w)
+                base *= (1.0 + stripe_a * sgn)[:, None]
+                # most blades in a band lean the way the mower went (+y / -y): the stripe reads
+                # from both directions like a real mown lawn
+                go = (rng.uniform(0, 1, k) < 0.7) & (np.abs(sgn) > 0.5)
+                inst[go, 3] = np.where(sgn[go] > 0, 0.5 * math.pi, 1.5 * math.pi) + rng.normal(0, 0.45, int(go.sum()))
+                inst[go, 6] = np.maximum(inst[go, 6], 0.3)
             inst[:, 7:10] = base
             inst[:, 10] = rng.uniform(0, 1, k)             # LOD rank
             inst = inst[np.argsort(inst[:, 10], kind='stable')]   # rank-sorted: a prefix is a LOD level

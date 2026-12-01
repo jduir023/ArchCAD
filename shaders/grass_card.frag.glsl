@@ -1,4 +1,4 @@
-// grass_card.frag - procedural grass-tuft card (no texture asset): 9 tapered, leaning blade
+// grass_card.frag - procedural grass-tuft card (no texture asset): 12 fine, even (mown) tapered, leaning blade
 // silhouettes per card, alpha-tested with a dithered ring fade (so cards and blades cross-fade
 // without blending).  Shading matches grass.frag (wrapped diffuse + translucency + IBL + CSM).
 #include "common.glsl"
@@ -28,16 +28,16 @@ layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
 float tuft(vec2 uv, float seed) {
     float a = 0.0;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 12; ++i) {
         float fi = float(i);
         vec2 h = hash22(vec2(seed * 13.1 + fi, fi * 7.7 + seed));
         float x0 = 0.08 + 0.84 * h.x;                  // root position across the card
-        float hgt = 0.55 + 0.45 * h.y;                  // blade height (card fraction)
-        float lean = (hash12(vec2(fi, seed)) - 0.5) * 0.5;
+        float hgt = 0.7 + 0.3 * h.y;                    // blade height (card fraction): even, mown
+        float lean = (hash12(vec2(fi, seed)) - 0.5) * 0.3;
         float t = uv.y / hgt;
         if (t > 1.0) continue;
         float cx = x0 + lean * t * t;
-        float half_w = 0.035 * (1.0 - t);
+        float half_w = 0.026 * (1.0 - t);
         a = max(a, 1.0 - smoothstep(half_w * 0.6, half_w, abs(uv.x - cx)));
     }
     return a;
