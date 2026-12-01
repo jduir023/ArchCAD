@@ -101,43 +101,67 @@ def card(B, c, right, up, size, rect, nrm_of, wind, ao, mat=1.0):
 
 
 def shade_tree(seed=3):
-    """Florida shade tree (live-oak-like): short trunk, 5 spreading limbs, ~64 leaf
-    cards on a wide ellipsoid crown.  ~30 ft wide x 28 ft tall at scale 1."""
+    """Florida shade tree (live-oak-like): short trunk, 5 spreading limbs that fork into
+    ~11 leaf lobes.  Each lobe is a small cloud of leaf cards (18-22), plus dark inner fill
+    cards around the forks.  The silhouette breaks up into clumps instead of one puffball, and the
+    baked AO darkens the lobe interiors, the underside and the crown core (self-shadowing).
+    ~30 ft wide x 28 ft tall at scale 1."""
     rng = np.random.default_rng(seed)
     B = _Builder()
     H = 28 * FT
-    crown_c = np.array([0.0, 0.0, 18.5 * FT])
+    crown_c = np.array([0.0, 0.0, 18.0 * FT])
     crown_r = np.array([14.5 * FT, 14.5 * FT, 8.5 * FT])
     wind = lambda p: float(np.clip((p[2] - 6 * FT) / (H - 6 * FT), 0.0, 1.0)) ** 1.5
     split = np.array([0.0, 0.0, 7.5 * FT])
     tube(B, [(0, 0, -6.0), (1.5, 0.5, 3.5 * FT), split], [8.5, 7.2, 6.4], 8, wind)
+    lobes = []
     for k in range(5):
         ang = 2 * math.pi * k / 5 + rng.uniform(-0.35, 0.35)
         d = np.array([math.cos(ang), math.sin(ang), 0.0])
-        reach = rng.uniform(8.5, 11.5) * FT
-        rise = rng.uniform(7.5, 10.5) * FT
+        reach = rng.uniform(7.5, 10.0) * FT
+        rise = rng.uniform(6.5, 9.0) * FT
         mid = split + d * reach * 0.45 + np.array([0, 0, rise * 0.6])
         end = split + d * reach + np.array([0, 0, rise])
-        tube(B, [split, mid, end], [5.2, 3.6, 1.6], 6, wind)
-    n_cards = 92
-    for k in range(n_cards):
-        # stratified directions over the upper 3/4 of the ellipsoid
-        z = 1.0 - 1.5 * (k + rng.uniform(0.2, 0.8)) / n_cards
-        z = max(-0.55, z)
-        phi = k * 2.39996 + rng.uniform(-0.2, 0.2)
-        rr = math.sqrt(max(0.0, 1 - z * z))
-        dirv = np.array([rr * math.cos(phi), rr * math.sin(phi), z])
-        shell = rng.uniform(0.62, 1.0)
-        c = crown_c + dirv * crown_r * shell
-        out = _norm(dirv * np.array([1, 1, 1.6]))
-        right = _norm(np.cross(out, np.array([0, 0, 1.0])) if abs(out[2]) < 0.97 else np.array([1.0, 0, 0]))
-        right = _norm(right + rng.normal(0, 0.35, 3))
-        up = _norm(np.cross(right, out))
-        s = rng.uniform(6.5, 8.5) * FT
+        tube(B, [split, mid, end], [5.2, 3.6, 2.2], 6, wind)
+        for fork in (-0.55, 0.55):              # each limb forks into two leaf lobes
+            fa = ang + fork + rng.uniform(-0.15, 0.15)
+            fd = np.array([math.cos(fa), math.sin(fa), 0.0])
+            tip = end + fd * rng.uniform(2.5, 4.0) * FT + np.array([0, 0, rng.uniform(0.5, 2.5) * FT])
+            tube(B, [end, tip], [2.2, 0.9], 5, wind)
+            lobes.append((tip, rng.uniform(4.6, 6.0) * FT))
+    lobes.append((crown_c + np.array([0, 0, 5.5 * FT]), 6.0 * FT))        # crown top
+    for (c, r) in lobes:
+        n = int(rng.integers(18, 23))
+        for k in range(n):
+            z = 1.0 - 1.7 * (k + rng.uniform(0.2, 0.8)) / n
+            z = max(-0.7, z)
+            phi = k * 2.39996 + rng.uniform(-0.3, 0.3)
+            rr = math.sqrt(max(0.0, 1 - z * z))
+            dirv = np.array([rr * math.cos(phi), rr * math.sin(phi), z])
+            shell = rng.uniform(0.45, 1.0)
+            p = c + dirv * np.array([r, r, r * 0.72]) * shell
+            crown_out = _norm((p - crown_c) / crown_r)
+            out = _norm(0.6 * dirv + 0.4 * crown_out)
+            right = _norm(np.cross(out, np.array([0, 0, 1.0])) if abs(out[2]) < 0.97 else np.array([1.0, 0, 0]))
+            right = _norm(right + rng.normal(0, 0.35, 3))
+            up = _norm(np.cross(right, out))
+            s = rng.uniform(4.3, 5.8) * FT
+            # self-shadowing: lobe interior, underside and crown core are darker
+            radial = float(np.clip(np.linalg.norm((p - crown_c) / crown_r), 0.0, 1.0))
+            height = float(np.clip(0.5 + 0.5 * dirv[2], 0.0, 1.0))
+            ao = 0.18 + 0.82 * (shell ** 1.6) * (0.5 + 0.5 * height) * (0.55 + 0.45 * radial)
 
-        def nrm_of(p, out=out):
-            return _norm(0.35 * out + 0.65 * _norm((p - crown_c) / crown_r))
-        card(B, c, right, up, (s, s * 0.9), ATLAS_BROADLEAF, nrm_of, wind, 0.45 + 0.55 * shell)
+            def nrm_of(q, out=out, c=c):
+                return _norm(0.45 * out + 0.55 * _norm(q - c))
+            card(B, p, right, up, (s, s * 0.9), ATLAS_BROADLEAF, nrm_of, wind, float(np.clip(ao, 0.15, 1.0)))
+    for k in range(26):                         # dark inner fill: no see-through crown core
+        dirv = _norm(rng.normal(0, 1, 3) * np.array([1, 1, 0.6]))
+        p = crown_c + dirv * crown_r * rng.uniform(0.25, 0.6) - np.array([0, 0, 1.0 * FT])
+        out = _norm(p - crown_c)
+        right = _norm(np.cross(out, np.array([0, 0, 1.0])) if abs(out[2]) < 0.97 else np.array([1.0, 0, 0]))
+        up = _norm(np.cross(right, out))
+        s = rng.uniform(5.0, 6.5) * FT
+        card(B, p, right, up, (s, s * 0.9), ATLAS_BROADLEAF, lambda q, out=out: out, wind, float(rng.uniform(0.15, 0.28)))
     return B.arrays()
 
 

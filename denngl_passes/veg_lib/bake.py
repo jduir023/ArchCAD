@@ -48,7 +48,7 @@ def _tint(img, mul):
     return _pil()[0].fromarray(np.clip(arr, 0, 255).astype('u1'), 'RGBA')
 
 
-def cluster(sprites, size, n, leaf_px, seed, dome=False, twigs=True):
+def cluster(sprites, size, n, leaf_px, seed, dome=False, twigs=True, shade=False):
     Image, ImageDraw, _ = _pil()
     rng = np.random.default_rng(seed)
     canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
@@ -67,17 +67,23 @@ def cluster(sprites, size, n, leaf_px, seed, dome=False, twigs=True):
         if dome or not pts:
             r = size * 0.42 * math.sqrt(rng.uniform(0, 1))
             a = rng.uniform(0, 2 * math.pi)
+            if shade:                              # lobed, irregular outline (not a disc)
+                r *= 0.82 + 0.18 * math.sin(5 * a + 1.3) * math.cos(3 * a)
+                if k < n * 0.3:                    # dark, larger backing leaves: an opaque core
+                    r *= 0.7
             x, y = size / 2 + math.cos(a) * r, size / 2 + math.sin(a) * r * 0.9
         else:
             px, py = pts[rng.integers(len(pts))]
             x, y = px + rng.normal(0, size * 0.06), py + rng.normal(0, size * 0.06)
         sp = sprites[rng.integers(len(sprites))]
-        L = leaf_px * rng.uniform(0.75, 1.25)
+        L = leaf_px * rng.uniform(0.75, 1.25) * (1.5 if shade and k < n * 0.3 else 1.0)
         sc = L / max(sp.size)
         s = sp.resize((max(2, int(sp.size[0] * sc)), max(2, int(sp.size[1] * sc))))
         s = s.rotate(rng.uniform(0, 360), expand=True, resample=Image.BICUBIC)
         depth = k / max(n - 1, 1)                  # back -> front: darker -> brighter
         mul = np.array([0.55, 0.62, 0.5]) + depth * 0.45 + rng.normal(0, 0.05, 3)
+        if shade:                                  # self-shadow: darker toward the cluster's lower edge
+            mul *= 0.62 + 0.38 * (1.0 - float(np.clip(y / size, 0.0, 1.0))) ** 0.7
         mul[0] *= rng.uniform(0.9, 1.1)
         s = _tint(s, mul)
         canvas.alpha_composite(s, (int(x - s.size[0] / 2), int(y - s.size[1] / 2)))
@@ -122,7 +128,7 @@ def leaf_atlas(leaf_dir, out_path):
     Image, _, _ = _pil()
     sp = leaf_sprites(leaf_dir)
     atlas = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0))
-    atlas.paste(cluster(sp, 512, 150, 78, seed=11), (0, 0))
+    atlas.paste(cluster(sp, 512, 620, 34, seed=11, dome=True, twigs=False, shade=True), (0, 0))      # dense broadleaf (v2)
     atlas.paste(cluster(sp, 512, 260, 44, seed=12, dome=True, twigs=False), (512, 0))
     atlas.paste(frond(sp, 1024, 512, seed=13), (0, 512))
     # bleed colour into transparent texels (no dark halos when mipmapped)
