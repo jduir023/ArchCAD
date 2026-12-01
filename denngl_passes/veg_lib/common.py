@@ -132,6 +132,7 @@ class Site:
     seed: int = 1
     fp_rects: list = field(default_factory=list)    # lawn footprint rects (CP exclude_rects)
     fbeds: list = field(default_factory=list)       # yard.Bed foundation beds (mulch + shrub rows)
+    hard: dict | None = None            # hardscape.plan(): drive, walks, accents, ground patches
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -292,9 +293,14 @@ def site_from_scene(scene, scatter=None) -> Site | None:
     if not layout:
         layout = yard.plan_layout(scene, gz)
     fbeds = yard.layout_beds(layout, lawn) if layout else yard.foundation_beds(fp, lawn, solids=house)
+    from . import hardscape
+    hard = hardscape.plan(layout, lawn) if layout else None      # same input as the spec Site
+    fbeds = hardscape.split_beds(fbeds, hard)
+    if hard:
+        front = tuple(hard['front'])            # one street side for slabs, props and trees
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
                 paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
-                fp_rects=fp, fbeds=fbeds)
+                fp_rects=fp, fbeds=fbeds, hard=hard)
 
 
 def lawn_bounds(site):

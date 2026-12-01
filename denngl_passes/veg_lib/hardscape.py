@@ -1,0 +1,373 @@
+"""Lawn-edge dressing for DennGL (QB-15t, qb-rend-veg): concrete driveway + front walk,
+yard ground variations and house-corner accent plants, derived at runtime from the plan
+layout (veg_lib.yard.plan_layout) and the lawn polygon.  Nothing is saved; .acad files stay
+byte-identical.
+
+Both QB Sites read the same input (the scene Site and CP's lawn-spec Site carry the same
+params['qb_yard'] layout and ground_poly), so the slabs the props pass draws and the bare
+ground the grass breakup cuts under them always agree.  The seed comes from the footprint,
+never from Site.seed (that differs between the two Sites).
+
+Plan inches, Z up; every rect is axis-aligned (x0, y0, x1, y1).  plan() -> dict:
+  front   (fx, fy) unit vector toward the street: the biggest blocker touching the house,
+          else the face with a garage door, else one with an entry door, else (0, -1)
+  street  plan coordinate along front where the slabs stop (setback, clipped to the lawn)
+  drive   rect or None: the drawn drive/slab extended to the street, else one in front of
+          the garage door, else 12 ft at one end of the front (skipped when nothing fits)
+  drive_drawn  True when the drive comes from a drawn blocker (its z is the drawn slab's);
+          drawn = that blocker's rect (the props pass only adds the part beyond it)
+  walks   [rect]: 3.5 ft walk out from the front entry door (else the widest free front
+          stretch), then over to the drive (L); skipped when it would cross a building
+  sidewalk rect or absent: 4 ft public sidewalk along the street across the lawn
+  accents [(x, y, kind)]: 2-3 house-corner accent plants ('sago', 'fountain')
+  patches [(x, y, r, kind)]: ground variations ('sandy', 'lush', 'weedy')
+"""
+from __future__ import annotations
+
+import math
+import zlib
+
+import numpy as np
+
+FT = 12.0
+DRIVE_W = 12 * FT              # synthesized drive (no drawn one)
+DRIVE_SETBACK = 28 * FT        # front face -> street edge (typical FL front setback)
+STREET_MARGIN = 1.5 * FT       # slabs stop this short of the lawn edge
+MIN_RUN = 8 * FT               # shorter than this: no drive / walk extension
+WALK_W = 3.5 * FT
+WALK_OUT = 6 * FT              # straight run out from the door before the turn
+WALK_GAP = 6.0                 # walk / drive clear of the house face
+SIDEWALK_W = 4 * FT            # public sidewalk parallel to the street
+SIDEWALK_STRIP = 3 * FT        # grass strip between the sidewalk and the street edge
+SIDEWALK_SETBACK = 16 * FT     # the sidewalk only where the front yard is at least this deep
+ACCENT_OUT = 5 * FT            # accent plant from the corner, both axes (outside the 42 in beds)
+ACCENT_MAX = 3
+TOUCH = 3 * FT                 # a blocker this close to the house is its drive / slab
+PATCH_KINDS = ('sandy', 'lush', 'weedy')
+
+
+def _union(rects):
+    return (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects))
+
+
+def _span(r, ax):
+    v = [r[0] * ax[0] + r[1] * ax[1], r[2] * ax[0] + r[1] * ax[1], r[0] * ax[0] + r[3] * ax[1], r[2] * ax[0] + r[3] * ax[1]]
+    return min(v), max(v)
+
+
+def _rect(f, s, fa, fb, sa, sb):
+    """Axis-aligned rect for f-range [fa, fb] x s-range [sa, sb] (f, s axis-aligned units)."""
+    pts = [np.asarray(f) * u + np.asarray(s) * v for u in (fa, fb) for v in (sa, sb)]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return (float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys)))
+
+
+def _gap(a, b):
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _hit(r, rects, pad=0.0):
+    return any(r[0] < o[2] + pad and o[0] - pad < r[2] and r[1] < o[3] + pad and o[1] - pad < r[3] for o in rects)
+
+
+def _in_poly(x, y, poly):
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / ((y1 - y0) or 1e-12):
+            inside = not inside
+    return inside
+
+
+def seed_of(hb):
+    return zlib.crc32(('%.0f,%.0f,%.0f,%.0f' % tuple(hb)).encode()) & 0xFFFFFFFF
+
+
+MIN_HOUSE_FT2 = 150.0          # footprints smaller than this get no drive / walk / sidewalk
+DIRS = ((0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0))
+DOOR_ON_FACE = 12.0            # a door leaf within this of the front-most face is on it
+GARAGE_DOOR_W = 7 * FT         # a door at least this wide is a garage / overhead door
+
+
+def _face(rects, f, sa, sb, default):
+    """Front-most extent along f of the rects whose lateral span overlaps [sa, sb]."""
+    s = (-f[1], f[0])
+    best = None
+    for r in rects:
+        a, b = _span(r, s)
+        if a < sb and sa < b:
+            v = _span(r, f)[1]
+            best = v if best is None else max(best, v)
+    return default if best is None else best
+
+
+def front_doors(rects, doors, f):
+    """Door leaves on the street-facing faces for direction f: [(s0, s1, width)]."""
+    s = (-f[1], f[0])
+    out = []
+    for d in doors:
+        s0, s1 = _span(d, s)
+        f0, f1 = _span(d, f)
+        if s1 - s0 < 18.0 or s1 - s0 < (f1 - f0) * 2:      # a leaf seen edge-on: not on this face
+            continue
+        face = _face(rects, f, s0, s1, None)
+        if face is not None and abs((f0 + f1) / 2 - face) <= DOOR_ON_FACE:
+            out.append((s0, s1, s1 - s0))
+    return sorted(out)
+
+
+def _front(hb, blockers, rects=(), doors=()):
+    """Toward the street: the biggest blocker touching the house (as the scene Site's paved
+    rule), else the face with a garage door, else one with an entry door, else (0, -1)."""
+    near = [b for b in blockers if _gap(b, hb) <= TOUCH]
+    if near:
+        big = max(near, key=lambda r: ((r[2] - r[0]) * (r[3] - r[1]), r))
+        cx, cy = (hb[0] + hb[2]) / 2, (hb[1] + hb[3]) / 2
+        dx, dy = (big[0] + big[2]) / 2 - cx, (big[1] + big[3]) / 2 - cy
+        if abs(dx) > abs(dy):
+            return (1.0 if dx > 0 else -1.0, 0.0)
+        return (0.0, 1.0 if dy > 0 else -1.0)
+    if doors:
+        for wide in (True, False):
+            best = None
+            for f in DIRS:
+                ds = [d for d in front_doors(rects, doors, f) if (d[2] >= GARAGE_DOOR_W) == wide]
+                if ds and (best is None or max(d[2] for d in ds) > best[0]):
+                    best = (max(d[2] for d in ds), f)
+            if best is not None:
+                return best[1]
+    return (0.0, -1.0)
+
+
+def _clear(r, rects, blockers, allow=()):
+    """r touches no building rect and no blocker (except the ones in `allow`)."""
+    return not _hit(r, rects, -0.5) and not _hit(r, [b for b in blockers if b not in allow], -2.5)
+
+
+def plan(layout, lawn):
+    """Hardscape + lawn-edge dressing for a plan layout (see module doc); None without one.
+    Works from the plan rects alone (any footprint made of wall / room rects, several
+    buildings, tiny or huge); anything that does not fit is skipped, never forced."""
+    if not layout:
+        return None
+    rects = [tuple(map(float, r)) for r in list(layout.get('walls') or []) + list(layout.get('rooms') or [])]
+    rects = [r for r in rects if r[2] > r[0] and r[3] > r[1]]
+    if not rects:
+        return None
+    blockers = [tuple(map(float, r)) for r in layout.get('blockers') or []]
+    doors = [tuple(map(float, r)) for r in layout.get('doors') or []]
+    hb = _union(rects)
+    f = _front(hb, blockers, rects, doors)
+    s = (-f[1], f[0])
+    seed = seed_of(hb)
+    rng = np.random.default_rng(seed)
+    hs0, hs1 = _span(hb, s)
+    hf0, hf1 = _span(hb, f)
+
+    def face(sa, sb):
+        return _face(rects, f, sa, sb, hf1)
+
+    poly = [tuple(map(float, p)) for p in (lawn or [])]
+    if len(poly) < 3:
+        poly = []
+    lf = max(p[0] * f[0] + p[1] * f[1] for p in poly) if poly else hf1 + DRIVE_SETBACK + STREET_MARGIN
+    street = min(hf1 + DRIVE_SETBACK, lf - STREET_MARGIN)
+    out = {'front': f, 'street': float(street), 'drive': None, 'drive_drawn': False,
+           'walks': [], 'accents': [], 'patches': [], 'seed': int(seed)}
+    if (hb[2] - hb[0]) * (hb[3] - hb[1]) < MIN_HOUSE_FT2 * FT * FT:
+        out['skip'] = 'tiny'              # a shed / pump house: no drive, walk or sidewalk
+    fd = front_doors(rects, doors, f)
+    garage = max((d for d in fd if d[2] >= GARAGE_DOOR_W), key=lambda d: (d[2], d), default=None)
+
+    # driveway: the drawn one (the biggest paved blocker touching the house) runs on to the
+    # street; a raised porch / deck (not paved) never counts.  Else one in front of the
+    # garage door, else 12 ft at one end of the front.
+    paved = [tuple(map(float, r)) for r in layout.get('paved') or []]
+    near = [b for b in paved if _gap(b, hb) <= TOUCH]
+    big = max(near, key=lambda r: ((r[2] - r[0]) * (r[3] - r[1]), r)) if near else None
+    drive = None
+    if big is not None and not out.get('skip'):
+        ds0, ds1 = _span(big, s)
+        ds0, ds1 = ds0 + 2.0, ds1 - 2.0                   # plan_layout pads blockers 2 in
+        df0, df1 = _span(big, f)
+        if ds1 - ds0 >= 6 * FT:
+            street = max(street, min(df1 - 2.0, lf - STREET_MARGIN))   # a long drawn drive sets it
+            out['street'] = float(street)
+            far = max(df1 - 2.0, street)
+            cand = _rect(f, s, df0 + 2.0, far, ds0, ds1)
+            if not _hit(cand, rects, -0.5):
+                drive = cand
+                out['drive_drawn'] = True
+                out['drawn'] = (big[0] + 2.0, big[1] + 2.0, big[2] - 2.0, big[3] - 2.0)
+    if drive is None and big is None and not out.get('skip'):
+        tries = []
+        if garage is not None:
+            c, w = (garage[0] + garage[1]) / 2, max(garage[2] + 2 * FT, DRIVE_W)
+            tries.append((c - w / 2, c + w / 2))
+        sign = 1.0 if seed & 1 else -1.0
+        for sg in (sign, -sign):
+            tries.append((hs1 - 2 * FT - DRIVE_W, hs1 - 2 * FT) if sg > 0 else (hs0 + 2 * FT, hs0 + 2 * FT + DRIVE_W))
+        for sa, sb in tries:
+            fa = face(sa, sb) + WALK_GAP
+            if street - fa < MIN_RUN:
+                continue
+            cand = _rect(f, s, fa, street, sa, sb)
+            if _clear(cand, rects, blockers):
+                drive = cand
+                break
+    out['drive'] = drive
+    allow = (big,) if big is not None else ()
+
+    # front walk: from the front entry door (else the middle of the widest front stretch clear
+    # of the drive) out, then over to the drive (L), or straight to the street without one
+    d0 = d1 = None
+    if drive is not None:
+        d0, d1 = _span(drive, s)
+    entries = [d for d in fd if d[2] < GARAGE_DOOR_W and (d0 is None or d[1] < d0 - 6.0 or d[0] > d1 + 6.0)]
+    sws = []
+    if entries:
+        e = max(entries, key=lambda d: (d[2], -abs((d[0] + d[1]) / 2 - (hs0 + hs1) / 2)))
+        sws.append((e[0] + e[1]) / 2)
+    free = [(hs0 + 1 * FT, hs1 - 1 * FT)]
+    if drive is not None:
+        free = [(a, min(b, d0 - 1 * FT)) for a, b in free] + [(max(a, d1 + 1 * FT), b) for a, b in free]
+    free = [(a, b) for a, b in free if b - a >= WALK_W + 2 * FT]
+    if free:
+        a, b = max(free, key=lambda ab: (ab[1] - ab[0], ab))
+        sws.append((a + b) / 2)
+    for sw in sws:
+        w0, w1 = sw - WALK_W / 2, sw + WALK_W / 2
+        f0 = face(w0, w1) + WALK_GAP
+        walks = []
+        if drive is not None:
+            ta, tb = (w1, d0) if sw < d0 else (d1, w0)          # lateral run to the drive
+            turn = max(f0 + WALK_OUT, face(ta, tb) + WALK_GAP + WALK_W)
+            df0, df1 = _span(drive, f)
+            turn = min(max(turn, df0 + WALK_W), df1)
+            if turn - f0 >= 2 * FT and tb - ta > 0:
+                walks = [_rect(f, s, f0, turn, w0, w1), _rect(f, s, turn - WALK_W, turn, ta, tb)]
+        elif street - f0 >= MIN_RUN and not out.get('skip'):
+            walks = [_rect(f, s, f0, street, w0, w1)]           # no drive: straight to the street
+        if walks and all(_clear(w, rects, blockers, allow) for w in walks):
+            out['walks'] = walks
+            break
+
+    # public sidewalk along the street, across the lawn (the drive crosses it); only when the
+    # front yard is deep enough and no building or blocker is in its way
+    if poly and street - hf1 >= SIDEWALK_SETBACK and not out.get('skip'):
+        ls0 = min(p[0] * s[0] + p[1] * s[1] for p in poly)
+        ls1 = max(p[0] * s[0] + p[1] * s[1] for p in poly)
+        f1 = street - SIDEWALK_STRIP
+        cand = _rect(f, s, f1 - SIDEWALK_W, f1, ls0 + 1.0, ls1 - 1.0)
+        if _clear(cand, rects, blockers, allow):
+            out['sidewalk'] = cand
+    slabs = ([drive] if drive is not None else []) + out['walks'] + ([out['sidewalk']] if out.get('sidewalk') else [])
+
+    # accent plants: outer corners of the building rects (front corners first, then the back
+    # corner away from the drive), each clear of every building, blocker, slab and bed depth
+    dside = 0.0
+    if drive is not None:
+        dside = 1.0 if (d0 + d1) / 2 > (hs0 + hs1) / 2 else -1.0
+    cands = []
+    for sc, ss in ((hs0, -1.0), (hs1, 1.0)):
+        lo, hi = (sc, sc + 2 * FT) if ss < 0 else (sc - 2 * FT, sc)
+        cands.append((face(lo, hi) + ACCENT_OUT, sc + ss * ACCENT_OUT, 'sago'))
+    back_s = hs0 if dside >= 0 else hs1
+    cands.append((hf0 - ACCENT_OUT, back_s + (-1.0 if back_s == hs0 else 1.0) * ACCENT_OUT, 'fountain'))
+    for fu, sv, kind in cands:
+        p = np.asarray(f) * fu + np.asarray(s) * sv
+        x, y = float(p[0]), float(p[1])
+        box = (x - 24.0, y - 24.0, x + 24.0, y + 24.0)
+        if _hit(box, slabs, 1 * FT) or _hit(box, blockers) or _hit(box, rects, 2 * FT):
+            continue
+        if poly and not _in_poly(x, y, poly):
+            continue
+        out['accents'].append((x, y, kind))
+        if len(out['accents']) >= ACCENT_MAX:
+            break
+
+    # ground variations: one sandy thin patch, one lush patch, one weedy unmowed patch in the
+    # open lawn (>= 14 ft from every building, off slabs / blockers), radii scale with the lawn
+    if poly:
+        P = np.asarray(poly, 'f8')
+        bx0, by0 = P.min(0)
+        bx1, by1 = P.max(0)
+        span = min(bx1 - bx0, by1 - by0)
+        if span >= 40 * FT:
+            for kind in PATCH_KINDS:
+                for _try in range(24):
+                    x = float(rng.uniform(bx0 + 10 * FT, bx1 - 10 * FT))
+                    y = float(rng.uniform(by0 + 10 * FT, by1 - 10 * FT))
+                    r = float(rng.uniform(7, 13)) * FT * min(1.0, span / (100 * FT))
+                    if min(_gap((x, y, x, y), q) for q in rects) < 14 * FT + r * 0.5:
+                        continue
+                    if _hit((x - r * 0.6, y - r * 0.6, x + r * 0.6, y + r * 0.6), slabs + blockers):
+                        continue
+                    if not _in_poly(x, y, poly):
+                        continue
+                    if any(math.hypot(x - px, y - py) < r + pr + 4 * FT for px, py, pr, _k in out['patches']):
+                        continue
+                    out['patches'].append((x, y, r, kind))
+                    break
+    return out
+
+BED_SLAB_GAP = 6.0              # bed end clear of a drive / walk edge
+BED_PIECE_MIN = 4 * FT
+
+
+def slabs(hard):
+    if not hard:
+        return []
+    return (([tuple(hard['drive'])] if hard.get('drive') else []) + [tuple(w) for w in hard.get('walks') or ()]
+            + ([tuple(hard['sidewalk'])] if hard.get('sidewalk') else []))
+
+
+def split_beds(beds, hard):
+    """Foundation beds cut around the drive / walk (they cross a bed where they meet the
+    house); pieces shorter than 4 ft are dropped.  Same yard.Bed type, same order."""
+    sl = slabs(hard)
+    if not sl or not beds:
+        return list(beds or ())
+    from .yard import Bed
+    out = []
+    for bd in beds:
+        x0, y0, x1, y1 = bd.rect
+        horiz = abs(bd.n[1]) > 0.5                     # wall runs along x
+        lo, hi = (x0, x1) if horiz else (y0, y1)
+        cuts = []
+        for r in sl:
+            if horiz and r[1] < y1 and y0 < r[3] and r[0] < x1 and x0 < r[2]:
+                cuts.append((r[0] - BED_SLAB_GAP, r[2] + BED_SLAB_GAP))
+            elif not horiz and r[0] < x1 and x0 < r[2] and r[1] < y1 and y0 < r[3]:
+                cuts.append((r[1] - BED_SLAB_GAP, r[3] + BED_SLAB_GAP))
+        if not cuts:
+            out.append(bd)
+            continue
+        pieces = [(lo, hi)]
+        for c0, c1 in sorted(cuts):
+            nxt = []
+            for a, b in pieces:
+                if c1 <= a or c0 >= b:
+                    nxt.append((a, b))
+                    continue
+                if c0 - a > 0:
+                    nxt.append((a, c0))
+                if b - c1 > 0:
+                    nxt.append((c1, b))
+            pieces = nxt
+        for a, b in pieces:
+            if b - a < BED_PIECE_MIN:
+                continue
+            if horiz:
+                rect = (a, y0, b, y1)
+                wy = bd.a[1]
+                pa, pb = ((a, wy), (b, wy)) if bd.b[0] >= bd.a[0] else ((b, wy), (a, wy))
+            else:
+                rect = (x0, a, x1, b)
+                wx = bd.a[0]
+                pa, pb = ((wx, a), (wx, b)) if bd.b[1] >= bd.a[1] else ((wx, b), (wx, a))
+            out.append(Bed(rect=tuple(float(v) for v in rect), a=pa, b=pb, n=bd.n))
+    return out

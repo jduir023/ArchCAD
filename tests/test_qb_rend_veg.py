@@ -667,3 +667,141 @@ def test_qb_veg_gl_passes_render_headless():
     assert T['props_lot']['verts'] > 0 and T['decal_lot'] > 0
     img = r.read_rgb()
     assert img.std() > 5
+
+
+# -- QB-15t lawn edges: concrete drive + walk, ground variations, corner accents -----------
+
+def _hard_site(deck=False, doors=False):
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib import breakup
+    sc, gz = _plan_scene(True)
+    if deck:                       # the drive becomes a raised deck (blocker, not paving)
+        sc.meshes = [m for m in sc.meshes if m.part != 'drive']
+        d = _mesh('deck', 'deckwood:#c4a06a', 180, -200, 248, -4, gz + 20, gz + 30)
+        d.uid = -1
+        sc.meshes.append(d)
+    if doors:                      # no drawn paving; a 9 ft garage door + an entry door in the -y wall
+        sc.meshes = [m for m in sc.meshes if m.part != 'drive']
+        for uid, (x0, x1) in ((40, (30.0, 138.0)), (41, (200.0, 236.0))):
+            d = _mesh('opening', 'doorpaint:#efece4', x0, -2.5, x1, -1.0, 0.6, 84.0)
+            d.uid = uid
+            sc.meshes.append(d)
+    spec = _plan_lawn(sc, gz)
+    sc.scatter = [spec]
+    return site_from_scene(sc), breakup.site_from_spec(spec), spec, gz
+
+
+def test_qb_veg_hardscape_drive_walk_reach_street_and_house():
+    """The drawn drive runs on to the street edge as concrete; the walk leaves the front face
+    and meets the drive; nothing overlaps the house; scene and spec Sites agree."""
+    from denngl_passes.veg_lib import hardscape
+    a, b, spec, gz = _hard_site()
+    h = a.hard
+    assert h is not None and h == b.hard
+    assert tuple(h['front']) == (0.0, -1.0) and h['drive_drawn']
+    d = h['drive']
+    assert d[1] <= -h['street'] + 1e-6                             # reaches the street (-y)
+    assert d[0] >= 40 and d[2] <= 248 and d[3] >= -6.0             # the drawn drive's width
+    poly = list(spec.ground_poly)
+    # a drawn drive longer than the setback moves the street out, up to the lawn edge
+    assert abs(-h['street'] - max(-400.0 + 2.0, min(p[1] for p in poly) + hardscape.STREET_MARGIN)) < 1e-6
+    sw = h['sidewalk']                                             # across the lawn, crossed by the drive
+    assert sw[0] <= min(p[0] for p in poly) + 2 and sw[2] >= max(p[0] for p in poly) - 2
+    assert sw[0] < d[0] and sw[2] > d[2] and sw[1] > d[1] and sw[3] < -4.0
+    assert h['walks'] == []                     # 17 ft drive on a 24 ft front: no room for a walk
+    house = (0.0, 0.0, 288.0, 480.0)
+    for r in hardscape.slabs(h):
+        assert not hardscape._hit(r, [house], -0.5)
+
+
+def test_qb_veg_hardscape_front_walk_meets_drive():
+    """With room beside the drive the walk leaves the front face (door side) and its lateral
+    leg meets the drive."""
+    from denngl_passes.veg_lib import hardscape
+    a, b, spec, gz = _hard_site(doors=True)
+    h = a.hard
+    assert h == b.hard and tuple(h['front']) == (0.0, -1.0) and tuple(a.front) == (0.0, -1.0)
+    d = h['drive']
+    assert abs((d[0] + d[2]) / 2 - 84.0) < 1e-6 and d[2] - d[0] >= 108.0   # on the garage door
+    assert len(h['walks']) == 2
+    assert abs((h['walks'][0][0] + h['walks'][0][2]) / 2 - 218.0) < 1e-6  # from the entry door
+    w0, w1 = h['walks']
+    assert -hardscape.WALK_GAP - 1e-6 <= w0[3] <= -4.0 + 1e-6 or w0[3] <= 0.0   # at the front face
+    assert abs(w1[2] - d[0]) < 1e-6 or abs(w1[0] - d[2]) < 1e-6          # lateral leg meets the drive
+    assert d[1] <= w1[1] and w1[3] <= d[3] + 1e-6                        # within the drive's run
+    house = (0.0, 0.0, 288.0, 480.0)
+    for r in hardscape.slabs(h):
+        assert not hardscape._hit(r, [house], -0.5)
+
+
+def test_qb_veg_hardscape_raised_deck_is_not_a_drive():
+    """A raised deck / porch is a blocker but not paving: no drawn drive, a 12 ft concrete
+    drive is laid instead, clear of the deck; the walk is skipped when only the deck is free."""
+    from denngl_passes.veg_lib import hardscape, yard
+    a, b, spec, gz = _hard_site(deck=True)
+    lay = spec.params[yard.PLAN_KEY]
+    assert lay['blockers'] and not lay['paved']
+    h = a.hard
+    assert h == b.hard and not h['drive_drawn'] and h['drive'] is not None
+    d = h['drive']
+    assert abs((d[2] - d[0]) - hardscape.DRIVE_W) < 1e-6
+    deck = tuple(lay['blockers'][0])
+    for r in hardscape.slabs(h):
+        assert not hardscape._hit(r, [deck])
+
+
+def test_qb_veg_hardscape_accents_and_patches():
+    import math
+    """2-3 accent plants at house corners (clear of walls, beds and slabs, inside the lawn)
+    and the three ground variations in open lawn, all deterministic."""
+    from denngl_passes.veg_lib import hardscape
+    from denngl_passes.veg_lib.common import point_in_poly
+    a, b, spec, gz = _hard_site()
+    h = a.hard
+    assert 2 <= len(h['accents']) <= 3
+    slabs = hardscape.slabs(h)
+    house = (0.0, 0.0, 288.0, 480.0)
+    for x, y, kind in h['accents']:
+        assert kind in ('sago', 'fountain')
+        box = (x - 24, y - 24, x + 24, y + 24)
+        assert not hardscape._hit(box, slabs) and not hardscape._hit(box, [house], 6.0)
+        assert not any(hardscape._hit(box, [bd.rect]) for bd in a.fbeds)
+        assert point_in_poly(x, y, list(spec.ground_poly))
+        # near a corner: within ~6 ft of one house corner
+        assert min(math.hypot(x - cx, y - cy) for cx in (0, 288) for cy in (0, 480)) < 8.0 * 12
+    kinds = [p[3] for p in h['patches']]
+    assert sorted(kinds) == sorted(hardscape.PATCH_KINDS)
+    for x, y, r, _k in h['patches']:
+        assert hardscape._gap((x, y, x, y), house) >= 14 * 12
+    assert hardscape.plan(spec.params['qb_yard'], spec.ground_poly) == h
+
+
+def test_qb_veg_hardscape_beds_cut_and_no_blades_on_concrete():
+    """Foundation beds stop short of the walk / drive; blades under the concrete are cut to
+    nothing (CPU breakup, the spec Site); the props pass draws the slabs and accents."""
+    from denngl_passes.veg_lib import breakup, hardscape, lot
+    from denngl_passes.veg_lib.common import veg_tier
+    a, b, spec, gz = _hard_site()
+    h = a.hard
+    sl = hardscape.slabs(h)
+    for bd in a.fbeds:
+        assert not hardscape._hit(bd.rect, sl)
+    assert [bd.rect for bd in a.fbeds] == [bd.rect for bd in b.fbeds] and a.fbeds
+    pts = []
+    for r in sl:
+        pts.append(((r[0] + r[2]) / 2, (r[1] + r[3]) / 2))
+    inst = np.zeros((len(pts) + 1, 11), 'f4')
+    for i, (x, y) in enumerate(pts):
+        inst[i, :2] = (x, y)
+    inst[-1, :2] = (144.0, 900.0)                                  # open lawn behind the house
+    inst[:, 4] = 3.0
+    inst[:, 7:10] = 1.0
+    out = breakup.apply(inst, spec)
+    assert np.all(out[:-1, 4] < 1e-3) and out[-1, 4] > 1.0
+    v, where = lot.build_props(a, veg_tier('high'))
+    assert where.get('sidewalk') and len(where.get('accents', ())) == len(h['accents'])
+    assert 'drive' not in where                 # the drawn drive already reaches the street
+    a2, _b2, _s2, _g = _hard_site(doors=True)
+    v2, where2 = lot.build_props(a2, veg_tier('high'))
+    assert where2.get('walks') == 2 and where2['drive'] == [round(x, 1) for x in a2.hard['drive']]
+    assert len(v2) > len(v)

@@ -94,8 +94,41 @@ def build_mask(site, res=RES):
     # tall / unmowed: 3 ft band inside the lawn edge, broken up
     de = _poly_edge_dist(X, Y, site.lawn)
     tall = np.clip(1 - de / (3.5 * FT), 0, 1) * np.clip((var - 0.3) * 3.0, 0, 1)
+    hard = getattr(site, 'hard', None)
+    if hard:
+        dirt, dry, var, tall = _hardscape(hard, X, Y, dirt, dry, var, tall, patches)
     m = np.stack([dirt, dry, var, tall], -1)
     return (np.clip(m, 0, 1) * 255 + 0.5).astype('u1'), (x0, y0, x1, y1)
+
+
+def _hardscape(hard, X, Y, dirt, dry, var, tall, noise):
+    """QB-15t lawn edges: no blades under the concrete drive / walk (worn 6 in lip), a mulch
+    ring under each accent plant, a sandy road shoulder at the street edge and the yard's
+    ground patches (sandy thin / lush / weedy unmowed) with noisy edges."""
+    from .hardscape import slabs
+    for r in slabs(hard):
+        d = _rect_dist(X, Y, r)
+        dirt = np.maximum(dirt, np.where(d < 1.0, 1.0, np.clip(1 - d / 6.0, 0, 1) * 0.5))
+    for x, y, _k in hard.get('accents') or ():
+        dirt = np.maximum(dirt, (np.hypot(X - x, Y - y) < 22.0) * 1.0)
+    f = hard.get('front') or (0.0, -1.0)
+    u = X * f[0] + Y * f[1] - float(hard.get('street', 1e9))
+    shoulder = np.clip(1 - np.abs(u - 1.0 * FT) / (1.5 * FT), 0, 1) * (0.6 + 0.4 * noise)
+    dirt = np.maximum(dirt, shoulder * 0.55)
+    dry = np.maximum(dry, shoulder * 0.8)
+    for x, y, r, kind in hard.get('patches') or ():
+        w = np.clip(1 - np.hypot(X - x, Y - y) / r + (noise - 0.5) * 0.8, 0, 1)
+        w = np.clip(w * 2.5, 0, 1)
+        if kind == 'sandy':
+            dirt = np.maximum(dirt, w * 0.6)
+            dry = np.maximum(dry, w * 0.75)
+        elif kind == 'lush':
+            dry = dry * (1 - w)
+            var = var * (1 - 0.8 * w)
+        else:                                          # weedy: unmowed, seedy
+            tall = np.maximum(tall, w * 0.85)
+            dry = np.maximum(dry, w * 0.35)
+    return dirt, dry, var, tall
 
 
 def sample(mask, rect, x, y):
@@ -127,9 +160,12 @@ def site_from_spec(spec):
     from .yard import foundation_beds, layout_beds, PLAN_KEY
     layout = params.get(PLAN_KEY) if isinstance(params, dict) else None
     fbeds = layout_beds(layout, poly) if layout else foundation_beds(rects, poly)
+    from .hardscape import plan as hard_plan, split_beds
+    hard = hard_plan(layout, poly) if layout else None
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
                 seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
-                fbeds=fbeds)
+                fbeds=split_beds(fbeds, hard), hard=hard,
+                front=tuple(hard['front']) if hard else (0.0, -1.0))
 
 
 _MASKS: dict = {}

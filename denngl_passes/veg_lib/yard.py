@@ -87,6 +87,8 @@ def _seg_hits_rect(p, q, r, pad=0.0):
 
 
 GROUND_SLAB = 100 * FT          # flat meshes wider than this both ways are ground, not a footprint
+DOOR_MIN_H = 70.0               # a door leaf (doorpaint opening) is at least this tall
+PAVED_MAX = 12.0                # a blocker within this of grade (top and thickness) is paving
 SOLID_MIN = 96.0                # a house block at least 8 ft both ways = four exterior walls
 
 
@@ -351,13 +353,15 @@ def plan_layout(scene, ground_z):
     """Yard input from the plan items in a scene3d.Scene (read only, plain floats, so a lawn
     spec can carry it): {'walls': first-storey wall-item rects (scene3d part 'wall', one per
     item uid), 'rooms': floor rects of the first storey (merged 48 in tiles), 'blockers':
-    ground-reaching footprints outside the house (drives, walks, slabs, decks, sheds)}.
+    ground-reaching footprints outside the house (drives, walks, slabs, decks, sheds),
+    'paved': the blockers that are flat at grade (drives, walks, patio slabs)}.
     None when the plan has neither walls nor rooms (a mesh-only scene: callers fall back to
     mesh bounds)."""
     from .common import plan_rect
     meshes = [m for m in (getattr(scene, 'meshes', None) or []) if not getattr(m, 'pick_only', False)]
     walls = {}
     floors = []
+    doors = []
     for m in meshes:
         part = str(getattr(m, 'part', '') or '').lower()
         key = str(getattr(m, 'material', '') or '').lower()
@@ -368,6 +372,8 @@ def plan_layout(scene, ground_z):
             walls.setdefault(k, []).append((r, z0, z1))
         elif part == 'floor' or key.startswith('floor'):
             floors.append((z0, m))
+        elif part == 'opening' and key.startswith('doorpaint') and z1 - z0 >= DOOR_MIN_H:
+            doors.append((r, z0))
     body = {}
     for k, parts in walls.items():
         # the wall body spans the item's full height; shutters, trim caps and sills do not
@@ -389,13 +395,18 @@ def plan_layout(scene, ground_z):
         tiles = []
         for z, m in floors:
             if z <= fz + 6.0:
-                tiles.extend(_floor_tiles(m))
+                ft = _floor_tiles(m)
+                if not ft:                     # a floor without tile quads: its plan rect
+                    r, _z0, _z1 = plan_rect(m)
+                    ft = [_r4(r)] if r[2] - r[0] > 1.0 and r[3] - r[1] > 1.0 else []
+                tiles.extend(ft)
         rooms = rooms + _merge_tiles(sorted(set(tiles)))
     rooms = sorted(set(rooms))
     if not wl and not rooms:
         return None
     hb = _union(wl + rooms)
     blockers = []
+    flat = {}                                  # blocker rect -> every part flat at grade
     for m in meshes:
         part = str(getattr(m, 'part', '') or '').lower()
         key = str(getattr(m, 'material', '') or '').lower()
@@ -406,9 +417,20 @@ def plan_layout(scene, ground_z):
             continue
         if _inside(r, hb, 8.0) or _overlap(r, hb) > 0.5:
             continue                           # foundation / slab under the house (merged buckets too)
-        blockers.append(_r4((r[0] - 2.0, r[1] - 2.0, r[2] + 2.0, r[3] + 2.0)))
+        b = _r4((r[0] - 2.0, r[1] - 2.0, r[2] + 2.0, r[3] + 2.0))
+        blockers.append(b)
+        flat[b] = flat.get(b, True) and (z1 <= ground_z + PAVED_MAX and z1 - z0 < PAVED_MAX)
+    # paved: blockers whose parts all stay within 12 in of grade (drive, walk, patio slab);
+    # a raised porch / deck is a blocker but not paving (veg_lib.hardscape's drawn drive)
+    paved = [b for b in sorted(set(blockers)) if flat.get(b)]
+    paved = [b for b in paved if not any(o != b and _overlap(b, o) > 0.5 and not flat.get(o) for o in flat)]
+    # door leaves near the first floor (entry and garage doors); hardscape keeps the ones on the
+    # front face
+    fl = min([z0 for _r, z0 in body.values()] + [z for z, _m in floors]) if (body or floors) else ground_z
+    dl = sorted({_r4(r) for r, z0 in doors if z0 <= fl + 24.0})
     return {'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
-            'blockers': [list(r) for r in sorted(set(blockers))]}
+            'blockers': [list(r) for r in sorted(set(blockers))], 'paved': [list(r) for r in paved],
+            'doors': [list(r) for r in dl]}
 
 
 def _union(rects):

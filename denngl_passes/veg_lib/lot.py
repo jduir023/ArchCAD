@@ -4,8 +4,8 @@ Everything is derived from the plan footprint (veg_lib.common.Site) and its seed
 runtime only; nothing is written back to the document, so .acad files stay identical.
 
 Props (one static VBO, one draw): AC condenser against a side wall, mailbox on a post at
-the road edge beside the drive, 2 roll-out trash cans on the drive by the garage face, a
-satellite dish on a fascia bracket, a wood utility pole with street lines and a catenary
+the road edge beside the drive, 2 roll-out trash cans on the drive by the garage face, the
+concrete drive + front walk and 2-3 corner accent plants (veg_lib.hardscape), a satellite dish on a fascia bracket, a wood utility pole with street lines and a catenary
 service drop (power lines gated by tier key props_power_lines), and the foundation beds'
 mulch + black landscape edging (veg_lib.yard).
 Prop vertex: pos (3f, plan inches, Z up), normal (3f), colour (3f linear), rough, metal.
@@ -39,6 +39,14 @@ C_POLE = (0.16, 0.11, 0.07)
 C_WIRE = (0.02, 0.02, 0.02)
 C_MULCH = (0.085, 0.048, 0.028)     # shredded hardwood mulch (linear)
 C_EDGING = (0.035, 0.035, 0.035)
+C_CONCRETE = (0.36, 0.35, 0.32)      # broom-finished concrete (linear)
+C_JOINT = (0.12, 0.115, 0.105)       # control-joint saw cuts / slab edge shadow
+C_SAGO = (0.022, 0.06, 0.018)        # sago palm (cycad) fronds, glossy dark green
+C_SAGO_TRUNK = (0.16, 0.11, 0.07)
+C_FOUNTAIN = (0.13, 0.035, 0.04)     # purple fountain grass blades
+C_PLUME = (0.42, 0.3, 0.26)          # its seed plumes
+SLAB_TOP = 4.0                       # new concrete top above grade (hides 2.5-3.4 in blades)
+JOINT_FT = 10.0
 
 
 class _Mesh:
@@ -104,6 +112,11 @@ class _Mesh:
             for o in (side, up):
                 self.quad(a - o, b - o, b + o, a + o, col, 0.5, 0.0, n=(0.0, 0.0, 1.0))
 
+    def quad2(self, a, b, c, d, col, rough=0.6, metal=0.0):
+        """Double-sided quad (fronds, blades)."""
+        self.quad(a, b, c, d, col, rough, metal)
+        self.quad(d, c, b, a, col, rough, metal)
+
     def array(self):
         return np.asarray(self.v, 'f4').reshape(-1, PROP_FLOATS)
 
@@ -111,11 +124,29 @@ class _Mesh:
 # -- site helpers ---------------------------------------------------------------------
 
 def _drive(site):
+    """(rect, top z) of the drive: QB's hardscape drive (drawn slab run on to the street, or
+    a 12 ft one) when there is one, else the biggest drawn paved rect."""
+    hard = getattr(site, 'hard', None) or {}
+    if hard.get('drive') is not None:
+        z = site.ground_z + SLAB_TOP
+        drawn = hard.get('drawn')
+        if drawn is not None and site.paved:
+            i = int(np.argmax([_overlap_area(p, drawn) for p in site.paved]))
+            if _overlap_area(site.paved[i], drawn) > 0 and i < len(getattr(site, 'paved_z', []) or []):
+                z = max(site.ground_z + 0.5, float(site.paved_z[i]))
+        return tuple(hard['drive']), float(z)
     if not site.paved:
         return None, site.ground_z
     i = int(np.argmax([(r[2] - r[0]) * (r[3] - r[1]) for r in site.paved]))
     z = site.paved_z[i] if i < len(getattr(site, 'paved_z', []) or []) else site.ground_z
     return site.paved[i], float(z)
+
+
+def _in_house(site, x, y, pad=6.0):
+    """(x, y) inside any building footprint (the house rects, and the plan layout's walls /
+    rooms when the Site has a hardscape plan): props there are skipped, never forced."""
+    from .common import point_in_rects
+    return point_in_rects(x, y, site.house_rects or [], pad)
 
 
 def _street_dist(site):
@@ -233,6 +264,140 @@ def _beds(m, site):
     return len(beds)
 
 
+def _slab(m, r, z0, top, rng, f):
+    """Concrete slab over plan rect r: panels on a ~10 ft joint grid (tone jitter per panel),
+    dark joints between them, and the exposed edge faces."""
+    x0, y0, x1, y1 = r
+    if x1 - x0 < 6.0 or y1 - y0 < 6.0:
+        return 0
+    m.box(((x0 + x1) / 2, (y0 + y1) / 2, z0), (x1 - x0, y1 - y0, top - z0 - 0.15), 0.0, C_JOINT, 0.9)
+    nx = max(1, int(round((x1 - x0) / (JOINT_FT * FT))))
+    ny = max(1, int(round((y1 - y0) / (JOINT_FT * FT))))
+    xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)
+    g = 0.35                                    # half joint width (in)
+    for i in range(nx):
+        for j in range(ny):
+            c = tuple(np.array(C_CONCRETE) * float(rng.uniform(0.9, 1.08)))
+            a0, a1 = xs[i] + (g if i else 0.0), xs[i + 1] - (g if i < nx - 1 else 0.0)
+            b0, b1 = ys[j] + (g if j else 0.0), ys[j + 1] - (g if j < ny - 1 else 0.0)
+            m.quad((a0, b0, top), (a1, b0, top), (a1, b1, top), (a0, b1, top), c, 0.82, 0.0, n=(0.0, 0.0, 1.0))
+    return nx * ny
+
+
+def _sago(m, x, y, gz, rng):
+    """Sago palm (cycad): stubby trunk + ~16 arching, tapering fronds (~3 ft spread)."""
+    th = float(rng.uniform(6, 12))
+    m.cyl((x, y, gz), 5.0, 4.0, th, C_SAGO_TRUNK, 0.9, 0.0, segs=8)
+    n = 16
+    for k in range(n):
+        az = 2 * math.pi * k / n + float(rng.uniform(-0.12, 0.12))
+        L = float(rng.uniform(26, 36))
+        rise = float(rng.uniform(0.5, 0.9))
+        d = np.array((math.cos(az), math.sin(az), 0.0))
+        side = np.array((-d[1], d[0], 0.0))
+        pts, wid = [], []
+        for i in range(6):
+            t = i / 5
+            pts.append(np.array((x, y, gz + th)) + d * L * t + np.array((0, 0, L * (rise * t - 0.75 * t * t))))
+            wid.append(3.8 * (1 - t) + 0.6)
+        col = tuple(np.array(C_SAGO) * float(rng.uniform(0.85, 1.2)))
+        for i in range(5):
+            a, b = pts[i], pts[i + 1]
+            m.quad2(a - side * wid[i], b - side * wid[i + 1], b + side * wid[i + 1], a + side * wid[i], col, 0.45, 0.0)
+
+
+def _fountain(m, x, y, gz, rng):
+    """Purple fountain grass clump: ~40 arching blades + tan seed plumes (~3 ft)."""
+    for k in range(40):
+        az = float(rng.uniform(0, 2 * math.pi))
+        L = float(rng.uniform(22, 34))
+        lean = float(rng.uniform(0.25, 0.7))
+        d = np.array((math.cos(az), math.sin(az), 0.0))
+        side = np.array((-d[1], d[0], 0.0)) * 0.45
+        base = np.array((x, y, gz)) + d * float(rng.uniform(0, 5))
+        pts = [base + d * L * lean * t * t + np.array((0, 0, L * t * (1 - 0.35 * t))) for t in (0.0, 0.35, 0.7, 1.0)]
+        col = tuple(np.array(C_FOUNTAIN) * float(rng.uniform(0.8, 1.25)))
+        for i in range(3):
+            w0, w1 = 1.0 - i * 0.3, 1.0 - (i + 1) * 0.3
+            m.quad2(pts[i] - side * w0, pts[i + 1] - side * w1, pts[i + 1] + side * w1, pts[i] + side * w0, col, 0.7, 0.0)
+        if k % 3 == 0:                                   # plume: a tan spike off the blade tip
+            tip = pts[-1]
+            up = np.array((d[0] * 0.4, d[1] * 0.4, 1.0))
+            up /= np.linalg.norm(up)
+            m.quad2(tip - side * 1.6, tip + up * 9 - side * 0.4, tip + up * 9 + side * 0.4, tip + side * 1.6, C_PLUME, 0.8, 0.0)
+
+
+def _hardscape(m, site, rng):
+    """QB-15t: concrete drive (only the part beyond a drawn slab) + walk, accent plants in
+    mulch rings.  Returns placements for `where`."""
+    hard = getattr(site, 'hard', None)
+    if not hard:
+        return {}
+    gz = site.ground_z
+    f = np.asarray(hard.get('front') or site.front, 'f8')
+    out = {}
+    drive = hard.get('drive')
+    if drive is not None:
+        r, top = _drive(site)
+        drawn = hard.get('drawn')
+        if hard.get('drive_drawn') and drawn is not None:
+            r = _beyond(r, drawn, f)
+        if r is not None and _slab(m, r, gz - 1.0, top, rng, f):
+            out['drive'] = [round(v, 1) for v in r]
+    walks = [w for w in hard.get('walks') or () if _slab(m, tuple(w), gz - 1.0, gz + SLAB_TOP - 1.0, rng, f)]
+    if walks:
+        out['walks'] = len(walks)
+    sw = hard.get('sidewalk')
+    if sw is not None:
+        d = tuple(drive) if drive is not None else None
+        for piece in _minus(tuple(sw), d):          # the drive runs through it at its own level
+            _slab(m, piece, gz - 1.0, gz + SLAB_TOP - 0.5, rng, f)
+        out['sidewalk'] = True
+    acc = []
+    for x, y, kind in hard.get('accents') or ():
+        ring = 22.0
+        segs = 14
+        for k in range(segs):
+            a0, a1 = 2 * math.pi * k / segs, 2 * math.pi * (k + 1) / segs
+            m.tri((x, y, gz + 1.2), (x + ring * math.cos(a0), y + ring * math.sin(a0), gz + 1.2),
+                  (x + ring * math.cos(a1), y + ring * math.sin(a1), gz + 1.2), (0.0, 0.0, 1.0), C_MULCH, 0.95, 0.0)
+        (_sago if kind == 'sago' else _fountain)(m, x, y, gz + 1.2, rng)
+        acc.append(kind)
+    if acc:
+        out['accents'] = acc
+    return out
+
+
+def _minus(r, cut):
+    """Rect r minus the cross rect `cut` (pieces left and right / above and below)."""
+    if cut is None or _overlap_area(r, cut) <= 0:
+        return [r]
+    x0, y0, x1, y1 = r
+    if (x1 - x0) >= (y1 - y0):
+        return [p for p in ((x0, y0, cut[0], y1), (cut[2], y0, x1, y1)) if p[2] - p[0] > 6.0]
+    return [p for p in ((x0, y0, x1, cut[1]), (x0, cut[3], x1, y1)) if p[3] - p[1] > 6.0]
+
+
+def _overlap_area(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return max(w, 0.0) * max(h, 0.0)
+
+
+def _beyond(r, drawn, f):
+    """The part of drive rect r past the drawn slab along f (None when nothing is left)."""
+    x0, y0, x1, y1 = r
+    if f[0] > 0.5:
+        x0 = max(x0, drawn[2])
+    elif f[0] < -0.5:
+        x1 = min(x1, drawn[0])
+    elif f[1] > 0.5:
+        y0 = max(y0, drawn[3])
+    else:
+        y1 = min(y1, drawn[1])
+    return (x0, y0, x1, y1) if x1 - x0 > 6.0 and y1 - y0 > 6.0 else None
+
+
 def build_props(site, vt) -> tuple[np.ndarray, dict]:
     """(vertices (n, PROP_FLOATS) float32, placements) for the lot; empty when off/None."""
     if site is None or not vt.get('props_on'):
@@ -248,7 +413,7 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     fronts = _walls_by(site, 1) or sides
     anc = anchors(site)
     # AC condenser on its pad, against a side wall (in the side bed when there is one)
-    if anc.get('ac'):
+    if anc.get('ac') and not _in_house(site, anc['ac'][0], anc['ac'][1], 16.0):
         x, y, nx, ny = anc['ac']
         p, n = np.array((x, y)), np.array((nx, ny))
         yaw = math.atan2(nx, -ny)
@@ -270,10 +435,12 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     else:
         base = np.asarray(site.center) + f * sd + side * 8 * FT
     yaw = math.atan2(f[1], f[0])
-    m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
-    m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
-    where['mailbox'] = (float(base[0]), float(base[1]))
+    if not _in_house(site, base[0], base[1], 12.0):     # a plan bigger than its lawn: no mailbox
+        m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
+        m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
+        where['mailbox'] = (float(base[0]), float(base[1]))
     # trash cans by the garage: on the drive, against the garage face, beside the door
+    anc['trash'] = [t for t in anc.get('trash', ()) if not _in_house(site, t[0], t[1], 12.0)]
     for k, (x, y, yaw2, cz) in enumerate(anc.get('trash', ())):
         col = C_CAN[k % 2]
         yaw2 += float(rng.normal(0, 0.08))
@@ -281,6 +448,8 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         m.box((x, y, cz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
     if anc.get('trash'):
         where['trash'] = len(anc['trash'])
+    # concrete drive + walk, corner accent plants (QB-15t lawn edges)
+    where.update(_hardscape(m, site, site.rng('hardscape')))
     # mulch beds with black landscape edging (foundation plantings)
     nb = _beds(m, site)
     if nb:
@@ -307,6 +476,7 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         edge = float(np.max(P @ -side))
         pole = np.asarray(site.center) + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
         H = 34 * FT
+    if vt.get('props_power_lines') and not _in_house(site, pole[0], pole[1], 24.0):
         m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
         arm_z = H - 18.0
         m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)

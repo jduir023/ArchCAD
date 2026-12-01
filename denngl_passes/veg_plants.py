@@ -159,6 +159,8 @@ class VegPlantsPass(Pass):
             ac = anchors(site).get('ac') if site is not None else None
             if ac:
                 keep.append((ac[0], ac[1], 40.0))            # AC pad: no shrub on it
+            for x, y, _k in ((getattr(site, 'hard', None) or {}).get('accents') or ()):
+                keep.append((x, y, 42.0))                    # corner accent plant + mulch ring
             self.inst = place(site, vt, keep)
             self._inst_key = key
         return site, vt, self.inst
