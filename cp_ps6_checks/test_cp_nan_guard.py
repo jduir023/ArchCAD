@@ -898,3 +898,131 @@ def test_r7_facade_fill_lifts_walls_not_floors_and_is_finite(ctx):
         _finite(shot(wall, bad)[..., :3], 0.0, 60000.0)
     for x in keep + [wall, floor, ibo]:
         x.release()
+
+
+def _r8_pbr(ctx, value=1.0):
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=value)
+
+    def mesh(p0, du, dv, n, uvs=8.0):
+        t, b = du / np.linalg.norm(du), dv / np.linalg.norm(dv)
+        rows = [np.concatenate([p0 + a * du + c * dv, n, (a * uvs, c * uvs), t, b]) for a, c in ((0, 0), (1, 0), (1, 1), (0, 1))]
+        return ctx.buffer(np.asarray(rows, 'f4').tobytes())
+    ibo = ctx.buffer(np.array([0, 1, 2, 0, 2, 3], 'u4').tobytes())
+    wall = mesh(np.array([-300.0, -50.0, 0.0], 'f4'), np.array([600.0, 0.0, 0.0], 'f4'), np.array([0.0, 250.0, 0.0], 'f4'),
+                np.array([0.0, 0.0, 1.0], 'f4'))
+    floor = mesh(np.array([-300.0, 0.0, 170.0], 'f4'), np.array([600.0, 0.0, 0.0], 'f4'), np.array([0.0, 0.0, -170.0], 'f4'),
+                 np.array([0.0, 1.0, 0.0], 'f4'))
+    _set(p, **_cam_uniforms())
+    _set(p, u_sun_color=(0.0, 0.0, 0.0), u_ibl_intensity=1.0, u_use_sh=0, u_base_color=(0.45, 0.55, 0.7), u_roughness=0.8,
+         u_rough_min=0.6, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0),
+         u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0, u_pl_count=0, u_wet_k=0.0,
+         u_wet_pool=0.0, u_lawn_on=0.0, u_dirt_on=0.0, u_weather=0.0, u_ssgi_gain=0.0,
+         u_ground_fade=(0.0, 0.0, 0.0, 0.0), u_fog_density=0.0, u_wet=0.0, u_facade_fill=0.0, u_ground_fill=0.0,
+         u_lap=(0.0, 0.0, 0.0, 0.0))
+    return p, keep, wall, floor, ibo
+
+
+def test_r8_ground_fill_lifts_floors_not_walls_and_is_finite(ctx):
+    """CP r8: u_ground_fill adds dusk sky fill on up-facing ground only (a wall is unchanged); hostile
+    values stay finite."""
+    p, keep, wall, floor, ibo = _r8_pbr(ctx)
+
+    def shot(vbo, f):
+        _set(p, u_ground_fill=f)
+        return _pbr_floor(ctx, p, vbo, ibo)[0]
+    f0, f3 = shot(floor, 0.0), shot(floor, 3.0)
+    m = f0[..., 3] > 0.5
+    assert m.sum() > 50 and f3[m, :3].mean() > 1.5 * f0[m, :3].mean()
+    w0, w3 = shot(wall, 0.0), shot(wall, 3.0)
+    mw = w0[..., 3] > 0.5
+    assert mw.sum() > 50 and np.allclose(w0[mw, :3], w3[mw, :3], rtol=1e-4, atol=1e-5)
+    for bad in (float('nan'), float('inf'), -float('inf'), 1e30, -5.0):
+        _finite(shot(floor, bad)[..., :3], 0.0, 60000.0)
+    for x in keep + [wall, floor, ibo]:
+        x.release()
+
+
+def test_r8_facade_fill_keeps_the_siding_colour(ctx):
+    """CP r8: the dusk facade fill is tinted by the albedo (chroma boosted), so a blue siding wall stays blue."""
+    p, keep, wall, floor, ibo = _r8_pbr(ctx)
+    _set(p, u_facade_fill=2.3)
+    a = _pbr_floor(ctx, p, wall, ibo)[0]
+    m = a[..., 3] > 0.5
+    rgb = a[m, :3].mean(0)
+    assert rgb[2] > rgb[0] * 1.2, rgb                 # albedo (0.45, 0.55, 0.7): fill keeps it blue
+    for x in keep + [wall, floor, ibo]:
+        x.release()
+
+
+def test_r8_lap_shading_varies_along_world_up_not_along_the_wall(ctx):
+    """CP r8: u_lap course shadow lines follow v (world up on walls): on a wall facing the camera the
+    on/off difference changes row to row (horizontal laps) and hardly within a row; hostile u_lap values
+    stay finite; floors (not vertical) are untouched."""
+    p, keep, wall, floor, ibo = _r8_pbr(ctx)
+
+    def shot(vbo, lap):
+        _set(p, u_lap=lap)
+        return _pbr_floor(ctx, p, vbo, ibo)[0]
+    off = shot(wall, (0.0, 0.0, 0.0, 0.0))
+    on = shot(wall, (0.5, 0.38, 0.1, 1.0))           # 4 courses over the 250 in wall (uv v 0..8)
+    m = off[..., 3] > 0.5
+    rows = [r for r in range(H) if m[r].sum() > W * 0.5]
+    assert len(rows) > 10
+    d = (on[..., :3].mean(2) - off[..., :3].mean(2))
+    row_mean = np.array([d[r, m[r]].mean() for r in rows])
+    within = np.array([d[r, m[r]].std() for r in rows])
+    assert np.abs(d[m]).max() > 1e-3                 # the laps show
+    assert row_mean.std() > 4.0 * within.mean(), (row_mean.std(), within.mean())
+    f0, f1 = shot(floor, (0.0, 0.0, 0.0, 0.0)), shot(floor, (0.5, 0.38, 0.1, 1.0))
+    mf = f0[..., 3] > 0.5
+    assert np.allclose(f0[mf, :3], f1[mf, :3], rtol=1e-4, atol=1e-5)
+    nan, inf = float('nan'), float('inf')
+    for bad in ((nan, 0.4, 0.1, 1.0), (0.5, nan, 0.1, 1.0), (0.5, 0.4, inf, 1.0), (1e30, 1e30, -1e30, 1.0),
+                (-3.0, 0.4, 0.1, 1.0), (0.5, -9.0, 9.0, nan), (1e-30, 0.4, 0.1, 1.0)):
+        _finite(shot(wall, bad)[..., :3], 0.0, 60000.0)
+    _set(p, u_weather=1.0, u_ground_y=-50.0)       # streak gate with weathering on
+    _finite(shot(wall, (0.5, 0.38, 0.1, 1.0))[..., :3], 0.0, 60000.0)
+    for x in keep + [wall, floor, ibo]:
+        x.release()
+
+
+def test_r8_dusk_sky_background_darkens_up_and_is_finite(ctx):
+    """CP r8: u_sky_bg darkens the sky above the horizon glow; off = unchanged; hostile values finite."""
+    from denngl_passes.look import sky_bg
+    from denngl_passes.frame_view import look_at
+    vs, fs = PROGRAMS['sky']
+    defs = tiers.shader_defines(tiers.TIERS['high'])
+    ps = ctx.program(vertex_shader=shader_source(vs, defs), fragment_shader=shader_source(fs, defs))
+    P = _persp(fov=70.0)
+    view = look_at((0.0, 66.0, 0.0), (0.0, 466.0, 1000.0)).astype('f8')              # ~22 deg up
+    _set(ps, u_inv_view_proj=np.linalg.inv(P @ view), u_cam_pos=(0.0, 66.0, 0.0), u_fog_density=0.0,
+         u_fog_color=(0.6, 0.7, 0.8), u_sky_mode=0, u_sun_dir=(-0.93, 0.15, 0.35), u_sun_color=(1.2, 0.6, 0.25),
+         u_turbidity=3.0, u_sky_intensity=1.0, u_sky_zenith=(1.0, 1.0, 1.0, 0.0), u_sky_grey=(1.0, 1.0, 1.0, 0.0))
+    _set(ps, u_sky_bg=(1.0, 0.0, 1.0, 0.0))
+    off = _run(ctx, ps)[..., :3]
+    _set(ps, u_sky_bg=sky_bg('dusk'))
+    on = _run(ctx, ps)[..., :3]
+    _finite(on, 0.0, 60000.0)
+    assert on.mean() < off.mean() * 0.75
+    nan = float('nan')
+    for z in ((nan, 0.0, 0.3, 1.0), (0.3, nan, nan, 1.0), (1e30, -1e30, 1e30, 1.0), (-5.0, 0.3, 0.3, 1.0), (0.3, 0.3, 0.3, 1.0)):
+        _set(ps, u_sky_bg=z)
+        _finite(_run(ctx, ps)[..., :3], 0.0, 60000.0)
+    ps.release()
+
+
+def test_r8_exposure_adapt_respects_the_dusk_cap(ctx):
+    """CP r8: a dark dusk frame is not exposed up past look.exposure_clamp's dusk cap."""
+    from denngl_passes.look import exposure_clamp
+    pe = _prog(ctx, 'exposure_adapt')
+    lo, hi = exposure_clamp(1.0)
+    ts = [_tex(ctx, np.full((1, 1), math.log(1e-3)), 4), _tex(ctx, np.full((1, 1), 0.0), 5)]
+    _set(pe, u_lum=4, u_prev=5, u_lum_lod=0.0, u_dt=0.016, u_speed=1.5, u_key=0.2, u_ev_clamp=(lo, hi), u_reset=1)
+    e = _run(ctx, pe, comps=1, size=(1, 1))
+    _finite(e, lo, hi)
+    assert e.max() == pytest.approx(hi, rel=1e-4)
+    _set(pe, u_ev_clamp=exposure_clamp(0.0))
+    assert _run(ctx, pe, comps=1, size=(1, 1)).max() > hi * 2
+    for t in ts:
+        t.release()
