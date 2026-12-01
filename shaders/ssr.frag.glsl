@@ -51,5 +51,8 @@ void main() {
     vec2 edge = smoothstep(0.0, 0.1, hit_uv) * (1.0 - smoothstep(0.9, 1.0, hit_uv));
     float conf = edge.x * edge.y * (1.0 - smoothstep(u_max_rough * 0.6, u_max_rough, nr.a));
     conf *= 1.0 - smoothstep(0.7, 1.0, distance(view_pos_from_depth(hit_uv, texture(u_depth, hit_uv).r, u_inv_proj), P) / u_max_dist);
+    // r6: a valid hit faces the ray (rejects back faces and the rising ray grazing the lawn / ground)
+    vec3 Nh = texture(u_normal_rough, hit_uv).xyz * 2.0 - 1.0;
+    conf *= dot(Nh, Nh) > 0.25 ? smoothstep(-0.05, 0.2, dot(normalize(Nh), -R)) : 1.0;
     o_ssr = vec4(texture(u_color, hit_uv).rgb, conf);
 }

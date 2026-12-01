@@ -700,3 +700,64 @@ def test_r6_wet_grass_programs_compile_with_u_wet(ctx):
         for w in (0.0, 1.0, float('nan'), 1e30):
             p['u_wet'].value = w
         p.release()
+
+
+def test_r6_puddles_mirror_the_sky_brighter_than_dry_paving(ctx):
+    """CP r6: puddles reflect sky_ibl at the reflected view with Schlick Fresnel: at eye level (grazing)
+    the puddle pixels are brighter than the same dry paving; from above they are lighter than the wet
+    paving around them (never dark patches); puddle_refl off drops it; hostile u_puddle stays finite."""
+    from denngl_passes.frame_view import look_at
+    from denngl_passes.look import puddle_uniforms
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=1.0)          # uniform bright (overcast) sky, AO open
+    lut = ctx.texture((2, 2), 4, np.tile(np.array([1.0, 0.0, 0.0, 1.0], 'f4'), 4).tobytes(), dtype='f4')
+    lut.use(15)                                               # split-sum LUT: spec weight = F0 (no grazing bias)
+    p['u_brdf_lut'].value = 15
+    keep.append(lut)
+    vbo, ibo = _quad_mesh(ctx)
+    cam = _cam_uniforms()
+    P = _persp()
+
+    def view(eye, at):
+        V = look_at(eye, at)
+        vp = P @ V
+        _set(p, u_view=V, u_view_proj=vp, u_cur_view_proj=vp, u_prev_view_proj=vp, u_cam_pos=eye)
+    _set(p, **cam)
+    _set(p, u_sun_color=(0.0, 0.0, 0.0), u_ibl_intensity=1.0, u_base_color=(0.35, 0.35, 0.33), u_roughness=0.8,
+         u_rough_min=0.6, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0),
+         u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0, u_pl_count=0, u_wet_k=1.0,
+         u_lawn_on=0.0, u_dirt_on=0.0, u_weather=0.0, u_ssgi_gain=0.0, u_ground_fade=(0.0, 0.0, 0.0, 0.0),
+         u_fog_density=0.0)
+    _set(p, **puddle_uniforms())
+
+    def shot(wet, pool):
+        _set(p, u_wet=wet, u_wet_pool=pool)
+        hdr, nr = _pbr_floor(ctx, p, vbo, ibo)[:2]
+        return hdr[..., :3], nr
+    view((0.0, 30.0, 200.0), (0.0, 0.0, -60.0))              # eye level over the paving, grazing far rows
+    dry, dnr = shot(0.0, 1.0)
+    wet, wnr = shot(1.0, 1.0)
+    _finite(wet, 0.0, 60000.0)
+    pud = wnr[..., 3] < 0.001                                 # puddle pixels (a = roughness^2 ~0.0004)
+    rows = np.nonzero(pud.any(1))[0]
+    assert len(rows) > 4, len(rows)
+    floor = pud & (np.arange(H)[:, None] >= np.median(rows))  # the farther half (N.V ~0.1-0.25, as from 5.5 ft)
+    assert floor.sum() > 20, floor.sum()
+    assert wet[floor].mean() > 1.05 * dry[floor].mean(), (wet[floor].mean(), dry[floor].mean())
+    view((0.0, 260.0, 120.0), (0.0, 0.0, 40.0))              # from above
+    wp, wpn = shot(1.0, 1.0)
+    pud = wpn[..., 3] < 0.001
+    film = (wpn[..., 3] > 0.008) & (wpn[..., 3] < 0.05)
+    assert pud.sum() > 20 and film.sum() > 20, (pud.sum(), film.sum())
+    assert wp[pud].mean() > 1.1 * wp[film].mean()            # lighter than the wet paving around (not dark)
+    _set(p, **puddle_uniforms({'puddle_refl': False}))
+    wo, _ = shot(1.0, 1.0)
+    assert wo[pud].mean() < wp[pud].mean()
+    nan = float('nan')
+    for pu in ((nan, 0.16, 1.0, 1.0), (0.02, nan, 1.0, 1.0), (1e30, -1e30, 1e30, 1.0), (-5.0, 9.0, -2.0, 1.0), (0.02, 0.16, 1.0, nan)):
+        _set(p, u_puddle=pu)
+        for wet in (1.0, nan, 1e9):
+            _set(p, u_wet=wet)
+            _finite(_pbr_floor(ctx, p, vbo, ibo)[0][..., :3], 0.0, 60000.0)
+    for t in keep + [vbo, ibo]:
+        t.release()

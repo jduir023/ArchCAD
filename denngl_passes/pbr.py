@@ -207,6 +207,9 @@ class OpaquePBRPass(Pass):
         wet = float((getattr(frame, 'look', None) or {}).get('wet', 0.0) or 0.0)
         frame.targets['wet'] = wet            # task 9.4: published for plug-ins (QB's hardscape / props)
         set_all(p, {'u_wet': wet})
+        if wet > 0.0:                         # r6: puddles mirror the sky
+            from .look import puddle_uniforms
+            set_all(p, puddle_uniforms(getattr(frame, 'look', None)))
         if has_uniform(p, 'u_pl_count'):      # task 9.3: porch / wall lights (0 in daylight)
             pu = getattr(frame, 'pl_uniforms', None)
             if pu is None:

@@ -18,6 +18,7 @@ LOOK_DEFAULTS = {
     'lights': 'auto',         # porch / wall lights at the plan's exterior doors: auto (dusk / night), on, off
     'window_glow': 'auto',    # warm lit interiors behind the window panes: auto (dusk / night), on, off
     'wet': 0.0,               # task 9.4: rain wetness 0..1 (wet drive / walks / slabs, roof sheen)
+    'puddle_refl': True,      # r6: puddles mirror the sky (sky_ibl at the reflected view, Schlick, SSR)
 }
 
 
@@ -155,6 +156,17 @@ def wet_ev_bias(wet) -> float:
 # (sky_ibl.sky_grey -> u_sky_grey), and the sun disk fades with it.
 WET_SKY_GREY = (0.93, 0.98, 1.06)      # r6: cool overcast grey (luminance-neutral tint)
 WET_SKY_STRENGTH = 0.88
+
+
+PUDDLE_F0 = 0.02                       # r6: water
+PUDDLE_REFL_MIN = 0.2                  # r6: reflectance floor (ripples / film): sky reads from above too
+PUDDLE_GAIN = 1.0
+
+
+def puddle_uniforms(look=None):
+    """r6: pbr.frag u_puddle = (F0, reflectance floor, gain, on); off with look option puddle_refl=off."""
+    on = bool((look or {}).get('puddle_refl', True))
+    return {'u_puddle': (PUDDLE_F0, PUDDLE_REFL_MIN, PUDDLE_GAIN, 1.0 if on else 0.0)}
 
 
 def wet_sky_grade(wet):

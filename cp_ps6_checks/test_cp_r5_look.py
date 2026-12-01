@@ -140,7 +140,7 @@ def test_wet_shader_pools_by_material_and_keeps_the_old_entry():
     src = (ROOT / 'shaders' / 'wet.glsl').read_text()
     assert 'void cp_wet_pool(' in src and 'void cp_wet(' in src and 'bad_f(pool)' in src
     pbr = (ROOT / 'shaders' / 'pbr.frag.glsl').read_text()
-    assert 'uniform float u_wet_pool;' in pbr and 'cp_wet_pool(s.albedo, s.rough, s.N, s.spec' in pbr
+    assert 'uniform float u_wet_pool;' in pbr and 'cp_wet_pool_m(s.albedo, s.rough, s.N, s.spec' in pbr   # r6: + puddle mask out
 
 
 def test_wet_dims_the_sun():

@@ -27,8 +27,10 @@
 // r5: darker / glossier (roof, deck, paving), and puddles on flat parts by the material's pool
 // amount (pbr_materials.WET_POOL: paving 1, deck 0.6): mirror-flat, F0 ~0.09 so the sky reads
 // in them from the aerial view too (IBL / SSR pick the roughness up from o_normal_rough).
-void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
-                 vec3 Ng, vec3 world, float wet, float k, float pool) {
+// r6: puddle = the puddle mask (0..1) for cp_puddle_reflect (pbr.frag).
+void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
+                   vec3 Ng, vec3 world, float wet, float k, float pool, out float puddle) {
+    puddle = 0.0;
     if (bad_f(wet) || bad_f(k) || !(wet > 0.0) || !(k > 0.0)) return;
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
@@ -48,9 +50,35 @@ void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float
         rough = mix(rough, 0.02, pm);
         N = safe_normalize(mix(N, Ng, pm), Ng);
         albedo *= 1.0 - 0.35 * pm;
-        spec = mix(spec, 0.75, pm);
+        spec = mix(spec, 0.0, pm);    // r6: the water surface's reflection is cp_puddle_reflect (sky_ibl, Schlick)
+        puddle = pm;
     }
 }
+void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
+                 vec3 Ng, vec3 world, float wet, float k, float pool) {
+    float pm;
+    cp_wet_pool_m(albedo, rough, N, spec, metal, Ng, world, wet, k, pool, pm);
+}
+#ifdef DENNGL_IBL
+// r6: puddles mirror the sky.  x = water F0 (0.02), y = reflectance floor (ripples / thin film keep the
+// sky readable from above: never a dark patch), z = gain, w = on (look option 'puddle_refl').
+uniform vec4 u_puddle;
+float cp_puddle_fresnel(float NoV, vec4 pu) {
+    float f0 = saturate(pu.x);
+    float F = f0 + (1.0 - f0) * pow(1.0 - saturate(NoV), 5.0);     // Schlick
+    return saturate(max(F, saturate(pu.y)) * clamp(pu.z, 0.0, 4.0));
+}
+// Water layer over the (darkened) ground: col = ground x (1 - F) + sky_ibl(R) x F, R = the view
+// direction reflected on the flat puddle; spec_w carries F so ssr_composite swaps the sky for the
+// screen-space hit where SSR is valid (ssr.frag rejects back-facing / ground hits).
+void cp_puddle_reflect(inout vec3 col, inout vec3 spec_w, vec3 V, vec3 Ng, float pm, float ibl_int) {
+    if (!(pm > 0.0) || !(u_puddle.w > 0.5) || bad_f(u_puddle.x + u_puddle.y + u_puddle.z) || bad_f(ibl_int)) return;
+    float F = cp_puddle_fresnel(dot(Ng, V), u_puddle) * saturate(pm);
+    vec3 sky = hdr_safe(env_prefilter(reflect(-V, Ng), 0.0)) * max(ibl_int, 0.0);
+    col = col * (1.0 - F) + sky * F;
+    spec_w = spec_w * (1.0 - F) + vec3(F);
+}
+#endif
 // task 9.4 signature (QB props can keep calling it): k >= 0.9 pools like paving
 void cp_wet(inout vec3 albedo, inout float rough, inout vec3 N, float metal, vec3 Ng, vec3 world,
             float wet, float k) {

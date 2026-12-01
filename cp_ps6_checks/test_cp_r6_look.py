@@ -62,3 +62,20 @@ def test_r6_wet_roof_deck_glossier():
         vals[k] = float(line.split()[2])
     assert vals['WET_ROUGH_SLOPE'] <= 0.2 and vals['WET_ROUGH_FLAT'] <= 0.08 and vals['WET_SPEC'] >= 0.8
     assert 'mix(WET_ROUGH_SLOPE, WET_ROUGH_FLAT, up)' in s
+
+
+def test_r6_puddle_uniforms_and_switch():
+    assert LK.LOOK_DEFAULTS['puddle_refl'] is True
+    u = LK.puddle_uniforms(LK.look_options())['u_puddle']
+    assert len(u) == 4 and u[3] == 1.0 and math.isclose(u[0], 0.02) and 0.05 <= u[1] <= 0.4 and u[2] > 0.0
+    assert all(math.isfinite(x) for x in u)
+    off = LK.look_options({'look': {'puddle_refl': 'off'}})
+    assert off['puddle_refl'] is False and LK.puddle_uniforms(off)['u_puddle'][3] == 0.0
+    assert LK.puddle_uniforms(None)['u_puddle'][3] == 1.0
+    w = _src('shaders/wet.glsl')
+    assert 'uniform vec4 u_puddle;' in w and 'env_prefilter(reflect(-V, Ng), 0.0)' in w and 'pow(1.0 - saturate(NoV), 5.0)' in w
+    assert 'spec_w = spec_w * (1.0 - F) + vec3(F);' in w           # SSR composite blends by the same weight
+    p = _src('shaders/pbr.frag.glsl')
+    assert 'cp_puddle_reflect(col, specw, V, Ng, puddle, u_ibl_intensity);' in p
+    assert 'puddle_uniforms(' in _src('denngl_passes/pbr.py')
+    assert 'smoothstep(-0.05, 0.2, dot(normalize(Nh), -R))' in _src('shaders/ssr.frag.glsl')
