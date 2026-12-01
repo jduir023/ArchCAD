@@ -74,7 +74,11 @@ def test_classic_faces_have_no_rich_keys_and_ignore_uids():
     # Roof hardware boards (cq-3d5 ties/bracing, cp-3d-roof overhang
     # members) carry a 'part' tag in both renderers by design; nothing
     # else rich may leak into classic faces.
-    roof_hw = {'tie', 'brace', 'eave', 'barge', 'lookout'}
+    # Framing members also carry a part tag in both renderers (cq-rend-frame3).
+    roof_hw = {'tie', 'brace', 'eave', 'barge', 'lookout',
+               'sill_plate', 'top_plate_lo', 'top_plate_hi', 'top_plate_lap',
+               'ridge_board', 'collar', 'osb_rim', 'tji_flange', 'tji_web',
+               'floor_truss', 'footing', 'skirt', 'carrier', 'knee', 'purlin'}
     leaked = [f for f in plain
               if (extra - {'part'}) & set(f)
               or ('part' in f and f['part'] not in roof_hw)]
