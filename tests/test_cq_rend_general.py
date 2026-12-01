@@ -326,7 +326,6 @@ def _cases():
 KNOWN = {
     'fixture:kyles monstrosity.acad': 'CLEAR, LOT',
     'gen:huge': 'LOT',
-    'gen:noroof': 'RAISED',
 }
 
 
