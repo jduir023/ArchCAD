@@ -33,16 +33,16 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2256, 'a1a99c0065b276156b5f468dc0786b6ae70f89ec1858d5ab06cbc0e7a9b1eac2'),
-    'gable_24x30_e24': (1750, '4b0a157996578964c9b063ee2e7ba8b539827f1f5bd2ba82a98a1c900b1af5f2'),
-    'gable_30x40_e0': (2000, 'c446f3fab258065a18a1ab30367848f9f4df729dd81a5498842e157744bd72dd'),
-    'hip_30x40_e18': (826, 'b3a1ec8a83c46b7a2539708b7e59ba378b9a2b85165cd04e5e0ed51713c34327'),
-    'pole_30x40_e18': (1320, '9da1cd54f754bdc6c7a1e7a0ad824b3fbc4ba8fee782db58ced161bf9ea9820a'),
+    'gable_30x40_e18': (2578, '81f75e0c3efaf632cd5d8a8c749419346430706f62dc24250d6446b40c6a7e84'),
+    'gable_24x30_e24': (2048, 'ef7369dc4b856cd51fb961e5ab4b40c27cdc0e62d60829d5e2dc22b26c7084ca'),
+    'gable_30x40_e0': (2314, '9fe2cd7a98300dbc7d3e771e40eb44afb6160fcd5c8cce7842e1e6f2d9d2d218'),
+    'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
+    'pole_30x40_e18': (1774, 'cd1c5a84f8a597a6fd61e6bfdf91033a602dba4530fa7ffbdf7153b9800cf473'),
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
 # model including the rafters is pinned here.
-HIP_FRAMED_DIGEST = (1426, '25a28359c38f8e64113650001ed384f9ff70fde405911de059d5cb74bc7dfdc5')
+HIP_FRAMED_DIGEST = (1992, 'fab708d232b9dbfd0beba4fb044078fc4033ce966150f3c0c73ad2310aba8b3d')
 
 
 def _base_view(name, faces):
@@ -452,11 +452,14 @@ def test_30x40_stick_gable_counts():
     assert not any(f.get('part') == 'brace' for f in faces)
 
 
-def test_stick_gable_has_no_dropped_truss():
+def test_stick_gable_end_rafter_is_dropped_under_the_lookouts():
+    """Stick gable-end rafters drop one lookout depth so outriggers notch over them."""
+    import viewer3d_roof_hw as _hw
     peak = PLATE + 3.5 + 180.0 * PITCH / 12.0
     faces = _faces(roof_framing='stick')
-    assert _end_chord_top(faces) == pytest.approx(peak)
-    assert _end_chord_top(faces, y=480.0) == pytest.approx(peak)
+    assert _end_chord_top(faces) == pytest.approx(peak - _hw.LOOKOUT_D)
+    assert _end_chord_top(faces, y=480.0) == pytest.approx(peak - _hw.LOOKOUT_D)
+    assert _end_chord_top(faces, y=240.0) == pytest.approx(peak)
 
 
 def test_stick_lookouts_sit_over_the_gable_end_wall_and_rafter():
@@ -481,10 +484,11 @@ def test_stick_lookouts_sit_over_the_gable_end_wall_and_rafter():
 
 
 def test_stick_old_file_is_base_minus_truss_bracing_only():
-    """Keys absent + stick: the only change from 41114d8 is that the truss
-    laterals / diagonals / gable braces go away, because roof_hardware_points
-    returns them empty for stick-built roofs (schema). Truss stays
-    byte-identical (test_old_file_keys_absent_renders_identical_to_base)."""
+    """Keys absent + stick: truss laterals / diagonals / gable braces go away
+    (schema). Stick adds a viewer-only 2x8 ridge board and collar ties; once
+    those are stripped the frames match. Truss stays byte-identical to the
+    pinned base (test_old_file_keys_absent_renders_identical_to_base)."""
+    extra = ('ridge_board', 'collar')
     for name in ('gable_30x40_e18', 'gable_24x30_e24', 'gable_30x40_e0'):
         with _Provider(_required_only):
             truss = _faces(**CASES[name], roof_framing='truss')
@@ -492,8 +496,10 @@ def test_stick_old_file_is_base_minus_truss_bracing_only():
         n, dig = BASE_DIGESTS[name]
         assert (len(truss), _digest(truss)) == (n, dig)
         assert not any(f.get('part') in NEW_PARTS for f in stick)
-        assert _digest(stick) == _digest(_brace_free(truss))
-        assert len(truss) - len(stick) == 7 * FACES_PER_BOARD
+        core = [f for f in stick if f.get('part') not in extra]
+        assert _digest(core) == _digest(_brace_free(truss))
+        assert any(f.get('part') == 'ridge_board' for f in stick)
+        assert any(f.get('part') == 'collar' for f in stick)
 
 
 # ------------------------------------------------- mainwindow 3D build path

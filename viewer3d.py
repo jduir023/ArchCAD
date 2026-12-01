@@ -107,6 +107,8 @@ MATERIAL_DEFAULTS = {
     'stud': '#e6d3a1', 'plate': '#d7c08a', 'header': '#c4a36a',
     'roof_frame': '#b9926a', 'pole': '#8d6239', 'girt': '#c9a36a',
     'hurricane': '#8a9096',
+    'tji_flange': '#c4a06a', 'tji_web': '#d2b06a', 'osb_rim': '#d2b06a',
+    'lvl': '#b8894c', 'footing': '#8a8580',
 }
 
 # Profiles follow installed vinyl: Royal / Westlake Royal lap, dutch lap,
@@ -290,7 +292,8 @@ _WALL_T = {
     'interior': 4.0, 'exterior_6': 6.0, 'exterior_8': 8.0, 'structural': 12.0,
 }
 _FRAMING = {'joist', 'post', 'beam', 'stud', 'plate', 'header', 'roof_frame',
-            'pole', 'girt', 'hurricane'}
+            'pole', 'girt', 'hurricane',
+            'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'footing'}
 _FIXTURES = {
     'cabinet', 'appliance', 'furniture', 'plumb', 'stair',
     'tree', 'trunk', 'shrub', 'vehicle', 'shape',
@@ -305,6 +308,7 @@ _CUT = _SHELL | {
     'joist', 'post', 'beam', 'floor',
     'deck', 'deck_frame', 'rail', 'porch',
     'stud', 'plate', 'header', 'roof_frame', 'pole', 'girt', 'hurricane',
+    'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'footing',
 }
 # Inclusive ranks: 0 framing, 1 sheathing, 2 exterior, 3 drywall, 4 furnished.
 _STAGE_RANK = {
@@ -314,6 +318,8 @@ _STAGE_SPAN = {
     'stud': (0, 0), 'plate': (0, 0), 'header': (0, 0),
     'roof_frame': (0, 0), 'joist': (0, 0), 'pole': (0, 0), 'girt': (0, 0),
     'hurricane': (0, 0),
+    'tji_flange': (0, 0), 'tji_web': (0, 0), 'osb_rim': (0, 0),
+    'lvl': (0, 0), 'footing': (0, 0),
     'beam': (0, 1),
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
     'porch': (0, 4), 'deck_frame': (0, 4),
@@ -330,6 +336,8 @@ BUILD_STAGES = (
     ('Drywall', 'drywall'),
     ('Furnished', 'furnished'),
 )
+
+_FLOOR_SYSTEM = ''
 
 
 def _stage_allows(mat, rank):
@@ -954,6 +962,8 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         })
         if _RICH:
             _rich_wall(walls[-1], d, wt)
+    if not walls:
+        walls.extend(_implied_walls_from_rooms(items, wall_h))
     claimed = set()
     for d in items:
         story = _item_story(d)
@@ -1165,6 +1175,415 @@ def _opening_ends(width_in):
     return 3, 3
 
 
+
+def _normalize_floor_system(raw):
+    """Aliases shared with the estimator: tji / floor_truss / 2x10 / 2x12 / empty."""
+    if isinstance(raw, dict):
+        est = raw.get('estimator') if isinstance(raw.get('estimator'), dict) else raw
+        raw = (est or {}).get('floor_system', '')
+    text = str(raw or '').strip().lower().replace('-', '').replace(' ', '_')
+    if text in ('2x10', '2x10_rim', '2x10_12', '2x10_12oc'):
+        return '2x10'
+    if text in ('2x12', '2x12_rim', '2x12_12', '2x12_12oc'):
+        return '2x12'
+    if text in ('tji', 'tgi', 'ijoist', 'i_joist', 'i-joist'):
+        return 'tji'
+    if text in ('floor_truss', 'engineered_truss', 'floortruss'):
+        return 'floor_truss'
+    return ''
+
+
+def _floor_depth_in(system, fallback=9.25):
+    return {
+        'tji': 9.5,
+        'floor_truss': 16.0,
+        '2x12': 11.25,
+        '2x10': 9.25,
+    }.get(system or '', fallback)
+
+
+def _tag_kind(faces, start, part=None, kind=None):
+    for f in faces[start:]:
+        if part:
+            f['part'] = part
+        if kind:
+            f['kind'] = kind
+
+
+def _plate_run(faces, wall, z0, z1, mat, s0, s1, part=None):
+    """A plate segment along a wall from station s0 to s1."""
+    length, ux, uy, nx, ny = wall['seg']
+    a = max(0.0, min(length, float(s0)))
+    b = max(0.0, min(length, float(s1)))
+    # Corner laps may extend a few inches past the wall end.
+    a = min(a, b)
+    if b - a < 2.0 and not (s1 > length or s0 < 0):
+        if b - a < 0.8:
+            return
+    a = float(s0)
+    b = float(s1)
+    if b - a < 0.8:
+        return
+    x1, y1 = wall['x1'] + ux * a, wall['y1'] + uy * a
+    x2, y2 = wall['x1'] + ux * b, wall['y1'] + uy * b
+    bx, by = nx * 1.75, ny * 1.75
+    start = len(faces)
+    _prism(faces, [
+        (x1 - bx, y1 - by), (x2 - bx, y2 - by),
+        (x2 + bx, y2 + by), (x1 + bx, y1 + by),
+    ], z0, z1, mat, wall['story'])
+    if part:
+        _mark_part(faces, start, part)
+
+
+def _wall_xy(wall, s):
+    length, ux, uy, nx, ny = wall['seg']
+    return wall['x1'] + ux * s, wall['y1'] + uy * s
+
+
+def _corner_meets(walls, tol=6.0):
+    """Pairs of wall ends that share a corner: (wall, end_s, other, other_s)."""
+    ends = []
+    for w in walls:
+        length = w['seg'][0]
+        ends.append((w, 0.0, w['x1'], w['y1']))
+        ends.append((w, length, w['x1'] + w['seg'][1] * length, w['y1'] + w['seg'][2] * length))
+    out = []
+    for i, (wa, sa, xa, ya) in enumerate(ends):
+        for wb, sb, xb, yb in ends[i + 1:]:
+            if wa is wb or wa['story'] != wb['story']:
+                continue
+            if math.hypot(xa - xb, ya - yb) > tol:
+                continue
+            out.append((wa, sa, wb, sb))
+    return out
+
+
+def _add_three_stud_corner(faces, wall, end_s, wall_h, extra=True):
+    """Two (or three) studs in from a wall end: 3-stud / California packing."""
+    length, ux, uy, nx, ny = wall['seg']
+    zbase = wall.get('z0', _story_z0(wall['story'], wall_h))
+    stud_z0 = zbase + 1.5
+    stud_z1 = zbase + wall.get('height', wall_h) - 3.0
+    inward = 1.0 if end_s < length * 0.5 else -1.0
+    stations = [end_s + inward * 0.75, end_s + inward * 2.25]
+    if extra:
+        stations.append(end_s + inward * 3.75)
+    for s in stations:
+        if s < 0.3 or s > length - 0.3:
+            continue
+        _stick(faces, wall['x1'] + ux * s, wall['y1'] + uy * s,
+               ux, uy, nx, ny, stud_z0, stud_z1, 'stud', wall['story'])
+
+
+def _add_cap_laps(faces, walls, wall_h):
+    """Double top plate with offset joints and laps at corners / T's (R602.3.2)."""
+    lap = 24.0
+    for wall in walls:
+        length = wall['seg'][0]
+        zbase = wall.get('z0', _story_z0(wall['story'], wall_h))
+        plate_top = zbase + wall.get('height', wall_h)
+        plate_bot = plate_top - 3.0
+        # Lower top plate: joint near mid-span on long walls.
+        if length > 192.0:
+            mid = length * 0.5
+            _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', 0.0, mid, 'top_plate_lo')
+            _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', mid + 0.125, length, 'top_plate_lo')
+            # Upper plate joints offset at least 24 in (IRC).
+            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, mid + lap, 'top_plate_hi')
+            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', mid + lap + 0.125, length, 'top_plate_hi')
+        else:
+            _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', 0.0, length, 'top_plate_lo')
+            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, length, 'top_plate_hi')
+    # Lap the cap plate of one wall onto the adjoining wall at each corner.
+    seen = set()
+    for wa, sa, wb, sb in _corner_meets(walls):
+        key = (id(wa), id(wb), round(sa, 1), round(sb, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        length_b = wb['seg'][0]
+        zbase = wb.get('z0', _story_z0(wb['story'], wall_h))
+        plate_top = zbase + wb.get('height', wall_h)
+        plate_bot = plate_top - 3.0
+        if sb <= 1.0:
+            s0, s1 = 0.0, min(length_b, lap)
+        else:
+            s0, s1 = max(0.0, length_b - lap), length_b
+        _plate_run(faces, wb, plate_bot + 1.5, plate_top, 'plate', s0, s1, 'top_plate_lap')
+
+
+def _implied_walls_from_rooms(items, wall_h):
+    """When a plan has rooms but no wall items, use room edges so openings can bind."""
+    rooms = [d for d in (items or []) if d.get('type') == 'room']
+    walls = []
+    for d in rooms:
+        try:
+            x, y, w, h = float(d['x']), float(d['y']), float(d['w']), float(d['h'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        story = _item_story(d)
+        z0 = _item_z0(d, wall_h)
+        height = _item_height(d, wall_h)
+        rect = (
+            (x, y, x + w, y),
+            (x + w, y, x + w, y + h),
+            (x + w, y + h, x, y + h),
+            (x, y + h, x, y),
+        )
+        for x1, y1, x2, y2 in rect:
+            seg = _seg(x1, y1, x2, y2)
+            if not seg:
+                continue
+            walls.append({
+                'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                'seg': seg, 't': 3.5, 'ext': True, 'story': story,
+                'z0': z0, 'height': height, 'ops': [],
+            })
+    return walls
+
+
+def _tji_joist(faces, x0, y0, x1, y1, z0, z1, story):
+    """I-section: 1.5 x 2.3 in flanges and a 7/16 in OSB web, depth z1-z0."""
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy)
+    if length < 4.0 or z1 - z0 < 3.0:
+        return
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    fw, ft, ww = 2.3, 1.5, 0.4375  # flange width, flange thickness, web thickness
+    def strip(half_w, za, zb, mat, part):
+        bx, by = nx * half_w, ny * half_w
+        start = len(faces)
+        _prism(faces, [
+            (x0 - bx, y0 - by), (x1 - bx, y1 - by),
+            (x1 + bx, y1 + by), (x0 + bx, y0 + by),
+        ], za, zb, mat, story)
+        _tag_kind(faces, start, part, part)
+    strip(fw / 2.0, z0, z0 + ft, 'tji_flange', 'tji_flange')
+    strip(fw / 2.0, z1 - ft, z1, 'tji_flange', 'tji_flange')
+    strip(ww / 2.0, z0 + ft, z1 - ft, 'tji_web', 'tji_web')
+
+
+def _floor_truss_joist(faces, x0, y0, x1, y1, z0, z1, story):
+    """Open-web floor truss: 2x4 chords (LVL tag) and diagonal webs."""
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy)
+    if length < 4.0 or z1 - z0 < 6.0:
+        return
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    half = 0.75
+    bx, by = nx * half, ny * half
+    start = len(faces)
+    _prism(faces, [
+        (x0 - bx, y0 - by), (x1 - bx, y1 - by),
+        (x1 + bx, y1 + by), (x0 + bx, y0 + by),
+    ], z0, z0 + 3.5, 'lvl', story)
+    _prism(faces, [
+        (x0 - bx, y0 - by), (x1 - bx, y1 - by),
+        (x1 + bx, y1 + by), (x0 + bx, y0 + by),
+    ], z1 - 3.5, z1, 'lvl', story)
+    # Diagonals every 24 in.
+    s = 0.0
+    guard = 0
+    while s < length - 8.0 and guard < 40:
+        p0x, p0y = x0 + ux * s, y0 + uy * s
+        p1x, p1y = x0 + ux * min(length, s + 24.0), y0 + uy * min(length, s + 24.0)
+        za, zb = (z0 + 3.5, z1 - 3.5) if (guard % 2 == 0) else (z1 - 3.5, z0 + 3.5)
+        _sloped_board(faces, (p0x, p0y, za), (p1x, p1y, zb), 1.5, 1.5,
+                      min(za, zb) - 2.0, 'lvl')
+        s += 24.0
+        guard += 1
+    _tag_kind(faces, start, 'floor_truss', 'floor_truss')
+
+
+def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None):
+    """Fascia and soffit on the gable rakes (fly rafter), wrapping the overhang."""
+    if e < 1:
+        return
+    r = e * 0.45 if rake is None else float(rake)
+    if r < 1:
+        return
+    fascia_h = 8.0
+    if along_y:
+        midx = (minx + maxx) / 2.0
+        for y, y_in in ((miny - r, miny), (maxy + r, maxy)):
+            for x0, x1 in ((minx - e, midx), (midx, maxx + e)):
+                z0 = ze if x0 in (minx - e, maxx + e) or x1 in (minx - e, maxx + e) else rz
+                # z at each x from similar triangles
+                def z_at(x):
+                    # ze at the eave x, rz at midx
+                    if abs(maxx + e - (minx - e)) < 1e-6:
+                        return ze
+                    # left eave x = minx-e, right eave = maxx+e
+                    if x <= midx:
+                        t = 0.0 if midx == (minx - e) else (x - (minx - e)) / (midx - (minx - e))
+                    else:
+                        t = 0.0 if (maxx + e) == midx else ((maxx + e) - x) / ((maxx + e) - midx)
+                    return ze + (rz - ze) * (t if x <= midx else t)
+                za, zb = z_at(x0), z_at(x1)
+                _add(faces, [(x0, y, za - fascia_h), (x1, y, zb - fascia_h),
+                             (x1, y, zb), (x0, y, za)], 'fascia', lift)
+                # Soffit under the rake, wall line to fly.
+                _add(faces, [(x0, y_in, za), (x1, y_in, zb),
+                             (x1, y, zb), (x0, y, za)], 'soffit', lift)
+    else:
+        midy = (miny + maxy) / 2.0
+        for x, x_in in ((minx - r, minx), (maxx + r, maxx)):
+            def z_at(y):
+                if y <= midy:
+                    den = midy - (miny - e)
+                    t = 0.0 if abs(den) < 1e-9 else (y - (miny - e)) / den
+                else:
+                    den = (maxy + e) - midy
+                    t = 0.0 if abs(den) < 1e-9 else ((maxy + e) - y) / den
+                return ze + (rz - ze) * t
+            for y0, y1 in ((miny - e, midy), (midy, maxy + e)):
+                za, zb = z_at(y0), z_at(y1)
+                _add(faces, [(x, y0, za - fascia_h), (x, y1, zb - fascia_h),
+                             (x, y1, zb), (x, y0, za)], 'fascia', lift)
+                _add(faces, [(x_in, y0, za), (x_in, y1, zb),
+                             (x, y1, zb), (x, y0, za)], 'soffit', lift)
+
+
+def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing):
+    """2x8 ridge board and 2x4 collar ties in the upper third (R802.4.6). Stick only."""
+    if _roof_hw.normalize_roof_framing(roof_framing) != 'stick':
+        return
+    minx, miny, maxx, maxy = bb
+    z_heel = plate_z + 3.5
+    if along_y:
+        run = maxx - minx
+        midx = (minx + maxx) / 2.0
+        rise = (run / 2.0) * (pitch / 12.0)
+        peak = z_heel + rise
+        start = len(faces)
+        _sloped_board(faces, (midx, miny, peak), (midx, maxy, peak),
+                      1.5, 7.25, peak - 8.0, 'roof_frame')
+        _mark_part(faces, start, 'ridge_board')
+        # Collar ties at 2/3 the rise; they span the remaining third of the half-span.
+        half = (maxx - minx) / 2.0
+        zc = z_heel + rise * (2.0 / 3.0)
+        span = half / 3.0
+        for i, y in enumerate(stations):
+            if i == 0 or i == len(stations) - 1:
+                continue
+            if i % 2:
+                continue
+            start = len(faces)
+            _prism(faces, [
+                (midx - span, y - 0.75), (midx + span, y - 0.75),
+                (midx + span, y + 0.75), (midx - span, y + 0.75),
+            ], zc - 1.5, zc, 'roof_frame', 1)
+            _mark_part(faces, start, 'collar')
+    else:
+        run = maxy - miny
+        midy = (miny + maxy) / 2.0
+        rise = (run / 2.0) * (pitch / 12.0)
+        peak = z_heel + rise
+        start = len(faces)
+        _sloped_board(faces, (minx, midy, peak), (maxx, midy, peak),
+                      1.5, 7.25, peak - 8.0, 'roof_frame')
+        _mark_part(faces, start, 'ridge_board')
+        half = (maxy - miny) / 2.0
+        zc = z_heel + rise * (2.0 / 3.0)
+        span = half / 3.0
+        for i, x in enumerate(stations):
+            if i == 0 or i == len(stations) - 1 or i % 2:
+                continue
+            start = len(faces)
+            _prism(faces, [
+                (x - 0.75, midy - span), (x + 0.75, midy - span),
+                (x + 0.75, midy + span), (x - 0.75, midy + span),
+            ], zc - 1.5, zc, 'roof_frame', 1)
+            _mark_part(faces, start, 'collar')
+
+
+def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
+    """2x4 purlins at spacing_in o.c. up each slope, running along the ridge."""
+    minx, miny, maxx, maxy = bb
+    spacing_in = max(12.0, float(spacing_in or 24.0))
+    z_heel = plate_z + 3.5
+    drop = eave_in * (pitch / 12.0)
+    ze = plate_z - drop
+    midx = (minx + maxx) / 2.0
+    rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
+    peak = z_heel + rise
+    y0, y1 = miny - eave_in, maxy + eave_in
+    start = len(faces)
+    for sign, x_eave in ((-1.0, minx - eave_in), (1.0, maxx + eave_in)):
+        # Distance along the slope from eave to ridge.
+        run = abs(midx - x_eave)
+        slen = math.hypot(run, peak - ze)
+        if slen < 12:
+            continue
+        n = max(2, int(math.floor(slen / spacing_in)) + 1)
+        for i in range(n):
+            t = i * spacing_in / slen
+            if t > 0.98:
+                break
+            x = x_eave + (midx - x_eave) * t
+            z = ze + (peak - ze) * t
+            _sloped_board(faces, (x, y0, z), (x, y1, z),
+                          1.5, 3.5, z - 4.5, 'roof_frame')
+    _mark_part(faces, start, 'purlin')
+
+
+def _add_truss_carriers(faces, shell, wall_h, face):
+    """Double 2x (one on each face of the posts) at the plate: truss carriers."""
+    for wall in shell:
+        length, ux, uy, nx, ny = wall['seg']
+        if length < 12:
+            continue
+        # Eave walls: those whose run is the long axis roughly (carriers on eaves).
+        # Draw on every exterior wall; end walls get a matching band visually too.
+        mid = length / 2.0
+        depth = 11.25  # 2x12 default when the supplier size is unset
+        top = wall_h
+        bot = top - depth
+        start = len(faces)
+        for sign in (1.0, -1.0):
+            off = sign * (face / 2.0 + 0.75)
+            _stick(faces,
+                   wall['x1'] + ux * mid + nx * off,
+                   wall['y1'] + uy * mid + ny * off,
+                   ux, uy, nx, ny, bot, top, 'header', 1, length, 1.5)
+        _mark_part(faces, start, 'carrier')
+
+
+def _add_knee_braces(faces, shell, wall_h, face, col_in):
+    """Knee braces from post to truss bottom chord (walls over 10 ft, per takeoff)."""
+    if wall_h <= 120.0:
+        return
+    for wall in shell:
+        length, ux, uy, nx, ny = wall['seg']
+        if length < 12:
+            continue
+        spacing = max(48.0, float(col_in or 96.0))
+        stations = [0.0]
+        s = spacing
+        while s < length - spacing * 0.45:
+            stations.append(s)
+            s += spacing
+        if length - stations[-1] > 1.0:
+            stations.append(length)
+        # Skip the two corners? Keep them; a brace at the end post is fine.
+        start = len(faces)
+        for s_pos in stations:
+            px, py = wall['x1'] + ux * s_pos, wall['y1'] + uy * s_pos
+            # From 4 ft down the post, 4 ft inward along the bottom chord.
+            z0 = wall_h - 48.0
+            inward = 48.0
+            # Inward is toward the building: -nx if nx points out, unknown.
+            # Use both? Just go along the wall-normal toward mid-bbox later.
+            qx = px - nx * (face / 2.0 + inward)
+            qy = py - ny * (face / 2.0 + inward)
+            _sloped_board(faces, (px, py, z0), (qx, qy, wall_h),
+                          1.5, 3.5, z0 - 2.0, 'girt')
+        _mark_part(faces, start, 'knee')
+
+
 def _plate(faces, wall, z0, z1, mat):
     length, ux, uy, nx, ny = wall['seg']
     x1, y1 = wall['x1'], wall['y1']
@@ -1205,9 +1624,7 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
         plate_bot = plate_top - 3.0
         stud_z0 = zbase + 1.5
         stud_z1 = plate_bot
-        _plate(faces, wall, zbase, zbase + 1.5, 'plate')
-        _plate(faces, wall, plate_bot, plate_bot + 1.5, 'plate')
-        _plate(faces, wall, plate_bot + 1.5, plate_top, 'plate')
+        _plate_run(faces, wall, zbase, zbase + 1.5, 'plate', 0.0, length, 'sill_plate')
         ops = wall.get('ops') or []
         made = 0
 
@@ -1295,7 +1712,17 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                 while cs < s1 - 1.6:
                     at(cs, header_top, stud_z1, 'stud', 1.5)
                     cs += spacing
-    # Wall-T: two studs on the host where another wall lands mid-span.
+    # 3-stud (or California) packing at corners where two walls meet at their ends.
+    seen_corners = set()
+    for wa, sa, wb, sb in _corner_meets(walls):
+        key = tuple(sorted((id(wa), id(wb))))
+        if key in seen_corners:
+            continue
+        seen_corners.add(key)
+        _add_three_stud_corner(faces, wa, sa, wall_h, extra=True)
+        _add_three_stud_corner(faces, wb, sb, wall_h, extra=False)
+    _add_cap_laps(faces, walls, wall_h)
+    # Wall-T: three studs on the host where another wall lands mid-span.
     for wall in walls:
         length, ux, uy, _nx, _ny = wall['seg']
         for end_s in (0.0, length):
@@ -1311,10 +1738,15 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                     continue
                 hz0 = host.get('z0', (host['story'] - 1) * wall_h) + 1.5
                 hz1 = host.get('z0', (host['story'] - 1) * wall_h) + host.get('height', wall_h) - 3.0
-                for ds in (-1.75, 1.75):
+                for ds in (-1.75, 0.0, 1.75):
                     _stick(faces, host['x1'] + hux * (s + ds),
                            host['y1'] + huy * (s + ds),
                            hux, huy, hnx, hny, hz0, hz1, 'stud', host['story'])
+                # End stud of the intersecting wall, close to the host.
+                end_s = 0.75 if end_s < 1.0 else wall['seg'][0] - 0.75
+                _stick(faces, wall['x1'] + ux * end_s,
+                       wall['y1'] + uy * end_s,
+                       ux, uy, _nx, _ny, hz0, hz1, 'stud', wall['story'])
 
 
 # ── roofs ─────────────────────────────────────────────────────────────────────
@@ -1427,6 +1859,7 @@ def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
         _add(faces, [(minx, maxy, h), (maxx, maxy, h), (midx, maxy, rz)], 'gable', lift)
         _ridge_cap(faces, 'y', miny - r, maxy + r, midx, rz, pitch, pitch, lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
+        _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, True, r)
     else:
         midy = (miny + maxy) / 2
         rise = (D / 2) * (pitch / 12.0)
@@ -1440,6 +1873,7 @@ def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
         _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, midy, rz)], 'gable', lift)
         _ridge_cap(faces, 'x', minx - r, maxx + r, midy, rz, pitch, pitch, lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
+        _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, False, r)
     return faces
 
 
@@ -3604,21 +4038,32 @@ def _ground(faces, bb, kind):
          'ground', 0)
 
 
-def _floor_frame(faces, bb, z0, z1, story):
-    """Short-side joists and a rim. About 16 in on center, capped near 40 bays."""
+def _floor_frame(faces, bb, z0, z1, story, system=None):
+    """Short-side joists and a rim. About 16 in on center, capped near 40 bays.
+
+    system is tji / floor_truss / 2x10 / 2x12 / empty (solid joists). TJI joists
+    are I-sections (tji_flange + tji_web) with a 1-3/4 in OSB/LVL rim.
+    """
     minx, miny, maxx, maxy = bb
     w, h = maxx - minx, maxy - miny
+    system = system if system is not None else _FLOOR_SYSTEM
+    depth = _floor_depth_in(system, z1 - z0 if z1 - z0 >= 1 else 9.25)
+    z0 = z1 - depth
     if w < 12 or h < 12 or z1 - z0 < 1:
         return
-    t = 1.5
+    t = 1.75 if system in ('tji', 'floor_truss') else 1.5
+    rim_m = 'osb_rim' if system in ('tji', 'floor_truss') else 'joist'
+    start = len(faces)
     _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + t), (minx, miny + t)],
-           z0, z1, 'joist', story)
+           z0, z1, rim_m, story)
     _prism(faces, [(minx, maxy - t), (maxx, maxy - t), (maxx, maxy), (minx, maxy)],
-           z0, z1, 'joist', story)
+           z0, z1, rim_m, story)
     _prism(faces, [(minx, miny), (minx + t, miny), (minx + t, maxy), (minx, maxy)],
-           z0, z1, 'joist', story)
+           z0, z1, rim_m, story)
     _prism(faces, [(maxx - t, miny), (maxx, miny), (maxx, maxy), (maxx - t, maxy)],
-           z0, z1, 'joist', story)
+           z0, z1, rim_m, story)
+    if system in ('tji', 'floor_truss'):
+        _tag_kind(faces, start, 'osb_rim', 'osb_rim')
     spacing = 16.0
     if w <= h:
         bay = h
@@ -3628,9 +4073,14 @@ def _floor_frame(faces, bb, z0, z1, story):
         yy = miny + spacing
         guard = 0
         while yy < maxy - 1 and guard < 40:
-            _prism(faces, [(minx, yy - 0.75), (maxx, yy - 0.75),
-                           (maxx, yy + 0.75), (minx, yy + 0.75)],
-                   z0, z1, 'joist', story)
+            if system == 'tji':
+                _tji_joist(faces, minx, yy, maxx, yy, z0, z1, story)
+            elif system == 'floor_truss':
+                _floor_truss_joist(faces, minx, yy, maxx, yy, z0, z1, story)
+            else:
+                _prism(faces, [(minx, yy - 0.75), (maxx, yy - 0.75),
+                               (maxx, yy + 0.75), (minx, yy + 0.75)],
+                       z0, z1, 'joist', story)
             yy += spacing
             guard += 1
     else:
@@ -3641,9 +4091,14 @@ def _floor_frame(faces, bb, z0, z1, story):
         xx = minx + spacing
         guard = 0
         while xx < maxx - 1 and guard < 40:
-            _prism(faces, [(xx - 0.75, miny), (xx + 0.75, miny),
-                           (xx + 0.75, maxy), (xx - 0.75, maxy)],
-                   z0, z1, 'joist', story)
+            if system == 'tji':
+                _tji_joist(faces, xx, miny, xx, maxy, z0, z1, story)
+            elif system == 'floor_truss':
+                _floor_truss_joist(faces, xx, miny, xx, maxy, z0, z1, story)
+            else:
+                _prism(faces, [(xx - 0.75, miny), (xx + 0.75, miny),
+                               (xx + 0.75, maxy), (xx - 0.75, maxy)],
+                       z0, z1, 'joist', story)
             xx += spacing
             guard += 1
 
@@ -3885,13 +4340,18 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
                 end_chords.append((c0, len(faces)))
             _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
             _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+    _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing)
     spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
                               along_y, overhang=True, roof_framing=roof_framing)
-    # Dropped gable truss: the end trusses sit one lookout depth low so the
-    # 2x4 flat lookouts pass over them to the fly rafter. Only when the
-    # provider sent lookouts; old specs draw the end trusses as before.
-    if (spec and spec.get('gable_mode') == 'dropped' and spec.get('lookouts')
-            and _roof_hw.overhang_members(spec, plate_z, pitch, bb)['lookout']):
+    # Drop the gable-end rafter / truss one lookout depth so 2x4 outriggers
+    # notch over it and run into the second rafter, carrying the fly rafter.
+    # Truss: provider gable_mode 'dropped'. Stick: always drop when lookouts exist.
+    looks = (spec and spec.get('lookouts')
+             and _roof_hw.overhang_members(spec, plate_z, pitch, bb)['lookout'])
+    drop = bool(looks) and (
+        spec.get('gable_mode') == 'dropped'
+        or _roof_hw.normalize_roof_framing(roof_framing) == 'stick')
+    if drop:
         _drop_faces(faces, end_chords, _roof_hw.LOOKOUT_D)
 
 
@@ -3953,7 +4413,8 @@ def _flat_joists(faces, poly, z_top, bb):
         s += PLANE_RAFTER_OC
 
 
-def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None):
+def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
+                       pitch=6, eave_in=0.0, roof_style=None):
     """Rafters under arbitrary planar roof faces (the hip / shed / gambrel /
     mansard / flat / drawn-roof sheathing already built for this building).
 
@@ -4043,6 +4504,22 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None):
                 x = x0 + i * (x1 - x0) / (nst - 1)
                 _prism(faces, [(x - 0.75, y0), (x + 0.75, y0), (x + 0.75, y1), (x - 0.75, y1)],
                        plate_z, plate_z + 3.5, 'roof_frame', 1)
+    # Hurricane ties on hip / drawn roofs. Ties only: laterals, gable braces and
+    # rake overhangs are a gable-truss layout and would cut through a shed or hip.
+    if sloped and bb:
+        minx, miny, maxx, maxy = bb
+        along_y = (maxx - minx) <= (maxy - miny)
+        run = (maxy - miny) if along_y else (maxx - minx)
+        nst = max(2, int(math.ceil(run / PLANE_RAFTER_OC)) + 1)
+        if along_y:
+            stations = [miny + i * run / (nst - 1) for i in range(nst)]
+        else:
+            stations = [minx + i * run / (nst - 1) for i in range(nst)]
+        spec = _roof_hw.resolve_roof_hardware(
+            bb, plate_z, pitch, eave_in, stations,
+            along_y=along_y, roof_style=roof_style or 'hip')
+        for t in spec.get('ties') or []:
+            _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     return len(faces) - start
 
 
@@ -4126,12 +4603,18 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0):
 
 
 def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
-                      pitch, face, include_roof, eave_in=0.0):
+                      pitch, face, include_roof, eave_in=0.0, pole=None):
     """Posts, girts, and trusses. A pole barn is not a stud wall."""
     shell = _pole_shell(walls, bb)
     face = max(3.5, float(face or 5.5))
     col_in = max(48.0, float(col_in or 96.0))
     girt_in = max(12.0, float(girt_in or 36.0))
+    spec = pole or {}
+    embed_in = float(spec.get('embed_in', 48.0) or 48.0)
+    purlin_in = float(spec.get('purlin_in', 24.0) or 24.0)
+    skirt = str(spec.get('skirt', 'pt_skirt') or 'pt_skirt')
+    for w in shell:
+        w['_embed_in'] = embed_in
     for wall in shell:
         length, ux, uy, nx, ny = wall['seg']
         if length < 12:
@@ -4160,9 +4643,18 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                     stations.append(edge)
         stations.sort()
 
+        embed = max(24.0, float(wall.get('_embed_in') or 48.0))
         def post_at(s_pos):
-            _stick(faces, wall['x1'] + ux * s_pos, wall['y1'] + uy * s_pos,
-                   ux, uy, nx, ny, 0.0, wall_h, 'pole', 1, face, face)
+            px = wall['x1'] + ux * s_pos
+            py = wall['y1'] + uy * s_pos
+            start = len(faces)
+            _stick(faces, px, py, ux, uy, nx, ny, -embed, wall_h, 'pole', 1, face, face)
+            # Footing pad under the embedded post (framing-view only).
+            pad = max(16.0, face + 10.0)
+            thick = 8.0
+            zpad = -embed
+            _axis_box(faces, px, py, pad, pad, zpad - thick, zpad, 'footing', 1)
+            _mark_part(faces, start, 'footing')
 
         for s_pos in stations:
             post_at(s_pos)
@@ -4208,8 +4700,24 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                        wall['x1'] + ux * mid + nx * off,
                        wall['y1'] + uy * mid + ny * off,
                        ux, uy, nx, ny, bot, top, 'header', 1, span, 1.5)
+    # Skirt / splash board at grade (PT 2x8) on every shell wall.
+    if skirt and skirt != 'none':
+        start = len(faces)
+        for wall in shell:
+            length, ux, uy, nx, ny = wall['seg']
+            if length < 12:
+                continue
+            off = face / 2.0 + 0.75
+            _stick(faces,
+                   wall['x1'] + ux * (length / 2.0) + nx * off,
+                   wall['y1'] + uy * (length / 2.0) + ny * off,
+                   ux, uy, nx, ny, 0.0, 7.25, 'girt', 1, length, 1.5)
+        _mark_part(faces, start, 'skirt')
+    _add_truss_carriers(faces, shell, wall_h, face)
+    _add_knee_braces(faces, shell, wall_h, face, col_in)
     if include_roof and bb:
         _build_trusses(faces, bb, wall_h, pitch, truss_in, eave_in)
+        _add_pole_purlins(faces, bb, wall_h, pitch, eave_in, purlin_in)
 
 
 def _footprint(d):
@@ -4560,7 +5068,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             float(spec.get('col_in', 96.0)),
             float(spec.get('girt_in', 36.0)),
             float(spec.get('truss_in', 48.0)),
-            roof_pitch, float(spec.get('face', 5.5)), include_roof, eave_in)
+            roof_pitch, float(spec.get('face', 5.5)), include_roof, eave_in,
+            pole=spec)
         interior = [w for w in framed if not w.get('ext')]
         if interior:
             _build_studs(faces, interior, wall_h, bb, 1)
@@ -4622,7 +5131,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
-                _build_plane_frame(faces, raw, bb, plate_z, rects)
+                _build_plane_frame(faces, raw, bb, plate_z, rects,
+                                   pitch=roof_pitch, eave_in=eave_in,
+                                   roof_style=style)
                 # The rafters only show at the framing stage; keep them out of the
                 # camera fit and the size label so every other view stays as before.
                 for f in faces[n0:]:
@@ -4639,7 +5150,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 shutters: str = 'louver', deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
-                rich: bool = False, roof_framing: str | None = None) -> list[dict]:
+                rich: bool = False, roof_framing: str | None = None,
+                floor_system: str | None = None) -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -4661,20 +5173,23 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     dict to read it from). Missing or None is stick, as the estimator reads
     it; it picks the gable-end detail in the Framing view.
     """
-    global _RICH, _STAMP, _ROOF_FRAMING
-    prev = (_RICH, _STAMP, _ROOF_FRAMING)
+    global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM
+    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM)
     _RICH, _STAMP = bool(rich), None
     if isinstance(roof_framing, dict):
         _ROOF_FRAMING = _roof_hw.roof_framing_from_acad(roof_framing)
+        if floor_system is None:
+            floor_system = roof_framing
     else:
         _ROOF_FRAMING = _roof_hw.normalize_roof_framing(roof_framing)
+    _FLOOR_SYSTEM = _normalize_floor_system(floor_system)
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP, _ROOF_FRAMING = prev
+        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,

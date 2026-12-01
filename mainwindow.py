@@ -5532,11 +5532,23 @@ class MainWindow(QMainWindow):
                 truss_ft = float(self._est_pb_truss_sp.currentText().split()[0])
             except (TypeError, ValueError):
                 truss_ft = 4.0
+            try:
+                purlin_in = float(str(self._est_pb_purlin_sp.currentText()).split('"')[0])
+            except (TypeError, ValueError, AttributeError):
+                purlin_in = 24.0
+            skirt_txt = ''
+            if hasattr(self, '_est_pb_skirt'):
+                skirt_txt = str(self._est_pb_skirt.currentText() or '')
+            skirt = 'none' if 'none' in skirt_txt.lower() else (
+                'grade_beam' if 'grade' in skirt_txt.lower() else 'pt_skirt')
             pole = {
                 'col_in': float(self._est_pb_col_sp.value()) * 12.0,
                 'girt_in': girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
                 'truss_in': truss_ft * 12.0,
                 'face': face,
+                'embed_in': float(self._est_pb_col_embed.value()) * 12.0,
+                'purlin_in': purlin_in,
+                'skirt': skirt,
             }
         try:
             pitch = int(self._est_pitch.currentText().split('/')[0])
@@ -5591,7 +5603,8 @@ class MainWindow(QMainWindow):
             stories=int(stories), roofing=roofing, shutters=shutters or 'none',
             deck=deck or 'none', deck_depth_in=deck_depth_in,
             structure=structure, pole=pole, rich=bool(rich),
-            roof_framing=roof_framing)
+            roof_framing=roof_framing,
+            floor_system=self._est_floor_system_value())
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):

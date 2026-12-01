@@ -1,0 +1,223 @@
+"""CQ frame3: viewer-only framing members (corners, openings, gable rake,
+ridge/collars, hip ties, TJI, pole barn). Counts and spacing; takeoffs unchanged.
+"""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from tests._offscreen import app as _app
+
+
+def _parts(faces, part):
+    return [f for f in faces if f.get('part') == part]
+
+
+def _mats(faces, mat):
+    return [f for f in faces if f.get('m') == mat]
+
+
+def _boards(faces, part, per=6):
+    n = len(_parts(faces, part))
+    assert n % per == 0, (part, n)
+    return n // per
+
+
+def _plan(w=240, d=360, window=True, door=True, story=1):
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': w, 'h': d, 'label': 'Main',
+              '_story': story}]
+    rect = ((0, 0, w, 0), (w, 0, w, d), (w, d, 0, d), (0, d, 0, 0))
+    for i, (x1, y1, x2, y2) in enumerate(rect):
+        items.append({'type': 'wall', 'id': f'w{i}', 'x1': x1, 'y1': y1,
+                      'x2': x2, 'y2': y2, 'wall_type': 'exterior',
+                      '_story': story})
+    if window:
+        items.append({'type': 'window', 'id': 'win1', 'x1': 80, 'y1': 0,
+                      'x2': 116, 'y2': 0, 'height': 36, '_story': story})
+    if door:
+        items.append({'type': 'door', 'id': 'd1', 'x': 90, 'y': d, 'width': 36,
+                      'height': 80, 'rotation': 0, '_story': story})
+    return items
+
+
+def test_cq_frame3_corners_are_three_stud_and_top_plates_lap():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='slab', include_roof=False)
+    assert _boards(faces, 'sill_plate') == 4
+    assert _boards(faces, 'top_plate_lo') >= 4
+    assert _boards(faces, 'top_plate_hi') >= 4
+    assert _boards(faces, 'top_plate_lap') >= 4
+    # Four exterior corners, each a 3-stud pack (2 + 1).
+    studs = _mats(faces, 'stud')
+    assert len(studs) >= 4 * 3 * 6
+
+
+def test_cq_frame3_tee_gets_three_host_studs():
+    from viewer3d import build_model
+    items = _plan()
+    # Interior wall butting the bottom exterior wall at mid-span.
+    items.append({'type': 'wall', 'id': 'tee', 'x1': 120, 'y1': 0,
+                  'x2': 120, 'y2': 180, 'wall_type': 'interior', '_story': 1})
+    faces = build_model(items, foundation='slab', include_roof=False)
+    assert len(_mats(faces, 'stud')) >= 18
+
+
+def test_cq_frame3_gen_plan_window_and_door_are_framed():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='slab', include_roof=False)
+    assert _mats(faces, 'header'), 'header over the opening'
+    # Sill under the window, cripple / jack / king studs present.
+    assert any(f.get('m') == 'plate' for f in faces)
+    assert len(_mats(faces, 'stud')) > 20
+
+
+def test_cq_frame3_window_door_from_dict_keep_story():
+    _app()
+    import items as it
+    w = it.WindowItem.from_dict({'type': 'window', 'id': 'w', 'x1': 0, 'y1': 0,
+                                 'x2': 36, 'y2': 0, 'height': 36, '_story': 2})
+    assert w.story == 2
+    assert w.to_dict().get('_story') == 2
+    # Default story 1 is omitted on write (write_story).
+    w1 = it.WindowItem.from_dict({'type': 'window', 'id': 'w1', 'x1': 0, 'y1': 0,
+                                  'x2': 36, 'y2': 0, 'height': 36})
+    assert w1.story == 1
+    assert '_story' not in w1.to_dict()
+    d = it.DoorItem.from_dict({'type': 'door', 'id': 'd', 'x': 0, 'y': 0,
+                               'width': 36, 'height': 80, '_story': 2})
+    assert d.story == 2
+    assert d.to_dict().get('_story') == 2
+
+
+def test_cq_frame3_stick_gable_has_ridge_board_collars_and_dropped_end():
+    from viewer3d import build_model
+    import viewer3d_roof_hw as hw
+    faces = build_model(_plan(), foundation='slab', include_roof=True,
+                        roof_style='gable', eave_in=18, roof_framing='stick')
+    assert _boards(faces, 'ridge_board') == 1
+    assert _boards(faces, 'collar') >= 2
+    assert _boards(faces, 'lookout') >= 4
+    assert _boards(faces, 'barge') == 4
+    # Gable-end rafter is dropped one lookout depth; interior stays at peak.
+    # Peak = plate + 3.5 + half-span * pitch/12; 96 + 3.5 + 120*6/12 = 159.5
+    peak = 96.0 + 3.5 + 120.0 * 6 / 12.0
+    end_z, mid_z = [], []
+    for f in faces:
+        if f.get('m') != 'roof_frame' or f.get('part'):
+            continue
+        ys = [v[1] for v in f['v']]
+        zs = [v[2] for v in f['v']]
+        if min(ys) < 4 and max(ys) < 8:
+            end_z.extend(zs)
+        if 160 < min(ys) and max(ys) < 200:
+            mid_z.extend(zs)
+    if end_z and mid_z:
+        assert max(end_z) <= max(mid_z) - hw.LOOKOUT_D + 0.2
+
+
+def test_cq_frame3_finished_rake_has_fascia_and_soffit():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='slab', include_roof=True,
+                        roof_style='gable', eave_in=18)
+    assert len(_mats(faces, 'fascia')) >= 6  # 2 eaves + 4 rake slopes
+    assert len(_mats(faces, 'soffit')) >= 6
+
+
+def test_cq_frame3_hip_draws_hurricane_ties():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='slab', include_roof=True,
+                        roof_style='hip', eave_in=18)
+    assert _parts(faces, 'tie')
+    assert _mats(faces, 'hurricane')
+
+
+def test_cq_frame3_tji_is_i_section_with_osb_rim():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='crawl', include_roof=False,
+                        floor_system='tji')
+    flanges = _mats(faces, 'tji_flange')
+    webs = _mats(faces, 'tji_web')
+    rims = _mats(faces, 'osb_rim')
+    assert flanges and webs and rims
+    assert all(f.get('kind') == 'tji_flange' or f.get('part') == 'tji_flange'
+               for f in flanges)
+    # Depth 9.5 in; flange 1.5 in; web 7/16 in wide.
+    zs = [v[2] for f in flanges for v in f['v']]
+    assert max(zs) - min(zs) == pytest.approx(9.5, abs=0.05)
+    # Default / 2x10 stays solid rectangular joists, no TJI tags.
+    solid = build_model(_plan(), foundation='crawl', include_roof=False)
+    assert not _mats(solid, 'tji_flange')
+    assert not _mats(solid, 'osb_rim')
+
+
+def test_cq_frame3_floor_truss_tagged():
+    from viewer3d import build_model
+    faces = build_model(_plan(), foundation='crawl', include_roof=False,
+                        floor_system='floor_truss')
+    assert _parts(faces, 'floor_truss') or _mats(faces, 'lvl')
+    assert _mats(faces, 'osb_rim') or _parts(faces, 'osb_rim')
+
+
+def test_cq_frame3_tji_spacing_is_16_oc():
+    from viewer3d import build_model
+    faces = build_model(_plan(w=240, d=240), foundation='crawl',
+                        include_roof=False, floor_system='tji')
+    # Joists run the short side; stations along the other.
+    ys = sorted({round(v[1], 3) for f in _mats(faces, 'tji_web') for v in f['v']})
+    if len(ys) >= 4:
+        # Unique web centerlines, skip rims near 0 / 240
+        mids = [y for y in ys if 8 < y < 232]
+        # Web is thin; many verts share a y. Use clusters.
+        clusters = [mids[0]]
+        for y in mids[1:]:
+            if y - clusters[-1] > 2:
+                clusters.append(y)
+        # Each I-joist has two y's (web faces); pair them.
+        centers = []
+        i = 0
+        while i < len(clusters):
+            if i + 1 < len(clusters) and clusters[i + 1] - clusters[i] < 1.0:
+                centers.append(0.5 * (clusters[i] + clusters[i + 1]))
+                i += 2
+            else:
+                centers.append(clusters[i])
+                i += 1
+        gaps = [b - a for a, b in zip(centers, centers[1:])]
+        if gaps:
+            assert min(gaps) >= 15.0 and max(gaps) <= 17.0
+
+
+def test_cq_frame3_pole_embed_footing_skirt_purlin_carrier_knee():
+    from viewer3d import build_model
+    faces = build_model(_plan(), structure='pole',
+                        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                              'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                              'skirt': 'pt_skirt'},
+                        include_roof=True, eave_in=18, wall_height_in=144)
+    poles = _mats(faces, 'pole')
+    zs = [v[2] for f in poles for v in f['v']]
+    assert zs and min(zs) == pytest.approx(-48.0, abs=0.1)
+    foot = _mats(faces, 'footing')
+    assert foot
+    fz = [v[2] for f in foot for v in f['v']]
+    assert min(fz) < -48.0
+    assert _boards(faces, 'skirt') >= 4
+    assert _boards(faces, 'carrier') >= 4
+    assert _parts(faces, 'knee')
+    purlins = _parts(faces, 'purlin')
+    assert purlins
+    # Purlins 24 in o.c. up the slope: stations along x (eave to ridge).
+    xs = sorted({round(v[0], 2) for f in purlins for v in f['v']})
+    # Cluster nearby x of the same purlin (1.5 in thickness).
+    if len(xs) >= 4:
+        clusters = [xs[0]]
+        for x in xs[1:]:
+            if x - clusters[-1] > 3:
+                clusters.append(x)
+        # Two slopes; check gaps on one side of mid (x=120).
+        left = [c for c in clusters if c < 120]
+        gaps = [b - a for a, b in zip(left, left[1:])]
+        # Along the slope, plan-x spacing is 24 * run/slope_len < 24.
+        if gaps:
+            assert 10.0 <= min(gaps) <= 24.5

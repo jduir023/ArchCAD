@@ -1071,6 +1071,7 @@ class _HostedOpeningMixin:
     def _host_init(self):
         self.wall_id = None
         self.offset_in = 0.0
+        self.story = 1
         self._host_flip = False
         self._host_syncing = False
         self._host_rigid = False      # True while a move command carries it with its wall
@@ -1104,6 +1105,7 @@ class _HostedOpeningMixin:
                            wall_id=self.wall_id, offset_in=float(self.offset_in))
 
     def host_to_dict(self, d: dict) -> dict:
+        write_story(d, getattr(self, 'story', 1))
         if self.wall_id:
             d['wall_id'] = self.wall_id
             d['offset_in'] = float(self.offset_in)
@@ -1116,6 +1118,10 @@ class _HostedOpeningMixin:
             self.offset_in = float(d.get('offset_in', 0) or 0)
         except (TypeError, ValueError):
             self.offset_in = 0.0
+        try:
+            self.story = parse_story(d.get('_story', 1), 1)
+        except (TypeError, ValueError):
+            self.story = 1
 
     def bind_to_wall(self, wall, offset_in: float, flipped: bool = False) -> None:
         self.wall_id = wall.item_id
@@ -1592,7 +1598,7 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type': self.item_type,
             'id': self.item_id,
             'x': p.x(),
@@ -1602,6 +1608,8 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
             'wall_thickness_in': self.wall_thickness_in,
             'show_header': bool(self.show_header),
         }
+        write_story(d, getattr(self, 'story', 1))
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'CasedOpeningItem':
@@ -1614,6 +1622,10 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
         item.item_id = d.get('id', item.item_id)
         item.setPos(d.get('x', 0), d.get('y', 0))
         item.setRotation(d.get('rotation', 0))
+        try:
+            item.story = parse_story(d.get('_story', 1), 1)
+        except (TypeError, ValueError):
+            item.story = 1
         return item
 
     def info_str(self) -> str:
