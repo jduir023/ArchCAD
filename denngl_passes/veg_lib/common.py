@@ -134,6 +134,7 @@ class Site:
     fbeds: list = field(default_factory=list)       # yard.Bed foundation beds (mulch + shrub rows)
     hard: dict | None = None            # hardscape.plan(): drive, walks, accents, ground patches
     solids: list = field(default_factory=list)      # plan polygons of every building (yard.layout_solids)
+    layout: dict | None = None          # yard.plan_layout (read only; both Sites)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -301,7 +302,8 @@ def site_from_scene(scene, scatter=None) -> Site | None:
         front = tuple(hard['front'])            # one street side for slabs, props and trees
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
                 paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
-                fp_rects=fp, fbeds=fbeds, hard=hard, solids=yard.layout_solids(layout))
+                fp_rects=fp, fbeds=fbeds, hard=hard, solids=yard.layout_solids(layout),
+                layout=layout or None)
 
 
 def lawn_bounds(site):

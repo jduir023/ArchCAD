@@ -345,3 +345,58 @@ def test_qb_veg_general_angled_beds_app_plans(case):
     if case == 'gen:oddangle':
         site = site_from_scene(G.denngl_scene(faces, opts))
         assert sum(1 for bd in site.fbeds if bd.poly) >= 4
+
+
+# -- QB-15w3: AC fallback beside a slab / pad edge ------------------------------------------
+
+def _ac_case(case):
+    import tests.test_cq_rend_general as G
+    from denngl_passes.veg_lib.common import site_from_scene, veg_tier
+    from denngl_passes.veg_lib import lot
+    faces, opts = G.load_plan(case)
+    sc = G.denngl_scene(faces, opts)
+    site = site_from_scene(sc)
+    _v, where = lot.build_props(site, veg_tier('high'))
+    return G, faces, site, lot.anchors(site), where
+
+
+@pytest.mark.parametrize('case', ['fixture:test_data/wren-test-house-20261127.acad',
+                                  'fixture:test_data/finishes-3d.acad'])
+def test_qb_veg_general_ac_fallback_no_ground_floor_exterior_wall(case):
+    """Plans whose ground floor has no exterior wall (wren, finishes: storey-2 walls only) keep
+    their AC: beside a slab / foundation edge, outside every footprint, 8-60 in from a real face,
+    clear of the drive and walks, and the shrub keep-out uses the same spot."""
+    from denngl_passes.veg_lib import yard, hardscape, lot
+    G, faces, site, anc, where = _ac_case(case)
+    assert 'ac' in where and anc.get('ac') and tuple(where['ac']) == tuple(anc['ac'][:2])
+    x, y = where['ac']
+    gz = G._ground_z(faces)
+    assert not G.inside_any(x, y, G.footprints(faces, gz))
+    assert 8.0 <= G.wall_dist(x, y, G.wall_segments(faces, gz)) <= 60.0
+    for h in hardscape.slabs(site.hard):
+        assert yard.rect_dist(x, y, h) >= lot.AC_PAD_HALF + lot.AC_SLAB_CLEAR
+
+
+def test_qb_veg_general_ac_fallback_synthetic_interior_wall_only():
+    """Synthetic: a floor on a foundation block whose only ground-floor wall is interior gets an
+    AC beside the foundation edge (no exterior wall to hang it on), not inside the house."""
+    from denngl_passes.veg_lib.common import site_from_scene, veg_tier
+    from denngl_passes.veg_lib import lot, yard
+    from denngl_passes import frame_view as fv
+    meshes = (_base(_rect(0, 0, 360, 480)) + [_floor(0, 0, 360, 480)]
+              + [_mesh('wall', 'drywall:#dcd6c8', 177, 60, 183, 420, FZ, FZ + 96, 7)])
+    sc, gi = _scene(meshes)
+    sc.scatter = [fv._lawn(sc, gi, None)]
+    site = site_from_scene(sc)
+    _v, where = lot.build_props(site, veg_tier('high'))
+    assert 'ac' in where
+    x, y = where['ac']
+    assert not (-4 <= x <= 364 and -4 <= y <= 484)                  # outside the foundation
+    assert yard.wall_dist(x, y, [(-4.0, -4.0, 364.0, 484.0)]) <= 60.0
+
+
+@pytest.mark.parametrize('case', ['gen:deck', 'gen:empty'])
+def test_qb_veg_general_ac_skipped_without_slab_or_wall(case):
+    """No slab, pad or real face to sit beside (a joist deck, an empty plan): no AC."""
+    G, faces, site, anc, where = _ac_case(case)
+    assert 'ac' not in (where or {}) and not (anc or {}).get('ac')

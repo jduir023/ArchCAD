@@ -216,6 +216,11 @@ def anchors(site):
             t = 0.75 if np.dot(b - a, f) < 0 else 0.25
             p, _t, n = _on_wall(w, t, AC_OFF)
             out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
+    if 'ac' not in out or _in_house(site, out['ac'][0], out['ac'][1], 16.0):
+        out.pop('ac', None)
+        fb = _ac_fallback(site)
+        if fb is not None:
+            out['ac'] = fb
     drive, dz = _drive(site)
     if drive is not None:
         x0, y0, x1, y1 = drive
@@ -234,6 +239,63 @@ def anchors(site):
                         for k in range(2)]
         out['garage'] = (float(house_end[0]), float(house_end[1]))
     return out
+
+
+AC_PAD_HALF = 20.0     # the 40 x 40 in condenser pad
+AC_SLAB_CLEAR = 12.0   # pad edge clear of a drive / walk / sidewalk
+AC_WALL_RANGE = (8.0, 60.0)   # unit centre from the nearest real wall / foundation face
+
+
+def _ac_fallback(site):
+    """No usable side-wall spot (no ground-floor exterior wall): the AC goes beside the nearest
+    slab or pad edge instead - the floor / slab footprints and pads of the plan layout, AC_OFF out
+    from an edge, outside every building, clear of drives and walks, on the lawn and within
+    AC_WALL_RANGE of a real wall or foundation face.  Side faces first, then toward the back.
+    None when the plan has no slab or pad, or no edge has room."""
+    from .yard import poly_dist, _seg_pt_dist, rect_dist
+    from .common import point_in_poly, point_in_rects
+    from .hardscape import slabs
+    lay = getattr(site, 'layout', None) or {}
+    blockers = [tuple(r) for r in lay.get('blockers', []) or []]
+    pads = sorted(set([tuple(r) for r in lay.get('rooms', []) or []] + blockers))
+    if not pads:
+        return None
+    hard = slabs(getattr(site, 'hard', None))
+    stems = [tuple(sg) for sg in lay.get('stems', []) or []]
+    walls = [[tuple(p) for p in P] for P in lay.get('wall_polys', []) or []]
+    f = np.asarray(site.front, 'f8')
+
+    def face_dist(x, y):
+        d = poly_dist(x, y, walls) if walls else 1e9
+        return min([d] + [_seg_pt_dist(x, y, (s[0], s[1]), (s[2], s[3])) for s in stems])
+    best = None
+    for r in pads:
+        x0, y0, x1, y1 = r
+        for a, b, n in (((x0, y0), (x1, y0), (0.0, -1.0)), ((x1, y0), (x1, y1), (1.0, 0.0)),
+                        ((x1, y1), (x0, y1), (0.0, 1.0)), ((x0, y1), (x0, y0), (-1.0, 0.0))):
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            if L < 2 * AC_PAD_HALF + 12.0:
+                continue
+            for t in (0.25, 0.5, 0.75):
+                e = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                x, y = e[0] + n[0] * AC_OFF, e[1] + n[1] * AC_OFF
+                corners = [(x + sx * AC_PAD_HALF, y + sy * AC_PAD_HALF) for sx in (-1, 1) for sy in (-1, 1)]
+                if _in_house(site, x, y, AC_PAD_HALF) or any(_in_house(site, cx, cy, 2.0) for cx, cy in corners):
+                    continue
+                if any(rect_dist(x, y, h) < AC_PAD_HALF + AC_SLAB_CLEAR for h in hard):
+                    continue
+                if any(point_in_rects(cx, cy, blockers, 0.5) for cx, cy in corners):
+                    continue                              # not on a porch / deck / other slab
+                if not all(point_in_poly(cx, cy, site.lawn) for cx, cy in corners):
+                    continue
+                d = face_dist(x, y)
+                if not (AC_WALL_RANGE[0] <= d <= AC_WALL_RANGE[1]):
+                    continue
+                back = -float(np.dot((x - site.center[0], y - site.center[1]), f))
+                key = (round(_side_score(site, n), 2), round(back / FT, 1), -r[0], -r[1], t)
+                if best is None or key > best[0]:
+                    best = (key, (float(x), float(y), float(n[0]), float(n[1])))
+    return best[1] if best else None
 
 
 def _beds(m, site):

@@ -182,7 +182,8 @@ def site_from_spec(spec):
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
                 seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
                 fbeds=split_beds(fbeds, hard), hard=hard,
-                front=tuple(hard['front']) if hard else (0.0, -1.0), solids=layout_solids(layout))
+                front=tuple(hard['front']) if hard else (0.0, -1.0), solids=layout_solids(layout),
+                layout=layout or None)
 
 
 _MASKS: dict = {}
