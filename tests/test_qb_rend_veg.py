@@ -103,6 +103,172 @@ def test_qb_veg_placement_deterministic_counts_and_clear_of_house():
     assert len(place(None, _vt('high'))) == 0
 
 
+# -- realism rules (round 2): keep-out, wall clearance, foundation rows, far density ------
+
+def _tall(inst, which):
+    from denngl_passes.veg_lib.scatter import TREE, PALM, TREELINE_SPECIES_FLAG
+    sp = inst[:, 8]
+    sel = {'shade_tree': sp == TREE, 'palm': sp == PALM, 'treeline': sp >= TREELINE_SPECIES_FLAG}[which]
+    return inst[sel]
+
+
+@pytest.mark.parametrize('dx', [0.0, 48.0])
+def test_qb_veg_front_yard_keep_out(dx):
+    """No tree, palm or far tree between the house and the Front / Corner default cameras
+    or the street: trees go behind and to the sides."""
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib.scatter import place
+    from denngl_passes.veg_lib.yard import view_fronts, in_front, DEFAULT_VIEW_AZ
+    assert DEFAULT_VIEW_AZ == (0.0, 0.85)                 # viewer3d Front / Corner (LOW_VIEWS)
+    s = site_from_scene(_scene(dx=dx))
+    inst = place(s, _vt('high'))
+    fr = view_fronts(s.front)
+    for which in ('shade_tree', 'palm'):
+        for x, y in _tall(inst, which)[:, :2]:
+            assert not in_front(s.house, float(x), float(y), fr), (which, x, y)
+    for x, y in _tall(inst, 'treeline')[:, :2]:
+        assert not in_front(s.house, float(x), float(y), fr, margin=-20 * FT), (x, y)
+    # the rule itself: straight out the front door toward the Front camera is "in front"
+    cx = (s.house[0] + s.house[2]) / 2
+    assert in_front(s.house, cx, s.house[1] - 30 * FT, fr)
+    assert not in_front(s.house, cx, s.house[3] + 30 * FT, fr)
+
+
+def test_qb_veg_trees_15ft_wall_clearance():
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib.scatter import place
+    from denngl_passes.veg_lib.yard import wall_dist, TREE_WALL_CLEAR, SHADE_WALL_CLEAR
+    assert TREE_WALL_CLEAR >= 15 * FT and SHADE_WALL_CLEAR >= TREE_WALL_CLEAR
+    s = site_from_scene(_scene())
+    inst = place(s, _vt('high'))
+    walls = list(s.house_rects) + list(s.fp_rects or [])
+    for which, clear in (('palm', TREE_WALL_CLEAR), ('shade_tree', SHADE_WALL_CLEAR), ('treeline', TREE_WALL_CLEAR)):
+        for x, y in _tall(inst, which)[:, :2]:
+            d = wall_dist(float(x), float(y), s.house_rects)
+            assert d >= clear - 1e-3, (which, x, y, d / FT)
+            assert wall_dist(float(x), float(y), walls) >= 4 * FT
+
+
+def test_qb_veg_shrubs_are_foundation_rows_in_mulch_beds():
+    """Every shrub sits on a bed row point along an exterior wall; none in open lawn,
+    none on the drive; rows evenly pitched; the breakup mask marks the beds as mulch."""
+    from denngl_passes.veg_lib.common import site_from_scene, point_in_rects
+    from denngl_passes.veg_lib.scatter import place, SHRUB
+    from denngl_passes.veg_lib import breakup, yard
+    s = site_from_scene(_scene())
+    assert s.fbeds, 'no foundation beds'
+    for bd in s.fbeds:
+        assert not point_in_rects((bd.rect[0] + bd.rect[2]) / 2, (bd.rect[1] + bd.rect[3]) / 2, s.paved)
+        depth = min(bd.rect[2] - bd.rect[0], bd.rect[3] - bd.rect[1])
+        assert abs(depth - yard.BED_DEPTH) < 1.0
+        assert yard.wall_dist((bd.a[0] + bd.b[0]) / 2, (bd.a[1] + bd.b[1]) / 2, s.house_rects) < 6.0
+    inst = place(s, _vt('high'))
+    sh = inst[inst[:, 8] == SHRUB][:, :2]
+    assert len(sh) >= 4
+    rows = [p for bd in s.fbeds for p in bd.row(yard.BED_PITCH, yard.BED_ROW_OUT)]
+    for x, y in sh:
+        assert any(abs(x - px) < 0.5 and abs(y - py) < 0.5 for px, py in rows), (x, y)
+        assert any(point_in_rects(float(x), float(y), [bd.rect], 0.5) for bd in s.fbeds)
+    for bd in s.fbeds:
+        pts = bd.row(yard.BED_PITCH, yard.BED_ROW_OUT)
+        if len(pts) > 2:
+            gaps = np.hypot(*np.diff(np.asarray(pts), axis=0).T)
+            assert np.ptp(gaps) < 1e-6                     # even pitch: a tidy row
+    mask, rect = breakup.mask_for(s)
+    cx = np.array([(bd.rect[0] + bd.rect[2]) / 2 for bd in s.fbeds])
+    cy = np.array([(bd.rect[1] + bd.rect[3]) / 2 for bd in s.fbeds])
+    assert np.all(breakup.sample(mask, rect, cx, cy)[:, 0] > 0.9)     # mulch: no blades
+
+
+def test_qb_veg_spec_site_beds_match_scene_site():
+    """CP's GrassField breakup uses the lawn-spec Site; with exclude_rects derived like
+    CP's _lawn the beds are the same as the scene Site's (blades and ground tint agree)."""
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib import breakup, yard
+    sc = _scene(garage=False)
+    rects = yard.footprint_rects(None, sc.meshes, 0.0)
+    spec = dict(sc.scatter[0], params={'exclude_rects': np.asarray(rects, 'f8')})
+    a = site_from_scene(sc)
+    b = breakup.site_from_spec(spec)
+    assert [bd.rect for bd in a.fbeds] == [bd.rect for bd in b.fbeds] and a.fbeds
+
+
+def test_qb_veg_far_tree_density_cut_60pct():
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib.scatter import place, counts, FAR_FRACTION
+    assert abs(FAR_FRACTION - 0.4) < 1e-9
+    s = site_from_scene(_scene())
+    for t in ('medium', 'high', 'ultra'):
+        vt = _vt(t)
+        c = counts(place(s, vt))
+        assert c['treeline'] == round(vt['veg_treeline'] * FAR_FRACTION), (t, c)
+
+
+def test_qb_veg_props_anchored_to_the_house():
+    """AC on a side wall (pad against it), trash cans on the drive at the garage face,
+    mailbox at the road edge beside the drive."""
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib.lot import anchors, build_props, AC_OFF, _side_score, _drive
+    from denngl_passes.veg_lib.yard import wall_dist
+    s = site_from_scene(_scene())
+    an = anchors(s)
+    x, y, nx, ny = an['ac']
+    assert _side_score(s, (nx, ny)) > 0.65
+    assert abs(wall_dist(x, y, s.house_rects) - AC_OFF) < 8.0, wall_dist(x, y, s.house_rects)
+    drive, dz = _drive(s)
+    f = np.asarray(s.front, 'f8')
+    h_front = max(np.dot((hx, hy), f) for hx in (s.house[0], s.house[2]) for hy in (s.house[1], s.house[3]))
+    for tx, ty, _yaw, tz in an['trash']:
+        assert drive[0] <= tx <= drive[2] and drive[1] <= ty <= drive[3]
+        assert 0.0 <= np.dot((tx, ty), f) - h_front <= 3 * FT
+        assert abs(tz - dz) < 1e-6
+    _v, where = build_props(s, _vt('high'))
+    mx, my = where['mailbox']
+    drive_far = max(np.dot((px, py), f) for px in (drive[0], drive[2]) for py in (drive[1], drive[3]))
+    assert np.dot((mx, my), f) >= drive_far - 4 * FT          # out at the road, not in the yard
+    side = np.array((-f[1], f[0]))
+    dc = np.array(((drive[0] + drive[2]) / 2, (drive[1] + drive[3]) / 2))
+    half = abs(np.dot((drive[2] - drive[0], drive[3] - drive[1]), side)) / 2
+    assert half < abs(np.dot(np.array((mx, my)) - dc, side)) < half + 6 * FT   # beside the drive
+    assert where.get('beds', 0) == len(s.fbeds)
+
+
+def test_qb_veg_pre_opaque_publishes_mask_and_shadow_casters():
+    """VegPrePass ('pre_opaque', CP 96536c4) publishes the mask and registers the plants'
+    shadow casters once in frame.targets['shadow_casters_extra'] (CP 2d861f6)."""
+    from denngl_passes.veg_plants import VegPrePass
+
+    class Plants:
+        def __init__(self):
+            self.calls = []
+
+        def _publish_mask(self, frame):
+            self.calls.append('mask')
+            frame.targets['veg_mask'] = 'mask'
+
+        def instances(self, frame):
+            self.calls.append('inst')
+
+        def shadow_casters(self, frame, vp):
+            pass
+
+    pl = Plants()
+    p = VegPrePass.__new__(VegPrePass)
+    p.res = NS(_qb_veg_plants=pl)
+    reg = []
+    fr = NS(targets={'shadow_casters_extra': reg}, tier='high')
+    p._run(fr)
+    p._run(fr)
+    assert fr.targets['veg_mask'] == 'mask' and fr.targets['veg_pre'] is True
+    assert len(reg) == 1 and reg[0].__self__ is pl and reg[0].__name__ == 'shadow_casters'
+    assert pl.calls[:2] == ['mask', 'inst']
+    fr2 = NS(targets={'shadow_casters_extra': []}, tier='low')       # Low: mask only, no casters
+    pl2 = Plants()
+    p.res = NS(_qb_veg_plants=pl2)
+    p._run(fr2)
+    assert fr2.targets['shadow_casters_extra'] == [] and 'inst' not in pl2.calls
+
+
 def test_qb_veg_lod_split_near_far_cull():
     from denngl_passes.veg_lib.common import site_from_scene
     from denngl_passes.veg_lib.scatter import place, lod_split
@@ -186,6 +352,7 @@ def test_qb_veg_plugins_discovered_in_slots():
     found = plugins.discover(status=st)
     by = {cls.name: (slot, order) for slot, order, _m, cls in found}
     assert by.get('veg_plants') == ('veg', 10)
+    assert by.get('veg_pre') == ('pre_opaque', 0)
     assert by.get('props_lot') == ('veg', 20) and by.get('decal_lot') == ('veg', 30)
     assert by.get('atmos_fog') == ('post_hdr', 10) and by.get('atmos_bloom') == ('post_hdr', 20)
     mods = {r['module']: r for r in st}
