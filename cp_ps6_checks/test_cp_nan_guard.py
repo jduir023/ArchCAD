@@ -496,3 +496,43 @@ def test_glass_window_glow_and_lamp_glow_are_finite(ctx):
             o.release()
     for t in keep + [vbo, ibo]:
         t.release()
+
+
+def test_wet_darkens_and_glosses_paving(ctx):
+    """Task 9.4: wet concrete (u_wet_k 1) gets darker and glossier; output stays finite."""
+    from denngl_passes.base import mesh_vao
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=0.0)
+    vbo, ibo = _quad_mesh(ctx)
+    _set(p, **_cam_uniforms())
+    _set(p, u_sun_color=(3.0, 3.0, 3.0), u_base_color=(0.6, 0.6, 0.6), u_roughness=0.8, u_rough_min=0.6,
+         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=1.0)
+
+    def draw(wet):
+        _set(p, u_wet=wet)
+        outs = [ctx.texture((W, H), 4, dtype='f4') for _ in range(4)]
+        depth = ctx.depth_renderbuffer((W, H))
+        fbo = ctx.framebuffer(outs, depth)
+        fbo.use()
+        ctx.viewport = (0, 0, W, H)
+        fbo.clear(depth=1.0)
+        ctx.enable(0x0B71)
+        cache = {}
+        mesh_vao(ctx, p, vbo, ibo, cache).render(4)
+        ctx.disable(0x0B71)
+        hdr = np.frombuffer(outs[0].read(), 'f4').reshape(H, W, 4)
+        nr = np.frombuffer(outs[1].read(), 'f4').reshape(H, W, 4)
+        for e in cache.values():
+            e[3].release()
+        for o in outs + [depth, fbo]:
+            o.release()
+        return hdr, nr
+    dry, dnr = draw(0.0)
+    wet, wnr = draw(1.0)
+    _finite(wet[..., :3], 0.0, 60000.0)
+    floor = slice(0, 8)                                  # first rows read back = bottom of the image: the floor
+    assert wnr[floor, :, 3].mean() < dnr[floor, :, 3].mean() - 0.2      # glossier
+    assert wnr[floor, :, 3].min() < 0.1                                  # puddles
+    assert np.isfinite(wnr).all()
+    for t in keep + [vbo, ibo]:
+        t.release()

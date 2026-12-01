@@ -204,6 +204,9 @@ class OpaquePBRPass(Pass):
             set_all(p, {'u_ssgi_gain': float(frame.targets.get('ssgi_gain', 1.0)) if gi is not None else 0.0})
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
         gy = next((float(it.bmin[1]) for it in items if tuple(getattr(it, 'ground_fade', (0, 0, 0, 0)))[3] > 0.5), 0.0)
+        wet = float((getattr(frame, 'look', None) or {}).get('wet', 0.0) or 0.0)
+        frame.targets['wet'] = wet            # task 9.4: published for plug-ins (QB's hardscape / props)
+        set_all(p, {'u_wet': wet})
         if has_uniform(p, 'u_pl_count'):      # task 9.3: porch / wall lights (0 in daylight)
             from .look import practical_uniforms
             set_all(p, practical_uniforms(getattr(frame, 'plights', None) or [], float(getattr(frame, 'lights_k', 0.0) or 0.0)))

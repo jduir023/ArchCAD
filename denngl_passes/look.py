@@ -17,6 +17,7 @@ LOOK_DEFAULTS = {
     'ev': 0.0,                # camera exposure compensation in stops, on top of auto exposure
     'lights': 'auto',         # porch / wall lights at the plan's exterior doors: auto (dusk / night), on, off
     'window_glow': 'auto',    # warm lit interiors behind the window panes: auto (dusk / night), on, off
+    'wet': 0.0,               # task 9.4: rain wetness 0..1 (wet drive / walks / slabs, roof sheen)
 }
 
 
@@ -49,6 +50,7 @@ def look_options(targets=None, gpu=None) -> dict:
             if k in LOOK_DEFAULTS:
                 out[k] = _coerce(LOOK_DEFAULTS[k], val)
     out['ev'] = min(max(out['ev'], -EV_LIMIT), EV_LIMIT)
+    out['wet'] = min(max(out['wet'], 0.0), 1.0)
     return out
 
 

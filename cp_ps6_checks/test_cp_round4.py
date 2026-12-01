@@ -187,3 +187,18 @@ def test_practical_pass_and_program_registered():
     names = [c.__name__ for c in PASS_ORDER]
     assert names.index('GrassPass') < names.index('PracticalLightPass') < names.index('SkyBackgroundPass')
     assert 'plight' in PROGRAMS
+
+
+# ---- task 9.4: wetness ----------------------------------------------------------------------------
+def test_wet_option_and_material_classes():
+    import pbr_materials as pm
+    from denngl_passes.base import MaterialBinder
+    assert look_options()['wet'] == 0.0                              # off by default
+    assert look_options({'look': {'wet': 3}})['wet'] == 1.0
+    assert look_options({'look': {'wet': float('nan')}})['wet'] == 0.0
+    drive = pm.resolve({'key': 'concrete:#9a9a9a', 'base': '#9a9a9a'})
+    roof = pm.resolve({'key': 'shingle:#555555', 'base': '#555555'})
+    wall = pm.resolve({'key': 'siding:lap4:#eeeeee', 'base': '#eeeeee', 'albedo': 'lap:x'})
+    assert drive['wet'] >= 0.9 and 0.5 <= roof['wet'] < 0.9 and wall['wet'] < roof['wet']
+    u = MaterialBinder.uniforms(drive, tiers.TIERS['high'], 0)
+    assert u['u_wet_k'] == drive['wet']
