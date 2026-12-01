@@ -66,7 +66,7 @@ try:
 finally:
     win.close()
     win.deleteLater()
-sc = scene3d.build_scene(faces)
+sc = scene3d.build_scene(faces, filters={'stage': ARGS.stage})
 sc.scatter = vd._ground_scatter(sc)
 ctx = moderngl.create_standalone_context(require=330)
 r = HeadlessRenderer(ctx, 640, 360, tier=ARGS.tier)
