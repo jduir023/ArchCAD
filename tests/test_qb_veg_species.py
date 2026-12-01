@@ -51,3 +51,29 @@ def test_qb_veg_wind_shared_with_cp_grass_values():
     assert f"'u_wind_dir': {tuple(w['dir'])}" in g and f"'u_wind_strength': {w['strength']}" in g
     assert w['gust_cell_in'] > 0 and w['gust_cells_per_s'] > 0
     assert '## 7. Shared yard wind' in (ROOT / 'PROPOSE_TO_CP.md').read_text(encoding='utf-8')
+
+
+# -- x6 translucency ------------------------------------------------------------------------
+def test_qb_veg_translucency_term():
+    from denngl_passes import veg_plants as VP
+    from denngl_passes.veg_lib import meshes as vm
+    lib = _src('veg_leaf.glsl')
+    assert 'float back = saturate(0.6 * dot(-N, L) + 0.4);' in lib
+    assert 'float lobe = 0.35 + 0.65 * pow(saturate(dot(-V, L)), 4.0);' in lib
+    assert 'return back * lobe * thick * u_trans_haze;' in lib
+    for fs in ('veg_plant.frag.glsl', 'veg_card.frag.glsl'):
+        s = _src(fs)
+        assert '#include "veg_leaf.glsl"' in s and 'veg_transmission(N, V, L, u_sp_leaf[v_sp].x)' in s
+        assert 'u_sun_color * sh' in s                   # sun colour + CSM shadow (no glow in shade)
+    T = VP.transmission
+    assert T(-1.0, -1.0, 1.0) == pytest.approx(1.0)       # sun straight through the leaf at the eye
+    assert T(1.0, 1.0, 1.0) == 0.0                         # front-lit, sun behind the viewer: none
+    assert T(-0.5, -0.9, 0.5) > T(-0.5, 0.0, 0.5) > 0.0    # forward lobe
+    assert T(-1.0, -1.0, 0.0) == 0.0
+    for sp in vm.SPECIES_IDS:
+        assert 0.0 < VP.sp_leaf_array()[sp, 0] <= 0.8
+    h = [VP.trans_haze({'turbidity': t}) for t in (2.2, 2.6, 4.0, 8.0)]
+    assert h[1] == pytest.approx(1.0) and h == sorted(h, reverse=True) and 0.6 <= h[-1]
+    assert VP.trans_haze({'turbidity': 2.2}) <= 1.0
+    # transmitted colour: the leaf's own hue, a bit more saturated, never negative
+    assert 'albedo + (albedo - vec3(y)) * 0.5' in lib and 'max(' in lib

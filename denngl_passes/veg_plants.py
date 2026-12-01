@@ -36,6 +36,9 @@ NSP = 16                    # u_sp_wind slots (veg_wind.glsl VEG_NSP)
 # QB-15x5 per species: (tip sway in, flutter in, sway rate rad/s, frond wave rate).  Tip sway at
 # full gust stays under 8% of the plant height (palms ~5%, shade tree 3%); flutter is a few inches (leaves) at most.
 SP_WIND = {vm.TREE: (10.0, 1.2, 0.9, 0.0), vm.PALM: (16.0, 2.2, 1.1, 1.2), vm.SHRUB: (2.5, 0.6, 1.6, 0.0)}
+# QB-15x6 leaf transmission per species (veg_leaf.glsl u_sp_leaf.x): thin broad leaves glow
+# most, leathery / waxy ones least.  (bloom density, bloom size) come with the species (x7).
+SP_LEAF = {vm.TREE: (0.5, 0.0, 0.0, 0.0), vm.PALM: (0.6, 0.0, 0.0, 0.0), vm.SHRUB: (0.4, 0.0, 0.0, 0.0)}
 SWAY_FRAC_MAX = 0.08        # tip sway / nominal height, every species (tests)
 FLUTTER_MAX_IN = 3.0
 
@@ -46,6 +49,27 @@ def sp_wind_array():
     for sp, v in SP_WIND.items():
         a[sp] = v
     return a
+
+
+def sp_leaf_array():
+    a = np.tile(np.asarray(SP_LEAF[vm.SHRUB], 'f4'), (NSP, 1))
+    for sp, v in SP_LEAF.items():
+        a[sp] = v
+    return a
+
+
+def trans_haze(sky) -> float:
+    """Transmission scale for CP's sky turbidity (atmos_fog.haze_scale, 1.0 at 2.6): thick
+    haze turns more of the sun into diffuse sky light, so back-lit leaves glow less."""
+    from .atmos_fog import haze_scale
+    return float(min(max(1.15 - 0.15 * haze_scale(sky), 0.6), 1.0))
+
+
+def transmission(n_dot_l, v_dot_l, thick, haze=1.0):
+    """Python mirror of veg_leaf.glsl veg_transmission (n_dot_l = dot(N, L), v_dot_l = dot(V, L))."""
+    back = min(max(-0.6 * n_dot_l + 0.4, 0.0), 1.0)
+    lobe = 0.35 + 0.65 * max(-v_dot_l, 0.0) ** 4
+    return back * lobe * thick * haze
 
 
 def wind_state():
@@ -241,7 +265,7 @@ class VegPlantsPass(Pass):
         cu = camera_uniforms(frame)
         common = {'u_time': float(frame.time), 'u_prev_time': float(frame.time - frame.dt),
                   'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
-                  'u_translucency': 0.55, 'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 1.0}
+                  'u_sp_leaf': sp_leaf_array(), 'u_trans_haze': trans_haze(frame.sky), 'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 1.0}
         sp_col = inst[:, 8]
         if len(near):
             p = self.program('veg_plant', frame)

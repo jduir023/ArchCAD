@@ -19,6 +19,7 @@ out vec3 v_world;
 out vec2 v_uv;
 out vec3 v_tint;
 out float v_fade;
+flat out int v_sp;
 out float v_view_dist;
 out vec3 v_nrm;
 out vec4 v_cur_clip;
@@ -43,6 +44,7 @@ void main() {
     v_uv = vec2((float(sp) + 0.5 + 0.5 * in_corner.x * flip) / u_cells, in_corner.y);
     v_tint = in_i1.yzw;
     v_fade = in_i2.w;
+    v_sp = int(clamp(mod(in_i2.z, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5);
     v_view_dist = distance(pc, u_cam_pos);
     v_nrm = normalize(vec3(to_cam.x, 0.0, to_cam.y) * 0.75 + right * in_corner.x * 0.45 + vec3(0.0, 0.45, 0.0));
     v_cur_clip = u_cur_view_proj * vec4(pc, 1.0);

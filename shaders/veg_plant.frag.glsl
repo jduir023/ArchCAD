@@ -1,5 +1,5 @@
 // veg_plant.frag - QB: plant shading.  Bark: lambert + small spec; leaves/fronds: alpha-
-// tested atlas, wrapped diffuse + back-lit translucency (subsurface wrap), CSM shadow, IBL
+// tested atlas, wrapped diffuse + back-lit transmission (veg_leaf.glsl), CSM shadow, IBL
 // irradiance x baked crown AO.  LOD hand-over: dithered v_fade (no blending, no sorting).
 // Fog: CP's exp distance fog (u_fog_density/u_fog_color) like every opaque pass; the
 // height fog / aerial perspective is added later by atmos_fog in post_hdr.
@@ -9,6 +9,7 @@
 #include "lights.glsl"
 #include "csm.glsl"
 #include "ibl.glsl"
+#include "veg_leaf.glsl"
 in vec3 v_world;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -16,6 +17,7 @@ in vec3 v_tint;
 in float v_ao;
 in float v_mat;
 in float v_fade;
+flat in int v_sp;
 in float v_view_dist;
 in vec4 v_cur_clip;
 in vec4 v_prev_clip;
@@ -24,7 +26,6 @@ uniform mat4 u_view;
 uniform sampler2D u_leaf_atlas;
 uniform sampler2D u_bark;
 uniform vec3 u_bark_tint;         // species bark multiplier (palm = lighter grey-brown)
-uniform float u_translucency;
 uniform float u_alpha_cut;
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
@@ -57,10 +58,12 @@ void main() {
         rough = 0.7;
         sh = csm_shadow(v_world, N, L, v_view_dist);
         float wrap = saturate((dot(N, L) + 0.5) / 1.5);
-        float back = pow(saturate(dot(-V, L)), 3.0) * u_translucency;
+        float tr = veg_transmission(N, V, L, u_sp_leaf[v_sp].x);
         vec3 H = normalize(V + L);
         float spec = D_GGX(saturate(dot(N, H)), 0.35) * 0.03 * saturate(dot(N, L));
-        col = (albedo * INV_PI * (wrap + back * vec3(0.9, 1.0, 0.55)) + spec) * u_sun_color * sh * v_ao;
+        // transmission is lit through the leaf: half the crown AO (light crosses the outer shell)
+        col = (albedo * INV_PI * wrap * v_ao + veg_trans_color(albedo) * INV_PI * tr * (0.5 + 0.5 * v_ao)
+               + spec * v_ao) * u_sun_color * sh;
         col += irradiance(N) * albedo * v_ao * u_ibl_intensity;
     }
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
