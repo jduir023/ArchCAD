@@ -143,15 +143,29 @@ def bind_tex(prog, name, tex, unit):
         prog[name].value = unit
 
 
+def _refresh_camera_env(frame, u):
+    """SkyIBLPass writes frame.fog_color = haze_color(horizon) after adapt(); sun / lod
+    can also change.  Matrices stay cached; these cheap fields are read live."""
+    u['u_fog_density'] = float(frame.fog_density)
+    u['u_fog_color'] = tuple(float(x) for x in frame.fog_color)
+    u['u_sun_dir'] = tuple(float(x) for x in frame.sun_dir)
+    u['u_sun_color'] = tuple(float(x) for x in frame.sun_color)
+    u['u_lod_bias'] = float(getattr(frame, 'lod_bias', 0.0))
+    prev = frame.prev_view_proj if frame.prev_view_proj is not None else u.get('u_cur_view_proj')
+    if prev is not None:
+        u['u_prev_view_proj'] = prev
+    return u
+
+
 def camera_uniforms(frame):
-    # Cached on FrameView by _cache_mats() (once per adapt).
+    # Matrices are cached on FrameView by _cache_mats() (once per adapt).
     u = getattr(frame, '_camera_uniforms', None)
     if u is not None:
-        return u
+        return _refresh_camera_env(frame, u)
     getattr(frame, '_ensure_mats', lambda: None)()
     u = getattr(frame, '_camera_uniforms', None)
     if u is not None:
-        return u
+        return _refresh_camera_env(frame, u)
     vp = frame.view_proj
     prev = frame.prev_view_proj if frame.prev_view_proj is not None else vp
     jvp = getattr(frame, 'jittered_view_proj', None)

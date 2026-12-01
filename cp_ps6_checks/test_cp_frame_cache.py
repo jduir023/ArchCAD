@@ -98,3 +98,18 @@ def test_bounce_uniform_caches_per_ibl():
     a = bounce_uniform(fv, None)
     b = bounce_uniform(fv, None)
     assert a == (0.0, 0.0, 0.0, 0.0) and a is b
+
+
+def test_camera_uniforms_refresh_fog_after_cache():
+    """SkyIBLPass publishes haze_color onto frame.fog_color after adapt(); the cached
+    uniform dict must pick up the new horizon colour (was frozen default 0.7,0.75,0.8)."""
+    fv = _fv()
+    u0 = camera_uniforms(fv)
+    assert u0['u_fog_color'] == (0.6, 0.7, 0.8)
+    fv.fog_color = (0.51, 0.62, 0.44)
+    fv.fog_density = 0.0012
+    u1 = camera_uniforms(fv)
+    assert u1 is u0
+    assert u1['u_fog_color'] == (0.51, 0.62, 0.44)
+    assert u1['u_fog_density'] == 0.0012
+
