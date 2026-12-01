@@ -128,6 +128,80 @@ class Wall:
 
 
 @dataclass
+class Eave:
+    """Exterior wall face with the real eave / wall-top height (from wall, soffit
+    or fascia meshes).  gable=True when a gable triangle sits on this face."""
+    a: tuple
+    b: tuple
+    n: tuple
+    z: float              # eave / wall-top plan z
+    gable: bool = False
+    z0: float = 0.0
+    z1: float = 0.0
+
+    @property
+    def length(self):
+        return math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
+
+
+def _thin_on_wall(r, a, b, n, pad=24.0, min_overlap=18.0, max_span=48.0):
+    """True if plan rect r is a thin strip along wall segment a-b (outward n)."""
+    a, b, n = np.asarray(a, 'f8')[:2], np.asarray(b, 'f8')[:2], np.asarray(n, 'f8')[:2]
+    tng = b - a
+    L = float(np.linalg.norm(tng)) or 1.0
+    u = tng / L
+    corners = np.array(((r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])), 'f8')
+    rel = corners - a
+    along = rel @ u
+    out = rel @ n
+    if float(out.max() - out.min()) > max_span:
+        return False
+    if float(np.min(np.abs(out))) > pad and not (float(out.min()) <= pad and float(out.max()) >= -pad):
+        return False
+    lo, hi = max(0.0, float(along.min())), min(L, float(along.max()))
+    return (hi - lo) >= min_overlap
+
+
+def collect_eaves(meshes, walls, gz):
+    """One Eave per exterior wall, z from that face's wall top and any soffit /
+    fascia on the building (never a fixture constant).  Gable ends are marked."""
+    if not walls:
+        return []
+    soffit_zs, items = [], []
+    for m in meshes or ():
+        part = str(getattr(m, 'part', '') or '').lower()
+        r, z0, z1 = plan_rect(m)
+        if part in ('soffit', 'fascia', 'eave'):
+            soffit_zs.extend((float(z0), float(z1)))
+        if part in ('wall', 'gable', 'trim'):
+            items.append((part, r, float(z0), float(z1)))
+    soffit = float(np.median(soffit_zs)) if soffit_zs else None
+    out = []
+    for w in walls:
+        wall_top, gable = None, False
+        if w.z1 is not None and w.z1 < 1e8 and w.z1 > gz + 12.0:
+            wall_top = float(w.z1)
+        for part, r, z0, z1 in items:
+            if not _thin_on_wall(r, w.a, w.b, w.n, pad=72.0):
+                continue
+            if part == 'gable' and z1 - z0 >= 12.0:
+                gable = True
+            if part == 'wall' and z1 - z0 >= 24.0:
+                wall_top = max(wall_top or z1, z1)
+        if soffit is not None and (wall_top is None or abs(soffit - wall_top) <= 24.0
+                                   or wall_top <= gz + 12.0):
+            eave_z = soffit
+        elif wall_top is not None:
+            eave_z = wall_top
+        else:
+            # last resort: this face's own top, never a fixture constant
+            eave_z = float(w.z1) if (w.z1 is not None and w.z1 < 1e8) else float(gz)
+        out.append(Eave(a=w.a, b=w.b, n=w.n, z=float(eave_z), gable=gable,
+                        z0=float(w.z0), z1=float(wall_top if wall_top is not None else w.z1)))
+    return out
+
+
+@dataclass
 class Site:
     ground_z: float
     center: tuple                       # plan (x, y)
@@ -146,6 +220,7 @@ class Site:
     hard: dict | None = None            # hardscape.plan(): drive, walks, accents, ground patches
     solids: list = field(default_factory=list)      # plan polygons of every building (yard.layout_solids)
     layout: dict | None = None          # yard.plan_layout (read only; both Sites)
+    eaves: list = field(default_factory=list)       # Eave faces (real eave z, gable flag)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -314,7 +389,7 @@ def site_from_scene(scene, scatter=None) -> Site | None:
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
                 paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
                 fp_rects=fp, fbeds=fbeds, hard=hard, solids=yard.layout_solids(layout),
-                layout=layout or None)
+                layout=layout or None, eaves=collect_eaves(meshes, walls, gz))
 
 
 def lawn_bounds(site):
