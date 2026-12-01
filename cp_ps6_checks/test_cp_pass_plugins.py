@@ -77,9 +77,9 @@ def _discover(d):
 
 def test_package_has_no_plugins_and_core_order_unchanged():
     """Core order only: QB's veg_*/atmos_* modules may be in the package (qb-rend-veg), so the
-    core 15 must stay an ordered subsequence of PASS_ORDER and every plug-in sits in its slot."""
+    core 17 (15 + round-4 ContactShadowPass, PracticalLightPass) must stay an ordered subsequence of PASS_ORDER and every plug-in sits in its slot."""
     core = list(dp.CORE_PASS_ORDER)
-    assert len(core) == 15
+    assert len(core) == 17
     order = list(dp.PASS_ORDER)
     it = iter(order)
     assert all(c in it for c in core)                       # ordered subsequence
@@ -118,7 +118,7 @@ def test_slots_placed_in_pass_order(plugdir):
     found, _ = _discover(plugdir)
     order = plugins.build_order(dp.CORE_PASS_ORDER, dp.PLUGIN_ANCHORS, found)
     names = [c.__name__ for c in order]
-    assert len(order) == 15 + 5
+    assert len(order) == 17 + 5
     o = names.index('OpaquePBRPass')
     assert names[o - 1] == 'VegMask' and names[o - 2] == 'SSAOPass'   # pre_opaque: same-frame inputs
     g = names.index('GrassPass')

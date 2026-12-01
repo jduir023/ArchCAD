@@ -80,7 +80,9 @@ class SSRPass(Pass):
             return
         T = frame.targets
         proj = frame.jittered_proj
-        inv_proj = np.linalg.inv(proj.astype('f8')).astype('f4')
+        inv_proj = getattr(frame, 'inv_jittered_proj', None)
+        if inv_proj is None:
+            inv_proj = np.linalg.inv(np.asarray(proj, 'f8')).astype('f4')
         p = self.prog('ssr', frame)
         self.f_ssr.use()
         bind_tex(p, 'u_depth', T['depth'], 0)
@@ -97,7 +99,7 @@ class SSRPass(Pass):
         bind_tex(c, 'u_normal_rough', T['normal_rough'], 3)
         bind_tex(c, 'u_depth', T['depth'], 4)
         bind_lighting(c, frame, first_unit=8)
-        set_all(c, {'u_inv_proj': inv_proj, 'u_inv_view': np.linalg.inv(frame.view.astype('f8')).astype('f4')})
+        set_all(c, {'u_inv_proj': inv_proj, 'u_inv_view': getattr(frame, 'inv_view', None) if getattr(frame, 'inv_view', None) is not None else np.linalg.inv(frame.view.astype('f8')).astype('f4')})
         self.res.fullscreen(c)
         T['hdr'] = self.out
         T['ssr'] = self.ssr

@@ -15,6 +15,7 @@ uniform vec3 u_cam_pos;
 uniform float u_time;
 uniform vec2 u_wind_dir;
 uniform float u_wind_strength;
+uniform vec2 u_gust2;          // shared yard gust (cell inches, cells / s); (0, 0) = off
 uniform vec4 u_ring;           // fade-in start, fade-in end, fade-out start, fade-out end (inches)
 uniform vec2 u_card_size;      // (width, height) scale in inches
 uniform vec2 u_outside_fade;   // fade-in range for cards outside the blade lawn (in_itint.a == 0)
@@ -41,7 +42,9 @@ void main() {
     float w = u_card_size.x * (0.8 + 0.4 * in_iparam.z / 0.17);
     vec4 vm = cp_veg_mask(in_ipos.xy);                         // QB breakup (neutral when off)
     float h = u_card_size.y * in_iparam.y / 3.5 * step(1e-3, v_fade) * cp_veg_grass_scale(vm);
+    float big = u_gust2.x > 0.0 ? value_noise(in_ipos.xy / u_gust2.x - u_wind_dir * u_time * u_gust2.y) : 0.0;
     float sway = sin(u_time * 1.7 + dot(in_ipos.xy, u_wind_dir) * 0.045) * u_wind_strength * 0.15 * h;
+    sway += u_wind_strength * 0.6 * big * h;   // same big term as grass.vert; zero when u_gust2 is unset
     vec3 wind = vec3(u_wind_dir.x, 0.0, -u_wind_dir.y) * sway * in_corner.y * in_corner.y;
     vec3 p = rootw + right * in_corner.x * 0.5 * w + WORLD_UP * in_corner.y * h + wind;
     v_world = p;

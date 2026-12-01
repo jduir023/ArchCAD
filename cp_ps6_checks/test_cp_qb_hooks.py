@@ -61,6 +61,8 @@ def test_veg_tier_keys_exact():
     assert me.veg_plants and me.veg_max_plants == 60 and not me.veg_shadows
     assert hi.veg_max_plants == 140 and hi.veg_shadows and hi.atmos_shaft_samples == 24
     assert ul.veg_max_plants == 220 and ul.atmos_shaft_samples == 32
+    # QB round 7: more decals on the higher tiers (Low / Medium unchanged)
+    assert (lo.decal_max, me.decal_max, hi.decal_max, ul.decal_max) == (0, 8, 24, 32)
     assert all(t.grass_breakup for t in tiers.TIERS.values())
 
 
@@ -206,3 +208,88 @@ def test_resolve_publishes_full_depth():
     assert "self.ctx.copy_framebuffer(rd[1], self.ms['src_hdr_depth'])" in src
     names = [c.__name__ for c in dp.CORE_PASS_ORDER]
     assert names.index('GrassPass') < names.index('ResolvePass')   # veg slot sits between them
+
+
+# -- 7. shared yard wind (QB-15x5) -------------------------------------------------------
+def test_wind_uniforms_unset_matches_today():
+    """No published wind: dir/strength stay (0.8, 0.6) / 0.35 and u_gust2 is (0, 0)."""
+    u = grass.wind_uniforms(NS(targets={}))
+    assert u['u_wind_dir'] == (0.8, 0.6) and u['u_wind_strength'] == 0.35
+    assert u['u_gust2'] == (0.0, 0.0)
+    u2 = grass.wind_uniforms(NS(targets={'wind': None}))
+    assert u2 == u
+    u3 = grass.wind_uniforms(NS(targets={'wind': {}}))
+    assert u3 == u
+
+
+def test_wind_uniforms_reads_published_gust():
+    w = {'dir': (0.8, 0.6), 'strength': 0.35, 'gust_cell_in': 900.0, 'gust_cells_per_s': 0.5}
+    u = grass.wind_uniforms(NS(targets={'wind': w}))
+    assert u['u_wind_dir'] == (0.8, 0.6) and u['u_wind_strength'] == 0.35
+    assert u['u_gust2'] == (900.0, 0.5)
+    u2 = grass.wind_uniforms(NS(targets={'wind': {'dir': (1, 0), 'strength': 0.7}}))
+    assert u2['u_wind_dir'] == (1.0, 0.0) and u2['u_wind_strength'] == 0.7
+    assert u2['u_gust2'] == (900.0, 0.5)          # published wind, default cell / rate
+
+
+def test_draw_passes_wind_and_unset_gust_is_off():
+    """Both fields bind wind_uniforms; an unset gust does not change today's wind literals."""
+    for cls in (grass.GrassField, grass.CardField):
+        src = inspect.getsource(cls.draw)
+        assert '**wind_uniforms(frame)' in src, cls
+        assert "'u_wind_dir': (0.8, 0.6)" not in src, cls
+    names = ['u_view_proj', 'u_cur_view_proj', 'u_prev_view_proj', 'u_cam_pos', 'u_time',
+             'u_prev_time', 'u_wind_dir', 'u_wind_strength', 'u_gust2', 'u_wind_gust_scale',
+             'u_lod_dist', 'u_lod_min_density', 'u_lod_fade', 'u_ring', 'u_card_size',
+             'u_outside_fade']
+    captured = []
+
+    def fake_set_all(prog, values):
+        captured.append(dict(values))
+
+    import denngl_passes.grass as gmod
+    # Avoid GL: empty chunk list, stub set_all, no VAO render.
+    field = object.__new__(grass.GrassField)
+    field.tier = tiers.TIERS['high']
+    field.chunks = []
+    field._arr = None
+    field.drawn = 0
+    orig = gmod.set_all
+    gmod.set_all = fake_set_all
+    try:
+        frame = NS(tier=tiers.TIERS['high'], view_proj=np.eye(4, dtype='f4'),
+                   prev_view_proj=None, jittered_proj=np.eye(4, dtype='f4'),
+                   view=np.eye(4, dtype='f4'), cam_pos=(0.0, 60.0, 0.0),
+                   time=1.25, dt=0.016, targets={})
+        prog = _Prog(names)
+        field.draw(prog, frame)
+        assert captured and captured[0]['u_gust2'] == (0.0, 0.0)
+        assert captured[0]['u_wind_dir'] == (0.8, 0.6) and captured[0]['u_wind_strength'] == 0.35
+        captured.clear()
+        frame.targets = {'wind': {'dir': (0.8, 0.6), 'strength': 0.35,
+                                  'gust_cell_in': 900.0, 'gust_cells_per_s': 0.5}}
+        field.draw(prog, frame)
+        assert captured[0]['u_gust2'] == (900.0, 0.5)
+        card = object.__new__(grass.CardField)
+        card.tier = tiers.TIERS['high']
+        card.chunks = []
+        card._arr = None
+        card.drawn = 0
+        captured.clear()
+        frame.targets = {}
+        card.draw(prog, frame)
+        assert captured[0]['u_gust2'] == (0.0, 0.0)
+        assert captured[0]['u_wind_dir'] == (0.8, 0.6)
+    finally:
+        gmod.set_all = orig
+
+
+def test_shaders_have_shared_gust_term():
+    sh = ROOT / 'shaders'
+    blade = (sh / 'grass.vert.glsl').read_text()
+    card = (sh / 'grass_card.vert.glsl').read_text()
+    for src in (blade, card):
+        assert 'uniform vec2 u_gust2;' in src
+        assert 'u_gust2.x > 0.0 ? value_noise(' in src
+    assert '0.35 * sway + 1.1 * gust + 0.6 * big' in blade
+    assert 'sway += u_wind_strength * 0.6 * big * h;' in card

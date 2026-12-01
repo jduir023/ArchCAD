@@ -1,0 +1,295 @@
+"""Look options for the round-4 effects (CP task 9.x).
+
+look_options(targets, gpu) -> dict merged from LOOK_DEFAULTS, the widget attribute
+``gpu.view._denngl_look`` (a dict; the live harness and a future UI toggle set it) and
+``Frame.targets['look']`` (per frame, highest priority).  Unknown keys are ignored and values are
+coerced to the default's type, so a bad setting can never reach a shader as NaN.
+"""
+from __future__ import annotations
+
+import math
+
+EV_LIMIT = 4.0                # exposure compensation clamp (stops)
+
+LOOK_DEFAULTS = {
+    'contact': True,          # screen-space contact shadows (Tier.contact_shadows gates it too)
+    'film': True,             # film grain + vignette (Tier.film_grain / Tier.vignette; off on Low)
+    'ev': 0.0,                # camera exposure compensation in stops, on top of auto exposure
+    'lights': 'auto',         # porch / wall lights at the plan's exterior doors: auto (dusk / night), on, off
+    'window_glow': 'auto',    # warm lit interiors behind the window panes: auto (dusk / night), on, off
+    'wet': 0.0,               # task 9.4: rain wetness 0..1 (wet drive / walks / slabs, roof sheen)
+}
+
+
+def _coerce(default, v):
+    try:
+        if isinstance(default, bool):
+            if isinstance(v, str):
+                return v.strip().lower() not in ('0', 'off', 'false', 'no', '')
+            return bool(v)
+        if isinstance(default, float):
+            f = float(v)
+            return f if math.isfinite(f) else default
+        if isinstance(default, str):
+            return str(v).strip().lower()
+    except (TypeError, ValueError):
+        return default
+    return v
+
+
+def look_options(targets=None, gpu=None) -> dict:
+    out = dict(LOOK_DEFAULTS)
+    srcs = []
+    v = getattr(gpu, 'view', None) if gpu is not None else None
+    srcs.append(getattr(v, '_denngl_look', None))
+    srcs.append((targets or {}).get('look'))
+    for src in srcs:
+        if not isinstance(src, dict):
+            continue
+        for k, val in src.items():
+            if k in LOOK_DEFAULTS:
+                out[k] = _coerce(LOOK_DEFAULTS[k], val)
+    out['ev'] = min(max(out['ev'], -EV_LIMIT), EV_LIMIT)
+    out['wet'] = min(max(out['wet'], 0.0), 1.0)
+    return out
+
+
+# ---- practical lights (task 9.3) ---------------------------------------------------------------
+# Wall lights beside every exterior door of the plan (any plan: doors come from the scene's
+# 'opening' items, the outside is the side without interior floor), lit at dusk / night.
+MAX_PLIGHTS = 8
+PL_COLOR = (1.0, 0.71, 0.42)         # ~2700 K warm white (linear)
+PL_INTENSITY = 2600.0                # radiant intensity in scene units (irradiance = I / d^2, d in inches)
+PL_RANGE_IN = 300.0                  # smooth cut-off radius
+PL_MOUNT_IN = (60.0, 76.0)           # fixture centre above the door sill (clamped 0.8 x door height)
+PL_SIDE_IN = 10.0                    # beside the door leaf / casing
+PL_OUT_IN = 4.0                      # off the wall face
+PL_OVER_IN = 8.0                     # over-door fixture above the head when neither side is free
+DOOR_KINDS = ('doorpaint', 'garage', 'alu')
+DOOR_MIN_H_IN = 70.0
+DOOR_MIN_W_IN = 24.0
+WIDE_DOOR_IN = 84.0                  # garage / double doors: a light on both sides
+WINDOW_GLOW = (1.0, 0.66, 0.36)      # warm interior seen through the panes (radiance at k = 1)
+WINDOW_GLOW_GAIN = 0.12
+
+
+def night_factor(sun_dir, sky_name='') -> float:
+    """0 in daylight .. 1 at night: from the sun elevation, raised by the 'dusk' / 'night' skies."""
+    try:
+        y = float(sun_dir[1])
+    except (TypeError, ValueError, IndexError):
+        y = 1.0
+    if not math.isfinite(y):
+        y = 1.0
+    t = min(max((y - 0.02) / (0.16 - 0.02), 0.0), 1.0)
+    k = 1.0 - t * t * (3.0 - 2.0 * t)
+    s = str(sky_name or '').lower()
+    if s == 'night':
+        k = 1.0
+    elif s == 'dusk':
+        k = max(k, 0.8)
+    return k
+
+
+def _mode_k(mode, k):
+    m = str(mode or 'auto').lower()
+    if m in ('off', '0', 'false', 'no'):
+        return 0.0
+    if m in ('on', '1', 'true', 'yes'):
+        return 1.0
+    return k
+
+
+def _floor_tris(sc):
+    """Up-facing interior-floor triangles: (a, b, c) plan (x, z) arrays (n, 2) and their mean y."""
+    import numpy as np
+    tris, ys = [], []
+    for m in getattr(sc, 'meshes', []) or []:
+        if getattr(m, 'pick_only', False) or str(getattr(m, 'part', '') or '') != 'floor':
+            continue
+        v = getattr(m, 'verts', None)
+        ix = getattr(m, 'index', None)
+        if v is None or ix is None or len(ix) < 3:
+            continue
+        p = np.asarray(v, 'f8').reshape(len(v), -1)[:, :3]
+        t = p[np.asarray(ix, np.int64).reshape(-1, 3)]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        ln = np.linalg.norm(n, axis=1)
+        ok = (ln > 1e-6) & (np.abs(n[:, 1]) > 0.9 * np.maximum(ln, 1e-9))
+        if ok.any():
+            tris.append(t[ok][:, :, [0, 2]])
+            ys.append(t[ok][:, :, 1].mean(axis=1))
+    if not tris:
+        return None
+    return np.concatenate(tris), np.concatenate(ys)
+
+
+def _inside_count(ft, pts, y0, dy=10.0):
+    """How many of pts (k, 2) lie on an interior floor at level y0 (+- dy)."""
+    import numpy as np
+    if ft is None:
+        return None
+    t, ys = ft
+    sel = np.abs(ys - y0) <= dy
+    if not sel.any():
+        return None
+    t = t[sel]
+    a, b, c = t[:, 0][None], t[:, 1][None], t[:, 2][None]
+    p = np.asarray(pts, 'f8')[:, None, :]
+
+    def cr(u, v, w):
+        return (v[..., 0] - u[..., 0]) * (w[..., 1] - u[..., 1]) - (v[..., 1] - u[..., 1]) * (w[..., 0] - u[..., 0])
+    d1, d2, d3 = cr(a, b, p), cr(b, c, p), cr(c, a, p)
+    neg = (d1 < 0) | (d2 < 0) | (d3 < 0)
+    pos = (d1 > 0) | (d2 > 0) | (d3 > 0)
+    return int((~(neg & pos)).any(axis=1).sum())
+
+
+def _on_opening(p, ax, ua, key, groups, pad=4.0):
+    """True when wall-light position p falls on another opening in the same wall."""
+    for k2, (lo, hi, _kinds) in groups.items():
+        if k2 == key:
+            continue
+        if not (lo[ax] - 16.0 <= p[ax] <= hi[ax] + 16.0):
+            continue
+        if lo[ua] - pad <= p[ua] <= hi[ua] + pad and lo[1] - pad <= p[1] <= hi[1] + pad:
+            return True
+    return False
+
+
+def _on_wall(p, ax, ua, walls, pad=2.0):
+    """True when p is in front of some wall item (along the wall and in height)."""
+    for lo, hi in walls:
+        if lo[ax] - 16.0 <= p[ax] <= hi[ax] + 16.0 and lo[ua] + pad <= p[ua] <= hi[ua] - pad \
+                and lo[1] <= p[1] <= hi[1]:
+            return True
+    return False
+
+
+def door_lights(sc):
+    """[(pos (x, y, z), out normal (x, 0, z))] in the Quick frame (inches) for the plan's exterior
+    doors, at most MAX_PLIGHTS; cached on the scene object (keyed by its mesh count)."""
+    import numpy as np
+    if sc is None:
+        return []
+    meshes = getattr(sc, 'meshes', None) or []
+    c = getattr(sc, '_cp_plights', None)
+    if c is not None and c[0] == len(meshes):
+        return c[1]
+    groups = {}
+    for m in meshes:
+        if getattr(m, 'pick_only', False) or str(getattr(m, 'part', '') or '') != 'opening':
+            continue
+        lo, hi = np.asarray(m.bmin, 'f8'), np.asarray(m.bmax, 'f8')
+        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+            continue
+        uid = getattr(m, 'uid', -1)
+        key = int(uid) if uid is not None and int(uid) >= 0 else ('b',) + tuple(np.round(lo / 6.0).astype(int))
+        g = groups.setdefault(key, [lo.copy(), hi.copy(), set()])
+        g[0] = np.minimum(g[0], lo)
+        g[1] = np.maximum(g[1], hi)
+        g[2].add(str(getattr(m, 'material', '') or '').partition(':')[0])
+    ft = _floor_tris(sc)
+    walls = [(np.asarray(m.bmin, 'f8'), np.asarray(m.bmax, 'f8')) for m in meshes
+             if not getattr(m, 'pick_only', False) and str(getattr(m, 'part', '') or '') == 'wall']
+    from .frame_view import site_metrics
+    site = site_metrics(sc) or {}
+    cx, cz = float(site.get('cx', 0.0)), float(site.get('cz', 0.0))
+    entry, wide = [], []
+    for key, (lo, hi, kinds) in sorted(groups.items(), key=lambda kv: str(kv[0])):
+        if not kinds & set(DOOR_KINDS) or 'glass' in kinds and not kinds & {'doorpaint', 'garage'}:
+            continue
+        h = float(hi[1] - lo[1])
+        ex, ez = float(hi[0] - lo[0]), float(hi[2] - lo[2])
+        if h < DOOR_MIN_H_IN or max(ex, ez) < DOOR_MIN_W_IN or min(ex, ez) > 16.0:
+            continue
+        ax = 0 if ex < ez else 2                     # thin axis = wall normal
+        ua = 2 - ax                                  # along the wall
+        w, th = max(ex, ez), min(ex, ez)
+        ctr = (lo + hi) * 0.5
+        n = np.zeros(3)
+        n[ax] = 1.0
+        y0 = float(lo[1])
+        side = {}
+        for s in (1.0, -1.0):
+            pts = [(ctr[0] + n[0] * s * d, ctr[2] + n[2] * s * d) for d in (20.0, 40.0, 72.0)]
+            side[s] = _inside_count(ft, pts, y0)
+        if side[1.0] is not None and side[-1.0] is not None:
+            if side[1.0] >= 2 and side[-1.0] >= 2:
+                continue                              # interior door
+            if side[1.0] != side[-1.0]:
+                s_out = 1.0 if side[1.0] < side[-1.0] else -1.0
+            else:
+                s_out = 1.0 if (ctr[ax] - (cx if ax == 0 else cz)) >= 0.0 else -1.0
+        else:                                         # no floor data: away from the site centre
+            s_out = 1.0 if (ctr[ax] - (cx if ax == 0 else cz)) >= 0.0 else -1.0
+        nout = n * s_out
+        y = y0 + min(max(0.8 * h, PL_MOUNT_IN[0]), PL_MOUNT_IN[1])
+        base = ctr.copy()
+        base[ax] += s_out * (th * 0.5 + PL_OUT_IN)
+        base[1] = y
+        host = any(lo2[ax] - 16.0 <= ctr[ax] <= hi2[ax] + 16.0 and lo2[ua] < hi[ua] and hi2[ua] > lo[ua]
+                   and lo2[1] < hi[1] and hi2[1] > lo[1] for lo2, hi2 in walls)
+        out = []
+        for sd in (1.0, -1.0):
+            p = base.copy()
+            p[ua] += sd * (w * 0.5 + PL_SIDE_IN)
+            if _on_opening(p, ax, ua, key, groups):
+                continue                              # would sit on a neighbouring door / window
+            if host and not _on_wall(p, ax, ua, walls):
+                continue                              # past the building corner
+            out.append((tuple(float(x) for x in p), tuple(float(x) for x in nout)))
+            if w < WIDE_DOOR_IN:
+                break                                 # one light beside a single door
+        if not out:                                   # no room beside it: one light over the door
+            p = base.copy()
+            p[1] = float(hi[1]) + PL_OVER_IN
+            out.append((tuple(float(x) for x in p), tuple(float(x) for x in nout)))
+        (wide if w >= WIDE_DOOR_IN else entry).extend(out)
+    lights = []
+    for p, nn in entry + wide:                       # entry doors first, then garage / double doors
+        if all(math.dist(p, q) > 18.0 for q, _ in lights):
+            lights.append((p, nn))
+        if len(lights) >= MAX_PLIGHTS:
+            break
+    try:
+        sc._cp_plights = (len(meshes), lights)
+    except Exception:
+        pass
+    return lights
+
+
+_PL_POS_ZERO = None
+_PL_DIR_ZERO = None
+_PL_OFF = None
+
+
+def _pl_off():
+    """Shared zero pack when lights are off (daylight, or 'lights=off').  Immutable at run time."""
+    global _PL_POS_ZERO, _PL_DIR_ZERO, _PL_OFF
+    if _PL_OFF is None:
+        import numpy as np
+        _PL_POS_ZERO = np.zeros((MAX_PLIGHTS, 4), 'f4')
+        _PL_DIR_ZERO = np.zeros((MAX_PLIGHTS, 4), 'f4')
+        _PL_OFF = {'u_pl_count': 0, 'u_pl_pos': _PL_POS_ZERO, 'u_pl_dir': _PL_DIR_ZERO,
+                   'u_pl_color': (0.0, 0.0, 0.0)}
+    return _PL_OFF
+
+
+def practical_uniforms(lights, k):
+    """pbr.frag uniforms for the wall lights at night factor k (0 = all off)."""
+    import numpy as np
+    if k <= 0.0 or not lights:
+        return _pl_off()
+    pos = np.zeros((MAX_PLIGHTS, 4), 'f4')
+    nrm = np.zeros((MAX_PLIGHTS, 4), 'f4')
+    n = 0
+    for p, d in lights[:MAX_PLIGHTS]:
+        if all(math.isfinite(x) for x in p + d):
+            pos[n] = (p[0], p[1], p[2], PL_RANGE_IN)
+            nrm[n] = (d[0], d[1], d[2], 0.0)
+            n += 1
+    if n <= 0:
+        return _pl_off()
+    col = tuple(float(c * PL_INTENSITY * k) for c in PL_COLOR)
+    return {'u_pl_count': int(n), 'u_pl_pos': pos, 'u_pl_dir': nrm, 'u_pl_color': col}

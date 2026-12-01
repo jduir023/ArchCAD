@@ -177,19 +177,88 @@ class FrameView:
     lawn: object = None               # the lawn ScatterSpec (dirt mask for the ground shader) or None
     lod_bias: float = 0.0             # texture LOD bias (supersampled stills match the screen's mips)
     scene_gen: object = None          # gen_of(GpuScene): changes when the scene is rebuilt
+    look: dict = field(default_factory=dict)      # look options (look_options(): contact, film, lights, glow, wet)
+    night_k: float = 0.0              # 0 day .. 1 night (look.night_factor)
+    lights_k: float = 0.0             # practical lights on (night_k unless the 'lights' option forces it)
+    glow_k: float = 0.0               # window glow on (night_k unless 'window_glow' forces it)
+    plights: list = field(default_factory=list)   # look.door_lights(scene): [(pos, out normal)]
 
     @property
     def view_proj(self):
-        return (self.proj @ self.view).astype('f4')
+        self._ensure_mats()
+        return self._view_proj
 
     @property
     def jittered_proj(self):
-        p = self.proj.copy()
-        col = 3 if abs(p[3, 3] - 1.0) < 1e-6 else 2      # ortho: translate; perspective: skew
+        self._ensure_mats()
+        return self._jittered_proj
+
+    def _cache_mats(self):
+        """Once per adapt() (or first read): view/proj products, inverses and the camera
+        uniform dict.  Passes reuse these so a High frame is not 15x matrix multiplies
+        and inverses.  Precision matches the previous properties (f4 products, f8 inverses)."""
+        clear_gl_upload_cache()
+        view = self.view
+        proj = self.proj
+        jx, jy = (float(self.jitter[0]), float(self.jitter[1])) if self.jitter else (0.0, 0.0)
+        jp = proj.copy()
+        col = 3 if abs(float(jp[3, 3]) - 1.0) < 1e-6 else 2
         sgn = 1.0 if col == 3 else -1.0
-        p[0, col] += sgn * self.jitter[0]
-        p[1, col] += sgn * self.jitter[1]
-        return p.astype('f4')
+        jp[0, col] += sgn * jx
+        jp[1, col] += sgn * jy
+        self._jittered_proj = jp.astype('f4', copy=False) if jp.dtype == np.float32 else jp.astype('f4')
+        self._view_proj = (proj @ view).astype('f4')
+        self._jvp = (jp @ view).astype('f4')
+        self._inv_view = np.linalg.inv(np.asarray(view, 'f8')).astype('f4')
+        self._inv_jittered_proj = np.linalg.inv(np.asarray(jp, 'f8')).astype('f4')
+        self._inv_view_proj = np.linalg.inv(np.asarray(self._view_proj, 'f8')).astype('f4')
+        self._inv_jvp = np.linalg.inv(np.asarray(jp, 'f8') @ np.asarray(view, 'f8')).astype('f4')
+        prev_attr = self.prev_view_proj
+        prev = prev_attr if prev_attr is not None else self._view_proj
+        self._camera_uniforms = {
+            'u_view': view, 'u_view_proj': self._jvp, 'u_cur_view_proj': self._view_proj,
+            'u_prev_view_proj': prev, 'u_cam_pos': tuple(float(x) for x in self.cam_pos),
+            'u_screen': (float(self.width), float(self.height)),
+            'u_fog_density': float(self.fog_density), 'u_fog_color': tuple(self.fog_color),
+            'u_sun_dir': tuple(float(x) for x in self.sun_dir),
+            'u_sun_color': tuple(float(x) for x in self.sun_color),
+            'u_lod_bias': float(getattr(self, 'lod_bias', 0.0)),
+        }
+        self._mats_key = (id(view), id(proj), (jx, jy), id(prev_attr) if prev_attr is not None else 0)
+
+    def _ensure_mats(self):
+        j = tuple(self.jitter) if self.jitter else (0.0, 0.0)
+        prev = self.prev_view_proj
+        key = (id(self.view), id(self.proj), j, id(prev) if prev is not None else 0)
+        if getattr(self, '_mats_key', None) != key:
+            self._cache_mats()
+
+    @property
+    def jittered_view_proj(self):
+        self._ensure_mats()
+        return self._jvp
+
+    @property
+    def inv_view(self):
+        self._ensure_mats()
+        return self._inv_view
+
+    @property
+    def inv_jittered_proj(self):
+        self._ensure_mats()
+        return self._inv_jittered_proj
+
+    @property
+    def inv_view_proj(self):
+        self._ensure_mats()
+        return self._inv_view_proj
+
+    @property
+    def inv_jittered_view_proj(self):
+        self._ensure_mats()
+        return self._inv_jvp
+
+
 
 
 # -- matrix helpers (row-major numpy; upload with .T for GLSL column-major) --
@@ -231,9 +300,40 @@ def look_at(eye, target, up=(0, 1, 0)):
     return m.astype('f4')
 
 
+_GL_UPLOAD_CACHE = {}
+
+
+def clear_gl_upload_cache():
+    """Drop the per-frame gl_mat / ndarray upload cache (called from _cache_mats)."""
+    _GL_UPLOAD_CACHE.clear()
+
+
 def gl_mat(m):
-    """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order."""
-    return np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
+    """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order.
+
+    Identical array objects reuse the same bytes within a frame: each camera
+    matrix is uploaded to many passes, and static item.model is uploaded in
+    prepass + opaque.  Keyed by object identity only (no checksum: that
+    allocated on every draw and lost the win).  The cache is cleared in
+    _cache_mats each adapt(), so a new frame never sees a stale entry.
+    In-place writes of a cached array in the same frame are not expected.
+    """
+    hit = _GL_UPLOAD_CACHE.get(id(m))
+    if hit is not None and hit[0] is m:
+        return hit[1]
+    buf = np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
+    _GL_UPLOAD_CACHE[id(m)] = (m, buf)
+    return buf
+
+
+def ndarray_upload_bytes(value):
+    """tobytes() for a non-matrix uniform array, cached like gl_mat."""
+    hit = _GL_UPLOAD_CACHE.get(id(value))
+    if hit is not None and hit[0] is value:
+        return hit[1]
+    buf = np.ascontiguousarray(value, dtype='f4').tobytes()
+    _GL_UPLOAD_CACHE[id(value)] = (value, buf)
+    return buf
 
 
 # DennGL default sun (no hour set).  Classic/Quick keep viewer3d._LIGHT, a key light that in
@@ -284,7 +384,7 @@ def set_uniform(prog, name, value):
     elif isinstance(value, np.ndarray) and value.ndim == 2 and dim in (9, 16) and value.shape[0] * value.shape[1] == dim:
         u.write(gl_mat(value))
     elif isinstance(value, np.ndarray):
-        u.write(np.ascontiguousarray(value, dtype='f4').tobytes())
+        u.write(ndarray_upload_bytes(value))
     else:
         u.value = value
     return True
@@ -743,6 +843,8 @@ def adapt(frame, state, gpu=None):
                    sky=sky_dict(frame.sky), fog_density=HAZE_DENSITY)
     fv.scene_gen = gen_of(gscene) if gscene is not None else None
     fv.targets = frame.targets if frame.targets is not None else {}
+    from .look import look_options
+    fv.look = look_options(fv.targets, gpu)
     if still:
         sw = state.screen_w or fv.width
         fv.lod_bias = math.log2(max(fv.width, 1) / float(max(sw, 1))) if fv.width > sw else 0.0
@@ -764,9 +866,11 @@ def adapt(frame, state, gpu=None):
     else:
         fv.prev_view_proj = state.prev_vp if state.prev_vp is not None else fv.view_proj
     sc = frame.scene if frame.scene is not None else getattr(gscene, 'scene', None)
-    if sc is not None:
-        fv.targets.setdefault('scene_radius', float(getattr(sc, 'radius', 600.0)) * 1.5)
-        fv.targets.setdefault('site', site_metrics(sc))
+    from .look import night_factor, door_lights, _mode_k
+    fv.night_k = night_factor(sd, getattr(frame, 'sky', ''))
+    fv.lights_k = _mode_k(fv.look.get('lights'), fv.night_k)
+    fv.glow_k = _mode_k(fv.look.get('window_glow'), fv.night_k)
+    fv.plights = door_lights(sc) if (sc is not None and fv.lights_k > 0.0) else []
     edges = getattr(frame, 'edges', None)
     if edges is None:
         edges = fv.targets.get('edges')
@@ -801,4 +905,12 @@ def adapt(frame, state, gpu=None):
             state.cards = CardField(ctx, specs[0], tier)
             state.cards_key = ck
         fv.cards = state.cards
+    from .look import practical_uniforms
+    fv._cache_mats()
+    fv.pl_uniforms = practical_uniforms(fv.plights, fv.lights_k)
+    if sc is not None:
+        if 'scene_radius' not in fv.targets:
+            fv.targets['scene_radius'] = float(getattr(sc, 'radius', 600.0)) * 1.5
+        if 'site' not in fv.targets:
+            fv.targets['site'] = site_metrics(sc)
     return fv

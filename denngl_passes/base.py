@@ -143,10 +143,34 @@ def bind_tex(prog, name, tex, unit):
         prog[name].value = unit
 
 
+def _refresh_camera_env(frame, u):
+    """SkyIBLPass writes frame.fog_color = haze_color(horizon) after adapt(); sun / lod
+    can also change.  Matrices stay cached; these cheap fields are read live."""
+    u['u_fog_density'] = float(frame.fog_density)
+    u['u_fog_color'] = tuple(float(x) for x in frame.fog_color)
+    u['u_sun_dir'] = tuple(float(x) for x in frame.sun_dir)
+    u['u_sun_color'] = tuple(float(x) for x in frame.sun_color)
+    u['u_lod_bias'] = float(getattr(frame, 'lod_bias', 0.0))
+    prev = frame.prev_view_proj if frame.prev_view_proj is not None else u.get('u_cur_view_proj')
+    if prev is not None:
+        u['u_prev_view_proj'] = prev
+    return u
+
+
 def camera_uniforms(frame):
+    # Matrices are cached on FrameView by _cache_mats() (once per adapt).
+    u = getattr(frame, '_camera_uniforms', None)
+    if u is not None:
+        return _refresh_camera_env(frame, u)
+    getattr(frame, '_ensure_mats', lambda: None)()
+    u = getattr(frame, '_camera_uniforms', None)
+    if u is not None:
+        return _refresh_camera_env(frame, u)
     vp = frame.view_proj
     prev = frame.prev_view_proj if frame.prev_view_proj is not None else vp
-    jvp = (frame.jittered_proj @ frame.view).astype('f4')
+    jvp = getattr(frame, 'jittered_view_proj', None)
+    if jvp is None:
+        jvp = (frame.jittered_proj @ frame.view).astype('f4')
     return {
         'u_view': frame.view, 'u_view_proj': jvp, 'u_cur_view_proj': vp, 'u_prev_view_proj': prev,
         'u_cam_pos': tuple(float(x) for x in frame.cam_pos), 'u_screen': (float(frame.width), float(frame.height)),
@@ -185,8 +209,16 @@ def bounce_uniform(frame, ibl=None):
     units (irradiance / PI), on).  Ground = albedo x (sun x cos x sunlit / PI + sky irradiance
     from above (SH)).  (0, 0, 0, 0) when there is no IBL yet."""
     ibl = ibl if ibl is not None else frame.targets.get('ibl')
+    hit = getattr(frame, '_bounce', None)
+    if hit is not None and hit[0] is ibl:
+        return hit[1]
     if ibl is None:
-        return (0.0, 0.0, 0.0, 0.0)
+        val = (0.0, 0.0, 0.0, 0.0)
+        try:
+            frame._bounce = (ibl, val)
+        except Exception:
+            pass
+        return val
     sh = np.asarray(ibl.get('sh', np.zeros((9, 3))), 'f8').reshape(-1, 3)
     if sh.shape[0] < 9:
         return (0.0, 0.0, 0.0, 0.0)
@@ -198,7 +230,12 @@ def bounce_uniform(frame, ibl=None):
     sun = np.asarray(frame.sun_color, 'f8') * cos * BOUNCE_SUNLIT / math.pi
     alb = np.asarray(BOUNCE_LAWN_ALBEDO if getattr(frame, 'lawn', None) is not None else BOUNCE_GROUND_ALBEDO)
     rad = alb * (sun / inten + sky_up) * BOUNCE_GAIN
-    return (float(rad[0]), float(rad[1]), float(rad[2]), 1.0)
+    val = (float(rad[0]), float(rad[1]), float(rad[2]), 1.0)
+    try:
+        frame._bounce = (ibl, val)
+    except Exception:
+        pass
+    return val
 
 
 def bind_lighting(prog, frame, first_unit=8):
@@ -309,6 +346,7 @@ class MaterialBinder:
             'u_pom_scale': m['pom_scale'], 'u_weather': float(m.get('weather', 0.0)),
             'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))), 'u_proc': int(m.get('proc', 0)),
             'u_emissive': tuple(float(x) for x in m['emissive']), 'u_opacity': m['opacity'],
+            'u_wet_k': float(m.get('wet', 0.0)),
         }
 
 

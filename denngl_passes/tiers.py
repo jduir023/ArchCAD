@@ -80,6 +80,12 @@ class Tier:
     atmos_bloom_levels: int = 0
     atmos_shafts: bool = False
     atmos_shaft_samples: int = 0
+    # CP round 4 look keys (LOOK_TIER_KEYS)
+    contact_shadows: bool = False    # screen-space contact shadows (task 9.1)
+    contact_steps: int = 0
+    contact_len_in: float = 0.0      # march length near the camera (inches)
+    film_grain: float = 0.0          # display-space grain amplitude (task 9.2; 0 = off)
+    vignette: float = 0.0            # corner darkening (0 = off)
 
 
 # QB's 19 tier keys, exactly as proposed (qb-rend-veg bf4ed0b veg_lib/common.py VEG_TIER_KEYS):
@@ -108,7 +114,7 @@ VEG_TIER_KEYS = {
         veg_lod_near_ft=90.0, veg_cull_ft=400.0, veg_shadows=True,
         grass_breakup=True,
         props_on=True, props_power_lines=True,
-        decals_on=True, decal_max=16,
+        decals_on=True, decal_max=24,
         atmos_height_fog=True, atmos_aerial=True,
         atmos_bloom=True, atmos_bloom_levels=5,
         atmos_shafts=True, atmos_shaft_samples=24),
@@ -117,7 +123,7 @@ VEG_TIER_KEYS = {
         veg_lod_near_ft=120.0, veg_cull_ft=500.0, veg_shadows=True,
         grass_breakup=True,
         props_on=True, props_power_lines=True,
-        decals_on=True, decal_max=16,
+        decals_on=True, decal_max=32,
         atmos_height_fog=True, atmos_aerial=True,
         atmos_bloom=True, atmos_bloom_levels=5,
         atmos_shafts=True, atmos_shaft_samples=32),
@@ -152,6 +158,14 @@ TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
 # task 7.3: more rays (lawn-heavy views had 1-3% hits at 8); GPU headroom on High is ~4 ms
 SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=12), 'ultra': dict(ssgi=True, ssgi_samples=16)}
 TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
+# CP round 4 (task 9.x) look keys; Low keeps every one of them off.
+LOOK_TIER_KEYS = {
+    'low': dict(contact_shadows=False, contact_steps=0, contact_len_in=0.0, film_grain=0.0, vignette=0.0),
+    'medium': dict(contact_shadows=True, contact_steps=8, contact_len_in=10.0, film_grain=0.010, vignette=0.12),
+    'high': dict(contact_shadows=True, contact_steps=12, contact_len_in=14.0, film_grain=0.014, vignette=0.15),
+    'ultra': dict(contact_shadows=True, contact_steps=16, contact_len_in=18.0, film_grain=0.014, vignette=0.15),
+}
+TIERS = {n: replace(t, **LOOK_TIER_KEYS[n]) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {
@@ -193,7 +207,14 @@ def shader_defines(t: Tier) -> dict:
         'GTAO_DIRS': t.gtao_dirs,
         'GTAO_STEPS': t.gtao_steps,
         'SSGI_SAMPLES': t.ssgi_samples,
+        'CONTACT_STEPS': max(int(t.contact_steps), 1),
+        **_warm_horizon(),
     }
+
+
+def _warm_horizon() -> dict:
+    from .sky_ibl import warm_horizon_defines     # sky_ibl owns the numbers (QB's haze imports them)
+    return warm_horizon_defines()
 
 
 class AutoTier:

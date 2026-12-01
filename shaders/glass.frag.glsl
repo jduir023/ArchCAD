@@ -23,6 +23,7 @@ uniform float u_transmission;      // 0..1
 uniform sampler2D u_scene;         // copy of opaque HDR
 uniform vec2 u_screen;
 uniform float u_refract_px;
+uniform vec3 u_window_glow;        // task 9.3: warm lit interior behind vertical panes (0 in daylight)
 layout(location = 0) out vec4 o_color;
 float fresnel_dielectric(float cosi, float eta) {
     float c = abs(cosi);
@@ -55,5 +56,10 @@ void main() {
     float Ft = (1.0 - F) * (1.0 - F);
     float Fr = F + Ft * F / max(1.0 - F * F, 1e-3);
     vec3 col = refl * Fr + trans * Ft + u_base_color * (1.0 - u_transmission) * 0.05;
-    o_color = vec4(col, 1.0);
+    if (u_window_glow.r > 0.0) {        // rooms lit unevenly: lamps, some rooms darker
+        float rm = value_noise(vec2((v_world.x + v_world.z) / 70.0, v_world.y / 60.0) + 3.1);
+        float vert = 1.0 - smoothstep(0.5, 0.8, abs(N.y));
+        col += u_window_glow * Ft * vert * (0.25 + 1.3 * rm * rm);
+    }
+    o_color = vec4(hdr_safe(col), 1.0);   // tasks 8.6 / 9.3: never NaN / Inf into HDR
 }
