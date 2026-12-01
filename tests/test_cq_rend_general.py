@@ -372,4 +372,4 @@ if __name__ == '__main__':          # report mode: python -m tests.test_cq_rend_
         except Exception as exc:
             import traceback
             rows.append({'case': case, 'crash': True, 'error': traceback.format_exc()[-1500:]})
-        print('ROW', json.dumps(rows[-1], default=str), flush=True)
+        print('ROW', json.dumps(rows[-1], default=str), flush=True)
