@@ -81,6 +81,11 @@ class VegPlantsPass(Pass):
         self._vaos = {}
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
         self.mask = None
+        self._uploaded = {}          # (buffer, species) -> bytes last written (skip identical uploads)
+        self.uploads = 0             # buffer writes (tests / profiling)
+        self._progs = {}             # (key, tier name, defines) -> program
+        self._spec_site = None       # (lawn spec, Site) for the published mask
+        self._shadow_rows = None     # (frame key, [(species, count)]) shared by the cascades
 
     # -- GL resources -----------------------------------------------------------------
     def _ensure_gl(self):
@@ -88,11 +93,12 @@ class VegPlantsPass(Pass):
             return self._gl
         from .textures import TextureCache
         ctx = self.ctx
-        g = {'mesh': {}, 'ibuf': {}, 'tex': TextureCache(ctx, aniso=8.0)}
+        g = {'mesh': {}, 'ibuf': {}, 'sbuf': {}, 'tex': TextureCache(ctx, aniso=8.0)}
         for sp in vm.BUILDERS:
             v, i = vm.species_mesh(sp)
             g['mesh'][sp] = (ctx.buffer(np.ascontiguousarray(v).tobytes()), ctx.buffer(i.tobytes()), len(i))
             g['ibuf'][sp] = ctx.buffer(reserve=DRAW_FLOATS * 4 * 64, dynamic=True)
+            g['sbuf'][sp] = ctx.buffer(reserve=DRAW_FLOATS * 4 * 64, dynamic=True)   # shadow casters
         g['card_vbo'] = ctx.buffer(vm.CARD_CORNERS.tobytes())
         g['card_ibo'] = ctx.buffer(vm.CARD_INDEX.tobytes())
         g['card_ibuf'] = ctx.buffer(reserve=DRAW_FLOATS * 4 * 64, dynamic=True)
@@ -106,21 +112,42 @@ class VegPlantsPass(Pass):
         return g
 
     def _upload(self, buf_key, sp, rows):
+        """Write instance rows to their buffer unless the same bytes are already there
+        (placement and LOD rows only change with the scene, the tier or a camera move)."""
         g = self._gl
         data = np.ascontiguousarray(rows, 'f4').tobytes()
-        buf = g['ibuf'][sp] if buf_key == 'near' else g['card_ibuf']
+        if buf_key == 'near':
+            buf = g['ibuf'][sp]
+        elif buf_key == 'shadow':
+            buf = g['sbuf'][sp]
+        else:
+            buf = g['card_ibuf']
+        k = (buf_key, sp)
+        if self._uploaded.get(k) == data:
+            return buf
         if len(data) > buf.size:
             buf.orphan(max(len(data), buf.size * 2))     # same GL buffer name: VAOs stay valid
         buf.write(data)
+        self._uploaded[k] = data
+        self.uploads += 1
         return buf
 
     def program(self, key, frame, extra=None):
+        t = frame.tier
+        ck = (key, id(t), None if not extra else tuple(sorted(extra.items())))
+        hit = self._progs.get(ck)
+        if hit is not None and hit[0] is t:
+            return hit[1]
         from . import tiers
-        d = tiers.shader_defines(frame.tier)
+        d = tiers.shader_defines(t)
         if extra:
             d.update(extra)
         vs, fs = PROGRAMS[key]
-        return self.res.program(vs, fs, d)
+        p = self.res.program(vs, fs, d)
+        if len(self._progs) > 32:                   # tier objects rebuilt: keep the cache small
+            self._progs.clear()
+        self._progs[ck] = (t, p)
+        return p
 
     # -- placement -----------------------------------------------------------------
     def instances(self, frame):
@@ -232,10 +259,22 @@ class VegPlantsPass(Pass):
         if not len(inst):
             return 0
         g = self._ensure_gl()
-        cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
-        near, nf, _f, _ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
-        keep = inst[near, 8] < TREELINE_SPECIES_FLAG
-        near, nf = near[keep], np.ones(int(keep.sum()), 'f4')
+        fk = (self._inst_key, tuple(float(x) for x in frame.cam_pos), getattr(frame, 'frame_index', None))
+        if self._shadow_rows is None or self._shadow_rows[0] != fk:
+            # once per frame for every cascade: near meshes (no treeline), own buffers
+            cam = world_to_plan(np.asarray(frame.cam_pos, 'f8'))
+            near, _nf, _f, _ff = lod_split(inst, cam, vt['veg_lod_near_ft'] * 12.0, vt['veg_cull_ft'] * 12.0)
+            near = near[inst[near, 8] < TREELINE_SPECIES_FLAG]
+            todo = []
+            for sp in vm.BUILDERS:
+                sel = near[inst[near, 8] == sp]
+                if len(sel):
+                    self._upload('shadow', sp, np.hstack([inst[sel], np.ones((len(sel), 1), 'f4')]))
+                    todo.append((sp, len(sel)))
+            self._shadow_rows = (fk, todo)
+        todo = self._shadow_rows[1]
+        if not todo:
+            return 0
         p = self.program('veg_shadow', frame)
         set_all(p, {'u_view_proj': np.asarray(view_proj, 'f4'), 'u_cur_view_proj': np.asarray(view_proj, 'f4'),
                     'u_prev_view_proj': np.asarray(view_proj, 'f4'), 'u_time': float(frame.time),
@@ -243,18 +282,14 @@ class VegPlantsPass(Pass):
                     'u_alpha_cut': ALPHA_CUT, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos)})
         bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
         n = 0
-        for sp in vm.BUILDERS:
-            m = inst[near, 8] == sp
-            if not np.any(m):
-                continue
-            buf = self._upload('near', sp, np.hstack([inst[near[m]], nf[m][:, None]]))
+        for sp, cnt in todo:
             set_all(p, {'u_sway_amp': SWAY_IN[sp], 'u_flutter': 0.0})
             vbo, ibo, _ = g['mesh'][sp]
             v = _vao(self.ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                   (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
-                     (id(p), ('near', sp)))
-            v.render(moderngl.TRIANGLES, instances=int(m.sum()))
-            n += int(m.sum())
+                                   (g['sbuf'][sp], '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                     (id(p), ('shadow', sp)))
+            v.render(moderngl.TRIANGLES, instances=cnt)
+            n += cnt
         return n
 
     def _publish_mask(self, frame):
@@ -265,7 +300,12 @@ class VegPlantsPass(Pass):
         # same Site as CP's GrassField hook (breakup.apply(inst, lawn spec)), so the ground
         # tint and the blades agree on dirt and beds; scene Site only without a lawn spec
         lawn = getattr(frame, 'lawn', None)
-        site = breakup.site_from_spec(lawn) if lawn is not None else None
+        site = None
+        if lawn is not None:
+            c = self._spec_site
+            if c is None or c[0] is not lawn:            # once per lawn spec, not per frame
+                c = self._spec_site = (lawn, breakup.site_from_spec(lawn))
+            site = c[1]
         if site is None:
             site = site_for_gpu(self.gpu, frame, self._site_cache)
         if site is None:
@@ -286,12 +326,15 @@ class VegPlantsPass(Pass):
             for vbo, ibo, _ in g['mesh'].values():
                 vbo.release()
                 ibo.release()
-            for b in g['ibuf'].values():
+            for b in list(g['ibuf'].values()) + list(g['sbuf'].values()):
                 b.release()
             for k in ('card_vbo', 'card_ibo', 'card_ibuf'):
                 g[k].release()
             g['tex'].release()
         self._gl = None
+        self._uploaded = {}
+        self._progs = {}
+        self._shadow_rows = None
         if self.mask is not None:
             self.mask.release()
             self.mask = None
