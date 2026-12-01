@@ -56,6 +56,41 @@ SIDING_SET = {
     'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04, 'weather': 0.6}),
     'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
 }
+# r8: lap siding reads as horizontal laps.  The vertical dark streaks on vinyl walls (CQ v9 gen:twostory)
+# came from (a) pbr.frag weathering run-off streaks - ~3 in wide, ~14 ft tall noise bands at -16 % over
+# every wall, i.e. vertical stripes across the laps - and (b) stochastic tiling of the strongly
+# directional WoodSiding008 set: its random per-cell offsets slide the laps up / down in blotches, so
+# the lap lines break at irregular vertical seams.  The wall UVs themselves are right (scene3d._axes:
+# u horizontal, v = world up on every wall and gable).  Fix: lap / shake siding keeps the laps aligned
+# (no stochastic offsets), the set is scaled so its 24 laps per image match the plan's exposure, and
+# pbr.frag draws a soft shadow line under each course's butt (u_lap) along world up; the run-off streaks
+# are cut to LAP_STREAK on lap siding.
+LAP_TEX_COURSES = 24        # WoodSiding008: 24 laps per image (2 in courses at its 48 in size)
+LAP_SHADOW = 0.38           # u_lap.y: shadow-line strength under each butt (albedo x 0.5 of it, AO x it)
+LAP_TILT = 0.10             # u_lap.z: each course leans out at its butt, so its face looks a little up
+LAP_STREAK = 0.2            # weathering run-off streak share kept on lap siding (pbr.frag)
+DIRECTIONAL_SIDING = ('lap', 'batten', 'shake')    # no stochastic tiling (it breaks the board lines)
+LAP_SIDING = ('lap', 'shake')                      # horizontal courses: u_lap shadow lines
+
+
+def lap_params(albedo, tile):
+    """r8: (courses per uv v, shadow, tilt, on) for lap / shake siding from the procedural albedo name
+    ('lap:<exposure in>:<joint>', 'shake:<exposure>') and the spec tile (v repeats every tile[1] inches);
+    None for anything else or bad numbers."""
+    import math
+    kind, _, rest = str(albedo or '').partition(':')
+    if kind not in LAP_SIDING:
+        return None
+    try:
+        e = float(rest.split(':')[0])
+        tv = float(tile[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not (math.isfinite(e) and math.isfinite(tv)) or e <= 0.25 or tv <= 0.0:
+        return None
+    return (tv / e, LAP_SHADOW, LAP_TILT, 1.0)
+
+
 # No CC0 set (stay on the procedural texture_maps fallback for now).
 PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage'}
 
@@ -187,7 +222,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'emissive': tuple(_get(spec, 'emissive', (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)),
         'set': None, 'maps': {}, 'tint_mode': 0, 'tint_ref': 1.0, 'uv_scale': (1.0, 1.0),
         'pom_scale': 0.0, 'max_size': tier_texture_res,
-        'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True, 'proc': 0,
+        'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True, 'proc': 0, 'lap': (0.0, 0.0, 0.0, 0.0),
         'wet': float(WET_KIND.get('grass' if _get(spec, 'grass') else kind, WET_DEFAULT)),
         'wet_pool': 0.0 if _get(spec, 'grass') else float(WET_POOL.get(kind, 0.0)),
     }
@@ -236,6 +271,16 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         out['base'] = (1.0, 1.0, 1.0)      # photo colour as-is (grass, soil, OSB, plywood)
     if kind == 'siding' and tint == 'texture':
         out['base'] = (1.0, 1.0, 1.0)      # brick: photo colour; spec base is '#ffffff' already
+    if kind == 'siding':                   # r8: board / lap lines stay aligned (no stochastic offsets)
+        alb = str(_get(spec, 'albedo', '') or '').partition(':')[0]
+        if alb in DIRECTIONAL_SIDING:
+            out['stochastic'] = False
+        lap = lap_params(_get(spec, 'albedo', ''), tile)
+        if lap is not None and sid == 'WoodSiding008':
+            e = float(tile[1]) / lap[0]        # exposure (in): the set's laps land on the plan's courses
+            out['uv_scale'] = (float(tile[0]) / (LAP_TEX_COURSES * e), float(tile[1]) / (LAP_TEX_COURSES * e))
+        if lap is not None:
+            out['lap'] = lap
     return out
 
 

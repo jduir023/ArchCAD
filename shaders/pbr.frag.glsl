@@ -55,6 +55,13 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #ifndef FACADE_FILL_SAT
 #define FACADE_FILL_SAT 2.5         // r8: fill colour = the siding's own hue, chroma x this (t10 tint back)
 #endif
+uniform vec4 u_lap;                // r8: lap siding (pbr_materials.lap_params): x courses per uv.y (world up), y shadow, z tilt, w on
+#ifndef LAP_SHADOW_W
+#define LAP_SHADOW_W 0.16           // r8: shadow band under each butt, share of the course
+#endif
+#ifndef LAP_STREAK
+#define LAP_STREAK 0.2              // r8: weathering run-off streaks kept on lap siding (= pbr_materials.LAP_STREAK)
+#endif
 uniform float u_ground_fill;       // r8: dusk sky fill on near-horizontal ground (look.ground_fill; 0 = off)
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
@@ -95,6 +102,21 @@ void main() {
             s.albedo *= 1.0 + u_mow.y * mac.y * fade * clamp(sin((pl.x + mac.x) * PI / u_mow.x) * 6.0, -1.0, 1.0);
         }
     }
+    float lap_k = 0.0;                  // r8: lap siding (streaks cut); course shading fades with distance
+    if (u_lap.w > 0.5 && u_lap.x > 0.0 && !bad_f(u_lap.x + u_lap.y + u_lap.z)) {
+        lap_k = 1.0;
+        float vert = 1.0 - smoothstep(0.35, 0.75, abs(Ng.y));
+        float c = v_uv.y * min(u_lap.x, 4096.0);   // courses along world up (scene3d v = up on walls)
+        float t = fract(c);
+        float fw = max(fwidth(c), 1e-4);
+        float vis = (1.0 - smoothstep(0.25, 0.6, fw)) * vert;   // fades before a course is ~2 px (no moire)
+        float sh = smoothstep(1.0 - LAP_SHADOW_W - fw, 1.0 - 0.5 * fw, t);   // under the next course's butt
+        float lip = 1.0 - smoothstep(0.0, 0.05 + fw, t);                      // the butt edge catches light
+        float ks = clamp(u_lap.y, 0.0, 1.0) * sh * vis;
+        s.albedo *= (1.0 - 0.5 * ks) * (1.0 + 0.06 * lip * vis);
+        s.ao *= 1.0 - ks;
+        s.N = normalize(s.N + WORLD_UP * clamp(u_lap.z, -0.5, 0.5) * vis);
+    }
     float dirt_m = 0.0;                 // r6: bare soil amount (wets like soil)
     if (u_dirt_on > 0.5) {
         vec2 pl = vec2(v_world.x, -v_world.z);
@@ -126,7 +148,7 @@ void main() {
         float edge = 14.0 + 12.0 * value_noise(vec2(wp.x * 0.06, 3.7));
         float foot = (1.0 - smoothstep(0.0, edge, h)) * vert * step(-2.0, h);
         float st = value_noise(vec2(wp.x * 0.3, wp.y * 0.006)) * value_noise(vec2(wp.x * 0.07, wp.y * 0.012 + 5.0));
-        float streak = smoothstep(0.3, 0.7, st) * vert;
+        float streak = smoothstep(0.3, 0.7, st) * vert * mix(1.0, LAP_STREAK, lap_k);   // r8: not across laps
         float blot = value_noise(v_world.xz * 0.004 + v_world.y * 0.003 + 7.0);
         s.albedo *= mix(vec3(1.0), vec3(0.60, 0.53, 0.44), 0.7 * w * foot);
         s.albedo *= 1.0 - 0.16 * w * streak;
