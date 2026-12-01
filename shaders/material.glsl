@@ -158,8 +158,8 @@ vec3 fr_osb(vec2 p, float seed, float det, out float gap) {
     }
     gap = (1.0 - smoothstep(0.0, 0.05, be)) * det;
     float streak = value_noise(bl * vec2(0.7, 9.0) + bid * 31.0);
-    float t = (bz < 0.0 ? 0.74 : 0.80 + 0.30 * bid) + 0.12 * (streak - 0.5) * det;
-    vec3 hue = mix(vec3(1.05, 1.0, 0.85), vec3(0.94, 0.90, 0.92), fract(bid * 7.3));
+    float t = (bz < 0.0 ? 0.78 : 0.84 + 0.24 * bid) + 0.10 * (streak - 0.5) * det;
+    vec3 hue = mix(vec3(1.04, 1.0, 0.88), vec3(0.96, 0.93, 0.92), fract(bid * 7.3));
     return hue * t;
 }
 
@@ -269,14 +269,14 @@ void proc_framing(vec2 uv, vec3 T, vec3 B, vec3 Nn, mat3 tbn, inout Surface s) {
             col *= mix(vec3(0.93, 1.0, 0.90), vec3(1.05, 1.0, 1.03), bl);
             col *= mix(1.0, 0.85, smoothstep(0.6, 0.95, value_noise(uv * vec2(0.03, 0.2) + 4.0 + seed)));
             if (fr.z > 0.5 && !endf) {
-                // incising: staggered slits along the grain (3/8 x 1/32 in, 2 in x 3/4 in grid)
+                // incising: staggered slits along the grain (5/16 x 1/32 in, 2 in x 3/4 in grid)
                 vec2 g = vec2(u / 2.0, uv.y / 0.75);
                 g.x += mod(floor(g.y), 2.0) * 0.5;
                 vec2 f = (fract(g) - 0.5) * vec2(2.0, 0.75);
-                float sd = max(abs(f.x) / 0.19, abs(f.y) / 0.03);
-                float slit = (1.0 - smoothstep(1.0, 1.0 + 2.0 * fw / 0.19, sd)) * det;
-                col *= 1.0 - 0.5 * slit;
-                ao *= 1.0 - 0.35 * slit;
+                float sd = max(abs(f.x) / 0.16, abs(f.y) / 0.022);
+                float slit = (1.0 - smoothstep(1.0, 1.0 + 2.0 * fw / 0.16, sd)) * det;
+                col *= 1.0 - 0.32 * slit;
+                ao *= 1.0 - 0.2 * slit;
                 nts.y += slit * (f.y > 0.0 ? 0.5 : -0.5);
             }
         }
