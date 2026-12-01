@@ -35,7 +35,7 @@ float veg_sway(vec3 root, float sp, float seed, float scale, float t) {
     float gust = value_noise(root.xy / u_gust.x - u_wind_dir * t * u_gust.y);
     return clamp(u_wind_strength * (0.5 * sway + 0.9 * gust), -1.0, 1.0) * k.x;
 }
-// w: 0 at the root .. 1 at the tips; mat: 0 bark, 1 leaf card, 2 / 3 frond, 4 moss.
+// w: 0 at the root .. 1 at the tips; mat: 0 bark, 1 leaf card, 2 / 3 frond, 4 moss, 5 / 6 fan.
 vec3 veg_wind(vec3 root, vec3 p, vec3 n, float w, float mat, float sp, float seed, float scale, float t) {
     vec4 k = veg_sp_wind(sp);
     float bend = veg_sway(root, sp, seed, scale, t) * w * w;
@@ -43,7 +43,7 @@ vec3 veg_wind(vec3 root, vec3 p, vec3 n, float w, float mat, float sp, float see
     if (mat > 0.5 && u_flutter_mul > 0.0) {
         float amp = k.y * w * (0.4 + u_wind_strength) * u_flutter_mul;
         float fl;
-        if (mat > 1.5 && mat < 3.5) {               // fronds: a wave running base -> tip
+        if ((mat > 1.5 && mat < 3.5) || mat > 4.5) {   // fronds / fans: a wave running base -> tip
             float s = saturate((w - 0.6) / 0.4);
             fl = sin(t * (3.0 + k.w) - s * 5.0 + seed * 19.0 + dot(root.xy, vec2(0.011, 0.007))) * (0.3 + 0.7 * s);
         } else {                                    // leaves / moss: fast per-cluster flutter

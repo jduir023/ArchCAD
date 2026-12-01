@@ -152,6 +152,8 @@ def bark(bark_dir, out_path):
 
 
 MOSS_RGB = (140, 145, 122)       # sRGB of veg_plant.frag's procedural moss (0.55, 0.57, 0.48)
+FAN_RGB = (92, 120, 69)          # sRGB of veg_leaf.glsl's sabal fan blade FAN_RGB (0.36, 0.47, 0.27)
+DRY_MUL = (1.25, 0.95, 0.5)      # dry fronds / fans at card scale
 
 
 def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
@@ -183,6 +185,11 @@ def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
             col = tuple(int(c * shade) for c in bark_rgb) + (255,)
             img.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
             continue
+        if mat in (5, 6):                       # sabal fan blade: solid (QB-15x9)
+            mul = (shade,) * 3 if mat == 5 else tuple(shade * k for k in DRY_MUL)
+            col = tuple(int(min(255, c * k)) for c, k in zip(FAN_RGB, mul)) + (255,)
+            img.paste(Image.new('RGBA', (W, H), col), (0, 0), mask)
+            continue
         if mat == 4:                            # Spanish moss: a thin grey-green veil at card scale
             col = tuple(int(c * shade) for c in MOSS_RGB) + (150,)
             layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
@@ -199,7 +206,7 @@ def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
         a, b, c = coef[:, 0]
         d_, e, f = coef[:, 1]
         tex = A.transform((W, H), Image.AFFINE, (a, b, c, d_, e, f), resample=Image.BILINEAR)
-        tex = _tint(tex, (shade, shade, shade) if mat != 3 else (shade * 1.25, shade * 0.95, shade * 0.5))
+        tex = _tint(tex, (shade, shade, shade) if mat != 3 else tuple(shade * k for k in DRY_MUL))
         al = np.minimum(np.asarray(tex)[..., 3], np.asarray(mask))
         tex.putalpha(Image.fromarray(al.astype('u1'), 'L'))
         img.alpha_composite(tex)

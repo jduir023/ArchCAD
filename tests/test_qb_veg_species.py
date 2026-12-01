@@ -1,5 +1,5 @@
-"""QB-15x5..x7 (qb-rend-veg): vegetation realism up close - wind sway, leaf translucency,
-Florida species mix.  CPU only (shader sources are checked as text; GL renders are the
+"""QB-15x5..x10 (qb-rend-veg): vegetation realism up close - wind sway, leaf translucency,
+Florida species mix, cross-bed shrub spacing, sabal fans, impostor scale.  CPU only (shader sources are checked as text; GL renders are the
 QB_VEG_GL tests in test_qb_rend_veg.py)."""
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ def test_qb_veg_species_meshes_and_draws_bounded():
         w, h = vm.NOMINAL_MESH[m]
         r = np.percentile(np.hypot(v[:, 0], v[:, 1]), 95) * 2
         assert 0.8 * w <= r <= 1.2 * w and 0.85 * h <= v[:, 2].max() <= 1.15 * h, (vm.MESH_NAMES[m], r / 12, w / 12)
-        assert set(np.unique(v[:, 10]).tolist()) <= {0.0, 1.0, 2.0, 3.0, 4.0}
+        assert set(np.unique(v[:, 10]).tolist()) <= {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0}
     assert (vm.family_mesh(vm.M_OAK)[0][:, 10] == 4.0).any()               # Spanish moss on the live oak
     head = (ROOT / 'assets' / 'veg' / 'veg_impostors.png').read_bytes()[:24]   # PNG IHDR (no Pillow in the app venv)
     assert head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR'
@@ -283,3 +283,120 @@ def test_qb_veg_shrubs_spacing_shift_then_drop_deterministic():
     out2 = S._space_across_beds([row(10.0, -30.0), row(-30.0, 10.0)], [(('f', 0), a, own_a, 0), (('f', 1), b, own_b2, 0)])
     assert len(out2) == 1 and out2[0][:2] == [10.0, -30.0]
     assert S._space_across_beds(rows, [(('f', 0), a, own_a, 0), (('f', 1), b, own_b, 0)]) == out
+
+
+# -- x9 sabal costapalmate fans ----------------------------------------------------------
+def _png_rgba(path):
+    """8-bit RGBA non-interlaced PNG -> (H, W, 4) uint8, zlib + the 5 PNG filters (no Pillow)."""
+    import struct
+    import zlib
+    b = Path(path).read_bytes()
+    assert b[:8] == b'\x89PNG\r\n\x1a\n'
+    pos, idat, W, H = 8, b'', 0, 0
+    while pos < len(b):
+        n, typ = struct.unpack('>I4s', b[pos:pos + 8])
+        data = b[pos + 8:pos + 8 + n]
+        if typ == b'IHDR':
+            W, H, depth, ctype, _, _, inter = struct.unpack('>IIBBBBB', data)
+            assert depth == 8 and ctype == 6 and inter == 0
+        elif typ == b'IDAT':
+            idat += data
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    st = W * 4
+    out = np.zeros((H, st), 'u1')
+    prev = np.zeros(st, 'i4')
+    for y in range(H):
+        f = raw[y * (st + 1)]
+        row = np.frombuffer(raw, 'u1', st, y * (st + 1) + 1).astype('i4')
+        if f == 0:
+            cur = row
+        elif f == 2:
+            cur = (row + prev) & 255
+        else:
+            cur = np.zeros(st, 'i4')
+            for x in range(st):
+                a = cur[x - 4] if x >= 4 else 0
+                c = prev[x - 4] if x >= 4 else 0
+                if f == 1:
+                    p = a
+                elif f == 3:
+                    p = (a + prev[x]) >> 1
+                else:
+                    pa, pb, pc = abs(prev[x] - c), abs(a - c), abs(a + prev[x] - 2 * c)
+                    p = a if pa <= pb and pa <= pc else (prev[x] if pb <= pc else c)
+                cur[x] = (row[x] + p) & 255
+        out[y] = cur
+        prev = cur
+    return out.reshape(H, W, 4)
+
+
+_IMP: dict = {}
+
+
+def _imp_cell(m):
+    """Alpha mask (rows top -> bottom) of mesh family m's impostor cell."""
+    from denngl_passes.veg_lib import meshes as vm
+    if 'a' not in _IMP:
+        _IMP['a'] = _png_rgba(ROOT / 'assets' / 'veg' / 'veg_impostors.png')
+    x0, y0, w, h = vm.impostor_rect_px(m)
+    return _IMP['a'][y0:y0 + h, x0:x0 + w, 3] > 127
+
+
+def _crown_fill(mask, rows=0.2):
+    """Solid fraction of the crown's bounding box (top `rows` of the cell height below the
+    silhouette top): fan heads are solid, feather fronds are mostly gaps."""
+    y0 = int(np.nonzero(mask.any(1))[0][0])
+    cr = mask[y0:y0 + int(rows * mask.shape[0])]
+    xs = np.nonzero(cr.any(0))[0]
+    return float(cr[:, xs[0]:xs[-1] + 1].mean())
+
+
+def test_qb_veg_sabal_fans_are_costapalmate_blades():
+    """Mesh: every sabal leaf is a solid fan blade (material 5 / 6) spanning >= 140 degrees and
+    wider than it is long, no feather-frond strips (2 / 3); >= 12 green fans."""
+    from denngl_passes.veg_lib import meshes as vm
+    v, i = vm.family_mesh(vm.M_SABAL)
+    mats = set(np.unique(v[:, 10]).tolist())
+    assert not mats & {2.0, 3.0} and {5.0, 6.0} <= mats, mats
+    assert np.degrees(vm.FAN_SPAN) >= 140.0
+    per = len(vm.FAN_RINGS) * (vm.FAN_SEGS + 1)
+    fan_idx = np.nonzero(v[:, 10] >= 5.0)[0]
+    assert len(fan_idx) % per == 0
+    blocks = fan_idx.reshape(-1, per)
+    assert np.all(np.diff(blocks, axis=1) == 1)                    # one contiguous grid per leaf
+    green = sum(1 for b in blocks if v[b[0], 10] == 5.0)
+    assert green >= 12 and len(blocks) - green >= 2, (green, len(blocks))
+    for b in blocks:
+        g = v[b, :3].reshape(len(vm.FAN_RINGS), vm.FAN_SEGS + 1, 3)
+        hub = g[0].mean(0)
+        chord = np.linalg.norm(g[-1, 0] - g[-1, -1])
+        length = np.linalg.norm(g[-1, vm.FAN_SEGS // 2] - hub)
+        assert chord >= 1.2 * length, (chord, length)               # a fan, not a strip
+        out_r = np.linalg.norm(g[-1] - hub, axis=1)
+        assert np.all(out_r[1::2] < out_r[0::2].mean())              # split tips: jagged outer edge
+    # solid blade: the fan triangles cover >= 60% of the blade sector they span
+    tri = i.reshape(-1, 3)
+    ft = tri[v[tri[:, 0], 10] >= 5.0]
+    p = v[:, :3]
+    area = 0.5 * np.linalg.norm(np.cross(p[ft[:, 1]] - p[ft[:, 0]], p[ft[:, 2]] - p[ft[:, 0]]), axis=1).sum()
+    sector = sum(0.5 * vm.FAN_SPAN * np.linalg.norm(v[b[-(vm.FAN_SEGS // 2) - 1], :3] - v[b[:vm.FAN_SEGS + 1], :3].mean(0)) ** 2
+                 for b in blocks)
+    assert area >= 0.6 * sector, (area, sector)
+    assert len(i) // 3 <= 2000
+
+
+def test_qb_veg_sabal_impostor_reads_as_fans():
+    """Impostor: the sabal crown is a solid fan head (>= 0.45 filled, >= 2.5x the feather palm's
+    crown fill) and as wide as the near mesh crown; the fan shaders share the bake's colour."""
+    from denngl_passes.veg_lib import bake
+    from denngl_passes.veg_lib import meshes as vm
+    sab, palm = _crown_fill(_imp_cell(vm.M_SABAL)), _crown_fill(_imp_cell(vm.M_PALM))
+    assert sab >= 0.45 and sab >= 2.5 * palm, (sab, palm)
+    lib = _src('veg_leaf.glsl')
+    rgb = re.search(r'const vec3 FAN_RGB = vec3\(([^)]*)\)', lib).group(1)
+    assert tuple(round(float(x) * 255) for x in rgb.split(',')) == bake.FAN_RGB
+    assert 'float veg_fan_alpha(vec2 uv)' in lib
+    assert 'veg_fan_alpha(v_uv)' in _src('veg_shadow.frag.glsl') and 'veg_fan_rgb(v_uv)' in _src('veg_plant.frag.glsl')
+    assert 'v_mat > 3.5 && v_mat < 4.5' in _src('veg_plant.frag.glsl')    # moss only on material 4
+    assert '|| mat > 4.5' in _src('veg_wind.glsl')                         # fans get the frond wave

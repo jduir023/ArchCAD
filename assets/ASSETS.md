@@ -256,10 +256,10 @@ no asset files. No reference images of any kind were used for any texture.
 |---|---:|---|---|---|
 | `veg/veg_leaf_atlas.png` | 687,211 | `cb9dc5dc3f41202024e92862a06ceb5707e924427e20efd0cc76c9f2289b9fe1` | broadleaf (dense v2: 620 leaves, opaque dark core, lobed outline, darker lower edge) + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
 | `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
-| `veg/veg_impostors.png` | 243,565 | `b99f64983978670b8b8bee5c60bc2ea1d6b07d0ac21db0b07b0a4e1d9d924321` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie; QB-15x7 re-bake, was 3 cells / 105,095 B) with the two files above | CC0-1.0 (derived) |
+| `veg/veg_impostors.png` | 229,646 | `64f4381e662178413fe9983e9dc1868b42271f4aad87f94b9584875f5462e667` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie) with the two files above; QB-15x9 re-bake with the sabal fan blades (x7: 243,565 B `b99f6498...4321`; before x7: 3 cells / 105,095 B) | CC0-1.0 (derived) |
 | `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
-Total `assets/veg/`: 1,021,839 bytes (0.97 MiB) after the QB-15x7 impostor re-bake (was 883,369).
+Total `assets/veg/`: 1,007,920 bytes (0.96 MiB) after the QB-15x9 impostor re-bake (x7: 1,021,839; before x7: 883,369).
 
 ### Lot clutter and decals, QB-15x (GTA gap #9) - no new files
 All procedural geometry in `denngl_passes/veg_lib/clutter.py` + `lot.py`, drawn into the existing
@@ -289,3 +289,15 @@ reference images of any kind were used.
 | sabal, live oak, Spanish moss, crepe myrtle, coontie meshes; dome shrub reused for hibiscus / firebush / Indian hawthorn | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
 | blooms (crepe myrtle, hibiscus, firebush, Indian hawthorn), moss strands | procedural in shader (QB) | CC0-1.0 (QB, original) |
 | far-LOD cells for the new meshes | `veg/veg_impostors.png` (above, re-baked) | CC0-1.0 (derived) |
+
+### Sabal fan leaves, QB-15x9 - no new source files
+The sabal's 18 leaves are solid costapalmate fan blades (`meshes._fan`: 160 degree pleated,
+V-folded blade, costa running into it, split tips) in two procedural materials (5 green, 6 dry):
+a constant sRGB colour shared by the shader and the bake (`veg_leaf.glsl` FAN_RGB =
+`bake.FAN_RGB` (92, 120, 69)), pleat shading and tip splits in the shader, no texture.  The
+feather-frond texture is no longer used on the sabal.  `veg/veg_impostors.png` re-baked by
+`python -m denngl_passes.veg_lib.bake --impostors` (deterministic: same SHA-256 on repeat runs).
+
+| Item | Source | Licence |
+|---|---|---|
+| sabal fan blades (mesh, colour, pleats, tip splits) | procedural geometry + shader (QB, code only, no file) | CC0-1.0 (QB, original) |

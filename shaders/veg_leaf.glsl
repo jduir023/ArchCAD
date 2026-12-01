@@ -27,6 +27,16 @@ float veg_moss_alpha(vec2 uv) {
     float thick = 0.32 * (1.0 - 0.6 * down / len);
     return (down < len && f < thick) ? 1.0 : 0.0;
 }
+// QB-15x9 sabal fan blade (materials 5 / 6, veg_lib.meshes._fan): solid procedural colour
+// (FAN_RGB = veg_lib.bake.FAN_RGB, sRGB), darker in the pleat folds, the outer fifth split into
+// ~24 segment tips.  uv = (across the blade 0..1, out from the hub 0..1).  Also used by veg_shadow.
+const vec3 FAN_RGB = vec3(0.36, 0.47, 0.27);
+float veg_fan_alpha(vec2 uv) {
+    return (uv.y > 0.8 && fract(uv.x * 24.0) < 0.14 * (uv.y - 0.8) / 0.2) ? 0.0 : 1.0;
+}
+vec3 veg_fan_rgb(vec2 uv) {
+    return FAN_RGB * (0.82 + 0.18 * abs(cos(uv.x * 3.14159265 * 12.0)));
+}
 // QB-15x7 blooms: round flower cells on the leaf texels, density per species (u_sp_leaf.y),
 // mostly on the outer / upper crown (outer 0..1), varied per instance (seed).  1 = flower.
 float veg_bloom(vec2 uv, int sp, float seed, float outer) {

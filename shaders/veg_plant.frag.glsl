@@ -51,11 +51,13 @@ void main() {
         col = brdf_direct(N, V, L, albedo, 0.0, rough, 0.3) * u_sun_color * sh;
         col += irradiance(N) * albedo * v_ao * u_ibl_intensity;
     } else {
-        bool moss = v_mat > 3.5;                                 // Spanish moss: procedural strands
-        vec4 tx = moss ? vec4(0.55, 0.57, 0.48, veg_moss_alpha(v_uv)) : texture(u_leaf_atlas, v_uv);
+        bool moss = v_mat > 3.5 && v_mat < 4.5;                  // Spanish moss: procedural strands
+        bool fan = v_mat > 4.5;                                  // sabal fan blade (5, 6 dry): procedural
+        vec4 tx = moss ? vec4(0.55, 0.57, 0.48, veg_moss_alpha(v_uv))
+                : fan ? vec4(veg_fan_rgb(v_uv), veg_fan_alpha(v_uv)) : texture(u_leaf_atlas, v_uv);
         if (tx.a < u_alpha_cut) discard;
         albedo = srgb_to_linear(tx.rgb) * (moss ? vec3(1.0) : v_tint);
-        if (v_mat > 2.5 && !moss) albedo *= vec3(1.55, 1.05, 0.42);        // dry hanging fronds
+        if ((v_mat > 2.5 && v_mat < 3.5) || v_mat > 5.5) albedo *= vec3(1.55, 1.05, 0.42);   // dry fronds / fans
         // blooms on leaf cards (atlas leaf regions are 0.5 wide -> uv * 2 = cells per card)
         float bl = v_mat < 1.5 ? veg_bloom(v_uv * 2.0, v_sp, v_seed, saturate(v_ao * 1.6 - 0.4)) : 0.0;
         if (bl > 0.5) albedo = u_sp_bloom[v_sp] * (0.85 + 0.3 * veg_hash(floor(v_uv * 97.0)));

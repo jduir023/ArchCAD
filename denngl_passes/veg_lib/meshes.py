@@ -387,11 +387,48 @@ def _frond(B, rng, base, d, L, elev, droop, width, dry, wind0=0.6, ao0=0.65, seg
         B.quad(b0, c0, c1, b1)
 
 
+FAN_SPAN = math.radians(160.0)    # sabal costapalmate blade: angular spread of the segments
+FAN_SEGS = 12                      # pleats across the blade (one fold line per vertex column)
+FAN_RINGS = (0.06, 0.42, 0.76, 1.0)
+FAN_NOTCH = 0.80                   # every other outer vertex sits at 0.8 R: split segment tips
+MAT_FAN, MAT_FAN_DRY = 5.0, 6.0    # solid procedural fan blade (veg_leaf.glsl veg_fan_alpha / FAN_RGB)
+
+
+def _fan(B, hub, d, elev, R, droop, dry):
+    """One costapalmate fan leaf (QB-15x9): a solid blade fanning FAN_SPAN around the leaf axis,
+    the costa (midrib) running into it, V-folded down both sides of the costa, pleated (each
+    vertex column alternately up / down) and split at the tips (jagged outer edge).  Material 5
+    (6 dry).  uv = (across 0..1, out from the hub 0..1)."""
+    f = np.array([d[0] * math.cos(elev), d[1] * math.cos(elev), math.sin(elev)])
+    side = _norm(np.cross(np.array([0, 0, 1.0]), d))
+    nrm = _norm(np.cross(f, side))
+    m = MAT_FAN_DRY if dry else MAT_FAN
+    grid = []
+    for ri, t in enumerate(FAN_RINGS):
+        row = []
+        for j in range(FAN_SEGS + 1):
+            u = j / FAN_SEGS
+            a = (u - 0.5) * FAN_SPAN
+            r = R * t * (FAN_NOTCH if (ri == len(FAN_RINGS) - 1 and j % 2) else 1.0)
+            costa = 0.22 * R * t * math.cos(a)                       # costa runs into the blade
+            pleat = (1.0 if j % 2 else -1.0) * 0.045 * r
+            p = (hub + f * (r * math.cos(a) + costa) + side * r * math.sin(a)
+                 + nrm * (pleat - 0.30 * r * abs(math.sin(a)))       # V fold along the costa
+                 - np.array([0, 0, droop * R * t * t * (0.6 + 0.4 * math.cos(a))]))
+            n = _norm(nrm + side * (0.35 * math.copysign(1.0, a) if abs(a) > 1e-6 else 0.0) * abs(math.sin(a)))
+            row.append(B.vert(p, n, (u, t), 0.7 + 0.3 * t, 0.7 + 0.3 * t, m))
+        grid.append(row)
+    for ri in range(len(grid) - 1):
+        r0, r1 = grid[ri], grid[ri + 1]
+        for j in range(FAN_SEGS):
+            B.quad(r0[j], r0[j + 1], r1[j + 1], r1[j])
+
+
 def sabal(seed=17):
     """Sabal (cabbage) palm, Florida's state tree: straight ~23 ft trunk with leaf-base boots
-    in the lower half, a round crown of 14 costapalmate fan leaves (each fan = 6 radial
-    segments on the frond texture, folded and drooping at the tips), 3 dry hanging leaves.
-    ~15 ft spread x 28 ft tall at scale 1."""
+    in the lower half, a round crown of 18 costapalmate fan leaves (QB-15x9: each a solid
+    pleated V-folded blade with split tips, _fan, so it reads as a fan, not a feather frond,
+    near and on the impostor), 4 of them dry and hanging.  ~15 ft spread x 28 ft tall at scale 1."""
     rng = np.random.default_rng(seed)
     B = _Builder()
     H = 23 * FT
@@ -402,22 +439,19 @@ def sabal(seed=17):
     top = np.asarray(pts[-1], 'f8')
     tube(B, [top - (0, 0, 16.0), top + (0, 0, 8.0), top + (0, 0, 20.0)], [7.4, 8.4, 3.5], 8,
          lambda p: 0.6, v_scale=20.0, ao=(0.45, 0.8))
-    n = 14
+    n = 18
     for k in range(n):
-        dry = k >= n - 3
+        dry = k >= n - 4
         ang = 2 * math.pi * k / n + rng.uniform(-0.2, 0.2)
         d = np.array([math.cos(ang), math.sin(ang), 0.0])
-        elev = math.radians(rng.uniform(-80, -60) if dry else rng.uniform(-5, 55))
-        pet = rng.uniform(3.0, 4.5) * FT * (0.7 if dry else 1.0)          # petiole
+        elev = math.radians(rng.uniform(-80, -60) if dry else (10 + 60 * ((k * 7) % (n - 4)) / (n - 5)
+                                                               + rng.uniform(-6, 6)))   # tiers -> round crown
+        pet = rng.uniform(2.6, 3.4) * FT * (0.7 if dry else 1.0)          # petiole
         base = top + np.array([0, 0, 12.0])
         hub = base + d * pet * math.cos(elev) + np.array([0, 0, pet * math.sin(elev)])
         tube(B, [base, hub], [1.6, 1.0], 4, lambda p: 0.7, v_scale=24.0, ao=(0.6, 0.8))
-        R = rng.uniform(4.0, 4.8) * FT * (0.8 if dry else 1.0)
-        for j in range(6):                                                # fan segments
-            fa = ang + (j - 2.5) * 0.27
-            fd = np.array([math.cos(fa), math.sin(fa), 0.0])
-            _frond(B, rng, hub, fd, R, elev - abs(j - 2.5) * 0.06 - 0.15, 0.5 if not dry else 0.1,
-                   R * 0.45, dry, wind0=0.7, ao0=0.7, segs=3)
+        R = rng.uniform(3.6, 4.2) * FT * (0.8 if dry else 1.0)           # blade radius (3-4 ft fans)
+        _fan(B, hub, d, elev - 0.15, R, 0.10 if dry else 0.28, dry)
     return B.arrays()
 
 
@@ -487,6 +521,11 @@ def species_mesh(sp):
 
 
 IMPOSTOR_CELL = (256, 512)      # px per mesh-family cell in veg_impostors.png (N_MESHES cells, one row)
+
+
+def impostor_rect_px(m):
+    """(x0, y0, w, h) pixels of mesh family m's cell in veg_impostors.png (y0 from the top)."""
+    return m * IMPOSTOR_CELL[0], 0, IMPOSTOR_CELL[0], IMPOSTOR_CELL[1]
 
 
 def impostor_extent(m, cell=IMPOSTOR_CELL):
