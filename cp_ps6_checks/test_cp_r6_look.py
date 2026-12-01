@@ -52,3 +52,13 @@ def test_r6_wet_ground_darker_saturated_and_blades_wet():
         assert 'uniform float u_wet;' in s and '!bad_f(u_wet)' in s and 'GRASS_WET_SHEEN * wet' in s
     g = _src('denngl_passes/grass.py')
     assert g.count("'u_wet': wet") == 2                        # blades and cards
+
+
+def test_r6_wet_roof_deck_glossier():
+    s = _src('shaders/wet.glsl')
+    vals = {}
+    for k in ('WET_ROUGH_SLOPE', 'WET_ROUGH_FLAT', 'WET_SPEC'):
+        line = next(l for l in s.splitlines() if l.startswith('#define ' + k + ' '))
+        vals[k] = float(line.split()[2])
+    assert vals['WET_ROUGH_SLOPE'] <= 0.2 and vals['WET_ROUGH_FLAT'] <= 0.08 and vals['WET_SPEC'] >= 0.8
+    assert 'mix(WET_ROUGH_SLOPE, WET_ROUGH_FLAT, up)' in s

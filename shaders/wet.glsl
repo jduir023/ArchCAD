@@ -12,6 +12,15 @@
 #ifndef WET_SOIL_K
 #define WET_SOIL_K 0.85         // r6: pbr.frag bare-soil (dirt mask) wet amount = pbr_materials WET_KIND soil
 #endif
+#ifndef WET_ROUGH_SLOPE
+#define WET_ROUGH_SLOPE 0.16    // r6 (r5: 0.28): wet roughness on vertical / steep faces .. flat
+#endif
+#ifndef WET_ROUGH_FLAT
+#define WET_ROUGH_FLAT 0.06     // r6 (r5: 0.09)
+#endif
+#ifndef WET_SPEC
+#define WET_SPEC 0.85           // r6 (r5: 0.8): specular floor (F0 = 0.16 x spec^2 ~0.12)
+#endif
 #ifndef WET_SATURATE
 #define WET_SATURATE 0.6        // r6: chroma x (1 + this x ...): wet lawn / soil / paving read saturated
 #endif
@@ -28,8 +37,9 @@ void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float
     albedo *= 1.0 - WET_DARKEN * porous;                   // r5.6: darker so it reads from the air
     // r6: wet finishes are richer, not just darker (water fills the pores, less white scatter)
     albedo = max(mix(vec3(luminance(albedo)), albedo, 1.0 + WET_SATURATE * porous), 0.0);
-    rough = mix(rough, mix(0.28, 0.09, up), 0.9 * wk);
-    spec = mix(spec, max(spec, 0.8), wk);     // r5: wet film sheen (F0 ~0.09) reads from above
+    // r6: water film: glossier on the roof slopes and deck (visible sky / sun highlights at eye level)
+    rough = mix(rough, mix(WET_ROUGH_SLOPE, WET_ROUGH_FLAT, up), 0.92 * wk);
+    spec = mix(spec, max(spec, WET_SPEC), wk);   // r5: wet film sheen (F0 ~0.1) reads from above
     if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {
         vec2 pz = world.xz;
         float n = value_noise(pz / 70.0) * 0.65 + value_noise(pz / 19.0 + 7.3) * 0.35;

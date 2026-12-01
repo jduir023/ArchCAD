@@ -539,7 +539,7 @@ def test_wet_darkens_and_glosses_paving(ctx):
     assert wet[floor, :, :3].mean() < dry[floor, :, :3].mean()             # r5: darker
     _set(p, u_wet_pool=0.0)                                              # r5: no pool amount, no puddles
     _, npnr = draw(1.0)
-    assert npnr[floor, :, 3].min() > 0.015          # (a = roughness^2): wet but no mirror
+    assert npnr[floor, :, 3].min() > 0.008          # (a = roughness^2): wet but no mirror (r6 glossier film: ~0.014; puddle ~0.0004)
     for t in keep + [vbo, ibo]:
         t.release()
 
