@@ -354,3 +354,145 @@ def test_vignette_darkens_corners_and_grain_animates(ctx):
     assert float(np.abs(g1 - g2).mean()) > 0.001         # changes frame to frame
     for t in ts:
         t.release()
+
+
+def _bind_samplers(ctx, prog, frag_key, value=0.5):
+    """Give every sampler of the program its own unit and a small texture of the right type."""
+    import re
+    vs, fs = PROGRAMS[frag_key]
+    src = shader_source(fs, tiers.shader_defines(tiers.TIERS['high']))
+    keep, unit = [], 0
+    for typ, name in re.findall(r'uniform\s+(sampler\w+)\s+(\w+)', src):
+        if name not in prog:
+            continue
+        if typ == 'sampler2DShadow':
+            t = ctx.depth_texture((4, 4))
+            t.compare_func = '<='
+        elif typ == 'samplerCube':
+            t = ctx.texture_cube((2, 2), 4, np.full((6, 2, 2, 4), value, 'f4').tobytes(), dtype='f4')
+        else:
+            t = ctx.texture((2, 2), 4, np.full((2, 2, 4), value, 'f4').tobytes(), dtype='f4')
+        t.use(unit)
+        prog[name].value = unit
+        keep.append(t)
+        unit += 1
+    return keep
+
+
+def _quad_mesh(ctx):
+    """Floor (y = 0, 400 in square) + a wall (z = -60, facing +z), STRIDE_F 14 rows."""
+    def quad(p0, du, dv, n):
+        t = np.asarray(du, 'f4') / np.linalg.norm(du)
+        b = np.asarray(dv, 'f4') / np.linalg.norm(dv)
+        rows = []
+        for a, c in ((0, 0), (1, 0), (1, 1), (0, 1)):
+            p = np.asarray(p0, 'f4') + a * np.asarray(du, 'f4') + c * np.asarray(dv, 'f4')
+            rows.append(np.concatenate([p, n, (a * 8.0, c * 8.0), t, b]))
+        return rows
+    rows = quad((-200, 0, 200), (400, 0, 0), (0, 0, -400), (0, 1, 0)) + \
+        quad((-200, 0, -60), (400, 0, 0), (0, 160, 0), (0, 0, 1))
+    v = np.asarray(rows, 'f4')
+    idx = np.array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7], 'u4')
+    return ctx.buffer(v.tobytes()), ctx.buffer(idx.tobytes())
+
+
+def _draw_mesh(ctx, prog, vbo, ibo, n_out):
+    from denngl_passes.base import mesh_vao
+    outs = [ctx.texture((W, H), 4, dtype='f4') for _ in range(n_out)]
+    depth = ctx.depth_renderbuffer((W, H))
+    fbo = ctx.framebuffer(outs, depth)
+    fbo.use()
+    ctx.viewport = (0, 0, W, H)
+    fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
+    ctx.enable(0x0B71)                                 # DEPTH_TEST
+    cache = {}
+    mesh_vao(ctx, prog, vbo, ibo, cache).render(4)     # TRIANGLES
+    ctx.disable(0x0B71)
+    a = np.frombuffer(outs[0].read(), 'f4').reshape(H, W, 4)
+    for e in cache.values():
+        e[3].release()
+    for o in outs + [depth, fbo]:
+        o.release()
+    return a
+
+
+def _cam_uniforms():
+    from denngl_passes.frame_view import look_at
+    P = _persp()
+    V = look_at((0.0, 70.0, 180.0), (0.0, 20.0, 0.0))
+    vp = P @ V
+    return dict(u_model=np.eye(4), u_view=V, u_view_proj=vp, u_cur_view_proj=vp, u_prev_view_proj=vp,
+                u_cam_pos=(0.0, 70.0, 180.0), u_screen=(float(W), float(H)), u_sun_dir=(0.3, 0.6, 0.5),
+                u_sun_color=(0.0, 0.0, 0.0), u_shadow_strength=0.0, u_cascades=0, u_ibl_intensity=0.0,
+                u_prefilter_levels=1, u_use_sh=1, u_var=(0.0, 0.0, 1.0, 1.0))
+
+
+def _pl_arrays(prog, pos, dirs):
+    prog['u_pl_pos'].write(np.asarray(pos, 'f4').tobytes())
+    prog['u_pl_dir'].write(np.asarray(dirs, 'f4').tobytes())
+
+
+def test_pbr_practical_lights_and_wet_are_finite(ctx):
+    """Task 9.3/9.4: the porch-light loop (light on the surface, NaN position, zero range, count
+    past the array) and the wet terms never put NaN / Inf into HDR; a light brightens the wall."""
+    from denngl_passes.look import practical_uniforms, PL_COLOR, PL_INTENSITY
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr')
+    vbo, ibo = _quad_mesh(ctx)
+    _set(p, **_cam_uniforms())
+    _set(p, u_base_color=(0.6, 0.6, 0.6), u_roughness=0.7, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0,
+         u_uv_scale=(1.0, 1.0), u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0)
+    _set(p, u_pl_count=0)
+    dark = _draw_mesh(ctx, p, vbo, ibo, 4)
+    _finite(dark[..., :3], 0.0, 60000.0)
+    u = practical_uniforms([((0.0, 66.0, -56.0), (0.0, 0.0, 1.0))], 1.0)
+    _set(p, u_pl_count=u['u_pl_count'], u_pl_color=u['u_pl_color'])
+    _pl_arrays(p, u['u_pl_pos'], u['u_pl_dir'])
+    lit = _draw_mesh(ctx, p, vbo, ibo, 4)
+    _finite(lit[..., :3], 0.0, 60000.0)
+    assert lit[..., :3].sum() > dark[..., :3].sum() + 1.0          # the wall / floor got light
+    nan = float('nan')
+    pos = [(0.0, 0.0, 0.0, 300.0), (0.0, 0.0, -60.0, 300.0), (nan, 0.0, 0.0, 300.0), (0.0, 50.0, 0.0, 0.0),
+           (0.0, 50.0, 0.0, nan), (1e30, 0.0, 0.0, 1e30), (0.0, 1.0, -60.0, 1e19), (0.0, 30.0, 0.0, 300.0)]
+    dirs = [(0.0, 0.0, 1.0, 0.0), (nan, 0.0, 0.0, 0.0)] + [(0.0, 0.0, 0.0, 0.0)] * 6
+    _pl_arrays(p, pos, dirs)
+    for count, colr in ((8, (PL_INTENSITY,) * 3), (99, (nan, 1e30, PL_INTENSITY * PL_COLOR[2]))):
+        _set(p, u_pl_count=count, u_pl_color=colr)
+        for wet in (0.0, 1.0, nan, 1e9):
+            _set(p, u_wet=wet, u_wet_k=1.0)
+            _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
+    for t in keep + [vbo, ibo]:
+        t.release()
+
+
+def test_glass_window_glow_and_lamp_glow_are_finite(ctx):
+    pg = _prog(ctx, 'glass')
+    keep = _bind_samplers(ctx, pg, 'glass')
+    vbo, ibo = _quad_mesh(ctx)
+    _set(pg, **_cam_uniforms())
+    _set(pg, u_base_color=(0.9, 0.95, 0.95), u_roughness=0.03, u_ior=1.52, u_thickness=0.25, u_transmission=0.9,
+         u_refract_px=6.0)
+    for glow in ((0.0, 0.0, 0.0), (0.12, 0.08, 0.04), (float('nan'),) * 3, (1e30,) * 3):
+        _set(pg, u_window_glow=glow)
+        _finite(_draw_mesh(ctx, pg, vbo, ibo, 1)[..., :3], 0.0, 60000.0)
+    pl = _prog(ctx, 'plight')
+    cam = _cam_uniforms()
+    _set(pl, u_view_proj=cam['u_view_proj'], u_cam_pos=cam['u_cam_pos'], u_size=7.0, u_core=0.06)
+    pos = np.array([(0.0, 66.0, -56.0, 300.0), (0.0, 70.0, 180.0, 300.0), (float('nan'), 0.0, 0.0, 0.0)] + [(0.0,) * 4] * 5, 'f4')
+    pl['u_pl_pos'].write(pos.tobytes())
+    for colr in ((900.0, 640.0, 380.0), (float('nan'), 1e30, -5.0)):
+        _set(pl, u_color=colr)
+        out = ctx.texture((W, H), 4, dtype='f4')
+        fbo = ctx.framebuffer([out])
+        fbo.use()
+        fbo.clear()
+        vao = ctx.vertex_array(pl, [])
+        vao.render(4, vertices=6, instances=3)
+        a = np.frombuffer(out.read(), 'f4').reshape(H, W, 4)
+        _finite(a[..., :3], 0.0, 60000.0)
+        if colr[0] == 900.0:
+            assert a[..., 0].max() > 1.0                 # the lamp is visible and hot
+        for o in (vao, fbo, out):
+            o.release()
+    for t in keep + [vbo, ibo]:
+        t.release()

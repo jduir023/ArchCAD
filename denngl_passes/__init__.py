@@ -17,6 +17,7 @@ from .ssao import SSAOPass
 from .grass import GrassPass
 from .ssr_probes import SSRPass
 from .contact import ContactShadowPass
+from .practical import PracticalLightPass
 from .glass import GlassPass
 from .taa_fxaa import TAAPass, FXAAPass
 from .tonemap import TonemapPass
@@ -30,6 +31,7 @@ PASS_ORDER: list = [
     SSAOPass,            # SSAO or GTAO (Tier.ao_mode), half res + bilateral blur; SSGI bounce (High/Ultra)
     OpaquePBRPass,       # GGX + CSM + IBL + SSAO, MRT (hdr, normal/rough, velocity, spec weight)
     GrassPass,           # instanced blades, wind, LOD + far grass-card ring
+    PracticalLightPass,  # porch / wall lamp glow at dusk / night (task 9.3)
     SkyBackgroundPass,   # sky where depth == 1
     ResolvePass,         # MSAA resolve of the MRT set (Ultra); no-op otherwise
     ContactShadowPass,   # screen-space contact shadows toward the sun (Medium+, task 9.1)
@@ -82,6 +84,7 @@ PROGRAMS = {
     'bloom_up': ('fullscreen.vert', 'bloom_up.frag'),
     'tonemap': ('fullscreen.vert', 'tonemap.frag'),
     'contact': ('fullscreen.vert', 'contact.frag'),
+    'plight': ('plight.vert', 'plight.frag'),
     'fxaa': ('fullscreen.vert', 'fxaa.frag'),
     'taa': ('fullscreen.vert', 'taa.frag'),
     'ssr': ('fullscreen.vert', 'ssr.frag'),

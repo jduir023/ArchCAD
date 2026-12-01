@@ -38,6 +38,11 @@ uniform sampler2D u_dirt_mask;     // R: 1 bare dirt .. 0 lawn
 uniform sampler2D u_dirt_albedo;   // Ground037 colour (sRGB)
 uniform vec4 u_dirt_rect;          // plan x0, y0, 1/width, 1/height (plan = world x, -z)
 uniform vec2 u_dirt_uv;            // dirt albedo repeats per inch
+// task 9.3: practical (porch / wall) lights beside the exterior doors; count 0 in daylight
+uniform int u_pl_count;
+uniform vec4 u_pl_pos[8];          // xyz world inches, w = range
+uniform vec4 u_pl_dir[8];          // outward wall normal (the fixture lights the outside half-space)
+uniform vec3 u_pl_color;           // intensity * colour (irradiance = I / d^2)
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -110,6 +115,17 @@ void main() {
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
+    for (int i = 0; i < 8; ++i) {
+        if (i >= u_pl_count) break;
+        vec3 d = u_pl_pos[i].xyz - v_world;
+        float d2 = dot(d, d), r2 = u_pl_pos[i].w * u_pl_pos[i].w;
+        if (!(d2 < r2)) continue;           // also skips NaN
+        vec3 Lp = d * inversesqrt(max(d2, 1e-4));
+        float win = saturate(1.0 - (d2 / r2) * (d2 / r2));
+        float hemi = smoothstep(-0.35, 0.25, dot(-Lp, u_pl_dir[i].xyz));
+        col += brdf_direct(s.N, V, Lp, s.albedo, s.metal, s.rough, s.spec) * u_pl_color
+             * (win * win * hemi / max(d2, 16.0));
+    }
     float ssao = unit_safe(texture(u_ssao, gl_FragCoord.xy / u_screen).r, 1.0);
     vec3 specw;
     vec3 amb = ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);

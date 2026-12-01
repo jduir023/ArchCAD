@@ -178,6 +178,10 @@ class FrameView:
     lod_bias: float = 0.0             # texture LOD bias (supersampled stills match the screen's mips)
     scene_gen: object = None          # gen_of(GpuScene): changes when the scene is rebuilt
     look: dict = field(default_factory=dict)      # look options (look_options(): contact, film, lights, glow, wet)
+    night_k: float = 0.0              # 0 day .. 1 night (look.night_factor)
+    lights_k: float = 0.0             # practical lights on (night_k unless the 'lights' option forces it)
+    glow_k: float = 0.0               # window glow on (night_k unless 'window_glow' forces it)
+    plights: list = field(default_factory=list)   # look.door_lights(scene): [(pos, out normal)]
 
     @property
     def view_proj(self):
@@ -760,6 +764,11 @@ def adapt(frame, state, gpu=None):
     if sc is not None:
         fv.targets.setdefault('scene_radius', float(getattr(sc, 'radius', 600.0)) * 1.5)
         fv.targets.setdefault('site', site_metrics(sc))
+    from .look import night_factor, door_lights, _mode_k
+    fv.night_k = night_factor(sd, getattr(frame, 'sky', ''))
+    fv.lights_k = _mode_k(fv.look.get('lights'), fv.night_k)
+    fv.glow_k = _mode_k(fv.look.get('window_glow'), fv.night_k)
+    fv.plights = door_lights(sc) if (sc is not None and fv.lights_k > 0.0) else []
     edges = getattr(frame, 'edges', None)
     if edges is None:
         edges = fv.targets.get('edges')
