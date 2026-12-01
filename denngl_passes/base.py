@@ -348,6 +348,7 @@ class MaterialBinder:
             'u_emissive': tuple(float(x) for x in m['emissive']), 'u_opacity': m['opacity'],
             'u_wet_k': float(m.get('wet', 0.0)), 'u_wet_pool': float(m.get('wet_pool', 0.0)),
             'u_lap': tuple(float(x) for x in (m.get('lap') or (0.0, 0.0, 0.0, 0.0))),   # r8 lap siding
+            'u_frame': tuple(float(x) for x in (m.get('frame') or (0.0, 0.0, 0.0, 0.0))),   # r12 framing members
         }
 
 
