@@ -46,12 +46,12 @@ def _failsafe(app, seconds=5.0):
 
 def test_qb_modal_guard_answers_save_discard_cancel_prompt(qapp):
     app = qapp
-    # CQ int4: run work earlier tests left queued (deferred 3D builds, ~6 s in reverse order)
-    # before timing, so the 3 s bound measures the guard, not the leftover queue.
-    end = time.perf_counter() + 1.0
-    while time.perf_counter() < end:
-        app.processEvents()
-        time.sleep(0.02)
+    # CQ int4: in the full reverse-order suite ~12,500 top-level widgets from earlier tests are
+    # alive and the first QMessageBox takes ~6 s to show (diag: first guard tick at 6.1 s).
+    # Pay that once, untimed, so the 3 s bound measures the guard, not the first box.
+    ws = _failsafe(app)
+    modal_guard.call_dismissing(_prompt, app=app)
+    ws.stop()
     fs = _failsafe(app)
     t0 = time.perf_counter()
     r = modal_guard.call_dismissing(_prompt, app=app)
