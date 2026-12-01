@@ -35,7 +35,27 @@ SHAFT_STRENGTH = 0.22
 # fog in-scatter only has to add the azimuth part 0.4 * 0.3 * (toward - 1/pi) (the ring mean
 # of toward is 1/pi), after the same neutral pull as haze_color (1 - HAZE_DESAT).  Off on a
 # sky without the warm horizon (pre-14957f6), so the fog never disagrees with the sky.
-HAZE_WARM = 0.4 * 0.3
+# QB-15x12: the numbers come from CP's sky_ibl.WARM_HORIZON_* (279480b), read at call time so a
+# re-tune (or a test's monkeypatch) of his sky moves the haze with it; the literals below are only
+# the fallback for a base without those constants.
+HAZE_WARM = 0.4 * 0.3              # fallback STRENGTH * TOWARD
+HAZE_FALLOFF = 0.1                 # fallback FALLOFF
+
+
+def warm_horizon_k():
+    """(STRENGTH * TOWARD, FALLOFF) of CP's warm horizon: sky_ibl.WARM_HORIZON_* when present."""
+    from . import sky_ibl
+    st = getattr(sky_ibl, 'WARM_HORIZON_STRENGTH', None)
+    to = getattr(sky_ibl, 'WARM_HORIZON_TOWARD', None)
+    fo = getattr(sky_ibl, 'WARM_HORIZON_FALLOFF', None)
+    if st is None or to is None or fo is None:
+        return HAZE_WARM, HAZE_FALLOFF
+    k, f = float(st) * float(to), float(fo)
+    k = k if math.isfinite(k) else 0.0
+    f = f if math.isfinite(f) and f > 1e-4 else 1e-4            # same guard as warm_horizon_defines
+    return max(k, 0.0), f
+
+
 SUN_TAU = (0.088, 0.176, 0.352)      # CP's sun_tint() / sky_ibl.sun_color() optical depths
 PROGRAMS = {
     'atmos_fog': ('fullscreen.vert', 'atmos_fog.frag'),
@@ -46,21 +66,23 @@ PROGRAMS = {
 def haze_scale(sky: dict) -> float:
     """Haze multiplier from CP's sky preset turbidity (2.2 clear .. 6 overcast)."""
     t = float((sky or {}).get('turbidity', 2.6))
-    return float(np.clip(t / 2.6, 0.6, 2.5))
+    return min(max(t / 2.6, 0.6), 2.5)              # scalar (was np.clip: per-frame overhead, QB-15x13)
 
 
 _WARM_SKY = None
 
 
 def cp_warm_horizon() -> bool:
-    """True when CP's sky model has the 14957f6 warm horizon (sun_tint in sky_model.glsl)."""
+    """True when CP's sky model has the 14957f6 warm horizon (sun_tint in sky_model.glsl, or the
+    279480b WARM_HORIZON_* constants)."""
     global _WARM_SKY
     if _WARM_SKY is None:
         import os
         f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'shaders', 'sky_model.glsl')
         try:
             with open(f, encoding='utf-8') as fh:
-                _WARM_SKY = 'vec3 sun_tint(' in fh.read()
+                src = fh.read()
+            _WARM_SKY = 'vec3 sun_tint(' in src or 'WARM_HORIZON_STRENGTH' in src
         except OSError:
             _WARM_SKY = False
     return _WARM_SKY
@@ -80,7 +102,7 @@ def haze_warm(sun_dir, warm_sky=None):
     warm_sky = cp_warm_horizon() if warm_sky is None else warm_sky
     d = np.asarray(sun_dir, 'f8')
     up = float(d[1] / max(np.linalg.norm(d), 1e-9))
-    k = HAZE_WARM * (1.0 - float(HAZE_DESAT)) if warm_sky and up > 0.0 else 0.0
+    k = warm_horizon_k()[0] * (1.0 - float(HAZE_DESAT)) if warm_sky and up > 0.0 else 0.0
     return (*sun_tint(up), k)
 
 
@@ -135,7 +157,7 @@ class AtmosFogPass(Pass):
             'u_hfog': (HFOG_A * hz if vt['atmos_height_fog'] else 0.0, HFOG_B, gy, SKY_DIST),
             'u_aerial': (AERIAL_K * hz, AERIAL_START, 0.0, 1.0 if vt['atmos_aerial'] else 0.0),
             'u_aerial_rgb': AERIAL_RGB, 'u_sun_lobe': SUN_LOBE,
-            'u_haze_warm': haze_warm(frame.sun_dir),
+            'u_haze_warm': haze_warm(frame.sun_dir), 'u_haze_falloff': warm_horizon_k()[1],
         }
 
     def _run(self, frame):

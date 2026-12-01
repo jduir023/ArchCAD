@@ -24,6 +24,8 @@ def _switches_on():
     toggles.set_foliage_enabled(True, save=False)
     toggles.set_yard_props_enabled(True, save=False)
     toggles._reset_for_tests()
+    from tests._qb_qt import flush_deletes
+    flush_deletes()        # retired estimator rows / closed windows (QB-15x14 widget leak)
 
 
 def _plan(case):

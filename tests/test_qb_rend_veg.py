@@ -640,8 +640,8 @@ def test_qb_veg_acad_byte_identical(tmp_path):
         for k in (b'veg', b'decal', b'props_lot', b'atmos'):
             assert k not in b.read_bytes() or k in a.read_bytes()
     finally:
-        win.close()
-        win.deleteLater()
+        from tests._qb_qt import close_and_delete
+        close_and_delete(win)          # deleteLater alone never runs without an event loop (x14)
     assert src.read_bytes() == before
 
 
@@ -841,6 +841,8 @@ def test_qb_veg_haze_matches_cp_sky_horizon():
     c = sun_color(0.3)                                                       # same optical depths
     assert np.allclose(c / (c @ [0.2126, 0.7152, 0.0722]), A.sun_tint(0.3), atol=1e-5)
     *_, k = A.haze_warm(sun, warm_sky=True)
+    from denngl_passes import sky_ibl
+    assert k == pytest.approx(sky_ibl.WARM_HORIZON_STRENGTH * sky_ibl.WARM_HORIZON_TOWARD * (1 - HAZE_DESAT))
     assert k == pytest.approx(0.4 * 0.3 * (1 - HAZE_DESAT))
     assert A.haze_warm(sun, warm_sky=False)[3] == 0.0
     assert A.haze_warm((0.6, -0.1, 0.2), warm_sky=True)[3] == 0.0           # sun down: none
@@ -849,6 +851,28 @@ def test_qb_veg_haze_matches_cp_sky_horizon():
     assert float(np.mean(toward - 1 / math.pi)) == pytest.approx(0.0, abs=1e-4)
     src = _shader('atmos_fog.frag')
     assert 'u_haze_warm' in src and '1.0 / PI' in src
+    assert 'exp(-max(dir.y, 0.0) / u_haze_falloff)' in src and '/ 0.1)' not in src
+
+
+def test_qb_haze_follows_cp_warm_horizon_constants(monkeypatch):
+    """QB-15x12: the haze reads CP's sky_ibl.WARM_HORIZON_* (279480b) at call time: a re-tune of
+    his sky moves the haze weight and falloff with it; bad values are guarded like his defines."""
+    from denngl_passes import atmos_fog as A
+    from denngl_passes import sky_ibl
+    from denngl_passes.sky_ibl import HAZE_DESAT
+    assert A.warm_horizon_k() == pytest.approx((sky_ibl.WARM_HORIZON_STRENGTH * sky_ibl.WARM_HORIZON_TOWARD,
+                                                sky_ibl.WARM_HORIZON_FALLOFF))
+    assert A.cp_warm_horizon()
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_STRENGTH', 0.5)
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_FALLOFF', 0.2)
+    assert A.warm_horizon_k() == pytest.approx((0.5 * sky_ibl.WARM_HORIZON_TOWARD, 0.2))
+    assert A.haze_warm((0.6, 0.5, 0.2), warm_sky=True)[3] == pytest.approx(0.5 * sky_ibl.WARM_HORIZON_TOWARD * (1 - HAZE_DESAT))
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_FALLOFF', float('nan'))
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_STRENGTH', float('inf'))
+    k, f = A.warm_horizon_k()
+    assert f == 1e-4 and k == 0.0
+    monkeypatch.delattr(sky_ibl, 'WARM_HORIZON_STRENGTH')
+    assert A.warm_horizon_k() == (A.HAZE_WARM, A.HAZE_FALLOFF)         # older base: literal fallback
 
 
 def test_qb_veg_bloom_haze_balance():
@@ -857,3 +881,104 @@ def test_qb_veg_bloom_haze_balance():
     assert bloom_strength({'turbidity': 2.2}) < STRENGTH < bloom_strength({'turbidity': 4.0})
     assert bloom_strength({'turbidity': 20}) <= STRENGTH * 1.3 + 1e-9
     assert bloom_strength({'turbidity': 0.1}) >= STRENGTH * 0.85 - 1e-9
+
+
+def test_qb_veg_tier_table_matches_cp_tiers():
+    """QB-15x12: the name-only fallback table (veg_tier('high')) carries the same values as CP's
+    tiers.Tier for every key his tiers define (decal_max 24 / 32 since 65567dd)."""
+    from denngl_passes import tiers
+    from denngl_passes.veg_lib.common import VEG_TIER_KEYS, veg_tier
+    for name in ('low', 'medium', 'high', 'ultra'):
+        t = tiers.get_tier(name) if hasattr(tiers, 'get_tier') else tiers.TIERS[name]
+        for k, v in VEG_TIER_KEYS[name].items():
+            if hasattr(t, k):
+                assert getattr(t, k) == v, (name, k, getattr(t, k), v)
+                assert veg_tier(name)[k] == veg_tier(t)[k], (name, k)
+    assert VEG_TIER_KEYS['high']['decal_max'] == 24 and VEG_TIER_KEYS['ultra']['decal_max'] == 32
+
+
+# -- QB-15x13 foliage CPU: constant uniforms once, static camera = no rows / uploads / LOD ----
+
+def test_qb_veg_bark_tints_are_one_static_array():
+    from denngl_passes import veg_plants as vp
+    a = vp.bark_tint_array()
+    assert a.shape == (8, 3) and a.dtype == np.float32
+    for m, c in vp.BARK_TINT.items():
+        assert np.allclose(a[m], c)
+    st = vp.static_tables()
+    assert st is vp.static_tables()                                  # built once per process
+    for k in ('u_bark_tints', 'u_sp_leaf', 'u_card_uv', 'u_card_ext', 'u_card_inset', 'u_alpha_cut'):
+        assert k in st
+    fs = _shader('veg_plant.frag')
+    assert 'uniform vec3 u_bark_tints[8];' in fs and 'u_bark_tint;' not in fs
+    assert "u_bark_tint'" not in open(vp.__file__, encoding='utf-8').read()   # no per-draw tint write
+
+
+@pytest.mark.skipif(not GL, reason='QB_VEG_GL=1 runs the standalone-context GL check')
+def test_qb_veg_static_camera_skips_rows_uploads_and_lod(monkeypatch):
+    import moderngl
+    from denngl_passes._headless import HeadlessRenderer
+    from denngl_passes import veg_plants as vp
+    kw = {'backend': 'egl'} if os.name != 'nt' else {}
+    ctx = moderngl.create_standalone_context(require=330, **kw)
+    r = HeadlessRenderer(ctx, 320, 180, tier='high')
+    try:
+        r.load_demo()
+        plants = next(p for p in r.passes if p.name == 'veg_plants')
+        splits, rows, consts = [], [], []
+        real_split, real_rows = vp.lod_split, plants._rows
+        monkeypatch.setattr(vp, 'lod_split', lambda *a, **k: splits.append(1) or real_split(*a, **k))
+        monkeypatch.setattr(plants, '_rows', lambda *a, **k: rows.append(1) or real_rows(*a, **k))
+        real_set_all = vp.set_all
+        monkeypatch.setattr(vp, 'set_all', lambda p, d: consts.append('u_bark_tints' in d) or real_set_all(p, d))
+
+        def frame(k, eye=(-660.0, -840.0, 108.0)):
+            f = r.make_frame(eye=eye, target=(0.0, 0.0, 96.0), hour=16.5, t=k / 30.0)
+            f.frame_index = k
+            r.render(f)
+            return f
+        f0 = frame(0)
+        d0 = dict(f0.targets['veg_drawn'])
+        assert d0['near'] + d0['far'] > 0
+        assert len(splits) == 1, splits            # one LOD split shared by the draw + every cascade
+        n_const = sum(consts)
+        assert n_const >= 1
+        splits.clear(); rows.clear(); consts.clear()
+        up = plants.uploads
+        for k in range(1, 6):                                       # static camera, time moves
+            f = frame(k)
+        assert splits == [] and rows == [] and plants.uploads == up   # memo: no rows / uploads / LOD
+        assert sum(consts) == 0                                       # constant tables never rewritten
+        assert dict(f.targets['veg_drawn']) == d0                     # same draws
+        frame(6, eye=(-600.0, -900.0, 120.0))                         # camera moved: recomputed once
+        assert len(splits) == 1 and len(rows) == 1
+    finally:
+        r.release()
+
+
+# -- QB-15x14 reverse-run widget leak --------------------------------------------------------
+
+def test_qb_retired_estimator_rows_and_closed_window_do_not_stay_top_level():
+    """Retired estimator rows and a closed MainWindow are gone after flush_deletes(); without it
+    each new/open/preset left 2-6 hidden est_* top-levels and every closed window ~110 more."""
+    from tests._offscreen import app
+    from tests._qb_qt import flush_deletes, close_and_delete, top_level_count
+    from mainwindow import MainWindow
+    from tests._general_plans import plan_items
+    app()
+    flush_deletes()
+    est = ('est_room_row', 'est_open_row')
+    n0, e0 = top_level_count(), top_level_count(est)
+    win = MainWindow()
+    try:
+        for name in ('house_garage', 'lshape', 'deck'):
+            win._canvas.new_project()
+            win._canvas.paste_items(plan_items(name), 0.0, 0.0)
+            app().processEvents()
+            win._build_3d_faces('gable', rich=True)
+        assert top_level_count(est) >= e0              # rows retired, deletion still pending
+        flush_deletes()
+        assert top_level_count(est) == e0              # ...and gone after the flush
+    finally:
+        close_and_delete(win)
+    assert top_level_count() <= n0                     # the window and its popups went too

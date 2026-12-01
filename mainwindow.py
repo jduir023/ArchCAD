@@ -3723,12 +3723,14 @@ class MainWindow(QMainWindow):
 
         # Scope stays the source of truth. The footer menu drives it.
         self._est_scope = _combo(['Full project', 'Selection only'], 'Full project')
+        self._est_scope.setParent(self)   # hidden state combo: owned by the window, not a stray top-level
         self._est_scope.hide()
 
         self._est_cat_combo = QComboBox()
         self._est_cat_combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._est_cat_combo.currentTextChanged.connect(self._est_filter_results)
+        self._est_cat_combo.setParent(self)   # hidden state combo: owned by the window (QB-15x14)
         self._est_cat_combo.hide()
 
         self._est_table = QTableWidget(0, 4)

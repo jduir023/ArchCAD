@@ -13,6 +13,14 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _qb_flush_deletes():
+    yield
+    from tests._qb_qt import flush_deletes
+    flush_deletes()        # retired estimator rows (QB-15x14 widget leak)
+
+
 FT = 12.0
 GZ, FZ = -36.0, 0.0
 
