@@ -57,6 +57,8 @@ class Tier:
     grass_card_density: float = 1.1   # cards per square foot in the ring (small mown-lawn tufts)
     grass_card_far: float = 160 * FT  # cards gone by (inches)
     edges_width: float = 1.0     # edge line width in px (EdgesPass)
+    ssgi: bool = False           # screen-space one-bounce GI (SSAOPass, task 6.2)
+    ssgi_samples: int = 8
     # QB vegetation / lot / atmosphere knobs (qb-rend-veg PROPOSE_TO_CP.md sec. 5); QB's
     # veg_lib.common.veg_tier() prefers these attributes.  Values per tier: VEG_TIER_KEYS.
     veg_plants: bool = False
@@ -146,6 +148,9 @@ TIERS: dict[str, Tier] = {
 }
 
 TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
+# CP task 6.2: screen-space bounce on the tiers with GTAO + TAA (TAA integrates the rotated rays)
+SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=8), 'ultra': dict(ssgi=True, ssgi_samples=12)}
+TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {
@@ -186,6 +191,7 @@ def shader_defines(t: Tier) -> dict:
         'TONEMAP_NARKOWICZ': t.aces == 'narkowicz',
         'GTAO_DIRS': t.gtao_dirs,
         'GTAO_STEPS': t.gtao_steps,
+        'SSGI_SAMPLES': t.ssgi_samples,
     }
 
 

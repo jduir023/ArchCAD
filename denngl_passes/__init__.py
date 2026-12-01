@@ -26,7 +26,7 @@ PASS_ORDER: list = [
     SkyIBLPass,          # env bake when sky/hour changes; publishes IBL textures
     ShadowCSMPass,       # 2-4 cascades in one depth atlas, meshes + grass casters
     DepthNormalPrepass,  # depth + view normals for SSAO
-    SSAOPass,            # SSAO or GTAO (Tier.ao_mode), half res + bilateral blur
+    SSAOPass,            # SSAO or GTAO (Tier.ao_mode), half res + bilateral blur; SSGI bounce (High/Ultra)
     OpaquePBRPass,       # GGX + CSM + IBL + SSAO, MRT (hdr, normal/rough, velocity, spec weight)
     GrassPass,           # instanced blades, wind, LOD + far grass-card ring
     SkyBackgroundPass,   # sky where depth == 1
@@ -64,6 +64,8 @@ PROGRAMS = {
     'ssao': ('fullscreen.vert', 'ssao.frag'),
     'ssao_blur': ('fullscreen.vert', 'ssao_blur.frag'),
     'gtao': ('fullscreen.vert', 'gtao.frag'),
+    'ssgi': ('fullscreen.vert', 'ssgi.frag'),
+    'ssgi_blur': ('fullscreen.vert', 'ssgi_blur.frag'),
     'grass_card': ('grass_card.vert', 'grass_card.frag'),
     'edges': ('fullscreen.vert', 'edges.frag'),
     'present': ('fullscreen.vert', 'present.frag'),

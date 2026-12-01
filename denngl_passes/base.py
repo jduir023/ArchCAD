@@ -6,6 +6,8 @@ in frame_view.Resources, hung on the handle and refcounted here; the per-widget 
 Targets are sized from the Frame (device px), so a resize() in logical px is only a hint."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import tiers
@@ -170,6 +172,35 @@ def bind_veg_mask(prog, frame, unit, on=True):
     return True
 
 
+# Sky / ground bounce probe (task 6.2).  Linear ground albedo: the mown lawn (Grass004 photo
+# mean x the lawn tints) or a neutral paved / soil ground; 0.85 of the ground is sunlit.
+BOUNCE_LAWN_ALBEDO = (0.085, 0.125, 0.045)
+BOUNCE_GROUND_ALBEDO = (0.22, 0.21, 0.19)
+BOUNCE_SUNLIT = 0.85
+BOUNCE_GAIN = 1.0
+
+
+def bounce_uniform(frame, ibl=None):
+    """u_bounce for ibl.glsl: (radiance leaving the ground / ibl intensity, in the irradiance map's
+    units (irradiance / PI), on).  Ground = albedo x (sun x cos x sunlit / PI + sky irradiance
+    from above (SH)).  (0, 0, 0, 0) when there is no IBL yet."""
+    ibl = ibl if ibl is not None else frame.targets.get('ibl')
+    if ibl is None:
+        return (0.0, 0.0, 0.0, 0.0)
+    sh = np.asarray(ibl.get('sh', np.zeros((9, 3))), 'f8').reshape(-1, 3)
+    if sh.shape[0] < 9:
+        return (0.0, 0.0, 0.0, 0.0)
+    # sh_irradiance(up): plan Z-up n = (0, 0, 1)
+    sky_up = np.maximum(sh[0] * 0.886227 + sh[2] * 1.023328 + sh[6] * 0.247708 * 2.0, 0.0) / math.pi
+    inten = max(float(ibl.get('intensity', 1.0)), 1e-3)
+    sd = np.asarray(frame.sun_dir, 'f8')
+    cos = max(float(sd[1]) / max(float(np.linalg.norm(sd)), 1e-9), 0.0)     # world Y up
+    sun = np.asarray(frame.sun_color, 'f8') * cos * BOUNCE_SUNLIT / math.pi
+    alb = np.asarray(BOUNCE_LAWN_ALBEDO if getattr(frame, 'lawn', None) is not None else BOUNCE_GROUND_ALBEDO)
+    rad = alb * (sun / inten + sky_up) * BOUNCE_GAIN
+    return (float(rad[0]), float(rad[1]), float(rad[2]), 1.0)
+
+
 def bind_lighting(prog, frame, first_unit=8):
     """Shadow atlas + IBL textures published by ShadowCSMPass / SkyIBLPass."""
     t = frame.targets
@@ -194,6 +225,8 @@ def bind_lighting(prog, frame, first_unit=8):
         bind_tex(prog, 'u_brdf_lut', ibl['brdf_lut'], u + 4)
         set_all(prog, {'u_prefilter_levels': ibl['levels'], 'u_ibl_intensity': ibl['intensity'],
                        'u_use_sh': 1 if ibl['use_sh'] else 0, 'u_ambient_sh': ibl['sh']})
+        if has_uniform(prog, 'u_bounce'):
+            set_uniform(prog, 'u_bounce', bounce_uniform(frame, ibl))
     pr = t.get('probe')
     if pr is not None:
         bind_tex(prog, 'u_probe', pr['cube'], u + 5)

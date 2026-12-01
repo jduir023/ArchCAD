@@ -182,6 +182,9 @@ class OpaquePBRPass(Pass):
         ctx.enable(moderngl.DEPTH_TEST)
         self.draw_items(frame, frame.opaque, 'pbr')
         ctx.disable(moderngl.DEPTH_TEST)
+        # next frame's SSGI (SSAOPass runs before this pass) bounces this HDR target, which
+        # by then holds the finished frame (grass, sky, SSR, MSAA resolve)
+        self.res.cp_prev_hdr = self.ss['hdr']
         frame.targets.update(main_fbo=fbo, sky_fbo=sky_fbo, hdr=self.ss['hdr'], normal_rough=self.ss['normal_rough'],
                              velocity=self.ss['velocity'], specw=self.ss['specw'], resolve=self.resolve)
 
@@ -195,6 +198,10 @@ class OpaquePBRPass(Pass):
         ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
         veg_unit = unit + 1
+        gi = frame.targets.get('ssgi')
+        if has_uniform(p, 'u_ssgi'):
+            bind_tex(p, 'u_ssgi', gi if gi is not None else self.res.white_tex(), unit + 2)
+            set_all(p, {'u_ssgi_gain': float(frame.targets.get('ssgi_gain', 1.0)) if gi is not None else 0.0})
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
         lawn_spec = getattr(frame, 'lawn', None)
         lawn = lawn_spec is not None
@@ -275,6 +282,9 @@ class OpaquePBRPass(Pass):
 
     def _release(self):
         release_vaos(self._vaos)
+        res = getattr(self, 'res', None)
+        if res is not None and getattr(res, 'cp_prev_hdr', None) is self.ss.get('hdr'):
+            res.cp_prev_hdr = None
         if getattr(self, '_resolve_depth', None) is not None:
             self._resolve_depth[1].release()
             self._resolve_depth = None

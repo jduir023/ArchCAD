@@ -8,6 +8,12 @@ uniform int u_prefilter_levels;
 uniform float u_ibl_intensity;
 uniform vec3 u_ambient_sh[9];       // irradiance SH (Low tier: used instead of the irradiance cube)
 uniform int u_use_sh;
+// Sky / ground bounce probe (task 6.2): rgb = radiance / PI leaving the lit ground around the
+// lot (ground albedo x (sun on the ground + sky)), in irradiance-map units; w = 1 on.  The
+// lower hemisphere of the env (HDRI / analytic sky) is far too dark for a sunlit lawn, so
+// soffits, porch ceilings and other down-facing surfaces read flat; irradiance() replaces that
+// lower half with the probe, weighted by the ground's view factor (1 - N.y) / 2.
+uniform vec4 u_bounce;
 // one reflection probe per building (box projected); u_probe_on = 0 -> env only
 uniform samplerCube u_probe;
 uniform int u_probe_on;
@@ -42,8 +48,16 @@ vec3 env_prefilter(vec3 R, float rough) {
     vec3 b = textureLod(u_prefilter, vec2(uv.x, (i1 + uv.y) / rows), 0.0).rgb;
     return mix(a, b, f - i0);
 }
-vec3 irradiance(vec3 N) {
+vec3 env_irradiance(vec3 N) {
     return u_use_sh != 0 ? sh_irradiance(N) : textureLod(u_irradiance, dir_to_equirect(N, 0.0), 0.0).rgb;
+}
+vec3 irradiance(vec3 N) {
+    vec3 e = env_irradiance(N);
+    if (u_bounce.w > 0.5) {
+        float gv = saturate(0.5 - 0.5 * N.y);                     // ground view factor (Y up)
+        e += max(u_bounce.rgb - env_irradiance(-WORLD_UP), vec3(0.0)) * gv;
+    }
+    return e;
 }
 vec3 env_specular(vec3 wp, vec3 R, float rough) {
     vec3 env = env_prefilter(R, rough);

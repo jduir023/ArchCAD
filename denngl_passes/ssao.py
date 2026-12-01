@@ -5,6 +5,12 @@ Tier.ao_mode picks the estimator (same inputs, outputs and blur):
 - 'gtao': horizon-based GTAO (gtao.frag, Tier.gtao_dirs x gtao_steps; High/Ultra default),
   slice rotation advanced per frame when TAA is on so TAA integrates more directions.
 Half or full resolution by tier, 4x4 depth-aware blur back to full res.  <= 2 ms at 1080p.
+
+SSGI (Tier.ssgi, High/Ultra; task 6.2): half-res one-bounce diffuse GI from the same depth /
+normals plus the previous frame's HDR (OpaquePBRPass leaves it on resources().cp_prev_hdr),
+normal- and depth-aware blur to full res -> frame.targets['ssgi'] (RGBA16F: E/PI estimate, hit
+fraction).  pbr.frag adds albedo x gi x SSGI_GAIN.  Off (targets['ssgi'] None) when AO is off,
+on the first frame, or on Low/Medium.
 """
 from __future__ import annotations
 
@@ -15,6 +21,10 @@ from .base import Pass, set_all, bind_tex, ssao_kernel
 
 RADIUS_IN = 16.0
 GTAO_RADIUS_IN = 30.0
+SSGI_RADIUS_IN = 144.0       # 12 ft: porch ceilings reach the sunlit deck / lawn, walls the ground
+SSGI_THICKNESS_IN = 60.0      # + 10% of the view depth (ssgi.frag)
+SSGI_MAX_LUM = 6.0
+SSGI_GAIN = 1.25
 
 
 class SSAOPass(Pass):
@@ -27,10 +37,69 @@ class SSAOPass(Pass):
         self.fh = self.ff = None
         self._k = {}
         self._half_res = None
+        self.gi_half = self.gi_full = self.fgh = self.fgf = None
+        self._gi_size = None
 
     def resize(self, w, h):
         super().resize(w, h)
         self._half_res = None
+        self._gi_size = None
+
+    def _alloc_gi(self):
+        w, h = self.size
+        if self._gi_size == (w, h):
+            return
+        self._release_gi()
+        self.gi_half = self.ctx.texture((max(1, w // 2), max(1, h // 2)), 4, dtype='f2')
+        self.gi_full = self.ctx.texture((w, h), 4, dtype='f2')
+        for t in (self.gi_half, self.gi_full):
+            t.repeat_x = t.repeat_y = False
+        self.fgh = self.ctx.framebuffer([self.gi_half])
+        self.fgf = self.ctx.framebuffer([self.gi_full])
+        self._gi_size = (w, h)
+
+    def _release_gi(self):
+        for o in (self.fgh, self.fgf, self.gi_half, self.gi_full):
+            if o is not None:
+                o.release()
+        self.gi_half = self.gi_full = self.fgh = self.fgf = None
+        self._gi_size = None
+
+    def _ssgi(self, frame, proj, inv):
+        """Half-res SSGI + blur -> targets['ssgi'] (None when off / no previous frame)."""
+        t = frame.tier
+        T = frame.targets
+        prev = getattr(self.res, 'cp_prev_hdr', None)
+        T['ssgi'] = None
+        if not getattr(t, 'ssgi', False) or prev is None:
+            return
+        try:
+            if prev.size[0] < 1:
+                return
+        except Exception:
+            return
+        self._alloc_gi()
+        view = np.asarray(frame.view, 'f8')
+        pvp = np.asarray(frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj, 'f8')
+        cur_to_prev = (pvp @ np.linalg.inv(view)).astype('f4')
+        self.fgh.use()
+        p = self.prog('ssgi', frame)
+        bind_tex(p, 'u_depth', T['depth'], 0)
+        bind_tex(p, 'u_normal', T['vnormal'], 1)
+        bind_tex(p, 'u_prev_hdr', prev, 2)
+        set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_cur_to_prev': cur_to_prev, 'u_radius': SSGI_RADIUS_IN,
+                    'u_thickness': SSGI_THICKNESS_IN, 'u_max_lum': SSGI_MAX_LUM,
+                    'u_frame': float(frame.frame_index % 8) if t.taa else 0.0})
+        self.res.fullscreen(p)
+        b = self.prog('ssgi_blur', frame)
+        self.fgf.use()
+        bind_tex(b, 'u_gi', self.gi_half, 0)
+        bind_tex(b, 'u_depth', T['depth'], 1)
+        bind_tex(b, 'u_normal', T['vnormal'], 2)
+        set_all(b, {'u_inv_proj': inv})
+        self.res.fullscreen(b)
+        T['ssgi'] = self.gi_full
+        T['ssgi_gain'] = SSGI_GAIN
 
     def _alloc(self, half):
         if self._half_res == half:
@@ -52,6 +121,7 @@ class SSAOPass(Pass):
         t = frame.tier
         if not t.ssao:
             frame.targets['ao'] = None
+            frame.targets['ssgi'] = None
             return
         self._alloc(t.ssao_half_res)
         n = t.ssao_samples
@@ -81,8 +151,10 @@ class SSAOPass(Pass):
         set_all(b, {'u_inv_proj': inv})
         self.res.fullscreen(b)
         frame.targets['ao'] = self.full
+        self._ssgi(frame, proj, inv)
 
     def _release(self):
+        self._release_gi()
         for o in (self.fh, self.ff, self.half, self.full):
             if o is not None:
                 o.release()
