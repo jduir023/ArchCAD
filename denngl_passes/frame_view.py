@@ -393,7 +393,7 @@ def set_uniform(prog, name, value):
 SKY_PRESETS = {
     '': {'turbidity': 2.6}, 'day': {'turbidity': 2.4}, 'clear': {'turbidity': 2.2},
     'hazy': {'turbidity': 5.0},
-    'dusk': {'hdri': 'qwantani_dusk_2_puresky_2k.hdr', 'turbidity': 3.0, 'hdri_intensity': 0.7,
+    'dusk': {'hdri': 'qwantani_dusk_2_puresky_2k.hdr', 'turbidity': 3.0, 'hdri_intensity': 0.5,
              'intensity': 0.4, 'zenith': (0.30, 0.36, 0.62, 1.0)},     # r5: darker toward the zenith
     'overcast': {'hdri': 'kloofendal_48d_partly_cloudy_puresky_2k.hdr', 'turbidity': 6.0},
     'night': {'turbidity': 2.0, 'intensity': 0.02},

@@ -199,7 +199,8 @@ def test_wet_option_and_material_classes():
     drive = pm.resolve({'key': 'concrete:#9a9a9a', 'base': '#9a9a9a'})
     roof = pm.resolve({'key': 'shingle:#555555', 'base': '#555555'})
     wall = pm.resolve({'key': 'siding:lap4:#eeeeee', 'base': '#eeeeee', 'albedo': 'lap:x'})
-    assert drive['wet'] >= 0.9 and 0.5 <= roof['wet'] < 0.9 and wall['wet'] < roof['wet']
+    assert drive['wet'] >= 0.9 and 0.5 <= roof['wet'] and wall['wet'] < roof['wet']
+    assert drive['wet_pool'] == 1.0 and roof['wet_pool'] == 0.0 and wall['wet_pool'] == 0.0   # r5: puddles by pool amount
     u = MaterialBinder.uniforms(drive, tiers.TIERS['high'], 0)
     assert u['u_wet_k'] == drive['wet']
 

@@ -478,7 +478,7 @@ def test_glass_window_glow_and_lamp_glow_are_finite(ctx):
         _finite(_draw_mesh(ctx, pg, vbo, ibo, 1)[..., :3], 0.0, 60000.0)
     pl = _prog(ctx, 'plight')
     cam = _cam_uniforms()
-    _set(pl, u_view_proj=cam['u_view_proj'], u_cam_pos=cam['u_cam_pos'], u_size=7.0, u_core=0.06)
+    _set(pl, u_view_proj=cam['u_view_proj'], u_cam_pos=cam['u_cam_pos'], u_size=40.0, u_core=0.06)   # r5: core-scaled halo, a core > 1 px
     pos = np.array([(0.0, 66.0, -56.0, 300.0), (0.0, 70.0, 180.0, 300.0), (float('nan'), 0.0, 0.0, 0.0)] + [(0.0,) * 4] * 5, 'f4')
     pl['u_pl_pos'].write(pos.tobytes())
     for colr in ((900.0, 640.0, 380.0), (float('nan'), 1e30, -5.0)):

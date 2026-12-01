@@ -136,7 +136,7 @@ void main() {
         if (!(d2 < r2)) continue;           // also skips NaN
         vec3 Lp = d * inversesqrt(max(d2, 1e-4));
         float win = saturate(1.0 - (d2 / r2) * (d2 / r2));
-        float hemi = smoothstep(-0.35, 0.25, dot(-Lp, u_pl_dir[i].xyz));
+        float hemi = smoothstep(-0.7, 0.15, dot(-Lp, u_pl_dir[i].xyz));   // r5: washes the wall it hangs on
         col += brdf_direct(s.N, V, Lp, s.albedo, s.metal, s.rough, s.spec) * u_pl_color
              * (win * win * hemi / max(d2, 16.0));
     }

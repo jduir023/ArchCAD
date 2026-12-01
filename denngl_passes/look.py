@@ -59,7 +59,7 @@ def look_options(targets=None, gpu=None) -> dict:
 # 'opening' items, the outside is the side without interior floor), lit at dusk / night.
 MAX_PLIGHTS = 8
 PL_COLOR = (1.0, 0.71, 0.42)         # ~2700 K warm white (linear)
-PL_INTENSITY = 5200.0                # radiant intensity in scene units (irradiance = I / d^2, d in inches); r5: x2 so porch light pools read at dusk
+PL_INTENSITY = 8000.0                # radiant intensity in scene units (irradiance = I / d^2, d in inches); r5: x2 so porch light pools read at dusk
 PL_RANGE_IN = 300.0                  # smooth cut-off radius
 PL_MOUNT_IN = (60.0, 76.0)           # fixture centre above the door sill (clamped 0.8 x door height)
 PL_SIDE_IN = 10.0                    # beside the door leaf / casing
@@ -70,7 +70,7 @@ DOOR_MIN_H_IN = 70.0
 DOOR_MIN_W_IN = 24.0
 WIDE_DOOR_IN = 84.0                  # garage / double doors: a light on both sides
 WINDOW_GLOW = (1.0, 0.66, 0.36)      # warm interior seen through the panes (radiance at k = 1)
-WINDOW_GLOW_GAIN = 0.42             # r5: was 0.12 (lit rooms read from the aerial view at dusk)
+WINDOW_GLOW_GAIN = 1.5              # r5: was 0.12 (lit rooms read from the aerial view at dusk)
 
 # ---- dusk (CP round 5, task 1a) ------------------------------------------------------------------
 # The 'dusk' sky gets a real low warm sun whatever the hour: the app's sun direction keeps its
@@ -79,12 +79,12 @@ WINDOW_GLOW_GAIN = 0.42             # r5: was 0.12 (lit rooms read from the aeri
 # light still beats the (darker) dusk sky.  The sky darkens toward the zenith (DUSK_ZENITH, the
 # HDRI and the IBL bake alike) and auto exposure keys NIGHT_EV_BIAS stops lower at night_k = 1,
 # so dusk reads as dusk instead of being exposed back up to midday grey.
-DUSK_SUN_EL_DEG = (5.0, 9.0)
-DUSK_SUN_TINT = (1.0, 0.60, 0.32)
-DUSK_SUN_GAIN = 1.9
-DUSK_TINT_MIX = 0.5
+DUSK_SUN_EL_DEG = (8.0, 12.0)
+DUSK_SUN_TINT = (1.0, 0.52, 0.22)
+DUSK_SUN_GAIN = 3.2
+DUSK_TINT_MIX = 0.7
 DUSK_ZENITH = (0.30, 0.36, 0.62, 1.0)  # rgb multiplier at the zenith, w = strength (0 = off)
-NIGHT_EV_BIAS = 0.75
+NIGHT_EV_BIAS = 1.0
 WET_SUN_DIM = 0.35                    # r5 wet: sun x (1 - this x wet), after-rain light
 
 
