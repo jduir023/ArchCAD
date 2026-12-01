@@ -4328,10 +4328,12 @@ def _plan_groups(items, gap=36.0):
             deck_boxes.append(box)
         else:
             room_boxes.append(box)
-    # A joist bay on a sheet with no rooms and no walls is a lone deck, not a
-    # building (no phantom pier, plate or roof around it).
+    # A sheet whose only structure is joist bays (no rooms, walls, posts, doors,
+    # windows, roofs or shapes) is a lone deck, not a building (no phantom pier,
+    # plate or roof around it). Bays drawn with posts / doors keep the old grouping.
     lone_bays = not room_boxes and not deck_boxes and not any(
-        d.get('type') == 'wall' for d in items)
+        d.get('type') in ('wall', 'post', 'door', 'cased_opening', 'window', 'roof', 'shape')
+        for d in items)
     deck_items, rest = [], []
     for d in items:
         box = _footprint(d)

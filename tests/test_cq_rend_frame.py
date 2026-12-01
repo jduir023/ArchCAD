@@ -246,3 +246,14 @@ def test_cq_frame_lone_joist_bay_is_a_deck_not_a_phantom_building():
     deck = np.array([p for f in faces if f['m'] == 'deck' for p in f['v']])
     assert deck[:, 0].min() <= 1 and deck[:, 0].max() >= 191
     assert deck[:, 1].min() <= 1 and deck[:, 1].max() >= 143
+
+
+def test_cq_frame_bays_drawn_with_posts_keep_the_building_grouping():
+    # int4: QB's clutter / yard rules were tuned on 'james sheindel deck.acad' (bays + posts +
+    # door, no walls) grouped as one building; only a sheet of bare bays becomes a lone deck.
+    from viewer3d import _plan_groups
+    bay = {'type': 'joist_fill', 'x': 0.0, 'y': 0.0, 'w': 192.0, 'h': 144.0,
+           'spacing': 16.0, 'direction': 'h'}
+    post = {'type': 'post', 'x': 0.0, 'y': 150.0}
+    assert [g['kind'] for g in _plan_groups([dict(bay)])] == ['deck']
+    assert [g['kind'] for g in _plan_groups([dict(bay), dict(post)])] == ['building']
