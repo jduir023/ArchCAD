@@ -3,7 +3,7 @@
 Auto exposure (log-luminance mip chain + temporal adaptation, Medium+), legacy small bloom
 (13-tap down / tent up) only behind Tier.bloom, which is False on every tier: bloom belongs to
 QB's atmos_bloom plug-in (post_hdr), so there is no double bloom.  ACES fitted (Hill RRT+ODT; Narkowicz on Low), one sRGB
-encode with dither.  Output: RGBA8 'ldr' (luma in alpha for FXAA) and 'output' fbo.
+encode with dither, then the Florida grade LUT (grade.py, task 6.5).  Output: RGBA8 'ldr' (luma in alpha for FXAA) and 'output' fbo.
 """
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import math
 from ._mgl import moderngl
 
 from .base import Pass, set_all, bind_tex
+from . import grade
 
 BLOOM_LEVELS = 5
-KEY = 0.18
+KEY = 0.20          # task 6.5: a touch brighter for Florida sun (was 0.18)
 
 
 class TonemapPass(Pass):
@@ -31,7 +32,8 @@ class TonemapPass(Pass):
         self.bloom = []
         self.f_bloom = []
         self.first = True
-        self.manual_exposure = 1.4   # Low tier (no auto exposure): typical daylight value of the auto loop
+        self.lut = None
+        self.manual_exposure = 1.55  # Low tier (no auto exposure): typical daylight value of the auto loop
 
     def resize(self, w, h):
         super().resize(w, h)
@@ -112,7 +114,15 @@ class TonemapPass(Pass):
         bind_tex(p, 'u_hdr', hdr, 0)
         bind_tex(p, 'u_bloom', bloom_tex, 1)
         bind_tex(p, 'u_exposure', exp_tex, 2)
-        set_all(p, {'u_auto': 1 if t.auto_exposure else 0, 'u_manual_exposure': float(self.manual_exposure),
+        gmix = float((frame.sky or {}).get('grade', grade.GRADE_STRENGTH))
+        if self.lut is None:            # always bound: a sampler3D left on unit 0 would clash with u_hdr
+            n = grade.LUT_SIZE
+            self.lut = ctx.texture3d((n, n, n), 4, grade.bake_lut(n).tobytes(), dtype='f2')
+            self.lut.filter = (moderngl.LINEAR, moderngl.LINEAR)
+            self.lut.repeat_x = self.lut.repeat_y = self.lut.repeat_z = False
+        bind_tex(p, 'u_lut', self.lut, 3)
+        set_all(p, {'u_lut_mix': gmix, 'u_lut_size': float(grade.LUT_SIZE),
+                    'u_auto': 1 if t.auto_exposure else 0, 'u_manual_exposure': float(self.manual_exposure),
                     'u_bloom_strength': 0.04 if t.bloom else 0.0})
         self.res.fullscreen(p)
         T['ldr'] = self.ldr
@@ -120,9 +130,10 @@ class TonemapPass(Pass):
         T['output_tex'] = self.ldr
 
     def _release(self):
-        objs = [self.f_ldr, self.ldr, self.f_lum, self.lum, *self.f_exp, *self.exp, *self.f_bloom, *self.bloom]
+        objs = [getattr(self, 'lut', None), self.f_ldr, self.ldr, self.f_lum, self.lum, *self.f_exp, *self.exp, *self.f_bloom, *self.bloom]
         for o in objs:
             if o is not None:
                 o.release()
+        self.lut = None
         self.bloom, self.f_bloom = [], []
         self.exp, self.f_exp = [None, None], [None, None]

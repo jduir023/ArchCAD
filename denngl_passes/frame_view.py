@@ -458,6 +458,9 @@ def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
 LAWN_HEIGHT_IN = (2.5, 3.4)       # mown lawn (~3 in) blade height range before clump variation
 LAWN_WIDTH_IN = (0.07, 0.12)      # fine blades (the old default was 0.12..0.22)
 LAWN_MOW_STRIPE = (42.0, 0.05)    # optional mow stripes: band width (in), +/- brightness (0 = off)
+# task 6.5 haze balance: CP's grey distance haze per inch (was 1.2e-5); QB's height fog
+# (atmos_fog) adds the near-ground Florida humidity on top, so CP's share is lighter
+HAZE_DENSITY = 1.0e-5
 LAWN_DIRT_IN = 16.0               # worn-dirt strip around footprints / slabs / paths (x 0.35..1.65 noise)
 
 
@@ -531,7 +534,7 @@ def adapt(frame, state, gpu=None):
     fv = FrameView(int(frame.width), int(frame.height), view, proj, np.asarray(frame.eye, 'f4'),
                    float(near), float(far), sd, sun_color(sd[1]) * scale, tier, time=t, dt=float(dt),
                    frame_index=fidx, opaque=opaque, glass=glass,
-                   sky=sky_dict(frame.sky), fog_density=1.2e-5)
+                   sky=sky_dict(frame.sky), fog_density=HAZE_DENSITY)
     fv.scene_gen = gen_of(gscene) if gscene is not None else None
     fv.targets = frame.targets if frame.targets is not None else {}
     if still:
