@@ -107,6 +107,17 @@ def build_mask(site, res=RES, flags=None):
     hard = getattr(site, 'hard', None)
     if hard:
         dirt, dry, var, tall = _hardscape(hard, X, Y, dirt, dry, var, tall, patches, accents=fol)
+    # props that sit on the ground: the AC pad and the downspout splash blocks (lot.py; same
+    # anchors on the scene Site and this one, both from the plan layout): bare, no blades.
+    # Yard props off: no props, so no cut (the grass grows back)
+    if flags[1]:
+        from .lot import ac_pad
+        pads = [P for P in [ac_pad(site)] if P]
+        grow = 1.0 + 0.71 * max(x1 - x0, y1 - y0) / max(res - 1, 1)   # + half a texel diagonal
+        for P in pads:
+            cut = _in_convex(X, Y, P, grow)
+            dirt = np.where(cut, 1.0, dirt)
+            tall = np.where(cut, 0.0, tall)
     m = np.stack([dirt, dry, var, tall], -1)
     return (np.clip(m, 0, 1) * 255 + 0.5).astype('u1'), (x0, y0, x1, y1)
 

@@ -152,6 +152,27 @@ def _in_house(site, x, y, pad=6.0):
     return bool(getattr(site, 'solids', None)) and poly_dist(x, y, site.solids) < max(pad, 1e-3)
 
 
+def _in_bldg(site, x, y, pad=6.0):
+    """Layout-only footprint test (yard.in_layout) when the Site carries the plan layout, so the
+    scene Site and the lawn-spec Site place the AC identically (its pad is cut from the grass mask
+    on the spec side); _in_house otherwise."""
+    lay = getattr(site, 'layout', None)
+    if lay:
+        from .yard import in_layout
+        return in_layout(lay, x, y, pad)
+    return _in_house(site, x, y, pad)
+
+
+def _center(site):
+    lay = getattr(site, 'layout', None)
+    if lay:
+        from .yard import layout_center
+        c = layout_center(lay)
+        if c is not None:
+            return c
+    return tuple(site.center)
+
+
 def _street_dist(site):
     """Distance from the house centre to the lot's street edge along site.front."""
     f = np.asarray(site.front, 'f8')
@@ -209,14 +230,17 @@ def anchors(site):
         p = a + (b - a) * t + np.asarray(bd.n) * AC_OFF
         out['ac'] = (float(p[0]), float(p[1]), float(bd.n[0]), float(bd.n[1]))
     else:
-        sides = sorted(site.walls or [], key=lambda w: -_side_score(site, w.n))
+        from .yard import layout_faces
+        lay = getattr(site, 'layout', None)
+        faces = layout_faces(lay) if lay else (site.walls or [])
+        sides = sorted(faces, key=lambda w: (-round(_side_score(site, w.n), 2), w.a, w.b))
         if sides and _side_score(site, sides[0].n) > 0.65:
             w = sides[0]
             a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
             t = 0.75 if np.dot(b - a, f) < 0 else 0.25
             p, _t, n = _on_wall(w, t, AC_OFF)
             out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
-    if 'ac' not in out or _in_house(site, out['ac'][0], out['ac'][1], 16.0):
+    if 'ac' not in out or _in_bldg(site, out['ac'][0], out['ac'][1], 16.0):
         out.pop('ac', None)
         fb = _ac_fallback(site)
         if fb is not None:
@@ -280,7 +304,7 @@ def _ac_fallback(site):
                 e = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
                 x, y = e[0] + n[0] * AC_OFF, e[1] + n[1] * AC_OFF
                 corners = [(x + sx * AC_PAD_HALF, y + sy * AC_PAD_HALF) for sx in (-1, 1) for sy in (-1, 1)]
-                if _in_house(site, x, y, AC_PAD_HALF) or any(_in_house(site, cx, cy, 2.0) for cx, cy in corners):
+                if _in_bldg(site, x, y, AC_PAD_HALF) or any(_in_bldg(site, cx, cy, 2.0) for cx, cy in corners):
                     continue
                 if any(rect_dist(x, y, h) < AC_PAD_HALF + AC_SLAB_CLEAR for h in hard):
                     continue
@@ -291,11 +315,25 @@ def _ac_fallback(site):
                 d = face_dist(x, y)
                 if not (AC_WALL_RANGE[0] <= d <= AC_WALL_RANGE[1]):
                     continue
-                back = -float(np.dot((x - site.center[0], y - site.center[1]), f))
+                c0 = _center(site)
+                back = -float(np.dot((x - c0[0], y - c0[1]), f))
                 key = (round(_side_score(site, n), 2), round(back / FT, 1), -r[0], -r[1], t)
                 if best is None or key > best[0]:
                     best = (key, (float(x), float(y), float(n[0]), float(n[1])))
     return best[1] if best else None
+
+
+def ac_pad(site, grow=2.0):
+    """Plan corners of the AC condenser pad (40 x 40 in, + grow), None without an AC: the grass
+    mask cuts it (breakup.build_mask) so no blade pokes through the pad on either path."""
+    ac = anchors(site).get('ac') if site is not None else None
+    if not ac:
+        return None
+    x, y, nx, ny = ac
+    h = AC_PAD_HALF + grow
+    t = (-ny, nx)
+    return [(x + nx * a * h + t[0] * b * h, y + ny * a * h + t[1] * b * h)
+            for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 def _beds(m, site):
@@ -507,7 +545,7 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     fronts = _walls_by(site, 1) or sides
     anc = anchors(site) if yp else {}
     # AC condenser on its pad, against a side wall (in the side bed when there is one)
-    if anc.get('ac') and not _in_house(site, anc['ac'][0], anc['ac'][1], 16.0):
+    if anc.get('ac'):                     # anchors() already kept it out of every building
         x, y, nx, ny = anc['ac']
         p, n = np.array((x, y)), np.array((nx, ny))
         yaw = math.atan2(nx, -ny)

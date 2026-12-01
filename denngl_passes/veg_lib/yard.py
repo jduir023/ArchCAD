@@ -555,6 +555,7 @@ def plan_layout(scene, ground_z):
             'stems': [list(sg) for sg in stems]}
 
 
+
 STEM_MIN_H = 12.0           # a vertical foundation face at least this tall is a stem wall
 BACK_TOL = 8.0              # a room side is backed by a real wall face within this
 
@@ -754,10 +755,24 @@ def layout_beds(layout, lawn=None):
     rooms reject faces that open into a room); room sides with no drawn wall count too (a
     rooms-only outline or a solid-block house).  Blockers (drives, slabs, decks) close a run."""
     walls = [tuple(r) for r in layout.get('walls', [])]
+    blockers = [tuple(r) for r in layout.get('blockers', [])]
+    polys = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
+    angled = [P for P in polys if not _is_rect_poly(P)]
+    stems = [tuple(sg) for sg in layout.get('stems', []) or []]
+    beds = _beds_from(layout_faces(layout), lawn)
+    doors = [tuple(d) for d in layout.get('doors', []) or []]
+    return beds + angled_beds(angled, walls + blockers, walls, (), doors, lawn, beds, stems)
+
+
+def layout_faces(layout):
+    """Exterior wall faces of a plan layout (YWall, open flags): thin wall items that do not
+    open into a room, plus room / solid-block sides backed by a real wall face.  The same list
+    for the scene Site and the lawn-spec Site (both read the layout)."""
+    if not layout:
+        return []
+    walls = [tuple(r) for r in layout.get('walls', [])]
     rooms = [tuple(r) for r in layout.get('rooms', [])]
     blockers = [tuple(r) for r in layout.get('blockers', [])]
-    # solid wall blocks (massing items); older layouts without the key: none
-    solids = [tuple(r) for r in layout.get('solids', [])]
     polys = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
     angled = [P for P in polys if not _is_rect_poly(P)]
     stems = [tuple(sg) for sg in layout.get('stems', []) or []]
@@ -770,9 +785,34 @@ def layout_beds(layout, lawn=None):
     back = None if 'wall_polys' not in layout else (lambda m: _backed(m, polys, stems))
     cand += [w for w in solid_walls(rooms, rooms + walls + blockers, own=True, polys=angled, backing=back)
              if not _opens_into(w, inner)]
-    beds = _beds_from(cand, lawn)
-    doors = [tuple(d) for d in layout.get('doors', []) or []]
-    return beds + angled_beds(angled, walls + blockers, walls, (), doors, lawn, beds, stems)
+    return cand
+
+
+def layout_center(layout):
+    """Plan centre of the house in a layout (walls, rooms, wall polygons); None when empty."""
+    rs = [tuple(r) for r in (layout or {}).get('walls', []) or []] + [tuple(r) for r in (layout or {}).get('rooms', []) or []]
+    rs += [_poly_rect(P) for P in (layout or {}).get('wall_polys', []) or []]
+    if not rs:
+        return None
+    u = _union(rs)
+    return ((u[0] + u[2]) / 2, (u[1] + u[3]) / 2)
+
+
+def in_layout(layout, x, y, pad=0.0, porches=True):
+    """(x, y) within `pad` of a building in the plan layout: wall polygons, rooms and solid blocks
+    (layout_solids), and (porches=True) the raised blockers that are not paving (porch, deck,
+    stoop).  Layout-only, so the scene Site and the lawn-spec Site agree."""
+    if not layout:
+        return False
+    if poly_dist(x, y, layout_solids(layout)) < max(pad, 1e-3):
+        return True
+    if porches:
+        paved = {tuple(r) for r in layout.get('paved', []) or []}
+        for r in layout.get('blockers', []) or []:
+            if tuple(r) not in paved and r[0] - pad < x < r[2] + pad and r[1] - pad < y < r[3] + pad:
+                return True
+    return False
+
 
 
 def _is_rect_poly(P):
