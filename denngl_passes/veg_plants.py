@@ -10,8 +10,9 @@ far, dithered cross-fade over a 15% band (no pop), culled past veg_cull_ft.  Dra
 frame: one instanced draw per species in view (<= 3) + one card draw (far plants and the
 treeline) = at most 4 draw calls; instance tables are a few hundred rows (CPU numpy).
 
-Also publishes targets['veg_mask'] (grass breakup mask, veg_lib.breakup) so CP's ground
-and grass shaders can read it (PROPOSE_TO_CP.md) and `shadow_casters()` for his CSM.
+VegPrePass (slot 'pre_opaque') publishes targets['veg_mask'] (grass breakup mask from the
+lawn spec, the same Site CP's GrassField hook uses) before the ground and grass draw, and
+registers `shadow_casters()` in targets['shadow_casters_extra'] for CP's CSM.
 Budget (design, High 720p RTX 5060): 0.6 ms.  GPU timing pending.
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ from .veg_lib.common import (veg_tier, site_for_gpu, frustum_planes, spheres_vis
                              world_to_plan, asset_path, BUDGET_MS_HIGH)
 from .veg_lib import meshes as vm
 from .veg_lib.scatter import place, lod_split, bounds_radius, INST_FLOATS, TREELINE_SPECIES_FLAG
+from .veg_lib.lot import anchors
 
 DRAW_FLOATS = 11            # instance row + LOD fade
 WIND_DIR = (0.8, 0.6)       # same plan wind as CP's grass
@@ -126,7 +128,11 @@ class VegPlantsPass(Pass):
         site = site_for_gpu(self.gpu, frame, self._site_cache)
         key = (None if site is None else site.seed, vt['name'], id(site))
         if key != self._inst_key:
-            self.inst = place(site, vt)
+            keep = []
+            ac = anchors(site).get('ac') if site is not None else None
+            if ac:
+                keep.append((ac[0], ac[1], 40.0))            # AC pad: no shrub on it
+            self.inst = place(site, vt, keep)
             self._inst_key = key
         return site, vt, self.inst
 
@@ -144,10 +150,18 @@ class VegPlantsPass(Pass):
         return inst, near[vis[near]], nf[vis[near]], far[vis[far]], ff[vis[far]]
 
     # -- draw ------------------------------------------------------------------------
+    def setup(self, gpu):
+        super().setup(gpu)
+        try:
+            self.res._qb_veg_plants = self          # VegPrePass ('pre_opaque') finds us here
+        except AttributeError:
+            pass
+
     def _run(self, frame):
         T = frame.targets
         vt = veg_tier(frame.tier)
-        self._publish_mask(frame)
+        if 'veg_mask' not in T:                     # VegPrePass normally published it already
+            self._publish_mask(frame)
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
         T['veg_drawn'] = self.drawn
         if not vt['veg_plants']:
@@ -247,10 +261,15 @@ class VegPlantsPass(Pass):
         vt = veg_tier(frame.tier)
         if not vt.get('grass_breakup'):
             return
-        site = site_for_gpu(self.gpu, frame, self._site_cache)
+        from .veg_lib import breakup
+        # same Site as CP's GrassField hook (breakup.apply(inst, lawn spec)), so the ground
+        # tint and the blades agree on dirt and beds; scene Site only without a lawn spec
+        lawn = getattr(frame, 'lawn', None)
+        site = breakup.site_from_spec(lawn) if lawn is not None else None
+        if site is None:
+            site = site_for_gpu(self.gpu, frame, self._site_cache)
         if site is None:
             return
-        from .veg_lib import breakup
         if self.mask is None or self.mask.seed != site.seed:
             if self.mask is not None:
                 self.mask.release()
@@ -278,4 +297,39 @@ class VegPlantsPass(Pass):
             self.mask = None
 
 
-PASSES = [VegPlantsPass]
+class VegPrePass(Pass):
+    """Slot 'pre_opaque' (CP 96536c4): before OpaquePBRPass, so the ground and the grass
+    cards sample this frame's breakup mask (no 1-frame lag), and the plants' depth casters
+    are registered in frame.targets['shadow_casters_extra'] (CP 2d861f6; ShadowCSMPass has
+    already run this frame, so it draws them from the next frame and keys its cache on
+    VegPlantsPass._inst_key).  Refreshes the placement first so a tier change re-keys the
+    shadow cache in the same frame.  Draws nothing."""
+    name = 'veg_pre'
+    slot = 'pre_opaque'
+    order = 0
+    budget_ms = 0.0
+
+    def _run(self, frame):
+        plants = getattr(getattr(self, 'res', None), '_qb_veg_plants', None)
+        T = frame.targets
+        if plants is None:
+            return
+        plants._publish_mask(frame)
+        vt = veg_tier(frame.tier)
+        if not vt['veg_plants']:
+            return
+        plants.instances(frame)
+        if vt.get('veg_shadows'):
+            reg = T.get('shadow_casters_extra')
+            if isinstance(reg, list):
+                cb = plants.shadow_casters
+                if not any(getattr(c, '__self__', None) is plants and getattr(c, '__name__', '') == cb.__name__
+                           for c in reg):
+                    reg.append(cb)
+        T['veg_pre'] = True
+
+    def _release(self):
+        pass
+
+
+PASSES = [VegPrePass, VegPlantsPass]
