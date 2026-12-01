@@ -26,6 +26,7 @@ uniform vec4 u_aerial;           // k (per inch, blue channel), start (inches), 
 uniform vec3 u_aerial_rgb;       // relative extinction per channel (Rayleigh-like)
 uniform float u_sun_lobe;        // strength of the sun in-scatter lobe
 uniform float u_shaft_strength;  // 0 = off
+uniform vec4 u_haze_warm;        // rgb = sun air-mass tint (unit luminance), a = azimuth weight (0 = off)
 out vec4 o_color;
 float hg(float c, float g) {
     float g2 = g * g;
@@ -48,7 +49,16 @@ void main() {
     float shape = abs(bdy) > 1e-4 ? (1.0 - exp(-bdy)) / bdy : 1.0;
     float od_h = u_hfog.x * exp(-u_hfog.y * h0) * dist * shape;
     float sunc = dot(dir, normalize(u_sun_dir));
-    vec3 inscatter = u_fog_color + u_sun_color * u_sun_lobe * hg(sunc, 0.6) * 4.0 * PI * 0.08;
+    // CP's sky (14957f6) is warmer toward the sun's azimuth near the horizon; u_fog_color is
+    // its ring mean, so add only the azimuth deviation (mean of toward over the ring = 1/pi)
+    vec3 fogc = u_fog_color;
+    if (u_haze_warm.a > 0.0) {
+        vec2 sh = u_sun_dir.xz / max(length(u_sun_dir.xz), 1e-4);
+        float toward = max(dot(normalize(dir.xz + 1e-6), sh), 0.0);
+        float wk = u_haze_warm.a * exp(-max(dir.y, 0.0) / 0.1) * (toward - 1.0 / PI);
+        fogc = max(mix(u_fog_color, luminance(u_fog_color) * u_haze_warm.rgb, wk), vec3(0.0));
+    }
+    vec3 inscatter = fogc + u_sun_color * u_sun_lobe * hg(sunc, 0.6) * 4.0 * PI * 0.08;
     float th = exp(-od_h);
     col = mix(inscatter, col, th);
     if (!sky && u_aerial.w > 0.5) {

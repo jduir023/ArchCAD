@@ -820,3 +820,35 @@ def test_qb_veg_hardscape_beds_cut_and_no_blades_on_concrete():
     v2, where2 = lot.build_props(a2, veg_tier('high'))
     assert where2.get('walks') == 2 and where2['drive'] == [round(x, 1) for x in a2.hard['drive']]
     assert len(v2) > len(v)
+
+
+def test_qb_veg_haze_matches_cp_sky_horizon():
+    """QB-15x4: the fog in-scatter adds only CP's (14957f6) azimuth-dependent warm part, whose
+    ring mean is zero (frame.fog_color already carries the mean), and only on that sky."""
+    import math
+    import numpy as np
+    from denngl_passes import atmos_fog as A
+    from denngl_passes.sky_ibl import HAZE_DESAT, sun_color
+    sun = (0.6, 0.5, 0.2)
+    tint = np.array(A.sun_tint(0.5 / np.linalg.norm(sun)))
+    assert float(tint @ [0.2126, 0.7152, 0.0722]) == pytest.approx(1.0, abs=1e-6)
+    assert tint[0] > tint[1] > tint[2]                                       # warm
+    c = sun_color(0.3)                                                       # same optical depths
+    assert np.allclose(c / (c @ [0.2126, 0.7152, 0.0722]), A.sun_tint(0.3), atol=1e-5)
+    *_, k = A.haze_warm(sun, warm_sky=True)
+    assert k == pytest.approx(0.4 * 0.3 * (1 - HAZE_DESAT))
+    assert A.haze_warm(sun, warm_sky=False)[3] == 0.0
+    assert A.haze_warm((0.6, -0.1, 0.2), warm_sky=True)[3] == 0.0           # sun down: none
+    az = np.linspace(0, 2 * math.pi, 3600, endpoint=False)
+    toward = np.maximum(np.cos(az), 0.0)
+    assert float(np.mean(toward - 1 / math.pi)) == pytest.approx(0.0, abs=1e-4)
+    src = _shader('atmos_fog.frag')
+    assert 'u_haze_warm' in src and '1.0 / PI' in src
+
+
+def test_qb_veg_bloom_haze_balance():
+    from denngl_passes.atmos_bloom import bloom_strength, STRENGTH
+    assert bloom_strength({'turbidity': 2.6}) == pytest.approx(STRENGTH)
+    assert bloom_strength({'turbidity': 2.2}) < STRENGTH < bloom_strength({'turbidity': 4.0})
+    assert bloom_strength({'turbidity': 20}) <= STRENGTH * 1.3 + 1e-9
+    assert bloom_strength({'turbidity': 0.1}) >= STRENGTH * 0.85 - 1e-9

@@ -20,6 +20,16 @@ THRESHOLD = 2.0       # linear HDR, before exposure (CP's daylight auto exposure
 KNEE = 0.6
 STRENGTH = 0.035
 MAX_LEVELS = 6
+# QB-15x4 Florida haze balance: humid air forward-scatters more glow around the sun and hot
+# speculars, so the bloom strength follows CP's turbidity gently (haze_scale: 1.0 at the
+# default 2.6), clamped so clear presets stay crisp and overcast never bleaches stucco.
+HAZE_BLOOM = (0.25, 0.85, 1.3)      # slope, min, max of the multiplier
+
+
+def bloom_strength(sky) -> float:
+    from .atmos_fog import haze_scale
+    a, lo, hi = HAZE_BLOOM
+    return float(STRENGTH * min(max(1.0 + a * (haze_scale(sky) - 1.0), lo), hi))
 
 
 class AtmosBloomPass(Pass):
@@ -88,7 +98,7 @@ class AtmosBloomPass(Pass):
         self.fbo.use()
         bind_tex(c, 'u_hdr', T['hdr'], 0)
         bind_tex(c, 'u_bloom', self.levels[0], 1)
-        set_all(c, {'u_strength': STRENGTH})
+        set_all(c, {'u_strength': bloom_strength(frame.sky)})
         self.res.fullscreen(c)
         T['hdr'] = self.out
 

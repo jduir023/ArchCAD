@@ -6,6 +6,7 @@ How it combines with CP's fog (no double counting) is in shaders/atmos_fog.frag.
 height fog = only the extra ground-hugging density; aerial = per-channel extinction minus
 CP's grey density; both in-scatter toward CP's horizon colour (frame.fog_color).
 Shafts: quarter-res screen-space radial march (High/Ultra), not froxels.
+Haze colour follows CP's sky per azimuth (warm toward the sun, QB-15x4, see HAZE_WARM).
 Budget (design, High 720p RTX 5060): fog 0.15 ms + shafts 0.15 ms.  GPU timing pending.
 """
 from __future__ import annotations
@@ -28,6 +29,14 @@ AERIAL_START = 60 * FT
 SKY_DIST = 3000 * FT
 SUN_LOBE = 0.6
 SHAFT_STRENGTH = 0.22
+# QB-15x4 (GTA gap #7), matched to CP's sky 14957f6 (read only): his horizon takes
+# w = 0.4 * (0.7 + 0.3 * toward) of the sun's air-mass tint, toward = max(cos(azimuth to the
+# sun), 0).  frame.fog_color is the ring mean of that horizon (sky_ibl.haze_color), so the
+# fog in-scatter only has to add the azimuth part 0.4 * 0.3 * (toward - 1/pi) (the ring mean
+# of toward is 1/pi), after the same neutral pull as haze_color (1 - HAZE_DESAT).  Off on a
+# sky without the warm horizon (pre-14957f6), so the fog never disagrees with the sky.
+HAZE_WARM = 0.4 * 0.3
+SUN_TAU = (0.088, 0.176, 0.352)      # CP's sun_tint() / sky_ibl.sun_color() optical depths
 PROGRAMS = {
     'atmos_fog': ('fullscreen.vert', 'atmos_fog.frag'),
     'atmos_shafts': ('fullscreen.vert', 'atmos_shafts.frag'),
@@ -38,6 +47,41 @@ def haze_scale(sky: dict) -> float:
     """Haze multiplier from CP's sky preset turbidity (2.2 clear .. 6 overcast)."""
     t = float((sky or {}).get('turbidity', 2.6))
     return float(np.clip(t / 2.6, 0.6, 2.5))
+
+
+_WARM_SKY = None
+
+
+def cp_warm_horizon() -> bool:
+    """True when CP's sky model has the 14957f6 warm horizon (sun_tint in sky_model.glsl)."""
+    global _WARM_SKY
+    if _WARM_SKY is None:
+        import os
+        f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'shaders', 'sky_model.glsl')
+        try:
+            with open(f, encoding='utf-8') as fh:
+                _WARM_SKY = 'vec3 sun_tint(' in fh.read()
+        except OSError:
+            _WARM_SKY = False
+    return _WARM_SKY
+
+
+def sun_tint(z: float):
+    """Unit-luminance chromaticity of the sun after the air mass (same as CP's GLSL sun_tint)."""
+    z = max(float(z), 0.0)
+    am = 1.0 / max(z + 0.15 * (93.885 - math.degrees(math.acos(min(z, 1.0)))) ** -1.253, 1e-3)
+    c = np.exp(-np.asarray(SUN_TAU) * min(am, 40.0))
+    return tuple(float(x) for x in c / max(float(c @ np.array([0.2126, 0.7152, 0.0722])), 1e-4))
+
+
+def haze_warm(sun_dir, warm_sky=None):
+    """(tint rgb, weight) uniform for the azimuth-dependent warm haze; weight 0 = off."""
+    from .sky_ibl import HAZE_DESAT
+    warm_sky = cp_warm_horizon() if warm_sky is None else warm_sky
+    d = np.asarray(sun_dir, 'f8')
+    up = float(d[1] / max(np.linalg.norm(d), 1e-9))
+    k = HAZE_WARM * (1.0 - float(HAZE_DESAT)) if warm_sky and up > 0.0 else 0.0
+    return (*sun_tint(up), k)
 
 
 def sun_screen(view_proj, cam_pos, sun_dir):
@@ -91,6 +135,7 @@ class AtmosFogPass(Pass):
             'u_hfog': (HFOG_A * hz if vt['atmos_height_fog'] else 0.0, HFOG_B, gy, SKY_DIST),
             'u_aerial': (AERIAL_K * hz, AERIAL_START, 0.0, 1.0 if vt['atmos_aerial'] else 0.0),
             'u_aerial_rgb': AERIAL_RGB, 'u_sun_lobe': SUN_LOBE,
+            'u_haze_warm': haze_warm(frame.sun_dir),
         }
 
     def _run(self, frame):
