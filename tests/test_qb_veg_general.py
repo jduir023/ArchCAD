@@ -184,3 +184,73 @@ def test_qb_veg_general_cases_cover_the_rule():
     need = {'L', 'U', 'angled', 'curved', 'two_buildings', 'slab_only', 'deck_only', 'two_story',
             'no_roof', 'empty', 'huge', 'tiny'}
     assert need <= set(CASES)
+
+
+# -- QB-15v: CQ's placement rules (tests/test_cq_rend_general.check) pinned past the defaults --
+
+def _cq_fails(case, tier, lawn_half_ft=None, monkeypatch=None):
+    import tests.test_cq_rend_general as G
+    if lawn_half_ft is not None:
+        from denngl_passes import frame_view as fv
+        orig = fv._lawn
+        monkeypatch.setattr(fv, '_lawn', lambda sc, gi, spec, half_ft=(35.0, lawn_half_ft), card_ft=160.0:
+                            orig(sc, gi, spec, half_ft, card_ft))
+    faces, opts = G.load_plan(case)
+    fails, _info = G.check(faces, opts, tier=tier)
+    return fails
+
+
+@pytest.mark.parametrize('tier', ['low', 'medium', 'high', 'ultra'])
+def test_qb_veg_general_twostory_tree_clear_every_tier(tier):
+    """CQ 9:21 PM: on gen twostory at Ultra a tree stood 14.2 ft from a wall (the old clearance
+    measured to the foundation rect, which the walls overhang).  Trees / palms now measure to
+    the real wall polygons at every tier."""
+    assert [f for f in _cq_fails('gen:twostory', tier) if f[0] == 'R1'] == []
+
+
+def _gen_names():
+    from tests._general_plans import PLANS
+    return sorted(PLANS)
+
+
+@pytest.mark.parametrize('name', _gen_names())
+def test_qb_veg_general_rules_hold_without_the_lawn_cap(name, monkeypatch):
+    """A bigger lawn (CP's 70 ft cap lifted, f48d75f upstream) moves every tree and bed: the
+    placement rules R0-R5 must still hold at Ultra (R6 is the cap itself)."""
+    fails = [f for f in _cq_fails('gen:' + name, 'ultra', 200.0, monkeypatch) if f[0] != 'R6']
+    assert fails == []
+
+
+def test_qb_veg_general_raised_floor_cuts_the_lawn():
+    """A floor more than 30 in above grade (house on piers, roof off) still cuts the lawn:
+    frame_view._lawn keeps floors up to 60 in above the ground in exclude_rects."""
+    from denngl_passes import frame_view as fv
+    gz = -48.0
+    sc, _gi = _scene([_mesh('floor', 'floorwood:#a0784a', 0, 0, 360, 288, gz + 40.0, gz + 41.0)]
+                + _walls(_rect(0, 0, 360, 288), 1, z0=gz + 41.0))
+    spec = fv._lawn(sc, {'cx': 180.0, 'y': gz, 'cz': -144.0, 'size': 8000.0}, None)
+    ex = np.asarray(spec.params['exclude_rects']).reshape(-1, 4)
+    assert any(r[0] <= 2 and r[1] <= 2 and r[2] >= 358 and r[3] >= 286 for r in ex)
+
+
+def test_qb_veg_general_pier_deck_and_bare_slab_get_no_beds():
+    """A floor on piers or a bare slab has no wall to plant against: no foundation beds, and
+    so no foundation shrubs (a bed needs a wall item or a stem wall behind it)."""
+    from denngl_passes.veg_lib import yard
+    lay = {'walls': [], 'rooms': [[0.0, 0.0, 288.0, 288.0]], 'blockers': [], 'paved': [], 'doors': [],
+           'solids': [], 'wall_polys': [], 'stems': [[-4.0, -4.0, 4.0, -4.0], [284.0, -4.0, 292.0, -4.0]]}
+    assert yard.layout_beds(lay) == []
+    # the same floor over a stem wall all round: beds on every open side
+    lay['stems'] = [[0.0, 0.0, 288.0, 0.0], [288.0, 0.0, 288.0, 288.0], [0.0, 288.0, 288.0, 288.0], [0.0, 0.0, 0.0, 288.0]]
+    assert len(yard.layout_beds(lay)) == 4
+
+
+def test_qb_veg_general_angled_wall_is_not_a_room():
+    """An angled wall item (its verts fill little of its plan AABB) is kept as a polygon for
+    clearances, never as a solid room with beds round its bounding box."""
+    from denngl_passes.veg_lib import yard
+    P = [(0.0, 0.0), (6.0, -4.0), (406.0, 236.0), (400.0, 240.0)]       # a 30 deg wall, 6 in thick
+    assert yard._area(P) < yard.ANGLED_FILL * 406.0 * 240.0
+    assert yard.poly_dist(200.0, 120.0, [P]) == 0.0
+    assert abs(yard.poly_dist(200.0, 300.0, [P]) - yard.poly_dist(200.0, 300.0, [yard._hull(P)])) < 1e-6
+    assert yard.poly_dist(-180.0, 0.0, [P]) == pytest.approx(180.0, abs=0.5)
