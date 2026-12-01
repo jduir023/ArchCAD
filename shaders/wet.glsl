@@ -24,6 +24,18 @@
 #ifndef WET_FILM_FLOOR
 #define WET_FILM_FLOOR 0.6      // r6: roof-film reflectance floor = this x the puddle floor (u_puddle.y)
 #endif
+#ifndef WET_REFL_CAP
+#define WET_REFL_CAP 0.08      // r7: IBL specular-weight cap on wet flat paving off the puddles (x pool)
+#endif
+#ifndef WET_DARKEN_PAVE
+#define WET_DARKEN_PAVE 0.12   // r7: extra albedo darkening on wet flat paving (x pool) at grazing too
+#endif
+#ifndef PUDDLE_T
+#define PUDDLE_T 0.58           // r7 (r5.6: 0.56): puddle noise threshold at pool 0 (minus 0.16 x pool)
+#endif
+#ifndef PUDDLE_F_MAX
+#define PUDDLE_F_MAX 0.42       // r7: grazing ceiling of the puddle Fresnel (overcast mirrors read, not glare)
+#endif
 #ifndef WET_SATURATE
 #define WET_SATURATE 0.6        // r6: chroma x (1 + this x ...): wet lawn / soil / paving read saturated
 #endif
@@ -51,13 +63,20 @@ void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout flo
     if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {
         vec2 pz = world.xz;
         float n = value_noise(pz / 70.0) * 0.65 + value_noise(pz / 19.0 + 7.3) * 0.35;
-        float t = 0.56 - 0.16 * saturate(pool);   // r5.6: wider puddles (paving ~40% cover)
+        float t = PUDDLE_T - 0.16 * saturate(pool);   // r5.6: wider puddles (r7: ~33% cover on paving)
         float pm = smoothstep(t, t + 0.08, n) * saturate(saturate(wet) * 1.6 - 0.4);
         rough = mix(rough, 0.02, pm);
         N = safe_normalize(mix(N, Ng, pm), Ng);
         albedo *= 1.0 - 0.35 * pm;
         spec = mix(spec, 0.0, pm);    // r6: the water surface's reflection is cp_puddle_reflect (sky_ibl, Schlick)
         puddle = pm;
+        // r7: off the puddles, the wet paving film stays dark at grazing angles: a thin rough film,
+        // not a mirror (cp_specw_cap in ibl.glsl), and a little darker still
+        float pave = w * saturate(2.0 * pool) * smoothstep(0.97, 0.99, Ng.y) * (1.0 - pm);
+        albedo *= 1.0 - WET_DARKEN_PAVE * pave;
+#ifdef DENNGL_IBL
+        cp_specw_cap = min(cp_specw_cap, mix(1.0, WET_REFL_CAP, pave));
+#endif
     }
 }
 void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
@@ -72,7 +91,7 @@ uniform vec4 u_puddle;
 float cp_puddle_fresnel(float NoV, vec4 pu) {
     float f0 = saturate(pu.x);
     float F = f0 + (1.0 - f0) * pow(1.0 - saturate(NoV), 5.0);     // Schlick
-    return saturate(max(F, saturate(pu.y)) * clamp(pu.z, 0.0, 4.0));
+    return saturate(max(min(F, PUDDLE_F_MAX), saturate(pu.y)) * clamp(pu.z, 0.0, 4.0));   // r7: F ceiling
 }
 // Water layer over the (darkened) ground: col = ground x (1 - F) + sky_ibl(R) x F, R = the view
 // direction reflected on the flat puddle; spec_w carries F so ssr_composite swaps the sky for the

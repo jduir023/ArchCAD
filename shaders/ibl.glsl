@@ -6,6 +6,9 @@ uniform sampler2D u_prefilter;      // row atlas: u_prefilter_levels equirect ro
 uniform sampler2D u_brdf_lut;
 uniform int u_prefilter_levels;
 uniform float u_ibl_intensity;
+// r7: per-fragment cap on the IBL specular weight (1 = off).  wet.glsl lowers it on wet flat paving
+// away from puddles, so the grazing sky reflection cannot cancel the wet darkening at eye level.
+float cp_specw_cap = 1.0;
 uniform vec3 u_ambient_sh[9];       // irradiance SH (Low tier: used instead of the irradiance cube)
 uniform int u_use_sh;
 // Sky / ground bounce probe (task 6.2): rgb = radiance / PI leaving the lit ground around the
@@ -83,6 +86,8 @@ vec3 ibl_ambient(vec3 wp, vec3 N, vec3 V, vec3 albedo, float metal, float rough,
     vec3 F = F_SchlickRoughness(NoV, f0, rough);
     vec2 ab = texture(u_brdf_lut, vec2(NoV, rough)).rg;
     spec_weight = f0 * ab.x + ab.y;
+    float cap = bad_f(cp_specw_cap) ? 1.0 : clamp(cp_specw_cap, 0.0, 1.0);
+    spec_weight = min(spec_weight, vec3(cap));                   // r7: wet paving cap
     vec3 irr = irradiance(N);
     vec3 diffuse = irr * albedo * (1.0 - metal) * (1.0 - F);
     vec3 R = reflect(-V, N);
