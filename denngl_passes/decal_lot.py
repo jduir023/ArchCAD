@@ -37,7 +37,7 @@ class DecalLotPass(Pass):
     def decals(self, frame):
         vt = veg_tier(frame.tier)
         site = site_for_gpu(self.gpu, frame, self._site_cache)
-        key = (None if site is None else site.seed, id(site), vt['name'])
+        key = (None if site is None else site.seed, id(site), vt['name'], vt['decal_max'], bool(vt['decals_on']))
         if key != self._key:
             self.rows = place_decals(site, vt)
             self._key = key

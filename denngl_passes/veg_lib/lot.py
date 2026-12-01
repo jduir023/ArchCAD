@@ -419,7 +419,7 @@ def _fountain(m, x, y, gz, rng):
             m.quad2(tip - side * 1.6, tip + up * 9 - side * 0.4, tip + up * 9 + side * 0.4, tip + side * 1.6, C_PLUME, 0.8, 0.0)
 
 
-def _hardscape(m, site, rng):
+def _hardscape(m, site, rng, accents=True):
     """QB-15t: concrete drive (only the part beyond a drawn slab) + walk, accent plants in
     mulch rings.  Returns placements for `where`."""
     hard = getattr(site, 'hard', None)
@@ -446,7 +446,7 @@ def _hardscape(m, site, rng):
             _slab(m, piece, gz - 1.0, gz + SLAB_TOP - 0.5, rng, f)
         out['sidewalk'] = True
     acc = []
-    for x, y, kind in hard.get('accents') or ():
+    for x, y, kind in (hard.get('accents') or ()) if accents else ():
         ring = 22.0
         segs = 14
         for k in range(segs):
@@ -497,13 +497,15 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     rng = site.rng('props')
     m = _Mesh()
     gz = site.ground_z
+    fol = bool(vt.get('foliage', True))         # veg_lib.toggles: Foliage switch
+    yp = bool(vt.get('yard_props', True))       # veg_lib.toggles: Yard props switch
     f = np.asarray(site.front, 'f8')
     side = np.array((-f[1], f[0]))
     where = {}
     sides = _walls_by(site, 0) or list(site.walls)
     backs = _walls_by(site, -1) or sides
     fronts = _walls_by(site, 1) or sides
-    anc = anchors(site)
+    anc = anchors(site) if yp else {}
     # AC condenser on its pad, against a side wall (in the side bed when there is one)
     if anc.get('ac') and not _in_house(site, anc['ac'][0], anc['ac'][1], 16.0):
         x, y, nx, ny = anc['ac']
@@ -535,7 +537,7 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR or not point_in_poly(*(base + f * FT), site.lawn):
             break
         base = base + f * FT
-    if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
+    if yp and solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
         m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
         m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
         where['mailbox'] = (float(base[0]), float(base[1]))
@@ -549,13 +551,13 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     if anc.get('trash'):
         where['trash'] = len(anc['trash'])
     # concrete drive + walk, corner accent plants (QB-15t lawn edges)
-    where.update(_hardscape(m, site, site.rng('hardscape')))
+    where.update(_hardscape(m, site, site.rng('hardscape'), accents=fol))
     # mulch beds with black landscape edging (foundation plantings)
-    nb = _beds(m, site)
+    nb = _beds(m, site) if fol else 0
     if nb:
         where['beds'] = nb
     # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
-    if backs:
+    if backs and yp:
         w = backs[0]
         p, t, n = _on_wall(w, float(rng.uniform(0.2, 0.8)), 4.0)
         z = site.house_top - 10.0
@@ -570,13 +572,13 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         m.cyl((p[0], p[1], z), 0.8, 0.8, 12.0, C_DISH, 0.5, 0.8, 6, False, axis=(n[0], n[1], 0.25))
         where['dish'] = (float(p[0]), float(p[1]))
     # utility pole + street lines + service drop
-    if vt.get('props_power_lines'):
+    if vt.get('props_power_lines') and yp:
         # at a side lot line (shared with the neighbour), just behind the street edge
         P = np.asarray(site.lawn, 'f8') - np.asarray(site.center, 'f8')
         edge = float(np.max(P @ -side))
         pole = np.asarray(site.center) + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
         H = 34 * FT
-    if vt.get('props_power_lines') and not _in_house(site, pole[0], pole[1], 24.0):
+    if vt.get('props_power_lines') and yp and not _in_house(site, pole[0], pole[1], 24.0):
         m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
         arm_z = H - 18.0
         m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)
