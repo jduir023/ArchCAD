@@ -61,6 +61,8 @@ def test_veg_tier_keys_exact():
     assert me.veg_plants and me.veg_max_plants == 60 and not me.veg_shadows
     assert hi.veg_max_plants == 140 and hi.veg_shadows and hi.atmos_shaft_samples == 24
     assert ul.veg_max_plants == 220 and ul.atmos_shaft_samples == 32
+    # QB round 7: more decals on the higher tiers (Low / Medium unchanged)
+    assert (lo.decal_max, me.decal_max, hi.decal_max, ul.decal_max) == (0, 8, 24, 32)
     assert all(t.grass_breakup for t in tiers.TIERS.values())
 
 
