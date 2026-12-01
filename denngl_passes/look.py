@@ -202,7 +202,7 @@ def dusk_fill(night_k, look=None) -> float:
 # most of it back on the walls; this one adds sky-dome irradiance only on vertical faces (pbr.frag
 # u_facade_fill x the mean of the wall's and the zenith irradiance), so the facades gain on the lawn,
 # roof and sky and the low warm sun / dark-sky look stays.
-FACADE_FILL = 2.3                      # r8: 2.0 -> 2.3 (the exposure cap holds it; facade ~150-165)
+FACADE_FILL = 2.6                      # r8: 2.0 -> 2.6 (the exposure cap holds it; facade ~150-165)
 
 
 def facade_fill(night_k, look=None) -> float:
@@ -280,7 +280,7 @@ def sky_bg(sky_name, look=None):
 # dirt, paving) and on the grass blades, x GROUND_FILL by night_k.  Like the facade fill it is
 # exposure-aware through the dusk cap: the cap holds exposure, so the fill shows instead of being
 # exposed away, and the sky stays darker than day.
-GROUND_FILL = 3.0
+GROUND_FILL = 3.5
 
 
 def ground_fill(night_k, look=None) -> float:

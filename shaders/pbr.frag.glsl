@@ -53,7 +53,7 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #define FACADE_FILL_TINT vec3(1.08, 0.97, 0.86)
 #endif
 #ifndef FACADE_FILL_SAT
-#define FACADE_FILL_SAT 2.5         // r8: fill colour = the siding's own hue, chroma x this (t10 tint back)
+#define FACADE_FILL_SAT 3.0         // r8: fill colour = the siding's own hue, chroma x this (t10 tint back)
 #endif
 uniform vec4 u_lap;                // r8: lap siding (pbr_materials.lap_params): x courses per uv.y (world up), y shadow, z tilt, w on
 #ifndef LAP_SHADOW_W

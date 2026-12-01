@@ -50,9 +50,9 @@ KIND_SET = {
 # foot, run-off streaks on vertical faces, broad fading; the set's own AO / normal maps carry
 # the small-scale relief (WoodSiding008 AO, WhiteStucco02 AO + normal).
 SIDING_SET = {
-    'lap': ('WoodSiding008', 'tint', 1.0, {'weather': 1.0}),
+    'lap': ('WoodSiding008', 'tint', 0.5, {'weather': 1.0}),     # r8: 1.0 -> 0.5, u_lap carries the lap shape
     'batten': ('WoodSiding008', 'tint', 0.8, {'weather': 1.0}),
-    'shake': ('WoodSiding008', 'tint', 1.2, {'weather': 1.0}),
+    'shake': ('WoodSiding008', 'tint', 0.6, {'weather': 1.0}),   # r8: 1.2 -> 0.6 (as lap)
     'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04, 'weather': 0.6}),
     'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
 }
@@ -66,7 +66,7 @@ SIDING_SET = {
 # pbr.frag draws a soft shadow line under each course's butt (u_lap) along world up; the run-off streaks
 # are cut to LAP_STREAK on lap siding.
 LAP_TEX_COURSES = 24        # WoodSiding008: 24 laps per image (2 in courses at its 48 in size)
-LAP_SHADOW = 0.38           # u_lap.y: shadow-line strength under each butt (albedo x 0.5 of it, AO x it)
+LAP_SHADOW = 0.28           # u_lap.y: shadow-line strength under each butt (albedo x 0.5 of it, AO x it)
 LAP_TILT = 0.10             # u_lap.z: each course leans out at its butt, so its face looks a little up
 LAP_STREAK = 0.2            # weathering run-off streak share kept on lap siding (pbr.frag)
 DIRECTIONAL_SIDING = ('lap', 'batten', 'shake')    # no stochastic tiling (it breaks the board lines)
