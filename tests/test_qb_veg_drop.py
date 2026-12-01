@@ -86,7 +86,8 @@ def test_qb_drop_two_story_uses_the_upper_eave():
     d = lot.service_drop(site)
     assert d is not None
     assert d['eave_z'] == pytest.approx(240.0, abs=0.5)
-    assert d['attach'][2] >= 240.0 + lot.MAST_ABOVE - 1e-3
+    # weatherhead 1-2 ft below that eave (not mid-wall at the floor band, not above it)
+    assert 240.0 - 24.0 - 0.5 <= d['attach'][2] <= 240.0 - 12.0 + 0.5
     assert not lot.drop_hits_building(site, d)
     # the wire stays above mid-wall: it must not cut across the second story
     for p in d['pts'][:-1]:
@@ -154,8 +155,113 @@ def test_qb_drop_never_crosses_a_building_on_gencheck_plans(case):
     fx, fy, nx, ny = d['face']
     pole = np.array(d['pole'])
     assert (pole[0] - fx) * nx + (pole[1] - fy) * ny > 0
-    assert d['attach'][2] >= d['eave_z'] - 1e-3
+    # weatherhead 1-2 ft below the eave, or a 12 ft mast on a low / flat roof
+    eave, gz, wh = d['eave_z'], site.ground_z, d['attach'][2]
+    if eave - lot.EAVE_BELOW[1] >= gz + lot.MIN_DROP_H - 0.5:
+        assert eave - lot.EAVE_BELOW[1] - 0.5 <= wh <= eave - lot.EAVE_BELOW[0] + 0.5, (
+            case, 'weatherhead not 1-2 ft below eave', eave, wh)
+    else:
+        assert wh >= gz + lot.MIN_DROP_H - 0.5
+    assert not lot.drop_crosses_gable(site, d), (case, 'drop runs in front of a gable')
     # build_props agrees and stays deterministic
     v, where = lot.build_props(site, veg_tier('high'))
     assert where.get('service_drop')
     assert not lot.drop_hits_building(site, where['drop'])
+
+
+def test_qb_drop_skips_the_gable_face_and_sits_below_the_eave():
+    """Front wall is a gable; the drop must attach on an eave-side wall, 1-2 ft
+    below that eave, and the span must not run in front of the gable."""
+    from denngl_passes.veg_lib.common import Eave
+    site = _box(28, 36, eave=192.0)
+    w, d = 28 * FT, 36 * FT
+    site.eaves = [
+        Eave((0, 0), (w, 0), (0.0, -1.0), 192.0, True, 0.0, 192.0),
+        Eave((0, d), (w, d), (0.0, 1.0), 192.0, True, 0.0, 192.0),
+        Eave((0, 0), (0, d), (-1.0, 0.0), 192.0, False, 0.0, 192.0),
+        Eave((w, 0), (w, d), (1.0, 0.0), 192.0, False, 0.0, 192.0),
+    ]
+    drop = lot.service_drop(site)
+    assert drop is not None
+    fx, fy, nx, ny = drop['face']
+    assert abs(ny) < 0.3, 'attached on the gable (front/back) instead of an eave side'
+    assert 192.0 - 24.0 - 0.5 <= drop['attach'][2] <= 192.0 - 12.0 + 0.5
+    assert not lot.drop_crosses_gable(site, drop)
+    assert not lot.drop_hits_building(site, drop)
+
+
+def _plan_site(case):
+    import tests.test_cq_rend_general as G
+    from denngl_passes.veg_lib.common import site_from_scene
+    try:
+        faces, opts = G.load_plan(case)
+    except AssertionError:
+        pytest.skip(case + ' not available')
+    site = site_from_scene(G.denngl_scene(faces, opts))
+    if site is None:
+        pytest.skip('no site')
+    return site
+
+
+@pytest.mark.parametrize('case', ['gen:twostory', 'preset:30x40x12 + Shop/Office',
+                                 'gen:house_garage', 'gen:shed'])
+def test_qb_drop_weatherhead_on_twostory_pole_and_single_story(case):
+    site = _plan_site(case)
+    d = lot.service_drop(site)
+    assert d is not None
+    eave, gz, wh = d['eave_z'], site.ground_z, d['attach'][2]
+    if case == 'gen:twostory':
+        # real second-story eave is well above the floor band (~96) and the 12 ft mast floor
+        assert eave >= site.ground_z + 14 * FT
+        assert eave - 24.0 - 0.5 <= wh <= eave - 12.0 + 0.5
+        assert wh > site.ground_z + 12 * FT + 12.0   # not parked at the mid-wall band
+    elif eave - lot.EAVE_BELOW[1] >= gz + lot.MIN_DROP_H - 0.5:
+        assert eave - 24.0 - 0.5 <= wh <= eave - 12.0 + 0.5
+    else:
+        assert wh >= gz + lot.MIN_DROP_H - 0.5
+    assert not lot.drop_crosses_gable(site, d)
+    assert not lot.drop_hits_building(site, d)
+    fx, fy, nx, ny = d['face']
+    # if the plan has a gable, we attached on a non-gable eave side
+    gables = [e for e in (site.eaves or ()) if e.gable]
+    if gables:
+        assert not any(abs(e.n[0] * nx + e.n[1] * ny) > 0.85 and e.gable for e in site.eaves)
+
+
+def test_qb_meter_wall_extras_are_on_the_meter_wall_and_deterministic():
+    """Hose bib, dryer vent and AC lineset sit on the meter wall, runtime-only."""
+    site = _box(40, 28, seed=11)
+    vt = veg_tier('high')
+    v, where = lot.build_props(site, vt)
+    assert where.get('service_drop')
+    assert where.get('hose_bib') and where.get('dryer_vent') and where.get('lineset')
+    assert where.get('lineset_to_ac') or where.get('lineset_stub')
+    fx, fy, nx, ny = where['drop']['face']
+    for key in ('hose_bib', 'dryer_vent', 'lineset'):
+        x, y = where[key][0], where[key][1]
+        # within a couple of feet of the wall face, on the outward side
+        out = (x - fx) * nx + (y - fy) * ny
+        assert -6.0 <= out <= 24.0, (key, out)
+        along = abs((x - fx) * (-ny) + (y - fy) * nx)
+        assert along < 40 * FT, (key, along)
+    v2, w2 = lot.build_props(site, vt)
+    assert np.array_equal(v, v2)
+    assert w2['hose_bib'] == where['hose_bib']
+    # low tier still has none of this
+    _, wl = lot.build_props(site, veg_tier('low'))
+    assert 'hose_bib' not in wl and 'dryer_vent' not in wl
+
+
+@pytest.mark.parametrize('case', ['gen:twostory', 'preset:30x40x12 + Shop/Office',
+                                 'gen:house_garage', 'gen:shed'])
+def test_qb_meter_wall_extras_on_twostory_pole_and_single_story(case):
+    site = _plan_site(case)
+    v, where = lot.build_props(site, veg_tier('high'))
+    assert where.get('service_drop')
+    assert where.get('hose_bib') and where.get('dryer_vent') and where.get('lineset')
+    fx, fy, nx, ny = where['drop']['face']
+    for key in ('hose_bib', 'dryer_vent', 'lineset'):
+        x, y = where[key][0], where[key][1]
+        out = (x - fx) * nx + (y - fy) * ny
+        assert -6.0 <= out <= 24.0, (case, key, out)
+
