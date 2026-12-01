@@ -101,6 +101,9 @@ inst = np.asarray(pl.inst)
 near = inst[inst[:, 8] < 8]
 tall = near[near[:, 8] != 2]
 site = pl._site_cache.get('site') if isinstance(pl._site_cache, dict) else None
+if site is None:
+    from denngl_passes.veg_lib.common import site_from_scene
+    site = site_from_scene(sc)
 hx0, hy0, hx1, hy1 = site.house
 hc = np.array(((hx0 + hx1) / 2, (hy0 + hy1) / 2))
 tc = tall[:, :2].mean(0) if len(tall) else hc + (0, 300)
