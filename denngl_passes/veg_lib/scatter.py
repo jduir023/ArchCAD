@@ -54,6 +54,24 @@ SCALE = {TREE: (0.85, 1.05), LIVE_OAK: (0.85, 1.0), PALM: (0.85, 1.1), SABAL: (0
          HAWTHORN: (0.7, 0.78), COONTIE: (0.95, 1.1)}
 END_SCALE = {SHRUB: (0.98, 1.06), FIREBUSH: (1.05, 1.12), HAWTHORN: (0.8, 0.86), COONTIE: (1.1, 1.2)}
 BED_CYCLE = (FIREBUSH, SHRUB, COONTIE)
+# QB-15x8 no two shrubs from different beds meeting (house corners, beds that touch): after the
+# per-bed rows, beds are walked in the same view-priority order and a shrub closer than
+# CROSS_BED_K x (sum of the two canopy radii) to an already kept shrub of another bed is
+# shifted along its own row away from it (CROSS_BED_SHIFT steps, staying on its bed run and
+# >= 0.6 pitch from its row neighbours), else dropped.  Deterministic (no RNG draw changes).
+CROSS_BED_K = 1.25
+ACCENT_SOLO = 10 * FT           # one hibiscus accent per house corner: a later bed's row end within
+                                # this of an earlier hibiscus stays its own species
+CROSS_BED_SHIFT = (6.0, 12.0, 18.0)
+
+
+def canopy_r(species, scale):
+    """Canopy radius (inches) of a shrub-class plant."""
+    return 0.5 * NOMINAL[int(species)][0] * float(scale)
+
+
+def cross_bed_min(sp_a, sc_a, sp_b, sc_b):
+    return CROSS_BED_K * (canopy_r(sp_a, sc_a) + canopy_r(sp_b, sc_b))
 
 # per-species tint ranges (multipliers on the texture albedo) - live greens with variety
 _TINTS = {
@@ -121,7 +139,9 @@ def _shrubs(site, keep_out=()):
     rows = []
     beds = sorted(getattr(site, 'fbeds', ()) or (), key=lambda b: (round(pri(b), 3), b.rect))
     k_other = 0
-    for bed in beds:
+    owner = []                                       # (bed key, bed or None, its row points, row index)
+    hib = []                                         # hibiscus accents placed so far
+    for kb, bed in enumerate(beds):
         viewed = pri(bed) < -0.5                       # faces a default view / the street
         if viewed:
             sp = HAWTHORN
@@ -134,22 +154,86 @@ def _shrubs(site, keep_out=()):
         for i, (x, y) in enumerate(pts):
             end = i in (0, len(pts) - 1) and len(pts) >= 3
             this, sc = sp, END_SCALE[sp] if end else SCALE[sp]
-            if accent and end:
-                o = HIBISCUS_OUT - yard.BED_ROW_OUT
+            o = HIBISCUS_OUT - yard.BED_ROW_OUT
+            if accent and end and not any(math.hypot(x + bed.n[0] * o - hx, y + bed.n[1] * o - hy) < ACCENT_SOLO
+                                          for hx, hy in hib):
                 x, y = x + bed.n[0] * o, y + bed.n[1] * o
                 this, sc = HIBISCUS, SCALE[HIBISCUS]
+                hib.append((x, y))
             elif i in drop:
                 continue
             if any((x - kx) ** 2 + (y - ky) ** 2 < kr * kr for kx, ky, kr in keep_out):
                 continue
             rows.append(_row(rng, x, y, site.ground_z, SHRUB, sc, this))
+            owner.append((('f', kb), bed, [None if j in drop else q for j, q in enumerate(pts)], i))
     for k, r in enumerate(site.beds):
         x0, y0, x1, y1 = r
         sp = (FIREBUSH, COONTIE)[k % 2]
         for gx in np.arange(x0 + 15.0, x1 - 14.0, 30.0):
             for gy in np.arange(y0 + 15.0, y1 - 14.0, 30.0):
                 rows.append(_row(rng, float(gx), float(gy), site.ground_z, SHRUB, (0.7, 0.85), sp))
-    return rows
+                owner.append((('g', k), None, (), -1))
+    return _space_across_beds(rows, owner)
+
+
+def _space_across_beds(rows, owner):
+    """QB-15x8 cross-bed minimum spacing (see CROSS_BED_K): keep / shift / drop, in order."""
+    kept, keep_own = [], []
+    for row, (key, bed, own, idx) in zip(rows, owner):
+        x, y = float(row[0]), float(row[1])
+
+        def clash(px, py):
+            return next(((kx, ky) for k2, kx, ky, ksp, ksc in keep_own if k2 != key
+                         and (px - kx) ** 2 + (py - ky) ** 2 < cross_bed_min(row[10], row[4], ksp, ksc) ** 2), None)
+        hit = clash(x, y)
+        if hit is not None and bed is not None:
+            L = math.hypot(bed.b[0] - bed.a[0], bed.b[1] - bed.a[1])
+            tx, ty = (bed.b[0] - bed.a[0]) / max(L, 1e-9), (bed.b[1] - bed.a[1]) / max(L, 1e-9)
+            sgn = 1.0 if (x - hit[0]) * tx + (y - hit[1]) * ty >= 0 else -1.0
+            for st in CROSS_BED_SHIFT:
+                px, py = x + tx * st * sgn, y + ty * st * sgn
+                s_ = (px - bed.a[0]) * tx + (py - bed.a[1]) * ty
+                if not (yard.BED_TRIM <= s_ <= L - yard.BED_TRIM):
+                    break
+                # along-row distance to the row neighbours (the row points of the same bed)
+                if any(abs(s_ - ((ox - bed.a[0]) * tx + (oy - bed.a[1]) * ty)) < 0.6 * yard.BED_PITCH
+                       for j, (ox, oy) in ((j, q) for j, q in enumerate(own) if q is not None) if j != idx):
+                    break
+                if clash(px, py) is None:
+                    row = list(row)
+                    row[0], row[1] = px, py
+                    hit = None
+                    break
+        if hit is not None:
+            continue                                   # dropped: the earlier (more viewed) bed keeps its shrub
+        kept.append(row)
+        keep_own.append((key, float(row[0]), float(row[1]), row[10], row[4]))
+    return kept
+
+
+def shrub_beds(site, inst):
+    """Bed key per shrub-class row of a place() table (tests): ('f', k) for the k-th
+    foundation bed (view-priority order, as in _shrubs) whose row line it sits on, ('g', k)
+    for drawn planting bed k, None otherwise."""
+    fronts = yard.view_fronts(site.front)
+    beds = sorted(getattr(site, 'fbeds', ()) or (), key=lambda b: (round(-max(b.n[0] * e[0] + b.n[1] * e[1]
+                                                                             for e in fronts), 3), b.rect))
+    out = []
+    for row in inst:
+        x, y = float(row[0]), float(row[1])
+        key = None
+        for kb, bd in enumerate(beds):
+            L = math.hypot(bd.b[0] - bd.a[0], bd.b[1] - bd.a[1])
+            tx, ty = (bd.b[0] - bd.a[0]) / max(L, 1e-9), (bd.b[1] - bd.a[1]) / max(L, 1e-9)
+            s_ = (x - bd.a[0]) * tx + (y - bd.a[1]) * ty
+            o = (x - bd.a[0]) * bd.n[0] + (y - bd.a[1]) * bd.n[1]
+            if -0.5 <= s_ <= L + 0.5 and min(abs(o - yard.BED_ROW_OUT), abs(o - HIBISCUS_OUT)) < 0.5:
+                key = ('f', kb)
+                break
+        if key is None:
+            key = next((('g', k) for k, r in enumerate(site.beds) if r[0] <= x <= r[2] and r[1] <= y <= r[3]), None)
+        out.append(key)
+    return out
 
 
 def place(site, vt, keep_out=()) -> np.ndarray:

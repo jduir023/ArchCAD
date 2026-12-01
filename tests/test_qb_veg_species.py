@@ -142,6 +142,10 @@ def test_qb_veg_species_mix_rules(case):
         assert (ts == vm.CREPE).sum() <= len(ts) // 3
         assert (ts == vm.SABAL).sum() >= (ts == vm.PALM).sum()
         # foundation rows: one species per bed (+ hibiscus row ends on view-facing beds only)
+        hibs = inst[near & (spc == vm.HIBISCUS)][:, :2]
+        for i in range(len(hibs)):                                    # x8: one accent per corner
+            for j in range(i + 1, len(hibs)):
+                assert np.hypot(*(hibs[i] - hibs[j])) >= S.ACCENT_SOLO - 1e-3, (case, tier, 'two hibiscus at one corner')
         per_bed = {}
         for row, s_ in zip(inst[near & (cls == vm.SHRUB)], spc[near & (cls == vm.SHRUB)]):
             k, bd = _bed_of(site, float(row[0]), float(row[1]))
@@ -154,7 +158,8 @@ def test_qb_veg_species_mix_rules(case):
             if s_ == vm.HIBISCUS:
                 ends = bd.row()
                 o = S.HIBISCUS_OUT - yard.BED_ROW_OUT
-                assert any(abs(float(row[0]) - (px + bd.n[0] * o)) < 0.5 and abs(float(row[1]) - (py + bd.n[1] * o)) < 0.5
+                sh_max = max(S.CROSS_BED_SHIFT) + 0.5                  # x8: may shift along its row
+                assert any(abs(float(row[0]) - (px + bd.n[0] * o)) < sh_max and abs(float(row[1]) - (py + bd.n[1] * o)) < sh_max
                            for px, py in (ends[0], ends[-1])), (case, tier, 'hibiscus not at a row end')
                 continue
             per_bed.setdefault(k, set()).add(int(s_))
@@ -234,3 +239,47 @@ def test_qb_veg_foliage_off_zeroes_every_species(case):
     assert len(S.place(site, vt)) == 0
     toggles.set_foliage_enabled(True, save=False)
     assert np.array_equal(S.place(site, veg_tier('ultra')), on)
+
+
+# -- x8 cross-bed shrub spacing -------------------------------------------------------------
+@pytest.mark.parametrize('case', C.ALL)
+def test_qb_veg_shrubs_min_spacing_across_beds(case):
+    from denngl_passes.veg_lib import meshes as vm, scatter as S
+    from denngl_passes.veg_lib.common import veg_tier
+    site, *_ = C._sites(case)
+    if site is None:
+        return
+    for tier in ('medium', 'ultra'):
+        inst = S.place(site, veg_tier(tier))
+        sh = inst[(inst[:, 8] == vm.SHRUB)] if len(inst) else inst
+        if len(sh) < 2:
+            continue
+        keys = S.shrub_beds(site, sh)
+        assert all(k is not None for k in keys), (case, tier, 'shrub off every bed row')
+        for i in range(len(sh)):
+            for j in range(i + 1, len(sh)):
+                if keys[i] == keys[j]:
+                    continue
+                d = float(np.hypot(*(sh[i, :2] - sh[j, :2])))
+                need = S.cross_bed_min(sh[i, 10], sh[i, 4], sh[j, 10], sh[j, 4])
+                assert d >= need - 1e-3, (case, tier, 'shrubs of two beds meet', keys[i], keys[j], round(d, 1), round(need, 1))
+
+
+def test_qb_veg_shrubs_spacing_shift_then_drop_deterministic():
+    """Two beds meeting at a corner: the later bed's end shrub shifts along its own row when
+    there is room, else it is dropped; the more viewed bed always keeps its shrub."""
+    from types import SimpleNamespace as NS
+    from denngl_passes.veg_lib import meshes as vm, scatter as S
+    a = NS(a=(0.0, 0.0), b=(240.0, 0.0), n=(0.0, -1.0))
+    b = NS(a=(0.0, 0.0), b=(0.0, 240.0), n=(-1.0, 0.0))
+    row = lambda x, y: [x, y, 0, 0, 1.0, 1, 1, 1, vm.SHRUB, 0.5, vm.HIBISCUS]
+    rows = [row(10.0, -30.0), row(-30.0, 10.0)]
+    own_a, own_b = [(10.0, -30.0), (46.0, -30.0)], [(-30.0, 10.0), (-30.0, 90.0)]
+    out = S._space_across_beds(rows, [(('f', 0), a, own_a, 0), (('f', 1), b, own_b, 0)])
+    assert out[0][:2] == [10.0, -30.0] and len(out) == 2 and out[1][0] == -30.0 and out[1][1] == 22.0   # shifted along b
+    need = S.cross_bed_min(vm.HIBISCUS, 1.0, vm.HIBISCUS, 1.0)
+    assert np.hypot(out[1][0] - 10.0, out[1][1] + 30.0) >= need
+    own_b2 = [(-30.0, 10.0), (-30.0, 40.0)]                                         # no room: dropped
+    out2 = S._space_across_beds([row(10.0, -30.0), row(-30.0, 10.0)], [(('f', 0), a, own_a, 0), (('f', 1), b, own_b2, 0)])
+    assert len(out2) == 1 and out2[0][:2] == [10.0, -30.0]
+    assert S._space_across_beds(rows, [(('f', 0), a, own_a, 0), (('f', 1), b, own_b, 0)]) == out
