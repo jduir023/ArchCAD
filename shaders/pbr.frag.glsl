@@ -23,6 +23,9 @@ uniform sampler2D u_ssao;          // screen-space AO (1 = open); white texture 
 uniform vec2 u_screen;             // target size in px
 uniform sampler2D u_ssgi;          // SSAOPass screen-space bounce (rgb = E / PI), full res
 uniform float u_ssgi_gain;         // 0 = off
+#ifndef SSGI_CAP
+#define SSGI_CAP 1.5
+#endif
 uniform float u_fog_density;       // per inch
 uniform vec3 u_fog_color;
 uniform vec4 u_ground_fade;       // ground quad: (centre x, centre z, radius, on) - fades into the fog like Phase 1
@@ -109,9 +112,15 @@ void main() {
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
     float ssao = texture(u_ssao, gl_FragCoord.xy / u_screen).r;
     vec3 specw;
-    col += ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
-    if (u_ssgi_gain > 0.0)              // one-bounce GI (soffits, porch ceilings, wall feet)
-        col += texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
+    vec3 amb = ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
+    col += amb;
+    if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
+        vec3 gi = texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
+        // energy cap (task 7.3): the screen-space bounce saturates softly at SSGI_CAP x the
+        // pixel's sky ambient, so a sunlit lawn can tint a wall but never blow it out
+        float gl = luminance(gi), cap = SSGI_CAP * luminance(amb) + 1e-4;
+        col += gl > 1e-6 ? gi * (cap * (1.0 - exp(-gl / cap)) / gl) : gi;
+    }
     col += u_emissive;
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     if (u_ground_fade.w > 0.5) {

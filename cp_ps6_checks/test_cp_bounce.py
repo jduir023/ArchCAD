@@ -43,7 +43,7 @@ def test_ssgi_tiers_programs_and_pbr_hook():
     assert tiers.TIERS['high'].ssgi and tiers.TIERS['ultra'].ssgi
     assert not tiers.TIERS['low'].ssgi and not tiers.TIERS['medium'].ssgi
     assert tiers.TIERS['ultra'].ssgi_samples >= tiers.TIERS['high'].ssgi_samples
-    assert tiers.shader_defines(tiers.TIERS['high'])['SSGI_SAMPLES'] == 8
+    assert tiers.shader_defines(tiers.TIERS['high'])['SSGI_SAMPLES'] == 12
     assert PROGRAMS['ssgi'] == ('fullscreen.vert', 'ssgi.frag')
     assert PROGRAMS['ssgi_blur'] == ('fullscreen.vert', 'ssgi_blur.frag')
     frag = (ROOT / 'shaders' / 'pbr.frag.glsl').read_text()

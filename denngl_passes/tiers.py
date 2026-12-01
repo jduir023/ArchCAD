@@ -149,7 +149,8 @@ TIERS: dict[str, Tier] = {
 
 TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
 # CP task 6.2: screen-space bounce on the tiers with GTAO + TAA (TAA integrates the rotated rays)
-SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=8), 'ultra': dict(ssgi=True, ssgi_samples=12)}
+# task 7.3: more rays (lawn-heavy views had 1-3% hits at 8); GPU headroom on High is ~4 ms
+SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=12), 'ultra': dict(ssgi=True, ssgi_samples=16)}
 TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.

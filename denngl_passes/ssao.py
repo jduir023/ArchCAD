@@ -21,10 +21,10 @@ from .base import Pass, set_all, bind_tex, ssao_kernel
 
 RADIUS_IN = 16.0
 GTAO_RADIUS_IN = 30.0
-SSGI_RADIUS_IN = 144.0       # 12 ft: porch ceilings reach the sunlit deck / lawn, walls the ground
+SSGI_RADIUS_IN = 192.0       # 16 ft (task 7.3, was 12): wall rays reach more of the sunlit lawn
 SSGI_THICKNESS_IN = 60.0      # + 10% of the view depth (ssgi.frag)
 SSGI_MAX_LUM = 6.0
-SSGI_GAIN = 1.25
+SSGI_GAIN = 2.5             # > 1: multi-bounce stand-in (was 2.0); pbr.frag soft-caps it at SSGI_CAP x ambient
 
 
 class SSAOPass(Pass):

@@ -54,8 +54,15 @@ vec3 env_irradiance(vec3 N) {
 vec3 irradiance(vec3 N) {
     vec3 e = env_irradiance(N);
     if (u_bounce.w > 0.5) {
+        // task 7.3: the lower half of the env is the sky model's generic grey ground; replace it
+        // with the probe's lit-ground colour (lawn albedo x warm sun + sky), so surfaces facing
+        // the lawn take its green-warm bounce (view factor x radiance).  Luminance: the larger
+        // of the two, so a dim lawn re-tints the bounce without darkening shaded walls, and no
+        // energy is added beyond what the env or the probe already carries
         float gv = saturate(0.5 - 0.5 * N.y);                     // ground view factor (Y up)
-        e += max(u_bounce.rgb - env_irradiance(-WORLD_UP), vec3(0.0)) * gv;
+        vec3 dn = env_irradiance(-WORLD_UP);
+        vec3 gb = u_bounce.rgb * max(1.0, luminance(dn) / max(luminance(u_bounce.rgb), 1e-5));
+        e = max(e + (gb - dn) * gv, vec3(0.0));
     }
     return e;
 }
