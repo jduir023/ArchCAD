@@ -79,3 +79,20 @@ def test_r6_puddle_uniforms_and_switch():
     assert 'cp_puddle_reflect(col, specw, V, Ng, puddle, u_ibl_intensity);' in p
     assert 'puddle_uniforms(' in _src('denngl_passes/pbr.py')
     assert 'smoothstep(-0.05, 0.2, dot(normalize(Nh), -R))' in _src('shaders/ssr.frag.glsl')
+
+
+def test_r6_dusk_fill_and_amber_window_glow():
+    assert LK.LOOK_DEFAULTS['dusk_fill'] is True
+    assert LK.dusk_fill(0.0) == 1.0 and math.isclose(LK.dusk_fill(1.0), LK.DUSK_FILL)
+    assert 1.2 <= LK.DUSK_FILL <= 2.5 and LK.dusk_fill(0.5) < LK.DUSK_FILL
+    for bad in (NAN, None, 'x', float('inf'), -3.0):
+        v = LK.dusk_fill(bad)
+        assert math.isfinite(v) and v == 1.0
+    assert LK.dusk_fill(5.0) == LK.dusk_fill(1.0)
+    assert LK.dusk_fill(1.0, {'dusk_fill': False}) == 1.0
+    assert LK.look_options({'look': {'dusk_fill': 'off'}})['dusk_fill'] is False
+    src = _src('denngl_passes/frame_view.py')
+    assert 'dusk_fill(fv.night_k, fv.look)' in src and 'ibl_intensity=' in src
+    r, g, b = LK.WINDOW_GLOW
+    assert r == 1.0 and 0.4 <= g <= 0.6 and b <= 0.25 and r > g > b    # amber, not near-white
+    assert LK.WINDOW_GLOW_GAIN > 0.3

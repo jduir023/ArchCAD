@@ -879,6 +879,11 @@ def adapt(frame, state, gpu=None):
     sc = frame.scene if frame.scene is not None else getattr(gscene, 'scene', None)
     from .look import night_factor, door_lights, _mode_k
     fv.night_k = night_factor(sd, getattr(frame, 'sky', ''))
+    if fv.night_k > 0.0:                              # r6: dusk ambient fill (IBL only, not the sky background)
+        from .look import dusk_fill
+        f = dusk_fill(fv.night_k, fv.look)
+        if f != 1.0:
+            fv.sky = dict(fv.sky, ibl_intensity=float(fv.sky.get('ibl_intensity', 1.0)) * f)
     fv.lights_k = _mode_k(fv.look.get('lights'), fv.night_k)
     fv.glow_k = _mode_k(fv.look.get('window_glow'), fv.night_k)
     fv.plights = door_lights(sc) if (sc is not None and fv.lights_k > 0.0) else []

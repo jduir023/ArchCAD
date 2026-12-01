@@ -18,6 +18,7 @@ LOOK_DEFAULTS = {
     'lights': 'auto',         # porch / wall lights at the plan's exterior doors: auto (dusk / night), on, off
     'window_glow': 'auto',    # warm lit interiors behind the window panes: auto (dusk / night), on, off
     'wet': 0.0,               # task 9.4: rain wetness 0..1 (wet drive / walks / slabs, roof sheen)
+    'dusk_fill': True,        # r6: more sky / ambient fill at dusk (x DUSK_FILL by night_k) so walls are not silhouettes
     'puddle_refl': True,      # r6: puddles mirror the sky (sky_ibl at the reflected view, Schlick, SSR)
 }
 
@@ -70,7 +71,7 @@ DOOR_KINDS = ('doorpaint', 'garage', 'alu')
 DOOR_MIN_H_IN = 70.0
 DOOR_MIN_W_IN = 24.0
 WIDE_DOOR_IN = 84.0                  # garage / double doors: a light on both sides
-WINDOW_GLOW = (1.0, 0.66, 0.36)      # warm interior seen through the panes (radiance at k = 1)
+WINDOW_GLOW = (1.0, 0.50, 0.17)      # r6: amber lit interior seen through the panes (radiance at k = 1; r5 1/.66/.36 read white)
 WINDOW_GLOW_GAIN = 1.5              # r5: was 0.12 (lit rooms read from the aerial view at dusk)
 
 # ---- dusk (CP round 5, task 1a) ------------------------------------------------------------------
@@ -167,6 +168,24 @@ def puddle_uniforms(look=None):
     """r6: pbr.frag u_puddle = (F0, reflectance floor, gain, on); off with look option puddle_refl=off."""
     on = bool((look or {}).get('puddle_refl', True))
     return {'u_puddle': (PUDDLE_F0, PUDDLE_REFL_MIN, PUDDLE_GAIN, 1.0 if on else 0.0)}
+
+
+DUSK_FILL = 1.6                        # r6: IBL (ambient + reflections) x this at night_k = 1; the sky
+
+
+def dusk_fill(night_k, look=None) -> float:
+    """r6: ambient fill multiplier for the frame's IBL: 1 in daylight .. DUSK_FILL at dusk / night
+    (night_k = 1), so walls facing away from the low sun keep readable form.  The sky background
+    is untouched (sky pass uses hdri_intensity), so the low-sun look stays.  Bad input -> 1."""
+    if not bool((look or {}).get('dusk_fill', True)):
+        return 1.0
+    try:
+        k = float(night_k)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(k):
+        return 1.0
+    return 1.0 + (DUSK_FILL - 1.0) * min(max(k, 0.0), 1.0)
 
 
 def wet_sky_grade(wet):
