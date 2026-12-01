@@ -46,9 +46,14 @@ def test_qb_veg_wind_uniforms_present_and_bounded():
 def test_qb_veg_wind_shared_with_cp_grass_values():
     """targets['wind'] carries the same wind CP's grass uses today (grass.py literals, read only)."""
     from denngl_passes.veg_plants import wind_state
-    g = (ROOT / 'denngl_passes' / 'grass.py').read_text(encoding='utf-8')
+    # CQ int5: CP 9.8 (b7a56fc) moved the grass literals into grass.wind_uniforms(), so check
+    # the values grass actually uses (unpublished defaults and the published wind).
+    from types import SimpleNamespace
+    from denngl_passes import grass
     w = wind_state()
-    assert f"'u_wind_dir': {tuple(w['dir'])}" in g and f"'u_wind_strength': {w['strength']}" in g
+    for t in ({}, {'wind': w}):
+        u = grass.wind_uniforms(SimpleNamespace(targets=t))
+        assert u['u_wind_dir'] == tuple(float(x) for x in w['dir']) and u['u_wind_strength'] == w['strength']
     assert w['gust_cell_in'] > 0 and w['gust_cells_per_s'] > 0
     assert '## 7. Shared yard wind' in (ROOT / 'PROPOSE_TO_CP.md').read_text(encoding='utf-8')
 
