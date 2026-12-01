@@ -108,7 +108,9 @@ def sample(mask, rect, x, y):
 
 def site_from_spec(spec):
     """A Site from CP's lawn ScatterSpec alone (ground_poly + params['exclude_rects']):
-    every exclude rect counts as a footprint (drip line / worn edge)."""
+    every exclude rect counts as a footprint (drip line / worn edge).  Foundation beds come
+    from params['qb_yard'] (the plan layout, yard.plan_layout) when present, so they match
+    the scene Site's; mesh-bounds fallback otherwise."""
     g = (lambda k, d=None: spec.get(k, d)) if isinstance(spec, dict) else (lambda k, d=None: getattr(spec, k, d))
     poly = [tuple(map(float, p)) for p in (g('ground_poly') or [])]
     params = g('params') or {}
@@ -122,10 +124,12 @@ def site_from_spec(spec):
     P = np.asarray(poly)
     c = (float(P[:, 0].mean()), float(P[:, 1].mean()))
     hb = (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)) if rects else (c[0], c[1], c[0], c[1])
-    from .yard import foundation_beds
+    from .yard import foundation_beds, layout_beds, PLAN_KEY
+    layout = params.get(PLAN_KEY) if isinstance(params, dict) else None
+    fbeds = layout_beds(layout, poly) if layout else foundation_beds(rects, poly)
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
                 seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
-                fbeds=foundation_beds(rects, poly))
+                fbeds=fbeds)
 
 
 _MASKS: dict = {}

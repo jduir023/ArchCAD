@@ -171,7 +171,7 @@ def yard_walls(rects):
     return out
 
 
-def solid_walls(solids, rects):
+def solid_walls(solids, rects, own=False):
     """Exterior faces of solid house blocks (massing boxes, not wall items): the four sides of
     every rect >= SOLID_MIN both ways, open where the first PROBE of lawn is clear of the
     other footprints (a drive or slab on that side closes it)."""
@@ -190,7 +190,8 @@ def solid_walls(solids, rects):
                 m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
                 p = (m[0] + n[0] * 6.0, m[1] + n[1] * 6.0)   # past a flush slab lip (+2 in pad)
                 q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
-                flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects))
+                flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects
+                                     if not (own and tuple(r[:4]) == (x0, y0, x1, y1))))
             if any(flags):
                 out.append(YWall(a, b, n, tuple(flags)))
     return out
@@ -209,9 +210,14 @@ def _in_poly(x, y, poly):
 
 def foundation_beds(rects, lawn=None, solids=()):
     """Mulch beds along the open runs of every exterior wall (see the module doc); `solids` =
-    solid house blocks whose sides count as walls too (see solid_walls)."""
+    solid house blocks whose sides count as walls too (see solid_walls).  Mesh-bounds
+    fallback for scenes without plan items (see layout_beds)."""
+    return _beds_from(yard_walls(rects) + solid_walls(solids, rects), lawn)
+
+
+def _beds_from(walls, lawn=None):
     beds = []
-    for w in yard_walls(rects) + solid_walls(solids, rects):
+    for w in walls:
         L = w.length
         k = len(w.open)
         seg = L / k
@@ -281,3 +287,164 @@ def rect_dist(x, y, r):
 
 def wall_dist(x, y, rects):
     return min((rect_dist(x, y, r) for r in rects), default=1e9)
+
+
+# -- plan layout (walls + rooms from the plan items, not mesh bounds) --------------------
+
+PLAN_KEY = 'qb_yard'          # lawn ScatterSpec params key (CP's frame_view._lawn hook)
+
+
+def _r4(r):
+    return tuple(round(float(v), 2) for v in r[:4])
+
+
+def _floor_tiles(m):
+    """Plan rects of a floor mesh's quads (scene3d floors are 48 in tiles; Quick frame
+    verts (x, y-up, -plan y), 14 floats each)."""
+    v = np.asarray(getattr(m, 'verts', np.zeros((0, 14))), 'f4').reshape(-1, 14)
+    i = np.asarray(getattr(m, 'index', np.zeros(0)), 'i8').reshape(-1, 3)
+    if not len(v) or not len(i):
+        return []
+    xs, ys = v[:, 0], -v[:, 2]
+    tri = np.stack([np.minimum.reduce([xs[i[:, k]] for k in range(3)]),
+                    np.minimum.reduce([ys[i[:, k]] for k in range(3)]),
+                    np.maximum.reduce([xs[i[:, k]] for k in range(3)]),
+                    np.maximum.reduce([ys[i[:, k]] for k in range(3)])], 1)
+    out = sorted({_r4(r) for r in tri if r[2] - r[0] > 1.0 and r[3] - r[1] > 1.0})
+    return _merge_tiles(out)
+
+
+def _merge_tiles(rects):
+    """Merge touching equal-height tiles into row runs, then equal runs into blocks."""
+    rows = {}
+    for r in rects:
+        rows.setdefault((r[1], r[3]), []).append(r)
+    runs = []
+    for (y0, y1), rs in rows.items():
+        rs.sort()
+        cur = list(rs[0])
+        for r in rs[1:]:
+            if r[0] <= cur[2] + 0.5:
+                cur[2] = max(cur[2], r[2])
+            else:
+                runs.append(tuple(cur))
+                cur = list(r)
+        runs.append(tuple(cur))
+    cols = {}
+    for r in runs:
+        cols.setdefault((r[0], r[2]), []).append(r)
+    out = []
+    for (x0, x1), rs in cols.items():
+        rs.sort(key=lambda r: r[1])
+        cur = list(rs[0])
+        for r in rs[1:]:
+            if r[1] <= cur[3] + 0.5:
+                cur[3] = max(cur[3], r[3])
+            else:
+                out.append(tuple(cur))
+                cur = list(r)
+        out.append(tuple(cur))
+    return sorted(out)
+
+
+def plan_layout(scene, ground_z):
+    """Yard input from the plan items in a scene3d.Scene (read only, plain floats, so a lawn
+    spec can carry it): {'walls': first-storey wall-item rects (scene3d part 'wall', one per
+    item uid), 'rooms': floor rects of the first storey (merged 48 in tiles), 'blockers':
+    ground-reaching footprints outside the house (drives, walks, slabs, decks, sheds)}.
+    None when the plan has neither walls nor rooms (a mesh-only scene: callers fall back to
+    mesh bounds)."""
+    from .common import plan_rect
+    meshes = [m for m in (getattr(scene, 'meshes', None) or []) if not getattr(m, 'pick_only', False)]
+    walls = {}
+    floors = []
+    for m in meshes:
+        part = str(getattr(m, 'part', '') or '').lower()
+        key = str(getattr(m, 'material', '') or '').lower()
+        r, z0, z1 = plan_rect(m)
+        if part == 'wall':
+            uid = getattr(m, 'uid', None)
+            k = uid if uid is not None and int(uid) >= 0 else ('r',) + _r4(r)
+            walls.setdefault(k, []).append((r, z0, z1))
+        elif part == 'floor' or key.startswith('floor'):
+            floors.append((z0, m))
+    body = {}
+    for k, parts in walls.items():
+        # the wall body spans the item's full height; shutters, trim caps and sills do not
+        top = max(z1 - z0 for _r, z0, z1 in parts)
+        rs = [(r, z0) for r, z0, z1 in parts if z1 - z0 >= 0.9 * top and top >= 24.0]
+        if rs:
+            body[k] = (_union([r for r, _z in rs]), min(z for _r, z in rs))
+    rooms = []
+    if body:
+        base = min(z0 for _r, z0 in body.values())
+        first = [r for r, z0 in body.values() if z0 <= base + 24.0]
+        wl = sorted({_r4(r) for r in first if _thin(r)})
+        # a wall item that is not thin is a solid block (massing / bump-out): a room footprint
+        rooms = [_r4(r) for r in first if not _thin(r) and min(r[2] - r[0], r[3] - r[1]) >= SOLID_MIN]
+    else:
+        wl = []
+    if floors:
+        fz = min(z for z, _m in floors)
+        tiles = []
+        for z, m in floors:
+            if z <= fz + 6.0:
+                tiles.extend(_floor_tiles(m))
+        rooms = rooms + _merge_tiles(sorted(set(tiles)))
+    rooms = sorted(set(rooms))
+    if not wl and not rooms:
+        return None
+    hb = _union(wl + rooms)
+    blockers = []
+    for m in meshes:
+        part = str(getattr(m, 'part', '') or '').lower()
+        key = str(getattr(m, 'material', '') or '').lower()
+        r, z0, z1 = plan_rect(m)
+        if part in ('wall', 'floor', 'gutter', 'eave', 'roof', 'gable', 'fascia', 'soffit') or z0 > ground_z + 30.0:
+            continue
+        if key.startswith(('grass', 'ground', 'lawn')) or (r[2] - r[0] > GROUND_SLAB and r[3] - r[1] > GROUND_SLAB):
+            continue
+        if _inside(r, hb, 8.0) or _overlap(r, hb) > 0.5:
+            continue                           # foundation / slab under the house (merged buckets too)
+        blockers.append(_r4((r[0] - 2.0, r[1] - 2.0, r[2] + 2.0, r[3] + 2.0)))
+    return {'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
+            'blockers': [list(r) for r in sorted(set(blockers))]}
+
+
+def _union(rects):
+    return (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects))
+
+
+def _inside(r, o, pad=0.0):
+    return r[0] >= o[0] - pad and r[1] >= o[1] - pad and r[2] <= o[2] + pad and r[3] <= o[3] + pad
+
+
+def layout_house(layout):
+    """Plan footprint rects of the house (walls + rooms)."""
+    if not layout:
+        return []
+    return [tuple(r) for r in layout.get('walls', [])] + [tuple(r) for r in layout.get('rooms', [])]
+
+
+def layout_beds(layout, lawn=None):
+    """Foundation beds from a plan layout (same result for the scene Site and the lawn-spec
+    Site: both read the same layout).  Wall items give the exterior faces (thin-wall rule,
+    rooms reject faces that open into a room); room sides with no drawn wall count too (a
+    rooms-only outline or a solid-block house).  Blockers (drives, slabs, decks) close a run."""
+    walls = [tuple(r) for r in layout.get('walls', [])]
+    rooms = [tuple(r) for r in layout.get('rooms', [])]
+    blockers = [tuple(r) for r in layout.get('blockers', [])]
+    cand = [w for w in yard_walls(walls + blockers + rooms) if not _opens_into(w, rooms)] if walls else []
+    # room sides with no drawn wall (rooms-only outlines, solid blocks); a side that faces into
+    # the walled house is interior.  Overlapping runs are deduped in _beds_from, walls first.
+    inner = rooms + ([_union(walls)] if walls else [])
+    cand += [w for w in solid_walls(rooms, rooms + walls + blockers, own=True) if not _opens_into(w, inner)]
+    return _beds_from(cand, lawn)
+
+
+def _opens_into(w, rooms):
+    """True when the face's outward probe lands inside a room (an interior face)."""
+    if not rooms:
+        return False
+    m = ((w.a[0] + w.b[0]) / 2 + w.n[0] * 12.0, (w.a[1] + w.b[1]) / 2 + w.n[1] * 12.0)
+    return any(r[0] < m[0] < r[2] and r[1] < m[1] < r[3] for r in rooms)

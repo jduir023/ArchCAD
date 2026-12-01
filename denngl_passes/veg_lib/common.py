@@ -287,9 +287,14 @@ def site_from_scene(scene, scatter=None) -> Site | None:
             front = (0.0, 1.0 if dy > 0 else -1.0)
     from . import yard
     fp = yard.footprint_rects(grass, meshes, gz)
+    gparams = _get(grass, 'params', None) if grass is not None else None
+    layout = gparams.get(yard.PLAN_KEY) if isinstance(gparams, dict) else None
+    if not layout:
+        layout = yard.plan_layout(scene, gz)
+    fbeds = yard.layout_beds(layout, lawn) if layout else yard.foundation_beds(fp, lawn, solids=house)
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
                 paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
-                fp_rects=fp, fbeds=yard.foundation_beds(fp, lawn, solids=house))
+                fp_rects=fp, fbeds=fbeds)
 
 
 def lawn_bounds(site):

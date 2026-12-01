@@ -491,12 +491,31 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
         rects.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
     sq = lambda h: [(px - h, py - h), (px + h, py - h), (px + h, py + h), (px - h, py + h)]
     plan_z = gy + 0.05                       # ground quad sits at z - 0.05
+    params = {'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
+              'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN,
+              'width_in': LAWN_WIDTH_IN, 'mown': True,
+              'mow_stripe_in': LAWN_MOW_STRIPE[0], 'mow_stripe_amp': LAWN_MOW_STRIPE[1]}
+    _qb_yard(params, sc, gy)
     return ScatterSpec(kind='grass', ground_poly=tuple(sq(half)), exclude_polys=(), z=plan_z,
-                       density_per_ft2=30.0, seed=11,
-                       params={'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
-                               'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN,
-                               'width_in': LAWN_WIDTH_IN, 'mown': True,
-                               'mow_stripe_in': LAWN_MOW_STRIPE[0], 'mow_stripe_amp': LAWN_MOW_STRIPE[1]})
+                       density_per_ft2=30.0, seed=11, params=params)
+
+
+def _qb_yard(params, sc, gy):
+    """QB hook (qb-rend-veg): params['qb_yard'] = the plan's wall/room footprints
+    (veg_lib.yard.plan_layout), so QB's grass breakup on this spec and its scene Site agree on
+    the foundation beds.  Plain floats, runtime only; skipped when QB's module is absent."""
+    try:
+        from .veg_lib.yard import plan_layout, PLAN_KEY
+    except ImportError:
+        return
+    try:
+        lay = plan_layout(sc, gy)
+    except Exception as exc:                 # never cost the lawn
+        import logging
+        logging.getLogger(__name__).exception('qb_yard skipped: %s', exc)
+        return
+    if lay:
+        params[PLAN_KEY] = lay
 
 
 def adapt(frame, state, gpu=None):
