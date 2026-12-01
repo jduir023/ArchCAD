@@ -1393,6 +1393,22 @@ def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
                      (maxx, maxy, ze), (minx, maxy, ze)], 'soffit', lift)
 
 
+def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
+    """Ridge cap that lies on the roof: one strip down each slope, from the ridge line (+1 in) to c in
+    out on that slope (+0.15 in), from a0 to a1 along the ridge.  axis 'x': the ridge runs along x at
+    y = ridge; 'y': along y at x = ridge.  p_lo / p_hi: pitch (in 12) of the slope below / above ridge.
+    (The old single tilted 6 in plank floated 1.5 in over one slope and stood 4 in over the other, a
+    dark wedge with sky under it past the gable peak at eye level, CQ v12-twostory-dusk-eye.)"""
+    zr = peak_z + 1.0
+    for sg, p_ in ((-1.0, p_lo), (1.0, p_hi)):
+        se, ze = ridge + sg * c, peak_z - c * max(p_, 0.0) / 12.0 + 0.15
+        if axis == 'x':
+            q = [(a0, se, ze), (a1, se, ze), (a1, ridge, zr), (a0, ridge, zr)]
+        else:
+            q = [(se, a0, ze), (se, a1, ze), (ridge, a1, zr), (ridge, a0, zr)]
+        _add(faces, q, 'ridge', lift)
+
+
 def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     faces = []
     r = e * 0.45
@@ -1409,9 +1425,7 @@ def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
                      (midx, maxy + r, rz), (maxx + e, maxy + r, ze)], 'roof', lift)
         _add(faces, [(minx, miny, h), (midx, miny, rz), (maxx, miny, h)], 'gable', lift)
         _add(faces, [(minx, maxy, h), (maxx, maxy, h), (midx, maxy, rz)], 'gable', lift)
-        _add(faces, [(midx - 3, miny - r, rz), (midx + 3, miny - r, rz + 2.5),
-                     (midx + 3, maxy + r, rz + 2.5), (midx - 3, maxy + r, rz)],
-             'ridge', lift)
+        _ridge_cap(faces, 'y', miny - r, maxy + r, midx, rz, pitch, pitch, lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
     else:
         midy = (miny + maxy) / 2
@@ -1424,9 +1438,7 @@ def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
                      (maxx + r, midy, rz), (maxx + r, maxy + e, ze)], 'roof', lift)
         _add(faces, [(minx, miny, h), (minx, midy, rz), (minx, maxy, h)], 'gable', lift)
         _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, midy, rz)], 'gable', lift)
-        _add(faces, [(minx - r, midy - 3, rz), (maxx + r, midy - 3, rz),
-                     (maxx + r, midy + 3, rz + 2.5), (minx - r, midy + 3, rz + 2.5)],
-             'ridge', lift)
+        _ridge_cap(faces, 'x', minx - r, maxx + r, midy, rz, pitch, pitch, lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
     return faces
 
@@ -1587,14 +1599,7 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
         cap_end(a0, ridge, peak_z, True)
     if cap1:
         cap_end(a1, ridge, peak_z, False)
-    if axis == 'x':
-        _add(faces, [(a0 - rk0, ridge - 3, peak_z), (a1 + rk1, ridge - 3, peak_z),
-                     (a1 + rk1, ridge + 3, peak_z + 2.5),
-                     (a0 - rk0, ridge + 3, peak_z + 2.5)], 'ridge', lift)
-    else:
-        _add(faces, [(ridge - 3, a0 - rk0, peak_z), (ridge + 3, a0 - rk0, peak_z + 2.5),
-                     (ridge + 3, a1 + rk1, peak_z + 2.5),
-                     (ridge - 3, a1 + rk1, peak_z)], 'ridge', lift)
+    _ridge_cap(faces, axis, a0 - rk0, a1 + rk1, ridge, peak_z, pitch_lo, pitch_hi, lift)
     fascia_at(s0 - e, ze_lo)
     fascia_at(s1 + e, ze_hi)
     return faces

@@ -33,11 +33,11 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2255, 'e9cb501135a0aeddd2bd917e6be4fa925c04a847348d503c7312c57cad3b7260'),
-    'gable_24x30_e24': (1749, '8bb5e9309906b28e2b5bb131a2c0dd491269af95e9dc69d1455484d5dd7a4300'),
-    'gable_30x40_e0': (1999, 'f869ee67a61e53c8d043d06f6dc51c43bec851cfd377f9af178595a8d555b342'),
+    'gable_30x40_e18': (2256, 'a1a99c0065b276156b5f468dc0786b6ae70f89ec1858d5ab06cbc0e7a9b1eac2'),
+    'gable_24x30_e24': (1750, '4b0a157996578964c9b063ee2e7ba8b539827f1f5bd2ba82a98a1c900b1af5f2'),
+    'gable_30x40_e0': (2000, 'c446f3fab258065a18a1ab30367848f9f4df729dd81a5498842e157744bd72dd'),
     'hip_30x40_e18': (826, 'b3a1ec8a83c46b7a2539708b7e59ba378b9a2b85165cd04e5e0ed51713c34327'),
-    'pole_30x40_e18': (1319, '8f33356c7a9dc1c683d29e7c741867a9de588bba52d2409f0ebfcf8ae0419adb'),
+    'pole_30x40_e18': (1320, '9da1cd54f754bdc6c7a1e7a0ad824b3fbc4ba8fee782db58ced161bf9ea9820a'),
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
