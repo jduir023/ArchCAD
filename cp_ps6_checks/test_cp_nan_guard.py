@@ -1026,3 +1026,53 @@ def test_r8_exposure_adapt_respects_the_dusk_cap(ctx):
     assert _run(ctx, pe, comps=1, size=(1, 1)).max() > hi * 2
     for t in ts:
         t.release()
+
+
+def test_r9_wall_neutral_keeps_wall_hue_and_strength_and_is_finite(ctx):
+    """CP r9: u_wall_neutral swaps the ambient's hue on walls for the albedo's own (a hair warm) and keeps
+    its strength; floors untouched; hostile values stay finite."""
+    p, keep, wall, floor, ibo = _r8_pbr(ctx)
+    alb = (0.83, 0.80, 0.73)                         # cream vinyl, linear
+    _set(p, u_base_color=alb, u_ibl_intensity=1.0)
+
+    def shot(vbo, k):
+        _set(p, u_wall_neutral=k)
+        return _pbr_floor(ctx, p, vbo, ibo)[0]
+    w0, w1 = shot(wall, 0.0), shot(wall, 1.0)
+    m = w0[..., 3] > 0.5
+    assert m.sum() > 50
+    a0, a1 = w0[m, :3].mean(0), w1[m, :3].mean(0)
+    lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    assert lum(a1) == pytest.approx(lum(a0), rel=0.06)
+    assert a1[2] / a1[0] == pytest.approx(alb[2] / alb[0] * 0.97 / 1.02, rel=0.03), (a1, alb)
+    f0, f1 = shot(floor, 0.0), shot(floor, 1.0)
+    mf = f0[..., 3] > 0.5
+    assert mf.sum() > 50 and np.allclose(f0[mf, :3], f1[mf, :3], rtol=1e-4, atol=1e-5)
+    for bad in (float('nan'), float('inf'), -float('inf'), 1e30, -5.0):
+        _finite(shot(wall, bad)[..., :3], 0.0, 60000.0)
+    _set(p, u_base_color=(0.0, 0.0, 0.0))            # black albedo: no divide blow-up
+    _finite(shot(wall, 1.0)[..., :3], 0.0, 60000.0)
+    for x in keep + [wall, floor, ibo]:
+        x.release()
+
+
+def test_r9_vinyl_proc_ignores_maps_and_is_finite(ctx):
+    """CP r9: u_proc 2 (vinyl lap) is one flat colour: bound maps (grain / nails / seams) change nothing;
+    with u_lap the courses still show; hostile base / lap values stay finite."""
+    p, keep, wall, floor, ibo = _r8_pbr(ctx, value=0.3)
+    _set(p, u_proc=2, u_base_color=(0.83, 0.80, 0.73), u_roughness=0.62)
+
+    def shot(maps, lap=(0.0, 0.0, 0.0, 0.0)):
+        _set(p, u_has_maps=maps, u_lap=lap)
+        return _pbr_floor(ctx, p, wall, ibo)[0]
+    a, b = shot(0), shot(0b101111)
+    m = a[..., 3] > 0.5
+    assert m.sum() > 50 and np.allclose(a[m, :3], b[m, :3], rtol=1e-4, atol=1e-5)
+    on = shot(0, (0.5, 0.45, 0.1, 1.0))
+    assert np.abs(on[m, :3] - a[m, :3]).max() > 1e-3
+    nan, inf = float('nan'), float('inf')
+    for base in ((nan, 0.5, 0.5), (inf, inf, inf), (-1.0, -1.0, -1.0), (1e30, 0.0, 0.0)):
+        _set(p, u_base_color=base)
+        _finite(shot(0b101111, (0.5, 0.45, 0.1, 1.0))[..., :3], 0.0, 60000.0)
+    for x in keep + [wall, floor, ibo]:
+        x.release()

@@ -36,7 +36,7 @@ def test_r8_exposure_clamp_caps_dusk_only_and_is_guarded():
     day = (LK.EXPOSURE_MIN, LK.EXPOSURE_MAX)
     assert LK.exposure_clamp(0.0) == day
     lo, hi = LK.exposure_clamp(1.0)
-    assert lo == LK.EXPOSURE_MIN and hi == pytest.approx(LK.DUSK_EXPOSURE_MAX)
+    assert lo == pytest.approx(LK.DUSK_EXPOSURE_MIN) and hi == pytest.approx(LK.DUSK_EXPOSURE_MAX)   # r9 floor
     assert LK.DUSK_EXPOSURE_MAX < LK.EXPOSURE_MAX / 2
     mid = LK.exposure_clamp(0.5)[1]
     assert LK.DUSK_EXPOSURE_MAX < mid < LK.EXPOSURE_MAX
@@ -132,11 +132,14 @@ def test_r8_lap_params_and_resolve():
                 ('lap:nan:b', (48, 48)), ('lap:0:b', (48, 48)), ('lap:4:b', (48, NAN)), ('lap:4:b', None), (None, (48, 48))):
         assert pm.lap_params(*bad) is None
     m = pm.resolve(_siding('lap:4:bottom', (48.0, 48.0)))
-    assert m['set'] == 'WoodSiding008' and m['stochastic'] is False
+    # r9: lap siding is procedural vinyl (no WoodSiding008 grain / nails / seams); shake keeps the set
+    assert m['set'] == 'proc:vinyl_lap' and m['stochastic'] is False and m['maps'] == {}
     assert m['lap'] == (12.0, pm.LAP_SHADOW, pm.LAP_TILT, 1.0)
-    # the set's 24 laps per image land on the 4 in courses: 1 uv v = 12 courses = 0.5 image
-    assert m['uv_scale'] == pytest.approx((0.5, 0.5))
-    assert m['uv_scale'][1] * pm.LAP_TEX_COURSES == pytest.approx(m['lap'][0])
+    assert m['uv_scale'] == pytest.approx((1.0, 1.0))
+    sh = pm.resolve(_siding('shake:7', (48.0, 42.0)))
+    assert sh['set'] == 'WoodSiding008' and sh['stochastic'] is False
+    # WoodSiding008's 24 laps per image land on the shake courses: 1 uv v = 6 courses = 0.25 image
+    assert sh['uv_scale'][1] * pm.LAP_TEX_COURSES == pytest.approx(sh['lap'][0])
     b = pm.resolve(_siding('batten:12:2.5', (48.0, 48.0)))
     assert b['stochastic'] is False and b['lap'] == (0.0, 0.0, 0.0, 0.0)
     br = pm.resolve(_siding('brick', (32.0, 32.0), '#ffffff'))
@@ -224,4 +227,4 @@ def test_r8_lap_material_on_real_siding_spec():
     if (sid.get('kind') or 'lap') in pm.LAP_SIDING:
         assert m['lap'][3] == 1.0 and m['stochastic'] is False
         e = float(sid.get('exposure', 4.0) or 4.0)
-        assert m['uv_scale'][1] * pm.LAP_TEX_COURSES * e == pytest.approx(mr.spec(key).tile[1], rel=1e-6)
+        assert m['lap'][0] * e == pytest.approx(mr.spec(key).tile[1], rel=1e-6)   # r9: one course per exposure
