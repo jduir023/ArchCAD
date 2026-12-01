@@ -202,3 +202,14 @@ def test_wet_option_and_material_classes():
     assert drive['wet'] >= 0.9 and 0.5 <= roof['wet'] < 0.9 and wall['wet'] < roof['wet']
     u = MaterialBinder.uniforms(drive, tiers.TIERS['high'], 0)
     assert u['u_wet_k'] == drive['wet']
+
+
+# ---- QB round-7 asks ----------------------------------------------------------------------------
+def test_qb_veg_switches_hook_in_grass_keys():
+    """QB bb2a2b5: the owner's Foliage / Yard props switches are part of the grass / card keys."""
+    import inspect
+    from denngl_passes import frame_view as fvm
+    s = fvm._veg_switches()
+    assert s is None or isinstance(s, (tuple, dict, frozenset, str, int, bool))
+    src = inspect.getsource(fvm.adapt)
+    assert 'tier.name, _veg_switches())' in src and src.count('_veg_switches()') == 2
