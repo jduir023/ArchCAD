@@ -221,10 +221,17 @@ def api_in_use(view):
 
 
 def place(w, width, height):
-    scr = QGuiApplication.screens()
+    """Owner rule 2026-12-01 11:54 AM CT: never the right monitor. Prefer the
+    primary/center screen, else the leftmost. Alpha-Omega layout (this machine):
+    left x=-1920, primary/center x=0, right x=1920 (forbidden)."""
+    scr = list(QGuiApplication.screens())
     prim = QGuiApplication.primaryScreen()
-    other = [s for s in scr if s is not prim]
-    g = (other[0] if other else prim).availableGeometry()
+    px = prim.availableGeometry().x() if prim is not None else 0
+    allowed = [s for s in scr if s.availableGeometry().x() <= px]
+    s = prim if prim in allowed else (min(allowed, key=lambda z: z.availableGeometry().x()) if allowed else prim or scr[0])
+    g = s.availableGeometry()
+    print('PLACE screen=%s x=%d y=%d %dx%d primary=%s' % (
+        s.name(), g.x(), g.y(), g.width(), g.height(), s is prim), flush=True)
     w.move(g.x() + 40, g.y() + 30)
     w.resize(width, height)
 
