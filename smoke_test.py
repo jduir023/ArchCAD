@@ -3289,7 +3289,12 @@ def s23_hip_valley_on_an_l():
     hip = build_model([main, wing], wall_height_in=96, roof_pitch=6,
                        roof_style='hip', eave_in=0, include_roof=True)
     mats = {f['m'] for f in hip}
-    assert 'roof' in mats and 'roof_frame' not in mats, sorted(mats)
+    # Hip rafters (commons, hips, jacks, ridge board) come from the roof planes; no gable
+    # stick runs straight across and pokes through the valley.
+    assert 'roof' in mats and 'roof_frame' in mats, sorted(mats)
+    poke = max((v[2] - rz for f in hip if f['m'] == 'roof_frame' for v in f['v']
+                for rz in [_s23_roof_z(hip, v[0], v[1])] if rz is not None), default=0.0)
+    assert poke <= 4.75, poke
     z = _s23_roof_z(hip, 144, 192)
     assert z is not None and abs(z - 120.0) < 1.0, z
     assert abs(_s23_roof_z(hip, 100, 120) - 146.0) < 1.0

@@ -3106,6 +3106,33 @@ def _fixture_kind(ftype, label, cat):
     return 'box'
 
 
+# Plan items that build something in 3D on their own (the 3D view opens for
+# any of them): rooms (incl. porches, slabs), walls, posts, roofs, drawn deck
+# joists, shapes, and stair fixtures. Doors, windows, furniture, text and
+# dimensions alone do not.
+BUILDABLE_3D_TYPES = ('room', 'wall', 'post', 'roof', 'joist_fill', 'shape')
+
+
+def has_buildable_3d(item_dicts):
+    """True when the plan has at least one item that builds 3D geometry."""
+    specs = None
+    for d in item_dicts or ():
+        t = d.get('type')
+        if t in BUILDABLE_3D_TYPES:
+            return True
+        if t == 'fixture':
+            if specs is None:
+                try:
+                    specs = _specs()
+                except Exception:
+                    specs = {}
+            ftype = d.get('fixture_type', '')
+            spec = specs.get(ftype)
+            if _fixture_kind(ftype, spec[0] if spec else ftype, spec[1] if spec else '') == 'stair':
+                return True
+    return False
+
+
 def _fixtures(faces, items, wall_h):
     from fixture3d import build_placed
     specs = _specs()
@@ -3863,6 +3890,157 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
         _drop_faces(faces, end_chords, _roof_hw.LOOKOUT_D)
 
 
+# Rafter framing for every roof that is not the plain gable: hip, shed, flat,
+# gambrel, mansard and drawn (explicit) roofs, including L / T outlines with
+# valleys. Same lumber and spacing as the gable frame (2x6 at 24 in o.c.,
+# top edge 3.5 in over the sheathing plane, as _build_roof_frame draws it);
+# hip / valley rafters and the ridge board one size deeper (2x8).
+PLANE_RAFTER_OC = 24.0
+PLANE_RAFTER = (1.5, 5.5)
+PLANE_HIP = (1.5, 7.25)
+PLANE_TOP = 3.5
+
+
+def _plane_of(verts):
+    """(origin, unit normal with nz >= 0) of a roof polygon, or None."""
+    o = np.asarray(verts[0], float)
+    for i in range(1, len(verts) - 1):
+        c = np.cross(np.asarray(verts[i], float) - o, np.asarray(verts[i + 1], float) - o)
+        n = float(np.linalg.norm(c))
+        if n > 1e-4:
+            c = c / n
+            return o, (-c if c[2] < 0 else c)
+    return None
+
+
+def _line_cuts(poly, t, s, u):
+    """Even-odd intervals (w0, w1) along u of the plan line dot(p, t) = s in poly."""
+    ws = []
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        da = ax * t[0] + ay * t[1] - s
+        db = bx * t[0] + by * t[1] - s
+        if (da < 0.0) == (db < 0.0) or da == db:
+            continue
+        k = da / (da - db)
+        x, y = ax + (bx - ax) * k, ay + (by - ay) * k
+        ws.append(x * u[0] + y * u[1])
+    ws.sort()
+    return [(ws[i], ws[i + 1]) for i in range(0, len(ws) - 1, 2)]
+
+
+def _flat_joists(faces, poly, z_top, bb):
+    """Roof joists under a flat deck: 2x8 at 24 in o.c. across the short side."""
+    minx, miny, maxx, maxy = bb
+    across_x = (maxx - minx) <= (maxy - miny)       # joists run along the short side
+    t, u = ((0.0, 1.0), (1.0, 0.0)) if across_x else ((1.0, 0.0), (0.0, 1.0))
+    proj = [x * t[0] + y * t[1] for x, y in poly]
+    s = min(proj) + 0.75
+    while s <= max(proj) - 0.75 + 1e-6:
+        for w0, w1 in _line_cuts(poly, t, s, u):
+            if w1 - w0 < 6.0:
+                continue
+            p0 = (t[0] * s + u[0] * w0, t[1] * s + u[1] * w0, z_top)
+            p1 = (t[0] * s + u[0] * w1, t[1] * s + u[1] * w1, z_top)
+            _sloped_board(faces, p0, p1, PLANE_HIP[0], PLANE_HIP[1], z_top - PLANE_HIP[1], 'roof_frame')
+        s += PLANE_RAFTER_OC
+
+
+def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None):
+    """Rafters under arbitrary planar roof faces (the hip / shed / gambrel /
+    mansard / flat / drawn-roof sheathing already built for this building).
+
+    Common and jack rafters: one 2x6 per 24 in station on each sloped plane,
+    running up the slope from the eave (tail included) to where the plane ends
+    at a ridge, hip or valley, so jacks come out of the clipping. Hip, valley
+    and ridge boards: one 2x8 along every plane edge that is not an eave or a
+    rake. Ceiling joists: the gable bottom chord (2x4 at the plate, 24 in o.c.)
+    across the short side of each roof rectangle. Returns the number of faces
+    added. Stations sit on one grid from the building corner so rafters on the
+    two sides of a hip line up."""
+    start = len(faces)
+    if not bb or bb[2] - bb[0] < 24 or bb[3] - bb[1] < 24:
+        return 0
+    edges = {}
+    sloped = 0
+    for f in roof_faces:
+        if f.get('m') != 'roof' or len(f.get('v') or []) < 3:
+            continue
+        verts = [tuple(map(float, v)) for v in f['v']]
+        pl = _plane_of(verts)
+        if pl is None:
+            continue
+        o, nrm = pl
+        poly = [(v[0], v[1]) for v in verts]
+        if abs(_shoelace(poly)) < 4.0:
+            continue
+        if nrm[2] > 0.995:                         # flat roof or mansard deck
+            _flat_joists(faces, poly, max(v[2] for v in verts), bb)
+            continue
+        if nrm[2] < 0.2:                           # wall-steep: not a roof plane
+            continue
+        sloped += 1
+        g = np.array([-nrm[0], -nrm[1]]) / nrm[2]  # dz / d(plan) up the slope
+        u = g / float(np.linalg.norm(g))
+        t = (-u[1], u[0])
+        zat = lambda x, y: float(o[2] + g[0] * (x - o[0]) + g[1] * (y - o[1]))
+        proj = [x * t[0] + y * t[1] for x, y in poly]
+        lo, hi = min(proj), max(proj)
+        s0 = bb[0] * t[0] + bb[1] * t[1]
+        k = math.ceil((lo + 0.75 - s0) / PLANE_RAFTER_OC)
+        s = s0 + k * PLANE_RAFTER_OC
+        while s <= hi - 0.75 + 1e-6:
+            for w0, w1 in _line_cuts(poly, t, s, (u[0], u[1])):
+                if w1 - w0 < 6.0:
+                    continue
+                a = (t[0] * s + u[0] * w0, t[1] * s + u[1] * w0)
+                b = (t[0] * s + u[0] * w1, t[1] * s + u[1] * w1)
+                za, zb = zat(*a) + PLANE_TOP, zat(*b) + PLANE_TOP
+                _sloped_board(faces, (a[0], a[1], za), (b[0], b[1], zb),
+                              PLANE_RAFTER[0], PLANE_RAFTER[1],
+                              min(za, zb) - PLANE_RAFTER[1] - 1.0, 'roof_frame')
+            s += PLANE_RAFTER_OC
+        ze = min(v[2] for v in verts)
+        n = len(verts)
+        for i in range(n):
+            p, q = verts[i], verts[(i + 1) % n]
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            L = math.hypot(dx, dy)
+            if L < 6.0:
+                continue
+            if max(p[2], q[2]) < ze + 2.0:         # eave edge
+                continue
+            along = abs(dx * u[0] + dy * u[1]) / L
+            if along > 0.995:                      # rake: the end common covers it
+                continue
+            key = tuple(sorted(((round(p[0]), round(p[1])), (round(q[0]), round(q[1])))))
+            edges.setdefault(key, (p, q))
+    for p, q in edges.values():
+        za, zb = p[2] + PLANE_TOP, q[2] + PLANE_TOP
+        _sloped_board(faces, (p[0], p[1], za), (q[0], q[1], zb), PLANE_HIP[0], PLANE_HIP[1],
+                      min(za, zb) - PLANE_HIP[1] - 1.0, 'roof_frame')
+    # a flat roof's joists are its ceiling joists; sloped roofs get the chords
+    for r in ((rects or [tuple(bb)]) if sloped else ()):
+        x0, y0, x1, y1 = (float(v) for v in r[:4])
+        if x1 - x0 < 24 or y1 - y0 < 24:
+            continue
+        if x1 - x0 <= y1 - y0:                     # chords span x, stations along y
+            nst = max(2, int(math.ceil((y1 - y0) / PLANE_RAFTER_OC)) + 1)
+            for i in range(nst):
+                y = y0 + i * (y1 - y0) / (nst - 1)
+                _prism(faces, [(x0, y - 0.75), (x1, y - 0.75), (x1, y + 0.75), (x0, y + 0.75)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
+        else:
+            nst = max(2, int(math.ceil((x1 - x0) / PLANE_RAFTER_OC)) + 1)
+            for i in range(nst):
+                x = x0 + i * (x1 - x0) / (nst - 1)
+                _prism(faces, [(x - 0.75, y0), (x + 0.75, y0), (x + 0.75, y1), (x - 0.75, y1)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
+    return len(faces) - start
+
+
 def _pole_shell(walls, bb):
     """Exterior walls, or the footprint rectangle when the plan has none."""
     ext = [w for w in (walls or []) if w.get('ext')]
@@ -4410,10 +4588,20 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             f['detail'] = detail
             faces.append(f)
         # Gable sticks run straight across. They would cut through a hip valley
-        # and through a second roof that carries its own plate.
-        if structure != 'pole' and roof_style != 'hip' and not explicit:
-            _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
-                              roof_framing=_ROOF_FRAMING)
+        # and through a second roof that carries its own plate, so every other
+        # roof (hip, shed, flat, gambrel, mansard, drawn roofs, L / T valleys)
+        # is framed from its own planes.
+        style = roof_style if roof_style in ROOF_STYLES else 'gable'
+        if structure != 'pole':
+            if style == 'gable' and not explicit:
+                _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
+                                  roof_framing=_ROOF_FRAMING)
+            else:
+                rects = None
+                if style == 'hip' and not explicit:
+                    rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
+                             or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
+                _build_plane_frame(faces, raw, bb, plate_z, rects)
     _tuck_shell_under_roof(faces)
     return faces
 
