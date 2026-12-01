@@ -29,7 +29,7 @@ import threading
 
 import numpy as np
 
-VERSION = 2
+VERSION = 3          # 3: task 7.1 sky (daylight-locus clamp, graded chroma lift, warm horizon)
 APP_PATH = ('DennTech', 'DennCad', 'ibl')
 ENV_SWITCH = 'DENNCAD_IBL_CACHE'
 KEYS = ('env', 'irr', 'pref', 'sh', 'horizon')

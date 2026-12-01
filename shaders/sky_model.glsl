@@ -43,7 +43,20 @@ vec3 preetham(vec3 dir, vec3 sun, float T) {
     vec3 num = perez(theta, gamma, A, B, C, D, E);
     vec3 den = perez(0.0, theta_s, A, B, C, D, E);
     vec3 xyY = zen * num / den;
+    // Preetham's chromaticity fit drifts below the daylight locus toward the horizon (magenta:
+    // the lavender band); measured clear skies sit on or just above it.  Clamp y up to the CIE
+    // daylight locus y_D(x) (task 7.1).
+    xyY.y = max(xyY.y, -3.0 * xyY.x * xyY.x + 2.87 * xyY.x - 0.275);
     return max(xyY_to_rgb(xyY), 0.0);
+}
+// Chromaticity (unit luminance) of direct sunlight after the air mass for elevation sine z:
+// the same Kasten-Young air mass and per-channel optical depth as sky_ibl.sun_color(), computed
+// here from u_sun_dir alone so the IBL bake key (sun_dir, turbidity) still covers the sky.
+vec3 sun_tint(float z) {
+    z = max(z, 0.0);
+    float am = 1.0 / max(z + 0.15 * pow(93.885 - degrees(acos(min(z, 1.0))), -1.253), 1e-3);
+    vec3 c = exp(-vec3(0.088, 0.176, 0.352) * min(am, 40.0));
+    return c / max(luminance(c), 1e-4);
 }
 // Radiance seen along dir. with_sun adds the sun disk (background only, not IBL bake).
 vec3 sky_radiance(vec3 dir_w, bool with_sun) {
@@ -55,8 +68,17 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         float below = 0.0;
         if (d.z < 0.0) { below = saturate(-d.z * 4.0); d.z = 0.001; d = normalize(d); }
         col = preetham(d, sun, u_turbidity) * u_sky_intensity;
-        // Preetham is known to under-saturate the clear-sky blue; lift chroma ~30% (tuned on goldens).
-        col = max(mix(vec3(luminance(col)), col, 1.3), 0.0);
+        // Florida blue gradient: Preetham under-saturates the clear-sky blue; lift chroma up to
+        // 60% from ~9 deg up, fading to none at the horizon (the old flat 1.3 lift amplified
+        // the horizon's magenta drift into the lavender band)
+        float up = smoothstep(0.0, 0.15, d.z);
+        col = max(mix(vec3(luminance(col)), col, 1.0 + 0.6 * up), 0.0);
+        // warm horizon: low paths are mostly aerosol (Mie) in-scatter of sunlight, which carries
+        // the sun's air-mass colour; strongest toward the sun's azimuth, keeps the luminance
+        vec2 sh = sun.xy / max(length(sun.xy), 1e-4);
+        float toward = max(dot(normalize(d.xy + 1e-6), sh), 0.0);
+        float w = 0.4 * exp(-max(d.z, 0.0) / 0.1) * (0.7 + 0.3 * toward);
+        col = mix(col, luminance(col) * sun_tint(sun.z), w);
         // ground bounce below the horizon: dim grey-green
         col = mix(col, vec3(0.06, 0.07, 0.05) * u_sky_intensity * 8.0 * max(sun.z, 0.05), below);
     } else {

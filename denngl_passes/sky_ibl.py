@@ -68,10 +68,10 @@ def sh9_project(rgb: np.ndarray):
 
 
 # task 6.5 haze balance: Florida haze is a pale, near-neutral humidity veil, not the horizon's
-# (often pink / lavender) tint - keep the horizon's brightness, pull 40% of its hue toward a
+# (pre-7.1 pink / lavender) tint - keep the horizon's brightness, pull 40% of its hue toward a
 # faintly blue white
 HAZE_NEUTRAL = (0.97, 1.0, 1.05)
-HAZE_DESAT = 0.4
+HAZE_DESAT = 0.2     # task 7.1: the sky horizon is no longer lavender, so less correction
 
 
 def haze_color(horizon):
