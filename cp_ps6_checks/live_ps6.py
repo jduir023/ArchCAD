@@ -167,6 +167,7 @@ dsc.isolate_qt_caches()
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+import modal_guard  # noqa: E402  (QB-15s: answer modal boxes during open_scene)
 import PySide6  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
@@ -235,11 +236,14 @@ pump(0.3)
 
 
 def open_scene(path):
+    # QB-15s: _start_pole() / open_project() can ask Save/Discard/Cancel when the drawing is
+    # dirty, and that modal box never returns on its own: answer it while the call runs
+    # (modal_guard), not only after (picks High once stalled on polebarn until rc 9).
     if path is None:
-        WIN._start_pole()
+        modal_guard.call_dismissing(WIN._start_pole, app=app)
         ok = True
     else:
-        ok = bool(WIN._canvas.open_project(str(path)))
+        ok = bool(modal_guard.call_dismissing(WIN._canvas.open_project, str(path), app=app))
     discard_boxes()
     return ok
 
@@ -470,7 +474,10 @@ def run_picks():
                     per['%s/%s fails' % (cam, cls)] = fails[:4]
                 good += okn
                 n += len(pts)
+        # QB-15s: a dirty drawing after the clicks (a 3D click taken as a drag-edit) is what
+        # made the next open_scene prompt; record it so a repeat is diagnosable.
         info.update(score='%d/%d' % (good, n), expect=expect, per=per,
+                    dirty=bool(getattr(WIN, '_document_is_dirty', lambda: None)()),
                     pass_=good == n == expect)
         P('PICKS', tag, info['score'], 'expect', expect, info['api'])
         out[tag] = info
