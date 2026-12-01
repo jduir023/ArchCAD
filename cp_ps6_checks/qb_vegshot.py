@@ -113,9 +113,14 @@ VIEWS = {'backyard_eye': ((back[0], back[1], gz + 6 * FT), (tc[0], tc[1], gz + 1
          'aerial': ((air[0], air[1], gz + 70 * FT), (tc[0], tc[1], gz), ARGS.hour, ARGS.sky),
          'far_cards': ((far[0], far[1], gz + 12 * FT), (hc[0], hc[1], gz + 12 * FT), ARGS.hour, ARGS.sky)}
 # v11-style dusk eye: street/front corner, looking at the wall that takes the service drop
-# (or the front-right corner if the drop is off).  Always recorded with sky='dusk'.
-from denngl_passes.veg_lib.lot import service_drop as _drop
-drop = _drop(site) if site is not None else None
+# (or the front-right corner if the drop is off / the --repo tree is older than QB-15x17).
+# Always recorded with sky='dusk'.
+drop = None
+try:
+    from denngl_passes.veg_lib.lot import service_drop as _drop
+    drop = _drop(site) if site is not None else None
+except Exception:
+    drop = None
 if drop is not None:
     att = drop['attach']
     fx, fy, nx, ny = drop['face']
@@ -129,6 +134,16 @@ if drop is not None:
     tz = max(float(att[2]) - 4 * FT, gz + 10 * FT)
     VIEWS['dusk_eye'] = ((float(eye_xy[0]), float(eye_xy[1]), ez),
                          (float(tgt_xy[0]), float(tgt_xy[1]), tz), 18.0, 'dusk')
+elif site is not None:
+    f = np.asarray(site.front, 'f8')
+    side = np.array((-f[1], f[0]))
+    hx0, hy0, hx1, hy1 = site.house
+    hc = np.array(((hx0 + hx1) / 2, (hy0 + hy1) / 2))
+    corner = hc + f * ((hy1 - hy0 + hx1 - hx0) * 0.25) + side * ((hx1 - hx0) * 0.35)
+    eye_xy = corner + f * 28 * FT + side * 18 * FT
+    VIEWS['dusk_eye'] = ((float(eye_xy[0]), float(eye_xy[1]), gz + 6 * FT),
+                         (float(hc[0] + f[0] * 8 * FT), float(hc[1] + f[1] * 8 * FT), gz + 14 * FT),
+                         18.0, 'dusk')
 res = {'plants': int(len(inst)), 'near_tall': int(len(tall)), 'cols': int(inst.shape[1])}
 for name, (eye, tgt, hour, sky) in VIEWS.items():
     img, drawn = shot(eye, tgt, hour=hour, sky=sky)
