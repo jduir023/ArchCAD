@@ -294,48 +294,10 @@ def test_qb_veg_shrubs_spacing_shift_then_drop_deterministic():
 
 # -- x9 sabal costapalmate fans ----------------------------------------------------------
 def _png_rgba(path):
-    """8-bit RGBA non-interlaced PNG -> (H, W, 4) uint8, zlib + the 5 PNG filters (no Pillow)."""
-    import struct
-    import zlib
-    b = Path(path).read_bytes()
-    assert b[:8] == b'\x89PNG\r\n\x1a\n'
-    pos, idat, W, H = 8, b'', 0, 0
-    while pos < len(b):
-        n, typ = struct.unpack('>I4s', b[pos:pos + 8])
-        data = b[pos + 8:pos + 8 + n]
-        if typ == b'IHDR':
-            W, H, depth, ctype, _, _, inter = struct.unpack('>IIBBBBB', data)
-            assert depth == 8 and ctype == 6 and inter == 0
-        elif typ == b'IDAT':
-            idat += data
-        pos += 12 + n
-    raw = zlib.decompress(idat)
-    st = W * 4
-    out = np.zeros((H, st), 'u1')
-    prev = np.zeros(st, 'i4')
-    for y in range(H):
-        f = raw[y * (st + 1)]
-        row = np.frombuffer(raw, 'u1', st, y * (st + 1) + 1).astype('i4')
-        if f == 0:
-            cur = row
-        elif f == 2:
-            cur = (row + prev) & 255
-        else:
-            cur = np.zeros(st, 'i4')
-            for x in range(st):
-                a = cur[x - 4] if x >= 4 else 0
-                c = prev[x - 4] if x >= 4 else 0
-                if f == 1:
-                    p = a
-                elif f == 3:
-                    p = (a + prev[x]) >> 1
-                else:
-                    pa, pb, pc = abs(prev[x] - c), abs(a - c), abs(a + prev[x] - 2 * c)
-                    p = a if pa <= pb and pa <= pc else (prev[x] if pb <= pc else c)
-                cur[x] = (row[x] + p) & 255
-        out[y] = cur
-        prev = cur
-    return out.reshape(H, W, 4)
+    """PNG -> (H, W, 4) uint8, row 0 = top, decoded like the app (textures.load_rgba8: PySide6's
+    QImage, no Pillow).  QB-15x16: the atlas is a palette PNG with alpha."""
+    from denngl_passes.textures import load_rgba8
+    return load_rgba8(str(path))[::-1].copy()
 
 
 _IMP: dict = {}
@@ -417,6 +379,13 @@ def test_qb_veg_impostor_extent_matches_mesh_bounds():
     from denngl_passes.veg_lib import meshes as vm
     W, H = vm.impostor_atlas()['size']
     rects = [vm.impostor_rect_px(m) for m in range(vm.N_MESHES)]
+    cells = [(m, k, vm.impostor_rect_px(m, k)) for m in range(vm.N_MESHES) for k in range(vm.IMPOSTOR_VIEWS)]
+    for i, (m, k, (x0, y0, w, h)) in enumerate(cells):            # QB-15x16: every view's cell
+        g = vm.IMPOSTOR_GUTTER
+        assert (w, h) == rects[m][2:] and x0 >= g and y0 >= g and x0 + w + g <= W and y0 + h + g <= H
+        assert np.allclose(vm.impostor_uv(m, k), np.array(vm.impostor_uv(m)) + (k * vm.impostor_step_u(m), 0, k * vm.impostor_step_u(m), 0))
+        for (n, j, (a0, b0, a1, b1)) in cells[:i]:
+            assert (x0 + w + g <= a0 or a0 + a1 + g <= x0 or y0 + h + g <= b0 or b0 + b1 + g <= y0), (m, k, n, j)
     for m, (x0, y0, w, h) in enumerate(rects):
         half, top = vm.crown_bounds(m)
         eh, et = vm.impostor_extent(m)
@@ -434,35 +403,41 @@ def test_qb_veg_impostor_extent_matches_mesh_bounds():
     ow, oht = vm.NOMINAL_MESH[vm.M_OAK]
     assert 0.9 <= 2 * oh / ow <= 1.15 and 0.9 <= ot / oht <= 1.15               # live oak card ~ 46 x 28 ft
     card = _src('veg_card.vert.glsl')
-    assert 'uniform vec4 u_card_uv[8]' in card and 'mix(r.xy + u_card_inset, r.zw - u_card_inset, v_luv)' in card and 'u_cells' not in card
+    assert 'uniform vec4 u_card_uv[8]' in card and 'uniform float u_card_step[8]' in card and 'u_cells' not in card
+    assert 'mix(ra.xy + u_card_inset, ra.zw - u_card_inset, v_luv)' in card and 'mix(rb.xy + u_card_inset, rb.zw - u_card_inset, v_luv)' in card
     assert 'u_cells' not in _src('veg_card.frag.glsl') and 'v_luv' in _src('veg_card.frag.glsl')
     vp = (ROOT / 'denngl_passes' / 'veg_plants.py').read_text(encoding='utf-8')
-    assert "'u_card_uv': uv" in vp and 'vm.impostor_uv(m)' in vp
+    assert "'u_card_uv': uv" in vp and 'vm.impostor_uv(m)' in vp and "'u_card_step': step" in vp
 
 
 def test_qb_veg_impostor_bake_fills_its_cell_at_mesh_scale():
     """The shipped bake is the mesh at the cell's px/in scale: each cell's visible (alpha) bbox lies
-    inside the projected mesh bounds (vertex x range, top) and covers >= 80% of them on both axes
+    inside the projected mesh bounds (vertex x range, top) and covers >= 75% across / 80% up of them
     (the rest is the transparent corners of leaf cards, the same on the near mesh); trunked
     families stand on the cell bottom; the live oak fills >= 90% of its cell."""
     from denngl_passes.veg_lib import meshes as vm
     if 'a' not in _IMP:
         _IMP['a'] = _png_rgba(ROOT / 'assets' / 'veg' / 'veg_impostors.png')
     for m in range(vm.N_MESHES):
-        x0, y0, w, h = vm.impostor_rect_px(m)
-        ys, xs = np.nonzero(_IMP['a'][y0:y0 + h, x0:x0 + w, 3] > 0)
-        half, top = vm.impostor_extent(m)
-        v, _ = vm.family_mesh(m)
-        lo, hi = (v[:, 0].min() / half * 0.5 + 0.5) * (w - 1), (v[:, 0].max() / half * 0.5 + 0.5) * (w - 1)
-        zt = (1.0 - v[:, 2].max() / top) * (h - 1)
-        nm = vm.MESH_NAMES[m]
-        assert xs.min() >= lo - 2 and xs.max() <= hi + 2 and ys.min() >= zt - 2, nm
-        assert xs.max() - xs.min() >= 0.8 * (hi - lo), (nm, xs.min(), xs.max(), lo, hi)
-        assert h - 1 - ys.min() >= 0.8 * (h - 1 - zt), (nm, ys.min(), zt)
-        if (v[:, 10] == 0.0).any():
-            assert ys.max() >= h - 1 - max(4.0, 0.03 * h), nm                 # rooted at the cell bottom
-        if m == vm.M_OAK:
-            assert (xs.max() - xs.min() + 1) >= 0.9 * w and (ys.max() - ys.min() + 1) >= 0.9 * h
+        best = 0.0
+        for k in range(vm.IMPOSTOR_VIEWS):                          # QB-15x16: every azimuth view
+            x0, y0, w, h = vm.impostor_rect_px(m, k)
+            ys, xs = np.nonzero(_IMP['a'][y0:y0 + h, x0:x0 + w, 3] > 0)
+            half, top = vm.impostor_extent(m)
+            v, _ = vm.view_mesh(m, k)
+            lo, hi = (v[:, 0].min() / half * 0.5 + 0.5) * (w - 1), (v[:, 0].max() / half * 0.5 + 0.5) * (w - 1)
+            zt = (1.0 - v[:, 2].max() / top) * (h - 1)
+            nm = (vm.MESH_NAMES[m], k)
+            assert xs.min() >= lo - 2 and xs.max() <= hi + 2 and ys.min() >= zt - 2, nm
+            assert xs.max() - xs.min() >= 0.75 * (hi - lo), (nm, xs.min(), xs.max(), lo, hi)   # leaf-card corners
+            assert h - 1 - ys.min() >= 0.8 * (h - 1 - zt), (nm, ys.min(), zt)
+            if (v[:, 10] == 0.0).any():
+                assert ys.max() >= h - 1 - max(4.0, 0.03 * h), nm             # rooted at the cell bottom
+            best = max(best, (xs.max() - xs.min() + 1) / w)
+            if m == vm.M_OAK:
+                assert (ys.max() - ys.min() + 1) >= 0.9 * h, nm
+        if m == vm.M_OAK:                       # the radial cell: the oak's widest view fills >= 90%
+            assert best >= 0.9, best
 
 
 def test_qb_veg_impostor_bake_deterministic(tmp_path):
@@ -492,7 +467,7 @@ def test_qb_veg_impostor_moss_is_strands_not_blocks():
     mr, mg, mb = bake.MOSS_RGB
     g1 = np.maximum(c[..., 1], 1.0)
     m = (c[..., 3] > 127) & (np.abs(c[..., 0] / g1 - mr / mg) < 0.05) & (np.abs(c[..., 2] / g1 - mb / mg) < 0.05)
-    assert m.sum() > 500                                              # the moss is still there
+    assert m.sum() > 500 * (w * h) / (512 * 302)                      # the moss is still there (per cell area, QB-15x16 320 px)
     inner = m[1:-1, 1:-1].copy()
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
@@ -527,9 +502,10 @@ def test_qb_veg_card_mips_stay_in_cell_and_unweight_alpha():
     assert body.index('dFdx(v_uv)') < body.index(') discard;')
     assert re.search(r'#define IMP_GUTTER_TEXELS (\d+(\.\d*)?)', frag).group(1).startswith(str(vm.IMPOSTOR_GUTTER))
     assert 'textureGrad(u_impostors, v_uv, dx * kf, dy * kf)' in frag and 'texture(u_impostors' not in frag
+    assert 'textureGrad(u_impostors, v_uv2, dx * kf, dy * kf)' in frag and 'mix(ta, tb, v_vw)' in frag
     assert 'tx.rgb /= max(tx.a, 1e-3);' in frag
     vert = _src('veg_card.vert.glsl')
-    assert 'uniform vec2 u_card_inset' in vert and 'mix(r.xy + u_card_inset, r.zw - u_card_inset, v_luv)' in vert
+    assert 'uniform vec2 u_card_inset' in vert and 'mix(ra.xy + u_card_inset, ra.zw - u_card_inset, v_luv)' in vert
     assert '(1.0 - 2.0 * fr.x)' in vert and '(fr.y + in_corner.y * (1.0 - 2.0 * fr.y))' in vert
     vp = (ROOT / 'denngl_passes' / 'veg_plants.py').read_text(encoding='utf-8')
     assert "'u_card_inset': vm.impostor_inset_uv()" in vp

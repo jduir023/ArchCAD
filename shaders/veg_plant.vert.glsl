@@ -10,6 +10,7 @@ in vec3 in_attr;
 in vec4 in_i0;
 in vec4 in_i1;
 in vec4 in_i2;
+in vec4 in_i3;                 // QB-15x16 (lean x, lean y, width mul, height mul)
 uniform mat4 u_view_proj;
 uniform mat4 u_cur_view_proj;
 uniform mat4 u_prev_view_proj;
@@ -30,10 +31,11 @@ out vec4 v_cur_clip;
 out vec4 v_prev_clip;
 void main() {
     float scale = in_i1.x;
-    vec3 p = veg_instance(in_pos, in_i0, scale);
-    vec3 n = normalize(veg_rotate(in_nrm, in_i0.w));
-    vec3 pc = p + veg_wind(in_i0.xyz, p, n, in_attr.x, in_attr.z, in_i2.z, in_i2.y, scale, u_time) * scale;
-    vec3 pp = p + veg_wind(in_i0.xyz, p, n, in_attr.x, in_attr.z, in_i2.z, in_i2.y, scale, u_prev_time) * scale;
+    float sh = scale * in_i3.w;                 // sway follows the instance's height
+    vec3 p = veg_xform(in_pos, in_i0, scale, in_i3);
+    vec3 n = veg_xform_n(in_nrm, in_i0, in_i3);
+    vec3 pc = p + veg_wind(in_i0.xyz, p, n, in_attr.x, in_attr.z, in_i2.z, in_i2.y, sh, u_time) * sh;
+    vec3 pp = p + veg_wind(in_i0.xyz, p, n, in_attr.x, in_attr.z, in_i2.z, in_i2.y, sh, u_prev_time) * sh;
     vec3 wc = zup_to_world(pc);
     v_world = wc;
     v_nrm = zup_to_world(n);

@@ -2,7 +2,8 @@
 
 Input: a veg_common.Site (plan inches, Z up) and the veg_tier() knobs.  Output: a
 float32 table, one row per plant (INST_FLOATS):
-    x, y, z (plan root), yaw (rad), scale, tint r, g, b, class, seed (0..1), species
+    x, y, z (plan root), yaw (rad), scale, tint r, g, b, class, seed (0..1), species,
+    age (0 young / 1 mature), lean x, lean y (plan radians), width mul, height mul   (QB-15x16)
 class = placement role / rule class (TREE framing tree, PALM tall accent, SHRUB foundation;
 + TREELINE_SPECIES_FLAG for the card-only treeline), species = veg_lib.meshes species id.
 Same footprint -> same seed -> same yard, every run (no time, no global RNG).
@@ -29,8 +30,10 @@ from .meshes import (TREE, PALM, SHRUB, NOMINAL, SABAL, LIVE_OAK, CREPE, HIBISCU
                      HAWTHORN, CLASS_OF)
 from . import yard
 
-INST_FLOATS = 11
+INST_FLOATS = 16
+BASE_FLOATS = 11                 # x .. species (placement); vary() adds the QB-15x16 columns
 SPECIES_COL = 10
+AGE_COL, LEAN_COL, WMUL_COL, HMUL_COL = 11, 12, 14, 15
 TREELINE_SPECIES_FLAG = 8.0      # species column += 8 for treeline rows (card-only)
 FAR_FRACTION = 0.4               # treeline rows actually placed per veg_treeline (60% cut)
 PALM_RING_FT = (16.0, 28.0)
@@ -334,14 +337,135 @@ def place(site, vt, keep_out=()) -> np.ndarray:
             row[8] += TREELINE_SPECIES_FLAG
             rows.append(row)
             placed += 1
-    return np.asarray(rows, 'f4').reshape(-1, INST_FLOATS)
+    return vary(np.asarray(rows, 'f4').reshape(-1, BASE_FLOATS), site)
+
+
+# -- QB-15x16 per-instance variation ---------------------------------------------------------
+# Trees looked uniform.  Every plant now gets its own age, proportions, lean and hue on top of
+# the placement's yaw / scale / tint.  All of it is a hash of the instance's plan position
+# (no draw from the placement RNG streams, so positions, species and every R0-R6 rule are
+# exactly what they were) and of the house rects (lean direction), so frames and tests are
+# stable and it works on any structure.  Ranges (tests read these tables):
+# * age mix (trees, palms, crepe, treeline): YOUNG_FRAC of each group by hash rank is young,
+#   at least one young and one mature in any group of 2+; young plants are AGE_SCALE smaller
+#   and slimmer (YOUNG_W / YOUNG_H), mature ones MATURE_W / MATURE_H (width <= 1: a crown never
+#   gets wider than the placement rules sized it for);
+# * lean (radians, top tilts away from the house +- LEAN_SPREAD): LEAN[kind];
+# * hue: rotation about grey by +- HUE_DEG[kind] degrees, then the age tone (young fresher
+#   yellow-green, mature deeper), channels clamped to TINT_CLAMP;
+# * foundation shrubs: hue only (a planted row stays matched; scale and spacing untouched).
+YOUNG_FRAC = 0.35
+AGE_SCALE = (0.55, 0.75)
+YOUNG_W, YOUNG_H = (0.80, 0.90), (1.00, 1.10)
+MATURE_W, MATURE_H = (0.92, 1.00), (0.95, 1.06)
+LEAN = {'tree': (0.0, math.radians(4.0)), 'palm': (math.radians(2.0), math.radians(10.0)),
+        'crepe': (0.0, math.radians(5.0)), 'shrub': (0.0, 0.0)}
+LEAN_SPREAD = math.radians(50.0)
+HUE_DEG = {'tree': 10.0, 'palm': 8.0, 'crepe': 8.0, 'shrub': 4.0}
+AGE_TONE = {0: (1.06, 1.08, 0.94), 1: (0.96, 0.97, 1.0)}
+TINT_CLAMP = (0.45, 1.3)
+_KIND = {TREE: 'tree', LIVE_OAK: 'tree', PALM: 'palm', SABAL: 'palm', CREPE: 'crepe'}
+
+
+def kind_of(species):
+    return _KIND.get(int(species), 'shrub')         # species column (the treeline flag is on class)
+
+
+def pos_hash(x, y, salt):
+    """Uniform [0, 1) per plan position (1/8 in grid) and salt: splitmix64 of the quantized
+    coordinates.  Vectorized; the same plant gets the same numbers on every run."""
+    qx = np.round(np.asarray(x, 'f8') * 8.0).astype(np.int64).astype(np.uint64)
+    qy = np.round(np.asarray(y, 'f8') * 8.0).astype(np.int64).astype(np.uint64)
+    with np.errstate(over='ignore'):
+        h = qx * np.uint64(0x9E3779B97F4A7C15) ^ (qy + np.uint64(0x632BE59BD9B4E019)) * np.uint64(0xBF58476D1CE4E5B9)
+        h ^= np.uint64(int(salt) & 0xFFFFFFFF) * np.uint64(0x94D049BB133111EB)
+        h ^= h >> np.uint64(30)
+        h *= np.uint64(0xBF58476D1CE4E5B9)
+        h ^= h >> np.uint64(27)
+        h *= np.uint64(0x94D049BB133111EB)
+        h ^= h >> np.uint64(31)
+    return (h >> np.uint64(11)).astype('f8') / float(1 << 53)
+
+
+def _hue_rotate(rgb, deg):
+    """Rotate tints about the grey axis (luminance-neutral hue shift), rows of rgb."""
+    a = np.radians(deg)[:, None]
+    k = np.full(3, 1.0 / math.sqrt(3.0))
+    c, s = np.cos(a), np.sin(a)
+    return rgb * c + np.cross(k, rgb) * s + k * (rgb @ k)[:, None] * (1.0 - c)
+
+
+def vary(base, site=None):
+    """(n, BASE_FLOATS) placement rows -> (n, INST_FLOATS) with the QB-15x16 variation."""
+    n = len(base)
+    out = np.zeros((n, INST_FLOATS), 'f4')
+    out[:, :BASE_FLOATS] = base
+    out[:, AGE_COL] = 1.0
+    out[:, WMUL_COL] = out[:, HMUL_COL] = 1.0
+    if not n:
+        return out
+    x, y = base[:, 0].astype('f8'), base[:, 1].astype('f8')
+    kinds = np.array([kind_of(s) for s in base[:, SPECIES_COL]])
+    tl = base[:, 8] >= TREELINE_SPECIES_FLAG
+    u = {k: pos_hash(x, y, i + 1) for i, k in enumerate(('age', 's', 'w', 'h', 'la', 'ld', 'hue'))}
+    tall = kinds != 'shrub'
+    # age mix by hash rank, per group (near tall plants, treeline): >= 1 young and >= 1 mature
+    for grp in (tall & ~tl, tall & tl):
+        idx = np.nonzero(grp)[0]
+        if len(idx) < 2:
+            continue
+        ny = min(max(int(round(YOUNG_FRAC * len(idx))), 1), len(idx) - 1)
+        young = idx[np.argsort(u['age'][idx], kind='stable')[:ny]]
+        out[young, AGE_COL] = 0.0
+    yg = tall & (out[:, AGE_COL] < 0.5)
+    mt = tall & ~yg
+    lerp = lambda r, t: r[0] + (r[1] - r[0]) * t
+    out[yg, 4] *= lerp(AGE_SCALE, u['s'][yg])
+    out[yg, WMUL_COL] = lerp(YOUNG_W, u['w'][yg])
+    out[yg, HMUL_COL] = lerp(YOUNG_H, u['h'][yg])
+    out[mt, WMUL_COL] = lerp(MATURE_W, u['w'][mt])
+    out[mt, HMUL_COL] = lerp(MATURE_H, u['h'][mt])
+    # lean: away from the house centre (plan geometry) +- LEAN_SPREAD
+    if site is not None and getattr(site, 'house', None):
+        hx0, hy0, hx1, hy1 = site.house
+        cx, cy = (hx0 + hx1) / 2.0, (hy0 + hy1) / 2.0
+    else:
+        cx, cy = float(x.mean()), float(y.mean())
+    away = np.arctan2(y - cy, x - cx) + (u['ld'] * 2.0 - 1.0) * LEAN_SPREAD
+    lo = np.array([LEAN[k][0] for k in kinds])
+    hi = np.array([LEAN[k][1] for k in kinds])
+    amt = lo + (hi - lo) * u['la']
+    out[:, LEAN_COL] = np.cos(away) * amt
+    out[:, LEAN_COL + 1] = np.sin(away) * amt
+    # hue + age tone on the tint
+    hue = np.array([HUE_DEG[k] for k in kinds]) * (u['hue'] * 2.0 - 1.0)
+    rgb = _hue_rotate(base[:, 5:8].astype('f8'), hue)
+    tone = np.where(tall[:, None], np.where(yg[:, None], AGE_TONE[0], AGE_TONE[1]), 1.0)
+    out[:, 5:8] = np.clip(rgb * tone, *TINT_CLAMP)
+    return out
+
+
+def full(inst):
+    """Rows with fewer than INST_FLOATS columns (older callers / hand-built tables) padded with
+    the neutral variation (mature, upright, unit proportions)."""
+    inst = np.asarray(inst, 'f4')
+    if inst.ndim == 2 and inst.shape[1] >= INST_FLOATS:
+        return inst
+    out = np.zeros((len(inst), INST_FLOATS), 'f4')
+    out[:, :inst.shape[1]] = inst
+    out[:, AGE_COL] = 1.0
+    out[:, WMUL_COL] = out[:, HMUL_COL] = 1.0
+    return out
 
 
 def bounds_radius(inst):
-    """Bounding-sphere radius per row (inches)."""
+    """Bounding-sphere radius per row (inches), proportions and lean included."""
+    inst = full(inst)
     sp = inst[:, SPECIES_COL].astype(int)
     w = np.array([max(NOMINAL[s]) for s in sorted(NOMINAL)], 'f4')
-    return w[np.clip(sp, 0, len(w) - 1)] * inst[:, 4] * 0.6
+    prop = np.maximum(inst[:, WMUL_COL], inst[:, HMUL_COL])
+    lean = 1.0 + np.hypot(inst[:, LEAN_COL], inst[:, LEAN_COL + 1])
+    return w[np.clip(sp, 0, len(w) - 1) % len(w)] * inst[:, 4] * 0.6 * prop * lean
 
 
 def counts(inst):

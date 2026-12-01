@@ -25,11 +25,26 @@ from .base import Pass, set_all, bind_tex, camera_uniforms, bind_lighting
 from .veg_lib.common import (veg_tier, site_for_gpu, frustum_planes, spheres_visible, plan_to_world,
                              world_to_plan, asset_path, BUDGET_MS_HIGH)
 from .veg_lib import meshes as vm
-from .veg_lib.scatter import place, lod_split, bounds_radius, INST_FLOATS, TREELINE_SPECIES_FLAG, SPECIES_COL
+from .veg_lib.scatter import (place, lod_split, bounds_radius, INST_FLOATS, TREELINE_SPECIES_FLAG, SPECIES_COL,
+                              BASE_FLOATS, LEAN_COL, full)
 from .veg_lib.lot import anchors
 from .veg_lib import toggles
 
-DRAW_FLOATS = INST_FLOATS + 1     # instance row + LOD fade
+# QB-15x16 draw row (4 vec4 per instance, veg_wind.glsl): i0 = (x, y, z, yaw), i1 = (scale, tint),
+# i2 = (class, seed, species, LOD fade), i3 = (lean x, lean y, width mul, height mul).  The age
+# column stays on the CPU (it is already in scale / proportions / tint).
+DRAW_FLOATS = 16
+I3 = 12
+
+
+def draw_rows(inst, fade=None):
+    """Instance rows -> (n, DRAW_FLOATS) GPU rows (fade None = 1, the shadow casters)."""
+    inst = full(inst)
+    rows = np.empty((len(inst), DRAW_FLOATS), 'f4')
+    rows[:, :BASE_FLOATS] = inst[:, :BASE_FLOATS]
+    rows[:, BASE_FLOATS] = 1.0 if fade is None else fade
+    rows[:, I3:] = inst[:, LEAN_COL:LEAN_COL + 4]
+    return rows
 WIND_DIR = (0.8, 0.6)       # same plan wind as CP's grass
 WIND_STRENGTH = 0.35
 GUST = (900.0, 0.5)         # gust cell (inches), travel (cells / s): ~37 ft/s gust fronts
@@ -135,11 +150,13 @@ def static_tables():
         ext[:vm.N_MESHES] = [vm.impostor_extent(m) for m in range(vm.N_MESHES)]
         uv = np.zeros((8, 4), 'f4')                        # u_card_uv[8]: aspect-fit cells (QB-15x10)
         uv[:vm.N_MESHES] = [vm.impostor_uv(m) for m in range(vm.N_MESHES)]
+        step = np.zeros(8, 'f4')                           # u_card_step[8]: view to view (QB-15x16)
+        step[:vm.N_MESHES] = [vm.impostor_step_u(m) for m in range(vm.N_MESHES)]
         _STATIC.update({
             'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
             'u_sp_leaf': sp_leaf_array(), 'u_sp_bloom': sp_bloom_array(), 'u_gust': GUST,
             'u_sp_wind': sp_wind_array(), 'u_bark_tints': bark_tint_array(),
-            'u_card_ext': ext, 'u_card_uv': uv, 'u_card_inset': vm.impostor_inset_uv()})
+            'u_card_ext': ext, 'u_card_uv': uv, 'u_card_step': step, 'u_card_inset': vm.impostor_inset_uv()})
     return _STATIC
 
 
@@ -357,9 +374,7 @@ class VegPlantsPass(Pass):
         sort by family and one row build instead of a mask + hstack per family."""
         fam = family_col(inst)[near]
         order = np.argsort(fam, kind='stable')
-        rows = np.empty((len(near), DRAW_FLOATS), 'f4')
-        rows[:, :INST_FLOATS] = inst[near[order]]
-        rows[:, INST_FLOATS] = nf[order]
+        rows = draw_rows(inst[near[order]], nf[order])
         counts = np.bincount(fam, minlength=vm.N_MESHES)
         out, o = [], 0
         for sp in range(vm.N_MESHES):
@@ -403,9 +418,7 @@ class VegPlantsPass(Pass):
             near_draws = self._near_draws(inst, near, nf) if len(near) else []
             n_far = len(far)
             if n_far:
-                rows = np.empty((n_far, DRAW_FLOATS), 'f4')
-                rows[:, :INST_FLOATS] = inst[far]
-                rows[:, INST_FLOATS] = ff
+                rows = draw_rows(inst[far], ff)
                 self._upload('far', 0, rows)
             self._draw_memo = (dkey, near_draws, n_far)
         if not near_draws and not n_far:
@@ -430,7 +443,7 @@ class VegPlantsPass(Pass):
             for sp, cnt in near_draws:
                 vbo, ibo, _n = g['mesh'][sp]
                 v = _vao(ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                  (g['ibuf'][sp], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                                  (g['ibuf'][sp], '4f 4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2', 'in_i3'))], ibo, self._vaos,
                          (id(p), ('near', sp)))
                 v.render(moderngl.TRIANGLES, instances=cnt)
                 self.drawn['near'] += cnt
@@ -444,7 +457,7 @@ class VegPlantsPass(Pass):
             bind_lighting(p, frame, first_unit=8)
             bind_tex(p, 'u_impostors', g['textures']['veg_impostors.png'], 0)
             v = _vao(ctx, p, [(g['card_vbo'], '2f', ('in_corner',)),
-                              (g['card_ibuf'], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
+                              (g['card_ibuf'], '4f 4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2', 'in_i3'))], g['card_ibo'], self._vaos,
                      (id(p), ('far', 0)))
             v.render(moderngl.TRIANGLES, instances=n_far)
             self.drawn['far'] = n_far
@@ -475,8 +488,7 @@ class VegPlantsPass(Pass):
             else:
                 fam = family_col(inst)[near]
                 order = np.argsort(fam, kind='stable')
-                rows = np.ones((len(near), DRAW_FLOATS), 'f4')
-                rows[:, :INST_FLOATS] = inst[near[order]]
+                rows = draw_rows(inst[near[order]])
                 counts = np.bincount(fam, minlength=vm.N_MESHES)
                 todo, o = [], 0
                 for sp in range(vm.N_MESHES):
@@ -499,7 +511,7 @@ class VegPlantsPass(Pass):
         for sp, cnt in todo:
             vbo, ibo, _ = g['mesh'][sp]
             v = _vao(self.ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                   (g['sbuf'][sp], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                                   (g['sbuf'][sp], '4f 4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2', 'in_i3'))], ibo, self._vaos,
                      (id(p), ('shadow', sp)))
             v.render(moderngl.TRIANGLES, instances=cnt)
             n += cnt

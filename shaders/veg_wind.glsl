@@ -1,7 +1,10 @@
 // veg_wind.glsl - QB (qb-rend-veg): plant instancing + wind, shared by veg_plant.vert and
 // veg_card.vert.  Plants are built in plan space (Z up, inches) and emitted in the world
 // (Quick, Y-up) frame like CP's grass (common.glsl zup_to_world).
-// Instance: i0 = (x, y, z, yaw), i1 = (scale, tint r, g, b), i2 = (class, seed, species, fade).
+// Instance: i0 = (x, y, z, yaw), i1 = (scale, tint r, g, b), i2 = (class, seed, species, fade),
+// i3 = (lean x, lean y, width mul, height mul) (QB-15x16: plan-radian lean vector, the top tilts
+// along it; proportions per instance).  veg_xform is the one transform the near mesh, its shadow
+// casters and the far card all use, so the LODs and the shadows agree.
 // Wind (QB-15x5): trunk / crown bend (tip^2, length kept), per-instance phase AND frequency
 // (seed; bigger plants sway slower), a travelling gust field (targets['wind'], the same one
 // CP's grass can read, PROPOSE_TO_CP.md sec. 7), leaf flutter along the card normal and a
@@ -14,14 +17,26 @@ uniform float u_wind_strength;    // 0..1 (same feel as CP's grass: 0.35)
 uniform vec2 u_gust;              // gust cell size (inches), gust travel (cells / s)
 uniform vec4 u_sp_wind[VEG_NSP];  // per species: tip sway (in), flutter (in), sway rate (rad/s), frond wave
 uniform float u_flutter_mul;      // 1 colour pass, 0 shadow casters (no flutter shimmer in the maps)
-vec3 veg_instance(vec3 p, vec4 i0, float scale) {
-    float c = cos(i0.w), s = sin(i0.w);
-    vec3 q = vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z) * scale;
-    return q + i0.xyz;
-}
 vec3 veg_rotate(vec3 n, float yaw) {
     float c = cos(yaw), s = sin(yaw);
     return vec3(c * n.x - s * n.y, s * n.x + c * n.y, n.z);
+}
+// Rotate q (plan, about the root) so +z tilts by |lean| toward lean's direction (Rodrigues).
+vec3 veg_lean(vec3 q, vec2 lean) {
+    float a = length(lean);
+    if (a < 1e-5) return q;
+    vec3 k = vec3(-lean.y, lean.x, 0.0) / a;
+    float c = cos(a), s = sin(a);
+    return q * c + cross(k, q) * s + k * dot(k, q) * (1.0 - c);
+}
+// Plan-space position of a unit-scale mesh vertex: proportions, scale, yaw, lean, root.
+vec3 veg_xform(vec3 p, vec4 i0, float scale, vec4 i3) {
+    vec3 q = p * vec3(i3.z, i3.z, i3.w) * scale;
+    return veg_lean(veg_rotate(q, i0.w), i3.xy) + i0.xyz;
+}
+vec3 veg_xform_n(vec3 n, vec4 i0, vec4 i3) {
+    vec3 m = n / max(vec3(i3.z, i3.z, i3.w), vec3(1e-3));
+    return normalize(veg_lean(veg_rotate(m, i0.w), i3.xy));
 }
 vec4 veg_sp_wind(float sp) {
     return u_sp_wind[int(clamp(mod(sp, float(VEG_NSP)), 0.0, float(VEG_NSP - 1)) + 0.5)];
