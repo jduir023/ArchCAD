@@ -640,8 +640,8 @@ def test_qb_veg_acad_byte_identical(tmp_path):
         for k in (b'veg', b'decal', b'props_lot', b'atmos'):
             assert k not in b.read_bytes() or k in a.read_bytes()
     finally:
-        win.close()
-        win.deleteLater()
+        from tests._qb_qt import close_and_delete
+        close_and_delete(win)          # deleteLater alone never runs without an event loop (x14)
     assert src.read_bytes() == before
 
 
@@ -954,3 +954,31 @@ def test_qb_veg_static_camera_skips_rows_uploads_and_lod(monkeypatch):
         assert len(splits) == 1 and len(rows) == 1
     finally:
         r.release()
+
+
+# -- QB-15x14 reverse-run widget leak --------------------------------------------------------
+
+def test_qb_retired_estimator_rows_and_closed_window_do_not_stay_top_level():
+    """Retired estimator rows and a closed MainWindow are gone after flush_deletes(); without it
+    each new/open/preset left 2-6 hidden est_* top-levels and every closed window ~110 more."""
+    from tests._offscreen import app
+    from tests._qb_qt import flush_deletes, close_and_delete, top_level_count
+    from mainwindow import MainWindow
+    from tests._general_plans import plan_items
+    app()
+    flush_deletes()
+    est = ('est_room_row', 'est_open_row')
+    n0, e0 = top_level_count(), top_level_count(est)
+    win = MainWindow()
+    try:
+        for name in ('house_garage', 'lshape', 'deck'):
+            win._canvas.new_project()
+            win._canvas.paste_items(plan_items(name), 0.0, 0.0)
+            app().processEvents()
+            win._build_3d_faces('gable', rich=True)
+        assert top_level_count(est) >= e0              # rows retired, deletion still pending
+        flush_deletes()
+        assert top_level_count(est) == e0              # ...and gone after the flush
+    finally:
+        close_and_delete(win)
+    assert top_level_count() <= n0                     # the window and its popups went too
