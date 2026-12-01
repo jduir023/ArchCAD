@@ -250,7 +250,9 @@ def facade_fill(night_k, look=None) -> float:
 # r10: the dusk glow sits on the sun's side of the sky, so walls facing away from the low sun get only
 # FACADE_AWAY of the facade fill (pbr.frag u_facade_away; smooth over the wall's facing).  gen:twostory's
 # long wall (in shade by day, away from the dusk sun) read brighter at dusk than by day with the full fill.
-FACADE_AWAY = 0.55
+# r11: .55 -> .85.  At .55 that long wall fell from 122 to 99 (CQ v12); .85 lifts it to ~115 while the
+# sun-side gable keeps its fill (156) and the house box stays under daylight (t15a: 115.7 vs 116.6).
+FACADE_AWAY = 0.85
 
 
 def facade_away(night_k, look=None) -> float:
