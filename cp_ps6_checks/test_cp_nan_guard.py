@@ -802,3 +802,61 @@ def test_r6_wet_roof_slope_sheen_brighter_and_finite(ctx):
             _finite(_pbr_floor(ctx, p, vbo, ibo)[0][..., :3], 0.0, 60000.0)
     for x in keep + [vbo, ibo]:
         x.release()
+
+
+def _wet_probe(ctx, body):
+    """CP r7: a fullscreen probe that includes wet.glsl (no IBL) and writes one vec4 per pixel."""
+    from denngl_passes.frame_view import shader_source
+    fs = shader_source('wet', {}) + '\nout vec4 o_v;\n' + body
+    return ctx.program(vertex_shader=shader_source('fullscreen.vert', {}), fragment_shader=fs)
+
+
+def test_r7_wet_pool_fg_film_gloss_scales_and_hostile_inputs(ctx):
+    """CP r7 (QB ask 1): cp_wet_pool_fg's gloss share mixes roughness / spec back to dry, film_scale
+    scales the roof film, (1, 1) == cp_wet_pool_m, and NaN / Inf scales fall back to 1 (finite)."""
+    body = """uniform float u_fs; uniform float u_g; uniform float u_m;
+void main() {
+    vec3 a = vec3(0.3, 0.25, 0.2); float r = 0.9, s = 0.5, pm, fm; vec3 N = normalize(vec3(0.0, 0.8, 0.6));
+    if (u_m > 0.5) cp_wet_pool_m(a, r, N, s, 0.0, N, vec3(10.0, 0.0, 20.0), 1.0, 0.85, 0.0, pm, fm);
+    else cp_wet_pool_fg(a, r, N, s, 0.0, N, vec3(10.0, 0.0, 20.0), 1.0, 0.85, 0.0, u_fs, u_g, pm, fm);
+    o_v = vec4(luminance(a), r, s, fm);
+}"""
+    p = _wet_probe(ctx, body)
+
+    def val(fs, g, m=0.0):
+        p['u_fs'].value, p['u_g'].value, p['u_m'].value = fs, g, m
+        return _run(ctx, p)[0, 0]
+    ref = val(0.0, 0.0, 1.0)
+    full = val(1.0, 1.0)
+    assert np.allclose(full, ref, atol=1e-6)
+    matte = val(0.0, 0.0)
+    assert math.isclose(float(matte[1]), 0.9, abs_tol=1e-5) and math.isclose(float(matte[2]), 0.5, abs_tol=1e-5)
+    assert matte[3] == 0.0 and full[3] > 0.0 and math.isclose(float(matte[0]), float(full[0]), rel_tol=1e-5)
+    part = val(1.0, 0.3)
+    assert full[1] < part[1] < matte[1]
+    for fs, g in ((np.nan, np.nan), (np.inf, -np.inf), (1e30, -1e30), (-5.0, 9.0)):
+        v = val(fs, g)
+        assert np.isfinite(v).all()
+        if not np.isfinite(fs) and not np.isfinite(g):
+            assert np.allclose(v, ref, atol=1e-6)
+    p.release()
+
+
+def test_r7_pool_grade_glsl_matches_python_and_is_finite(ctx):
+    """CP r7 (QB ask 2): wet.glsl cp_pool_grade == pbr_materials.pool_grade; hostile inputs -> 1."""
+    import pbr_materials as pm
+    body = """uniform vec4 u_rect; uniform vec2 u_front; uniform vec2 u_p; uniform float u_low;
+void main() { o_v = vec4(cp_pool_grade(u_rect, u_front, u_p, u_low)); }"""
+    p = _wet_probe(ctx, body)
+    rect, f = (-100.0, 50.0, 300.0, 90.0), (0.6, 0.8)
+    g = pm.pool_grade(rect, f)
+    p['u_rect'].value, p['u_front'].value, p['u_low'].value = rect, f, pm.POOL_LOW
+    for xy in ((0.0, 60.0), (-100.0, 50.0), (300.0, 90.0), (120.0, 70.0), (900.0, -40.0)):
+        p['u_p'].value = xy
+        assert math.isclose(float(_run(ctx, p)[0, 0, 0]), g(*xy), abs_tol=1e-4)
+    for bad in (dict(u_rect=(np.nan, 0.0, 1.0, 1.0)), dict(u_front=(np.inf, 0.0)), dict(u_p=(np.nan, 1.0)), dict(u_low=np.nan)):
+        for k, v in bad.items():
+            p[k].value = v
+        assert float(_run(ctx, p)[0, 0, 0]) == 1.0
+        p['u_rect'].value, p['u_front'].value, p['u_low'].value, p['u_p'].value = rect, f, pm.POOL_LOW, (0.0, 60.0)
+    p.release()

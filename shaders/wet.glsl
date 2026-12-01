@@ -44,10 +44,18 @@
 // in them from the aerial view too (IBL / SSR pick the roughness up from o_normal_rough).
 // r6: puddle = the puddle mask (0..1), film = the wet-film amount on roof slopes, for
 // cp_puddle_reflect / cp_film_reflect (pbr.frag).
-void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
-                   vec3 Ng, vec3 world, float wet, float k, float pool, out float puddle, out float film) {
+// r7 (QB PROPOSE_TO_CP QB-15x15 ask 1): film_scale x the roof-film amount (0 = no sky sheen: leaves,
+// mulch) and gloss = share of the water-film gloss (roughness / specular floor mixed back toward the
+// dry finish: 0 = darken only, 1 = full) - pbr_materials.wet_params(kind) gives (k, pool, film, gloss).
+// Bad film_scale / gloss -> 1 (= cp_wet_pool_m).
+void cp_wet_pool_fg(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
+                    vec3 Ng, vec3 world, float wet, float k, float pool, float film_scale, float gloss,
+                    out float puddle, out float film) {
     puddle = 0.0;
     film = 0.0;
+    float r0 = rough, s0 = spec;
+    float g = bad_f(gloss) ? 1.0 : saturate(gloss);
+    float fs = bad_f(film_scale) ? 1.0 : saturate(film_scale);
     if (bad_f(wet) || bad_f(k) || !(wet > 0.0) || !(k > 0.0)) return;
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
@@ -60,6 +68,9 @@ void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout flo
     // r6: water film: glossier on the roof slopes and deck (visible sky / sun highlights at eye level)
     rough = mix(rough, mix(WET_ROUGH_SLOPE, WET_ROUGH_FLAT, up), 0.92 * wk);
     spec = mix(spec, max(spec, WET_SPEC), wk);   // r5: wet film sheen (F0 ~0.1) reads from above
+    rough = mix(r0, rough, g);                   // r7: gloss share (mulch 0, foliage 0.3, else 1)
+    spec = mix(s0, spec, g);
+    film *= fs;
     if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {
         vec2 pz = world.xz;
         float n = value_noise(pz / 70.0) * 0.65 + value_noise(pz / 19.0 + 7.3) * 0.35;
@@ -78,6 +89,20 @@ void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout flo
         cp_specw_cap = min(cp_specw_cap, mix(1.0, WET_REFL_CAP, pave));
 #endif
     }
+}
+void cp_wet_pool_m(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
+                   vec3 Ng, vec3 world, float wet, float k, float pool, out float puddle, out float film) {
+    cp_wet_pool_fg(albedo, rough, N, spec, metal, Ng, world, wet, k, pool, 1.0, 1.0, puddle, film);
+}
+// r7 (QB ask 2): plan pool grade, same as pbr_materials.pool_grade: low (house end) .. 1 at the
+// street end of a slab, along front.  rect = plan (x0, y0, x1, y1); bad input -> 1.
+float cp_pool_grade(vec4 rect, vec2 front, vec2 p, float low) {
+    if (bad_f(rect.x + rect.y + rect.z + rect.w) || bad_f(front.x + front.y) || bad_f(p.x + p.y) || bad_f(low)) return 1.0;
+    vec4 d = vec4(dot(rect.xy, front), dot(rect.zy, front), dot(rect.xw, front), dot(rect.zw, front));
+    float lo = min(min(d.x, d.y), min(d.z, d.w)), hi = max(max(d.x, d.y), max(d.z, d.w));
+    float t = hi - lo > 1e-6 ? saturate((dot(p, front) - lo) / (hi - lo)) : 1.0;
+    float l = saturate(low);
+    return l + (1.0 - l) * t;
 }
 void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
                  vec3 Ng, vec3 world, float wet, float k, float pool) {

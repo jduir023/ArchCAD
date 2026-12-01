@@ -69,11 +69,56 @@ WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
     'shingle': 0.95, 'metalroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
     'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
+    'mulch': 0.85, 'foliage': 0.5,              # r7 (QB ask 1): bark mulch / potting soil wets like soil, leaves like grass
 }
 WET_DEFAULT = 0.3
 # r5: puddle amount on the flat (up-facing) parts of a finish (pbr.frag u_wet_pool): paving pools,
 # a deck holds shallower films between boards; everything else none.
 WET_POOL = {'concrete': 1.0, 'lines_ground': 1.0, 'stone': 0.8, 'cutstone': 0.8, 'deckwood': 0.7}
+# r7 (QB PROPOSE_TO_CP QB-15x15 ask 1): roof-film sky sheen share and water-film gloss share per kind
+# (wet.glsl cp_wet_pool_fg film_scale / gloss; default 1 = full wet.glsl).  Thin, near-flat leaves
+# would turn into sky mirrors and very dark porous mulch would read brighter wet at full gloss.
+WET_FILM = {'mulch': 0.0, 'foliage': 0.0}
+WET_GLOSS = {'mulch': 0.0, 'foliage': 0.3}
+POOL_LOW = 0.55       # r7 (QB ask 2): pool share at a slab's high (house) end; 1 at its street end
+
+
+def wet_params(kind):
+    """r7: (wet_k, pool, film, gloss) for a finish kind - the per-vertex / per-material wet inputs of
+    wet.glsl cp_wet_pool_fg (k, pool, film_scale, gloss).  None / unknown -> (WET_DEFAULT, 0, 1, 1)."""
+    k = str(kind) if kind is not None else None
+    return (float(WET_KIND.get(k, WET_DEFAULT)), float(WET_POOL.get(k, 0.0)),
+            float(WET_FILM.get(k, 1.0)), float(WET_GLOSS.get(k, 1.0)))
+
+
+def pool_grade(rect, front, low=POOL_LOW):
+    """r7: plan pool grade for a slab (QB ask 2): returns g(x, y) -> low .. 1, low at the slab's house
+    end and 1 at its street end along `front` (drives drain to the street), from the plan rect only
+    (x0, y0, x1, y1) so it holds on any structure.  Same maths as wet.glsl cp_pool_grade.  Bad rect /
+    front / low -> g == 1 everywhere (no grading); bad points -> 1."""
+    import math
+    try:
+        x0, y0, x1, y1 = (float(v) for v in rect)
+        fx, fy = (float(v) for v in front)
+        lw = float(low)
+    except (TypeError, ValueError):
+        return lambda x, y: 1.0
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1, fx, fy, lw)):
+        return lambda x, y: 1.0
+    lw = min(max(lw, 0.0), 1.0)
+    ds = [x * fx + y * fy for x in (x0, x1) for y in (y0, y1)]
+    lo, hi = min(ds), max(ds)
+
+    def g(x, y):
+        try:
+            d = float(x) * fx + float(y) * fy
+        except (TypeError, ValueError):
+            return 1.0
+        if not math.isfinite(d):
+            return 1.0
+        t = (d - lo) / (hi - lo) if hi - lo > 1e-6 else 1.0
+        return lw + (1.0 - lw) * min(max(t, 0.0), 1.0)
+    return g
 
 GLASS_DEFAULT = {'transmission': 0.9, 'ior': 1.52, 'thickness': 0.25, 'roughness': 0.03}
 
