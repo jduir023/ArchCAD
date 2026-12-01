@@ -17,7 +17,7 @@ import numpy as np
 from .base import (Pass, mesh_vao, set_all, camera_uniforms, bind_lighting, bind_tex, MaterialBinder, release_vaos,
                    bind_veg_mask)
 from .textures import TextureCache
-from .frame_view import has_uniform
+from .frame_view import has_uniform, set_uniform
 
 DIRT_TILE_IN = 54.0        # world inches per repeat of the Ground037 dirt albedo on the worn strip
 
@@ -209,11 +209,28 @@ class OpaquePBRPass(Pass):
         lawn = lawn_spec is not None
         mow = mow_uniform(lawn_spec)
         ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
+        self.binder.begin()                   # task 8.1: same material as the last item -> no re-bind
+        try:
+            self._draw_loop(frame, items, p, lawn, mow, dirt, veg_unit, ground_set)
+        finally:
+            self.binder.end()
+        return p
+
+    def _draw_loop(self, frame, items, p, lawn, mow, dirt, veg_unit, ground_set):
+        ctx = self.ctx
+        tier = frame.tier
+        u_model = p['u_model'] if has_uniform(p, 'u_model') else None
+        u_gf = p['u_ground_fade'] if has_uniform(p, 'u_ground_fade') else None
+        last_gf = None
         for it in items:
-            m = self.material(it.material, frame.tier)
-            self.binder.bind(p, m, frame.tier)
+            m = self.material(it.material, tier)
+            self.binder.bind(p, m, tier)
             gf = tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))
-            set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
+            if u_model is not None:
+                set_uniform(p, 'u_model', it.model)
+            if u_gf is not None and gf != last_gf:
+                u_gf.value = gf
+                last_gf = gf
             if gf[3] > 0.5:
                 set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0, 'u_mow': mow})
                 bind_veg_mask(p, frame, veg_unit)
@@ -227,7 +244,6 @@ class OpaquePBRPass(Pass):
                 set_all(p, {'u_lawn_on': 0.0, 'u_dirt_on': 0.0, 'u_veg_mask_on': 0.0})
                 ground_set = False
             mesh_vao(ctx, p, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
-        return p
 
     def dirt_binding(self, frame):
         """(mask tex, dirt albedo tex, u_dirt_rect, u_dirt_uv) for frame.lawn, or None.

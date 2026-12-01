@@ -247,29 +247,69 @@ class MaterialBinder:
     def __init__(self, res, tex_cache):
         self.res = res
         self.tex = tex_cache
+        self._last = None          # (prog, m, tier) of the last bind inside a begin()/end() run
+        self._run = False
+        self._vals = {}            # (id(prog), id(m), tier name) -> (prog, m, [(uniform, value)], maps)
+        self.binds = self.skips = 0
+
+    def begin(self):
+        """Start a draw loop: consecutive items with the same material skip the re-bind
+        (texture units 0..5 and the material uniforms are owned by this loop until end())."""
+        self._last, self._run = None, True
+
+    def end(self):
+        self._last, self._run = None, False
 
     def bind(self, prog, m, tier):
-        mask = 0
+        if self._run and self._last is not None and self._last[0] is prog and self._last[1] is m \
+                and self._last[2] is tier:
+            self.skips += 1
+            return
+        self.binds += 1
+        k = (id(prog), id(m), tier.name)
+        e = self._vals.get(k)
+        if e is None or e[0] is not prog or e[1] is not m:
+            if len(self._vals) > 8192:
+                self._vals.clear()
+            e = self._vals[k] = (prog, m) + self._prepare(prog, m, tier)
+        for unit, path, size in e[3]:
+            if path:
+                self.tex.get(path, size).use(location=unit)
+            else:
+                self.res.white_tex().use(location=unit)
+        for u, v in e[2]:
+            u.value = v
+        self._last = (prog, m, tier) if self._run else None
+
+    def _prepare(self, prog, m, tier):
+        """-> ([(uniform, value)] incl. sampler units, [(unit, path or None, size)]): computed once
+        per (program, material, tier); the per-item cost is then the GL writes only (task 8.1)."""
+        mask, maps, vals = 0, [], []
         for role, uname, unit in self.ROLES:
             path = m.get('maps', {}).get(role)
             if role == 'height' and tier.pom_steps == 0:
                 path = None
             if path:
-                self.tex.get(path, min(tier.texture_res, m.get('max_size', 2048))).use(location=unit)
                 mask |= 1 << unit
-            else:
-                self.res.white_tex().use(location=unit)
+            maps.append((unit, path, min(tier.texture_res, m.get('max_size', 2048))))
             if has_uniform(prog, uname):
-                prog[uname].value = unit
-        set_all(prog, {
+                vals.append((prog[uname], unit))
+        for k, v in self.uniforms(m, tier, mask).items():
+            if has_uniform(prog, k):
+                vals.append((prog[k], v))
+        return vals, maps
+
+    @staticmethod
+    def uniforms(m, tier, mask):
+        return {
             'u_has_maps': mask, 'u_base_color': tuple(m['base']), 'u_roughness': m['roughness'],
             'u_metalness': m['metalness'], 'u_rough_min': float(m.get('rough_min', 0.0)), 'u_specular': m['specular'], 'u_normal_strength': m['normal_strength'],
             'u_uv_scale': tuple(m['uv_scale']), 'u_tint_mode': m['tint_mode'], 'u_tint_ref': m['tint_ref'],
             'u_stochastic': 1.0 if (tier.stochastic_tiling and m.get('stochastic', True)) else 0.0,
             'u_pom_scale': m['pom_scale'], 'u_weather': float(m.get('weather', 0.0)),
             'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))), 'u_proc': int(m.get('proc', 0)),
-            'u_emissive': tuple(m['emissive']), 'u_opacity': m['opacity'],
-        })
+            'u_emissive': tuple(float(x) for x in m['emissive']), 'u_opacity': m['opacity'],
+        }
 
 
 def halton(i, b):

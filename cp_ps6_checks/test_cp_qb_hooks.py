@@ -190,7 +190,7 @@ def test_shadow_casters_registry_and_cache_key():
     other = {'shadow_casters_extra': [lambda f, vp: 0]}           # a list someone else put there
     assert len(sp._extra_casters(other)[0]) == 1
     src = inspect.getsource(shadow_csm.ShadowCSMPass._run)
-    assert 'extra_rev)' in src and 'for cb in extra:' in src and 'gen_of(grass)' in src
+    assert 'extra_rev)' in src and 'for cb in (extra if starts[i] < extra_near else ()):' in src and 'gen_of(grass)' in src
 
 
 # -- 5. Ultra depth ----------------------------------------------------------------------

@@ -41,6 +41,20 @@ SPLIT_LAMBDA = 0.6
 LOG = logging.getLogger('denngl_passes.shadow_csm')
 
 
+def _extra_near_in(tier):
+    """Plug-in casters (QB veg) draw only plants inside their near LOD ring around the camera, so
+    a cascade whose slice starts past that ring gets nothing from them: skip the call (task 8.1,
+    each call re-culls and re-uploads its instances on the CPU).  The ring is a 3-D distance to the
+    plant base and a slice start is a view depth (<= 3-D distance), so ring + 50 ft (largest plant)
+    is a safe bound; 130 ft if the plug-in tier table is not there."""
+    try:
+        from .veg_lib.common import veg_tier
+        ft = float(veg_tier(tier).get('veg_lod_near_ft', 0.0) or 0.0)
+    except Exception:
+        ft = 0.0
+    return (ft + 50.0) * 12.0 if ft > 0.0 else 130.0 * 12.0
+
+
 def _cb_key(cb):
     """Identity of a caster callable (bound methods are new objects on every attribute access)."""
     owner = getattr(cb, '__self__', None)
@@ -205,6 +219,7 @@ class ShadowCSMPass(Pass):
         scene_r = float(frame.targets.get('scene_radius', far))
         grass = frame.grass if (t.grass_shadows and frame.grass is not None) else None
         extra, extra_rev = self._extra_casters(frame.targets)
+        extra_near = _extra_near_in(t) if extra else 0.0
         content = (getattr(frame, 'scene_gen', None), len(frame.opaque), n, res, t.name,
                    tuple(round(float(x), 4) for x in frame.sun_dir), round(scene_r, 1),
                    None if grass is None else gen_of(grass), tuple(round(x, 2) for x in splits), extra_rev)
@@ -213,7 +228,9 @@ class ShadowCSMPass(Pass):
             self._content = content
         todo = []
         d0 = max(frame.near, 1.0)
+        starts = []
         for i in range(n):
+            starts.append(d0)
             corners = frustum_slice_corners(frame.view, frame.proj, d0, splits[i])
             if not fit_holds(self._fits[i], corners):
                 cc = corners.mean(0)
@@ -254,7 +271,7 @@ class ShadowCSMPass(Pass):
                     mesh_vao(ctx, prog, item.vbo, item.ibo, self._vaos).render(moderngl.TRIANGLES)
                 if gprog is not None and i == 0:     # blades self-shadow in the nearest cascade only
                     grass.draw(gprog, frame, view_proj=vp, shadow=True, max_instances=GRASS_SHADOW_BUDGET)
-                for cb in extra:                     # plug-in casters (QB veg), same FBO + viewport
+                for cb in (extra if starts[i] < extra_near else ()):   # plug-in casters (QB veg), same FBO + viewport
                     try:
                         r = cb(frame, vp)
                         self.extra_drawn += int(r or 0) if isinstance(r, (int, np.integer)) else 0
