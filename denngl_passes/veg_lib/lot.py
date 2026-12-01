@@ -594,6 +594,143 @@ def _beyond(r, drawn, f):
     return (x0, y0, x1, y1) if x1 - x0 > 6.0 and y1 - y0 > 6.0 else None
 
 
+# -- service drop -----------------------------------------------------------------
+# The wire must run from the pole to a weatherhead on the roof edge of the wall that
+# FACES the pole (the nearest exterior wall / eave), then a riser down that wall to
+# the meter.  It must never cross or pass through a wall or roof.  Attachment height
+# is that wall's top (the tallest stacked face on a two-story), plus a short mast,
+# with a 12 ft minimum so flat / low roofs and pole barns still clear.  The meter
+# sits at ~5.5 ft above grade on the same wall.
+POLE_H = 34 * FT
+EAVE_OUT = 16.0          # weatherhead at the roof edge, past the wall face
+CORNER_IN = 36.0         # keep the mast off the exact corner
+METER_H = 66.0           # meter centre above grade
+MAST_ABOVE = 18.0        # weatherhead above the eave
+MIN_DROP_H = 12 * FT     # minimum attachment height above grade
+DROP_WALL_THICK = 8.0    # wall-volume half-thickness for the geometric test
+DROP_END = 18.0          # last inches at the weatherhead may reach the roof edge
+
+
+def pole_xy(site):
+    """Plan (x, y) of the utility pole: just behind the street edge, on a side lot line."""
+    f = np.asarray(site.front, 'f8')
+    side = np.array((-f[1], f[0]))
+    P = np.asarray(site.lawn, 'f8') - np.asarray(site.center, 'f8')
+    edge = float(np.max(P @ -side))
+    return np.asarray(site.center, 'f8') + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
+
+
+def _closest_on_seg(p, a, b):
+    ab = np.asarray(b, 'f8')[:2] - np.asarray(a, 'f8')[:2]
+    p = np.asarray(p, 'f8')[:2]
+    L2 = float(np.dot(ab, ab)) or 1e-12
+    t = float(np.clip(np.dot(p - np.asarray(a, 'f8')[:2], ab) / L2, 0.0, 1.0))
+    return t, np.asarray(a, 'f8')[:2] + ab * t
+
+
+def _eave_z(site, w, p):
+    """Eave height at p: the tallest wall that shares this face (two-story stacks)."""
+    n = np.asarray(w.n, 'f8')[:2]
+    n = n / max(float(np.linalg.norm(n)), 1e-9)
+    z = float(w.z1) if (w.z1 is not None and w.z1 < 1e8) else float(site.house_top)
+    for u in site.walls:
+        un = np.asarray(u.n, 'f8')[:2]
+        if float(np.dot(un, n)) < 0.85:
+            continue
+        _t, q = _closest_on_seg(p, u.a, u.b)
+        if np.linalg.norm(q - np.asarray(p, 'f8')[:2]) < 8.0 and u.z1 is not None and u.z1 < 1e8:
+            z = max(z, float(u.z1))
+    if not math.isfinite(z) or z > 1e7:
+        z = float(site.house_top)
+    return z
+
+
+def drop_pts(p0, p1, sag, segs=16):
+    """Catenary-ish polyline (parabola, sag inches at mid-span), same shape as _Mesh.wire."""
+    p0, p1 = np.asarray(p0, 'f8'), np.asarray(p1, 'f8')
+    d = p1 - p0
+    u = np.linspace(0.0, 1.0, segs + 1)
+    return p0 + d * u[:, None] - np.column_stack((np.zeros(len(u)), np.zeros(len(u)), 4 * sag * u * (1 - u)))
+
+
+def service_drop(site):
+    """Route the drop from the pole to a weatherhead on the roof edge of the wall
+    facing the pole, then a riser down that wall to the meter.  None when the site
+    has no usable wall or the pole sits in a footprint.  Dict keys: pole (x, y),
+    low, attach, meter (each a 3-vector), eave_z, sag, wall, pts (N, 3), face
+    (x, y, nx, ny) of the wall point under the weatherhead."""
+    if site is None or not site.walls:
+        return None
+    pole = pole_xy(site)
+    if _in_house(site, float(pole[0]), float(pole[1]), 24.0):
+        return None
+    gz = float(site.ground_z)
+    best = None
+    for w in site.walls:
+        a, b = np.asarray(w.a, 'f8')[:2], np.asarray(w.b, 'f8')[:2]
+        ab = b - a
+        L = float(np.linalg.norm(ab))
+        if L < 24.0:
+            continue
+        n = np.asarray(w.n, 'f8')[:2]
+        n = n / max(float(np.linalg.norm(n)), 1e-9)
+        lo, hi = (CORNER_IN / L, 1.0 - CORNER_IN / L) if L > 2 * CORNER_IN + 1.0 else (0.15, 0.85)
+        t = float(np.clip(np.dot(pole - a, ab) / (L * L), lo, hi))
+        p = a + ab * t
+        outward = float(np.dot(pole - p, n))
+        if outward <= 6.0:
+            continue
+        d = float(np.linalg.norm(pole - p))
+        key = (d, -outward / max(d, 1e-9))
+        if best is None or key < best[0]:
+            best = (key, w, p, n)
+    if best is None:
+        return None
+    _key, w, p, n = best
+    eave_z = _eave_z(site, w, p)
+    att = np.array((p[0] + n[0] * EAVE_OUT, p[1] + n[1] * EAVE_OUT,
+                    max(eave_z + MAST_ABOVE, gz + MIN_DROP_H)))
+    meter = np.array((p[0] + n[0] * 3.0, p[1] + n[1] * 3.0, gz + METER_H))
+    low = np.array((pole[0], pole[1], gz + POLE_H - 84.0))
+    span = float(np.linalg.norm(att - low))
+    sag = float(min(max(0.045 * span, 16.0), 60.0))
+    return {'pole': (float(pole[0]), float(pole[1])), 'low': low, 'attach': att,
+            'meter': meter, 'eave_z': float(eave_z), 'sag': sag, 'wall': w,
+            'pts': drop_pts(low, att, sag),
+            'face': (float(p[0]), float(p[1]), float(n[0]), float(n[1]))}
+
+
+def drop_hits_building(site, drop, end_in=DROP_END):
+    """True if the drop polyline crosses a building footprint or wall volume.
+    The last `end_in` inches at the weatherhead may reach the roof edge."""
+    if site is None or drop is None:
+        return False
+    pts = np.asarray(drop['pts'], 'f8')
+    att = np.asarray(drop['attach'], 'f8')
+    for p in list(pts) + [0.5 * (a + b) for a, b in zip(pts[:-1], pts[1:])]:
+        p = np.asarray(p, 'f8')
+        if np.linalg.norm(p[:2] - att[:2]) <= end_in:
+            continue
+        if _in_house(site, float(p[0]), float(p[1]), 2.0):
+            return True
+        if _in_wall_volume(site, float(p[0]), float(p[1]), float(p[2])):
+            return True
+    return False
+
+
+def _in_wall_volume(site, x, y, z):
+    p = np.array((x, y), 'f8')
+    for w in site.walls:
+        _t, q = _closest_on_seg(p, w.a, w.b)
+        if np.linalg.norm(p - q) > DROP_WALL_THICK:
+            continue
+        z0 = float(w.z0)
+        z1 = float(w.z1) if (w.z1 is not None and w.z1 < 1e8) else float(site.house_top)
+        if z0 - 1.0 <= z <= z1 + 1.0:
+            return True
+    return False
+
+
 def build_props(site, vt) -> tuple[np.ndarray, dict]:
     """(vertices (n, PROP_FLOATS) float32, placements) for the lot; empty when off/None."""
     if site is None or not vt.get('props_on'):
@@ -702,18 +839,22 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         low = np.array((pole[0], pole[1], gz + H - 84))
         for s in (-1, 1):
             m.wire(low, low + np.array((side[0], side[1], 0.0)) * span * s, 50.0, C_WIRE, 1.1, 18)
-        # service drop to a mast on the front-most wall nearest the pole
-        cand = fronts + sides
-        if cand:
-            w = min(cand, key=lambda w: np.linalg.norm((np.asarray(w.a) + np.asarray(w.b)) / 2 - pole))
-            a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
-            t = 0.1 if np.linalg.norm(a - pole) < np.linalg.norm(b - pole) else 0.9
-            mp, tt, n = _on_wall(w, t, 3.0)
-            mz = site.house_top + 30.0
-            m.cyl((mp[0], mp[1], site.house_top - 50.0), 1.2, 1.2, 80.0, (0.5, 0.5, 0.5), 0.4, 0.9, 8)
-            m.box((mp[0], mp[1], site.house_top - 70.0), (10, 6, 16), math.atan2(tt[1], tt[0]), (0.45, 0.46, 0.45), 0.5, 0.7)
-            m.wire(low + np.array((0, 0, -6.0)), (mp[0], mp[1], mz), 22.0, C_WIRE, 1.0, 16)
+        # service drop: pole -> weatherhead on the roof edge of the wall facing the
+        # pole, then a riser down that wall to the meter (never across a wall / roof)
+        drop = service_drop(site)
+        if drop:
+            att, meter, face = drop['attach'], drop['meter'], drop['face']
+            fx, fy, nx, ny = face
+            yaw = math.atan2(nx, -ny)   # meter box flush to the wall (along-face tangent)
+            # mast at the roof edge, riser down the wall, meter at 5.5 ft
+            m.cyl((att[0], att[1], drop['eave_z'] - 4.0), 1.4, 1.4, att[2] - (drop['eave_z'] - 4.0),
+                  (0.5, 0.5, 0.5), 0.35, 0.9, 8)
+            m.cyl((fx + nx * 3.0, fy + ny * 3.0, meter[2]), 1.1, 1.1, att[2] - meter[2],
+                  (0.42, 0.42, 0.42), 0.4, 0.85, 8)
+            m.box((meter[0], meter[1], meter[2] - 8.0), (10, 6, 16), yaw, (0.45, 0.46, 0.45), 0.5, 0.7)
+            m.wire(drop['low'], att, drop['sag'], C_WIRE, 1.0, 16)
             where['service_drop'] = True
+            where['drop'] = drop
         where['pole'] = (float(pole[0]), float(pole[1]))
     return m.array(), where
 
