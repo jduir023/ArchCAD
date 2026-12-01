@@ -35,7 +35,11 @@ KIND_SET = {
     'trimpaint': ('Plaster001', 'tint', 0.08, {}),
     'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
     'concrete': ('Concrete034', 'tint', 1.0, {'rough_min': 0.6}),
-    'shingle': ('RoofingTiles003', 'tint', 1.0, {}),
+    # task 6.4: tab relief via POM on the tab displacement (High/Ultra; 0.02 repeat = ~1.2 in),
+    # tab-grid albedo/roughness variation (8 cols x 16 rows per repeat, measured from the height
+    # map's FFT), no stochastic offset (it would break tab alignment), light roof weathering
+    'shingle': ('RoofingTiles003', 'tint', 1.3, {'pom': 0.02, 'stochastic': False,
+                                                 'var': (0.07, 0.12, 8.0, 16.0), 'weather': 0.5}),
     'metalroof': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'metalwall': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'alu': ('Metal032', 'tint', 0.5, {}),
