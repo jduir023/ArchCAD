@@ -8,6 +8,7 @@
 #include "ibl.glsl"
 #include "veg_mask.glsl"
 #include "wet.glsl"
+#include "lawn_macro.glsl"
 in vec3 v_world;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -76,8 +77,15 @@ void main() {
         float a = value_noise(pl / 300.0), b = value_noise(pl / 96.0 + 17.0);
         vec3 tint = mix(vec3(0.86, 0.95, 0.92), vec3(1.12, 1.06, 0.78), smoothstep(0.2, 0.8, a));
         s.albedo *= tint * (0.88 + 0.24 * b);
-        if (u_mow.y > 0.0)              // same plan-x bands as grass_scatter.mow_stripe
-            s.albedo *= 1.0 + u_mow.y * clamp(sin(pl.x * PI / u_mow.x) * 6.0, -1.0, 1.0);
+        // r5 macro variation (lawn_macro.glsl = grass_scatter.lawn_macro): ~100-700 ft hue / value
+        // drifts, and the mow bands meander and fade in and out (weaker far away), so the far
+        // lawn has no repeating stripe
+        vec4 mac = cp_lawn_macro(pl);
+        s.albedo *= cp_lawn_macro_tint(mac);
+        if (u_mow.y > 0.0 && u_mow.x > 0.0) {   // same bands as grass_scatter.mow_stripe_macro
+            float fade = mix(1.0, 0.45, smoothstep(600.0, 3000.0, v_view_dist));
+            s.albedo *= 1.0 + u_mow.y * mac.y * fade * clamp(sin((pl.x + mac.x) * PI / u_mow.x) * 6.0, -1.0, 1.0);
+        }
     }
     if (u_dirt_on > 0.5) {
         vec2 pl = vec2(v_world.x, -v_world.z);

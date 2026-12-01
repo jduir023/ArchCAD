@@ -146,3 +146,55 @@ def test_wet_shader_pools_by_material_and_keeps_the_old_entry():
 def test_wet_dims_the_sun():
     assert 0.0 < LK.WET_SUN_DIM < 0.8
     assert 'WET_SUN_DIM' in (ROOT / 'denngl_passes' / 'frame_view.py').read_text()
+
+
+# ---- r5.4 lawn macro variation ---------------------------------------------------------------
+def _nums(src):
+    import re
+    return sorted(float(m) for m in re.findall(r'(?<![\w.])(\d+\.\d+)', src))
+
+
+def test_lawn_macro_python_and_glsl_are_the_same_function():
+    import inspect
+    from denngl_passes import grass_scatter as gs
+    g = (ROOT / 'shaders' / 'lawn_macro.glsl').read_text()
+    body = g[g.index('vec4 cp_lawn_macro('):g.index('vec3 cp_lawn_macro_tint(')]
+    py = inspect.getsource(gs.lawn_macro)
+    py = py[py.index('warp ='):]
+    assert _nums(body) == _nums(py)
+    tint = g[g.index('vec3 cp_lawn_macro_tint('):]
+    assert _nums(tint) == _nums(inspect.getsource(gs.lawn_macro_tint))
+    pbr = (ROOT / 'shaders' / 'pbr.frag.glsl').read_text()
+    assert '#include "lawn_macro.glsl"' in pbr and 'cp_lawn_macro(pl)' in pbr and 'mac.y * fade' in pbr
+
+
+def test_lawn_macro_bounded_low_frequency_and_not_periodic():
+    from denngl_passes import grass_scatter as gs
+    x, y = np.meshgrid(np.linspace(-6000, 6000, 241), np.linspace(-6000, 6000, 241))
+    warp, k, hue, val = gs.lawn_macro(x, y)
+    assert np.all(np.abs(warp) <= 54.0 + 1e-9)
+    assert k.min() >= 0.3 - 1e-9 and k.max() <= 1.0 + 1e-9 and k.std() > 0.1   # bands fade in and out
+    assert hue.min() >= 0.0 and hue.max() <= 1.0 and hue.std() > 0.1
+    assert 0.85 < val.min() and val.max() < 1.15
+    t = gs.lawn_macro_tint(hue, val)
+    assert t.shape == x.shape + (3,) and np.isfinite(t).all()
+    # low frequency: neighbours 1 ft apart barely differ ...
+    a = gs.lawn_macro(np.array([1000.0]), np.array([500.0]))
+    b = gs.lawn_macro(np.array([1012.0]), np.array([500.0]))
+    assert all(abs(float(p[0]) - float(q[0])) < 0.05 * max(1.0, abs(float(p[0]))) for p, q in zip(a[1:], b[1:]))
+    # ... and nothing repeats with the 42 in mow band or the 60 in texture tile
+    for step in (42.0, 60.0, 84.0, 120.0):
+        s0 = gs.lawn_macro(x, y)
+        s1 = gs.lawn_macro(x + 40 * step, y)
+        assert np.abs(s0[2] - s1[2]).mean() > 0.02
+
+
+def test_mow_stripes_meander_and_fade():
+    from denngl_passes import grass_scatter as gs
+    y = np.linspace(-4000, 4000, 400)
+    x = np.zeros_like(y) + 21.0 * 0.5                       # centre of a plain band
+    plain = gs.mow_stripe(x, 42.0)
+    sgn, k = gs.mow_stripe_macro(x, y, 42.0)
+    assert np.all(plain == plain[0])                        # straight bands: one sign all the way
+    assert len(np.unique(np.sign(np.round(sgn, 3)))) >= 2   # r5: the band meanders across x
+    assert k.min() < 0.6 < k.max()
