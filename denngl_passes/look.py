@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import math
 
+EV_LIMIT = 4.0                # exposure compensation clamp (stops)
+
 LOOK_DEFAULTS = {
     'contact': True,          # screen-space contact shadows (Tier.contact_shadows gates it too)
+    'film': True,             # film grain + vignette (Tier.film_grain / Tier.vignette; off on Low)
+    'ev': 0.0,                # camera exposure compensation in stops, on top of auto exposure
 }
 
 
@@ -42,4 +46,5 @@ def look_options(targets=None, gpu=None) -> dict:
         for k, val in src.items():
             if k in LOOK_DEFAULTS:
                 out[k] = _coerce(LOOK_DEFAULTS[k], val)
+    out['ev'] = min(max(out['ev'], -EV_LIMIT), EV_LIMIT)
     return out

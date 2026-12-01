@@ -121,6 +121,13 @@ class TonemapPass(Pass):
             self.lut.filter = (moderngl.LINEAR, moderngl.LINEAR)
             self.lut.repeat_x = self.lut.repeat_y = self.lut.repeat_z = False
         bind_tex(p, 'u_lut', self.lut, 3)
+        look = getattr(frame, 'look', None) or {}
+        film = bool(look.get('film', True))
+        ev = float(look.get('ev', 0.0))
+        set_all(p, {'u_ev_comp': float(2.0 ** max(min(ev, 4.0), -4.0)) if math.isfinite(ev) else 1.0,
+                    'u_grain': float(getattr(t, 'film_grain', 0.0)) if film else 0.0,
+                    'u_vignette': float(getattr(t, 'vignette', 0.0)) if film else 0.0,
+                    'u_grain_seed': float(frame.frame_index % 64)})
         set_all(p, {'u_lut_mix': gmix, 'u_lut_size': float(grade.LUT_SIZE),
                     'u_auto': 1 if t.auto_exposure else 0, 'u_manual_exposure': float(self.manual_exposure),
                     'u_bloom_strength': 0.04 if t.bloom else 0.0})

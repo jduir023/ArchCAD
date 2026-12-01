@@ -312,3 +312,45 @@ def test_contact_shadows_darken_at_a_contact(ctx):
     assert np.median(out) > 0.99                         # most of the frame untouched
     for t in ts + [sd]:
         t.release()
+
+
+def _tonemap_setup(ctx, hdr_val=0.18, poison=True):
+    pt = _prog(ctx, 'tonemap')
+    hdr = np.full((H, W, 4), hdr_val, 'f4')
+    if poison:
+        hdr = _poison(hdr, every=2)
+    ts = [_tex(ctx, hdr, 0), _tex(ctx, np.zeros((H, W, 4)), 1), _tex(ctx, np.full((1, 1), 1.0), 2)]
+    lut = ctx.texture3d((2, 2, 2), 4, np.full((2, 2, 2, 4), 0.5, 'f4').tobytes(), dtype='f4')
+    lut.use(3)
+    _set(pt, u_hdr=0, u_bloom=1, u_exposure=2, u_lut=3, u_auto=1, u_manual_exposure=1.0,
+         u_bloom_strength=0.0, u_lut_mix=0.0, u_lut_size=2.0)
+    return pt, ts + [lut]
+
+
+def test_tonemap_film_exposure_is_finite(ctx):
+    """Task 9.2: exposure compensation, grain and vignette never produce NaN / out-of-range LDR."""
+    pt, ts = _tonemap_setup(ctx)
+    for ev in (1.0, 0.0, -1.0, float('nan'), float('inf'), 1e30):
+        for grain, vig in ((0.014, 0.15), (float('nan'), float('nan')), (1e9, 5.0)):
+            _set(pt, u_ev_comp=ev, u_grain=grain, u_vignette=vig, u_grain_seed=7.0)
+            _finite(_run(ctx, pt), 0.0, 1.0)
+    for t in ts:
+        t.release()
+
+
+def test_vignette_darkens_corners_and_grain_animates(ctx):
+    pt, ts = _tonemap_setup(ctx, poison=False)
+    _set(pt, u_ev_comp=1.0, u_grain=0.0, u_vignette=0.15, u_grain_seed=0.0)
+    a = _run(ctx, pt)[..., 1]
+    assert a[0, 0] < a[H // 2, W // 2] - 0.02          # corner darker than centre
+    _set(pt, u_vignette=0.0)
+    flat = _run(ctx, pt)[..., 1]
+    assert abs(float(flat[0, 0]) - float(flat[H // 2, W // 2])) < 0.01
+    _set(pt, u_grain=0.014, u_grain_seed=1.0)
+    g1 = _run(ctx, pt)[..., 1]
+    _set(pt, u_grain_seed=2.0)
+    g2 = _run(ctx, pt)[..., 1]
+    assert 0.002 < float(np.std(g1 - flat)) < 0.03     # subtle
+    assert float(np.abs(g1 - g2).mean()) > 0.001         # changes frame to frame
+    for t in ts:
+        t.release()

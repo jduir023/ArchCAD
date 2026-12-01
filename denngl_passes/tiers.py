@@ -84,6 +84,8 @@ class Tier:
     contact_shadows: bool = False    # screen-space contact shadows (task 9.1)
     contact_steps: int = 0
     contact_len_in: float = 0.0      # march length near the camera (inches)
+    film_grain: float = 0.0          # display-space grain amplitude (task 9.2; 0 = off)
+    vignette: float = 0.0            # corner darkening (0 = off)
 
 
 # QB's 19 tier keys, exactly as proposed (qb-rend-veg bf4ed0b veg_lib/common.py VEG_TIER_KEYS):
@@ -158,10 +160,10 @@ SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=12), 'ultra': dict(ssgi=T
 TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
 # CP round 4 (task 9.x) look keys; Low keeps every one of them off.
 LOOK_TIER_KEYS = {
-    'low': dict(contact_shadows=False, contact_steps=0, contact_len_in=0.0),
-    'medium': dict(contact_shadows=True, contact_steps=8, contact_len_in=10.0),
-    'high': dict(contact_shadows=True, contact_steps=12, contact_len_in=14.0),
-    'ultra': dict(contact_shadows=True, contact_steps=16, contact_len_in=18.0),
+    'low': dict(contact_shadows=False, contact_steps=0, contact_len_in=0.0, film_grain=0.0, vignette=0.0),
+    'medium': dict(contact_shadows=True, contact_steps=8, contact_len_in=10.0, film_grain=0.010, vignette=0.12),
+    'high': dict(contact_shadows=True, contact_steps=12, contact_len_in=14.0, film_grain=0.014, vignette=0.15),
+    'ultra': dict(contact_shadows=True, contact_steps=16, contact_len_in=18.0, film_grain=0.014, vignette=0.15),
 }
 TIERS = {n: replace(t, **LOOK_TIER_KEYS[n]) for n, t in TIERS.items()}
 

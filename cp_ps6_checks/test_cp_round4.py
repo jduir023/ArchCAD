@@ -42,3 +42,18 @@ def test_look_options_defaults_and_priority():
     assert o['contact'] is False and 'bogus' not in o
     o = look_options({}, _gpu({'contact': 0}))
     assert o['contact'] is False
+
+
+def test_film_tier_toggle_off_on_low():
+    assert tiers.TIERS['low'].film_grain == 0.0 and tiers.TIERS['low'].vignette == 0.0
+    for n in ('medium', 'high', 'ultra'):
+        t = tiers.TIERS[n]
+        assert 0.0 < t.film_grain <= 0.02 and 0.0 < t.vignette <= 0.2      # subtle
+
+
+def test_exposure_compensation_is_clamped():
+    assert look_options({'look': {'ev': 9}})['ev'] == 4.0
+    assert look_options({'look': {'ev': '-12'}})['ev'] == -4.0
+    assert look_options({'look': {'ev': float('nan')}})['ev'] == 0.0
+    assert look_options({'look': {'ev': 'junk'}})['ev'] == 0.0
+    assert look_options({'look': {'film': 'off'}})['film'] is False
