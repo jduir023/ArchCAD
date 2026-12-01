@@ -33,6 +33,8 @@ ap.add_argument('--plan', default='gen:house_garage',
 ap.add_argument('--tier', default='high')
 ap.add_argument('--hour', type=float, default=15.0)
 ap.add_argument('--sky', default='', help='sky name, e.g. dusk (v11-style eye view)')
+ap.add_argument('--stage', default='furnished',
+                help='viewer3d build stage: framing, sheathing, exterior, drywall, furnished')
 ARGS = ap.parse_args()
 TAG = 'qb-vegshot'
 
@@ -88,7 +90,7 @@ pl = next(p for p in r.passes if p.name == 'veg_plants')
 def shot(eye, tgt, n=8, hour=None, sky=''):
     hour = ARGS.hour if hour is None else hour
     for _k in range(n):                           # same instant: settled exposure / history
-        fr = r.make_frame(eye=eye, target=tgt, hour=hour, sky=sky, t=0.0)
+        fr = r.make_frame(eye=eye, target=tgt, hour=hour, sky=sky, t=0.0, stage=ARGS.stage)
         fr.frame_index = 0
         r.render(fr)
     return np.asarray(r.read_rgb()).copy(), dict(pl.drawn)
@@ -150,7 +152,7 @@ for name, (eye, tgt, hour, sky) in VIEWS.items():
     np.save(OUT / f'{ARGS.tag}_{name}.npy', img)
     res[name] = drawn
 print('VEGSHOT ' + json.dumps({'repo': REPO, 'tag': ARGS.tag, 'plan': ARGS.plan, 'tier': ARGS.tier,
-                               'sky': ARGS.sky, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
+                               'sky': ARGS.sky, 'stage': ARGS.stage, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
 r.release()
 ctx.release()
 _guard.release_gpu_lock()

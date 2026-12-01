@@ -13,6 +13,7 @@ from ._mgl import moderngl
 from .base import Pass, set_all, camera_uniforms, bind_lighting
 from .veg_lib.common import veg_tier, site_for_gpu, BUDGET_MS_HIGH
 from .veg_lib.lot import build_props
+from .veg_lib.stage import stage_shows_yard
 
 PROGRAMS = {'props_lot': ('props_lot.vert', 'props_lot.frag')}
 
@@ -72,6 +73,10 @@ class PropsLotPass(Pass):
 
     def _run(self, frame):
         T = frame.targets
+        # finished / furnished only: keep any cached VBO, skip rebuild and draw
+        if not stage_shows_yard(frame):
+            T['props_lot'] = {'verts': int(self.count), 'skipped': True, **self.where}
+            return
         n = self.geometry(frame)
         T['props_lot'] = {'verts': n, **self.where}
         if not n:

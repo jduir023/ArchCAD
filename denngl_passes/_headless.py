@@ -89,9 +89,11 @@ class HeadlessRenderer:
         return d
 
     # -- frames ----------------------------------------------------------------
-    def make_frame(self, eye=None, target=None, fov=40.0, hour=15.5, sky='', t=0.0, cam=None):
+    def make_frame(self, eye=None, target=None, fov=40.0, hour=15.5, sky='', t=0.0, cam=None,
+                   stage='furnished'):
         """render_api.Frame exactly like DennGLWidget._draw builds it.  eye/target are plan
-        (x, y, z) inches; with `cam` (a view._cam dict) the camera is camera_matrices(cam, w, h)."""
+        (x, y, z) inches; with `cam` (a view._cam dict) the camera is camera_matrices(cam, w, h).
+        ``stage`` is the viewer3d build stage (default furnished / finished)."""
         import render_api
         from scene3d import sun_params
         v = _phase1()
@@ -117,7 +119,7 @@ class HeadlessRenderer:
             width=self.w, height=self.h, dpr=1.0, view=v.gl_mat(view), proj=v.gl_mat(proj),
             view_proj=v.gl_mat(vp), eye=tuple(float(x) for x in eye_q), ortho=ortho, sun_dir=sd,
             sun_color=tuple(sun_col), hour=float(hour), sky=str(sky or ''), tier=self.tier.name,
-            time_s=float(t), stage='exterior', visible=list(range(len(sc.meshes))) if sc else [],
+            time_s=float(t), stage=str(stage or 'furnished'), visible=list(range(len(sc.meshes))) if sc else [],
             scatter=list(getattr(sc, 'scatter', []) or []) if sc else [], targets=targets, scene=sc,
             edges=getattr(self.view, '_edges', None))
 

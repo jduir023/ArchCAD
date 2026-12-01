@@ -29,6 +29,7 @@ from .veg_lib.scatter import (place, lod_split, bounds_radius, INST_FLOATS, TREE
                               BASE_FLOATS, LEAN_COL, full)
 from .veg_lib.lot import anchors
 from .veg_lib import toggles
+from .veg_lib.stage import stage_key, stage_shows_yard
 
 # QB-15x16 draw row (4 vec4 per instance, veg_wind.glsl): i0 = (x, y, z, yaw), i1 = (scale, tint),
 # i2 = (class, seed, species, LOD fade), i3 = (lean x, lean y, width mul, height mul).  The age
@@ -285,10 +286,12 @@ class VegPlantsPass(Pass):
 
     @property
     def _inst_key(self):
-        """Placement key + the owner-switch generation (veg_lib.toggles): CP's ShadowCSMPass
-        keys its static cache on this, so a Foliage toggle re-renders the shadow maps in the
-        same frame (shadow_casters() returns 0 while Foliage is off)."""
-        return (self._inst_key_raw, toggles.generation())
+        """Placement key + the owner-switch generation (veg_lib.toggles) + the build
+        stage: CP's ShadowCSMPass keys its static cache on this, so a Foliage toggle
+        or a stage change re-renders the shadow maps (casters return 0 while hidden).
+        Placement itself (_inst_key_raw) does not include the stage, so hiding the
+        yard does not rebuild instances."""
+        return (self._inst_key_raw, toggles.generation(), getattr(self, '_stage_key', 'furnished'))
 
     # -- placement -----------------------------------------------------------------
     def instances(self, frame):
@@ -395,12 +398,14 @@ class VegPlantsPass(Pass):
 
     def _run(self, frame):
         T = frame.targets
+        self._stage_key = stage_key(frame)
         vt = self._vt(frame)
         if 'veg_mask' not in T:                     # VegPrePass normally published it already
             self._publish_mask(frame)
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
         T['veg_drawn'] = self.drawn
-        if not vt['veg_plants']:
+        # finished / furnished only: skip draw and instance rebuilds when hidden
+        if not stage_shows_yard(frame) or not vt['veg_plants']:
             return
         site, vt, inst = self.instances(frame)
         if not len(inst):
@@ -468,8 +473,9 @@ class VegPlantsPass(Pass):
         """Depth-only near plants for one shadow cascade (CP's ShadowCSMPass calls this with
         its cascade view_proj while the cascade FBO/viewport is bound; see PROPOSE_TO_CP.md).
         Returns the instances drawn."""
+        self._stage_key = stage_key(frame)
         vt = self._vt(frame)
-        if not vt['veg_plants'] or not vt.get('veg_shadows'):
+        if not stage_shows_yard(frame) or not vt['veg_plants'] or not vt.get('veg_shadows'):
             return 0
         site, vt, inst = self.instances(frame)
         if not len(inst):
@@ -586,12 +592,15 @@ class VegPrePass(Pass):
         T = frame.targets
         if plants is None:
             return
-        plants._publish_mask(frame)
+        plants._stage_key = stage_key(frame)
+        plants._publish_mask(frame)                 # grass / ground mask: every stage
         vt = plants._vt(frame) if hasattr(plants, '_vt') else veg_tier(frame.tier)
-        if vt['veg_plants']:
+        # skip instance rebuilds when the yard is hidden (not furnished)
+        if vt['veg_plants'] and stage_shows_yard(frame):
             plants.instances(frame)
-        # registered while Foliage is off too (shadow_casters() then returns 0 at once): the
-        # owner-switch generation in _inst_key re-keys CP's shadow cache in the toggle frame
+        # registered while Foliage is off or the stage is not finished too
+        # (shadow_casters() then returns 0 at once): generation + stage in
+        # _inst_key re-keys CP's shadow cache in the toggle frame
         if vt.get('veg_shadows_tier'):
             reg = T.get('shadow_casters_extra')
             if isinstance(reg, list):
