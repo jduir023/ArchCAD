@@ -325,6 +325,49 @@ def slabs(hard):
             + ([tuple(hard['sidewalk'])] if hard.get('sidewalk') else []))
 
 
+def _split_oriented(bd, sl):
+    """An oriented (angled-wall) bed cut where a drive / walk crosses it: the slab rect's extent
+    along the bed's wall axis (plus BED_SLAB_GAP) is removed; pieces under BED_PIECE_MIN go."""
+    from .yard import Bed, _sat_overlap, _rect_poly
+    a, b, n = bd.a, bd.b, bd.n
+    L = math.hypot(b[0] - a[0], b[1] - a[1])
+    if L < 1e-6:
+        return []
+    u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    cuts = []
+    for r in sl:
+        R = _rect_poly(r)
+        if not _sat_overlap(bd.poly, R):
+            continue
+        ss = [(x - a[0]) * u[0] + (y - a[1]) * u[1] for x, y in R]
+        cuts.append((min(ss) - BED_SLAB_GAP, max(ss) + BED_SLAB_GAP))
+    if not cuts:
+        return [bd]
+    pieces = [(0.0, L)]
+    for c0, c1 in sorted(cuts):
+        nxt = []
+        for p0, p1 in pieces:
+            if c1 <= p0 or c0 >= p1:
+                nxt.append((p0, p1))
+                continue
+            if c0 > p0:
+                nxt.append((p0, c0))
+            if p1 > c1:
+                nxt.append((c1, p1))
+        pieces = nxt
+    out = []
+    D = max(abs((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1]) for p in bd.poly)
+    for p0, p1 in pieces:
+        if p1 - p0 < BED_PIECE_MIN:
+            continue
+        pa = (a[0] + u[0] * p0, a[1] + u[1] * p0)
+        pb = (a[0] + u[0] * p1, a[1] + u[1] * p1)
+        q = (pa, pb, (pb[0] + n[0] * D, pb[1] + n[1] * D), (pa[0] + n[0] * D, pa[1] + n[1] * D))
+        xs, ys = [x for x, _y in q], [y for _x, y in q]
+        out.append(Bed((min(xs), min(ys), max(xs), max(ys)), pa, pb, n, q))
+    return out
+
+
 def split_beds(beds, hard):
     """Foundation beds cut around the drive / walk (they cross a bed where they meet the
     house); pieces shorter than 4 ft are dropped.  Same yard.Bed type, same order."""
@@ -334,6 +377,9 @@ def split_beds(beds, hard):
     from .yard import Bed
     out = []
     for bd in beds:
+        if getattr(bd, 'poly', None):
+            out.extend(_split_oriented(bd, sl))
+            continue
         x0, y0, x1, y1 = bd.rect
         horiz = abs(bd.n[1]) > 0.5                     # wall runs along x
         lo, hi = (x0, x1) if horiz else (y0, y1)

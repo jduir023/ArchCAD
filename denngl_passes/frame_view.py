@@ -661,8 +661,8 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
         if getattr(m, 'pick_only', False):
             continue
         lo, hi = m.bmin, m.bmax
-        if float(lo[1]) > gy + 30.0:          # nothing that stays above the lawn (roof, eaves)
-            continue
+        if float(lo[1]) > gy + 30.0 and not (str(getattr(m, 'part', '')) == 'floor' and float(lo[1]) <= gy + 60.0):
+            continue                          # above the lawn (roof, eaves); a raised floor still shades it (QB-15v)
         rects.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
     sq = lambda h: [(px - h, py - h), (px + h, py - h), (px + h, py + h), (px - h, py + h)]
     lawn_poly = [(px - hx, py - hz), (px + hx, py - hz), (px + hx, py + hz), (px - hx, py + hz)]

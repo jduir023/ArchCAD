@@ -184,3 +184,219 @@ def test_qb_veg_general_cases_cover_the_rule():
     need = {'L', 'U', 'angled', 'curved', 'two_buildings', 'slab_only', 'deck_only', 'two_story',
             'no_roof', 'empty', 'huge', 'tiny'}
     assert need <= set(CASES)
+
+
+# -- QB-15v: CQ's placement rules (tests/test_cq_rend_general.check) pinned past the defaults --
+
+def _cq_fails(case, tier, lawn_half_ft=None, monkeypatch=None):
+    import tests.test_cq_rend_general as G
+    if lawn_half_ft is not None:
+        from denngl_passes import frame_view as fv
+        orig = fv._lawn
+        monkeypatch.setattr(fv, '_lawn', lambda sc, gi, spec, half_ft=(35.0, lawn_half_ft), card_ft=160.0:
+                            orig(sc, gi, spec, half_ft, card_ft))
+    faces, opts = G.load_plan(case)
+    fails, _info = G.check(faces, opts, tier=tier)
+    return fails
+
+
+@pytest.mark.parametrize('tier', ['low', 'medium', 'high', 'ultra'])
+def test_qb_veg_general_twostory_tree_clear_every_tier(tier):
+    """CQ 9:21 PM: on gen twostory at Ultra a tree stood 14.2 ft from a wall (the old clearance
+    measured to the foundation rect, which the walls overhang).  Trees / palms now measure to
+    the real wall polygons at every tier."""
+    assert [f for f in _cq_fails('gen:twostory', tier) if f[0] == 'R1'] == []
+
+
+def _gen_names():
+    from tests._general_plans import PLANS
+    return sorted(PLANS)
+
+
+@pytest.mark.parametrize('name', _gen_names())
+def test_qb_veg_general_rules_hold_without_the_lawn_cap(name, monkeypatch):
+    """A bigger lawn (CP's 70 ft cap lifted, f48d75f upstream) moves every tree and bed: the
+    placement rules R0-R5 must still hold at Ultra (R6 is the cap itself)."""
+    fails = [f for f in _cq_fails('gen:' + name, 'ultra', 200.0, monkeypatch) if f[0] != 'R6']
+    assert fails == []
+
+
+def test_qb_veg_general_raised_floor_cuts_the_lawn():
+    """A floor more than 30 in above grade (house on piers, roof off) still cuts the lawn:
+    frame_view._lawn keeps floors up to 60 in above the ground in exclude_rects."""
+    from denngl_passes import frame_view as fv
+    gz = -48.0
+    sc, _gi = _scene([_mesh('floor', 'floorwood:#a0784a', 0, 0, 360, 288, gz + 40.0, gz + 41.0)]
+                + _walls(_rect(0, 0, 360, 288), 1, z0=gz + 41.0))
+    spec = fv._lawn(sc, {'cx': 180.0, 'y': gz, 'cz': -144.0, 'size': 8000.0}, None)
+    ex = np.asarray(spec.params['exclude_rects']).reshape(-1, 4)
+    assert any(r[0] <= 2 and r[1] <= 2 and r[2] >= 358 and r[3] >= 286 for r in ex)
+
+
+def test_qb_veg_general_pier_deck_and_bare_slab_get_no_beds():
+    """A floor on piers or a bare slab has no wall to plant against: no foundation beds, and
+    so no foundation shrubs (a bed needs a wall item or a stem wall behind it)."""
+    from denngl_passes.veg_lib import yard
+    lay = {'walls': [], 'rooms': [[0.0, 0.0, 288.0, 288.0]], 'blockers': [], 'paved': [], 'doors': [],
+           'solids': [], 'wall_polys': [], 'stems': [[-4.0, -4.0, 4.0, -4.0], [284.0, -4.0, 292.0, -4.0]]}
+    assert yard.layout_beds(lay) == []
+    # the same floor over a stem wall all round: beds on every open side
+    lay['stems'] = [[0.0, 0.0, 288.0, 0.0], [288.0, 0.0, 288.0, 288.0], [0.0, 288.0, 288.0, 288.0], [0.0, 0.0, 0.0, 288.0]]
+    assert len(yard.layout_beds(lay)) == 4
+
+
+def test_qb_veg_general_angled_wall_is_not_a_room():
+    """An angled wall item (its verts fill little of its plan AABB) is kept as a polygon for
+    clearances, never as a solid room with beds round its bounding box."""
+    from denngl_passes.veg_lib import yard
+    P = [(0.0, 0.0), (6.0, -4.0), (406.0, 236.0), (400.0, 240.0)]       # a 30 deg wall, 6 in thick
+    assert yard._area(P) < yard.ANGLED_FILL * 406.0 * 240.0
+    assert yard.poly_dist(200.0, 120.0, [P]) == 0.0
+    assert abs(yard.poly_dist(200.0, 300.0, [P]) - yard.poly_dist(200.0, 300.0, [yard._hull(P)])) < 1e-6
+    assert yard.poly_dist(-180.0, 0.0, [P]) == pytest.approx(180.0, abs=0.5)
+
+
+# -- QB-15w2: oriented foundation beds along angled walls ---------------------------------
+
+def _vwall(a, b, uid, z0=FZ, h=96.0, t=6.0, mat='siding:lap4:#ece8de'):
+    """A wall item mesh with real verts (Quick frame (x, y-up, -plan y), 14 floats): a thin
+    prism from plan a to b, like scene3d's, so plan_layout sees its true polygon."""
+    ax, ay = a
+    bx, by = b
+    L = math.hypot(bx - ax, by - ay)
+    vx, vy = -(by - ay) / L * t / 2, (bx - ax) / L * t / 2
+    P = [(ax - vx, ay - vy), (bx - vx, by - vy), (bx + vx, by + vy), (ax + vx, ay + vy)]
+    verts = []
+    for z in (z0, z0 + h):
+        for x, y in P:
+            verts.append([x, z, -y] + [0.0] * 11)
+    idx = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]
+    xs, ys = [p[0] for p in P], [p[1] for p in P]
+    m = _mesh('wall', mat, min(xs), min(ys), max(xs), max(ys), z0, z0 + h, uid)
+    m.verts = np.asarray(verts, 'f4').reshape(-1)
+    m.index = np.asarray(idx, 'i4')
+    return m
+
+
+def _angled_house(deg=30.0):
+    poly = _rot(_rect(0, 0, 360, 480), deg, (180, 240))
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    m = [_mesh('foundation', 'concrete:#7a756e', min(xs), min(ys), max(xs), max(ys), GZ, FZ)]
+    for i in range(4):
+        m.append(_vwall(poly[i], poly[(i + 1) % 4], 1 + i))
+    return m, poly
+
+
+@pytest.mark.parametrize('deg', [20.0, 30.0, 45.0, 60.0])
+def test_qb_veg_general_angled_walls_get_oriented_beds(deg):
+    """A house with no square wall: every exterior face gets an oriented bed whose wall edge lies
+    on the face, beds never overlap or face inward, scene and spec Sites agree, and the grass mask
+    is mulch inside each quad (the same Site feeds the GPU mask texture and the CPU blades)."""
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib import breakup, yard
+    meshes, poly = _angled_house(deg)
+    sc, gi = _scene(meshes)
+    from denngl_passes import frame_view as fv
+    spec = fv._lawn(sc, gi, None)
+    sc.scatter = [spec]
+    a, b = site_from_scene(sc), breakup.site_from_spec(spec)
+    assert [(bd.rect, bd.poly) for bd in a.fbeds] == [(bd.rect, bd.poly) for bd in b.fbeds]
+    ob = [bd for bd in a.fbeds if bd.poly]
+    assert len(ob) >= 4 and len(ob) == len(a.fbeds)
+    cx, cy = sum(p[0] for p in poly) / 4, sum(p[1] for p in poly) / 4
+    for i, bd in enumerate(ob):
+        m = ((bd.a[0] + bd.b[0]) / 2, (bd.a[1] + bd.b[1]) / 2)
+        segs = [(poly[k], poly[(k + 1) % 4]) for k in range(4)]
+        assert min(yard._seg_pt_dist(m[0], m[1], p, q) for p, q in segs) <= 8.0
+        assert (m[0] - cx) * bd.n[0] + (m[1] - cy) * bd.n[1] > 0          # faces outward
+        for other in ob[i + 1:]:
+            assert not yard._sat_overlap(bd.poly, other.poly)
+    mask, rect = breakup.mask_for(b)
+    for bd in ob:
+        P = np.asarray(bd.poly)
+        inner = P.mean(0) + (P - P.mean(0)) * 0.8
+        assert np.all(breakup.sample(mask, rect, inner[:, 0], inner[:, 1])[:, 0] > 0.9)
+
+
+def test_qb_veg_general_angled_bed_cut_by_drive():
+    """A drive crossing an oriented bed cuts it along the wall (both pieces keep the wall edge)."""
+    from denngl_passes.veg_lib import yard, hardscape
+    a, b, n = (0.0, 0.0), (300.0, 173.2), (0.5, -0.866)
+    q = (a, b, (b[0] + n[0] * 42, b[1] + n[1] * 42), (a[0] + n[0] * 42, a[1] + n[1] * 42))
+    xs, ys = [p[0] for p in q], [p[1] for p in q]
+    bd = yard.Bed((min(xs), min(ys), max(xs), max(ys)), a, b, n, q)
+    hard = {'drive': (120.0, -60.0, 180.0, 90.0), 'walks': [], 'sidewalk': None}
+    out = hardscape.split_beds([bd], hard)
+    assert len(out) == 2 and all(p.poly for p in out)
+    for p in out:
+        assert not yard._sat_overlap(p.poly, yard._rect_poly(hard['drive']))
+
+
+@pytest.mark.parametrize('case', ['gen:oddangle', 'fixture:test_data/wren-test-house-20261127.acad',
+                                  'fixture:test_data/finishes-3d.acad'])
+def test_qb_veg_general_angled_beds_app_plans(case):
+    """App-built plans: CQ's rules hold at every tier with the oriented beds; oddangle gets a
+    bed along its angled walls (was 1 axis bed before QB-15w2)."""
+    import tests.test_cq_rend_general as G
+    from denngl_passes.veg_lib.common import site_from_scene
+    faces, opts = G.load_plan(case)
+    for tier in ('medium', 'high', 'ultra'):
+        assert G.check(faces, opts, tier=tier)[0] == []
+    if case == 'gen:oddangle':
+        site = site_from_scene(G.denngl_scene(faces, opts))
+        assert sum(1 for bd in site.fbeds if bd.poly) >= 4
+
+
+# -- QB-15w3: AC fallback beside a slab / pad edge ------------------------------------------
+
+def _ac_case(case):
+    import tests.test_cq_rend_general as G
+    from denngl_passes.veg_lib.common import site_from_scene, veg_tier
+    from denngl_passes.veg_lib import lot
+    faces, opts = G.load_plan(case)
+    sc = G.denngl_scene(faces, opts)
+    site = site_from_scene(sc)
+    _v, where = lot.build_props(site, veg_tier('high'))
+    return G, faces, site, lot.anchors(site), where
+
+
+@pytest.mark.parametrize('case', ['fixture:test_data/wren-test-house-20261127.acad',
+                                  'fixture:test_data/finishes-3d.acad'])
+def test_qb_veg_general_ac_fallback_no_ground_floor_exterior_wall(case):
+    """Plans whose ground floor has no exterior wall (wren, finishes: storey-2 walls only) keep
+    their AC: beside a slab / foundation edge, outside every footprint, 8-60 in from a real face,
+    clear of the drive and walks, and the shrub keep-out uses the same spot."""
+    from denngl_passes.veg_lib import yard, hardscape, lot
+    G, faces, site, anc, where = _ac_case(case)
+    assert 'ac' in where and anc.get('ac') and tuple(where['ac']) == tuple(anc['ac'][:2])
+    x, y = where['ac']
+    gz = G._ground_z(faces)
+    assert not G.inside_any(x, y, G.footprints(faces, gz))
+    assert 8.0 <= G.wall_dist(x, y, G.wall_segments(faces, gz)) <= 60.0
+    for h in hardscape.slabs(site.hard):
+        assert yard.rect_dist(x, y, h) >= lot.AC_PAD_HALF + lot.AC_SLAB_CLEAR
+
+
+def test_qb_veg_general_ac_fallback_synthetic_interior_wall_only():
+    """Synthetic: a floor on a foundation block whose only ground-floor wall is interior gets an
+    AC beside the foundation edge (no exterior wall to hang it on), not inside the house."""
+    from denngl_passes.veg_lib.common import site_from_scene, veg_tier
+    from denngl_passes.veg_lib import lot, yard
+    from denngl_passes import frame_view as fv
+    meshes = (_base(_rect(0, 0, 360, 480)) + [_floor(0, 0, 360, 480)]
+              + [_mesh('wall', 'drywall:#dcd6c8', 177, 60, 183, 420, FZ, FZ + 96, 7)])
+    sc, gi = _scene(meshes)
+    sc.scatter = [fv._lawn(sc, gi, None)]
+    site = site_from_scene(sc)
+    _v, where = lot.build_props(site, veg_tier('high'))
+    assert 'ac' in where
+    x, y = where['ac']
+    assert not (-4 <= x <= 364 and -4 <= y <= 484)                  # outside the foundation
+    assert yard.wall_dist(x, y, [(-4.0, -4.0, 364.0, 484.0)]) <= 60.0
+
+
+@pytest.mark.parametrize('case', ['gen:deck', 'gen:empty'])
+def test_qb_veg_general_ac_skipped_without_slab_or_wall(case):
+    """No slab, pad or real face to sit beside (a joist deck, an empty plan): no AC."""
+    G, faces, site, anc, where = _ac_case(case)
+    assert 'ac' not in (where or {}) and not (anc or {}).get('ac')

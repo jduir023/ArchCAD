@@ -703,8 +703,23 @@ def test_qb_veg_hardscape_drive_walk_reach_street_and_house():
     assert d[1] <= -h['street'] + 1e-6                             # reaches the street (-y)
     assert d[0] >= 40 and d[2] <= 248 and d[3] >= -6.0             # the drawn drive's width
     poly = list(spec.ground_poly)
-    # a drawn drive longer than the setback moves the street out, up to the lawn edge
-    assert abs(-h['street'] - max(-400.0 + 2.0, min(p[1] for p in poly) + hardscape.STREET_MARGIN)) < 1e-6
+    # a drawn drive longer than the setback moves the street out, up to the lawn edge: derived
+    # from the plan (drawn drive, house front) and the lawn bounds, so it holds with or without
+    # CP's lawn cap (f48d75f removed it)
+    lay = spec.params['qb_yard']
+    big = max(lay['paved'], key=lambda r: (r[2] - r[0]) * (r[3] - r[1]))
+    drive_far = -big[1] - 2.0                                       # plan_layout pads blockers 2 in
+    house_front = -min(r[1] for r in lay['walls'] + lay['rooms'])
+    lawn_far = -min(p[1] for p in poly) - hardscape.STREET_MARGIN
+    want = max(min(house_front + hardscape.DRIVE_SETBACK, lawn_far), min(drive_far, lawn_far))
+    assert abs(h['street'] - want) < 1e-6
+    # the same rule on a lawn 3x as big (no cap): the drawn drive's end sets the street
+    cx = sum(p[0] for p in poly) / len(poly)
+    cy = sum(p[1] for p in poly) / len(poly)
+    big_lawn = [(cx + (x - cx) * 3.0, cy + (y - cy) * 3.0) for x, y in poly]
+    far3 = -min(p[1] for p in big_lawn) - hardscape.STREET_MARGIN
+    want3 = max(min(house_front + hardscape.DRIVE_SETBACK, far3), min(drive_far, far3))
+    assert abs(hardscape.plan(lay, big_lawn)['street'] - want3) < 1e-6 and want3 == drive_far
     sw = h['sidewalk']                                             # across the lawn, crossed by the drive
     assert sw[0] <= min(p[0] for p in poly) + 2 and sw[2] >= max(p[0] for p in poly) - 2
     assert sw[0] < d[0] and sw[2] > d[2] and sw[1] > d[1] and sw[3] < -4.0

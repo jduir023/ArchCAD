@@ -85,9 +85,12 @@ def build_mask(site, res=RES):
     for r in site.paved:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, np.clip(1 - d / 8.0, 0, 1) * 0.55)
-    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or ()]:
+    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or () if not getattr(b, 'poly', None)]:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, (d < 1.0) * 1.0)      # planting beds: mulch, no blades
+    for b in getattr(site, 'fbeds', ()) or ():
+        if getattr(b, 'poly', None):                  # oriented bed (angled wall): its quad + 1 in
+            dirt = np.maximum(dirt, _in_convex(X, Y, b.poly, 1.0) * 1.0)
     # dryness: sun-baked open lawn + low-frequency patches, wetter near the house shade
     dh = np.min([_rect_dist(X, Y, r) for r in site.house_rects], axis=0) if site.house_rects else np.full(X.shape, 1e9)
     dry = np.clip((dry_n - 0.45) * 2.2, 0, 1) * np.clip(dh / (25 * FT), 0.35, 1.0)
@@ -131,6 +134,20 @@ def _hardscape(hard, X, Y, dirt, dry, var, tall, noise):
     return dirt, dry, var, tall
 
 
+def _in_convex(X, Y, P, pad=0.0):
+    """Boolean grid: inside the convex polygon P grown by pad (any winding)."""
+    n = len(P)
+    area = sum(P[i][0] * P[(i + 1) % n][1] - P[(i + 1) % n][0] * P[i][1] for i in range(n))
+    sgn = 1.0 if area >= 0 else -1.0
+    inside = np.ones(X.shape, bool)
+    for i in range(n):
+        (x0, y0), (x1, y1) = P[i], P[(i + 1) % n]
+        ex, ey = x1 - x0, y1 - y0
+        L = math.hypot(ex, ey) or 1.0
+        inside &= (sgn * (ex * (Y - y0) - ey * (X - x0)) / L) >= -pad
+    return inside
+
+
 def sample(mask, rect, x, y):
     """Nearest sample of the mask at plan points -> float (n, 4) 0..1."""
     res = mask.shape[0]
@@ -157,7 +174,7 @@ def site_from_spec(spec):
     P = np.asarray(poly)
     c = (float(P[:, 0].mean()), float(P[:, 1].mean()))
     hb = (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)) if rects else (c[0], c[1], c[0], c[1])
-    from .yard import foundation_beds, layout_beds, PLAN_KEY
+    from .yard import foundation_beds, layout_beds, layout_solids, PLAN_KEY
     layout = params.get(PLAN_KEY) if isinstance(params, dict) else None
     fbeds = layout_beds(layout, poly) if layout else foundation_beds(rects, poly)
     from .hardscape import plan as hard_plan, split_beds
@@ -165,7 +182,8 @@ def site_from_spec(spec):
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
                 seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
                 fbeds=split_beds(fbeds, hard), hard=hard,
-                front=tuple(hard['front']) if hard else (0.0, -1.0))
+                front=tuple(hard['front']) if hard else (0.0, -1.0), solids=layout_solids(layout),
+                layout=layout or None)
 
 
 _MASKS: dict = {}

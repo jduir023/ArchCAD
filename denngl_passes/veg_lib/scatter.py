@@ -65,7 +65,7 @@ def tall_ok(site, x, y, wall_clear=yard.TREE_WALL_CLEAR):
     if yard.in_front(site.house, x, y, yard.view_fronts(site.front)):
         return False
     rects = list(site.house_rects) + list(getattr(site, 'fp_rects', ()) or ())
-    if yard.wall_dist(x, y, site.house_rects) < wall_clear:
+    if yard.solid_dist(site, x, y) < wall_clear:         # every building, any floor height
         return False
     if any(yard.rect_dist(x, y, b.rect) < 4 * FT for b in getattr(site, 'fbeds', ()) or ()):
         return False
@@ -118,7 +118,7 @@ def place(site, vt, keep_out=()) -> np.ndarray:
             x, y = float(gx + rng.uniform(-3, 3) * FT), float(gy + rng.uniform(-3, 3) * FT)
             if not tall_ok(site, x, y, yard.SHADE_WALL_CLEAR):
                 continue
-            dh = yard.wall_dist(x, y, site.house_rects)
+            dh = yard.solid_dist(site, x, y)
             score = backness(x, y) * 0.5 - abs(dh - 30 * FT) * 0.8 + rng.uniform(0, 2 * FT)
             cands.append((score, x, y))
     cands.sort(reverse=True)

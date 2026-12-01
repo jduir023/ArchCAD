@@ -323,18 +323,9 @@ def _cases():
 #  LOT     frame_view.py:480 caps the lawn at 70 ft half size: a structure reaching past ~70 ft from
 #          its centre has no lawn on that side (R6) and the mailbox (veg_lib/lot.py:427-438) lands
 #          within 10 ft of a wall.
+# QB-15v (qb-rend-veg, 2026-11-30) fixed CLEAR, RAISED, PORCH, ANGLED, SLAB and the LOT mailbox
+# (MAILBOX_CLEAR); CP cp-rend-look (1c3e7cf) dropped the LOT lawn cap. CQ int4: nothing left.
 KNOWN = {
-    'fixture:james sheindel deck.acad': 'PORCH',
-    'fixture:kyle2.acad': 'CLEAR',
-    'fixture:kyles monstrosity.acad': 'CLEAR, LOT',
-    'fixture:test_data/finishes-3d.acad': 'PORCH',
-    'fixture:test_data/wren-test-house-20261127.acad': 'PORCH',
-    'preset:30x40x12 + Shop/Office': 'CLEAR',
-    'gen:shed': 'CLEAR',
-    'gen:oddangle': 'ANGLED',
-    'gen:slab': 'SLAB',
-    'gen:large': 'CLEAR',
-    'gen:noroof': 'RAISED',
 }
 
 

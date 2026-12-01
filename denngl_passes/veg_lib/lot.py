@@ -146,7 +146,10 @@ def _in_house(site, x, y, pad=6.0):
     """(x, y) inside any building footprint (the house rects, and the plan layout's walls /
     rooms when the Site has a hardscape plan): props there are skipped, never forced."""
     from .common import point_in_rects
-    return point_in_rects(x, y, site.house_rects or [], pad)
+    from .yard import poly_dist, house_rects_at
+    if point_in_rects(x, y, house_rects_at(site, x, y), pad):
+        return True
+    return bool(getattr(site, 'solids', None)) and poly_dist(x, y, site.solids) < max(pad, 1e-3)
 
 
 def _street_dist(site):
@@ -176,6 +179,7 @@ def _on_wall(w, t, out_in):
 
 AC_OFF = 28.0          # AC unit centre from the wall face (pad edge 8 in off the wall)
 CAN_OFF = 16.0         # trash can centre from the garage face
+MAILBOX_CLEAR = 10 * FT  # mailbox post from every wall (street edge, never against the house)
 
 
 def _side_score(site, n):
@@ -212,6 +216,11 @@ def anchors(site):
             t = 0.75 if np.dot(b - a, f) < 0 else 0.25
             p, _t, n = _on_wall(w, t, AC_OFF)
             out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
+    if 'ac' not in out or _in_house(site, out['ac'][0], out['ac'][1], 16.0):
+        out.pop('ac', None)
+        fb = _ac_fallback(site)
+        if fb is not None:
+            out['ac'] = fb
     drive, dz = _drive(site)
     if drive is not None:
         x0, y0, x1, y1 = drive
@@ -232,6 +241,63 @@ def anchors(site):
     return out
 
 
+AC_PAD_HALF = 20.0     # the 40 x 40 in condenser pad
+AC_SLAB_CLEAR = 12.0   # pad edge clear of a drive / walk / sidewalk
+AC_WALL_RANGE = (8.0, 60.0)   # unit centre from the nearest real wall / foundation face
+
+
+def _ac_fallback(site):
+    """No usable side-wall spot (no ground-floor exterior wall): the AC goes beside the nearest
+    slab or pad edge instead - the floor / slab footprints and pads of the plan layout, AC_OFF out
+    from an edge, outside every building, clear of drives and walks, on the lawn and within
+    AC_WALL_RANGE of a real wall or foundation face.  Side faces first, then toward the back.
+    None when the plan has no slab or pad, or no edge has room."""
+    from .yard import poly_dist, _seg_pt_dist, rect_dist
+    from .common import point_in_poly, point_in_rects
+    from .hardscape import slabs
+    lay = getattr(site, 'layout', None) or {}
+    blockers = [tuple(r) for r in lay.get('blockers', []) or []]
+    pads = sorted(set([tuple(r) for r in lay.get('rooms', []) or []] + blockers))
+    if not pads:
+        return None
+    hard = slabs(getattr(site, 'hard', None))
+    stems = [tuple(sg) for sg in lay.get('stems', []) or []]
+    walls = [[tuple(p) for p in P] for P in lay.get('wall_polys', []) or []]
+    f = np.asarray(site.front, 'f8')
+
+    def face_dist(x, y):
+        d = poly_dist(x, y, walls) if walls else 1e9
+        return min([d] + [_seg_pt_dist(x, y, (s[0], s[1]), (s[2], s[3])) for s in stems])
+    best = None
+    for r in pads:
+        x0, y0, x1, y1 = r
+        for a, b, n in (((x0, y0), (x1, y0), (0.0, -1.0)), ((x1, y0), (x1, y1), (1.0, 0.0)),
+                        ((x1, y1), (x0, y1), (0.0, 1.0)), ((x0, y1), (x0, y0), (-1.0, 0.0))):
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            if L < 2 * AC_PAD_HALF + 12.0:
+                continue
+            for t in (0.25, 0.5, 0.75):
+                e = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                x, y = e[0] + n[0] * AC_OFF, e[1] + n[1] * AC_OFF
+                corners = [(x + sx * AC_PAD_HALF, y + sy * AC_PAD_HALF) for sx in (-1, 1) for sy in (-1, 1)]
+                if _in_house(site, x, y, AC_PAD_HALF) or any(_in_house(site, cx, cy, 2.0) for cx, cy in corners):
+                    continue
+                if any(rect_dist(x, y, h) < AC_PAD_HALF + AC_SLAB_CLEAR for h in hard):
+                    continue
+                if any(point_in_rects(cx, cy, blockers, 0.5) for cx, cy in corners):
+                    continue                              # not on a porch / deck / other slab
+                if not all(point_in_poly(cx, cy, site.lawn) for cx, cy in corners):
+                    continue
+                d = face_dist(x, y)
+                if not (AC_WALL_RANGE[0] <= d <= AC_WALL_RANGE[1]):
+                    continue
+                back = -float(np.dot((x - site.center[0], y - site.center[1]), f))
+                key = (round(_side_score(site, n), 2), round(back / FT, 1), -r[0], -r[1], t)
+                if best is None or key > best[0]:
+                    best = (key, (float(x), float(y), float(n[0]), float(n[1])))
+    return best[1] if best else None
+
+
 def _beds(m, site):
     """Mulch top (12 in cells, jittered tone) + 1.5 x 3.5 in black edging on the open sides."""
     beds = list(getattr(site, 'fbeds', ()) or ())
@@ -240,8 +306,11 @@ def _beds(m, site):
     rng = np.random.default_rng((site.seed ^ 0x5EED) & 0xFFFFFFFF)
     gz = site.ground_z
     for k, bd in enumerate(beds):
-        x0, y0, x1, y1 = bd.rect
         z = gz + 1.0 + 0.02 * (k % 8)
+        if getattr(bd, 'poly', None):
+            _bed_oriented(m, bd, z, gz, rng)
+            continue
+        x0, y0, x1, y1 = bd.rect
         nx = max(1, int((x1 - x0) // 12.0))
         ny = max(1, int((y1 - y0) // 12.0))
         xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)
@@ -262,6 +331,29 @@ def _beds(m, site):
         for cx, cy, sx, sy in sides:
             m.box((cx, cy, gz - 1.0), (sx, sy, 4.5), 0.0, C_EDGING, 0.55, 0.0)
     return len(beds)
+
+
+def _bed_oriented(m, bd, z, gz, rng):
+    """An angled-wall bed: 12 in mulch cells laid along the wall, black edging on the outer
+    edge and both ends (boxes yawed to the wall), same look as the axis-aligned beds."""
+    a, b, n = np.asarray(bd.a, 'f8'), np.asarray(bd.b, 'f8'), np.asarray(bd.n, 'f8')
+    L = float(np.linalg.norm(b - a))
+    if L < 1e-6:
+        return
+    u = (b - a) / L
+    D = max(abs(float(np.dot(np.asarray(p, 'f8') - a, n))) for p in bd.poly)
+    ns, no = max(1, int(L // 12.0)), max(1, int(D // 12.0))
+    ss, oo = np.linspace(0.0, L, ns + 1), np.linspace(0.0, D, no + 1)
+    P = lambda s_, o_: tuple(a + u * s_ + n * o_) + (z,)
+    for i in range(ns):
+        for j in range(no):
+            c = np.array(C_MULCH) * rng.uniform(0.8, 1.2) * np.array((1.0, rng.uniform(0.92, 1.05), 1.0))
+            m.quad(P(ss[i], oo[j]), P(ss[i + 1], oo[j]), P(ss[i + 1], oo[j + 1]), P(ss[i], oo[j + 1]),
+                   tuple(c), 0.95, 0.0, n=(0.0, 0.0, 1.0))
+    yaw = math.atan2(u[1], u[0])
+    for c, size in ((a + u * (L / 2) + n * D, (L, 1.5, 4.5)), (a + n * (D / 2), (1.5, D, 4.5)),
+                    (b + n * (D / 2), (1.5, D, 4.5))):
+        m.box((float(c[0]), float(c[1]), gz - 1.0), size, yaw, C_EDGING, 0.55, 0.0)
 
 
 def _slab(m, r, z0, top, rng, f):
@@ -435,7 +527,15 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     else:
         base = np.asarray(site.center) + f * sd + side * 8 * FT
     yaw = math.atan2(f[1], f[0])
-    if not _in_house(site, base[0], base[1], 12.0):     # a plan bigger than its lawn: no mailbox
+    # at least MAILBOX_CLEAR from every wall: slide toward the street, else skip (a plan that
+    # fills its lawn has no room for one)
+    from .yard import solid_dist
+    from .common import point_in_poly
+    for _k in range(8):
+        if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR or not point_in_poly(*(base + f * FT), site.lawn):
+            break
+        base = base + f * FT
+    if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
         m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
         m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
         where['mailbox'] = (float(base[0]), float(base[1]))
