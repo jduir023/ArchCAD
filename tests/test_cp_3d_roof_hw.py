@@ -39,6 +39,19 @@ BASE_DIGESTS = {
     'hip_30x40_e18': (826, 'b3a1ec8a83c46b7a2539708b7e59ba378b9a2b85165cd04e5e0ed51713c34327'),
     'pole_30x40_e18': (1319, '8f33356c7a9dc1c683d29e7c741867a9de588bba52d2409f0ebfcf8ae0419adb'),
 }
+# CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
+# Everything that is not roof_frame stays byte-identical to the base above; the full hip
+# model including the rafters is pinned here.
+HIP_FRAMED_DIGEST = (1426, '25a28359c38f8e64113650001ed384f9ff70fde405911de059d5cb74bc7dfdc5')
+
+
+def _base_view(name, faces):
+    """The faces the base digest covers: the hip rafters (new in CQ rend-frame) are left out
+    and pinned separately in HIP_FRAMED_DIGEST."""
+    if name.startswith('hip'):
+        assert (len(faces), _digest(faces)) == HIP_FRAMED_DIGEST
+        return [f for f in faces if f.get('m') != 'roof_frame']
+    return faces
 CASES = {
     'gable_30x40_e18': dict(w=360, h=480, eave=18.0),
     'gable_24x30_e24': dict(w=288, h=360, eave=24.0),
@@ -328,6 +341,7 @@ def test_hip_model_draws_no_barges_or_lookouts_and_is_unchanged():
     faces = _faces(style='hip')
     assert not any(f.get('part') in ('barge', 'lookout') for f in faces)
     n, dig = BASE_DIGESTS['hip_30x40_e18']
+    faces = _base_view('hip_30x40_e18', faces)
     assert (len(faces), _digest(faces)) == (n, dig)
 
 
@@ -354,6 +368,7 @@ def test_old_file_keys_absent_renders_identical_to_base(name):
         faces = _faces(**CASES[name])
     assert not any(f.get('part') in NEW_PARTS for f in faces)
     n, dig = BASE_DIGESTS[name]
+    faces = _base_view(name, faces)
     assert (len(faces), _digest(faces)) == (n, dig)
 
 

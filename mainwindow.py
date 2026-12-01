@@ -6049,7 +6049,10 @@ class MainWindow(QMainWindow):
     def _prepare_3d_payload(self):
         """(faces, kw, key) for the current drawing, or None if it has no 3D."""
         item_dicts = self._scene_dicts_for_3d()
-        if not any(d.get('type') in ('room', 'wall', 'post', 'roof') for d in item_dicts):
+        from viewer3d import has_buildable_3d
+        # Decks, porches, slabs, stairs and framing objects build on their own;
+        # only a plan with nothing buildable keeps the 'draw something' message.
+        if not has_buildable_3d(item_dicts):
             return None
         set_roof = any(
             d.get('type') == 'roof' and (
