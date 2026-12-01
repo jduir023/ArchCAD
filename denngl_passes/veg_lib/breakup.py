@@ -85,9 +85,12 @@ def build_mask(site, res=RES):
     for r in site.paved:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, np.clip(1 - d / 8.0, 0, 1) * 0.55)
-    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or ()]:
+    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or () if not getattr(b, 'poly', None)]:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, (d < 1.0) * 1.0)      # planting beds: mulch, no blades
+    for b in getattr(site, 'fbeds', ()) or ():
+        if getattr(b, 'poly', None):                  # oriented bed (angled wall): its quad + 1 in
+            dirt = np.maximum(dirt, _in_convex(X, Y, b.poly, 1.0) * 1.0)
     # dryness: sun-baked open lawn + low-frequency patches, wetter near the house shade
     dh = np.min([_rect_dist(X, Y, r) for r in site.house_rects], axis=0) if site.house_rects else np.full(X.shape, 1e9)
     dry = np.clip((dry_n - 0.45) * 2.2, 0, 1) * np.clip(dh / (25 * FT), 0.35, 1.0)
@@ -129,6 +132,20 @@ def _hardscape(hard, X, Y, dirt, dry, var, tall, noise):
             tall = np.maximum(tall, w * 0.85)
             dry = np.maximum(dry, w * 0.35)
     return dirt, dry, var, tall
+
+
+def _in_convex(X, Y, P, pad=0.0):
+    """Boolean grid: inside the convex polygon P grown by pad (any winding)."""
+    n = len(P)
+    area = sum(P[i][0] * P[(i + 1) % n][1] - P[(i + 1) % n][0] * P[i][1] for i in range(n))
+    sgn = 1.0 if area >= 0 else -1.0
+    inside = np.ones(X.shape, bool)
+    for i in range(n):
+        (x0, y0), (x1, y1) = P[i], P[(i + 1) % n]
+        ex, ey = x1 - x0, y1 - y0
+        L = math.hypot(ex, ey) or 1.0
+        inside &= (sgn * (ex * (Y - y0) - ey * (X - x0)) / L) >= -pad
+    return inside
 
 
 def sample(mask, rect, x, y):

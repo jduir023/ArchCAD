@@ -146,8 +146,8 @@ def _in_house(site, x, y, pad=6.0):
     """(x, y) inside any building footprint (the house rects, and the plan layout's walls /
     rooms when the Site has a hardscape plan): props there are skipped, never forced."""
     from .common import point_in_rects
-    from .yard import poly_dist
-    if point_in_rects(x, y, site.house_rects or [], pad):
+    from .yard import poly_dist, house_rects_at
+    if point_in_rects(x, y, house_rects_at(site, x, y), pad):
         return True
     return bool(getattr(site, 'solids', None)) and poly_dist(x, y, site.solids) < max(pad, 1e-3)
 
@@ -244,8 +244,11 @@ def _beds(m, site):
     rng = np.random.default_rng((site.seed ^ 0x5EED) & 0xFFFFFFFF)
     gz = site.ground_z
     for k, bd in enumerate(beds):
-        x0, y0, x1, y1 = bd.rect
         z = gz + 1.0 + 0.02 * (k % 8)
+        if getattr(bd, 'poly', None):
+            _bed_oriented(m, bd, z, gz, rng)
+            continue
+        x0, y0, x1, y1 = bd.rect
         nx = max(1, int((x1 - x0) // 12.0))
         ny = max(1, int((y1 - y0) // 12.0))
         xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)
@@ -266,6 +269,29 @@ def _beds(m, site):
         for cx, cy, sx, sy in sides:
             m.box((cx, cy, gz - 1.0), (sx, sy, 4.5), 0.0, C_EDGING, 0.55, 0.0)
     return len(beds)
+
+
+def _bed_oriented(m, bd, z, gz, rng):
+    """An angled-wall bed: 12 in mulch cells laid along the wall, black edging on the outer
+    edge and both ends (boxes yawed to the wall), same look as the axis-aligned beds."""
+    a, b, n = np.asarray(bd.a, 'f8'), np.asarray(bd.b, 'f8'), np.asarray(bd.n, 'f8')
+    L = float(np.linalg.norm(b - a))
+    if L < 1e-6:
+        return
+    u = (b - a) / L
+    D = max(abs(float(np.dot(np.asarray(p, 'f8') - a, n))) for p in bd.poly)
+    ns, no = max(1, int(L // 12.0)), max(1, int(D // 12.0))
+    ss, oo = np.linspace(0.0, L, ns + 1), np.linspace(0.0, D, no + 1)
+    P = lambda s_, o_: tuple(a + u * s_ + n * o_) + (z,)
+    for i in range(ns):
+        for j in range(no):
+            c = np.array(C_MULCH) * rng.uniform(0.8, 1.2) * np.array((1.0, rng.uniform(0.92, 1.05), 1.0))
+            m.quad(P(ss[i], oo[j]), P(ss[i + 1], oo[j]), P(ss[i + 1], oo[j + 1]), P(ss[i], oo[j + 1]),
+                   tuple(c), 0.95, 0.0, n=(0.0, 0.0, 1.0))
+    yaw = math.atan2(u[1], u[0])
+    for c, size in ((a + u * (L / 2) + n * D, (L, 1.5, 4.5)), (a + n * (D / 2), (1.5, D, 4.5)),
+                    (b + n * (D / 2), (1.5, D, 4.5))):
+        m.box((float(c[0]), float(c[1]), gz - 1.0), size, yaw, C_EDGING, 0.55, 0.0)
 
 
 def _slab(m, r, z0, top, rng, f):

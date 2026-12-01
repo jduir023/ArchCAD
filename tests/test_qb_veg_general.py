@@ -254,3 +254,94 @@ def test_qb_veg_general_angled_wall_is_not_a_room():
     assert yard.poly_dist(200.0, 120.0, [P]) == 0.0
     assert abs(yard.poly_dist(200.0, 300.0, [P]) - yard.poly_dist(200.0, 300.0, [yard._hull(P)])) < 1e-6
     assert yard.poly_dist(-180.0, 0.0, [P]) == pytest.approx(180.0, abs=0.5)
+
+
+# -- QB-15w2: oriented foundation beds along angled walls ---------------------------------
+
+def _vwall(a, b, uid, z0=FZ, h=96.0, t=6.0, mat='siding:lap4:#ece8de'):
+    """A wall item mesh with real verts (Quick frame (x, y-up, -plan y), 14 floats): a thin
+    prism from plan a to b, like scene3d's, so plan_layout sees its true polygon."""
+    ax, ay = a
+    bx, by = b
+    L = math.hypot(bx - ax, by - ay)
+    vx, vy = -(by - ay) / L * t / 2, (bx - ax) / L * t / 2
+    P = [(ax - vx, ay - vy), (bx - vx, by - vy), (bx + vx, by + vy), (ax + vx, ay + vy)]
+    verts = []
+    for z in (z0, z0 + h):
+        for x, y in P:
+            verts.append([x, z, -y] + [0.0] * 11)
+    idx = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]
+    xs, ys = [p[0] for p in P], [p[1] for p in P]
+    m = _mesh('wall', mat, min(xs), min(ys), max(xs), max(ys), z0, z0 + h, uid)
+    m.verts = np.asarray(verts, 'f4').reshape(-1)
+    m.index = np.asarray(idx, 'i4')
+    return m
+
+
+def _angled_house(deg=30.0):
+    poly = _rot(_rect(0, 0, 360, 480), deg, (180, 240))
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    m = [_mesh('foundation', 'concrete:#7a756e', min(xs), min(ys), max(xs), max(ys), GZ, FZ)]
+    for i in range(4):
+        m.append(_vwall(poly[i], poly[(i + 1) % 4], 1 + i))
+    return m, poly
+
+
+@pytest.mark.parametrize('deg', [20.0, 30.0, 45.0, 60.0])
+def test_qb_veg_general_angled_walls_get_oriented_beds(deg):
+    """A house with no square wall: every exterior face gets an oriented bed whose wall edge lies
+    on the face, beds never overlap or face inward, scene and spec Sites agree, and the grass mask
+    is mulch inside each quad (the same Site feeds the GPU mask texture and the CPU blades)."""
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib import breakup, yard
+    meshes, poly = _angled_house(deg)
+    sc, gi = _scene(meshes)
+    from denngl_passes import frame_view as fv
+    spec = fv._lawn(sc, gi, None)
+    sc.scatter = [spec]
+    a, b = site_from_scene(sc), breakup.site_from_spec(spec)
+    assert [(bd.rect, bd.poly) for bd in a.fbeds] == [(bd.rect, bd.poly) for bd in b.fbeds]
+    ob = [bd for bd in a.fbeds if bd.poly]
+    assert len(ob) >= 4 and len(ob) == len(a.fbeds)
+    cx, cy = sum(p[0] for p in poly) / 4, sum(p[1] for p in poly) / 4
+    for i, bd in enumerate(ob):
+        m = ((bd.a[0] + bd.b[0]) / 2, (bd.a[1] + bd.b[1]) / 2)
+        segs = [(poly[k], poly[(k + 1) % 4]) for k in range(4)]
+        assert min(yard._seg_pt_dist(m[0], m[1], p, q) for p, q in segs) <= 8.0
+        assert (m[0] - cx) * bd.n[0] + (m[1] - cy) * bd.n[1] > 0          # faces outward
+        for other in ob[i + 1:]:
+            assert not yard._sat_overlap(bd.poly, other.poly)
+    mask, rect = breakup.mask_for(b)
+    for bd in ob:
+        P = np.asarray(bd.poly)
+        inner = P.mean(0) + (P - P.mean(0)) * 0.8
+        assert np.all(breakup.sample(mask, rect, inner[:, 0], inner[:, 1])[:, 0] > 0.9)
+
+
+def test_qb_veg_general_angled_bed_cut_by_drive():
+    """A drive crossing an oriented bed cuts it along the wall (both pieces keep the wall edge)."""
+    from denngl_passes.veg_lib import yard, hardscape
+    a, b, n = (0.0, 0.0), (300.0, 173.2), (0.5, -0.866)
+    q = (a, b, (b[0] + n[0] * 42, b[1] + n[1] * 42), (a[0] + n[0] * 42, a[1] + n[1] * 42))
+    xs, ys = [p[0] for p in q], [p[1] for p in q]
+    bd = yard.Bed((min(xs), min(ys), max(xs), max(ys)), a, b, n, q)
+    hard = {'drive': (120.0, -60.0, 180.0, 90.0), 'walks': [], 'sidewalk': None}
+    out = hardscape.split_beds([bd], hard)
+    assert len(out) == 2 and all(p.poly for p in out)
+    for p in out:
+        assert not yard._sat_overlap(p.poly, yard._rect_poly(hard['drive']))
+
+
+@pytest.mark.parametrize('case', ['gen:oddangle', 'fixture:test_data/wren-test-house-20261127.acad',
+                                  'fixture:test_data/finishes-3d.acad'])
+def test_qb_veg_general_angled_beds_app_plans(case):
+    """App-built plans: CQ's rules hold at every tier with the oriented beds; oddangle gets a
+    bed along its angled walls (was 1 axis bed before QB-15w2)."""
+    import tests.test_cq_rend_general as G
+    from denngl_passes.veg_lib.common import site_from_scene
+    faces, opts = G.load_plan(case)
+    for tier in ('medium', 'high', 'ultra'):
+        assert G.check(faces, opts, tier=tier)[0] == []
+    if case == 'gen:oddangle':
+        site = site_from_scene(G.denngl_scene(faces, opts))
+        assert sum(1 for bd in site.fbeds if bd.poly) >= 4

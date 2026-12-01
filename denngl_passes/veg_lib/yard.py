@@ -56,6 +56,7 @@ class Bed:
     a: tuple                # run start on the wall face
     b: tuple                # run end
     n: tuple                # outward normal (away from the wall)
+    poly: tuple | None = None   # oriented bed (angled wall): 4 plan corners; rect is its AABB
 
     def row(self, pitch=BED_PITCH, out=BED_ROW_OUT):
         """Shrub points along the bed, centred, evenly pitched."""
@@ -320,7 +321,35 @@ def poly_dist(x, y, polys):
 def solid_dist(site, x, y):
     """Distance from (x, y) to the nearest building: the Site's house rects and its real wall /
     room polygons (Site.solids: every wall item at any floor height, outbuildings too)."""
-    return min(wall_dist(x, y, site.house_rects or []), poly_dist(x, y, getattr(site, 'solids', ()) or ()))
+    return min(wall_dist(x, y, house_rects_at(site, x, y)), poly_dist(x, y, getattr(site, 'solids', ()) or ()))
+
+
+def enclosed(x, y, polys, reach=OUTSIDE):
+    """(x, y) has a wall polygon on all four sides (inside a walled outline)."""
+    for d in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+        q = (x + d[0] * reach, y + d[1] * reach)
+        if not any(_ray_hits_poly((x, y), q, P) for P in polys):
+            return False
+    return True
+
+
+def house_rects_at(site, x, y):
+    """Site.house_rects for a point test at (x, y).  A house rect that holds angled walls is
+    only their mesh bounding box: for a point outside every building polygon and not walled in
+    on all sides it is skipped (the real wall polygons decide).  Axis-aligned houses: as is."""
+    rects = list(site.house_rects or [])
+    polys = getattr(site, 'solids', None) or []
+    angled = [P for P in polys if not _is_rect_poly(P)]
+    if not angled:
+        return rects
+    out = []
+    for r in rects:
+        holds = any(_overlap(_poly_rect(P), r) > 0.5 for P in angled)
+        if holds and r[0] <= x <= r[2] and r[1] <= y <= r[3] and poly_dist(x, y, polys) > 0.0 \
+                and not enclosed(x, y, polys):
+            continue
+        out.append(r)
+    return out
 
 
 def _ray_hits_poly(p, q, P):
@@ -360,6 +389,10 @@ def _hull(pts):
 def _area(P):
     return abs(sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1]
                    for i in range(len(P)))) / 2.0
+
+
+def _poly_rect(P):
+    return (min(p[0] for p in P), min(p[1] for p in P), max(p[0] for p in P), max(p[1] for p in P))
 
 
 def _rect_poly(r):
@@ -487,11 +520,11 @@ def plan_layout(scene, ground_z):
                 tiles.extend(ft)
         rooms = rooms + _merge_tiles(sorted(set(tiles)))
     rooms = sorted(set(rooms))
-    if not wl and not rooms:
+    if not wl and not rooms and not wpolys:
         return None
     stems = _stem_segments([m for m in meshes if str(getattr(m, 'part', '') or '').lower() == 'foundation'
                             and plan_rect(m)[1] <= ground_z + 30.0])
-    hb = _union(wl + rooms)
+    hb = _union(wl + rooms + [_poly_rect(P) for P in wpolys])
     blockers = []
     flat = {}                                  # blocker rect -> every part flat at grade
     for m in meshes:
@@ -596,6 +629,115 @@ def layout_house(layout):
     return [tuple(r) for r in layout.get('walls', [])] + [tuple(r) for r in layout.get('rooms', [])]
 
 
+def bed_poly(bd):
+    """Plan corners of a bed: its oriented quad (angled wall), else its rect."""
+    return tuple(bd.poly) if getattr(bd, 'poly', None) else tuple(_rect_poly(bd.rect))
+
+
+def _sat_overlap(P, Q, eps=0.5):
+    """Convex polygons P and Q overlap by more than eps (separating axis test)."""
+    for R in (P, Q):
+        n = len(R)
+        for i in range(n):
+            ex, ey = R[(i + 1) % n][0] - R[i][0], R[(i + 1) % n][1] - R[i][1]
+            L = math.hypot(ex, ey)
+            if L < 1e-9:
+                continue
+            ax, ay = -ey / L, ex / L
+            pa = [x * ax + y * ay for x, y in P]
+            qa = [x * ax + y * ay for x, y in Q]
+            if min(max(pa), max(qa)) - max(min(pa), min(qa)) <= eps:
+                return False
+    return True
+
+
+def _oriented_frame(P):
+    """(origin, u, v, s0, s1, o0, o1) of a wall polygon: u along its longest edge."""
+    n = len(P)
+    i = max(range(n), key=lambda k: math.hypot(P[(k + 1) % n][0] - P[k][0], P[(k + 1) % n][1] - P[k][1]))
+    ex, ey = P[(i + 1) % n][0] - P[i][0], P[(i + 1) % n][1] - P[i][1]
+    L = math.hypot(ex, ey) or 1.0
+    u, v = (ex / L, ey / L), (-ey / L, ex / L)
+    ss = [x * u[0] + y * u[1] for x, y in P]
+    oo = [x * v[0] + y * v[1] for x, y in P]
+    return u, v, min(ss), max(ss), min(oo), max(oo)
+
+
+ANGLED_DOOR_GAP = 12.0      # an angled bed stops this far from a door leaf on its wall
+
+
+def angled_beds(angled, rects, walls, others=(), doors=(), lawn=None, existing=(), stems=()):
+    """Oriented foundation beds along the exterior faces of angled wall items (polygons from
+    plan_layout's wall_polys): the same open-lawn probe and outside ray as yard_walls, the face
+    itself is the real wall behind the bed, runs stop at door leaves and at foundation faces in
+    front of the wall (piers, a footing outside the wall line), stay in the lawn and never
+    overlap another bed (an overlapping end is trimmed back)."""
+    out = []
+    taken = [bed_poly(b) for b in existing]
+    for P in angled:
+        u, v, s0, s1, o0, o1 = _oriented_frame(P)
+        if o1 - o0 >= 16.0 or s1 - s0 < 48.0:
+            continue                                  # not a thin wall
+        rest = [Q for Q in list(angled) + list(others) if Q is not P]
+        for o, sgn in ((o0, -1.0), (o1, 1.0)):
+            n = (v[0] * sgn, v[1] * sgn)
+            # foundation faces in front of this face: (s, out) of each stem segment's ends
+            front = []
+            for sg in stems:
+                for x, y in ((sg[0], sg[1]), (sg[2], sg[3]), ((sg[0] + sg[2]) / 2, (sg[1] + sg[3]) / 2)):
+                    d_out = (x * v[0] + y * v[1] - o) * sgn
+                    if 2.0 < d_out < BED_DEPTH + 6.0:
+                        front.append(x * u[0] + y * u[1])
+            pt = lambda s: (u[0] * s + v[0] * o, u[1] * s + v[1] * o)
+            L = s1 - s0
+            k = max(1, int(L // SEG))
+            flags = []
+            for i in range(k):
+                m = pt(s0 + L * (i + 0.5) / k)
+                p = (m[0] + n[0] * 3.0, m[1] + n[1] * 3.0)
+                q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
+                far = (m[0] + n[0] * OUTSIDE, m[1] + n[1] * OUTSIDE)
+                ok = (not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects)
+                      and not any(_seg_hits_rect(p, far, r, pad=-0.5) for r in walls)
+                      and not any(_ray_hits_poly(p, far, Q) for Q in rest)
+                      and not any(rect_dist(m[0], m[1], d) < ANGLED_DOOR_GAP for d in doors)
+                      and not any(abs(fs - (s0 + L * (i + 0.5) / k)) < L / k / 2 + BED_TRIM for fs in front))
+                flags.append(ok)
+            seg = L / k
+            i = 0
+            while i < k:
+                if not flags[i]:
+                    i += 1
+                    continue
+                j = i
+                while j + 1 < k and flags[j + 1]:
+                    j += 1
+                a_s, b_s = s0 + i * seg + BED_TRIM, s0 + (j + 1) * seg - BED_TRIM
+                i = j + 1
+                while b_s - a_s >= BED_MIN:
+                    a, b = pt(a_s), pt(b_s)
+                    quad = (a, b, (b[0] + n[0] * BED_DEPTH, b[1] + n[1] * BED_DEPTH),
+                            (a[0] + n[0] * BED_DEPTH, a[1] + n[1] * BED_DEPTH))
+                    hit = [T for T in taken if _sat_overlap(quad, T)]
+                    if not hit:
+                        break
+                    # trim the end nearer the overlapping bed
+                    c = [sum(x for x, _y in T) / len(T) for T in hit[:1]] + [sum(y for _x, y in T) / len(T) for T in hit[:1]]
+                    if math.hypot(c[0] - a[0], c[1] - a[1]) < math.hypot(c[0] - b[0], c[1] - b[1]):
+                        a_s += SEG / 2
+                    else:
+                        b_s -= SEG / 2
+                if b_s - a_s < BED_MIN:
+                    continue
+                if lawn is not None and len(lawn) >= 3 and not all(_in_poly(x, y, lawn) for x, y in quad):
+                    continue
+                xs, ys = [x for x, _y in quad], [y for _x, y in quad]
+                bd = Bed((min(xs), min(ys), max(xs), max(ys)), a, b, n, tuple(quad))
+                out.append(bd)
+                taken.append(bd.poly)
+    return out
+
+
 def layout_solids(layout):
     """Plan polygons of every building in the layout: the real wall polygons (angled walls,
     walls on raised floors, outbuildings) and the room / solid-block rects."""
@@ -628,7 +770,9 @@ def layout_beds(layout, lawn=None):
     back = None if 'wall_polys' not in layout else (lambda m: _backed(m, polys, stems))
     cand += [w for w in solid_walls(rooms, rooms + walls + blockers, own=True, polys=angled, backing=back)
              if not _opens_into(w, inner)]
-    return _beds_from(cand, lawn)
+    beds = _beds_from(cand, lawn)
+    doors = [tuple(d) for d in layout.get('doors', []) or []]
+    return beds + angled_beds(angled, walls + blockers, walls, (), doors, lawn, beds, stems)
 
 
 def _is_rect_poly(P):
