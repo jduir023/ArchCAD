@@ -80,6 +80,26 @@ def aabb_visible(planes, bmin, bmax):
     return True
 
 
+def aabbs_visible(planes, bmin, bmax):
+    """Vectorised aabb_visible: bmin / bmax (n, 3) -> bool (n,).  A big plan's lawn has
+    thousands of chunks; a Python loop over them cost ~19 ms a frame (task 8.5)."""
+    P = np.asarray(planes, 'f8').reshape(-1, 4)
+    lo, hi = np.asarray(bmin, 'f8').reshape(-1, 3), np.asarray(bmax, 'f8').reshape(-1, 3)
+    ok = np.ones(len(lo), bool)
+    for p in P:
+        v = np.where(p[:3] >= 0, hi, lo)
+        ok &= (v @ p[:3] + p[3]) >= 0
+    return ok
+
+
+def _chunk_arrays(chunks):
+    if not chunks:
+        z = np.zeros((0, 3))
+        return z, z, np.zeros(0, int)
+    return (np.array([c['bmin'] for c in chunks], 'f8'), np.array([c['bmax'] for c in chunks], 'f8'),
+            np.array([c['n'] for c in chunks], int))
+
+
 class GrassField:
     def __init__(self, ctx, spec, tier):
         self.ctx = ctx
@@ -118,6 +138,25 @@ class GrassField:
             self._vaos[k] = v
         return v
 
+    def visible_order(self, planes, cam, lod_far):
+        """[(dmin, i)] of the chunks in the frustum and inside the blade LOD distance, nearest
+        first.  Blades are zero past lod_far in the shader, so farther chunks are skipped
+        (the draw count no longer grows with the lawn).  Vectorised over all chunks."""
+        if getattr(self, '_arr', None) is None or len(self._arr[2]) != len(self.chunks):
+            self._arr = _chunk_arrays(self.chunks)
+        lo, hi, n = self._arr
+        if not len(n):
+            return []
+        centre = (lo + hi) * 0.5
+        half = float(np.max(np.hypot(hi[:, 0] - lo[:, 0], hi[:, 2] - lo[:, 2]))) * 0.5
+        dmin = np.maximum(0.0, np.linalg.norm(centre - np.asarray(cam, 'f8'), axis=1) - half)
+        ok = (dmin <= float(lod_far)) & (n > 0)
+        idx = np.nonzero(ok)[0]
+        if len(idx):
+            idx = idx[aabbs_visible(planes, lo[idx], hi[idx])]
+        idx = idx[np.argsort(dmin[idx], kind='stable')]
+        return [(float(dmin[i]), int(i)) for i in idx]
+
     def density_at(self, d):
         t = self.tier
         k = min(max((d - t.grass_lod_near) / max(t.grass_lod_far - t.grass_lod_near, 1.0), 0.0), 1.0)
@@ -138,14 +177,7 @@ class GrassField:
         })
         budget = t.grass_max_instances if max_instances is None else min(t.grass_max_instances, int(max_instances))
         drawn = 0
-        order = []
-        for i, c in enumerate(self.chunks):
-            if not aabb_visible(planes, c['bmin'], c['bmax']):
-                continue
-            centre = (np.asarray(c['bmin']) + np.asarray(c['bmax'])) * 0.5
-            dmin = max(0.0, float(np.linalg.norm(centre - cam)) - 0.71 * 120.0)
-            order.append((dmin, i))
-        order.sort()
+        order = self.visible_order(planes, cam, t.grass_lod_far)
         for dmin, i in order:
             c = self.chunks[i]
             n = min(c['n'], int(math.ceil(c['n'] * min(1.0, self.density_at(dmin) + 0.06))))
@@ -210,6 +242,22 @@ class CardField(GrassField):
             self._vaos[k] = v
         return v
 
+    def ring_chunks(self, planes, cam, r3):
+        """Indices of the card chunks to draw: reach the ring (nearest point <= r3), not wholly
+        inside the outside-fade radius, in the frustum.  Vectorised (task 8.5)."""
+        if getattr(self, '_arr', None) is None or len(self._arr[2]) != len(self.chunks):
+            self._arr = _chunk_arrays(self.chunks)
+        lo, hi, n = self._arr
+        if not len(n):
+            return []
+        cam = np.asarray(cam, 'f8')
+        dmin = np.linalg.norm(np.clip(cam, lo, hi) - cam, axis=1)
+        far = np.linalg.norm(np.maximum(np.abs(lo - cam), np.abs(hi - cam)), axis=1)
+        idx = np.nonzero((far >= OUTSIDE_FADE[0]) & (dmin <= r3))[0]
+        if len(idx):
+            idx = idx[aabbs_visible(planes, lo[idx], hi[idx])]
+        return [int(i) for i in idx]
+
     def ring(self):
         t = self.tier
         return (0.75 * t.grass_lod_far, t.grass_lod_far, 0.45 * t.grass_card_far, t.grass_card_far)
@@ -228,13 +276,8 @@ class CardField(GrassField):
             'u_card_size': CARD_SIZE_IN, 'u_outside_fade': OUTSIDE_FADE,
         })
         drawn = 0
-        for i, c in enumerate(self.chunks):
-            lo, hi = np.asarray(c['bmin']), np.asarray(c['bmax'])
-            near = np.clip(cam, lo, hi)
-            dmin = float(np.linalg.norm(near - cam))
-            far = float(np.linalg.norm(np.maximum(np.abs(lo - cam), np.abs(hi - cam))))
-            if far < OUTSIDE_FADE[0] or dmin > r3 or not aabb_visible(planes, c['bmin'], c['bmax']):
-                continue
+        for i in self.ring_chunks(planes, cam, r3):
+            c = self.chunks[i]
             self._vao(prog, i).render(moderngl.TRIANGLE_STRIP, vertices=4, instances=c['n'])
             drawn += c['n']
         self.drawn = drawn
