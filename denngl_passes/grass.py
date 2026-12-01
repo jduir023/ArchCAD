@@ -25,7 +25,7 @@ import numpy as np
 import logging
 
 from .base import Pass, set_all, camera_uniforms, bind_lighting, bind_veg_mask
-from .grass_scatter import scatter_grass, poly_area_ft2, INST_FLOATS
+from .grass_scatter import scatter_grass, poly_area_ft2, INST_FLOATS, edge_band
 
 # 7-vertex strip: (side, t) pairs root -> tip
 BLADE = np.array([(-1, 0.0), (1, 0.0), (-1, 0.3), (1, 0.3), (-1, 0.62), (1, 0.62), (0, 1.0)], 'f4')
@@ -41,13 +41,17 @@ def veg_breakup(inst, spec, tier):
     """QB grass-breakup hook (qb-rend-veg PROPOSE_TO_CP.md sec. 1): veg_lib.breakup.apply(inst,
     spec) returns a copy with the same shape / dtype / row order, so chunk starts, counts and the
     rank-sorted LOD prefix stay valid.  Skipped when Tier.grass_breakup is False, when QB's module
-    is not in the package, or (logged once) when it fails or changes the shape."""
-    if not len(inst) or not getattr(tier, 'grass_breakup', True):
+    is not in the package, or (logged once) when it fails or changes the shape.  Whenever QB's
+    breakup does not run, a mown lawn still gets its longer border grass from
+    grass_scatter.edge_band (QB's 'tall' channel does that job when it runs)."""
+    if not len(inst):
         return inst
+    if not getattr(tier, 'grass_breakup', True):
+        return edge_band(inst, spec)
     try:
         from .veg_lib import breakup
     except ImportError:
-        return inst
+        return edge_band(inst, spec)
     try:
         out = np.asarray(breakup.apply(inst, spec), 'f4')
         if out.shape != inst.shape:
@@ -57,7 +61,7 @@ def veg_breakup(inst, spec, tier):
         if not _BREAKUP_FAILED:
             LOG.exception('grass breakup skipped: %s', exc)
         _BREAKUP_FAILED.append(repr(exc))
-        return inst
+        return edge_band(inst, spec)
 
 
 def frustum_planes(vp):
@@ -93,9 +97,11 @@ class GrassField:
         self.blade = ctx.buffer(BLADE.tobytes())
         self.chunks = []
         for pmin, pmax, start, n in chunks:
-            # plan (x, y, z) box -> Quick-frame box (x, z, -y)
+            # plan (x, y, z) box -> Quick-frame box (x, z, -y); top from the final heights
+            # (breakup / edge_band may have grown the border blades)
+            top = pmin[2] + float(inst[start:start + n, 4].max()) * 1.05 if n else pmax[2]
             bmin = (pmin[0], pmin[2], -pmax[1])
-            bmax = (pmax[0], pmax[2], -pmin[1])
+            bmax = (pmax[0], max(pmax[2], top), -pmin[1])
             buf = ctx.buffer(np.ascontiguousarray(inst[start:start + n]).tobytes())
             self.chunks.append({'bmin': bmin, 'bmax': bmax, 'n': n, 'buf': buf})
         self._vaos = {}
@@ -164,6 +170,7 @@ class GrassField:
 CARD = np.array([(-1, 0.0), (1, 0.0), (-1, 1.0), (1, 1.0)], 'f4')
 CARD_CHUNK_IN = 480.0      # 40 ft
 OUTSIDE_FADE = (4 * 12.0, 10 * 12.0)   # card fade-in outside the blade lawn (inches)
+CARD_SIZE_IN = (9.0, 3.6)              # tuft card (width, height) for a ~3 in mown blade (task 6.1)
 
 
 class CardField(GrassField):
@@ -218,7 +225,7 @@ class CardField(GrassField):
             'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
             'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),
             'u_wind_dir': (0.8, 0.6), 'u_wind_strength': 0.35, 'u_ring': (r0, r1, r2, r3),
-            'u_card_size': (14.0, 5.5), 'u_outside_fade': OUTSIDE_FADE,
+            'u_card_size': CARD_SIZE_IN, 'u_outside_fade': OUTSIDE_FADE,
         })
         drawn = 0
         for i, c in enumerate(self.chunks):

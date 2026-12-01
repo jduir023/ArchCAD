@@ -21,6 +21,8 @@ uniform float u_tint_ref;
 uniform float u_stochastic;         // 0 off, 1 on
 uniform float u_pom_scale;          // 0 off
 uniform float u_lod_bias;           // log2(supersample) for Save Image stills, else 0
+uniform float u_weather;            // 0..1 world-space weathering (pbr.frag; siding / stucco / roof)
+uniform vec4 u_var;                 // per-tab variation: albedo +/-, roughness +/-, cells per repeat (u, v)
 
 bool has_map(int bit) { return ((u_has_maps >> bit) & 1) != 0; }
 
@@ -93,6 +95,13 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     s.rough = max(has_map(2) ? clamp(tex_tiled(u_rough_map, uv).r * (u_roughness / 0.8), 0.03, 1.0) : u_roughness, u_rough_min);
     s.metal = has_map(5) ? tex_tiled(u_metal_map, uv).r : u_metalness;
     s.ao = has_map(3) ? tex_tiled(u_ao_map, uv).r : 1.0;
+    if (u_var.x > 0.0 || u_var.y > 0.0) {
+        // tab-scale variation (shingles): smooth noise at the tab grid, so no hard cell edges
+        float n1 = value_noise(uv * u_var.zw);
+        float n2 = value_noise(uv * u_var.zw * 0.5 + 13.1);
+        s.albedo *= 1.0 + u_var.x * (2.0 * n1 - 1.0);
+        s.rough = clamp(s.rough + u_var.y * (2.0 * n2 - 1.0), 0.05, 1.0);
+    }
     s.spec = u_specular;
     return s;
 }

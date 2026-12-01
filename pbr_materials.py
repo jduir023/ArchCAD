@@ -33,9 +33,13 @@ KIND_SET = {
     'drywall': ('Plaster001', 'tint', 0.25, {}),
     'paint': ('Plaster001', 'tint', 0.12, {}),
     'trimpaint': ('Plaster001', 'tint', 0.08, {}),
-    'stucco': ('Plaster001', 'tint', 1.0, {}),
+    'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
     'concrete': ('Concrete034', 'tint', 1.0, {'rough_min': 0.6}),
-    'shingle': ('RoofingTiles003', 'tint', 1.0, {}),
+    # task 6.4: tab relief via POM on the tab displacement (High/Ultra; 0.02 repeat = ~1.2 in),
+    # tab-grid albedo/roughness variation (8 cols x 16 rows per repeat, measured from the height
+    # map's FFT), no stochastic offset (it would break tab alignment), light roof weathering
+    'shingle': ('RoofingTiles003', 'tint', 1.3, {'pom': 0.02, 'stochastic': False,
+                                                 'var': (0.07, 0.12, 8.0, 16.0), 'weather': 0.5}),
     'metalroof': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'metalwall': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'alu': ('Metal032', 'tint', 0.5, {}),
@@ -43,12 +47,15 @@ KIND_SET = {
     'gutter': ('Metal032', 'tint', 0.3, {'metal_map': False}),
 }
 # Siding finishes are keyed by the procedural albedo name (siding_texture()).
+# 'weather' (0..1): world-space weathering in pbr.frag (task 6.3) - splash-back grime at the wall
+# foot, run-off streaks on vertical faces, broad fading; the set's own AO / normal maps carry
+# the small-scale relief (WoodSiding008 AO, WhiteStucco02 AO + normal).
 SIDING_SET = {
-    'lap': ('WoodSiding008', 'tint', 1.0, {}),
-    'batten': ('WoodSiding008', 'tint', 0.8, {}),
-    'shake': ('WoodSiding008', 'tint', 1.2, {}),
-    'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04}),
-    'stucco': ('Plaster001', 'tint', 1.0, {}),
+    'lap': ('WoodSiding008', 'tint', 1.0, {'weather': 1.0}),
+    'batten': ('WoodSiding008', 'tint', 0.8, {'weather': 1.0}),
+    'shake': ('WoodSiding008', 'tint', 1.2, {'weather': 1.0}),
+    'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04, 'weather': 0.6}),
+    'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
 }
 # No CC0 set (stay on the procedural texture_maps fallback for now).
 PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage'}
@@ -120,6 +127,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'emissive': tuple(_get(spec, 'emissive', (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)),
         'set': None, 'maps': {}, 'tint_mode': 0, 'tint_ref': 1.0, 'uv_scale': (1.0, 1.0),
         'pom_scale': 0.0, 'max_size': tier_texture_res,
+        'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True,
     }
     if out['kind'] == 'glass':
         out.update({k: float(_get(spec, k, v) or v) for k, v in GLASS_DEFAULT.items()
@@ -148,6 +156,9 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'normal_strength': out['normal_strength'] * nstr,
         'pom_scale': float(extra.get('pom', 0.0)),
         'rough_min': float(extra.get('rough_min', 0.0)),
+        'weather': float(extra.get('weather', 0.0)),
+        'var': tuple(float(x) for x in extra.get('var', (0.0, 0.0, 1.0, 1.0))),
+        'stochastic': bool(extra.get('stochastic', True)),
     })
     if tint == 'texture' and kind != 'siding':
         out['base'] = (1.0, 1.0, 1.0)      # photo colour as-is (grass, soil, OSB, plywood)

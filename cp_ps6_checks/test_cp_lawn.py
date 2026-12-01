@@ -12,13 +12,14 @@ from denngl_passes import frame_view as fv  # noqa: E402
 
 HALF = 360.0
 RECT = (-120.0, -60.0, 120.0, 60.0)     # a 20 x 10 ft footprint
+ROUGH_HEIGHT_IN = (2.2, 5.0)            # the unmown (rough) lawn path; the default is mown (test_cp_mown_lawn)
 
 
 def _spec(margin=12.0, paths=(), seed=11):
     sq = [(-HALF, -HALF), (HALF, -HALF), (HALF, HALF), (-HALF, HALF)]
     return gs.LocalScatterSpec(ground_poly=sq, exclude_polys=list(paths), seed=seed, density_per_ft2=30.0,
                                params={'exclude_rects': np.array([RECT]), 'dirt_margin_in': margin,
-                                       'height_in': fv.LAWN_HEIGHT_IN})
+                                       'height_in': ROUGH_HEIGHT_IN})
 
 
 def _dist(x, y):

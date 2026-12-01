@@ -22,6 +22,17 @@ from .frame_view import has_uniform
 DIRT_TILE_IN = 54.0        # world inches per repeat of the Ground037 dirt albedo on the worn strip
 
 
+def mow_uniform(lawn):
+    """u_mow for the ground: (stripe width in, +/- brightness) from the lawn ScatterSpec params
+    'mow_stripe_in' / 'mow_stripe_amp' (frame_view.LAWN_MOW_STRIPE); (1, 0) = no stripes."""
+    params = (lawn.get('params') if isinstance(lawn, dict) else getattr(lawn, 'params', None)) if lawn is not None else None
+    if not isinstance(params, dict):
+        return (1.0, 0.0)
+    w = float(params.get('mow_stripe_in', 0.0) or 0.0)
+    a = float(params.get('mow_stripe_amp', 0.0) or 0.0)
+    return (w, a) if w > 0.0 and a > 0.0 else (1.0, 0.0)
+
+
 class DepthNormalPrepass(Pass):
     name = 'prepass'
     budget_ms = 0.8
@@ -171,6 +182,9 @@ class OpaquePBRPass(Pass):
         ctx.enable(moderngl.DEPTH_TEST)
         self.draw_items(frame, frame.opaque, 'pbr')
         ctx.disable(moderngl.DEPTH_TEST)
+        # next frame's SSGI (SSAOPass runs before this pass) bounces this HDR target, which
+        # by then holds the finished frame (grass, sky, SSR, MSAA resolve)
+        self.res.cp_prev_hdr = self.ss['hdr']
         frame.targets.update(main_fbo=fbo, sky_fbo=sky_fbo, hdr=self.ss['hdr'], normal_rough=self.ss['normal_rough'],
                              velocity=self.ss['velocity'], specw=self.ss['specw'], resolve=self.resolve)
 
@@ -184,8 +198,16 @@ class OpaquePBRPass(Pass):
         ao = frame.targets.get('ao') or self.res.white_tex()
         bind_tex(p, 'u_ssao', ao, unit)
         veg_unit = unit + 1
+        gi = frame.targets.get('ssgi')
+        if has_uniform(p, 'u_ssgi'):
+            bind_tex(p, 'u_ssgi', gi if gi is not None else self.res.white_tex(), unit + 2)
+            set_all(p, {'u_ssgi_gain': float(frame.targets.get('ssgi_gain', 1.0)) if gi is not None else 0.0})
         dirt = self.dirt_binding(frame) if has_uniform(p, 'u_dirt_on') else None
-        lawn = getattr(frame, 'lawn', None) is not None
+        gy = next((float(it.bmin[1]) for it in items if tuple(getattr(it, 'ground_fade', (0, 0, 0, 0)))[3] > 0.5), 0.0)
+        set_all(p, {'u_ground_y': gy})
+        lawn_spec = getattr(frame, 'lawn', None)
+        lawn = lawn_spec is not None
+        mow = mow_uniform(lawn_spec)
         ground_set = True                     # u_lawn_on / u_dirt_on may be left on from the last frame
         for it in items:
             m = self.material(it.material, frame.tier)
@@ -193,7 +215,7 @@ class OpaquePBRPass(Pass):
             gf = tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))
             set_all(p, {'u_model': it.model, 'u_ground_fade': gf})
             if gf[3] > 0.5:
-                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0})
+                set_all(p, {'u_lawn_on': 1.0 if lawn else 0.0, 'u_dirt_on': 0.0, 'u_mow': mow})
                 bind_veg_mask(p, frame, veg_unit)
                 if dirt is not None:
                     dirt[0].use(location=6)
@@ -262,6 +284,9 @@ class OpaquePBRPass(Pass):
 
     def _release(self):
         release_vaos(self._vaos)
+        res = getattr(self, 'res', None)
+        if res is not None and getattr(res, 'cp_prev_hdr', None) is self.ss.get('hdr'):
+            res.cp_prev_hdr = None
         if getattr(self, '_resolve_depth', None) is not None:
             self._resolve_depth[1].release()
             self._resolve_depth = None

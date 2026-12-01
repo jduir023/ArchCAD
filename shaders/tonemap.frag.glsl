@@ -1,4 +1,5 @@
 // tonemap.frag - exposure, small bloom, ACES fitted (Stephen Hill RRT+ODT), one sRGB encode.
+// Then the Florida grade: 33^3 display-space LUT baked by grade.py (task 6.5).
 // Output alpha = luma (for FXAA). Defines: TONEMAP_NARKOWICZ for the cheap curve (Low tier).
 #include "common.glsl"
 in vec2 v_uv;
@@ -8,6 +9,9 @@ uniform sampler2D u_exposure;     // 1x1 adapted exposure
 uniform float u_manual_exposure;  // used when u_auto == 0
 uniform int u_auto;
 uniform float u_bloom_strength;   // 0 off
+uniform sampler3D u_lut;          // Florida grade LUT (sRGB in -> sRGB out)
+uniform float u_lut_mix;          // 0 off
+uniform float u_lut_size;
 uniform float u_white_balance;    // unused placeholder for owner grading (0)
 out vec4 o_color;
 const mat3 ACES_IN = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
@@ -30,6 +34,10 @@ void main() {
     vec3 m = aces_hill(c);
 #endif
     vec3 s = linear_to_srgb(m);
+    if (u_lut_mix > 0.0) {
+        vec3 uvw = saturate(s) * ((u_lut_size - 1.0) / u_lut_size) + 0.5 / u_lut_size;
+        s = mix(s, texture(u_lut, uvw).rgb, u_lut_mix);
+    }
     // tiny blue-noise style dither against 8-bit banding in the sky
     s += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
     o_color = vec4(s, dot(s, vec3(0.299, 0.587, 0.114)));

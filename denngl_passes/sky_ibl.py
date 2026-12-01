@@ -67,6 +67,20 @@ def sh9_project(rgb: np.ndarray):
     return np.array([(rgb * (b * dw)[..., None]).sum((0, 1)) for b in basis], 'f4')
 
 
+# task 6.5 haze balance: Florida haze is a pale, near-neutral humidity veil, not the horizon's
+# (often pink / lavender) tint - keep the horizon's brightness, pull 40% of its hue toward a
+# faintly blue white
+HAZE_NEUTRAL = (0.97, 1.0, 1.05)
+HAZE_DESAT = 0.4
+
+
+def haze_color(horizon):
+    h = np.asarray(horizon, dtype=np.float64) * 0.9
+    y = float(h @ np.array([0.2126, 0.7152, 0.0722]))
+    n = y * np.asarray(HAZE_NEUTRAL) / (np.asarray(HAZE_NEUTRAL) @ np.array([0.2126, 0.7152, 0.0722]))
+    return tuple(float(x) for x in h * (1.0 - HAZE_DESAT) + n * HAZE_DESAT)
+
+
 class SkyIBLPass(Pass):
     name = 'sky_ibl'
     budget_ms = 0.1   # steady state (bake only on change)
@@ -137,7 +151,7 @@ class SkyIBLPass(Pass):
                                 'dummy_cube': self.dummy_cube}
         frame.targets['sky_pass'] = self
         if sky.get('auto_fog', True) and getattr(self, 'horizon', None) is not None:
-            frame.fog_color = tuple(float(x) for x in self.horizon * 0.9)
+            frame.fog_color = haze_color(self.horizon)
 
     def _bake(self, frame, key=None):
         import time

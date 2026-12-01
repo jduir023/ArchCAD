@@ -21,11 +21,15 @@ uniform vec3 u_emissive;
 uniform float u_opacity;
 uniform sampler2D u_ssao;          // screen-space AO (1 = open); white texture when off
 uniform vec2 u_screen;             // target size in px
+uniform sampler2D u_ssgi;          // SSAOPass screen-space bounce (rgb = E / PI), full res
+uniform float u_ssgi_gain;         // 0 = off
 uniform float u_fog_density;       // per inch
 uniform vec3 u_fog_color;
 uniform vec4 u_ground_fade;       // ground quad: (centre x, centre z, radius, on) - fades into the fog like Phase 1
 // Lawn worn-dirt strip (ground quad only): grass_scatter.lawn_dirt_mask raster over the lawn square.
-uniform float u_lawn_on;           // ground quad is the lawn: broad colour patches
+uniform float u_lawn_on;           // ground quad is the lawn: broad colour patches, anti-tiling, mow stripes
+uniform vec2 u_mow;
+uniform float u_ground_y;          // world Y of the ground quad (weathering: splash-back band)                // mow stripes: (band width in, +/- brightness); y = 0 off
 uniform float u_dirt_on;
 uniform sampler2D u_dirt_mask;     // R: 1 bare dirt .. 0 lawn
 uniform sampler2D u_dirt_albedo;   // Ground037 colour (sRGB)
@@ -43,12 +47,25 @@ void main() {
     if (u_veg_mask_on > 0.5)            // QB grass-breakup mask (ground item only)
         s.albedo = cp_veg_ground_tint(s.albedo, cp_veg_mask(vec2(v_world.x, -v_world.z)));
     if (u_lawn_on > 0.5) {
+        vec2 pl = vec2(v_world.x, -v_world.z);
+        // anti-tiling (task 6.1): a second, rotated 3.3x larger sample of the lawn photo modulates
+        // brightness only, and the far lawn eases to the photo's mean colour, so the 5 ft repeat
+        // never lines up into a visible grid
+        if (has_map(0)) {
+            vec3 avg = srgb_to_linear(textureLod(u_albedo_map, vec2(0.5), 16.0).rgb);
+            vec2 uvm = mat2(0.8, -0.6, 0.6, 0.8) * (v_uv * u_uv_scale) * 0.3 + vec2(0.37, 0.11);
+            vec3 mac = srgb_to_linear(texture(u_albedo_map, uvm, u_lod_bias).rgb);
+            s.albedo *= mix(1.0, clamp(luminance(mac) / max(luminance(avg), 1e-3), 0.6, 1.5), 0.55);
+            float far = smoothstep(500.0, 2600.0, v_view_dist);
+            s.albedo = mix(s.albedo, avg * u_base_color, 0.65 * far);
+        }
         // broad lawn patches (25 ft / 8 ft): yellower and bluer-darker areas so the far lawn
         // is not one flat swatch; the blades carry their own per-blade variation
-        vec2 pl = vec2(v_world.x, -v_world.z);
         float a = value_noise(pl / 300.0), b = value_noise(pl / 96.0 + 17.0);
         vec3 tint = mix(vec3(0.86, 0.95, 0.92), vec3(1.12, 1.06, 0.78), smoothstep(0.2, 0.8, a));
         s.albedo *= tint * (0.88 + 0.24 * b);
+        if (u_mow.y > 0.0)              // same plan-x bands as grass_scatter.mow_stripe
+            s.albedo *= 1.0 + u_mow.y * clamp(sin(pl.x * PI / u_mow.x) * 6.0, -1.0, 1.0);
     }
     if (u_dirt_on > 0.5) {
         vec2 pl = vec2(v_world.x, -v_world.z);
@@ -68,12 +85,33 @@ void main() {
             s.N = normalize(mix(s.N, Ng, 0.6 * m));
         }
     }
+    if (u_weather > 0.0) {
+        // task 6.3 weathering, world space (no UV seams, nothing repeats with the texture):
+        // splash-back grime at the wall foot (ragged top), run-off streaks on vertical faces,
+        // broad fading; all scaled by the material's weather amount
+        float w = u_weather;
+        float vert = 1.0 - smoothstep(0.35, 0.7, abs(Ng.y));
+        vec2 wp = vec2(v_world.x + v_world.z, v_world.y);
+        float h = v_world.y - u_ground_y;
+        float edge = 14.0 + 12.0 * value_noise(vec2(wp.x * 0.06, 3.7));
+        float foot = (1.0 - smoothstep(0.0, edge, h)) * vert * step(-2.0, h);
+        float st = value_noise(vec2(wp.x * 0.3, wp.y * 0.006)) * value_noise(vec2(wp.x * 0.07, wp.y * 0.012 + 5.0));
+        float streak = smoothstep(0.3, 0.7, st) * vert;
+        float blot = value_noise(v_world.xz * 0.004 + v_world.y * 0.003 + 7.0);
+        s.albedo *= mix(vec3(1.0), vec3(0.60, 0.53, 0.44), 0.7 * w * foot);
+        s.albedo *= 1.0 - 0.16 * w * streak;
+        s.albedo *= 1.0 + w * (0.08 * blot - 0.05);
+        s.rough = min(1.0, s.rough + 0.15 * w * max(foot, streak));
+        s.ao *= 1.0 - 0.25 * w * foot;
+    }
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
     float ssao = texture(u_ssao, gl_FragCoord.xy / u_screen).r;
     vec3 specw;
     col += ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
+    if (u_ssgi_gain > 0.0)              // one-bounce GI (soffits, porch ceilings, wall feet)
+        col += texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
     col += u_emissive;
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     if (u_ground_fade.w > 0.5) {

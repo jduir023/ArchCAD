@@ -54,9 +54,11 @@ class Tier:
     ao_mode: str = 'ssao'        # 'ssao' (hemisphere) or 'gtao' (horizon based); Tier.ssao gates both
     gtao_dirs: int = 2           # GTAO slices per pixel
     gtao_steps: int = 4          # GTAO steps per slice side
-    grass_card_density: float = 0.5   # cards per square foot in the ring
+    grass_card_density: float = 1.1   # cards per square foot in the ring (small mown-lawn tufts)
     grass_card_far: float = 160 * FT  # cards gone by (inches)
     edges_width: float = 1.0     # edge line width in px (EdgesPass)
+    ssgi: bool = False           # screen-space one-bounce GI (SSAOPass, task 6.2)
+    ssgi_samples: int = 8
     # QB vegetation / lot / atmosphere knobs (qb-rend-veg PROPOSE_TO_CP.md sec. 5); QB's
     # veg_lib.common.veg_tier() prefers these attributes.  Values per tier: VEG_TIER_KEYS.
     veg_plants: bool = False
@@ -136,16 +138,19 @@ TIERS: dict[str, Tier] = {
     'high': Tier('high', 1.0, 2048, 16, True, 16, 4, 2048, 5, True, 250 * FT,
                  True, 16, True, 'cube', True, 512, 256, 32, 256, True, 48, True,
                  1, True, False, False, True, 'hill',
-                 True, 300_000, 45.0, 30 * FT, 60 * FT, 0.25, True, True,
+                 True, 520_000, 75.0, 30 * FT, 60 * FT, 0.25, True, True,
                  'gtao', 2, 6, 0.6, 160 * FT, 1.0),
     'ultra': Tier('ultra', 1.0, 2048, 16, True, 32, 4, 4096, 5, True, 300 * FT,
                   True, 32, False, 'cube', True, 1024, 512, 32, 512, True, 96, True,
                   4, True, False, False, True, 'hill',
-                  True, 400_000, 60.0, 35 * FT, 80 * FT, 0.3, True, True,
+                  True, 700_000, 100.0, 35 * FT, 80 * FT, 0.3, True, True,
                   'gtao', 3, 8, 0.8, 200 * FT, 1.0),
 }
 
 TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
+# CP task 6.2: screen-space bounce on the tiers with GTAO + TAA (TAA integrates the rotated rays)
+SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=8), 'ultra': dict(ssgi=True, ssgi_samples=12)}
+TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {
@@ -186,6 +191,7 @@ def shader_defines(t: Tier) -> dict:
         'TONEMAP_NARKOWICZ': t.aces == 'narkowicz',
         'GTAO_DIRS': t.gtao_dirs,
         'GTAO_STEPS': t.gtao_steps,
+        'SSGI_SAMPLES': t.ssgi_samples,
     }
 
 

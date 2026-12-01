@@ -455,7 +455,12 @@ def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
                  half_ft, card_ft)
 
 
-LAWN_HEIGHT_IN = (2.2, 5.0)       # blade height range before clump / tuft variation
+LAWN_HEIGHT_IN = (2.5, 3.4)       # mown lawn (~3 in) blade height range before clump variation
+LAWN_WIDTH_IN = (0.07, 0.12)      # fine blades (the old default was 0.12..0.22)
+LAWN_MOW_STRIPE = (42.0, 0.05)    # optional mow stripes: band width (in), +/- brightness (0 = off)
+# task 6.5 haze balance: CP's grey distance haze per inch (was 1.2e-5); QB's height fog
+# (atmos_fog) adds the near-ground Florida humidity on top, so CP's share is lighter
+HAZE_DENSITY = 1.0e-5
 LAWN_DIRT_IN = 16.0               # worn-dirt strip around footprints / slabs / paths (x 0.35..1.65 noise)
 
 
@@ -489,7 +494,9 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
     return ScatterSpec(kind='grass', ground_poly=tuple(sq(half)), exclude_polys=(), z=plan_z,
                        density_per_ft2=30.0, seed=11,
                        params={'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
-                               'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN})
+                               'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN,
+                               'width_in': LAWN_WIDTH_IN, 'mown': True,
+                               'mow_stripe_in': LAWN_MOW_STRIPE[0], 'mow_stripe_amp': LAWN_MOW_STRIPE[1]})
 
 
 def adapt(frame, state, gpu=None):
@@ -527,7 +534,7 @@ def adapt(frame, state, gpu=None):
     fv = FrameView(int(frame.width), int(frame.height), view, proj, np.asarray(frame.eye, 'f4'),
                    float(near), float(far), sd, sun_color(sd[1]) * scale, tier, time=t, dt=float(dt),
                    frame_index=fidx, opaque=opaque, glass=glass,
-                   sky=sky_dict(frame.sky), fog_density=1.2e-5)
+                   sky=sky_dict(frame.sky), fog_density=HAZE_DENSITY)
     fv.scene_gen = gen_of(gscene) if gscene is not None else None
     fv.targets = frame.targets if frame.targets is not None else {}
     if still:
