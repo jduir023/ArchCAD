@@ -156,14 +156,14 @@ FAN_RGB = (92, 120, 69)          # sRGB of veg_leaf.glsl's sabal fan blade FAN_R
 DRY_MUL = (1.25, 0.95, 0.5)      # dry fronds / fans at card scale
 
 
-def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
-    """CPU side view of a veg_meshes mesh family (orthographic, looking along +y)."""
+def _raster_species(m, atlas, bark_rgb):
+    """CPU side view of a veg_meshes mesh family (orthographic, looking along +y) into its
+    aspect-fit cell (meshes.impostor_rect_px / impostor_extent)."""
     Image, ImageDraw, _ = _pil()
-    from .meshes import family_mesh, impostor_extent
-    sp = m
+    from .meshes import family_mesh, impostor_extent, impostor_rect_px
     v, idx = family_mesh(m)
-    W, H = cell
-    half, top = impostor_extent(sp, cell)
+    W, H = impostor_rect_px(m)[2:]
+    half, top = impostor_extent(m)
     sx = lambda x: (x / half * 0.5 + 0.5) * (W - 1)
     sz = lambda z: (1.0 - z / top) * (H - 1)
     img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
@@ -214,16 +214,17 @@ def _raster_species(m, atlas, bark_rgb, cell=(256, 512)):
 
 
 def impostors(atlas_path, bark_path, out_path):
-    """One 256 x 512 cell per mesh family (veg_lib.meshes.N_MESHES, one row).  Needs only the
-    two derived files (atlas, bark), so it re-bakes without the ambientCG sources:
+    """One aspect-fit cell per mesh family (QB-15x10: veg_lib.meshes.impostor_atlas, shelf-packed,
+    fitted to each crown's bounds).  Needs only the two derived files (atlas, bark), so it
+    re-bakes without the ambientCG sources:
         python -m denngl_passes.veg_lib.bake --impostors"""
     Image, _, _ = _pil()
-    from .meshes import N_MESHES
+    from .meshes import N_MESHES, impostor_atlas, impostor_rect_px
     atlas = Image.open(atlas_path).convert('RGBA')
     b = np.asarray(Image.open(bark_path).convert('RGB'), 'f4').reshape(-1, 3).mean(0)
-    out = Image.new('RGBA', (256 * N_MESHES, 512), (0, 0, 0, 0))
+    out = Image.new('RGBA', impostor_atlas()['size'], (0, 0, 0, 0))
     for m in range(N_MESHES):
-        out.paste(_raster_species(m, atlas, tuple(int(x) for x in b)), (m * 256, 0))
+        out.paste(_raster_species(m, atlas, tuple(int(x) for x in b)), impostor_rect_px(m)[:2])
     out.save(out_path, optimize=True)
     return out_path
 

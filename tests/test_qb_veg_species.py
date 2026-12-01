@@ -194,7 +194,7 @@ def test_qb_veg_species_meshes_and_draws_bounded():
     assert (vm.family_mesh(vm.M_OAK)[0][:, 10] == 4.0).any()               # Spanish moss on the live oak
     head = (ROOT / 'assets' / 'veg' / 'veg_impostors.png').read_bytes()[:24]   # PNG IHDR (no Pillow in the app venv)
     assert head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR'
-    assert struct.unpack('>II', head[16:24]) == (vm.IMPOSTOR_CELL[0] * vm.N_MESHES, vm.IMPOSTOR_CELL[1])
+    assert struct.unpack('>II', head[16:24]) == vm.impostor_atlas()['size']
     card = _src('veg_card.vert.glsl')
     n_ext = int(re.search(r'u_card_ext\[(\d+)\]', card).group(1))
     assert n_ext >= vm.N_MESHES and 'u_sp_leaf[spc].w' in card
@@ -400,3 +400,71 @@ def test_qb_veg_sabal_impostor_reads_as_fans():
     assert 'veg_fan_alpha(v_uv)' in _src('veg_shadow.frag.glsl') and 'veg_fan_rgb(v_uv)' in _src('veg_plant.frag.glsl')
     assert 'v_mat > 3.5 && v_mat < 4.5' in _src('veg_plant.frag.glsl')    # moss only on material 4
     assert '|| mat > 4.5' in _src('veg_wind.glsl')                         # fans get the frond wave
+
+
+# -- x10 impostor scale: aspect-fit cells on the crown bounds ------------------------------
+def test_qb_veg_impostor_extent_matches_mesh_bounds():
+    """Each family's card extent (u_card_ext) is its baked view's crown bounds (+2% pad, within a
+    pixel's rounding) on both axes, so a far card is the near mesh's size; cells are aspect-fit,
+    disjoint, inside the atlas with gutters, and u_card_uv addresses them."""
+    from denngl_passes.veg_lib import meshes as vm
+    W, H = vm.impostor_atlas()['size']
+    rects = [vm.impostor_rect_px(m) for m in range(vm.N_MESHES)]
+    for m, (x0, y0, w, h) in enumerate(rects):
+        half, top = vm.crown_bounds(m)
+        eh, et = vm.impostor_extent(m)
+        assert 1.0 <= eh / half <= 1.05 and 1.0 <= et / top <= 1.05, (vm.MESH_NAMES[m], eh / half, et / top)
+        assert abs((2 * eh) / et - w / h) < 1e-6                        # one px/in scale on both axes
+        assert max(w, h) == vm.IMPOSTOR_MAX_PX.get(m, vm.IMPOSTOR_MAX_DEFAULT)
+        g = vm.IMPOSTOR_GUTTER
+        assert x0 >= g and y0 >= g and x0 + w + g <= W and y0 + h + g <= H
+        u0, v0, u1, v1 = vm.impostor_uv(m)
+        assert np.allclose((u0 * W, (1 - v1) * H, (u1 - u0) * W, (v1 - v0) * H), (x0, y0, w, h))
+        for n in range(m):
+            a0, b0, a1, b1 = rects[n]
+            assert (x0 + w + g <= a0 or a0 + a1 + g <= x0 or y0 + h + g <= b0 or b0 + b1 + g <= y0), (m, n)
+    oh, ot = vm.impostor_extent(vm.M_OAK)
+    ow, oht = vm.NOMINAL_MESH[vm.M_OAK]
+    assert 0.9 <= 2 * oh / ow <= 1.15 and 0.9 <= ot / oht <= 1.15               # live oak card ~ 46 x 28 ft
+    card = _src('veg_card.vert.glsl')
+    assert 'uniform vec4 u_card_uv[8]' in card and 'mix(r.xy, r.zw, v_luv)' in card and 'u_cells' not in card
+    assert 'u_cells' not in _src('veg_card.frag.glsl') and 'v_luv' in _src('veg_card.frag.glsl')
+    vp = (ROOT / 'denngl_passes' / 'veg_plants.py').read_text(encoding='utf-8')
+    assert "'u_card_uv': uv" in vp and 'vm.impostor_uv(m)' in vp
+
+
+def test_qb_veg_impostor_bake_fills_its_cell_at_mesh_scale():
+    """The shipped bake is the mesh at the cell's px/in scale: each cell's visible (alpha) bbox lies
+    inside the projected mesh bounds (vertex x range, top) and covers >= 80% of them on both axes
+    (the rest is the transparent corners of leaf cards, the same on the near mesh); trunked
+    families stand on the cell bottom; the live oak fills >= 90% of its cell."""
+    from denngl_passes.veg_lib import meshes as vm
+    if 'a' not in _IMP:
+        _IMP['a'] = _png_rgba(ROOT / 'assets' / 'veg' / 'veg_impostors.png')
+    for m in range(vm.N_MESHES):
+        x0, y0, w, h = vm.impostor_rect_px(m)
+        ys, xs = np.nonzero(_IMP['a'][y0:y0 + h, x0:x0 + w, 3] > 0)
+        half, top = vm.impostor_extent(m)
+        v, _ = vm.family_mesh(m)
+        lo, hi = (v[:, 0].min() / half * 0.5 + 0.5) * (w - 1), (v[:, 0].max() / half * 0.5 + 0.5) * (w - 1)
+        zt = (1.0 - v[:, 2].max() / top) * (h - 1)
+        nm = vm.MESH_NAMES[m]
+        assert xs.min() >= lo - 2 and xs.max() <= hi + 2 and ys.min() >= zt - 2, nm
+        assert xs.max() - xs.min() >= 0.8 * (hi - lo), (nm, xs.min(), xs.max(), lo, hi)
+        assert h - 1 - ys.min() >= 0.8 * (h - 1 - zt), (nm, ys.min(), zt)
+        if (v[:, 10] == 0.0).any():
+            assert ys.max() >= h - 1 - max(4.0, 0.03 * h), nm                 # rooted at the cell bottom
+        if m == vm.M_OAK:
+            assert (xs.max() - xs.min() + 1) >= 0.9 * w and (ys.max() - ys.min() + 1) >= 0.9 * h
+
+
+def test_qb_veg_impostor_bake_deterministic(tmp_path):
+    """Re-baking from the two shipped derived files gives the shipped veg_impostors.png
+    byte for byte (dev-only: needs Pillow)."""
+    import hashlib
+    pytest.importorskip('PIL')
+    from denngl_passes.veg_lib import bake
+    d = ROOT / 'assets' / 'veg'
+    out = tmp_path / 'veg_impostors.png'
+    bake.impostors(str(d / 'veg_leaf_atlas.png'), str(d / 'veg_bark.jpg'), str(out))
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == hashlib.sha256((d / 'veg_impostors.png').read_bytes()).hexdigest()

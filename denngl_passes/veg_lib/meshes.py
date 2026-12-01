@@ -520,22 +520,75 @@ def species_mesh(sp):
     return family_mesh(MESH_OF[int(sp)])
 
 
-IMPOSTOR_CELL = (256, 512)      # px per mesh-family cell in veg_impostors.png (N_MESHES cells, one row)
+# QB-15x10 impostor atlas: one aspect-fit cell per mesh family, fitted to the crown bounds of the
+# baked side view (orthographic along +y: x across, z up), so the far card covers the plant and
+# nothing else and has the near mesh's size.  Longer side IMPOSTOR_MAX_PX (256 for the small
+# shrubs), shelf-packed in family order into an IMPOSTOR_ATLAS_W wide atlas with transparent gutters.
+IMPOSTOR_PAD = 1.02                # 2% margin round the crown bounds
+IMPOSTOR_MAX_PX = {M_DOME: 256, M_COONTIE: 256}
+IMPOSTOR_MAX_DEFAULT = 512
+IMPOSTOR_ATLAS_W = 1664
+IMPOSTOR_GUTTER = 4
+_ATLAS: dict = {}
+
+
+def crown_bounds(m):
+    """(half width, height) inches of mesh family m's baked side view: max |x| about the root
+    and max z, at instance scale 1."""
+    v, _ = family_mesh(m)
+    return float(np.abs(v[:, 0]).max()), float(v[:, 2].max())
+
+
+def _cell_px(m):
+    half, top = crown_bounds(m)
+    w_in, h_in = 2 * half * IMPOSTOR_PAD, top * IMPOSTOR_PAD
+    mx = IMPOSTOR_MAX_PX.get(m, IMPOSTOR_MAX_DEFAULT)
+    if w_in >= h_in:
+        return mx, max(16, 2 * int(round(mx * h_in / w_in / 2)))
+    return max(16, 2 * int(round(mx * w_in / h_in / 2))), mx
+
+
+def impostor_atlas():
+    """{'size': (W, H), 'rects': {m: (x0, y0, w, h) px, y0 from the top}}: deterministic shelf pack
+    (tallest cells first, ties by family id)."""
+    if 'a' in _ATLAS:
+        return _ATLAS['a']
+    cells = {m: _cell_px(m) for m in range(N_MESHES)}
+    order = sorted(cells, key=lambda m: (-cells[m][1], m))
+    g = IMPOSTOR_GUTTER
+    rects, x, y, shelf = {}, g, g, 0
+    for m in order:
+        w, h = cells[m]
+        if x + w + g > IMPOSTOR_ATLAS_W:
+            x, y, shelf = g, y + shelf + g, 0
+        rects[m] = (x, y, w, h)
+        x += w + g
+        shelf = max(shelf, h)
+    H = y + shelf + g
+    H = (H + 3) // 4 * 4
+    _ATLAS['a'] = {'size': (IMPOSTOR_ATLAS_W, H), 'rects': rects}
+    return _ATLAS['a']
 
 
 def impostor_rect_px(m):
     """(x0, y0, w, h) pixels of mesh family m's cell in veg_impostors.png (y0 from the top)."""
-    return m * IMPOSTOR_CELL[0], 0, IMPOSTOR_CELL[0], IMPOSTOR_CELL[1]
+    return impostor_atlas()['rects'][m]
 
 
-def impostor_extent(m, cell=IMPOSTOR_CELL):
-    """(half width, height) in inches that the impostor cell covers (uniform scale, root at
-    the bottom centre).  The bake and the card shader both use this, so they line up."""
-    v, _ = family_mesh(m)
-    half = float(np.abs(v[:, [0, 1]]).max()) * 1.02
-    top = float(v[:, 2].max()) * 1.02
-    s = min(cell[0] / (2 * half), cell[1] / top)
-    return cell[0] / s / 2.0, cell[1] / s
+def impostor_uv(m):
+    """(u0, v0, u1, v1) GL uv (v = 0 at the image bottom) of family m's cell (u_card_uv)."""
+    (W, H), (x0, y0, w, h) = impostor_atlas()['size'], impostor_rect_px(m)
+    return x0 / W, 1.0 - (y0 + h) / H, (x0 + w) / W, 1.0 - y0 / H
+
+
+def impostor_extent(m):
+    """(half width, height) in inches that family m's impostor cell covers (one uniform px/in
+    scale, root at the bottom centre) = the crown bounds + IMPOSTOR_PAD (to within a pixel's
+    rounding).  The bake and the card shader (u_card_ext) both use this, so they line up."""
+    half, top = crown_bounds(m)
+    _, _, w, h = impostor_rect_px(m)
+    s = min(w / (2 * half * IMPOSTOR_PAD), h / (top * IMPOSTOR_PAD))
+    return w / s / 2.0, h / s
 
 
 def mesh_stats():

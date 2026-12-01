@@ -256,10 +256,10 @@ no asset files. No reference images of any kind were used for any texture.
 |---|---:|---|---|---|
 | `veg/veg_leaf_atlas.png` | 687,211 | `cb9dc5dc3f41202024e92862a06ceb5707e924427e20efd0cc76c9f2289b9fe1` | broadleaf (dense v2: 620 leaves, opaque dark core, lobed outline, darker lower edge) + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
 | `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
-| `veg/veg_impostors.png` | 229,646 | `64f4381e662178413fe9983e9dc1868b42271f4aad87f94b9584875f5462e667` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie) with the two files above; QB-15x9 re-bake with the sabal fan blades (x7: 243,565 B `b99f6498...4321`; before x7: 3 cells / 105,095 B) | CC0-1.0 (derived) |
+| `veg/veg_impostors.png` | 528,044 | `1caaa4a9d80034db852517086b752d3dd064bc5df2ef0a61f036c84d00859aee` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie) with the two files above; QB-15x10 re-bake: 1664x828, one aspect-fit cell per family on its crown bounds (x9: 1792x512 fixed 256x512 cells, 229,646 B `64f4381e...e667`; x7: 243,565 B `b99f6498...4321`; before x7: 3 cells / 105,095 B) | CC0-1.0 (derived) |
 | `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
-Total `assets/veg/`: 1,007,920 bytes (0.96 MiB) after the QB-15x9 impostor re-bake (x7: 1,021,839; before x7: 883,369).
+Total `assets/veg/`: 1,306,318 bytes (1.25 MiB) after the QB-15x10 impostor re-bake (x9: 1,007,920; x7: 1,021,839; before x7: 883,369).
 
 ### Lot clutter and decals, QB-15x (GTA gap #9) - no new files
 All procedural geometry in `denngl_passes/veg_lib/clutter.py` + `lot.py`, drawn into the existing
@@ -301,3 +301,13 @@ feather-frond texture is no longer used on the sabal.  `veg/veg_impostors.png` r
 | Item | Source | Licence |
 |---|---|---|
 | sabal fan blades (mesh, colour, pleats, tip splits) | procedural geometry + shader (QB, code only, no file) | CC0-1.0 (QB, original) |
+
+### Impostor cells fitted to the crown, QB-15x10 - no new source files
+`veg/veg_impostors.png` is now a packed atlas (`meshes.impostor_atlas`, deterministic shelf pack,
+4 px transparent gutters): each mesh family has one aspect-fit cell on its baked side view's crown
+bounds + 2% (longer side 512 px; 256 px for the dome shrub and the coontie), and the card shader
+reads it through `u_card_uv` with `u_card_ext` = those bounds, so a far card is the near mesh's
+size (the live oak's card was 48 x 97 ft at 256 x 512 with the tree in the bottom third; it is
+now 48 x 29 ft at 512 x 302).  Re-baked by `python -m denngl_passes.veg_lib.bake --impostors` from
+the two unchanged files above; same SHA-256 on repeat runs (checked by
+`test_qb_veg_impostor_bake_deterministic` where Pillow is installed).

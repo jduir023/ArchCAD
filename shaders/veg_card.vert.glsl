@@ -1,6 +1,7 @@
 // veg_card.vert - QB: far-LOD impostor cards (one camera-facing quad per plant, yaw only),
 // the distant treeline too.  Same instance layout as veg_plant.vert.  The card covers the
-// impostor cell exactly (u_card_ext = veg_lib.meshes.impostor_extent per species).
+// impostor cell exactly (u_card_ext = veg_lib.meshes.impostor_extent per mesh family, the crown
+// bounds; u_card_uv = its aspect-fit cell in the packed atlas, QB-15x10).
 #include "common.glsl"
 #include "veg_wind.glsl"
 #include "veg_leaf.glsl"
@@ -15,9 +16,10 @@ uniform vec3 u_cam_pos;
 uniform float u_time;
 uniform float u_prev_time;
 uniform vec2 u_card_ext[8];   // (half width, height) inches at scale 1, per mesh family (impostor cell)
-uniform float u_cells;        // impostor cells in the atlas row (veg_lib.meshes.N_MESHES)
+uniform vec4 u_card_uv[8];    // (u0, v0, u1, v1) per mesh family (veg_lib.meshes.impostor_uv)
 out vec3 v_world;
 out vec2 v_uv;
+out vec2 v_luv;               // 0..1 across / up the cell (blooms)
 out vec3 v_tint;
 out float v_fade;
 flat out int v_sp;
@@ -44,7 +46,9 @@ void main() {
     vec3 pc = base + wd * sway_c * in_i1.x * t2;
     vec3 pp = base + wd * sway_p * in_i1.x * t2;
     v_world = pc;
-    v_uv = vec2((float(sp) + 0.5 + 0.5 * in_corner.x * flip) / u_cells, in_corner.y);
+    v_luv = vec2(0.5 + 0.5 * in_corner.x * flip, in_corner.y);
+    vec4 r = u_card_uv[sp];
+    v_uv = mix(r.xy, r.zw, v_luv);
     v_tint = in_i1.yzw;
     v_fade = in_i2.w;
     v_seed = in_i2.y;

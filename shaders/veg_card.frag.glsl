@@ -8,6 +8,7 @@
 #include "veg_leaf.glsl"
 in vec3 v_world;
 in vec2 v_uv;
+in vec2 v_luv;
 in vec3 v_tint;
 in float v_fade;
 flat in int v_sp;
@@ -20,7 +21,6 @@ uniform vec3 u_cam_pos;
 uniform mat4 u_view;
 uniform sampler2D u_impostors;
 uniform float u_alpha_cut;
-uniform float u_cells;
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
 layout(location = 0) out vec4 o_color;
@@ -38,8 +38,8 @@ void main() {
     // the bake already holds the crown's own shading (0.45 .. 1.0); rebalance it to this sun
     vec3 albedo = srgb_to_linear(tx.rgb) * v_tint * 1.35;
     // blooms at card scale: the cell spans the whole plant (~2 leaf cards across, 4 up)
-    vec2 cu = vec2(fract(v_uv.x * u_cells) * 2.0, v_uv.y * 4.0);
-    if (veg_bloom(cu, v_sp, v_seed, smoothstep(0.2, 0.9, v_uv.y)) > 0.5) albedo = u_sp_bloom[v_sp];
+    vec2 cu = vec2(v_luv.x * 2.0, v_luv.y * 4.0);
+    if (veg_bloom(cu, v_sp, v_seed, smoothstep(0.2, 0.9, v_luv.y)) > 0.5) albedo = u_sp_bloom[v_sp];
     float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
     float wrap = saturate((dot(N, L) + 0.6) / 1.6);
     vec3 V = normalize(u_cam_pos - v_world);
