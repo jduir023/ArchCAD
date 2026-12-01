@@ -259,17 +259,37 @@ def door_lights(sc):
     return lights
 
 
+_PL_POS_ZERO = None
+_PL_DIR_ZERO = None
+_PL_OFF = None
+
+
+def _pl_off():
+    """Shared zero pack when lights are off (daylight, or 'lights=off').  Immutable at run time."""
+    global _PL_POS_ZERO, _PL_DIR_ZERO, _PL_OFF
+    if _PL_OFF is None:
+        import numpy as np
+        _PL_POS_ZERO = np.zeros((MAX_PLIGHTS, 4), 'f4')
+        _PL_DIR_ZERO = np.zeros((MAX_PLIGHTS, 4), 'f4')
+        _PL_OFF = {'u_pl_count': 0, 'u_pl_pos': _PL_POS_ZERO, 'u_pl_dir': _PL_DIR_ZERO,
+                   'u_pl_color': (0.0, 0.0, 0.0)}
+    return _PL_OFF
+
+
 def practical_uniforms(lights, k):
     """pbr.frag uniforms for the wall lights at night factor k (0 = all off)."""
     import numpy as np
+    if k <= 0.0 or not lights:
+        return _pl_off()
     pos = np.zeros((MAX_PLIGHTS, 4), 'f4')
     nrm = np.zeros((MAX_PLIGHTS, 4), 'f4')
     n = 0
-    if k > 0.0:
-        for p, d in lights[:MAX_PLIGHTS]:
-            if all(math.isfinite(x) for x in p + d):
-                pos[n] = (p[0], p[1], p[2], PL_RANGE_IN)
-                nrm[n] = (d[0], d[1], d[2], 0.0)
-                n += 1
+    for p, d in lights[:MAX_PLIGHTS]:
+        if all(math.isfinite(x) for x in p + d):
+            pos[n] = (p[0], p[1], p[2], PL_RANGE_IN)
+            nrm[n] = (d[0], d[1], d[2], 0.0)
+            n += 1
+    if n <= 0:
+        return _pl_off()
     col = tuple(float(c * PL_INTENSITY * k) for c in PL_COLOR)
     return {'u_pl_count': int(n), 'u_pl_pos': pos, 'u_pl_dir': nrm, 'u_pl_color': col}

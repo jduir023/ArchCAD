@@ -37,6 +37,16 @@ LOG = logging.getLogger('denngl_passes.grass')
 _BREAKUP_FAILED = []
 
 
+def _jittered_vp(frame):
+    jvp = getattr(frame, 'jittered_view_proj', None)
+    if jvp is not None:
+        return jvp
+    jp = getattr(frame, 'jittered_proj', None)
+    if jp is not None:
+        return (jp @ frame.view).astype('f4')
+    return frame.view_proj
+
+
 def wind_uniforms(frame):
     """Shared yard wind (QB PROPOSE_TO_CP.md sec. 7).  Reads frame.targets['wind']
     when VegPrePass has published it; otherwise keeps today's dir/strength literals
@@ -197,7 +207,7 @@ class GrassField:
         planes = frustum_planes(vp)
         cam = np.asarray(frame.cam_pos, 'f8')
         set_all(prog, {
-            'u_view_proj': vp if shadow else (frame.jittered_proj @ frame.view).astype('f4'),
+            'u_view_proj': vp if shadow else _jittered_vp(frame),
             'u_cur_view_proj': frame.view_proj, 'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
             'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),
             'u_prev_time': float(frame.time - frame.dt), **wind_uniforms(frame),
@@ -297,7 +307,7 @@ class CardField(GrassField):
         cam = np.asarray(frame.cam_pos, 'f8')
         r0, r1, r2, r3 = self.ring()
         set_all(prog, {
-            'u_view_proj': (frame.jittered_proj @ frame.view).astype('f4'),
+            'u_view_proj': _jittered_vp(frame),
             'u_cur_view_proj': frame.view_proj,
             'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
             'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),

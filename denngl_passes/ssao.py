@@ -98,7 +98,10 @@ class SSAOPass(Pass):
         self._alloc_gi()
         view = np.asarray(frame.view, 'f8')
         pvp = np.asarray(frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj, 'f8')
-        cur_to_prev = (pvp @ np.linalg.inv(view)).astype('f4')
+        inv_view = getattr(frame, 'inv_view', None)
+        if inv_view is None:
+            inv_view = np.linalg.inv(view).astype('f4')
+        cur_to_prev = (pvp @ np.asarray(inv_view, 'f8')).astype('f4')
         self.fgh.use()
         p = self.prog('ssgi', frame)
         bind_tex(p, 'u_depth', T['depth'], 0)
@@ -145,7 +148,9 @@ class SSAOPass(Pass):
         if n not in self._k:
             self._k[n] = ssao_kernel(n)
         proj = frame.jittered_proj
-        inv = np.linalg.inv(proj.astype('f8')).astype('f4')
+        inv = getattr(frame, 'inv_jittered_proj', None)
+        if inv is None:
+            inv = np.linalg.inv(np.asarray(proj, 'f8')).astype('f4')
         self.fh.use()
         if t.ao_mode == 'gtao':
             p = self.prog('gtao', frame)
@@ -172,7 +177,7 @@ class SSAOPass(Pass):
             bind_tex(b, 'u_over', ov['depth'], 3)
             set_all(b, {'u_over_on': 1.0, 'u_over_rect': tuple(float(x) for x in ov['rect']),
                         'u_over_y': tuple(float(x) for x in ov['y']), 'u_over_k': (OVER_EAVE, OVER_CONTACT),
-                        'u_inv_view': np.linalg.inv(frame.view.astype('f8')).astype('f4')})
+                        'u_inv_view': getattr(frame, 'inv_view', None) if getattr(frame, 'inv_view', None) is not None else np.linalg.inv(frame.view.astype('f8')).astype('f4')})
         else:
             bind_tex(b, 'u_normal', frame.targets['vnormal'], 2)
             bind_tex(b, 'u_over', self.res.white_tex(), 3)

@@ -185,16 +185,79 @@ class FrameView:
 
     @property
     def view_proj(self):
-        return (self.proj @ self.view).astype('f4')
+        self._ensure_mats()
+        return self._view_proj
 
     @property
     def jittered_proj(self):
-        p = self.proj.copy()
-        col = 3 if abs(p[3, 3] - 1.0) < 1e-6 else 2      # ortho: translate; perspective: skew
+        self._ensure_mats()
+        return self._jittered_proj
+
+    def _cache_mats(self):
+        """Once per adapt() (or first read): view/proj products, inverses and the camera
+        uniform dict.  Passes reuse these so a High frame is not 15x matrix multiplies
+        and inverses.  Precision matches the previous properties (f4 products, f8 inverses)."""
+        view = self.view
+        proj = self.proj
+        jx, jy = (float(self.jitter[0]), float(self.jitter[1])) if self.jitter else (0.0, 0.0)
+        jp = proj.copy()
+        col = 3 if abs(float(jp[3, 3]) - 1.0) < 1e-6 else 2
         sgn = 1.0 if col == 3 else -1.0
-        p[0, col] += sgn * self.jitter[0]
-        p[1, col] += sgn * self.jitter[1]
-        return p.astype('f4')
+        jp[0, col] += sgn * jx
+        jp[1, col] += sgn * jy
+        self._jittered_proj = jp.astype('f4', copy=False) if jp.dtype == np.float32 else jp.astype('f4')
+        self._view_proj = (proj @ view).astype('f4')
+        self._jvp = (jp @ view).astype('f4')
+        self._inv_view = np.linalg.inv(np.asarray(view, 'f8')).astype('f4')
+        self._inv_jittered_proj = np.linalg.inv(np.asarray(jp, 'f8')).astype('f4')
+        self._inv_view_proj = np.linalg.inv(np.asarray(self._view_proj, 'f8')).astype('f4')
+        self._inv_jvp = np.linalg.inv(np.asarray(jp, 'f8') @ np.asarray(view, 'f8')).astype('f4')
+        prev_attr = self.prev_view_proj
+        prev = prev_attr if prev_attr is not None else self._view_proj
+        self._camera_uniforms = {
+            'u_view': view, 'u_view_proj': self._jvp, 'u_cur_view_proj': self._view_proj,
+            'u_prev_view_proj': prev, 'u_cam_pos': tuple(float(x) for x in self.cam_pos),
+            'u_screen': (float(self.width), float(self.height)),
+            'u_fog_density': float(self.fog_density), 'u_fog_color': tuple(self.fog_color),
+            'u_sun_dir': tuple(float(x) for x in self.sun_dir),
+            'u_sun_color': tuple(float(x) for x in self.sun_color),
+            'u_lod_bias': float(getattr(self, 'lod_bias', 0.0)),
+        }
+        self._mats_key = (id(view), id(proj), (jx, jy), id(prev_attr) if prev_attr is not None else 0)
+
+    def _ensure_mats(self):
+        j = tuple(self.jitter) if self.jitter else (0.0, 0.0)
+        prev = self.prev_view_proj
+        key = (id(self.view), id(self.proj), j, id(prev) if prev is not None else 0)
+        if getattr(self, '_mats_key', None) != key:
+            self._cache_mats()
+
+    @property
+    def jittered_view_proj(self):
+        self._ensure_mats()
+        return self._jvp
+
+    @property
+    def inv_view(self):
+        self._ensure_mats()
+        return self._inv_view
+
+    @property
+    def inv_jittered_proj(self):
+        self._ensure_mats()
+        return self._inv_jittered_proj
+
+    @property
+    def inv_view_proj(self):
+        self._ensure_mats()
+        return self._inv_view_proj
+
+    @property
+    def inv_jittered_view_proj(self):
+        self._ensure_mats()
+        return self._inv_jvp
+
+
 
 
 # -- matrix helpers (row-major numpy; upload with .T for GLSL column-major) --
@@ -771,9 +834,6 @@ def adapt(frame, state, gpu=None):
     else:
         fv.prev_view_proj = state.prev_vp if state.prev_vp is not None else fv.view_proj
     sc = frame.scene if frame.scene is not None else getattr(gscene, 'scene', None)
-    if sc is not None:
-        fv.targets.setdefault('scene_radius', float(getattr(sc, 'radius', 600.0)) * 1.5)
-        fv.targets.setdefault('site', site_metrics(sc))
     from .look import night_factor, door_lights, _mode_k
     fv.night_k = night_factor(sd, getattr(frame, 'sky', ''))
     fv.lights_k = _mode_k(fv.look.get('lights'), fv.night_k)
@@ -813,4 +873,12 @@ def adapt(frame, state, gpu=None):
             state.cards = CardField(ctx, specs[0], tier)
             state.cards_key = ck
         fv.cards = state.cards
+    from .look import practical_uniforms
+    fv._cache_mats()
+    fv.pl_uniforms = practical_uniforms(fv.plights, fv.lights_k)
+    if sc is not None:
+        if 'scene_radius' not in fv.targets:
+            fv.targets['scene_radius'] = float(getattr(sc, 'radius', 600.0)) * 1.5
+        if 'site' not in fv.targets:
+            fv.targets['site'] = site_metrics(sc)
     return fv

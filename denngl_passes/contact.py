@@ -53,13 +53,18 @@ class ContactShadowPass(Pass):
                 e[1].release()
             e = self._fbos[id(hdr)] = (hdr, ctx.framebuffer([hdr]))
         p = self.prog('contact', frame)
-        proj = frame.jittered_proj.astype('f8')
         e[1].use()
         unit = bind_lighting(p, frame, first_unit=2)
         bind_tex(p, 'u_depth', depth, 0)
         bind_tex(p, 'u_normal_rough', nr, 1)
-        set_all(p, {'u_proj': proj.astype('f4'), 'u_inv_proj': np.linalg.inv(proj).astype('f4'),
-                    'u_inv_view': np.linalg.inv(view).astype('f4'),
+        inv_p = getattr(frame, 'inv_jittered_proj', None)
+        if inv_p is None:
+            inv_p = np.linalg.inv(np.asarray(frame.jittered_proj, 'f8')).astype('f4')
+        inv_v = getattr(frame, 'inv_view', None)
+        if inv_v is None:
+            inv_v = np.linalg.inv(np.asarray(frame.view, 'f8')).astype('f4')
+        set_all(p, {'u_proj': frame.jittered_proj, 'u_inv_proj': inv_p,
+                    'u_inv_view': inv_v,
                     'u_sun_view': tuple(float(x) for x in sv / n), 'u_sun_dir': tuple(float(x) for x in sd),
                     'u_len': float(getattr(t, 'contact_len_in', 12.0)), 'u_strength': STRENGTH,
                     'u_fade_far': FADE_FAR_IN,

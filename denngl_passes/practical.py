@@ -35,7 +35,10 @@ class PracticalLightPass(Pass):
             return
         ctx = self.ctx
         p = self.prog('plight', frame)
-        set_all(p, {'u_view_proj': (frame.jittered_proj @ frame.view).astype('f4'),
+        jvp = getattr(frame, 'jittered_view_proj', None)
+        if jvp is None:
+            jvp = (frame.jittered_proj @ frame.view).astype('f4')
+        set_all(p, {'u_view_proj': jvp,
                     'u_cam_pos': tuple(float(x) for x in frame.cam_pos), 'u_pl_pos': u['u_pl_pos'],
                     'u_size': GLOW_SIZE_IN, 'u_color': u['u_pl_color'], 'u_core': CORE_GAIN})
         if self._vao is None or self._vao[0] is not p:

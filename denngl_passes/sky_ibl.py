@@ -304,7 +304,9 @@ class SkyBackgroundPass(Pass):
         fbo.depth_mask = False
         p = self.prog('sky', frame)
         frame.targets['sky_pass'].sky_uniforms(p, frame)
-        inv = np.linalg.inv(frame.jittered_proj.astype('f8') @ frame.view.astype('f8')).astype('f4')
+        inv = getattr(frame, 'inv_jittered_view_proj', None)
+        if inv is None:
+            inv = np.linalg.inv(frame.jittered_proj.astype('f8') @ frame.view.astype('f8')).astype('f4')
         set_all(p, {'u_inv_view_proj': inv, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos),
                     'u_fog_density': float(frame.fog_density), 'u_fog_color': tuple(frame.fog_color)})
         self.res.fullscreen(p)

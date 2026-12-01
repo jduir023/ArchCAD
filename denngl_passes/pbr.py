@@ -208,8 +208,12 @@ class OpaquePBRPass(Pass):
         frame.targets['wet'] = wet            # task 9.4: published for plug-ins (QB's hardscape / props)
         set_all(p, {'u_wet': wet})
         if has_uniform(p, 'u_pl_count'):      # task 9.3: porch / wall lights (0 in daylight)
-            from .look import practical_uniforms
-            set_all(p, practical_uniforms(getattr(frame, 'plights', None) or [], float(getattr(frame, 'lights_k', 0.0) or 0.0)))
+            pu = getattr(frame, 'pl_uniforms', None)
+            if pu is None:
+                from .look import practical_uniforms
+                pu = practical_uniforms(getattr(frame, 'plights', None) or [],
+                                        float(getattr(frame, 'lights_k', 0.0) or 0.0))
+            set_all(p, pu)
         set_all(p, {'u_ground_y': gy})
         lawn_spec = getattr(frame, 'lawn', None)
         lawn = lawn_spec is not None
