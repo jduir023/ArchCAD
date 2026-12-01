@@ -342,9 +342,12 @@ def _beds(m, site):
     if not beds:
         return 0
     rng = np.random.default_rng((site.seed ^ 0x5EED) & 0xFFFFFFFF)
+    leaf_rng = np.random.default_rng((site.seed ^ 0x1EAF) & 0xFFFFFFFF)
     gz = site.ground_z
+    from .clutter import litter
     for k, bd in enumerate(beds):
         z = gz + 1.0 + 0.02 * (k % 8)
+        litter(m, bd, z, leaf_rng)                   # leaf litter on the mulch (Foliage)
         if getattr(bd, 'poly', None):
             _bed_oriented(m, bd, z, gz, rng)
             continue
@@ -588,6 +591,10 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         m.box((x, y, cz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
     if anc.get('trash'):
         where['trash'] = len(anc['trash'])
+    # lot clutter (GTA gap #9): hose reel, doormat + pots, splash blocks (veg_lib.clutter)
+    if yp:
+        from . import clutter
+        where.update(clutter.draw(m, site, site.rng('clutter')))
     # concrete drive + walk, corner accent plants (QB-15t lawn edges)
     where.update(_hardscape(m, site, site.rng('hardscape'), accents=fol))
     # mulch beds with black landscape edging (foundation plantings)
@@ -678,20 +685,58 @@ def place_decals(site, vt) -> np.ndarray:
             p = dc - f * along * float(rng.uniform(0.35, 0.65)) + np.array((-f[1], f[0])) * float(rng.uniform(-0.4, 0.4)) * abs(np.dot(ext, (-f[1], f[0])))
             s = float(rng.uniform(2.2, 3.6)) * FT
             flat((p[0], p[1], dz + 0.15), (s, s * float(rng.uniform(0.7, 1.0))), float(rng.uniform(0, math.pi)), OIL, float(rng.uniform(0.6, 0.9)))
+        # tire tracks: two faint dark strips where the wheels run, toward the house end
+        side = np.array((-f[1], f[0]))
+        wide = abs(np.dot(ext, side))
+        if along >= 7 * FT and wide >= 4 * FT:
+            yaw = math.atan2(f[1], f[0])
+            mid = dc - f * along * 0.35
+            L = min(2 * along * 0.6, 12 * FT)
+            for sgn in (-1.0, 1.0):
+                p = mid + side * sgn * min(31.0, wide - 10.0)
+                flat((p[0], p[1], dz + 0.14), (L, 9.0), yaw, OIL, float(rng.uniform(0.28, 0.38)))
         for k in range(3):
             p = dc + (rng.uniform(-0.8, 0.8, 2) * ext)
             s = float(rng.uniform(4, 7)) * FT
             flat((p[0], p[1], dz + 0.16), (s, s * 0.6), float(rng.uniform(0, math.pi)), CRACK, float(rng.uniform(0.6, 1.0)))
     walls = sorted(site.walls, key=lambda w: -w.length)
+    lay = getattr(site, 'layout', None)
+    grime = walls
+    if lay:
+        # plan-layout faces (real wall lines, angled walls too); the mesh-rect faces that float
+        # off an angled / outlying wall (> 3 in from every building) carry no rust streak
+        from .yard import grime_faces, layout_solids, poly_dist
+        walls = sorted(grime_faces(lay, site.ground_z, grade_only=False), key=lambda w: (-w.length, w.a))
+        grime = sorted(grime_faces(lay, site.ground_z), key=lambda w: (-w.length, w.a))
     # dirt splash band along the base of each exterior wall (12 ft segments)
-    for w in walls:
+    for w in grime:
         nseg = max(1, int(w.length // (12 * FT)))
         for i in range(nseg):
             t = (i + 0.5) / nseg
             wall(w, t, w.length / nseg, w.z0, 18.0, DIRT, float(rng.uniform(0.45, 0.75)))
-    # rust streaks below the eave (fasteners, gutter straps)
+    # rust streaks below the eave (fasteners, gutter straps): on a wall item's body (not over a
+    # door / garage opening or a bare floor edge) when the Site carries the plan layout
+    def on_body(w, t):
+        if not lay:
+            return True
+        from .yard import poly_dist
+        a, b, n = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8'), np.asarray(w.n, 'f8')
+        p = a + (b - a) * t - n * 1.0
+        polys = [[tuple(q) for q in P] for P in lay.get('wall_polys', []) or []]
+        if not polys or poly_dist(p[0], p[1], polys) > 2.0:
+            return False
+        q = p + n * 3.0                               # outermost surface (not a stud face behind siding)
+        if poly_dist(q[0], q[1], polys) <= 1e-3:
+            return False
+        return not any(d[0] - 12 < p[0] < d[2] + 12 and d[1] - 12 < p[1] < d[3] + 12 for d in lay.get('doors', []) or [])
     for w in walls[:4]:
         t = float(rng.uniform(0.15, 0.85))
+        for _try in range(6):
+            if on_body(w, t):
+                break
+            t = float(rng.uniform(0.1, 0.9))
+        else:
+            continue
         hgt = float(rng.uniform(3.5, 6.0)) * FT
         wall(w, t, float(rng.uniform(1.4, 2.2)) * FT, min(w.z1, site.house_top) - hgt - 2.0, hgt, RUST, float(rng.uniform(0.35, 0.6)))
     # cap: drive decals first, then alternate rust / dirt so small caps still show both

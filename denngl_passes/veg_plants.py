@@ -169,6 +169,9 @@ class VegPlantsPass(Pass):
                 keep.append((ac[0], ac[1], 40.0))            # AC pad: no shrub on it
             for x, y, _k in ((getattr(site, 'hard', None) or {}).get('accents') or ()):
                 keep.append((x, y, 42.0))                    # corner accent plant + mulch ring
+            if site is not None:
+                from .veg_lib.clutter import keepouts
+                keep.extend(keepouts(site))                  # pots, splash blocks, hose reel
             self.inst = place(site, vt, keep)
             self._inst_key_raw = key
         return site, vt, self.inst

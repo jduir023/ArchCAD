@@ -1,5 +1,6 @@
-"""Lot decals pass (QB, qb-rend-veg): oil stains and cracks on the driveway, rust streaks
-under the eave, a dirt-splash band along the wall base.  Atlas assets/veg/decal_atlas.png
+"""Lot decals pass (QB, qb-rend-veg): oil stains, tire tracks and cracks on the driveway, rust
+streaks under the eave (real wall bodies only), a dirt-splash band along the wall base (faces
+that meet grade; a wall on piers gets none).  Atlas assets/veg/decal_atlas.png
 (procedural, CC0 by QB).  One instanced draw of multiplicative quads (DST_COLOR, ZERO):
 only the HDR colour changes; normals / velocity / spec weight are written as 1.0 and so
 kept.  Depth test on, depth writes off.  Capped by tier key decal_max.  Runtime only.

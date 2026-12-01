@@ -473,6 +473,7 @@ def plan_layout(scene, ground_z):
     walls = {}
     floors = []
     doors = []
+    gutters = []
     for m in meshes:
         part = str(getattr(m, 'part', '') or '').lower()
         key = str(getattr(m, 'material', '') or '').lower()
@@ -485,6 +486,8 @@ def plan_layout(scene, ground_z):
             floors.append((z0, m))
         elif part == 'opening' and key.startswith('doorpaint') and z1 - z0 >= DOOR_MIN_H:
             doors.append((r, z0))
+        elif part == 'gutter':
+            gutters.append(m)
     body = {}
     for k, parts in walls.items():
         # the wall body spans the item's full height; shutters, trim caps and sills do not
@@ -548,12 +551,45 @@ def plan_layout(scene, ground_z):
     # front face
     fl = min([z0 for _r, z0, _p in body.values()] + [z for z, _m in floors]) if (body or floors) else ground_z
     dl = sorted({_r4(r) for r, z0 in doors if z0 <= fl + 24.0})
-    return {'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
+    dz = {}
+    for r, z0 in doors:
+        if _r4(r) in dl:
+            dz[_r4(r)] = min(dz.get(_r4(r), z0), z0)
+    base_z = min([z0 for _r, z0, _p in body.values()]) if body else fl
+    return {'door_z': [round(float(dz[d]), 2) for d in dl], 'wall_base': round(float(base_z), 2),
+            'floor_z': round(float(fl), 2), 'spouts': [list(p) for p in _spout_feet(gutters, ground_z)],
+            'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
             'blockers': [list(r) for r in sorted(set(blockers))], 'paved': [list(r) for r in paved],
             'doors': [list(r) for r in dl], 'solids': [list(r) for r in solids],
             'wall_polys': [[list(p) for p in P] for P in wpolys],
             'stems': [list(sg) for sg in stems]}
 
+
+SPOUT_FOOT = 2.0       # downspout verts within this of grade are its foot
+
+
+def _spout_feet(meshes, ground_z):
+    """Plan points where the scene's downspouts (scene3d gutter part: the only gutter prisms
+    that run down to grade) meet the ground, one per spout (verts clustered within 6 in)."""
+    pts = []
+    for m in meshes:
+        v = np.asarray(getattr(m, 'verts', np.zeros((0, 14))), 'f4')
+        if not v.size or v.size % 14:
+            continue
+        v = v.reshape(-1, 14)
+        low = v[v[:, 1] <= ground_z + SPOUT_FOOT]
+        pts.extend(zip(low[:, 0].tolist(), (-low[:, 2]).tolist()))
+    feet = []
+    for x, y in sorted(pts):
+        for c in feet:
+            if abs(c[0] / c[2] - x) < 6.0 and abs(c[1] / c[2] - y) < 6.0:
+                c[0] += x
+                c[1] += y
+                c[2] += 1
+                break
+        else:
+            feet.append([x, y, 1])
+    return sorted((round(c[0] / c[2], 2), round(c[1] / c[2], 2)) for c in feet)
 
 
 STEM_MIN_H = 12.0           # a vertical foundation face at least this tall is a stem wall
@@ -813,6 +849,109 @@ def in_layout(layout, x, y, pad=0.0, porches=True):
                 return True
     return False
 
+
+STEM_MIN = 24.0         # a foundation face this long is a stem wall (piers are ~8-16 in)
+
+
+def stem_under(layout, x, y, tol=6.0):
+    """A foundation stem wall (not a pier) runs to grade within tol of plan point (x, y)."""
+    for g in (layout or {}).get('stems', []) or []:
+        if math.hypot(g[2] - g[0], g[3] - g[1]) >= STEM_MIN and _seg_pt_dist(x, y, (g[0], g[1]), (g[2], g[3])) <= tol:
+            return True
+    return False
+
+
+class Face:
+    """A plan wall face for decals: a, b, outward n, length, base z."""
+    __slots__ = ('a', 'b', 'n', 'length', 'z0', 'z1')
+
+    def __init__(self, a, b, n, z0, z1=None):
+        self.a, self.b, self.n = tuple(a), tuple(b), tuple(n)
+        self.length = math.hypot(b[0] - a[0], b[1] - a[1])
+        self.z0 = float(z0)
+        self.z1 = float(z1) if z1 is not None else 1e9      # Site.house_top caps it
+
+
+def grime_faces(layout, ground_z, grade_only=True):
+    """Exterior wall faces where dirt splashes up from the ground: the open runs of
+    layout_faces (axis walls / room sides) and the exterior edges of angled wall polygons.
+    Base z = grade where a foundation stem wall (or the wall itself) reaches the ground; a
+    wall on piers / a raised floor with no stem wall under it gets none (no splash-back)."""
+    if not layout:
+        return []
+    base = float(layout.get('wall_base', ground_z))
+    S = layout_solids(layout)
+    polys_all = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
+
+    def at_grade(m):
+        return not grade_only or base <= ground_z + 24.0 or stem_under(layout, m[0], m[1])
+    out = []
+    for w in layout_faces(layout):
+        k = len(w.open) or 1
+        a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
+        i = 0
+        while i < k:
+            if not w.open[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < k and w.open[j + 1]:
+                j += 1
+            p, q = a + (b - a) * (i / k), a + (b - a) * ((j + 1) / k)
+            m = (p + q) / 2
+            out_pt = m + np.asarray(w.n, 'f8') * 2.0
+            if poly_dist(out_pt[0], out_pt[1], polys_all) <= 1e-3:
+                i = j + 1                              # a face behind another wall body (stud face)
+                continue
+            if at_grade(m):
+                out.append(Face(p, q, w.n, ground_z))
+            i = j + 1
+    polys = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
+    for P in polys:
+        if _is_rect_poly(P):
+            continue
+        n_ = len(P)
+        for e in range(n_):
+            p, q = np.asarray(P[e], 'f8'), np.asarray(P[(e + 1) % n_], 'f8')
+            L = float(np.linalg.norm(q - p))
+            if L < 24.0:
+                continue
+            t = (q - p) / L
+            nn = np.array((t[1], -t[0]))
+            m = (p + q) / 2
+            if poly_dist(*(m + nn * 3.0), [P]) < poly_dist(*(m - nn * 3.0), [P]):
+                nn = -nn
+            probe = m + nn * 12.0
+            if poly_dist(probe[0], probe[1], S) <= 1e-3 or enclosed(probe[0], probe[1], polys):
+                continue
+            if at_grade(m):
+                out.append(Face(p, q, nn, ground_z))
+    return out
+
+
+CORNER_R = 30.0        # probe circle for the outside-corner test
+CORNER_MAX = 0.38      # inside share of that circle: ~0.25 at an outside corner, 0.5 a straight wall
+
+
+def outside_normal(layout, x, y, eps=4.0):
+    """Unit plan direction away from the nearest building (finite difference of poly_dist)."""
+    S = layout_solids(layout)
+    gx = poly_dist(x + eps, y, S) - poly_dist(x - eps, y, S)
+    gy = poly_dist(x, y + eps, S) - poly_dist(x, y - eps, S)
+    h = math.hypot(gx, gy)
+    return None if h < 1e-6 else (gx / h, gy / h)
+
+
+def outside_corner(layout, x, y, r=CORNER_R, n=24):
+    """True when (x, y) sits at a real outside (convex) corner of the building: less than
+    CORNER_MAX of a circle around it falls inside the layout's footprints (a straight wall is
+    ~half, an inside corner ~three quarters)."""
+    S = layout_solids(layout)
+    if not S:
+        return False
+    inside = sum(poly_dist(x + r * math.cos(2 * math.pi * k / n), y + r * math.sin(2 * math.pi * k / n), S) <= 1e-3
+                 for k in range(n))
+    return 0 < inside / n < CORNER_MAX
 
 
 def _is_rect_poly(P):

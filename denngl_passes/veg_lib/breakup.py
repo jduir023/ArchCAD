@@ -112,7 +112,8 @@ def build_mask(site, res=RES, flags=None):
     # Yard props off: no props, so no cut (the grass grows back)
     if flags[1]:
         from .lot import ac_pad
-        pads = [P for P in [ac_pad(site)] if P]
+        from .clutter import ground_cuts
+        pads = [P for P in [ac_pad(site)] if P] + ground_cuts(site)
         grow = 1.0 + 0.71 * max(x1 - x0, y1 - y0) / max(res - 1, 1)   # + half a texel diagonal
         for P in pads:
             cut = _in_convex(X, Y, P, grow)
