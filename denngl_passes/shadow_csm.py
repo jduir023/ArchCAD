@@ -121,6 +121,41 @@ def casters_in_cascade(vp, corners, zero):
     return zero | ~out
 
 
+OVERHEAD_RES = 2048        # task 8.2: top-down height map for eave / ground-contact AO
+OVERHEAD_MAX_HALF_IN = 2400.0   # covers up to 400 x 400 ft around the buildings (~2.3 in texels)
+
+
+def overhead_region(items):
+    """(cx, cz, half, y_top, depth_range, ground_y) of the top-down height map: the casters'
+    plan box (+10 ft, square, half clamped) from the ground item up to the highest caster."""
+    gy = None
+    lo, hi = np.full(3, 1e18), np.full(3, -1e18)
+    for it in items:
+        if tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))[3] > 0.5:
+            gy = float(it.bmin[1])
+            continue
+        if not it.cast_shadow:
+            continue
+        a, b = np.asarray(it.bmin, 'f8'), np.asarray(it.bmax, 'f8')
+        if not np.any(b - a):
+            continue
+        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    if hi[0] < lo[0]:
+        return None
+    if gy is None:
+        gy = float(lo[1])
+    cx, cz = float(lo[0] + hi[0]) * 0.5, float(lo[2] + hi[2]) * 0.5
+    half = min(max(float(hi[0] - lo[0]), float(hi[2] - lo[2])) * 0.5 + 120.0, OVERHEAD_MAX_HALF_IN)
+    top = float(max(hi[1], gy)) + 12.0
+    return cx, cz, half, top, top - (gy - 12.0), gy
+
+
+def overhead_vp(cx, cz, half, top, depth):
+    """Orthographic straight-down view-proj: plan (x, -z) -> uv, depth = (top - y) / depth."""
+    view = look_at((cx, top, cz), (cx, top - 1.0, cz)).astype('f8')
+    return (ortho(-half, half, -half, half, 0.0, depth).astype('f8') @ view).astype('f4')
+
+
 FIT_MARGIN = 1.35       # fit sphere = slice sphere x this (room to move before a refit)
 REFIT_SHRINK = 0.55     # refit when the slice sphere shrinks below this share (zoom in)
 
@@ -179,6 +214,10 @@ class ShadowCSMPass(Pass):
         self._extra = []               # shadow_casters_extra registry handed to the plug-ins
         self._extra_bad = set()        # id() of casters that raised (dropped)
         self.extra_drawn = 0
+        self.over = self.over_fbo = None   # task 8.2 top-down height map (static, per item list)
+        self._over_key = None
+        self._over_info = None
+        self.over_renders = 0
 
     def _alloc(self, n, res):
         import moderngl
@@ -204,8 +243,52 @@ class ShadowCSMPass(Pass):
         self._fits = [None] * 4
         self._content = None
 
+    def _overhead(self, frame):
+        """Top-down depth of the opaque casters -> targets['overhead'] (SSAOPass: AO under the
+        eaves and at the wall / ground contact).  Drawn once per item list (static scene)."""
+        import moderngl
+        items = frame.opaque
+        if not frame.tier.ssao or not items:
+            frame.targets.pop('overhead', None)
+            return
+        key = (id(items), len(items), getattr(frame, 'scene_gen', None))
+        if key != self._over_key:
+            reg = overhead_region(items)
+            self._over_key = key
+            self._over_info = None
+            if reg is not None:
+                if self.over is None:
+                    self.over = self.ctx.depth_texture((OVERHEAD_RES, OVERHEAD_RES))
+                    self.over.compare_func = ''
+                    self.over.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                    self.over.repeat_x = self.over.repeat_y = False
+                    self.over_fbo = self.ctx.framebuffer(depth_attachment=self.over)
+                cx, cz, half, top, depth, gy = reg
+                vp = overhead_vp(cx, cz, half, top, depth)
+                ctx = self.ctx
+                self.over_fbo.use()
+                self.over_fbo.viewport = (0, 0, OVERHEAD_RES, OVERHEAD_RES)
+                self.over_fbo.clear(depth=1.0)
+                ctx.enable(moderngl.DEPTH_TEST)
+                ctx.depth_func = '<'
+                ctx.disable(moderngl.CULL_FACE)
+                prog = self.prog('shadow_depth', frame)
+                set_uniform(prog, 'u_light_vp', vp)
+                for it in items:
+                    if it.cast_shadow:
+                        set_uniform(prog, 'u_model', it.model)
+                        mesh_vao(ctx, prog, it.vbo, it.ibo, self._vaos).render(moderngl.TRIANGLES)
+                ctx.disable(moderngl.DEPTH_TEST)
+                self.over_renders += 1
+                self._over_info = {'depth': self.over, 'rect': (cx, cz, 0.5 / half, gy), 'y': (top, depth)}
+        if self._over_info is None:
+            frame.targets.pop('overhead', None)
+        else:
+            frame.targets['overhead'] = self._over_info
+
     def _run(self, frame):
         import moderngl
+        self._overhead(frame)
         t = frame.tier
         n, res = t.shadow_cascades, t.shadow_res
         if n <= 0 or frame.sun_dir[1] <= 0.0:
@@ -329,6 +412,8 @@ class ShadowCSMPass(Pass):
 
     def _release(self):
         release_vaos(self._vaos)
-        for o in (self.fbo, self.atlas, self.raw):
+        for o in (self.fbo, self.atlas, self.raw, self.over_fbo, self.over):
             if o is not None:
                 o.release()
+        self.over = self.over_fbo = None
+        self._over_key = self._over_info = None

@@ -24,6 +24,11 @@ GTAO_RADIUS_IN = 30.0
 SSGI_RADIUS_IN = 192.0       # 16 ft (task 7.3, was 12): wall rays reach more of the sunlit lawn
 SSGI_THICKNESS_IN = 60.0      # + 10% of the view depth (ssgi.frag)
 SSGI_MAX_LUM = 6.0
+# task 8.2 height-map AO (ssao_blur.frag, from ShadowCSMPass targets['overhead']): eave = sky
+# blocked by a roof close above a point just outside a wall (or above an up-facing floor);
+# contact = up-facing ground next to a structure, and the bottom of a wall at the ground
+OVER_EAVE = 0.45
+OVER_CONTACT = 0.5
 SSGI_GAIN = 2.5             # > 1: multi-bounce stand-in (was 2.0); pbr.frag soft-caps it at SSGI_CAP x ambient
 
 
@@ -149,6 +154,17 @@ class SSAOPass(Pass):
         bind_tex(b, 'u_ao', self.half, 0)
         bind_tex(b, 'u_depth', frame.targets['depth'], 1)
         set_all(b, {'u_inv_proj': inv})
+        ov = frame.targets.get('overhead')
+        if ov is not None:
+            bind_tex(b, 'u_normal', frame.targets['vnormal'], 2)
+            bind_tex(b, 'u_over', ov['depth'], 3)
+            set_all(b, {'u_over_on': 1.0, 'u_over_rect': tuple(float(x) for x in ov['rect']),
+                        'u_over_y': tuple(float(x) for x in ov['y']), 'u_over_k': (OVER_EAVE, OVER_CONTACT),
+                        'u_inv_view': np.linalg.inv(frame.view.astype('f8')).astype('f4')})
+        else:
+            bind_tex(b, 'u_normal', frame.targets['vnormal'], 2)
+            bind_tex(b, 'u_over', self.res.white_tex(), 3)
+            set_all(b, {'u_over_on': 0.0})
         self.res.fullscreen(b)
         frame.targets['ao'] = self.full
         self._ssgi(frame, proj, inv)
