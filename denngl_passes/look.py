@@ -85,6 +85,7 @@ DUSK_SUN_GAIN = 1.9
 DUSK_TINT_MIX = 0.5
 DUSK_ZENITH = (0.30, 0.36, 0.62, 1.0)  # rgb multiplier at the zenith, w = strength (0 = off)
 NIGHT_EV_BIAS = 0.75
+WET_SUN_DIM = 0.35                    # r5 wet: sun x (1 - this x wet), after-rain light
 
 
 def _finite3(v, default):

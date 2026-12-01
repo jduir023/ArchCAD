@@ -6,21 +6,33 @@
 #ifndef DENNGL_WET
 #define DENNGL_WET
 #include "common.glsl"
-void cp_wet(inout vec3 albedo, inout float rough, inout vec3 N, float metal, vec3 Ng, vec3 world,
-            float wet, float k) {
+// r5: darker / glossier (roof, deck, paving), and puddles on flat parts by the material's pool
+// amount (pbr_materials.WET_POOL: paving 1, deck 0.6): mirror-flat, F0 ~0.06 so the sky reads
+// in them from the aerial view too (IBL / SSR pick the roughness up from o_normal_rough).
+void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float spec, float metal,
+                 vec3 Ng, vec3 world, float wet, float k, float pool) {
     if (bad_f(wet) || bad_f(k) || !(wet > 0.0) || !(k > 0.0)) return;
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
-    float wk = w * mix(0.25, 1.0, up);
-    albedo *= 1.0 - 0.42 * wk * (1.0 - saturate(metal));
-    rough = mix(rough, mix(0.32, 0.14, up), 0.85 * wk);
-    if (k >= 0.9 && Ng.y > 0.97) {
+    float wk = w * mix(0.3, 1.0, up);
+    albedo *= 1.0 - 0.55 * wk * (1.0 - saturate(metal));
+    rough = mix(rough, mix(0.28, 0.09, up), 0.9 * wk);
+    spec = mix(spec, max(spec, 0.55), wk);
+    if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {
         vec2 pz = world.xz;
-        float n = value_noise(pz / 90.0) * 0.7 + value_noise(pz / 23.0 + 7.3) * 0.3;
-        float pm = smoothstep(0.52, 0.68, n) * saturate(saturate(wet) * 1.6 - 0.4);
-        rough = mix(rough, 0.03, pm);
+        float n = value_noise(pz / 70.0) * 0.65 + value_noise(pz / 19.0 + 7.3) * 0.35;
+        float t = 0.62 - 0.12 * saturate(pool);
+        float pm = smoothstep(t, t + 0.08, n) * saturate(saturate(wet) * 1.6 - 0.4);
+        rough = mix(rough, 0.02, pm);
         N = safe_normalize(mix(N, Ng, pm), Ng);
-        albedo *= 1.0 - 0.2 * pm;
+        albedo *= 1.0 - 0.35 * pm;
+        spec = mix(spec, 0.62, pm);
     }
+}
+// task 9.4 signature (QB props can keep calling it): k >= 0.9 pools like paving
+void cp_wet(inout vec3 albedo, inout float rough, inout vec3 N, float metal, vec3 Ng, vec3 world,
+            float wet, float k) {
+    float spec = 0.5;
+    cp_wet_pool(albedo, rough, N, spec, metal, Ng, world, wet, k, k >= 0.9 ? 1.0 : 0.0);
 }
 #endif

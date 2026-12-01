@@ -459,8 +459,9 @@ def test_pbr_practical_lights_and_wet_are_finite(ctx):
     for count, colr in ((8, (PL_INTENSITY,) * 3), (99, (nan, 1e30, PL_INTENSITY * PL_COLOR[2]))):
         _set(p, u_pl_count=count, u_pl_color=colr)
         for wet in (0.0, 1.0, nan, 1e9):
-            _set(p, u_wet=wet, u_wet_k=1.0)
-            _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
+            for pool in (0.0, 1.0, nan, -3.0, 1e30):        # r5 puddle amount
+                _set(p, u_wet=wet, u_wet_k=1.0, u_wet_pool=pool)
+                _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
     for t in keep + [vbo, ibo]:
         t.release()
 
@@ -506,7 +507,8 @@ def test_wet_darkens_and_glosses_paving(ctx):
     vbo, ibo = _quad_mesh(ctx)
     _set(p, **_cam_uniforms())
     _set(p, u_sun_color=(3.0, 3.0, 3.0), u_base_color=(0.6, 0.6, 0.6), u_roughness=0.8, u_rough_min=0.6,
-         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=1.0)
+         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=1.0,
+         u_wet_pool=1.0)
 
     def draw(wet):
         _set(p, u_wet=wet)
@@ -534,6 +536,10 @@ def test_wet_darkens_and_glosses_paving(ctx):
     assert wnr[floor, :, 3].mean() < dnr[floor, :, 3].mean() - 0.2      # glossier
     assert wnr[floor, :, 3].min() < 0.1                                  # puddles
     assert np.isfinite(wnr).all()
+    assert wet[floor, :, :3].mean() < dry[floor, :, :3].mean()             # r5: darker
+    _set(p, u_wet_pool=0.0)                                              # r5: no pool amount, no puddles
+    _, npnr = draw(1.0)
+    assert npnr[floor, :, 3].min() > 0.015          # (a = roughness^2): wet but no mirror
     for t in keep + [vbo, ibo]:
         t.release()
 

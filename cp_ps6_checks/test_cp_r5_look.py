@@ -118,3 +118,31 @@ def test_low_sun_orbit_keeps_one_far_and_cascade_depth_covers_the_house():
     p = house @ np.asarray(vp, 'f8').T
     zc = p[:, 2] / p[:, 3]
     assert np.all(zc > -1.0) and np.all(zc < 1.0)
+
+
+# ---- r5.3 wet ---------------------------------------------------------------------------------
+def test_wet_pool_table_and_material_uniform():
+    import pbr_materials as pm
+    from denngl_passes.base import MaterialBinder
+    assert pm.WET_POOL['concrete'] == 1.0 and 0.3 <= pm.WET_POOL['deckwood'] < 1.0
+    assert 'shingle' not in pm.WET_POOL and 'grass' not in pm.WET_POOL     # no puddles on roofs / lawn
+    assert pm.WET_KIND['shingle'] >= 0.9 and pm.WET_KIND['deckwood'] >= 0.85  # darker / glossier roof + deck
+    for k in ('concrete', 'deckwood', 'shingle', 'stucco'):
+        m = pm.resolve({'key': k + ':x', 'base': '#888888'})
+        assert m['wet_pool'] == pm.WET_POOL.get(k, 0.0)
+    m = pm.resolve({'key': 'concrete:x', 'base': '#888888'})
+    from denngl_passes import tiers
+    u = MaterialBinder.uniforms(m, tiers.TIERS['high'], 0)
+    assert u['u_wet_pool'] == 1.0 and u['u_wet_k'] == 1.0
+
+
+def test_wet_shader_pools_by_material_and_keeps_the_old_entry():
+    src = (ROOT / 'shaders' / 'wet.glsl').read_text()
+    assert 'void cp_wet_pool(' in src and 'void cp_wet(' in src and 'bad_f(pool)' in src
+    pbr = (ROOT / 'shaders' / 'pbr.frag.glsl').read_text()
+    assert 'uniform float u_wet_pool;' in pbr and 'cp_wet_pool(s.albedo, s.rough, s.N, s.spec' in pbr
+
+
+def test_wet_dims_the_sun():
+    assert 0.0 < LK.WET_SUN_DIM < 0.8
+    assert 'WET_SUN_DIM' in (ROOT / 'denngl_passes' / 'frame_view.py').read_text()

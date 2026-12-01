@@ -45,7 +45,8 @@ uniform vec4 u_pl_pos[8];          // xyz world inches, w = range
 uniform vec4 u_pl_dir[8];          // outward wall normal (the fixture lights the outside half-space)
 uniform vec3 u_pl_color;           // intensity * colour (irradiance = I / d^2)
 uniform float u_wet;               // task 9.4: rain wetness 0..1 (look option 'wet')
-uniform float u_wet_k;             // per material (pbr_materials.WET_KIND); >= 0.9 pools on flat parts
+uniform float u_wet_k;             // per material (pbr_materials.WET_KIND)
+uniform float u_wet_pool;          // r5: puddles on flat parts (pbr_materials.WET_POOL: paving 1, deck 0.6)
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -116,7 +117,7 @@ void main() {
         s.ao *= 1.0 - 0.25 * w * foot;
     }
     if (u_wet > 0.0 && u_wet_k > 0.0)    // task 9.4 (wet.glsl)
-        cp_wet(s.albedo, s.rough, s.N, s.metal, Ng, v_world, u_wet, u_wet_k);
+        cp_wet_pool(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, u_wet_k, u_wet_pool);
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
