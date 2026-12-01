@@ -37,6 +37,10 @@ AGE_COL, LEAN_COL, WMUL_COL, HMUL_COL = 11, 12, 14, 15
 TREELINE_SPECIES_FLAG = 8.0      # species column += 8 for treeline rows (card-only)
 FAR_FRACTION = 0.4               # treeline rows actually placed per veg_treeline (60% cut)
 PALM_RING_FT = (16.0, 28.0)
+# Lot-edge (treeline) clustering (QB-15x17): oaks in stands, palms in groves; palms kept
+# out of a band near the walls and preferred on the farther half of the ring.
+PALM_NEAR = 40 * FT          # no treeline palms closer than this to a wall
+STAND_LEN = (3, 7)           # trees per stand
 # QB-15x7 species mix by role (positions and every placement rule unchanged; only the species
 # and its scale are chosen per slot):
 # * framing trees (shade-tree slots): a slot becomes a live oak when its crown (23 ft radius at
@@ -337,6 +341,10 @@ def place(site, vt, keep_out=()) -> np.ndarray:
             row[8] += TREELINE_SPECIES_FLAG
             rows.append(row)
             placed += 1
+        # species only (positions / yaw / scale already drawn, so the placement RNG
+        # stream and every spacing rule stay what they were)
+        if placed:
+            _cluster_treeline(rows[-placed:], site)
     return vary(np.asarray(rows, 'f4').reshape(-1, BASE_FLOATS), site)
 
 
@@ -393,6 +401,119 @@ def _hue_rotate(rgb, deg):
     k = np.full(3, 1.0 / math.sqrt(3.0))
     c, s = np.cos(a), np.sin(a)
     return rgb * c + np.cross(k, rgb) * s + k * (rgb @ k)[:, None] * (1.0 - c)
+
+
+def _cluster_treeline(rows, site):
+    """Overwrite treeline species with plan-seeded stands (oaks together, palms
+    together).  Positions, yaw and scale are left alone.  Palms are kept out of
+    PALM_NEAR of any wall and off the nearer half of the ring."""
+    n = len(rows)
+    if n == 0:
+        return
+    P = np.array([[r[0], r[1]] for r in rows], 'f8')
+    cx, cy = float(P[:, 0].mean()), float(P[:, 1].mean())
+    order = np.argsort(np.arctan2(P[:, 1] - cy, P[:, 0] - cx), kind='stable')
+    dist = np.array([yard.solid_dist(site, float(x), float(y)) for x, y in P], 'f8')
+    far_cut = float(np.median(dist)) if n else 0.0
+    # walk the ring, start a new stand every STAND_LEN trees (length hashed from
+    # the first member's position + the plan seed, so any structure is stable)
+    typ = np.empty(n, 'i4')   # 0 oak, 1 shade, 2 palm grove; indexed in `order` space
+    i = 0
+    while i < n:
+        oi = int(order[i])
+        u = float(pos_hash(P[oi, 0], P[oi, 1], 0xC1A5 ^ (site.seed & 0xFFFFFFFF)))
+        lo, hi = STAND_LEN
+        length = lo + int(u * (hi - lo + 1))
+        left = n - i
+        if left - length < lo:
+            length = left
+        length = max(1, min(length, left))
+        v = float(pos_hash(P[oi, 0], P[oi, 1], 0x5EED ^ (site.seed & 0xFFFFFFFF)))
+        kind = int(v * 3)                                        # 0, 1 or 2
+        # palms only on the farther half and outside PALM_NEAR; otherwise a tree stand
+        stand_d = float(np.median(dist[order[i:i + length]]))
+        if kind == 2 and (stand_d < far_cut or stand_d < PALM_NEAR):
+            kind = 0 if v < 0.5 else 1
+        typ[i:i + length] = kind
+        i += length
+    # treeline oaks sit outside the lot, so live_oak_ok (which wants 12 ft of
+    # lawn inside the lot line) does not apply; they already have the room.
+    def _stands():
+        s = [0] + [k for k in range(1, n) if typ[k] != typ[k - 1]]
+        s.append(n)
+        return list(zip(s[:-1], s[1:]))
+
+    def _paint(kind, prefer_far):
+        """Flip one existing stand (or a far/near third of a single stand)."""
+        lo, hi = STAND_LEN
+        blocks = _stands()
+        if len(blocks) == 1:
+            a, b = 0, n
+            ranked = np.argsort((-1 if prefer_far else 1) * dist[order], kind='stable')
+            start = int(ranked[0])
+            length = min(hi, max(lo, n // 3))
+            typ[(start + np.arange(length)) % n] = kind
+            return
+        key = lambda ab: float(np.median(dist[order[ab[0]:ab[1]]])) * (1 if prefer_far else -1)
+        # do not wipe the only stand of the other reserved kind
+        reserved = 2 if kind == 0 else 0
+        choices = [ab for ab in blocks if typ[ab[0]] != reserved or
+                   sum(1 for u, v in blocks if typ[u] == reserved) > 1]
+        a, b = max(choices or blocks, key=key)
+        typ[a:b] = kind
+
+    if n >= 6 and not np.any(typ == 2):
+        _paint(2, True)
+    if n >= 6 and not np.any(typ == 0):
+        _paint(0, False)
+    for k, oi in enumerate(order):
+        r = rows[int(oi)]
+        x, y = float(r[0]), float(r[1])
+        kind = int(typ[k])
+        if kind == 2 and dist[int(oi)] < PALM_NEAR:
+            kind = 0
+        if kind == 2:
+            sp, cls = (PALM if float(pos_hash(x, y, 0x5ABA)) < 0.3 else SABAL), PALM
+        elif kind == 0:
+            sp, cls = LIVE_OAK, TREE
+        else:
+            sp, cls = TREE, TREE
+        r[8] = float(cls) + TREELINE_SPECIES_FLAG
+        r[10] = float(sp)
+        lo, hi = _TINTS[sp]
+        r[5] = lo[0] + (hi[0] - lo[0]) * float(pos_hash(x, y, 0x71))
+        r[6] = lo[1] + (hi[1] - lo[1]) * float(pos_hash(x, y, 0x72))
+        r[7] = lo[2] + (hi[2] - lo[2]) * float(pos_hash(x, y, 0x73))
+
+
+def cluster_stats(inst, site=None):
+    """Stand counts and neighbour agreement for the far treeline (report / tests)."""
+    if inst is None or len(inst) == 0:
+        return {'n': 0, 'stands': 0, 'agree': 1.0, 'palm_near': 0, 'kinds': {}}
+    from .meshes import SPECIES
+    tl = inst[:, 8] >= TREELINE_SPECIES_FLAG
+    rows = inst[tl]
+    n = len(rows)
+    if n == 0:
+        return {'n': 0, 'stands': 0, 'agree': 1.0, 'palm_near': 0, 'kinds': {}}
+    P = rows[:, :2].astype('f8')
+    kind = np.array([kind_of(s) for s in rows[:, SPECIES_COL]])  # tree / palm / ...
+    # map live oak vs shade tree separately for stand counts
+    sp = rows[:, SPECIES_COL].astype(int)
+    label = np.where(sp == LIVE_OAK, 'oak', np.where(np.isin(sp, (PALM, SABAL)), 'palm', 'tree'))
+    cx, cy = float(P[:, 0].mean()), float(P[:, 1].mean())
+    order = np.argsort(np.arctan2(P[:, 1] - cy, P[:, 0] - cx), kind='stable')
+    lab = label[order]
+    stands = 1 + int(np.sum(lab[1:] != lab[:-1]))
+    if n > 1 and lab[0] == lab[-1] and stands > 1:
+        stands -= 1
+    agree = 1.0 if n < 2 else float(np.mean(lab[np.r_[0:n]] == lab[np.r_[1:n, 0]]))
+    palm_near = 0
+    if site is not None:
+        palm_near = int(sum(yard.solid_dist(site, float(r[0]), float(r[1])) < PALM_NEAR
+                            for r in rows[np.isin(sp, (PALM, SABAL))]))
+    kinds = {k: int(np.sum(label == k)) for k in ('oak', 'tree', 'palm')}
+    return {'n': n, 'stands': stands, 'agree': agree, 'palm_near': palm_near, 'kinds': kinds}
 
 
 def vary(base, site=None):

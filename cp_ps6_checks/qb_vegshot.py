@@ -7,7 +7,11 @@ Frames are saved as .npy (no Pillow on the PC).
 
     .venv-rend\\Scripts\\python.exe cp_ps6_checks\\qb_vegshot.py --out <dir> [--repo <tree>] [--tag after] [--plan gen:house_garage|pole]
 
-Prints one JSON line prefixed VEGSHOT (plants, near / far drawn per view)."""
+Prints one JSON line prefixed VEGSHOT (plants, near / far drawn per view).
+
+Windows: this script forces QT_QPA_PLATFORM=offscreen (no on-screen window).  Owner
+rule 2026-12-01: any window that did open on Alpha-Omega would go on the primary /
+center or left monitor, never the right (see live_ps6.place, already in the tree)."""
 from __future__ import annotations
 
 import argparse
@@ -24,8 +28,11 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--repo', default=str(HERE.parent))
 ap.add_argument('--out', required=True)
 ap.add_argument('--tag', default='after')
-ap.add_argument('--plan', default='gen:house_garage')
+ap.add_argument('--plan', default='gen:house_garage',
+                help='gen:<name> (house_garage, twostory, ...) or pole')
 ap.add_argument('--tier', default='high')
+ap.add_argument('--hour', type=float, default=15.0)
+ap.add_argument('--sky', default='', help='sky name, e.g. dusk (v11-style eye view)')
 ARGS = ap.parse_args()
 TAG = 'qb-vegshot'
 
@@ -78,9 +85,10 @@ r.load_scene(sc)
 pl = next(p for p in r.passes if p.name == 'veg_plants')
 
 
-def shot(eye, tgt, n=8):
+def shot(eye, tgt, n=8, hour=None, sky=''):
+    hour = ARGS.hour if hour is None else hour
     for _k in range(n):                           # same instant: settled exposure / history
-        fr = r.make_frame(eye=eye, target=tgt, hour=15.0, t=0.0)
+        fr = r.make_frame(eye=eye, target=tgt, hour=hour, sky=sky, t=0.0)
         fr.frame_index = 0
         r.render(fr)
     return np.asarray(r.read_rgb()).copy(), dict(pl.drawn)
@@ -101,16 +109,48 @@ gz = float(site.ground_z)
 back = tc + d * 60 * FT + s * 15 * FT
 air = hc - d * 90 * FT - s * 60 * FT
 far = hc + d * 260 * FT + s * 80 * FT
-VIEWS = {'backyard_eye': ((back[0], back[1], gz + 6 * FT), (tc[0], tc[1], gz + 14 * FT)),
-         'aerial': ((air[0], air[1], gz + 70 * FT), (tc[0], tc[1], gz)),
-         'far_cards': ((far[0], far[1], gz + 12 * FT), (hc[0], hc[1], gz + 12 * FT))}
+VIEWS = {'backyard_eye': ((back[0], back[1], gz + 6 * FT), (tc[0], tc[1], gz + 14 * FT), ARGS.hour, ARGS.sky),
+         'aerial': ((air[0], air[1], gz + 70 * FT), (tc[0], tc[1], gz), ARGS.hour, ARGS.sky),
+         'far_cards': ((far[0], far[1], gz + 12 * FT), (hc[0], hc[1], gz + 12 * FT), ARGS.hour, ARGS.sky)}
+# v11-style dusk eye: street/front corner, looking at the wall that takes the service drop
+# (or the front-right corner if the drop is off / the --repo tree is older than QB-15x17).
+# Always recorded with sky='dusk'.
+drop = None
+try:
+    from denngl_passes.veg_lib.lot import service_drop as _drop
+    drop = _drop(site) if site is not None else None
+except Exception:
+    drop = None
+if drop is not None:
+    att = drop['attach']
+    fx, fy, nx, ny = drop['face']
+    # stand off the front corner, pole side, eye height, looking at the attachment
+    px, py = drop['pole']
+    along = np.array((-ny, nx))
+    eye_xy = np.array((fx, fy)) + np.array((nx, ny)) * 28 * FT + along * (12 * FT) * np.sign(
+        (px - fx) * along[0] + (py - fy) * along[1] or 1.0)
+    tgt_xy = np.array((fx, fy)) + np.array((nx, ny)) * 2 * FT
+    ez = gz + 6 * FT
+    tz = max(float(att[2]) - 4 * FT, gz + 10 * FT)
+    VIEWS['dusk_eye'] = ((float(eye_xy[0]), float(eye_xy[1]), ez),
+                         (float(tgt_xy[0]), float(tgt_xy[1]), tz), 18.0, 'dusk')
+elif site is not None:
+    f = np.asarray(site.front, 'f8')
+    side = np.array((-f[1], f[0]))
+    hx0, hy0, hx1, hy1 = site.house
+    hc = np.array(((hx0 + hx1) / 2, (hy0 + hy1) / 2))
+    corner = hc + f * ((hy1 - hy0 + hx1 - hx0) * 0.25) + side * ((hx1 - hx0) * 0.35)
+    eye_xy = corner + f * 28 * FT + side * 18 * FT
+    VIEWS['dusk_eye'] = ((float(eye_xy[0]), float(eye_xy[1]), gz + 6 * FT),
+                         (float(hc[0] + f[0] * 8 * FT), float(hc[1] + f[1] * 8 * FT), gz + 14 * FT),
+                         18.0, 'dusk')
 res = {'plants': int(len(inst)), 'near_tall': int(len(tall)), 'cols': int(inst.shape[1])}
-for name, (eye, tgt) in VIEWS.items():
-    img, drawn = shot(eye, tgt)
+for name, (eye, tgt, hour, sky) in VIEWS.items():
+    img, drawn = shot(eye, tgt, hour=hour, sky=sky)
     np.save(OUT / f'{ARGS.tag}_{name}.npy', img)
     res[name] = drawn
 print('VEGSHOT ' + json.dumps({'repo': REPO, 'tag': ARGS.tag, 'plan': ARGS.plan, 'tier': ARGS.tier,
-                               'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
+                               'sky': ARGS.sky, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
 r.release()
 ctx.release()
 _guard.release_gpu_lock()
