@@ -73,3 +73,22 @@ def test_r7_pool_grade_matches_qb_slab_grade_and_is_guarded():
     assert pm.pool_grade((0, 0, 1, 1), (0, 1))('x', 0.5) == 1.0
     w = _src('shaders/wet.glsl')
     assert 'float cp_pool_grade(vec4 rect, vec2 front, vec2 p, float low)' in w
+
+
+def test_r7_facade_fill_keyed_by_night_and_switch():
+    assert LK.LOOK_DEFAULTS['facade_fill'] is True and 1.0 <= LK.FACADE_FILL <= 4.0
+    assert LK.facade_fill(0.0) == 0.0 and LK.facade_fill(1.0) == LK.FACADE_FILL
+    assert LK.facade_fill(7.0) == LK.FACADE_FILL and 0.0 < LK.facade_fill(0.5) < LK.FACADE_FILL
+    for bad in (NAN, float('inf'), None, 'x', -3.0):
+        v = LK.facade_fill(bad)
+        assert v == 0.0
+    off = LK.look_options({'look': {'facade_fill': 'off'}})
+    assert off['facade_fill'] is False and LK.facade_fill(1.0, off) == 0.0
+    assert LK.facade_fill(1.0, LK.look_options()) == LK.FACADE_FILL
+    p = _src('shaders/pbr.frag.glsl')
+    assert 'uniform float u_facade_fill;' in p and 'u_facade_fill > 0.0 && !bad_f(u_facade_fill)' in p
+    assert '1.0 - smoothstep(0.35, 0.75, abs(Ng.y))' in p and 'min(u_facade_fill, 8.0)' in p
+    assert p.index('col += amb;') < p.index('u_facade_fill > 0.0')
+    py = _src('denngl_passes/pbr.py')
+    assert "has_uniform(p, 'u_facade_fill')" in py and "facade_fill(getattr(frame, 'night_k', 0.0)" in py
+    assert LK.DUSK_FILL >= 1.0 and LK.WINDOW_GLOW == (1.0, 0.50, 0.17)        # r6 fill + amber glow kept

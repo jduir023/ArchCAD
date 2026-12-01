@@ -20,6 +20,7 @@ LOOK_DEFAULTS = {
     'wet': 0.0,               # task 9.4: rain wetness 0..1 (wet drive / walks / slabs, roof sheen)
     'dusk_fill': True,        # r6: more sky / ambient fill at dusk (x DUSK_FILL by night_k) so walls are not silhouettes
     'puddle_refl': True,      # r6: puddles mirror the sky (sky_ibl at the reflected view, Schlick, SSR)
+    'facade_fill': True,      # r7: extra sky-dome fill on walls at dusk (siding / window frames read at eye level)
 }
 
 
@@ -188,6 +189,27 @@ def dusk_fill(night_k, look=None) -> float:
     if not math.isfinite(k):
         return 1.0
     return 1.0 + (DUSK_FILL - 1.0) * min(max(k, 0.0), 1.0)
+
+
+# r7: facade-only dusk fill.  The r6 IBL fill (DUSK_FILL) lifts the whole frame, so auto exposure takes
+# most of it back on the walls; this one adds sky-dome irradiance only on vertical faces (pbr.frag
+# u_facade_fill x the mean of the wall's and the zenith irradiance), so the facades gain on the lawn,
+# roof and sky and the low warm sun / dark-sky look stays.
+FACADE_FILL = 2.0
+
+
+def facade_fill(night_k, look=None) -> float:
+    """r7: pbr.frag u_facade_fill: 0 in daylight .. FACADE_FILL at night_k = 1; 0 with look option
+    facade_fill=off or a bad night_k."""
+    if not bool((look or {}).get('facade_fill', True)):
+        return 0.0
+    try:
+        k = float(night_k)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(k):
+        return 0.0
+    return FACADE_FILL * min(max(k, 0.0), 1.0)
 
 
 def wet_sky_grade(wet):

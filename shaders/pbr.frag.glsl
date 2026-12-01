@@ -48,6 +48,10 @@ uniform vec3 u_pl_color;           // intensity * colour (irradiance = I / d^2)
 uniform float u_wet;               // task 9.4: rain wetness 0..1 (look option 'wet')
 uniform float u_wet_k;             // per material (pbr_materials.WET_KIND)
 uniform float u_wet_pool;          // r5: puddles on flat parts (pbr_materials.WET_POOL: paving 1, deck 0.6)
+uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (look.facade_fill; 0 = off)
+#ifndef FACADE_FILL_TINT
+#define FACADE_FILL_TINT vec3(1.08, 0.97, 0.86)
+#endif
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -148,6 +152,13 @@ void main() {
     vec3 specw;
     vec3 amb = ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
     col += amb;
+    if (u_facade_fill > 0.0 && !bad_f(u_facade_fill)) {   // r7: dusk facade fill (walls only, not ground / roof / sky)
+        float wall = 1.0 - smoothstep(0.35, 0.75, abs(Ng.y));
+        vec3 dome = 0.5 * (irradiance(s.N) + irradiance(WORLD_UP));
+        dome = mix(dome, vec3(luminance(dome)) * FACADE_FILL_TINT, 0.6);   // pink dusk sky -> soft warm grey
+        col += hdr_safe(dome) * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
+             * min(u_facade_fill, 8.0) * wall;
+    }
     if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
         vec3 gi = hdr_safe(texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb) * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
         // energy cap (task 7.3): the screen-space bounce saturates softly at SSGI_CAP x the

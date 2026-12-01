@@ -860,3 +860,41 @@ void main() { o_v = vec4(cp_pool_grade(u_rect, u_front, u_p, u_low)); }"""
         assert float(_run(ctx, p)[0, 0, 0]) == 1.0
         p['u_rect'].value, p['u_front'].value, p['u_low'].value, p['u_p'].value = rect, f, pm.POOL_LOW, (0.0, 60.0)
     p.release()
+
+
+def test_r7_facade_fill_lifts_walls_not_floors_and_is_finite(ctx):
+    """CP r7: u_facade_fill adds dusk sky-dome fill on a vertical wall only (a floor is unchanged);
+    hostile u_facade_fill (NaN / Inf / huge / negative) stays finite."""
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=1.0)
+
+    def mesh(p0, du, dv, n):
+        t, b = du / np.linalg.norm(du), dv / np.linalg.norm(dv)
+        rows = [np.concatenate([p0 + a * du + c * dv, n, (a * 8.0, c * 8.0), t, b]) for a, c in ((0, 0), (1, 0), (1, 1), (0, 1))]
+        return ctx.buffer(np.asarray(rows, 'f4').tobytes())
+    ibo = ctx.buffer(np.array([0, 1, 2, 0, 2, 3], 'u4').tobytes())
+    wall = mesh(np.array([-300.0, -50.0, 0.0], 'f4'), np.array([600.0, 0.0, 0.0], 'f4'), np.array([0.0, 250.0, 0.0], 'f4'),
+                np.array([0.0, 0.0, 1.0], 'f4'))
+    floor = mesh(np.array([-300.0, 0.0, 170.0], 'f4'), np.array([600.0, 0.0, 0.0], 'f4'), np.array([0.0, 0.0, -170.0], 'f4'),
+                 np.array([0.0, 1.0, 0.0], 'f4'))
+    _set(p, **_cam_uniforms())
+    _set(p, u_sun_color=(0.0, 0.0, 0.0), u_ibl_intensity=1.0, u_use_sh=0, u_base_color=(0.6, 0.6, 0.58), u_roughness=0.8,
+         u_rough_min=0.6, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0),
+         u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0, u_pl_count=0, u_wet_k=0.0,
+         u_wet_pool=0.0, u_lawn_on=0.0, u_dirt_on=0.0, u_weather=0.0, u_ssgi_gain=0.0,
+         u_ground_fade=(0.0, 0.0, 0.0, 0.0), u_fog_density=0.0, u_wet=0.0)
+
+    def shot(vbo, f):
+        _set(p, u_facade_fill=f)
+        return _pbr_floor(ctx, p, vbo, ibo)[0]
+    w0, w2 = shot(wall, 0.0), shot(wall, 2.0)
+    m = w0[..., 3] > 0.5
+    assert m.sum() > 50
+    assert w2[m, :3].mean() > 1.5 * w0[m, :3].mean(), (w2[m, :3].mean(), w0[m, :3].mean())
+    f0, f2 = shot(floor, 0.0), shot(floor, 2.0)
+    mf = f0[..., 3] > 0.5
+    assert mf.sum() > 50 and np.allclose(f0[mf, :3], f2[mf, :3], rtol=1e-4, atol=1e-5)
+    for bad in (float('nan'), float('inf'), -float('inf'), 1e30, -5.0):
+        _finite(shot(wall, bad)[..., :3], 0.0, 60000.0)
+    for x in keep + [wall, floor, ibo]:
+        x.release()

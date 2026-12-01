@@ -210,6 +210,9 @@ class OpaquePBRPass(Pass):
         if wet > 0.0:                         # r6: puddles mirror the sky
             from .look import puddle_uniforms
             set_all(p, puddle_uniforms(getattr(frame, 'look', None)))
+        if has_uniform(p, 'u_facade_fill'):   # r7: dusk facade-only sky fill (0 in daylight)
+            from .look import facade_fill
+            set_all(p, {'u_facade_fill': facade_fill(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})
         if has_uniform(p, 'u_pl_count'):      # task 9.3: porch / wall lights (0 in daylight)
             pu = getattr(frame, 'pl_uniforms', None)
             if pu is None:
