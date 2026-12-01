@@ -5,6 +5,15 @@
 #include "lights.glsl"
 #include "csm.glsl"
 #include "ibl.glsl"
+#ifndef GRASS_WET_DARKEN
+#define GRASS_WET_DARKEN 0.35   // r6: wet blade albedo x (1 - this x wet)
+#endif
+#ifndef GRASS_WET_SATURATE
+#define GRASS_WET_SATURATE 0.5  // r6: wet blade chroma x (1 + this x wet)
+#endif
+#ifndef GRASS_WET_SHEEN
+#define GRASS_WET_SHEEN 0.35    // r6: water-film sky reflection weight x Schlick x wet
+#endif
 in vec3 v_world;
 in vec3 v_nrm;
 in float v_t;
@@ -17,6 +26,7 @@ uniform mat4 u_view;
 uniform vec3 u_grass_root;        // linear albedo at the root
 uniform vec3 u_grass_tip;         // linear albedo at the tip
 uniform float u_translucency;
+uniform float u_wet;               // r6: rain wetness 0..1 (look option 'wet'): darker, richer, glossy blades
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
 layout(location = 0) out vec4 o_color;
@@ -33,11 +43,20 @@ void main() {
     float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
     float wrap = saturate((dot(N, L) + 0.4) / 1.4);
     float back = pow(saturate(dot(-V, L)), 4.0) * u_translucency * (0.3 + v_t);
+    float wet = (u_wet > 0.0 && !bad_f(u_wet)) ? saturate(u_wet) : 0.0;
+    if (wet > 0.0) {                    // r6: wet blades
+        albedo *= 1.0 - GRASS_WET_DARKEN * wet;
+        albedo = max(mix(vec3(luminance(albedo)), albedo, 1.0 + GRASS_WET_SATURATE * wet), 0.0);
+    }
     vec3 H = normalize(V + L);
-    float spec = D_GGX(saturate(dot(N, H)), 0.25) * 0.04 * saturate(dot(N, L));
+    float spec = D_GGX(saturate(dot(N, H)), mix(0.25, 0.08, wet)) * mix(0.04, 0.12, wet) * saturate(dot(N, L));
     vec3 col = (albedo * INV_PI * (wrap + back) + spec) * u_sun_color * sh;
     vec3 irr = irradiance(N);
     col += irr * albedo * ao * u_ibl_intensity;
+    if (wet > 0.0) {                    // r6: water film on the blades mirrors the (grey) sky, Schlick
+        float fr = 0.02 + 0.98 * pow(1.0 - saturate(abs(dot(N, V))), 5.0);
+        col += env_prefilter(reflect(-V, N), 0.3) * fr * GRASS_WET_SHEEN * wet * ao * u_ibl_intensity;
+    }
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     col = mix(col, u_fog_color, fog);
     o_color = vec4(col, 1.0);

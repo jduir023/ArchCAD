@@ -6,6 +6,15 @@
 #ifndef DENNGL_WET
 #define DENNGL_WET
 #include "common.glsl"
+#ifndef WET_DARKEN
+#define WET_DARKEN 0.72         // r5.6 albedo x (1 - this x wet x up-weight) on porous finishes
+#endif
+#ifndef WET_SOIL_K
+#define WET_SOIL_K 0.85         // r6: pbr.frag bare-soil (dirt mask) wet amount = pbr_materials WET_KIND soil
+#endif
+#ifndef WET_SATURATE
+#define WET_SATURATE 0.6        // r6: chroma x (1 + this x ...): wet lawn / soil / paving read saturated
+#endif
 // r5: darker / glossier (roof, deck, paving), and puddles on flat parts by the material's pool
 // amount (pbr_materials.WET_POOL: paving 1, deck 0.6): mirror-flat, F0 ~0.09 so the sky reads
 // in them from the aerial view too (IBL / SSR pick the roughness up from o_normal_rough).
@@ -15,7 +24,10 @@ void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
     float wk = w * mix(0.3, 1.0, up);
-    albedo *= 1.0 - 0.72 * wk * (1.0 - saturate(metal));   // r5.6: darker so it reads from the air
+    float porous = wk * (1.0 - saturate(metal));
+    albedo *= 1.0 - WET_DARKEN * porous;                   // r5.6: darker so it reads from the air
+    // r6: wet finishes are richer, not just darker (water fills the pores, less white scatter)
+    albedo = max(mix(vec3(luminance(albedo)), albedo, 1.0 + WET_SATURATE * porous), 0.0);
     rough = mix(rough, mix(0.28, 0.09, up), 0.9 * wk);
     spec = mix(spec, max(spec, 0.8), wk);     // r5: wet film sheen (F0 ~0.09) reads from above
     if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {

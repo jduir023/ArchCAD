@@ -210,4 +210,4 @@ def test_wet_ev_bias_and_wider_puddles():
         assert LK.wet_ev_bias(bad) == 0.0
     assert "wet_ev_bias(look.get('wet', 0.0))" in (ROOT / 'denngl_passes' / 'tonemap.py').read_text()
     src = (ROOT / 'shaders' / 'wet.glsl').read_text()
-    assert 'float t = 0.56 - 0.16 * saturate(pool);' in src and '0.72 * wk' in src
+    assert 'float t = 0.56 - 0.16 * saturate(pool);' in src and 'define WET_DARKEN 0.72' in src   # r6: named

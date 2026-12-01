@@ -6,6 +6,15 @@
 #include "lights.glsl"
 #include "csm.glsl"
 #include "ibl.glsl"
+#ifndef GRASS_WET_DARKEN
+#define GRASS_WET_DARKEN 0.35   // r6: wet blade albedo x (1 - this x wet)
+#endif
+#ifndef GRASS_WET_SATURATE
+#define GRASS_WET_SATURATE 0.5  // r6: wet blade chroma x (1 + this x wet)
+#endif
+#ifndef GRASS_WET_SHEEN
+#define GRASS_WET_SHEEN 0.35    // r6: water-film sky reflection weight x Schlick x wet
+#endif
 in vec3 v_world;
 in vec2 v_uv;
 in vec3 v_tint;
@@ -20,6 +29,7 @@ uniform mat4 u_view;
 uniform vec3 u_grass_root;
 uniform vec3 u_grass_tip;
 uniform float u_translucency;
+uniform float u_wet;               // r6: rain wetness 0..1 (look option 'wet'): darker, richer, glossy blades
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
 layout(location = 0) out vec4 o_color;
@@ -52,11 +62,20 @@ void main() {
     vec3 albedo = mix(u_grass_root, u_grass_tip, smoothstep(0.0, 1.0, v_uv.y)) * v_tint;
     albedo = mix(albedo, u_grass_tip * 1.1, 0.5 * v_far);       // far tufts flatten toward the lawn colour
     float ao = mix(0.45, 1.0, smoothstep(0.0, 0.8, v_uv.y));
+    float wet = (u_wet > 0.0 && !bad_f(u_wet)) ? saturate(u_wet) : 0.0;
+    if (wet > 0.0) {                    // r6: wet tufts, same as grass.frag
+        albedo *= 1.0 - GRASS_WET_DARKEN * wet;
+        albedo = max(mix(vec3(luminance(albedo)), albedo, 1.0 + GRASS_WET_SATURATE * wet), 0.0);
+    }
     float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
     float wrap = saturate((dot(N, L) + 0.4) / 1.4);
     float back = pow(saturate(dot(-V, L)), 4.0) * u_translucency * (0.3 + v_uv.y);
     vec3 col = albedo * INV_PI * (wrap + back) * u_sun_color * sh;
     col += irradiance(N) * albedo * ao * u_ibl_intensity;
+    if (wet > 0.0) {
+        float fr = 0.02 + 0.98 * pow(1.0 - saturate(abs(dot(N, V))), 5.0);
+        col += env_prefilter(reflect(-V, N), 0.3) * fr * GRASS_WET_SHEEN * wet * ao * u_ibl_intensity;
+    }
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     col = mix(col, u_fog_color, fog);
     o_color = vec4(col, 1.0);

@@ -38,3 +38,17 @@ def test_r6_wet_sky_grade_is_grey_finite_and_keyed():
     py = _src('denngl_passes/sky_ibl.py')
     assert "'u_sky_grey': sky_grey(sky)" in py and 'sky_zenith(sky), sky_grey(sky))' in py   # uniform + bake key
     assert 'grey=wet_sky_grade(' in _src('denngl_passes/frame_view.py')
+
+
+def test_r6_wet_ground_darker_saturated_and_blades_wet():
+    import pbr_materials as pm
+    assert pm.WET_KIND['grass'] >= 0.4 and pm.WET_KIND['soil'] >= 0.8 and pm.WET_KIND['concrete'] == 1.0
+    wet = _src('shaders/wet.glsl')
+    assert 'define WET_SATURATE' in wet and '1.0 + WET_SATURATE * porous' in wet and 'define WET_SOIL_K' in wet
+    pbr = _src('shaders/pbr.frag.glsl')
+    assert 'max(u_wet_k, WET_SOIL_K * dirt_m)' in pbr
+    for f in ('shaders/grass.frag.glsl', 'shaders/grass_card.frag.glsl'):
+        s = _src(f)
+        assert 'uniform float u_wet;' in s and '!bad_f(u_wet)' in s and 'GRASS_WET_SHEEN * wet' in s
+    g = _src('denngl_passes/grass.py')
+    assert g.count("'u_wet': wet") == 2                        # blades and cards

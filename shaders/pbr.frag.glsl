@@ -87,6 +87,7 @@ void main() {
             s.albedo *= 1.0 + u_mow.y * mac.y * fade * clamp(sin((pl.x + mac.x) * PI / u_mow.x) * 6.0, -1.0, 1.0);
         }
     }
+    float dirt_m = 0.0;                 // r6: bare soil amount (wets like soil)
     if (u_dirt_on > 0.5) {
         vec2 pl = vec2(v_world.x, -v_world.z);
         vec2 muv = (pl - u_dirt_rect.xy) * u_dirt_rect.zw;
@@ -103,6 +104,7 @@ void main() {
             s.albedo = mix(s.albedo, dirt * vec3(0.80, 0.68, 0.54), m);   // warm, darker soil
             s.rough = mix(s.rough, 0.96, m);
             s.N = normalize(mix(s.N, Ng, 0.6 * m));
+            dirt_m = m;
         }
     }
     if (u_weather > 0.0) {
@@ -124,8 +126,9 @@ void main() {
         s.rough = min(1.0, s.rough + 0.15 * w * max(foot, streak));
         s.ao *= 1.0 - 0.25 * w * foot;
     }
-    if (u_wet > 0.0 && u_wet_k > 0.0)    // task 9.4 (wet.glsl)
-        cp_wet_pool(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, u_wet_k, u_wet_pool);
+    float wet_k = max(u_wet_k, WET_SOIL_K * dirt_m);   // r6: bare soil in the lawn wets like soil
+    if (u_wet > 0.0 && wet_k > 0.0)      // task 9.4 (wet.glsl)
+        cp_wet_pool(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, wet_k, u_wet_pool);
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;

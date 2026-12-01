@@ -645,3 +645,58 @@ def test_r6_wet_sky_grey_grade_desaturates_and_stays_finite(ctx):
         _set(ps, u_sky_grey=g)
         _finite(_run(ctx, ps)[..., :3], 0.0, 60000.0)
     ps.release()
+
+
+def _pbr_floor(ctx, p, vbo, ibo):
+    from denngl_passes.base import mesh_vao
+    outs = [ctx.texture((W, H), 4, dtype='f4') for _ in range(4)]
+    depth = ctx.depth_renderbuffer((W, H))
+    fbo = ctx.framebuffer(outs, depth)
+    fbo.use()
+    ctx.viewport = (0, 0, W, H)
+    fbo.clear(depth=1.0)
+    ctx.enable(0x0B71)
+    cache = {}
+    mesh_vao(ctx, p, vbo, ibo, cache).render(4)
+    ctx.disable(0x0B71)
+    res = [np.frombuffer(o.read(), 'f4').reshape(H, W, 4) for o in outs]
+    for e in cache.values():
+        e[3].release()
+    for o in outs + [depth, fbo]:
+        o.release()
+    return res
+
+
+def test_r6_wet_ground_is_darker_and_more_saturated(ctx):
+    """CP r6: wet porous ground (no puddles) is darker and richer in colour, not just darker."""
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=0.0)
+    vbo, ibo = _quad_mesh(ctx)
+    _set(p, **_cam_uniforms())
+    _set(p, u_sun_color=(3.0, 3.0, 3.0), u_base_color=(0.55, 0.38, 0.2), u_roughness=0.9, u_rough_min=0.6,
+         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=0.85,
+         u_wet_pool=0.0)
+    floor = slice(0, 8)
+
+    def chroma(a):
+        c = a[floor, :, :3].reshape(-1, 3)
+        return float(((c.max(1) - c.min(1)) / np.maximum(c.max(1), 1e-6)).mean())
+    _set(p, u_wet=0.0)
+    dry = _pbr_floor(ctx, p, vbo, ibo)[0]
+    _set(p, u_wet=1.0)
+    wet = _pbr_floor(ctx, p, vbo, ibo)[0]
+    _finite(wet[..., :3], 0.0, 60000.0)
+    assert wet[floor, :, :3].mean() < 0.75 * dry[floor, :, :3].mean()
+    assert chroma(wet) > chroma(dry) + 0.03
+    for t in keep + [vbo, ibo]:
+        t.release()
+
+
+def test_r6_wet_grass_programs_compile_with_u_wet(ctx):
+    """CP r6: grass blades and tuft cards take u_wet (wet blades); both programs build."""
+    for key in ('grass', 'grass_card'):
+        p = _prog(ctx, key)
+        assert 'u_wet' in p
+        for w in (0.0, 1.0, float('nan'), 1e30):
+            p['u_wet'].value = w
+        p.release()

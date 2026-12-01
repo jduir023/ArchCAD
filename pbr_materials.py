@@ -68,7 +68,7 @@ PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75))}
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
     'shingle': 0.95, 'metalroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
-    'grass': 0.2, 'soil': 0.6, 'dirt': 0.6,     # r5: lawn only a little darker, paving / deck read
+    'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
 }
 WET_DEFAULT = 0.3
 # r5: puddle amount on the flat (up-facing) parts of a finish (pbr.frag u_wet_pool): paving pools,

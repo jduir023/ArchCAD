@@ -340,7 +340,8 @@ class GrassPass(Pass):
         p = self.prog('grass', frame)
         set_all(p, camera_uniforms(frame))
         bind_lighting(p, frame, first_unit=8)
-        set_all(p, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6})
+        wet = float((getattr(frame, 'look', None) or {}).get('wet', 0.0) or 0.0)   # r6: wet blades
+        set_all(p, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6, 'u_wet': wet})
         g.draw(p, frame)
         frame.targets['grass_drawn'] = g.drawn
         cf = getattr(frame, 'cards', None)
@@ -349,7 +350,7 @@ class GrassPass(Pass):
             set_all(pc, camera_uniforms(frame))
             vu = bind_lighting(pc, frame, first_unit=8)
             bind_veg_mask(pc, frame, vu)
-            set_all(pc, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6})
+            set_all(pc, {'u_grass_root': GRASS_ROOT, 'u_grass_tip': GRASS_TIP, 'u_translucency': 0.6, 'u_wet': wet})
             cf.draw(pc, frame)
             frame.targets['cards_drawn'] = cf.drawn
         ctx.disable(moderngl.DEPTH_TEST)
