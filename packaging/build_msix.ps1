@@ -96,6 +96,12 @@ foreach ($dir in @("assets", "denngl_passes", "shaders")) {
         Copy-Item $src (Join-Path $Layout $dir) -Recurse -Force
     }
 }
+# dev-only files inside the copied trees: not shipped (QB asset baker, run by hand)
+$devOnlyFiles = @("denngl_passes\veg_lib\bake.py")
+foreach ($rel in $devOnlyFiles) {
+    $p = Join-Path $Layout $rel
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+}
 
 $pth = Get-Content (Join-Path $Layout "python\python314._pth")
 if ($pth -notcontains "..") { throw "python314._pth is missing .." }

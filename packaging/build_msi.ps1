@@ -67,6 +67,12 @@ function Copy-AppPayload([string]$StageDir) {
             Copy-Item $src (Join-Path $StageDir $dir) -Recurse -Force
         }
     }
+    # dev-only files inside the copied trees: not shipped (QB asset baker, run by hand)
+    $devOnlyFiles = @("denngl_passes\veg_lib\bake.py")
+    foreach ($rel in $devOnlyFiles) {
+        $p = Join-Path $StageDir $rel
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+    }
 }
 
 function Write-Step([string]$msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
