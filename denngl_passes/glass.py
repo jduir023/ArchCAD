@@ -63,9 +63,10 @@ class GlassPass(Pass):
         set_all(p, camera_uniforms(frame))
         unit = bind_lighting(p, frame, first_unit=8)
         bind_tex(p, 'u_scene', self.copy, unit)
-        from .look import WINDOW_GLOW, WINDOW_GLOW_GAIN
+        from .look import WINDOW_GLOW, WINDOW_GLOW_GAIN, glass_interior
         gk = float(getattr(frame, 'glow_k', 0.0) or 0.0)
         set_all(p, {'u_window_glow': tuple(float(c * WINDOW_GLOW_GAIN * gk) for c in WINDOW_GLOW)})
+        set_all(p, {'u_interior_dim': glass_interior(getattr(frame, 'look', None))})   # r11: rooms darker than outdoors
         from pbr_materials import resolve
         for it in items:
             m = it.material if isinstance(it.material, dict) and 'kind' in it.material else resolve(it.material)

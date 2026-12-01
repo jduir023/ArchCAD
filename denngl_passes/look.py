@@ -35,6 +35,8 @@ LOOK_DEFAULTS = {
     'horizon_haze_k': 0.0,    # r10: its haze per mile (0 = HORIZON_HAZE by sky); a tuning knob, clamped 0..4
     'horizon_height_k': 0.0,  # r10: its height scale (0 = HORIZON_HEIGHT); a tuning knob, clamped 0..4
     'facade_away_k': 0.0,     # r10: share of the dusk facade fill on walls facing away from the sun (0 = FACADE_AWAY); clamped 0..1
+    'glass_interior': True,   # r11: window panes show the room behind dimmer than outdoors (sky reflection reads on the glass)
+    'glass_interior_k': 0.0,  # r11: that share of the room (0 = GLASS_INTERIOR); a tuning knob, clamped 0..1
 }
 
 
@@ -77,6 +79,7 @@ def look_options(targets=None, gpu=None) -> dict:
     out['horizon_haze_k'] = min(max(out['horizon_haze_k'], 0.0), 4.0)
     out['horizon_height_k'] = min(max(out['horizon_height_k'], 0.0), 4.0)
     out['facade_away_k'] = min(max(out['facade_away_k'], 0.0), 1.0)
+    out['glass_interior_k'] = min(max(out['glass_interior_k'], 0.0), 1.0)
     return out
 
 
@@ -261,6 +264,22 @@ def facade_away(night_k, look=None) -> float:
     if facade_fill(night_k, look) <= 0.0:
         return 0.0
     g = _knob(look, 'facade_away_k', 1.0) or FACADE_AWAY
+    return float(min(max(g, 0.01), 1.0))
+
+
+# r11: window glass.  The rooms behind the panes get the same sky light as the yard (there is no interior
+# lighting model), so a pane showed a bright room and read as an open hole by day.  Indoors is darker than
+# out: a vertical pane shows GLASS_INTERIOR of the room behind it (glass.frag u_interior_dim), so the
+# Fresnel sky reflection reads on the glass.  The dusk window glow is added on top as before.
+GLASS_INTERIOR = 0.3
+
+
+def glass_interior(look=None) -> float:
+    """r11: glass.frag u_interior_dim: GLASS_INTERIOR (or look 'glass_interior_k'); 1.0 (= the room at full
+    brightness, pre-r11) with look option glass_interior=off."""
+    if not bool((look or {}).get('glass_interior', True)):
+        return 1.0
+    g = _knob(look, 'glass_interior_k', 1.0) or GLASS_INTERIOR
     return float(min(max(g, 0.01), 1.0))
 
 

@@ -24,6 +24,7 @@ uniform sampler2D u_scene;         // copy of opaque HDR
 uniform vec2 u_screen;
 uniform float u_refract_px;
 uniform vec3 u_window_glow;        // task 9.3: warm lit interior behind vertical panes (0 in daylight)
+uniform float u_interior_dim;      // r11: share of the room behind a vertical pane that shows (look.glass_interior; 0 / bad = 1 = off)
 layout(location = 0) out vec4 o_color;
 float fresnel_dielectric(float cosi, float eta) {
     float c = abs(cosi);
@@ -51,7 +52,12 @@ void main() {
     vec3 behind = texture(u_scene, clamp(suv, vec2(0.001), vec2(0.999))).rgb;
     float path = u_thickness / max(NoV, 0.2);
     vec3 absorb = exp(-(1.0 - u_base_color) * path * 0.35);
-    vec3 trans = behind * absorb * u_transmission;
+    // r11: the rooms behind a window are lit by the same sky as the yard (no interior lighting model), so the
+    // pane read as an open hole; indoors is darker than out, so a vertical pane shows u_interior_dim of the
+    // room and the sky reflection (Fresnel) carries the glass.  Skylights / flat glass keep all of it.
+    float idim = (u_interior_dim > 0.0 && !bad_f(u_interior_dim)) ? min(u_interior_dim, 1.0) : 1.0;
+    float vpane = 1.0 - smoothstep(0.5, 0.8, abs(N.y));
+    vec3 trans = behind * absorb * u_transmission * mix(1.0, idim, vpane);
     // two interfaces of a thin pane: (1-F)^2 transmitted, F (1 + (1-F)^2 / (1 - F^2)) reflected
     float Ft = (1.0 - F) * (1.0 - F);
     float Fr = F + Ft * F / max(1.0 - F * F, 1e-3);
