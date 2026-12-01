@@ -15,13 +15,13 @@ void cp_wet_pool(inout vec3 albedo, inout float rough, inout vec3 N, inout float
     float w = saturate(wet) * saturate(k);
     float up = saturate(Ng.y);
     float wk = w * mix(0.3, 1.0, up);
-    albedo *= 1.0 - 0.6 * wk * (1.0 - saturate(metal));
+    albedo *= 1.0 - 0.72 * wk * (1.0 - saturate(metal));   // r5.6: darker so it reads from the air
     rough = mix(rough, mix(0.28, 0.09, up), 0.9 * wk);
-    spec = mix(spec, max(spec, 0.7), wk);     // r5: wet film sheen (F0 ~0.08) reads from above
+    spec = mix(spec, max(spec, 0.8), wk);     // r5: wet film sheen (F0 ~0.09) reads from above
     if (!bad_f(pool) && pool > 0.0 && Ng.y > 0.97) {
         vec2 pz = world.xz;
         float n = value_noise(pz / 70.0) * 0.65 + value_noise(pz / 19.0 + 7.3) * 0.35;
-        float t = 0.6 - 0.12 * saturate(pool);
+        float t = 0.56 - 0.16 * saturate(pool);   // r5.6: wider puddles (paving ~40% cover)
         float pm = smoothstep(t, t + 0.08, n) * saturate(saturate(wet) * 1.6 - 0.4);
         rough = mix(rough, 0.02, pm);
         N = safe_normalize(mix(N, Ng, pm), Ng);

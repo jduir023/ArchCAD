@@ -124,8 +124,9 @@ class TonemapPass(Pass):
         look = getattr(frame, 'look', None) or {}
         film = bool(look.get('film', True))
         ev = float(look.get('ev', 0.0))
-        from .look import ev_bias
+        from .look import ev_bias, wet_ev_bias
         ev += ev_bias(getattr(frame, 'night_k', 0.0))       # r5: dusk / night keyed darker
+        ev += wet_ev_bias(look.get('wet', 0.0))             # r5.6: wet keyed darker too
         set_all(p, {'u_ev_comp': float(2.0 ** max(min(ev, 4.0), -4.0)) if math.isfinite(ev) else 1.0,
                     'u_grain': float(getattr(t, 'film_grain', 0.0)) if film else 0.0,
                     'u_vignette': float(getattr(t, 'vignette', 0.0)) if film else 0.0,

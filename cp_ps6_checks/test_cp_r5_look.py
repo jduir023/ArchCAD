@@ -198,3 +198,16 @@ def test_mow_stripes_meander_and_fade():
     assert np.all(plain == plain[0])                        # straight bands: one sign all the way
     assert len(np.unique(np.sign(np.round(sgn, 3)))) >= 2   # r5: the band meanders across x
     assert k.min() < 0.6 < k.max()
+
+
+def test_wet_ev_bias_and_wider_puddles():
+    """r5.6: rain keys auto exposure lower (finite, clamped) and tonemap applies it; puddles wider."""
+    from denngl_passes import look as LK
+    assert LK.wet_ev_bias(0.0) == 0.0 and LK.wet_ev_bias(-2.0) == 0.0
+    assert math.isclose(LK.wet_ev_bias(1.0), -LK.WET_EV_BIAS) and LK.wet_ev_bias(9.0) == LK.wet_ev_bias(1.0)
+    assert 0.3 <= LK.WET_EV_BIAS <= 1.0
+    for bad in (float('nan'), float('inf'), None, 'x'):
+        assert LK.wet_ev_bias(bad) == 0.0
+    assert "wet_ev_bias(look.get('wet', 0.0))" in (ROOT / 'denngl_passes' / 'tonemap.py').read_text()
+    src = (ROOT / 'shaders' / 'wet.glsl').read_text()
+    assert 'float t = 0.56 - 0.16 * saturate(pool);' in src and '0.72 * wk' in src

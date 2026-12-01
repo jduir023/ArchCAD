@@ -86,6 +86,8 @@ DUSK_TINT_MIX = 0.7
 DUSK_ZENITH = (0.30, 0.36, 0.62, 1.0)  # rgb multiplier at the zenith, w = strength (0 = off)
 NIGHT_EV_BIAS = 1.0
 WET_SUN_DIM = 0.35                    # r5 wet: sun x (1 - this x wet), after-rain light
+WET_EV_BIAS = 0.6                     # r5.6: auto exposure keyed this many stops lower x wet, so the
+                                      # darker wet finishes are not exposed back up to the dry look
 
 
 def _finite3(v, default):
@@ -134,6 +136,17 @@ def ev_bias(night_k) -> float:
     if not math.isfinite(k):
         return 0.0
     return -NIGHT_EV_BIAS * min(max(k, 0.0), 1.0)
+
+
+def wet_ev_bias(wet) -> float:
+    """r5.6: stops added to the exposure compensation for rain: 0 dry .. -WET_EV_BIAS at wet 1."""
+    try:
+        w = float(wet)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(w):
+        return 0.0
+    return -WET_EV_BIAS * min(max(w, 0.0), 1.0)
 
 
 def night_factor(sun_dir, sky_name='') -> float:
