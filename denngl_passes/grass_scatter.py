@@ -205,6 +205,7 @@ def edge_band(inst, spec, band_in: float = EDGE_TALL_IN):
     poly = _get(spec, 'ground_poly') or []
     if not len(inst) or not params.get('mown') or len(poly) < 3:
         return inst
+    band_in = float(params.get('edge_band_in', band_in) or band_in)   # task 8.3: lawn-size scaled
     x, y = inst[:, 0].astype('f8'), inst[:, 1].astype('f8')
     P = np.asarray(poly, 'f8')
     d = np.full(x.shape, np.inf)

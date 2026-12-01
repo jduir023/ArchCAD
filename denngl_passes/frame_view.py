@@ -447,6 +447,164 @@ def scene_scatter(scene):
     return [lawn] if lawn is not None else []
 
 
+# -- site scale (task 8.3): the look follows what the owner drew, shed .. 80 x 60 ft, 1-2 stories,
+# several buildings, roof or not.  Every size-dependent knob reads site_metrics() / site_scale().
+SITE_SKIP_KINDS = ('foliage', 'bark', 'glass', 'grass', 'soil', 'dirt')
+SITE_REF_HEIGHT_IN = 336.0        # wren test house (ground to ridge): the reference the look was tuned on
+SITE_CLUSTER_GAP_IN = 60.0        # boxes closer than 5 ft belong to the same building
+
+
+def site_metrics(sc):
+    """Plan extent of the drawn structures (not the ground, trees or glass) in the Quick frame
+    (x, y up, z): {'cx', 'cz', 'hx', 'hz', 'radius', 'gy', 'height', 'buildings', 'footprint_ft2',
+    'roof'} or None.  Cached on the scene object."""
+    if sc is None:
+        return None
+    c = getattr(sc, '_cp_site', None)
+    if c is not None and c[0] == len(getattr(sc, 'meshes', []) or []):
+        return c[1]
+    boxes, roof, pts = [], False, []
+    for m in getattr(sc, 'meshes', []) or []:
+        if getattr(m, 'pick_only', False):
+            continue
+        kind = str(getattr(m, 'material', '') or '').partition(':')[0]
+        if kind in SITE_SKIP_KINDS:
+            continue
+        lo, hi = np.asarray(m.bmin, 'f8'), np.asarray(m.bmax, 'f8')
+        if not np.all(np.isfinite(lo)) or not np.any(hi - lo):
+            continue
+        roof = roof or kind in ('shingle', 'metalroof')
+        boxes.append((lo, hi))
+        v = getattr(m, 'verts', None)
+        ix = getattr(m, 'index', None)
+        if v is not None and len(v) and ix is not None and len(ix) >= 3:
+            pts.append(_edge_samples(np.asarray(v, 'f4').reshape(len(v), -1)[:, :3],
+                                     np.asarray(ix, np.int64).reshape(-1, 3)))
+    out = None
+    if boxes:
+        lo = np.min([b[0] for b in boxes], axis=0)
+        hi = np.max([b[1] for b in boxes], axis=0)
+        g = getattr(sc, 'ground', None)
+        gy = float(g.get('z', lo[1])) if isinstance(g, dict) else float(lo[1])
+        gy = min(gy, float(lo[1])) if gy > hi[1] else gy
+        groups = _vertex_clusters(np.concatenate(pts), gy) if pts else None
+        if groups is not None:
+            foot = sum(float((h[0] - l[0]) * (h[1] - l[1])) for l, h in groups) / 144.0
+            hx, hz = float(hi[0] - lo[0]) * 0.5, float(hi[2] - lo[2]) * 0.5
+            out = {'cx': float(lo[0] + hi[0]) * 0.5, 'cz': float(lo[2] + hi[2]) * 0.5, 'hx': hx, 'hz': hz,
+                   'radius': math.hypot(hx, hz), 'gy': gy, 'height': max(float(hi[1]) - gy, 1.0),
+                   'buildings': len(groups), 'footprint_ft2': foot, 'roof': bool(roof)}
+            try:
+                sc._cp_site = (len(getattr(sc, 'meshes', []) or []), out)
+            except Exception:
+                pass
+            return out
+        # no vertex data: union-find over plan boxes of the tall parts (>= 6 ft above the ground)
+        tall = [(b[0], b[1]) for b in boxes if float(b[1][1]) - gy >= 72.0]
+        parent = list(range(len(tall)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for i in range(len(tall)):
+            for j in range(i + 1, len(tall)):
+                a, b = tall[i], tall[j]
+                if (a[0][0] - SITE_CLUSTER_GAP_IN <= b[1][0] and b[0][0] - SITE_CLUSTER_GAP_IN <= a[1][0]
+                        and a[0][2] - SITE_CLUSTER_GAP_IN <= b[1][2] and b[0][2] - SITE_CLUSTER_GAP_IN <= a[1][2]):
+                    parent[find(i)] = find(j)
+        groups = {}
+        for i, b in enumerate(tall):
+            r = find(i)
+            gl, gh = groups.get(r, (b[0], b[1]))
+            groups[r] = (np.minimum(gl, b[0]), np.maximum(gh, b[1]))
+        foot = sum(float((h[0] - l[0]) * (h[2] - l[2])) for l, h in groups.values()) / 144.0
+        hx, hz = float(hi[0] - lo[0]) * 0.5, float(hi[2] - lo[2]) * 0.5
+        out = {'cx': float(lo[0] + hi[0]) * 0.5, 'cz': float(lo[2] + hi[2]) * 0.5, 'hx': hx, 'hz': hz,
+               'radius': math.hypot(hx, hz), 'gy': gy, 'height': max(float(hi[1]) - gy, 1.0),
+               'buildings': len(groups), 'footprint_ft2': foot, 'roof': bool(roof)}
+    try:
+        sc._cp_site = (len(getattr(sc, 'meshes', []) or []), out)
+    except Exception:
+        pass
+    return out
+
+
+def _edge_samples(v, tri, step=18.0):
+    """Points every `step` in along every triangle edge (CAD quads only have corner vertices)."""
+    a = v[tri].astype('f8')                                   # (n, 3, 3)
+    e0, e1 = a, np.roll(a, -1, axis=1)
+    e0, e1 = e0.reshape(-1, 3), e1.reshape(-1, 3)
+    k = np.clip(np.ceil(np.linalg.norm(e1 - e0, axis=1) / step), 1, 400).astype(np.int64)
+    r = np.repeat(np.arange(len(k)), k)
+    t = (np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / np.repeat(k, k)
+    return e0[r] + (e1[r] - e0[r]) * t[:, None]
+
+
+def _vertex_clusters(p, gy, cell=24.0):
+    """Buildings = connected groups of the tall (>= 6 ft above ground) vertices on a 2 ft plan
+    grid dilated by 2 cells (parts < ~5 ft apart join).  Meshes are per material, so one mesh
+    can hold the gables of every building: boxes cannot separate them, vertices can.
+    -> [(plan min (x, z), plan max (x, z))] or None when nothing is tall."""
+    q = p[p[:, 1] - gy >= 72.0][:, [0, 2]].astype('f8')
+    if not len(q):
+        return None
+    o = q.min(0)
+    ij = np.floor((q - o) / cell).astype(np.int64) + 2
+    n = ij.max(0) + 3
+    if int(n[0]) * int(n[1]) > 4_000_000:          # huge site: one group (bounded work)
+        return [(q.min(0), q.max(0))]
+    occ = np.zeros((int(n[0]), int(n[1])), bool)
+    occ[ij[:, 0], ij[:, 1]] = True
+    dil = occ.copy()
+    for di in range(-2, 3):
+        for dj in range(-2, 3):
+            dil |= np.roll(np.roll(occ, di, 0), dj, 1)
+    lab = np.zeros(dil.shape, np.int32)
+    k = 0
+    for s in zip(*np.nonzero(dil)):
+        if lab[s]:
+            continue
+        k += 1
+        st = [s]
+        lab[s] = k
+        while st:
+            a, b = st.pop()
+            for c in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                if 0 <= c[0] < dil.shape[0] and 0 <= c[1] < dil.shape[1] and dil[c] and not lab[c]:
+                    lab[c] = k
+                    st.append(c)
+    pl = lab[ij[:, 0], ij[:, 1]]
+    return [(q[pl == g].min(0), q[pl == g].max(0)) for g in range(1, k + 1) if np.any(pl == g)]
+
+
+def site_scale(site):
+    """Height scale vs the reference house, clamped 0.5 .. 1.6 (1.0 without a site)."""
+    if not site:
+        return 1.0
+    return min(max(float(site['height']) / SITE_REF_HEIGHT_IN, 0.5), 1.6)
+
+
+def lawn_dirt_in(site):
+    """Worn-dirt strip width: drip / splash zone grows with the eave height (shed ~11 in,
+    reference house 16 in, two stories ~19 in), 10 .. 24 in."""
+    return min(max(LAWN_DIRT_IN * math.sqrt(site_scale(site)), 10.0), 24.0)
+
+
+def lawn_rect(site, half_ft=(35.0, 70.0)):
+    """(cx, cz, hx, hz) of the mown lawn in the Quick frame: the site's plan box grown by a margin
+    of half its larger side (30 .. 60 ft, half_ft[1] - 10 ft cap), at least half_ft[0] each way."""
+    m = min(max(0.5 * max(site['hx'], site['hz']), 360.0), max(360.0, (half_ft[1] - 10.0) * 12.0))
+    lo = half_ft[0] * 12.0
+    return site['cx'], site['cz'], max(site['hx'] + m, lo), max(site['hz'] + m, lo)
+
+
+def edge_band_in(hx, hz):
+    """Unmown border band: 4% of the lawn's shorter half side, 24 .. 60 in."""
+    return min(max(0.04 * min(hx, hz), 24.0), 60.0)
+
+
 def derive_lawn(gscene, half_ft=(35.0, 70.0), card_ft=160.0):
     """The lawn ScatterSpec for an uploaded GpuScene (same result as scene_scatter)."""
     if gscene is None or gscene.ground is None:
@@ -467,20 +625,25 @@ LAWN_DIRT_IN = 16.0               # worn-dirt strip around footprints / slabs / 
 def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
     """A grass ScatterSpec (plan inches) from the ground quad info.
 
-    Lawn = square around the scene centre (half size from the scene radius, clamped to
-    `half_ft`), minus the plan footprint of every mesh that reaches the ground (house, slabs,
+    Lawn = the drawn site's plan box grown by lawn_rect()'s margin (task 8.3; a square around the
+    scene centre from the scene radius, clamped to `half_ft`, when nothing is drawn), minus the plan footprint of every mesh that reaches the ground (house, slabs,
     drives, decks).  params['card_poly'] = a larger square for the grass-card ring.
     Returns None when the ground is not a grass material."""
     if not _is_lawn(spec):
         return None
     from scene3d import ScatterSpec
     cx, gy, cz = float(gi.get('cx', 0.0)), float(gi.get('y', 0.0)), float(gi.get('cz', 0.0))
-    px, py = cx, -cz                       # Quick (x, y, z) -> plan (x, -z)
-    r_ft = float(getattr(sc, 'radius', 600.0)) / 12.0
-    half = min(max(r_ft * 1.5 + 15.0, half_ft[0]), half_ft[1]) * 12.0
     gsize = float(gi.get('size', 4000.0)) / 2.0
-    half = min(half, gsize)
-    card = min(max(card_ft * 12.0, half), gsize)
+    site = site_metrics(sc)
+    if site is not None:                   # task 8.3: lawn follows the drawn site (size + shape)
+        lx, lz, hx, hz = lawn_rect(site, half_ft)
+        hx, hz = min(hx, gsize), min(hz, gsize)
+    else:
+        r_ft = float(getattr(sc, 'radius', 600.0)) / 12.0
+        lx, lz = cx, cz
+        hx = hz = min(min(max(r_ft * 1.5 + 15.0, half_ft[0]), half_ft[1]) * 12.0, gsize)
+    px, py = lx, -lz                       # Quick (x, y, z) -> plan (x, -z)
+    card = min(max(card_ft * 12.0, max(hx, hz) + 360.0), gsize)
     rects = []
     for m in getattr(sc, 'meshes', []) or []:
         if getattr(m, 'pick_only', False):
@@ -490,13 +653,15 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
             continue
         rects.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
     sq = lambda h: [(px - h, py - h), (px + h, py - h), (px + h, py + h), (px - h, py + h)]
+    lawn_poly = [(px - hx, py - hz), (px + hx, py - hz), (px + hx, py + hz), (px - hx, py + hz)]
     plan_z = gy + 0.05                       # ground quad sits at z - 0.05
     params = {'exclude_rects': np.asarray(rects, 'f8').reshape(-1, 4), 'card_poly': sq(card),
-              'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': LAWN_DIRT_IN,
+              'derived': True, 'height_in': LAWN_HEIGHT_IN, 'dirt_margin_in': lawn_dirt_in(site),
+              'edge_band_in': edge_band_in(hx, hz),
               'width_in': LAWN_WIDTH_IN, 'mown': True,
               'mow_stripe_in': LAWN_MOW_STRIPE[0], 'mow_stripe_amp': LAWN_MOW_STRIPE[1]}
     _qb_yard(params, sc, gy)
-    return ScatterSpec(kind='grass', ground_poly=tuple(sq(half)), exclude_polys=(), z=plan_z,
+    return ScatterSpec(kind='grass', ground_poly=tuple(lawn_poly), exclude_polys=(), z=plan_z,
                        density_per_ft2=30.0, seed=11, params=params)
 
 
@@ -579,6 +744,7 @@ def adapt(frame, state, gpu=None):
     sc = frame.scene if frame.scene is not None else getattr(gscene, 'scene', None)
     if sc is not None:
         fv.targets.setdefault('scene_radius', float(getattr(sc, 'radius', 600.0)) * 1.5)
+        fv.targets.setdefault('site', site_metrics(sc))
     edges = getattr(frame, 'edges', None)
     if edges is None:
         edges = fv.targets.get('edges')

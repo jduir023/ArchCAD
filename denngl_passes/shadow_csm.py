@@ -35,7 +35,7 @@ import math
 import numpy as np
 
 from .base import Pass, mesh_vao, set_all, release_vaos
-from .frame_view import look_at, ortho, set_uniform, gen_of
+from .frame_view import look_at, ortho, set_uniform, gen_of, SITE_SKIP_KINDS
 
 SPLIT_LAMBDA = 0.6
 LOG = logging.getLogger('denngl_passes.shadow_csm')
@@ -59,6 +59,24 @@ def _cb_key(cb):
     """Identity of a caster callable (bound methods are new objects on every attribute access)."""
     owner = getattr(cb, '__self__', None)
     return (id(owner), getattr(cb, '__name__', '')) if owner is not None else id(cb)
+
+
+SHADOW_FAR_MAX_X = 2.5      # task 8.3: the cascades may reach this x the tier's shadow_far
+
+
+def site_shadow_far(tier_far, cam_pos, site):
+    """Cascade far distance covering the whole drawn site from this camera (task 8.3): never
+    below the tier's shadow_far (lot / tree shadows), grown to the far edge of the site + 10 ft,
+    capped at SHADOW_FAR_MAX_X x, and quantised to quarter octaves so orbiting at a fixed distance
+    (or small zooms) keeps the same splits and the static cache."""
+    if not site:
+        return float(tier_far)
+    d = math.hypot(float(cam_pos[0]) - site['cx'], float(cam_pos[2]) - site['cz'])
+    need = d + float(site['radius']) * 1.1 + 120.0
+    if need <= tier_far:
+        return float(tier_far)
+    q = 2.0 ** (math.ceil(math.log2(need) * 4.0) / 4.0)
+    return float(min(q, tier_far * SHADOW_FAR_MAX_X))
 
 
 def cascade_splits(near, far, n, lam=SPLIT_LAMBDA):
@@ -125,6 +143,12 @@ OVERHEAD_RES = 2048        # task 8.2: top-down height map for eave / ground-con
 OVERHEAD_MAX_HALF_IN = 2400.0   # covers up to 400 x 400 ft around the buildings (~2.3 in texels)
 
 
+def _item_kind(it):
+    sp = getattr(it, 'spec', None)
+    k = sp.get('key', '') if isinstance(sp, dict) else getattr(sp, 'key', '')
+    return str(k or '').partition(':')[0]
+
+
 def overhead_region(items):
     """(cx, cz, half, y_top, depth_range, ground_y) of the top-down height map: the casters'
     plan box (+10 ft, square, half clamped) from the ground item up to the highest caster."""
@@ -134,7 +158,7 @@ def overhead_region(items):
         if tuple(getattr(it, 'ground_fade', (0.0, 0.0, 0.0, 0.0)))[3] > 0.5:
             gy = float(it.bmin[1])
             continue
-        if not it.cast_shadow:
+        if not it.cast_shadow or _item_kind(it) in SITE_SKIP_KINDS:   # trees far out: not the site
             continue
         a, b = np.asarray(it.bmin, 'f8'), np.asarray(it.bmax, 'f8')
         if not np.any(b - a):
@@ -297,7 +321,7 @@ class ShadowCSMPass(Pass):
         self._alloc(n, res)
         cols, rows = self._grid
         ctx = self.ctx
-        far = min(frame.far, t.shadow_far)
+        far = min(frame.far, site_shadow_far(t.shadow_far, frame.cam_pos, frame.targets.get('site')))
         splits = cascade_splits(max(frame.near, 1.0), far, n)
         scene_r = float(frame.targets.get('scene_radius', far))
         grass = frame.grass if (t.grass_shadows and frame.grass is not None) else None

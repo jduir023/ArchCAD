@@ -18,6 +18,7 @@ from ._mgl import moderngl
 import numpy as np
 
 from .base import Pass, set_all, bind_tex, ssao_kernel
+from .frame_view import site_scale
 
 RADIUS_IN = 16.0
 GTAO_RADIUS_IN = 30.0
@@ -29,6 +30,17 @@ SSGI_MAX_LUM = 6.0
 # contact = up-facing ground next to a structure, and the bottom of a wall at the ground
 OVER_EAVE = 0.45
 OVER_CONTACT = 0.5
+
+
+def site_radii(site):
+    """(GTAO radius, SSAO radius, SSGI radius) in inches for the drawn site (task 8.3): the
+    reference house keeps the tuned values; a shed gets tighter contact shading and a shorter
+    bounce, a two-story / 80 x 60 ft building a longer one (bounded)."""
+    s = site_scale(site)
+    k = min(max(s ** 0.5, 0.8), 1.25)
+    return (GTAO_RADIUS_IN * k, RADIUS_IN * k, min(max(SSGI_RADIUS_IN * s, 128.0), 288.0))
+
+
 SSGI_GAIN = 2.5             # > 1: multi-bounce stand-in (was 2.0); pbr.frag soft-caps it at SSGI_CAP x ambient
 
 
@@ -92,7 +104,7 @@ class SSAOPass(Pass):
         bind_tex(p, 'u_depth', T['depth'], 0)
         bind_tex(p, 'u_normal', T['vnormal'], 1)
         bind_tex(p, 'u_prev_hdr', prev, 2)
-        set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_cur_to_prev': cur_to_prev, 'u_radius': SSGI_RADIUS_IN,
+        set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_cur_to_prev': cur_to_prev, 'u_radius': site_radii(frame.targets.get('site'))[2],
                     'u_thickness': SSGI_THICKNESS_IN, 'u_max_lum': SSGI_MAX_LUM,
                     'u_frame': float(frame.frame_index % 8) if t.taa else 0.0})
         self.res.fullscreen(p)
@@ -139,13 +151,13 @@ class SSAOPass(Pass):
             p = self.prog('gtao', frame)
             bind_tex(p, 'u_depth', frame.targets['depth'], 0)
             bind_tex(p, 'u_normal', frame.targets['vnormal'], 1)
-            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_radius': GTAO_RADIUS_IN, 'u_power': 1.25,
+            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_radius': site_radii(frame.targets.get('site'))[0], 'u_power': 1.25,
                         'u_frame': float(frame.frame_index % 8) if t.taa else 0.0})
         else:
             p = self.prog('ssao', frame)
             bind_tex(p, 'u_depth', frame.targets['depth'], 0)
             bind_tex(p, 'u_normal', frame.targets['vnormal'], 1)
-            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_kernel': self._k[n], 'u_radius': RADIUS_IN,
+            set_all(p, {'u_proj': proj, 'u_inv_proj': inv, 'u_kernel': self._k[n], 'u_radius': site_radii(frame.targets.get('site'))[1],
                         'u_bias': 0.15, 'u_power': 1.6})
         self.res.fullscreen(p)
         frame.targets['ao_mode'] = t.ao_mode

@@ -86,7 +86,8 @@ def test_lawn_is_default_ground_and_carries_dirt():
     assert not fv._is_lawn(NS(key='paint:#7a3b2e', albedo=''))
     sc = NS(radius=600.0, meshes=[NS(bmin=(-100, 0, -50), bmax=(100, 96, 50), pick_only=False)])
     lawn = fv._lawn(sc, {'cx': 0.0, 'cz': 0.0, 'y': 0.0, 'size': 8000.0}, None)
-    assert lawn.params['dirt_margin_in'] == fv.LAWN_DIRT_IN
+    assert lawn.params['dirt_margin_in'] == fv.lawn_dirt_in(fv.site_metrics(sc))   # task 8.3: by eave height
+    assert 10.0 <= lawn.params['dirt_margin_in'] <= 24.0
     assert tuple(lawn.params['height_in']) == fv.LAWN_HEIGHT_IN
     m, _ = gs.lawn_dirt_mask(lawn)
     assert m.max() > 0.99 and m.mean() < 0.05
