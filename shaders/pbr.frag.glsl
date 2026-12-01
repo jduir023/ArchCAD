@@ -8,6 +8,7 @@
 #include "ibl.glsl"
 #include "veg_mask.glsl"
 #include "wet.glsl"
+#include "lawn_macro.glsl"
 in vec3 v_world;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -45,7 +46,8 @@ uniform vec4 u_pl_pos[8];          // xyz world inches, w = range
 uniform vec4 u_pl_dir[8];          // outward wall normal (the fixture lights the outside half-space)
 uniform vec3 u_pl_color;           // intensity * colour (irradiance = I / d^2)
 uniform float u_wet;               // task 9.4: rain wetness 0..1 (look option 'wet')
-uniform float u_wet_k;             // per material (pbr_materials.WET_KIND); >= 0.9 pools on flat parts
+uniform float u_wet_k;             // per material (pbr_materials.WET_KIND)
+uniform float u_wet_pool;          // r5: puddles on flat parts (pbr_materials.WET_POOL: paving 1, deck 0.6)
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -75,8 +77,15 @@ void main() {
         float a = value_noise(pl / 300.0), b = value_noise(pl / 96.0 + 17.0);
         vec3 tint = mix(vec3(0.86, 0.95, 0.92), vec3(1.12, 1.06, 0.78), smoothstep(0.2, 0.8, a));
         s.albedo *= tint * (0.88 + 0.24 * b);
-        if (u_mow.y > 0.0)              // same plan-x bands as grass_scatter.mow_stripe
-            s.albedo *= 1.0 + u_mow.y * clamp(sin(pl.x * PI / u_mow.x) * 6.0, -1.0, 1.0);
+        // r5 macro variation (lawn_macro.glsl = grass_scatter.lawn_macro): ~100-700 ft hue / value
+        // drifts, and the mow bands meander and fade in and out (weaker far away), so the far
+        // lawn has no repeating stripe
+        vec4 mac = cp_lawn_macro(pl);
+        s.albedo *= cp_lawn_macro_tint(mac);
+        if (u_mow.y > 0.0 && u_mow.x > 0.0) {   // same bands as grass_scatter.mow_stripe_macro
+            float fade = mix(1.0, 0.45, smoothstep(600.0, 3000.0, v_view_dist));
+            s.albedo *= 1.0 + u_mow.y * mac.y * fade * clamp(sin((pl.x + mac.x) * PI / u_mow.x) * 6.0, -1.0, 1.0);
+        }
     }
     if (u_dirt_on > 0.5) {
         vec2 pl = vec2(v_world.x, -v_world.z);
@@ -116,7 +125,7 @@ void main() {
         s.ao *= 1.0 - 0.25 * w * foot;
     }
     if (u_wet > 0.0 && u_wet_k > 0.0)    // task 9.4 (wet.glsl)
-        cp_wet(s.albedo, s.rough, s.N, s.metal, Ng, v_world, u_wet, u_wet_k);
+        cp_wet_pool(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, u_wet_k, u_wet_pool);
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
@@ -127,7 +136,7 @@ void main() {
         if (!(d2 < r2)) continue;           // also skips NaN
         vec3 Lp = d * inversesqrt(max(d2, 1e-4));
         float win = saturate(1.0 - (d2 / r2) * (d2 / r2));
-        float hemi = smoothstep(-0.35, 0.25, dot(-Lp, u_pl_dir[i].xyz));
+        float hemi = smoothstep(-0.7, 0.15, dot(-Lp, u_pl_dir[i].xyz));   // r5: washes the wall it hangs on
         col += brdf_direct(s.N, V, Lp, s.albedo, s.metal, s.rough, s.spec) * u_pl_color
              * (win * win * hemi / max(d2, 16.0));
     }

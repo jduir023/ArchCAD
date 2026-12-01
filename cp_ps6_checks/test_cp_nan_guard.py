@@ -459,8 +459,9 @@ def test_pbr_practical_lights_and_wet_are_finite(ctx):
     for count, colr in ((8, (PL_INTENSITY,) * 3), (99, (nan, 1e30, PL_INTENSITY * PL_COLOR[2]))):
         _set(p, u_pl_count=count, u_pl_color=colr)
         for wet in (0.0, 1.0, nan, 1e9):
-            _set(p, u_wet=wet, u_wet_k=1.0)
-            _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
+            for pool in (0.0, 1.0, nan, -3.0, 1e30):        # r5 puddle amount
+                _set(p, u_wet=wet, u_wet_k=1.0, u_wet_pool=pool)
+                _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
     for t in keep + [vbo, ibo]:
         t.release()
 
@@ -477,7 +478,7 @@ def test_glass_window_glow_and_lamp_glow_are_finite(ctx):
         _finite(_draw_mesh(ctx, pg, vbo, ibo, 1)[..., :3], 0.0, 60000.0)
     pl = _prog(ctx, 'plight')
     cam = _cam_uniforms()
-    _set(pl, u_view_proj=cam['u_view_proj'], u_cam_pos=cam['u_cam_pos'], u_size=7.0, u_core=0.06)
+    _set(pl, u_view_proj=cam['u_view_proj'], u_cam_pos=cam['u_cam_pos'], u_size=40.0, u_core=0.06)   # r5: core-scaled halo, a core > 1 px
     pos = np.array([(0.0, 66.0, -56.0, 300.0), (0.0, 70.0, 180.0, 300.0), (float('nan'), 0.0, 0.0, 0.0)] + [(0.0,) * 4] * 5, 'f4')
     pl['u_pl_pos'].write(pos.tobytes())
     for colr in ((900.0, 640.0, 380.0), (float('nan'), 1e30, -5.0)):
@@ -506,7 +507,8 @@ def test_wet_darkens_and_glosses_paving(ctx):
     vbo, ibo = _quad_mesh(ctx)
     _set(p, **_cam_uniforms())
     _set(p, u_sun_color=(3.0, 3.0, 3.0), u_base_color=(0.6, 0.6, 0.6), u_roughness=0.8, u_rough_min=0.6,
-         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=1.0)
+         u_specular=0.5, u_normal_strength=1.0, u_uv_scale=(1.0, 1.0), u_opacity=1.0, u_pl_count=0, u_wet_k=1.0,
+         u_wet_pool=1.0)
 
     def draw(wet):
         _set(p, u_wet=wet)
@@ -534,6 +536,10 @@ def test_wet_darkens_and_glosses_paving(ctx):
     assert wnr[floor, :, 3].mean() < dnr[floor, :, 3].mean() - 0.2      # glossier
     assert wnr[floor, :, 3].min() < 0.1                                  # puddles
     assert np.isfinite(wnr).all()
+    assert wet[floor, :, :3].mean() < dry[floor, :, :3].mean()             # r5: darker
+    _set(p, u_wet_pool=0.0)                                              # r5: no pool amount, no puddles
+    _, npnr = draw(1.0)
+    assert npnr[floor, :, 3].min() > 0.015          # (a = roughness^2): wet but no mirror
     for t in keep + [vbo, ibo]:
         t.release()
 
@@ -568,3 +574,44 @@ def test_warm_horizon_fed_from_python_and_finite(ctx):
                 dict(WARM_HORIZON_FALLOFF='-1.0', WARM_HORIZON_TOWARD='-3.0')):
         _finite(_sky_img(ctx, dict(defs, **bad)), 0.0, None)
     assert sky_ibl.WARM_HORIZON_STRENGTH == 0.4
+
+
+def test_r5_sky_zenith_grade_darkens_up_and_stays_finite(ctx):
+    """CP r5 dusk: u_sky_zenith darkens the sky toward the zenith; hostile values stay finite."""
+    vs, fs = PROGRAMS['sky']
+    defs = tiers.shader_defines(tiers.TIERS['high'])
+    ps = ctx.program(vertex_shader=shader_source(vs, defs), fragment_shader=shader_source(fs, defs))
+    P = _persp(fov=120.0)
+    from denngl_passes.frame_view import look_at
+    view = look_at((0.0, 66.0, 0.0), (0.0, 1066.0, 400.0)).astype('f8')              # looking up
+    base = dict(u_inv_view_proj=np.linalg.inv(P @ view), u_cam_pos=(0.0, 66.0, 0.0), u_fog_density=0.0,
+                u_fog_color=(0.6, 0.7, 0.8), u_sky_mode=0, u_sun_dir=(-0.93, 0.11, 0.35),
+                u_sun_color=(1.2, 0.6, 0.25), u_turbidity=3.0, u_sky_intensity=1.0)
+    _set(ps, **base, u_sky_zenith=(1.0, 1.0, 1.0, 0.0))
+    off = _run(ctx, ps)[..., :3]
+    _set(ps, u_sky_zenith=(0.30, 0.36, 0.62, 1.0))
+    on = _run(ctx, ps)[..., :3]
+    _finite(on, 0.0, 60000.0)
+    assert on.mean() < off.mean() * 0.8
+    nan = float('nan')
+    for z in ((nan, 0.3, 0.3, 1.0), (0.3, 0.3, 0.3, nan), (1e30, -1e30, 0.0, 1e30), (-5.0, 9.0, 0.0, -2.0)):
+        _set(ps, u_sky_zenith=z)
+        _finite(_run(ctx, ps)[..., :3], 0.0, 60000.0)
+    ps.release()
+
+
+def test_r5_lawn_macro_ground_is_finite_and_varies(ctx):
+    """CP r5 lawn: the ground lawn path (macro tint + meandering, fading stripes) stays finite."""
+    p = _prog(ctx, 'pbr')
+    keep = _bind_samplers(ctx, p, 'pbr', value=0.5)
+    vbo, ibo = _quad_mesh(ctx)
+    _set(p, **_cam_uniforms())
+    _set(p, u_base_color=(0.3, 0.5, 0.2), u_roughness=0.9, u_metalness=0.0, u_specular=0.5, u_normal_strength=1.0,
+         u_uv_scale=(1.0, 1.0), u_has_maps=0, u_opacity=1.0, u_emissive=(0.0, 0.0, 0.0), u_tint_ref=1.0,
+         u_pl_count=0, u_wet=0.0, u_lawn_on=1.0)
+    nan = float('nan')
+    for mow in ((42.0, 0.05), (0.0, 0.05), (nan, 0.05), (42.0, nan), (1e-30, 1e30)):
+        _set(p, u_mow=mow)
+        _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
+    for t in keep + [vbo, ibo]:
+        t.release()

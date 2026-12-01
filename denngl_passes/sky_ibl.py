@@ -103,6 +103,19 @@ def warm_horizon_weight(dir_z, toward):
         WARM_HORIZON_BASE + WARM_HORIZON_TOWARD * t)
 
 
+def sky_zenith(sky):
+    """u_sky_zenith (r, g, b, strength) from the sky preset's 'zenith' (r5 dusk); (1, 1, 1, 0) = off.
+    Bad values -> off, so nothing non-finite reaches the sky shader."""
+    z = (sky or {}).get('zenith')
+    try:
+        v = tuple(float(x) for x in z)
+    except (TypeError, ValueError):
+        return (1.0, 1.0, 1.0, 0.0)
+    if len(v) != 4 or not all(math.isfinite(x) for x in v):
+        return (1.0, 1.0, 1.0, 0.0)
+    return tuple(round(min(max(x, 0.0), 1.0), 4) for x in v)
+
+
 def haze_color(horizon):
     h = np.asarray(horizon, dtype=np.float64) * 0.9
     y = float(h @ np.array([0.2126, 0.7152, 0.0722]))
@@ -159,6 +172,7 @@ class SkyIBLPass(Pass):
             'u_hdri_intensity': float(sky.get('hdri_intensity', 1.0)),
             'u_turbidity': float(sky.get('turbidity', 2.6)), 'u_sky_intensity': float(sky.get('intensity', SKY_INTENSITY)),
             'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
+            'u_sky_zenith': sky_zenith(sky),
         })
         if has_uniform(prog, 'u_hdri'):
             tex = self._hdri(sky['hdri']) if mode else self.res.white_tex()
@@ -170,7 +184,8 @@ class SkyIBLPass(Pass):
         key = (t.env_size, t.prefilter_size, t.irradiance_size, t.prefilter_samples, t.ibl, t.hdri,
                sky.get('hdri') if t.hdri else None, round(float(sky.get('rotation', 0.0)), 3),
                round(float(sky.get('turbidity', 2.6)), 2), round(float(sky.get('intensity', SKY_INTENSITY)), 3),
-               tuple(round(float(x), 3) for x in frame.sun_dir))
+               tuple(round(float(x), 3) for x in frame.sun_dir),
+               round(float(sky.get('hdri_intensity', 1.0)), 3), sky_zenith(sky))
         if key != self._key:
             self._bake(frame, key)
             self._key = key

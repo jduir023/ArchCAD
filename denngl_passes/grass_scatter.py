@@ -193,6 +193,32 @@ def mow_stripe(x, width):
     return np.clip(np.sin(np.asarray(x, 'f8') * (math.pi / float(width))) * 6.0, -1.0, 1.0)
 
 
+def lawn_macro(x, y):
+    """CP round 5: low-frequency world-space lawn variation, identical to shaders/lawn_macro.glsl
+    cp_lawn_macro (sums of incommensurate long sines): (stripe warp in, stripe strength 0.3..1,
+    hue 0..1, value) for plan points x, y (inches)."""
+    x = np.asarray(x, 'f8')
+    y = np.asarray(y, 'f8')
+    warp = 36.0 * np.sin(y / 530.0 + 0.6) + 18.0 * np.sin(y / 211.0 + x / 977.0 + 2.3)
+    k = np.clip(0.62 + 0.5 * np.sin(x / 640.0 + 1.1) * np.sin(y / 415.0 + 0.4) + 0.25 * np.sin((x + y) / 287.0 + 2.7), 0.3, 1.0)
+    hue = np.clip(0.5 + 0.32 * np.sin(x / 913.0 + y / 1290.0 + 0.9) + 0.22 * np.sin(x / 377.0 - y / 505.0 + 4.1), 0.0, 1.0)
+    val = 1.0 + 0.07 * np.sin(x / 611.0 - 1.7) * np.sin(y / 733.0 + 2.2) + 0.05 * np.sin((x - y) / 251.0 + 0.5)
+    return warp, k, hue, val
+
+
+def lawn_macro_tint(hue, val):
+    """(n, 3) albedo multiplier, = cp_lawn_macro_tint."""
+    a, b = np.array([0.94, 1.0, 0.93]), np.array([1.06, 1.0, 0.86])
+    h = np.asarray(hue, 'f8')[..., None]
+    return (a + (b - a) * h) * np.asarray(val, 'f8')[..., None]
+
+
+def mow_stripe_macro(x, y, width):
+    """r5: mow bands that meander (warp) and fade in and out (strength): (+1 / -1 band sign, strength)."""
+    warp, k, _h, _v = lawn_macro(x, y)
+    return mow_stripe(np.asarray(x, 'f8') + warp, width), k
+
+
 EDGE_TALL_IN = 36.0       # unmown border band inside the lawn edge (fallback when QB's breakup is off)
 
 
@@ -310,9 +336,12 @@ def scatter_grass(spec, density_scale: float = 1.0, max_instances: int | None = 
             base *= rng.uniform(0.92, 1.08, (k, 3))
             dry = rng.uniform(0, 1, k) < ((0.02 if mown else 0.035) + 0.35 * wear)
             base[dry] = DRY * rng.uniform(0.85, 1.1, (int(dry.sum()), 1))
+            if mown:                                      # r5: same macro hue / value as the ground
+                _w, _k, mh, mv = lawn_macro(x, y)
+                base *= lawn_macro_tint(mh, mv)
             if stripe_w > 0.0 and stripe_a > 0.0:
-                sgn = mow_stripe(x, stripe_w)
-                base *= (1.0 + stripe_a * sgn)[:, None]
+                sgn, sk = mow_stripe_macro(x, y, stripe_w)
+                base *= (1.0 + stripe_a * sgn * sk)[:, None]
                 # most blades in a band lean the way the mower went (+y / -y): the stripe reads
                 # from both directions like a real mown lawn
                 go = (rng.uniform(0, 1, k) < 0.7) & (np.abs(sgn) > 0.5)

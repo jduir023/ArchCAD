@@ -9,5 +9,6 @@ void main() {
     if (d >= 1.0) discard;
     float core = 1.0 - smoothstep(0.16, 0.24, d);
     float halo = exp(-d * d * 9.0) * (1.0 - d);
-    o_color = vec4(hdr_safe(u_color * (u_core * core + 0.6 * halo)), 1.0);
+    // r5: the halo scales with the core (was 0.6 x the light intensity: a saturated white disc)
+    o_color = vec4(hdr_safe(u_color * u_core * (core + 0.1 * halo)), 1.0);
 }

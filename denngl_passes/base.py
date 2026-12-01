@@ -346,7 +346,7 @@ class MaterialBinder:
             'u_pom_scale': m['pom_scale'], 'u_weather': float(m.get('weather', 0.0)),
             'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))), 'u_proc': int(m.get('proc', 0)),
             'u_emissive': tuple(float(x) for x in m['emissive']), 'u_opacity': m['opacity'],
-            'u_wet_k': float(m.get('wet', 0.0)),
+            'u_wet_k': float(m.get('wet', 0.0)), 'u_wet_pool': float(m.get('wet_pool', 0.0)),
         }
 
 

@@ -59,7 +59,7 @@ def look_options(targets=None, gpu=None) -> dict:
 # 'opening' items, the outside is the side without interior floor), lit at dusk / night.
 MAX_PLIGHTS = 8
 PL_COLOR = (1.0, 0.71, 0.42)         # ~2700 K warm white (linear)
-PL_INTENSITY = 2600.0                # radiant intensity in scene units (irradiance = I / d^2, d in inches)
+PL_INTENSITY = 8000.0                # radiant intensity in scene units (irradiance = I / d^2, d in inches); r5: x2 so porch light pools read at dusk
 PL_RANGE_IN = 300.0                  # smooth cut-off radius
 PL_MOUNT_IN = (60.0, 76.0)           # fixture centre above the door sill (clamped 0.8 x door height)
 PL_SIDE_IN = 10.0                    # beside the door leaf / casing
@@ -70,7 +70,83 @@ DOOR_MIN_H_IN = 70.0
 DOOR_MIN_W_IN = 24.0
 WIDE_DOOR_IN = 84.0                  # garage / double doors: a light on both sides
 WINDOW_GLOW = (1.0, 0.66, 0.36)      # warm interior seen through the panes (radiance at k = 1)
-WINDOW_GLOW_GAIN = 0.12
+WINDOW_GLOW_GAIN = 1.5              # r5: was 0.12 (lit rooms read from the aerial view at dusk)
+
+# ---- dusk (CP round 5, task 1a) ------------------------------------------------------------------
+# The 'dusk' sky gets a real low warm sun whatever the hour: the app's sun direction keeps its
+# azimuth, the elevation is clamped into DUSK_SUN_EL_DEG (long shadows, ~6-11 x the height), the
+# colour is the air-mass sun eased toward DUSK_SUN_TINT and lifted by DUSK_SUN_GAIN so the direct
+# light still beats the (darker) dusk sky.  The sky darkens toward the zenith (DUSK_ZENITH, the
+# HDRI and the IBL bake alike) and auto exposure keys NIGHT_EV_BIAS stops lower at night_k = 1,
+# so dusk reads as dusk instead of being exposed back up to midday grey.
+DUSK_SUN_EL_DEG = (8.0, 12.0)
+DUSK_SUN_TINT = (1.0, 0.52, 0.22)
+DUSK_SUN_GAIN = 3.2
+DUSK_TINT_MIX = 0.7
+DUSK_ZENITH = (0.30, 0.36, 0.62, 1.0)  # rgb multiplier at the zenith, w = strength (0 = off)
+NIGHT_EV_BIAS = 1.0
+WET_SUN_DIM = 0.35                    # r5 wet: sun x (1 - this x wet), after-rain light
+WET_EV_BIAS = 0.6                     # r5.6: auto exposure keyed this many stops lower x wet, so the
+                                      # darker wet finishes are not exposed back up to the dry look
+
+
+def _finite3(v, default):
+    try:
+        t = tuple(float(x) for x in v)[:3]
+    except (TypeError, ValueError):
+        return default
+    return t if len(t) == 3 and all(math.isfinite(x) for x in t) else default
+
+
+def dusk_sun(sun_dir, sky_name=''):
+    """Toward-the-sun unit vector for the frame: unchanged unless the sky is 'dusk', where the
+    elevation is clamped into DUSK_SUN_EL_DEG (azimuth kept; a zenith / bad sun -> west-south-west)."""
+    d = _finite3(sun_dir, (0.0, 1.0, 0.0))
+    if str(sky_name or '').lower() != 'dusk':
+        return d
+    h = math.hypot(d[0], d[2])
+    if h < 1e-6:
+        ax, az = -0.9326 / 0.99999578, 0.3609 / 0.99999578    # unit, west-south-west
+    else:
+        ax, az = d[0] / h, d[2] / h
+    n = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) or 1.0
+    el = math.degrees(math.asin(max(-1.0, min(1.0, d[1] / n))))
+    lo, hi = DUSK_SUN_EL_DEG
+    e = math.radians(min(max(el, lo), hi))
+    return (math.cos(e) * ax, math.sin(e), math.cos(e) * az)
+
+
+def dusk_sun_color(col, sky_name=''):
+    """Frame sun colour: at dusk eased toward DUSK_SUN_TINT (same luminance) and x DUSK_SUN_GAIN."""
+    c = _finite3(col, (0.0, 0.0, 0.0))
+    if str(sky_name or '').lower() != 'dusk':
+        return c
+    lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    tl = 0.2126 * DUSK_SUN_TINT[0] + 0.7152 * DUSK_SUN_TINT[1] + 0.0722 * DUSK_SUN_TINT[2]
+    t = tuple(max(lum, 0.0) * x / tl for x in DUSK_SUN_TINT)
+    return tuple(max(0.0, (a + (b - a) * DUSK_TINT_MIX) * DUSK_SUN_GAIN) for a, b in zip(c, t))
+
+
+def ev_bias(night_k) -> float:
+    """Stops added to the exposure compensation: 0 in daylight, -NIGHT_EV_BIAS at night_k = 1."""
+    try:
+        k = float(night_k)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(k):
+        return 0.0
+    return -NIGHT_EV_BIAS * min(max(k, 0.0), 1.0)
+
+
+def wet_ev_bias(wet) -> float:
+    """r5.6: stops added to the exposure compensation for rain: 0 dry .. -WET_EV_BIAS at wet 1."""
+    try:
+        w = float(wet)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(w):
+        return 0.0
+    return -WET_EV_BIAS * min(max(w, 0.0), 1.0)
 
 
 def night_factor(sun_dir, sky_name='') -> float:

@@ -11,7 +11,7 @@ import numpy as np
 from ._mgl import moderngl
 from .base import Pass, set_all
 
-GLOW_SIZE_IN = 4.5
+GLOW_SIZE_IN = 5.0      # r5: was 4.5
 CORE_GAIN = 0.012      # core radiance = PL_INTENSITY * CORE_GAIN (bloom does the rest)
 
 

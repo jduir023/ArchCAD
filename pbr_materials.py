@@ -64,13 +64,16 @@ PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel
 PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75))}
 
 # Task 9.4: how much each finish shows rain (look option 'wet' x this; pbr.frag u_wet_k).
-# >= 0.9 also pools water on flat parts (drive, walks, slabs); roofs get a sheen; walls only damp.
+# Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
-    'shingle': 0.8, 'metalroof': 0.7, 'deckwood': 0.7, 'lumber': 0.5, 'gutter': 0.6,
-    'grass': 0.45, 'soil': 0.6, 'dirt': 0.6,
+    'shingle': 0.95, 'metalroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
+    'grass': 0.2, 'soil': 0.6, 'dirt': 0.6,     # r5: lawn only a little darker, paving / deck read
 }
 WET_DEFAULT = 0.3
+# r5: puddle amount on the flat (up-facing) parts of a finish (pbr.frag u_wet_pool): paving pools,
+# a deck holds shallower films between boards; everything else none.
+WET_POOL = {'concrete': 1.0, 'lines_ground': 1.0, 'stone': 0.8, 'cutstone': 0.8, 'deckwood': 0.7}
 
 GLASS_DEFAULT = {'transmission': 0.9, 'ior': 1.52, 'thickness': 0.25, 'roughness': 0.03}
 
@@ -141,6 +144,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'pom_scale': 0.0, 'max_size': tier_texture_res,
         'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True, 'proc': 0,
         'wet': float(WET_KIND.get('grass' if _get(spec, 'grass') else kind, WET_DEFAULT)),
+        'wet_pool': 0.0 if _get(spec, 'grass') else float(WET_POOL.get(kind, 0.0)),
     }
     if out['kind'] == 'glass':
         out.update({k: float(_get(spec, k, v) or v) for k, v in GLASS_DEFAULT.items()

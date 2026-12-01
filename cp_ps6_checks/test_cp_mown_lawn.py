@@ -58,8 +58,8 @@ def test_mown_blades_are_short_fine_upright_and_varied():
 def test_mow_stripes_alternate_tint_and_lean():
     inst, _ = gs.scatter_grass(_spec(), density_override=30.0)
     plain, _ = gs.scatter_grass(_spec(stripes=False), density_override=30.0)
-    s = gs.mow_stripe(inst[:, 0], fv.LAWN_MOW_STRIPE[0])
-    lum = inst[:, 7:10].mean(1)
+    s, k = gs.mow_stripe_macro(inst[:, 0], inst[:, 1], fv.LAWN_MOW_STRIPE[0])   # r5: meandering bands
+    lum = inst[:, 7:10].mean(1) / gs.lawn_macro_tint(*gs.lawn_macro(inst[:, 0], inst[:, 1])[2:]).mean(1)
     assert lum[s > 0.9].mean() > lum[s < -0.9].mean() * 1.06
     up = np.sin(inst[:, 3])                                 # plan +y component of the lean direction
     assert up[s > 0.9].mean() > 0.4 and up[s < -0.9].mean() < -0.4
