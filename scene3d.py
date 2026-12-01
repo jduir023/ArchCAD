@@ -758,6 +758,33 @@ def _axes(n, mat):
     return along, (sx / sl, sy / sl, sz / sl)
 
 
+def _grain_axes(vs, n):
+    """Texture axes for rough framing lumber (CP 8.7, CQ-authorised): u along the face's
+    longest edge, so the wood grain (it runs along u in the CC0 lumber set) follows the
+    member on every face; v = n x u in the face plane.  None for a degenerate face."""
+    best, e = 0.0, None
+    k = len(vs)
+    for i in range(k):
+        a, b = vs[i], vs[(i + 1) % k]
+        d = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        if l2 > best:
+            best, e = l2, d
+    if e is None or best < 1e-8:
+        return None
+    dn = e[0] * n[0] + e[1] * n[1] + e[2] * n[2]
+    ax, ay, az = e[0] - n[0] * dn, e[1] - n[1] * dn, e[2] - n[2] * dn
+    al = math.sqrt(ax * ax + ay * ay + az * az)
+    if al < 1e-6:
+        return None
+    ax, ay, az = ax / al, ay / al, az / al
+    ux, uy, uz = n[1] * az - n[2] * ay, n[2] * ax - n[0] * az, n[0] * ay - n[1] * ax
+    ul = math.sqrt(ux * ux + uy * uy + uz * uz)
+    if ul < 1e-6:
+        return None
+    return (ax, ay, az), (ux / ul, uy / ul, uz / ul)
+
+
 def _clip_z(vs, cut, keep_below):
     out = []
     n = len(vs)
@@ -785,7 +812,8 @@ class _Bucket:
 
 def _emit(bucket, vs, n, tile, mat):
     """Fan-triangulate one polygon into the bucket, both sides."""
-    along, up = _axes(n, mat)
+    ga = _grain_axes(vs, n) if mat in v3._FRAMING else None
+    along, up = ga if ga is not None else _axes(n, mat)
     tu, tv = tile
     rows = bucket.rows
     base = len(rows)
