@@ -16,8 +16,11 @@ uniform float u_static_blend;     // running-mean weight of the new frame
 out vec4 o_color;
 vec3 rgb2ycocg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
 vec3 ycocg2rgb(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
-vec3 tm(vec3 c) { return c / (1.0 + luminance(c)); }
-vec3 itm(vec3 c) { return c / max(1.0 - luminance(c), 1e-4); }
+// task 8.6: every input is sanitised (NaN / Inf -> 0, negatives -> 0, <= HDR_MAX) and a
+// non-finite history pixel is dropped (that pixel restarts from the current frame), so one
+// bad pixel can never live on in the running mean or spread through the 3x3 clamp.
+vec3 tm(vec3 c) { c = hdr_safe(c); return c / (1.0 + luminance(c)); }
+vec3 itm(vec3 c) { c = max(c, 0.0); return hdr_safe(c / max(1.0 - luminance(c), 1e-4)); }
 void main() {
     vec2 ts = 1.0 / vec2(textureSize(u_current, 0));
     vec3 cur = tm(texture(u_current, v_uv).rgb);
@@ -35,7 +38,9 @@ void main() {
     vec2 huv = v_uv - vel;
     float blend = u_blend;
     if (any(lessThan(huv, vec2(0.0))) || any(greaterThan(huv, vec2(1.0)))) blend = 1.0;
-    vec3 hist = rgb2ycocg(tm(texture(u_history, huv).rgb));
+    vec3 hraw = texture(u_history, huv).rgb;
+    if (bad_v(hraw)) blend = 1.0;                       // non-finite history: reset this pixel
+    vec3 hist = rgb2ycocg(tm(hraw));
     bool still_px = u_static_px > 0.0 && length(vel / ts) < u_static_px && blend < 1.0;
     if (still_px) {
         hist = ycocg2rgb(hist);
@@ -43,6 +48,6 @@ void main() {
     } else {
         hist = ycocg2rgb(clamp(hist, mn, mx));
     }
-    vec3 res = mix(hist, cur, blend);
+    vec3 res = max(mix(hist, cur, blend), 0.0);         // the YCoCg clamp can leave gamut
     o_color = vec4(itm(res), 1.0);
 }

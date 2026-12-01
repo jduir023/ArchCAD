@@ -22,5 +22,6 @@ void main() {
     vec3 Rw = normalize(mat3(u_inv_view) * reflect(normalize(P), Nv));
     vec3 env = env_prefilter(Rw, nr.a) * u_ibl_intensity;
     vec3 w = texture(u_spec_weight, v_uv).rgb;
-    o_color = vec4(c.rgb + w * (s.rgb - env) * s.a, c.a);
+    vec3 add = w * (hdr_safe(s.rgb) - env) * unit_safe(s.a, 0.0);
+    o_color = vec4(hdr_safe(c.rgb + (bad_v(add) ? vec3(0.0) : add)), c.a);
 }

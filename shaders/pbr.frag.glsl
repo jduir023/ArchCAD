@@ -110,15 +110,15 @@ void main() {
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
     vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
-    float ssao = texture(u_ssao, gl_FragCoord.xy / u_screen).r;
+    float ssao = unit_safe(texture(u_ssao, gl_FragCoord.xy / u_screen).r, 1.0);
     vec3 specw;
     vec3 amb = ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
     col += amb;
     if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
-        vec3 gi = texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
+        vec3 gi = hdr_safe(texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb) * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
         // energy cap (task 7.3): the screen-space bounce saturates softly at SSGI_CAP x the
         // pixel's sky ambient, so a sunlit lawn can tint a wall but never blow it out
-        float gl = luminance(gi), cap = SSGI_CAP * luminance(amb) + 1e-4;
+        float gl = luminance(gi), cap = SSGI_CAP * max(luminance(amb), 0.0) + 1e-4;
         col += gl > 1e-6 ? gi * (cap * (1.0 - exp(-gl / cap)) / gl) : gi;
     }
     col += u_emissive;
@@ -128,7 +128,7 @@ void main() {
         fog = max(fog, smoothstep(0.45 * u_ground_fade.z, 0.95 * u_ground_fade.z, r));
     }
     col = mix(col, u_fog_color, fog);
-    o_color = vec4(col, u_opacity);
+    o_color = vec4(hdr_safe(col), u_opacity);         // task 8.6: never NaN / Inf / < 0 into HDR
     o_normal_rough = vec4(normalize(mat3(u_view) * s.N) * 0.5 + 0.5, s.rough);
     vec2 cur = v_cur_clip.xy / v_cur_clip.w, prev = v_prev_clip.xy / v_prev_clip.w;
     o_velocity = (cur - prev) * 0.5;

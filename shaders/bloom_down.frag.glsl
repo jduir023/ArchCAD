@@ -18,5 +18,5 @@ void main() {
         float br = max(c0.r, max(c0.g, c0.b));
         c0 *= max(br - u_threshold, 0.0) / max(br, 1e-4);
     }
-    o_color = vec4(min(c0, vec3(256.0)), 1.0);
+    o_color = vec4(min(hdr_safe(c0), vec3(256.0)), 1.0);
 }

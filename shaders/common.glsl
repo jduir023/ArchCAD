@@ -12,6 +12,19 @@ vec3 zup_to_world(vec3 m) { return vec3(m.x, m.z, -m.y); }
 float saturate(float x) { return clamp(x, 0.0, 1.0); }
 vec3 saturate(vec3 x) { return clamp(x, 0.0, 1.0); }
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+// NaN / Inf guards (task 8.6).  Bit test on the exponent, so a fast-math compiler cannot fold
+// it away the way it may fold isnan(x).  HDR_MAX stays under half-float max (65504).
+const float HDR_MAX = 60000.0;
+bool bad_f(float x) { return (floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u; }
+bool bad_v(vec2 v) { return bad_f(v.x) || bad_f(v.y); }
+bool bad_v(vec3 v) { return bad_f(v.x) || bad_f(v.y) || bad_f(v.z); }
+bool bad_v(vec4 v) { return bad_v(v.xyz) || bad_f(v.w); }
+vec3 hdr_safe(vec3 c) { return bad_v(c) ? vec3(0.0) : clamp(c, 0.0, HDR_MAX); }
+float unit_safe(float x, float fb) { return bad_f(x) ? fb : clamp(x, 0.0, 1.0); }
+vec3 safe_normalize(vec3 v, vec3 fb) {
+    float l2 = dot(v, v);
+    return (bad_f(l2) || l2 < 1e-12) ? fb : v * inversesqrt(l2);
+}
 vec3 srgb_to_linear(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
@@ -51,6 +64,6 @@ vec3 equirect_to_dir(vec2 uv) {
 vec3 view_pos_from_depth(vec2 uv, float depth, mat4 inv_proj) {
     vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     vec4 v = inv_proj * ndc;
-    return v.xyz / v.w;
+    return v.xyz / (abs(v.w) > 1e-12 ? v.w : 1e-12);
 }
 #endif

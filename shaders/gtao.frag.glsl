@@ -24,8 +24,9 @@ void main() {
     float d = texture(u_depth, v_uv).r;
     if (d >= 1.0) { o_ao = 1.0; return; }
     vec3 P = vpos(v_uv);
-    vec3 N = normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0);
-    vec3 V = normalize(-P);
+    vec3 N = safe_normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0, vec3(0.0));
+    if (dot(N, N) < 0.5) { o_ao = 1.0; return; }       // task 8.6: no prepass normal here
+    vec3 V = safe_normalize(-P, vec3(0.0, 0.0, 1.0));
     // screen-space radius: project u_radius at this depth
     vec4 e = u_proj * vec4(P + vec3(u_radius, 0.0, 0.0), 1.0);
     vec4 c = u_proj * vec4(P, 1.0);
@@ -39,7 +40,7 @@ void main() {
         vec2 dir = vec2(cos(phi), sin(phi));
         vec3 sdir = vec3(dir, 0.0);
         vec3 ortho = sdir - V * dot(sdir, V);
-        vec3 axis = normalize(cross(ortho, V));
+        vec3 axis = safe_normalize(cross(ortho, V), vec3(0.0, 1.0, 0.0));
         vec3 pn = N - axis * dot(N, axis);                 // normal projected on the slice plane
         float pl = max(length(pn), 1e-4);
         float cos_n = clamp(dot(pn / pl, V), -1.0, 1.0);
@@ -65,5 +66,5 @@ void main() {
                   + 0.25 * (-cos(2.0 * a1 - n) + cos_n + 2.0 * a1 * sn);
         vis += pl * arc;
     }
-    o_ao = pow(saturate(vis / float(GTAO_DIRS)), u_power);
+    o_ao = unit_safe(pow(saturate(vis / float(GTAO_DIRS)), u_power), 1.0);
 }

@@ -17,21 +17,22 @@ void main() {
     float d = texture(u_depth, v_uv).r;
     if (d >= 1.0) { o_ao = 1.0; return; }
     vec3 P = view_pos_from_depth(v_uv, d, u_inv_proj);
-    vec3 N = normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0);
+    vec3 N = safe_normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0, vec3(0.0));
+    if (dot(N, N) < 0.5) { o_ao = 1.0; return; }       // task 8.6: no prepass normal here
     float a = hash12(gl_FragCoord.xy) * 2.0 * PI;
     vec3 rv = vec3(cos(a), sin(a), 0.0);
-    vec3 T = normalize(rv - N * dot(rv, N));
+    vec3 T = safe_normalize(rv - N * dot(rv, N), abs(N.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
     vec3 B = cross(N, T);
     mat3 tbn = mat3(T, B, N);
     float occ = 0.0;
     for (int i = 0; i < SSAO_SAMPLES; ++i) {
         vec3 S = P + (tbn * u_kernel[i]) * u_radius;
         vec4 o = u_proj * vec4(S, 1.0);
-        vec2 suv = o.xy / o.w * 0.5 + 0.5;
+        vec2 suv = o.xy / max(o.w, 1e-6) * 0.5 + 0.5;
         float sd = texture(u_depth, suv).r;
         float sz = view_pos_from_depth(suv, sd, u_inv_proj).z;
         float range = smoothstep(0.0, 1.0, u_radius / max(abs(P.z - sz), 1e-3));
         occ += (sz >= S.z + u_bias ? 1.0 : 0.0) * range;
     }
-    o_ao = pow(1.0 - occ / float(SSAO_SAMPLES), u_power);
+    o_ao = unit_safe(pow(saturate(1.0 - occ / float(SSAO_SAMPLES)), u_power), 1.0);
 }

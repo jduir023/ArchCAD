@@ -3,4 +3,4 @@
 in vec2 v_uv;
 uniform sampler2D u_hdr;
 out float o_lum;
-void main() { o_lum = log(max(luminance(texture(u_hdr, v_uv).rgb), 1e-4)); }
+void main() { o_lum = log(max(luminance(hdr_safe(texture(u_hdr, v_uv).rgb)), 1e-4)); }

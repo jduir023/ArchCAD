@@ -24,9 +24,10 @@ vec3 rrt_odt(vec3 v) {
 vec3 aces_hill(vec3 c) { return saturate(ACES_OUT * rrt_odt(ACES_IN * c)); }
 vec3 aces_narkowicz(vec3 x) { x *= 0.6; return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }
 void main() {
-    vec3 c = texture(u_hdr, v_uv).rgb;
-    if (u_bloom_strength > 0.0) c = mix(c, texture(u_bloom, v_uv).rgb, u_bloom_strength);
+    vec3 c = hdr_safe(texture(u_hdr, v_uv).rgb);       // task 8.6: sanitised HDR and bloom
+    if (u_bloom_strength > 0.0) c = mix(c, hdr_safe(texture(u_bloom, v_uv).rgb), u_bloom_strength);
     float ex = u_auto != 0 ? texture(u_exposure, vec2(0.5)).r : u_manual_exposure;
+    if (bad_f(ex) || ex <= 0.0) ex = 1.0;
     c *= ex;
 #ifdef TONEMAP_NARKOWICZ
     vec3 m = aces_narkowicz(c);

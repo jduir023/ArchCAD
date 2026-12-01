@@ -62,11 +62,11 @@ vec3 sun_tint(float z) {
 vec3 sky_radiance(vec3 dir_w, bool with_sun) {
     vec3 col;
     vec3 dir = world_to_zup(dir_w);          // Preetham below works with z = up
-    vec3 sun = world_to_zup(normalize(u_sun_dir));
+    vec3 sun = world_to_zup(safe_normalize(u_sun_dir, vec3(0.0, 1.0, 0.0)));
     if (u_sky_mode == 0) {
         vec3 d = dir;
         float below = 0.0;
-        if (d.z < 0.0) { below = saturate(-d.z * 4.0); d.z = 0.001; d = normalize(d); }
+        if (d.z < 0.0) { below = saturate(-d.z * 4.0); d.z = 0.001; d = safe_normalize(d, vec3(0.0, 0.0, 1.0)); }
         col = preetham(d, sun, u_turbidity) * u_sky_intensity;
         // Florida blue gradient: Preetham under-saturates the clear-sky blue; lift chroma up to
         // 60% from ~9 deg up, fading to none at the horizon (the old flat 1.3 lift amplified
@@ -76,7 +76,7 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         // warm horizon: low paths are mostly aerosol (Mie) in-scatter of sunlight, which carries
         // the sun's air-mass colour; strongest toward the sun's azimuth, keeps the luminance
         vec2 sh = sun.xy / max(length(sun.xy), 1e-4);
-        float toward = max(dot(normalize(d.xy + 1e-6), sh), 0.0);
+        float toward = max(dot(d.xy / max(length(d.xy), 1e-4), sh), 0.0);
         float w = 0.4 * exp(-max(d.z, 0.0) / 0.1) * (0.7 + 0.3 * toward);
         col = mix(col, luminance(col) * sun_tint(sun.z), w);
         // ground bounce below the horizon: dim grey-green
@@ -89,6 +89,6 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         float disk = smoothstep(0.99996, 0.99999, cs);
         col += u_sun_color * disk * 400.0;
     }
-    return col;
+    return hdr_safe(col);
 }
 #endif

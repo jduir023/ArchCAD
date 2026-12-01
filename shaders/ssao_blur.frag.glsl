@@ -16,13 +16,13 @@ uniform mat4 u_inv_view;
 out float o_ao;
 float over_h(vec3 p) {
     vec2 uv = vec2(p.x - u_over_rect.x, -(p.z - u_over_rect.y)) * u_over_rect.z + 0.5;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return -1e9;
+    if (bad_v(uv) || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return -1e9;
     float d = texture(u_over, uv).r;
     return d > 0.9999 ? -1e9 : u_over_y.x - d * u_over_y.y;
 }
 float over_ao(vec3 pv, vec3 nv) {
     vec3 p = (u_inv_view * vec4(pv, 1.0)).xyz;
-    vec3 n = normalize(mat3(u_inv_view) * nv);
+    vec3 n = safe_normalize(mat3(u_inv_view) * nv, vec3(0.0, 1.0, 0.0));
     float hg = p.y - u_over_rect.w;
     vec2 nh = n.xz;
     float lh = length(nh);
@@ -67,10 +67,14 @@ void main() {
             vec2 uv = v_uv + (vec2(x, y) + 0.5) * ts;
             float z = view_pos_from_depth(uv, texture(u_depth, uv).r, u_inv_proj).z;
             float w = 1.0 / (1e-3 + abs(z - zc) * 0.25);
-            sum += texture(u_ao, uv).r * w;
+            float a = texture(u_ao, uv).r;
+            if (bad_f(w) || bad_f(a)) continue;         // task 8.6: skip non-finite taps
+            sum += a * w;
             wsum += w;
         }
-    o_ao = sum / max(wsum, 1e-5);
-    if (u_over_on > 0.5 && dc < 1.0)
-        o_ao *= over_ao(pc, normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0));
+    o_ao = wsum > 1e-5 ? sum / wsum : 1.0;
+    vec3 nv = safe_normalize(texture(u_normal, v_uv).xyz * 2.0 - 1.0, vec3(0.0));
+    if (u_over_on > 0.5 && dc < 1.0 && dot(nv, nv) > 0.5 && !bad_v(pc))
+        o_ao *= over_ao(pc, nv);
+    o_ao = unit_safe(o_ao, 1.0);
 }

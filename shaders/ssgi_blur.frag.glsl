@@ -18,8 +18,10 @@ void main() {
             float z = view_pos_from_depth(uv, texture(u_depth, uv).r, u_inv_proj).z;
             vec3 n = texture(u_normal, uv).xyz * 2.0 - 1.0;
             float w = pow(saturate(dot(n, nc)), 8.0) / (1e-3 + abs(z - zc) * 0.25);
-            sum += texture(u_gi, uv) * w;
+            vec4 g = texture(u_gi, uv);
+            if (bad_f(w) || bad_v(g)) continue;         // task 8.6: skip non-finite taps
+            sum += max(g, 0.0) * w;
             wsum += w;
         }
-    o_gi = sum / max(wsum, 1e-5);
+    o_gi = wsum > 1e-5 ? vec4(hdr_safe(sum.rgb / wsum), saturate(sum.a / wsum)) : vec4(0.0);
 }
