@@ -127,7 +127,8 @@ def test_r10_facade_fill_stays_3_and_facade_away():
 def test_r10_facade_away_wired():
     pbr = _src('shaders/pbr.frag.glsl')
     assert 'uniform float u_facade_away;' in pbr and '* min(u_facade_fill, 8.0) * wall * away;' in pbr
-    assert 'u_facade_away > 0.0 && !bad_f(u_facade_away)' in pbr
+    assert 'float away = facade_away_mul(Ng, u_sun_dir, u_facade_away);' in pbr      # helper, so the r8 fill block stays brace-free
+    assert 'if (!(k > 0.0) || bad_f(k)) return 1.0;' in pbr and 'bad_v(lh)) return 1.0;' in pbr
     py = _src('denngl_passes/pbr.py')
     assert "set_all(p, {'u_facade_away': facade_away(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})" in py
 

@@ -78,6 +78,16 @@ layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
+// r10: 1 on walls facing the (low) sun, k on walls facing away; k <= 0 or bad = off (1)
+float facade_away_mul(vec3 ng, vec3 sun, float k) {
+    if (!(k > 0.0) || bad_f(k)) return 1.0;
+    vec2 nh = ng.xz, lh = sun.xz;
+    float ln = length(nh), ll = length(lh);
+    if (!(ln > 1e-3) || !(ll > 1e-3) || bad_v(lh)) return 1.0;
+    float tw = dot(nh / ln, lh / ll);
+    return mix(min(k, 1.0), 1.0, smoothstep(-0.6, 0.4, tw));
+}
+
 void main() {
     vec3 V = normalize(u_cam_pos - v_world);
     vec3 Ng = normalize(v_nrm);
@@ -206,13 +216,7 @@ void main() {
         // (r7's grey fill alone took facade saturation 0.317 -> 0.188)
         vec3 ftint = max(mix(vec3(luminance(s.albedo)), s.albedo, FACADE_FILL_SAT), vec3(0.0));
         // r10: the dusk glow is on the sun's side of the sky; walls facing away get u_facade_away of it
-        float away = 1.0;
-        if (u_facade_away > 0.0 && !bad_f(u_facade_away)) {
-            vec2 nh = Ng.xz, lh = u_sun_dir.xz;
-            float ln = length(nh), ll = length(lh);
-            float tw = (ln > 1e-3 && ll > 1e-3 && !bad_v(lh)) ? dot(nh / ln, lh / ll) : 1.0;
-            away = mix(min(u_facade_away, 1.0), 1.0, smoothstep(-0.6, 0.4, tw));
-        }
+        float away = facade_away_mul(Ng, u_sun_dir, u_facade_away);
         col += hdr_safe(dome) * ftint * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
              * min(u_facade_fill, 8.0) * wall * away;
     }
