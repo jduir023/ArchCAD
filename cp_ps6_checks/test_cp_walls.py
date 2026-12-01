@@ -25,9 +25,12 @@ def test_siding_and_stucco_get_normal_ao_and_weathering():
     stucco = pm.resolve({'key': 'stucco:#e8e0d0', 'base': '#e8e0d0'})
     assert stucco['set'] == 'WhiteStucco02' and {'normal', 'ao'} <= set(stucco['maps'])
     assert stucco['weather'] == 1.0 and stucco['tint_mode'] == 1
-    for alb in ('lap:#ffffff', 'batten:#ffffff', 'shake:#ffffff', 'stucco:#ffffff'):
+    for alb in ('batten:#ffffff', 'shake:#ffffff', 'stucco:#ffffff'):
         m = pm.resolve({'key': 'siding:x', 'albedo': alb, 'base': '#ffffff'})
         assert m['weather'] > 0.0 and 'normal' in m['maps'] and 'ao' in m['maps'], alb
+    # CP r9: lap siding is procedural vinyl - flat colour, no maps (no grain / nails / seams), light weathering
+    m = pm.resolve({'key': 'siding:x', 'albedo': 'lap:#ffffff', 'base': '#ffffff'})
+    assert m['set'] == 'proc:vinyl_lap' and m['maps'] == {} and 0.0 < m['weather'] <= 0.5
     paint = pm.resolve({'key': 'paint:#7a3b2e', 'base': '#7a3b2e'})
     assert paint['weather'] == 0.0                       # interior / trim paint stays clean
     assert paint['var'] == (0.0, 0.0, 1.0, 1.0) and paint['stochastic'] is True
