@@ -1297,7 +1297,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         if hit is not None and hit[0] == key:
             return hit[1]
         pts = [v3._lifted(p, f.get('lift', 1), explode)
-               for f in self._faces if f.get('m') not in self._SITE_MATS for p in f['v']]
+               for f in self._faces if f.get('m') not in self._SITE_MATS and not f.get('nofit')
+               for p in f['v']]
         if not pts:
             pts = [v3._lifted(p, f.get('lift', 1), explode) for f in self._faces for p in f['v']]
         arr = np.asarray(pts, float).reshape(-1, 3) if pts else np.zeros((1, 3))

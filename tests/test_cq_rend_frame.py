@@ -215,3 +215,20 @@ def test_cq_frame_house_fixture_hip_roof_has_rafters():
     payload = w._prepare_3d_payload()
     faces = payload[0]
     assert sum(1 for f in faces if f['m'] == 'roof_frame') > 500
+
+
+def test_cq_frame_hip_rafters_do_not_move_the_camera_or_size_label():
+    # Hip rafters exist only for the framing stage: the fit and size label of every
+    # other view must match the model without them (house fixture, live picks 64/64).
+    from tests.test_cq_rend_general import load_plan
+    from viewer3d import _model_bounds, _bounds_label
+    import numpy as np
+    w = _window()
+    load_plan('fixture:test_data/wren-test-house-20261127.acad')
+    faces = w._prepare_3d_payload()[0]
+    bare = [f for f in faces if f['m'] != 'roof_frame']
+    assert len(bare) < len(faces)
+    c1, d1 = _model_bounds(faces)
+    c0, d0 = _model_bounds(bare)
+    assert np.allclose(c1, c0) and abs(d1 - d0) < 1e-9
+    assert _bounds_label(faces) == _bounds_label(bare)

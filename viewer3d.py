@@ -4601,7 +4601,12 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 if style == 'hip' and not explicit:
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
+                n0 = len(faces)
                 _build_plane_frame(faces, raw, bb, plate_z, rects)
+                # The rafters only show at the framing stage; keep them out of the
+                # camera fit and the size label so every other view stays as before.
+                for f in faces[n0:]:
+                    f['nofit'] = True
     _tuck_shell_under_roof(faces)
     return faces
 
@@ -4951,7 +4956,8 @@ def _inches_label(inches):
 
 def _bounds_label(faces):
     """Overall width, depth, eave, and peak from the model, in feet and inches."""
-    pts = [v for f in faces if f.get('m') != 'ground' for v in f.get('v', ())]
+    pts = [v for f in faces if f.get('m') != 'ground' and not f.get('nofit')
+           for v in f.get('v', ())]
     if len(pts) < 2:
         return ''
     xs = [v[0] for v in pts]
@@ -4966,7 +4972,7 @@ def _bounds_label(faces):
 
 
 def _model_bounds(faces, explode=0.0):
-    bf = [f for f in faces if f['m'] != 'ground'] or faces
+    bf = [f for f in faces if f['m'] != 'ground' and not f.get('nofit')] or faces
     pts = []
     for f in bf:
         for p in f['v']:

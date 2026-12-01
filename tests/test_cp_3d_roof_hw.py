@@ -42,7 +42,7 @@ BASE_DIGESTS = {
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
 # model including the rafters is pinned here.
-HIP_FRAMED_DIGEST = (1426, 'bad250d92811a19ec77216aa65887295597d32f24b9f5a41a2b9f452f7400103')
+HIP_FRAMED_DIGEST = (1426, '25a28359c38f8e64113650001ed384f9ff70fde405911de059d5cb74bc7dfdc5')
 
 
 def _base_view(name, faces):
