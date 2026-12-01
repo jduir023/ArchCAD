@@ -4,7 +4,14 @@ textures come from assets/veg/ (CC0 sources, see assets/ASSETS.md).
 
 Plan space (inches, Z up), unit instance scale, root at the origin.
 Vertex: pos (3f), normal (3f), uv (2f), wind weight (1f), ao (1f), material (1f)
-        = VERT_FLOATS.  Material: 0 bark, 1 leaf card, 2 palm frond, 3 dry frond.
+        = VERT_FLOATS.  Material: 0 bark, 1 leaf card, 2 palm frond, 3 dry frond,
+        4 Spanish moss (procedural strands in the shader, no texture).
+
+QB-15x7 Florida species (ids below): every species is procedural on the same three textures
+(leaf atlas, bark, frond); blooms and moss are drawn by the shaders.  Several species share a
+mesh family (MESH_OF; e.g. hibiscus / firebush / Indian hawthorn are the foundation dome at
+their own scale, tint and bloom), so the near pass is one instanced draw per mesh family in
+view (<= N_MESHES) whatever the species mix.
 Leaf-card normals are bent toward the crown centre's outward direction, so a crown of
 flat cards shades like a soft volume (the standard foliage trick).
 """
@@ -17,8 +24,20 @@ import numpy as np
 FT = 12.0
 VERT_FLOATS = 11
 
-SPECIES = ('shade_tree', 'palm', 'shrub')
+SPECIES = ('shade_tree', 'palm', 'shrub', 'sabal', 'live_oak', 'crepe_myrtle', 'hibiscus', 'coontie',
+           'firebush', 'indian_hawthorn')
 TREE, PALM, SHRUB = 0, 1, 2
+SABAL, LIVE_OAK, CREPE, HIBISCUS, COONTIE, FIREBUSH, HAWTHORN = 3, 4, 5, 6, 7, 8, 9
+SPECIES_IDS = tuple(range(len(SPECIES)))
+# placement role / rule class (scatter column 8): framing tree, tall accent (palm ring), foundation
+CLASS_OF = {TREE: TREE, PALM: PALM, SHRUB: SHRUB, SABAL: PALM, LIVE_OAK: TREE, CREPE: PALM,
+            HIBISCUS: SHRUB, COONTIE: SHRUB, FIREBUSH: SHRUB, HAWTHORN: SHRUB}
+# mesh family per species (one GPU mesh + one impostor cell each)
+M_TREE, M_PALM, M_DOME, M_SABAL, M_OAK, M_CREPE, M_COONTIE = range(7)
+N_MESHES = 7
+MESH_NAMES = ('shade_tree', 'palm', 'dome_shrub', 'sabal', 'live_oak', 'crepe_myrtle', 'coontie')
+MESH_OF = {TREE: M_TREE, PALM: M_PALM, SHRUB: M_DOME, SABAL: M_SABAL, LIVE_OAK: M_OAK, CREPE: M_CREPE,
+           HIBISCUS: M_DOME, COONTIE: M_COONTIE, FIREBUSH: M_DOME, HAWTHORN: M_DOME}
 
 # Leaf atlas regions (GL uv, v = 0 at the image bottom): broadleaf cluster, shrub
 # cluster, palm frond (u along the frond, base -> tip; v across).
@@ -27,7 +46,19 @@ ATLAS_SHRUB = (0.5, 0.5, 1.0, 1.0)
 ATLAS_FROND = (0.0, 0.0, 1.0, 0.5)
 
 # Nominal size at instance scale 1 (width, height), inches: impostor cards and culling.
-NOMINAL = {TREE: (30 * FT, 30 * FT), PALM: (20 * FT, 27 * FT), SHRUB: (4.2 * FT, 3.2 * FT)}
+NOMINAL_MESH = {M_TREE: (30 * FT, 30 * FT), M_PALM: (20 * FT, 27 * FT), M_DOME: (4.2 * FT, 3.2 * FT),
+                M_SABAL: (15 * FT, 28 * FT), M_OAK: (46 * FT, 28 * FT), M_CREPE: (15 * FT, 20 * FT),
+                M_COONTIE: (3.2 * FT, 1.8 * FT)}
+NOMINAL = {sp: NOMINAL_MESH[m] for sp, m in MESH_OF.items()}
+
+
+def nominal(sp):
+    """(width, height) inches at instance scale 1 for a species id."""
+    return NOMINAL[int(sp)]
+
+
+def mesh_of(sp):
+    return MESH_OF[int(sp)]
 
 
 class _Builder:
@@ -251,34 +282,315 @@ def shrub(seed=9):
     return B.arrays()
 
 
+def _leaf_cloud(B, rng, c, r, crown_c, crown_r, n, size, wind, rect=ATLAS_BROADLEAF, flat=0.72, ao0=0.18):
+    """A lobe of leaf cards around c (see shade_tree)."""
+    for k in range(n):
+        z = max(-0.7, 1.0 - 1.7 * (k + rng.uniform(0.2, 0.8)) / n)
+        phi = k * 2.39996 + rng.uniform(-0.3, 0.3)
+        rr = math.sqrt(max(0.0, 1 - z * z))
+        dirv = np.array([rr * math.cos(phi), rr * math.sin(phi), z])
+        shell = rng.uniform(0.45, 1.0)
+        p = c + dirv * np.array([r, r, r * flat]) * shell
+        crown_out = _norm((p - crown_c) / crown_r)
+        out = _norm(0.6 * dirv + 0.4 * crown_out)
+        right = _norm(np.cross(out, np.array([0, 0, 1.0])) if abs(out[2]) < 0.97 else np.array([1.0, 0, 0]))
+        right = _norm(right + rng.normal(0, 0.35, 3))
+        up = _norm(np.cross(right, out))
+        s = rng.uniform(*size)
+        radial = float(np.clip(np.linalg.norm((p - crown_c) / crown_r), 0.0, 1.0))
+        height = float(np.clip(0.5 + 0.5 * dirv[2], 0.0, 1.0))
+        ao = ao0 + (1 - ao0) * (shell ** 1.6) * (0.5 + 0.5 * height) * (0.55 + 0.45 * radial)
+
+        def nrm_of(q, out=out, c=c):
+            return _norm(0.45 * out + 0.55 * _norm(q - c))
+        card(B, p, right, up, (s, s * 0.9), rect, nrm_of, wind, float(np.clip(ao, 0.15, 1.0)))
+
+
+def live_oak(seed=13):
+    """Southern live oak: short massive trunk, 6 long sinuous near-horizontal limbs, a broad
+    low dome of leaf lobes along them, and Spanish moss strands (material 4) hanging from the
+    limbs.  ~46 ft wide x 28 ft tall at scale 1."""
+    rng = np.random.default_rng(seed)
+    B = _Builder()
+    H = 30 * FT
+    crown_c = np.array([0.0, 0.0, 17.0 * FT])
+    crown_r = np.array([21.0 * FT, 21.0 * FT, 9.5 * FT])
+    wind = lambda p: float(np.clip((p[2] - 5 * FT) / (H - 5 * FT), 0.0, 1.0)) ** 1.5 * (
+        0.6 + 0.4 * min(1.0, float(np.hypot(p[0], p[1])) / (20 * FT)))
+    split = np.array([0.0, 0.0, 6.0 * FT])
+    tube(B, [(0, 0, -6.0), (2.0, 1.0, 3.0 * FT), split], [20.0, 16.0, 14.0], 9, wind)
+    lobes, moss_at = [], []
+    for k in range(6):
+        ang = 2 * math.pi * k / 6 + rng.uniform(-0.3, 0.3)
+        d = np.array([math.cos(ang), math.sin(ang), 0.0])
+        side = np.array([-d[1], d[0], 0.0])
+        reach = rng.uniform(15.0, 18.5) * FT
+        pts = [split]
+        for t in (0.25, 0.5, 0.75, 1.0):
+            wig = math.sin(t * 5.0 + k) * 1.2 * FT
+            rise = (rng.uniform(3.5, 6.0) * t - 2.5 * t * t) * FT + 4.0 * FT * t
+            pts.append(split + d * reach * t + side * wig + np.array([0, 0, rise]))
+        tube(B, pts, [10.0, 8.0, 6.0, 4.0, 2.2], 7, wind)
+        for t_i in (2, 3, 4):
+            q = pts[t_i]
+            lobes.append((q + np.array([0, 0, rng.uniform(3.0, 5.0) * FT]), rng.uniform(6.0, 7.5) * FT))
+            moss_at.append((pts[t_i - 1] * 0.5 + q * 0.5, d))
+    lobes.append((crown_c + np.array([0, 0, 5.0 * FT]), 8.5 * FT))
+    lobes.append((crown_c + np.array([0, 0, 1.0 * FT]), 9.0 * FT))
+    for (c, r) in lobes:
+        _leaf_cloud(B, rng, c, r, crown_c, crown_r, int(rng.integers(15, 19)), (4.6 * FT, 6.0 * FT), wind, flat=0.75)
+    for k in range(20):                          # dark inner fill
+        dirv = _norm(rng.normal(0, 1, 3) * np.array([1, 1, 0.5]))
+        p = crown_c + dirv * crown_r * rng.uniform(0.2, 0.55) - np.array([0, 0, 1.0 * FT])
+        out = _norm(p - crown_c)
+        right = _norm(np.cross(out, np.array([0, 0, 1.0])) if abs(out[2]) < 0.97 else np.array([1.0, 0, 0]))
+        card(B, p, right, _norm(np.cross(right, out)), (6.0 * FT, 5.4 * FT), ATLAS_BROADLEAF,
+             lambda q, out=out: out, wind, float(rng.uniform(0.15, 0.26)))
+    for (q, d) in moss_at:                       # Spanish moss: 2-3 strands curtains per limb span
+        for m in range(int(rng.integers(2, 4))):
+            top = q + np.array([rng.uniform(-1.5, 1.5) * FT, rng.uniform(-1.5, 1.5) * FT, -0.5 * FT])
+            h = rng.uniform(2.5, 4.5) * FT
+            w = rng.uniform(1.0, 1.8) * FT
+            yaw = rng.uniform(0, math.pi)
+            right = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+            out = np.array([-right[1], right[0], 0.0])
+            c = top - np.array([0, 0, h * 0.5])
+            wt = float(np.clip(wind(top), 0.3, 1.0))
+            card(B, c, right, (0, 0, 1.0), (w, h), (0.0, 0.0, 1.0, 1.0), lambda p, out=out: out,
+                 lambda p, wt=wt, top=top: min(1.0, wt + 0.5 * float(top[2] - p[2]) / (4.5 * FT)),
+                 0.6, mat=4.0)
+    return B.arrays()
+
+
+def _frond(B, rng, base, d, L, elev, droop, width, dry, wind0=0.6, ao0=0.65, segs=5):
+    side = _norm(np.cross(np.array([0, 0, 1.0]), d))
+    rows, prev = [], None
+    for s in range(segs + 1):
+        t = s / segs
+        p = base + d * L * t * math.cos(elev) + np.array([0, 0, L * t * math.sin(elev) - droop * L * t * t])
+        tang = (d * math.cos(elev) + np.array([0, 0, math.sin(elev)])) if s == 0 else _norm(p - prev)
+        prev = p
+        fold = _norm(np.cross(side, tang))
+        w = width * (0.25 + 0.75 * math.sin(math.pi * min(1.0, t * 1.15 + 0.05))) * 0.5
+        m = 3.0 if dry else 2.0
+        wind = wind0 + (1 - wind0) * t
+        ao = ao0 + (1 - ao0) * t
+        u = ATLAS_FROND[0] + (ATLAS_FROND[2] - ATLAS_FROND[0]) * t
+        ia = B.vert(p - side * w - fold * w * 0.18, _norm(fold - side * 0.3), (u, ATLAS_FROND[1]), wind, ao, m)
+        ib = B.vert(p + fold * 1.0, fold, (u, (ATLAS_FROND[1] + ATLAS_FROND[3]) * 0.5), wind, ao, m)
+        ic = B.vert(p + side * w - fold * w * 0.18, _norm(fold + side * 0.3), (u, ATLAS_FROND[3]), wind, ao, m)
+        rows.append((ia, ib, ic))
+    for s in range(segs):
+        a0, b0, c0 = rows[s]
+        a1, b1, c1 = rows[s + 1]
+        B.quad(a0, b0, b1, a1)
+        B.quad(b0, c0, c1, b1)
+
+
+FAN_SPAN = math.radians(160.0)    # sabal costapalmate blade: angular spread of the segments
+FAN_SEGS = 12                      # pleats across the blade (one fold line per vertex column)
+FAN_RINGS = (0.06, 0.42, 0.76, 1.0)
+FAN_NOTCH = 0.80                   # every other outer vertex sits at 0.8 R: split segment tips
+MAT_FAN, MAT_FAN_DRY = 5.0, 6.0    # solid procedural fan blade (veg_leaf.glsl veg_fan_alpha / FAN_RGB)
+
+
+def _fan(B, hub, d, elev, R, droop, dry):
+    """One costapalmate fan leaf (QB-15x9): a solid blade fanning FAN_SPAN around the leaf axis,
+    the costa (midrib) running into it, V-folded down both sides of the costa, pleated (each
+    vertex column alternately up / down) and split at the tips (jagged outer edge).  Material 5
+    (6 dry).  uv = (across 0..1, out from the hub 0..1)."""
+    f = np.array([d[0] * math.cos(elev), d[1] * math.cos(elev), math.sin(elev)])
+    side = _norm(np.cross(np.array([0, 0, 1.0]), d))
+    nrm = _norm(np.cross(f, side))
+    m = MAT_FAN_DRY if dry else MAT_FAN
+    grid = []
+    for ri, t in enumerate(FAN_RINGS):
+        row = []
+        for j in range(FAN_SEGS + 1):
+            u = j / FAN_SEGS
+            a = (u - 0.5) * FAN_SPAN
+            r = R * t * (FAN_NOTCH if (ri == len(FAN_RINGS) - 1 and j % 2) else 1.0)
+            costa = 0.22 * R * t * math.cos(a)                       # costa runs into the blade
+            pleat = (1.0 if j % 2 else -1.0) * 0.045 * r
+            p = (hub + f * (r * math.cos(a) + costa) + side * r * math.sin(a)
+                 + nrm * (pleat - 0.30 * r * abs(math.sin(a)))       # V fold along the costa
+                 - np.array([0, 0, droop * R * t * t * (0.6 + 0.4 * math.cos(a))]))
+            n = _norm(nrm + side * (0.35 * math.copysign(1.0, a) if abs(a) > 1e-6 else 0.0) * abs(math.sin(a)))
+            row.append(B.vert(p, n, (u, t), 0.7 + 0.3 * t, 0.7 + 0.3 * t, m))
+        grid.append(row)
+    for ri in range(len(grid) - 1):
+        r0, r1 = grid[ri], grid[ri + 1]
+        for j in range(FAN_SEGS):
+            B.quad(r0[j], r0[j + 1], r1[j + 1], r1[j])
+
+
+def sabal(seed=17):
+    """Sabal (cabbage) palm, Florida's state tree: straight ~23 ft trunk with leaf-base boots
+    in the lower half, a round crown of 18 costapalmate fan leaves (QB-15x9: each a solid
+    pleated V-folded blade with split tips, _fan, so it reads as a fan, not a feather frond,
+    near and on the impostor), 4 of them dry and hanging.  ~15 ft spread x 28 ft tall at scale 1."""
+    rng = np.random.default_rng(seed)
+    B = _Builder()
+    H = 23 * FT
+    pts = [(0.6 * FT * (k / 10) ** 2, 0.0, H * k / 10 - (6.0 if k == 0 else 0.0)) for k in range(11)]
+    radii = [7.0 + (1.6 if k < 5 else 0.0) * (1 if k % 2 else 0.6) - 0.6 * k / 10 for k in range(11)]
+    wind_t = lambda p: float(np.clip(p[2] / H, 0.0, 1.0)) ** 2 * 0.5
+    tube(B, pts, radii, 8, wind_t, v_scale=30.0, ao=(0.55, 1.0))
+    top = np.asarray(pts[-1], 'f8')
+    tube(B, [top - (0, 0, 16.0), top + (0, 0, 8.0), top + (0, 0, 20.0)], [7.4, 8.4, 3.5], 8,
+         lambda p: 0.6, v_scale=20.0, ao=(0.45, 0.8))
+    n = 18
+    for k in range(n):
+        dry = k >= n - 4
+        ang = 2 * math.pi * k / n + rng.uniform(-0.2, 0.2)
+        d = np.array([math.cos(ang), math.sin(ang), 0.0])
+        elev = math.radians(rng.uniform(-80, -60) if dry else (10 + 60 * ((k * 7) % (n - 4)) / (n - 5)
+                                                               + rng.uniform(-6, 6)))   # tiers -> round crown
+        pet = rng.uniform(2.6, 3.4) * FT * (0.7 if dry else 1.0)          # petiole
+        base = top + np.array([0, 0, 12.0])
+        hub = base + d * pet * math.cos(elev) + np.array([0, 0, pet * math.sin(elev)])
+        tube(B, [base, hub], [1.6, 1.0], 4, lambda p: 0.7, v_scale=24.0, ao=(0.6, 0.8))
+        R = rng.uniform(3.6, 4.2) * FT * (0.8 if dry else 1.0)           # blade radius (3-4 ft fans)
+        _fan(B, hub, d, elev - 0.15, R, 0.10 if dry else 0.28, dry)
+    return B.arrays()
+
+
+def crepe_myrtle(seed=19):
+    """Crepe myrtle: 4 smooth multi-trunks splaying out of one base into a vase-shaped crown of
+    small leaf lobes (blooms are drawn by the shader on the outer, upper cards).  ~15 ft wide x
+    20 ft tall at scale 1."""
+    rng = np.random.default_rng(seed)
+    B = _Builder()
+    H = 19 * FT
+    crown_c = np.array([0.0, 0.0, 12.5 * FT])
+    crown_r = np.array([7.0 * FT, 7.0 * FT, 5.5 * FT])
+    wind = lambda p: float(np.clip((p[2] - 3 * FT) / (H - 3 * FT), 0.0, 1.0)) ** 1.5
+    lobes = []
+    for k in range(4):
+        ang = 2 * math.pi * k / 4 + rng.uniform(-0.3, 0.3)
+        d = np.array([math.cos(ang), math.sin(ang), 0.0])
+        base = d * 3.0
+        mid = d * 1.6 * FT + np.array([0, 0, 4.5 * FT])
+        end = d * rng.uniform(3.0, 3.6) * FT + np.array([0, 0, rng.uniform(9.0, 10.5) * FT])
+        tube(B, [base + np.array([0, 0, -4.0]), mid, end], [3.0, 2.3, 1.3], 6, wind)
+        for f in (-0.5, 0.5):
+            fd = np.array([math.cos(ang + f), math.sin(ang + f), 0.0])
+            lobes.append((end + fd * 1.2 * FT + np.array([0, 0, rng.uniform(1.5, 3.5) * FT]),
+                          rng.uniform(3.0, 3.6) * FT))
+    lobes.append((crown_c + np.array([0, 0, 3.0 * FT]), 4.2 * FT))
+    lobes.append((crown_c + np.array([0, 0, -0.5 * FT]), 4.0 * FT))
+    for (c, r) in lobes:
+        _leaf_cloud(B, rng, c, r, crown_c, crown_r, int(rng.integers(12, 15)), (2.4 * FT, 3.2 * FT), wind,
+                    flat=0.8, ao0=0.25)
+    return B.arrays()
+
+
+def coontie(seed=23):
+    """Coontie (Zamia integrifolia, Florida's native cycad): ~14 stiff arching fronds from the
+    ground, no trunk.  ~3 ft wide x 1.8 ft tall at scale 1."""
+    rng = np.random.default_rng(seed)
+    B = _Builder()
+    base = np.array([0.0, 0.0, 2.0])
+    for k in range(14):
+        ang = 2 * math.pi * k / 14 + rng.uniform(-0.2, 0.2)
+        d = np.array([math.cos(ang), math.sin(ang), 0.0])
+        _frond(B, rng, base, d, rng.uniform(2.2, 2.7) * FT, math.radians(rng.uniform(48, 78)),
+               rng.uniform(0.25, 0.4), rng.uniform(0.7, 0.9) * FT, False, wind0=0.2, ao0=0.4, segs=4)
+    return B.arrays()
+
+
 CARD_CORNERS = np.array([(-1, 0.0), (1, 0.0), (1, 1.0), (-1, 1.0)], 'f4')
 CARD_INDEX = np.array([0, 1, 2, 0, 2, 3], 'u4')
 
-BUILDERS = {TREE: shade_tree, PALM: palm, SHRUB: shrub}
+BUILDERS = {M_TREE: shade_tree, M_PALM: palm, M_DOME: shrub, M_SABAL: sabal, M_OAK: live_oak,
+            M_CREPE: crepe_myrtle, M_COONTIE: coontie}     # keyed by mesh family
 _CACHE: dict = {}
 
 
+def family_mesh(m):
+    """(verts float32 (n, VERT_FLOATS), index uint32) for a mesh family; cached."""
+    hit = _CACHE.get(m)
+    if hit is None:
+        hit = _CACHE[m] = BUILDERS[m]()
+    return hit
+
+
 def species_mesh(sp):
-    """(verts float32 (n, VERT_FLOATS), index uint32) for a species id; cached."""
-    m = _CACHE.get(sp)
-    if m is None:
-        m = _CACHE[sp] = BUILDERS[sp]()
-    return m
+    """Mesh of a species id (its family's)."""
+    return family_mesh(MESH_OF[int(sp)])
 
 
-IMPOSTOR_CELL = (256, 512)      # px per species cell in veg_impostors.png (3 cells, one row)
+# QB-15x10 impostor atlas: one aspect-fit cell per mesh family, fitted to the crown bounds of the
+# baked side view (orthographic along +y: x across, z up), so the far card covers the plant and
+# nothing else and has the near mesh's size.  Longer side IMPOSTOR_MAX_PX (256 for the small
+# shrubs), shelf-packed in family order into an IMPOSTOR_ATLAS_W wide atlas with transparent gutters.
+IMPOSTOR_PAD = 1.02                # 2% margin round the crown bounds
+IMPOSTOR_MAX_PX = {M_DOME: 256, M_COONTIE: 256}
+IMPOSTOR_MAX_DEFAULT = 512
+IMPOSTOR_ATLAS_W = 1664
+IMPOSTOR_GUTTER = 4
+_ATLAS: dict = {}
 
 
-def impostor_extent(sp, cell=IMPOSTOR_CELL):
-    """(half width, height) in inches that the impostor cell covers (uniform scale, root at
-    the bottom centre).  The bake and the card shader both use this, so they line up."""
-    v, _ = species_mesh(sp)
-    half = float(np.abs(v[:, [0, 1]]).max()) * 1.02
-    top = float(v[:, 2].max()) * 1.02
-    s = min(cell[0] / (2 * half), cell[1] / top)
-    return cell[0] / s / 2.0, cell[1] / s
+def crown_bounds(m):
+    """(half width, height) inches of mesh family m's baked side view: max |x| about the root
+    and max z, at instance scale 1."""
+    v, _ = family_mesh(m)
+    return float(np.abs(v[:, 0]).max()), float(v[:, 2].max())
+
+
+def _cell_px(m):
+    half, top = crown_bounds(m)
+    w_in, h_in = 2 * half * IMPOSTOR_PAD, top * IMPOSTOR_PAD
+    mx = IMPOSTOR_MAX_PX.get(m, IMPOSTOR_MAX_DEFAULT)
+    if w_in >= h_in:
+        return mx, max(16, 2 * int(round(mx * h_in / w_in / 2)))
+    return max(16, 2 * int(round(mx * w_in / h_in / 2))), mx
+
+
+def impostor_atlas():
+    """{'size': (W, H), 'rects': {m: (x0, y0, w, h) px, y0 from the top}}: deterministic shelf pack
+    (tallest cells first, ties by family id)."""
+    if 'a' in _ATLAS:
+        return _ATLAS['a']
+    cells = {m: _cell_px(m) for m in range(N_MESHES)}
+    order = sorted(cells, key=lambda m: (-cells[m][1], m))
+    g = IMPOSTOR_GUTTER
+    rects, x, y, shelf = {}, g, g, 0
+    for m in order:
+        w, h = cells[m]
+        if x + w + g > IMPOSTOR_ATLAS_W:
+            x, y, shelf = g, y + shelf + g, 0
+        rects[m] = (x, y, w, h)
+        x += w + g
+        shelf = max(shelf, h)
+    H = y + shelf + g
+    H = (H + 3) // 4 * 4
+    _ATLAS['a'] = {'size': (IMPOSTOR_ATLAS_W, H), 'rects': rects}
+    return _ATLAS['a']
+
+
+def impostor_rect_px(m):
+    """(x0, y0, w, h) pixels of mesh family m's cell in veg_impostors.png (y0 from the top)."""
+    return impostor_atlas()['rects'][m]
+
+
+def impostor_uv(m):
+    """(u0, v0, u1, v1) GL uv (v = 0 at the image bottom) of family m's cell (u_card_uv)."""
+    (W, H), (x0, y0, w, h) = impostor_atlas()['size'], impostor_rect_px(m)
+    return x0 / W, 1.0 - (y0 + h) / H, (x0 + w) / W, 1.0 - y0 / H
+
+
+def impostor_extent(m):
+    """(half width, height) in inches that family m's impostor cell covers (one uniform px/in
+    scale, root at the bottom centre) = the crown bounds + IMPOSTOR_PAD (to within a pixel's
+    rounding).  The bake and the card shader (u_card_ext) both use this, so they line up."""
+    half, top = crown_bounds(m)
+    _, _, w, h = impostor_rect_px(m)
+    s = min(w / (2 * half * IMPOSTOR_PAD), h / (top * IMPOSTOR_PAD))
+    return w / s / 2.0, h / s
 
 
 def mesh_stats():
-    return {SPECIES[s]: {'verts': int(len(species_mesh(s)[0])), 'tris': int(len(species_mesh(s)[1]) // 3)}
-            for s in BUILDERS}
+    return {MESH_NAMES[m]: {'verts': int(len(family_mesh(m)[0])), 'tris': int(len(family_mesh(m)[1]) // 3)}
+            for m in BUILDERS}

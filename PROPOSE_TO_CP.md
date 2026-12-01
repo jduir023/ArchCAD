@@ -110,3 +110,37 @@ because CP's `sky.frag` keeps its horizon haze. Haze scales with the sky preset'
 - **Budget (High, ≤ 3 ms total for QB):** design estimates are `BUDGET_MS_HIGH` in common.py:
   veg 0.60, props 0.15, decals 0.10, fog 0.15, shafts 0.15, bloom 0.25, which sums to 1.40 ms.
   GPU timing is pending the guarded live_ps6 run.
+
+## 7. Shared yard wind (QB-15x5), **optional hook**: grass sways with the tree gusts
+
+QB's plants sway with a travelling gust field (`shaders/veg_wind.glsl`: tip-squared crown bend,
+per-instance phase and rate, leaf flutter, a frond wave). Every frame `VegPrePass` (slot
+`pre_opaque`, before GrassPass) publishes the wind it uses:
+
+```python
+frame.targets['wind'] = {'dir': (0.8, 0.6), 'strength': 0.35,      # = grass.py literals today
+                         'gust_cell_in': 900.0, 'gust_cells_per_s': 0.5}
+```
+
+QB does not edit `grass.py` or `grass*.glsl`. Proposed patch for CP: read the shared wind (it
+falls back to today's literals, so nothing changes without QB), and add the large gust term on
+top of the existing per-clump gust, so a gust front crosses the lawn and the trees together.
+
+```python
+# grass.py, both uniform dicts (GrassField draw ~l.134 and CardField draw ~l.226):
+        w = frame.targets.get('wind') or {}
+        wdir, wstr = tuple(w.get('dir', (0.8, 0.6))), float(w.get('strength', 0.35))
+        ... 'u_wind_dir': wdir, 'u_wind_strength': wstr,
+            'u_gust2': (float(w.get('gust_cell_in', 900.0)), float(w.get('gust_cells_per_s', 0.5))),
+```
+
+```glsl
+// grass.vert.glsl wind_offset(), after `float gust = ...`:
+uniform vec2 u_gust2;            // shared yard gust (cell inches, cells / s); (0, 0) = off
+    float big = u_gust2.x > 0.0 ? value_noise(root.xy / u_gust2.x - u_wind_dir * time * u_gust2.y) : 0.0;
+    float amt = u_wind_strength * (0.35 * sway + 1.1 * gust + 0.6 * big);
+// grass_card.vert.glsl: the same `big` term added to `sway` (cards are the far ring).
+```
+
+Cost: one extra value_noise per blade vertex. Unset `u_gust2` is (0, 0) = off, identical to
+today.

@@ -256,10 +256,10 @@ no asset files. No reference images of any kind were used for any texture.
 |---|---:|---|---|---|
 | `veg/veg_leaf_atlas.png` | 687,211 | `cb9dc5dc3f41202024e92862a06ceb5707e924427e20efd0cc76c9f2289b9fe1` | broadleaf (dense v2: 620 leaves, opaque dark core, lobed outline, darker lower edge) + shrub clusters composited from LeafSet024 leaves; palm frond drawn procedurally | CC0-1.0 (derived from CC0) |
 | `veg/veg_bark.jpg` | 47,880 | `bd3fa3b7c8f5d82570207aa8b4014051ab5abbc7c2c3802dab0747665a7bf140` | Bark012 Color, cropped/resized to 256x512, JPEG q85 | CC0-1.0 (derived from CC0) |
-| `veg/veg_impostors.png` | 105,095 | `0bc79836c99587d12887e081e0090ff0d7fa5ac761cdb3d03c441d306ada76ae` | far-LOD cards: CPU side view of QB's procedural tree/palm/shrub meshes with the two files above | CC0-1.0 (derived) |
+| `veg/veg_impostors.png` | 528,044 | `1caaa4a9d80034db852517086b752d3dd064bc5df2ef0a61f036c84d00859aee` | far-LOD cards: CPU side view of QB's 7 procedural mesh families (shade tree, palm, dome shrub, sabal, live oak, crepe myrtle, coontie) with the two files above; QB-15x10 re-bake: 1664x828, one aspect-fit cell per family on its crown bounds (x9: 1792x512 fixed 256x512 cells, 229,646 B `64f4381e...e667`; x7: 243,565 B `b99f6498...4321`; before x7: 3 cells / 105,095 B) | CC0-1.0 (derived) |
 | `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
-Total `assets/veg/`: 883,369 bytes (0.84 MiB).
+Total `assets/veg/`: 1,306,318 bytes (1.25 MiB) after the QB-15x10 impostor re-bake (x9: 1,007,920; x7: 1,021,839; before x7: 883,369).
 
 ### Lot clutter and decals, QB-15x (GTA gap #9) - no new files
 All procedural geometry in `denngl_passes/veg_lib/clutter.py` + `lot.py`, drawn into the existing
@@ -274,3 +274,40 @@ existing procedural saw cuts in `lot._slab`.  No reference images of any kind we
 |---|---|---|
 | hose reel / cart, hose, doormat, pots + plants, splash blocks, leaf litter | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
 | tire tracks, wall grime | `veg/decal_atlas.png` (above, unchanged) | CC0-1.0 (QB, original) |
+
+### Florida species, QB-15x7 - no new source files
+Sabal palm, southern live oak with Spanish moss, crepe myrtle, hibiscus, coontie, firebush and
+Indian hawthorn are procedural meshes (`denngl_passes/veg_lib/meshes.py`, fixed seeds) on the
+three textures above.  Blooms and Spanish moss strands are drawn by the shaders
+(`shaders/veg_leaf.glsl`, no texture).  The only changed file is `veg/veg_impostors.png`,
+re-baked by `python -m denngl_passes.veg_lib.bake --impostors` from `veg_leaf_atlas.png` +
+`veg_bark.jpg` (both unchanged; deterministic, same SHA-256 on every run).  No photographs or
+reference images of any kind were used.
+
+| Item | Source | Licence |
+|---|---|---|
+| sabal, live oak, Spanish moss, crepe myrtle, coontie meshes; dome shrub reused for hibiscus / firebush / Indian hawthorn | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
+| blooms (crepe myrtle, hibiscus, firebush, Indian hawthorn), moss strands | procedural in shader (QB) | CC0-1.0 (QB, original) |
+| far-LOD cells for the new meshes | `veg/veg_impostors.png` (above, re-baked) | CC0-1.0 (derived) |
+
+### Sabal fan leaves, QB-15x9 - no new source files
+The sabal's 18 leaves are solid costapalmate fan blades (`meshes._fan`: 160 degree pleated,
+V-folded blade, costa running into it, split tips) in two procedural materials (5 green, 6 dry):
+a constant sRGB colour shared by the shader and the bake (`veg_leaf.glsl` FAN_RGB =
+`bake.FAN_RGB` (92, 120, 69)), pleat shading and tip splits in the shader, no texture.  The
+feather-frond texture is no longer used on the sabal.  `veg/veg_impostors.png` re-baked by
+`python -m denngl_passes.veg_lib.bake --impostors` (deterministic: same SHA-256 on repeat runs).
+
+| Item | Source | Licence |
+|---|---|---|
+| sabal fan blades (mesh, colour, pleats, tip splits) | procedural geometry + shader (QB, code only, no file) | CC0-1.0 (QB, original) |
+
+### Impostor cells fitted to the crown, QB-15x10 - no new source files
+`veg/veg_impostors.png` is now a packed atlas (`meshes.impostor_atlas`, deterministic shelf pack,
+4 px transparent gutters): each mesh family has one aspect-fit cell on its baked side view's crown
+bounds + 2% (longer side 512 px; 256 px for the dome shrub and the coontie), and the card shader
+reads it through `u_card_uv` with `u_card_ext` = those bounds, so a far card is the near mesh's
+size (the live oak's card was 48 x 97 ft at 256 x 512 with the tree in the bottom third; it is
+now 48 x 29 ft at 512 x 302).  Re-baked by `python -m denngl_passes.veg_lib.bake --impostors` from
+the two unchanged files above; same SHA-256 on repeat runs (checked by
+`test_qb_veg_impostor_bake_deterministic` where Pillow is installed).

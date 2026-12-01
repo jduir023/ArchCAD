@@ -166,8 +166,13 @@ def test_qb_veg_shrubs_are_foundation_rows_in_mulch_beds():
     sh = inst[inst[:, 8] == SHRUB][:, :2]
     assert len(sh) >= 4
     rows = [p for bd in s.fbeds for p in bd.row(yard.BED_PITCH, yard.BED_ROW_OUT)]
-    for x, y in sh:
-        assert any(abs(x - px) < 0.5 and abs(y - py) < 0.5 for px, py in rows), (x, y)
+    from denngl_passes.veg_lib.scatter import HIBISCUS_OUT          # QB-15x7: hibiscus row-end accents
+    o = HIBISCUS_OUT - yard.BED_ROW_OUT
+    rows += [(p[0] + bd.n[0] * o, p[1] + bd.n[1] * o) for bd in s.fbeds for p in bd.row(yard.BED_PITCH, yard.BED_ROW_OUT)[::max(1, len(bd.row()) - 1)]]
+    from denngl_passes.veg_lib.scatter import CROSS_BED_SHIFT, shrub_beds       # x8: corner shrubs may shift
+    keys = shrub_beds(s, inst[inst[:, 8] == SHRUB])
+    for (x, y), key in zip(sh, keys):
+        assert key is not None and any(np.hypot(x - px, y - py) <= max(CROSS_BED_SHIFT) + 0.5 for px, py in rows), (x, y)
         assert any(point_in_rects(float(x), float(y), [bd.rect], 0.5) for bd in s.fbeds)
     for bd in s.fbeds:
         pts = bd.row(yard.BED_PITCH, yard.BED_ROW_OUT)

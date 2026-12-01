@@ -5,10 +5,14 @@
 #include "lights.glsl"
 #include "csm.glsl"
 #include "ibl.glsl"
+#include "veg_leaf.glsl"
 in vec3 v_world;
 in vec2 v_uv;
+in vec2 v_luv;
 in vec3 v_tint;
 in float v_fade;
+flat in int v_sp;
+in float v_seed;
 in float v_view_dist;
 in vec3 v_nrm;
 in vec4 v_cur_clip;
@@ -33,9 +37,16 @@ void main() {
     vec3 L = normalize(u_sun_dir);
     // the bake already holds the crown's own shading (0.45 .. 1.0); rebalance it to this sun
     vec3 albedo = srgb_to_linear(tx.rgb) * v_tint * 1.35;
+    // blooms at card scale: the cell spans the whole plant (~2 leaf cards across, 4 up)
+    vec2 cu = vec2(v_luv.x * 2.0, v_luv.y * 4.0);
+    if (veg_bloom(cu, v_sp, v_seed, smoothstep(0.2, 0.9, v_luv.y)) > 0.5) albedo = u_sp_bloom[v_sp];
     float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
     float wrap = saturate((dot(N, L) + 0.6) / 1.6);
-    vec3 col = albedo * INV_PI * wrap * u_sun_color * sh + irradiance(N) * albedo * 0.8 * u_ibl_intensity;
+    vec3 V = normalize(u_cam_pos - v_world);
+    // same transmission as the near mesh at ~half weight: the card is the crown's outer shell
+    float tr = veg_transmission(N, V, L, u_sp_leaf[v_sp].x) * 0.5;
+    vec3 col = (albedo * wrap + veg_trans_color(albedo) * tr) * INV_PI * u_sun_color * sh
+             + irradiance(N) * albedo * 0.8 * u_ibl_intensity;
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     col = mix(col, u_fog_color, fog);
     o_color = vec4(col, 1.0);
