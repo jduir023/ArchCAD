@@ -152,8 +152,9 @@ def _thin(r):
     return min(w, d) < 16.0 and max(w, d) >= 48.0
 
 
-def yard_walls(rects):
-    """Exterior wall faces (open lawn in front), with a per-segment open flag."""
+def yard_walls(rects, polys=()):
+    """Exterior wall faces (open lawn in front), with a per-segment open flag.  `polys` =
+    angled wall polygons: they close the probe and the outside ray like the thin walls."""
     walls = [r for r in rects if _thin(r)]
     out = []
     for a, b, n in _thin_faces(rects):
@@ -167,13 +168,14 @@ def yard_walls(rects):
             q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
             far = (m[0] + n[0] * OUTSIDE, m[1] + n[1] * OUTSIDE)
             flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects)
-                         and not any(_seg_hits_rect(p, far, r, pad=-0.5) for r in walls))
+                         and not any(_seg_hits_rect(p, far, r, pad=-0.5) for r in walls)
+                         and not any(_ray_hits_poly(p, far, P) for P in polys))
         if any(flags):
             out.append(YWall(a, b, n, tuple(flags)))
     return out
 
 
-def solid_walls(solids, rects, own=False):
+def solid_walls(solids, rects, own=False, polys=(), backing=None):
     """Exterior faces of solid house blocks (massing boxes, not wall items): the four sides of
     every rect >= SOLID_MIN both ways, open where the first PROBE of lawn is clear of the
     other footprints (a drive or slab on that side closes it)."""
@@ -192,8 +194,11 @@ def solid_walls(solids, rects, own=False):
                 m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
                 p = (m[0] + n[0] * 6.0, m[1] + n[1] * 6.0)   # past a flush slab lip (+2 in pad)
                 q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
+                far = (m[0] + n[0] * OUTSIDE, m[1] + n[1] * OUTSIDE)
                 flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects
-                                     if not (own and tuple(r[:4]) == (x0, y0, x1, y1))))
+                                     if not (own and tuple(r[:4]) == (x0, y0, x1, y1)))
+                             and not any(_ray_hits_poly(p, far, P) for P in polys)
+                             and (backing is None or backing(m)))
             if any(flags):
                 out.append(YWall(a, b, n, tuple(flags)))
     return out
@@ -291,6 +296,79 @@ def wall_dist(x, y, rects):
     return min((rect_dist(x, y, r) for r in rects), default=1e9)
 
 
+def _seg_pt_dist(x, y, a, b):
+    abx, aby = b[0] - a[0], b[1] - a[1]
+    L = abx * abx + aby * aby
+    t = 0.0 if L <= 0 else min(1.0, max(0.0, ((x - a[0]) * abx + (y - a[1]) * aby) / L))
+    return math.hypot(x - (a[0] + abx * t), y - (a[1] + aby * t))
+
+
+def poly_dist(x, y, polys):
+    """Distance from (x, y) to the nearest of the plan polygons (0 inside one)."""
+    best = 1e9
+    for P in polys or ():
+        n = len(P)
+        if n < 3:
+            continue
+        if _in_poly(x, y, P):
+            return 0.0
+        for i in range(n):
+            best = min(best, _seg_pt_dist(x, y, P[i], P[(i + 1) % n]))
+    return best
+
+
+def solid_dist(site, x, y):
+    """Distance from (x, y) to the nearest building: the Site's house rects and its real wall /
+    room polygons (Site.solids: every wall item at any floor height, outbuildings too)."""
+    return min(wall_dist(x, y, site.house_rects or []), poly_dist(x, y, getattr(site, 'solids', ()) or ()))
+
+
+def _ray_hits_poly(p, q, P):
+    """Segment p-q crosses an edge of polygon P."""
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    n = len(P)
+    for i in range(n):
+        a, b = P[i], P[(i + 1) % n]
+        d1, d2 = cross(p, q, a), cross(p, q, b)
+        d3, d4 = cross(a, b, p), cross(a, b, q)
+        if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)):
+            return True
+    return False
+
+
+def _hull(pts):
+    """Convex hull (monotone chain) of plan points -> [(x, y), ...] counter-clockwise."""
+    pts = sorted(set((round(float(x), 2), round(float(y), 2)) for x, y in pts))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]
+
+
+def _area(P):
+    return abs(sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1]
+                   for i in range(len(P)))) / 2.0
+
+
+def _rect_poly(r):
+    return [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+
+
+ANGLED_FILL = 0.6           # a wall body filling less of its plan AABB than this is angled
+
+
 # -- plan layout (walls + rooms from the plan items, not mesh bounds) --------------------
 
 PLAN_KEY = 'qb_yard'          # lawn ScatterSpec params key (CP's frame_view._lawn hook)
@@ -369,7 +447,7 @@ def plan_layout(scene, ground_z):
         if part == 'wall':
             uid = getattr(m, 'uid', None)
             k = uid if uid is not None and int(uid) >= 0 else ('r',) + _r4(r)
-            walls.setdefault(k, []).append((r, z0, z1))
+            walls.setdefault(k, []).append((r, z0, z1, m))
         elif part == 'floor' or key.startswith('floor'):
             floors.append((z0, m))
         elif part == 'opening' and key.startswith('doorpaint') and z1 - z0 >= DOOR_MIN_H:
@@ -377,19 +455,26 @@ def plan_layout(scene, ground_z):
     body = {}
     for k, parts in walls.items():
         # the wall body spans the item's full height; shutters, trim caps and sills do not
-        top = max(z1 - z0 for _r, z0, z1 in parts)
-        rs = [(r, z0) for r, z0, z1 in parts if z1 - z0 >= 0.9 * top and top >= 24.0]
+        top = max(z1 - z0 for _r, z0, z1, _m in parts)
+        rs = [(r, z0, m) for r, z0, z1, m in parts if z1 - z0 >= 0.9 * top and top >= 24.0]
         if rs:
-            body[k] = (_union([r for r, _z in rs]), min(z for _r, z in rs))
+            ur = _union([r for r, _z, _m in rs])
+            body[k] = (ur, min(z for _r, z, _m in rs), _body_poly(ur, [m for _r, _z, m in rs]))
     rooms = []
+    wpolys = []
     if body:
-        base = min(z0 for _r, z0 in body.values())
-        first = [r for r, z0 in body.values() if z0 <= base + 24.0]
-        wl = sorted({_r4(r) for r in first if _thin(r)})
+        base = min(z0 for _r, z0, _p in body.values())
+        first = [(r, P) for r, z0, P in body.values() if z0 <= base + 24.0]
+        # an angled wall item (its real plan polygon fills little of its AABB) is neither a thin
+        # axis wall nor a solid block: only its polygon counts (clearances, interior probes)
+        square = [r for r, P in first if _area(P) >= ANGLED_FILL * max((r[2] - r[0]) * (r[3] - r[1]), 1e-6)]
+        wl = sorted({_r4(r) for r in square if _thin(r)})
         # a wall item that is not thin is a solid block (massing / bump-out): a room footprint
-        rooms = [_r4(r) for r in first if not _thin(r) and min(r[2] - r[0], r[3] - r[1]) >= SOLID_MIN]
+        rooms = [_r4(r) for r in square if not _thin(r) and min(r[2] - r[0], r[3] - r[1]) >= SOLID_MIN]
+        wpolys = sorted({tuple((round(x, 2), round(y, 2)) for x, y in P) for _r, P in first})
     else:
         wl = []
+    solids = sorted(set(rooms))
     if floors:
         fz = min(z for z, _m in floors)
         tiles = []
@@ -404,6 +489,8 @@ def plan_layout(scene, ground_z):
     rooms = sorted(set(rooms))
     if not wl and not rooms:
         return None
+    stems = _stem_segments([m for m in meshes if str(getattr(m, 'part', '') or '').lower() == 'foundation'
+                            and plan_rect(m)[1] <= ground_z + 30.0])
     hb = _union(wl + rooms)
     blockers = []
     flat = {}                                  # blocker rect -> every part flat at grade
@@ -426,11 +513,72 @@ def plan_layout(scene, ground_z):
     paved = [b for b in paved if not any(o != b and _overlap(b, o) > 0.5 and not flat.get(o) for o in flat)]
     # door leaves near the first floor (entry and garage doors); hardscape keeps the ones on the
     # front face
-    fl = min([z0 for _r, z0 in body.values()] + [z for z, _m in floors]) if (body or floors) else ground_z
+    fl = min([z0 for _r, z0, _p in body.values()] + [z for z, _m in floors]) if (body or floors) else ground_z
     dl = sorted({_r4(r) for r, z0 in doors if z0 <= fl + 24.0})
     return {'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
             'blockers': [list(r) for r in sorted(set(blockers))], 'paved': [list(r) for r in paved],
-            'doors': [list(r) for r in dl]}
+            'doors': [list(r) for r in dl], 'solids': [list(r) for r in solids],
+            'wall_polys': [[list(p) for p in P] for P in wpolys],
+            'stems': [list(sg) for sg in stems]}
+
+
+STEM_MIN_H = 12.0           # a vertical foundation face at least this tall is a stem wall
+BACK_TOL = 8.0              # a room side is backed by a real wall face within this
+
+
+def _stem_segments(meshes):
+    """Plan segments [x0, y0, x1, y1] of the vertical foundation faces (stem walls): every
+    triangle at least STEM_MIN_H tall whose plan projection is a line."""
+    segs = set()
+    for m in meshes:
+        v = np.asarray(getattr(m, 'verts', np.zeros((0, 14))), 'f4')
+        i = np.asarray(getattr(m, 'index', np.zeros(0)), 'i8')
+        if not v.size or v.size % 14 or not i.size or i.size % 3:
+            from .common import plan_rect               # no triangles: a solid foundation block,
+            r, z0, z1 = plan_rect(m)                     # its plan rect sides are the stem walls
+            if z1 - z0 >= STEM_MIN_H:
+                for P in _rect_edges(r):
+                    segs.add(P)
+            continue
+        v, i = v.reshape(-1, 14), i.reshape(-1, 3)
+        x, h, y = v[:, 0][i], v[:, 1][i], -v[:, 2][i]
+        tall = (h.max(1) - h.min(1)) >= STEM_MIN_H
+        for k in np.nonzero(tall)[0]:
+            P = np.stack([x[k], y[k]], 1).astype('f8')
+            d = np.linalg.norm(P[:, None] - P[None], axis=2)
+            a, b = np.unravel_index(int(np.argmax(d)), d.shape)
+            if d[a, b] < 1.0:
+                continue
+            pa, pb = tuple(np.round(P[a], 1)), tuple(np.round(P[b], 1))
+            segs.add(pa + pb if pa <= pb else pb + pa)
+    return sorted(segs)
+
+
+def _rect_edges(r):
+    x0, y0, x1, y1 = (round(float(v), 1) for v in r[:4])
+    return [(x0, y0, x1, y0), (x1, y0, x1, y1), (x0, y1, x1, y1), (x0, y0, x0, y1)]
+
+
+def _backed(m, polys, stems, tol=BACK_TOL):
+    """A face point has a real wall face (wall polygon edge or stem wall) within tol."""
+    if poly_dist(m[0], m[1], polys) <= tol:
+        return True
+    return any(_seg_pt_dist(m[0], m[1], (s[0], s[1]), (s[2], s[3])) <= tol for s in stems)
+
+
+def _body_poly(r, meshes):
+    """Real plan polygon of a wall item: the convex hull of its body meshes' verts (Quick frame
+    (x, y-up, -plan y), 14 floats); its plan rect when the meshes carry no verts."""
+    pts = []
+    for m in meshes:
+        v = np.asarray(getattr(m, 'verts', np.zeros((0, 14))), 'f4')
+        if v.size and v.size % 14 == 0:
+            v = v.reshape(-1, 14)
+            pts.extend(zip(v[:, 0].tolist(), (-v[:, 2]).tolist()))
+    P = _hull(pts) if len(pts) >= 3 else []
+    if len(P) < 3 or _area(P) < 1.0:
+        return [tuple(p) for p in _rect_poly(r)]
+    return P
 
 
 def _union(rects):
@@ -448,6 +596,16 @@ def layout_house(layout):
     return [tuple(r) for r in layout.get('walls', [])] + [tuple(r) for r in layout.get('rooms', [])]
 
 
+def layout_solids(layout):
+    """Plan polygons of every building in the layout: the real wall polygons (angled walls,
+    walls on raised floors, outbuildings) and the room / solid-block rects."""
+    if not layout:
+        return []
+    out = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
+    out += [_rect_poly(tuple(r)) for r in layout.get('rooms', []) or []]
+    return out
+
+
 def layout_beds(layout, lawn=None):
     """Foundation beds from a plan layout (same result for the scene Site and the lawn-spec
     Site: both read the same layout).  Wall items give the exterior faces (thin-wall rule,
@@ -456,12 +614,29 @@ def layout_beds(layout, lawn=None):
     walls = [tuple(r) for r in layout.get('walls', [])]
     rooms = [tuple(r) for r in layout.get('rooms', [])]
     blockers = [tuple(r) for r in layout.get('blockers', [])]
-    cand = [w for w in yard_walls(walls + blockers + rooms) if not _opens_into(w, rooms)] if walls else []
-    # room sides with no drawn wall (rooms-only outlines, solid blocks); a side that faces into
-    # the walled house is interior.  Overlapping runs are deduped in _beds_from, walls first.
+    # solid wall blocks (massing items); older layouts without the key: none
+    solids = [tuple(r) for r in layout.get('solids', [])]
+    polys = [[tuple(p) for p in P] for P in layout.get('wall_polys', []) or []]
+    angled = [P for P in polys if not _is_rect_poly(P)]
+    stems = [tuple(sg) for sg in layout.get('stems', []) or []]
+    cand = [w for w in yard_walls(walls + blockers + rooms, angled) if not _opens_into(w, rooms)] if walls else []
+    # room sides with no thin wall drawn on them (solid blocks, floor outlines over a stem wall);
+    # a side that faces into the walled house is interior, and only the stretches backed by a
+    # real wall face count (a floor edge beside a porch or deck, or a bare slab edge, is not a
+    # wall).  Overlapping runs are deduped in _beds_from, walls first.
     inner = rooms + ([_union(walls)] if walls else [])
-    cand += [w for w in solid_walls(rooms, rooms + walls + blockers, own=True) if not _opens_into(w, inner)]
+    back = None if 'wall_polys' not in layout else (lambda m: _backed(m, polys, stems))
+    cand += [w for w in solid_walls(rooms, rooms + walls + blockers, own=True, polys=angled, backing=back)
+             if not _opens_into(w, inner)]
     return _beds_from(cand, lawn)
+
+
+def _is_rect_poly(P):
+    """An axis-aligned rectangle (a straight square wall item)."""
+    if len(P) != 4:
+        return False
+    xs, ys = [p[0] for p in P], [p[1] for p in P]
+    return _area(P) >= 0.98 * (max(xs) - min(xs)) * (max(ys) - min(ys))
 
 
 def _opens_into(w, rooms):

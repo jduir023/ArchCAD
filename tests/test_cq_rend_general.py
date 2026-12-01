@@ -324,16 +324,7 @@ def _cases():
 #          its centre has no lawn on that side (R6) and the mailbox (veg_lib/lot.py:427-438) lands
 #          within 10 ft of a wall.
 KNOWN = {
-    'fixture:james sheindel deck.acad': 'PORCH',
-    'fixture:kyle2.acad': 'CLEAR',
     'fixture:kyles monstrosity.acad': 'CLEAR, LOT',
-    'fixture:test_data/finishes-3d.acad': 'PORCH',
-    'fixture:test_data/wren-test-house-20261127.acad': 'PORCH',
-    'preset:30x40x12 + Shop/Office': 'CLEAR',
-    'gen:shed': 'CLEAR',
-    'gen:oddangle': 'ANGLED',
-    'gen:slab': 'SLAB',
-    'gen:large': 'CLEAR',
     'gen:huge': 'LOT',
     'gen:noroof': 'RAISED',
 }
@@ -381,4 +372,4 @@ if __name__ == '__main__':          # report mode: python -m tests.test_cq_rend_
         except Exception as exc:
             import traceback
             rows.append({'case': case, 'crash': True, 'error': traceback.format_exc()[-1500:]})
-        print('ROW', json.dumps(rows[-1], default=str), flush=True)
+        print('ROW', json.dumps(rows[-1], default=str), flush=True)

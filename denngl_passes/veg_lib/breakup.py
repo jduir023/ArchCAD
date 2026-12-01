@@ -157,7 +157,7 @@ def site_from_spec(spec):
     P = np.asarray(poly)
     c = (float(P[:, 0].mean()), float(P[:, 1].mean()))
     hb = (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)) if rects else (c[0], c[1], c[0], c[1])
-    from .yard import foundation_beds, layout_beds, PLAN_KEY
+    from .yard import foundation_beds, layout_beds, layout_solids, PLAN_KEY
     layout = params.get(PLAN_KEY) if isinstance(params, dict) else None
     fbeds = layout_beds(layout, poly) if layout else foundation_beds(rects, poly)
     from .hardscape import plan as hard_plan, split_beds
@@ -165,7 +165,7 @@ def site_from_spec(spec):
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
                 seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
                 fbeds=split_beds(fbeds, hard), hard=hard,
-                front=tuple(hard['front']) if hard else (0.0, -1.0))
+                front=tuple(hard['front']) if hard else (0.0, -1.0), solids=layout_solids(layout))
 
 
 _MASKS: dict = {}
