@@ -4328,6 +4328,10 @@ def _plan_groups(items, gap=36.0):
             deck_boxes.append(box)
         else:
             room_boxes.append(box)
+    # A joist bay on a sheet with no rooms and no walls is a lone deck, not a
+    # building (no phantom pier, plate or roof around it).
+    lone_bays = not room_boxes and not deck_boxes and not any(
+        d.get('type') == 'wall' for d in items)
     deck_items, rest = [], []
     for d in items:
         box = _footprint(d)
@@ -4341,7 +4345,9 @@ def _plan_groups(items, gap=36.0):
                    and not _point_near_boxes(center, room_boxes, 4.0)
                    and (box[2] - box[0]) >= 36.0
                    and (box[3] - box[1]) >= 36.0)
-        if on_deck or outside or (
+        lone = (lone_bays and d.get('type') == 'joist_fill'
+                and (box[2] - box[0]) >= 36.0 and (box[3] - box[1]) >= 36.0)
+        if on_deck or outside or lone or (
                 d.get('type') == 'joist_fill' and deck_boxes and not room_boxes):
             deck_items.append(d)
         else:
@@ -4354,6 +4360,13 @@ def _plan_groups(items, gap=36.0):
             structural = [d for d in cluster
                           if d.get('type') in ('room', 'wall', 'joist_fill')]
             bb = _bbox_of(structural) or _bbox_of(cluster)
+            if kind == 'deck' and lone_bays:
+                # _bbox_of counts a joist bay by its corner only; a lone deck
+                # needs the whole bay.
+                for d in structural:
+                    box = _footprint(d)
+                    if box:
+                        bb = box if bb is None or bb[0] == bb[2] else _union_box(bb, box)
             if bb:
                 groups.append({'kind': kind, 'items': cluster, 'bb': bb})
     return groups

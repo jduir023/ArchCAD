@@ -232,3 +232,17 @@ def test_cq_frame_hip_rafters_do_not_move_the_camera_or_size_label():
     c0, d0 = _model_bounds(bare)
     assert np.allclose(c1, c0) and abs(d1 - d0) < 1e-9
     assert _bounds_label(faces) == _bounds_label(bare)
+
+
+def test_cq_frame_lone_joist_bay_is_a_deck_not_a_phantom_building():
+    from viewer3d import build_model
+    bay = {'type': 'joist_fill', 'x': 0.0, 'y': 0.0, 'w': 192.0, 'h': 144.0,
+           'spacing': 16.0, 'direction': 'h'}
+    faces = build_model([bay])
+    mats = {f['m'] for f in faces}
+    assert {'deck', 'deck_frame'} <= mats
+    assert not mats & {'roof', 'ridge', 'plate', 'stud'}
+    import numpy as np
+    deck = np.array([p for f in faces if f['m'] == 'deck' for p in f['v']])
+    assert deck[:, 0].min() <= 1 and deck[:, 0].max() >= 191
+    assert deck[:, 1].min() <= 1 and deck[:, 1].max() >= 143
