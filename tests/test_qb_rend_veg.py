@@ -181,16 +181,171 @@ def test_qb_veg_shrubs_are_foundation_rows_in_mulch_beds():
 
 
 def test_qb_veg_spec_site_beds_match_scene_site():
-    """CP's GrassField breakup uses the lawn-spec Site; with exclude_rects derived like
-    CP's _lawn the beds are the same as the scene Site's (blades and ground tint agree)."""
+    """CP's GrassField breakup uses the lawn-spec Site; the spec CP's _lawn builds carries the
+    plan layout (params['qb_yard']), so its beds are the scene Site's (blades and ground tint
+    agree).  Without the layout the spec Site falls back to mesh bounds."""
+    from denngl_passes import frame_view as fv
     from denngl_passes.veg_lib.common import site_from_scene
     from denngl_passes.veg_lib import breakup, yard
-    sc = _scene(garage=False)
-    rects = yard.footprint_rects(None, sc.meshes, 0.0)
-    spec = dict(sc.scatter[0], params={'exclude_rects': np.asarray(rects, 'f8')})
-    a = site_from_scene(sc)
-    b = breakup.site_from_spec(spec)
-    assert [bd.rect for bd in a.fbeds] == [bd.rect for bd in b.fbeds] and a.fbeds
+    for garage in (False, True):
+        sc = _scene(garage=garage)
+        spec = fv._lawn(sc, {'cx': 0.0, 'y': 0.0, 'cz': 0.0, 'size': 8000.0}, None)
+        assert yard.PLAN_KEY in spec.params
+        sc.scatter = [spec]
+        a = site_from_scene(sc)
+        b = breakup.site_from_spec(spec)
+        assert [bd.rect for bd in a.fbeds] == [bd.rect for bd in b.fbeds] and a.fbeds
+
+
+def _floor_mesh(x0, y0, x1, y1, z, tile=48.0):
+    """scene3d-like floor bucket: 48 in quads, Quick-frame verts (x, y-up, -plan y), 14 floats."""
+    vs, ix = [], []
+    xs = np.arange(x0, x1, tile)
+    ys = np.arange(y0, y1, tile)
+    for ax in xs:
+        for ay in ys:
+            bx, by = min(ax + tile, x1), min(ay + tile, y1)
+            k = len(vs)
+            for px, py in ((ax, ay), (bx, ay), (bx, by), (ax, by)):
+                vs.append([px, z, -py] + [0.0] * 11)
+            ix += [k, k + 1, k + 2, k, k + 2, k + 3]
+    v = np.asarray(vs, 'f4')
+    lo, hi = v[:, :3].min(0), v[:, :3].max(0)
+    return NS(part='floor', material='floorwood:#b9926a', pick_only=False, uid=-1,
+              bmin=tuple(lo), bmax=tuple(hi), verts=v, index=np.asarray(ix, 'u4'))
+
+
+def _plan_scene(walls=True):
+    """Real-app layout (house.acad): ground 36 in below the floor, so only the merged foundation
+    block, the merged gutter bucket and site slabs reach the lawn; the plan's wall items and
+    room floors sit above it.  Drive on the -y side."""
+    gz, fz = -36.0, 0.0
+    W, D = 288.0, 480.0                                       # 24 x 40 ft
+    m = [_mesh('foundation', 'concrete:#7a756e', -4, -4, W + 4, D + 4, gz, fz),
+         _mesh('gutter', 'gutter:#ffffff', -29, 0, W + 29, D, gz, fz + 87),
+         _mesh('drive', 'concrete:#9a9a9a', 40, -400, 248, -4, gz, gz + 4),
+         _floor_mesh(0, 0, W, D, fz)]
+    if walls:
+        for uid, (a, b, c, d) in enumerate([(-3, -3, W + 3, 3), (-3, D - 3, W + 3, D + 3),
+                                            (-3, -3, 3, D + 3), (W - 3, -3, W + 3, D + 3),
+                                            (-3, 200, W + 3, 204)]):            # + one interior wall
+            for mat in ('siding:lap4:#ece8de', 'drywall:#dcd6c8'):
+                w = _mesh('wall', mat, a, b, c, d, fz, fz + 96)
+                w.uid = uid + 1
+                m.append(w)
+        sh = _mesh('wall', 'shutter', -5, 60, -3.2, 120, fz + 32, fz + 80)  # shutter: not the wall body
+        sh.uid = 3
+        m.append(sh)
+    for x in m:
+        x.uid = getattr(x, 'uid', -1)
+    return NS(meshes=m, scatter=[], ground={'z': gz}, radius=300.0, materials={}, center=(W / 2, gz, -D / 2)), gz
+
+
+def _plan_lawn(sc, gz):
+    from denngl_passes import frame_view as fv
+    return fv._lawn(sc, {'cx': 144.0, 'y': gz, 'cz': -240.0, 'size': 8000.0}, None)
+
+
+@pytest.mark.parametrize('walls', [True, False])
+def test_qb_veg_plan_footprints_solid_block_house(walls):
+    """House footprints come from the plan's wall items and room floors (not mesh bounds):
+    CP's lawn spec carries the layout (params['qb_yard']), so the spec Site (CP's GrassField
+    blade breakup) and the scene Site (GPU mask, shrubs) get the same beds, also for a house
+    whose only ground-reaching mesh is a solid foundation block, and for a rooms-only plan."""
+    from denngl_passes.veg_lib.common import site_from_scene, point_in_rects
+    from denngl_passes.veg_lib import breakup, yard
+    sc, gz = _plan_scene(walls)
+    lawn = _plan_lawn(sc, gz)
+    lay = lawn.params[yard.PLAN_KEY]
+    assert lay == yard.plan_layout(sc, gz)
+    assert len(lay['walls']) == (5 if walls else 0)
+    assert lay['rooms'] == [[0.0, 0.0, 288.0, 480.0]]                 # tiles merged into the room
+    assert len(lay['blockers']) == 1                                  # the drive; not the foundation/gutter
+    sc.scatter = [lawn]
+    a, b = site_from_scene(sc), breakup.site_from_spec(lawn)
+    ra, rb = [bd.rect for bd in a.fbeds], [bd.rect for bd in b.fbeds]
+    assert ra == rb and len(ra) >= 3, (ra, rb)
+    drive = [(40.0, -400.0, 248.0, -4.0)]
+    for r in ra:
+        assert not (r[0] < drive[0][2] and r[2] > drive[0][0] and r[1] < drive[0][3] + 1 and r[3] > drive[0][1]), r
+        assert r[0] >= -yard.BED_DEPTH - 8 and r[2] <= 288 + yard.BED_DEPTH + 8   # along the house, not the gutter box
+    sides = {(round(bd.n[0]), round(bd.n[1])) for bd in a.fbeds}
+    assert {(-1, 0), (1, 0), (0, 1)} <= sides                         # front (-y) is the drive side
+    mask, rect = breakup.mask_for(b)
+    cx = np.array([(r[0] + r[2]) / 2 for r in rb])
+    cy = np.array([(r[1] + r[3]) / 2 for r in rb])
+    assert np.all(breakup.sample(mask, rect, cx, cy)[:, 0] > 0.9)     # blades agree: mulch
+
+
+def test_qb_veg_plan_layout_none_without_plan_items():
+    from denngl_passes.veg_lib import yard
+    assert yard.plan_layout(_scene(), 0.0) is not None                # synthetic thin walls count
+    assert yard.plan_layout(NS(meshes=[_mesh('box', 'stucco', 0, 0, 200, 200, 0, 108)]), 0.0) is None
+
+
+# -- per-frame CPU: no re-uploads, one program lookup, complementary LOD dither -------------
+
+class _Buf:
+    def __init__(self, size=4096):
+        self.size, self.writes = size, 0
+
+    def write(self, data):
+        self.writes += 1
+
+    def orphan(self, n):
+        self.size = n
+
+
+def test_qb_veg_instance_upload_skips_identical_rows():
+    from denngl_passes.veg_plants import VegPlantsPass
+    p = VegPlantsPass()
+    p._gl = {'ibuf': {0: _Buf()}, 'sbuf': {0: _Buf()}, 'card_ibuf': _Buf()}
+    rows = np.ones((5, 12), 'f4')
+    for _ in range(3):
+        p._upload('near', 0, rows)
+        p._upload('shadow', 0, rows)
+        p._upload('far', 0, rows)
+    assert [p._gl['ibuf'][0].writes, p._gl['sbuf'][0].writes, p._gl['card_ibuf'].writes] == [1, 1, 1]
+    rows[0, 0] = 2.0
+    p._upload('near', 0, rows)
+    assert p._gl['ibuf'][0].writes == 2 and p.uploads == 4
+
+
+def test_qb_veg_program_cached_per_tier():
+    from denngl_passes.veg_plants import VegPlantsPass
+    from denngl_passes import tiers
+    calls = []
+    p = VegPlantsPass()
+    p.res = NS(program=lambda vs, fs, d: calls.append((vs, fs)) or object())
+    t = tiers.tier('high') if hasattr(tiers, 'tier') else tiers.TIERS['high']
+    fr = NS(tier=t)
+    a = [p.program('veg_plant', fr) for _ in range(5)]
+    assert len(calls) == 1 and all(x is a[0] for x in a)
+    p.program('veg_card', fr)
+    assert len(calls) == 2
+
+
+def test_qb_veg_lod_dither_complementary():
+    """Mesh keeps hash < fade, card keeps hash >= 1 - fade (veg_card.frag): with the
+    complementary fades from lod_split every pixel in the hand-over band shows exactly one LOD
+    (the old shared test left see-through holes at mid-band)."""
+    from denngl_passes.veg_lib.scatter import lod_split
+    card = _shader('veg_card.frag.glsl')
+    plant = _shader('veg_plant.frag.glsl')
+    assert 'v_fade <= 1.0 - hash12(gl_FragCoord.xy)) discard' in card
+    assert 'v_fade <= hash12(gl_FragCoord.xy)) discard' in plant
+    inst = np.zeros((60, 12), 'f4')
+    inst[:, 0] = np.linspace(70 * FT, 95 * FT, 60)
+    inst[:, 4] = 1.0
+    near, nf, far, ff = lod_split(inst, np.zeros(3), 90 * FT, 400 * FT)
+    both = np.intersect1d(near, far)
+    assert len(both) > 5
+    h = np.random.default_rng(1).uniform(0, 1, 4000)
+    for i in both:
+        fn, fc = nf[near == i][0], ff[far == i][0]
+        keep_mesh = ~((fn < 0.999) & (fn <= h))
+        keep_card = ~((fc < 0.999) & (fc <= 1.0 - h))
+        assert np.mean(keep_mesh ^ keep_card) > 0.99                  # exactly one LOD per pixel
 
 
 def test_qb_veg_far_tree_density_cut_60pct():
