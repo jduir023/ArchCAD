@@ -12,6 +12,14 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
 import modal_guard  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def qapp():
+    """Local stand-in for pytest-qt's qapp (not installed in .venv-rend): the one QApplication."""
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
 
 
 def _prompt():
