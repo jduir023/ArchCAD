@@ -536,3 +536,35 @@ def test_wet_darkens_and_glosses_paving(ctx):
     assert np.isfinite(wnr).all()
     for t in keep + [vbo, ibo]:
         t.release()
+
+
+def _sky_img(ctx, defs, sun=(0.5, 0.25, -0.8)):
+    vs, fs = PROGRAMS['sky']
+    ps = ctx.program(vertex_shader=shader_source(vs, defs), fragment_shader=shader_source(fs, defs))
+    P = _persp()
+    view = np.eye(4)
+    view[:3, 3] = (0.0, -66.0, 0.0)
+    _set(ps, u_inv_view_proj=np.linalg.inv(P @ view), u_cam_pos=(0.0, 66.0, 0.0), u_fog_density=0.0,
+         u_fog_color=(0.6, 0.7, 0.8), u_sky_mode=0, u_sun_dir=sun, u_sun_color=(3.0, 2.9, 2.7),
+         u_turbidity=3.0, u_sky_intensity=1.0)
+    a = _run(ctx, ps)[..., :3]
+    ps.release()
+    return a
+
+
+def test_warm_horizon_fed_from_python_and_finite(ctx):
+    """CP 9.7: sky_model's warm horizon reads sky_ibl.WARM_HORIZON_* through the tier defines; the
+    GLSL fallbacks equal them; hostile values (zero falloff, huge strength) stay finite."""
+    from denngl_passes import sky_ibl
+    defs = dict(tiers.shader_defines(tiers.TIERS['high']))
+    bare = {k: v for k, v in defs.items() if not k.startswith('WARM_HORIZON_')}
+    fed, fallback = _sky_img(ctx, defs), _sky_img(ctx, bare)
+    _finite(fed, 0.0, 60000.0)
+    assert np.allclose(fed, fallback, rtol=1e-5, atol=1e-6)        # GLSL defaults == Python constants
+    off = _sky_img(ctx, dict(defs, WARM_HORIZON_STRENGTH='0.0'))
+    diff = np.abs(fed - off).sum(-1)
+    assert diff.max() > 1e-3                                        # the define really drives it
+    for bad in (dict(WARM_HORIZON_FALLOFF='0.0'), dict(WARM_HORIZON_STRENGTH='1e30'),
+                dict(WARM_HORIZON_FALLOFF='-1.0', WARM_HORIZON_TOWARD='-3.0')):
+        _finite(_sky_img(ctx, dict(defs, **bad)), 0.0, None)
+    assert sky_ibl.WARM_HORIZON_STRENGTH == 0.4

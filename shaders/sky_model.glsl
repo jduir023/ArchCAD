@@ -9,6 +9,19 @@ uniform float u_hdri_rot;           // radians
 uniform float u_hdri_intensity;
 uniform float u_turbidity;          // 2 (clear) .. 10 (hazy)
 uniform float u_sky_intensity;
+// warm horizon blend, fed from sky_ibl.WARM_HORIZON_* (tiers.shader_defines); defaults match
+#ifndef WARM_HORIZON_STRENGTH
+#define WARM_HORIZON_STRENGTH 0.4
+#endif
+#ifndef WARM_HORIZON_BASE
+#define WARM_HORIZON_BASE 0.7
+#endif
+#ifndef WARM_HORIZON_TOWARD
+#define WARM_HORIZON_TOWARD 0.3
+#endif
+#ifndef WARM_HORIZON_FALLOFF
+#define WARM_HORIZON_FALLOFF 0.1
+#endif
 
 vec3 perez(float theta, float gamma, vec3 A, vec3 B, vec3 C, vec3 D, vec3 E) {
     return (1.0 + A * exp(B / max(cos(theta), 0.01))) *
@@ -77,7 +90,8 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         // the sun's air-mass colour; strongest toward the sun's azimuth, keeps the luminance
         vec2 sh = sun.xy / max(length(sun.xy), 1e-4);
         float toward = max(dot(d.xy / max(length(d.xy), 1e-4), sh), 0.0);
-        float w = 0.4 * exp(-max(d.z, 0.0) / 0.1) * (0.7 + 0.3 * toward);
+        float w = WARM_HORIZON_STRENGTH * exp(-max(d.z, 0.0) / max(WARM_HORIZON_FALLOFF, 1e-4))
+                * (WARM_HORIZON_BASE + WARM_HORIZON_TOWARD * toward);
         col = mix(col, luminance(col) * sun_tint(sun.z), w);
         // ground bounce below the horizon: dim grey-green
         col = mix(col, vec3(0.06, 0.07, 0.05) * u_sky_intensity * 8.0 * max(sun.z, 0.05), below);

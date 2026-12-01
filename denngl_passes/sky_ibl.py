@@ -73,6 +73,35 @@ def sh9_project(rgb: np.ndarray):
 HAZE_NEUTRAL = (0.97, 1.0, 1.05)
 HAZE_DESAT = 0.2     # task 7.1: the sky horizon is no longer lavender, so less correction
 
+# task 7.1 warm horizon (sky_model.glsl): low paths are mostly aerosol in-scatter of sunlight, so
+# the sky near the horizon takes the sun's air-mass tint, keeping its luminance.  Blend weight
+#   w = STRENGTH * exp(-max(dir_z, 0) / FALLOFF) * (BASE + TOWARD * toward_sun)
+# toward_sun = max(cos(azimuth to the sun), 0); dir_z = sin(elevation).  The GLSL is fed from these
+# (tiers.shader_defines -> WARM_HORIZON_* #defines) so QB's haze can import the same numbers.
+WARM_HORIZON_STRENGTH = 0.4    # blend toward the sun tint right at the horizon
+WARM_HORIZON_BASE = 0.7        # share of it all around the horizon ...
+WARM_HORIZON_TOWARD = 0.3      # ... plus this share toward the sun's azimuth
+WARM_HORIZON_FALLOFF = 0.1     # e-folding in dir_z (~6 deg up the weight is down to 1/e)
+
+
+def warm_horizon_defines():
+    """The WARM_HORIZON_* constants as GLSL float literals (finite, falloff > 0)."""
+    def lit(v, lo):
+        v = float(v)
+        return repr(max(v, lo) if math.isfinite(v) else lo)
+    return {'WARM_HORIZON_STRENGTH': lit(WARM_HORIZON_STRENGTH, 0.0),
+            'WARM_HORIZON_BASE': lit(WARM_HORIZON_BASE, 0.0),
+            'WARM_HORIZON_TOWARD': lit(WARM_HORIZON_TOWARD, 0.0),
+            'WARM_HORIZON_FALLOFF': lit(WARM_HORIZON_FALLOFF, 1e-4)}
+
+
+def warm_horizon_weight(dir_z, toward):
+    """numpy twin of the GLSL weight (dir_z = sin(elevation), toward = cos(azimuth to sun))."""
+    z = np.maximum(np.asarray(dir_z, dtype=np.float64), 0.0)
+    t = np.maximum(np.asarray(toward, dtype=np.float64), 0.0)
+    return WARM_HORIZON_STRENGTH * np.exp(-z / max(WARM_HORIZON_FALLOFF, 1e-4)) * (
+        WARM_HORIZON_BASE + WARM_HORIZON_TOWARD * t)
+
 
 def haze_color(horizon):
     h = np.asarray(horizon, dtype=np.float64) * 0.9

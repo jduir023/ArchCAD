@@ -208,7 +208,13 @@ def shader_defines(t: Tier) -> dict:
         'GTAO_STEPS': t.gtao_steps,
         'SSGI_SAMPLES': t.ssgi_samples,
         'CONTACT_STEPS': max(int(t.contact_steps), 1),
+        **_warm_horizon(),
     }
+
+
+def _warm_horizon() -> dict:
+    from .sky_ibl import warm_horizon_defines     # sky_ibl owns the numbers (QB's haze imports them)
+    return warm_horizon_defines()
 
 
 class AutoTier:

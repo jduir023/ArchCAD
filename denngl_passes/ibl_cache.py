@@ -63,7 +63,9 @@ def _source_hash():
 
 
 def version_hash():
-    return hashlib.sha256(f'denngl-ibl:{VERSION}:{_source_hash()}'.encode()).hexdigest()[:16]
+    from .sky_ibl import warm_horizon_defines     # #defined into sky_model, not in its source text
+    warm = sorted(warm_horizon_defines().items())
+    return hashlib.sha256(f'denngl-ibl:{VERSION}:{_source_hash()}:{warm}'.encode()).hexdigest()[:16]
 
 
 def production_dir(env=None):

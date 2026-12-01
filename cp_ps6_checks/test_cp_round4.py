@@ -213,3 +213,28 @@ def test_qb_veg_switches_hook_in_grass_keys():
     assert s is None or isinstance(s, (tuple, dict, frozenset, str, int, bool))
     src = inspect.getsource(fvm.adapt)
     assert 'tier.name, _veg_switches())' in src and src.count('_veg_switches()') == 2
+
+
+def test_warm_horizon_constants_named_and_fed(monkeypatch):
+    """QB round 7: sky_ibl owns the warm-horizon numbers (QB's haze imports them); the GLSL takes
+    them as WARM_HORIZON_* defines and the IBL bake hash follows them."""
+    import os
+    from denngl_passes import sky_ibl, ibl_cache
+    from denngl_passes.frame_view import SHADER_DIR
+    assert (sky_ibl.WARM_HORIZON_STRENGTH, sky_ibl.WARM_HORIZON_BASE, sky_ibl.WARM_HORIZON_TOWARD,
+            sky_ibl.WARM_HORIZON_FALLOFF) == (0.4, 0.7, 0.3, 0.1)
+    for t in tiers.TIERS.values():
+        d = tiers.shader_defines(t)
+        assert d['WARM_HORIZON_STRENGTH'] == '0.4' and d['WARM_HORIZON_FALLOFF'] == '0.1'
+        assert d['WARM_HORIZON_BASE'] == '0.7' and d['WARM_HORIZON_TOWARD'] == '0.3'
+    src = open(os.path.join(SHADER_DIR, 'sky_model.glsl'), encoding='utf-8').read()
+    assert 'WARM_HORIZON_STRENGTH * exp(' in src and '0.4 * exp(' not in src
+    # numpy twin: full strength at the horizon toward the sun, 1/e one falloff up
+    assert abs(sky_ibl.warm_horizon_weight(0.0, 1.0) - 0.4) < 1e-12
+    assert abs(sky_ibl.warm_horizon_weight(0.1, 0.0) - 0.4 * 0.7 / np.e) < 1e-12
+    assert sky_ibl.warm_horizon_weight(-1.0, -1.0) == 0.4 * 0.7
+    h0 = ibl_cache.version_hash()
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_STRENGTH', 0.5)
+    assert ibl_cache.version_hash() != h0                       # a retune never reads an old bake
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_FALLOFF', float('nan'))
+    assert sky_ibl.warm_horizon_defines()['WARM_HORIZON_FALLOFF'] == repr(1e-4)
