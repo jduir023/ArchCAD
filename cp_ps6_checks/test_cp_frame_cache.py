@@ -113,3 +113,29 @@ def test_camera_uniforms_refresh_fog_after_cache():
     assert u1['u_fog_color'] == (0.51, 0.62, 0.44)
     assert u1['u_fog_density'] == 0.0012
 
+
+
+def test_gl_mat_cache_hits_and_invalidates():
+    """Same matrix object reuses bytes; an in-place write and a new object do not."""
+    from denngl_passes.frame_view import gl_mat, ndarray_upload_bytes, clear_gl_upload_cache
+    clear_gl_upload_cache()
+    m = np.eye(4, dtype='f4')
+    a = gl_mat(m)
+    b = gl_mat(m)
+    assert a == b and a is b
+    fresh = np.ascontiguousarray(m.T).tobytes()
+    assert a == fresh
+    m[0, 3] = 7.0
+    c = gl_mat(m)
+    assert c != a
+    assert c == np.ascontiguousarray(m.T).tobytes()
+    n = np.eye(4, dtype='f4')
+    assert gl_mat(n) != c
+    arr = np.arange(8, dtype='f4')
+    x = ndarray_upload_bytes(arr)
+    y = ndarray_upload_bytes(arr)
+    assert x is y and x == arr.astype('f4').tobytes()
+    arr[-1] = 99.0
+    z = ndarray_upload_bytes(arr)
+    assert z != x
+    clear_gl_upload_cache()

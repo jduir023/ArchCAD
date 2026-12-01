@@ -197,6 +197,7 @@ class FrameView:
         """Once per adapt() (or first read): view/proj products, inverses and the camera
         uniform dict.  Passes reuse these so a High frame is not 15x matrix multiplies
         and inverses.  Precision matches the previous properties (f4 products, f8 inverses)."""
+        clear_gl_upload_cache()
         view = self.view
         proj = self.proj
         jx, jy = (float(self.jitter[0]), float(self.jitter[1])) if self.jitter else (0.0, 0.0)
@@ -299,9 +300,49 @@ def look_at(eye, target, up=(0, 1, 0)):
     return m.astype('f4')
 
 
+_GL_UPLOAD_CACHE = {}
+
+
+def clear_gl_upload_cache():
+    """Drop the per-frame gl_mat / ndarray upload cache (called from _cache_mats)."""
+    _GL_UPLOAD_CACHE.clear()
+
+
+def _upload_sig(a):
+    """Cheap content fingerprint (uint32 sum) so an in-place write is not served stale."""
+    if a.size == 0:
+        return 0
+    return int(np.ascontiguousarray(a).view(np.uint32).sum(dtype=np.uint64))
+
+
 def gl_mat(m):
-    """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order."""
-    return np.ascontiguousarray(np.asarray(m, 'f4').T).tobytes()
+    """numpy row-major 4x4/3x3 -> bytes in GLSL column-major order.
+
+    Identical inputs reuse the same bytes within a frame: each camera matrix is
+    uploaded to many passes, and static item.model is uploaded in prepass + opaque.
+    The cache is keyed by object identity plus a cheap checksum so an in-place
+    write is not served stale.  Cleared once per adapt() via _cache_mats.
+    """
+    a = np.asarray(m, 'f4')
+    sig = _upload_sig(a)
+    hit = _GL_UPLOAD_CACHE.get(id(m))
+    if hit is not None and hit[0] is m and hit[1] == sig:
+        return hit[2]
+    buf = np.ascontiguousarray(a.T).tobytes()
+    _GL_UPLOAD_CACHE[id(m)] = (m, sig, buf)
+    return buf
+
+
+def ndarray_upload_bytes(value):
+    """tobytes() for a non-matrix uniform array, cached like gl_mat."""
+    a = np.ascontiguousarray(value, dtype='f4')
+    sig = _upload_sig(a)
+    hit = _GL_UPLOAD_CACHE.get(id(value))
+    if hit is not None and hit[0] is value and hit[1] == sig:
+        return hit[2]
+    buf = a.tobytes()
+    _GL_UPLOAD_CACHE[id(value)] = (value, sig, buf)
+    return buf
 
 
 # DennGL default sun (no hour set).  Classic/Quick keep viewer3d._LIGHT, a key light that in
@@ -352,7 +393,7 @@ def set_uniform(prog, name, value):
     elif isinstance(value, np.ndarray) and value.ndim == 2 and dim in (9, 16) and value.shape[0] * value.shape[1] == dim:
         u.write(gl_mat(value))
     elif isinstance(value, np.ndarray):
-        u.write(np.ascontiguousarray(value, dtype='f4').tobytes())
+        u.write(ndarray_upload_bytes(value))
     else:
         u.value = value
     return True

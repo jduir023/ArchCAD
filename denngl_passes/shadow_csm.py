@@ -234,6 +234,8 @@ class ShadowCSMPass(Pass):
         self._content = None           # (casters, sun, tier, ...) the cached maps were drawn for
         self.renders = 0               # cascades drawn
         self.reuses = 0                # cascades served from the cache
+        self._shadow_pack = None        # last packed targets['shadow'] (reused on a full hit)
+        self._shadow_pack_key = None
         self.refits = 0
         self._extra = []               # shadow_casters_extra registry handed to the plug-ins
         self._extra_bad = set()        # id() of casters that raised (dropped)
@@ -266,6 +268,8 @@ class ShadowCSMPass(Pass):
     def invalidate(self):
         self._fits = [None] * 4
         self._content = None
+        self._shadow_pack = None
+        self._shadow_pack_key = None
 
     def _overhead(self, frame):
         """Top-down depth of the opaque casters -> targets['overhead'] (SSAOPass: AO under the
@@ -396,18 +400,27 @@ class ShadowCSMPass(Pass):
             ctx.disable(moderngl.DEPTH_TEST)
             self.renders += len(todo)
         self.reuses += n - len(todo)
-        vps = np.zeros((4, 4, 4), 'f4')
-        fars = np.full(4, 1e9, 'f4')
-        rects = np.zeros((4, 4), 'f4')
-        texels = np.ones(4, 'f4')
-        for i in range(n):
-            f = self._fits[i]
-            cx, cy = i % cols, i // cols
-            vps[i], fars[i], texels[i] = f['vp'], splits[i], f['texel']
-            rects[i] = (cx / cols, cy / rows, 1.0 / cols, 1.0 / rows)
-        frame.targets['shadow'] = {'depth': self.atlas, 'raw_sampler': self.raw, 'vp': vps, 'far': fars,
-                                   'rect': rects, 'texel': texels, 'n': n}
-        frame.targets['shadow_drawn'] = len(todo)
+        pack_key = (None if not self._fits or self._fits[0] is None else id(self._fits[0]['vp']),
+                    n, cols, rows, tuple(float(x) for x in splits), id(self.atlas))
+        if not todo and self._shadow_pack is not None and self._shadow_pack_key == pack_key:
+            frame.targets['shadow'] = self._shadow_pack
+            frame.targets['shadow_drawn'] = 0
+        else:
+            vps = np.zeros((4, 4, 4), 'f4')
+            fars = np.full(4, 1e9, 'f4')
+            rects = np.zeros((4, 4), 'f4')
+            texels = np.ones(4, 'f4')
+            for i in range(n):
+                f = self._fits[i]
+                cx, cy = i % cols, i // cols
+                vps[i], fars[i], texels[i] = f['vp'], splits[i], f['texel']
+                rects[i] = (cx / cols, cy / rows, 1.0 / cols, 1.0 / rows)
+            pack = {'depth': self.atlas, 'raw_sampler': self.raw, 'vp': vps, 'far': fars,
+                    'rect': rects, 'texel': texels, 'n': n}
+            self._shadow_pack = pack
+            self._shadow_pack_key = pack_key
+            frame.targets['shadow'] = pack
+            frame.targets['shadow_drawn'] = len(todo)
 
     def _extra_casters(self, T):
         """-> (callables to draw this frame, cache-key revision); re-arms the registry."""
