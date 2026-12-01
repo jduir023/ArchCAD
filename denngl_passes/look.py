@@ -34,6 +34,7 @@ LOOK_DEFAULTS = {
     'horizon': True,          # r10: distant tree lines / low ridge behind the ground plane with aerial perspective (sky pass)
     'horizon_haze_k': 0.0,    # r10: its haze per mile (0 = HORIZON_HAZE by sky); a tuning knob, clamped 0..4
     'horizon_height_k': 0.0,  # r10: its height scale (0 = HORIZON_HEIGHT); a tuning knob, clamped 0..4
+    'facade_away_k': 0.0,     # r10: share of the dusk facade fill on walls facing away from the sun (0 = FACADE_AWAY); clamped 0..1
 }
 
 
@@ -75,6 +76,7 @@ def look_options(targets=None, gpu=None) -> dict:
     out['dusk_exposure_min'] = min(max(out['dusk_exposure_min'], 0.0), EXPOSURE_MAX)
     out['horizon_haze_k'] = min(max(out['horizon_haze_k'], 0.0), 4.0)
     out['horizon_height_k'] = min(max(out['horizon_height_k'], 0.0), 4.0)
+    out['facade_away_k'] = min(max(out['facade_away_k'], 0.0), 1.0)
     return out
 
 
@@ -243,6 +245,21 @@ def facade_fill(night_k, look=None) -> float:
         return 0.0
     g = _knob(look, 'facade_fill_k', 6.0) or FACADE_FILL
     return g * min(max(k, 0.0), 1.0)
+
+
+# r10: the dusk glow sits on the sun's side of the sky, so walls facing away from the low sun get only
+# FACADE_AWAY of the facade fill (pbr.frag u_facade_away; smooth over the wall's facing).  gen:twostory's
+# long wall (in shade by day, away from the dusk sun) read brighter at dusk than by day with the full fill.
+FACADE_AWAY = 0.55
+
+
+def facade_away(night_k, look=None) -> float:
+    """r10: pbr.frag u_facade_away: FACADE_AWAY (or look 'facade_away_k') whenever the facade fill is on
+    (night_k > 0); 0 (= no directional cut) in daylight, with facade_fill=off or a bad night_k."""
+    if facade_fill(night_k, look) <= 0.0:
+        return 0.0
+    g = _knob(look, 'facade_away_k', 1.0) or FACADE_AWAY
+    return float(min(max(g, 0.01), 1.0))
 
 
 # r8: dusk exposure cap.  Auto exposure keys the frame to a mid grey, so a dark dusk frame is opened

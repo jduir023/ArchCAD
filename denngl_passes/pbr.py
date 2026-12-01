@@ -213,6 +213,9 @@ class OpaquePBRPass(Pass):
         if has_uniform(p, 'u_facade_fill'):   # r7: dusk facade-only sky fill (0 in daylight)
             from .look import facade_fill
             set_all(p, {'u_facade_fill': facade_fill(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})
+        if has_uniform(p, 'u_facade_away'):   # r10: less dusk facade fill on walls facing away from the sun
+            from .look import facade_away
+            set_all(p, {'u_facade_away': facade_away(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})
         if has_uniform(p, 'u_ground_fill'):   # r8: dusk ground / lawn sky fill (0 in daylight)
             from .look import ground_fill
             set_all(p, {'u_ground_fill': ground_fill(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})

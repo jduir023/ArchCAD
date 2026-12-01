@@ -58,6 +58,7 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #ifndef GROUND_FADE_START
 #define GROUND_FADE_START 0.65
 #endif
+uniform float u_facade_away;      // r10: share of the dusk facade fill on walls facing away from the sun (look.facade_away; 0 = off = all)
 uniform vec4 u_lap;                // r8: lap siding (pbr_materials.lap_params): x courses per uv.y (world up), y shadow, z tilt, w on
 #ifndef LAP_SHADOW_W
 #define LAP_SHADOW_W 0.24           // r8: shadow band under each butt, share of the course (r9: 0.16 -> 0.24, squared = soft tail)
@@ -204,8 +205,16 @@ void main() {
         // r8: tinted by the surface albedo with its chroma boosted, so the siding keeps its colour
         // (r7's grey fill alone took facade saturation 0.317 -> 0.188)
         vec3 ftint = max(mix(vec3(luminance(s.albedo)), s.albedo, FACADE_FILL_SAT), vec3(0.0));
+        // r10: the dusk glow is on the sun's side of the sky; walls facing away get u_facade_away of it
+        float away = 1.0;
+        if (u_facade_away > 0.0 && !bad_f(u_facade_away)) {
+            vec2 nh = Ng.xz, lh = u_sun_dir.xz;
+            float ln = length(nh), ll = length(lh);
+            float tw = (ln > 1e-3 && ll > 1e-3 && !bad_v(lh)) ? dot(nh / ln, lh / ll) : 1.0;
+            away = mix(min(u_facade_away, 1.0), 1.0, smoothstep(-0.6, 0.4, tw));
+        }
         col += hdr_safe(dome) * ftint * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
-             * min(u_facade_fill, 8.0) * wall;
+             * min(u_facade_fill, 8.0) * wall * away;
     }
     if (u_ground_fill > 0.0 && !bad_f(u_ground_fill)) {   // r8: dusk sky fill on the lawn / ground / paving
         float flat_up = smoothstep(0.75, 0.95, Ng.y);
