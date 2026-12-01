@@ -323,8 +323,9 @@ def _cases():
 #  LOT     frame_view.py:480 caps the lawn at 70 ft half size: a structure reaching past ~70 ft from
 #          its centre has no lawn on that side (R6) and the mailbox (veg_lib/lot.py:427-438) lands
 #          within 10 ft of a wall.
+# QB-15v (qb-rend-veg, 2026-11-30) fixed CLEAR, RAISED, PORCH, ANGLED, SLAB and the LOT mailbox
+# (MAILBOX_CLEAR); left: the LOT lawn cap (R6, CP's frame_view._lawn half_ft; f48d75f upstream).
 KNOWN = {
-    'fixture:kyles monstrosity.acad': 'CLEAR, LOT',
     'gen:huge': 'LOT',
 }
 

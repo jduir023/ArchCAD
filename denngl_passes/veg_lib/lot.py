@@ -146,7 +146,10 @@ def _in_house(site, x, y, pad=6.0):
     """(x, y) inside any building footprint (the house rects, and the plan layout's walls /
     rooms when the Site has a hardscape plan): props there are skipped, never forced."""
     from .common import point_in_rects
-    return point_in_rects(x, y, site.house_rects or [], pad)
+    from .yard import poly_dist
+    if point_in_rects(x, y, site.house_rects or [], pad):
+        return True
+    return bool(getattr(site, 'solids', None)) and poly_dist(x, y, site.solids) < max(pad, 1e-3)
 
 
 def _street_dist(site):
@@ -176,6 +179,7 @@ def _on_wall(w, t, out_in):
 
 AC_OFF = 28.0          # AC unit centre from the wall face (pad edge 8 in off the wall)
 CAN_OFF = 16.0         # trash can centre from the garage face
+MAILBOX_CLEAR = 10 * FT  # mailbox post from every wall (street edge, never against the house)
 
 
 def _side_score(site, n):
@@ -435,7 +439,15 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     else:
         base = np.asarray(site.center) + f * sd + side * 8 * FT
     yaw = math.atan2(f[1], f[0])
-    if not _in_house(site, base[0], base[1], 12.0):     # a plan bigger than its lawn: no mailbox
+    # at least MAILBOX_CLEAR from every wall: slide toward the street, else skip (a plan that
+    # fills its lawn has no room for one)
+    from .yard import solid_dist
+    from .common import point_in_poly
+    for _k in range(8):
+        if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR or not point_in_poly(*(base + f * FT), site.lawn):
+            break
+        base = base + f * FT
+    if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
         m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
         m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
         where['mailbox'] = (float(base[0]), float(base[1]))
