@@ -1,4 +1,4 @@
-"""Deterministic plant placement around the house footprint and the yard edges (QB).
+"""Deterministic plant placement around the house footprint (QB).
 
 Input: a veg_common.Site (plan inches, Z up) and the veg_tier() knobs.  Output: a
 float32 table, one row per plant (INST_FLOATS):
@@ -6,13 +6,15 @@ float32 table, one row per plant (INST_FLOATS):
 Same footprint -> same seed -> same yard, every run (no time, no global RNG).
 Runtime only: nothing here is stored in the Scene, the document or a file.
 
-Rules (lot scale, Florida suburban):
-* foundation shrubs along exterior walls, 30 in out, ~4.5 ft apart, kept off paved
-  rects (drive, walks, slabs) and out of the drive corridor; beds get them first;
-* 2-6 palms near the house corners (diagonal, 9-14 ft out), never on paving;
-* 1-2 shade trees in the open yard, as far from the house and the drive as possible;
-* shrubs and small palms along the lawn edge (property line), gaps on the street side;
-* High/Ultra: a distant treeline ring (cards only) for the horizon haze to eat.
+Rules (CQ realism critique 6:09 PM CT; geometry in veg_lib.yard):
+* shrubs are foundation plantings only: one tidy row per mulch bed (Site.fbeds, along the
+  exterior walls) plus a grid in drawn planting beds (Site.beds); none out in the lawn;
+* trees and palms never in the front yard as seen from the default views (Front,
+  Corner) or the street, and never within 15 ft of a wall (shade tree 22 ft): they go
+  behind and beside the house to frame it;
+* palms 16-28 ft out from the house, back / side quadrants first;
+* High/Ultra: a sparse distant treeline (FAR_FRACTION = 40% of veg_treeline, i.e. 60%
+  fewer far trees than the tier key) behind and beside the lot, cards only.
 """
 from __future__ import annotations
 
@@ -22,15 +24,18 @@ import numpy as np
 
 from .common import FT, point_in_rects, point_in_poly, lawn_bounds
 from .meshes import TREE, PALM, SHRUB, NOMINAL
+from . import yard
 
 INST_FLOATS = 10
 TREELINE_SPECIES_FLAG = 8.0      # species column += 8 for treeline rows (card-only)
+FAR_FRACTION = 0.4               # treeline rows actually placed per veg_treeline (60% cut)
+PALM_RING_FT = (16.0, 28.0)
 
 # per-species tint ranges (multipliers on the texture albedo) - live greens with variety
 _TINTS = {
-    TREE: ((0.80, 0.92, 0.70), (1.05, 1.08, 0.92)),
-    PALM: ((0.92, 0.95, 0.75), (1.10, 1.08, 0.90)),
-    SHRUB: ((0.70, 0.85, 0.65), (1.05, 1.10, 0.95)),
+    TREE: ((0.80, 0.90, 0.72), (0.98, 1.02, 0.88)),
+    PALM: ((0.92, 0.95, 0.75), (1.08, 1.06, 0.90)),
+    SHRUB: ((0.82, 0.92, 0.78), (0.95, 1.02, 0.88)),     # tight range: a planted, matching row
 }
 
 
@@ -46,6 +51,8 @@ def _clear(site, x, y, pad):
         return False
     if point_in_rects(x, y, site.house_rects, pad):
         return False
+    if point_in_rects(x, y, getattr(site, 'fp_rects', ()) or (), pad):
+        return False
     return point_in_poly(x, y, site.lawn)
 
 
@@ -53,128 +60,120 @@ def _far_from(pts, x, y, d):
     return all((x - px) ** 2 + (y - py) ** 2 >= d * d for px, py in pts)
 
 
-def place(site, vt) -> np.ndarray:
-    """-> float32 (n, INST_FLOATS) plants for this site and tier knobs (may be empty)."""
+def tall_ok(site, x, y, wall_clear=yard.TREE_WALL_CLEAR):
+    """Trees / palms: outside the front-yard keep-out and clear of every wall."""
+    if yard.in_front(site.house, x, y, yard.view_fronts(site.front)):
+        return False
+    rects = list(site.house_rects) + list(getattr(site, 'fp_rects', ()) or ())
+    if yard.wall_dist(x, y, site.house_rects) < wall_clear:
+        return False
+    if any(yard.rect_dist(x, y, b.rect) < 4 * FT for b in getattr(site, 'fbeds', ()) or ()):
+        return False
+    return _clear(site, x, y, 4 * FT) and not point_in_rects(x, y, rects, 4 * FT)
+
+
+def _shrubs(site, keep_out=()):
+    """Foundation rows (beds facing the views first) + drawn-bed grids."""
+    rng = site.rng('foundation')
+    fronts = yard.view_fronts(site.front)
+
+    def pri(b):
+        return -max(b.n[0] * e[0] + b.n[1] * e[1] for e in fronts)
+    rows = []
+    for bed in sorted(getattr(site, 'fbeds', ()) or (), key=lambda b: (round(pri(b), 3), b.rect)):
+        pts = bed.row()
+        for i, (x, y) in enumerate(pts):
+            if any((x - kx) ** 2 + (y - ky) ** 2 < kr * kr for kx, ky, kr in keep_out):
+                continue
+            end = i in (0, len(pts) - 1) and len(pts) >= 3
+            rows.append(_row(rng, x, y, site.ground_z, SHRUB, (0.98, 1.06) if end else (0.82, 0.9)))
+    for r in site.beds:
+        x0, y0, x1, y1 = r
+        for gx in np.arange(x0 + 15.0, x1 - 14.0, 30.0):
+            for gy in np.arange(y0 + 15.0, y1 - 14.0, 30.0):
+                rows.append(_row(rng, float(gx), float(gy), site.ground_z, SHRUB, (0.7, 0.85)))
+    return rows
+
+
+def place(site, vt, keep_out=()) -> np.ndarray:
+    """-> float32 (n, INST_FLOATS) plants for this site and tier knobs (may be empty).
+    keep_out: (x, y, r) circles left free for props (AC pad)."""
     if site is None or not vt.get('veg_plants'):
         return np.zeros((0, INST_FLOATS), 'f4')
     z = site.ground_z
-    rows, used = [], []
     cap = int(vt.get('veg_max_plants', 0))
-    # 1. foundation shrubs along exterior walls
-    rng = site.rng('foundation')
     hx0, hy0, hx1, hy1 = site.house
-    for wl in sorted(site.walls, key=lambda w: (round(w.a[0]), round(w.a[1]), w.n)):
-        L = wl.length
-        if L < 48.0:
-            continue
-        dx, dy = (wl.b[0] - wl.a[0]) / L, (wl.b[1] - wl.a[1]) / L
-        n = max(1, int((L - 24.0) / (4.5 * FT)))
-        step = (L - 24.0) / n
-        for k in range(n + 1):
-            s = 12.0 + k * step + rng.uniform(-6.0, 6.0)
-            off = 30.0 + rng.uniform(-4.0, 6.0)
-            x = wl.a[0] + dx * s + wl.n[0] * off
-            y = wl.a[1] + dy * s + wl.n[1] * off
-            if not _clear(site, x, y, 20.0) or not _far_from(used, x, y, 30.0):
-                continue
-            if rng.uniform() < 0.12:          # natural gaps
-                continue
-            rows.append(_row(rng, x, y, z, SHRUB, (0.75, 1.25)))
-            used.append((x, y))
-    # 2. palms near the house corners (diagonals), 9-14 ft out
-    rng = site.rng('palms')
-    corners = [(hx0, hy0, -1, -1), (hx1, hy0, 1, -1), (hx1, hy1, 1, 1), (hx0, hy1, -1, 1)]
-    order = rng.permutation(4)
-    want = int(vt.get('veg_palms', 0))
-    placed = 0
-    for ci in list(order) * 2:
-        if placed >= want:
-            break
-        cx, cy, sx, sy = corners[ci]
-        for _try in range(6):
-            r = rng.uniform(9.0, 14.0) * FT
-            a = math.atan2(sy, sx) + rng.uniform(-0.45, 0.45)
-            x, y = cx + math.cos(a) * r, cy + math.sin(a) * r
-            if _clear(site, x, y, 4 * FT) and _far_from(used, x, y, 6 * FT):
-                rows.append(_row(rng, x, y, z, PALM, (0.8, 1.15)))
-                used.append((x, y))
-                placed += 1
-                break
-    # 3. shade trees: open yard, far from house and drive
+    cx, cy = (hx0 + hx1) / 2, (hy0 + hy1) / 2
+    fronts = yard.view_fronts(site.front)
+    tall, used = [], []
+
+    def backness(x, y):     # larger = further behind the house from every view
+        return -max((x - cx) * e[0] + (y - cy) * e[1] for e in fronts)
+    # 1. shade trees: back yard, crown clear of the roof
     rng = site.rng('shade')
     lx0, ly0, lx1, ly1 = lawn_bounds(site)
     cands = []
-    for gx in np.linspace(lx0 + 12 * FT, lx1 - 12 * FT, 9):
-        for gy in np.linspace(ly0 + 12 * FT, ly1 - 12 * FT, 9):
+    for gx in np.linspace(lx0 + 12 * FT, lx1 - 12 * FT, 11):
+        for gy in np.linspace(ly0 + 12 * FT, ly1 - 12 * FT, 11):
             x, y = float(gx + rng.uniform(-3, 3) * FT), float(gy + rng.uniform(-3, 3) * FT)
-            if not _clear(site, x, y, 10 * FT):
+            if not tall_ok(site, x, y, yard.SHADE_WALL_CLEAR):
                 continue
-            dh = max(hx0 - x, 0, x - hx1) ** 2 + max(hy0 - y, 0, y - hy1) ** 2
-            dh = math.sqrt(dh)
-            if dh < 22 * FT:
-                continue                          # crown clear of the roof
-            # prefer the back yard (away from the street), moderate distance
-            back = -((x - site.center[0]) * site.front[0] + (y - site.center[1]) * site.front[1])
-            score = back * 0.6 - abs(dh - 32 * FT) * 0.8 + rng.uniform(0, 2 * FT)
+            dh = yard.wall_dist(x, y, site.house_rects)
+            score = backness(x, y) * 0.5 - abs(dh - 30 * FT) * 0.8 + rng.uniform(0, 2 * FT)
             cands.append((score, x, y))
     cands.sort(reverse=True)
-    trees = 0
     for _s, x, y in cands:
-        if trees >= int(vt.get('veg_trees', 0)):
+        if sum(1 for r in tall if r[8] == TREE) >= int(vt.get('veg_trees', 0)):
             break
-        if _far_from(used, x, y, 18 * FT):
-            rows.append(_row(rng, x, y, z, TREE, (0.85, 1.1)))
+        if _far_from(used, x, y, 24 * FT):
+            tall.append(_row(rng, x, y, z, TREE, (0.85, 1.05)))
             used.append((x, y))
-            trees += 1
-    # 4. lawn edge planting (property line), gaps on the street side
-    rng = site.rng('edge')
-    P = list(site.lawn)
-    for i in range(len(P)):
-        a, b = np.asarray(P[i], 'f8'), np.asarray(P[(i + 1) % len(P)], 'f8')
-        L = float(np.linalg.norm(b - a))
-        if L < 10 * FT:
-            continue
-        t = (b - a) / L
-        inward = np.array([-t[1], t[0]])
-        mid = (a + b) / 2
-        if point_in_poly(*(mid + inward * 24.0), site.lawn) is False:
-            inward = -inward
-        street = float(np.dot(-inward, site.front)) > 0.7
-        s = rng.uniform(4, 9) * FT
-        while s < L - 4 * FT:
-            p = a + t * s + inward * rng.uniform(3.0, 6.0) * FT
-            x, y = float(p[0]), float(p[1])
-            if not street and _clear(site, x, y, 3 * FT) and _far_from(used, x, y, 5 * FT):
-                sp = PALM if rng.uniform() < 0.08 else SHRUB
-                sc = (0.55, 0.85) if sp == PALM else (0.9, 1.6)
-                rows.append(_row(rng, x, y, z, sp, sc))
-                used.append((x, y))
-            s += rng.uniform(9, 16) * FT
-    if cap and len(rows) > cap:
-        # keep trees/palms, thin shrubs evenly (deterministic)
-        keep = [r for r in rows if r[8] != SHRUB]
-        shrubs = [r for r in rows if r[8] == SHRUB]
-        room = max(0, cap - len(keep))
-        if room and shrubs:
-            idx = np.linspace(0, len(shrubs) - 1, room).round().astype(int)
-            keep += [shrubs[i] for i in sorted(set(idx.tolist()))]
-        rows = keep[:cap]
-    # 5. distant treeline (cards only), High/Ultra
-    nt = int(vt.get('veg_treeline', 0))
+    # 2. palms: ring 16-28 ft out, back / side first, spaced
+    rng = site.rng('palms')
+    want = int(vt.get('veg_palms', 0))
+    pc = []
+    for k in range(48):
+        a = 2 * math.pi * (k + rng.uniform(0.2, 0.8)) / 48
+        ex, ey = math.cos(a), math.sin(a)
+        # distance from the house box edge along the ray
+        tx = (hx1 - cx) / abs(ex) if abs(ex) > 1e-6 else 1e9
+        ty = (hy1 - cy) / abs(ey) if abs(ey) > 1e-6 else 1e9
+        r = min(tx, ty) + rng.uniform(*PALM_RING_FT) * FT
+        x, y = cx + ex * r, cy + ey * r
+        if tall_ok(site, x, y):
+            pc.append((backness(x, y) + rng.uniform(0, 6 * FT), x, y))
+    pc.sort(reverse=True)
+    for _s, x, y in pc:
+        if sum(1 for r in tall if r[8] == PALM) >= want:
+            break
+        if _far_from(used, x, y, 12 * FT):
+            tall.append(_row(rng, x, y, z, PALM, (0.85, 1.1)))
+            used.append((x, y))
+    # 3. foundation shrubs (rows), thinned evenly per bed order if over the cap
+    shrubs = _shrubs(site, keep_out)
+    room = max(0, cap - len(tall)) if cap else len(shrubs)
+    if len(shrubs) > room:
+        shrubs = shrubs[:room]                 # beds facing the views keep their full rows
+    rows = tall + shrubs
+    # 4. sparse distant treeline (cards only), High/Ultra, behind and beside the lot
+    nt = int(round(int(vt.get('veg_treeline', 0)) * FAR_FRACTION))
     if nt:
         rng = site.rng('treeline')
-        cx, cy = (lx0 + lx1) / 2, (ly0 + ly1) / 2
+        tcx, tcy = (lx0 + lx1) / 2, (ly0 + ly1) / 2
         r0 = max(lx1 - lx0, ly1 - ly0) * 0.5 + 40 * FT
-        for k in range(nt):
-            a = 2 * math.pi * (k + rng.uniform(0.1, 0.9)) / nt
-            # leave the street view open
-            if math.cos(a) * site.front[0] + math.sin(a) * site.front[1] > 0.75:
-                continue
+        placed, k = 0, 0
+        while placed < nt and k < nt * 6:
+            a = 2 * math.pi * (k * 0.618034 % 1.0) + rng.uniform(-0.05, 0.05)
+            k += 1
             r = r0 + rng.uniform(0, 60) * FT
+            x, y = tcx + math.cos(a) * r, tcy + math.sin(a) * r
+            if yard.in_front(site.house, x, y, fronts, margin=-20 * FT):
+                continue
             sp = PALM if rng.uniform() < 0.25 else TREE
-            row = _row(rng, cx + math.cos(a) * r, cy + math.sin(a) * r, z, sp, (0.8, 1.3))
+            row = _row(rng, x, y, z, sp, (0.8, 1.2))
             row[8] += TREELINE_SPECIES_FLAG
             rows.append(row)
+            placed += 1
     return np.asarray(rows, 'f4').reshape(-1, INST_FLOATS)
 
 
