@@ -37,6 +37,35 @@ LOG = logging.getLogger('denngl_passes.grass')
 _BREAKUP_FAILED = []
 
 
+def wind_uniforms(frame):
+    """Shared yard wind (QB PROPOSE_TO_CP.md sec. 7).  Reads frame.targets['wind']
+    when VegPrePass has published it; otherwise keeps today's dir/strength literals
+    and sets u_gust2 to (0, 0) so an unset gust leaves blades and cards unchanged.
+    When wind is published, u_gust2 is (gust_cell_in, gust_cells_per_s) with
+    fallbacks 900 in / 0.5 cells per s."""
+    targets = getattr(frame, 'targets', None) or {}
+    w = targets.get('wind') or {}
+    if not isinstance(w, dict):
+        w = {}
+    d = w.get('dir', (0.8, 0.6))
+    try:
+        wdir = (float(d[0]), float(d[1]))
+    except (TypeError, ValueError, IndexError):
+        wdir = (0.8, 0.6)
+    try:
+        wstr = float(w.get('strength', 0.35))
+    except (TypeError, ValueError):
+        wstr = 0.35
+    if w:
+        try:
+            gust2 = (float(w.get('gust_cell_in', 900.0)), float(w.get('gust_cells_per_s', 0.5)))
+        except (TypeError, ValueError):
+            gust2 = (900.0, 0.5)
+    else:
+        gust2 = (0.0, 0.0)
+    return {'u_wind_dir': wdir, 'u_wind_strength': wstr, 'u_gust2': gust2}
+
+
 def veg_breakup(inst, spec, tier):
     """QB grass-breakup hook (qb-rend-veg PROPOSE_TO_CP.md sec. 1): veg_lib.breakup.apply(inst,
     spec) returns a copy with the same shape / dtype / row order, so chunk starts, counts and the
@@ -171,7 +200,7 @@ class GrassField:
             'u_view_proj': vp if shadow else (frame.jittered_proj @ frame.view).astype('f4'),
             'u_cur_view_proj': frame.view_proj, 'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
             'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),
-            'u_prev_time': float(frame.time - frame.dt), 'u_wind_dir': (0.8, 0.6), 'u_wind_strength': 0.35,
+            'u_prev_time': float(frame.time - frame.dt), **wind_uniforms(frame),
             'u_wind_gust_scale': 90.0, 'u_lod_dist': (t.grass_lod_near, t.grass_lod_far),
             'u_lod_min_density': t.grass_lod_min_density, 'u_lod_fade': 0.06,
         })
@@ -272,7 +301,7 @@ class CardField(GrassField):
             'u_cur_view_proj': frame.view_proj,
             'u_prev_view_proj': frame.prev_view_proj if frame.prev_view_proj is not None else frame.view_proj,
             'u_cam_pos': tuple(float(x) for x in cam), 'u_time': float(frame.time),
-            'u_wind_dir': (0.8, 0.6), 'u_wind_strength': 0.35, 'u_ring': (r0, r1, r2, r3),
+            **wind_uniforms(frame), 'u_ring': (r0, r1, r2, r3),
             'u_card_size': CARD_SIZE_IN, 'u_outside_fade': OUTSIDE_FADE,
         })
         drawn = 0

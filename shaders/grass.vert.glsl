@@ -19,6 +19,7 @@ uniform float u_prev_time;
 uniform vec2 u_wind_dir;          // normalized, plan XY
 uniform float u_wind_strength;    // 0..1
 uniform float u_wind_gust_scale;  // inches per gust cell
+uniform vec2 u_gust2;             // shared yard gust (cell inches, cells / s); (0, 0) = off
 uniform vec2 u_lod_dist;          // (full density until, zero density at) inches
 uniform float u_lod_min_density;  // density at u_lod_dist.y (before the card ring takes over)
 uniform float u_lod_fade;         // rank band that fades (0.05)
@@ -38,7 +39,8 @@ vec2 wind_offset(vec3 root, float t, float time) {
     float phase = dot(root.xy, u_wind_dir) * 0.045;
     float sway = sin(time * 1.7 + phase) * 0.6 + sin(time * 3.1 + phase * 2.3) * 0.25;
     float gust = value_noise(root.xy / u_wind_gust_scale - u_wind_dir * time * 0.8);
-    float amt = u_wind_strength * (0.35 * sway + 1.1 * gust);
+    float big = u_gust2.x > 0.0 ? value_noise(root.xy / u_gust2.x - u_wind_dir * time * u_gust2.y) : 0.0;
+    float amt = u_wind_strength * (0.35 * sway + 1.1 * gust + 0.6 * big);
     return u_wind_dir * amt * t * t;     // more bend toward the tip
 }
 vec3 blade_point(vec3 root, float yaw, float h, float w, float bend, float side, float t, float time, out vec3 nrm) {
