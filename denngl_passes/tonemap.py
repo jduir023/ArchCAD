@@ -80,8 +80,10 @@ class TonemapPass(Pass):
             self.f_exp[dst].use()
             bind_tex(a, 'u_lum', self.lum, 0)
             bind_tex(a, 'u_prev', self.exp[src], 1)
+            from .look import exposure_clamp           # r8: dusk may not be exposed back up past the cap
+            evc = exposure_clamp(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))
             set_all(a, {'u_lum_lod': float(int(math.log2(256))), 'u_dt': float(frame.dt), 'u_speed': 1.5,
-                        'u_key': KEY, 'u_ev_clamp': (0.05, 8.0), 'u_reset': 1 if self.first else 0})
+                        'u_key': KEY, 'u_ev_clamp': evc, 'u_reset': 1 if self.first else 0})
             self.res.fullscreen(a)
             exp_tex = self.exp[dst]
             self.ei = src

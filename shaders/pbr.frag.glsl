@@ -52,6 +52,10 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #ifndef FACADE_FILL_TINT
 #define FACADE_FILL_TINT vec3(1.08, 0.97, 0.86)
 #endif
+#ifndef FACADE_FILL_SAT
+#define FACADE_FILL_SAT 2.5         // r8: fill colour = the siding's own hue, chroma x this (t10 tint back)
+#endif
+uniform float u_ground_fill;       // r8: dusk sky fill on near-horizontal ground (look.ground_fill; 0 = off)
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -156,8 +160,17 @@ void main() {
         float wall = 1.0 - smoothstep(0.35, 0.75, abs(Ng.y));
         vec3 dome = 0.5 * (irradiance(s.N) + irradiance(WORLD_UP));
         dome = mix(dome, vec3(luminance(dome)) * FACADE_FILL_TINT, 0.6);   // pink dusk sky -> soft warm grey
-        col += hdr_safe(dome) * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
+        // r8: tinted by the surface albedo with its chroma boosted, so the siding keeps its colour
+        // (r7's grey fill alone took facade saturation 0.317 -> 0.188)
+        vec3 ftint = max(mix(vec3(luminance(s.albedo)), s.albedo, FACADE_FILL_SAT), vec3(0.0));
+        col += hdr_safe(dome) * ftint * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
              * min(u_facade_fill, 8.0) * wall;
+    }
+    if (u_ground_fill > 0.0 && !bad_f(u_ground_fill)) {   // r8: dusk sky fill on the lawn / ground / paving
+        float flat_up = smoothstep(0.75, 0.95, Ng.y);
+        vec3 sky_up = hdr_safe(irradiance(WORLD_UP));
+        col += sky_up * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
+             * min(u_ground_fill, 8.0) * flat_up;
     }
     if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
         vec3 gi = hdr_safe(texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb) * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;

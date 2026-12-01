@@ -129,6 +129,19 @@ def sky_grey(sky):
     return tuple(round(min(max(x, 0.0), 2.0), 4) for x in v[:3]) + (round(min(max(v[3], 0.0), 1.0), 4),)
 
 
+def sky_bg_uniform(sky):
+    """r8: sky.frag u_sky_bg (gain, lo, hi, on) from the frame sky's 'bg' (look.sky_bg, set by frame_view at
+    dusk); (1, 0, 1, 0) = off.  Bad values -> off; gain clamped 0..1."""
+    z = (sky or {}).get('bg')
+    try:
+        v = tuple(float(x) for x in z)
+    except (TypeError, ValueError):
+        return (1.0, 0.0, 1.0, 0.0)
+    if len(v) != 4 or not all(math.isfinite(x) for x in v):
+        return (1.0, 0.0, 1.0, 0.0)
+    return (min(max(v[0], 0.0), 1.0), min(max(v[1], -1.0), 1.0), min(max(v[2], -1.0), 1.0), 1.0 if v[3] > 0.5 else 0.0)
+
+
 def haze_color(horizon):
     h = np.asarray(horizon, dtype=np.float64) * 0.9
     y = float(h @ np.array([0.2126, 0.7152, 0.0722]))
@@ -187,6 +200,8 @@ class SkyIBLPass(Pass):
             'u_sun_dir': tuple(float(x) for x in frame.sun_dir), 'u_sun_color': tuple(float(x) for x in frame.sun_color),
             'u_sky_zenith': sky_zenith(sky), 'u_sky_grey': sky_grey(sky),
         })
+        if has_uniform(prog, 'u_sky_bg'):     # r8: dusk background darker above the horizon glow (sky.frag only)
+            set_all(prog, {'u_sky_bg': sky_bg_uniform(sky)})
         if has_uniform(prog, 'u_hdri'):
             tex = self._hdri(sky['hdri']) if mode else self.res.white_tex()
             bind_tex(prog, 'u_hdri', tex, 7)
