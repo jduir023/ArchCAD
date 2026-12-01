@@ -28,11 +28,32 @@ from .veg_lib.scatter import place, lod_split, bounds_radius, INST_FLOATS, TREEL
 from .veg_lib.lot import anchors
 from .veg_lib import toggles
 
-DRAW_FLOATS = 11            # instance row + LOD fade
+DRAW_FLOATS = INST_FLOATS + 1     # instance row + LOD fade
 WIND_DIR = (0.8, 0.6)       # same plan wind as CP's grass
 WIND_STRENGTH = 0.35
-SWAY_IN = {vm.TREE: 10.0, vm.PALM: 16.0, vm.SHRUB: 2.5}
-FLUTTER_IN = {vm.TREE: 1.2, vm.PALM: 2.2, vm.SHRUB: 0.6}
+GUST = (900.0, 0.5)         # gust cell (inches), travel (cells / s): ~37 ft/s gust fronts
+NSP = 16                    # u_sp_wind slots (veg_wind.glsl VEG_NSP)
+# QB-15x5 per species: (tip sway in, flutter in, sway rate rad/s, frond wave rate).  Tip sway at
+# full gust stays under 8% of the plant height (palms ~5%, shade tree 3%); flutter is a few inches (leaves) at most.
+SP_WIND = {vm.TREE: (10.0, 1.2, 0.9, 0.0), vm.PALM: (16.0, 2.2, 1.1, 1.2), vm.SHRUB: (2.5, 0.6, 1.6, 0.0)}
+SWAY_FRAC_MAX = 0.08        # tip sway / nominal height, every species (tests)
+FLUTTER_MAX_IN = 3.0
+
+
+def sp_wind_array():
+    """(NSP, 4) float32 u_sp_wind table; unused slots = shrub-like."""
+    a = np.tile(np.asarray(SP_WIND[vm.SHRUB], 'f4'), (NSP, 1))
+    for sp, v in SP_WIND.items():
+        a[sp] = v
+    return a
+
+
+def wind_state():
+    """The yard wind QB's plants use, published as frame.targets['wind'] so CP's grass can
+    sway with the same gusts (PROPOSE_TO_CP.md sec. 7)."""
+    return {'dir': WIND_DIR, 'strength': WIND_STRENGTH, 'gust_cell_in': GUST[0], 'gust_cells_per_s': GUST[1]}
+
+
 BARK_TINT = {vm.TREE: (0.95, 0.9, 0.85), vm.PALM: (0.95, 0.92, 0.88), vm.SHRUB: (0.8, 0.7, 0.6)}
 ALPHA_CUT = 0.5
 PROGRAMS = {
@@ -220,7 +241,7 @@ class VegPlantsPass(Pass):
         cu = camera_uniforms(frame)
         common = {'u_time': float(frame.time), 'u_prev_time': float(frame.time - frame.dt),
                   'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH, 'u_alpha_cut': ALPHA_CUT,
-                  'u_translucency': 0.55}
+                  'u_translucency': 0.55, 'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 1.0}
         sp_col = inst[:, 8]
         if len(near):
             p = self.program('veg_plant', frame)
@@ -235,10 +256,10 @@ class VegPlantsPass(Pass):
                     continue
                 rows = np.hstack([inst[near[m]], nf[m][:, None]])
                 buf = self._upload('near', sp, rows)
-                set_all(p, {'u_sway_amp': SWAY_IN[sp], 'u_flutter': FLUTTER_IN[sp], 'u_bark_tint': BARK_TINT[sp]})
+                set_all(p, {'u_bark_tint': BARK_TINT[sp]})
                 vbo, ibo, _n = g['mesh'][sp]
                 v = _vao(ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                  (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                                  (buf, '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
                          (id(p), ('near', sp)))
                 v.render(moderngl.TRIANGLES, instances=int(m.sum()))
                 self.drawn['near'] += int(m.sum())
@@ -250,11 +271,11 @@ class VegPlantsPass(Pass):
             bind_lighting(p, frame, first_unit=8)
             bind_tex(p, 'u_impostors', g['textures']['veg_impostors.png'], 0)
             ext = np.asarray([vm.impostor_extent(s) for s in (vm.TREE, vm.PALM, vm.SHRUB)], 'f4')
-            set_all(p, {'u_card_ext': ext, 'u_cells': 3.0, 'u_sway_amp': 8.0})
+            set_all(p, {'u_card_ext': ext, 'u_cells': 3.0})
             rows = np.hstack([inst[far], ff[:, None]])
             buf = self._upload('far', 0, rows)
             v = _vao(ctx, p, [(g['card_vbo'], '2f', ('in_corner',)),
-                              (buf, '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
+                              (buf, '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], g['card_ibo'], self._vaos,
                      (id(p), ('far', 0)))
             v.render(moderngl.TRIANGLES, instances=len(far))
             self.drawn['far'] = len(far)
@@ -292,14 +313,14 @@ class VegPlantsPass(Pass):
         set_all(p, {'u_view_proj': np.asarray(view_proj, 'f4'), 'u_cur_view_proj': np.asarray(view_proj, 'f4'),
                     'u_prev_view_proj': np.asarray(view_proj, 'f4'), 'u_time': float(frame.time),
                     'u_prev_time': float(frame.time), 'u_wind_dir': WIND_DIR, 'u_wind_strength': WIND_STRENGTH,
+                    'u_gust': GUST, 'u_sp_wind': sp_wind_array(), 'u_flutter_mul': 0.0,
                     'u_alpha_cut': ALPHA_CUT, 'u_cam_pos': tuple(float(x) for x in frame.cam_pos)})
         bind_tex(p, 'u_leaf_atlas', g['textures']['veg_leaf_atlas.png'], 0)
         n = 0
         for sp, cnt in todo:
-            set_all(p, {'u_sway_amp': SWAY_IN[sp], 'u_flutter': 0.0})
             vbo, ibo, _ = g['mesh'][sp]
             v = _vao(self.ctx, p, [(vbo, '3f 3f 2f 3f', ('in_pos', 'in_nrm', 'in_uv', 'in_attr')),
-                                   (g['sbuf'][sp], '4f 4f 3f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
+                                   (g['sbuf'][sp], '4f 4f 4f/i', ('in_i0', 'in_i1', 'in_i2'))], ibo, self._vaos,
                      (id(p), ('shadow', sp)))
             v.render(moderngl.TRIANGLES, instances=cnt)
             n += cnt
@@ -383,6 +404,7 @@ class VegPrePass(Pass):
                 if not any(getattr(c, '__self__', None) is plants and getattr(c, '__name__', '') == cb.__name__
                            for c in reg):
                     reg.append(cb)
+        T['wind'] = wind_state()
         T['veg_pre'] = True
 
     def _release(self):

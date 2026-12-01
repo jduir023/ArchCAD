@@ -2,7 +2,9 @@
 
 Input: a veg_common.Site (plan inches, Z up) and the veg_tier() knobs.  Output: a
 float32 table, one row per plant (INST_FLOATS):
-    x, y, z (plan root), yaw (rad), scale, tint r, g, b, species, seed (0..1)
+    x, y, z (plan root), yaw (rad), scale, tint r, g, b, class, seed (0..1), species
+class = placement role / rule class (TREE framing tree, PALM tall accent, SHRUB foundation;
++ TREELINE_SPECIES_FLAG for the card-only treeline), species = veg_lib.meshes species id.
 Same footprint -> same seed -> same yard, every run (no time, no global RNG).
 Runtime only: nothing here is stored in the Scene, the document or a file.
 
@@ -26,7 +28,8 @@ from .common import FT, point_in_rects, point_in_poly, lawn_bounds
 from .meshes import TREE, PALM, SHRUB, NOMINAL
 from . import yard
 
-INST_FLOATS = 10
+INST_FLOATS = 11
+SPECIES_COL = 10
 TREELINE_SPECIES_FLAG = 8.0      # species column += 8 for treeline rows (card-only)
 FAR_FRACTION = 0.4               # treeline rows actually placed per veg_treeline (60% cut)
 PALM_RING_FT = (16.0, 28.0)
@@ -39,11 +42,11 @@ _TINTS = {
 }
 
 
-def _row(rng, x, y, z, sp, scale_rng):
+def _row(rng, x, y, z, sp, scale_rng, species=None):
     lo, hi = _TINTS[sp]
     t = rng.uniform(lo, hi)
     return [x, y, z, rng.uniform(0, 2 * math.pi), rng.uniform(*scale_rng), t[0], t[1], t[2], float(sp),
-            rng.uniform(0, 1)]
+            rng.uniform(0, 1), float(sp if species is None else species)]
 
 
 def _clear(site, x, y, pad):

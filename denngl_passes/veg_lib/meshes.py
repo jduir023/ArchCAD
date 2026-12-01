@@ -19,6 +19,7 @@ VERT_FLOATS = 11
 
 SPECIES = ('shade_tree', 'palm', 'shrub')
 TREE, PALM, SHRUB = 0, 1, 2
+SPECIES_IDS = (TREE, PALM, SHRUB)
 
 # Leaf atlas regions (GL uv, v = 0 at the image bottom): broadleaf cluster, shrub
 # cluster, palm frond (u along the frond, base -> tip; v across).
@@ -28,6 +29,11 @@ ATLAS_FROND = (0.0, 0.0, 1.0, 0.5)
 
 # Nominal size at instance scale 1 (width, height), inches: impostor cards and culling.
 NOMINAL = {TREE: (30 * FT, 30 * FT), PALM: (20 * FT, 27 * FT), SHRUB: (4.2 * FT, 3.2 * FT)}
+
+
+def nominal(sp):
+    """(width, height) inches at instance scale 1 for a species id."""
+    return NOMINAL[int(sp)]
 
 
 class _Builder:
