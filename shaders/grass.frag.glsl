@@ -27,6 +27,9 @@ uniform vec3 u_grass_root;        // linear albedo at the root
 uniform vec3 u_grass_tip;         // linear albedo at the tip
 uniform float u_translucency;
 uniform float u_wet;               // r6: rain wetness 0..1 (look option 'wet'): darker, richer, glossy blades
+#ifndef GROUND_FILL_SHADE
+#define GROUND_FILL_SHADE 2.0      // r9: dusk ground fill x this in the sun's shadow (lawn in the house's shadow read near-black)
+#endif
 uniform float u_ground_fill;       // r8: dusk sky fill on the blades (look.ground_fill; 0 = off)
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
@@ -55,7 +58,8 @@ void main() {
     vec3 irr = irradiance(N);
     col += irr * albedo * ao * u_ibl_intensity;
     if (u_ground_fill > 0.0 && !bad_f(u_ground_fill))   // r8: dusk: lawn reads dark green, not black
-        col += hdr_safe(irradiance(WORLD_UP)) * albedo * ao * max(u_ibl_intensity, 0.0) * min(u_ground_fill, 8.0);
+        col += hdr_safe(irradiance(WORLD_UP)) * albedo * ao * max(u_ibl_intensity, 0.0) * min(u_ground_fill, 8.0)
+             * mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0));   // r9: more in the house's shadow
     if (wet > 0.0) {                    // r6: water film on the blades mirrors the (grey) sky, Schlick
         float fr = 0.02 + 0.98 * pow(1.0 - saturate(abs(dot(N, V))), 5.0);
         col += env_prefilter(reflect(-V, N), 0.3) * fr * GRASS_WET_SHEEN * wet * ao * u_ibl_intensity;

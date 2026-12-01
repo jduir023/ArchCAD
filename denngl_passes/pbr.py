@@ -216,6 +216,9 @@ class OpaquePBRPass(Pass):
         if has_uniform(p, 'u_ground_fill'):   # r8: dusk ground / lawn sky fill (0 in daylight)
             from .look import ground_fill
             set_all(p, {'u_ground_fill': ground_fill(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})
+        if has_uniform(p, 'u_wall_neutral'):  # r9: daylight walls keep their own colour (0 at dusk)
+            from .look import wall_neutral
+            set_all(p, {'u_wall_neutral': wall_neutral(getattr(frame, 'night_k', 0.0), getattr(frame, 'look', None))})
         if has_uniform(p, 'u_pl_count'):      # task 9.3: porch / wall lights (0 in daylight)
             pu = getattr(frame, 'pl_uniforms', None)
             if pu is None:

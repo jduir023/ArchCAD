@@ -57,12 +57,19 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #endif
 uniform vec4 u_lap;                // r8: lap siding (pbr_materials.lap_params): x courses per uv.y (world up), y shadow, z tilt, w on
 #ifndef LAP_SHADOW_W
-#define LAP_SHADOW_W 0.16           // r8: shadow band under each butt, share of the course
+#define LAP_SHADOW_W 0.24           // r8: shadow band under each butt, share of the course (r9: 0.16 -> 0.24, squared = soft tail)
 #endif
 #ifndef LAP_STREAK
 #define LAP_STREAK 0.2              // r8: weathering run-off streaks kept on lap siding (= pbr_materials.LAP_STREAK)
 #endif
 uniform float u_ground_fill;       // r8: dusk sky fill on near-horizontal ground (look.ground_fill; 0 = off)
+#ifndef GROUND_FILL_SHADE
+#define GROUND_FILL_SHADE 2.0      // r9: dusk ground fill x this in the sun's shadow (lawn in the house's shadow read near-black)
+#endif
+uniform float u_wall_neutral;      // r9: daylight walls: share of the sky ambient's hue taken out (look.wall_neutral; 0 = off)
+#ifndef WALL_NEUTRAL_TINT
+#define WALL_NEUTRAL_TINT vec3(1.02, 1.0, 0.97)   // r9: what's left is a hair warm, never blue
+#endif
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
@@ -111,6 +118,7 @@ void main() {
         float fw = max(fwidth(c), 1e-4);
         float vis = (1.0 - smoothstep(0.25, 0.6, fw)) * vert;   // fades before a course is ~2 px (no moire)
         float sh = smoothstep(1.0 - LAP_SHADOW_W - fw, 1.0 - 0.5 * fw, t);   // under the next course's butt
+        sh *= sh;                                                             // r9: dark at the butt, soft tail
         float lip = 1.0 - smoothstep(0.0, 0.05 + fw, t);                      // the butt edge catches light
         float ks = clamp(u_lap.y, 0.0, 1.0) * sh * vis;
         s.albedo *= (1.0 - 0.5 * ks) * (1.0 + 0.06 * lip * vis);
@@ -177,6 +185,14 @@ void main() {
     float ssao = unit_safe(texture(u_ssao, gl_FragCoord.xy / u_screen).r, 1.0);
     vec3 specw;
     vec3 amb = ibl_ambient(v_world, s.N, V, s.albedo, s.metal, s.rough, s.spec, s.ao * ssao, specw);
+    // r9: on walls in daylight the blue sky dome (and the green lawn bounce below) tinted white siding
+    // blue / its lap edges yellow-green; keep the light's strength, take its hue out, keep the albedo's
+    float wall_n = 0.0;
+    if (u_wall_neutral > 0.0 && !bad_f(u_wall_neutral))
+        wall_n = min(u_wall_neutral, 1.0) * (1.0 - smoothstep(0.35, 0.75, abs(Ng.y))) * (1.0 - s.metal);
+    vec3 a_hue = s.albedo / max(luminance(s.albedo), 1e-3) * WALL_NEUTRAL_TINT;
+    if (wall_n > 0.0)
+        amb = hdr_safe(mix(amb, a_hue * luminance(amb), wall_n));
     col += amb;
     if (u_facade_fill > 0.0 && !bad_f(u_facade_fill)) {   // r7: dusk facade fill (walls only, not ground / roof / sky)
         float wall = 1.0 - smoothstep(0.35, 0.75, abs(Ng.y));
@@ -192,10 +208,11 @@ void main() {
         float flat_up = smoothstep(0.75, 0.95, Ng.y);
         vec3 sky_up = hdr_safe(irradiance(WORLD_UP));
         col += sky_up * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
-             * min(u_ground_fill, 8.0) * flat_up;
+             * min(u_ground_fill, 8.0) * flat_up * mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0));
     }
     if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
         vec3 gi = hdr_safe(texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb) * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;
+        if (wall_n > 0.0) gi = hdr_safe(mix(gi, a_hue * luminance(gi), wall_n));   // r9: no green lawn bounce on walls
         // energy cap (task 7.3): the screen-space bounce saturates softly at SSGI_CAP x the
         // pixel's sky ambient, so a sunlit lawn can tint a wall but never blow it out
         float gl = luminance(gi), cap = SSGI_CAP * max(luminance(amb), 0.0) + 1e-4;

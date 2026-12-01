@@ -26,6 +26,11 @@ LOOK_DEFAULTS = {
     'ground_fill': True,      # r8: dusk sky fill on the lawn / ground / grass blades (dark green, not black)
     'dusk_sky_bg': True,      # r8: the dusk sky background is darker above the horizon glow (eye-level sky < day)
     'dusk_sky_gain': 0.0,     # r8: that gain (0 = DUSK_SKY_BG[0]); a tuning knob, clamped 0.05..1
+    'wall_neutral': True,     # r9: daylight walls keep their own colour (sky-blue / lawn-green ambient hue taken out)
+    'wall_neutral_k': 0.0,    # r9: that share (0 = WALL_NEUTRAL); a tuning knob, clamped 0..1
+    'facade_fill_k': 0.0,     # r9: dusk facade fill strength (0 = FACADE_FILL); a tuning knob, clamped 0..6
+    'ground_fill_k': 0.0,     # r9: dusk ground fill strength (0 = GROUND_FILL); a tuning knob, clamped 0..8
+    'dusk_exposure_min': 0.0, # r9: dusk exposure floor (0 = DUSK_EXPOSURE_MIN); a tuning knob, clamped to the cap
 }
 
 
@@ -61,6 +66,10 @@ def look_options(targets=None, gpu=None) -> dict:
     out['wet'] = min(max(out['wet'], 0.0), 1.0)
     out['dusk_exposure_max'] = min(max(out['dusk_exposure_max'], 0.0), EXPOSURE_MAX)
     out['dusk_sky_gain'] = min(max(out['dusk_sky_gain'], 0.0), 1.0)
+    out['wall_neutral_k'] = min(max(out['wall_neutral_k'], 0.0), 1.0)
+    out['facade_fill_k'] = min(max(out['facade_fill_k'], 0.0), 6.0)
+    out['ground_fill_k'] = min(max(out['ground_fill_k'], 0.0), 8.0)
+    out['dusk_exposure_min'] = min(max(out['dusk_exposure_min'], 0.0), EXPOSURE_MAX)
     return out
 
 
@@ -202,7 +211,18 @@ def dusk_fill(night_k, look=None) -> float:
 # most of it back on the walls; this one adds sky-dome irradiance only on vertical faces (pbr.frag
 # u_facade_fill x the mean of the wall's and the zenith irradiance), so the facades gain on the lawn,
 # roof and sky and the low warm sun / dark-sky look stays.
-FACADE_FILL = 2.6                      # r8: 2.0 -> 2.6 (the exposure cap holds it; facade ~150-165)
+FACADE_FILL = 3.0                      # r8: 2.0 -> 2.6 (the exposure cap holds it; facade ~150-165); r9: 3.0 (t13e house dusk 2.8: 148.3, 3.0: 150.8 sat .274)
+
+
+def _knob(look, name, hi):
+    """r9: a look tuning knob (0 / missing / bad = use the default constant) -> value in (0, hi] or None."""
+    try:
+        v = float((look or {}).get(name, 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v) or v <= 0.0:
+        return None
+    return min(v, hi)
 
 
 def facade_fill(night_k, look=None) -> float:
@@ -216,7 +236,8 @@ def facade_fill(night_k, look=None) -> float:
         return 0.0
     if not math.isfinite(k):
         return 0.0
-    return FACADE_FILL * min(max(k, 0.0), 1.0)
+    g = _knob(look, 'facade_fill_k', 6.0) or FACADE_FILL
+    return g * min(max(k, 0.0), 1.0)
 
 
 # r8: dusk exposure cap.  Auto exposure keys the frame to a mid grey, so a dark dusk frame is opened
@@ -227,12 +248,18 @@ def facade_fill(night_k, look=None) -> float:
 EXPOSURE_MIN = 0.05
 EXPOSURE_MAX = 8.0                     # tonemap exposure_adapt u_ev_clamp (daylight range)
 DUSK_EXPOSURE_MAX = 1.1
+# r9: dusk exposure floor.  A big bright facade (the dusk facade fill on gen:twostory's gable) keyed the
+# whole frame down (exposure 0.35 vs 0.45 on the house), so its lawn read near-black (22.8) whatever
+# the ground fill; at dusk the adaptation's lower bound eases (log-space, by night_k) up to this.
+DUSK_EXPOSURE_MIN = 0.45
+DUSK_FLOOR_K = 0.8                     # r9: the floor is fully on from this night_k (the 'dusk' sky's minimum)
 
 
 def exposure_clamp(night_k, look=None):
     """r8: (min, max) for exposure_adapt u_ev_clamp: (EXPOSURE_MIN, EXPOSURE_MAX) in daylight; at dusk the
-    max eases geometrically to DUSK_EXPOSURE_MAX (or look 'dusk_exposure_max') by night_k.  Off with
-    look option dusk_ev_cap=off; a bad night_k / knob falls back to the daylight range."""
+    max eases geometrically to DUSK_EXPOSURE_MAX (or look 'dusk_exposure_max') by night_k, and (r9) the
+    min up to DUSK_EXPOSURE_MIN (or look 'dusk_exposure_min'), never above the max.  Off with look
+    option dusk_ev_cap=off; a bad night_k / knob falls back to the daylight range."""
     lk = look or {}
     if not bool(lk.get('dusk_ev_cap', True)):
         return (EXPOSURE_MIN, EXPOSURE_MAX)
@@ -245,7 +272,11 @@ def exposure_clamp(night_k, look=None):
         return (EXPOSURE_MIN, EXPOSURE_MAX)
     k = min(max(k, 0.0), 1.0)
     cap = min(max(cap, EXPOSURE_MIN * 2.0), EXPOSURE_MAX)
-    return (EXPOSURE_MIN, float(EXPOSURE_MAX * (cap / EXPOSURE_MAX) ** k))
+    hi = float(EXPOSURE_MAX * (cap / EXPOSURE_MAX) ** k)
+    flo = _knob(lk, 'dusk_exposure_min', EXPOSURE_MAX) or DUSK_EXPOSURE_MIN
+    flo = min(max(flo, EXPOSURE_MIN), cap)
+    lo = float(min(EXPOSURE_MIN * (flo / EXPOSURE_MIN) ** min(k / DUSK_FLOOR_K, 1.0), hi))
+    return (lo, hi)
 
 
 # r8: dusk sky background.  At eye level the frame's top is the sky 5-25 deg up, which the dusk
@@ -280,7 +311,7 @@ def sky_bg(sky_name, look=None):
 # dirt, paving) and on the grass blades, x GROUND_FILL by night_k.  Like the facade fill it is
 # exposure-aware through the dusk cap: the cap holds exposure, so the fill shows instead of being
 # exposed away, and the sky stays darker than day.
-GROUND_FILL = 3.5
+GROUND_FILL = 4.5                      # r9: 3.5 -> 4.5 with the dusk exposure floor (gen:twostory lawn 22.8 -> ~33); look 'ground_fill_k' overrides it
 
 
 def ground_fill(night_k, look=None) -> float:
@@ -294,7 +325,31 @@ def ground_fill(night_k, look=None) -> float:
         return 0.0
     if not math.isfinite(k):
         return 0.0
-    return GROUND_FILL * min(max(k, 0.0), 1.0)
+    g = _knob(look, 'ground_fill_k', 8.0) or GROUND_FILL
+    return g * min(max(k, 0.0), 1.0)
+
+
+# r9: daylight wall colour.  Under the blue midday dome a white / cream vinyl wall in shade read blue
+# (t12 gen:twostory shaded wall saturation 0.445) and its lap edges picked up the green lawn bounce.
+# pbr.frag u_wall_neutral keeps the ambient's strength on vertical faces but swaps its hue for the
+# surface's own (a hair warm), by this share; it eases out by night_k so the dusk facade fill / warm
+# sun keep the dusk look.
+WALL_NEUTRAL = 0.7
+
+
+def wall_neutral(night_k, look=None) -> float:
+    """r9: u_wall_neutral: WALL_NEUTRAL (or look 'wall_neutral_k') in daylight .. 0 at night_k = 1;
+    0 with look option wall_neutral=off or a bad night_k."""
+    if not bool((look or {}).get('wall_neutral', True)):
+        return 0.0
+    try:
+        k = float(night_k)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(k):
+        return 0.0
+    g = _knob(look, 'wall_neutral_k', 1.0) or WALL_NEUTRAL
+    return float(g * (1.0 - min(max(k, 0.0), 1.0)))
 
 
 def wet_sky_grade(wet):
