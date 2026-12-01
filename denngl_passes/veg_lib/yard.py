@@ -1,0 +1,283 @@
+"""Yard layout rules (QB, qb-rend-veg): foundation beds, tree keep-outs, view fronts.
+
+Pure CPU and runtime only, and no RNG: the bed layout is plain geometry from the lawn's
+footprint rects (CP's lawn ScatterSpec params['exclude_rects'], or the same rects
+derived from the scene meshes the way frame_view._lawn does). So the grass-breakup
+mask (built from the spec alone inside CP's GrassField) and the shrubs and mulch (built
+from the scene) always agree on where the beds are.
+
+Rules (CQ realism critique, 6:09 PM CT):
+* Beds: 42 in deep mulch strips along every exterior wall run with open ground in front
+  of it. Every 2 ft, an 8 ft probe must not hit the drive, a slab, a deck or a wall, and a
+  120 ft ray must not meet another wall (otherwise the face is interior). Runs shorter than 6 ft are dropped. Each bed gets one tidy row of shrubs 20 in out
+  at a 36 in pitch.
+* Keep-out for trees and palms: nothing in front of the house as seen from the default
+  views (Front az 0, Corner az 0.85, the viewer3d convention) or from the street side
+  (Site.front). Nothing within 15 ft of a wall.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+FT = 12.0
+BED_DEPTH = 42.0            # wall face -> mulch edge
+BED_ROW_OUT = 20.0          # shrub row, from the wall face
+BED_PITCH = 36.0            # shrub spacing along the row
+BED_TRIM = 6.0              # bed ends stop short of corners / gaps
+BED_MIN = 6 * FT
+SEG = 24.0                  # wall probe step
+PROBE = 8 * FT              # open ground in front of a wall face (no drive / slab / deck / wall)
+OUTSIDE = 120 * FT          # an exterior face sees no other wall along this ray (interior faces do)
+TREE_WALL_CLEAR = 15 * FT   # trees and palms: trunk at least this far from any wall
+SHADE_WALL_CLEAR = 22 * FT  # shade tree crown clear of the roof
+# default camera azimuths (viewer3d CAMERA_VIEWS 'Front' = 0.0, DennGL fits 'Corner' at 0.85):
+# camera forward in plan = (sin az, cos az), so the camera stands at -(sin az, cos az).
+DEFAULT_VIEW_AZ = (0.0, 0.85)
+
+
+@dataclass
+class YWall:
+    a: tuple
+    b: tuple
+    n: tuple
+    open: tuple             # per SEG segment: open lawn in front
+
+    @property
+    def length(self):
+        return math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
+
+
+@dataclass
+class Bed:
+    rect: tuple             # x0, y0, x1, y1 (plan in)
+    a: tuple                # run start on the wall face
+    b: tuple                # run end
+    n: tuple                # outward normal (away from the wall)
+
+    def row(self, pitch=BED_PITCH, out=BED_ROW_OUT):
+        """Shrub points along the bed, centred, evenly pitched."""
+        L = math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
+        k = max(1, int((L - 12.0) // pitch) + 1)
+        span = (k - 1) * pitch
+        s0 = (L - span) / 2
+        t = ((self.b[0] - self.a[0]) / max(L, 1e-9), (self.b[1] - self.a[1]) / max(L, 1e-9))
+        return [(self.a[0] + t[0] * (s0 + i * pitch) + self.n[0] * out,
+                 self.a[1] + t[1] * (s0 + i * pitch) + self.n[1] * out) for i in range(k)]
+
+
+def _seg_hits_rect(p, q, r, pad=0.0):
+    x0, y0, x1, y1 = r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad
+    t0, t1 = 0.0, 1.0
+    d = (q[0] - p[0], q[1] - p[1])
+    for k, (lo, hi) in enumerate(((x0, x1), (y0, y1))):
+        if abs(d[k]) < 1e-9:
+            if p[k] < lo or p[k] > hi:
+                return False
+            continue
+        a, b = (lo - p[k]) / d[k], (hi - p[k]) / d[k]
+        if a > b:
+            a, b = b, a
+        t0, t1 = max(t0, a), min(t1, b)
+        if t0 > t1:
+            return False
+    return True
+
+
+GROUND_SLAB = 100 * FT          # flat meshes wider than this both ways are ground, not a footprint
+SOLID_MIN = 96.0                # a house block at least 8 ft both ways = four exterior walls
+
+
+def footprint_rects(spec=None, meshes=None, ground_z=0.0):
+    """Plan rects of everything that reaches the lawn: the lawn spec's exclude_rects, else
+    the scene meshes (bounds + 2 in, like CP's frame_view._lawn)."""
+    if spec is not None:
+        params = (spec.get('params') if isinstance(spec, dict) else getattr(spec, 'params', None)) or {}
+        ex = params.get('exclude_rects') if isinstance(params, dict) else None
+        if ex is not None and len(np.asarray(ex).reshape(-1)):
+            return [tuple(float(v) for v in r) for r in np.asarray(ex, 'f8').reshape(-1, 4)]
+    out = []
+    for m in meshes or []:
+        if getattr(m, 'pick_only', False):
+            continue
+        lo, hi = m.bmin, m.bmax
+        if float(lo[1]) > ground_z + 30.0:
+            continue
+        if (float(hi[1]) - float(lo[1]) < 24.0 and float(hi[0]) - float(lo[0]) > GROUND_SLAB
+                and float(hi[2]) - float(lo[2]) > GROUND_SLAB):
+            continue                                  # a ground slab / terrain quad, not a footprint
+        out.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
+    return out
+
+
+def _thin_faces(rects):
+    """Both faces of every thin rect (a wall item), colinear touching runs merged."""
+    faces = {}
+    for r in rects:
+        w, d = r[2] - r[0], r[3] - r[1]
+        if not _thin(r):
+            continue
+        if w >= d:
+            for s, y in ((-1.0, r[1]), (1.0, r[3])):
+                faces.setdefault(('y', s, round(y)), []).append((r[0], r[2]))
+        else:
+            for s, x in ((-1.0, r[0]), (1.0, r[2])):
+                faces.setdefault(('x', s, round(x)), []).append((r[1], r[3]))
+    out = []
+    for (ax, s, c), spans in sorted(faces.items()):
+        spans.sort()
+        cur = list(spans[0])
+        merged = []
+        for lo, hi in spans[1:]:
+            if lo <= cur[1] + 4.0:
+                cur[1] = max(cur[1], hi)
+            else:
+                merged.append(cur)
+                cur = [lo, hi]
+        merged.append(cur)
+        for lo, hi in merged:
+            if ax == 'y':
+                out.append(((lo, float(c)), (hi, float(c)), (0.0, s)))
+            else:
+                out.append(((float(c), lo), (float(c), hi), (s, 0.0)))
+    return out
+
+
+def _thin(r):
+    w, d = r[2] - r[0], r[3] - r[1]
+    return min(w, d) < 16.0 and max(w, d) >= 48.0
+
+
+def yard_walls(rects):
+    """Exterior wall faces (open lawn in front), with a per-segment open flag."""
+    walls = [r for r in rects if _thin(r)]
+    out = []
+    for a, b, n in _thin_faces(rects):
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        k = max(1, int(L // SEG))
+        flags = []
+        for i in range(k):
+            t = (i + 0.5) / k
+            m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            p = (m[0] + n[0] * 3.0, m[1] + n[1] * 3.0)
+            q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
+            far = (m[0] + n[0] * OUTSIDE, m[1] + n[1] * OUTSIDE)
+            flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects)
+                         and not any(_seg_hits_rect(p, far, r, pad=-0.5) for r in walls))
+        if any(flags):
+            out.append(YWall(a, b, n, tuple(flags)))
+    return out
+
+
+def solid_walls(solids, rects):
+    """Exterior faces of solid house blocks (massing boxes, not wall items): the four sides of
+    every rect >= SOLID_MIN both ways, open where the first PROBE of lawn is clear of the
+    other footprints (a drive or slab on that side closes it)."""
+    out = []
+    for h in solids:
+        if min(h[2] - h[0], h[3] - h[1]) < SOLID_MIN:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in h[:4])
+        for a, b, n in (((x0, y0), (x1, y0), (0.0, -1.0)), ((x1, y0), (x1, y1), (1.0, 0.0)),
+                        ((x1, y1), (x0, y1), (0.0, 1.0)), ((x0, y1), (x0, y0), (-1.0, 0.0))):
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            k = max(1, int(L // SEG))
+            flags = []
+            for i in range(k):
+                t = (i + 0.5) / k
+                m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                p = (m[0] + n[0] * 6.0, m[1] + n[1] * 6.0)   # past a flush slab lip (+2 in pad)
+                q = (m[0] + n[0] * PROBE, m[1] + n[1] * PROBE)
+                flags.append(not any(_seg_hits_rect(p, q, r, pad=-0.5) for r in rects))
+            if any(flags):
+                out.append(YWall(a, b, n, tuple(flags)))
+    return out
+
+
+def _in_poly(x, y, poly):
+    inside, j = False, len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def foundation_beds(rects, lawn=None, solids=()):
+    """Mulch beds along the open runs of every exterior wall (see the module doc); `solids` =
+    solid house blocks whose sides count as walls too (see solid_walls)."""
+    beds = []
+    for w in yard_walls(rects) + solid_walls(solids, rects):
+        L = w.length
+        k = len(w.open)
+        seg = L / k
+        t = ((w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L)
+        i = 0
+        while i < k:
+            if not w.open[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < k and w.open[j + 1]:
+                j += 1
+            s0, s1 = i * seg + BED_TRIM, (j + 1) * seg - BED_TRIM
+            i = j + 1
+            if s1 - s0 < BED_MIN:
+                continue
+            a = (w.a[0] + t[0] * s0, w.a[1] + t[1] * s0)
+            b = (w.a[0] + t[0] * s1, w.a[1] + t[1] * s1)
+            o = (w.n[0] * BED_DEPTH, w.n[1] * BED_DEPTH)
+            xs = (a[0], b[0], a[0] + o[0], b[0] + o[0])
+            ys = (a[1], b[1], a[1] + o[1], b[1] + o[1])
+            rect = (min(xs), min(ys), max(xs), max(ys))
+            if lawn is not None and len(lawn) >= 3 and not all(
+                    _in_poly(x, y, lawn) for x, y in ((rect[0], rect[1]), (rect[2], rect[1]), (rect[2], rect[3]), (rect[0], rect[3]))):
+                continue
+            if any(_overlap(rect, o.rect) > 0.4 for o in beds):
+                continue                              # same run seen as a wall item and a solid side
+            beds.append(Bed(rect, a, b, w.n))
+    return beds
+
+
+def _overlap(r, o):
+    """Intersection area / the smaller rect's area."""
+    w = min(r[2], o[2]) - max(r[0], o[0])
+    h = min(r[3], o[3]) - max(r[1], o[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    small = min((r[2] - r[0]) * (r[3] - r[1]), (o[2] - o[0]) * (o[3] - o[1])) or 1.0
+    return w * h / small
+
+
+def view_fronts(site_front=(0.0, -1.0)):
+    """Unit plan vectors from the house toward each default camera, plus the street."""
+    out = [(-math.sin(az), -math.cos(az)) for az in DEFAULT_VIEW_AZ]
+    f = tuple(float(v) for v in site_front)
+    if all(abs(f[0] - e[0]) + abs(f[1] - e[1]) > 1e-6 for e in out):
+        out.append(f)
+    return out
+
+
+def in_front(house, x, y, fronts, margin=0.0):
+    """True when (x, y) lies ahead of the house's front-most extent toward any default
+    camera or the street (the front-yard keep-out for trees and palms)."""
+    cx, cy = (house[0] + house[2]) / 2, (house[1] + house[3]) / 2
+    hw, hh = (house[2] - house[0]) / 2, (house[3] - house[1]) / 2
+    for ex, ey in fronts:
+        if (x - cx) * ex + (y - cy) * ey > abs(ex) * hw + abs(ey) * hh - margin:
+            return True
+    return False
+
+
+def rect_dist(x, y, r):
+    dx = max(r[0] - x, 0.0, x - r[2])
+    dy = max(r[1] - y, 0.0, y - r[3])
+    return math.hypot(dx, dy)
+
+
+def wall_dist(x, y, rects):
+    return min((rect_dist(x, y, r) for r in rects), default=1e9)

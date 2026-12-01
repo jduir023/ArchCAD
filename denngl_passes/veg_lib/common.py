@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 FT = 12.0
-PASS_SLOTS = ('veg', 'post_hdr')
+PASS_SLOTS = ('pre_opaque', 'veg', 'post_hdr')
 
 # Proposed tier keys (CP adds them to tiers.Tier; until then this table is used).
 # Plants are off on Low, reduced on Medium, full on High (Ultra = High + more).
@@ -130,6 +130,8 @@ class Site:
     lawn: list = field(default_factory=list)        # plan polygon [(x, y), ...]
     front: tuple = (0.0, -1.0)          # unit vector toward the street (drive side)
     seed: int = 1
+    fp_rects: list = field(default_factory=list)    # lawn footprint rects (CP exclude_rects)
+    fbeds: list = field(default_factory=list)       # yard.Bed foundation beds (mulch + shrub rows)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -283,8 +285,11 @@ def site_from_scene(scene, scatter=None) -> Site | None:
             front = (1.0 if dx > 0 else -1.0, 0.0)
         else:
             front = (0.0, 1.0 if dy > 0 else -1.0)
+    from . import yard
+    fp = yard.footprint_rects(grass, meshes, gz)
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
-                paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved))
+                paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
+                fp_rects=fp, fbeds=yard.foundation_beds(fp, lawn, solids=house))
 
 
 def lawn_bounds(site):

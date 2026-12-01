@@ -85,9 +85,9 @@ def build_mask(site, res=RES):
     for r in site.paved:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, np.clip(1 - d / 8.0, 0, 1) * 0.55)
-    for r in site.beds:
+    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or ()]:
         d = _rect_dist(X, Y, r)
-        dirt = np.maximum(dirt, (d < 1.0) * 1.0)
+        dirt = np.maximum(dirt, (d < 1.0) * 1.0)      # planting beds: mulch, no blades
     # dryness: sun-baked open lawn + low-frequency patches, wetter near the house shade
     dh = np.min([_rect_dist(X, Y, r) for r in site.house_rects], axis=0) if site.house_rects else np.full(X.shape, 1e9)
     dry = np.clip((dry_n - 0.45) * 2.2, 0, 1) * np.clip(dh / (25 * FT), 0.35, 1.0)
@@ -122,8 +122,10 @@ def site_from_spec(spec):
     P = np.asarray(poly)
     c = (float(P[:, 0].mean()), float(P[:, 1].mean()))
     hb = (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)) if rects else (c[0], c[1], c[0], c[1])
+    from .yard import foundation_beds
     return Site(ground_z=float(g('z', 0.0) or 0.0), center=c, house=hb, house_rects=rects, lawn=poly,
-                seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0))
+                seed=footprint_seed(rects, []) ^ int(g('seed', 0) or 0), fp_rects=rects,
+                fbeds=foundation_beds(rects, poly))
 
 
 _MASKS: dict = {}
