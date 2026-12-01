@@ -393,7 +393,8 @@ def set_uniform(prog, name, value):
 SKY_PRESETS = {
     '': {'turbidity': 2.6}, 'day': {'turbidity': 2.4}, 'clear': {'turbidity': 2.2},
     'hazy': {'turbidity': 5.0},
-    'dusk': {'hdri': 'qwantani_dusk_2_puresky_2k.hdr', 'turbidity': 3.0, 'hdri_intensity': 1.0},
+    'dusk': {'hdri': 'qwantani_dusk_2_puresky_2k.hdr', 'turbidity': 3.0, 'hdri_intensity': 0.7,
+             'intensity': 0.4, 'zenith': (0.30, 0.36, 0.62, 1.0)},     # r5: darker toward the zenith
     'overcast': {'hdri': 'kloofendal_48d_partly_cloudy_puresky_2k.hdr', 'turbidity': 6.0},
     'night': {'turbidity': 2.0, 'intensity': 0.02},
 }
@@ -832,13 +833,18 @@ def adapt(frame, state, gpu=None):
     fidx = int(f_idx) if f_idx is not None else state.frame_index
     if still:                         # the screen's frame index for that moment (jitter, GTAO)
         fidx = (state.screen_fidx if state.screen_fidx is not None else fidx) - back
-    sd = np.asarray(frame.sun_dir, 'f4')
+    from .look import dusk_sun, dusk_sun_color
+    sky_name = getattr(frame, 'sky', '')
+    sd = np.asarray(dusk_sun(frame.sun_dir, sky_name), 'f4')       # r5: real low sun at dusk
     sd = sd / max(float(np.linalg.norm(sd)), 1e-6)
     scale = float(np.mean(frame.sun_color)) / SUN_COLOR_DAY_MEAN if frame.sun_color is not None else 1.0
+    if not math.isfinite(scale):
+        scale = 1.0
     gscene = getattr(gpu, 'scene', None) if gpu is not None else None
     opaque, glass = draw_items(gscene, state)
     fv = FrameView(int(frame.width), int(frame.height), view, proj, np.asarray(frame.eye, 'f4'),
-                   float(near), float(far), sd, sun_color(sd[1]) * scale, tier, time=t, dt=float(dt),
+                   float(near), float(far), sd, np.asarray(dusk_sun_color(sun_color(sd[1]) * scale, sky_name), 'f4'),
+                   tier, time=t, dt=float(dt),
                    frame_index=fidx, opaque=opaque, glass=glass,
                    sky=sky_dict(frame.sky), fog_density=HAZE_DENSITY)
     fv.scene_gen = gen_of(gscene) if gscene is not None else None

@@ -9,6 +9,7 @@ uniform float u_hdri_rot;           // radians
 uniform float u_hdri_intensity;
 uniform float u_turbidity;          // 2 (clear) .. 10 (hazy)
 uniform float u_sky_intensity;
+uniform vec4 u_sky_zenith;         // r5 dusk: rgb multiplier at the zenith, w = strength (0 = off)
 // warm horizon blend, fed from sky_ibl.WARM_HORIZON_* (tiers.shader_defines); defaults match
 #ifndef WARM_HORIZON_STRENGTH
 #define WARM_HORIZON_STRENGTH 0.4
@@ -97,6 +98,11 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         col = mix(col, vec3(0.06, 0.07, 0.05) * u_sky_intensity * 8.0 * max(sun.z, 0.05), below);
     } else {
         col = texture(u_hdri, dir_to_equirect(dir_w, u_hdri_rot)).rgb * u_hdri_intensity;
+    }
+    if (u_sky_zenith.w > 0.0 && !bad_f(u_sky_zenith.w) && !bad_f(u_sky_zenith.x + u_sky_zenith.y + u_sky_zenith.z)) {
+        // r5 dusk: the sky deepens toward the zenith (background and IBL bake alike)
+        float up = smoothstep(0.03, 0.85, max(dir.z, 0.0));
+        col *= mix(vec3(1.0), clamp(u_sky_zenith.rgb, 0.0, 1.0), saturate(u_sky_zenith.w) * up);
     }
     if (with_sun) {
         float cs = dot(dir, sun);
