@@ -3,9 +3,11 @@
 Everything is derived from the plan footprint (veg_lib.common.Site) and its seed, at
 runtime only; nothing is written back to the document, so .acad files stay identical.
 
-Props (one static VBO, one draw): AC condenser, mailbox on a post, 2 roll-out trash
-cans, a satellite dish on a fascia bracket, and a wood utility pole with street lines and
-a catenary service drop (power lines gated by tier key props_power_lines).
+Props (one static VBO, one draw): AC condenser against a side wall, mailbox on a post at
+the road edge beside the drive, 2 roll-out trash cans on the drive by the garage face, a
+satellite dish on a fascia bracket, a wood utility pole with street lines and a catenary
+service drop (power lines gated by tier key props_power_lines), and the foundation beds'
+mulch + black landscape edging (veg_lib.yard).
 Prop vertex: pos (3f, plan inches, Z up), normal (3f), colour (3f linear), rough, metal.
 
 Decals (one instanced draw, multiplicative): oil stains + cracks on the driveway, rust
@@ -35,6 +37,8 @@ C_LID = (0.05, 0.05, 0.05)
 C_DISH = (0.62, 0.62, 0.6)
 C_POLE = (0.16, 0.11, 0.07)
 C_WIRE = (0.02, 0.02, 0.02)
+C_MULCH = (0.085, 0.048, 0.028)     # shredded hardwood mulch (linear)
+C_EDGING = (0.035, 0.035, 0.035)
 
 
 class _Mesh:
@@ -139,6 +143,96 @@ def _on_wall(w, t, out_in):
 
 # -- props ------------------------------------------------------------------------------
 
+AC_OFF = 28.0          # AC unit centre from the wall face (pad edge 8 in off the wall)
+CAN_OFF = 16.0         # trash can centre from the garage face
+
+
+def _side_score(site, n):
+    """How 'side' a wall normal is: 1 = edge-on to the Front camera and not facing the street."""
+    from .yard import view_fronts
+    cam = view_fronts(site.front)[0]
+    f = tuple(site.front)
+    return 1.0 - max(abs(n[0] * cam[0] + n[1] * cam[1]), max(0.0, n[0] * f[0] + n[1] * f[1]))
+
+
+def anchors(site):
+    """Prop anchors shared by the props pass and the shrub keep-out (deterministic).
+    ac: (x, y, nx, ny) against a side wall; trash: [(x, y, yaw, z)] on the drive by the
+    garage face; mailbox: (x, y) at the road edge (see build_props)."""
+    if site is None:
+        return {}
+    out = {}
+    f = np.asarray(site.front, 'f8')
+    beds = [b for b in (getattr(site, 'fbeds', ()) or ())]
+    side_beds = sorted((b for b in beds if _side_score(site, b.n) > 0.65),
+                       key=lambda b: (-round(_side_score(site, b.n), 2),
+                                      -math.hypot(b.b[0] - b.a[0], b.b[1] - b.a[1]), b.rect))
+    if side_beds:
+        bd = side_beds[0]
+        a, b = np.asarray(bd.a, 'f8'), np.asarray(bd.b, 'f8')
+        t = 0.75 if np.dot(b - a, f) < 0 else 0.25           # toward the back of the house
+        p = a + (b - a) * t + np.asarray(bd.n) * AC_OFF
+        out['ac'] = (float(p[0]), float(p[1]), float(bd.n[0]), float(bd.n[1]))
+    else:
+        sides = sorted(site.walls or [], key=lambda w: -_side_score(site, w.n))
+        if sides and _side_score(site, sides[0].n) > 0.65:
+            w = sides[0]
+            a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
+            t = 0.75 if np.dot(b - a, f) < 0 else 0.25
+            p, _t, n = _on_wall(w, t, AC_OFF)
+            out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
+    drive, dz = _drive(site)
+    if drive is not None:
+        x0, y0, x1, y1 = drive
+        dc = np.array(((x0 + x1) / 2, (y0 + y1) / 2))
+        side = np.array((-f[1], f[0]))
+        half_s = abs(np.dot((x1 - x0, y1 - y0), side)) / 2
+        half_f = abs(np.dot((x1 - x0, y1 - y0), f)) / 2
+        hb = site.house
+        h_front = max(np.dot((hx, hy), f) for hx in (hb[0], hb[2]) for hy in (hb[1], hb[3]))
+        d_back = float(np.dot(dc, f)) - half_f
+        house_end = dc + f * (max(d_back, h_front) - float(np.dot(dc, f)))   # garage face on the drive
+        s = 1.0 if (site.seed & 1) else -1.0                 # which side of the door
+        yaw = math.atan2(side[1], side[0])
+        out['trash'] = [(float(house_end[0] + side[0] * s * (half_s - 16.0 - k * 28.0) + f[0] * CAN_OFF),
+                         float(house_end[1] + side[1] * s * (half_s - 16.0 - k * 28.0) + f[1] * CAN_OFF), yaw, float(dz))
+                        for k in range(2)]
+        out['garage'] = (float(house_end[0]), float(house_end[1]))
+    return out
+
+
+def _beds(m, site):
+    """Mulch top (12 in cells, jittered tone) + 1.5 x 3.5 in black edging on the open sides."""
+    beds = list(getattr(site, 'fbeds', ()) or ())
+    if not beds:
+        return 0
+    rng = np.random.default_rng((site.seed ^ 0x5EED) & 0xFFFFFFFF)
+    gz = site.ground_z
+    for k, bd in enumerate(beds):
+        x0, y0, x1, y1 = bd.rect
+        z = gz + 1.0 + 0.02 * (k % 8)
+        nx = max(1, int((x1 - x0) // 12.0))
+        ny = max(1, int((y1 - y0) // 12.0))
+        xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)
+        for i in range(nx):
+            for j in range(ny):
+                c = np.array(C_MULCH) * rng.uniform(0.8, 1.2) * np.array((1.0, rng.uniform(0.92, 1.05), 1.0))
+                m.quad((xs[i], ys[j], z), (xs[i + 1], ys[j], z), (xs[i + 1], ys[j + 1], z), (xs[i], ys[j + 1], z),
+                       tuple(c), 0.95, 0.0, n=(0.0, 0.0, 1.0))
+        # edging on the three sides away from the wall
+        n = bd.n
+        sides = []
+        if abs(n[1]) > 0.5:
+            yo = y1 if n[1] > 0 else y0
+            sides += [((x0 + x1) / 2, yo, x1 - x0, 1.5), (x0, (y0 + y1) / 2, 1.5, y1 - y0), (x1, (y0 + y1) / 2, 1.5, y1 - y0)]
+        else:
+            xo = x1 if n[0] > 0 else x0
+            sides += [(xo, (y0 + y1) / 2, 1.5, y1 - y0), ((x0 + x1) / 2, y0, x1 - x0, 1.5), ((x0 + x1) / 2, y1, x1 - x0, 1.5)]
+        for cx, cy, sx, sy in sides:
+            m.box((cx, cy, gz - 1.0), (sx, sy, 4.5), 0.0, C_EDGING, 0.55, 0.0)
+    return len(beds)
+
+
 def build_props(site, vt) -> tuple[np.ndarray, dict]:
     """(vertices (n, PROP_FLOATS) float32, placements) for the lot; empty when off/None."""
     if site is None or not vt.get('props_on'):
@@ -152,20 +246,19 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     sides = _walls_by(site, 0) or list(site.walls)
     backs = _walls_by(site, -1) or sides
     fronts = _walls_by(site, 1) or sides
-    # AC condenser on a pad, 30 in off a side wall, towards the back
-    if sides:
-        w = sides[int(rng.integers(len(sides)))]
-        p, t, n = _on_wall(w, float(rng.uniform(0.55, 0.8)) if np.dot(np.asarray(w.b) - np.asarray(w.a), f) > 0 else float(rng.uniform(0.2, 0.45)), 30.0)
-        yaw = math.atan2(t[1], t[0])
+    anc = anchors(site)
+    # AC condenser on its pad, against a side wall (in the side bed when there is one)
+    if anc.get('ac'):
+        x, y, nx, ny = anc['ac']
+        p, n = np.array((x, y)), np.array((nx, ny))
+        yaw = math.atan2(nx, -ny)
         m.box((p[0], p[1], gz), (40, 40, 4), yaw, C_PAD, 0.9)
         m.box((p[0], p[1], gz + 4), (30, 30, 30), yaw, C_AC, 0.45, 0.6, top=C_AC_TOP)
         m.cyl((p[0], p[1], gz + 34), 11.0, 11.0, 1.0, C_AC_TOP, 0.6, 0.3, segs=12)
-        # refrigerant line set into the wall
-        q = p - n * 30.0
-        m.cyl((p[0] - n[0] * 15, p[1] - n[1] * 15, gz + 20), 0.6, 0.6, 15.0, (0.55, 0.35, 0.2), 0.4, 1.0, 6, False,
-              axis=(-n[0], -n[1], 0.0))
+        # refrigerant line set from the unit into the wall
+        m.cyl((p[0] - n[0] * 15, p[1] - n[1] * 15, gz + 20), 0.6, 0.6, AC_OFF - 15.0 + 2.0, (0.55, 0.35, 0.2), 0.4, 1.0, 6,
+              False, axis=(-n[0], -n[1], 0.0))
         where['ac'] = (float(p[0]), float(p[1]))
-        del q
     # mailbox at the street edge, beside the drive
     drive, dz = _drive(site)
     sd = _street_dist(site) - 2 * FT
@@ -180,19 +273,18 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
     m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
     where['mailbox'] = (float(base[0]), float(base[1]))
-    # trash cans by the front corner of a side wall (garage side if any)
-    if sides:
-        w = max(sides, key=lambda w: np.dot((np.asarray(w.a) + np.asarray(w.b)) / 2 - np.asarray(site.center), f))
-        a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
-        tfront = 1.0 if np.dot(b - a, f) > 0 else 0.0
-        for k in range(2):
-            t = abs(tfront - (3.5 + k * 2.6) * FT / max(w.length, 1.0))
-            p, tt, n = _on_wall(w, float(np.clip(t, 0.05, 0.95)), 20.0)
-            col = C_CAN[k % 2]
-            yaw2 = math.atan2(tt[1], tt[0]) + float(rng.normal(0, 0.12))
-            m.box((p[0], p[1], gz), (24, 27, 40), yaw2, col, 0.55)
-            m.box((p[0], p[1], gz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
-        where['trash'] = 2
+    # trash cans by the garage: on the drive, against the garage face, beside the door
+    for k, (x, y, yaw2, cz) in enumerate(anc.get('trash', ())):
+        col = C_CAN[k % 2]
+        yaw2 += float(rng.normal(0, 0.08))
+        m.box((x, y, cz), (24, 27, 40), yaw2, col, 0.55)
+        m.box((x, y, cz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
+    if anc.get('trash'):
+        where['trash'] = len(anc['trash'])
+    # mulch beds with black landscape edging (foundation plantings)
+    nb = _beds(m, site)
+    if nb:
+        where['beds'] = nb
     # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
     if backs:
         w = backs[0]
