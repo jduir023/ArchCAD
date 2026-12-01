@@ -60,15 +60,22 @@ def test_cache_paths_honours_override(tmp_path, monkeypatch):
 
 
 def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch, dxbc_state):
+    # Order-independent (CQ int6): a dxbc-compile worker an earlier test started can outlive
+    # dxbc_state's 5 s join (it re-reads the module's _stop / compile_missing / merge_into_cache
+    # globals, so after the patch below it could call the fakes too).  Wait for stray workers,
+    # and count only the calls made on the thread this test starts.
+    for t in threading.enumerate():
+        if t.name == 'dxbc-compile' and t.is_alive():
+            t.join(15)
     calls = []
 
     def fake_compile(qsbc, side, stop=None, pause=0.0, limit=None):
-        calls.append('compile')
+        calls.append(('compile', threading.get_ident()))
         Path(side).write_bytes(b'side')
         return 2
 
     def fake_merge(qsbc, side):
-        calls.append('merge')
+        calls.append(('merge', threading.get_ident()))
         return 2
 
     monkeypatch.setattr(D, 'compile_missing', fake_compile)
@@ -77,9 +84,11 @@ def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch
     q.write_bytes(b'x')
     side = tmp_path / 'denncad-dxbc.bin'
     D.start_background_compile(delay_s=0, qsbc=str(q), side=str(side))
-    assert D._thread is not None
-    D._thread.join(5)
-    assert calls == ['compile', 'merge']
+    th = D._thread
+    assert th is not None
+    th.join(5)
+    assert not th.is_alive()
+    assert [c for c, ident in calls if ident == th.ident] == ['compile', 'merge']
     D._thread = None
     D._stop = threading.Event()
 
@@ -788,9 +797,23 @@ def test_assert_cache_location_aborts_when_not_isolated(tmp_path):
         print("NO_ABORT")
         sys.exit(2)
     """)
+    # Order-independent (CQ int6): do not inherit DENNCAD_OWNER_* / LOCALAPPDATA from whatever
+    # earlier tests left in os.environ.  The probe gets a fake "owner" profile under tmp_path, so
+    # its CacheLocation is <fake owner>/AppData/Local/DennTech/DennCad and it must abort; the
+    # real profile is never involved.
+    owner = tmp_path / 'owner'
+    local = owner / 'AppData' / 'Local'
+    roam = owner / 'AppData' / 'Roaming'
+    tmpd = local / 'Temp'
+    for d in (local, roam, tmpd):
+        d.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.pop('DENNCAD_SHADER_CACHE_DIR', None)
+    env.update(DENNCAD_OWNER_USERPROFILE=str(owner), DENNCAD_OWNER_LOCALAPPDATA=str(local),
+               DENNCAD_OWNER_APPDATA=str(roam), DENNCAD_OWNER_TEMP=str(tmpd))
     proc = subprocess.run(
         [sys.executable, "-c", script, root, isol],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=30, env=env,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "ABORTED" in (proc.stdout or "")
