@@ -24,7 +24,9 @@ layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
 void main() {
-    if (v_fade < 0.999 && v_fade <= hash12(gl_FragCoord.xy)) discard;
+    // complementary to veg_plant.frag (mesh keeps hash < its fade, the card keeps hash >= 1 - fade):
+    // across the hand-over band every pixel shows exactly one LOD, no see-through speckle
+    if (v_fade < 0.999 && v_fade <= 1.0 - hash12(gl_FragCoord.xy)) discard;
     vec4 tx = texture(u_impostors, v_uv);
     if (tx.a < u_alpha_cut) discard;
     vec3 N = normalize(v_nrm);

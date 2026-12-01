@@ -33,7 +33,7 @@ layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
 void main() {
-    if (v_fade < 0.999 && v_fade <= hash12(gl_FragCoord.xy)) discard;
+    if (v_fade < 0.999 && v_fade <= hash12(gl_FragCoord.xy)) discard;   // card side: 1 - hash (veg_card.frag)
     vec3 L = normalize(u_sun_dir);
     vec3 V = normalize(u_cam_pos - v_world);
     vec3 N = normalize(v_nrm);
