@@ -854,6 +854,8 @@ def adapt(frame, state, gpu=None):
     if fv.look.get('wet', 0.0) > 0.0:                # r5: after-rain light, the wet sky reflections read
         from .look import WET_SUN_DIM
         fv.sun_color = (fv.sun_color * (1.0 - WET_SUN_DIM * float(fv.look['wet']))).astype('f4')
+        from .look import wet_sky_grade
+        fv.sky = dict(fv.sky, grey=wet_sky_grade(fv.look['wet']))   # r6: overcast after rain, not blue
     if still:
         sw = state.screen_w or fv.width
         fv.lod_bias = math.log2(max(fv.width, 1) / float(max(sw, 1))) if fv.width > sw else 0.0

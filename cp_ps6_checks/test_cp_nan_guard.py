@@ -615,3 +615,33 @@ def test_r5_lawn_macro_ground_is_finite_and_varies(ctx):
         _finite(_draw_mesh(ctx, p, vbo, ibo, 4)[..., :3], 0.0, 60000.0)
     for t in keep + [vbo, ibo]:
         t.release()
+
+
+def test_r6_wet_sky_grey_grade_desaturates_and_stays_finite(ctx):
+    """CP r6 wet: u_sky_grey turns the clear sky into a grey overcast (same order of luminance, far
+    less blue, no sun disk); hostile values stay finite."""
+    vs, fs = PROGRAMS['sky']
+    defs = tiers.shader_defines(tiers.TIERS['high'])
+    ps = ctx.program(vertex_shader=shader_source(vs, defs), fragment_shader=shader_source(fs, defs))
+    P = _persp(fov=90.0)
+    from denngl_passes.frame_view import look_at
+    from denngl_passes.look import wet_sky_grade
+    view = look_at((0.0, 66.0, 0.0), (0.0, 466.0, 1000.0)).astype('f8')
+    _set(ps, u_inv_view_proj=np.linalg.inv(P @ view), u_cam_pos=(0.0, 66.0, 0.0), u_fog_density=0.0,
+         u_fog_color=(0.6, 0.7, 0.8), u_sky_mode=0, u_sun_dir=(0.3, 0.6, 0.7), u_sun_color=(3.0, 2.9, 2.7),
+         u_turbidity=3.0, u_sky_intensity=1.0, u_sky_zenith=(1.0, 1.0, 1.0, 0.0))
+    _set(ps, u_sky_grey=(1.0, 1.0, 1.0, 0.0))
+    clear = _run(ctx, ps)[..., :3]
+    _set(ps, u_sky_grey=wet_sky_grade(1.0))
+    wet = _run(ctx, ps)[..., :3]
+    _finite(wet, 0.0, 60000.0)
+
+    def blue(a):
+        return float((a[..., 2] - a[..., 0]).mean() / max(a.mean(), 1e-6))
+    assert blue(clear) > 0.2 and blue(wet) < 0.35 * blue(clear)
+    assert 0.5 * clear.mean() < wet.mean() < 1.3 * clear.mean()
+    nan = float('nan')
+    for g in ((nan, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, nan), (1e30, -1e30, 0.0, 1e30), (-5.0, 9.0, 0.0, -2.0)):
+        _set(ps, u_sky_grey=g)
+        _finite(_run(ctx, ps)[..., :3], 0.0, 60000.0)
+    ps.release()

@@ -63,7 +63,7 @@ def test_dusk_preset_darkens_toward_zenith_and_keys_the_bake():
     src = (ROOT / 'shaders' / 'sky_model.glsl').read_text()
     assert 'uniform vec4 u_sky_zenith' in src and 'bad_f(u_sky_zenith.w)' in src
     py = (ROOT / 'denngl_passes' / 'sky_ibl.py').read_text()
-    assert "'u_sky_zenith': sky_zenith(sky)" in py and "sky_zenith(sky))" in py   # uniform + bake key
+    assert "'u_sky_zenith': sky_zenith(sky)" in py and "sky_zenith(sky), sky_grey(sky))" in py   # uniform + bake key (r6: + wet grey)
 
 
 def test_night_exposure_bias():

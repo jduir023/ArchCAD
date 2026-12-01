@@ -10,6 +10,7 @@ uniform float u_hdri_intensity;
 uniform float u_turbidity;          // 2 (clear) .. 10 (hazy)
 uniform float u_sky_intensity;
 uniform vec4 u_sky_zenith;         // r5 dusk: rgb multiplier at the zenith, w = strength (0 = off)
+uniform vec4 u_sky_grey;           // r6 wet: overcast grade, rgb = grey tint (luminance-neutral), w = strength (0 = off)
 // warm horizon blend, fed from sky_ibl.WARM_HORIZON_* (tiers.shader_defines); defaults match
 #ifndef WARM_HORIZON_STRENGTH
 #define WARM_HORIZON_STRENGTH 0.4
@@ -104,10 +105,20 @@ vec3 sky_radiance(vec3 dir_w, bool with_sun) {
         float up = smoothstep(0.03, 0.85, max(dir.z, 0.0));
         col *= mix(vec3(1.0), clamp(u_sky_zenith.rgb, 0.0, 1.0), saturate(u_sky_zenith.w) * up);
     }
+    float grey = 0.0;
+    if (u_sky_grey.w > 0.0 && !bad_f(u_sky_grey.w) && !bad_f(u_sky_grey.x + u_sky_grey.y + u_sky_grey.z)) {
+        // r6 wet: after rain the sky is a grey overcast (background and IBL bake alike): same
+        // luminance, colour eased to a neutral grey, the gradient flattened a little toward the zenith
+        grey = saturate(u_sky_grey.w);
+        vec3 g = clamp(u_sky_grey.rgb, 0.0, 2.0);
+        float l = max(luminance(col), 0.0);
+        float flat_up = mix(1.0, 0.82 + 0.18 * smoothstep(0.0, 0.6, max(dir.z, 0.0)), grey);
+        col = mix(col, vec3(l) * g / max(luminance(g), 1e-3), grey) * flat_up;
+    }
     if (with_sun) {
         float cs = dot(dir, sun);
         float disk = smoothstep(0.99996, 0.99999, cs);
-        col += u_sun_color * disk * 400.0;
+        col += u_sun_color * disk * 400.0 * (1.0 - grey);   // r6: hidden behind the overcast
     }
     return hdr_safe(col);
 }

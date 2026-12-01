@@ -149,6 +149,26 @@ def wet_ev_bias(wet) -> float:
     return -WET_EV_BIAS * min(max(w, 0.0), 1.0)
 
 
+# ---- wet (CP round 6) -------------------------------------------------------------------------
+# After rain the sky is a grey overcast, not the clear blue of the preset's HDRI: the sky (background
+# and IBL bake alike) is eased toward a neutral grey of the same luminance by WET_SKY_STRENGTH x wet
+# (sky_ibl.sky_grey -> u_sky_grey), and the sun disk fades with it.
+WET_SKY_GREY = (0.93, 0.98, 1.06)      # r6: cool overcast grey (luminance-neutral tint)
+WET_SKY_STRENGTH = 0.88
+
+
+def wet_sky_grade(wet):
+    """r6: (r, g, b, strength) overcast grade for the sky at rain wetness wet; (1, 1, 1, 0) = off.
+    Bad / dry values -> off, so nothing non-finite reaches the sky shader or the IBL bake key."""
+    try:
+        w = float(wet)
+    except (TypeError, ValueError):
+        return (1.0, 1.0, 1.0, 0.0)
+    if not math.isfinite(w) or w <= 0.0:
+        return (1.0, 1.0, 1.0, 0.0)
+    return WET_SKY_GREY + (round(WET_SKY_STRENGTH * min(w, 1.0), 4),)
+
+
 def night_factor(sun_dir, sky_name='') -> float:
     """0 in daylight .. 1 at night: from the sun elevation, raised by the 'dusk' / 'night' skies."""
     try:

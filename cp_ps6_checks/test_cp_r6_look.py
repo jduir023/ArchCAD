@@ -1,0 +1,40 @@
+"""CP round 6: wet reads at eye level (overcast sky, darker / saturated ground, roof and deck
+specular, puddles that mirror the sky) and dusk fill + amber window glow (no GL)."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from denngl_passes import look as LK  # noqa: E402
+from denngl_passes import frame_view as fv  # noqa: E402
+from denngl_passes import sky_ibl  # noqa: E402
+
+NAN = float('nan')
+
+
+def _src(rel):
+    return (ROOT / rel).read_text(encoding='utf-8')
+
+
+def test_r6_wet_sky_grade_is_grey_finite_and_keyed():
+    assert LK.wet_sky_grade(0.0) == (1.0, 1.0, 1.0, 0.0)
+    for bad in (NAN, float('inf'), None, 'x', -1.0):
+        assert LK.wet_sky_grade(bad) == (1.0, 1.0, 1.0, 0.0)
+    g = LK.wet_sky_grade(1.0)
+    assert len(g) == 4 and 0.6 <= g[3] <= 1.0 and g == LK.wet_sky_grade(7.0)
+    assert max(g[:3]) / min(g[:3]) < 1.2                     # near-neutral grey, not blue
+    assert LK.wet_sky_grade(0.5)[3] < g[3]
+    assert sky_ibl.sky_grey({'grey': g}) == g
+    assert sky_ibl.sky_grey(fv.sky_dict('overcast')) == (1.0, 1.0, 1.0, 0.0)
+    for bad in ((NAN, 0, 0, 1), (1, 2), 'x', None, (1e30, -4, 0.5, 9)):
+        v = sky_ibl.sky_grey({'grey': bad})
+        assert len(v) == 4 and all(math.isfinite(x) for x in v) and 0.0 <= v[3] <= 1.0
+    src = _src('shaders/sky_model.glsl')
+    assert 'uniform vec4 u_sky_grey' in src and 'bad_f(u_sky_grey.w)' in src and '(1.0 - grey)' in src
+    py = _src('denngl_passes/sky_ibl.py')
+    assert "'u_sky_grey': sky_grey(sky)" in py and 'sky_zenith(sky), sky_grey(sky))' in py   # uniform + bake key
+    assert 'grey=wet_sky_grade(' in _src('denngl_passes/frame_view.py')
