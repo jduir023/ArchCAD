@@ -124,16 +124,29 @@ if hard.get('sidewalk'):
     pts['sidewalk'] = grid(hard['sidewalk'], 12, 1, gz + 5.0)
 
 
-def px(fv, x, y, z):
+def _mat(fv, tgt):
+    """The view-projection orientation that puts the camera target at the screen centre."""
     vp = np.asarray(fv.view_proj, 'f8')
-    w = np.array((x, z, -y, 1.0))
+    w = np.array((tgt[0], tgt[2], -tgt[1], 1.0))
+    best = None
     for M in (vp, vp.T):
         cl = M @ w
         if cl[3] > 0:
             n = cl[:3] / cl[3]
-            if abs(n[0]) <= 1 and abs(n[1]) <= 1:
-                return int((n[0] * 0.5 + 0.5) * W), int((1 - (n[1] * 0.5 + 0.5)) * H)
-    return None
+            d = abs(n[0]) + abs(n[1])
+            if best is None or d < best[0]:
+                best = (d, M)
+    return best[1]
+
+
+def px(M, x, y, z):
+    cl = M @ np.array((x, z, -y, 1.0))
+    if cl[3] <= 1.0:                                  # behind / at the near plane
+        return None
+    n = cl[:3] / cl[3]
+    if abs(n[0]) > 0.98 or abs(n[1]) > 0.98 or not (-1.0 < n[2] < 1.0):
+        return None
+    return int((n[0] * 0.5 + 0.5) * W), int((1 - (n[1] * 0.5 + 0.5)) * H)
 
 
 def lum(im, q):
@@ -143,16 +156,21 @@ def lum(im, q):
 
 
 res = {}
+shots = {}
+for wet_ in (0.0, 1.0):                               # every dry view first: no wet exposure carry-over
+    for name, (eye, tgt) in VIEWS.items():
+        shots[name, wet_] = shot(wet_, eye, tgt, ARGS.settle)
 for name, (eye, tgt) in VIEWS.items():
-    dry, ldr_d, fv = shot(0.0, eye, tgt, ARGS.settle)
-    wet, ldr_w, _ = shot(1.0, eye, tgt, ARGS.settle)
+    dry, ldr_d, fv = shots[name, 0.0]
+    wet, ldr_w, _ = shots[name, 1.0]
+    M = _mat(fv, tgt)
     np.save(OUT / f'{ARGS.tag}_{name}_dry.npy', ldr_d)
     np.save(OUT / f'{ARGS.tag}_{name}_wet.npy', ldr_w)
     row = {}
     for k, P in pts.items():
         vals = []
         for p in P:
-            q = px(fv, *p)
+            q = px(M, *p)
             if q is not None:
                 a, b = lum(dry, q), lum(wet, q)
                 if a > 1e-6:
