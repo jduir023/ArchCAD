@@ -142,6 +142,19 @@ def sky_bg_uniform(sky):
     return (min(max(v[0], 0.0), 1.0), min(max(v[1], -1.0), 1.0), min(max(v[2], -1.0), 1.0), 1.0 if v[3] > 0.5 else 0.0)
 
 
+def horizon_uniform(sky):
+    """r10: sky.frag u_horizon (strength, haze per mile, height scale, seed) from the frame sky's 'horizon'
+    (look.horizon_ring, set by frame_view); (0, 0, 1, 0) = off.  Bad values -> off; clamped like the shader."""
+    z = (sky or {}).get('horizon')
+    try:
+        v = tuple(float(x) for x in z)
+    except (TypeError, ValueError):
+        return (0.0, 0.0, 1.0, 0.0)
+    if len(v) != 4 or not all(math.isfinite(x) for x in v):
+        return (0.0, 0.0, 1.0, 0.0)
+    return (min(max(v[0], 0.0), 1.0), min(max(v[1], 0.0), 4.0), min(max(v[2], 0.0), 4.0), min(max(v[3], 0.0), 1000.0))
+
+
 def haze_color(horizon):
     h = np.asarray(horizon, dtype=np.float64) * 0.9
     y = float(h @ np.array([0.2126, 0.7152, 0.0722]))
@@ -202,6 +215,8 @@ class SkyIBLPass(Pass):
         })
         if has_uniform(prog, 'u_sky_bg'):     # r8: dusk background darker above the horizon glow (sky.frag only)
             set_all(prog, {'u_sky_bg': sky_bg_uniform(sky)})
+        if has_uniform(prog, 'u_horizon'):    # r10: distant tree lines / ridge (sky.frag only, not the IBL bake)
+            set_all(prog, {'u_horizon': horizon_uniform(sky)})
         if has_uniform(prog, 'u_hdri'):
             tex = self._hdri(sky['hdri']) if mode else self.res.white_tex()
             bind_tex(prog, 'u_hdri', tex, 7)

@@ -18,6 +18,8 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 - `proc:vinyl_lap` - vinyl lap siding (CP r9): flat satin colour, courses / butt shadow from `pbr.frag` u_lap; own code,
   no texture files (replaces WoodSiding008 on lap siding: no wood grain, nails or panel seams). WoodSiding008 stays on
   shake / batten siding.
+- `proc:horizon_ring` - distant tree lines / low ridge at the horizon (CP r10): `shaders/horizon.glsl` (sky pass), hashed
+  silhouettes lit by the sky + sun and hazed by distance; own code, no texture files, no reference images.
 
 ## PBR sets (ambientCG)
 

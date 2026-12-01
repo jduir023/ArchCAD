@@ -55,6 +55,9 @@ uniform float u_facade_fill;      // r7: dusk sky-dome fill on vertical faces (l
 #ifndef FACADE_FILL_SAT
 #define FACADE_FILL_SAT 3.0         // r8: fill colour = the siding's own hue, chroma x this (t10 tint back)
 #endif
+#ifndef GROUND_FADE_START
+#define GROUND_FADE_START 0.65
+#endif
 uniform vec4 u_lap;                // r8: lap siding (pbr_materials.lap_params): x courses per uv.y (world up), y shadow, z tilt, w on
 #ifndef LAP_SHADOW_W
 #define LAP_SHADOW_W 0.24           // r8: shadow band under each butt, share of the course (r9: 0.16 -> 0.24, squared = soft tail)
@@ -226,7 +229,9 @@ void main() {
     float fog = 1.0 - exp(-u_fog_density * v_view_dist);
     if (u_ground_fade.w > 0.5) {
         float r = length(v_world.xz - u_ground_fade.xy);
-        fog = max(fog, smoothstep(0.45 * u_ground_fade.z, 0.95 * u_ground_fade.z, r));
+        // r10: the fade starts at GROUND_FADE_START (was 0.45) x the radius: the lawn runs on toward the
+        // horizon ring (sky.frag) instead of a wide flat fog band
+        fog = max(fog, smoothstep(GROUND_FADE_START * u_ground_fade.z, 0.95 * u_ground_fade.z, r));
     }
     col = mix(col, u_fog_color, fog);
     o_color = vec4(hdr_safe(col), u_opacity);         // task 8.6: never NaN / Inf / < 0 into HDR

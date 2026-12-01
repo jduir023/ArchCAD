@@ -887,6 +887,8 @@ def adapt(frame, state, gpu=None):
         f = dusk_fill(fv.night_k, fv.look)
         if f != 1.0:
             fv.sky = dict(fv.sky, ibl_intensity=float(fv.sky.get('ibl_intensity', 1.0)) * f)
+    from .look import horizon_ring                   # r10: distant horizon (sky pass background only)
+    fv.sky = dict(fv.sky, horizon=horizon_ring(getattr(frame, 'sky', ''), fv.look.get('wet', 0.0), fv.night_k, fv.look))
     fv.lights_k = _mode_k(fv.look.get('lights'), fv.night_k)
     fv.glow_k = _mode_k(fv.look.get('window_glow'), fv.night_k)
     fv.plights = door_lights(sc) if (sc is not None and fv.lights_k > 0.0) else []

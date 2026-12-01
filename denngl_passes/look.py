@@ -31,6 +31,9 @@ LOOK_DEFAULTS = {
     'facade_fill_k': 0.0,     # r9: dusk facade fill strength (0 = FACADE_FILL); a tuning knob, clamped 0..6
     'ground_fill_k': 0.0,     # r9: dusk ground fill strength (0 = GROUND_FILL); a tuning knob, clamped 0..8
     'dusk_exposure_min': 0.0, # r9: dusk exposure floor (0 = DUSK_EXPOSURE_MIN); a tuning knob, clamped to the cap
+    'horizon': True,          # r10: distant tree lines / low ridge behind the ground plane with aerial perspective (sky pass)
+    'horizon_haze_k': 0.0,    # r10: its haze per mile (0 = HORIZON_HAZE by sky); a tuning knob, clamped 0..4
+    'horizon_height_k': 0.0,  # r10: its height scale (0 = HORIZON_HEIGHT); a tuning knob, clamped 0..4
 }
 
 
@@ -70,6 +73,8 @@ def look_options(targets=None, gpu=None) -> dict:
     out['facade_fill_k'] = min(max(out['facade_fill_k'], 0.0), 6.0)
     out['ground_fill_k'] = min(max(out['ground_fill_k'], 0.0), 8.0)
     out['dusk_exposure_min'] = min(max(out['dusk_exposure_min'], 0.0), EXPOSURE_MAX)
+    out['horizon_haze_k'] = min(max(out['horizon_haze_k'], 0.0), 4.0)
+    out['horizon_height_k'] = min(max(out['horizon_height_k'], 0.0), 4.0)
     return out
 
 
@@ -350,6 +355,42 @@ def wall_neutral(night_k, look=None) -> float:
         return 0.0
     g = _knob(look, 'wall_neutral_k', 1.0) or WALL_NEUTRAL
     return float(g * (1.0 - min(max(k, 0.0), 1.0)))
+
+
+# r10: distant horizon.  At eye level the ground plane ran out into a flat, empty haze line.  The sky pass
+# (background only) draws a ring of far tree lines / a low ridge just above the horizon (sky.frag
+# horizon.glsl), lit by the sky dome + sun and hazed toward the sky behind by distance: transmittance
+# exp(-haze x miles) for the near tree line (0.8 mi), mid tree line (2.5) and far ridge (7).  Haze per mile
+# by sky: clear day, dusk a little thicker (low sun through more air), the wet overcast thickest.
+HORIZON_HAZE = 0.12
+HORIZON_HAZE_DUSK = 0.18
+HORIZON_HAZE_WET = 0.45
+HORIZON_HEIGHT = 2.4                    # the silhouettes are thin at 1 (near tree line ~0.4 deg); x2.4 reads at eye level
+HORIZON_SEED = 17.0
+
+
+def horizon_ring(sky_name='', wet=0.0, night_k=0.0, look=None):
+    """r10: sky.frag u_horizon (strength, haze per mile, height scale, seed); (0, 0, 1, 0) = off (look
+    horizon=off).  Haze eases from HORIZON_HAZE toward HORIZON_HAZE_DUSK by night_k and toward
+    HORIZON_HAZE_WET by wetness; knobs horizon_haze_k / horizon_height_k (0 = default).  Always finite."""
+    lk = look or {}
+    if not bool(lk.get('horizon', True)):
+        return (0.0, 0.0, 1.0, 0.0)
+
+    def _unit(v):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return 0.0
+        return min(max(f, 0.0), 1.0) if math.isfinite(f) else 0.0
+    k, w = _unit(night_k), _unit(wet)
+    if str(sky_name or '').lower() == 'dusk':
+        k = max(k, 1.0)
+    h = HORIZON_HAZE + (HORIZON_HAZE_DUSK - HORIZON_HAZE) * k
+    h = h + (HORIZON_HAZE_WET - h) * w
+    h = _knob(lk, 'horizon_haze_k', 4.0) or h
+    s = _knob(lk, 'horizon_height_k', 4.0) or HORIZON_HEIGHT
+    return (1.0, float(round(h, 4)), float(round(s, 4)), HORIZON_SEED)
 
 
 def wet_sky_grade(wet):
