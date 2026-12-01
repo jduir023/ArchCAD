@@ -64,7 +64,27 @@ def _cb_key(cb):
 SHADOW_FAR_MAX_X = 2.5      # task 8.3: the cascades may reach this x the tier's shadow_far
 
 
-def site_shadow_far(tier_far, cam_pos, site):
+LONG_SHADOW_MAX_IN = 3600.0  # r5: a low (dusk) sun's shadows may reach up to 300 ft past the site
+LONG_SHADOW_MIN_TAN = 0.06   # elevation tangent floor (~3.4 deg) for the shadow length
+
+
+def shadow_length_in(site, sun_dir):
+    """Plan length of the tallest structure's shadow for this sun (r5 dusk), 0 without a site / a
+    sun below the horizon; capped at LONG_SHADOW_MAX_IN."""
+    if not site or sun_dir is None:
+        return 0.0
+    try:
+        x, y, z = (float(v) for v in tuple(sun_dir)[:3])
+        h = float(site.get('height', 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not all(math.isfinite(v) for v in (x, y, z, h)) or y <= 0.0 or h <= 0.0:
+        return 0.0
+    tan = y / max(math.hypot(x, z), 1e-6)
+    return float(min(h / max(tan, LONG_SHADOW_MIN_TAN), LONG_SHADOW_MAX_IN))
+
+
+def site_shadow_far(tier_far, cam_pos, site, sun_dir=None):
     """Cascade far distance covering the whole drawn site from this camera (task 8.3): never
     below the tier's shadow_far (lot / tree shadows), grown to the far edge of the site + 10 ft,
     capped at SHADOW_FAR_MAX_X x, and quantised to quarter octaves so orbiting at a fixed distance
@@ -73,6 +93,9 @@ def site_shadow_far(tier_far, cam_pos, site):
         return float(tier_far)
     d = math.hypot(float(cam_pos[0]) - site['cx'], float(cam_pos[2]) - site['cz'])
     need = d + float(site['radius']) * 1.1 + 120.0
+    # r5: long shadows of a low sun land past the site; the cascades reach them too (still
+    # quantised, and the sun is fixed for a view, so orbits keep the static cache)
+    need += shadow_length_in(site, sun_dir)
     if need <= tier_far:
         return float(tier_far)
     q = 2.0 ** (math.ceil(math.log2(need) * 4.0) / 4.0)
@@ -325,7 +348,7 @@ class ShadowCSMPass(Pass):
         self._alloc(n, res)
         cols, rows = self._grid
         ctx = self.ctx
-        far = min(frame.far, site_shadow_far(t.shadow_far, frame.cam_pos, frame.targets.get('site')))
+        far = min(frame.far, site_shadow_far(t.shadow_far, frame.cam_pos, frame.targets.get('site'), frame.sun_dir))
         splits = cascade_splits(max(frame.near, 1.0), far, n)
         scene_r = float(frame.targets.get('scene_radius', far))
         grass = frame.grass if (t.grass_shadows and frame.grass is not None) else None

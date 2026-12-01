@@ -1,0 +1,120 @@
+"""CP round 5: dusk (low warm sun, long-shadow reach, zenith grade, exposure bias, brighter
+practicals), wet (puddles on flat paving / deck) and lawn macro variation (no GL)."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from denngl_passes import look as LK  # noqa: E402
+from denngl_passes import frame_view as fv  # noqa: E402
+from denngl_passes import shadow_csm, sky_ibl  # noqa: E402
+
+NAN = float('nan')
+
+
+def _el(d):
+    return math.degrees(math.asin(d[1] / math.sqrt(sum(x * x for x in d))))
+
+
+def test_dusk_sun_is_low_keeps_azimuth_and_only_at_dusk():
+    lo, hi = LK.DUSK_SUN_EL_DEG
+    assert 3.0 <= lo < hi <= 12.0
+    for d in ((-0.433, 0.736, 0.52), (-0.928, 0.114, 0.355), (0.2, 0.02, 0.98), (0.0, 1.0, 0.0), (0.5, -0.3, 0.4)):
+        s = LK.dusk_sun(d, 'dusk')
+        assert lo - 1e-6 <= _el(s) <= hi + 1e-6
+        assert abs(math.sqrt(sum(x * x for x in s)) - 1.0) < 1e-6
+        if math.hypot(d[0], d[2]) > 1e-6:                 # same azimuth
+            assert abs(math.atan2(s[0], s[2]) - math.atan2(d[0], d[2])) < 1e-6
+    d = (-0.433, 0.736, 0.52)
+    for sky in ('', 'day', 'overcast', 'night', None):
+        assert LK.dusk_sun(d, sky) == d
+    assert all(math.isfinite(x) for x in LK.dusk_sun((NAN, NAN, NAN), 'dusk'))
+    # deterministic (shadow / IBL caches keep their key frame to frame)
+    assert LK.dusk_sun(d, 'dusk') == LK.dusk_sun(d, 'dusk')
+
+
+def test_dusk_sun_colour_is_warm_and_strong():
+    from denngl_passes.sky_ibl import sun_color
+    s = LK.dusk_sun((-0.928, 0.114, 0.355), 'dusk')
+    base = tuple(float(x) * 1.05 / 1.65 for x in sun_color(s[1]))
+    c = LK.dusk_sun_color(base, 'dusk')
+    assert c[0] > c[1] > c[2] > 0.0                      # warm
+    lum = lambda v: 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    assert lum(c) > 1.5 * lum(base)                       # direct light still beats the dusk sky
+    assert LK.dusk_sun_color(base, '') == base
+    assert all(math.isfinite(x) and x >= 0.0 for x in LK.dusk_sun_color((NAN, 1e30, -1.0), 'dusk'))
+
+
+def test_dusk_preset_darkens_toward_zenith_and_keys_the_bake():
+    d = fv.sky_dict('dusk')
+    assert d['hdri_intensity'] < 1.0
+    z = sky_ibl.sky_zenith(d)
+    assert z[3] > 0.5 and max(z[:3]) < 0.8 and z[2] > z[0]       # deep blue-violet, darker
+    assert sky_ibl.sky_zenith(fv.sky_dict('')) == (1.0, 1.0, 1.0, 0.0)
+    for bad in ((NAN, 0, 0, 1), (1, 2), 'x', None, (1e30, -4, 0.5, 9)):
+        v = sky_ibl.sky_zenith({'zenith': bad})
+        assert len(v) == 4 and all(math.isfinite(x) and 0.0 <= x <= 1.0 for x in v)
+    src = (ROOT / 'shaders' / 'sky_model.glsl').read_text()
+    assert 'uniform vec4 u_sky_zenith' in src and 'bad_f(u_sky_zenith.w)' in src
+    py = (ROOT / 'denngl_passes' / 'sky_ibl.py').read_text()
+    assert "'u_sky_zenith': sky_zenith(sky)" in py and "sky_zenith(sky))" in py   # uniform + bake key
+
+
+def test_night_exposure_bias():
+    assert LK.ev_bias(0.0) == 0.0
+    assert math.isclose(LK.ev_bias(1.0), -LK.NIGHT_EV_BIAS)
+    assert LK.ev_bias(5.0) == LK.ev_bias(1.0) and LK.ev_bias(-1.0) == 0.0
+    for bad in (NAN, None, 'x', float('inf')):
+        assert LK.ev_bias(bad) == 0.0
+    assert 0.3 <= LK.NIGHT_EV_BIAS <= 1.5
+    assert 'ev_bias(getattr(frame, ' in (ROOT / 'denngl_passes' / 'tonemap.py').read_text()
+
+
+def test_practicals_brighter_for_dusk():
+    assert LK.WINDOW_GLOW_GAIN >= 0.3 and LK.PL_INTENSITY >= 4000.0
+    u = LK.practical_uniforms([((0.0, 66.0, -56.0), (0.0, 0.0, 1.0))], 0.8)
+    assert u['u_pl_count'] == 1 and all(math.isfinite(x) for x in u['u_pl_color'])
+
+
+SITE = {'cx': 0.0, 'cz': 0.0, 'hx': 240.0, 'hz': 180.0, 'radius': 300.0, 'height': 240.0}
+
+
+def test_long_shadow_reach_at_a_low_sun():
+    low = LK.dusk_sun((-0.928, 0.114, 0.355), 'dusk')
+    L = shadow_csm.shadow_length_in(SITE, low)
+    tan = low[1] / math.hypot(low[0], low[2])
+    assert math.isclose(L, min(240.0 / tan, shadow_csm.LONG_SHADOW_MAX_IN), rel_tol=1e-6)
+    assert L > 6.0 * 240.0                                   # long dusk shadows
+    noon = shadow_csm.shadow_length_in(SITE, (0.0, 1.0, 0.0))
+    assert noon < 1.0
+    assert shadow_csm.shadow_length_in(SITE, (0.3, -0.2, 0.9)) == 0.0
+    assert shadow_csm.shadow_length_in(None, low) == 0.0
+    assert shadow_csm.shadow_length_in(SITE, (NAN, 0.1, 0.0)) == 0.0
+    tf = 3000.0
+    cam = (900.0, 600.0, 900.0)
+    day = shadow_csm.site_shadow_far(tf, cam, SITE, (-0.433, 0.736, 0.52))
+    dusk = shadow_csm.site_shadow_far(tf, cam, SITE, low)
+    assert dusk > day
+    d = math.hypot(cam[0], cam[2])
+    assert dusk >= min(d + SITE['radius'] * 1.1 + 120.0 + L, tf * shadow_csm.SHADOW_FAR_MAX_X) - 1e-6
+    assert shadow_csm.site_shadow_far(tf, cam, SITE) == shadow_csm.site_shadow_far(tf, cam, SITE, None)
+
+
+def test_low_sun_orbit_keeps_one_far_and_cascade_depth_covers_the_house():
+    low = LK.dusk_sun((-0.928, 0.114, 0.355), 'dusk')
+    fars = {shadow_csm.site_shadow_far(3000.0, (math.sin(a) * 1500.0, 500.0, math.cos(a) * 1500.0), SITE, low)
+            for a in np.linspace(0.0, 2.0 * math.pi, 24, endpoint=False)}
+    assert len(fars) == 1                                    # static cache: orbiting keeps the splits
+    # a cascade fit around a slice near the house: every house corner is inside the light depth range
+    corners = np.array([(x, y, z) for x in (-400, 400) for y in (0, 300) for z in (-400, 400)], 'f8')
+    vp, texel, c, r = shadow_csm.fit_cascade(corners, low, 2048, scene_radius=900.0)
+    house = np.array([(x, y, z, 1.0) for x in (-240, 240) for y in (0, 240) for z in (-180, 180)])
+    p = house @ np.asarray(vp, 'f8').T
+    zc = p[:, 2] / p[:, 3]
+    assert np.all(zc > -1.0) and np.all(zc < 1.0)
