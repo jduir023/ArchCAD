@@ -260,3 +260,17 @@ no asset files. No reference images of any kind were used for any texture.
 | `veg/decal_atlas.png` | 43,183 | `0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5` | procedural (fixed seed): oil stain, crack, rust streak, dirt splash | CC0-1.0 (QB, original) |
 
 Total `assets/veg/`: 883,369 bytes (0.84 MiB).
+
+### Lot clutter and decals, QB-15x (GTA gap #9) - no new files
+All procedural geometry in `denngl_passes/veg_lib/clutter.py` + `lot.py`, drawn into the existing
+props mesh (no new draw call, no texture): wall hose reel / reel cart and hose, coir doormat,
+terracotta pots with strap-leaf plants, precast concrete splash blocks under the scene's own
+downspouts, leaf litter on the mulch beds.  Tire tracks and wall-base grime reuse the
+`veg/decal_atlas.png` oil / dirt cells (re-verified unchanged 2026-11-30:
+`0f57f8cdcb4c350a4c32808d02fcf06127a947f2742da196c0734eee4713cbd5`); drive expansion joints are the
+existing procedural saw cuts in `lot._slab`.  No reference images of any kind were used.
+
+| Item | Source | Licence |
+|---|---|---|
+| hose reel / cart, hose, doormat, pots + plants, splash blocks, leaf litter | procedural geometry (QB, code only, no file) | CC0-1.0 (QB, original) |
+| tire tracks, wall grime | `veg/decal_atlas.png` (above, unchanged) | CC0-1.0 (QB, original) |

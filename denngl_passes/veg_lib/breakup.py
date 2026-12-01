@@ -64,8 +64,14 @@ def _poly_edge_dist(X, Y, poly):
     return d
 
 
-def build_mask(site, res=RES):
-    """-> (uint8 (res, res, 4) row 0 = min plan y, rect (x0, y0, x1, y1))."""
+def build_mask(site, res=RES, flags=None):
+    """-> (uint8 (res, res, 4) row 0 = min plan y, rect (x0, y0, x1, y1)).  flags = the owner
+    switches (foliage, yard_props) (veg_lib.toggles.state()): with Foliage off the beds and accent
+    rings are not cut out (grass grows back where the mulch was); paving cuts always stay."""
+    if flags is None:
+        from .toggles import state
+        flags = state()
+    fol = bool(flags[0])
     x0, y0, x1, y1 = lawn_bounds(site)
     xs = np.linspace(x0, x1, res)
     ys = np.linspace(y0, y1, res)
@@ -85,10 +91,11 @@ def build_mask(site, res=RES):
     for r in site.paved:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, np.clip(1 - d / 8.0, 0, 1) * 0.55)
-    for r in list(site.beds) + [b.rect for b in getattr(site, 'fbeds', ()) or () if not getattr(b, 'poly', None)]:
+    fbeds = (getattr(site, 'fbeds', ()) or ()) if fol else ()
+    for r in (list(site.beds) if fol else []) + [b.rect for b in fbeds if not getattr(b, 'poly', None)]:
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, (d < 1.0) * 1.0)      # planting beds: mulch, no blades
-    for b in getattr(site, 'fbeds', ()) or ():
+    for b in fbeds:
         if getattr(b, 'poly', None):                  # oriented bed (angled wall): its quad + 1 in
             dirt = np.maximum(dirt, _in_convex(X, Y, b.poly, 1.0) * 1.0)
     # dryness: sun-baked open lawn + low-frequency patches, wetter near the house shade
@@ -99,12 +106,24 @@ def build_mask(site, res=RES):
     tall = np.clip(1 - de / (3.5 * FT), 0, 1) * np.clip((var - 0.3) * 3.0, 0, 1)
     hard = getattr(site, 'hard', None)
     if hard:
-        dirt, dry, var, tall = _hardscape(hard, X, Y, dirt, dry, var, tall, patches)
+        dirt, dry, var, tall = _hardscape(hard, X, Y, dirt, dry, var, tall, patches, accents=fol)
+    # props that sit on the ground: the AC pad and the downspout splash blocks (lot.py; same
+    # anchors on the scene Site and this one, both from the plan layout): bare, no blades.
+    # Yard props off: no props, so no cut (the grass grows back)
+    if flags[1]:
+        from .lot import ac_pad
+        from .clutter import ground_cuts
+        pads = [P for P in [ac_pad(site)] if P] + ground_cuts(site)
+        grow = 1.0 + 0.71 * max(x1 - x0, y1 - y0) / max(res - 1, 1)   # + half a texel diagonal
+        for P in pads:
+            cut = _in_convex(X, Y, P, grow)
+            dirt = np.where(cut, 1.0, dirt)
+            tall = np.where(cut, 0.0, tall)
     m = np.stack([dirt, dry, var, tall], -1)
     return (np.clip(m, 0, 1) * 255 + 0.5).astype('u1'), (x0, y0, x1, y1)
 
 
-def _hardscape(hard, X, Y, dirt, dry, var, tall, noise):
+def _hardscape(hard, X, Y, dirt, dry, var, tall, noise, accents=True):
     """QB-15t lawn edges: no blades under the concrete drive / walk (worn 6 in lip), a mulch
     ring under each accent plant, a sandy road shoulder at the street edge and the yard's
     ground patches (sandy thin / lush / weedy unmowed) with noisy edges."""
@@ -112,7 +131,7 @@ def _hardscape(hard, X, Y, dirt, dry, var, tall, noise):
     for r in slabs(hard):
         d = _rect_dist(X, Y, r)
         dirt = np.maximum(dirt, np.where(d < 1.0, 1.0, np.clip(1 - d / 6.0, 0, 1) * 0.5))
-    for x, y, _k in hard.get('accents') or ():
+    for x, y, _k in (hard.get('accents') or ()) if accents else ():
         dirt = np.maximum(dirt, (np.hypot(X - x, Y - y) < 22.0) * 1.0)
     f = hard.get('front') or (0.0, -1.0)
     u = X * f[0] + Y * f[1] - float(hard.get('street', 1e9))
@@ -190,12 +209,14 @@ _MASKS: dict = {}
 
 
 def mask_for(site):
-    k = (site.seed, tuple(np.round(lawn_bounds(site), 1)))
+    from .toggles import state
+    flags = state()
+    k = (site.seed, tuple(np.round(lawn_bounds(site), 1)), flags)
     m = _MASKS.get(k)
     if m is None:
         if len(_MASKS) > 8:
             _MASKS.clear()
-        m = _MASKS[k] = build_mask(site)
+        m = _MASKS[k] = build_mask(site, flags=flags)
     return m
 
 
@@ -233,6 +254,8 @@ class MaskTexture:
     """GPU copy of the mask (lazy moderngl via the passed ctx)."""
 
     def __init__(self, ctx, site):
+        from .toggles import state
+        self.flags = state()
         mask, rect = mask_for(site)
         self.seed = site.seed
         self.rect = rect

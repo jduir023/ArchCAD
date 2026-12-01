@@ -7270,6 +7270,17 @@ class Viewer3DDialog(QDialog):
             act.setChecked(box.isChecked())
             act.setEnabled(box.isEnabled())
             act.triggered.connect(lambda on, b=box: b.setChecked(on))
+        try:                        # QB: owner yard switches (DennGL; no effect in Quick / Classic)
+            from denngl_passes.veg_lib import toggles as veg_sw
+        except Exception:
+            veg_sw = None
+        for label, get, put in (() if veg_sw is None else (
+                ('Foliage', veg_sw.foliage_enabled, veg_sw.set_foliage_enabled),
+                ('Yard props', veg_sw.yard_props_enabled, veg_sw.set_yard_props_enabled))):
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(get())
+            act.triggered.connect(lambda on, p=put: (p(on), self._view.update()))
         explode = menu.addMenu('Explode')
         cur = self._explode.value()
         steps = (('Together', 0), ('2 ft', 24), ('4 ft', 48), ('6 ft', 72))

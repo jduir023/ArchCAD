@@ -85,6 +85,17 @@ def veg_tier(tier) -> dict:
         for k in base:
             if hasattr(tier, k):          # CP's tiers.py wins once it carries the key
                 base[k] = getattr(tier, k)
+    # owner switches (veg_lib.toggles; 3D window View menu): Foliage off = no plants, beds or
+    # their shadow casters; Yard props off = no props / clutter / lot decals.  Grass stays.
+    from .toggles import state
+    fol, yp = state()
+    base['foliage'], base['yard_props'] = fol, yp
+    base['veg_shadows_tier'] = bool(base.get('veg_shadows'))
+    if not fol:
+        base.update(veg_plants=False, veg_max_plants=0, veg_trees=0, veg_palms=0, veg_treeline=0,
+                    veg_shadows=False)
+    if not yp:
+        base.update(decals_on=False, decal_max=0)
     base['name'] = name
     return base
 

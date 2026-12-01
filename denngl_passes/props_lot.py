@@ -34,7 +34,8 @@ class PropsLotPass(Pass):
     def geometry(self, frame):
         vt = veg_tier(frame.tier)
         site = site_for_gpu(self.gpu, frame, self._site_cache)
-        key = (None if site is None else site.seed, id(site), bool(vt['props_on']), bool(vt['props_power_lines']))
+        key = (None if site is None else site.seed, id(site), bool(vt['props_on']), bool(vt['props_power_lines']),
+               bool(vt.get('foliage', True)), bool(vt.get('yard_props', True)))
         if key != self._key:
             v, self.where = build_props(site, vt)
             self._release()

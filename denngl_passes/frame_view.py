@@ -695,6 +695,16 @@ def _qb_yard(params, sc, gy):
         params[PLAN_KEY] = lay
 
 
+def _veg_switches():
+    """QB hook (qb-rend-veg): the owner's Foliage / Yard props switches (veg_lib.toggles), part
+    of the grass-field keys so the blades under beds / props regrow or clear on a toggle."""
+    try:
+        from .veg_lib.toggles import state
+    except ImportError:
+        return None
+    return state()
+
+
 def adapt(frame, state, gpu=None):
     """render_api.Frame (+ GpuHandle) -> FrameView (see module doc)."""
     from . import tiers
@@ -774,7 +784,7 @@ def adapt(frame, state, gpu=None):
     fv.lawn = specs[0] if specs else None
     ctx = gpu.ctx if gpu is not None else None
     if specs and ctx is not None and tier.grass_blades:
-        gk = (tuple(gen_of(s) for s in specs), tier.name)
+        gk = (tuple(gen_of(s) for s in specs), tier.name, _veg_switches())
         if gk != state.grass_key:
             from .grass import GrassField
             if state.grass is not None:
@@ -783,7 +793,7 @@ def adapt(frame, state, gpu=None):
             state.grass_key = gk
         fv.grass = state.grass
     if specs and ctx is not None and tier.grass_cards:
-        ck = (tuple(gen_of(s) for s in specs), tier.name)
+        ck = (tuple(gen_of(s) for s in specs), tier.name, _veg_switches())
         if ck != state.cards_key:
             from .grass import CardField
             if state.cards is not None:

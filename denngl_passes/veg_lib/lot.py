@@ -152,6 +152,27 @@ def _in_house(site, x, y, pad=6.0):
     return bool(getattr(site, 'solids', None)) and poly_dist(x, y, site.solids) < max(pad, 1e-3)
 
 
+def _in_bldg(site, x, y, pad=6.0):
+    """Layout-only footprint test (yard.in_layout) when the Site carries the plan layout, so the
+    scene Site and the lawn-spec Site place the AC identically (its pad is cut from the grass mask
+    on the spec side); _in_house otherwise."""
+    lay = getattr(site, 'layout', None)
+    if lay:
+        from .yard import in_layout
+        return in_layout(lay, x, y, pad)
+    return _in_house(site, x, y, pad)
+
+
+def _center(site):
+    lay = getattr(site, 'layout', None)
+    if lay:
+        from .yard import layout_center
+        c = layout_center(lay)
+        if c is not None:
+            return c
+    return tuple(site.center)
+
+
 def _street_dist(site):
     """Distance from the house centre to the lot's street edge along site.front."""
     f = np.asarray(site.front, 'f8')
@@ -209,14 +230,17 @@ def anchors(site):
         p = a + (b - a) * t + np.asarray(bd.n) * AC_OFF
         out['ac'] = (float(p[0]), float(p[1]), float(bd.n[0]), float(bd.n[1]))
     else:
-        sides = sorted(site.walls or [], key=lambda w: -_side_score(site, w.n))
+        from .yard import layout_faces
+        lay = getattr(site, 'layout', None)
+        faces = layout_faces(lay) if lay else (site.walls or [])
+        sides = sorted(faces, key=lambda w: (-round(_side_score(site, w.n), 2), w.a, w.b))
         if sides and _side_score(site, sides[0].n) > 0.65:
             w = sides[0]
             a, b = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8')
             t = 0.75 if np.dot(b - a, f) < 0 else 0.25
             p, _t, n = _on_wall(w, t, AC_OFF)
             out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
-    if 'ac' not in out or _in_house(site, out['ac'][0], out['ac'][1], 16.0):
+    if 'ac' not in out or _in_bldg(site, out['ac'][0], out['ac'][1], 16.0):
         out.pop('ac', None)
         fb = _ac_fallback(site)
         if fb is not None:
@@ -280,7 +304,7 @@ def _ac_fallback(site):
                 e = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
                 x, y = e[0] + n[0] * AC_OFF, e[1] + n[1] * AC_OFF
                 corners = [(x + sx * AC_PAD_HALF, y + sy * AC_PAD_HALF) for sx in (-1, 1) for sy in (-1, 1)]
-                if _in_house(site, x, y, AC_PAD_HALF) or any(_in_house(site, cx, cy, 2.0) for cx, cy in corners):
+                if _in_bldg(site, x, y, AC_PAD_HALF) or any(_in_bldg(site, cx, cy, 2.0) for cx, cy in corners):
                     continue
                 if any(rect_dist(x, y, h) < AC_PAD_HALF + AC_SLAB_CLEAR for h in hard):
                     continue
@@ -291,11 +315,25 @@ def _ac_fallback(site):
                 d = face_dist(x, y)
                 if not (AC_WALL_RANGE[0] <= d <= AC_WALL_RANGE[1]):
                     continue
-                back = -float(np.dot((x - site.center[0], y - site.center[1]), f))
+                c0 = _center(site)
+                back = -float(np.dot((x - c0[0], y - c0[1]), f))
                 key = (round(_side_score(site, n), 2), round(back / FT, 1), -r[0], -r[1], t)
                 if best is None or key > best[0]:
                     best = (key, (float(x), float(y), float(n[0]), float(n[1])))
     return best[1] if best else None
+
+
+def ac_pad(site, grow=2.0):
+    """Plan corners of the AC condenser pad (40 x 40 in, + grow), None without an AC: the grass
+    mask cuts it (breakup.build_mask) so no blade pokes through the pad on either path."""
+    ac = anchors(site).get('ac') if site is not None else None
+    if not ac:
+        return None
+    x, y, nx, ny = ac
+    h = AC_PAD_HALF + grow
+    t = (-ny, nx)
+    return [(x + nx * a * h + t[0] * b * h, y + ny * a * h + t[1] * b * h)
+            for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 def _beds(m, site):
@@ -304,9 +342,12 @@ def _beds(m, site):
     if not beds:
         return 0
     rng = np.random.default_rng((site.seed ^ 0x5EED) & 0xFFFFFFFF)
+    leaf_rng = np.random.default_rng((site.seed ^ 0x1EAF) & 0xFFFFFFFF)
     gz = site.ground_z
+    from .clutter import litter
     for k, bd in enumerate(beds):
         z = gz + 1.0 + 0.02 * (k % 8)
+        litter(m, bd, z, leaf_rng)                   # leaf litter on the mulch (Foliage)
         if getattr(bd, 'poly', None):
             _bed_oriented(m, bd, z, gz, rng)
             continue
@@ -419,7 +460,7 @@ def _fountain(m, x, y, gz, rng):
             m.quad2(tip - side * 1.6, tip + up * 9 - side * 0.4, tip + up * 9 + side * 0.4, tip + side * 1.6, C_PLUME, 0.8, 0.0)
 
 
-def _hardscape(m, site, rng):
+def _hardscape(m, site, rng, accents=True):
     """QB-15t: concrete drive (only the part beyond a drawn slab) + walk, accent plants in
     mulch rings.  Returns placements for `where`."""
     hard = getattr(site, 'hard', None)
@@ -446,7 +487,7 @@ def _hardscape(m, site, rng):
             _slab(m, piece, gz - 1.0, gz + SLAB_TOP - 0.5, rng, f)
         out['sidewalk'] = True
     acc = []
-    for x, y, kind in hard.get('accents') or ():
+    for x, y, kind in (hard.get('accents') or ()) if accents else ():
         ring = 22.0
         segs = 14
         for k in range(segs):
@@ -497,15 +538,17 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     rng = site.rng('props')
     m = _Mesh()
     gz = site.ground_z
+    fol = bool(vt.get('foliage', True))         # veg_lib.toggles: Foliage switch
+    yp = bool(vt.get('yard_props', True))       # veg_lib.toggles: Yard props switch
     f = np.asarray(site.front, 'f8')
     side = np.array((-f[1], f[0]))
     where = {}
     sides = _walls_by(site, 0) or list(site.walls)
     backs = _walls_by(site, -1) or sides
     fronts = _walls_by(site, 1) or sides
-    anc = anchors(site)
+    anc = anchors(site) if yp else {}
     # AC condenser on its pad, against a side wall (in the side bed when there is one)
-    if anc.get('ac') and not _in_house(site, anc['ac'][0], anc['ac'][1], 16.0):
+    if anc.get('ac'):                     # anchors() already kept it out of every building
         x, y, nx, ny = anc['ac']
         p, n = np.array((x, y)), np.array((nx, ny))
         yaw = math.atan2(nx, -ny)
@@ -535,7 +578,7 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR or not point_in_poly(*(base + f * FT), site.lawn):
             break
         base = base + f * FT
-    if solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
+    if yp and solid_dist(site, base[0], base[1]) >= MAILBOX_CLEAR and not _in_house(site, base[0], base[1], 12.0):
         m.box((base[0], base[1], gz), (4, 4, 42), yaw, C_POST, 0.8)
         m.box((base[0] + f[0] * 4, base[1] + f[1] * 4, gz + 42), (20, 7, 9), yaw, C_MAILBOX, 0.4, 0.8)
         where['mailbox'] = (float(base[0]), float(base[1]))
@@ -548,14 +591,18 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         m.box((x, y, cz + 40), (25, 29, 3), yaw2, C_LID, 0.5)
     if anc.get('trash'):
         where['trash'] = len(anc['trash'])
+    # lot clutter (GTA gap #9): hose reel, doormat + pots, splash blocks (veg_lib.clutter)
+    if yp:
+        from . import clutter
+        where.update(clutter.draw(m, site, site.rng('clutter')))
     # concrete drive + walk, corner accent plants (QB-15t lawn edges)
-    where.update(_hardscape(m, site, site.rng('hardscape')))
+    where.update(_hardscape(m, site, site.rng('hardscape'), accents=fol))
     # mulch beds with black landscape edging (foundation plantings)
-    nb = _beds(m, site)
+    nb = _beds(m, site) if fol else 0
     if nb:
         where['beds'] = nb
     # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
-    if backs:
+    if backs and yp:
         w = backs[0]
         p, t, n = _on_wall(w, float(rng.uniform(0.2, 0.8)), 4.0)
         z = site.house_top - 10.0
@@ -570,13 +617,13 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         m.cyl((p[0], p[1], z), 0.8, 0.8, 12.0, C_DISH, 0.5, 0.8, 6, False, axis=(n[0], n[1], 0.25))
         where['dish'] = (float(p[0]), float(p[1]))
     # utility pole + street lines + service drop
-    if vt.get('props_power_lines'):
+    if vt.get('props_power_lines') and yp:
         # at a side lot line (shared with the neighbour), just behind the street edge
         P = np.asarray(site.lawn, 'f8') - np.asarray(site.center, 'f8')
         edge = float(np.max(P @ -side))
         pole = np.asarray(site.center) + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
         H = 34 * FT
-    if vt.get('props_power_lines') and not _in_house(site, pole[0], pole[1], 24.0):
+    if vt.get('props_power_lines') and yp and not _in_house(site, pole[0], pole[1], 24.0):
         m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
         arm_z = H - 18.0
         m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)
@@ -638,20 +685,58 @@ def place_decals(site, vt) -> np.ndarray:
             p = dc - f * along * float(rng.uniform(0.35, 0.65)) + np.array((-f[1], f[0])) * float(rng.uniform(-0.4, 0.4)) * abs(np.dot(ext, (-f[1], f[0])))
             s = float(rng.uniform(2.2, 3.6)) * FT
             flat((p[0], p[1], dz + 0.15), (s, s * float(rng.uniform(0.7, 1.0))), float(rng.uniform(0, math.pi)), OIL, float(rng.uniform(0.6, 0.9)))
+        # tire tracks: two faint dark strips where the wheels run, toward the house end
+        side = np.array((-f[1], f[0]))
+        wide = abs(np.dot(ext, side))
+        if along >= 7 * FT and wide >= 4 * FT:
+            yaw = math.atan2(f[1], f[0])
+            mid = dc - f * along * 0.35
+            L = min(2 * along * 0.6, 12 * FT)
+            for sgn in (-1.0, 1.0):
+                p = mid + side * sgn * min(31.0, wide - 10.0)
+                flat((p[0], p[1], dz + 0.14), (L, 9.0), yaw, OIL, float(rng.uniform(0.28, 0.38)))
         for k in range(3):
             p = dc + (rng.uniform(-0.8, 0.8, 2) * ext)
             s = float(rng.uniform(4, 7)) * FT
             flat((p[0], p[1], dz + 0.16), (s, s * 0.6), float(rng.uniform(0, math.pi)), CRACK, float(rng.uniform(0.6, 1.0)))
     walls = sorted(site.walls, key=lambda w: -w.length)
+    lay = getattr(site, 'layout', None)
+    grime = walls
+    if lay:
+        # plan-layout faces (real wall lines, angled walls too); the mesh-rect faces that float
+        # off an angled / outlying wall (> 3 in from every building) carry no rust streak
+        from .yard import grime_faces, layout_solids, poly_dist
+        walls = sorted(grime_faces(lay, site.ground_z, grade_only=False), key=lambda w: (-w.length, w.a))
+        grime = sorted(grime_faces(lay, site.ground_z), key=lambda w: (-w.length, w.a))
     # dirt splash band along the base of each exterior wall (12 ft segments)
-    for w in walls:
+    for w in grime:
         nseg = max(1, int(w.length // (12 * FT)))
         for i in range(nseg):
             t = (i + 0.5) / nseg
             wall(w, t, w.length / nseg, w.z0, 18.0, DIRT, float(rng.uniform(0.45, 0.75)))
-    # rust streaks below the eave (fasteners, gutter straps)
+    # rust streaks below the eave (fasteners, gutter straps): on a wall item's body (not over a
+    # door / garage opening or a bare floor edge) when the Site carries the plan layout
+    def on_body(w, t):
+        if not lay:
+            return True
+        from .yard import poly_dist
+        a, b, n = np.asarray(w.a, 'f8'), np.asarray(w.b, 'f8'), np.asarray(w.n, 'f8')
+        p = a + (b - a) * t - n * 1.0
+        polys = [[tuple(q) for q in P] for P in lay.get('wall_polys', []) or []]
+        if not polys or poly_dist(p[0], p[1], polys) > 2.0:
+            return False
+        q = p + n * 3.0                               # outermost surface (not a stud face behind siding)
+        if poly_dist(q[0], q[1], polys) <= 1e-3:
+            return False
+        return not any(d[0] - 12 < p[0] < d[2] + 12 and d[1] - 12 < p[1] < d[3] + 12 for d in lay.get('doors', []) or [])
     for w in walls[:4]:
         t = float(rng.uniform(0.15, 0.85))
+        for _try in range(6):
+            if on_body(w, t):
+                break
+            t = float(rng.uniform(0.1, 0.9))
+        else:
+            continue
         hgt = float(rng.uniform(3.5, 6.0)) * FT
         wall(w, t, float(rng.uniform(1.4, 2.2)) * FT, min(w.z1, site.house_top) - hgt - 2.0, hgt, RUST, float(rng.uniform(0.35, 0.6)))
     # cap: drive decals first, then alternate rust / dirt so small caps still show both

@@ -26,6 +26,7 @@ from .veg_lib.common import (veg_tier, site_for_gpu, frustum_planes, spheres_vis
 from .veg_lib import meshes as vm
 from .veg_lib.scatter import place, lod_split, bounds_radius, INST_FLOATS, TREELINE_SPECIES_FLAG
 from .veg_lib.lot import anchors
+from .veg_lib import toggles
 
 DRAW_FLOATS = 11            # instance row + LOD fade
 WIND_DIR = (0.8, 0.6)       # same plan wind as CP's grass
@@ -76,7 +77,7 @@ class VegPlantsPass(Pass):
         super().__init__()
         self._site_cache = {}
         self.inst = np.zeros((0, INST_FLOATS), 'f4')
-        self._inst_key = None
+        self._inst_key_raw = None
         self._gl = None
         self._vaos = {}
         self.drawn = {'near': 0, 'far': 0, 'draws': 0}
@@ -149,20 +150,30 @@ class VegPlantsPass(Pass):
         self._progs[ck] = (t, p)
         return p
 
+    @property
+    def _inst_key(self):
+        """Placement key + the owner-switch generation (veg_lib.toggles): CP's ShadowCSMPass
+        keys its static cache on this, so a Foliage toggle re-renders the shadow maps in the
+        same frame (shadow_casters() returns 0 while Foliage is off)."""
+        return (self._inst_key_raw, toggles.generation())
+
     # -- placement -----------------------------------------------------------------
     def instances(self, frame):
         vt = veg_tier(frame.tier)
         site = site_for_gpu(self.gpu, frame, self._site_cache)
-        key = (None if site is None else site.seed, vt['name'], id(site))
-        if key != self._inst_key:
+        key = (None if site is None else site.seed, vt['name'], id(site), vt['foliage'])
+        if key != self._inst_key_raw:
             keep = []
             ac = anchors(site).get('ac') if site is not None else None
             if ac:
                 keep.append((ac[0], ac[1], 40.0))            # AC pad: no shrub on it
             for x, y, _k in ((getattr(site, 'hard', None) or {}).get('accents') or ()):
                 keep.append((x, y, 42.0))                    # corner accent plant + mulch ring
+            if site is not None:
+                from .veg_lib.clutter import keepouts
+                keep.extend(keepouts(site))                  # pots, splash blocks, hose reel
             self.inst = place(site, vt, keep)
-            self._inst_key = key
+            self._inst_key_raw = key
         return site, vt, self.inst
 
     def _rows(self, frame):
@@ -312,7 +323,7 @@ class VegPlantsPass(Pass):
             site = site_for_gpu(self.gpu, frame, self._site_cache)
         if site is None:
             return
-        if self.mask is None or self.mask.seed != site.seed:
+        if self.mask is None or self.mask.seed != site.seed or getattr(self.mask, 'flags', None) != toggles.state():
             if self.mask is not None:
                 self.mask.release()
             self.mask = breakup.MaskTexture(self.ctx, site)
@@ -361,10 +372,11 @@ class VegPrePass(Pass):
             return
         plants._publish_mask(frame)
         vt = veg_tier(frame.tier)
-        if not vt['veg_plants']:
-            return
-        plants.instances(frame)
-        if vt.get('veg_shadows'):
+        if vt['veg_plants']:
+            plants.instances(frame)
+        # registered while Foliage is off too (shadow_casters() then returns 0 at once): the
+        # owner-switch generation in _inst_key re-keys CP's shadow cache in the toggle frame
+        if vt.get('veg_shadows_tier'):
             reg = T.get('shadow_casters_extra')
             if isinstance(reg, list):
                 cb = plants.shadow_casters
