@@ -24,7 +24,7 @@ uniform float u_lod_bias;           // log2(supersample) for Save Image stills, 
 uniform float u_weather;            // 0..1 world-space weathering (pbr.frag; siding / stucco / roof)
 uniform vec4 u_var;                 // per-tab variation: albedo +/-, roughness +/-, cells per repeat (u, v)
 
-uniform int u_proc;                 // procedural set: 0 none, 1 asphalt 3-tab shingles (task 7.2), 2 vinyl lap (r9)
+uniform int u_proc;                 // procedural set: 0 none, 1 asphalt 3-tab shingles (task 7.2), 2 vinyl lap (r9), 3 framing (r12)
 
 bool has_map(int bit) { return ((u_has_maps >> bit) & 1) != 0; }
 
@@ -119,6 +119,226 @@ void proc_vinyl(vec3 Nn, inout Surface s) {
     s.ao = 1.0;
 }
 
+// r12 framing members (framing_mat.py, CQ's member hook): sawn SPF / fir (rings, fibres, knots, per-piece colour),
+// LVL (veneer layers + glue lines on the cut ends and edges), OSB (oriented strands, a plain ink stencil: boxes
+// and bars, no text, logos or brand names), pressure-treated (green, blotchy, optional incising).  uv in inches
+// along the member (side faces) or across its section (cut ends); T = member axis, |B| / |T| - 1 = piece seed.
+// Own procedural code, no texture files.
+uniform vec4 u_frame;               // r12: type (1 sawn, 2 LVL, 3 OSB, 4 PT), species (0 SPF .. 1 fir), incised, veneer stack (0 b2, 1 b1)
+
+float fr_h(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
+
+void fr_frame(vec3 a, out vec3 b1, out vec3 b2) {     // = framing_mat.member_frame (Quick frame, +Y up)
+    vec3 ref = abs(a.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    b2 = normalize(ref - a * dot(ref, a));
+    b1 = cross(b2, a);
+}
+
+// oriented strand board: flat strands (2.8-5.8 in x 0.8-1.6 in, within +/-12 deg of the panel's long axis) scattered
+// three per 3.2 x 1.6 in cell; a point shows the top strand covering it, a thin shadow line along strand edges
+vec3 fr_osb(vec2 p, float seed, float det, out float gap) {
+    vec2 cs = vec2(3.2, 1.6);
+    vec2 cell = floor(p / cs);
+    float bz = -1.0, bid = 0.35, be = 0.0;
+    vec2 bl = vec2(0.0);
+    for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) for (int k = 0; k < 3; ++k) {
+        vec2 c = cell + vec2(float(i), float(j));
+        float fk = float(k) * 13.7 + seed * 7.0;
+        vec2 ctr = (c + hash22(c + fk)) * cs;
+        float ang = (hash12(c * 1.31 + fk) - 0.5) * 0.42;
+        vec2 hs = vec2(1.4 + 1.5 * hash12(c + 2.1 + fk), 0.4 + 0.4 * hash12(c + 8.3 + fk));
+        vec2 d = p - ctr;
+        float ca = cos(ang), sa = sin(ang);
+        vec2 l = vec2(ca * d.x + sa * d.y, -sa * d.x + ca * d.y);
+        vec2 e = hs - abs(l);
+        if (e.x > 0.0 && e.y > 0.0) {
+            float z = hash12(c * 2.7 + fk * 1.9);
+            if (z > bz) { bz = z; bid = hash12(c * 0.7 + fk + 3.7); be = min(e.x * 0.35, e.y); bl = l; }
+        }
+    }
+    gap = (1.0 - smoothstep(0.0, 0.05, be)) * det;
+    float streak = value_noise(bl * vec2(0.7, 9.0) + bid * 31.0);
+    float t = (bz < 0.0 ? 0.74 : 0.80 + 0.30 * bid) + 0.12 * (streak - 0.5) * det;
+    vec3 hue = mix(vec3(1.05, 1.0, 0.85), vec3(0.94, 0.90, 0.92), fract(bid * 7.3));
+    return hue * t;
+}
+
+// plain ink stencil on an OSB face every 48 in: an outlined box, three bars and a row of dots (no glyphs)
+float fr_stencil(vec2 p, float seed, float fw) {
+    vec2 l = vec2(mod(p.x + seed * 48.0, 48.0) - 24.0, p.y);
+    float aa = max(fw, 0.02);
+    vec2 bh = vec2(4.5, 1.2);
+    vec2 d = abs(l) - bh;
+    float box = max(d.x, d.y);
+    float outline = 1.0 - smoothstep(0.06, 0.06 + aa, abs(box));
+    float bars = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        vec2 bc = vec2(-2.6 + 2.6 * float(i), 0.25);
+        vec2 e = abs(l - bc) - vec2(1.0, 0.28);
+        bars = max(bars, 1.0 - smoothstep(0.0, aa, max(e.x, e.y)));
+    }
+    float dots = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        dots = max(dots, 1.0 - smoothstep(0.12, 0.12 + aa, length(l - vec2(-3.2 + 1.6 * float(i), -0.65))));
+    }
+    float wear = 0.55 + 0.45 * value_noise(l * 2.3 + seed * 11.0);
+    return clamp(max(outline, max(bars, dots)) * wear, 0.0, 1.0);
+}
+
+void proc_framing(vec2 uv, vec3 T, vec3 B, vec3 Nn, mat3 tbn, inout Surface s) {
+    vec4 fr = bad_v(u_frame) ? vec4(1.0, 0.5, 0.0, 0.0) : u_frame;
+    int typ = int(clamp(fr.x, 0.0, 4.0) + 0.5);
+    if (typ < 1) typ = 1;
+    float species = clamp(fr.y, 0.0, 1.0);
+    float lt = length(T), lb = length(B);
+    float seed = 0.0;
+    if (!bad_f(lt) && !bad_f(lb) && lt > 1e-6 && lb > 1e-6) seed = clamp(lb / lt - 1.0, 0.0, 0.999);
+    if (bad_v(uv)) uv = vec2(0.0);
+    uv = clamp(uv, vec2(-1e5), vec2(1e5));
+    vec3 a = (lt > 1e-6 && !bad_v(T)) ? T / lt : vec3(1.0, 0.0, 0.0);
+    bool endf = abs(dot(a, Nn)) > 0.7;
+    vec3 b1, b2;
+    fr_frame(a, b1, b2);
+    float fw = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-4);      // inches per pixel
+    float det = 1.0 - smoothstep(0.06, 0.45, fw);                // fine detail fades with distance (no shimmer)
+    float h1 = fract(seed * 7.13 + 0.17), h2 = fract(seed * 13.71 + 0.53), h3 = fract(seed * 3.31 + 0.71);
+    vec3 col = max(u_base_color, vec3(0.0));
+    // per piece: species for the mixed 'lumber' tag, brightness and a slight warm / cool shift
+    float sp = (species > 0.25 && species < 0.75 && (typ == 1 || typ == 4)) ? step(0.5, h3) : species;
+    col *= mix(vec3(1.02, 1.01, 0.97), vec3(1.0, 0.95, 0.90), sp);
+    col *= 0.90 + 0.18 * h1;
+    col *= mix(vec3(0.98, 1.0, 1.025), vec3(1.025, 1.0, 0.965), h2);
+    float rough = u_roughness;
+    vec2 nts = vec2(0.0);                                        // tangent-space slope (u, v)
+    float ao = 1.0;
+    if (typ == 1 || typ == 4) {
+        float rpi = mix(10.0, 7.0, sp) * (0.8 + 0.4 * h3);          // rings per inch
+        float r;
+        float u = uv.x + seed * 211.0;
+        float knot_k = 0.0, knot_ring = 0.0;
+        if (endf) {
+            vec2 pith = vec2((h1 - 0.5) * 7.0, (h2 > 0.5 ? 1.0 : -1.0) * (2.5 + 4.0 * h3));
+            r = length(uv - pith);
+            r += 0.04 * (value_noise(uv * 3.0 + seed * 9.0) - 0.5);
+        } else {
+            float cx = (h1 - 0.5) * 4.0 + 1.6 * (value_noise(vec2(u * 0.025, seed * 10.0)) - 0.5);
+            float D = 1.2 + 4.0 * h2 + 1.5 * fract(dot(Nn, vec3(0.37, 0.61, 0.83)) * 3.0);
+            float dv = uv.y - cx;
+            r = sqrt(dv * dv + D * D) + 0.35 * (value_noise(vec2(u * 0.04, uv.y * 0.25 + seed)) - 0.5);
+            // knots: one chance per 18 in cell (SPF more than fir), oval along the grain, the grain bends round
+            float kp = mix(0.45, 0.30, sp);
+            float ci = floor(u / 18.0);
+            for (int k = -1; k <= 1; ++k) {
+                float c = ci + float(k);
+                float hk = fr_h(c * 1.73 + seed * 91.0);
+                if (hk > kp) continue;
+                float ku = (c + 0.2 + 0.6 * fr_h(c * 2.91 + seed * 37.0)) * 18.0;
+                float kv = (fr_h(c * 5.13 + seed * 13.0) - 0.5) * 2.6;
+                float kr = 0.22 + 0.38 * fr_h(c * 7.77 + seed * 3.0);
+                vec2 kd = vec2((u - ku) / (kr * 1.7), (uv.y - kv) / kr);
+                float dk = length(kd);
+                knot_k = max(knot_k, 1.0 - smoothstep(0.85, 1.0 + 0.2 * fw / kr, dk));
+                knot_ring = max(knot_ring, exp(-dk * dk * 0.35));
+                r += 0.9 * kr * exp(-dk * dk * 0.25);
+            }
+        }
+        float ring = fract(r * rpi);
+        float lw = smoothstep(0.55, 0.80, ring) * (1.0 - smoothstep(0.88, 1.0, ring));   // latewood band
+        float ring_k = endf ? 0.30 : 0.22;
+        ring_k *= det + (1.0 - det) * 0.25;
+        col *= 1.0 - ring_k * lw;
+        col *= 1.0 + 0.12 * (value_noise(vec2(u * 0.18, uv.y * 1.2) + seed * 3.0) - 0.5);    // broad streaks
+        if (!endf) {
+            float fib = value_noise(vec2(u * 0.9, uv.y * 26.0));
+            col *= 1.0 + 0.07 * (fib - 0.5) * det;
+            nts.y += 0.10 * (lw - 0.4) * det;
+            vec3 kc = mix(vec3(0.55, 0.36, 0.22), vec3(0.62, 0.42, 0.24), h2);
+            col = mix(col, col * 0.86, 0.6 * knot_ring * det);
+            col = mix(col, col * kc, knot_k);
+            rough -= 0.12 * knot_k;
+        } else {
+            col *= 0.84;                                         // end grain soaks light
+            rough += 0.08;
+            // faint saw arcs across the cut
+            float arc = value_noise(vec2(length(uv - vec2(-30.0, 0.0)) * 6.0, seed * 5.0));
+            col *= 1.0 + 0.05 * (arc - 0.5) * det;
+        }
+        if (typ == 4) {
+            // pressure treated: green, blotchy (uneven take-up), darker round knots and ends
+            float bl = value_noise(uv * vec2(0.06, 0.5) + seed * 9.0);
+            col *= mix(vec3(0.93, 1.0, 0.90), vec3(1.05, 1.0, 1.03), bl);
+            col *= mix(1.0, 0.85, smoothstep(0.6, 0.95, value_noise(uv * vec2(0.03, 0.2) + 4.0 + seed)));
+            if (fr.z > 0.5 && !endf) {
+                // incising: staggered slits along the grain (3/8 x 1/32 in, 2 in x 3/4 in grid)
+                vec2 g = vec2(u / 2.0, uv.y / 0.75);
+                g.x += mod(floor(g.y), 2.0) * 0.5;
+                vec2 f = (fract(g) - 0.5) * vec2(2.0, 0.75);
+                float sd = max(abs(f.x) / 0.19, abs(f.y) / 0.03);
+                float slit = (1.0 - smoothstep(1.0, 1.0 + 2.0 * fw / 0.19, sd)) * det;
+                col *= 1.0 - 0.5 * slit;
+                ao *= 1.0 - 0.35 * slit;
+                nts.y += slit * (f.y > 0.0 ? 0.5 : -0.5);
+            }
+        }
+    } else if (typ == 2) {
+        // LVL: 1/8 in veneers glued flat; layer lines show on the faces that cut across the stack, a peeled veneer
+        // face (long wavy figure, lathe streaks) on the faces parallel to it
+        vec3 sa = fr.w > 0.5 ? b1 : b2;
+        float coord;
+        float vis;
+        if (endf) {
+            coord = fr.w > 0.5 ? uv.x : uv.y;
+            vis = 1.0;
+        } else {
+            vec3 w = normalize(cross(Nn, a));
+            vis = smoothstep(0.4, 0.7, abs(dot(w, sa)));
+            coord = uv.y;
+        }
+        float vc = coord * 8.0 + 0.5;
+        float vi = floor(vc), vf = fract(vc);
+        float tone = 0.88 + 0.22 * fr_h(vi * 3.17 + seed * 29.0);
+        float glue = (1.0 - smoothstep(0.0, 0.10 + 8.0 * fw, min(vf, 1.0 - vf))) * det;
+        float u = uv.x + seed * 173.0;
+        float streak = value_noise(vec2(u * 0.35, coord * 8.0 + vi * 0.3));
+        vec3 layer = vec3(tone) * (1.0 + 0.10 * (streak - 0.5) * det);
+        layer *= mix(vec3(1.0), vec3(1.03, 0.98, 0.92), fr_h(vi * 1.31 + seed * 7.0));
+        layer *= 1.0 - 0.45 * glue;
+        float fig = value_noise(vec2(u * 0.05, uv.y * 0.9) + seed * 4.0);
+        float lathe = value_noise(vec2(u * 0.7, uv.y * 14.0));
+        vec3 face = vec3(0.95 + 0.12 * fig) * (1.0 + 0.06 * (lathe - 0.5) * det);
+        face *= 1.0 - 0.10 * smoothstep(0.62, 0.9, value_noise(vec2(u * 0.12, uv.y * 0.4) + 9.0));
+        col *= endf ? layer * 0.86 : mix(face, layer, vis);
+        if (endf) rough += 0.08;
+        nts.y += 0.25 * glue * vis * (vf > 0.5 ? 1.0 : -1.0);
+    } else {
+        // OSB: strands on the faces, compressed strand layers on the cut ends / edges, plain stencil on the faces
+        float gap;
+        vec3 sa = fr.w > 0.5 ? b1 : b2;
+        vec3 w = endf ? sa : normalize(cross(Nn, a));
+        float edge = endf ? 1.0 : smoothstep(0.4, 0.7, abs(dot(w, sa)));   // a narrow face cut across the thickness
+        vec3 strands = fr_osb(uv, seed, det, gap);
+        float lc = endf ? (fr.w > 0.5 ? uv.x : uv.y) : uv.y;
+        float lay = value_noise(vec2(lc * 18.0, uv.x * (endf ? 1.2 : 0.4) + uv.y * (endf ? 1.2 : 0.0)) + seed * 3.0);
+        vec3 layers = vec3(0.72 + 0.40 * lay) * mix(vec3(1.04, 0.98, 0.86), vec3(0.95, 0.9, 0.88), lay);
+        col *= mix(strands * (1.0 - 0.28 * gap), layers * 0.9, edge);
+        ao *= 1.0 - 0.35 * gap * (1.0 - edge);
+        nts += vec2(0.0, 0.35 * gap * (1.0 - edge));
+        if (!endf && edge < 0.5) {
+            float st = fr_stencil(uv, seed, fw);
+            col = mix(col, vec3(0.06, 0.09, 0.16), 0.7 * st);
+        }
+        rough += 0.04 * gap;
+    }
+    vec3 n = normalize(vec3(nts * u_normal_strength, 1.0));
+    s.N = endf ? Nn : normalize(tbn * n);
+    s.albedo = clamp(col, vec3(0.0), vec3(1.0));
+    if (bad_v(s.albedo)) s.albedo = clamp(max(u_base_color, vec3(0.0)), 0.0, 1.0);
+    if (bad_v(s.N)) s.N = Nn;
+    s.rough = bad_f(rough) ? 0.8 : clamp(rough, 0.45, 0.97);
+    s.metal = 0.0;
+    s.ao = bad_f(ao) ? 1.0 : clamp(ao, 0.3, 1.0);
+}
+
 Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     Surface s;
     vec3 Nn = normalize(Ng);
@@ -146,6 +366,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     s.ao = has_map(3) ? tex_tiled(u_ao_map, uv).r : 1.0;
     if (u_proc == 1) proc_asphalt(uv, tbn, s);
     if (u_proc == 2) proc_vinyl(Nn, s);
+    if (u_proc == 3) proc_framing(uv, T, B, Nn, tbn, s);
     if (u_var.x > 0.0 || u_var.y > 0.0) {
         // tab-scale variation (shingles): smooth noise at the tab grid, so no hard cell edges
         float n1 = value_noise(uv * u_var.zw);
