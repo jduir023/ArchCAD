@@ -50,7 +50,7 @@ VEG_TIER_KEYS = {
         veg_lod_near_ft=90.0, veg_cull_ft=400.0, veg_shadows=True,
         grass_breakup=True,
         props_on=True, props_power_lines=True,
-        decals_on=True, decal_max=16,
+        decals_on=True, decal_max=24,                  # = CP tiers.py (65567dd)
         atmos_height_fog=True, atmos_aerial=True,
         atmos_bloom=True, atmos_bloom_levels=5,
         atmos_shafts=True, atmos_shaft_samples=24),
@@ -59,7 +59,7 @@ VEG_TIER_KEYS = {
         veg_lod_near_ft=120.0, veg_cull_ft=500.0, veg_shadows=True,
         grass_breakup=True,
         props_on=True, props_power_lines=True,
-        decals_on=True, decal_max=16,
+        decals_on=True, decal_max=32,                  # = CP tiers.py (65567dd)
         atmos_height_fog=True, atmos_aerial=True,
         atmos_bloom=True, atmos_bloom_levels=5,
         atmos_shafts=True, atmos_shaft_samples=32),

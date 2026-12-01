@@ -27,6 +27,7 @@ uniform vec3 u_aerial_rgb;       // relative extinction per channel (Rayleigh-li
 uniform float u_sun_lobe;        // strength of the sun in-scatter lobe
 uniform float u_shaft_strength;  // 0 = off
 uniform vec4 u_haze_warm;        // rgb = sun air-mass tint (unit luminance), a = azimuth weight (0 = off)
+uniform float u_haze_falloff;    // CP sky_ibl.WARM_HORIZON_FALLOFF (e-folding in dir.y)
 out vec4 o_color;
 float hg(float c, float g) {
     float g2 = g * g;
@@ -55,7 +56,7 @@ void main() {
     if (u_haze_warm.a > 0.0) {
         vec2 sh = u_sun_dir.xz / max(length(u_sun_dir.xz), 1e-4);
         float toward = max(dot(normalize(dir.xz + 1e-6), sh), 0.0);
-        float wk = u_haze_warm.a * exp(-max(dir.y, 0.0) / 0.1) * (toward - 1.0 / PI);
+        float wk = u_haze_warm.a * exp(-max(dir.y, 0.0) / u_haze_falloff) * (toward - 1.0 / PI);
         fogc = max(mix(u_fog_color, luminance(u_fog_color) * u_haze_warm.rgb, wk), vec3(0.0));
     }
     vec3 inscatter = fogc + u_sun_color * u_sun_lobe * hg(sunc, 0.6) * 4.0 * PI * 0.08;

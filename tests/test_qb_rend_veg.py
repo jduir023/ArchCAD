@@ -841,6 +841,8 @@ def test_qb_veg_haze_matches_cp_sky_horizon():
     c = sun_color(0.3)                                                       # same optical depths
     assert np.allclose(c / (c @ [0.2126, 0.7152, 0.0722]), A.sun_tint(0.3), atol=1e-5)
     *_, k = A.haze_warm(sun, warm_sky=True)
+    from denngl_passes import sky_ibl
+    assert k == pytest.approx(sky_ibl.WARM_HORIZON_STRENGTH * sky_ibl.WARM_HORIZON_TOWARD * (1 - HAZE_DESAT))
     assert k == pytest.approx(0.4 * 0.3 * (1 - HAZE_DESAT))
     assert A.haze_warm(sun, warm_sky=False)[3] == 0.0
     assert A.haze_warm((0.6, -0.1, 0.2), warm_sky=True)[3] == 0.0           # sun down: none
@@ -849,6 +851,28 @@ def test_qb_veg_haze_matches_cp_sky_horizon():
     assert float(np.mean(toward - 1 / math.pi)) == pytest.approx(0.0, abs=1e-4)
     src = _shader('atmos_fog.frag')
     assert 'u_haze_warm' in src and '1.0 / PI' in src
+    assert 'exp(-max(dir.y, 0.0) / u_haze_falloff)' in src and '/ 0.1)' not in src
+
+
+def test_qb_haze_follows_cp_warm_horizon_constants(monkeypatch):
+    """QB-15x12: the haze reads CP's sky_ibl.WARM_HORIZON_* (279480b) at call time: a re-tune of
+    his sky moves the haze weight and falloff with it; bad values are guarded like his defines."""
+    from denngl_passes import atmos_fog as A
+    from denngl_passes import sky_ibl
+    from denngl_passes.sky_ibl import HAZE_DESAT
+    assert A.warm_horizon_k() == pytest.approx((sky_ibl.WARM_HORIZON_STRENGTH * sky_ibl.WARM_HORIZON_TOWARD,
+                                                sky_ibl.WARM_HORIZON_FALLOFF))
+    assert A.cp_warm_horizon()
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_STRENGTH', 0.5)
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_FALLOFF', 0.2)
+    assert A.warm_horizon_k() == pytest.approx((0.5 * sky_ibl.WARM_HORIZON_TOWARD, 0.2))
+    assert A.haze_warm((0.6, 0.5, 0.2), warm_sky=True)[3] == pytest.approx(0.5 * sky_ibl.WARM_HORIZON_TOWARD * (1 - HAZE_DESAT))
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_FALLOFF', float('nan'))
+    monkeypatch.setattr(sky_ibl, 'WARM_HORIZON_STRENGTH', float('inf'))
+    k, f = A.warm_horizon_k()
+    assert f == 1e-4 and k == 0.0
+    monkeypatch.delattr(sky_ibl, 'WARM_HORIZON_STRENGTH')
+    assert A.warm_horizon_k() == (A.HAZE_WARM, A.HAZE_FALLOFF)         # older base: literal fallback
 
 
 def test_qb_veg_bloom_haze_balance():
@@ -857,3 +881,17 @@ def test_qb_veg_bloom_haze_balance():
     assert bloom_strength({'turbidity': 2.2}) < STRENGTH < bloom_strength({'turbidity': 4.0})
     assert bloom_strength({'turbidity': 20}) <= STRENGTH * 1.3 + 1e-9
     assert bloom_strength({'turbidity': 0.1}) >= STRENGTH * 0.85 - 1e-9
+
+
+def test_qb_veg_tier_table_matches_cp_tiers():
+    """QB-15x12: the name-only fallback table (veg_tier('high')) carries the same values as CP's
+    tiers.Tier for every key his tiers define (decal_max 24 / 32 since 65567dd)."""
+    from denngl_passes import tiers
+    from denngl_passes.veg_lib.common import VEG_TIER_KEYS, veg_tier
+    for name in ('low', 'medium', 'high', 'ultra'):
+        t = tiers.get_tier(name) if hasattr(tiers, 'get_tier') else tiers.TIERS[name]
+        for k, v in VEG_TIER_KEYS[name].items():
+            if hasattr(t, k):
+                assert getattr(t, k) == v, (name, k, getattr(t, k), v)
+                assert veg_tier(name)[k] == veg_tier(t)[k], (name, k)
+    assert VEG_TIER_KEYS['high']['decal_max'] == 24 and VEG_TIER_KEYS['ultra']['decal_max'] == 32
