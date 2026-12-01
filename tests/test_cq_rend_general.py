@@ -334,7 +334,6 @@ KNOWN = {
     'gen:oddangle': 'ANGLED',
     'gen:slab': 'SLAB',
     'gen:large': 'CLEAR',
-    'gen:huge': 'LOT',
     'gen:noroof': 'RAISED',
 }
 
