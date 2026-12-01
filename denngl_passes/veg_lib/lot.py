@@ -16,13 +16,14 @@ Decal instance: centre (3f), axis u (3f), axis v (3f), atlas cell (1f), strength
 """
 from __future__ import annotations
 
+import contextlib
 import math
 
 import numpy as np
 
 from .common import FT
 
-PROP_FLOATS = 11
+PROP_FLOATS = 15               # pos 3, normal 3, colour 3, (rough, metal), (wet_k, pool, film, gloss) - QB-15x15
 DECAL_FLOATS = 11
 OIL, CRACK, RUST, DIRT = 0, 1, 2, 3
 
@@ -49,21 +50,58 @@ SLAB_TOP = 4.0                       # new concrete top above grade (hides 2.5-3
 JOINT_FT = 10.0
 
 
+# QB surfaces that take only part of wet.glsl's water-film gloss (roughness / specular floor) and no
+# roof-film sky sheen: a thin, very dark porous finish (bark mulch, potting soil) or a leaf at full
+# CP gloss turns into a sky mirror from above and reads BRIGHTER wet; it darkens like CP's soil,
+# with a faint sheen.  (kind -> (pbr_materials kind for wet_k / pool, gloss share 0..1))
+MATTE_WET = {'mulch': ('soil', 0.0), 'foliage': ('grass', 0.3)}
+
+
+def wet_of(kind):
+    """(wet_k, pool, film, gloss) for a finish kind.  wet_k / pool come from CP's pbr_materials
+    tables (WET_KIND / WET_POOL - the u_wet_k / u_wet_pool pbr.frag gets), so QB's drive and walks
+    wet exactly like CP's paving; film 1 / gloss 1 = wet.glsl unchanged (paving, wood, clay)."""
+    import pbr_materials as pm
+    film, gloss = 1.0, 1.0
+    if kind in MATTE_WET:
+        kind, gloss = MATTE_WET[kind]
+        film = 0.0
+    if kind is None:
+        return float(pm.WET_DEFAULT), 0.0, film, gloss
+    return float(pm.WET_KIND.get(kind, pm.WET_DEFAULT)), float(pm.WET_POOL.get(kind, 0.0)), film, gloss
+
+
+POOL_LOW = 0.55        # pool share at a slab's high (house) end; 1 at its street end (drives drain to the street)
+
+
 class _Mesh:
     def __init__(self):
         self.v = []
+        self.wk = wet_of(None)
 
-    def tri(self, a, b, c, n, col, rough, metal):
-        for p in (a, b, c):
-            self.v.append((*p, *n, *col, rough, metal))
+    @contextlib.contextmanager
+    def wet(self, kind):
+        """Vertices drawn inside get `kind`'s wetness (pbr_materials kind, e.g. 'concrete')."""
+        old, self.wk = self.wk, wet_of(kind)
+        try:
+            yield
+        finally:
+            self.wk = old
 
-    def quad(self, a, b, c, d, col, rough=0.6, metal=0.0, n=None):
+    def tri(self, a, b, c, n, col, rough, metal, pools=None):
+        k, pool, film, gloss = self.wk
+        for i, p in enumerate((a, b, c)):
+            self.v.append((*p, *n, *col, rough, metal, k, pool if pools is None else pool * pools[i], film, gloss))
+
+    def quad(self, a, b, c, d, col, rough=0.6, metal=0.0, n=None, pools=None):
         a, b, c, d = (np.asarray(x, 'f8') for x in (a, b, c, d))
         if n is None:
             n = np.cross(b - a, d - a)
             n = n / max(np.linalg.norm(n), 1e-9)
-        self.tri(a, b, c, n, col, rough, metal)
-        self.tri(a, c, d, n, col, rough, metal)
+        pa = None if pools is None else (pools[0], pools[1], pools[2])
+        pb = None if pools is None else (pools[0], pools[2], pools[3])
+        self.tri(a, b, c, n, col, rough, metal, pa)
+        self.tri(a, c, d, n, col, rough, metal, pb)
 
     def box(self, c, size, yaw, col, rough=0.6, metal=0.0, top=None):
         cx, cy, z0 = c
@@ -403,7 +441,29 @@ def _slab(m, r, z0, top, rng, f):
     x0, y0, x1, y1 = r
     if x1 - x0 < 6.0 or y1 - y0 < 6.0:
         return 0
+    with m.wet('concrete'):
+        return _slab_body(m, r, z0, top, rng, f)
+
+
+def _slab_grade(r, f):
+    """Pool share (POOL_LOW .. 1) at a plan point: the slab drains toward the street (+f), so its
+    street end is the low end where water stands.  From the plan rect only, any structure."""
+    x0, y0, x1, y1 = r
+    ds = [x * f[0] + y * f[1] for x in (x0, x1) for y in (y0, y1)]
+    lo, hi = min(ds), max(ds)
+
+    def g(x, y):
+        t = (x * f[0] + y * f[1] - lo) / (hi - lo) if hi - lo > 1e-6 else 1.0
+        return POOL_LOW + (1.0 - POOL_LOW) * min(max(t, 0.0), 1.0)
+    return g
+
+
+def _slab_body(m, r, z0, top, rng, f):
+    x0, y0, x1, y1 = r
+    grade = _slab_grade(r, f)
+    n0 = len(m.v)
     m.box(((x0 + x1) / 2, (y0 + y1) / 2, z0), (x1 - x0, y1 - y0, top - z0 - 0.15), 0.0, C_JOINT, 0.9)
+    m.v[n0:] = [(*v[:12], v[12] * grade(v[0], v[1]), *v[13:]) for v in m.v[n0:]]   # joints: same grade
     nx = max(1, int(round((x1 - x0) / (JOINT_FT * FT))))
     ny = max(1, int(round((y1 - y0) / (JOINT_FT * FT))))
     xs, ys = np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)
@@ -413,7 +473,8 @@ def _slab(m, r, z0, top, rng, f):
             c = tuple(np.array(C_CONCRETE) * float(rng.uniform(0.9, 1.08)))
             a0, a1 = xs[i] + (g if i else 0.0), xs[i + 1] - (g if i < nx - 1 else 0.0)
             b0, b1 = ys[j] + (g if j else 0.0), ys[j + 1] - (g if j < ny - 1 else 0.0)
-            m.quad((a0, b0, top), (a1, b0, top), (a1, b1, top), (a0, b1, top), c, 0.82, 0.0, n=(0.0, 0.0, 1.0))
+            m.quad((a0, b0, top), (a1, b0, top), (a1, b1, top), (a0, b1, top), c, 0.82, 0.0, n=(0.0, 0.0, 1.0),
+                   pools=(grade(a0, b0), grade(a1, b0), grade(a1, b1), grade(a0, b1)))
     return nx * ny
 
 
@@ -490,11 +551,13 @@ def _hardscape(m, site, rng, accents=True):
     for x, y, kind in (hard.get('accents') or ()) if accents else ():
         ring = 22.0
         segs = 14
-        for k in range(segs):
-            a0, a1 = 2 * math.pi * k / segs, 2 * math.pi * (k + 1) / segs
-            m.tri((x, y, gz + 1.2), (x + ring * math.cos(a0), y + ring * math.sin(a0), gz + 1.2),
-                  (x + ring * math.cos(a1), y + ring * math.sin(a1), gz + 1.2), (0.0, 0.0, 1.0), C_MULCH, 0.95, 0.0)
-        (_sago if kind == 'sago' else _fountain)(m, x, y, gz + 1.2, rng)
+        with m.wet('mulch'):                                 # mulch: darkens like CP soil, faint sheen
+            for k in range(segs):
+                a0, a1 = 2 * math.pi * k / segs, 2 * math.pi * (k + 1) / segs
+                m.tri((x, y, gz + 1.2), (x + ring * math.cos(a0), y + ring * math.sin(a0), gz + 1.2),
+                      (x + ring * math.cos(a1), y + ring * math.sin(a1), gz + 1.2), (0.0, 0.0, 1.0), C_MULCH, 0.95, 0.0)
+        with m.wet('foliage'):                               # leaves (no puddles, no roof film)
+            (_sago if kind == 'sago' else _fountain)(m, x, y, gz + 1.2, rng)
         acc.append(kind)
     if acc:
         out['accents'] = acc
@@ -552,7 +615,8 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         x, y, nx, ny = anc['ac']
         p, n = np.array((x, y)), np.array((nx, ny))
         yaw = math.atan2(nx, -ny)
-        m.box((p[0], p[1], gz), (40, 40, 4), yaw, C_PAD, 0.9)
+        with m.wet('concrete'):
+            m.box((p[0], p[1], gz), (40, 40, 4), yaw, C_PAD, 0.9)
         m.box((p[0], p[1], gz + 4), (30, 30, 30), yaw, C_AC, 0.45, 0.6, top=C_AC_TOP)
         m.cyl((p[0], p[1], gz + 34), 11.0, 11.0, 1.0, C_AC_TOP, 0.6, 0.3, segs=12)
         # refrigerant line set from the unit into the wall
@@ -598,7 +662,8 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
     # concrete drive + walk, corner accent plants (QB-15t lawn edges)
     where.update(_hardscape(m, site, site.rng('hardscape'), accents=fol))
     # mulch beds with black landscape edging (foundation plantings)
-    nb = _beds(m, site) if fol else 0
+    with m.wet('mulch'):                            # bed mulch + edging: darken like CP's soil, faint sheen
+        nb = _beds(m, site) if fol else 0
     if nb:
         where['beds'] = nb
     # satellite dish on a fascia bracket, back wall near the eave, facing south-ish
@@ -624,9 +689,10 @@ def build_props(site, vt) -> tuple[np.ndarray, dict]:
         pole = np.asarray(site.center) + f * (_street_dist(site) + 5 * FT) - side * max(edge, 25 * FT)
         H = 34 * FT
     if vt.get('props_power_lines') and yp and not _in_house(site, pole[0], pole[1], 24.0):
-        m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
-        arm_z = H - 18.0
-        m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)
+        with m.wet('lumber'):                         # treated wood pole + cross arm
+            m.cyl((pole[0], pole[1], gz), 6.0, 4.5, H, C_POLE, 0.85, 0.0, segs=10)
+            arm_z = H - 18.0
+            m.box((pole[0], pole[1], gz + arm_z), (6, 8 * FT, 5), math.atan2(f[1], f[0]), C_POLE, 0.85)
         m.cyl((pole[0] - side[0] * 2, pole[1] - side[1] * 2, gz + H - 70), 14.0, 14.0, 40.0, (0.36, 0.37, 0.36), 0.5, 0.7)
         span = 140 * FT
         for o in (-3.6 * FT, 0.0, 3.6 * FT):

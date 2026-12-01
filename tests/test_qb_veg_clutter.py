@@ -252,7 +252,7 @@ def test_qb_veg_clutter_raised_door_without_footing_gets_no_mat():
 @pytest.mark.parametrize('case', ['gen:lshape', 'fixture:test_data/wren-test-house-20261127.acad', 'syn:angled', 'gen:oddangle'])
 def test_qb_veg_clutter_leaf_litter_inside_beds(case):
     from denngl_passes.veg_lib import clutter
-    from denngl_passes.veg_lib.lot import _Mesh
+    from denngl_passes.veg_lib.lot import _Mesh, PROP_FLOATS
     from denngl_passes.veg_lib.breakup import _in_convex
     from denngl_passes.veg_lib.yard import bed_poly
     site, _ss = _site_ok(case)
@@ -266,7 +266,7 @@ def test_qb_veg_clutter_leaf_litter_inside_beds(case):
         total += n
         if not n:
             continue
-        v = m.array().reshape(-1, 6, 11)
+        v = m.array().reshape(-1, 6, PROP_FLOATS)
         c = v[:, :, :2].mean(1)
         assert _in_convex(c[:, 0].astype('f8'), c[:, 1].astype('f8'), bed_poly(bd), 0.5).all()
         assert n <= clutter.LITTER_MAX

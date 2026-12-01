@@ -144,3 +144,21 @@ uniform vec2 u_gust2;            // shared yard gust (cell inches, cells / s); (
 
 Cost: one extra value_noise per blade vertex. Unset `u_gust2` is (0, 0) = off, identical to
 today.
+
+## QB-15x15 (round 11): lot props wet through CP's wet.glsl (no hook missing)
+
+QB's props_lot now includes `wet.glsl` after `ibl.glsl` and calls `cp_wet_pool_m`,
+`cp_film_reflect` and `cp_puddle_reflect` exactly as pbr.frag does, with `u_wet` and
+`look.puddle_uniforms(look)` set the way pbr.py sets them. Per vertex it carries
+(wet_k, pool, film, gloss); wet_k / pool come from `pbr_materials.WET_KIND` / `WET_POOL`.
+Nothing in CP's files was changed and no new hook is required. Two optional asks:
+
+1. Foliage / mulch kinds. `cp_wet_pool_m`'s roof film turns thin, near-flat leaves (sago fronds)
+   into sky mirrors (up to 16x brighter), and its wet gloss brightens very dark porous finishes
+   (bark mulch 2.6x). QB works around it on its side: mulch uses WET_KIND['soil'] with film 0 and
+   none of the gloss; plant leaves use WET_KIND['grass'] with film 0 and 0.3 of the gloss
+   (QB mixes rough / spec back toward dry). If CP prefers, `WET_KIND['mulch']` / `['foliage']`
+   plus a `film` scale argument (or a `WET_FILM` table) in wet.glsl would let QB drop the mix.
+2. Pool grade. QB scales `pool` per vertex by a plan grade (slab rect -> 0.55 at the house end
+   to 1.0 at the street end). If CP grades its own paving later, a shared `pool_grade(rect, front)`
+   helper in pbr_materials would keep the two consistent.

@@ -17,6 +17,31 @@ from .veg_lib.lot import build_props
 PROGRAMS = {'props_lot': ('props_lot.vert', 'props_lot.frag')}
 
 
+def frame_wet(frame) -> float:
+    """Rain wetness 0..1 for this frame: the look option exactly as pbr.py reads it (frame.look is
+    rebuilt every frame), else CP's published Frame.targets['wet'].  Non-finite / missing = dry."""
+    import math
+    look = getattr(frame, 'look', None)
+    w = look.get('wet') if isinstance(look, dict) and 'wet' in look else None
+    if w is None:
+        w = (getattr(frame, 'targets', None) or {}).get('wet', 0.0)
+    try:
+        w = float(w or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(max(w, 0.0), 1.0) if math.isfinite(w) else 0.0
+
+
+def wet_uniforms(frame) -> dict:
+    """u_wet + (when wet) CP's look.puddle_uniforms(look): exactly what pbr.py sets on paving."""
+    wet = frame_wet(frame)
+    out = {'u_wet': wet}
+    if wet > 0.0:
+        from .look import puddle_uniforms
+        out.update(puddle_uniforms(getattr(frame, 'look', None)))
+    return out
+
+
 class PropsLotPass(Pass):
     name = 'props_lot'
     slot = 'veg'
@@ -56,7 +81,7 @@ class PropsLotPass(Pass):
         if self.vao is None or self._vao_prog is not p:
             if self.vao is not None:
                 self.vao.release()
-            self.vao = self.ctx.vertex_array(p, [(self.vbo, '3f 3f 3f 2f', 'in_pos', 'in_nrm', 'in_col', 'in_rm')])
+            self.vao = self.ctx.vertex_array(p, [(self.vbo, '3f 3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_col', 'in_rm', 'in_wet')])
             self._vao_prog = p
         ctx = self.ctx
         T['main_fbo'].use()
@@ -66,6 +91,7 @@ class PropsLotPass(Pass):
         ctx.disable(moderngl.BLEND)
         set_all(p, camera_uniforms(frame))
         bind_lighting(p, frame, first_unit=8)
+        set_all(p, wet_uniforms(frame))
         self.vao.render(moderngl.TRIANGLES)
 
     def _release(self):

@@ -280,13 +280,16 @@ def draw(m, site, rng):
         if e['mat'] is not None:
             c, u, v, z, _q = e['mat']
             yaw = math.atan2(u[1], u[0])
-            m.box((c[0], c[1], z), (MAT[0], MAT[1], MAT[2]), yaw, C_COIR_EDGE, 0.95)
-            m.box((c[0], c[1], z + MAT[2]), (MAT[0] - 3.0, MAT[1] - 3.0, 0.15), yaw, C_COIR, 0.98)
+            with m.wet('lumber'):                     # coir fibre: plant fibre ~ untreated wood (QB-15x15)
+                m.box((c[0], c[1], z), (MAT[0], MAT[1], MAT[2]), yaw, C_COIR_EDGE, 0.95)
+                m.box((c[0], c[1], z + MAT[2]), (MAT[0] - 3.0, MAT[1] - 3.0, 0.15), yaw, C_COIR, 0.98)
             where['doormat'] = (round(c[0], 1), round(c[1], 1))
         for x, y, z in e['pots']:
             r0, r1, h = POT_R
-            m.cyl((x, y, z), r0, r1, h, C_POT, 0.8, 0.0, segs=12, cap=False)
-            m.cyl((x, y, z + h - 1.5), r1 - 0.6, r1 - 0.6, 0.3, C_SOIL, 0.95, 0.0, segs=12)
+            with m.wet('clay'):
+                m.cyl((x, y, z), r0, r1, h, C_POT, 0.8, 0.0, segs=12, cap=False)
+            with m.wet('mulch'):                      # potting soil: matte like bed mulch
+                m.cyl((x, y, z + h - 1.5), r1 - 0.6, r1 - 0.6, 0.3, C_SOIL, 0.95, 0.0, segs=12)
             col = C_POT_LEAF[int(rng.integers(0, 2))]
             for k in range(9):                    # a clump of strap leaves (cast-iron plant / dracaena)
                 a = 2 * math.pi * k / 9 + float(rng.uniform(-0.2, 0.2))
@@ -297,18 +300,20 @@ def draw(m, site, rng):
                 d /= np.linalg.norm(d)
                 side = np.array((-math.sin(a), math.cos(a), 0.0)) * 1.3
                 tip = base + d * L
-                m.quad2(base - side * 0.4, base + side * 0.4, tip + side, tip - side, col, 0.55)
+                with m.wet('foliage'):
+                    m.quad2(base - side * 0.4, base + side * 0.4, tip + side, tip - side, col, 0.55)
         if e['pots']:
             where['pots'] = len(e['pots'])
     sb = splash_blocks(site)
     for (x, y, nx, ny), _q in sb:
         L, W, H = SPLASH
         yaw = math.atan2(ny, nx)
-        m.box((x, y, gz - 0.5), (L, W, 1.4), yaw, C_SPLASH, 0.9)
-        t = (-ny, nx)
-        for sgn in (-1, 1):
-            m.box((x + t[0] * sgn * (W / 2 - 0.6), y + t[1] * sgn * (W / 2 - 0.6), gz - 0.5), (L, 1.2, H), yaw, C_SPLASH, 0.9)
-        m.box((x - nx * (L / 2 - 0.6), y - ny * (L / 2 - 0.6), gz - 0.5), (1.2, W, H + 1.0), yaw, C_SPLASH, 0.9)
+        with m.wet('concrete'):                        # precast concrete splash block
+            m.box((x, y, gz - 0.5), (L, W, 1.4), yaw, C_SPLASH, 0.9)
+            t = (-ny, nx)
+            for sgn in (-1, 1):
+                m.box((x + t[0] * sgn * (W / 2 - 0.6), y + t[1] * sgn * (W / 2 - 0.6), gz - 0.5), (L, 1.2, H), yaw, C_SPLASH, 0.9)
+            m.box((x - nx * (L / 2 - 0.6), y - ny * (L / 2 - 0.6), gz - 0.5), (1.2, W, H + 1.0), yaw, C_SPLASH, 0.9)
     if sb:
         where['splash_blocks'] = len(sb)
     h = hose(site)
