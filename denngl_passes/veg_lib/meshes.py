@@ -522,22 +522,27 @@ def species_mesh(sp):
 
 # QB-15x10 impostor atlas: one aspect-fit cell per mesh family, fitted to the crown bounds of the
 # baked side view (orthographic along +y: x across, z up), so the far card covers the plant and
-# nothing else and has the near mesh's size.  Longer side IMPOSTOR_MAX_PX (256 for the small
-# shrubs), shelf-packed in family order into an IMPOSTOR_ATLAS_W wide atlas with transparent gutters.
+# nothing else and has the near mesh's size.
+# QB-15x16: IMPOSTOR_VIEWS azimuth views per family (view k = the mesh seen from plan direction
+# rot(2 pi k / V) * (0, -1) in its own frame, i.e. the mesh turned by -2 pi k / V and baked along +y),
+# one strip of V equal cells per family, so a card shows the view its instance's yaw and the camera
+# give and blends the two nearest (veg_card.vert / .frag).  The cell width is the crown's RADIAL
+# bound (max sqrt(x^2 + y^2)) so every view fits the same cell.  Longer side IMPOSTOR_MAX_PX,
+# strips shelf-packed in family order with transparent gutters.
+IMPOSTOR_VIEWS = 8
 IMPOSTOR_PAD = 1.02                # 2% margin round the crown bounds
-IMPOSTOR_MAX_PX = {M_DOME: 256, M_COONTIE: 256}
-IMPOSTOR_MAX_DEFAULT = 512
-IMPOSTOR_ATLAS_W = 1664
+IMPOSTOR_MAX_PX = {M_DOME: 160, M_COONTIE: 160}
+IMPOSTOR_MAX_DEFAULT = 320
 IMPOSTOR_GUTTER = 4
 IMPOSTOR_INSET = 2                 # px the card samples inside its cell (veg_card.vert u_card_inset, QB-15x11)
 _ATLAS: dict = {}
 
 
 def crown_bounds(m):
-    """(half width, height) inches of mesh family m's baked side view: max |x| about the root
-    and max z, at instance scale 1."""
+    """(half width, height) inches of mesh family m at instance scale 1: the radial bound about
+    the root (any view) and max z."""
     v, _ = family_mesh(m)
-    return float(np.abs(v[:, 0]).max()), float(v[:, 2].max())
+    return float(np.hypot(v[:, 0], v[:, 1]).max()), float(v[:, 2].max())
 
 
 def _cell_px(m):
@@ -549,37 +554,52 @@ def _cell_px(m):
     return max(16, 2 * int(round(mx * w_in / h_in / 2))), mx
 
 
+def _strip_px(m):
+    w, h = _cell_px(m)
+    return IMPOSTOR_VIEWS * w + (IMPOSTOR_VIEWS - 1) * IMPOSTOR_GUTTER, h
+
+
 def impostor_atlas():
-    """{'size': (W, H), 'rects': {m: (x0, y0, w, h) px, y0 from the top}}: deterministic shelf pack
-    (tallest cells first, ties by family id)."""
+    """{'size': (W, H), 'rects': {m: (x0, y0, w, h) px of view 0, y0 from the top}}: deterministic
+    shelf pack of the per-family view strips (tallest first, ties by family id); view k of family
+    m is view 0 shifted right by k * (w + IMPOSTOR_GUTTER)."""
     if 'a' in _ATLAS:
         return _ATLAS['a']
-    cells = {m: _cell_px(m) for m in range(N_MESHES)}
-    order = sorted(cells, key=lambda m: (-cells[m][1], m))
+    strips = {m: _strip_px(m) for m in range(N_MESHES)}
     g = IMPOSTOR_GUTTER
+    W = max(w for w, _ in strips.values()) + 2 * g
+    W = (W + 3) // 4 * 4
+    order = sorted(strips, key=lambda m: (-strips[m][1], m))
     rects, x, y, shelf = {}, g, g, 0
     for m in order:
-        w, h = cells[m]
-        if x + w + g > IMPOSTOR_ATLAS_W:
+        w, h = strips[m]
+        if x + w + g > W:
             x, y, shelf = g, y + shelf + g, 0
-        rects[m] = (x, y, w, h)
+        rects[m] = (x, y) + _cell_px(m)
         x += w + g
         shelf = max(shelf, h)
     H = y + shelf + g
     H = (H + 3) // 4 * 4
-    _ATLAS['a'] = {'size': (IMPOSTOR_ATLAS_W, H), 'rects': rects}
+    _ATLAS['a'] = {'size': (W, H), 'rects': rects}
     return _ATLAS['a']
 
 
-def impostor_rect_px(m):
-    """(x0, y0, w, h) pixels of mesh family m's cell in veg_impostors.png (y0 from the top)."""
-    return impostor_atlas()['rects'][m]
+def impostor_rect_px(m, k=0):
+    """(x0, y0, w, h) pixels of view k of mesh family m in veg_impostors.png (y0 from the top)."""
+    x0, y0, w, h = impostor_atlas()['rects'][m]
+    return x0 + (int(k) % IMPOSTOR_VIEWS) * (w + IMPOSTOR_GUTTER), y0, w, h
 
 
-def impostor_uv(m):
-    """(u0, v0, u1, v1) GL uv (v = 0 at the image bottom) of family m's cell (u_card_uv)."""
-    (W, H), (x0, y0, w, h) = impostor_atlas()['size'], impostor_rect_px(m)
+def impostor_uv(m, k=0):
+    """(u0, v0, u1, v1) GL uv (v = 0 at the image bottom) of view k of family m (u_card_uv = view 0)."""
+    (W, H), (x0, y0, w, h) = impostor_atlas()['size'], impostor_rect_px(m, k)
     return x0 / W, 1.0 - (y0 + h) / H, (x0 + w) / W, 1.0 - y0 / H
+
+
+def impostor_step_u(m):
+    """u offset from one view's cell to the next (u_card_step)."""
+    W = impostor_atlas()['size'][0]
+    return (impostor_atlas()['rects'][m][2] + IMPOSTOR_GUTTER) / W
 
 
 def impostor_inset_uv():
@@ -596,6 +616,18 @@ def impostor_extent(m):
     _, _, w, h = impostor_rect_px(m)
     s = min(w / (2 * half * IMPOSTOR_PAD), h / (top * IMPOSTOR_PAD))
     return w / s / 2.0, h / s
+
+
+def view_mesh(m, k):
+    """Family m's mesh turned for impostor view k (positions and normals by -2 pi k / V about z)."""
+    v, idx = family_mesh(m)
+    a = -2.0 * math.pi * (int(k) % IMPOSTOR_VIEWS) / IMPOSTOR_VIEWS
+    c, s_ = math.cos(a), math.sin(a)
+    out = np.array(v, 'f8', copy=True)
+    for o in (0, 3):
+        x, y = v[:, o].astype('f8'), v[:, o + 1].astype('f8')
+        out[:, o], out[:, o + 1] = c * x - s_ * y, s_ * x + c * y
+    return out.astype(v.dtype), idx
 
 
 def mesh_stats():

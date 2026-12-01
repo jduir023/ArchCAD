@@ -186,12 +186,14 @@ def _moss_texture():
     return Image.fromarray(arr, 'RGBA')
 
 
-def _raster_species(m, atlas, bark_rgb):
+def _raster_species(m, atlas, bark_rgb, k=0):
     """CPU side view of a veg_meshes mesh family (orthographic, looking along +y) into its
-    aspect-fit cell (meshes.impostor_rect_px / impostor_extent)."""
+    aspect-fit cell (meshes.impostor_rect_px / impostor_extent); k = azimuth view (QB-15x16:
+    meshes.view_mesh turns the mesh by -2 pi k / IMPOSTOR_VIEWS first; the light stays fixed to
+    the view, so every view is shaded alike)."""
     Image, ImageDraw, _ = _pil()
-    from .meshes import family_mesh, impostor_extent, impostor_rect_px
-    v, idx = family_mesh(m)
+    from .meshes import view_mesh, impostor_extent, impostor_rect_px
+    v, idx = view_mesh(m, k)
     W, H = impostor_rect_px(m)[2:]
     half, top = impostor_extent(m)
     sx = lambda x: (x / half * 0.5 + 0.5) * (W - 1)
@@ -242,19 +244,45 @@ def _raster_species(m, atlas, bark_rgb):
 
 
 def impostors(atlas_path, bark_path, out_path):
-    """One aspect-fit cell per mesh family (QB-15x10: veg_lib.meshes.impostor_atlas, shelf-packed,
-    fitted to each crown's bounds).  Needs only the two derived files (atlas, bark), so it
+    """IMPOSTOR_VIEWS aspect-fit cells per mesh family (QB-15x10 / x16: veg_lib.meshes.impostor_atlas,
+    one strip of azimuth views per family, shelf-packed, fitted to each crown's radial bounds).  Needs only the two derived files (atlas, bark), so it
     re-bakes without the ambientCG sources:
         python -m denngl_passes.veg_lib.bake --impostors"""
     Image, _, _ = _pil()
-    from .meshes import N_MESHES, impostor_atlas, impostor_rect_px
+    from .meshes import N_MESHES, IMPOSTOR_VIEWS, impostor_atlas, impostor_rect_px
     atlas = Image.open(atlas_path).convert('RGBA')
     b = np.asarray(Image.open(bark_path).convert('RGB'), 'f4').reshape(-1, 3).mean(0)
     out = Image.new('RGBA', impostor_atlas()['size'], (0, 0, 0, 0))
     for m in range(N_MESHES):
-        out.paste(_raster_species(m, atlas, tuple(int(x) for x in b)), impostor_rect_px(m)[:2])
-    out.save(out_path, optimize=True)
+        for k in range(IMPOSTOR_VIEWS):
+            out.paste(_raster_species(m, atlas, tuple(int(x) for x in b), k), impostor_rect_px(m, k)[:2])
+    _save_palette(out, out_path)
     return out_path
+
+
+def _save_palette(img, out_path):
+    """QB-15x16: 8 views per family -> a 256-colour palette PNG with alpha (tRNS) keeps the atlas
+    small (~0.34 MB vs 1.6 MB RGBA).  Fully transparent pixels and every fully transparent palette
+    entry are (0, 0, 0, 0), as the card's alpha un-weighting needs.  Deterministic (FASTOCTREE)."""
+    Image, _, _ = _pil()
+    arr = np.asarray(img, 'u1').copy()
+    arr[arr[..., 3] == 0] = 0
+    q = Image.fromarray(arr, 'RGBA').quantize(colors=256, method=Image.Quantize.FASTOCTREE,
+                                              dither=Image.Dither.NONE)
+    pal = np.asarray(q.getpalette(rawmode='RGBA'), 'u1').reshape(-1, 4).copy()
+    pal[pal[:, 3] == 0] = 0
+    idx = np.asarray(q, 'u1')
+    zero = arr[..., 3] == 0
+    if zero.any():
+        t = np.nonzero(pal[:, 3] == 0)[0]
+        if not len(t):
+            t = [len(pal) - 1]
+            pal[t[0]] = 0
+        idx = idx.copy()
+        idx[zero] = t[0]
+    out = Image.fromarray(idx, 'P')
+    out.putpalette(pal.reshape(-1).tolist(), rawmode='RGBA')
+    out.save(out_path, optimize=True)
 
 
 def _fbm(rng, n, oct_=5):

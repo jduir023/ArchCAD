@@ -1,4 +1,4 @@
-// veg_card.frag - QB: impostor card shading (pre-lit side view x sun/sky balance), dithered
+// veg_card.frag - QB: impostor card shading (QB-15x16: two azimuth views blended) (pre-lit side view x sun/sky balance), dithered
 // LOD fade.  Same MRT as pbr.frag.
 #include "common.glsl"
 #include "brdf.glsl"
@@ -8,6 +8,8 @@
 #include "veg_leaf.glsl"
 in vec3 v_world;
 in vec2 v_uv;
+in vec2 v_uv2;
+in float v_vw;
 in vec2 v_luv;
 in vec3 v_tint;
 in float v_fade;
@@ -40,7 +42,11 @@ void main() {
     float rho = max(length(dx * tsz), length(dy * tsz));
     float kf = rho > IMP_GUTTER_TEXELS ? IMP_GUTTER_TEXELS / rho : 1.0;
     // (v_uv stays IMPOSTOR_INSET px inside the cell, veg_card.vert: the capped tap stays off the neighbour)
-    vec4 tx = textureGrad(u_impostors, v_uv, dx * kf, dy * kf);
+    // QB-15x16: blend the two azimuth views either side of the camera (veg_card.vert); alpha is
+    // blended before the cut, so the silhouette morphs from one view to the next without a pop
+    vec4 ta = textureGrad(u_impostors, v_uv, dx * kf, dy * kf);
+    vec4 tb = textureGrad(u_impostors, v_uv2, dx * kf, dy * kf);
+    vec4 tx = mix(ta, tb, v_vw);
     if (tx.a < u_alpha_cut) discard;
     // the atlas's transparent texels are (0, 0, 0, 0): filtered rgb is alpha-weighted, so un-weight it
     // (no dark fringes / specks where a mip blends crown edge texels with empty ones)
