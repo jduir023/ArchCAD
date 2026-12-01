@@ -228,7 +228,7 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
 ## Not covered by a CC0 set
 
 - **Glass**: shaded procedurally (thin-pane Fresnel + transmission), no texture.
-- **Asphalt shingles**: no CC0 asphalt-shingle set was found on ambientCG/Poly Haven (re-checked for task 6.4: ambientCG RoofingTiles001-015 are slate/clay/concrete tiles, Poly Haven roofing sets are clay/slate/bitumen sheet); RoofingTiles003 (square tabs) remains the stand-in, tinted with the roof colour, with parallax tab relief and per-tab colour/roughness variation done in the shader (own code, no extra assets).
+- **Asphalt shingles**: no CC0 asphalt-shingle set exists on ambientCG/Poly Haven (re-checked for task 6.4). Since task 7.2 shingle roofs are procedural asphalt 3-tab in shaders/material.glsl (own code, no texture files); RoofingTiles003 is no longer referenced by any material and is kept only until the owner decides to drop it.
 - **Cut stone / fieldstone, doors, garage doors, foliage**: stay on the procedural `scene3d.texture_maps` fallback.
 
 Total shipped asset bytes: 94,481,779 (90.1 MiB).

@@ -267,7 +267,7 @@ class MaterialBinder:
             'u_uv_scale': tuple(m['uv_scale']), 'u_tint_mode': m['tint_mode'], 'u_tint_ref': m['tint_ref'],
             'u_stochastic': 1.0 if (tier.stochastic_tiling and m.get('stochastic', True)) else 0.0,
             'u_pom_scale': m['pom_scale'], 'u_weather': float(m.get('weather', 0.0)),
-            'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))),
+            'u_var': tuple(m.get('var', (0.0, 0.0, 1.0, 1.0))), 'u_proc': int(m.get('proc', 0)),
             'u_emissive': tuple(m['emissive']), 'u_opacity': m['opacity'],
         })
 

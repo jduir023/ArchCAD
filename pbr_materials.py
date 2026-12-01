@@ -35,11 +35,10 @@ KIND_SET = {
     'trimpaint': ('Plaster001', 'tint', 0.08, {}),
     'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
     'concrete': ('Concrete034', 'tint', 1.0, {'rough_min': 0.6}),
-    # task 6.4: tab relief via POM on the tab displacement (High/Ultra; 0.02 repeat = ~1.2 in),
-    # tab-grid albedo/roughness variation (8 cols x 16 rows per repeat, measured from the height
-    # map's FFT), no stochastic offset (it would break tab alignment), light roof weathering
-    'shingle': ('RoofingTiles003', 'tint', 1.3, {'pom': 0.02, 'stochastic': False,
-                                                 'var': (0.07, 0.12, 8.0, 16.0), 'weather': 0.5}),
+    # task 7.2: procedural asphalt 3-tab shingles in material.glsl (granules, offset tabs and
+    # keyways, shadow line under each butt, per-tab colour / roughness); replaces the
+    # RoofingTiles003 slate stand-in of task 6.4 (no CC0 asphalt set exists)
+    'shingle': ('proc:asphalt3tab', 'tint', 1.0, {'weather': 0.5}),
     'metalroof': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'metalwall': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'alu': ('Metal032', 'tint', 0.5, {}),
@@ -59,6 +58,10 @@ SIDING_SET = {
 }
 # No CC0 set (stay on the procedural texture_maps fallback for now).
 PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage'}
+
+# Procedural sets (no texture files): set id -> (shader id for u_proc, strip size in inches).
+# asphalt3tab: one 36 in strip of three 12 in tabs across, six 5-5/8 in courses up.
+PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75))}
 
 GLASS_DEFAULT = {'transmission': 0.9, 'ior': 1.52, 'thickness': 0.25, 'roughness': 0.03}
 
@@ -127,7 +130,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'emissive': tuple(_get(spec, 'emissive', (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)),
         'set': None, 'maps': {}, 'tint_mode': 0, 'tint_ref': 1.0, 'uv_scale': (1.0, 1.0),
         'pom_scale': 0.0, 'max_size': tier_texture_res,
-        'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True,
+        'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True, 'proc': 0,
     }
     if out['kind'] == 'glass':
         out.update({k: float(_get(spec, k, v) or v) for k, v in GLASS_DEFAULT.items()
@@ -137,6 +140,16 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         return out
     sid, tint, nstr, extra = set_for(spec)
     if not sid:
+        return out
+    if sid in PROC_SETS:
+        pid, strip = PROC_SETS[sid]
+        tile = _get(spec, 'tile', strip) or strip
+        out.update({
+            'set': sid, 'proc': pid, 'tint_mode': 1,
+            'uv_scale': (float(tile[0]) / strip[0], float(tile[1]) / strip[1]),
+            'normal_strength': float(nstr),      # the spec's 2.2 was for the classic height map
+            'weather': float(extra.get('weather', 0.0)), 'stochastic': False,
+        })
         return out
     entry = manifest().get(sid)
     if not entry:
