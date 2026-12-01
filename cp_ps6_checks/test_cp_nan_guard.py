@@ -250,3 +250,65 @@ def test_one_nan_pixel_does_not_spread_through_the_gi_taa_loop(ctx):
         assert np.isfinite(hist[..., :3]).all(), 'frame %d: %d bad pixels' % (frame, (~np.isfinite(hist[..., :3])).any(-1).sum())
     for t in (td, tn, tv):
         t.release()
+
+
+# ---- round 4 (task 9.x): every new pass is NaN-guarded too ----------------------------------
+
+def _shadow_dummy(ctx, unit):
+    d = ctx.depth_texture((4, 4))
+    d.compare_func = '<='
+    d.use(unit)
+    return d
+
+
+def _contact_scene():
+    """Floor + wall (_scene_textures) with a 'post' standing on the floor: a strip of nearer depth."""
+    P, depth, nrm = _scene_textures()
+    z = -380.0
+    c = P @ np.array([0.0, 0.0, z, 1.0])
+    depth[H // 3:, W // 4 - 2:W // 4 + 2] = c[2] / c[3] * 0.5 + 0.5
+    nrm[H // 3:, W // 4 - 2:W // 4 + 2, :3] = (0.5, 0.5, 1.0)
+    return P, depth, nrm
+
+
+def _contact_uniforms(P, **kw):
+    u = dict(u_depth=0, u_normal_rough=1, u_shadow=6, u_shadow_raw=7, u_shadow_strength=0.0, u_cascades=0,
+             u_proj=P, u_inv_proj=np.linalg.inv(P), u_inv_view=np.eye(4), u_sun_view=(0.6, 0.55, 0.58),
+             u_sun_dir=(0.6, 0.55, 0.58), u_len=14.0, u_strength=0.6, u_frame=2.0, u_fade_far=1680.0)
+    u.update(kw)
+    return u
+
+
+def test_contact_shadows_finite_and_in_unit_range(ctx):
+    p = _prog(ctx, 'contact')
+    P, depth, nrm = _contact_scene()
+    sd = _shadow_dummy(ctx, 6)
+    clean = [_tex(ctx, depth, 0), _tex(ctx, nrm, 1)]
+    _set(p, **_contact_uniforms(P))
+    out = _run(ctx, p)
+    _finite(out, 0.0, 1.0)
+    for t in clean:
+        t.release()
+    bad = [_tex(ctx, _poison(depth[..., None], every=3)[..., 0], 0), _tex(ctx, _poison(nrm, every=2, seed=4), 1)]
+    for sun in ((0.6, 0.55, 0.58), (0.0, 0.0, 0.0), (float('nan'), 1.0, 0.0), (0.0, -1.0, 0.0)):
+        _set(p, **_contact_uniforms(P, u_sun_view=sun, u_sun_dir=sun))
+        _finite(_run(ctx, p), 0.0, 1.0)
+    for t in bad + [sd]:
+        t.release()
+
+
+def test_contact_shadows_darken_at_a_contact(ctx):
+    """The post casts a short contact shadow toward the camera-side floor; the open floor stays 1."""
+    p = _prog(ctx, 'contact')
+    P, depth, nrm = _contact_scene()
+    sd = _shadow_dummy(ctx, 6)
+    ts = [_tex(ctx, depth, 0), _tex(ctx, nrm, 1)]
+    # sun low behind the post (toward -z in view, i.e. away from the camera) and to the left
+    _set(p, **_contact_uniforms(P, u_sun_view=tuple(np.array((-0.5, 0.35, -0.8)) / np.linalg.norm((-0.5, 0.35, -0.8))),
+                                u_len=40.0, u_strength=1.0, u_frame=0.0))
+    out = _run(ctx, p)[..., 0]
+    _finite(out, 0.0, 1.0)
+    assert out.min() < 0.9, out.min()                    # some contact darkening
+    assert np.median(out) > 0.99                         # most of the frame untouched
+    for t in ts + [sd]:
+        t.release()

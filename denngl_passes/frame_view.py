@@ -177,6 +177,7 @@ class FrameView:
     lawn: object = None               # the lawn ScatterSpec (dirt mask for the ground shader) or None
     lod_bias: float = 0.0             # texture LOD bias (supersampled stills match the screen's mips)
     scene_gen: object = None          # gen_of(GpuScene): changes when the scene is rebuilt
+    look: dict = field(default_factory=dict)      # look options (look_options(): contact, film, lights, glow, wet)
 
     @property
     def view_proj(self):
@@ -733,6 +734,8 @@ def adapt(frame, state, gpu=None):
                    sky=sky_dict(frame.sky), fog_density=HAZE_DENSITY)
     fv.scene_gen = gen_of(gscene) if gscene is not None else None
     fv.targets = frame.targets if frame.targets is not None else {}
+    from .look import look_options
+    fv.look = look_options(fv.targets, gpu)
     if still:
         sw = state.screen_w or fv.width
         fv.lod_bias = math.log2(max(fv.width, 1) / float(max(sw, 1))) if fv.width > sw else 0.0

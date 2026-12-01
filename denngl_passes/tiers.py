@@ -80,6 +80,10 @@ class Tier:
     atmos_bloom_levels: int = 0
     atmos_shafts: bool = False
     atmos_shaft_samples: int = 0
+    # CP round 4 look keys (LOOK_TIER_KEYS)
+    contact_shadows: bool = False    # screen-space contact shadows (task 9.1)
+    contact_steps: int = 0
+    contact_len_in: float = 0.0      # march length near the camera (inches)
 
 
 # QB's 19 tier keys, exactly as proposed (qb-rend-veg bf4ed0b veg_lib/common.py VEG_TIER_KEYS):
@@ -152,6 +156,14 @@ TIERS = {n: replace(t, **VEG_TIER_KEYS[n]) for n, t in TIERS.items()}
 # task 7.3: more rays (lawn-heavy views had 1-3% hits at 8); GPU headroom on High is ~4 ms
 SSGI_TIER_KEYS = {'high': dict(ssgi=True, ssgi_samples=12), 'ultra': dict(ssgi=True, ssgi_samples=16)}
 TIERS = {n: replace(t, **SSGI_TIER_KEYS.get(n, {})) for n, t in TIERS.items()}
+# CP round 4 (task 9.x) look keys; Low keeps every one of them off.
+LOOK_TIER_KEYS = {
+    'low': dict(contact_shadows=False, contact_steps=0, contact_len_in=0.0),
+    'medium': dict(contact_shadows=True, contact_steps=8, contact_len_in=10.0),
+    'high': dict(contact_shadows=True, contact_steps=12, contact_len_in=14.0),
+    'ultra': dict(contact_shadows=True, contact_steps=16, contact_len_in=18.0),
+}
+TIERS = {n: replace(t, **LOOK_TIER_KEYS[n]) for n, t in TIERS.items()}
 
 # Per-pass budgets at 1080p on Alpha-Omega (plan section 4), milliseconds.
 PASS_BUDGET_MS = {
@@ -193,6 +205,7 @@ def shader_defines(t: Tier) -> dict:
         'GTAO_DIRS': t.gtao_dirs,
         'GTAO_STEPS': t.gtao_steps,
         'SSGI_SAMPLES': t.ssgi_samples,
+        'CONTACT_STEPS': max(int(t.contact_steps), 1),
     }
 
 
