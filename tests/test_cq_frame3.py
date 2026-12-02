@@ -894,3 +894,49 @@ def test_cq_frame3_pole_wainscot_option_default_off_height_clamped():
     assert s.pb_wainscot is False
     assert s.pb_wainscot_height_ft == 3.0
 
+
+
+def test_cq_frame3_pole_slim_openings_no_house_casing():
+    """Pole metal walls: window/door units keep the frame, not house casing.
+    Houses still get exterior casing. (Owner t792u review.)"""
+    from viewer3d import build_model
+
+    pole = {'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+            'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+            'band_size': '2x10', 'wall_cladding': 'metal',
+            'trim_color': '#292d2d'}
+    faces = build_model(_plan(w=360, d=480), structure='pole', pole=pole,
+                        include_roof=True, eave_in=18, wall_height_in=144,
+                        roof_pitch=4, rich=True)
+    def _det(f):
+        d = None
+        if isinstance(f.get('f'), dict):
+            d = f['f'].get('detail')
+        return d or f.get('detail')
+    assert any(_det(f) == 'win_frame' for f in faces)
+    assert not any(_det(f) == 'casing' for f in faces)
+    assert not any(_det(f) == 'win_sill' for f in faces)
+    # J-mold is the exterior reveal; it still wraps the openings.
+    assert any(f.get('part') == 'j_mold' for f in faces)
+
+    house = build_model(_plan(w=360, d=480), structure='stick',
+                        include_roof=True, eave_in=16, wall_height_in=96,
+                        roof_pitch=6, rich=True)
+    assert any(_det(f) == 'casing' for f in house)
+    assert any(_det(f) == 'win_sill' for f in house)
+    assert not any(f.get('part') in ('j_mold', 'rat_guard') for f in house)
+
+
+def test_cq_frame3_eave_fascia_excludes_pole_wall_trims():
+    """J-mold, rat guard, corner and wainscot trim must not spawn
+    eave gutters or downspouts (the 'stilts' in the v3/v4 shots)."""
+    from scene3d import _is_eave_fascia
+
+    assert _is_eave_fascia({'m': 'fascia'})
+    assert _is_eave_fascia({'m': 'fascia', 'part': None})
+    assert _is_eave_fascia({'m': 'fascia', 'part': 'fascia'})
+    assert not _is_eave_fascia({'m': 'fascia', 'part': 'j_mold'})
+    assert not _is_eave_fascia({'m': 'fascia', 'part': 'rat_guard'})
+    assert not _is_eave_fascia({'m': 'fascia', 'part': 'corner_trim'})
+    assert not _is_eave_fascia({'m': 'fascia', 'part': 'wainscot_trim'})
+    assert not _is_eave_fascia({'m': 'trim', 'part': None})

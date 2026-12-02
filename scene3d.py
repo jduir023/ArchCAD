@@ -34,6 +34,20 @@ LOG = logging.getLogger('denncad.3d')
 
 # Water-table / base band at the foot of outside walls (inches tall).
 BASE_BAND_IN = 7.25
+
+# Pole J-mold, rat guard, corner and wainscot trim are also m='fascia'
+# (trim-colored metal). They are not eave fascia; treating them as eave
+# fascia hung K-style gutters and grade-to-head downspouts under every
+# window and door (owner t792u review / stilts).
+_EAVE_FASCIA_PARTS = frozenset(('', 'fascia'))
+
+
+def _is_eave_fascia(fc):
+    """True when a fascia face is the eave/rake board, not wall-trim parts."""
+    if not fc or (fc.get('m') or '') != 'fascia':
+        return False
+    return (fc.get('part') or '') in _EAVE_FASCIA_PARTS
+
 # Takeoff dimensions for the material cues: 3' metal panel cover with major
 # ribs 12" o.c. (3 per sheet) on house metal; pole-barn Mac-D rib is 9" o.c.
 # (4 major ribs per sheet). Lap courses at the siding style's exposure.
@@ -1184,7 +1198,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             part = mat
         uid = -1 if uid is None else int(uid)
         drawn += 1
-        if mat == 'fascia':
+        if mat == 'fascia' and _is_eave_fascia(fc):
             zs = [p[2] for p in vs]
             if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
                 fascias.append((vs, n))
@@ -1341,9 +1355,13 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
             # Clear of the siding and base band (the soffit edge is the frame line).
             dw = -e + 2.75 if e >= 4.0 else 1.0
             ztop = z1 - 5.5
+            # Sit on grade (z=0 / rat-guard line). The ground mesh can sit
+            # a few inches low in a lawn cutout; dropping to gz hung
+            # black legs under the corners (owner t792u review).
+            zbot = max(0.0, float(gz))
             for s in ((ws0 + 4.5, ws1 - 7.5) if e >= 4.0 else (s0 + 3.0, s1 - 6.0)):
                 _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, dw + 2.0), P(s, dw + 2.0)],
-                       gz, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
+                       zbot, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
                 if e >= 4.0:
                     _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, 3.0), P(s, 3.0)],
                            ztop - 5.0, ztop - 2.0, (48.0, 48.0), 'trim')

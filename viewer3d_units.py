@@ -85,13 +85,21 @@ def window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):
     fw = min(1.75, w / 6.0, h / 6.0)           # frame member width
     gd = (fd0 + fd1) / 2.0                     # glass plane depth
     # Outside casing, head trim with drip cap, projecting sill.
-    box(faces, P, s0 - cw, s0, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
-    box(faces, P, s1, s1 + cw, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
-    box(faces, P, s0 - cw, s1 + cw, Y(-1.5), Y(0.0), oz1, oz1 + 4.5, 'trim', lift, 'casing')
-    box(faces, P, s0 - cw - 0.5, s1 + cw + 0.5, Y(-2.25), Y(0.0),
-        oz1 + 4.5, oz1 + 5.25, 'trim', lift, 'casing')
-    box(faces, P, s0 - cw - 1.0, s1 + cw + 1.0, Y(-1.75), Y(min(fd1, thick)),
-        oz0 - 1.25, oz0, 'sill', lift, 'win_sill')
+    # Pole metal walls skip this; J-mold is the exterior trim.
+    slim = False
+    try:
+        from viewer3d import _POLE_SLIM_OPENINGS
+        slim = bool(_POLE_SLIM_OPENINGS)
+    except Exception:
+        slim = False
+    if not slim:
+        box(faces, P, s0 - cw, s0, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
+        box(faces, P, s1, s1 + cw, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
+        box(faces, P, s0 - cw, s1 + cw, Y(-1.5), Y(0.0), oz1, oz1 + 4.5, 'trim', lift, 'casing')
+        box(faces, P, s0 - cw - 0.5, s1 + cw + 0.5, Y(-2.25), Y(0.0),
+            oz1 + 4.5, oz1 + 5.25, 'trim', lift, 'casing')
+        box(faces, P, s0 - cw - 1.0, s1 + cw + 1.0, Y(-1.75), Y(min(fd1, thick)),
+            oz0 - 1.25, oz0, 'sill', lift, 'win_sill')
     # Frame.
     for sa, sb in ((s0, s0 + fw), (s1 - fw, s1)):
         box(faces, P, sa, sb, Y(fd0), Y(fd1), oz0, oz1, 'frame', lift, 'win_frame')
@@ -111,15 +119,16 @@ def window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):
     for sa, sb in ((a0, a0 + sw), (a1 - sw, a1)):
         box(faces, P, sa, sb, Y(gd - 0.7), Y(gd + 0.7), b0, b1, 'frame', lift, 'win_sash')
     pane(faces, P, a0 + sw * 0.5, a1 - sw * 0.5, Y(gd), b0 + sw * 0.5, b1 - sw * 0.5, lift)
-    # Inside: stool, apron, casing.
-    box(faces, P, s0 - 3.0, s1 + 3.0, Y(thick - 1.0), Y(thick + 1.0),
-        oz0 - 0.75, oz0, 'trim', lift, 'stool')
-    box(faces, P, s0 - 2.5, s1 + 2.5, Y(thick), Y(thick + 0.5),
-        oz0 - 3.75, oz0 - 0.75, 'trim', lift, 'casing')
-    ci = 2.5
-    box(faces, P, s0 - ci, s0, Y(thick), Y(thick + 0.5), oz0, oz1 + ci, 'trim', lift, 'casing')
-    box(faces, P, s1, s1 + ci, Y(thick), Y(thick + 0.5), oz0, oz1 + ci, 'trim', lift, 'casing')
-    box(faces, P, s0, s1, Y(thick), Y(thick + 0.5), oz1, oz1 + ci, 'trim', lift, 'casing')
+    # Inside: stool, apron, casing (not on slim pole-metal openings).
+    if not slim:
+        box(faces, P, s0 - 3.0, s1 + 3.0, Y(thick - 1.0), Y(thick + 1.0),
+            oz0 - 0.75, oz0, 'trim', lift, 'stool')
+        box(faces, P, s0 - 2.5, s1 + 2.5, Y(thick), Y(thick + 0.5),
+            oz0 - 3.75, oz0 - 0.75, 'trim', lift, 'casing')
+        ci = 2.5
+        box(faces, P, s0 - ci, s0, Y(thick), Y(thick + 0.5), oz0, oz1 + ci, 'trim', lift, 'casing')
+        box(faces, P, s1, s1 + ci, Y(thick), Y(thick + 0.5), oz0, oz1 + ci, 'trim', lift, 'casing')
+        box(faces, P, s0, s1, Y(thick), Y(thick + 0.5), oz1, oz1 + ci, 'trim', lift, 'casing')
 
 
 # ── doors ────────────────────────────────────────────────────────────────────
@@ -146,6 +155,14 @@ def _casings(faces, P, s0, s1, oz0, oz1, ext, half, lift, style):
     Y = _depth(ext, half)
     thick = 2.0 * half
     cw = 4.5 if style == 'overhead' else 3.5
+    slim = False
+    try:
+        from viewer3d import _POLE_SLIM_OPENINGS
+        slim = bool(_POLE_SLIM_OPENINGS)
+    except Exception:
+        slim = False
+    if slim:
+        return
     box(faces, P, s0 - cw, s0, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
     box(faces, P, s1, s1 + cw, Y(-1.25), Y(0.0), oz0, oz1, 'trim', lift, 'casing')
     box(faces, P, s0 - cw, s1 + cw, Y(-1.5), Y(0.0), oz1, oz1 + cw + 1.0, 'trim', lift, 'casing')

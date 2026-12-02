@@ -363,6 +363,10 @@ _SPEC_CACHE = None
 # what it was. Nothing here is saved to the .acad file.
 _RICH = False
 _STAMP = None
+# Pole-barn metal walls: window/door units keep the frame and leaf, but
+# drop house-style exterior casing, drip cap, and chunky sills. J-mold
+# (1 in reveal) is the exterior trim (owner t792u review).
+_POLE_SLIM_OPENINGS = False
 # Estimator roof framing for the Framing view gable ends (build_model sets it).
 _ROOF_FRAMING = 'stick'
 
@@ -850,22 +854,24 @@ def _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
                      P(s1 - inset, -ext * 0.2, oz1 - 0.4)],
              'door', lift)
         return
-    # Window: exterior casing, sill, and a glass pane.
+    # Window: glass pane; house-style casing/sill only when not slim
+    # (pole metal walls use J-mold instead).
     face = ext * (half + 0.6)
     back = ext * half
-    casing = 2.4
-    _add(faces, [P(s0 - casing, face, oz1), P(s1 + casing, face, oz1),
-                 P(s1 + casing, face, oz1 + casing),
-                 P(s0 - casing, face, oz1 + casing)], 'frame', lift)
-    _add(faces, [P(s0 - casing, face, oz0 - casing),
-                 P(s1 + casing, face, oz0 - casing),
-                 P(s1 + casing, face, oz0), P(s0 - casing, face, oz0)],
-         'sill', lift)
-    for s_a, s_b, z_a, z_b in (
-            (s0 - casing, s0, oz0, oz1),
-            (s1, s1 + casing, oz0, oz1)):
-        _add(faces, [P(s_a, face, z_a), P(s_b, face, z_a),
-                     P(s_b, face, z_b), P(s_a, face, z_b)], 'frame', lift)
+    if not _POLE_SLIM_OPENINGS:
+        casing = 2.4
+        _add(faces, [P(s0 - casing, face, oz1), P(s1 + casing, face, oz1),
+                     P(s1 + casing, face, oz1 + casing),
+                     P(s0 - casing, face, oz1 + casing)], 'frame', lift)
+        _add(faces, [P(s0 - casing, face, oz0 - casing),
+                     P(s1 + casing, face, oz0 - casing),
+                     P(s1 + casing, face, oz0), P(s0 - casing, face, oz0)],
+             'sill', lift)
+        for s_a, s_b, z_a, z_b in (
+                (s0 - casing, s0, oz0, oz1),
+                (s1, s1 + casing, oz0, oz1)):
+            _add(faces, [P(s_a, face, z_a), P(s_b, face, z_a),
+                         P(s_b, face, z_b), P(s_a, face, z_b)], 'frame', lift)
     _add(faces, [P(s0 + 1.2, back, oz0 + 1.2), P(s1 - 1.2, back, oz0 + 1.2),
                  P(s1 - 1.2, back, oz1 - 1.2), P(s0 + 1.2, back, oz1 - 1.2)],
          'glass', lift)
@@ -5810,9 +5816,17 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     dict to read it from). Missing or None is stick, as the estimator reads
     it; it picks the gable-end detail in the Framing view.
     """
-    global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM
-    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM)
+    global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS
+    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS)
     _RICH, _STAMP = bool(rich), None
+    wall_clad = str((pole or {}).get('wall_cladding')
+                    or (pole or {}).get('pb_wall_cladding')
+                    or 'metal').lower().replace('&', ' ').replace('_', ' ')
+    _POLE_SLIM_OPENINGS = (
+        structure == 'pole'
+        and not any(tok in wall_clad for tok in
+                    ('board', 'batten', 'smart', 'vinyl', 'siding',
+                     'shingle', 'lp ', 'wood')))
     if isinstance(roof_framing, dict):
         _ROOF_FRAMING = _roof_hw.roof_framing_from_acad(roof_framing)
         if floor_system is None:
@@ -5830,7 +5844,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM = prev
+        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
