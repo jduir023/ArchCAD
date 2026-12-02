@@ -35,9 +35,15 @@ ALIASES = {
     'treated': 'pt', 'pressure_treated': 'pt', 'pt_skirt': 'pt', 'skirt': 'pt',
     'pt_post': 'pt_incised', 'embed': 'pt_incised', 'pt_embed': 'pt_incised', 'incised': 'pt_incised',
 }
-# Optional: viewer3d framing material names -> tag (only if CQ wants the old sticks on the new look).
+# viewer3d framing material names ('m' on a face) -> tag.  'post' (porch / deck posts, also drawn finished), 'footing'
+# (a concrete pad) and 'hurricane' (steel ties) are not sawn framing and are left to the old resolver.
 V3_MAT_TAG = {'stud': 'lumber', 'plate': 'lumber', 'header': 'lumber', 'roof_frame': 'lumber', 'joist': 'lumber',
-              'beam': 'lumber', 'girt': 'spf', 'post': 'pt_incised', 'pole': 'pt_incised'}
+              'beam': 'lumber', 'girt': 'spf', 'pole': 'pt_incised',
+              'tji_flange': 'tji_flange', 'tji_web': 'tji_web', 'osb_rim': 'osb_rim', 'lvl': 'lvl'}
+# CQ frame3 'part' tags that override the material: the pole-barn truss carrier bands (m 'header') and the splash
+# skirt board (m 'girt') are pressure treated; the TJI / rim parts repeat their material.
+V3_PART_TAG = {'carrier': 'pt', 'skirt': 'pt', 'tji_flange': 'tji_flange', 'tji_web': 'tji_web',
+               'osb_rim': 'osb_rim'}
 
 # u_frame type: 1 sawn lumber (rings, knots), 2 LVL (veneer layers), 3 OSB (strands + plain stencil), 4 PT lumber
 SAWN, LVL, OSB, PT = 1, 2, 3, 4
@@ -309,3 +315,119 @@ def emit_member(bucket, p0, p1, width, depth, member_id=None, two_sided=False):
     for vs, n, _end in member_box(p0, p1, width, depth):
         total += emit_face(bucket, vs, n, axis=_sub(p1, p0), member_id=member_id, origin=p0, two_sided=two_sided)
     return total
+
+
+# ---- CQ frame3 faces -> framing tag / key / member data -----------------------------------------------
+# viewer3d (frame3) carries a framing member's tag only as the face dict's 'm' (material), 'part' and, for TJI / rim,
+# 'kind'.  There is no member id, axis or origin on a face and no material key; this block derives them.
+
+def face_tag(f):
+    """Framing tag of one viewer3d face dict, or None (not sawn framing).  Order: an explicit 'frame_key' /
+    'frame_tag' on the face, then its 'part' (V3_PART_TAG: carrier / skirt -> pt, TJI / rim parts), then its
+    material 'm' (V3_MAT_TAG)."""
+    try:
+        k = f.get('frame_key')
+        if k:
+            t, _ = parse_key(k)
+            if t is not None:
+                return t
+        t = canon_tag(f.get('frame_tag'))
+        if t is not None:
+            return t
+        part = f.get('part')
+        if part in V3_PART_TAG:
+            return V3_PART_TAG[part]
+        return V3_MAT_TAG.get(f.get('m'))
+    except (AttributeError, TypeError):
+        return None
+
+
+def key_for_face(f, style='shaded'):
+    """Material key ('framing:<tag>') for a framing face, or None for any other face / a non-shaded style."""
+    if style != 'shaded':
+        return None
+    t = face_tag(f)
+    if t is None:
+        return None
+    k = f.get('frame_key') if isinstance(f, dict) else None
+    if k and is_framing_key(k):
+        return k
+    return material_key(t)
+
+
+def _rnd(p, nd=3):
+    return (round(float(p[0]), nd), round(float(p[1]), nd), round(float(p[2]), nd))
+
+
+def _group_member(faces, i, tag_of):
+    """Index list of the six faces (top, bottom, four sides: viewer3d _prism / _sloped_board) of the box member that
+    starts at faces[i], or [i] when faces[i:i+6] is not one closed box of one tag."""
+    n = len(faces)
+    if i + 6 > n:
+        return [i]
+    t = tag_of(faces[i])
+    verts = set()
+    for j in range(i, i + 6):
+        fj = faces[j]
+        v = fj.get('v') or ()
+        if len(v) != 4 or tag_of(fj) != t or fj.get('m') != faces[i].get('m') or fj.get('part') != faces[i].get('part'):
+            return [i]
+        verts.update(_rnd(p) for p in v)
+    return list(range(i, i + 6)) if len(verts) == 8 else [i]
+
+
+def _member_data(vs_all, tag):
+    """(axis, origin, pid) of a member from all its vertices: axis = its longest edge, origin = the centre-line point at the
+    low end, pid = a stable id from the tag, the centre and the length."""
+    best, ax = 0.0, None
+    for vs in vs_all:
+        m = len(vs)
+        for k in range(m):
+            d = _sub(vs[(k + 1) % m], vs[k])
+            l2 = _dot(d, d)
+            if l2 > best:
+                best, ax = l2, d
+    a = _unit(ax) if ax is not None else None
+    if a is None:
+        return None, None, None
+    pts = [p for vs in vs_all for p in vs]
+    c = tuple(sum(p[i] for p in pts) / len(pts) for i in range(3))
+    proj = [_dot(p, a) for p in pts]
+    lo, hi = min(proj), max(proj)
+    org = tuple(c[i] + a[i] * (lo - _dot(c, a)) for i in range(3))
+    ctr = tuple(c[i] + a[i] * ((lo + hi) / 2.0 - _dot(c, a)) for i in range(3))
+    pid = (tag,) + tuple(round(x, 1) for x in ctr) + (round(hi - lo, 1),)
+    return a, org, pid
+
+
+def annotate_faces(faces, style='shaded'):
+    """Give every framing face of a viewer3d face list the data the material hook reads: 'frame_key', 'axis', 'origin',
+    'pid' (set in place; faces that already have a 'frame_key' with an 'axis' are left alone).  Box members (six faces)
+    share one axis / origin / pid, so the six faces agree on the piece colour and the end grain lands on the cut ends;
+    a face that is not part of a closed box gets its own data (longest edge, no end grain).  Returns
+    {'faces', 'members', 'loose', 'by_tag'}."""
+    cnt = {'faces': 0, 'members': 0, 'loose': 0, 'by_tag': {}}
+    if style != 'shaded' or not faces:
+        return cnt
+    n = len(faces)
+    i = 0
+    while i < n:
+        f = faces[i]
+        t = face_tag(f)
+        if t is None or (f.get('frame_key') and f.get('axis') is not None):
+            i += 1
+            continue
+        idx = _group_member(faces, i, face_tag)
+        vs_all = [faces[j]['v'] for j in idx]
+        a, org, pid = _member_data(vs_all, t)
+        key = material_key(t)
+        for j in idx:
+            g = faces[j]
+            g['frame_key'] = key
+            if a is not None:
+                g['axis'], g['origin'], g['pid'] = a, org, pid
+        cnt['faces'] += len(idx)
+        cnt['members' if len(idx) == 6 else 'loose'] += 1
+        cnt['by_tag'][t] = cnt['by_tag'].get(t, 0) + len(idx)
+        i += len(idx)
+    return cnt
