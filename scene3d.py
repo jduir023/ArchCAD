@@ -303,7 +303,7 @@ class MaterialResolver:
             # Glossy painted exposed-fastener Mac-D / AG rib (t788u): a
             # dielectric paint coat, not bare galvalume. Tile is one 36 in
             # sheet (4 trapezoid majors at 9 in o.c.).
-            return MaterialSpec(key, arg, roughness=0.22, metalness=0.18,
+            return MaterialSpec(key, arg, roughness=0.22, metalness=0.08,
                                 albedo='macdrib', normal='macdrib',
                                 roughness_map='macdrib',
                                 normal_strength=2.8,
@@ -524,11 +524,14 @@ def texture_maps(name, n=None):
         # Sidewalls of the trapezoid read darker than the flat pan and the
         # rib cap so the 9 in pattern holds up at a distance, not only in
         # the normal map.
-        lum = 1.0 - 0.08 * minor
+        # Keep mean luminance near 1 so tint_mode 1 shows the user's paint
+        # colour (Light Stone, not a crushed olive). Ribs still read through
+        # a modest sidewall darkening plus the normal map.
+        lum = 1.0 - 0.04 * minor
         slope = (major > 0.02) & (major < 0.97)
-        lum = np.where(slope, lum * 0.72, lum)
-        lum = np.where(major >= 0.97, lum * 1.04, lum)
-        lum = lum * (1.0 - 0.55 * washer) + 0.22 * head
+        lum = np.where(slope, lum * 0.88, lum)
+        lum = np.where(major >= 0.97, lum * 1.02, lum)
+        lum = lum * (1.0 - 0.40 * washer) + 0.35 * head
     elif kind == 'stone':
         cols = STONE_COLORS.get(arg, STONE_COLORS['limestone'])
         cells = rng.random((40, 2))
@@ -1090,7 +1093,22 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     """Face list -> Scene of per-(item, material) meshes and PBR materials."""
     cam = cam or {'az': 0.85, 'el': 0.58, 'center': np.zeros(3)}
     filters = filters or {}
-    res = MaterialResolver(colors or {}, siding_id, wall_hex,
+    colors = dict(colors or {})
+    # Pole-barn finishes stamp fascia/soffit to the per-building trim colour.
+    # Site gutters/downspouts read pal['trim'], so lift that stamp into the
+    # palette or they stay Farmhouse White / cream (reads light green on
+    # the lawn bounce).
+    trim_stamp = None
+    for f in faces or ():
+        if f.get('m') in ('fascia', 'soffit') and f.get('rgb'):
+            trim_stamp = f.get('rgb')
+            if f.get('m') == 'fascia':
+                break
+    if trim_stamp:
+        colors['trim'] = trim_stamp
+        colors['fascia'] = trim_stamp
+        colors['soffit'] = trim_stamp
+    res = MaterialResolver(colors, siding_id, wall_hex,
                            style=filters.get('style') or 'shaded',
                            stage=filters.get('stage') or 'furnished',
                            mode=mode, ghost=filters.get('ghost') or 0.0)

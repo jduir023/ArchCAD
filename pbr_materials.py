@@ -110,7 +110,7 @@ VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 s
 # Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
-    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.55, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
+    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.12, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
     'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
     'mulch': 0.85, 'foliage': 0.5,              # r7 (QB ask 1): bark mulch / potting soil wets like soil, leaves like grass
 }
@@ -197,9 +197,24 @@ def _get(spec, name, default=None):
 
 
 
-def _write_png_rgba(path, rgba_bytes, n):
-    """Write a square RGBA8 PNG (row 0 = top) from texture_rgba bytes."""
+def _write_png_rgba(path, rgba_bytes, n, srgb=False):
+    """Write a square RGBA8 PNG (row 0 = top) from texture_rgba bytes.
+
+    Albedo is linear in texture_rgba; DennGL samples it as UNORM and runs
+    srgb_to_linear in the shader. Encode albedo here so the paint colour
+    is not double-gamma crushed (olive/khaki walls). Normal and roughness
+    stay linear.
+    """
     import struct, zlib
+    if srgb:
+        import numpy as np
+        arr = np.frombuffer(rgba_bytes, dtype=np.uint8).reshape(n, n, 4)
+        lin = arr.astype(np.float32) / 255.0
+        rgb = lin[..., :3]
+        enc = np.where(rgb <= 0.0031308, 12.92 * rgb,
+                       1.055 * np.power(np.clip(rgb, 0.0, 1.0), 1.0 / 2.4) - 0.055)
+        out = np.concatenate([enc, lin[..., 3:4]], -1)
+        rgba_bytes = (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8).tobytes()
     raw = b''.join(b'\x00' + rgba_bytes[i * n * 4:(i + 1) * n * 4] for i in range(n))
 
     def chunk(tag, data):
@@ -222,7 +237,8 @@ def _procedural_map_paths(name, size=1024):
     for role in ('albedo', 'normal', 'roughness'):
         dest = cache / f'{safe}_{role}_{size}.png'
         if not dest.is_file() or dest.stat().st_size < 32:
-            _write_png_rgba(dest, texture_rgba(name, role, size=size), size)
+            _write_png_rgba(dest, texture_rgba(name, role, size=size), size,
+                            srgb=(role == 'albedo'))
         maps[role] = str(dest)
     return maps
 

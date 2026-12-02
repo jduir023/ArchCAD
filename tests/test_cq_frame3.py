@@ -439,12 +439,10 @@ def test_cq_frame3_pole_eave_purlin_does_not_stub_past_gutter():
     eys = [v[1] for f in eave_faces for v in f['v']]
     oys = [v[1] for f in other for v in f['v']]
     assert eave_faces and min(eys) >= min(gby) - 0.01 and max(eys) <= max(gby) + 0.01
-    # upslope purlins end flush with the roof/rake edge (t787u)
-    from viewer3d import _rake_overhang
-    rake = _rake_overhang(eave)
+    # upslope purlins end flush with the outside face of the end truss (t787u)
     assert other
-    assert min(oys) == pytest.approx(-rake, abs=0.05)
-    assert max(oys) == pytest.approx(d + rake, abs=0.05)
+    assert min(oys) == pytest.approx(-0.75, abs=0.05)
+    assert max(oys) == pytest.approx(d + 0.75, abs=0.05)
     assert not (min(eys) < min(gby) - 0.2 or max(eys) > max(gby) + 0.2)
 
 
@@ -507,20 +505,20 @@ def test_cq_frame3_pole_purlins_lie_flat_on_top_chords():
                 else:
                     assert max(xs) == pytest.approx(x_eave, abs=0.05)
             else:
-                from viewer3d import _rake_overhang
-                rake = _rake_overhang(eave)
-                assert min(ys) == pytest.approx(-rake, abs=0.05)
-                assert max(ys) == pytest.approx(d + rake, abs=0.05)
+                # upslope boards also stop at the end-truss outside face
+                assert min(ys) == pytest.approx(-0.75, abs=0.05)
+                assert max(ys) == pytest.approx(d + 0.75, abs=0.05)
             centres.append(sum(svals) / len(svals))
         gaps = [b - a for a, b in zip(centres, centres[1:])]
         assert gaps and all(abs(g - 24.0) < 0.05 for g in gaps)
 
 
-def test_cq_frame3_pole_purlins_flush_with_roof_rake():
-    """Owner t787u: nothing sticks past the barn roof at the gable/rake ends.
+def test_cq_frame3_pole_purlins_flush_with_end_truss():
+    """Owner t787u: purlin ends flush with the outside face of the end truss.
 
-    Upslope purlin Y matches the roof-plane rake edge. The eave-line board
-    stays at the tail row so it does not stub past the gutter.
+    The metal roof plane may still rake past that face; the boards must not
+    cantilever past the barn roof framing. The eave-line board stays at the
+    same Y so it does not stub past the gutter.
     """
     from viewer3d import build_model, _rake_overhang
     w, d, eave = 360.0, 480.0, 18.0
@@ -536,6 +534,8 @@ def test_cq_frame3_pole_purlins_flush_with_roof_rake():
     rys = [v[1] for f in roofs for v in f['v']]
     assert min(rys) == pytest.approx(-rake, abs=0.05)
     assert max(rys) == pytest.approx(d + rake, abs=0.05)
+    # end truss is a 1.5 in chord centred on the gable wall (y=0 and y=d)
+    truss_lo, truss_hi = -0.75, d + 0.75
     purlins = _parts(faces, 'purlin')
     assert purlins
     eave_xs = (-eave, w + eave)
@@ -549,9 +549,11 @@ def test_cq_frame3_pole_purlins_flush_with_roof_rake():
     oys = [v[1] for f in upslope for v in f['v']]
     eys = [v[1] for f in eave_faces for v in f['v']]
     assert upslope
-    assert min(oys) == pytest.approx(min(rys), abs=0.05)
-    assert max(oys) == pytest.approx(max(rys), abs=0.05)
-    # nothing past the roof edge
+    assert min(oys) == pytest.approx(truss_lo, abs=0.05)
+    assert max(oys) == pytest.approx(truss_hi, abs=0.05)
+    # nothing past the end-truss outside face (and therefore not past the roof)
+    assert min(oys) >= truss_lo - 0.05
+    assert max(oys) <= truss_hi + 0.05
     assert min(oys) >= min(rys) - 0.05
     assert max(oys) <= max(rys) + 0.05
     assert eave_faces
@@ -584,6 +586,8 @@ def test_cq_frame3_pole_default_mac_d_roof_house_keeps_shingles():
     assert all((f.get('rgb') or '').lower() == DEFAULT_WALL_COLOR.lower() for f in metal_walls)
     fascia = [f for f in pole if f.get('m') == 'fascia']
     assert fascia and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower() for f in fascia)
+    soffit = [f for f in pole if f.get('m') == 'soffit']
+    assert soffit and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower() for f in soffit)
     # explicit shingles on a pole barn is honored
     sh = build_model(_plan(w=360, d=480), **dict(pole_kw, roofing='shingles'))
     sh_roofs = [f for f in sh if f.get('m') == 'roof']
@@ -628,6 +632,8 @@ def test_cq_frame3_pole_metal_colors_per_building_and_house_unchanged():
     assert roofs and all(f.get('detail') == 'mac_d' for f in roofs)
     assert walls and all((f.get('rgb') or '').lower() == '#36564a' for f in walls)
     assert fascia and all((f.get('rgb') or '').lower() == '#292d2d' for f in fascia)
+    soffit = [f for f in faces if f.get('m') == 'soffit']
+    assert soffit and all((f.get('rgb') or '').lower() == '#292d2d' for f in soffit)
 
     # Explicit non-metal wall cladding is not overwritten with Mac-D metal.
     bb = pole_kw['pole']

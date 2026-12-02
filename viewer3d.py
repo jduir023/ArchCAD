@@ -1615,8 +1615,10 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     Owner t785u/t786u: they sit on top of the trusses (1.5 in thick normal to
     the roof, 3.5 in wide in-plane), start at the gutter board, and run every
     24 in along the slope to the peak. The eave-line board is trimmed to the
-    tail row so it does not stub past the 2x6 gutter (t784u). Upslope boards
-    end flush with the roof/rake edge (t787u), not past it at the gable ends.
+    tail row so it does not stub past the 2x6 gutter (t784u). Every board ends
+    flush with the outside face of the end truss at the gable (t787u): no
+    cantilever past the barn roof framing. The metal roof plane may still
+    rake past that face.
     """
     minx, miny, maxx, maxy = bb
     spacing_in = max(12.0, float(spacing_in or 24.0))
@@ -1628,9 +1630,12 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     midx = (minx + maxx) / 2.0
     rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
     peak = z_heel + rise
-    rake = _rake_overhang(eave_in)
-    y0, y1 = miny - rake, maxy + rake
-    y0_eave, y1_eave = miny - 0.75, maxy + 0.75
+    # End trusses are 1.5 in chords centred on the gable wall line, so the
+    # outside face is miny-0.75 / maxy+0.75. All purlins, including upslope
+    # rows, stop there (t787u). The eave-line board already used this trim
+    # so it would not stub past the gutter (t784u).
+    y0, y1 = miny - 0.75, maxy + 0.75
+    y0_eave, y1_eave = y0, y1
     hyp = math.hypot(12.0, pitch)
     cos_t, sin_t = 12.0 / hyp, pitch / hyp
     width, thick = 3.5, 1.5
@@ -5322,7 +5327,7 @@ def _apply_pole_finishes(faces, roofing, pole):
             if (f.get('detail') or '') in ('mac_d', 'macd', 'metal', ''):
                 f['detail'] = 'mac_d'
                 f['rgb'] = roof_c
-        if m == 'fascia':
+        if m in ('fascia', 'soffit'):
             f['rgb'] = trim_c
 
 
@@ -5341,8 +5346,18 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _foundation(faces, bb, kind)
     _floors(faces, rooms, wall_h)
     if not rooms and bb:
-        _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
-                     (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
+        if structure == 'pole':
+            # Grade-level concrete slab, flush with the wall line, 4 in into
+            # the grade so it cannot read as a floating white lip past the
+            # walls (t787u finished-view review).
+            minx, miny, maxx, maxy = bb
+            start = len(faces)
+            _prism(faces, [(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)],
+                   -4.0, 0.0, 'foundation', 1)
+            _mark_part(faces, start, 'slab')
+        else:
+            _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
+                         (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
     framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
     if structure == 'pole':
         spec = pole or {}
