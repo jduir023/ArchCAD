@@ -203,6 +203,22 @@ def test_cq_frame3_pole_embed_footing_skirt_purlin_carrier_knee():
     assert foot
     fz = [v[2] for f in foot for v in f['v']]
     assert min(fz) < -48.0
+    # Buried pad stays below grade; the grade collar is only a few inches up.
+    assert max(fz) == pytest.approx(3.0, abs=0.25)
+    # No house slab/pier/crawl box at grade under the posts.
+    assert not _mats(faces, 'foundation')
+    # 20x30 at 96 in o.c.: 5 + 5 + 4 + 4 - 4 shared corners = 14 unique posts.
+    origins = sorted({(round(f['origin'][0], 1), round(f['origin'][1], 1))
+                      for f in poles if f.get('origin')})
+    assert len(origins) == 14, origins
+    # Knees stay inside the shell (inward to the truss chord, eave walls only).
+    knees = _parts(faces, 'knee')
+    assert knees
+    kxs = [v[0] for f in knees for v in f['v']]
+    kys = [v[1] for f in knees for v in f['v']]
+    face = 5.5
+    assert min(kxs) >= -face and max(kxs) <= 240 + face
+    assert min(kys) >= -face and max(kys) <= 360 + face
     assert _boards(faces, 'skirt') >= 4
     assert _boards(faces, 'carrier') >= 4
     assert _parts(faces, 'knee')
