@@ -26,8 +26,8 @@ from PySide6.QtGui import QColor
 import viewer3d as v3
 from denngl_passes import framing_mat as FM          # CP r12c: framing member materials (allow-listed package)
 from metal_palette import (
-    DEFAULT_BASE_HEIGHT_IN, DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR,
-    METAL_COLORS_BY_NAME, normalize_metal_color,
+    DEFAULT_BASE_HEIGHT_IN, DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR,
+    DEFAULT_WALL_COLOR, METAL_COLORS_BY_NAME, normalize_metal_color,
 )
 
 LOG = logging.getLogger('denncad.3d')
@@ -192,6 +192,10 @@ class MaterialResolver:
                 clad = fin.get('cladding')
                 if clad == 'metal':
                     col = normalize_metal_color(fin.get('color'), DEFAULT_WALL_COLOR)
+                    # Pole-barn Mac-D / AG rib uses the same panel as the roof
+                    # (vertical ribs: u is along the wall, v is up).
+                    if det in ('mac_d', 'macd') or (fin.get('profile') or '') in ('mac_d', 'macd'):
+                        return f'macdroof:{col}'
                     return f'metalwall:{col}'
                 if clad == 'stone':
                     return f"stone:{fin.get('stone_style') or 'limestone'}"
@@ -207,13 +211,13 @@ class MaterialResolver:
             return f"drywall:{_hexn(rgb or self.pal.get('wall_int'))}"
         if m == 'roof':
             if det in ('mac_d', 'macd'):
-                col = _hexn(rgb or GALVALUME_HEX, GALVALUME_HEX)
-                return f'macroof:{col}'
+                col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+                return f'macdroof:{col}'
             col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
             return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
         if m == 'ridge' and det in ('mac_d', 'macd'):
-            col = _hexn(rgb or GALVALUME_HEX, GALVALUME_HEX)
-            return f'macroof:{col}'
+            col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+            return f'macdroof:{col}'
         if m == 'door':
             if det in ('garage', 'garage_panel'):
                 return f'garage:{_hexn(rgb)}'
@@ -296,15 +300,15 @@ class MaterialResolver:
                                 normal_strength=1.4, tile=(METAL_COVER_IN, METAL_COVER_IN),
                                 specular=0.6, clearcoat=0.3)
         if kind == 'macdroof':
-            # Exposed-fastener Mac-D rib: slight sheen, galvalume or painted.
-            # Albedo carries the rib shading so the 9 in pattern reads at
-            # a distance, not only in the normal map.
-            return MaterialSpec(key, arg, roughness=0.32, metalness=0.55,
+            # Glossy painted exposed-fastener Mac-D / AG rib (t788u): a
+            # dielectric paint coat, not bare galvalume. Tile is one 36 in
+            # sheet (4 trapezoid majors at 9 in o.c.).
+            return MaterialSpec(key, arg, roughness=0.22, metalness=0.18,
                                 albedo='macdrib', normal='macdrib',
-                                normal_strength=1.9,
-                                tile=(METAL_COVER_IN * MACD_RIB_OC_IN / METAL_RIB_OC_IN,
-                                      METAL_COVER_IN * MACD_RIB_OC_IN / METAL_RIB_OC_IN),
-                                specular=0.65, clearcoat=0.2)
+                                roughness_map='macdrib',
+                                normal_strength=2.8,
+                                tile=(METAL_COVER_IN, METAL_COVER_IN),
+                                specular=0.78, clearcoat=0.45)
         if kind == 'stone':
             style = arg if arg in STONE_COLORS else 'limestone'
             return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=f'stone:{style}',
@@ -327,7 +331,7 @@ class MaterialResolver:
             return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
         if kind == 'shingle':
             return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
-                                roughness_map='shingle', normal_strength=2.2,
+                                roughness_map='shingle', normal_strength=2.8,
                                 tile=(36.0, 33.75), specular=0.25)
         if kind == 'doorpaint':
             return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
@@ -404,9 +408,9 @@ def _noise(rng, n, octaves=4):
     return out / total
 
 
-def texture_maps(name):
+def texture_maps(name, n=None):
     """(height, albedo_rgb) float arrays (rows = v from 0 at the bottom)."""
-    n = _TEX_SIZE
+    n = int(n or _TEX_SIZE)
     rng = _rng(name)
     v = (np.arange(n) + 0.5) / n
     vv, uu = np.meshgrid(v, v, indexing='ij')
@@ -480,12 +484,51 @@ def texture_maps(name):
         minor = np.clip(1.0 - np.abs(((x + 3.0) % 6.0) - 3.0) / 0.35, 0, 1) * 0.25
         height = np.maximum(major, minor)
     elif kind == 'macdrib':
-        ribs = METAL_COVER_IN / MACD_RIB_OC_IN        # 4 major ribs per 3' sheet
-        x = (uu * ribs) % 1.0 * MACD_RIB_OC_IN        # major rib every 9 in
-        major = np.clip(1.0 - np.abs(x - MACD_RIB_OC_IN / 2) / 0.75, 0, 1)
-        minor = np.clip(1.0 - np.abs(((x + 2.25) % 4.5) - 2.25) / 0.35, 0, 1) * 0.25
+        # Mac-D / AG rib: tall trapezoid majors 9 in o.c., two pencil
+        # minors in each pan, exposed hex-head screws in the flats.
+        period = MACD_RIB_OC_IN
+        x = (uu * METAL_COVER_IN) % period            # 0..9 in within one module
+
+        def _trap(d, half_base, half_top, h):
+            out = np.zeros_like(d)
+            out = np.where(d <= half_top, h, out)
+            sl = (d > half_top) & (d < half_base)
+            out = np.where(
+                sl, h * (1.0 - (d - half_top) / max(half_base - half_top, 1e-6)), out)
+            return out
+
+        major = _trap(np.abs(x - period / 2.0), 1.15, 0.38, 1.0)
+        minor = np.maximum(
+            _trap(np.abs(x - 2.25), 0.28, 0.08, 0.22),
+            _trap(np.abs(x - 6.75), 0.28, 0.08, 0.22),
+        )
         height = np.maximum(major, minor)
-        lum = 1.0 - 0.14 * major - 0.05 * minor
+        y_in = vv * METAL_COVER_IN
+
+        def _circ(a, b, per):
+            d = np.abs(a - b)
+            return np.minimum(d, per - d)
+
+        # One fastener per 9 in module, just left of the major, 12 in o.c.
+        # along the sheet (rows at 6, 18, 30 in so the tile seam is clean).
+        dx = _circ(x, 3.15, period)
+        dy = np.minimum.reduce((
+            _circ(y_in, 6.0, METAL_COVER_IN),
+            _circ(y_in, 18.0, METAL_COVER_IN),
+            _circ(y_in, 30.0, METAL_COVER_IN),
+        ))
+        dist = np.sqrt(dx * dx + dy * dy)
+        washer = np.clip(1.0 - dist / 0.32, 0, 1)
+        head = np.clip(1.0 - dist / 0.16, 0, 1)
+        height = np.maximum(height, 0.14 * washer + 0.10 * head)
+        # Sidewalls of the trapezoid read darker than the flat pan and the
+        # rib cap so the 9 in pattern holds up at a distance, not only in
+        # the normal map.
+        lum = 1.0 - 0.08 * minor
+        slope = (major > 0.02) & (major < 0.97)
+        lum = np.where(slope, lum * 0.72, lum)
+        lum = np.where(major >= 0.97, lum * 1.04, lum)
+        lum = lum * (1.0 - 0.55 * washer) + 0.22 * head
     elif kind == 'stone':
         cols = STONE_COLORS.get(arg, STONE_COLORS['limestone'])
         cells = rng.random((40, 2))
@@ -580,6 +623,9 @@ def texture_maps(name):
         rough = 0.70 + 0.25 * grit + 0.08 * (1.0 - t)
     elif kind == 'grass':
         rough = 0.82 + 0.14 * blades
+    elif kind == 'macdrib':
+        rough = 0.20 + 0.10 * major + 0.04 * minor
+        rough = np.where(head > 0.3, 0.14, rough)
     else:
         rough = np.clip(0.55 + 0.3 * (1.0 - lum) + 0.15 * height, 0.0, 1.0)
     return (np.asarray(height, np.float32),
@@ -596,23 +642,24 @@ def normal_from_height(height, strength=3.0):
     return np.stack([nx / ln, ny / ln, nz / ln], -1)
 
 
-def texture_rgba(name, kind):
+def texture_rgba(name, kind, size=None):
     """RGBA8 bytes, rows top-down for QQuick3DTextureData (v=0 is the bottom row).
 
     Cached per (name, kind, size) for the whole session: reopening the 3D
     window or rebuilding the scene never regenerates a texture.
     """
-    key = (name, kind, _TEX_SIZE)
+    size = int(size or _TEX_SIZE)
+    key = (name, kind, size)
     b = _TEX_CACHE.get(key)
     if b is None:
-        height, tint, rough = texture_maps(name)
+        height, tint, rough = texture_maps(name, n=size)
         rough_rgb = np.repeat(rough[..., None], 3, axis=2)
-        for k, arr in (('normal', normal_from_height(height, 8.0 * _TEX_SIZE / 512.0) * 0.5 + 0.5),
+        for k, arr in (('normal', normal_from_height(height, 8.0 * size / 512.0) * 0.5 + 0.5),
                        ('albedo', tint),
                        ('roughness', rough_rgb)):
             rgba = np.concatenate([arr, np.ones(arr.shape[:2] + (1,), np.float32)], -1)
             rgba = (np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8)
-            _TEX_CACHE[(name, k, _TEX_SIZE)] = np.ascontiguousarray(rgba[::-1]).tobytes()
+            _TEX_CACHE[(name, k, size)] = np.ascontiguousarray(rgba[::-1]).tobytes()
         b = _TEX_CACHE[key]
     return b
 

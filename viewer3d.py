@@ -5277,6 +5277,55 @@ def _tuck_shell_under_roof(faces):
             face['v'] = new_verts
 
 
+
+def _apply_pole_finishes(faces, roofing, pole):
+    """Stamp Mac-D metal walls / roof / trim colors on a pole-barn model.
+
+    Per-wall finish.cladding already on a face is honored. Houses never
+    call this. Takeoff is not derived from these stamps.
+    """
+    from metal_palette import (
+        DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR, DEFAULT_WALL_COLOR,
+        normalize_metal_color,
+    )
+    spec = pole or {}
+    wall_clad = str(spec.get('wall_cladding') or spec.get('pb_wall_cladding')
+                    or 'metal').lower().replace('&', ' ').replace('_', ' ')
+    metal_walls = not any(tok in wall_clad for tok in
+                          ('board', 'batten', 'smart', 'vinyl', 'siding',
+                           'shingle', 'lp ', 'wood'))
+    wall_c = normalize_metal_color(
+        spec.get('wall_color') or spec.get('pb_wall_color'), DEFAULT_WALL_COLOR)
+    roof_c = normalize_metal_color(
+        spec.get('roof_color') or spec.get('pb_roof_color'), DEFAULT_ROOF_COLOR)
+    trim_c = normalize_metal_color(
+        spec.get('trim_color') or spec.get('pb_trim_color'), DEFAULT_TRIM_COLOR)
+    metal_roof = (roofing == 'metal')
+    for f in faces:
+        m = f.get('m')
+        fin = dict(f.get('finish') or {})
+        if metal_walls and m in ('wall_ext', 'gable'):
+            clad = (fin.get('cladding') or '').lower()
+            if not clad:
+                f['finish'] = {'cladding': 'metal', 'color': wall_c, 'profile': 'mac_d'}
+                f['detail'] = 'mac_d'
+                f['rgb'] = wall_c
+            elif clad == 'metal':
+                col = normalize_metal_color(fin.get('color') or wall_c, wall_c)
+                fin['color'] = col
+                fin['profile'] = fin.get('profile') or 'mac_d'
+                f['finish'] = fin
+                f['detail'] = f.get('detail') or 'mac_d'
+                if not f.get('rgb'):
+                    f['rgb'] = col
+        if metal_roof and m in ('roof', 'ridge'):
+            if (f.get('detail') or '') in ('mac_d', 'macd', 'metal', ''):
+                f['detail'] = 'mac_d'
+                f['rgb'] = roof_c
+        if m == 'fascia':
+            f['rgb'] = trim_c
+
+
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                eave_in, kind, n_stories, roofing, shutters, structure, pole):
     """One building: its own walls, frame, and roof, at its drawn box."""
@@ -5335,7 +5384,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # metal stays the existing 12 in rib profile. Explicit roofing= wins.
         if structure == 'pole' and roofing == 'metal':
             detail = 'mac_d'
-            mac_rgb = '#aeb6b3'  # Galvalume; leave any already-set face rgb
+            from metal_palette import DEFAULT_ROOF_COLOR, normalize_metal_color
+            mac_rgb = normalize_metal_color(
+                (pole or {}).get('roof_color') or (pole or {}).get('pb_roof_color'),
+                DEFAULT_ROOF_COLOR)
         elif roofing == 'metal':
             detail = 'metal'
             mac_rgb = None
@@ -5385,6 +5437,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 for f in faces[n0:]:
                     f['nofit'] = True
     _tuck_shell_under_roof(faces)
+    if structure == 'pole':
+        _apply_pole_finishes(faces, roofing, pole)
     return faces
 
 
@@ -6212,11 +6266,28 @@ def _paint_batten(painter, verts, pts, base, sh, style):
 
 def _draw_siding(painter, rec, base, sh, colors):
     """World-inch courses so a 48 in wall slice continues the next slice."""
-    style = _siding_of(colors)
-    kind = style['kind']
     verts, pts = rec['verts'], rec['pts']
     if len(verts) < 3 or len(pts) != len(verts):
         return
+    fin = rec.get('finish') or {}
+    det = rec.get('detail') or ''
+    if (fin.get('cladding') == 'metal' or det in ('metal', 'mac_d', 'macd')):
+        oc = 9.0 if (det in ('mac_d', 'macd')
+                     or (fin.get('profile') or '') in ('mac_d', 'macd')) else 12.0
+        along = _horiz_axis(verts)
+        lo = min(v[along] for v in verts)
+        hi = max(v[along] for v in verts)
+        painter.setPen(QPen(_mul(base, sh * 0.62), 1.15))
+        x = math.floor(lo / oc) * oc
+        while x <= hi + 1e-6:
+            hits = _edge_hits(verts, pts, x, along)
+            if len(hits) >= 2:
+                hits = sorted(hits, key=lambda it: it[0][2])
+                painter.drawLine(hits[0][1], hits[-1][1])
+            x += oc
+        return
+    style = _siding_of(colors)
+    kind = style['kind']
     if kind == 'smooth':
         # The wall is already one flat color. A screen gradient on each
         # slice restarts and leaves a vertical band.

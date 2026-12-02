@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PBR_DIR = os.path.join(ROOT, 'assets', 'pbr')
@@ -40,7 +41,6 @@ KIND_SET = {
     # RoofingTiles003 slate stand-in of task 6.4 (no CC0 asphalt set exists)
     'shingle': ('proc:asphalt3tab', 'tint', 1.0, {'weather': 0.5}),
     'metalroof': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
-    'macdroof': ('CorrugatedSteel007A', 'tint', 1.25, {'metal_map': False}),
     'metalwall': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'alu': ('Metal032', 'tint', 0.5, {}),
     'hardware': ('Metal032', 'tint', 0.5, {}),
@@ -96,7 +96,7 @@ def lap_params(albedo, tile):
 
 
 # No CC0 set (stay on the procedural texture_maps fallback for now).
-PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage'}
+PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage', 'macdroof'}
 
 # Procedural sets (no texture files): set id -> (shader id for u_proc, strip size in inches).
 # asphalt3tab: one 36 in strip of three 12 in tabs across, six 5-5/8 in courses up.
@@ -110,7 +110,7 @@ VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 s
 # Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
-    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
+    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.55, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
     'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
     'mulch': 0.85, 'foliage': 0.5,              # r7 (QB ask 1): bark mulch / potting soil wets like soil, leaves like grass
 }
@@ -196,6 +196,37 @@ def _get(spec, name, default=None):
     return getattr(spec, name, default)
 
 
+
+def _write_png_rgba(path, rgba_bytes, n):
+    """Write a square RGBA8 PNG (row 0 = top) from texture_rgba bytes."""
+    import struct, zlib
+    raw = b''.join(b'\x00' + rgba_bytes[i * n * 4:(i + 1) * n * 4] for i in range(n))
+
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+
+    ihdr = struct.pack('>IIBBBBB', n, n, 8, 6, 0, 0, 0)
+    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr)
+                           + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def _procedural_map_paths(name, size=1024):
+    """Cache albedo / normal / roughness PNGs for a procedural texture name."""
+    from scene3d import texture_rgba
+    # Worktree scratch, not TEMP: live_dgl isolate() redirects TEMP, and
+    # tempfile.gettempdir() may also be cached from before the redirect.
+    cache = Path(__file__).resolve().parent / '.cp_scratch' / 'proc_tex'
+    cache.mkdir(parents=True, exist_ok=True)
+    maps = {}
+    safe = ''.join(ch if ch.isalnum() or ch in '._-' else '_' for ch in str(name))
+    for role in ('albedo', 'normal', 'roughness'):
+        dest = cache / f'{safe}_{role}_{size}.png'
+        if not dest.is_file() or dest.stat().st_size < 32:
+            _write_png_rgba(dest, texture_rgba(name, role, size=size), size)
+        maps[role] = str(dest)
+    return maps
+
+
 def set_for(spec):
     """(set id or None, tint mode, normal strength, extra) for a MaterialSpec."""
     key = str(_get(spec, 'key', '') or '')
@@ -244,6 +275,23 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         return out
     sid, tint, nstr, extra = set_for(spec)
     if not sid:
+        # Bake the Mac-D / AG rib procedural maps so DennGL's file-backed
+        # MaterialBinder can bind them (no CC0 set matches this profile).
+        if kind == 'macdroof':
+            alb = str(_get(spec, 'albedo', '') or 'macdrib')
+            try:
+                maps = _procedural_map_paths(alb, size=1024)
+            except Exception as e:
+                Path(__file__).resolve().parent.joinpath(
+                    '.cp_scratch', 'proc_tex_error.txt').write_text(repr(e), encoding='utf-8')
+                raise
+            out.update({
+                'maps': maps,
+                'tint_mode': 1,
+                'tint_ref': 1.0,
+                'uv_scale': (1.0, 1.0),
+                'stochastic': False,
+            })
         return out
     if sid in PROC_SETS:
         pid, strip = PROC_SETS[sid]

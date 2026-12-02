@@ -77,6 +77,7 @@ STONE_STYLES = {
 
 DEFAULT_WALL_COLOR = "#c5bda0"  # Light Stone, a common metal-building color
 DEFAULT_ROOF_COLOR = "#535654"  # Charcoal
+DEFAULT_TRIM_COLOR = "#292d2d"  # Black; dark corner / rake / fascia trim
 DEFAULT_BASE_HEIGHT_IN = 36.0   # USB default 3 ft when a base is present
 DEFAULT_CLADDING = "siding"     # DennCad's current vinyl default
 HEX_RE_OK = None

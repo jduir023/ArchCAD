@@ -37,7 +37,7 @@ BASE_DIGESTS = {
     'gable_24x30_e24': (2048, 'ef7369dc4b856cd51fb961e5ab4b40c27cdc0e62d60829d5e2dc22b26c7084ca'),
     'gable_30x40_e0': (2314, '9fe2cd7a98300dbc7d3e771e40eb44afb6160fcd5c8cce7842e1e6f2d9d2d218'),
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
-    'pole_30x40_e18': (1817, '96672dc13f002eb2a8aabc74a06e2a7360bf3f084cc6c1af1f0c33c6a7ecfa15'),  # purlins flush to rake + Mac-D rib default (CQ t787u); still 1817 faces
+    'pole_30x40_e18': (1817, '735297858fb498a85c7676fdd4a55f86e748f6df20f6475c193a9a7341785d0c'),  # Mac-D walls + per-building Light Stone/Charcoal/Black (CQ t788u); still 1817 faces
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip

@@ -2351,6 +2351,11 @@ class EstimatorSettings:
     pb_band_size:        str   = ''          # truss carrier (band), e.g. '2x12'
     pb_hole_dia_in:      float = 0.0         # post hole diameter (in)
     pb_bags_per_hole:    float = 0.0         # 80 lb bags per hole (footing design)
+    # Painted-metal colors for the 3D view only. Missing on old .acad files
+    # yields these defaults; takeoff does not read them.
+    pb_roof_color:       str   = '#535654'   # Charcoal
+    pb_wall_color:       str   = '#c5bda0'   # Light Stone
+    pb_trim_color:       str   = '#292d2d'   # Black
 
     # Stock lengths
     stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])

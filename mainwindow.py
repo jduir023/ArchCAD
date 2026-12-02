@@ -3424,6 +3424,20 @@ class MainWindow(QMainWindow):
         # Siding type for pole barn
         self._est_pb_siding    = _combo(['Metal panels', 'Board & batten', 'LP SmartSide'],
                                         'Metal panels')
+        # Per-building painted-metal colors (3D only; not used in takeoff).
+        from metal_palette import (
+            METAL_COLORS, DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR, DEFAULT_TRIM_COLOR,
+        )
+        _color_pairs = list(METAL_COLORS)
+        self._est_pb_roof_color = _combo_data(_color_pairs, DEFAULT_ROOF_COLOR)
+        self._est_pb_wall_color = _combo_data(_color_pairs, DEFAULT_WALL_COLOR)
+        self._est_pb_trim_color = _combo_data(_color_pairs, DEFAULT_TRIM_COLOR)
+        self._est_pb_roof_color.setToolTip(
+            'Roof panel color for this building. Colors vary per structure.')
+        self._est_pb_wall_color.setToolTip(
+            'Wall panel color for this building. Colors vary per structure.')
+        self._est_pb_trim_color.setToolTip(
+            'Corner, rake, and fascia trim color for this building.')
         # Concrete apron / skirt board
         self._est_pb_skirt     = _combo(['Pressure-treated skirt board',
                                          'Concrete grade beam', 'None'],
@@ -3440,6 +3454,9 @@ class MainWindow(QMainWindow):
         self._est_pb_purlin_sp_row = _row('➖  Purlin spacing:', self._est_pb_purlin_sp)
         self._est_pb_roof_row      = _row('🏠  Roof cladding:',  self._est_pb_roof_type)
         self._est_pb_siding_row    = _row('🧱  Wall cladding:',  self._est_pb_siding)
+        self._est_pb_roof_color_row = _row('🎨  Roof color:',    self._est_pb_roof_color)
+        self._est_pb_wall_color_row = _row('🎨  Wall color:',    self._est_pb_wall_color)
+        self._est_pb_trim_color_row = _row('🎨  Trim color:',    self._est_pb_trim_color)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
         self._est_pb_slab_row      = _row('🪨  Floor:',          self._est_pb_slab)
         # Band board, hole diameter, and bags/hole: empty/0 = per supplier/PE.
@@ -3463,7 +3480,9 @@ class MainWindow(QMainWindow):
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
-                  self._est_pb_siding_row,    self._est_pb_skirt_row,
+                  self._est_pb_siding_row,    self._est_pb_roof_color_row,
+                  self._est_pb_wall_color_row,self._est_pb_trim_color_row,
+                  self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
             self._est_sec_pb.add_widget(r)
@@ -4885,7 +4904,9 @@ class MainWindow(QMainWindow):
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
-                  self._est_pb_siding_row,    self._est_pb_skirt_row,
+                  self._est_pb_siding_row,    self._est_pb_roof_color_row,
+                  self._est_pb_wall_color_row,self._est_pb_trim_color_row,
+                  self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
             r.setVisible(is_pb)
@@ -5253,6 +5274,9 @@ class MainWindow(QMainWindow):
             'pb_band_size':      lambda v: self._est_set_pb_band_size(v),
             'pb_hole_dia_in':    lambda v: self._est_set_pb_hole_dia(v),
             'pb_bags_per_hole':  lambda v: self._est_set_pb_bags(v),
+            'pb_roof_color':     lambda v: self._est_set_pb_color('roof', v),
+            'pb_wall_color':     lambda v: self._est_set_pb_color('wall', v),
+            'pb_trim_color':     lambda v: self._est_set_pb_color('trim', v),
             'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
             'drywall_ceiling_in': lambda v: self._est_set_drywall_in(self._est_drywall_ceiling, v),
         }
@@ -5541,6 +5565,15 @@ class MainWindow(QMainWindow):
                 skirt_txt = str(self._est_pb_skirt.currentText() or '')
             skirt = 'none' if 'none' in skirt_txt.lower() else (
                 'grade_beam' if 'grade' in skirt_txt.lower() else 'pt_skirt')
+            pb_siding_txt = ''
+            if hasattr(self, '_est_pb_siding'):
+                pb_siding_txt = str(self._est_pb_siding.currentText() or '')
+            wall_cladding = 'metal'
+            low = pb_siding_txt.lower()
+            if 'board' in low or 'batten' in low:
+                wall_cladding = 'board_batten'
+            elif 'smart' in low or 'lp' in low:
+                wall_cladding = 'lp_smartside'
             pole = {
                 'col_in': float(self._est_pb_col_sp.value()) * 12.0,
                 'girt_in': girt_map.get(self._est_pb_girt_sp.currentText(), 36.0),
@@ -5551,6 +5584,10 @@ class MainWindow(QMainWindow):
                 'skirt': skirt,
                 'band_size': (str(self._est_pb_band_size.currentData() or '')
                               if hasattr(self, '_est_pb_band_size') else ''),
+                'wall_cladding': wall_cladding,
+                'roof_color': self._est_pb_color_hex('roof'),
+                'wall_color': self._est_pb_color_hex('wall'),
+                'trim_color': self._est_pb_color_hex('trim'),
             }
         try:
             pitch = int(self._est_pitch.currentText().split('/')[0])
@@ -7049,7 +7086,9 @@ class MainWindow(QMainWindow):
             self._est_os_post_size, self._est_os_beam, self._est_os_rafter,
             self._est_os_rafter_sp, self._est_os_roof, self._est_pb_col_size,
             self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
-            self._est_pb_roof_type, self._est_pb_siding, self._est_pb_skirt,
+            self._est_pb_roof_type, self._est_pb_siding,
+            self._est_pb_roof_color, self._est_pb_wall_color, self._est_pb_trim_color,
+            self._est_pb_skirt,
             self._est_pb_slab, self._est_pb_band_size,
         )
         checks = (
@@ -7741,12 +7780,62 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
+    def _est_pb_color_hex(self, which: str) -> str:
+        """Current pole-barn metal color combo as a #rrggbb hex."""
+        from metal_palette import (
+            DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR, DEFAULT_WALL_COLOR,
+            normalize_metal_color,
+        )
+        fallback = {
+            'roof': DEFAULT_ROOF_COLOR,
+            'wall': DEFAULT_WALL_COLOR,
+            'trim': DEFAULT_TRIM_COLOR,
+        }.get(which, DEFAULT_WALL_COLOR)
+        cb = getattr(self, f'_est_pb_{which}_color', None)
+        if cb is None:
+            return fallback
+        try:
+            raw = cb.currentData() or cb.currentText() or fallback
+        except RuntimeError:
+            return fallback
+        return normalize_metal_color(raw, fallback)
+
+    def _est_set_pb_color(self, which: str, value) -> None:
+        """Select a metal-color combo from a hex or palette name."""
+        from metal_palette import (
+            DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR, DEFAULT_WALL_COLOR,
+            normalize_metal_color,
+        )
+        cb = getattr(self, f'_est_pb_{which}_color', None)
+        if cb is None:
+            return
+        fallback = {
+            'roof': DEFAULT_ROOF_COLOR,
+            'wall': DEFAULT_WALL_COLOR,
+            'trim': DEFAULT_TRIM_COLOR,
+        }.get(which, DEFAULT_WALL_COLOR)
+        hx = normalize_metal_color(value, fallback)
+        idx = cb.findData(hx)
+        if idx < 0:
+            # try case-insensitive data / text
+            want = str(hx).lower()
+            for i in range(cb.count()):
+                data = cb.itemData(i)
+                if str(data or '').lower() == want or cb.itemText(i).lower() == str(value or '').lower():
+                    idx = i
+                    break
+        if idx >= 0:
+            cb.setCurrentIndex(idx)
+
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
         extra = {
             'pb_band_size': self._est_pb_band_size_value(),
             'pb_hole_dia_in': self._est_pb_hole_dia_value(),
             'pb_bags_per_hole': self._est_pb_bags_value(),
+            'pb_roof_color': self._est_pb_color_hex('roof'),
+            'pb_wall_color': self._est_pb_color_hex('wall'),
+            'pb_trim_color': self._est_pb_color_hex('trim'),
             'ground_snow_psf': float(self._est_ground_snow_value()),
             # TODO(qb-r15): passed only when EstimatorSettings defines the field.
             'prefer_2ply_beams': self._est_prefer_2ply_beams_value(),
@@ -7937,6 +8026,15 @@ class MainWindow(QMainWindow):
                 est['ceiling_ht_ft'] = self._est_ceil_ht.value()
             if hasattr(self, '_est_pb_col_ht'):
                 est['pb_col_height_ft'] = self._est_pb_col_ht.value()
+            # Per-building metal colors: write only on pole-barn projects so
+            # house files stay free of the new keys until the type is a barn.
+            bkey_w = _PROJECT_TYPE_KEY.get(
+                self._est_bldg_type.currentText(), 'building') if hasattr(
+                    self, '_est_bldg_type') else 'building'
+            if bkey_w == 'pole_barn' and hasattr(self, '_est_pb_roof_color'):
+                est['pb_roof_color'] = self._est_pb_color_hex('roof')
+                est['pb_wall_color'] = self._est_pb_color_hex('wall')
+                est['pb_trim_color'] = self._est_pb_color_hex('trim')
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -7956,6 +8054,7 @@ class MainWindow(QMainWindow):
         type_label = None
         ceil_ht = None
         pb_col_ht = None
+        pb_roof_c = pb_wall_c = pb_trim_c = None
         # Missing roof_framing (old files) maps to stick, the d7bd24f default.
         roof_framing = 'stick'
         # Missing stick_roof_style maps to gable (d7bd24f default path).
@@ -8037,6 +8136,12 @@ class MainWindow(QMainWindow):
                         pb_col_ht = float(est.get('pb_col_height_ft'))
                     except (TypeError, ValueError):
                         pb_col_ht = None
+                if 'pb_roof_color' in est:
+                    pb_roof_c = est.get('pb_roof_color')
+                if 'pb_wall_color' in est:
+                    pb_wall_c = est.get('pb_wall_color')
+                if 'pb_trim_color' in est:
+                    pb_trim_c = est.get('pb_trim_color')
                 roof_framing = roof_framing_from_acad(data)
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
@@ -8065,6 +8170,13 @@ class MainWindow(QMainWindow):
                 self._est_ceil_ht.setValue(ceil_ht)
             if pb_col_ht is not None and hasattr(self, '_est_pb_col_ht'):
                 self._est_pb_col_ht.setValue(pb_col_ht)
+            # Missing color keys leave the combo defaults (old files unchanged).
+            if pb_roof_c is not None:
+                self._est_set_pb_color('roof', pb_roof_c)
+            if pb_wall_c is not None:
+                self._est_set_pb_color('wall', pb_wall_c)
+            if pb_trim_c is not None:
+                self._est_set_pb_color('trim', pb_trim_c)
             self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
             self._est_set_roof_framing(roof_framing)

@@ -573,8 +573,17 @@ def test_cq_frame3_pole_default_mac_d_roof_house_keeps_shingles():
     roofs = [f for f in pole if f.get('m') == 'roof']
     ridges = [f for f in pole if f.get('m') == 'ridge']
     assert roofs and all(f.get('detail') == 'mac_d' for f in roofs)
-    assert roofs and all((f.get('rgb') or '').lower() == '#aeb6b3' for f in roofs)
+    from metal_palette import DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR, DEFAULT_TRIM_COLOR
+    assert roofs and all((f.get('rgb') or '').lower() == DEFAULT_ROOF_COLOR.lower() for f in roofs)
     assert ridges and all(f.get('detail') == 'mac_d' for f in ridges)
+    assert ridges and all((f.get('rgb') or '').lower() == DEFAULT_ROOF_COLOR.lower() for f in ridges)
+    walls = [f for f in pole if f.get('m') in ('wall_ext', 'gable')]
+    metal_walls = [f for f in walls if (f.get('finish') or {}).get('cladding') == 'metal']
+    assert metal_walls, 'pole barn walls default to Mac-D metal siding'
+    assert all((f.get('finish') or {}).get('profile') == 'mac_d' for f in metal_walls)
+    assert all((f.get('rgb') or '').lower() == DEFAULT_WALL_COLOR.lower() for f in metal_walls)
+    fascia = [f for f in pole if f.get('m') == 'fascia']
+    assert fascia and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower() for f in fascia)
     # explicit shingles on a pole barn is honored
     sh = build_model(_plan(w=360, d=480), **dict(pole_kw, roofing='shingles'))
     sh_roofs = [f for f in sh if f.get('m') == 'roof']
@@ -591,3 +600,69 @@ def test_cq_frame3_pole_default_mac_d_roof_house_keeps_shingles():
     hm_roofs = [f for f in hm if f.get('m') == 'roof']
     assert hm_roofs and all(f.get('detail') == 'metal' for f in hm_roofs)
     assert all(f.get('detail') != 'mac_d' for f in hm_roofs)
+
+def test_cq_frame3_pole_metal_colors_per_building_and_house_unchanged():
+    """Owner t788u/t789u: roof/wall/trim colors are per-structure; an
+    explicit wall finish and an explicit Shingles roof are honored;
+    houses keep vinyl + shingles / 12 in house metal and are not
+    forced onto Mac-D panels."""
+    from viewer3d import build_model
+    from metal_palette import DEFAULT_WALL_COLOR
+
+    pole_kw = dict(structure='pole',
+                   pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                         'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                         'skirt': 'pt_skirt', 'band_size': '2x10',
+                         'wall_cladding': 'metal',
+                         'roof_color': '#4a6b86',   # Gallery Blue
+                         'wall_color': '#36564a',   # Green
+                         'trim_color': '#292d2d'},  # Black
+                   include_roof=True, eave_in=18, wall_height_in=144,
+                   roof_pitch=4)
+    faces = build_model(_plan(w=360, d=480), **pole_kw)
+    roofs = [f for f in faces if f.get('m') == 'roof']
+    walls = [f for f in faces if f.get('m') in ('wall_ext', 'gable')
+             and (f.get('finish') or {}).get('cladding') == 'metal']
+    fascia = [f for f in faces if f.get('m') == 'fascia']
+    assert roofs and all((f.get('rgb') or '').lower() == '#4a6b86' for f in roofs)
+    assert roofs and all(f.get('detail') == 'mac_d' for f in roofs)
+    assert walls and all((f.get('rgb') or '').lower() == '#36564a' for f in walls)
+    assert fascia and all((f.get('rgb') or '').lower() == '#292d2d' for f in fascia)
+
+    # Explicit non-metal wall cladding is not overwritten with Mac-D metal.
+    bb = pole_kw['pole']
+    no_metal = dict(pole_kw, pole=dict(bb, wall_cladding='board_batten'))
+    faces2 = build_model(_plan(w=360, d=480), **no_metal)
+    walls2 = [f for f in faces2 if f.get('m') in ('wall_ext', 'gable')]
+    assert walls2
+    assert not any((f.get('finish') or {}).get('cladding') == 'metal' for f in walls2)
+
+    # House defaults stay shingles; house metal stays the 12 in profile.
+    house = build_model(_plan(w=360, d=480), structure='stick',
+                        include_roof=True, eave_in=16, wall_height_in=96,
+                        roof_pitch=6)
+    h_walls = [f for f in house if f.get('m') in ('wall_ext', 'gable')]
+    h_roofs = [f for f in house if f.get('m') == 'roof']
+    assert h_roofs and all(f.get('detail') == 'shingles' for f in h_roofs)
+    assert not any((f.get('finish') or {}).get('profile') == 'mac_d' for f in h_walls)
+    hm = build_model(_plan(w=360, d=480), structure='stick', roofing='metal',
+                     include_roof=True, eave_in=16, wall_height_in=96,
+                     roof_pitch=6)
+    hm_roofs = [f for f in hm if f.get('m') == 'roof']
+    assert hm_roofs and all(f.get('detail') == 'metal' for f in hm_roofs)
+    assert all(f.get('detail') != 'mac_d' for f in hm_roofs)
+
+
+def test_cq_frame3_estimator_color_defaults_and_old_kwargs():
+    """New pb_*_color fields default to Light Stone / Charcoal / Black and
+    EstimatorSettings still constructs without them (old .acad open path)."""
+    from estimator import EstimatorSettings
+    from metal_palette import DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR, DEFAULT_WALL_COLOR
+    s = EstimatorSettings()
+    assert s.pb_roof_color.lower() == DEFAULT_ROOF_COLOR.lower()
+    assert s.pb_wall_color.lower() == DEFAULT_WALL_COLOR.lower()
+    assert s.pb_trim_color.lower() == DEFAULT_TRIM_COLOR.lower()
+    # constructing the way an older caller would (no color kwargs) still works
+    s2 = EstimatorSettings(building_type='pole_barn', pb_roof_cladding='metal',
+                           pb_wall_cladding='metal')
+    assert s2.pb_roof_color.lower() == DEFAULT_ROOF_COLOR.lower()
