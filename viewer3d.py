@@ -1570,38 +1570,86 @@ def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_fr
             _mark_part(faces, start, 'collar')
 
 
+def _flat_purlin(faces, x0, z0, y0, y1, sx, sz, nx, nz,
+                 width=3.5, thick=1.5, mat='roof_frame'):
+    """2x4 laid flat on a roof plane, running along Y.
+
+    ``(x0, z0)`` is the bottom-face centre in the roof plane. ``(sx, sz)`` is
+    unit upslope in XZ; ``(nx, nz)`` is the unit normal (outward-up). The
+    board is ``width`` along the slope and ``thick`` along the normal, so a
+    2x4 sits 1-1/2 in above the top-chord plane and 3-1/2 in wide in-plane.
+    """
+    hw = width / 2.0
+    start = len(faces)
+
+    def pt(ss, y, tt):
+        return (x0 + ss * hw * sx + tt * nx,
+                y,
+                z0 + ss * hw * sz + tt * nz)
+
+    bot = [pt(-1, y0, 0.0), pt(1, y0, 0.0), pt(1, y1, 0.0), pt(-1, y1, 0.0)]
+    top = [pt(-1, y0, thick), pt(1, y0, thick),
+           pt(1, y1, thick), pt(-1, y1, thick)]
+    _add(faces, top, mat, 1)
+    _add(faces, list(reversed(bot)), mat, 1)
+    for i in range(4):
+        j = (i + 1) % 4
+        _add(faces, [bot[i], bot[j], top[j], top[i]], mat, 1)
+    _stamp_frame(faces, start, mat, axis=(0.0, 1.0, 0.0),
+                 origin=(float(x0), float(y0), float(z0)))
+
+
 def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
-    """2x4 purlins at spacing_in o.c. up each slope, running along the ridge."""
+    """2x4 purlins laid flat on the top-chord plane, spacing_in o.c. up each slope.
+
+    Owner t785u/t786u: they sit on top of the trusses (1.5 in thick normal to
+    the roof, 3.5 in wide in-plane), start at the gutter board, and run every
+    24 in along the slope to the peak. The eave-line board is trimmed to the
+    tail row so it does not stub past the 2x6 gutter (t784u); upslope boards
+    keep the rake cantilever.
+    """
     minx, miny, maxx, maxy = bb
     spacing_in = max(12.0, float(spacing_in or 24.0))
+    pitch = max(1.0, float(pitch or 4))
+    eave_in = max(0.0, float(eave_in or 0.0))
     z_heel = plate_z + 3.5
     drop = eave_in * (pitch / 12.0)
-    ze = plate_z - drop
+    z_tail = z_heel - drop
     midx = (minx + maxx) / 2.0
     rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
     peak = z_heel + rise
     y0, y1 = miny - eave_in, maxy + eave_in
-    # Eave-line purlin (i == 0) used to run to the rake overhang, so its ends
-    # stuck out past the 2x6 gutter board (owner t784u: leftover "old board").
-    # Stop it at the tail row; upslope purlins keep the gable cantilever.
     y0_eave, y1_eave = miny - 0.75, maxy + 0.75
+    hyp = math.hypot(12.0, pitch)
+    cos_t, sin_t = 12.0 / hyp, pitch / hyp
+    width, thick = 3.5, 1.5
     start = len(faces)
-    for sign, x_eave in ((-1.0, minx - eave_in), (1.0, maxx + eave_in)):
-        # Distance along the slope from eave to ridge.
+    for x_eave, sx, nx in (
+            (minx - eave_in,  cos_t, -sin_t),
+            (maxx + eave_in, -cos_t,  sin_t)):
+        sz, nz = sin_t, cos_t
         run = abs(midx - x_eave)
-        slen = math.hypot(run, peak - ze)
+        slen = math.hypot(run, peak - z_tail)
         if slen < 12:
             continue
-        n = max(2, int(math.floor(slen / spacing_in)) + 1)
-        for i in range(n):
-            t = i * spacing_in / slen
-            if t > 0.98:
-                break
-            x = x_eave + (midx - x_eave) * t
-            z = ze + (peak - ze) * t
-            yy0, yy1 = (y0_eave, y1_eave) if i == 0 else (y0, y1)
-            _sloped_board(faces, (x, yy0, z), (x, yy1, z),
-                          1.5, 3.5, z - 4.5, 'roof_frame')
+        # First board starts at the gutter: downslope bottom edge at the
+        # tail-end plane, inset along the slope just enough that the 1.5 in
+        # thickness does not poke through the plumb 2x6 (top outer corner
+        # flush with the gutter inner face). Later boards are 24 in o.c.
+        # from that first centre, last one only if it stays short of the peak.
+        s_inset = thick * (sin_t / cos_t) if cos_t else 0.0
+        s_first = s_inset + width / 2.0
+        s_max = slen - width / 2.0 - 0.5   # do not hang over the ridge
+        stations = []
+        s = s_first
+        while s <= s_max + 1e-9:
+            stations.append(s)
+            s += spacing_in
+        for k, s in enumerate(stations):
+            x = x_eave + sx * s
+            z = z_tail + sz * s
+            yy0, yy1 = (y0_eave, y1_eave) if k == 0 else (y0, y1)
+            _flat_purlin(faces, x, z, yy0, yy1, sx, sz, nx, nz, width, thick)
     _mark_part(faces, start, 'purlin')
 
 

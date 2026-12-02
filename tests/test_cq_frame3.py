@@ -226,11 +226,11 @@ def test_cq_frame3_pole_embed_footing_skirt_purlin_carrier_knee():
     assert purlins
     # Purlins 24 in o.c. up the slope: stations along x (eave to ridge).
     xs = sorted({round(v[0], 2) for f in purlins for v in f['v']})
-    # Cluster nearby x of the same purlin (1.5 in thickness).
+    # Cluster nearby x of the same purlin (flat 2x4 is ~3.5 in along the slope).
     if len(xs) >= 4:
         clusters = [xs[0]]
         for x in xs[1:]:
-            if x - clusters[-1] > 3:
+            if x - clusters[-1] > 5:
                 clusters.append(x)
         # Two slopes; check gaps on one side of mid (x=120).
         left = [c for c in clusters if c < 120]
@@ -445,3 +445,68 @@ def test_cq_frame3_pole_eave_purlin_does_not_stub_past_gutter():
     assert max(oys) == pytest.approx(d + eave, abs=0.05)
     assert not (min(eys) < min(gby) - 0.2 or max(eys) > max(gby) + 0.2)
 
+
+
+def test_cq_frame3_pole_purlins_lie_flat_on_top_chords():
+    """Owner t785u/t786u: 2x4 stringers lie flat on the top chords, start at
+    the gutter board, and space 24 in o.c. along the slope to the peak."""
+    from viewer3d import build_model
+    w, d, eave, pitch, wall = 240.0, 360.0, 18.0, 6.0, 144.0
+    faces = build_model(_plan(w=w, d=d), structure='pole',
+                        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                              'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                              'skirt': 'pt_skirt', 'band_size': '2x10'},
+                        include_roof=True, eave_in=eave, wall_height_in=wall,
+                        roof_pitch=int(pitch))
+    purlins = _parts(faces, 'purlin')
+    assert purlins and len(purlins) % 6 == 0
+    p12 = pitch / 12.0
+    hyp = math.hypot(12.0, pitch)
+    cos_t, sin_t = 12.0 / hyp, pitch / hyp
+    z_heel = wall + 3.5
+    z_tail = z_heel - eave * p12
+    midx = w / 2.0
+
+    def z_top(x):
+        return z_heel + (x * p12 if x <= midx else (w - x) * p12)
+
+    boards = []
+    for i in range(0, len(purlins), 6):
+        vs = [v for f in purlins[i:i + 6] for v in f['v']]
+        boards.append(vs)
+    west, east = [], []
+    for vs in boards:
+        mid = 0.5 * (min(v[0] for v in vs) + max(v[0] for v in vs))
+        (west if mid < midx else east).append(vs)
+    assert west and east and len(west) == len(east)
+    for vs, sx, nx, x_eave in (
+            (west, cos_t, -sin_t, -eave),
+            (east, -cos_t, sin_t, w + eave)):
+        sz, nz = sin_t, cos_t
+        side = sorted(vs, key=lambda q: min(v[0] * sx for v in q))
+        centres = []
+        for k, verts in enumerate(side):
+            uniq = {(round(v[0], 4), round(v[1], 4), round(v[2], 4)) for v in verts}
+            dots = [(x * nx + z * nz, x, y, z) for x, y, z in uniq]
+            dmin, dmax = min(d[0] for d in dots), max(d[0] for d in dots)
+            assert dmax - dmin == pytest.approx(1.5, abs=0.02)   # thick normal to plane
+            bot = [d for d in dots if abs(d[0] - dmin) < 0.05]
+            svals = [(x - x_eave) * sx + (z - z_tail) * sz for _, x, y, z in bot]
+            assert max(svals) - min(svals) == pytest.approx(3.5, abs=0.02)  # in-plane width
+            assert max(abs(z - z_top(x)) for _, x, y, z in bot) < 0.05     # on top-chord plane
+            ys = [v[1] for v in verts]
+            if k == 0:
+                assert min(ys) == pytest.approx(-0.75, abs=0.05)
+                assert max(ys) == pytest.approx(d + 0.75, abs=0.05)
+                # starts at the gutter inner face (does not pass it)
+                xs = [v[0] for v in verts]
+                if sx > 0:
+                    assert min(xs) == pytest.approx(x_eave, abs=0.05)
+                else:
+                    assert max(xs) == pytest.approx(x_eave, abs=0.05)
+            else:
+                assert min(ys) == pytest.approx(-eave, abs=0.05)
+                assert max(ys) == pytest.approx(d + eave, abs=0.05)
+            centres.append(sum(svals) / len(svals))
+        gaps = [b - a for a, b in zip(centres, centres[1:])]
+        assert gaps and all(abs(g - 24.0) < 0.05 for g in gaps)
