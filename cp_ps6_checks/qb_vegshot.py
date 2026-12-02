@@ -33,6 +33,8 @@ ap.add_argument('--plan', default='gen:house_garage',
 ap.add_argument('--tier', default='high')
 ap.add_argument('--hour', type=float, default=15.0)
 ap.add_argument('--sky', default='', help='sky name, e.g. dusk (v11-style eye view)')
+ap.add_argument('--stage', default='furnished',
+                help='viewer3d build stage: framing, sheathing, exterior, drywall, furnished')
 ARGS = ap.parse_args()
 TAG = 'qb-vegshot'
 
@@ -77,7 +79,7 @@ try:
 finally:
     win.close()
     win.deleteLater()
-sc = scene3d.build_scene(faces)
+sc = scene3d.build_scene(faces, filters={'stage': ARGS.stage})
 sc.scatter = vd._ground_scatter(sc)
 ctx = moderngl.create_standalone_context(require=330)
 r = HeadlessRenderer(ctx, W, H, tier=ARGS.tier)
@@ -88,7 +90,7 @@ pl = next(p for p in r.passes if p.name == 'veg_plants')
 def shot(eye, tgt, n=8, hour=None, sky=''):
     hour = ARGS.hour if hour is None else hour
     for _k in range(n):                           # same instant: settled exposure / history
-        fr = r.make_frame(eye=eye, target=tgt, hour=hour, sky=sky, t=0.0)
+        fr = r.make_frame(eye=eye, target=tgt, hour=hour, sky=sky, t=0.0, stage=ARGS.stage)
         fr.frame_index = 0
         r.render(fr)
     return np.asarray(r.read_rgb()).copy(), dict(pl.drawn)
@@ -99,6 +101,9 @@ inst = np.asarray(pl.inst)
 near = inst[inst[:, 8] < 8]
 tall = near[near[:, 8] != 2]
 site = pl._site_cache.get('site') if isinstance(pl._site_cache, dict) else None
+if site is None:
+    from denngl_passes.veg_lib.common import site_from_scene
+    site = site_from_scene(sc)
 hx0, hy0, hx1, hy1 = site.house
 hc = np.array(((hx0 + hx1) / 2, (hy0 + hy1) / 2))
 tc = tall[:, :2].mean(0) if len(tall) else hc + (0, 300)
@@ -150,7 +155,7 @@ for name, (eye, tgt, hour, sky) in VIEWS.items():
     np.save(OUT / f'{ARGS.tag}_{name}.npy', img)
     res[name] = drawn
 print('VEGSHOT ' + json.dumps({'repo': REPO, 'tag': ARGS.tag, 'plan': ARGS.plan, 'tier': ARGS.tier,
-                               'sky': ARGS.sky, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
+                               'sky': ARGS.sky, 'stage': ARGS.stage, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
 r.release()
 ctx.release()
 _guard.release_gpu_lock()

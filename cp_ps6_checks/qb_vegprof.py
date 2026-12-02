@@ -28,6 +28,8 @@ ap.add_argument('--repo', default=str(HERE.parent))
 ap.add_argument('--plan', default='gen:house_garage')
 ap.add_argument('--frames', type=int, default=120)
 ap.add_argument('--tier', default='high')
+ap.add_argument('--stage', default='furnished',
+                help='viewer3d build stage: framing or furnished (finished)')
 ARGS = ap.parse_args()
 TAG = 'qb-vegprof'
 
@@ -64,7 +66,7 @@ try:
 finally:
     win.close()
     win.deleteLater()
-sc = scene3d.build_scene(faces)
+sc = scene3d.build_scene(faces, filters={'stage': ARGS.stage})
 sc.scatter = vd._ground_scatter(sc)
 ctx = moderngl.create_standalone_context(require=330)
 r = HeadlessRenderer(ctx, 640, 360, tier=ARGS.tier)
@@ -115,22 +117,22 @@ res = {}
 for mode in ('static', 'orbit'):
     for k in range(10):
         e, t = cam(k, mode == 'orbit')
-        fr = r.make_frame(eye=e, target=t, hour=16.0, t=k / 30.0)
+        fr = r.make_frame(eye=e, target=t, hour=16.0, t=k / 30.0, stage=ARGS.stage)
         fr.frame_index = k
         r.render(fr)
     acc.clear()
     up0 = plants.uploads
     for k in range(N):
         e, t = cam(k + 10, mode == 'orbit')
-        fr = r.make_frame(eye=e, target=t, hour=16.0, t=(k + 10) / 30.0)
+        fr = r.make_frame(eye=e, target=t, hour=16.0, t=(k + 10) / 30.0, stage=ARGS.stage)
         fr.frame_index = k + 10
         r.render(fr)
     res[mode] = {k: round(v / N * 1000, 4) for k, v in acc.items()}
     res[mode]['total_ms'] = round(sum(acc.values()) / N * 1000, 4)
     res[mode]['uploads_per_frame'] = round((plants.uploads - up0) / N, 3)
     res[mode]['drawn'] = dict(plants.drawn)
-print('VEGPROF ' + json.dumps({'repo': REPO, 'plan': ARGS.plan, 'tier': ARGS.tier, 'frames': N,
-                               'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
+print('VEGPROF ' + json.dumps({'repo': REPO, 'plan': ARGS.plan, 'tier': ARGS.tier, 'stage': ARGS.stage,
+                               'frames': N, 'gl': ctx.info.get('GL_RENDERER', ''), **res}), flush=True)
 r.release()
 ctx.release()
 _guard.release_gpu_lock()
