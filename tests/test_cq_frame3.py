@@ -401,3 +401,47 @@ def test_cq_frame3_pole_gutter_board_2x6_covers_eave_tail_ends():
     # no eave overhang: no tails, no board
     bare = build_model(_plan(w=w, d=d), **dict(kw, eave_in=0.0))
     assert not _parts(bare, 'gutter_board')
+
+
+def test_cq_frame3_pole_eave_purlin_does_not_stub_past_gutter():
+    """Owner t784u: the short stub past the 2x6 gutter at the eave corner was
+    the eave-line purlin cantilevering to the rake overhang. Trim only that
+    purlin to the tail row; leave the gutter board and upslope purlins."""
+    from viewer3d import build_model
+    w, d, eave = 240.0, 360.0, 18.0
+    kw = dict(structure='pole',
+              pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+                    'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+                    'band_size': '2x10'},
+              include_roof=True, eave_in=eave, wall_height_in=144.0)
+    faces = build_model(_plan(w=w, d=d), **kw)
+    gb = _parts(faces, 'gutter_board')
+    assert len(gb) == 12
+    gby = [v[1] for f in gb for v in f['v']]
+    gbx = [v[0] for f in gb for v in f['v']]
+    gbz = [v[2] for f in gb for v in f['v']]
+    # gutter board itself is unchanged (2x6 on both eaves, same placement)
+    assert min(gbx) == pytest.approx(-eave - 1.5, abs=0.01)
+    assert max(gbx) == pytest.approx(w + eave + 1.5, abs=0.01)
+    assert min(gby) == pytest.approx(-0.75, abs=0.01)
+    assert max(gby) == pytest.approx(d + 0.75, abs=0.01)
+    assert max(gbz) - min(gbz) == pytest.approx(5.5, abs=0.01)
+    purlins = _parts(faces, 'purlin')
+    assert purlins
+    eave_xs = (-eave, w + eave)
+
+    def _at_eave(f):
+        xs = [v[0] for v in f['v']]
+        return any(min(xs) <= ex + 0.76 and max(xs) >= ex - 0.76 for ex in eave_xs)
+
+    eave_faces = [f for f in purlins if _at_eave(f)]
+    other = [f for f in purlins if not _at_eave(f)]
+    eys = [v[1] for f in eave_faces for v in f['v']]
+    oys = [v[1] for f in other for v in f['v']]
+    assert eave_faces and min(eys) >= min(gby) - 0.01 and max(eys) <= max(gby) + 0.01
+    # rake overhang on upslope purlins is unchanged
+    assert other
+    assert min(oys) == pytest.approx(-eave, abs=0.05)
+    assert max(oys) == pytest.approx(d + eave, abs=0.05)
+    assert not (min(eys) < min(gby) - 0.2 or max(eys) > max(gby) + 0.2)
+

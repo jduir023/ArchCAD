@@ -1581,6 +1581,10 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
     peak = z_heel + rise
     y0, y1 = miny - eave_in, maxy + eave_in
+    # Eave-line purlin (i == 0) used to run to the rake overhang, so its ends
+    # stuck out past the 2x6 gutter board (owner t784u: leftover "old board").
+    # Stop it at the tail row; upslope purlins keep the gable cantilever.
+    y0_eave, y1_eave = miny - 0.75, maxy + 0.75
     start = len(faces)
     for sign, x_eave in ((-1.0, minx - eave_in), (1.0, maxx + eave_in)):
         # Distance along the slope from eave to ridge.
@@ -1595,7 +1599,8 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
                 break
             x = x_eave + (midx - x_eave) * t
             z = ze + (peak - ze) * t
-            _sloped_board(faces, (x, y0, z), (x, y1, z),
+            yy0, yy1 = (y0_eave, y1_eave) if i == 0 else (y0, y1)
+            _sloped_board(faces, (x, yy0, z), (x, yy1, z),
                           1.5, 3.5, z - 4.5, 'roof_frame')
     _mark_part(faces, start, 'purlin')
 
