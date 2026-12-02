@@ -15,6 +15,7 @@ from ._mgl import moderngl
 from .base import Pass, set_all, bind_tex, camera_uniforms
 from .veg_lib.common import veg_tier, site_for_gpu, asset_path, BUDGET_MS_HIGH
 from .veg_lib.lot import place_decals
+from .veg_lib.stage import stage_shows_decals
 
 PROGRAMS = {'decal_lot': ('decal_lot.vert', 'decal_lot.frag')}
 CORNERS = np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], 'f4')
@@ -52,6 +53,9 @@ class DecalLotPass(Pass):
 
     def _run(self, frame):
         T = frame.targets
+        if not stage_shows_decals(frame, getattr(self, 'gpu', None)):
+            T['decal_lot'] = 0  # drawn count; cache (_key / rows / VBO) is kept
+            return
         rows = self.decals(frame)
         T['decal_lot'] = len(rows)
         if not len(rows):

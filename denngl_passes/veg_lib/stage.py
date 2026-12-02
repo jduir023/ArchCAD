@@ -3,7 +3,9 @@
 Queries viewer3d's existing stage API (_STAGE_RANK, _stage_allows, BUILD_STAGES)
 so foliage and yard fixtures follow the same rule as Classic 3D fixtures:
 furnished (finished) only.  Ground / grass / lawn use the ground span and stay
-on in every stage.  This module does not edit viewer3d.py (CQ owns framing).
+on in every stage.  Lot decals (drive stains) use a rank threshold: hidden in
+framing and sheathing, visible from exterior onward.  This module does not
+edit viewer3d.py (CQ owns framing).
 
 The pass layer receives a FrameView (CP adapt() of render_api.Frame).  FrameView
 does not copy Frame.stage, so stage_key also reads targets['build_stage'] and
@@ -52,6 +54,18 @@ def stage_rank(frame_or_stage=None, gpu=None) -> int:
     return int(v3._STAGE_RANK.get(stage_key(frame_or_stage, gpu), 4))
 
 
+def stage_at_least(min_key, frame_or_stage=None, gpu=None) -> bool:
+    """True when the current stage's rank is at least min_key's rank.
+
+    min_key is a BUILD_STAGES key (e.g. 'exterior').  Unknown min_key is False.
+    """
+    import viewer3d as v3
+    lo = v3._STAGE_RANK.get(min_key)
+    if lo is None:
+        return False
+    return stage_rank(frame_or_stage, gpu) >= int(lo)
+
+
 def stage_shows_yard(frame_or_stage=None, gpu=None) -> bool:
     """Trees, shrubs, yard props, pole, drop, AC, meter, wall extras.
 
@@ -65,6 +79,11 @@ def stage_shows_ground(frame_or_stage=None, gpu=None) -> bool:
     """Grass, lawn and ground: visible in every build stage."""
     import viewer3d as v3
     return bool(v3._stage_allows('ground', stage_rank(frame_or_stage, gpu)))
+
+
+def stage_shows_decals(frame_or_stage=None, gpu=None) -> bool:
+    """Drive stains / lot decals: hidden in framing and sheathing; on from exterior onward."""
+    return stage_at_least('exterior', frame_or_stage, gpu)
 
 
 def build_stages():
