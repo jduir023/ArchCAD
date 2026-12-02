@@ -1466,10 +1466,13 @@ def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_fr
         half = (maxx - minx) / 2.0
         zc = z_heel + rise * (2.0 / 3.0)
         span = half / 3.0
+        # 48 in. o.c. max, a multiple of the rafter spacing, skip gable ends.
+        step_in = stations[1] - stations[0] if len(stations) > 1 else 24.0
+        k = max(1, int(48.0 // max(step_in, 1.0)))
         for i, y in enumerate(stations):
             if i == 0 or i == len(stations) - 1:
                 continue
-            if i % 2:
+            if i % k:
                 continue
             start = len(faces)
             _prism(faces, [
@@ -1489,8 +1492,10 @@ def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_fr
         half = (maxy - miny) / 2.0
         zc = z_heel + rise * (2.0 / 3.0)
         span = half / 3.0
+        step_in = stations[1] - stations[0] if len(stations) > 1 else 24.0
+        k = max(1, int(48.0 // max(step_in, 1.0)))
         for i, x in enumerate(stations):
-            if i == 0 or i == len(stations) - 1 or i % 2:
+            if i == 0 or i == len(stations) - 1 or i % k:
                 continue
             start = len(faces)
             _prism(faces, [
@@ -1530,16 +1535,35 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     _mark_part(faces, start, 'purlin')
 
 
-def _add_truss_carriers(faces, shell, wall_h, face):
-    """Double 2x (one on each face of the posts) at the plate: truss carriers."""
+def _band_depth_in(size):
+    """Nominal 2xN band -> actual depth. Unset / supplier size is a 2x12."""
+    text = str(size or '').lower().replace(' ', '')
+    for nom, depth in ((12, 11.25), (10, 9.25), (8, 7.25), (6, 5.5), (4, 3.5)):
+        if f'x{nom}' in text or text.endswith(str(nom)):
+            return depth
+    return 11.25
+
+
+def _is_eave_wall(wall, along_y=True):
+    """Eave walls run along the ridge (Y when trusses span X)."""
+    _length, ux, uy, _nx, _ny = wall['seg']
+    if along_y:
+        return abs(uy) >= abs(ux)
+    return abs(ux) >= abs(uy)
+
+
+def _add_truss_carriers(faces, shell, wall_h, face, band_size='', along_y=True):
+    """One band on the OUTSIDE face and one on the INSIDE face of the eave
+    posts, flush with the post tops. The truss heel bears on both, sandwiching
+    the posts. Size follows the takeoff's carrier lumber (default 2x12)."""
+    depth = _band_depth_in(band_size)
     for wall in shell:
+        if not _is_eave_wall(wall, along_y):
+            continue
         length, ux, uy, nx, ny = wall['seg']
         if length < 12:
             continue
-        # Eave walls: those whose run is the long axis roughly (carriers on eaves).
-        # Draw on every exterior wall; end walls get a matching band visually too.
         mid = length / 2.0
-        depth = 11.25  # 2x12 default when the supplier size is unset
         top = wall_h
         bot = top - depth
         start = len(faces)
@@ -4547,7 +4571,8 @@ def _pole_shell(walls, bb):
     return out
 
 
-def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0):
+def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0,
+                   heel_out=0.0):
     """Post-frame trusses along the depth. The roof quads stay whole."""
     minx, miny, maxx, maxy = bb
     W, D = maxx - minx, maxy - miny
@@ -4567,8 +4592,9 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0):
         for i in range(n):
             y = miny + i * step
             stations.append(y)
-            _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
-                           (maxx, y + 0.75), (minx, y + 0.75)],
+            x0, x1 = minx - heel_out, maxx + heel_out
+            _prism(faces, [(x0, y - 0.75), (x1, y - 0.75),
+                           (x1, y + 0.75), (x0, y + 0.75)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
             _sloped_board(faces, (minx, y, z_heel),
                           (midx, y, z_heel + rise),
@@ -4587,8 +4613,9 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0):
         for i in range(n):
             x = minx + i * step
             stations.append(x)
-            _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
-                           (x + 0.75, maxy), (x - 0.75, maxy)],
+            y0, y1 = miny - heel_out, maxy + heel_out
+            _prism(faces, [(x - 0.75, y0), (x + 0.75, y0),
+                           (x + 0.75, y1), (x - 0.75, y1)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
             _sloped_board(faces, (x, miny, z_heel),
                           (x, midy, z_heel + rise),
@@ -4713,10 +4740,14 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                    wall['y1'] + uy * (length / 2.0) + ny * off,
                    ux, uy, nx, ny, 0.0, 7.25, 'girt', 1, length, 1.5)
         _mark_part(faces, start, 'skirt')
-    _add_truss_carriers(faces, shell, wall_h, face)
+    _add_truss_carriers(faces, shell, wall_h, face,
+                       band_size=str(spec.get('band_size', '') or ''),
+                       along_y=True)
     _add_knee_braces(faces, shell, wall_h, face, col_in)
     if include_roof and bb:
-        _build_trusses(faces, bb, wall_h, pitch, truss_in, eave_in)
+        heel_out = face / 2.0 + 1.5  # covers the outer band top
+        _build_trusses(faces, bb, wall_h, pitch, truss_in, eave_in,
+                       heel_out=heel_out)
         _add_pole_purlins(faces, bb, wall_h, pitch, eave_in, purlin_in)
 
 

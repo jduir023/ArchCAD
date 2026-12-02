@@ -3097,6 +3097,27 @@ for _k in _LAYOUT_KEYS:
 
 # ── Main estimator ────────────────────────────────────────────────────────────
 
+
+def collar_tie_oc_in(rafter_spacing_in) -> float:
+    """Largest multiple of the rafter spacing that is at most 48 in."""
+    r = float(rafter_spacing_in or 24.0)
+    if r <= 0:
+        r = 24.0
+    return max(r, math.floor(48.0 / r) * r)
+
+
+def collar_tie_count_and_oc(eave_ft, rafter_spacing_in) -> tuple[int, float]:
+    """Interior collar-tie count along a gable ridge, and the o.c. used."""
+    r = float(rafter_spacing_in or 24.0)
+    if r <= 0:
+        r = 24.0
+    oc = collar_tie_oc_in(r)
+    n_rafters = math.floor(float(eave_ft) * 12.0 / r) + 1
+    step = max(1, int(round(oc / r)))
+    n = len([i for i in range(1, n_rafters - 1) if i % step == 0])
+    return n, oc
+
+
 class MaterialEstimator:
     """
     Reads serialised canvas item dicts (same format as to_dict()) and
@@ -9117,6 +9138,32 @@ class MaterialEstimator:
                     ln.notes = ((ln.notes + ' ') if ln.notes else '') + msg
 
 
+
+    def _add_stick_collar_ties(self, report: MaterialReport,
+                               sched: LumberSchedule, span_ft: float,
+                               eave_ft: float, settings: EstimatorSettings,
+                               *, ridge_is_beam: bool = False) -> None:
+        """2x4 collar ties in the upper third of the rise (IRC R802.4.6).
+
+        Listed only for stick-built gable roofs with a ridge board (not an
+        engineered ridge beam). Spacing is a multiple of the rafter spacing
+        and never more than 48 in. o.c. Count skips the two gable-end rafters.
+        """
+        if ridge_is_beam:
+            return
+        r_sp = float(getattr(settings, 'rafter_spacing', 0) or 24.0)
+        n, oc = collar_tie_count_and_oc(eave_ft, r_sp)
+        if n <= 0 or span_ft < 4:
+            return
+        length_ft = float(span_ft) / 3.0
+        stock = sched.round_up(max(4.0, length_ft))
+        report.add(self.CAT_ROOF, f'2x4 collar tie × {stock}\'',
+                   n, 'pcs',
+                   f'{n} collar ties at {oc:g}" o.c. in the upper third of the '
+                   f'rafter rise (IRC R802.4.6; 48 in. o.c. maximum). '
+                   f'Each ties a rafter pair (~{length_ft:.1f} ft).')
+
+
     def _stick_ridge_and_warnings(self, report: MaterialReport,
                                   sched: LumberSchedule, ridge_ft: float,
                                   run_ft: float, settings: EstimatorSettings,
@@ -9294,9 +9341,12 @@ class MaterialEstimator:
                            rafter_count, 'pcs', note)
 
                 ridge_ft = eave_ft + 2 * ov_ft
-                self._stick_ridge_and_warnings(
+                rtype = self._stick_ridge_and_warnings(
                     report, sched, ridge_ft, r_run, settings, basis, r_sp,
                     rafter_size=member, cathedral=cathedral)
+                self._add_stick_collar_ties(
+                    report, sched, span_ft, eave_ft, settings,
+                    ridge_is_beam=(rtype == RIDGE_TYPE_LVL))
                 self._add_stick_ceiling_and_ties(
                     report, sched, span_ft, eave_ft, settings, joist_cathedral,
                     rooms=rooms, scene_items=all_items)

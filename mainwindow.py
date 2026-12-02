@@ -5549,6 +5549,8 @@ class MainWindow(QMainWindow):
                 'embed_in': float(self._est_pb_col_embed.value()) * 12.0,
                 'purlin_in': purlin_in,
                 'skirt': skirt,
+                'band_size': (str(self._est_pb_band_size.currentData() or '')
+                              if hasattr(self, '_est_pb_band_size') else ''),
             }
         try:
             pitch = int(self._est_pitch.currentText().split('/')[0])

@@ -1,5 +1,6 @@
 """CQ frame3: viewer-only framing members (corners, openings, gable rake,
-ridge/collars, hip ties, TJI, pole barn). Counts and spacing; takeoffs unchanged.
+ridge/collars, hip ties, TJI, pole barn). Counts and spacing;
+collar-tie takeoff (only approved takeoff change) plus eave carriers.
 """
 from __future__ import annotations
 
@@ -221,3 +222,79 @@ def test_cq_frame3_pole_embed_footing_skirt_purlin_carrier_knee():
         # Along the slope, plan-x spacing is 24 * run/slope_len < 24.
         if gaps:
             assert 10.0 <= min(gaps) <= 24.5
+
+def test_cq_frame3_pole_carriers_are_eave_double_bands_and_heel_bears():
+    """Two band boards on each eave wall (inside+outside), sized per the
+    takeoff carrier lumber; truss bottom chord bears on both. Gable ends
+    do not get carriers."""
+    from viewer3d import build_model
+    face, wall_h, band, w, d = 5.5, 144.0, '2x10', 240.0, 360.0
+    depth = 9.25
+    faces = build_model(_plan(w=w, d=d), structure='pole',
+                        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                              'face': face, 'embed_in': 48, 'purlin_in': 24,
+                              'skirt': 'pt_skirt', 'band_size': band},
+                        include_roof=True, eave_in=18, wall_height_in=wall_h)
+    # 2 eave walls x 2 faces = 4 boards. Takeoff already lists one ply per face.
+    assert _boards(faces, 'carrier') == 4
+    off = face / 2.0 + 0.75
+    zs_all = []
+    for f in _parts(faces, 'carrier'):
+        fxs = [v[0] for v in f['v']]
+        mid_x = 0.5 * (min(fxs) + max(fxs))
+        # Carriers live on the eave lines (x = 0 and x = w), not the gables.
+        assert abs(mid_x - 0.0) < off + 2.0 or abs(mid_x - w) < off + 2.0
+        zs_all.extend(v[2] for v in f['v'])
+    # 2x10 actual depth; some individual faces are only the top or bottom cap.
+    assert max(zs_all) == pytest.approx(wall_h, abs=0.1)
+    assert min(zs_all) == pytest.approx(wall_h - depth, abs=0.1)
+    # Bottom chord (horizontal roof_frame at the plate) covers both bands.
+    heel = face / 2.0 + 1.5
+    bottoms = []
+    for f in faces:
+        if f.get('m') != 'roof_frame':
+            continue
+        fxs = [v[0] for v in f['v']]
+        fzs = [v[2] for v in f['v']]
+        if min(fzs) >= wall_h - 0.1 and max(fzs) <= wall_h + 3.6:
+            if max(fxs) - min(fxs) > w - 1:
+                bottoms.append((min(fxs), max(fxs)))
+    assert bottoms, 'truss bottom chords'
+    assert min(a for a, _ in bottoms) == pytest.approx(-heel, abs=0.15)
+    assert max(b for _, b in bottoms) == pytest.approx(w + heel, abs=0.15)
+
+
+def test_cq_frame3_stick_gable_lists_collar_ties_on_takeoff():
+    """IRC R802.4.6 collar ties appear on the stick-gable takeoff only."""
+    from estimator import (MaterialEstimator, EstimatorSettings,
+                           collar_tie_oc_in, collar_tie_count_and_oc)
+    # 16x32 ft keeps commons at 2x6 so the ridge is a 2x8 board, not an LVL.
+    items = _plan(w=16 * 12, d=32 * 12)
+    gable = EstimatorSettings(
+        include_roof=True, roof_framing='stick', stick_roof_style='gable',
+        rafter_spacing=24, include_roofing=False, roof_pitch=6)
+    report = MaterialEstimator().run(items, gable)
+    collars = [ln for ln in report.lines
+               if 'collar tie' in ln.description.lower()]
+    assert len(collars) == 1, [ln.description for ln in report.lines
+                               if 'collar' in ln.description.lower()
+                               or 'ridge' in ln.description.lower()]
+    assert collar_tie_oc_in(24) == 48
+    assert collar_tie_oc_in(16) == 48
+    # Ridge runs along the 40 ft depth; span is the 30 ft width.
+    n, oc = collar_tie_count_and_oc(32.0, 24)
+    assert oc == 48
+    assert n >= 1
+    assert collars[0].qty == n
+    assert '2x4 collar tie' in collars[0].description
+    note = (getattr(collars[0], 'notes', '') or '')
+    assert 'R802.4.6' in note
+    # Truss and stick-hip must not grow a collar-tie line.
+    truss = MaterialEstimator().run(items, EstimatorSettings(
+        include_roof=True, roof_framing='truss', include_roofing=False,
+        roof_pitch=6))
+    assert not any('collar tie' in ln.description.lower() for ln in truss.lines)
+    hip = MaterialEstimator().run(items, EstimatorSettings(
+        include_roof=True, roof_framing='stick', stick_roof_style='hip',
+        rafter_spacing=24, include_roofing=False, roof_pitch=6))
+    assert not any('collar tie' in ln.description.lower() for ln in hip.lines)
