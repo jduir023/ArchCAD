@@ -401,6 +401,62 @@ def _siding_of(colors):
 
 # ── mesh helpers ──────────────────────────────────────────────────────────────
 
+
+# CP r12 framing_mat hook: tags the shader expects (see hook_for_CQ.md).
+# `m` stays the viewer3d material so Classic/tests are unchanged.
+_FRAME_TAG = {
+    'stud': 'lumber', 'plate': 'lumber', 'header': 'lumber', 'roof_frame': 'lumber',
+    'joist': 'lumber', 'beam': 'lumber', 'girt': 'spf',
+    'post': 'pt_incised', 'pole': 'pt_incised',
+    'tji_flange': 'tji_flange', 'tji_web': 'tji_web', 'osb_rim': 'osb_rim', 'lvl': 'lvl',
+}
+
+
+def _frame_pid(tag, origin, axis):
+    return (tag,
+            round(float(origin[0]), 2), round(float(origin[1]), 2),
+            round(float(origin[2]), 2),
+            round(float(axis[0]), 2), round(float(axis[1]), 2),
+            round(float(axis[2]), 2))
+
+
+def _stamp_frame(faces, start, material, axis=None, origin=None, frame_tag=None):
+    """Attach frame_tag / frame_key / axis / origin / pid for CP r12 proc_framing."""
+    tag = frame_tag or _FRAME_TAG.get(material)
+    if not tag or start >= len(faces):
+        return
+    if axis is None or origin is None:
+        xs, ys, zs = [], [], []
+        for f in faces[start:]:
+            for v in f.get('v') or ():
+                xs.append(float(v[0])); ys.append(float(v[1])); zs.append(float(v[2]))
+        if not xs:
+            return
+        lo = (min(xs), min(ys), min(zs))
+        hi = (max(xs), max(ys), max(zs))
+        if origin is None:
+            origin = lo
+        if axis is None:
+            dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+            if dz >= dx and dz >= dy:
+                axis = (0.0, 0.0, 1.0)
+            elif dx >= dy:
+                axis = (1.0, 0.0, 0.0)
+            else:
+                axis = (0.0, 1.0, 0.0)
+    ax = math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2) or 1.0
+    axis = (axis[0] / ax, axis[1] / ax, axis[2] / ax)
+    origin = (float(origin[0]), float(origin[1]), float(origin[2]))
+    pid = _frame_pid(tag, origin, axis)
+    key = 'framing:' + tag
+    for f in faces[start:]:
+        f['frame_tag'] = tag
+        f['frame_key'] = key
+        f['axis'] = axis
+        f['origin'] = origin
+        f['pid'] = pid
+
+
 def _add(faces, verts, material, lift=1, detail=None, rgb=None):
     if verts is None or len(verts) < 3:
         return
@@ -440,6 +496,7 @@ def _add(faces, verts, material, lift=1, detail=None, rgb=None):
 def _prism(faces, pts2d, z0, z1, material, lift, detail=None, rgb=None):
     if z1 - z0 < 0.2 or len(pts2d) < 3:
         return
+    start = len(faces)
     bot = [(p[0], p[1], z0) for p in pts2d]
     top = [(p[0], p[1], z1) for p in pts2d]
     _add(faces, top, material, lift, detail, rgb)
@@ -448,6 +505,7 @@ def _prism(faces, pts2d, z0, z1, material, lift, detail=None, rgb=None):
     for i in range(n):
         j = (i + 1) % n
         _add(faces, [bot[i], bot[j], top[j], top[i]], material, lift, detail, rgb)
+    _stamp_frame(faces, start, material)
 
 
 def _axis_box(faces, cx, cy, sx, sy, z0, z1, material, lift):
@@ -1124,6 +1182,7 @@ def _rich_tag_run(faces, start, uid, part):
 def _stick(faces, x, y, ux, uy, nx, ny, z0, z1, mat, story, along=1.5, thick=3.5):
     if z1 - z0 < 0.4:
         return
+    start = len(faces)
     ax, ay = ux * (along / 2.0), uy * (along / 2.0)
     bx, by = nx * (thick / 2.0), ny * (thick / 2.0)
     _prism(faces, [
@@ -1132,6 +1191,12 @@ def _stick(faces, x, y, ux, uy, nx, ny, z0, z1, mat, story, along=1.5, thick=3.5
         (x + ax + bx, y + ay + by),
         (x - ax + bx, y - ay + by),
     ], z0, z1, mat, story)
+    # Posts run in Z; girts / carriers / plates run in plan along ux,uy.
+    if abs(z1 - z0) >= float(along):
+        axis = (0.0, 0.0, 1.0)
+    else:
+        axis = (float(ux), float(uy), 0.0)
+    _stamp_frame(faces, start, mat, axis=axis, origin=(float(x), float(y), float(min(z0, z1))))
 
 
 def _header_depth(width_in):
@@ -3769,6 +3834,7 @@ def _sloped_board(faces, p0, p1, width, depth, z_floor, mat, lift=1):
     x1, y1, z1 = p1
     dx, dy = x1 - x0, y1 - y0
     length = math.hypot(dx, dy) or 1.0
+    start = len(faces)
     px = -dy / length * (width / 2.0)
     py = dx / length * (width / 2.0)
     top = [
@@ -3781,6 +3847,10 @@ def _sloped_board(faces, p0, p1, width, depth, z_floor, mat, lift=1):
     for i in range(4):
         j = (i + 1) % 4
         _add(faces, [bot[i], bot[j], top[j], top[i]], mat, lift)
+    dz = float(z1) - float(z0)
+    _stamp_frame(faces, start, mat,
+                 axis=(float(dx), float(dy), dz),
+                 origin=(float(x0), float(y0), float(z0)))
 
 
 def _add_deck_stairs(faces, plan, board_top, board_bot, frame_bot):
@@ -4186,6 +4256,14 @@ def _fink_webs(faces, a0, a1, station, z_chord, rise, along_y):
 def _mark_part(faces, start, part):
     for f in faces[start:]:
         f['part'] = part
+        # Skirt is PT 2x8, not the SPF girt look. Keep each board's axis/origin.
+        if part == 'skirt' and f.get('m') == 'girt':
+            tag = 'pt'
+            origin = f.get('origin') or (0.0, 0.0, 0.0)
+            axis = f.get('axis') or (1.0, 0.0, 0.0)
+            f['frame_tag'] = tag
+            f['frame_key'] = 'framing:pt'
+            f['pid'] = _frame_pid(tag, origin, axis)
 
 
 def _rafter_tails(faces, a0, a1, station, z_heel, pitch, eave_in, along_y):

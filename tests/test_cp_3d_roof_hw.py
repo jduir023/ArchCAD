@@ -71,8 +71,13 @@ def _r(o):
     return o
 
 
+# Hook metadata (CP r12 frame_tag/axis/origin/pid) is not geometry.
+_HOOK_KEYS = frozenset({'frame_tag', 'frame_key', 'axis', 'origin', 'pid'})
+
+
 def _digest(faces):
-    blob = json.dumps(_r(faces), sort_keys=True, default=str).encode()
+    slim = [{k: v for k, v in f.items() if k not in _HOOK_KEYS} for f in faces]
+    blob = json.dumps(_r(slim), sort_keys=True, default=str).encode()
     return hashlib.sha256(blob).hexdigest()
 
 

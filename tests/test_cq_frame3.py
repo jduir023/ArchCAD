@@ -298,3 +298,29 @@ def test_cq_frame3_stick_gable_lists_collar_ties_on_takeoff():
         include_roof=True, roof_framing='stick', stick_roof_style='hip',
         rafter_spacing=24, include_roofing=False, roof_pitch=6))
     assert not any('collar tie' in ln.description.lower() for ln in hip.lines)
+
+
+def test_cq_frame3_members_carry_cp_r12_hook_tags():
+    """frame_tag / axis / origin / pid so a rebased CP r12 hook is a drop-in."""
+    from viewer3d import build_model, _FRAME_TAG
+    known = set(_FRAME_TAG.values()) | {'pt'}
+    house = build_model(_plan(), foundation='crawl', include_roof=True,
+                        floor_system='tji')
+    framed = [f for f in house if f.get('m') in _FRAME_TAG]
+    assert framed, 'expected tagged framing members'
+    missing = [f.get('m') for f in framed if f.get('frame_tag') not in known]
+    assert not missing, missing[:8]
+    assert any(f.get('frame_tag') == 'tji_flange' for f in house)
+    assert any(f.get('frame_tag') == 'tji_web' for f in house)
+    assert any(f.get('frame_tag') == 'osb_rim' for f in house)
+    lumber = [f for f in house if f.get('frame_tag') == 'lumber']
+    assert lumber, 'studs/plates/headers/rafters map to lumber'
+    sample = lumber[0]
+    assert 'axis' in sample and 'origin' in sample and 'pid' in sample
+    assert sample.get('frame_key') == 'framing:lumber'
+    pole = build_model(_plan(), structure='pole', foundation='embedded',
+                       include_roof=False)
+    skirt = [f for f in pole if f.get('part') == 'skirt']
+    assert skirt and all(f.get('frame_tag') == 'pt' for f in skirt)
+    posts = [f for f in pole if f.get('m') in ('pole', 'post')]
+    assert posts and all(f.get('frame_tag') == 'pt_incised' for f in posts)
