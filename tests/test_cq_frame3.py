@@ -794,3 +794,103 @@ def test_cq_frame3_pole_corner_trim_covers_posts_to_grade():
     trims_d = [f for f in faces_d if f.get('part') == 'corner_trim']
     assert trims_d and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower()
                            for f in trims_d)
+
+def test_cq_frame3_pole_j_mold_and_rat_guard_trim_color():
+    """Owner t792u: J-mold (1 in reveal) around doors and windows, and
+    rat guard at the bottom of every wall sheet, both in trim color.
+    Houses are unchanged. Rat guard stops at grade-level door openings."""
+    from viewer3d import build_model
+    from metal_palette import DEFAULT_TRIM_COLOR
+
+    pole = {'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+            'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+            'band_size': '2x10', 'wall_cladding': 'metal',
+            'trim_color': '#292d2d'}
+    faces = build_model(_plan(w=360, d=480), structure='pole', pole=pole,
+                        include_roof=True, eave_in=18, wall_height_in=144,
+                        roof_pitch=4)
+    jm = [f for f in faces if f.get('part') == 'j_mold']
+    rg = [f for f in faces if f.get('part') == 'rat_guard']
+    assert jm and all((f.get('rgb') or '').lower() == '#292d2d' for f in jm)
+    assert rg and all((f.get('rgb') or '').lower() == '#292d2d' for f in rg)
+    # 1 in visible face: some J strip is about 1 in in plan
+    widths = []
+    for f in jm:
+        xs = [v[0] for v in f['v']]; ys = [v[1] for v in f['v']]
+        widths.append(max(max(xs) - min(xs), max(ys) - min(ys)))
+    assert any(0.9 <= w <= 1.2 for w in widths)
+    # Rat guard lives at grade (vertical ~1.5 in, drip 0.5 in below)
+    rzs = [v[2] for f in rg for v in f['v']]
+    assert min(rzs) <= -0.4
+    assert max(rzs) >= 1.4
+    assert max(rzs) <= 2.0
+    # Does not run across a grade-level door opening (door in _plan)
+    # Default color is the rake trim color when unset
+    faces_d = build_model(_plan(w=360, d=480), structure='pole',
+                          pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                                'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                                'skirt': 'pt_skirt', 'band_size': '2x10'},
+                          include_roof=True, eave_in=18, wall_height_in=144,
+                          roof_pitch=4)
+    rg_d = [f for f in faces_d if f.get('part') == 'rat_guard']
+    assert rg_d and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower()
+                        for f in rg_d)
+    house = build_model(_plan(w=360, d=480), structure='stick',
+                        include_roof=True, eave_in=16, wall_height_in=96,
+                        roof_pitch=6)
+    assert not any(f.get('part') in ('j_mold', 'rat_guard', 'wainscot_trim')
+                   for f in house)
+
+
+def test_cq_frame3_pole_wainscot_option_default_off_height_clamped():
+    """Owner t792u: wainscot is off by default; when on, height is 3-6 ft
+    with a separate metal color and transition trim at the break."""
+    from viewer3d import build_model, _clamp_wainscot_height_in
+    from estimator import EstimatorSettings
+    from metal_palette import DEFAULT_ROOF_COLOR
+
+    pole = {'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+            'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+            'band_size': '2x10', 'wall_cladding': 'metal'}
+    faces = build_model(_plan(w=360, d=480), structure='pole', pole=pole,
+                        include_roof=True, eave_in=18, wall_height_in=144,
+                        roof_pitch=4)
+    assert not any((f.get('finish') or {}).get('wainscot') == 'metal' for f in faces)
+    assert not any(f.get('part') == 'wainscot_trim' for f in faces)
+
+    on = dict(pole, wainscot=True, wainscot_height_ft=3.0,
+              wainscot_color='#4a6b86')  # Gallery Blue
+    faces2 = build_model(_plan(w=360, d=480), structure='pole', pole=on,
+                         include_roof=True, eave_in=18, wall_height_in=144,
+                         roof_pitch=4)
+    stamped = [f for f in faces2 if f.get('m') == 'wall_ext'
+               and (f.get('finish') or {}).get('wainscot') == 'metal']
+    assert stamped
+    assert all(f['finish']['wainscot_height_in'] == 36.0 for f in stamped)
+    assert all((f['finish'].get('wainscot_color') or '').lower() == '#4a6b86'
+               for f in stamped)
+    trims = [f for f in faces2 if f.get('part') == 'wainscot_trim']
+    assert trims
+    tzs = [v[2] for f in trims for v in f['v']]
+    assert min(tzs) <= 36.0
+    assert max(tzs) >= 36.0
+    assert all((f.get('rgb') or '').lower() == '#292d2d' for f in trims)
+
+    hi = dict(pole, wainscot=True, wainscot_height_ft=9.0,
+              wainscot_color=DEFAULT_ROOF_COLOR)
+    faces3 = build_model(_plan(w=360, d=480), structure='pole', pole=hi,
+                         include_roof=True, eave_in=18, wall_height_in=144,
+                         roof_pitch=4)
+    stamped3 = [f for f in faces3 if f.get('m') == 'wall_ext'
+                and (f.get('finish') or {}).get('wainscot') == 'metal']
+    assert stamped3 and all(f['finish']['wainscot_height_in'] == 72.0
+                            for f in stamped3)
+    assert _clamp_wainscot_height_in(24) == 36.0
+    assert _clamp_wainscot_height_in(80) == 72.0
+
+    # EstimatorSettings still constructs without the new keys (old .acad).
+    s = EstimatorSettings(building_type='pole_barn', pb_roof_cladding='metal',
+                          pb_wall_cladding='metal')
+    assert s.pb_wainscot is False
+    assert s.pb_wainscot_height_ft == 3.0
+

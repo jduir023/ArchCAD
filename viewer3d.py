@@ -1999,6 +1999,171 @@ def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
 
 
 
+
+def _clamp_wainscot_height_in(height_in, wall_h=None):
+    """Wainscot height is 3-6 ft (owner t792u)."""
+    try:
+        h = float(height_in)
+    except (TypeError, ValueError):
+        h = 36.0
+    h = max(36.0, min(72.0, h))
+    if wall_h:
+        h = min(h, max(36.0, float(wall_h) - 6.0))
+    return h
+
+
+def _wall_ext_sign(wall, cx, cy):
+    _length, ux, uy, nx, ny = wall['seg']
+    mx = (wall['x1'] + wall['x2']) / 2.0
+    my = (wall['y1'] + wall['y2']) / 2.0
+    return -1.0 if (nx * (cx - mx) + ny * (cy - my)) > 0 else 1.0
+
+
+def _wall_xy(wall, s, n_off):
+    _length, ux, uy, nx, ny = wall['seg']
+    return (wall['x1'] + ux * s + nx * n_off, wall['y1'] + uy * s + ny * n_off)
+
+
+def _wall_strip(faces, wall, s0, s1, n0, n1, z0, z1, material='fascia'):
+    """A rectangular metal-trim prism along a wall in s / n / z."""
+    if s1 - s0 < 0.3 or abs(z1 - z0) < 0.12:
+        return
+    a = _wall_xy(wall, s0, n0)
+    b = _wall_xy(wall, s1, n0)
+    c = _wall_xy(wall, s1, n1)
+    d = _wall_xy(wall, s0, n1)
+    _prism(faces, [a, b, c, d], min(z0, z1), max(z0, z1), material, 1)
+
+
+def _grade_door_gaps(wall):
+    gaps = []
+    for op in wall.get('ops') or []:
+        if op.get('kind') in ('door', 'cased_opening') and float(op.get('z0', 0)) < 6.0:
+            gaps.append((float(op['s0']), float(op['s1'])))
+    gaps.sort()
+    return gaps
+
+
+def _z_cross_gaps(wall, z):
+    gaps = []
+    for op in wall.get('ops') or []:
+        if float(op['z0']) < z + 0.4 and float(op['z1']) > z - 0.4:
+            gaps.append((float(op['s0']), float(op['s1'])))
+    gaps.sort()
+    return gaps
+
+
+def _segments_minus(length, gaps, pad=0.0):
+    cuts = []
+    for a, b in gaps:
+        a, b = max(0.0, a - pad), min(length, b + pad)
+        if b > a + 0.3:
+            cuts.append((a, b))
+    segs, cursor = [], 0.0
+    for a, b in cuts:
+        if a > cursor + 0.4:
+            segs.append((cursor, a))
+        cursor = max(cursor, b)
+    if length - cursor > 0.4:
+        segs.append((cursor, length))
+    return segs
+
+
+def _add_pole_j_mold(faces, walls, bb, color=None):
+    """1 in reveal J-channel around every door and window on metal walls.
+
+    The visible face is 1 in wide (owner t792u). Windows get all four sides;
+    doors get the two jambs and the head (no threshold, so the door can swing
+    and rat guard can stop cleanly at the jamb).
+    """
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    start = len(faces)
+    face, proud = 1.0, 0.28
+    for wall in walls:
+        if not wall.get('ext'):
+            continue
+        ext = _wall_ext_sign(wall, cx, cy)
+        half = float(wall.get('t') or 4.0) / 2.0
+        out = ext * half
+        n_face = out + ext * proud
+        n_back = out - ext * 0.08
+        for op in wall.get('ops') or []:
+            s0, s1 = float(op['s0']), float(op['s1'])
+            oz0, oz1 = float(op['z0']), float(op['z1'])
+            if s1 - s0 < 2.0 or oz1 - oz0 < 2.0:
+                continue
+            for s_edge, sign in ((s0, -1.0), (s1, 1.0)):
+                sa, sb = sorted((s_edge, s_edge + sign * face))
+                _wall_strip(faces, wall, sa, sb, n_back, n_face, oz0, oz1)
+            _wall_strip(faces, wall, s0, s1, n_back, n_face, oz1, oz1 + face)
+            if op.get('kind') == 'window':
+                _wall_strip(faces, wall, s0, s1, n_back, n_face, oz0 - face, oz0)
+    _mark_part(faces, start, 'j_mold')
+    if color:
+        for f in faces[start:]:
+            f['rgb'] = color
+
+
+def _add_pole_rat_guard(faces, walls, bb, color=None):
+    """Metal rat guard / base angle at the bottom of every wall sheet.
+
+    1.5 in vertical leg, 1 in outward flat, 0.5 in drip kick (typical
+    post-frame base trim). Trim color. Stops at grade-level door openings.
+    """
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    start = len(faces)
+    vert, flat, drip = 1.5, 1.0, 0.5
+    for wall in walls:
+        if not wall.get('ext'):
+            continue
+        ext = _wall_ext_sign(wall, cx, cy)
+        half = float(wall.get('t') or 4.0) / 2.0
+        out = ext * half
+        n0 = out + ext * 0.06
+        n1 = out + ext * (0.06 + flat)
+        length = float(wall['seg'][0])
+        for sa, sb in _segments_minus(length, _grade_door_gaps(wall)):
+            _wall_strip(faces, wall, sa, sb, n0, n0 + ext * 0.14, 0.0, vert)
+            _wall_strip(faces, wall, sa, sb, n0, n1, 0.0, 0.18)
+            _wall_strip(faces, wall, sa, sb, n1 - ext * 0.14, n1, -drip, 0.18)
+    _mark_part(faces, start, 'rat_guard')
+    if color:
+        for f in faces[start:]:
+            f['rgb'] = color
+
+
+def _add_pole_wainscot_trim(faces, walls, bb, height_in, color=None):
+    """Z / transition trim at the top of the wainscot color break."""
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    start = len(faces)
+    h = float(height_in)
+    lower, upper, face = 1.25, 1.0, 0.85
+    for wall in walls:
+        if not wall.get('ext'):
+            continue
+        ext = _wall_ext_sign(wall, cx, cy)
+        half = float(wall.get('t') or 4.0) / 2.0
+        out = ext * half
+        n_up = out + ext * 0.08
+        n_face = out + ext * face
+        length = float(wall['seg'][0])
+        # Hold back a bit so the continuous corner trim covers the ends.
+        for sa, sb in _segments_minus(length, _z_cross_gaps(wall, h), pad=0.0):
+            sa, sb = sa + 0.5, sb - 0.5
+            if sb - sa < 1.0:
+                continue
+            # Ledge / vertical face at the break, lower flange over the
+            # wainscot, upper flange tucked under the upper panels.
+            _wall_strip(faces, wall, sa, sb, n_up, n_face, h - 0.12, h + 0.18)
+            _wall_strip(faces, wall, sa, sb, n_face - ext * 0.14, n_face,
+                        h - lower, h + 0.12)
+            _wall_strip(faces, wall, sa, sb, n_up, n_up + ext * 0.14, h, h + upper)
+    _mark_part(faces, start, 'wainscot_trim')
+    if color:
+        for f in faces[start:]:
+            f['rgb'] = color
+
+
 def _add_metal_ridge_cap(faces, bb, plate_z, pitch, eave_in, color=None):
     """Bent metal ridge cap for a pole-barn Mac-D roof (owner t791u).
 
@@ -5413,6 +5578,31 @@ def _apply_pole_finishes(faces, roofing, pole):
                 f['detail'] = f.get('detail') or 'mac_d'
                 if not f.get('rgb'):
                     f['rgb'] = col
+        # Building-level metal wainscot (owner t792u). Honor an explicit
+        # per-wall wainscot already on the face.
+        if (metal_walls and m == 'wall_ext'
+                and (spec.get('wainscot') or spec.get('pb_wainscot'))):
+            fin = dict(f.get('finish') or {})
+            if (fin.get('wainscot') or 'none') in ('', 'none', None):
+                from metal_palette import DEFAULT_ROOF_COLOR
+                wcol = normalize_metal_color(
+                    spec.get('wainscot_color') or spec.get('pb_wainscot_color'),
+                    DEFAULT_ROOF_COLOR)
+                raw_h = spec.get('wainscot_height_in')
+                if raw_h is None:
+                    try:
+                        raw_h = float(spec.get('wainscot_height_ft')
+                                      or spec.get('pb_wainscot_height_ft')
+                                      or 3.0) * 12.0
+                    except (TypeError, ValueError):
+                        raw_h = 36.0
+                fin['wainscot'] = 'metal'
+                fin['wainscot_height_in'] = _clamp_wainscot_height_in(raw_h)
+                fin['wainscot_color'] = wcol
+                if not fin.get('cladding'):
+                    fin['cladding'] = 'metal'
+                    fin['profile'] = fin.get('profile') or 'mac_d'
+                f['finish'] = fin
         if metal_roof and m in ('roof', 'ridge'):
             if (f.get('detail') or '') in ('mac_d', 'macd', 'metal', ''):
                 f['detail'] = 'mac_d'
@@ -5559,6 +5749,27 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             faces[:] = [f for f in faces if f.get('m') != 'ridge']
             _add_metal_ridge_cap(faces, bb, wall_h * n_stories, roof_pitch,
                                  eave_in, roof_c)
+        wall_clad = str(spec.get('wall_cladding') or spec.get('pb_wall_cladding')
+                        or 'metal').lower().replace('&', ' ').replace('_', ' ')
+        metal_walls = not any(tok in wall_clad for tok in
+                              ('board', 'batten', 'smart', 'vinyl', 'siding',
+                               'shingle', 'lp ', 'wood'))
+        if metal_walls and framed:
+            _add_pole_j_mold(faces, framed, bb, trim_c)
+            _add_pole_rat_guard(faces, framed, bb, trim_c)
+            if spec.get('wainscot') or spec.get('pb_wainscot'):
+                raw_h = spec.get('wainscot_height_in')
+                if raw_h is None:
+                    try:
+                        raw_h = float(spec.get('wainscot_height_ft')
+                                      or spec.get('pb_wainscot_height_ft')
+                                      or 3.0) * 12.0
+                    except (TypeError, ValueError):
+                        raw_h = 36.0
+                _add_pole_wainscot_trim(
+                    faces, framed, bb,
+                    _clamp_wainscot_height_in(raw_h, wall_h * n_stories),
+                    trim_c)
     return faces
 
 

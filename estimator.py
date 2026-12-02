@@ -2356,6 +2356,11 @@ class EstimatorSettings:
     pb_roof_color:       str   = '#535654'   # Charcoal
     pb_wall_color:       str   = '#c5bda0'   # Light Stone
     pb_trim_color:       str   = '#292d2d'   # Black
+    # Optional metal wainscot (3D only). Missing keys on old .acad files
+    # leave this off so existing drawings open unchanged.
+    pb_wainscot:            bool  = False
+    pb_wainscot_height_ft:  float = 3.0      # clamped 3-6 ft
+    pb_wainscot_color:      str   = '#535654'  # Charcoal; separate from wall
 
     # Stock lengths
     stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])

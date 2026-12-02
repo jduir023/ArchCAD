@@ -188,6 +188,9 @@ class MaterialResolver:
                         return f"stone:{fin.get('stone_style') or 'limestone'}"
                     col = normalize_metal_color(
                         fin.get('wainscot_color') or fin.get('color'), DEFAULT_WALL_COLOR)
+                    # Same Mac-D / AG rib as the upper wall on a pole barn.
+                    if det in ('mac_d', 'macd') or (fin.get('profile') or '') in ('mac_d', 'macd'):
+                        return f'macdroof:{col}'
                     return f'metalwall:{col}'
                 clad = fin.get('cladding')
                 if clad == 'metal':
@@ -1211,6 +1214,13 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                  1.25 if wk == 'stone' else 0.5, mat)
             continue
         if skin and fc.get('ext_wall') and fin.get('cladding') != 'stone':
+            # Pole-barn Mac-D walls use modeled rat guard (viewer3d) instead
+            # of the 7.25 in house water-table band (owner t792u).
+            det = fc.get('detail') or ''
+            prof = (fin.get('profile') or '')
+            if det in ('mac_d', 'macd') or prof in ('mac_d', 'macd'):
+                put(uid, part, res.key_for(fc), vs, n, mat, fc)
+                continue
             # Water-table base band at the foot of every outside wall.
             band(uid, base_key, 'base', vs, n, fc, float(fc.get('wz0', 0.0)) + BASE_BAND_IN,
                  0.75, mat)

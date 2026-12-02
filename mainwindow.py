@@ -3432,12 +3432,23 @@ class MainWindow(QMainWindow):
         self._est_pb_roof_color = _combo_data(_color_pairs, DEFAULT_ROOF_COLOR)
         self._est_pb_wall_color = _combo_data(_color_pairs, DEFAULT_WALL_COLOR)
         self._est_pb_trim_color = _combo_data(_color_pairs, DEFAULT_TRIM_COLOR)
+        self._est_pb_wainscot = _chk('Wainscot (two-tone metal)', False)
+        self._est_pb_wainscot_ht = _dsb(3.0, 3, 6, 0.5, 1, ' ft')
+        self._est_pb_wainscot_color = _combo_data(_color_pairs, DEFAULT_ROOF_COLOR)
         self._est_pb_roof_color.setToolTip(
             'Roof panel color for this building. Colors vary per structure.')
         self._est_pb_wall_color.setToolTip(
             'Wall panel color for this building. Colors vary per structure.')
         self._est_pb_trim_color.setToolTip(
-            'Corner, rake, and fascia trim color for this building.')
+            'Corner, rake, fascia, J-mold, rat guard, and wainscot-break trim color.')
+        self._est_pb_wainscot.setToolTip(
+            'Lower wall sheets in a second metal color, 3 to 6 ft high, with '
+            'transition trim at the break. Off by default.')
+        self._est_pb_wainscot_ht.setToolTip(
+            'Wainscot height from grade. 3 ft default; 3 to 6 ft.')
+        self._est_pb_wainscot_color.setToolTip(
+            'Color of the lower wainscot metal panels. Independent of the wall color.')
+        self._est_pb_wainscot.toggled.connect(self._est_sync_pb_wainscot_rows)
         # Concrete apron / skirt board
         self._est_pb_skirt     = _combo(['Pressure-treated skirt board',
                                          'Concrete grade beam', 'None'],
@@ -3457,6 +3468,9 @@ class MainWindow(QMainWindow):
         self._est_pb_roof_color_row = _row('🎨  Roof color:',    self._est_pb_roof_color)
         self._est_pb_wall_color_row = _row('🎨  Wall color:',    self._est_pb_wall_color)
         self._est_pb_trim_color_row = _row('🎨  Trim color:',    self._est_pb_trim_color)
+        self._est_pb_wainscot_row = _row('🎨  Wainscot:',       self._est_pb_wainscot)
+        self._est_pb_wainscot_ht_row = _row('📏  Wainscot height:', self._est_pb_wainscot_ht)
+        self._est_pb_wainscot_color_row = _row('🎨  Wainscot color:', self._est_pb_wainscot_color)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
         self._est_pb_slab_row      = _row('🪨  Floor:',          self._est_pb_slab)
         # Band board, hole diameter, and bags/hole: empty/0 = per supplier/PE.
@@ -3482,10 +3496,13 @@ class MainWindow(QMainWindow):
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_roof_color_row,
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
+                  self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
+                  self._est_pb_wainscot_color_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
             self._est_sec_pb.add_widget(r)
+        self._est_sync_pb_wainscot_rows()
 
         # ── Open Structure settings (pergola / carport / gazebo / porch) ─────
         self._est_sec_os = _section('🏛️  Open Structure')
@@ -4906,10 +4923,14 @@ class MainWindow(QMainWindow):
                   self._est_pb_purlin_sp_row, self._est_pb_roof_row,
                   self._est_pb_siding_row,    self._est_pb_roof_color_row,
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
+                  self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
+                  self._est_pb_wainscot_color_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
             r.setVisible(is_pb)
+        if is_pb:
+            self._est_sync_pb_wainscot_rows()
 
         # ── Open Structure fields ────────────────────────────────────────
         self._est_sec_os.setVisible(is_open)
@@ -5277,6 +5298,9 @@ class MainWindow(QMainWindow):
             'pb_roof_color':     lambda v: self._est_set_pb_color('roof', v),
             'pb_wall_color':     lambda v: self._est_set_pb_color('wall', v),
             'pb_trim_color':     lambda v: self._est_set_pb_color('trim', v),
+            'pb_wainscot':       lambda v: self._est_set_pb_wainscot(v),
+            'pb_wainscot_height_ft': lambda v: self._est_set_pb_wainscot_ht(v),
+            'pb_wainscot_color': lambda v: self._est_set_pb_color('wainscot', v),
             'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
             'drywall_ceiling_in': lambda v: self._est_set_drywall_in(self._est_drywall_ceiling, v),
         }
@@ -5588,6 +5612,11 @@ class MainWindow(QMainWindow):
                 'roof_color': self._est_pb_color_hex('roof'),
                 'wall_color': self._est_pb_color_hex('wall'),
                 'trim_color': self._est_pb_color_hex('trim'),
+                'wainscot': bool(self._est_pb_wainscot.isChecked())
+                    if hasattr(self, '_est_pb_wainscot') else False,
+                'wainscot_height_ft': float(self._est_pb_wainscot_ht.value())
+                    if hasattr(self, '_est_pb_wainscot_ht') else 3.0,
+                'wainscot_color': self._est_pb_color_hex('wainscot'),
             }
         try:
             pitch = int(self._est_pitch.currentText().split('/')[0])
@@ -7073,6 +7102,7 @@ class MainWindow(QMainWindow):
             self._est_os_post_ht, self._est_os_post_sp, self._est_os_slat_sp,
             self._est_pb_col_sp, self._est_pb_col_embed, self._est_pb_col_ht,
             self._est_pb_hole_dia, self._est_pb_bags,
+            self._est_pb_wainscot_ht,
         )
         combos = (
             self._est_stock, self._est_concrete_supply,
@@ -7091,6 +7121,7 @@ class MainWindow(QMainWindow):
             self._est_pb_girt_sp, self._est_pb_truss_sp, self._est_pb_purlin_sp,
             self._est_pb_roof_type, self._est_pb_siding,
             self._est_pb_roof_color, self._est_pb_wall_color, self._est_pb_trim_color,
+            self._est_pb_wainscot_color,
             self._est_pb_skirt,
             self._est_pb_slab, self._est_pb_band_size,
         )
@@ -7103,6 +7134,7 @@ class MainWindow(QMainWindow):
             self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
             self._est_cathedral,
+            self._est_pb_wainscot,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -7793,6 +7825,7 @@ class MainWindow(QMainWindow):
             'roof': DEFAULT_ROOF_COLOR,
             'wall': DEFAULT_WALL_COLOR,
             'trim': DEFAULT_TRIM_COLOR,
+            'wainscot': DEFAULT_ROOF_COLOR,
         }.get(which, DEFAULT_WALL_COLOR)
         cb = getattr(self, f'_est_pb_{which}_color', None)
         if cb is None:
@@ -7816,6 +7849,7 @@ class MainWindow(QMainWindow):
             'roof': DEFAULT_ROOF_COLOR,
             'wall': DEFAULT_WALL_COLOR,
             'trim': DEFAULT_TRIM_COLOR,
+            'wainscot': DEFAULT_ROOF_COLOR,
         }.get(which, DEFAULT_WALL_COLOR)
         hx = normalize_metal_color(value, fallback)
         idx = cb.findData(hx)
@@ -7830,6 +7864,40 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             cb.setCurrentIndex(idx)
 
+
+    def _est_sync_pb_wainscot_rows(self, _checked=None):
+        """Enable height and color only when the wainscot option is on."""
+        on = bool(getattr(self, '_est_pb_wainscot', None)
+                  and self._est_pb_wainscot.isChecked())
+        for w in (getattr(self, '_est_pb_wainscot_ht', None),
+                  getattr(self, '_est_pb_wainscot_color', None)):
+            if w is not None:
+                w.setEnabled(on)
+
+    def _est_set_pb_wainscot(self, value) -> None:
+        cb = getattr(self, '_est_pb_wainscot', None)
+        if cb is None:
+            return
+        if isinstance(value, str):
+            on = value.strip().lower() in ('1', 'true', 'yes', 'on')
+        else:
+            on = bool(value)
+        cb.blockSignals(True)
+        cb.setChecked(on)
+        cb.blockSignals(False)
+        self._est_sync_pb_wainscot_rows()
+
+    def _est_set_pb_wainscot_ht(self, value) -> None:
+        sb = getattr(self, '_est_pb_wainscot_ht', None)
+        if sb is None:
+            return
+        try:
+            ft = float(value)
+        except (TypeError, ValueError):
+            return
+        sb.setValue(max(3.0, min(6.0, ft)))
+
+
     def _est_optional_settings_kwargs(self) -> dict:
         """Pass qb-r7 pole-barn fields only when EstimatorSettings defines them."""
         extra = {
@@ -7839,6 +7907,11 @@ class MainWindow(QMainWindow):
             'pb_roof_color': self._est_pb_color_hex('roof'),
             'pb_wall_color': self._est_pb_color_hex('wall'),
             'pb_trim_color': self._est_pb_color_hex('trim'),
+            'pb_wainscot': bool(self._est_pb_wainscot.isChecked())
+                if hasattr(self, '_est_pb_wainscot') else False,
+            'pb_wainscot_height_ft': float(self._est_pb_wainscot_ht.value())
+                if hasattr(self, '_est_pb_wainscot_ht') else 3.0,
+            'pb_wainscot_color': self._est_pb_color_hex('wainscot'),
             'ground_snow_psf': float(self._est_ground_snow_value()),
             # TODO(qb-r15): passed only when EstimatorSettings defines the field.
             'prefer_2ply_beams': self._est_prefer_2ply_beams_value(),
@@ -8038,6 +8111,10 @@ class MainWindow(QMainWindow):
                 est['pb_roof_color'] = self._est_pb_color_hex('roof')
                 est['pb_wall_color'] = self._est_pb_color_hex('wall')
                 est['pb_trim_color'] = self._est_pb_color_hex('trim')
+                if hasattr(self, '_est_pb_wainscot'):
+                    est['pb_wainscot'] = bool(self._est_pb_wainscot.isChecked())
+                    est['pb_wainscot_height_ft'] = float(self._est_pb_wainscot_ht.value())
+                    est['pb_wainscot_color'] = self._est_pb_color_hex('wainscot')
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -8058,6 +8135,7 @@ class MainWindow(QMainWindow):
         ceil_ht = None
         pb_col_ht = None
         pb_roof_c = pb_wall_c = pb_trim_c = None
+        pb_wain = pb_wain_h = pb_wain_c = None
         # Missing roof_framing (old files) maps to stick, the d7bd24f default.
         roof_framing = 'stick'
         # Missing stick_roof_style maps to gable (d7bd24f default path).
@@ -8145,6 +8223,12 @@ class MainWindow(QMainWindow):
                     pb_wall_c = est.get('pb_wall_color')
                 if 'pb_trim_color' in est:
                     pb_trim_c = est.get('pb_trim_color')
+                if 'pb_wainscot' in est:
+                    pb_wain = est.get('pb_wainscot')
+                if 'pb_wainscot_height_ft' in est:
+                    pb_wain_h = est.get('pb_wainscot_height_ft')
+                if 'pb_wainscot_color' in est:
+                    pb_wain_c = est.get('pb_wainscot_color')
                 roof_framing = roof_framing_from_acad(data)
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
@@ -8180,6 +8264,14 @@ class MainWindow(QMainWindow):
                 self._est_set_pb_color('wall', pb_wall_c)
             if pb_trim_c is not None:
                 self._est_set_pb_color('trim', pb_trim_c)
+            # Missing wainscot keys leave the option off (old files unchanged).
+            if pb_wain is not None:
+                self._est_set_pb_wainscot(pb_wain)
+            if pb_wain_h is not None:
+                self._est_set_pb_wainscot_ht(pb_wain_h)
+            if pb_wain_c is not None:
+                self._est_set_pb_color('wainscot', pb_wain_c)
+            self._est_sync_pb_wainscot_rows()
             self._est_set_drywall_in(self._est_drywall_wall, dw_wall)
             self._est_set_drywall_in(self._est_drywall_ceiling, dw_ceil)
             self._est_set_roof_framing(roof_framing)
