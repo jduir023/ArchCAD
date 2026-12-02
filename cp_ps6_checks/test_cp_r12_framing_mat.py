@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import framing_mat as FM  # noqa: E402
+from denngl_passes import framing_mat as FM  # noqa: E402
 import pbr_materials as PM  # noqa: E402
 
 NAN = float('nan')
@@ -118,7 +118,7 @@ def test_r12_piece_seed_deterministic_and_spread():
             raise RuntimeError('no')
     assert FM.piece_seed(Bad()) == 0.0
     # same in a fresh interpreter with another hash seed (no Python hash() in the seed)
-    code = 'import framing_mat as F; print(repr([F.piece_seed(i) for i in %r]))' % (ids[:40],)
+    code = 'from denngl_passes import framing_mat as F; print(repr([F.piece_seed(i) for i in %r]))' % (ids[:40],)
     env = dict(os.environ, PYTHONHASHSEED='12345', PYTHONPATH=str(ROOT))
     out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=60)
     assert out.returncode == 0, out.stderr
@@ -233,7 +233,7 @@ def _proc_framing_src():
 
 
 def test_r12_no_logos_or_brand_names_in_the_look():
-    texts = {'framing_mat.py': _src('framing_mat.py'), 'proc_framing': _proc_framing_src()}
+    texts = {'framing_mat.py': _src('denngl_passes/framing_mat.py'), 'proc_framing': _proc_framing_src()}
     a = _src('assets/ASSETS.md')
     texts['ASSETS proc:framing'] = a[a.index('proc:framing'):a.index('proc:framing') + 1500]
     for name, t in texts.items():

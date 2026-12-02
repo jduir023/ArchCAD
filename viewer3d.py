@@ -4271,8 +4271,8 @@ def _fink_webs(faces, a0, a1, station, z_chord, rise, along_y):
 def _mark_part(faces, start, part):
     for f in faces[start:]:
         f['part'] = part
-        # Skirt is PT 2x8, not the SPF girt look. Keep each board's axis/origin.
-        if part == 'skirt' and f.get('m') == 'girt':
+        # Skirt (m 'girt') and truss-carrier bands (m 'header') are PT, not SPF/lumber.
+        if part in ('skirt', 'carrier'):
             tag = 'pt'
             origin = f.get('origin') or (0.0, 0.0, 0.0)
             axis = f.get('axis') or (1.0, 0.0, 0.0)

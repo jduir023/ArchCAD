@@ -260,7 +260,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         if pid == 2:
             out['roughness'] = min(max(out['roughness'], VINYL_ROUGH[0]), VINYL_ROUGH[1])
         if pid == 3:                       # r12: u_frame (type, species, incised, veneer stack) from the tag
-            import framing_mat
+            from denngl_passes import framing_mat
             out['frame'] = framing_mat.frame_uniform(key)
             out['tint_mode'] = 0
             out['roughness'] = min(max(out['roughness'], 0.45), 0.97)

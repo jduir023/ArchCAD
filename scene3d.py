@@ -24,6 +24,7 @@ import numpy as np
 from PySide6.QtGui import QColor
 
 import viewer3d as v3
+from denngl_passes import framing_mat as FM          # CP r12c: framing member materials (allow-listed package)
 from metal_palette import (
     DEFAULT_BASE_HEIGHT_IN, DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR,
     normalize_metal_color,
@@ -225,6 +226,9 @@ class MaterialResolver:
             return f"deckwood:{_hexn(rgb or self.pal.get(m))}"
         if m == 'floor':
             return f"floorwood:{_hexn(rgb or self.pal.get('floor'))}"
+        fk = FM.key_for_face(f, self.style)       # CP r12b: sawn / LVL / OSB / PT looks by frame3 tag
+        if fk:
+            return fk
         if m in v3._FRAMING or m in ('ceiling',):
             return f"lumber:{_hexn(rgb or self.pal.get(m))}" if m != 'ceiling' else \
                 f"drywall:{_hexn(rgb or self.pal.get('ceiling', '#f2efe8'))}"
@@ -249,6 +253,9 @@ class MaterialResolver:
         return s
 
     def _make(self, key):
+        fs = FM.material_spec(key)               # CP r12b: framing:<tag> keys
+        if fs is not None:
+            return fs
         kind, _, arg = key.partition(':')
         if kind == 'glass':
             # Tint + transmission so the pane refracts; a warm emissive stands
@@ -1024,11 +1031,16 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     garages = {}          # garage door uid -> points -> driveway
     entries = {}          # entry door uid -> points -> front walk
 
-    def put(uid, part, key, vs, n, matname):
+    FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
+
+    def put(uid, part, key, vs, n, matname, fc=None):
         spec = res.spec(key)
         b = buckets.get((uid, part, key))
         if b is None:
             b = buckets[(uid, part, key)] = _Bucket()
+        if fc is not None and fc.get('axis') is not None and FM.is_framing_key(key):
+            FM.emit_face(b, vs, n, key, axis=fc['axis'], member_id=fc.get('pid'), origin=fc.get('origin'))
+            return
         _emit(b, vs, n, spec.tile, matname)
 
     plane_ids: dict = {}
@@ -1112,7 +1124,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             band(uid, base_key, 'base', vs, n, fc, float(fc.get('wz0', 0.0)) + BASE_BAND_IN,
                  0.75, mat)
             continue
-        put(uid, part, res.key_for(fc), vs, n, mat)
+        put(uid, part, res.key_for(fc), vs, n, mat, fc)
 
     meshes = []
     for (uid, part, key), b in buckets.items():

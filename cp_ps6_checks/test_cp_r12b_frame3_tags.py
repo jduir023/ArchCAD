@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import framing_mat as FM  # noqa: E402
+from denngl_passes import framing_mat as FM  # noqa: E402
 
 DIFF = ROOT / 'cp_ps6_checks' / 'wiring_scene3d_r12b.diff'
 # Not sawn framing: steel ties, the concrete pad under an embedded post, porch / deck posts (finished look).
