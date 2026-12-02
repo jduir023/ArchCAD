@@ -195,7 +195,7 @@ class ReportLine:
 POLE_BARN_SECTIONS = [
     'Posts', 'Skirt', 'Girts', 'Bands', 'Purlins', 'Bracing', 'Trusses',
     'Concrete', 'Metal', 'Drip edge', 'Ridge cap', 'Fascia', 'Rake',
-    'Corners', 'Base trim', 'Jmold', 'OH door trim', 'Soffit', 'Closures',
+    'Corners', 'Base trim', 'Wainscot trim', 'Jmold', 'OH door trim', 'Soffit', 'Closures',
     'Screws', 'Butyl', 'Sealant', 'Carriage bolts', 'Hurricane ties', 'Nails',
     'Doors', 'Windows', 'Hardware', 'Other',
 ]
@@ -217,8 +217,8 @@ SECTION_NOTES = {
 LIST_FIELDS = ('section', 'subsection', 'section_note', 'list_qty', 'size',
                'length_ft', 'length_in', 'use_note', 'profile', 'key',
                'display')
-_PB_TRIM = ('Drip edge', 'Ridge cap', 'Fascia', 'Rake', 'Base trim', 'Jmold',
-            'OH door trim', 'Soffit')
+_PB_TRIM = ('Drip edge', 'Ridge cap', 'Fascia', 'Rake', 'Base trim', 'Wainscot trim',
+            'Jmold', 'OH door trim', 'Soffit')
 _PB_SECTION_WORDS = {
     'Posts': ('columns?', 'posts?'), 'Skirt': ('skirt', 'boards?'),
     'Girts': ('girts?',), 'Bands': ('bands?', 'boards?'),
@@ -386,6 +386,7 @@ def list_section(category: str, description: str, style: str):
                  ('overhead door trim', 'OH door trim'),
                  ('oh door trim', 'OH door trim'), ('j-mold', 'Jmold'),
                  ('jmold', 'Jmold'), ('j-channel', 'Jmold'),
+                 ('wainscot trim', 'Wainscot trim'),
                  ('base trim', 'Base trim'), ('corner', 'Corners'),
                  ('rake', 'Rake'), ('fascia', 'Fascia'),
                  ('ridge cap', 'Ridge cap'), ('drip edge', 'Drip edge'))
@@ -2351,13 +2352,15 @@ class EstimatorSettings:
     pb_band_size:        str   = ''          # truss carrier (band), e.g. '2x12'
     pb_hole_dia_in:      float = 0.0         # post hole diameter (in)
     pb_bags_per_hole:    float = 0.0         # 80 lb bags per hole (footing design)
-    # Painted-metal colors for the 3D view only. Missing on old .acad files
-    # yields these defaults; takeoff does not read them.
+    # Painted-metal colors for the 3D view, and for takeoff line names when
+    # pole-barn wainscot is on. Missing on old .acad files yields these defaults.
     pb_roof_color:       str   = '#535654'   # Charcoal
     pb_wall_color:       str   = '#c5bda0'   # Light Stone
     pb_trim_color:       str   = '#292d2d'   # Black
-    # Optional metal wainscot (3D only). Missing keys on old .acad files
-    # leave this off so existing drawings open unchanged.
+    # Optional metal wainscot. Missing keys on old .acad files leave this off
+    # so existing drawings open unchanged and the takeoff stays identical.
+    # When on, takeoff splits wall sheets at the break and lists wainscot
+    # panels plus transition/Z (chair rail) trim (owner t792u/t793u/t794u).
     pb_wainscot:            bool  = False
     pb_wainscot_height_ft:  float = 3.0      # clamped 3-6 ft
     pb_wainscot_color:      str   = '#535654'  # Charcoal; separate from wall
@@ -12296,7 +12299,11 @@ class MaterialEstimator:
             panel_width_ft = 3.0
             # Owner default D (Nov 29 2026, via GC): the sheet is the wall
             # height, so a 16 ft wall takes 192" sheets (was col_ht + 1 ft).
-            panel_ht_ft    = col_ht
+            # When wainscot is on, upper sheets are wall height minus the
+            # wainscot height (owner t793u); wainscot sheets are a separate
+            # cut in the wainscot color. Off/missing keeps today's lengths.
+            wain_ft = self._pb_wainscot_height_ft(settings)
+            panel_ht_ft    = col_ht - wain_ft
             panel_in       = int(round(panel_ht_ft * 12))
             # Owner's pick (Nov 28 2026 3:32 AM CT, via GC): the eave walls
             # are full-height sheets; each gable-end sheet is ordered full
@@ -12313,24 +12320,80 @@ class MaterialEstimator:
                 eave_lf = sum(2 * L for L in eave_lens)
                 full_note = (f'Eave walls: {eave_lf:.0f} lf / 3 ft = {full} '
                              f'full-height sheets')
-            report.add(CAT_CLAD, f'Metal wall panel (3\' wide × {panel_ht_ft:.0f}\' tall)',
-                       full, 'pcs', full_note)
+            if wain_ft:
+                wall_color = self._color_label(getattr(settings, 'pb_wall_color', None))
+                wain_in_note = int(round(wain_ft * 12))
+                if self._PB_GABLE_WALLS_IN_FULL:
+                    full_note = (
+                        f"{total_perim_ft:.0f} lf perimeter / 3 ft = {full} "
+                        f"sheets × {panel_ht_ft:.0f}' (wall height minus "
+                        f"{wain_ft:g} ft wainscot)")
+                else:
+                    full_note = (
+                        f"Eave walls: {eave_lf:.0f} lf / 3 ft = {full} "
+                        f"sheets × {panel_ht_ft:.0f}' (wall height minus "
+                        f"{wain_ft:g} ft wainscot)")
+                eave_item = (
+                    f"Metal wall panel, {wall_color} "
+                    f"(3' wide × {panel_ht_ft:.0f}' tall)")
+                spare_item = (
+                    f"Metal wall panel, spare, {wall_color} "
+                    f"(3' wide × {panel_ht_ft:.0f}' tall)")
+            else:
+                wall_color = ''
+                eave_item = f"Metal wall panel (3' wide × {panel_ht_ft:.0f}' tall)"
+                spare_item = f"Metal wall panel, spare (3' wide × {panel_ht_ft:.0f}' tall)"
+            report.add(CAT_CLAD, eave_item, full, 'pcs', full_note)
             gable: dict = {}
             for span in gable_spans:
                 for rise_in in self._gable_panel_rises_in(span, pitch, panel_width_ft):
                     gable[rise_in] = gable.get(rise_in, 0) + 2    # both ends
             for rise_in in sorted(gable, reverse=True):
-                report.add(CAT_CLAD, f'Metal wall panel, gable end × {panel_in + rise_in}"',
-                           gable[rise_in], 'pcs',
-                           f'Full length to the sheet\'s high point: {panel_in}" eave '
-                           f'panel + {rise_in}" gable rise ({pitch}/12). Crew cuts the '
-                           f'rake on site.')
+                high = panel_in + rise_in
+                if wain_ft:
+                    gdesc = f'Metal wall panel, {wall_color}, gable end × {high}"'
+                    gnote = (
+                        f"Full length to the sheet's high point: {panel_in}\" "
+                        f"(eave height minus {wain_in_note}\" wainscot) + "
+                        f"{rise_in}\" gable rise ({pitch}/12). Crew cuts the "
+                        f"rake on site.")
+                else:
+                    gdesc = f'Metal wall panel, gable end × {high}"'
+                    gnote = (
+                        f"Full length to the sheet's high point: {panel_in}\" eave "
+                        f"panel + {rise_in}\" gable rise ({pitch}/12). Crew cuts the "
+                        f"rake on site.")
+                report.add(CAT_CLAD, gdesc, gable[rise_in], 'pcs', gnote)
             extra = self._PB_EXTRA_WALL_SHEETS
             if extra:
-                report.add(CAT_CLAD, f'Metal wall panel, spare (3\' wide × {panel_ht_ft:.0f}\' tall)',
+                report.add(CAT_CLAD, spare_item,
                            extra, 'pcs',
-                           f'Spares at the eave wall sheet length, in case the metal '
-                           f'doesn\'t break where intended')
+                           "Spares at the eave wall sheet length, in case the metal "
+                           "doesn't break where intended")
+            if wain_ft:
+                wain_in = int(round(wain_ft * 12))
+                wain_color = self._color_label(
+                    getattr(settings, 'pb_wainscot_color', None))
+                runs = []
+                for L in eave_lens:
+                    runs.extend((L, L))
+                for S in gable_spans:
+                    runs.extend((S, S))
+                if not runs and total_perim_ft > 0:
+                    runs = [total_perim_ft]
+                open_lf = self._pb_opening_lf_in_band(
+                    doors or [], windows or [], 0.0, float(wain_in))
+                pcs, net_lf = self._pb_sheets_after_openings(
+                    runs, open_lf, panel_width_ft)
+                if pcs:
+                    report.add(
+                        CAT_CLAD,
+                        f'Metal wainscot panel, {wain_color} ({wain_in}" cut)',
+                        pcs, 'pcs',
+                        f'{net_lf:.0f} lf of wainscot (perimeter minus openings in '
+                        f'the {wain_ft:g} ft band) at {panel_width_ft:g} ft cover, '
+                        f'cut to {wain_in}".',
+                        display='{q}@' + f'{wain_in}" {wain_color} wainscot')
             report.add(CAT_CLAD, 'Metal wall screws w/ neoprene washer (250-ct box)',
                        int(math.ceil(net_wall_sf / 200)), 'boxes', '~1 screw per sqft at girts')
             # 4 building corners, each a run of 10 ft pieces up the wall
@@ -12601,7 +12664,84 @@ class MaterialEstimator:
                 break
         return len(hit)
 
+    @staticmethod
+    def _pb_wainscot_height_ft(settings) -> float:
+        """Wainscot height in feet, or 0 when the option is off or missing.
+
+        Clamped to 3–6 ft, same as the 3D option (owner t792u).
+        """
+        if not getattr(settings, 'pb_wainscot', False):
+            return 0.0
+        try:
+            h = float(getattr(settings, 'pb_wainscot_height_ft', 3.0) or 3.0)
+        except (TypeError, ValueError):
+            h = 3.0
+        return min(6.0, max(3.0, h))
+
+    def _pb_opening_sill_in(self, o: dict, is_door: bool = False) -> float:
+        """Sill height in inches. Doors default to grade. Windows with no
+        sill key default to 36 in so they are not taken out of a 3 ft
+        wainscot band."""
+        if is_door or (o.get('type') == 'door'):
+            try:
+                return max(0.0, float(o.get('sill_in', o.get('sill', 0)) or 0))
+            except (TypeError, ValueError):
+                return 0.0
+        if 'sill_in' in o or 'sill' in o:
+            try:
+                return max(0.0, float(o.get('sill_in', o.get('sill', 0)) or 0))
+            except (TypeError, ValueError):
+                return 36.0
+        return 36.0
+
+    def _pb_opening_lf_in_band(self, doors, windows, z0_in, z1_in,
+                               cross_only=False) -> float:
+        """Lineal feet of door/window widths in the height band [z0, z1].
+
+        cross_only: only openings that straddle z1 (sill below the break,
+        head above) — used for transition/Z trim interruptions.
+        """
+        z0, z1 = float(z0_in), float(z1_in)
+        if z1 <= z0:
+            return 0.0
+
+        def width_if(o, default_h, is_door):
+            w_in, h_in = self._opening_wh(o, default_h=default_h)
+            sill = self._pb_opening_sill_in(o, is_door=is_door)
+            head = sill + h_in
+            if cross_only:
+                return (w_in / 12.0) if (sill < z1 < head) else 0.0
+            if head > z0 and sill < z1:
+                return w_in / 12.0
+            return 0.0
+
+        total = 0.0
+        for d in doors or []:
+            total += width_if(d, 80, True)
+        for wn in windows or []:
+            total += width_if(wn, 36, False)
+        return total
+
+    @staticmethod
+    def _pb_sheets_after_openings(runs, open_lf, cover) -> tuple:
+        """3 ft (or cover) sheet count after shrinking wall lengths by openings.
+
+        Each wall is its own run, same rounding as eave/gable wall metal.
+        Opening widths come off the longest walls first.
+        """
+        adj = []
+        remain = max(0.0, float(open_lf or 0))
+        cover = float(cover)
+        for L in sorted((float(x) for x in runs if float(x) > 1e-12), reverse=True):
+            take = min(L, remain)
+            adj.append(L - take)
+            remain -= take
+        net = sum(adj)
+        pcs = sum(int(math.ceil(L / cover - 1e-9)) for L in adj if L > 1e-12)
+        return pcs, net
+
     def _pb_metal_trim(self, report: MaterialReport, cat: str, sections: list[dict],
+
                        settings: EstimatorSettings, overhang_ft: float,
                        slope_factor: float, perim_ft: float,
                        doors: list[dict], windows: list[dict]) -> None:
@@ -12658,6 +12798,19 @@ class MaterialEstimator:
             add('J-mold (metal, 10 ft)', j_lf, 'around windows and walk doors')
             add('Overhead door trim (metal, 10 ft)', oh_lf,
                 'overhead door jambs and head')
+            wain_ft = self._pb_wainscot_height_ft(settings)
+            if wain_ft:
+                wain_in = wain_ft * 12.0
+                cross_lf = self._pb_opening_lf_in_band(
+                    doors, windows, 0.0, wain_in, cross_only=True)
+                trim_lf = max(0.0, perim_ft - cross_lf)
+                trim_color = self._color_label(
+                    getattr(settings, 'pb_trim_color', None))
+                add(f'Wainscot trim (transition/Z), {trim_color} (metal, 10 ft)',
+                    trim_lf,
+                    'at the wainscot / chair-rail break (perimeter minus openings '
+                    'that cross the break; waste covers laps)',
+                    display="{q}@10' Wainscot trim (transition/Z) " + trim_color)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

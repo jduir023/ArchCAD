@@ -940,3 +940,161 @@ def test_cq_frame3_eave_fascia_excludes_pole_wall_trims():
     assert not _is_eave_fascia({'m': 'fascia', 'part': 'corner_trim'})
     assert not _is_eave_fascia({'m': 'fascia', 'part': 'wainscot_trim'})
     assert not _is_eave_fascia({'m': 'trim', 'part': None})
+
+def _pole_takeoff_items():
+    return [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}]
+
+
+def _pole_takeoff_settings(**kw):
+    from estimator import EstimatorSettings
+    base = dict(
+        building_type='pole_barn',
+        pb_roof_cladding='metal',
+        pb_wall_cladding='metal',
+        building_width_ft=30.0,
+        building_length_ft=40.0,
+        pb_col_height_ft=12.0,
+        roof_pitch=4,
+        include_siding=True,
+        include_roofing=True,
+    )
+    base.update(kw)
+    return EstimatorSettings(**base)
+
+
+def _pole_list(report):
+    from estimator import render_material_list
+    return render_material_list(report)
+
+
+def _section_lines(text, header):
+    """Owner-list lines under a section header, up to the next blank+header or end."""
+    lines = text.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        if lines[i] == header or lines[i].startswith(header + ' ('):
+            i += 1
+            while i < len(lines) and lines[i] != '':
+                out.append(lines[i])
+                i += 1
+            # Metal carries Walls / Roof sub-headers; collect until the
+            # section ends (blank line followed by a non-sub line that is
+            # a known next section, or just return all metal body).
+            return out
+        i += 1
+    return out
+
+
+def test_cq_frame3_pole_wainscot_off_takeoff_identical_to_missing():
+    """Owner t792u/t793u: wainscot off or missing must not change the list."""
+    from estimator import MaterialEstimator, EstimatorSettings
+    items = _pole_takeoff_items()
+    off = MaterialEstimator().run(items, _pole_takeoff_settings(pb_wainscot=False))
+    missing = MaterialEstimator().run(items, _pole_takeoff_settings())
+    # Explicit missing field: construct without passing pb_wainscot (default).
+    a, b = _pole_list(off), _pole_list(missing)
+    assert a == b
+    metal = [ln for ln in off.lines if 'metal wall panel' in ln.description.lower()
+             or 'wainscot' in ln.description.lower()]
+    assert metal, 'expected default wall metal lines'
+    assert not any('wainscot' in ln.description.lower() for ln in off.lines)
+    # Sheet lengths are full wall height (12 ft / 144 in eave).
+    text = a
+    assert '30@144"' in text
+    assert '4@204"' in text
+    assert 'Wainscot trim' not in text
+
+
+def test_cq_frame3_pole_wainscot_takeoff_3ft_splits_sheets_and_lists_z_trim():
+    """Owner t793u/t794u: split sheets at 3 ft; Z/chair-rail trim in 10 ft sticks."""
+    from estimator import MaterialEstimator, render_material_list
+    items = _pole_takeoff_items()
+    off = MaterialEstimator().run(items, _pole_takeoff_settings(pb_wainscot=False))
+    on = MaterialEstimator().run(items, _pole_takeoff_settings(
+        pb_wainscot=True, pb_wainscot_height_ft=3.0,
+        pb_wainscot_color='#535654', pb_wall_color='#c5bda0',
+        pb_trim_color='#292d2d'))
+    off_txt, on_txt = render_material_list(off), render_material_list(on)
+    assert '30@144"' in off_txt
+    assert '4@204"' in off_txt
+    # Upper sheets: 12 ft - 3 ft = 9 ft = 108"; gables lose 36".
+    assert '30@108"' in on_txt
+    assert '30@144"' not in on_txt
+    assert '4@168"' in on_txt   # 204-36
+    assert '4@204"' not in on_txt
+    assert '4@156"' in on_txt   # 192-36
+    assert '4@144"' in on_txt   # 180-36
+    assert '4@132"' in on_txt   # 168-36
+    assert '4@120"' in on_txt   # 156-36
+    # Wainscot sheets at 36" in the wainscot color.
+    assert any('36"' in ln and 'Charcoal' in ln and 'wainscot' in ln.lower()
+               for ln in on_txt.splitlines())
+    wain = [ln for ln in on.lines if 'wainscot panel' in ln.description.lower()]
+    assert len(wain) == 1
+    assert 'Charcoal' in wain[0].description
+    assert '36"' in wain[0].description
+    # No openings on this plan: 2*ceil(40/3)+2*ceil(30/3) = 28+20 = 48.
+    assert wain[0].qty == 48
+    # Transition / Z / chair-rail trim, trim color, 10 ft sticks.
+    trim = [ln for ln in on.lines if 'wainscot trim (transition/z)' in ln.description.lower()]
+    assert len(trim) == 1, [ln.description for ln in on.lines if 'wainscot' in ln.description.lower()]
+    assert 'Black' in trim[0].description
+    # 140 lf perimeter, no crossing openings; 14 sticks + 10% = 16 pcs.
+    assert trim[0].qty == 16
+    assert '10' in (trim[0].display or '') or '10' in trim[0].description
+    assert 'Wainscot trim (transition/Z)' in (trim[0].display or on_txt)
+    # Off path stays free of the new lines.
+    assert 'Wainscot trim' not in off_txt
+    assert 'wainscot' not in off_txt.lower()
+
+
+def test_cq_frame3_pole_wainscot_takeoff_6ft_and_opening_cutouts():
+    """6 ft wainscot shortens upper sheets to 6 ft; openings cut wainscot and Z-trim."""
+    from estimator import MaterialEstimator, render_material_list
+    items = _pole_takeoff_items()
+    # 12 ft OH door on one eave and a 36" walk door; a 3x4 window at 44" sill
+    # intersects 6 ft wainscot and the 72" break, but not a 3 ft band.
+    items += [
+        {'type': 'door', 'id': 'oh', 'width': 144, 'height': 96, 'label': 'overhead'},
+        {'type': 'door', 'id': 'w1', 'width': 36, 'height': 80},
+        {'type': 'window', 'id': 'win', 'x1': 80, 'y1': 0, 'x2': 116, 'y2': 0,
+         'height': 48, 'sill_in': 44},
+    ]
+    off = MaterialEstimator().run(items, _pole_takeoff_settings(pb_wainscot=False))
+    on3 = MaterialEstimator().run(items, _pole_takeoff_settings(
+        pb_wainscot=True, pb_wainscot_height_ft=3.0))
+    on6 = MaterialEstimator().run(items, _pole_takeoff_settings(
+        pb_wainscot=True, pb_wainscot_height_ft=6.0))
+    t6 = render_material_list(on6)
+    t3 = render_material_list(on3)
+    t0 = render_material_list(off)
+    assert '30@144"' in t0
+    assert '30@108"' in t3
+    assert '30@72"' in t6
+    assert '4@204"' in t0
+    assert '4@168"' in t3
+    assert '4@132"' in t6   # 204-72
+    w3 = next(ln for ln in on3.lines if 'wainscot panel' in ln.description.lower())
+    w6 = next(ln for ln in on6.lines if 'wainscot panel' in ln.description.lower())
+    # 3 ft: only the two doors (12+3=15 lf) come off 140 lf; 48 gross -> 43?
+    # longest walls 40,40,30,30 minus 15 from a 40 -> 25,40,30,30
+    # ceil(25/3)+14+10+10 = 9+14+10+10 = 43
+    assert w3.qty == 43
+    # 6 ft: doors + window 36" = 18 lf off; 40-18=22,40,30,30
+    # ceil(22/3)+14+10+10 = 8+14+10+10 = 42
+    assert w6.qty == 42
+    tr3 = next(ln for ln in on3.lines if 'wainscot trim (transition/z)' in ln.description.lower())
+    tr6 = next(ln for ln in on6.lines if 'wainscot trim (transition/z)' in ln.description.lower())
+    # 3 ft break: doors only (15 lf); 140-15=125; 12.5 + 10% = 13.75 -> 14 pcs
+    from estimator import MaterialEstimator as ME
+    assert tr3.qty == ME._waste_pcs(125.0 / 10.0, 10.0)
+    # 6 ft break: doors + window (18 lf); 140-18=122; 12.2 + 10% = 13.42 -> 14
+    assert tr6.qty == ME._waste_pcs(122.0 / 10.0, 10.0)
+    # Height clamp: 9 ft asked -> 6 ft cut (72").
+    hi = MaterialEstimator().run(
+        _pole_takeoff_items(),
+        _pole_takeoff_settings(pb_wainscot=True, pb_wainscot_height_ft=9.0))
+    assert '30@72"' in render_material_list(hi)
+    assert any('72"' in ln.description and 'wainscot panel' in ln.description.lower()
+               for ln in hi.lines)
