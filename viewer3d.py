@@ -1998,6 +1998,96 @@ def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
                      (maxx, maxy, ze), (minx, maxy, ze)], 'soffit', lift)
 
 
+
+def _add_metal_ridge_cap(faces, bb, plate_z, pitch, eave_in, color=None):
+    """Bent metal ridge cap for a pole-barn Mac-D roof (owner t791u).
+
+    A ribbed-trim piece straddles the ridge, ~11 in down each slope, sits
+    proud of the panels with a visible edge (shadow line), and is closed
+    at both gable ends. Colour matches the roof by default.
+    """
+    minx, miny, maxx, maxy = bb
+    e = max(0.0, float(eave_in or 0.0))
+    rake = _rake_overhang(e)
+    pitch = max(1.0, float(pitch or 4))
+    midx = (minx + maxx) / 2.0
+    rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
+    peak = float(plate_z) + rise
+    hyp = math.hypot(12.0, pitch)
+    cos_t, sin_t = 12.0 / hyp, pitch / hyp
+    cover, proud, thick = 11.0, 1.35, 0.55
+    y0, y1 = miny - rake, maxy + rake
+    start = len(faces)
+
+    def pt(side, s, n, y):
+        # side -1 west / +1 east; s along the slope from the ridge; n along the outward normal
+        sx, sz = side * cos_t, -sin_t
+        nx, nz = side * sin_t, cos_t
+        return (midx + sx * s + nx * n, y, peak + sz * s + nz * n)
+
+    for side in (-1.0, 1.0):
+        _add(faces, [pt(side, 0.0, proud + thick, y0),
+                     pt(side, cover, proud + thick, y0),
+                     pt(side, cover, proud + thick, y1),
+                     pt(side, 0.0, proud + thick, y1)], 'ridge', 1)
+        # Drop face at the downslope edge: casts the shadow line along the cap.
+        _add(faces, [pt(side, cover, proud + thick, y0),
+                     pt(side, cover, 0.12, y0),
+                     pt(side, cover, 0.12, y1),
+                     pt(side, cover, proud + thick, y1)], 'ridge', 1)
+    for y, flip in ((y0, True), (y1, False)):
+        poly = [pt(-1.0, cover, 0.12, y),
+                pt(-1.0, cover, proud + thick, y),
+                pt(-1.0, 0.0, proud + thick, y),
+                pt(1.0, 0.0, proud + thick, y),
+                pt(1.0, cover, proud + thick, y),
+                pt(1.0, cover, 0.12, y)]
+        _add(faces, list(reversed(poly)) if flip else poly, 'ridge', 1)
+    _mark_part(faces, start, 'ridge_cap')
+    if color:
+        for f in faces[start:]:
+            f['rgb'] = color
+            f['detail'] = 'mac_d'
+
+
+def _add_pole_corner_trim(faces, bb, wall_h, face=5.5, color=None):
+    """L-shaped metal corner trim at all four exterior corners (owner t791u).
+
+    ~4 in legs, full height from grade to the plate, same material/colour
+    as the gable rake (fascia / pb_trim_color). Placed on the outer post
+    face so the post is not visible beside the siding.
+    """
+    minx, miny, maxx, maxy = bb
+    wall_h = float(wall_h)
+    out = max(2.0, float(face or 5.5) / 2.0)   # cover the post (face/2)
+    thick, leg = 0.6, 4.0
+    z0, z1 = 0.0, wall_h
+    start = len(faces)
+    # (corner x, corner y, +x dir along first wall, +y dir along second wall)
+    corners = (
+        (minx, miny,  1.0,  1.0),
+        (maxx, miny, -1.0,  1.0),
+        (minx, maxy,  1.0, -1.0),
+        (maxx, maxy, -1.0, -1.0),
+    )
+    for cx, cy, sx, sy in corners:
+        ox, oy = cx - sx * out, cy - sy * out
+        # Leg along the wall that runs in X (constant y = oy, just outside).
+        _prism(faces, [
+            (ox, oy - sy * thick), (ox + sx * leg, oy - sy * thick),
+            (ox + sx * leg, oy), (ox, oy),
+        ], z0, z1, 'fascia', 1)
+        # Leg along the wall that runs in Y (constant x = ox, just outside).
+        _prism(faces, [
+            (ox - sx * thick, oy), (ox, oy),
+            (ox, oy + sy * leg), (ox - sx * thick, oy + sy * leg),
+        ], z0, z1, 'fascia', 1)
+    _mark_part(faces, start, 'corner_trim')
+    if color:
+        for f in faces[start:]:
+            f['rgb'] = color
+
+
 def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
     """Ridge cap that lies on the roof: one strip down each slope, from the ridge line (+1 in) to c in
     out on that slope (+0.15 in), from a0 to a1 along the ridge.  axis 'x': the ridge runs along x at
@@ -5454,6 +5544,21 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     _tuck_shell_under_roof(faces)
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
+        spec = pole or {}
+        face = float(spec.get('face', 5.5) or 5.5)
+        from metal_palette import (
+            DEFAULT_ROOF_COLOR, DEFAULT_TRIM_COLOR, normalize_metal_color,
+        )
+        trim_c = normalize_metal_color(
+            spec.get('trim_color') or spec.get('pb_trim_color'), DEFAULT_TRIM_COLOR)
+        roof_c = normalize_metal_color(
+            spec.get('roof_color') or spec.get('pb_roof_color'), DEFAULT_ROOF_COLOR)
+        _add_pole_corner_trim(faces, bb, wall_h * n_stories, face, trim_c)
+        if include_roof and roofing == 'metal':
+            # Replace the thin 5 in flush cap with a proud Mac-D ridge cap.
+            faces[:] = [f for f in faces if f.get('m') != 'ridge']
+            _add_metal_ridge_cap(faces, bb, wall_h * n_stories, roof_pitch,
+                                 eave_in, roof_c)
     return faces
 
 
@@ -5462,7 +5567,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 roof_style: str = 'gable', ground: bool = True,
                 eave_in: float = 16.0, foundation: str = 'slab',
                 stories: int = 1, roofing: str | None = None,
-                shutters: str = 'louver', deck: str = 'none',
+                shutters: str | None = None, deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
                 rich: bool = False, roof_framing: str | None = None,
@@ -5479,7 +5584,10 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     ``stories`` 2 stacks a drawn second floor (items tagged ``_upper_ref``)
     or, when the plan is only one level, repeats the shell one storey up.
     ``shutters`` is none, louver, panel, or board. Leaves sit beside each
-    window when that side of the wall has room.
+    window when that side of the wall has room. ``None`` (the default)
+    means louver on a house and none on a pole barn; pass an explicit
+    style to override. Old files with no shutter setting follow that
+    default.
     ``roofing`` None picks metal (Mac-D rib) for a pole structure and
     shingles otherwise. An explicit 'metal' or 'shingles' value is honored
     and is never overridden by the structure-type default.
@@ -5503,6 +5611,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     _FLOOR_SYSTEM = _normalize_floor_system(floor_system)
     if roofing is None:
         roofing = 'metal' if structure == 'pole' else 'shingles'
+    if shutters is None:
+        shutters = 'none' if structure == 'pole' else 'louver'
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
@@ -7422,15 +7532,17 @@ class Viewer3DDialog(QDialog):
                  roof_pitch=6, roof_style='gable', rebuild=None,
                  foundation='slab', stories=1, siding=None,
                  deck='none', deck_depth_in=DEFAULT_DECK_DEPTH_IN,
-                 items=None, renderer='quick', load_qml=True):
+                 items=None, renderer='quick', load_qml=True, shutters=None):
         super().__init__(parent)
         self._quick_load_qml = bool(load_qml)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
-                    stories, siding, deck, deck_depth_in, items, renderer)
+                    stories, siding, deck, deck_depth_in, items, renderer,
+                    shutters=shutters)
 
     def reload(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
                rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
-               deck_depth_in=DEFAULT_DECK_DEPTH_IN, items=None, renderer='quick'):
+               deck_depth_in=DEFAULT_DECK_DEPTH_IN, items=None, renderer='quick',
+               shutters=None):
         """Show a new drawing in this same window.
 
         Every control and the view are rebuilt exactly as a new dialog would
@@ -7469,11 +7581,12 @@ class Viewer3DDialog(QDialog):
                 lay.takeAt(0)
             shiboken6.delete(lay)
         self._setup(faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
-                    stories, siding, deck, deck_depth_in, items, renderer)
+                    stories, siding, deck, deck_depth_in, items, renderer,
+                    shutters=shutters)
 
     def apply_drawing(self, faces, wall_height_in=96.0, roof_pitch=6, roof_style='gable',
                       rebuild=None, foundation='slab', stories=1, siding=None, deck='none',
-                      deck_depth_in=None, items=None, renderer='quick'):
+                      deck_depth_in=None, items=None, renderer='quick', shutters=None):
         """Swap the model in the kept QQuickWidget. Do not rebuild chrome,
         delete the layout, or recreate the HWND / swapchain."""
         if deck_depth_in is None:
@@ -7484,7 +7597,8 @@ class Viewer3DDialog(QDialog):
             self.reload(faces, wall_height_in=wall_height_in, roof_pitch=roof_pitch,
                         roof_style=roof_style, rebuild=rebuild, foundation=foundation,
                         stories=stories, siding=siding, deck=deck,
-                        deck_depth_in=deck_depth_in, items=items, renderer=renderer)
+                        deck_depth_in=deck_depth_in, items=items, renderer=renderer,
+                        shutters=shutters)
             return
         self._rebuild = rebuild
         self._wall_h = wall_height_in
@@ -7539,6 +7653,8 @@ class Viewer3DDialog(QDialog):
         _set_combo('_fdn', foundation, by_data=True)
         if siding:
             _set_combo('_siding', siding, by_data=True)
+        if shutters is not None:
+            _set_combo('_shutters', shutters, by_data=True)
         view.set_model(faces, reset=True, items=items)
         if items is not None:
             try:
@@ -7602,7 +7718,7 @@ class Viewer3DDialog(QDialog):
         return False
 
     def _setup(self, faces, wall_height_in, roof_pitch, roof_style, rebuild, foundation,
-               stories, siding, deck, deck_depth_in, items, renderer):
+               stories, siding, deck, deck_depth_in, items, renderer, shutters=None):
         self.setWindowTitle('DennCad 3D')
         self.renderer_kind = 'classic'
         self.renderer_note = ''
@@ -7722,7 +7838,8 @@ class Viewer3DDialog(QDialog):
         self._shutters = QComboBox()
         for label, key in SHUTTER_STYLES:
             self._shutters.addItem(label, key)
-        self._shutters.setCurrentIndex(max(0, self._shutters.findData('louver')))
+        shutter0 = shutters if shutters in ('none', 'louver', 'panel', 'board') else 'louver'
+        self._shutters.setCurrentIndex(max(0, self._shutters.findData(shutter0)))
         self._shutters.setEnabled(rebuild is not None)
         self._shutters.setToolTip(
             'Shutters sit beside each window. A side is left off when the '

@@ -5521,7 +5521,7 @@ class MainWindow(QMainWindow):
         return out
 
     def _build_3d_faces(self, style='gable', foundation=None, stories=None,
-                        shutters='louver', deck='none', deck_depth_in=144,
+                        shutters=None, deck='none', deck_depth_in=144,
                         rich=None):
         """Build the 3D model from the drawing as it is right now.
 
@@ -5653,7 +5653,8 @@ class MainWindow(QMainWindow):
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
-            stories=int(stories), roofing=roofing, shutters=shutters or 'none',
+            stories=int(stories), roofing=roofing,
+            shutters=shutters,  # None -> pole none, house louver
             deck=deck or 'none', deck_depth_in=deck_depth_in,
             structure=structure, pole=pole, rich=bool(rich),
             roof_framing=roof_framing,
@@ -6156,7 +6157,7 @@ class MainWindow(QMainWindow):
         faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
             open_style, deck=deck_side, deck_depth_in=deck_depth, rich=rich)
 
-        def rebuild(style, foundation=None, stories=None, shutters='louver',
+        def rebuild(style, foundation=None, stories=None, shutters=None,
                     deck='none', deck_depth_in=144):
             built, _stories, _fdn, _h, _p = self._build_3d_faces(
                 style, foundation=foundation, stories=stories, shutters=shutters,
@@ -6165,11 +6166,13 @@ class MainWindow(QMainWindow):
 
         siding = self._est_viewer_siding()
         kind = renderer if rich else 'classic'
+        bkey = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+        shutter0 = 'none' if bkey == 'pole_barn' else 'louver'
         kw = dict(wall_height_in=wall_h, roof_pitch=pitch,
                   roof_style=open_style, rebuild=rebuild, foundation=foundation,
                   stories=story_levels, siding=siding,
                   deck=deck_side, deck_depth_in=deck_depth,
-                  items=item_dicts, renderer=kind)
+                  items=item_dicts, renderer=kind, shutters=shutter0)
         key = self._3d_drawing_key(
             item_dicts, open_style, deck_side, deck_depth, kind, siding)
         return faces, kw, key

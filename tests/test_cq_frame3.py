@@ -672,3 +672,125 @@ def test_cq_frame3_estimator_color_defaults_and_old_kwargs():
     s2 = EstimatorSettings(building_type='pole_barn', pb_roof_cladding='metal',
                            pb_wall_cladding='metal')
     assert s2.pb_roof_color.lower() == DEFAULT_ROOF_COLOR.lower()
+
+def test_cq_frame3_pole_default_no_shutters_option_kept_house_unchanged():
+    """Owner t791u: pole barns default to no shutters; the louver option
+    still works; houses keep the louver default."""
+    from viewer3d import build_model
+
+    pole_kw = dict(structure='pole',
+                   pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                         'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                         'skirt': 'pt_skirt', 'band_size': '2x10',
+                         'wall_cladding': 'metal'},
+                   include_roof=True, eave_in=18, wall_height_in=144,
+                   roof_pitch=4)
+    faces = build_model(_plan(w=360, d=480), **pole_kw)
+    assert not any(f.get('m') == 'shutter' for f in faces)
+    faces_on = build_model(_plan(w=360, d=480), shutters='louver', **pole_kw)
+    assert sum(1 for f in faces_on if f.get('m') == 'shutter') >= 4
+    house = build_model(_plan(w=360, d=480), structure='stick',
+                        include_roof=True, eave_in=16, wall_height_in=96,
+                        roof_pitch=6)
+    assert any(f.get('m') == 'shutter' for f in house)
+    house_off = build_model(_plan(w=360, d=480), structure='stick',
+                            shutters='none', include_roof=True, eave_in=16,
+                            wall_height_in=96, roof_pitch=6)
+    assert not any(f.get('m') == 'shutter' for f in house_off)
+
+
+def test_cq_frame3_pole_metal_ridge_cap_proud_closures_roof_color():
+    """Owner t791u: metal ridge cap is a bent piece ~11 in each side,
+    sits proud of the panels, closes at both gable ends, roof colour."""
+    from viewer3d import build_model
+    from metal_palette import DEFAULT_ROOF_COLOR
+
+    pole_kw = dict(structure='pole',
+                   pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                         'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                         'skirt': 'pt_skirt', 'band_size': '2x10',
+                         'wall_cladding': 'metal',
+                         'roof_color': '#4a6b86'},
+                   include_roof=True, eave_in=18, wall_height_in=144,
+                   roof_pitch=4)
+    faces = build_model(_plan(w=360, d=480), **pole_kw)
+    caps = [f for f in faces if f.get('part') == 'ridge_cap']
+    assert len(caps) >= 6
+    assert all((f.get('rgb') or '').lower() == '#4a6b86' for f in caps)
+    assert all(f.get('detail') == 'mac_d' for f in caps)
+    xs = [v[0] for f in caps for v in f['v']]
+    ys = [v[1] for f in caps for v in f['v']]
+    zs = [v[2] for f in caps for v in f['v']]
+    midx, peak = 180.0, 144.0 + 180.0 * (4.0 / 12.0)  # 204
+    # ~11 in cover each side (plus the proud-normal x component)
+    assert min(xs) <= midx - 10.0
+    assert max(xs) >= midx + 10.0
+    # proud of the peak so the cap reads in eye and aerial shots
+    assert max(zs) >= peak + 1.4
+    # gable end closures at the rake overhang
+    rake = 8.1
+    assert min(ys) <= -rake + 0.2
+    assert max(ys) >= 480.0 + rake - 0.2
+    # default colour follows the roof, not the trim
+    faces_d = build_model(_plan(w=360, d=480), structure='pole',
+                          pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                                'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                                'skirt': 'pt_skirt', 'band_size': '2x10'},
+                          include_roof=True, eave_in=18, wall_height_in=144,
+                          roof_pitch=4)
+    caps_d = [f for f in faces_d if f.get('part') == 'ridge_cap']
+    assert caps_d and all((f.get('rgb') or '').lower() == DEFAULT_ROOF_COLOR.lower()
+                          for f in caps_d)
+
+
+def test_cq_frame3_pole_corner_trim_covers_posts_to_grade():
+    """Owner t791u: L-trim (~4 in legs) at all 4 corners, full height,
+    rake-trim colour, wrapping the post so it is not visible at the
+    siding corner."""
+    from viewer3d import build_model
+    from metal_palette import DEFAULT_TRIM_COLOR
+
+    faces = build_model(
+        _plan(w=360, d=480), structure='pole',
+        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+              'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+              'band_size': '2x10', 'trim_color': '#292d2d'},
+        include_roof=True, eave_in=18, wall_height_in=144, roof_pitch=4)
+    trims = [f for f in faces if f.get('part') == 'corner_trim']
+    assert trims
+    assert all((f.get('rgb') or '').lower() == '#292d2d' for f in trims)
+    # four distinct corners
+    corners = set()
+    for f in trims:
+        cx = sum(v[0] for v in f['v']) / len(f['v'])
+        cy = sum(v[1] for v in f['v']) / len(f['v'])
+        corners.add((0 if cx < 180 else 360, 0 if cy < 240 else 480))
+    assert corners == {(0, 0), (360, 0), (0, 480), (360, 480)}
+    xs = [v[0] for f in trims for v in f['v']]
+    ys = [v[1] for f in trims for v in f['v']]
+    zs = [v[2] for f in trims for v in f['v']]
+    # full height from grade to the plate
+    assert min(zs) <= 0.05
+    assert max(zs) >= 144.0 - 0.05
+    # L legs ~4 in and wrap past the 5.5 in post (outer face at 2.75)
+    post_out = 5.5 / 2.0
+    assert min(xs) <= -post_out
+    assert max(xs) >= 360.0 + post_out
+    assert min(ys) <= -post_out
+    assert max(ys) >= 480.0 + post_out
+    # a single leg extends ~4 in along the wall from the outer corner
+    sw = [f for f in trims if all(v[0] < 20 and v[1] < 20 for v in f['v'])]
+    sw_xs = [v[0] for f in sw for v in f['v']]
+    sw_ys = [v[1] for f in sw for v in f['v']]
+    assert max(sw_xs) - min(sw_xs) >= 4.0
+    assert max(sw_ys) - min(sw_ys) >= 4.0
+    # default colour is the rake trim colour
+    faces_d = build_model(
+        _plan(w=360, d=480), structure='pole',
+        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+              'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+              'band_size': '2x10'},
+        include_roof=True, eave_in=18, wall_height_in=144, roof_pitch=4)
+    trims_d = [f for f in faces_d if f.get('part') == 'corner_trim']
+    assert trims_d and all((f.get('rgb') or '').lower() == DEFAULT_TRIM_COLOR.lower()
+                           for f in trims_d)
