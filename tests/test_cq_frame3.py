@@ -439,10 +439,12 @@ def test_cq_frame3_pole_eave_purlin_does_not_stub_past_gutter():
     eys = [v[1] for f in eave_faces for v in f['v']]
     oys = [v[1] for f in other for v in f['v']]
     assert eave_faces and min(eys) >= min(gby) - 0.01 and max(eys) <= max(gby) + 0.01
-    # rake overhang on upslope purlins is unchanged
+    # upslope purlins end flush with the roof/rake edge (t787u)
+    from viewer3d import _rake_overhang
+    rake = _rake_overhang(eave)
     assert other
-    assert min(oys) == pytest.approx(-eave, abs=0.05)
-    assert max(oys) == pytest.approx(d + eave, abs=0.05)
+    assert min(oys) == pytest.approx(-rake, abs=0.05)
+    assert max(oys) == pytest.approx(d + rake, abs=0.05)
     assert not (min(eys) < min(gby) - 0.2 or max(eys) > max(gby) + 0.2)
 
 
@@ -505,8 +507,87 @@ def test_cq_frame3_pole_purlins_lie_flat_on_top_chords():
                 else:
                     assert max(xs) == pytest.approx(x_eave, abs=0.05)
             else:
-                assert min(ys) == pytest.approx(-eave, abs=0.05)
-                assert max(ys) == pytest.approx(d + eave, abs=0.05)
+                from viewer3d import _rake_overhang
+                rake = _rake_overhang(eave)
+                assert min(ys) == pytest.approx(-rake, abs=0.05)
+                assert max(ys) == pytest.approx(d + rake, abs=0.05)
             centres.append(sum(svals) / len(svals))
         gaps = [b - a for a, b in zip(centres, centres[1:])]
         assert gaps and all(abs(g - 24.0) < 0.05 for g in gaps)
+
+
+def test_cq_frame3_pole_purlins_flush_with_roof_rake():
+    """Owner t787u: nothing sticks past the barn roof at the gable/rake ends.
+
+    Upslope purlin Y matches the roof-plane rake edge. The eave-line board
+    stays at the tail row so it does not stub past the gutter.
+    """
+    from viewer3d import build_model, _rake_overhang
+    w, d, eave = 360.0, 480.0, 18.0
+    faces = build_model(_plan(w=w, d=d), structure='pole',
+                        pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                              'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                              'skirt': 'pt_skirt', 'band_size': '2x10'},
+                        include_roof=True, eave_in=eave, wall_height_in=144.0,
+                        roof_pitch=4)
+    rake = _rake_overhang(eave)
+    roofs = [f for f in faces if f.get('m') == 'roof']
+    assert roofs
+    rys = [v[1] for f in roofs for v in f['v']]
+    assert min(rys) == pytest.approx(-rake, abs=0.05)
+    assert max(rys) == pytest.approx(d + rake, abs=0.05)
+    purlins = _parts(faces, 'purlin')
+    assert purlins
+    eave_xs = (-eave, w + eave)
+
+    def _at_eave(f):
+        xs = [v[0] for v in f['v']]
+        return any(min(xs) <= ex + 0.76 and max(xs) >= ex - 0.76 for ex in eave_xs)
+
+    upslope = [f for f in purlins if not _at_eave(f)]
+    eave_faces = [f for f in purlins if _at_eave(f)]
+    oys = [v[1] for f in upslope for v in f['v']]
+    eys = [v[1] for f in eave_faces for v in f['v']]
+    assert upslope
+    assert min(oys) == pytest.approx(min(rys), abs=0.05)
+    assert max(oys) == pytest.approx(max(rys), abs=0.05)
+    # nothing past the roof edge
+    assert min(oys) >= min(rys) - 0.05
+    assert max(oys) <= max(rys) + 0.05
+    assert eave_faces
+    assert min(eys) == pytest.approx(-0.75, abs=0.05)
+    assert max(eys) == pytest.approx(d + 0.75, abs=0.05)
+
+
+def test_cq_frame3_pole_default_mac_d_roof_house_keeps_shingles():
+    """Owner t787u: pole structures default to Mac-D rib metal; houses stay
+    on their existing roofing. An explicit roofing= value is honored."""
+    from viewer3d import build_model
+    pole_kw = dict(structure='pole',
+                   pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48,
+                         'face': 5.5, 'embed_in': 48, 'purlin_in': 24,
+                         'skirt': 'pt_skirt', 'band_size': '2x10'},
+                   include_roof=True, eave_in=18, wall_height_in=144,
+                   roof_pitch=4)
+    pole = build_model(_plan(w=360, d=480), **pole_kw)
+    roofs = [f for f in pole if f.get('m') == 'roof']
+    ridges = [f for f in pole if f.get('m') == 'ridge']
+    assert roofs and all(f.get('detail') == 'mac_d' for f in roofs)
+    assert roofs and all((f.get('rgb') or '').lower() == '#aeb6b3' for f in roofs)
+    assert ridges and all(f.get('detail') == 'mac_d' for f in ridges)
+    # explicit shingles on a pole barn is honored
+    sh = build_model(_plan(w=360, d=480), **dict(pole_kw, roofing='shingles'))
+    sh_roofs = [f for f in sh if f.get('m') == 'roof']
+    assert sh_roofs and all(f.get('detail') == 'shingles' for f in sh_roofs)
+    # houses default to shingles; house metal stays the 12 in profile
+    house = build_model(_plan(w=360, d=480), structure='stick',
+                        include_roof=True, eave_in=16, wall_height_in=96,
+                        roof_pitch=6)
+    h_roofs = [f for f in house if f.get('m') == 'roof']
+    assert h_roofs and all(f.get('detail') == 'shingles' for f in h_roofs)
+    hm = build_model(_plan(w=360, d=480), structure='stick', roofing='metal',
+                     include_roof=True, eave_in=16, wall_height_in=96,
+                     roof_pitch=6)
+    hm_roofs = [f for f in hm if f.get('m') == 'roof']
+    assert hm_roofs and all(f.get('detail') == 'metal' for f in hm_roofs)
+    assert all(f.get('detail') != 'mac_d' for f in hm_roofs)

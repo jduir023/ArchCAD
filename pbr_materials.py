@@ -40,6 +40,7 @@ KIND_SET = {
     # RoofingTiles003 slate stand-in of task 6.4 (no CC0 asphalt set exists)
     'shingle': ('proc:asphalt3tab', 'tint', 1.0, {'weather': 0.5}),
     'metalroof': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
+    'macdroof': ('CorrugatedSteel007A', 'tint', 1.25, {'metal_map': False}),
     'metalwall': ('CorrugatedSteel007A', 'tint', 1.0, {'metal_map': False}),
     'alu': ('Metal032', 'tint', 0.5, {}),
     'hardware': ('Metal032', 'tint', 0.5, {}),
@@ -109,7 +110,7 @@ VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 s
 # Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
-    'shingle': 0.95, 'metalroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
+    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.8, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
     'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
     'mulch': 0.85, 'foliage': 0.5,              # r7 (QB ask 1): bark mulch / potting soil wets like soil, leaves like grass
 }

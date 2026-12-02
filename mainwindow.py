@@ -5592,8 +5592,22 @@ class MainWindow(QMainWindow):
             ) else 1
         else:
             stories = max(int(stories), item_stories)
-        roofing = ('metal' if 'Metal' in self._est_roofing_type.currentText()
-                   else 'shingles')
+        # Pole barns use the pole roof-cladding combo (default Metal panels
+        # / Mac-D rib). The house Shingles/Metal combo must not silently
+        # re-roof a pole barn. An explicit Shingles pick on the pole combo
+        # is honored (t787u).
+        if structure == 'pole':
+            pb = ''
+            combo = getattr(self, '_est_pb_roof_type', None)
+            if combo is not None:
+                try:
+                    pb = combo.currentText() or ''
+                except RuntimeError:
+                    pb = ''
+            roofing = 'shingles' if 'Shingle' in pb else 'metal'
+        else:
+            roofing = ('metal' if 'Metal' in self._est_roofing_type.currentText()
+                       else 'shingles')
         # Roof system combo holds the document's estimator.roof_framing
         # (roof_framing_from_acad on open: missing = stick). Same aliases.
         roof_sys = getattr(self, '_est_roof_system', None)

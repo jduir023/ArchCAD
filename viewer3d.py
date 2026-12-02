@@ -1463,11 +1463,21 @@ def _floor_truss_joist(faces, x0, y0, x1, y1, z0, z1, story):
     _tag_kind(faces, start, 'floor_truss', 'floor_truss')
 
 
+
+def _rake_overhang(eave):
+    """Gable/rake overhang past the end wall, same edge the roof uses.
+
+    One formula so purlin end trim cannot drift from the finished roof rake
+    (owner t787u: cut flush with the roof/rake edge).
+    """
+    return max(0.0, float(eave or 0.0)) * 0.45
+
+
 def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None):
     """Fascia and soffit on the gable rakes (fly rafter), wrapping the overhang."""
     if e < 1:
         return
-    r = e * 0.45 if rake is None else float(rake)
+    r = _rake_overhang(e) if rake is None else float(rake)
     if r < 1:
         return
     fascia_h = 8.0
@@ -1605,8 +1615,8 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     Owner t785u/t786u: they sit on top of the trusses (1.5 in thick normal to
     the roof, 3.5 in wide in-plane), start at the gutter board, and run every
     24 in along the slope to the peak. The eave-line board is trimmed to the
-    tail row so it does not stub past the 2x6 gutter (t784u); upslope boards
-    keep the rake cantilever.
+    tail row so it does not stub past the 2x6 gutter (t784u). Upslope boards
+    end flush with the roof/rake edge (t787u), not past it at the gable ends.
     """
     minx, miny, maxx, maxy = bb
     spacing_in = max(12.0, float(spacing_in or 24.0))
@@ -1618,7 +1628,8 @@ def _add_pole_purlins(faces, bb, plate_z, pitch, eave_in, spacing_in):
     midx = (minx + maxx) / 2.0
     rise = ((maxx - minx) / 2.0) * (pitch / 12.0)
     peak = z_heel + rise
-    y0, y1 = miny - eave_in, maxy + eave_in
+    rake = _rake_overhang(eave_in)
+    y0, y1 = miny - rake, maxy + rake
     y0_eave, y1_eave = miny - 0.75, maxy + 0.75
     hyp = math.hypot(12.0, pitch)
     cos_t, sin_t = 12.0 / hyp, pitch / hyp
@@ -2000,7 +2011,7 @@ def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
 
 def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     faces = []
-    r = e * 0.45
+    r = _rake_overhang(e)
     # Width (X) is the front wall. The gable spans it and the ridge runs the depth.
     along_y = True
     if along_y:
@@ -2110,7 +2121,7 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     faces = []
     e = max(0.0, float(eave))
     pitch = max(0.0, float(pitch))
-    rake = e * 0.45
+    rake = _rake_overhang(e)
     rk0 = rake if rake0 else 0.0
     rk1 = rake if rake1 else 0.0
     if axis == 'x':
@@ -5320,7 +5331,17 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     _fixtures(faces, items, wall_h)
     _shapes(faces, items, wall_h)
     if include_roof:
-        detail = 'metal' if roofing == 'metal' else 'shingles'
+        # Pole barns default to exposed-fastener Mac-D rib (t787u). House
+        # metal stays the existing 12 in rib profile. Explicit roofing= wins.
+        if structure == 'pole' and roofing == 'metal':
+            detail = 'mac_d'
+            mac_rgb = '#aeb6b3'  # Galvalume; leave any already-set face rgb
+        elif roofing == 'metal':
+            detail = 'metal'
+            mac_rgb = None
+        else:
+            detail = 'shingles'
+            mac_rgb = None
         plate_z = wall_h * n_stories
         explicit = [d for d in items if _roof_is_explicit(d)]
         if explicit:
@@ -5338,6 +5359,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                   eave_in, n_stories + 1)
         for f in raw:
             f['detail'] = detail
+            if mac_rgb and f.get('m') in ('roof', 'ridge') and not f.get('rgb'):
+                f['rgb'] = mac_rgb
             faces.append(f)
         # Gable sticks run straight across. They would cut through a hip valley
         # and through a second roof that carries its own plate, so every other
@@ -5369,7 +5392,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 roof_pitch: int = 6, include_roof: bool = True,
                 roof_style: str = 'gable', ground: bool = True,
                 eave_in: float = 16.0, foundation: str = 'slab',
-                stories: int = 1, roofing: str = 'shingles',
+                stories: int = 1, roofing: str | None = None,
                 shutters: str = 'louver', deck: str = 'none',
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
@@ -5388,6 +5411,9 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     or, when the plan is only one level, repeats the shell one storey up.
     ``shutters`` is none, louver, panel, or board. Leaves sit beside each
     window when that side of the wall has room.
+    ``roofing`` None picks metal (Mac-D rib) for a pole structure and
+    shingles otherwise. An explicit 'metal' or 'shingles' value is honored
+    and is never overridden by the structure-type default.
     ``deck`` is none, front, rear, left, or right. ``deck_depth_in`` is how
     far that side projects from the wall. A side that already has a drawn
     deck is left as drawn.
@@ -5406,6 +5432,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     else:
         _ROOF_FRAMING = _roof_hw.normalize_roof_framing(roof_framing)
     _FLOOR_SYSTEM = _normalize_floor_system(floor_system)
+    if roofing is None:
+        roofing = 'metal' if structure == 'pole' else 'shingles'
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
@@ -6367,10 +6395,13 @@ def _draw_face(painter, rec, colors):
         painter.setPen(QPen(_mul(base, sh * 0.45), 0))
     painter.drawPolygon(poly)
     if style == 'shaded' and mat == 'roof' and _courses_read(rec['verts']):
-        metal = rec.get('detail') == 'metal'
+        det = rec.get('detail') or ''
+        metal = det in ('metal', 'mac_d')
         if metal:
             span = math.dist(rec['verts'][0], rec['verts'][1])
-            n = max(4, min(48, int(round(span / 24.0))))
+            oc = 9.0 if det == 'mac_d' else 24.0
+            cap = 80 if det == 'mac_d' else 48
+            n = max(4, min(cap, int(round(span / oc))))
             _bands(painter, pts, n, _mul(base, sh * 0.7), across=False)
         else:
             span = math.dist(rec['verts'][0], rec['verts'][3])

@@ -27,7 +27,7 @@ import viewer3d as v3
 from denngl_passes import framing_mat as FM          # CP r12c: framing member materials (allow-listed package)
 from metal_palette import (
     DEFAULT_BASE_HEIGHT_IN, DEFAULT_ROOF_COLOR, DEFAULT_WALL_COLOR,
-    normalize_metal_color,
+    METAL_COLORS_BY_NAME, normalize_metal_color,
 )
 
 LOG = logging.getLogger('denncad.3d')
@@ -35,9 +35,12 @@ LOG = logging.getLogger('denncad.3d')
 # Water-table / base band at the foot of outside walls (inches tall).
 BASE_BAND_IN = 7.25
 # Takeoff dimensions for the material cues: 3' metal panel cover with major
-# ribs 12" o.c. (3 per sheet); lap courses at the siding style's exposure.
+# ribs 12" o.c. (3 per sheet) on house metal; pole-barn Mac-D rib is 9" o.c.
+# (4 major ribs per sheet). Lap courses at the siding style's exposure.
 METAL_COVER_IN = 36.0
 METAL_RIB_OC_IN = 12.0
+MACD_RIB_OC_IN = 9.0
+GALVALUME_HEX = METAL_COLORS_BY_NAME.get('galvalume', '#aeb6b3')
 
 # Floats per vertex: position 3, normal 3, uv 2, tangent 3, binormal 3.
 STRIDE_F = 14
@@ -203,8 +206,14 @@ class MaterialResolver:
                 return f'siding:{sid}:{col}'
             return f"drywall:{_hexn(rgb or self.pal.get('wall_int'))}"
         if m == 'roof':
+            if det in ('mac_d', 'macd'):
+                col = _hexn(rgb or GALVALUME_HEX, GALVALUME_HEX)
+                return f'macroof:{col}'
             col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
             return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
+        if m == 'ridge' and det in ('mac_d', 'macd'):
+            col = _hexn(rgb or GALVALUME_HEX, GALVALUME_HEX)
+            return f'macroof:{col}'
         if m == 'door':
             if det in ('garage', 'garage_panel'):
                 return f'garage:{_hexn(rgb)}'
@@ -286,6 +295,16 @@ class MaterialResolver:
             return MaterialSpec(key, arg, roughness=0.4, metalness=0.15, normal='metalrib',
                                 normal_strength=1.4, tile=(METAL_COVER_IN, METAL_COVER_IN),
                                 specular=0.6, clearcoat=0.3)
+        if kind == 'macdroof':
+            # Exposed-fastener Mac-D rib: slight sheen, galvalume or painted.
+            # Albedo carries the rib shading so the 9 in pattern reads at
+            # a distance, not only in the normal map.
+            return MaterialSpec(key, arg, roughness=0.32, metalness=0.55,
+                                albedo='macdrib', normal='macdrib',
+                                normal_strength=1.9,
+                                tile=(METAL_COVER_IN * MACD_RIB_OC_IN / METAL_RIB_OC_IN,
+                                      METAL_COVER_IN * MACD_RIB_OC_IN / METAL_RIB_OC_IN),
+                                specular=0.65, clearcoat=0.2)
         if kind == 'stone':
             style = arg if arg in STONE_COLORS else 'limestone'
             return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=f'stone:{style}',
@@ -460,6 +479,13 @@ def texture_maps(name):
         major = np.clip(1.0 - np.abs(x - METAL_RIB_OC_IN / 2) / 0.75, 0, 1)
         minor = np.clip(1.0 - np.abs(((x + 3.0) % 6.0) - 3.0) / 0.35, 0, 1) * 0.25
         height = np.maximum(major, minor)
+    elif kind == 'macdrib':
+        ribs = METAL_COVER_IN / MACD_RIB_OC_IN        # 4 major ribs per 3' sheet
+        x = (uu * ribs) % 1.0 * MACD_RIB_OC_IN        # major rib every 9 in
+        major = np.clip(1.0 - np.abs(x - MACD_RIB_OC_IN / 2) / 0.75, 0, 1)
+        minor = np.clip(1.0 - np.abs(((x + 2.25) % 4.5) - 2.25) / 0.35, 0, 1) * 0.25
+        height = np.maximum(major, minor)
+        lum = 1.0 - 0.14 * major - 0.05 * minor
     elif kind == 'stone':
         cols = STONE_COLORS.get(arg, STONE_COLORS['limestone'])
         cells = rng.random((40, 2))
