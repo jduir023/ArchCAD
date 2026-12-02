@@ -37,7 +37,7 @@ BASE_DIGESTS = {
     'gable_24x30_e24': (2048, 'ef7369dc4b856cd51fb961e5ab4b40c27cdc0e62d60829d5e2dc22b26c7084ca'),
     'gable_30x40_e0': (2314, '9fe2cd7a98300dbc7d3e771e40eb44afb6160fcd5c8cce7842e1e6f2d9d2d218'),
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
-    'pole_30x40_e18': (1805, '438579cfaaf981308ac0e41fd8e350f68bb6746d380e456c80bd0c71ceb4b487'),
+    'pole_30x40_e18': (1817, 'c24640409d10d5462c36f80de4615ffa5bf995149d05b02e32af683e1e0b479d'),  # +12: 2x6 gutter boards (CQ t780u)
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip

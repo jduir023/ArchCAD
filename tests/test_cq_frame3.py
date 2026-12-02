@@ -356,3 +356,48 @@ def test_cq_frame3_stage_key_prefers_live_view_over_stale_build_stage():
     # no gpu: still honors the target (and a bare key)
     assert stage_key(fv) == 'furnished'
     assert stage_key('framing') == 'framing' and not stage_shows_yard('framing')
+
+
+def test_cq_frame3_pole_gutter_board_2x6_covers_eave_tail_ends():
+    """Owner t780u: a 2x6 gutter board (1.5 x 5.5 in) nailed across the plumb-cut
+    tail ends on both eaves, ready for fascia. Pole barn only; 3D only."""
+    from viewer3d import build_model
+    w, d, eave = 240.0, 360.0, 18.0
+    kw = dict(structure='pole',
+              pole={'col_in': 96, 'girt_in': 24, 'truss_in': 48, 'face': 5.5,
+                    'embed_in': 48, 'purlin_in': 24, 'skirt': 'pt_skirt',
+                    'band_size': '2x10'},
+              include_roof=True, eave_in=eave, wall_height_in=144.0)
+    faces = build_model(_plan(w=w, d=d), **kw)
+    gb = _parts(faces, 'gutter_board')
+    assert gb, 'pole barn gets gutter boards'
+    # one prism (6 faces) per eave
+    assert len(gb) == 12
+    for side, (x_in, x_out) in enumerate(((-eave, -eave - 1.5), (w + eave, w + eave + 1.5))):
+        sel = [f for f in gb if min(v[0] for v in f['v']) >= min(x_in, x_out) - 0.01
+               and max(v[0] for v in f['v']) <= max(x_in, x_out) + 0.01]
+        assert len(sel) == 6, side
+        zs = [v[2] for f in sel for v in f['v']]
+        xs = [v[0] for f in sel for v in f['v']]
+        assert max(zs) - min(zs) == pytest.approx(5.5, abs=0.01)      # 2x6 actual width
+        assert max(xs) - min(xs) == pytest.approx(1.5, abs=0.01)      # 2x6 actual thickness
+        # tail plumb-cut end faces (vertical, on the tail-end plane) sit behind the board
+        tail_x = x_in
+        ends = [f for f in faces
+                if f.get('m') == 'roof_frame' and f.get('part') != 'gutter_board'
+                and all(abs(v[0] - tail_x) < 0.01 for v in f['v'])]
+        assert ends, 'tail plumb-cut end faces'
+        tz = [v[2] for f in ends for v in f['v']]
+        cut_h = max(tz) - min(tz)
+        assert cut_h == pytest.approx(5.5, abs=0.01)
+        # board covers the whole cut height (centred) and every tail's y
+        assert min(zs) <= min(tz) + 0.01 and max(zs) >= max(tz) - 0.01
+        ty = [v[1] for f in ends for v in f['v']]
+        by = [v[1] for f in sel for v in f['v']]
+        assert min(by) <= min(ty) + 0.01 and max(by) >= max(ty) - 0.01
+    # house (stud wall) never gets one
+    house = build_model(_plan(), foundation='slab', include_roof=True)
+    assert not _parts(house, 'gutter_board')
+    # no eave overhang: no tails, no board
+    bare = build_model(_plan(w=w, d=d), **dict(kw, eave_in=0.0))
+    assert not _parts(bare, 'gutter_board')

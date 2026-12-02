@@ -4722,6 +4722,41 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0,
                        spacing_in=spacing_in)
 
 
+GUTTER_BOARD_T = 1.5      # nominal 2x6 gutter board (sub-fascia): actual 1-1/2 x 5-1/2 in
+GUTTER_BOARD_W = 5.5
+
+
+def _add_gutter_boards(faces, bb, plate_z, pitch, eave_in):
+    """2x6 gutter board nailed across the plumb-cut ends of the eave truss tails.
+
+    Pole barn / post-frame only (called from _build_pole_frame). Trusses span
+    X, so the eave tails leave the minx and maxx sides. The board's inner face
+    sits on the tail-end plane (x = bb edge -/+ eave_in), so it is outside the
+    tails and its outer face is 1-1/2 in beyond them. It is 5-1/2 in tall,
+    centred on the plumb-cut end, and runs the full length of the tail row.
+    Ready for fascia. Faces are part 'gutter_board' (3D only, no takeoff line).
+    """
+    minx, miny, maxx, maxy = bb
+    e = max(0.0, float(eave_in or 0.0))
+    if e < 0.2:
+        return
+    pitch = max(1, int(pitch or 4))
+    z_tail = (plate_z + 3.5) - e * (float(pitch) / 12.0)   # top of the tail at its plumb cut
+    cut_h = 5.5                                           # _rafter_tails: 1.5 x 5.5 chord, plumb cut
+    z_mid = z_tail - cut_h / 2.0
+    z0 = z_mid - GUTTER_BOARD_W / 2.0
+    z1 = z_mid + GUTTER_BOARD_W / 2.0
+    y0, y1 = miny - 0.75, maxy + 0.75
+    start = len(faces)
+    for x_in, x_out in ((minx - e, minx - e - GUTTER_BOARD_T),
+                        (maxx + e, maxx + e + GUTTER_BOARD_T)):
+        _prism(faces, [(x_in, y0), (x_out, y0), (x_out, y1), (x_in, y1)],
+               z0, z1, 'roof_frame', 1)
+    _mark_part(faces, start, 'gutter_board')
+    _stamp_frame(faces, start, 'roof_frame', axis=(0.0, 1.0, 0.0),
+                 origin=(float(minx - e), float(y0), float(z0)))
+
+
 def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                       pitch, face, include_roof, eave_in=0.0, pole=None):
     """Posts, girts, and trusses. A pole barn is not a stud wall."""
@@ -4850,6 +4885,7 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
         _build_trusses(faces, bb, wall_h, pitch, truss_in, eave_in,
                        heel_out=heel_out)
         _add_pole_purlins(faces, bb, wall_h, pitch, eave_in, purlin_in)
+        _add_gutter_boards(faces, bb, wall_h, pitch, eave_in)
 
 
 def _footprint(d):
