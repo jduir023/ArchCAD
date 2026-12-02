@@ -20,6 +20,12 @@ unused maps (NormalDX, previews, .blend/.mtlx, and the non-metal Metalness of Wo
   shake / batten siding.
 - `proc:horizon_ring` - distant tree lines / low ridge at the horizon (CP r10): `shaders/horizon.glsl` (sky pass), hashed
   silhouettes lit by the sky + sun and hazed by distance; own code, no texture files, no reference images.
+- `proc:framing` - framing members (CP r12, CQ's member hook): `framing_mat.py` tags (tji_flange, tji_web, osb_rim, lvl,
+  lumber / fir / spf, pt / pt_incised) -> `shaders/material.glsl` proc_framing (u_proc 3, u_frame): sawn SPF / fir with
+  growth rings, fibres, knots and a per-piece colour (seed on the binormal, crc32 of the member id), LVL veneer layers and
+  glue lines on cut ends / edges, OSB oriented strands with a plain ink stencil (outlined box, bars and dots only: no text,
+  logos, brand names or grade marks), pressure-treated green with uneven take-up and optional incising; member-axis uv in
+  inches (no stretching), end grain on the cut faces.  Own code, no texture files, no reference images.
 
 ## PBR sets (ambientCG)
 

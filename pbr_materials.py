@@ -101,7 +101,8 @@ PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel
 # asphalt3tab: one 36 in strip of three 12 in tabs across, six 5-5/8 in courses up.
 # r9 vinyl_lap: flat vinyl (uniform colour, satin), the lap profile and the shadow under each butt come
 # from pbr.frag u_lap; one 48 in strip so the uv is the spec's own (scene3d tile).
-PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75)), 'proc:vinyl_lap': (2, (48.0, 48.0))}
+# r12 framing: framing members by tag (framing_mat.py: sawn SPF / fir, LVL, OSB, pressure treated); uv in inches
+PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75)), 'proc:vinyl_lap': (2, (48.0, 48.0)), 'proc:framing': (3, (1.0, 1.0))}
 VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 sits inside)
 
 # Task 9.4: how much each finish shows rain (look option 'wet' x this; pbr.frag u_wet_k).
@@ -205,6 +206,8 @@ def set_for(spec):
         return pbr_set, 'tint', float(_get(spec, 'normal_strength', 1.0) or 1.0), {}
     if kind in PROCEDURAL_ONLY or kind == 'glass':
         return None, None, 1.0, {}
+    if kind == 'framing':                  # r12: framing members (framing_mat tags)
+        return 'proc:framing', 'tint', 1.0, {}
     if kind == 'siding':
         alb = str(_get(spec, 'albedo', '') or '')
         return SIDING_SET.get(alb.partition(':')[0], (None, None, 1.0, {}))
@@ -256,6 +259,11 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
                 out['lap'] = lap
         if pid == 2:
             out['roughness'] = min(max(out['roughness'], VINYL_ROUGH[0]), VINYL_ROUGH[1])
+        if pid == 3:                       # r12: u_frame (type, species, incised, veneer stack) from the tag
+            import framing_mat
+            out['frame'] = framing_mat.frame_uniform(key)
+            out['tint_mode'] = 0
+            out['roughness'] = min(max(out['roughness'], 0.45), 0.97)
         return out
     entry = manifest().get(sid)
     if not entry:
@@ -305,5 +313,6 @@ def table() -> list[dict]:
         rows.append({'kind': f'siding/{k}', 'set': sid, 'tint': tint, 'normal': n, **ex})
     for k in sorted(PROCEDURAL_ONLY):
         rows.append({'kind': k, 'set': None, 'tint': 'procedural'})
+    rows.append({'kind': 'framing', 'set': 'proc:framing', 'tint': 'procedural'})
     rows.append({'kind': 'glass', 'set': None, 'tint': 'transmission+fresnel', **GLASS_DEFAULT})
     return rows
