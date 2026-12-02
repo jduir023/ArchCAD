@@ -340,3 +340,19 @@ def test_cq_frame3_members_carry_cp_r12_hook_tags():
     assert skirt and all(f.get('frame_tag') == 'pt' for f in skirt)
     posts = [f for f in pole if f.get('m') in ('pole', 'post')]
     assert posts and all(f.get('frame_tag') == 'pt_incised' for f in posts)
+
+
+def test_cq_frame3_stage_key_prefers_live_view_over_stale_build_stage():
+    """Lot-edge treeline must follow the open viewer stage, not a leftover
+    targets['build_stage']='furnished' from a previous FrameView adapt."""
+    from types import SimpleNamespace as NS
+    from denngl_passes.veg_lib.stage import stage_key, stage_shows_yard
+    fv = NS(targets={'build_stage': 'furnished'})
+    gpu = NS(view=NS(_stage='framing'))
+    assert stage_key(fv, gpu) == 'framing'
+    assert not stage_shows_yard(fv, gpu)
+    gpu.view._stage = 'furnished'
+    assert stage_key(fv, gpu) == 'furnished' and stage_shows_yard(fv, gpu)
+    # no gpu: still honors the target (and a bare key)
+    assert stage_key(fv) == 'furnished'
+    assert stage_key('framing') == 'framing' and not stage_shows_yard('framing')

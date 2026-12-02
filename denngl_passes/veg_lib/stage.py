@@ -28,17 +28,16 @@ def _known(s):
 
 def stage_key(frame_or_stage=None, gpu=None) -> str:
     """Build-stage key: a stage string, Frame.stage, FrameView targets, or gpu.view._stage.
-    Missing / unknown -> furnished (the finished default)."""
+    Missing / unknown -> furnished (the finished default).
+
+    When gpu.view._stage is present it wins over targets['build_stage']: FrameView
+    can carry a stale furnished default from a previous adapt, which would leak
+    lot-edge treeline cards (and other yard items) into framing.
+    """
     if isinstance(frame_or_stage, str):
         return _known(frame_or_stage) or FINISHED
     s = None
-    if frame_or_stage is not None:
-        s = _known(getattr(frame_or_stage, 'stage', None))
-        if s is None:
-            t = getattr(frame_or_stage, 'targets', None) or {}
-            if isinstance(t, dict):
-                s = _known(t.get('build_stage'))
-    if s is None and gpu is not None:
+    if gpu is not None:
         view = getattr(gpu, 'view', None)
         s = _known(getattr(view, '_stage', None))
         if s is None and view is not None and callable(getattr(view, '_filters', None)):
@@ -46,6 +45,12 @@ def stage_key(frame_or_stage=None, gpu=None) -> str:
                 s = _known((view._filters() or {}).get('stage'))
             except Exception:
                 s = None
+    if s is None and frame_or_stage is not None:
+        s = _known(getattr(frame_or_stage, 'stage', None))
+        if s is None:
+            t = getattr(frame_or_stage, 'targets', None) or {}
+            if isinstance(t, dict):
+                s = _known(t.get('build_stage'))
     return s or FINISHED
 
 
