@@ -400,6 +400,7 @@ class CADCanvas(QGraphicsView):
     status_message    = Signal(str)
     selection_changed = Signal(list)    # list[QGraphicsItem]
     viewport_changed  = Signal()        # scroll or resize
+    door_access_requested = Signal(object, str)   # (DoorItem, 'add_stairs' / 'remove_deck' ...)
     scale_changed     = Signal(float)   # scale_ratio updated
     layers_changed    = Signal()        # layer list modified
 
@@ -1378,6 +1379,29 @@ class CADCanvas(QGraphicsView):
 
         act_add_text = menu.addAction('Add Text Here')
 
+        # Exterior access on a selected door (or the door under the cursor).
+        from items import DoorItem as _Door
+        door = None
+        if len(selected) == 1 and isinstance(selected[0], _Door):
+            door = selected[0]
+        else:
+            under = self.itemAt(event.pos())
+            if isinstance(under, _Door):
+                door = under
+        door_acts = {}
+        if door is not None:
+            menu.addSeparator()
+            have = door.access.get('access', 'none')
+            for what in ('stairs', 'porch', 'deck'):
+                if have == what:
+                    door_acts[menu.addAction(f'Remove exterior {what}')] = f'remove_{what}'
+                else:
+                    door_acts[menu.addAction(f'Add exterior {what}')] = f'add_{what}'
+            if door.access.get('awning', 'none') == 'none':
+                door_acts[menu.addAction('Add exterior awning')] = 'add_awning'
+            else:
+                door_acts[menu.addAction('Remove exterior awning')] = 'remove_awning'
+
         if selected:
             menu.addSeparator()
             act_del = menu.addAction(f'Delete Selected  ({len(selected)} item{"s" if len(selected) != 1 else ""})')
@@ -1385,6 +1409,13 @@ class CADCanvas(QGraphicsView):
             act_del = None
 
         chosen = menu.exec(event.globalPos())
+
+        if chosen in door_acts:
+            if not door.isSelected():
+                self.scene().clearSelection()
+                door.setSelected(True)
+            self.door_access_requested.emit(door, door_acts[chosen])
+            return
 
         if chosen == act_add_text:
             text, ok = QInputDialog.getText(self, 'Add Text', 'Enter label:')

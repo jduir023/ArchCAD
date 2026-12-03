@@ -1137,9 +1137,8 @@ def _rich_opening(op, d, p0, p1):
     op['uid'] = d.get('_uid3d')
     if op['kind'] != 'door':
         return
-    acc = {k: d[k] for k in ('access', 'access_mat', 'access_roof', 'awning',
-                             'awning_pitch', 'awning_depth', 'access_w', 'access_d')
-           if k in d}
+    import door_access3d as _da
+    acc = {k: d[k] for k in _da.DOOR_KEYS if k in d}
     if acc:
         op['acc'] = acc
     from door_styles import validate_door_style

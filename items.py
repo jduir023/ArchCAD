@@ -1239,15 +1239,16 @@ class _HostedOpeningMixin:
 
 # ── Door ─────────────────────────────────────────────────────────────────────
 
-# Saved door keys for the 3D access options. Absent means the default.
-DOOR_ACCESS_DEFAULT = {
-    'access': 'auto',          # auto | none | stairs | porch | deck
-    'access_mat': 'wood',      # wood | concrete
-    'access_roof': 'none',     # porch roof: none | gable | lean_to
-    'awning': 'none',          # none | gable | lean_to
-    'awning_pitch': 0.0,       # rise per 12, 0 = default (lean-to 4, gable 6)
-    'awning_depth': 0.0,       # inches, 0 = default (42)
-}
+# Saved door keys for the exterior access (stairs / porch / deck / awning): nothing is added
+# until the user adds it, and only non-default keys are saved (an old file's 'auto' reads as none).
+import door_access3d as _da3
+DOOR_ACCESS_DEFAULT = dict(_da3.ACCESS_DEFAULTS)
+ACCESS_FOUNDATION = 'slab'     # 3D foundation kind the plan's default rise follows (set by the main window)
+
+
+def set_access_foundation(kind) -> None:
+    global ACCESS_FOUNDATION
+    ACCESS_FOUNDATION = str(kind or 'slab')
 
 
 class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphicsItem):
@@ -1352,7 +1353,97 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out':
             # Swing drawn on the other side of the wall.
             r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        al = self._access_layout()
+        if al:
+            t0, t1, _d0, d1 = al[1]['foot']
+            tm = max(abs(t0), abs(t1)) + 14
+            r = r.united(QRectF(w / 2.0 - tm, -d1 - 24, 2 * tm, 2 * d1 + 48))
         return r
+
+    # ── exterior access symbols in the plan ───────────────────────────────────
+
+    def _access_layout(self):
+        """(cfg, layout) for the access the user added, else None."""
+        a = self.access
+        if a.get('access', 'none') == 'none' and a.get('awning', 'none') == 'none':
+            return None
+        cfg = _da3.normalize(a)
+        thr = -_da3.grade_for(ACCESS_FOUNDATION)           # threshold above grade (floor top is z = 0)
+        return cfg, _da3.layout(cfg, float(self.door_width), 3.0, thr, self.direction == 'out')
+
+    def _access_ext_sign(self) -> float:
+        """+1 when the plan's local +y side of the door is the outside (away from the walls' centre)."""
+        sc = self.scene()
+        if sc is None:
+            return 1.0
+        rect = None
+        for it in sc.items():
+            if getattr(it, 'item_type', '') == 'wall':
+                r = it.sceneBoundingRect()
+                rect = r if rect is None else rect.united(r)
+        if rect is None:
+            return 1.0
+        c = rect.center()
+        p0 = self.mapToScene(self.door_width / 2.0, 0.0)
+        p1 = self.mapToScene(self.door_width / 2.0, 1.0)
+        dot = (p1.x() - p0.x()) * (p0.x() - c.x()) + (p1.y() - p0.y()) * (p0.y() - c.y())
+        return 1.0 if dot > 0 else -1.0
+
+    def _paint_access(self, painter, col) -> None:
+        al = self._access_layout()
+        if not al:
+            return
+        cfg, L = al
+        E = self._access_ext_sign()
+        w2 = self.door_width / 2.0
+        roof = cfg['roof'] if cfg['kind'] == 'porch' else 'none'
+        solid = QPen(col, 1.5)
+        solid.setCosmetic(True)
+        thin = QPen(col, 1)
+        thin.setCosmetic(True)
+        dash = QPen(col, 1, Qt.PenStyle.DashLine)
+        dash.setCosmetic(True)
+        fill = QBrush(QColor(190, 160, 100, 55))
+        painter.save()
+        for sh in _da3.shapes2d(L, roof):
+            kind = sh[0]
+            if kind == 'rect':
+                _k, t0, t1, d0, d1, role = sh
+                xa, xb = sorted((w2 - E * t0, w2 - E * t1))
+                ya, yb = sorted((E * d0, E * d1))
+                r = QRectF(xa, ya, xb - xa, yb - ya)
+                if role in ('awning', 'roof'):
+                    painter.setPen(dash)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                elif role == 'flight':
+                    painter.setPen(solid)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                else:
+                    painter.setPen(solid)
+                    painter.setBrush(fill)
+                painter.drawRect(r)
+                if role in ('deck', 'porch', 'stairs'):
+                    name = {'stairs': 'Landing', 'deck': 'Deck', 'porch': 'Porch'}[role]
+                    _lbl(painter, f'{name} {_ft(L["W"] / 12)} x {_ft(L["D"] / 12)}', r.center().x(),
+                         r.center().y() - (0 if L['n'] == 0 else 0))
+                elif role == 'awning':
+                    _lbl(painter, f'Awning {_ft((t1 - t0) / 12)} x {_ft((d1 - d0) / 12)}',
+                         r.center().x(), r.center().y())
+            elif kind == 'line':
+                _k, ta, da_, tb, db, role = sh
+                painter.setPen(thin if role == 'tread' else dash)
+                painter.drawLine(QLineF(w2 - E * ta, E * da_, w2 - E * tb, E * db))
+            elif kind == 'arrow':
+                _k, ta, da_, tb, db = sh
+                x0, y0, x1, y1 = w2 - E * ta, E * da_, w2 - E * tb, E * db
+                painter.setPen(solid)
+                painter.drawLine(QLineF(x0, y0, x1, y1))
+                ang = math.atan2(y1 - y0, x1 - x0)
+                for da2 in (2.6, -2.6):
+                    painter.drawLine(QLineF(x1, y1, x1 + 8 * math.cos(ang + da2), y1 + 8 * math.sin(ang + da2)))
+                if L['n']:
+                    _lbl(painter, 'UP', (x0 + x1) / 2.0 + 10 * math.sin(ang), (y0 + y1) / 2.0 - 10 * math.cos(ang))
+        painter.restore()
 
     def paint(self, painter, option, widget=None):
         w   = self.door_width
@@ -1445,6 +1536,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             _lbl(painter, ft_str, w / 2, side * w / 2)            # feet — inside the swing
             _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))  # inches — across the opening
 
+        self._paint_access(painter, col)
+
         # Rotation handle (only when selected)
         self._draw_rot_handle(painter)
 
@@ -1474,7 +1567,12 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
         for k, dv in DOOR_ACCESS_DEFAULT.items():
             if k in d:
-                item.access[k] = type(dv)(d[k]) if dv is not None else d[k]
+                try:
+                    item.access[k] = type(dv)(d[k]) if dv is not None else d[k]
+                except (TypeError, ValueError):
+                    pass
+        if item.access.get('access') not in _da3.KINDS:       # 'auto' from an earlier build
+            item.access['access'] = 'none'
         item.host_from_dict(d)
         return item
 
