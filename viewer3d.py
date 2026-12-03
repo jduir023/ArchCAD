@@ -28,6 +28,7 @@ Coordinates: scene inches. Plan X → world X, plan Y → world Y, Z up.
 from __future__ import annotations
 
 import math
+import sys
 import os
 import numpy as np
 
@@ -1136,6 +1137,11 @@ def _rich_opening(op, d, p0, p1):
     op['uid'] = d.get('_uid3d')
     if op['kind'] != 'door':
         return
+    acc = {k: d[k] for k in ('access', 'access_mat', 'access_roof', 'awning',
+                             'awning_pitch', 'awning_depth', 'access_w', 'access_d')
+           if k in d}
+    if acc:
+        op['acc'] = acc
     from door_styles import validate_door_style
     ds = validate_door_style(d)
     op['style'] = ds.style
@@ -5826,6 +5832,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
+    access_plans = []
+    if _RICH and not _has_basement(items):
+        import door_access3d as _da
+        access_plans = _da.plan_door_access(sys.modules[__name__], framed, bb,
+                                            _grade_z(kind), structure)
+        if access_plans:
+            _da.clear_landscaping(sys.modules[__name__], items, access_plans)
     if structure == 'pole':
         spec = pole or {}
         _build_pole_frame(
@@ -5922,6 +5935,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
+    if access_plans:
+        for _plan in access_plans:
+            _da.build_access(sys.modules[__name__], faces, _plan, roofing)
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
         spec = pole or {}

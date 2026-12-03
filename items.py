@@ -1239,6 +1239,17 @@ class _HostedOpeningMixin:
 
 # ── Door ─────────────────────────────────────────────────────────────────────
 
+# Saved door keys for the 3D access options. Absent means the default.
+DOOR_ACCESS_DEFAULT = {
+    'access': 'auto',          # auto | none | stairs | porch | deck
+    'access_mat': 'wood',      # wood | concrete
+    'access_roof': 'none',     # porch roof: none | gable | lean_to
+    'awning': 'none',          # none | gable | lean_to
+    'awning_pitch': 0.0,       # rise per 12, 0 = default (lean-to 4, gable 6)
+    'awning_depth': 0.0,       # inches, 0 = default (42)
+}
+
+
 class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphicsItem):
     item_type     = 'door'
     DEFAULT_WIDTH = 36   # 3 ft
@@ -1256,6 +1267,23 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         self.door_style = DEFAULT_STYLE
         self.swing      = DEFAULT_SWING
         self.direction  = DEFAULT_DIRECTION
+        # Exterior access in the 3D view (t798u / t799u). Defaults are not saved.
+        self.access     = dict(DOOR_ACCESS_DEFAULT)
+
+    # ── exterior access (stairs / porch / deck / awning) ─────────────────────
+
+    def access_state(self):
+        return tuple(sorted(self.access.items()))
+
+    def restore_access_state(self, st) -> None:
+        self.access = dict(DOOR_ACCESS_DEFAULT)
+        self.access.update(dict(st))
+        self.update()
+
+    def set_access(self, **kw) -> None:
+        st = dict(self.access)
+        st.update({k: v for k, v in kw.items() if k in DOOR_ACCESS_DEFAULT})
+        self.restore_access_state(tuple(st.items()))
 
     # ── door style (port item 6) ──────────────────────────────────────────────
 
@@ -1431,6 +1459,9 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             'rotation': self.rotation(),
         }
         d.update(self.style_obj().to_dict())   # omits defaults
+        for k, v in self.access.items():       # omits defaults, so old files stay as they were
+            if v != DOOR_ACCESS_DEFAULT[k]:
+                d[k] = v
         return self.host_to_dict(d)
 
     @classmethod
@@ -1441,6 +1472,9 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         item.setRotation(d.get('rotation', 0))
         s = validate_door_style(d)
         item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
+        for k, dv in DOOR_ACCESS_DEFAULT.items():
+            if k in d:
+                item.access[k] = type(dv)(d[k]) if dv is not None else d[k]
         item.host_from_dict(d)
         return item
 

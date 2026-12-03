@@ -1588,7 +1588,7 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
     for group, width_pad, length in ((garages, 24.0, 240.0), (entries, None, 120.0)):
         for _uid, pts in list(group.items())[:12]:
             z0 = min(p[2] for p in pts)
-            if z0 - gz > 24.0:
+            if z0 - gz > 8.0:
                 continue                      # raised floor: no slab at grade
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]

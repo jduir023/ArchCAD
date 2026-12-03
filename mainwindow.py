@@ -2797,6 +2797,57 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_dstyle_frame)
         self._port_prop_frames.append(self._prop_dstyle_frame)
 
+        # — Exterior access: stairs / porch / deck / awning (3D view only) —
+        self._prop_dacc_frame = QFrame()
+        dal = QVBoxLayout(self._prop_dacc_frame)
+        dal.setContentsMargins(0, 0, 0, 0)
+        dal.setSpacing(3)
+        dal.addWidget(_sec('Exterior access (3D)'))
+        daf = QFormLayout()
+        daf.setSpacing(3)
+        self._prop_dacc = QComboBox()
+        for _lab, _k in (('Automatic (stairs if raised)', 'auto'), ('None', 'none'),
+                         ('Stairs with landing', 'stairs'), ('Porch', 'porch'),
+                         ('Deck with stairs', 'deck')):
+            self._prop_dacc.addItem(_lab, _k)
+        self._prop_dmat = QComboBox()
+        self._prop_dmat.addItem('Treated lumber', 'wood')
+        self._prop_dmat.addItem('Concrete', 'concrete')
+        self._prop_droof = QComboBox()
+        for _lab, _k in (('Porch roof: none', 'none'), ('Porch roof: gable', 'gable'),
+                         ('Porch roof: lean-to', 'lean_to')):
+            self._prop_droof.addItem(_lab, _k)
+        self._prop_dawn = QComboBox()
+        for _lab, _k in (('None', 'none'), ('Gable awning', 'gable'),
+                         ('Lean-to awning', 'lean_to')):
+            self._prop_dawn.addItem(_lab, _k)
+        self._prop_dawn_p = QDoubleSpinBox()
+        self._prop_dawn_p.setRange(0.0, 14.0)
+        self._prop_dawn_p.setDecimals(1)
+        self._prop_dawn_p.setSingleStep(0.5)
+        self._prop_dawn_p.setSuffix('/12')
+        self._prop_dawn_p.setSpecialValueText('Default')
+        self._prop_dawn_d = QDoubleSpinBox()
+        self._prop_dawn_d.setRange(0.0, 72.0)
+        self._prop_dawn_d.setDecimals(0)
+        self._prop_dawn_d.setSuffix('"')
+        self._prop_dawn_d.setSpecialValueText('Default')
+        for _c in (self._prop_dacc, self._prop_dmat, self._prop_droof, self._prop_dawn,
+                   self._prop_dawn_p, self._prop_dawn_d):
+            _c.setFixedWidth(170)
+        self._prop_dacc.setToolTip(
+            'What reaches this door when its threshold is more than 8 in above grade. '
+            'Quick 3D view only. The estimate is not changed.')
+        daf.addRow('Access:', self._prop_dacc)
+        daf.addRow('Built of:', self._prop_dmat)
+        daf.addRow('', self._prop_droof)
+        daf.addRow('Awning:', self._prop_dawn)
+        daf.addRow('Awning pitch:', self._prop_dawn_p)
+        daf.addRow('Awning depth:', self._prop_dawn_d)
+        dal.addLayout(daf)
+        pvl.addWidget(self._prop_dacc_frame)
+        self._port_prop_frames.append(self._prop_dacc_frame)
+
         # — Wall finish: thickness / color / cladding (port item 4) —
         from metal_palette import METAL_COLORS as _MC
         self._prop_wfin_frame = QFrame()
@@ -3039,6 +3090,10 @@ class MainWindow(QMainWindow):
         self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
+        for _c in (self._prop_dacc, self._prop_dmat, self._prop_droof, self._prop_dawn):
+            _c.currentIndexChanged.connect(self._prop_commit_door_access)
+        self._prop_dawn_p.editingFinished.connect(self._prop_commit_door_access)
+        self._prop_dawn_d.editingFinished.connect(self._prop_commit_door_access)
         self._prop_wthick.valueChanged.connect(self._prop_commit_wall_finish)
         self._prop_wcolor.currentIndexChanged.connect(self._prop_commit_wall_finish)
         self._prop_wclad.currentIndexChanged.connect(self._prop_commit_wall_finish)
@@ -9391,6 +9446,52 @@ class MainWindow(QMainWindow):
         for w in (self._prop_ddir, self._prop_ddir_lbl):
             w.setVisible(item.door_style != 'open')
         self._prop_dstyle_frame.setVisible(True)
+        self._fill_prop_door_access(item)
+
+    def _fill_prop_door_access(self, item):
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            a = item.access
+            for combo, val in ((self._prop_dacc, a['access']), (self._prop_dmat, a['access_mat']),
+                               (self._prop_droof, a['access_roof']), (self._prop_dawn, a['awning'])):
+                combo.setCurrentIndex(max(0, combo.findData(val)))
+            self._prop_dawn_p.setValue(float(a['awning_pitch']))
+            self._prop_dawn_d.setValue(float(a['awning_depth']))
+            self._prop_droof.setEnabled(a['access'] == 'porch')
+        finally:
+            self._props_updating = prev
+        self._prop_dacc_frame.setVisible(True)
+
+    def _prop_commit_door_access(self, *_):
+        if self._props_updating:
+            return
+        from items import DoorItem as _D
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _D):
+            return
+        item = items[0]
+        new = tuple(sorted({
+            'access': self._prop_dacc.currentData() or 'auto',
+            'access_mat': self._prop_dmat.currentData() or 'wood',
+            'access_roof': self._prop_droof.currentData() or 'none',
+            'awning': self._prop_dawn.currentData() or 'none',
+            'awning_pitch': float(self._prop_dawn_p.value()),
+            'awning_depth': float(self._prop_dawn_d.value()),
+        }.items()))
+        old = item.access_state()
+        if new == old:
+            return
+
+        def _a(it=item, st=new):
+            it.restore_access_state(st)
+
+        def _r(it=item, st=old):
+            it.restore_access_state(st)
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Door access', _a, _r))
+        self._fill_prop_door_access(item)
 
     def _prop_commit_door_style(self, *_):
         if self._props_updating:
