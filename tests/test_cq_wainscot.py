@@ -217,43 +217,119 @@ def _faces(cfg=None, rich=True, stories=1):
         pole=pole, rich=rich, stories=stories)
 
 
+def _band(faces):
+    return [f for f in faces if f.get('part') == 'wainscot']
+
+
+def _caps(faces):
+    return [f for f in faces if f.get('part') == 'wainscot_cap']
+
+
 def test_3d_off_has_no_wainscot_and_matches_missing():
     a, b = _faces(), _faces(None)
     assert len(a) == len(b)
+    assert not _band(a) and not _caps(a)
     assert not any((f.get('finish') or {}).get('wainscot') == 'material' for f in a)
-    assert not any(f.get('part') == 'wainscot_cap' for f in a)
 
 
-def test_3d_stamps_ground_skin_and_adds_cap():
+def test_3d_builds_a_solid_band_and_cap_without_touching_the_siding():
     cfg = {'material': 'thin_brick', 'color': 'Alamo', 'height_in': 36}
-    faces = _faces(cfg)
-    skin = [f for f in faces if (f.get('finish') or {}).get('wainscot') == 'material']
-    assert skin
-    fin = skin[0]['finish']
+    off, faces = _faces(), _faces(cfg)
+    band, caps = _band(faces), _caps(faces)
+    assert band and caps
+    fin = band[0]['finish']
     assert fin['wainscot_material'] == 'thin_brick'
     assert fin['wainscot_color'] == dict(wc.color_choices('thin_brick'))['Alamo']
     assert fin['wainscot_height_in'] == 36.0
-    assert fin['wainscot_proud'] == wc.proud_in('thin_brick')
-    assert all(f['side'] == 'ext' and f['m'] == 'wall_ext' for f in skin)
-    caps = [f for f in faces if f.get('part') == 'wainscot_cap']
-    assert caps and all(f['m'] == 'sill' for f in caps)
-    # The cap sits at the wainscot top.
-    zs = [v[2] for f in caps for v in f['v']]
-    assert min(zs) == pytest.approx(35.95, abs=0.1) and max(zs) == pytest.approx(37.5, abs=0.1)
+    assert fin['wainscot_proud'] >= 1.0                 # in front of the 3/4 in base band
+    assert all(f['side'] == 'ext' and f['m'] == 'wall_ext' for f in band)
+    assert all(f['m'] == 'sill' for f in caps)
+    zs = [v[2] for f in band for v in f['v']]
+    assert max(zs) == pytest.approx(36.0, abs=0.01)
+    czs = [v[2] for f in caps for v in f['v']]
+    assert min(czs) == pytest.approx(35.95, abs=0.05) and max(czs) == pytest.approx(37.5, abs=0.05)
+    # The wall skin itself is unchanged: every OFF face is still there.
+    keep = [f for f in faces if f.get('part') not in ('wainscot', 'wainscot_cap')]
+    assert len(keep) == len(off)
+
+
+def _items_with_openings():
+    items = _house_items()
+    # A window with a low sill (z 32 in, under the 36 in band top) and a door.
+    items.append({'type': 'window', 'x1': 60, 'y1': 0, 'x2': 108, 'y2': 0, 'height': 48})
+    items.append({'type': 'door', 'x': 200, 'y': 0, 'width': 36, 'height': 80, 'rotation': 0})
+    return items
+
+
+def _span_x(f):
+    xs = [v[0] for v in f['v']]
+    return min(xs), max(xs)
+
+
+def test_3d_band_and_cap_never_cover_a_window_or_door():
+    import viewer3d
+    cfg = {'material': 'stone_veneer', 'color': 'Ashfall', 'height_in': 36}
+    faces = viewer3d.build_model(
+        _items_with_openings(), foundation='slab', include_roof=False,
+        structure='stick', pole={'wainscot_cfg': cfg}, rich=True, shutters='louver')
+    front = lambda fs: [f for f in fs if all(abs(v[1]) < 12.0 for v in f['v'])]
+    # Door at x 200..236: nothing of the band or cap within the 5 in casing clearance.
+    for f in front(_band(faces) + _caps(faces)):
+        lo, hi = _span_x(f)
+        assert hi <= 200 - 5.0 + 0.01 or lo >= 236 + 5.0 - 0.01, (lo, hi)
+    # Window x 60..108 (sill 32): the band under it stops below the sill trim,
+    # and the cap does not reach the sill (z 30.75) anywhere over its span.
+    for f in front(_band(faces) + _caps(faces)):
+        lo, hi = _span_x(f)
+        if hi > 60 - 5.0 + 0.01 and lo < 108 + 5.0 - 0.01:
+            assert max(v[2] for v in f['v']) <= 30.75 - 0.2, (lo, hi)
+    # Shutters (louver) are pushed clear too: the notch widens past the casing.
+    notch = [f for f in front(_band(faces)) if _span_x(f)[0] < 60 and _span_x(f)[1] > 20]
+    assert all(max(v[2] for v in f['v']) <= 36.01 for f in notch)
+    left = [f for f in front(_band(faces)) if max(v[2] for v in f['v']) > 31.0]
+    assert all(_span_x(f)[1] <= 60 - 5.0 - 1.2 - 10.0 + 0.5 or _span_x(f)[0] >= 108 + 5.0
+               for f in left if _span_x(f)[1] < 150)
+
+
+def test_3d_notched_band_has_a_run_under_the_window():
+    import viewer3d
+    cfg = {'material': 'thin_brick', 'color': 'Alamo', 'height_in': 36}
+    faces = viewer3d.build_model(
+        _items_with_openings(), foundation='slab', include_roof=False,
+        structure='stick', pole={'wainscot_cfg': cfg}, rich=True)
+    under = [f for f in _band(faces) if all(abs(v[1]) < 12.0 for v in f['v'])
+             and _span_x(f)[0] >= 60 - 23.0 and _span_x(f)[1] <= 108 + 23.0
+             and _span_x(f)[1] - _span_x(f)[0] > 20.0]
+    assert under
+    top = max(v[2] for f in under for v in f['v'])
+    assert 20.0 < top < 31.0
 
 
 def test_3d_height_is_clamped_and_pole_barn_ignores_cfg():
     import viewer3d
     faces = _faces({'material': 'stucco', 'height_in': 200})
-    hs = {(f['finish'] or {}).get('wainscot_height_in') for f in faces
-          if (f.get('finish') or {}).get('wainscot') == 'material'}
-    assert hs == {72.0}
+    assert max(v[2] for f in _band(faces) for v in f['v']) == pytest.approx(72.0, abs=0.01)
     pole_faces = viewer3d.build_model(
         _house_items(), foundation='slab', include_roof=False, structure='pole',
         pole={'wainscot_cfg': {'material': 'stucco', 'height_in': 36}},
         rich=True)
-    assert not any((f.get('finish') or {}).get('wainscot') == 'material'
-                   for f in pole_faces)
+    assert not _band(pole_faces) and not _caps(pole_faces)
+
+
+def test_stone_texture_reads_as_irregular_ledgestone():
+    import numpy as np
+    import scene3d
+    h, t, r = scene3d.texture_maps('wstone:ledge5:a9a095', n=256)
+    lum = t.mean(axis=2)
+    assert (lum < 0.25).mean() > 0.02                    # deep, dark joints
+    assert (lum < 0.25).mean() < 0.3
+    face = lum[lum > 0.2]
+    assert face.std() > 0.07                             # tone varies stone to stone
+    assert h.std() > 0.1 and h.min() == 0.0              # relief + recessed joints
+    # Stones are not all one height: run lengths of joint-free rows vary.
+    col = (lum[:, 100] < 0.25).astype(int)
+    runs = np.diff(np.flatnonzero(np.diff(col) == 1))
+    assert len(set(runs.tolist())) > 3
 
 
 @pytest.mark.parametrize('mid', [m['id'] for m in wc.MATERIALS])
@@ -347,5 +423,18 @@ def test_save_writes_keys_only_when_on_and_loads_them_back(tmp_path):
     assert not any(k.startswith('wainscot') for k in est)
 
 
-
-
+def test_columns_step_down_under_windows_and_drop_short_stubs():
+    import viewer3d
+    wall = {'seg': (400.0, 1, 0, 0, 1), 't': 4.0, 'ops': [
+        {'kind': 'window', 's0': 40.0, 's1': 88.0, 'z0': 32.0, 'z1': 80.0},
+        {'kind': 'window', 's0': 140.0, 's1': 188.0, 'z0': 32.0, 'z1': 80.0},
+        {'kind': 'door', 's0': 300.0, 's1': 336.0, 'z0': 0.0, 'z1': 80.0}]}
+    cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
+    tops = {round(c[2], 2) for c in cols}
+    assert 36.0 in tops and any(t < 30.0 for t in tops)       # full band + stepped-down runs
+    for c0, c1, top in cols:                                  # nothing inside a door's clearance
+        assert c1 <= 300.0 - 5.0 + 0.01 or c0 >= 336.0 + 5.0 - 0.01
+    # The 52 in between the windows is wide enough to keep; a 20 in one is not.
+    wall['ops'][1].update(s0=108.0, s1=156.0)
+    cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
+    assert not any(c[2] >= 36.0 and 88.0 < c[0] < 108.0 for c in cols)

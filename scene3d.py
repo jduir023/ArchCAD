@@ -285,12 +285,12 @@ class MaterialResolver:
         r = m['renderer']
         cov = m['coverage']
         if r == 'stone_ledge':
-            n = f'wstone:ledge:{hx[1:]}'
+            n = f'wstone:ledge5:{hx[1:]}'
             return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=n, normal=n,
                                 roughness_map=n, normal_strength=1.9,
                                 tile=(48.0, 48.0), specular=0.22)
         if r == 'stone_stack':
-            n = f'wstone:stack:{hx[1:]}'
+            n = f'wstone:stack5:{hx[1:]}'
             return MaterialSpec(key, '#ffffff', roughness=0.9, albedo=n, normal=n,
                                 roughness_map=n, normal_strength=2.0,
                                 tile=(48.0, 48.0), specular=0.22)
@@ -544,42 +544,78 @@ def _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine):
         tint = np.where(joint[..., None], base[None, None, :] * 0.62 + 0.18, tint)
         height = np.where(joint, 0.0, 0.35 + 0.65 * (0.5 * fine + 0.5 * rng.random((n, n)).astype(np.float32)))
         return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
-    # wstone: ledgestone (irregular courses 3-6 in) or dry-stack panel (2-3.2 in)
+    # wstone: natural ledgestone / dry-stack. Irregular stones are Voronoi cells
+    # around jittered, staggered seeds (so heights, lengths and edges all vary),
+    # each stone with its own tone, a gentle face tilt and a deep, dark joint.
     style, _, hx = arg.partition(':')
     base = _rgb_of(hx)
-    ledge = style == 'ledge'
-    hf = rng.random((n, n)).astype(np.float32)
-    cedges = _course_edges(rng, 3.0 if ledge else 2.0, 6.0 if ledge else 3.2)
-    ci = np.clip(np.searchsorted(cedges, vv[:, 0], side='right') - 1, 0, len(cedges) - 2)
-    tint = np.zeros((n, n, 3), np.float32)
-    height = np.zeros((n, n), np.float32)
-    jw_v = (0.45 if ledge else 0.22) / 48.0             # joint half-width (normalised)
+    ledge = style.startswith('ledge')
+    return _wain_stone_maps(base, ledge, rng, n, uu, vv, fine)
+
+
+def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
+    ax = 4.2 if ledge else 3.0                       # stones run long on the bed
+    h_lo, h_hi = (2.0, 4.4) if ledge else (1.8, 3.0)
+    l_lo, l_hi = (8.0, 20.0) if ledge else (6.0, 12.0)
+    cedges = _course_edges(rng, h_lo, h_hi) * 48.0
+    seeds = []
+    x0 = 0.0
     for c in range(len(cedges) - 1):
-        sel = np.nonzero(ci == c)[0]
-        if sel.size == 0:
-            continue
-        pe = _course_edges(rng, 6.0 if ledge else 8.0, 20.0 if ledge else 24.0)
-        pe = (pe + float(rng.random())) % 1.0
-        pe = np.sort(pe)
-        u_row = uu[0]
-        pi = np.searchsorted(pe, u_row, side='right') % len(pe)
-        dpe = np.minimum(np.abs(u_row[:, None] - pe[None, :]), 1.0 - np.abs(u_row[:, None] - pe[None, :])).min(axis=1)
-        shade = rng.uniform(0.74, 1.2, size=len(pe))[pi]
-        hue = 1.0 + 0.04 * (rng.random((len(pe), 3)) - 0.5)[pi]
-        for r in sel:
-            v = vv[r, 0]
-            dv = min(v - cedges[c], cedges[c + 1] - v)
-            d = np.minimum(dpe, dv)
-            d = d + 0.0035 * (fine[r] - 0.5) * 2.0 + 0.0022 * (hf[r] - 0.5)
-            joint = d < jw_v
-            face = base[None, :] * (shade[:, None] * hue) * (0.86 + 0.2 * fine[r][:, None]
-                                                              + 0.12 * (hf[r][:, None] - 0.5))
-            # rough-cut face: a little darker toward each joint
-            face = face * (0.9 + 0.1 * ramp(d, 0.01))[:, None]
-            gap = np.array([0.20, 0.19, 0.18], np.float32) if not ledge else np.array([0.40, 0.38, 0.35], np.float32)
-            tint[r] = np.where(joint[:, None], gap, face)
-            height[r] = np.where(joint, 0.0, 0.5 + 0.3 * ramp(d, 0.015) + 0.35 * hf[r]) * (0.85 + 0.3 * fine[r])
-    return height, np.clip(tint, 0, 1).astype(np.float32)
+        yc = 0.5 * (cedges[c] + cedges[c + 1])
+        hc = cedges[c + 1] - cedges[c]
+        k = max(3, int(round(48.0 / (0.5 * (l_lo + l_hi)))))
+        lens = rng.uniform(l_lo, l_hi, size=k)
+        lens = lens * (48.0 / float(lens.sum()))        # runs close exactly at the tile edge
+        x = (x0 + 0.5 * 0.5 * (l_lo + l_hi) + float(rng.uniform(-2.5, 2.5))) % 48.0 if c else float(rng.uniform(0.0, 48.0))
+        x0 = x
+        for ln in lens:
+            seeds.append(((x + 0.5 * float(ln)) % 48.0,
+                          (yc + float(rng.uniform(-0.10, 0.10)) * hc) % 48.0,
+                          rng.random(8)))
+            x += float(ln)
+    m = len(seeds)
+    # Edge wobble so joints are not straight lines.
+    warp = _noise(rng, n, 4)
+    warp2 = _noise(rng, n, 5)
+    ux = (uu * 48.0 + (warp - 0.5) * 1.0 + (fine - 0.5) * 0.4)
+    vy = (vv * 48.0 + (warp2 - 0.5) * 0.6 + (fine - 0.5) * 0.3)
+    d1 = np.full((n, n), 1e9, np.float32)
+    d2 = np.full((n, n), 1e9, np.float32)
+    idx = np.zeros((n, n), np.int32)
+    for k, (sx, sy, _r) in enumerate(seeds):
+        dx = np.abs(ux - sx)
+        dx = np.minimum(dx, 48.0 - dx) / ax
+        dy = np.abs(vy - sy)
+        dy = np.minimum(dy, 48.0 - dy)
+        d = ((dx ** 4 + dy ** 4) ** 0.25).astype(np.float32)   # boxy cells, not hexagons
+        better = d < d1
+        d2 = np.where(better, d1, np.minimum(d2, d))
+        idx = np.where(better, k, idx)
+        d1 = np.where(better, d, d1)
+    edge = (d2 - d1) * 1.0                            # ~inches from a joint
+    jw = 0.20 if ledge else 0.16
+    joint = edge < jw
+    rnd = np.asarray([r for _x, _y, r in seeds], np.float32)        # (m, 8)
+    r = rnd[idx]                                                      # (n, n, 8)
+    shade = 0.80 + 0.40 * r[..., 0]                                   # stone to stone
+    warm = (r[..., 1] - 0.5) * 0.07
+    cool = (r[..., 2] - 0.5) * 0.05
+    tone = np.stack([1.0 + warm, 1.0 + 0.3 * warm + cool * 0.4, 1.0 - warm * 0.9 + cool], -1)
+    dark = (r[..., 3] > 0.78)[..., None]                              # rust / mineral stones
+    tone = np.where(dark, tone * np.array([0.88, 0.84, 0.80], np.float32), tone)
+    # Face tilt: each stone lit slightly differently, like a split face.
+    tilt = (r[..., 4] - 0.5) * 0.35 * ((vv - 0.5) * 2.0) + (r[..., 5] - 0.5) * 0.25 * ((uu - 0.5) * 2.0)
+    face = base[None, None, :] * (shade * (0.9 + 0.2 * fine + tilt))[..., None] * tone
+    ao = 0.62 + 0.38 * np.clip(edge / (1.8 if ledge else 1.2), 0.0, 1.0)
+    face = face * ao[..., None]
+    gap = np.array([0.20, 0.19, 0.18], np.float32)
+    tint = np.where(joint[..., None], gap, face)
+    grit = rng.random((n, n)).astype(np.float32)
+    bev = np.clip((edge - jw) / (1.4 if ledge else 0.9), 0.0, 1.0)
+    height = np.where(joint, 0.0, 0.30 + 0.45 * bev + 0.25 * (0.6 * fine + 0.4 * grit)
+                      + 0.18 * (r[..., 6] - 0.5) + 0.2 * tilt)
+    height = np.clip(height, 0.0, 1.0)
+    return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
 
 
 def texture_maps(name, n=None):
@@ -1384,6 +1420,12 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         wk = fin.get('wainscot')
         skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
                 and res.style == 'shaded' and res.stage != 'sheathing')
+        if fin.get('wainscot_solid'):
+            # Solid building wainscot band (viewer3d): its own geometry around
+            # the openings; only the shaded finished look shows it.
+            if skin:
+                put(uid, 'wainscot', res.key_for(fc, wainscot=True), vs, n, mat)
+            continue
         if skin and wk in ('metal', 'stone', 'material'):
             cut = float(fc.get('wz0', 0.0)) + float(
                 fin.get('wainscot_height_in') or DEFAULT_BASE_HEIGHT_IN)

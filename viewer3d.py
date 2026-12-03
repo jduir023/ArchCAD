@@ -5635,62 +5635,110 @@ def _building_wainscot_cfg(spec):
     }
 
 
-def _apply_building_wainscot(faces, cfg):
-    """Stamp the building wainscot on the ground-floor outside wall skin (3D
-    only; the takeoff reads the estimator settings). A wall that already has
-    its own wainscot keeps it."""
-    import wainscot_catalog as wc
-    proud = wc.proud_in(cfg['material'])
-    for f in faces:
-        if f.get('m') != 'wall_ext' or f.get('side') != 'ext':
-            continue
-        if float(f.get('wz0', 0.0) or 0.0) > 6.0:
-            continue
-        fin = dict(f.get('finish') or {})
-        if (fin.get('wainscot') or 'none') not in ('', 'none', None):
-            continue
-        if fin.get('cladding') == 'metal':
-            continue
-        fin['wainscot'] = 'material'
-        fin['wainscot_material'] = cfg['material']
-        fin['wainscot_color'] = cfg['rgb']
-        fin['wainscot_height_in'] = cfg['height_in']
-        fin['wainscot_proud'] = proud
-        f['finish'] = fin
+_WAIN_CASING_PAD = 5.0      # rich casing is 3.5 in wide, sill horns 4.5 in: stay clear
+_WAIN_CAP_H = 1.5
+_WAIN_MIN_BAND = 3.0
 
 
-def _add_building_wainscot_cap(faces, walls, bb, cfg):
-    """Cap / sill trim along the top of the building wainscot (3D only):
-    a stone sill (lighter) over masonry, a matching trim board elsewhere.
-    It breaks at doors."""
+def _wain_columns(wall, base, h_abs, shutters):
+    """Where the band stands on one wall: ``[(s0, s1, top_z)]``. The band never
+    covers an opening: it stops short of every door / casing, and under a
+    window whose sill is lower than the band top it steps down so the sill,
+    casing and shutters stay clear (shutters hang on the siding above it)."""
+    length = float(wall['seg'][0])
+    half = float(wall.get('t') or 4.0) / 2.0
+    cols = [[-half, length + half, h_abs]]
+    for op in wall.get('ops') or []:
+        s0, s1 = float(op['s0']), float(op['s1'])
+        oz0 = float(op['z0'])
+        if op.get('kind') == 'window':
+            top = oz0 - 1.25 - 0.3 - _WAIN_CAP_H          # cap clears the sill
+            if top >= h_abs:
+                continue                                  # sill is above band + cap
+            pad = _WAIN_CASING_PAD
+            if shutters not in (None, '', 'none') and (s1 - s0) >= 18:
+                pad += 1.2 + min(15.0, max(10.5, (s1 - s0) * 0.36)) + 0.6
+        else:
+            if oz0 > h_abs + _WAIN_CAP_H:
+                continue
+            top = base                                    # doors: no band at all
+            pad = _WAIN_CASING_PAD + (1.0 if op.get('kind') == 'overhead' else 0.5)
+        a, b = s0 - pad, s1 + pad
+        nxt = []
+        for c0, c1, ct in cols:
+            if b <= c0 or a >= c1:
+                nxt.append([c0, c1, ct])
+                continue
+            if a > c0:
+                nxt.append([c0, a, ct])
+            if top - base >= _WAIN_MIN_BAND:
+                nxt.append([max(c0, a), min(c1, b), min(ct, top)])
+            if b < c1:
+                nxt.append([b, c1, ct])
+        cols = nxt
+    cols = [c for c in sorted(cols) if c[1] - c[0] > 1.0]
+    # A short full-height stub squeezed between two openings reads as a stray
+    # block: take it down to the lower neighbor (or drop it beside a door).
+    for i, c in enumerate(cols):
+        if c[2] < h_abs - 0.01 or c[1] - c[0] >= 24.0:
+            continue
+        if c[0] <= -half + 0.5 or c[1] >= length + half - 0.5:
+            continue                                  # a corner piece, keep
+        left = cols[i - 1] if i > 0 and abs(cols[i - 1][1] - c[0]) < 0.01 else None
+        right = cols[i + 1] if i + 1 < len(cols) and abs(cols[i + 1][0] - c[1]) < 0.01 else None
+        c[2] = min(left[2], right[2]) if left is not None and right is not None else base
+    return [(c0, c1, ct) for c0, c1, ct in cols if c1 - c0 > 1.0 and ct - base >= _WAIN_MIN_BAND]
+
+
+def _add_building_wainscot(faces, walls, bb, cfg, shutters='none'):
+    """The building wainscot (3D only; the takeoff reads the estimator
+    settings): a solid band against the ground-floor outside walls, cut around
+    every window and door, with a cap / sill trim on top of each run. The band
+    is its own geometry, so the siding, base trim and openings are untouched.
+    A wall that is metal clad or has its own wainscot keeps it."""
     import wainscot_catalog as wc
     mat = wc.material(cfg['material'])
     cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
     h = float(cfg['height_in'])
-    proud = wc.proud_in(cfg['material'])
-    start = len(faces)
+    proud = max(1.0, wc.proud_in(cfg['material']))        # clears the 3/4 in base band
+    fin_band = {'wainscot': 'material', 'wainscot_material': cfg['material'],
+                'wainscot_color': cfg['rgb'], 'wainscot_height_in': h,
+                'wainscot_proud': proud, 'wainscot_solid': True}
+    cap_rgb = cfg['rgb']
+    if mat['renderer'] in wc.MASONRY_RENDERERS:
+        q = QColor(cap_rgb)
+        cap_rgb = QColor.fromRgbF(*(min(1.0, c * 0.35 + 0.65 * 0.82) for c in
+                                    (q.redF(), q.greenF(), q.blueF()))).name()
     for wall in walls:
         if not wall.get('ext') or float(wall.get('z0', 0.0) or 0.0) > 6.0:
             continue
+        wf = wall.get('finish') or {}
+        if wf.get('cladding') == 'metal':
+            continue
+        if (wf.get('wainscot') or 'none') not in ('', 'none', None):
+            continue
         ext = _wall_ext_sign(wall, cx, cy)
-        out = ext * (float(wall.get('t') or 4.0) / 2.0)
-        n0 = out + ext * 0.05
-        n1 = out + ext * (proud + 0.9)
-        length = float(wall['seg'][0])
-        for sa, sb in _segments_minus(length, _z_cross_gaps(wall, h), pad=0.0):
-            sa, sb = sa + 0.3, sb - 0.3
-            if sb - sa < 1.0:
+        half = float(wall.get('t') or 4.0) / 2.0
+        out = ext * half
+        base = float(wall.get('z0', 0.0) or 0.0)
+        for s0, s1, top in _wain_columns(wall, base, base + h, shutters):
+            if top - base < _WAIN_MIN_BAND:
                 continue
-            _wall_strip(faces, wall, sa, sb, n0, n1, h - 0.05, h + 1.5,
+            start = len(faces)
+            _wall_strip(faces, wall, s0, s1, out - ext * 0.1, out + ext * proud,
+                        base, top, material='sill')
+            for f in faces[start:]:
+                f['m'] = 'wall_ext'
+                f['side'] = 'ext'
+                f['part'] = 'wainscot'
+                f['finish'] = dict(fin_band)
+            start = len(faces)
+            _wall_strip(faces, wall, s0 + 0.2, s1 - 0.2, out + ext * 0.05,
+                        out + ext * (proud + 0.9), top, top + _WAIN_CAP_H,
                         material='sill')
-    _mark_part(faces, start, 'wainscot_cap')
-    rgb = cfg['rgb']
-    if mat['renderer'] in wc.MASONRY_RENDERERS:
-        q = QColor(rgb)
-        rgb = QColor.fromRgbF(*(min(1.0, c * 0.35 + 0.65 * 0.82) for c in
-                                (q.redF(), q.greenF(), q.blueF()))).name()
-    for f in faces[start:]:
-        f['rgb'] = rgb
+            for f in faces[start:]:
+                f['part'] = 'wainscot_cap'
+                f['rgb'] = cap_rgb
 
 
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
@@ -5816,8 +5864,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     _tuck_shell_under_roof(faces)
     wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
-        _apply_building_wainscot(faces, wain_cfg)
-        _add_building_wainscot_cap(faces, framed, bb, wain_cfg)
+        _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
         spec = pole or {}
