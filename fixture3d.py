@@ -580,12 +580,62 @@ def _tree(k, w, h, z, wall_h, blob, kw):
         k.cyl(cx, cy, reach * 0.2, z + trunk_h * 0.88, z + trunk_h * 1.12, 'tree', '#3e7a45')
 
 
+def _hash01(*vals):
+    """Stable [0, 1) from a few numbers (no RNG state)."""
+    h = 2166136261
+    for v in vals:
+        h = ((h ^ (int(round(float(v) * 8.0)) & 0xFFFFFFFF)) * 16777619) & 0xFFFFFFFF
+        h ^= h >> 13
+    return (h & 0xFFFFFF) / float(0x1000000)
+
+
+def lump(faces, corner, story, cx, cy, cz, r, hz, seed, mat, rgb, lon=11):
+    """A rounded, organic foliage mass (ellipsoid dome with a jittered, lumpy surface):
+    the fallback for plant fixtures where no plant asset renders (Classic / Quick 3D).
+    The Foliage material gives it the leaf texture; DennGL replaces it with the real
+    veg assets (scene3d plants)."""
+    rings = ((-0.25, 0.80), (0.12, 1.0), (0.46, 0.93), (0.74, 0.70), (0.93, 0.38))
+    pts = []
+    for k, (zf, rf) in enumerate(rings):
+        row = []
+        for j in range(lon):
+            a = 2 * math.pi * j / lon
+            jit = 0.80 + 0.34 * _hash01(seed, k, j)
+            rr = r * rf * jit
+            x, y = corner(cx + rr * math.cos(a), cy + rr * math.sin(a))
+            row.append((x, y, cz + hz * zf + hz * 0.06 * (jit - 1.0)))
+        pts.append(row)
+    ax, ay = corner(cx, cy)
+    apex = (ax, ay, cz + hz * 1.0)
+    for k in range(len(rings) - 1):
+        for j in range(lon):
+            j2 = (j + 1) % lon
+            _add(faces, [pts[k][j], pts[k][j2], pts[k + 1][j2], pts[k + 1][j]], mat, story, rgb)
+    top = pts[-1]
+    for j in range(lon):
+        _add(faces, [top[j], top[(j + 1) % lon], apex], mat, story, rgb)
+    low = pts[0]
+    _add(faces, [low[j] for j in reversed(range(lon))], mat, story, rgb)
+
+
+_BUSH_GREENS = ('#2f6b3a', '#3e7a45', '#336e3c', '#44804a', '#2a6034')
+
+
 def _one_bush(k, cx, cy, size, z):
     r = max(4.0, size * 0.42)
-    k.cyl(cx, cy, r * 0.28, z, z + 4, 'shrub', TRUNK, sides=6)
-    k.cyl(cx, cy, r, z + 3, z + max(12.0, r * 0.9), 'shrub', PLANT, sides=8)
-    k.cyl(cx, cy, r * 0.55, z + max(10.0, r * 0.75), z + max(16.0, r * 1.15),
-          'shrub', '#3e7a45', sides=7)
+    seed = _hash01(cx, cy, size)
+    k.cyl(cx, cy, r * 0.12, z, z + 5, 'shrub', TRUNK, sides=6)
+    hz = max(14.0, r * 1.5)
+    # one main mass and four smaller leaning lobes, each its own green
+    lobes = [(0.0, 0.0, 1.0, 1.0)]
+    for i in range(4):
+        a = 2 * math.pi * (i + _hash01(seed, i)) / 4
+        lobes.append((math.cos(a) * 0.52, math.sin(a) * 0.52,
+                      0.62 + 0.18 * _hash01(seed, i, 7), 0.62 + 0.25 * _hash01(seed, i, 9)))
+    for i, (ox, oy, rs, hs) in enumerate(lobes):
+        lump(k.faces, k.corner, k.story, cx + ox * r, cy + oy * r, z + 3 + (0 if i == 0 else 1),
+             r * rs * (0.62 if i else 0.86), hz * hs, seed * 97 + i, 'shrub',
+             _BUSH_GREENS[(i + int(seed * 5)) % len(_BUSH_GREENS)])
 
 
 def _shrub(k, w, h, z, wall_h, blob, kw):
@@ -1749,10 +1799,29 @@ def _fence(k, w, h, z, wall_h, blob, kw):
             k.box(-0.4, y, w + 0.4, min(h, y + 3.5), z, z + 74, 'furniture', WOOD_DK)
 
 
+def _gable(k, x0, y0, x1, y1, ze, rise, mat, rgb, ridge_x=True):
+    """Gable roof over the local rect, ridge along x (or y): two slopes and two end triangles."""
+    P = lambda x, y, zz: (*k.corner(x, y), zz)
+    f = k.faces
+    if ridge_x:
+        yr = (y0 + y1) / 2.0
+        _add(f, [P(x0, y0, ze), P(x1, y0, ze), P(x1, yr, ze + rise), P(x0, yr, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x1, y1, ze), P(x0, y1, ze), P(x0, yr, ze + rise), P(x1, yr, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x0, y1, ze), P(x0, y0, ze), P(x0, yr, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x1, y0, ze), P(x1, y1, ze), P(x1, yr, ze + rise)], mat, k.story, rgb)
+    else:
+        xr = (x0 + x1) / 2.0
+        _add(f, [P(x0, y1, ze), P(x0, y0, ze), P(xr, y0, ze + rise), P(xr, y1, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x1, y0, ze), P(x1, y1, ze), P(xr, y1, ze + rise), P(xr, y0, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x0, y0, ze), P(x1, y0, ze), P(xr, y0, ze + rise)], mat, k.story, rgb)
+        _add(f, [P(x1, y1, ze), P(x0, y1, ze), P(xr, y1, ze + rise)], mat, k.story, rgb)
+
+
 def _shed(k, w, h, z, wall_h, blob, kw):
     k.box(0, 0, w, h, z, z + 78, 'furniture', '#c4b49a')
-    k.box(-3, -3, w + 3, h * 0.55, z + 76, z + 88, 'furniture', '#5c4030')
-    k.box(-3, h * 0.45, w + 3, h + 3, z + 76, z + 84, 'furniture', '#5c4030')
+    rise = min(w, h) * 0.26
+    _gable(k, -4, -4, w + 4, h + 4, z + 76, rise, 'furniture', '#5c4030', ridge_x=w >= h)
+    k.box(-4, -4, w + 4, h + 4, z + 74.5, z + 76, 'furniture', '#4a3326')
     k.box(w * 0.35, -0.4, w * 0.65, 1.2, z + 2, z + 64, 'furniture', WOOD_DK)
     k.box(w * 0.15, h * 0.15, w * 0.4, h * 0.4, z + 40, z + 62, 'furniture', GLASS)
 
@@ -1770,8 +1839,13 @@ def _pergola(k, w, h, z, wall_h, blob, kw):
 
 
 def _rock(k, w, h, z, wall_h, blob, kw):
-    k.cyl(w * 0.42, h * 0.48, min(w, h) * 0.32, z, z + min(w, h) * 0.28, 'shape', '#8a8680', sides=8)
-    k.cyl(w * 0.64, h * 0.58, min(w, h) * 0.22, z, z + min(w, h) * 0.2, 'shape', '#6e6a64', sides=7)
+    """Boulder: a few lumpy, fused stones (the old two stacked octagon pucks read as toy blocks)."""
+    s = min(w, h)
+    sd = _hash01(w, h, z)
+    for i, (ox, oy, rr, hh, c) in enumerate(((0.45, 0.48, 0.34, 0.34, '#8a8680'), (0.68, 0.58, 0.22, 0.22, '#78746d'),
+                                            (0.30, 0.62, 0.20, 0.17, '#6e6a64'))):
+        lump(k.faces, k.corner, k.story, w * ox, h * oy, z - s * 0.04, s * rr, s * hh * 1.6,
+             sd * 31 + i, 'shape', c, lon=9)
 
 
 def _tank(k, w, h, z, wall_h, blob, kw):
@@ -2587,7 +2661,7 @@ _BUILDERS = {
 }
 
 
-def build_placed(faces, ftype, label, cat, w, h, rot, px, py, story, wall_h, draw_fn=None):
+def build_placed(faces, ftype, label, cat, w, h, rot, px, py, story, wall_h, draw_fn=None, z0=None):
     """Append one fixture. Returns the family name, or '' if the size is empty."""
     w, h = float(w), float(h)
     if w < 1.0 or h < 1.0:
@@ -2603,7 +2677,7 @@ def build_placed(faces, ftype, label, cat, w, h, rot, px, py, story, wall_h, dra
     fn = _BUILDERS.get(kind, _generic)
     corner = lambda lx, ly, _w=w, _h=h, _r=rot, _x=px, _y=py: _xform(
         lx, ly, _w, _h, _r, _x, _y)
-    z = (int(story) - 1) * float(wall_h)
+    z = (int(story) - 1) * float(wall_h) if z0 is None else float(z0)
     kit = Kit(faces, corner, int(story))
     before = len(faces)
     fn(kit, w, h, z, float(wall_h), blob, kw)

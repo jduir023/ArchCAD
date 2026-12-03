@@ -4013,10 +4013,36 @@ def has_buildable_3d(item_dicts):
     return False
 
 
-def _fixtures(faces, items, wall_h):
+def _site_on_grade(d, cat, kind, blob, story, rooms, decks):
+    """A yard fixture (site / vehicle catalog) standing outside the building sits on the ground,
+    not at floor level (a crawl-space or poured foundation puts grade 6-36 in below the floor,
+    which left sheds, cars, tanks and plants hovering).  Decks, steps and anything on a deck or
+    porch keep the floor-level base."""
+    c = (cat or '').lower()
+    if not (c.startswith('site') or c.startswith('vehicle')):
+        return False
+    if story != 1 or d.get('elev_in') not in (None, '', 0, 0.0) or kind in ('stair', 'stair_l', 'stair_spiral'):
+        return False
+    if 'deck' in blob or 'step' in blob or 'porch' in blob:
+        return False
+    cx = float(d.get('x', 0)) + float(d.get('w', 24)) / 2.0
+    cy = float(d.get('y', 0)) + float(d.get('h', 24)) / 2.0
+    if _in_rooms(cx, cy, rooms, pad=10.0):
+        return False
+    return not any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in decks)
+
+
+def _fixtures(faces, items, wall_h, grade=None):
     from fixture3d import build_placed
     specs = _specs()
     marks = []
+    rooms = [r for r in items if r.get('type') == 'room'] if grade is not None else []
+    decks = []
+    if grade is not None:
+        for r in items:
+            if r.get('type') == 'fixture' and any(k in (str(r.get('fixture_type', '')).lower()) for k in ('deck', 'porch')):
+                decks.append((float(r.get('x', 0)), float(r.get('y', 0)),
+                              float(r.get('x', 0)) + float(r.get('w', 24)), float(r.get('y', 0)) + float(r.get('h', 24))))
     for d in items:
         if d.get('type') != 'fixture':
             continue
@@ -4039,6 +4065,20 @@ def _fixtures(faces, items, wall_h):
 
         pts = [corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)]
         blob = f'{ftype} {label}'.lower()
+        gz_fix = None
+        if grade is not None and _site_on_grade(d, cat, kind, blob, story, rooms, decks):
+            gz_fix = min(float(grade), zbase)
+            zbase = gz_fix
+            d['_gz_fix'] = gz_fix
+        # Plant fixtures: the face list carries a rounded fallback mesh (Classic / Quick 3D) and a
+        # 'plant' record; DennGL swaps the mesh for the real veg assets (scene3d.build_scene).
+        rec = None
+        if kind in ('tree', 'shrub'):
+            rec = {'kind': 'tree' if kind == 'tree' else 'shrub', 'pts': pts, 'w': w, 'h': h,
+                   'z': zbase, 'story': story, 'blob': blob, 'uid': d.get('_uid3d')}
+            rec['kind'] = ('palm' if 'palm' in blob else 'tree') if kind == 'tree' else 'shrub'
+            rec['key'] = (rec['kind'], round(sum(p[0] for p in pts) / 4, 1), round(sum(p[1] for p in pts) / 4, 1))
+        start = len(faces)
         if kind == 'tree':
             cx = sum(p[0] for p in pts) / 4
             cy = sum(p[1] for p in pts) / 4
@@ -4052,10 +4092,15 @@ def _fixtures(faces, items, wall_h):
             elif 'ev' in ftype or 'evergreen' in blob:
                 _cone(faces, cx, cy, reach * 0.42, zbase + trunk_h * 0.25,
                       zbase + trunk_h + reach * 0.35, 'tree', story)
+            for f in faces[start:]:
+                f['plant'] = rec
             continue
         draw = spec[4] if spec and len(spec) > 4 else None
         build_placed(faces, ftype, label, cat, w, h, rot, px, py, story,
-                     _item_height(d, wall_h), draw)
+                     _item_height(d, wall_h), draw, z0=gz_fix)
+        if rec is not None:
+            for f in faces[start:]:
+                f['plant'] = rec
     for k, (start, uid) in enumerate(marks):
         end = marks[k + 1][0] if k + 1 < len(marks) else len(faces)
         for f in faces[start:end]:
@@ -5871,7 +5916,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 for story in range(2, n_stories + 1):
                     z1 = (story - 1) * wall_h
                     _floor_frame(faces, bb, z1 - 9.25, z1, story)
-    _fixtures(faces, items, wall_h)
+    _fixtures(faces, items, wall_h, grade=_grade_z(kind))
     _shapes(faces, items, wall_h)
     if include_roof:
         # Pole barns default to exposed-fastener Mac-D rib (t787u). House
@@ -6115,23 +6160,29 @@ def _finish_trees(faces, items, wall_h):
         w, h = float(d.get('w', 24)), float(d.get('h', 24))
         story = _item_story(d)
         zbase = _item_z0(d, wall_h)
+        if d.get('_gz_fix') is not None:
+            zbase = float(d['_gz_fix'])          # same ground base the trunk got in _fixtures
         rot = float(d.get('rotation', 0))
         px, py = float(d.get('x', 0)), float(d.get('y', 0))
         cx, cy = _xform(w / 2, h / 2, w, h, rot, px, py)
         reach = max(w, h)
         trunk_h = reach * 0.85
-        ring = []
-        for i in range(7):
-            a = 2 * math.pi * i / 7
-            ring.append((cx + reach * 0.38 * math.cos(a),
-                         cy + reach * 0.38 * math.sin(a)))
-        _prism(faces, ring, zbase + trunk_h * 0.55,
-               zbase + trunk_h * 0.95, 'tree', story)
-        cap = [(cx + reach * 0.22 * math.cos(2 * math.pi * i / 6),
-                cy + reach * 0.22 * math.sin(2 * math.pi * i / 6))
-               for i in range(6)]
-        _prism(faces, cap, zbase + trunk_h * 0.88,
-               zbase + trunk_h * 1.15, 'tree', story)
+        from fixture3d import lump, _hash01
+        ident = lambda lx, ly: (lx, ly)
+        sd = _hash01(cx, cy, reach)
+        crown = []
+        for i, (ox, oy, rs, zz) in enumerate(((0, 0, 0.36, 0.0), (0.24, 0.08, 0.26, 0.05),
+                                              (-0.2, 0.14, 0.27, 0.02), (0.02, -0.24, 0.25, 0.04))):
+            lump(crown, ident, story, cx + ox * reach, cy + oy * reach,
+                 zbase + trunk_h * (0.6 + zz), reach * rs, reach * rs * 1.05,
+                 sd * 77 + i, 'tree', ('#2f6b3a', '#3e7a45', '#336e3c', '#44804a')[i])
+        rec = {'kind': 'tree', 'pts': [_xform(0, 0, w, h, rot, px, py), _xform(w, 0, w, h, rot, px, py),
+                                       _xform(w, h, w, h, rot, px, py), _xform(0, h, w, h, rot, px, py)],
+               'w': w, 'h': h, 'z': zbase, 'story': story, 'blob': blob, 'uid': d.get('_uid3d'),
+               'key': ('tree', round(cx, 1), round(cy, 1))}
+        for f in crown:
+            f['plant'] = rec
+        faces.extend(crown)
     return faces
 
 

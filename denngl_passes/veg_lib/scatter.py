@@ -350,6 +350,63 @@ def place(site, vt, keep_out=()) -> np.ndarray:
     return vary(np.asarray(rows, 'f4').reshape(-1, BASE_FLOATS), site)
 
 
+# -- plan-drawn plants (owner t803u: no stacked-prism shrubs) ---------------------------------------
+# A tree / shrub fixture the user drew in the plan is drawn with the same veg assets as the yard's
+# own planting (dome shrub / hawthorn / firebush, shade tree / live oak, sabal / palm), at the
+# fixture's footprint, rooted on the real ground.  Hedge rows get one plant per footprint width.
+PLAN_SHRUBS = (SHRUB, HAWTHORN, FIREBUSH)
+PLAN_CANOPY = 0.92              # canopy diameter / fixture footprint (the 36 in door clearance keeps)
+
+
+def plan_plant_rows(site, vt=None):
+    """(n, INST_FLOATS) rows for site.plants (empty when none / foliage off)."""
+    recs = list(getattr(site, 'plants', None) or []) if site is not None else []
+    if not recs or (vt is not None and not vt.get('veg_plants', True)):
+        return np.zeros((0, INST_FLOATS), 'f4')
+    rows = []
+    for rec in recs:
+        p = rec['pts']
+        c0, c1, c3 = np.asarray(p[0], 'f8'), np.asarray(p[1], 'f8'), np.asarray(p[3], 'f8')
+        eu, ev = c1 - c0, c3 - c0
+        w, h = float(rec['w']), float(rec['h'])
+        ctr = c0 + 0.5 * eu + 0.5 * ev
+        z = float(site.ground_z) if int(rec.get('story', 1)) <= 1 else float(rec.get('z', 0.0))
+        kind = rec.get('kind', 'shrub')
+        u = float(pos_hash(ctr[0], ctr[1], 0x91A7))
+        blob = str(rec.get('blob', ''))
+        if kind == 'palm':
+            sp = SABAL if u < 0.6 else PALM
+            reach = max(w, h)
+            spots = [(0.5, 0.5, reach)]
+            lo_s, hi_s = 0.3, 1.25
+        elif kind == 'tree':
+            sp = LIVE_OAK if (u < 0.35 and max(w, h) > 18 * FT) else TREE
+            spots = [(0.5, 0.5, max(w, h))]
+            lo_s, hi_s = 0.3, 1.3
+        else:
+            sp = COONTIE if ('grass' in blob or 'vine' in blob) else PLAN_SHRUBS[int(u * 3) % 3]
+            short, long_ = min(w, h), max(w, h)
+            spots = []
+            if long_ > short * 2.2:
+                n = max(2, min(8, int(long_ / max(short, 18.0))))
+                for i in range(n):
+                    t = (i + 0.5) / n
+                    spots.append((t, 0.5, short) if w >= h else (0.5, t, short))
+            else:
+                spots = [(0.5, 0.5, long_ if long_ < short * 1.3 else short)]
+            lo_s, hi_s = 0.3, 2.6
+        nom = NOMINAL[sp][0]
+        rng = site.rng('plan%d' % (int(ctr[0] * 8) ^ int(ctr[1] * 8)))
+        for fu, fv, size in spots:
+            q = c0 + fu * eu + fv * ev
+            d = float(size) * (PLAN_CANOPY if kind == 'shrub' else 1.0)
+            scale = min(hi_s, max(lo_s, d / nom))
+            rows.append(_row(rng, float(q[0]), float(q[1]), z, CLASS_OF[sp], (scale, scale), sp))
+    if not rows:
+        return np.zeros((0, INST_FLOATS), 'f4')
+    return vary(np.asarray(rows, 'f4').reshape(-1, BASE_FLOATS), site)
+
+
 # -- QB-15x16 per-instance variation ---------------------------------------------------------
 # Trees looked uniform.  Every plant now gets its own age, proportions, lean and hue on top of
 # the placement's yaw / scale / tint.  All of it is a hash of the instance's plan position

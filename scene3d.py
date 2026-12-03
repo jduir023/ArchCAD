@@ -1020,6 +1020,9 @@ class Scene:
     ground: dict | None = None   # {'z', 'key', 'tile'}: drawn as one large faded plane
     # CQ-14 contract addition: instanced scatter (grass blades), filled by CP.
     scatter: list = field(default_factory=list)   # list[ScatterSpec]
+    # plan-drawn trees / shrubs that DennGL draws with the real veg assets (build_scene(plants=True));
+    # their fallback meshes stay in `meshes` as pick-only proxies.  Each: viewer3d._fixtures 'plant' record.
+    plants: list = field(default_factory=list)
 
     @property
     def triangles(self):
@@ -1305,8 +1308,11 @@ def _add_opening_pick_proxies(meshes, inset=0.0, proud=0.35):
 
 
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
-                siding_id=None, wall_hex=None):
-    """Face list -> Scene of per-(item, material) meshes and PBR materials."""
+                siding_id=None, wall_hex=None, plants=False):
+    """Face list -> Scene of per-(item, material) meshes and PBR materials.
+
+    plants=True (DennGL): plan tree / shrub fixtures become Scene.plants records drawn by the veg
+    pass; their meshes are kept pick-only so selection still works."""
     cam = cam or {'az': 0.85, 'el': 0.58, 'center': np.zeros(3)}
     filters = filters or {}
     colors = dict(colors or {})
@@ -1336,6 +1342,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     fascias = []          # eave fascia faces -> gutters + downspouts
     soffits = []          # flat soffit faces -> wall line under each eave
     garages = {}          # garage door uid -> points -> driveway
+    plant_recs = {}       # id(plant record) -> record (plants=True)
     entries = {}          # entry door uid -> points -> front walk
 
     FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
@@ -1389,6 +1396,12 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             drawn += 1
             continue
         part = fc.get('part') or mat
+        if plants and fc.get('plant') is not None and mat in ('tree', 'shrub', 'trunk'):
+            part = 'plant_proxy'
+            pr = fc['plant']
+            pk2 = pr.get('key') or id(pr)
+            if pk2 not in plant_recs:
+                plant_recs[pk2] = dict(pr, uid=(-1 if uid is None else int(uid)))
         if uid is None and mat in ('roof', 'gable'):
             # Roof planes and gable ends get their own pick ids (runtime only).
             d = n[0] * vs[0][0] + n[1] * vs[0][1] + n[2] * vs[0][2]
@@ -1460,7 +1473,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         idx = np.asarray(b.idx, np.uint32)
         meshes.append(MeshSpec(uid, part, key, arr, idx,
                                tuple(arr[:, 0:3].min(axis=0).tolist()),
-                               tuple(arr[:, 0:3].max(axis=0).tolist()), b.faces))
+                               tuple(arr[:, 0:3].max(axis=0).tolist()), b.faces,
+                               pick_only=(part == 'plant_proxy')))
     _add_opening_pick_proxies(meshes)
     if lo[0] > hi[0]:
         lo, hi = [0, 0, 0], [1, 1, 1]
@@ -1471,7 +1485,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     if ground is not None:
         keys.add(ground['key'])
     mats = {k: res.specs[k] for k in keys}
-    return Scene(meshes, mats, c, r, len(faces), drawn, ground)
+    return Scene(meshes, mats, c, r, len(faces), drawn, ground, plants=list(plant_recs.values()))
 
 
 def _prism(bucket, pts_lo, z0, z1, tile, mat):

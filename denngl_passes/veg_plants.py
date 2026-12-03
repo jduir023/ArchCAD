@@ -297,7 +297,7 @@ class VegPlantsPass(Pass):
     def instances(self, frame):
         vt = self._vt(frame)
         site = site_for_gpu(self.gpu, frame, self._site_cache)
-        key = (None if site is None else site.seed, vt['name'], id(site), vt['foliage'])
+        key = (None if site is None else site.seed, vt['name'], id(site), vt['foliage'], vt.get('veg_plants'))
         if key != self._inst_key_raw:
             keep = []
             ac = anchors(site).get('ac') if site is not None else None
@@ -311,6 +311,10 @@ class VegPlantsPass(Pass):
                 from .veg_lib.yard import access_keepouts
                 keep.extend(access_keepouts(site))           # 36 in off every door's stairs / deck / porch
             self.inst = place(site, vt, keep)
+            from .veg_lib.scatter import plan_plant_rows
+            extra = plan_plant_rows(site, vt)          # plan-drawn trees / shrubs: real veg assets
+            if len(extra):
+                self.inst = np.concatenate([self.inst, extra]) if len(self.inst) else extra
             self._inst_key_raw = key
         return site, vt, self.inst
 

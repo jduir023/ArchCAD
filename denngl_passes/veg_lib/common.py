@@ -222,6 +222,7 @@ class Site:
     layout: dict | None = None          # yard.plan_layout (read only; both Sites)
     eaves: list = field(default_factory=list)       # Eave faces (real eave z, gable flag)
     access: list = field(default_factory=list)      # rects of each door's stairs / deck / porch / awning
+    plants: list = field(default_factory=list)      # plan-drawn trees / shrubs (scene3d.Scene.plants)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -395,7 +396,8 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                 fp_rects=fp, fbeds=fbeds, hard=hard, solids=yard.layout_solids(layout),
                 layout=layout or None, eaves=collect_eaves(meshes, walls, gz),
                 access=[tuple(r) for r in ((layout or {}).get('access') if layout and 'access' in layout
-                                            else yard.access_rects(meshes)) or []])
+                                            else yard.access_rects(meshes)) or []],
+                plants=list(getattr(scene, 'plants', None) or []))
 
 
 def lawn_bounds(site):

@@ -915,7 +915,7 @@ class DennGLWidget(v3.Viewer3DWidget):
             try:
                 self._scene = build_scene(
                     self._faces, self._cam, self._mode, self._filters(),
-                    self._paint_colors(), self._siding_id, self._wall_hex)
+                    self._paint_colors(), self._siding_id, self._wall_hex, plants=True)
             except Exception as exc:          # never crash: fall back to Classic
                 LOG.exception('DennGL scene build failed')
                 self._fail(f'scene build failed: {exc}')
