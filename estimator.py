@@ -10271,6 +10271,7 @@ class MaterialEstimator:
                 corners=int(round(out_corners / max(1, int(
                     getattr(settings, 'num_stories', 1) or 1)))))
         self._add_overhead_door_trim(report, doors, ext, settings)
+        self._add_door_access(report, settings)
         # qb-gc3 fix 5: metal-clad walls get metal trim (corners, J-mold,
         # base) as pieces @ inches, and no vinyl trim. When every exterior
         # wall is metal there is no vinyl package at all (the rim band is
@@ -10783,6 +10784,22 @@ class MaterialEstimator:
                        f'{lf:.0f} lf {what}, +{waste:.0f}% waste. Profile per '
                        f'supplier.{extra}',
                        display='{q}@' + f'{piece}" {name.lower()} (metal)')
+
+    def _add_door_access(self, report, settings):
+        """Stairs / landing / deck / porch / awning lines for doors whose access is
+        drawn (t800u). Nothing for a door with no stored access, so old files are unchanged."""
+        items = getattr(self, '_run_items', None) or []
+        if not any(d.get('type') == 'door' and any(
+                k in d for k in ('access', 'access_mat', 'access_roof', 'awning'))
+                for d in items):
+            return
+        try:
+            import door_access_takeoff as dat
+            dat.add_to_report(report, items, settings,
+                              self._wall_height_in({}, settings),
+                              'pole' if settings.building_type == 'pole_barn' else 'stick')
+        except Exception as exc:                      # a take-off must never break on the 3D plan
+            report.warnings.append(f'Door access lines skipped: {exc}')
 
     def _add_overhead_door_trim(self, report, doors, ext_walls, settings):
         """House-path exterior OH jamb/head trim, same as the barn path."""

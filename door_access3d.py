@@ -35,6 +35,10 @@ PITCH_DEFAULT = {'lean_to': 4.0, 'gable': 6.0}
 ROOF_TH = 3.0
 PT_DECK = '#a69a66'         # treated lumber look
 PT_FRAME = '#8c7f55'
+GAP_DARK = '#4a4330'      # shadow in the 1/8 in decking gaps
+FASCIA = '#b4a778'       # the lighter 5/4x8 board wrapped round a deck's rim (site photos)
+DECK_ALT = ('#a69a66', '#9c9060', '#ada26f')
+BOARD_W, BOARD_GAP = 5.5, 0.125
 CONC = '#b9b5ab'            # poured concrete
 
 KINDS = ('auto', 'none', 'stairs', 'porch', 'deck')
@@ -67,6 +71,17 @@ def normalize(raw):
         'w': num('access_w', 48.0, 360.0),
         'd': num('access_d', 48.0, 240.0),
     }
+
+
+DOOR_KEYS = ('access', 'access_mat', 'access_roof', 'awning', 'awning_pitch', 'awning_depth',
+             'access_w', 'access_d')
+
+
+def is_drawn(op_acc):
+    """A stored access choice on the door (an old file's automatic stairs are not 'drawn')."""
+    cfg = normalize(op_acc)
+    return bool(op_acc) and (cfg['kind'] in ('stairs', 'porch', 'deck') or cfg['awning'] != 'none'
+                             or cfg['roof'] != 'none')
 
 
 def n_risers(rise):
@@ -122,6 +137,7 @@ def plan_door_access(v, walls, bb, grade_z, structure='stick'):
                 'grade': grade_z, 'rise': rise, 'n': n,
                 'W': w, 'D': dep, 'raised': raised,
                 'door_h': float(op['z1']) - z_thr,
+                'drawn': is_drawn(op.get('acc')),
             }
             if kind == 'porch' and cfg['roof'] != 'none':
                 plan['awning'] = 'none'          # the porch roof already covers the door
@@ -327,7 +343,13 @@ def _platform_and_stairs(b):
     # ---- platform ----------------------------------------------------------
     if wood:
         ft = 8.75
-        b.box(-hw, hw, d0, dF + 0.75, zL - 1.5, zL, 'deck', PT_DECK)
+        d_end = dF + 0.75
+        b.box(-hw, hw, d0, d_end, zL - 1.5, zL - 0.75, 'deck_frame', GAP_DARK)      # gap shadow
+        nb = max(1, int((d_end - d0 + BOARD_GAP) / (BOARD_W + BOARD_GAP)))
+        pitch = (d_end - d0 - BOARD_W) / max(nb - 1, 1) if nb > 1 else 0.0
+        for i in range(nb):                   # 5/4x6 boards run along the wall, 1/8 in gaps
+            da_ = d0 + i * pitch
+            b.box(-hw, hw, da_, da_ + BOARD_W, zL - 0.75, zL, 'deck', DECK_ALT[i % 3])
         b.box(-hw, hw, d0, d0 + 1.5, zL - ft, zL - 1.5, 'deck_frame', PT_FRAME)       # ledger
         b.box(-hw, hw, dF - 1.5, dF, zL - ft, zL - 1.5, 'deck_frame', PT_FRAME)       # rim
         b.box(-hw, -hw + 1.5, d0, dF, zL - ft, zL - 1.5, 'deck_frame', PT_FRAME)
@@ -336,6 +358,15 @@ def _platform_and_stairs(b):
         for i in range(1, nj + 1):
             t = -hw + W * i / (nj + 1)
             b.box(t - 0.75, t + 0.75, d0 + 1.5, dF - 1.5, zL - ft, zL - 1.5, 'deck_frame', PT_FRAME)
+        # rim fascia: a lighter board wrapped round the outside of the rim, open at the stair
+        zf0 = zL - ft - 0.5
+        b.box(-hw - 0.75, -hw, d0, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
+        b.box(hw, hw + 0.75, d0, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
+        if n:
+            b.box(-hw - 0.75, -sw / 2 - 1.5, d_end, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
+            b.box(sw / 2 + 1.5, hw + 0.75, d_end, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
+        else:
+            b.box(-hw - 0.75, hw + 0.75, d_end, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
         # structural posts: corners, then at most 96 in apart on the front rim
         fronts = max(2, int(math.ceil(W / 96.0)) + 1)
         for i in range(fronts):
@@ -380,6 +411,9 @@ def _platform_and_stairs(b):
             return
         placed.append((t, d))
         b.post(t, d, 3.5, zf, zt + GUARD_H, 'rail')
+        dc = d + 0.75 if d - 1.75 < d0 + 0.5 else d                       # keep off the wall side
+        b.post(t, dc, 5.0, zt + GUARD_H, zt + GUARD_H + 0.75, 'rail')       # post cap
+        b.post(t, d, 3.0, zt + GUARD_H + 0.75, zt + GUARD_H + 1.5, 'rail')
 
     if roofed:
         for t in (-(hw - 2.75), hw - 2.75):

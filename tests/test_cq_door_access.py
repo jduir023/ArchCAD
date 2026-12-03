@@ -86,7 +86,7 @@ def test_guard_handrail_and_balusters():
     (plan,) = _plan()
     assert plan['rise'] > da.GUARD_TRIGGER                 # 35 in up: guard needed
     top = max(v[2] for f in rail for v in f['v'])
-    assert top - plan['z_land'] == pytest.approx(da.GUARD_H, abs=0.05)
+    assert da.GUARD_H - 0.05 <= top - plan['z_land'] <= da.GUARD_H + 1.55   # post caps ride 1.5 in over the cap rail
     assert 34.0 <= da.HAND_H <= 38.0
     # balusters on the left landing side: 1.5 in posts, gaps under 4 in
     side = []
@@ -270,3 +270,31 @@ def test_awning_and_porch_roofs_stay_under_the_eave():
     top = max(v[2] for x in f if x.get('part') == 'door_awning' for v in x['v'])
     assert top <= min(soffit) - 0.5, (top, min(soffit))
 
+
+def _est(door):
+    from estimator import MaterialEstimator, render_material_list
+    from tests.test_cq_wainscot import _settings
+    its = _items(door)
+    rep = MaterialEstimator().run(its, _settings(foundation_type='posts'))
+    return rep, render_material_list
+
+
+def test_takeoff_adds_door_access_lines_only_for_drawn_access():
+    rep, _r = _est(None)                                    # automatic stairs, nothing stored
+    assert not [ln for ln in rep.lines if ln.category == 'Door Access']
+    for door in ({'access': 'stairs'}, {'access': 'deck', 'awning': 'lean_to'},
+                 {'access': 'porch', 'access_roof': 'gable'}, {'awning': 'gable'},
+                 {'access': 'stairs', 'access_mat': 'concrete'}):
+        rep, render = _est(door)
+        ls = [ln for ln in rep.lines if ln.category == 'Door Access']
+        assert ls, door
+        assert render(rep)                                  # the list view builds
+    rep, _r = _est({'access': 'deck'})
+    d = {ln.description for ln in rep.lines if ln.category == 'Door Access'}
+    assert any('stringer' in x for x in d) and any('decking' in x for x in d) and any('baluster' in x for x in d)
+    assert any('post cap' in x.lower() or 'BC60' in x for x in d)
+    rep, _r = _est({'access': 'stairs', 'access_mat': 'concrete'})
+    assert any(ln.unit == 'cy' for ln in rep.lines if ln.category == 'Door Access')
+    rep, _r = _est({'awning': 'lean_to'})
+    d = {ln.description for ln in rep.lines if ln.category == 'Door Access'}
+    assert any('knee brace' in x for x in d) and any('shingles' in x for x in d) and any('Drip edge' in x for x in d)
