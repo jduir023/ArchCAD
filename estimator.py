@@ -10786,12 +10786,10 @@ class MaterialEstimator:
                        display='{q}@' + f'{piece}" {name.lower()} (metal)')
 
     def _add_door_access(self, report, settings):
-        """Stairs / landing / deck / porch / awning lines for doors whose access is
-        drawn (t800u). Nothing for a door with no stored access, so old files are unchanged."""
+        """Stairs / landing / deck / porch / awning lines for every door access the 3D
+        view draws, automatic stairs included (t800u)."""
         items = getattr(self, '_run_items', None) or []
-        if not any(d.get('type') == 'door' and any(
-                k in d for k in ('access', 'access_mat', 'access_roof', 'awning'))
-                for d in items):
+        if not any(d.get('type') == 'door' for d in items):
             return
         try:
             import door_access_takeoff as dat

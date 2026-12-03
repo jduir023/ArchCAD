@@ -271,16 +271,20 @@ def test_awning_and_porch_roofs_stay_under_the_eave():
     assert top <= min(soffit) - 0.5, (top, min(soffit))
 
 
-def _est(door):
+def _est(door, fdn='posts'):
     from estimator import MaterialEstimator, render_material_list
     from tests.test_cq_wainscot import _settings
     its = _items(door)
-    rep = MaterialEstimator().run(its, _settings(foundation_type='posts'))
+    rep = MaterialEstimator().run(its, _settings(foundation_type=fdn))
     return rep, render_material_list
 
 
-def test_takeoff_adds_door_access_lines_only_for_drawn_access():
-    rep, _r = _est(None)                                    # automatic stairs, nothing stored
+def test_takeoff_counts_every_access_the_3d_draws_including_auto_stairs():
+    rep, _r = _est(None)                                    # automatic stairs on a raised door
+    assert [ln for ln in rep.lines if ln.category == 'Door Access']
+    rep, _r = _est(None, fdn='slab')                        # slab: flush door, nothing drawn
+    assert not [ln for ln in rep.lines if ln.category == 'Door Access']
+    rep, _r = _est({'access': 'none'})                      # asked for none
     assert not [ln for ln in rep.lines if ln.category == 'Door Access']
     for door in ({'access': 'stairs'}, {'access': 'deck', 'awning': 'lean_to'},
                  {'access': 'porch', 'access_roof': 'gable'}, {'awning': 'gable'},

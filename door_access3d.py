@@ -39,6 +39,10 @@ GAP_DARK = '#4a4330'      # shadow in the 1/8 in decking gaps
 FASCIA = '#b4a778'       # the lighter 5/4x8 board wrapped round a deck's rim (site photos)
 DECK_ALT = ('#a69a66', '#9c9060', '#ada26f')
 BOARD_W, BOARD_GAP = 5.5, 0.125
+RAIL_WOOD = '#c2b27a'     # treated-wood guards and handrails (most site photos)
+CAP_DARK = '#3d2b22'      # dark square post caps (site photo, covered porch)
+LATTICE = '#cfc596'
+LATTICE_BACK = '#2b271c'
 CONC = '#b9b5ab'            # poured concrete
 
 KINDS = ('auto', 'none', 'stairs', 'porch', 'deck')
@@ -225,6 +229,8 @@ class _B:
         if z1 - z0 < 0.2 or t1 - t0 < 0.1 or d1 - d0 < 0.1:
             return
         n0 = len(self.faces)
+        if m == 'rail' and rgb is None and self.p['cfg']['mat'] == 'wood':
+            rgb = RAIL_WOOD
         if m in ('porch', 'foundation') and rgb is None:
             rgb = CONC
         self.v._prism(self.faces, self.rect(t0, t1, d0, d1), z0, z1, m, 1, rgb=rgb)
@@ -236,6 +242,8 @@ class _B:
 
     def board(self, a, b, width, depth, zfloor, m, rgb=None):
         """Sloped member between two (t, d, z) points."""
+        if m == 'rail' and rgb is None and self.p['cfg']['mat'] == 'wood':
+            rgb = RAIL_WOOD
         pa = self.xy(a[0], a[1])
         pb = self.xy(b[0], b[1])
         n0 = len(self.faces)
@@ -322,6 +330,26 @@ def build_access(v, faces, plan, roofing='shingles'):
     return info
 
 
+def _lattice(b, axis, a0, a1, fixed, z0, z1):
+    """Square lattice skirting (1x1.5 slats on 4.5 in centres over a dark back) between two points."""
+    if a1 - a0 < 6.0 or z1 - z0 < 6.0:
+        return
+    def bx(s0, s1, f0, f1, za, zb, rgb):
+        if axis == 't':
+            b.box(s0, s1, f0, f1, za, zb, 'deck_frame', rgb)
+        else:
+            b.box(f0, f1, s0, s1, za, zb, 'deck_frame', rgb)
+    bx(a0, a1, fixed, fixed + 0.25, z0, z1, LATTICE_BACK)
+    n = int((a1 - a0) / 4.5)
+    for i in range(n + 1):
+        c = a0 + 0.75 + (a1 - a0 - 1.5) * i / max(n, 1)
+        bx(c - 0.375, c + 0.375, fixed + 0.25, fixed + 1.0, z0, z1, LATTICE)
+    m = int((z1 - z0) / 4.5)
+    for j in range(m + 1):
+        z = z0 + 0.75 + (z1 - z0 - 1.5) * j / max(m, 1)
+        bx(a0, a1, fixed + 0.25, fixed + 1.0, z - 0.375, z + 0.375, LATTICE)
+
+
 def _platform_and_stairs(b):
     p = b.p
     v = b.v
@@ -367,6 +395,16 @@ def _platform_and_stairs(b):
             b.box(sw / 2 + 1.5, hw + 0.75, d_end, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
         else:
             b.box(-hw - 0.75, hw + 0.75, d_end, d_end + 0.75, zf0, zL, 'deck_frame', FASCIA)
+        if zL - gz > 30.0:                    # lattice skirting under a raised deck, open at the stairs
+            zb = gz + 0.5
+            zt_ = zL - ft - 0.5
+            _lattice(b, 'd', d0 + 3.0, dF - 5.0, -hw + 6.0, zb, zt_)
+            _lattice(b, 'd', d0 + 3.0, dF - 5.0, hw - 7.0, zb, zt_)
+            if n:
+                _lattice(b, 't', -hw + 6.0, -sw / 2 - 4.0, dF - 4.0, zb, zt_)
+                _lattice(b, 't', sw / 2 + 4.0, hw - 6.0, dF - 4.0, zb, zt_)
+            else:
+                _lattice(b, 't', -hw + 6.0, hw - 6.0, dF - 4.0, zb, zt_)
         # structural posts: corners, then at most 96 in apart on the front rim
         fronts = max(2, int(math.ceil(W / 96.0)) + 1)
         for i in range(fronts):
@@ -412,8 +450,8 @@ def _platform_and_stairs(b):
         placed.append((t, d))
         b.post(t, d, 3.5, zf, zt + GUARD_H, 'rail')
         dc = d + 0.75 if d - 1.75 < d0 + 0.5 else d                       # keep off the wall side
-        b.post(t, dc, 5.0, zt + GUARD_H, zt + GUARD_H + 0.75, 'rail')       # post cap
-        b.post(t, d, 3.0, zt + GUARD_H + 0.75, zt + GUARD_H + 1.5, 'rail')
+        b.post(t, dc, 5.0, zt + GUARD_H, zt + GUARD_H + 0.75, 'rail', CAP_DARK)       # post cap
+        b.post(t, dc, 3.0, zt + GUARD_H + 0.75, zt + GUARD_H + 1.5, 'rail', CAP_DARK)
 
     if roofed:
         for t in (-(hw - 2.75), hw - 2.75):

@@ -1,7 +1,7 @@
 """Door access takeoff (owner t800u): stairs, landing, deck, porch, awning and the
-concrete option for every exterior door whose access is DRAWN (a stored access key).
-A door that only gets the automatic stairs adds nothing, so an old file's takeoff is
-byte-identical.  Quantities come from the same plan the 3D view builds."""
+concrete option for every exterior door access the 3D view draws, automatic stairs
+included (everything in a drawing is in the estimate).  Quantities come from the same
+plan the 3D view builds."""
 from __future__ import annotations
 
 import math
@@ -101,7 +101,7 @@ def plan_lines(p: dict, roofing: str = 'shingles') -> list[tuple]:
                 add('Fasteners', '1/2" x 4" structural ledger screw (LedgerLOK)',
                     2 * int(math.ceil(W / 16.0)), 'pcs', '2 rows @16 in')
                 add('Fasteners', 'Self-adhesive ledger flashing 6 in (ft)', int(math.ceil(W / 12.0)), 'ft', 'above and behind the ledger')
-                add('Fasteners', 'Hurricane tie H2.5A', nj, 'pcs', 'joist to beam / rim')
+                add('Fasteners', 'H2.5A tie, door access joist to beam / rim', nj, 'pcs', 'joist to beam / rim')
                 sf = W * D / 144.0
                 lf = sf * 12.0 / 5.625
                 add('Deck', '5/4x6x12 treated decking (1/8 in gaps)', _pcs(lf, 12), 'pcs',
@@ -181,7 +181,7 @@ def plan_lines(p: dict, roofing: str = 'shingles') -> list[tuple]:
         add('Roofing', 'Synthetic roof underlayment (400 sqft roll)', int(math.ceil(area * 1.1 / 400.0)), 'rolls', nt)
         add('Roofing', 'Drip edge (10 ft section)', int(math.ceil(edge * WASTE / 10.0)), 'pcs', nt)
         add('Roofing', 'Step / wall flashing (10 ft)', int(math.ceil(wa / 120.0 + 0.001)), 'pcs', 'roof to wall')
-        add('Fasteners', 'Hurricane tie H2.5A (rafters)', (nr if form == 'lean_to' else 2 * ne), 'pcs', nt)
+        add('Fasteners', 'H2.5A tie, door access rafter to plate', (nr if form == 'lean_to' else 2 * ne), 'pcs', nt)
         add('Fasteners', '3" framing screws (1 lb)', 2, 'lb', nt)
     return L
 
@@ -195,7 +195,7 @@ def door_access_plans(items, settings, wall_h, structure='stick'):
     kind = {'slab': 'slab', 'footer_block': 'crawl', 'concrete_wall': 'poured',
             'posts': 'piers'}.get(str(getattr(settings, 'foundation_type', '') or ''), 'slab')
     its, _n = v._prepare([dict(d) for d in items], 1)
-    if not any(d.get('type') == 'door' and any(k in d for k in da.DOOR_KEYS) for d in its):
+    if not any(d.get('type') == 'door' for d in its):
         return []
     bb = v._bbox_of(its)
     prev = v._RICH
@@ -205,7 +205,7 @@ def door_access_plans(items, settings, wall_h, structure='stick'):
         plans = da.plan_door_access(v, walls, bb, v._grade_z(kind), structure)
     finally:
         v._RICH = prev
-    return [p for p in plans if p.get('drawn')]
+    return plans            # everything the 3D view draws, automatic stairs included (t800u)
 
 
 def add_to_report(report, items, settings, wall_h, structure='stick'):
