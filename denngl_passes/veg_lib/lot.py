@@ -22,6 +22,7 @@ import math
 import numpy as np
 
 from .common import FT
+from .yard import access_dist, ACCESS_CLEAR
 
 PROP_FLOATS = 15               # pos 3, normal 3, colour 3, (rough, metal), (wet_k, pool, film, gloss) - QB-15x15
 DECAL_FLOATS = 11
@@ -278,6 +279,8 @@ def anchors(site):
             t = 0.75 if np.dot(b - a, f) < 0 else 0.25
             p, _t, n = _on_wall(w, t, AC_OFF)
             out['ac'] = (float(p[0]), float(p[1]), float(n[0]), float(n[1]))
+    if 'ac' in out and access_dist(site, out['ac'][0], out['ac'][1]) < AC_PAD_HALF + ACCESS_CLEAR:
+        out.pop('ac', None)                                  # never in front of a door's stairs
     if 'ac' not in out or _in_bldg(site, out['ac'][0], out['ac'][1], 16.0):
         out.pop('ac', None)
         fb = _ac_fallback(site)
@@ -299,6 +302,7 @@ def anchors(site):
         out['trash'] = [(float(house_end[0] + side[0] * s * (half_s - 16.0 - k * 28.0) + f[0] * CAN_OFF),
                          float(house_end[1] + side[1] * s * (half_s - 16.0 - k * 28.0) + f[1] * CAN_OFF), yaw, float(dz))
                         for k in range(2)]
+        out['trash'] = [t for t in out['trash'] if access_dist(site, t[0], t[1]) >= 14.0 + ACCESS_CLEAR]
         out['garage'] = (float(house_end[0]), float(house_end[1]))
     return out
 
@@ -348,6 +352,8 @@ def _ac_fallback(site):
                     continue
                 if any(point_in_rects(cx, cy, blockers, 0.5) for cx, cy in corners):
                     continue                              # not on a porch / deck / other slab
+                if access_dist(site, x, y) < AC_PAD_HALF + ACCESS_CLEAR:
+                    continue                              # nor in front of a door's stairs
                 if not all(point_in_poly(cx, cy, site.lawn) for cx, cy in corners):
                     continue
                 d = face_dist(x, y)
@@ -681,6 +687,23 @@ def drop_pts(p0, p1, sag, segs=16):
     return p0 + d * u[:, None] - np.column_stack((np.zeros(len(u)), np.zeros(len(u)), 4 * sag * u * (1 - u)))
 
 
+def _slide_clear(site, a, ab, L, t, lo, hi):
+    """The mast and meter point nearest ``t`` along the wall that is at least 36 in from every
+    door's stairs, landing, deck, porch and awning (None when the wall has no such spot)."""
+    from .yard import access_dist, ACCESS_CLEAR
+
+    def ok(tt):
+        p = a + ab * tt
+        return access_dist(site, float(p[0]), float(p[1])) >= ACCESS_CLEAR
+    if ok(t):
+        return t
+    cands = sorted(np.linspace(lo, hi, max(3, int(L / 6.0))), key=lambda c: abs(c - t))
+    for c in cands:
+        if ok(float(c)):
+            return float(c)
+    return None
+
+
 def service_drop(site):
     """Route the drop from the pole to a weatherhead on the roof edge of the wall
     facing the pole, then a riser down that wall to the meter.  None when the site
@@ -708,6 +731,9 @@ def service_drop(site):
             n = n / max(float(np.linalg.norm(n)), 1e-9)
             lo, hi = (CORNER_IN / L, 1.0 - CORNER_IN / L) if L > 2 * CORNER_IN + 1.0 else (0.15, 0.85)
             t = float(np.clip(np.dot(pole - a, ab) / (L * L), lo, hi))
+            t = _slide_clear(site, a, ab, L, t, lo, hi)
+            if t is None:
+                continue                                  # no spot on this wall clear of every stair / awning
             pnt = a + ab * t
             outward = float(np.dot(pole - pnt, n))
             if outward <= 6.0:

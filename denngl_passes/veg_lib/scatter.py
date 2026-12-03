@@ -109,6 +109,8 @@ def _clear(site, x, y, pad):
         return False
     if point_in_rects(x, y, getattr(site, 'fp_rects', ()) or (), pad):
         return False
+    if yard.access_dist(site, x, y) < yard.ACCESS_CLEAR + pad:
+        return False                           # stairs / deck / porch at a door keep 36 in clear
     return point_in_poly(x, y, site.lawn)
 
 

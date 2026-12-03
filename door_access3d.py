@@ -145,7 +145,7 @@ def _footprint(p):
     return (-t_ext, t_ext, p['d0'], d1)
 
 
-def clear_landscaping(v, items, plans, clear=18.0):
+def clear_landscaping(v, items, plans, clear=18.0, clear_out=36.0):
     """Slide shrubs and trees that stand in the way straight out past the steps
     (3D copy only: the dicts are the model's own copies)."""
     specs = v._specs()
@@ -171,12 +171,20 @@ def clear_landscaping(v, items, plans, clear=18.0):
             ds = [(x - bx) * ox + (y - by) * oy for x, y in pts]
             if max(ts) < t0 - clear or min(ts) > t1 + clear:
                 continue
-            if max(ds) < d0 - clear or min(ds) > d1 + clear:
+            if max(ds) < d0 - clear or min(ds) > d1 + clear_out:
                 continue
-            shift = d1 + clear - min(ds)
+            # slide it sideways (the walk leaves the bottom step straight out, so never out along it)
+            # until 36 in clear of the whole run, to the side its centre is already on
+            tc = (min(ts) + max(ts)) / 2.0
+            if tc >= (t0 + t1) / 2.0:
+                shift = t1 + clear_out - min(ts)
+                sgn = 1.0
+            else:
+                shift = max(ts) - (t0 - clear_out)
+                sgn = -1.0
             if shift > 0:
-                d['x'] = px + ox * shift
-                d['y'] = py + oy * shift
+                d['x'] = px + ux * sgn * shift
+                d['y'] = py + uy * sgn * shift
                 d['_moved_for_access'] = True
 
 
@@ -407,14 +415,58 @@ def _platform_and_stairs(b):
     return info
 
 
+EAVE_FASCIA = 9.0        # an eave's fascia and gutter hang this far under the soffit
+SOFFIT_GAP = 1.0
+
+
+def eave_over(b):
+    """(soffit z, fascia-plane d) of a main-roof eave that overhangs this door's
+    access, else None.  Read from the soffit faces already in the model."""
+    p = b.p
+    t_lim = max(p['W'] / 2.0, p['dw'] / 2.0 + 12.0) + 6.0
+    best = None
+    for f in b.faces:
+        if f.get('m') != 'soffit':
+            continue
+        ts, ds, zs = [], [], []
+        for x, y, z in f['v']:
+            ts.append((x - b.bx) * b.ux + (y - b.by) * b.uy)
+            ds.append((x - b.bx) * b.ox + (y - b.by) * b.oy)
+            zs.append(z)
+        if max(zs) - min(zs) > 0.5 or min(zs) < p['z_head'] + 6.0:
+            continue
+        if max(ts) < -t_lim or min(ts) > t_lim:
+            continue
+        if min(ds) > p['d0'] + 3.0 or max(ds) < p['d0'] + 3.0:
+            continue
+        cand = (min(zs), max(ds))
+        if best is None or cand[0] < best[0]:
+            best = cand
+    return best
+
+
+def _fit(pitch, ok):
+    """The steepest pitch at or under ``pitch`` for which ``ok(p)`` holds."""
+    q = pitch
+    while q > 0.0 and not ok(q):
+        q -= 0.25
+    return max(q, 0.0)
+
+
 def _roofs(b, info):
-    """Porch roof (on posts) or the door awning; returns the numbers."""
+    """Porch roof (on posts) or the door awning; returns the numbers. A roof under
+    a main-roof eave is capped so it never touches the soffit, fascia or gutter."""
     p = b.p
     cfg = p['cfg']
     z_head = p['z_head']
     d0 = p['d0']
     detail = 'metal' if str(b.roofing) == 'metal' else 'shingles'
-    out = {}
+    eave = eave_over(b)
+    out = {'eave': eave}
+    if eave:
+        ze, df = eave
+        cap_near, cap_far = ze - SOFFIT_GAP, ze - EAVE_FASCIA
+        d_far = df - 1.0                              # fascia / gutter plane
     if p['kind'] == 'porch' and cfg['roof'] != 'none':
         style = cfg['roof']
         pitch = cfg['pitch'] or PITCH_DEFAULT[style]
@@ -422,6 +474,13 @@ def _roofs(b, info):
         d_f = d0 + p['D'] + 8.0
         z_front = p['z_land'] + 83.0                    # underside at the front beam
         zb = z_front - 7.25
+        top_f = z_front + ROOF_TH
+        if eave:
+            if style == 'lean_to':
+                pitch = _fit(pitch, lambda q: top_f + (d_f - d0) * q / 12.0 <= cap_near
+                             and top_f + (d_f - d_far) * q / 12.0 <= cap_far)
+            else:
+                pitch = _fit(pitch, lambda q: top_f + hw * q / 12.0 <= cap_far)
         for t in (-(p['W'] / 2.0 - 2.75), p['W'] / 2.0 - 2.75):
             b.post(t, d0 + p['D'] - 2.75, 5.5, p['z_land'], zb, 'deck_frame', PT_FRAME)
         b.box(-(p['W'] / 2.0), p['W'] / 2.0, d0 + p['D'] - 4.5, d0 + p['D'] - 1.0,
@@ -429,7 +488,7 @@ def _roofs(b, info):
         if style == 'gable':
             for t in (-(p['W'] / 2.0 - 2.75), p['W'] / 2.0 - 2.75):
                 b.box(t - 1.75, t + 1.75, d0, d0 + p['D'] - 4.5, zb, z_front, 'deck_frame', PT_FRAME)
-        out.update(_roof_planes(b, style, pitch, -hw, hw, d0, d_f, z_front + ROOF_TH, detail,
+        out.update(_roof_planes(b, style, pitch, -hw, hw, d0, d_f, top_f, detail,
                                 ceiling=True))
         out['roof_underside_front'] = z_front
     else:
@@ -440,22 +499,33 @@ def _roofs(b, info):
         d_f = d0 + depth
         if style == 'lean_to':
             z_wall = z_head + 8.0
+            if eave:
+                z_wall = min(z_wall, cap_near, cap_far + (d_far - d0) * pitch / 12.0)
+                z_wall = max(z_wall, z_head + 7.5)
+                if z_wall - (d_far - d0) * pitch / 12.0 > cap_far + 0.01:
+                    d_f = max(d0 + 12.0, min(d_f, d_far - 1.0))      # stop short of the fascia
+            depth = d_f - d0
             out.update(_roof_planes(b, style, pitch, -wa / 2, wa / 2, d0, d_f, z_wall, detail,
                                     z_is_wall_top=True))
             z_fr = z_wall - depth * pitch / 12.0
         else:
             z_e = z_head + 4.0 + ROOF_TH
+            if eave:
+                d_f = max(d0 + 12.0, min(d_f, d_far - 1.5))         # a hood under the soffit
+                pitch = min(pitch, max(0.0, (cap_near - z_e) / (wa / 2.0) * 12.0))
+                depth = d_f - d0
             out.update(_roof_planes(b, style, pitch, -wa / 2, wa / 2, d0, d_f, z_e, detail))
             z_fr = z_e
         out['awning_w'] = wa
         out['awning_d'] = depth
         # knee braces: wall to the underside of the front edge, both sides
         for t in (-wa / 2 + 3.0, wa / 2 - 3.0):
-            b.board((t, d0, (z_head + 8.0 - ROOF_TH) - 22.0 if style == 'lean_to' else z_head - 14.0),
-                    (t, d_f - 4.0, z_fr - ROOF_TH - 2.0 if style == 'lean_to' else z_fr - ROOF_TH - 2.0),
+            zs0 = (out['z_wall_top'] - ROOF_TH - 22.0) if style == 'lean_to' else z_head - 14.0
+            b.board((t, d0, zs0), (t, d_f - 4.0, z_fr - ROOF_TH - 2.0),
                     1.5, 3.5, z_head - 40.0, 'rail')
     out['style'] = style
     out['pitch'] = pitch
+    out['depth'] = d_f - d0
     return out
 
 

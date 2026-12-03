@@ -195,7 +195,10 @@ def test_landscaping_is_moved_out_of_the_way_but_far_plants_stay():
     viewer3d_items = [d for d in out]
     da.clear_landscaping(viewer3d, viewer3d_items, plans)
     moved = {d['id']: d for d in viewer3d_items if d.get('type') == 'fixture'}
-    assert moved['near']['y'] < -40 - 10                  # slid out past the steps
+    t0, t1, d0, d1 = plans[0]['foot']
+    bx, by = plans[0]['base']
+    ts = [(moved['near']['x'] + a - bx) for a in (0, 36)]   # door faces -y, so t is x - base x
+    assert min(ts) >= t1 + 36 - 0.01 or max(ts) <= t0 - 36 + 0.01   # 36 in clear of the whole run
     assert moved['far']['y'] == -40
     assert near['y'] == -40                                # caller's dict untouched
 
@@ -223,3 +226,47 @@ def test_per_door_keys_reach_the_3d_build_and_quantities_are_reported_only():
     assert q['joists'] == 8 and q['railing_lf'] > 20 and q['treads'] >= 4
     import estimator
     assert not hasattr(estimator, 'door_access3d')
+
+def test_service_drop_slides_clear_of_every_access_rect_and_props_keep_off():
+    import numpy as np
+    from types import SimpleNamespace
+    from denngl_passes.veg_lib import lot, yard
+    site = SimpleNamespace(access=[(40.0, -120.0, 90.0, 0.0)], layout=None)
+    a, ab, L = np.array([0.0, 0.0]), np.array([288.0, 0.0]), 288.0
+    for lo, hi in ((20.0, 268.0),):
+        got = lot._slide_clear(site, a, ab, L, 60.0 / L, lo / L, hi / L)
+        assert got is not None
+        assert yard.access_dist(site, got * L, 0.0) >= 36.0 - 1e-6
+    # nothing fits on a wall that is all access
+    site.access = [(-10.0, -120.0, 300.0, 0.0)]
+    assert lot._slide_clear(site, a, ab, L, 0.5, 0.05, 0.95) is None
+    # shrub scatter circles tile the 36 in margin
+    site.access = [(40.0, -120.0, 90.0, 0.0)]
+    ks = yard.access_keepouts(site)
+    assert ks and all(r >= 18.0 for _x, _y, r in ks)
+    assert min(k[0] for k in ks) <= 4.5 and max(k[0] for k in ks) >= 126.0
+
+
+def test_access_rects_come_from_the_access_meshes_and_are_not_walls():
+    from types import SimpleNamespace
+    import numpy as np
+    from denngl_passes.veg_lib import yard
+    def mesh(part, x0, x1, z0, z1):
+        v = np.array([[x0, 0, z0], [x1, 0, z0], [x1, 40, z1], [x0, 40, z1]], 'f4')
+        return SimpleNamespace(part=part, verts=v, pick_only=False, index=np.array([0, 1, 2, 0, 2, 3]))
+    ms = [mesh('door_access', 40, 90, -120, 0), mesh('door_awning', 50, 80, -60, -10),
+          mesh('door_access', 400, 450, -120, 0), mesh('wall', 0, 288, -2, 0)]
+    r = yard.access_rects(ms)
+    assert len(r) == 2 and r[0][0] == 40 and r[0][3] == 120 and r[1][0] == 400
+
+
+def test_awning_and_porch_roofs_stay_under_the_eave():
+    its = [dict(i) for i in _house_items()]
+    its.append(dict(DOOR, x=240, y=100, rotation=90, awning='gable'))
+    f = viewer3d.build_model(its, foundation='piers', include_roof=True, rich=True,
+                             pole={'house_foundation': True})
+    soffit = [v[2] for x in f if x.get('m') == 'soffit' and max(v[0] for v in x['v']) > 235 and min(v[0] for v in x['v']) > 200 and x['v'][0][2] > 86 for v in x['v']]
+    assert soffit
+    top = max(v[2] for x in f if x.get('part') == 'door_awning' for v in x['v'])
+    assert top <= min(soffit) - 0.5, (top, min(soffit))
+

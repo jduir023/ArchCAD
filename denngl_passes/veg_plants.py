@@ -308,6 +308,8 @@ class VegPlantsPass(Pass):
             if site is not None:
                 from .veg_lib.clutter import keepouts
                 keep.extend(keepouts(site))                  # pots, splash blocks, hose reel
+                from .veg_lib.yard import access_keepouts
+                keep.extend(access_keepouts(site))           # 36 in off every door's stairs / deck / porch
             self.inst = place(site, vt, keep)
             self._inst_key_raw = key
         return site, vt, self.inst

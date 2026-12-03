@@ -221,6 +221,7 @@ class Site:
     solids: list = field(default_factory=list)      # plan polygons of every building (yard.layout_solids)
     layout: dict | None = None          # yard.plan_layout (read only; both Sites)
     eaves: list = field(default_factory=list)       # Eave faces (real eave z, gable flag)
+    access: list = field(default_factory=list)      # rects of each door's stairs / deck / porch / awning
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -330,10 +331,13 @@ def site_from_scene(scene, scatter=None) -> Site | None:
     else:
         return None
     house, z0s, z1s, paved, paved_z, beds = [], [], [], [], [], []
+    from .yard import ACCESS_PARTS
     for m in meshes:
         r, z0, z1 = plan_rect(m)
         key = str(getattr(m, 'material', '') or '').lower()
         part = str(getattr(m, 'part', '') or '').lower()
+        if part in ACCESS_PARTS:
+            continue                           # stairs / deck / awning at a door: not a wall, not paving
         if z0 > gz + 30.0:
             continue
         span = max(r[2] - r[0], r[3] - r[1])
@@ -389,7 +393,9 @@ def site_from_scene(scene, scatter=None) -> Site | None:
     return Site(ground_z=gz, center=center, house=hb, house_rects=house, house_top=top, walls=walls,
                 paved=paved, paved_z=paved_z, beds=beds, lawn=lawn, front=front, seed=footprint_seed(house, paved),
                 fp_rects=fp, fbeds=fbeds, hard=hard, solids=yard.layout_solids(layout),
-                layout=layout or None, eaves=collect_eaves(meshes, walls, gz))
+                layout=layout or None, eaves=collect_eaves(meshes, walls, gz),
+                access=[tuple(r) for r in ((layout or {}).get('access') if layout and 'access' in layout
+                                            else yard.access_rects(meshes)) or []])
 
 
 def lawn_bounds(site):

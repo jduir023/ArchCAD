@@ -93,6 +93,89 @@ PAVED_MAX = 12.0                # a blocker within this of grade (top and thickn
 SOLID_MIN = 96.0                # a house block at least 8 ft both ways = four exterior walls
 
 
+ACCESS_PARTS = ('door_access', 'door_awning')   # stairs / landing / deck / porch / awning at a door
+ACCESS_CLEAR = 36.0                             # props, plants and the meter keep this far off them
+
+
+def access_rects(meshes):
+    """Plan rects of each door's stairs / deck / porch / awning (scene parts door_access and
+    door_awning): the vertices of those meshes, joined when within ~60 in, one bbox per cluster."""
+    pts = []
+    for m in meshes or []:
+        if getattr(m, 'pick_only', False) or str(getattr(m, 'part', '') or '').lower() not in ACCESS_PARTS:
+            continue
+        v = np.asarray(m.verts, 'f8')[:, :3]
+        if not len(v):
+            continue
+        p2 = np.column_stack((v[:, 0], -v[:, 2]))
+        pts.append(p2)
+        idx = np.asarray(getattr(m, 'index', None) if getattr(m, 'index', None) is not None else [], 'i8')
+        idx = idx[:len(idx) // 3 * 3].reshape(-1, 3) if len(idx) else np.zeros((0, 3), 'i8')
+        for ia, ib, ic in idx:                 # fill each triangle so a big deck is one cluster
+            a, b, c = p2[ia], p2[ib], p2[ic]
+            n = int(min(12, math.ceil(max(np.hypot(*(b - a)), np.hypot(*(c - b)), np.hypot(*(a - c))) / 30.0)))
+            if n > 1:
+                for i in range(n + 1):
+                    for j in range(n + 1 - i):
+                        pts.append((a + (b - a) * i / n + (c - a) * j / n)[None, :])
+    if not pts:
+        return []
+    P = np.vstack(pts)
+    cell = 60.0
+    keys = np.floor(P / cell).astype(int)
+    cells = {}
+    for i, (kx, ky) in enumerate(map(tuple, keys)):
+        cells.setdefault((kx, ky), []).append(i)
+    parent = {c: c for c in cells}
+
+    def find(c):
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+    for (kx, ky) in list(cells):
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                n = (kx + dx, ky + dy)
+                if n in cells:
+                    parent[find(n)] = find((kx, ky))
+    groups = {}
+    for c, idx in cells.items():
+        groups.setdefault(find(c), []).extend(idx)
+    out = []
+    for idx in groups.values():
+        q = P[idx]
+        out.append((float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())))
+    return sorted(out)
+
+
+def site_access(site):
+    a = getattr(site, 'access', None)
+    if a:
+        return [tuple(r) for r in a]
+    lay = getattr(site, 'layout', None) or {}
+    return [tuple(r) for r in lay.get('access') or []]
+
+
+def access_dist(site, x, y):
+    """Distance from a plan point to the nearest door access (1e9 when there is none)."""
+    return min([rect_dist(x, y, r) for r in site_access(site)] or [1e9])
+
+
+def access_keepouts(site, clear=ACCESS_CLEAR, step=24.0):
+    """[(x, y, radius)] circles that tile every door access grown by ``clear``: the shrub
+    scatter keeps off them."""
+    out = []
+    for x0, y0, x1, y1 in site_access(site):
+        x0, y0, x1, y1 = x0 - clear, y0 - clear, x1 + clear, y1 + clear
+        nx = max(1, int(math.ceil((x1 - x0) / step)))
+        ny = max(1, int(math.ceil((y1 - y0) / step)))
+        for i in range(nx + 1):
+            for j in range(ny + 1):
+                out.append((x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny, step * 0.75))
+    return out
+
+
 def footprint_rects(spec=None, meshes=None, ground_z=0.0):
     """Plan rects of everything that reaches the lawn: the lawn spec's exclude_rects, else
     the scene meshes (bounds + 2 in, like CP's frame_view._lawn)."""
@@ -536,6 +619,8 @@ def plan_layout(scene, ground_z):
         r, z0, z1 = plan_rect(m)
         if part in ('wall', 'floor', 'gutter', 'eave', 'roof', 'gable', 'fascia', 'soffit') or z0 > ground_z + 30.0:
             continue
+        if part in ACCESS_PARTS:
+            continue                           # door access is a keep-out of its own (access_rects)
         if key.startswith(('grass', 'ground', 'lawn')) or (r[2] - r[0] > GROUND_SLAB and r[3] - r[1] > GROUND_SLAB):
             continue
         if _inside(r, hb, 8.0) or _overlap(r, hb) > 0.5:
@@ -561,6 +646,7 @@ def plan_layout(scene, ground_z):
             'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
             'blockers': [list(r) for r in sorted(set(blockers))], 'paved': [list(r) for r in paved],
             'doors': [list(r) for r in dl], 'solids': [list(r) for r in solids],
+            'access': [list(r) for r in access_rects(meshes)],
             'wall_polys': [[list(p) for p in P] for P in wpolys],
             'stems': [list(sg) for sg in stems]}
 
