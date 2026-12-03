@@ -574,9 +574,9 @@ def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
     """
     T = 48.0
     if ledge:
-        h_lo, h_hi, l_lo, l_hi, jw = 2.2, 4.6, 7.0, 20.0, 0.46
+        h_lo, h_hi, l_lo, l_hi, jw = 2.2, 4.6, 7.0, 20.0, 0.34
     else:
-        h_lo, h_hi, l_lo, l_hi, jw = 1.7, 2.6, 9.0, 24.0, 0.22
+        h_lo, h_hi, l_lo, l_hi, jw = 1.7, 2.6, 9.0, 24.0, 0.14
     ce = _course_edges(rng, h_lo, h_hi) * T
     nc = len(ce) - 1
     warp, warp2 = _noise(rng, n, 4), _noise(rng, n, 5)
@@ -612,10 +612,16 @@ def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
     e_in = edge - thr
     strata = _noise_aniso(rng, n, 3, 44, 2)
     chisel = _noise_aniso(rng, n, 26, 9, 3)
-    shade = 0.80 + 0.40 * r[..., 0]
+    shade = 0.90 + 0.50 * r[..., 0]
     warm = (r[..., 1] - 0.5) * 0.10
     cool = (r[..., 2] - 0.5) * 0.06
     tone = np.stack([1.0 + warm, 1.0 + 0.3 * warm + 0.4 * cool, 1.0 - warm * 0.9 + cool], -1)
+    fam = r[..., 8][..., None]                                   # maker blends: tan / gray / brown stones
+    tan_ = np.array([1.14, 1.02, 0.80], np.float32)
+    brn_ = np.array([0.84, 0.76, 0.68], np.float32)
+    gry_ = np.array([0.97, 0.99, 1.02], np.float32)
+    mixf = np.where(fam < 0.30, tan_, np.where(fam < 0.55, brn_, np.where(fam < 0.80, gry_, np.ones(3, np.float32))))
+    tone = tone * (0.55 + 0.45 * mixf)
     rust = (r[..., 3] > 0.80)[..., None]
     tone = np.where(rust, tone * np.array([0.90, 0.84, 0.76], np.float32), tone)
     tilt = ((r[..., 4] - 0.5) * 0.30 * ((vv - 0.5) * 2.0) + (r[..., 5] - 0.5) * 0.22 * ((uu - 0.5) * 2.0))
@@ -623,7 +629,7 @@ def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
     spec = np.where(grit > 0.975, 0.72, np.where(grit < 0.02, 1.16, 1.0))
     ao = 0.70 + 0.30 * _smooth01(e_in / (1.7 if ledge else 1.0))
     face = base[None, None, :] * (shade * (inner + tilt) * spec * ao)[..., None] * tone
-    under = np.where(edge_y <= edge_x, 0.72, 0.90)             # horizontal joints sit in the overhang's shadow
+    under = np.where(edge_y <= edge_x, 0.70, 0.90)             # horizontal joints sit in the overhang's shadow
     mort = _MORTAR_STONE[None, None, :] * (under * (0.80 + 0.35 * grit))[..., None]
     tint = np.where(joint[..., None], mort, face)
     bev = _smooth01(e_in / (1.1 if ledge else 0.6))
@@ -688,14 +694,15 @@ def _wain_block_maps(base, rng, n, uu, vv, fine):
     e_in = np.minimum(np.minimum((t - 0.047) * 8.0, (1.0 - t) * 8.0), np.minimum((x - 0.023) * 16.0, (1.0 - x) * 16.0))
     margin = _smooth01((e_in - 0.15) / 0.35)               # smooth 3/8 in margin, split face inside
     relief = (0.55 * frac + 0.30 * mid + 0.15 * pitting) * margin + 0.35 * (1.0 - margin)
-    shade = (0.86 + 0.24 * q[..., 0]) * (0.66 + 0.62 * relief)
+    gritf = rng.random((n, n)).astype(np.float32)
+    shade = (0.82 + 0.30 * q[..., 0]) * (0.42 + 1.05 * relief) * (0.80 + 0.40 * gritf)
     warm = (q[..., 1] - 0.5) * 0.06
     tone = np.stack([1.0 + warm, np.ones_like(warm), 1.0 - warm], -1)
     agg = np.where(pitting > 0.965, 0.66, np.where(pitting < 0.03, 1.18, 1.0))
     ao = 0.80 + 0.20 * _smooth01(e_in / 0.6)
     face = base[None, None, :] * (shade * agg * ao)[..., None] * tone
     mort = base[None, None, :] * 0.55 + _MORTAR[None, None, :] * 0.55
-    mort = mort * (0.82 + 0.3 * pitting)[..., None]
+    mort = mort * (0.62 + 0.3 * pitting)[..., None]
     tint = np.where(joint[..., None], mort, face)
     height = np.where(joint, 0.03 * pitting, 0.30 + 0.62 * relief)
     return np.clip(height, 0, 1).astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
@@ -718,7 +725,7 @@ def _wain_shake_maps(rng, n, uu, vv, fine):
     for r_ in range(rows):
         widths = []
         while sum(widths) < T - 1e-6:
-            widths.append(float(rng.uniform(4.0, 9.0)))
+            widths.append(float(rng.uniform(3.2, 10.5)))
         if len(widths) > 1 and T - sum(widths[:-1]) < 3.0:
             widths.pop()
         widths = np.asarray(widths) * (T / float(np.sum(widths)))
@@ -732,12 +739,12 @@ def _wain_shake_maps(rng, n, uu, vv, fine):
             rnd.append(rng.random(6))
         sc += len(widths)
     q = np.asarray(rnd, np.float32)[sid]
-    butt = 0.18 * (q[..., 1] - 0.5) * 2.0 / rows           # ragged butt line, +-0.18 of a course
+    butt = 0.34 * (q[..., 1] - 0.5) * 2.0 / rows           # ragged butt line, +-0.18 of a course
     tt = np.clip(t - butt * 0.5, 0.0, 1.0)
-    shade = 0.78 + 0.36 * q[..., 0]
+    shade = 0.70 + 0.52 * q[..., 0]
     taper = 1.0 + 0.10 * (q[..., 2] - 0.5) * (uu * 0.0 + 1.0)
-    streak = 0.88 + 0.24 * grain + 0.10 * (fibre - 0.5)
-    dark_under = 0.45 + 0.55 * _smooth01(tt / 0.22)          # shadow gathers under the butt
+    streak = 0.72 + 0.56 * grain + 0.22 * (fibre - 0.5)
+    dark_under = 0.30 + 0.70 * _smooth01(tt / 0.20)          # shadow gathers under the butt
     gap = edge < 0.10
     lum = shade * streak * taper * dark_under * (0.92 + 0.10 * fine)
     lum = np.where(gap, 0.30, lum)
