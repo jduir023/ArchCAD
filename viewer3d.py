@@ -5617,6 +5617,82 @@ def _apply_pole_finishes(faces, roofing, pole):
             f['rgb'] = trim_c
 
 
+def _building_wainscot_cfg(spec):
+    """The per-structure wainscot (houses, sheds, garages) carried in the
+    ``pole`` spec dict as ``wainscot_cfg``; None when it is off. Pole barns
+    never read it (they keep the metal wainscot path)."""
+    cfg = (spec or {}).get('wainscot_cfg')
+    if not cfg:
+        return None
+    import wainscot_catalog as wc
+    mid = str(cfg.get('material') or wc.DEFAULT_MATERIAL)
+    name = wc.color_name(mid, cfg.get('color'))
+    return {
+        'material': mid, 'color': name,
+        'rgb': cfg.get('rgb') or wc.color_hex(mid, name),
+        'height_in': _clamp_wainscot_height_in(
+            cfg.get('height_in') or float(cfg.get('height_ft') or 3.0) * 12.0),
+    }
+
+
+def _apply_building_wainscot(faces, cfg):
+    """Stamp the building wainscot on the ground-floor outside wall skin (3D
+    only; the takeoff reads the estimator settings). A wall that already has
+    its own wainscot keeps it."""
+    import wainscot_catalog as wc
+    proud = wc.proud_in(cfg['material'])
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') != 'ext':
+            continue
+        if float(f.get('wz0', 0.0) or 0.0) > 6.0:
+            continue
+        fin = dict(f.get('finish') or {})
+        if (fin.get('wainscot') or 'none') not in ('', 'none', None):
+            continue
+        if fin.get('cladding') == 'metal':
+            continue
+        fin['wainscot'] = 'material'
+        fin['wainscot_material'] = cfg['material']
+        fin['wainscot_color'] = cfg['rgb']
+        fin['wainscot_height_in'] = cfg['height_in']
+        fin['wainscot_proud'] = proud
+        f['finish'] = fin
+
+
+def _add_building_wainscot_cap(faces, walls, bb, cfg):
+    """Cap / sill trim along the top of the building wainscot (3D only):
+    a stone sill (lighter) over masonry, a matching trim board elsewhere.
+    It breaks at doors."""
+    import wainscot_catalog as wc
+    mat = wc.material(cfg['material'])
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    h = float(cfg['height_in'])
+    proud = wc.proud_in(cfg['material'])
+    start = len(faces)
+    for wall in walls:
+        if not wall.get('ext') or float(wall.get('z0', 0.0) or 0.0) > 6.0:
+            continue
+        ext = _wall_ext_sign(wall, cx, cy)
+        out = ext * (float(wall.get('t') or 4.0) / 2.0)
+        n0 = out + ext * 0.05
+        n1 = out + ext * (proud + 0.9)
+        length = float(wall['seg'][0])
+        for sa, sb in _segments_minus(length, _z_cross_gaps(wall, h), pad=0.0):
+            sa, sb = sa + 0.3, sb - 0.3
+            if sb - sa < 1.0:
+                continue
+            _wall_strip(faces, wall, sa, sb, n0, n1, h - 0.05, h + 1.5,
+                        material='sill')
+    _mark_part(faces, start, 'wainscot_cap')
+    rgb = cfg['rgb']
+    if mat['renderer'] in wc.MASONRY_RENDERERS:
+        q = QColor(rgb)
+        rgb = QColor.fromRgbF(*(min(1.0, c * 0.35 + 0.65 * 0.82) for c in
+                                (q.redF(), q.greenF(), q.blueF()))).name()
+    for f in faces[start:]:
+        f['rgb'] = rgb
+
+
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                eave_in, kind, n_stories, roofing, shutters, structure, pole):
     """One building: its own walls, frame, and roof, at its drawn box."""
@@ -5738,6 +5814,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 for f in faces[n0:]:
                     f['nofit'] = True
     _tuck_shell_under_roof(faces)
+    wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
+    if wain_cfg is not None and _RICH:
+        _apply_building_wainscot(faces, wain_cfg)
+        _add_building_wainscot_cap(faces, framed, bb, wain_cfg)
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
         spec = pole or {}

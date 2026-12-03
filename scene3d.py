@@ -198,6 +198,10 @@ class MaterialResolver:
             if is_skin and (m != 'wall_int' or fin):
                 if wainscot:
                     kind = fin.get('wainscot')
+                    if kind == 'material':
+                        # Per-structure wainscot (owner t795u): catalog id + color.
+                        return (f"wain:{fin.get('wainscot_material')}:"
+                                f"{_hexn(fin.get('wainscot_color'))[1:]}")
                     if kind == 'stone':
                         return f"stone:{fin.get('stone_style') or 'limestone'}"
                     col = normalize_metal_color(
@@ -270,6 +274,65 @@ class MaterialResolver:
             return f"enamel:{_hexn(rgb or self.pal.get(m))}"
         return f"matte:{_hexn(rgb or self.pal.get(m))}"
 
+    def _make_wain(self, key, arg):
+        """Per-structure wainscot: ``wain:<catalog id>:<rrggbb>``. Every look
+        is procedural (no image assets): coloured stone / brick / block maps,
+        laps, board and batten, shake, metal rib, stucco."""
+        import wainscot_catalog as WC
+        mid, _, hx6 = arg.partition(':')
+        hx = _hexn('#' + hx6)
+        m = WC.material(mid)
+        r = m['renderer']
+        cov = m['coverage']
+        if r == 'stone_ledge':
+            n = f'wstone:ledge:{hx[1:]}'
+            return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=n, normal=n,
+                                roughness_map=n, normal_strength=1.9,
+                                tile=(48.0, 48.0), specular=0.22)
+        if r == 'stone_stack':
+            n = f'wstone:stack:{hx[1:]}'
+            return MaterialSpec(key, '#ffffff', roughness=0.9, albedo=n, normal=n,
+                                roughness_map=n, normal_strength=2.0,
+                                tile=(48.0, 48.0), specular=0.22)
+        if r == 'brick':
+            n = f'wbrick:{hx[1:]}'
+            return MaterialSpec(key, '#ffffff', roughness=0.88, albedo=n, normal=n,
+                                roughness_map=n, normal_strength=2.0,
+                                tile=(48.0, 48.0), specular=0.2)
+        if r == 'block':
+            n = f'wblock:{hx[1:]}'
+            return MaterialSpec(key, '#ffffff', roughness=0.95, albedo=n, normal=n,
+                                roughness_map=n, normal_strength=1.7,
+                                tile=(48.0, 48.0), specular=0.15)
+        if r == 'lap':
+            e = float(cov.get('exposure_in', 4.0) or 4.0)
+            joint = 'top' if m['id'] == 'vinyl_lap' else 'bottom'
+            alb, nrm, tile = siding_texture({'kind': 'lap', 'exposure': e, 'joint': joint})
+            return MaterialSpec(key, _tone_white(hx), roughness=0.62, albedo=alb,
+                                normal=nrm, roughness_map=alb, normal_strength=2.1,
+                                tile=tile, specular=0.28)
+        if r == 'shake':
+            n = 'wshake:7'
+            return MaterialSpec(key, _tone_white(hx), roughness=0.7, albedo=n,
+                                normal=n, roughness_map=n, normal_strength=2.2,
+                                tile=(48.0, 42.0), specular=0.25)
+        if r in ('board_batten', 'cedar_bb'):
+            sp = 12.0 if r == 'board_batten' else 11.75
+            n = f'wbatten:{sp:g}:2.5'
+            wood = r == 'cedar_bb'
+            return MaterialSpec(key, _tone_white(hx), roughness=0.8 if wood else 0.7,
+                                albedo=n, normal=n, roughness_map=n,
+                                normal_strength=2.0, tile=(sp * max(1, int(round(48.0 / sp))), 48.0),
+                                specular=0.22 if wood else 0.3)
+        if r == 'metal_rib':
+            return MaterialSpec(key, hx, roughness=0.22, metalness=0.08,
+                                albedo='macdrib', normal='macdrib',
+                                roughness_map='macdrib', normal_strength=2.8,
+                                tile=(METAL_COVER_IN, METAL_COVER_IN),
+                                specular=0.78, clearcoat=0.45)
+        return MaterialSpec(key, hx, roughness=0.95, albedo='stucco', normal='stucco',
+                            normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
+
     # -- spec for a key ---------------------------------------------------
     def spec(self, key):
         s = self.specs.get(key)
@@ -326,6 +389,8 @@ class MaterialResolver:
                                 normal_strength=2.8,
                                 tile=(METAL_COVER_IN, METAL_COVER_IN),
                                 specular=0.78, clearcoat=0.45)
+        if kind == 'wain':
+            return self._make_wain(key, arg)
         if kind == 'stone':
             style = arg if arg in STONE_COLORS else 'limestone'
             return MaterialSpec(key, '#ffffff', roughness=0.92, albedo=f'stone:{style}',
@@ -425,6 +490,98 @@ def _noise(rng, n, octaves=4):
     return out / total
 
 
+def _rgb_of(hexstr):
+    q = QColor('#' + str(hexstr).lstrip('#'))
+    if not q.isValid():
+        q = QColor('#888888')
+    return np.array([q.redF(), q.greenF(), q.blueF()], np.float32)
+
+
+def _course_edges(rng, lo, hi, total=48.0):
+    """Normalised 0..1 edges of random-size courses that fill ``total`` in."""
+    e = [0.0]
+    while e[-1] < total - 1e-6:
+        e.append(e[-1] + float(rng.uniform(lo, hi)))
+    if len(e) > 2 and total - e[-2] < lo * 0.6:
+        e.pop(-2)
+    e[-1] = total
+    return np.asarray(e, np.float64) / total
+
+
+def _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine):
+    """(height, tint rgb) for coloured wainscot masonry. The maker's color is
+    in the texture name, so mortar stays light while the units take the color."""
+    ramp = lambda d, w: np.clip(d / w, 0.0, 1.0)
+    if kind == 'wbrick':
+        base = _rgb_of(arg)
+        rows = 16                                       # 3 in course (2-5/8 + 3/8 joint)
+        row = np.minimum((vv * rows).astype(int), rows - 1)
+        t = (vv * rows) % 1.0
+        xx = (uu * 6.0 + (row % 2) * 0.5) % 6.0         # 8 in unit
+        bi = xx.astype(int)
+        x = xx % 1.0
+        joint = (t < 0.125) | (x < 0.047)
+        bid = (bi * 7 + row * 13) % 31
+        shade = rng.uniform(0.82, 1.14, size=31)[bid] * (0.94 + 0.1 * fine)
+        tint = base[None, None, :] * shade[..., None]
+        tint = np.where(joint[..., None], np.array([0.70, 0.68, 0.64], np.float32), tint)
+        edge = np.minimum(np.minimum(t, 1.0 - t) * 8.0, np.minimum(x, 1.0 - x) * 6.0 * 8.0 / 3.0)
+        height = np.where(joint, 0.0, 0.7 + 0.3 * ramp(edge, 0.5)) * (0.97 + 0.04 * fine)
+        return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+    if kind == 'wblock':
+        base = _rgb_of(arg)
+        rows, cols = 6, 3                               # 8 x 16 in units
+        row = np.minimum((vv * rows).astype(int), rows - 1)
+        t = (vv * rows) % 1.0
+        xx = (uu * cols + (row % 2) * 0.5) % cols
+        bi = xx.astype(int)
+        x = xx % 1.0
+        joint = (t < 0.047) | (x < 0.023)
+        bid = (bi * 5 + row * 3) % 17
+        shade = rng.uniform(0.88, 1.08, size=17)[bid]
+        grain = 0.82 + 0.3 * fine + 0.12 * (rng.random((n, n)).astype(np.float32) - 0.5)
+        tint = base[None, None, :] * (shade * grain)[..., None]
+        tint = np.where(joint[..., None], base[None, None, :] * 0.62 + 0.18, tint)
+        height = np.where(joint, 0.0, 0.35 + 0.65 * (0.5 * fine + 0.5 * rng.random((n, n)).astype(np.float32)))
+        return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+    # wstone: ledgestone (irregular courses 3-6 in) or dry-stack panel (2-3.2 in)
+    style, _, hx = arg.partition(':')
+    base = _rgb_of(hx)
+    ledge = style == 'ledge'
+    hf = rng.random((n, n)).astype(np.float32)
+    cedges = _course_edges(rng, 3.0 if ledge else 2.0, 6.0 if ledge else 3.2)
+    ci = np.clip(np.searchsorted(cedges, vv[:, 0], side='right') - 1, 0, len(cedges) - 2)
+    tint = np.zeros((n, n, 3), np.float32)
+    height = np.zeros((n, n), np.float32)
+    jw_v = (0.45 if ledge else 0.22) / 48.0             # joint half-width (normalised)
+    for c in range(len(cedges) - 1):
+        sel = np.nonzero(ci == c)[0]
+        if sel.size == 0:
+            continue
+        pe = _course_edges(rng, 6.0 if ledge else 8.0, 20.0 if ledge else 24.0)
+        pe = (pe + float(rng.random())) % 1.0
+        pe = np.sort(pe)
+        u_row = uu[0]
+        pi = np.searchsorted(pe, u_row, side='right') % len(pe)
+        dpe = np.minimum(np.abs(u_row[:, None] - pe[None, :]), 1.0 - np.abs(u_row[:, None] - pe[None, :])).min(axis=1)
+        shade = rng.uniform(0.74, 1.2, size=len(pe))[pi]
+        hue = 1.0 + 0.04 * (rng.random((len(pe), 3)) - 0.5)[pi]
+        for r in sel:
+            v = vv[r, 0]
+            dv = min(v - cedges[c], cedges[c + 1] - v)
+            d = np.minimum(dpe, dv)
+            d = d + 0.0035 * (fine[r] - 0.5) * 2.0 + 0.0022 * (hf[r] - 0.5)
+            joint = d < jw_v
+            face = base[None, :] * (shade[:, None] * hue) * (0.86 + 0.2 * fine[r][:, None]
+                                                              + 0.12 * (hf[r][:, None] - 0.5))
+            # rough-cut face: a little darker toward each joint
+            face = face * (0.9 + 0.1 * ramp(d, 0.01))[:, None]
+            gap = np.array([0.20, 0.19, 0.18], np.float32) if not ledge else np.array([0.40, 0.38, 0.35], np.float32)
+            tint[r] = np.where(joint[:, None], gap, face)
+            height[r] = np.where(joint, 0.0, 0.5 + 0.3 * ramp(d, 0.015) + 0.35 * hf[r]) * (0.85 + 0.3 * fine[r])
+    return height, np.clip(tint, 0, 1).astype(np.float32)
+
+
 def texture_maps(name, n=None):
     """(height, albedo_rgb) float arrays (rows = v from 0 at the bottom)."""
     n = int(n or _TEX_SIZE)
@@ -433,6 +590,10 @@ def texture_maps(name, n=None):
     vv, uu = np.meshgrid(v, v, indexing='ij')
     fine = _noise(rng, n, 5)
     kind, _, arg = name.partition(':')
+    if kind == 'wbatten':               # same board and batten, procedural-only name
+        kind = 'batten'
+    elif kind == 'wshake':              # staggered shakes, baked (no wood-grain set)
+        kind = 'shake'
     lum = np.ones((n, n), np.float32)
     height = np.zeros((n, n), np.float32)
     tint = None
@@ -594,6 +755,8 @@ def texture_maps(name, n=None):
         tint = np.stack([0.62 * shade, 0.30 * shade, 0.24 * shade], -1)
         tint = np.where(joint[..., None], np.array([0.72, 0.70, 0.66]), tint)
         height = np.where(joint, 0.0, 1.0)
+    elif kind in ('wbrick', 'wblock', 'wstone'):
+        height, tint = _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine)
     elif kind == 'stucco':
         height = fine * 0.6 + 0.4 * rng.random((n, n)).astype(np.float32)
         lum = 0.94 + 0.08 * fine
@@ -1221,11 +1384,13 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         wk = fin.get('wainscot')
         skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
                 and res.style == 'shaded' and res.stage != 'sheathing')
-        if skin and wk in ('metal', 'stone'):
+        if skin and wk in ('metal', 'stone', 'material'):
             cut = float(fc.get('wz0', 0.0)) + float(
                 fin.get('wainscot_height_in') or DEFAULT_BASE_HEIGHT_IN)
+            proud = (float(fin.get('wainscot_proud') or 0.75) if wk == 'material'
+                     else (1.25 if wk == 'stone' else 0.5))
             band(uid, res.key_for(fc, wainscot=True), 'wainscot', vs, n, fc, cut,
-                 1.25 if wk == 'stone' else 0.5, mat)
+                 proud, mat)
             continue
         if skin and fc.get('ext_wall') and fin.get('cladding') != 'stone':
             # Pole-barn Mac-D walls use modeled rat guard (viewer3d) instead

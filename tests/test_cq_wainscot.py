@@ -1,0 +1,351 @@
+"""cq-wainscot (owner t795u): per-structure wainscot for houses, sheds and other
+non-pole buildings. Catalog data, takeoff ON vs OFF, siding reduction, 3D stamp
+and cap trim, save/load keys. Pole barns keep their own metal wainscot."""
+from __future__ import annotations
+
+import math
+import os
+
+import pytest
+
+import wainscot_catalog as wc
+from tests._offscreen import app as _app
+
+
+def _house_items(w=240, d=360):
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': w, 'h': d, 'label': 'Main'}]
+    rect = ((0, 0, w, 0), (w, 0, w, d), (w, d, 0, d), (0, d, 0, 0))
+    for i, (x1, y1, x2, y2) in enumerate(rect):
+        items.append({'type': 'wall', 'id': f'w{i}', 'x1': x1, 'y1': y1,
+                      'x2': x2, 'y2': y2, 'wall_type': 'exterior'})
+    return items
+
+
+def _settings(**kw):
+    from estimator import EstimatorSettings
+    base = dict(building_type='building', include_siding=True,
+                building_width_ft=20.0, building_length_ft=30.0)
+    base.update(kw)
+    return EstimatorSettings(**base)
+
+
+def _run(items=None, **kw):
+    from estimator import MaterialEstimator
+    return MaterialEstimator().run(items or _house_items(), _settings(**kw))
+
+
+def _desc(rep):
+    return [ln.description for ln in rep.lines]
+
+
+def _line(rep, needle):
+    hits = [ln for ln in rep.lines if needle.lower() in ln.description.lower()]
+    assert len(hits) == 1, (needle, [h.description for h in hits])
+    return hits[0]
+
+
+# ---- catalog ---------------------------------------------------------------
+def test_catalog_has_at_least_ten_materials_with_real_colors():
+    assert len(wc.MATERIALS) >= 10
+    ids = [m['id'] for m in wc.MATERIALS]
+    assert len(ids) == len(set(ids))
+    total = 0
+    for m in wc.MATERIALS:
+        assert m['colors'], m['id']
+        names = [n for n, _ in m['colors']]
+        assert len(names) == len(set(n.lower() for n in names)), m['id']
+        for n, hx in m['colors']:
+            assert n and n == n.strip()
+            assert hx.startswith('#') and len(hx) == 7
+        total += len(m['colors'])
+        assert m['cap']['name'] and m['cap']['lf_per_unit'] > 0
+        assert m['mode'] in ('area_box', 'piece_panel', 'piece_lap', 'carton_square',
+                             'piece_metal', 'piece_board', 'piece_block', 'area_sqft')
+        assert m['renderer'] in wc.PROUD_IN, m['id']
+        assert m['color_sources'], m['id']
+    assert total >= 100
+    # Names are the sources' own spelling.
+    assert 'Ashfall' in [n for n, _ in wc.color_choices('stone_veneer')]
+    assert 'Alamo' in [n for n, _ in wc.color_choices('thin_brick')]
+    assert 'Arctic White' in [n for n, _ in wc.color_choices('fc_lap')]
+    assert 'Nantucket Gray' in [n for n, _ in wc.color_choices('vinyl_shake')]
+    assert 'Burnished Slate' in [n for n, _ in wc.color_choices('metal_panel')]
+
+
+def test_catalog_color_lookup_and_height_clamp():
+    assert wc.color_hex('thin_brick', 'alamo') == dict(wc.color_choices('thin_brick'))['Alamo']
+    assert wc.color_name('thin_brick', 'no such color') == wc.default_color('thin_brick')
+    assert wc.material('nope')['id'] == wc.DEFAULT_MATERIAL
+    assert wc.clamp_height_ft(1) == 3.0
+    assert wc.clamp_height_ft(9) == 6.0
+    assert wc.clamp_height_ft('x') == 3.0
+    assert wc.clamp_height_ft(4.5) == 4.5
+
+
+@pytest.mark.parametrize('mid', [m['id'] for m in wc.MATERIALS])
+def test_catalog_takeoff_lines_are_positive_ints_with_cap_trim(mid):
+    rows = wc.wainscot_lines(mid, wc.default_color(mid), 300.0, [20, 30, 20, 30],
+                             90.0, 36.0, corners=4)
+    assert len(rows) >= 2
+    for r in rows:
+        assert isinstance(r['qty'], int) and r['qty'] > 0, r
+        assert r['unit'] in ('box', 'pcs', 'sqft')
+    assert any(r['desc'].startswith('Wainscot cap trim') for r in rows)
+    # Zero area still keeps the trim only when there is a run.
+    none = wc.wainscot_lines(mid, None, 0.0, [], 0.0, 36.0)
+    assert all(r['qty'] == 0 for r in none)
+
+
+def test_catalog_unit_math_per_mode():
+    def qty(mid, net, lfs=(40,), h=36.0, corners=0):
+        return wc.wainscot_lines(mid, None, net, list(lfs), 0.0, h, corners)[0]['qty']
+    assert qty('stone_veneer', 122.5) == math.ceil(122.5 * 1.1 / 12.25)      # 11
+    assert qty('faux_stone_panel', 96.0) == math.ceil(96 * 1.1 / 3.2)
+    assert qty('fc_lap', 100.0) == math.ceil(100 * 1.1 / (7 / 12 * 12))     # 7 sqft pieces
+    assert qty('vinyl_lap', 400.0) == math.ceil(400 * 1.1 / 200)
+    assert qty('vinyl_shake', 100.0) == math.ceil(100 * 1.1 / 50)
+    assert qty('split_face_block', 88.9) == math.ceil(88.9 * 1.1 / (8 * 16 / 144))
+    assert qty('stucco', 100.0) == 110
+    # Metal: 3 ft cover per wall, +10%.
+    assert qty('metal_panel', 0.0, lfs=(40, 30)) == math.ceil((14 + 10) * 1.1)
+
+
+# ---- takeoff ---------------------------------------------------------------
+def test_off_is_identical_to_missing_and_has_no_wainscot_lines():
+    plain = _run()
+    off = _run(wainscot_on=False, wainscot_material='thin_brick',
+               wainscot_height_ft=5.0, wainscot_color='Alamo')
+    assert [(l.category, l.description, l.qty, l.unit, l.notes) for l in plain.lines] == \
+           [(l.category, l.description, l.qty, l.unit, l.notes) for l in off.lines]
+    assert not any('wainscot' in d.lower() for d in _desc(plain))
+
+
+def test_on_adds_material_and_cap_trim_and_reduces_siding():
+    off = _run()
+    on = _run(wainscot_on=True, wainscot_material='stone_veneer',
+              wainscot_color='Ashfall', wainscot_height_ft=3.0)
+    sid_off = _line(off, 'Vinyl siding')
+    sid_on = _line(on, 'Vinyl siding')
+    assert sid_on.qty < sid_off.qty
+    # 100 lf x 3 ft = 300 sqft = 3 squares less (to the nearest 5% waste step).
+    assert 2 <= sid_off.qty - sid_on.qty <= 4
+    stone = _line(on, 'wainscot, Ashfall')
+    assert stone.unit == 'box'
+    assert stone.qty == math.ceil(300 * 1.1 / 12.25 - 1e-9)
+    cap = _line(on, 'Wainscot cap trim')
+    assert cap.qty == math.ceil(100 * 1.10 / 25.0 - 1e-9)
+    corners = _line(on, 'corners, Ashfall')
+    assert corners.qty >= 1
+    # Housewrap still covers the whole wall.
+    assert _line(on, 'Housewrap / Tyvek').qty == _line(off, 'Housewrap / Tyvek').qty
+
+
+def test_height_sets_area_and_clamps_to_three_to_six_feet():
+    def stone_qty(h):
+        r = _run(wainscot_on=True, wainscot_height_ft=h)
+        return _line(r, 'wainscot, ').qty
+    assert stone_qty(6.0) > stone_qty(4.0) > stone_qty(3.0)
+    assert stone_qty(1.0) == stone_qty(3.0)      # clamped up
+    assert stone_qty(9.0) == stone_qty(6.0)      # clamped down
+
+
+@pytest.mark.parametrize('mid', [m['id'] for m in wc.MATERIALS])
+def test_every_material_lists_lines_in_the_owner_list(mid):
+    from estimator import render_material_list
+    rep = _run(wainscot_on=True, wainscot_material=mid,
+               wainscot_color=wc.default_color(mid), wainscot_height_ft=4.0)
+    txt = render_material_list(rep)
+    assert 'wainscot cap trim' in txt.lower()
+    assert wc.default_color(mid).split(' (')[0].lower() in txt.lower()
+    assert 'wainscot' in txt.lower()
+
+
+def test_doors_break_cap_trim_and_windows_in_band_return_area():
+    items = _house_items()
+    items.append({'type': 'door', 'id': 'd1', 'x': 90, 'y': 360, 'width': 36,
+                  'height': 80, 'rotation': 0})
+    items.append({'type': 'window', 'id': 'win1', 'x1': 80, 'y1': 0, 'x2': 116,
+                  'y2': 0, 'height': 36})
+    no_open = _run(wainscot_on=True, wainscot_material='fc_lap')
+    with_open = _run(items, wainscot_on=True, wainscot_material='fc_lap')
+    # The door (3 ft) comes off the cap run.
+    assert _line(with_open, 'Wainscot cap trim').notes != _line(no_open, 'Wainscot cap trim').notes
+    assert '97 lf' in _line(with_open, 'Wainscot cap trim').notes
+
+
+def test_per_wall_wainscot_wins_and_metal_walls_are_skipped():
+    items = _house_items()
+    for w in items:
+        if w.get('id') == 'w0':
+            w['wainscot'] = 'stone'
+            w['wainscot_height_in'] = 36
+            w['stone_style'] = 'limestone'
+        if w.get('id') == 'w1':
+            w['cladding'] = 'metal'
+            w['color'] = '#535654'
+    rep = _run(items, wainscot_on=True, wainscot_material='thin_brick')
+    # 100 lf perimeter less the stone wall (20 ft) and the metal wall (30 ft).
+    assert '50 lf' in _line(rep, 'Wainscot cap trim').notes
+
+
+def test_pole_barn_ignores_the_building_wainscot_option():
+    from estimator import MaterialEstimator, render_material_list
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}]
+    kw = dict(building_type='pole_barn', pb_roof_cladding='metal',
+              pb_wall_cladding='metal', building_width_ft=30.0,
+              building_length_ft=40.0, pb_col_height_ft=12.0, roof_pitch=4,
+              include_siding=True, include_roofing=True)
+    from estimator import EstimatorSettings
+    a = MaterialEstimator().run(items, EstimatorSettings(**kw))
+    b = MaterialEstimator().run(items, EstimatorSettings(
+        **kw, wainscot_on=True, wainscot_material='stone_veneer'))
+    assert render_material_list(a) == render_material_list(b)
+
+
+def test_shed_gets_the_wainscot_too():
+    rep = _run(building_type='shed', wainscot_on=True,
+               wainscot_material='lp_panel_bb', wainscot_color='Sand Dunes')
+    assert any('wainscot panel, Sand Dunes' in d for d in _desc(rep))
+
+
+# ---- 3D ----------------------------------------------------------------------
+def _faces(cfg=None, rich=True, stories=1):
+    import viewer3d
+    pole = {'wainscot_cfg': cfg} if cfg else None
+    return viewer3d.build_model(
+        _house_items(), foundation='slab', include_roof=False, structure='stick',
+        pole=pole, rich=rich, stories=stories)
+
+
+def test_3d_off_has_no_wainscot_and_matches_missing():
+    a, b = _faces(), _faces(None)
+    assert len(a) == len(b)
+    assert not any((f.get('finish') or {}).get('wainscot') == 'material' for f in a)
+    assert not any(f.get('part') == 'wainscot_cap' for f in a)
+
+
+def test_3d_stamps_ground_skin_and_adds_cap():
+    cfg = {'material': 'thin_brick', 'color': 'Alamo', 'height_in': 36}
+    faces = _faces(cfg)
+    skin = [f for f in faces if (f.get('finish') or {}).get('wainscot') == 'material']
+    assert skin
+    fin = skin[0]['finish']
+    assert fin['wainscot_material'] == 'thin_brick'
+    assert fin['wainscot_color'] == dict(wc.color_choices('thin_brick'))['Alamo']
+    assert fin['wainscot_height_in'] == 36.0
+    assert fin['wainscot_proud'] == wc.proud_in('thin_brick')
+    assert all(f['side'] == 'ext' and f['m'] == 'wall_ext' for f in skin)
+    caps = [f for f in faces if f.get('part') == 'wainscot_cap']
+    assert caps and all(f['m'] == 'sill' for f in caps)
+    # The cap sits at the wainscot top.
+    zs = [v[2] for f in caps for v in f['v']]
+    assert min(zs) == pytest.approx(35.95, abs=0.1) and max(zs) == pytest.approx(37.5, abs=0.1)
+
+
+def test_3d_height_is_clamped_and_pole_barn_ignores_cfg():
+    import viewer3d
+    faces = _faces({'material': 'stucco', 'height_in': 200})
+    hs = {(f['finish'] or {}).get('wainscot_height_in') for f in faces
+          if (f.get('finish') or {}).get('wainscot') == 'material'}
+    assert hs == {72.0}
+    pole_faces = viewer3d.build_model(
+        _house_items(), foundation='slab', include_roof=False, structure='pole',
+        pole={'wainscot_cfg': {'material': 'stucco', 'height_in': 36}},
+        rich=True)
+    assert not any((f.get('finish') or {}).get('wainscot') == 'material'
+                   for f in pole_faces)
+
+
+@pytest.mark.parametrize('mid', [m['id'] for m in wc.MATERIALS])
+def test_scene_resolves_a_procedural_material_for_every_wainscot(mid):
+    import scene3d
+    faces = _faces({'material': mid, 'color': wc.default_color(mid), 'height_in': 42})
+    sc = scene3d.build_scene(faces, mode='exterior')
+    keys = {m.material for m in sc.meshes if m.part == 'wainscot'}
+    assert len(keys) == 1
+    key = next(iter(keys))
+    assert key.startswith(f'wain:{mid}:')
+    spec = sc.materials[key]
+    assert spec.albedo
+    for nm in {spec.albedo, spec.normal, spec.roughness_map} - {None}:
+        assert len(scene3d.texture_rgba(nm, 'albedo')) == 256 * 256 * 4
+    assert any(m.part == 'wainscot_cap' for m in sc.meshes)
+
+
+def test_masonry_textures_read_as_courses_with_light_mortar():
+    import numpy as np
+    import scene3d
+    h, t, r = scene3d.texture_maps('wbrick:a45a3f', n=128)
+    assert t.shape == (128, 128, 3)
+    # Mortar (light gray) exists next to red brick, and the joints sit low.
+    assert (t[..., 0] > 0.6).any() and (t[..., 1] > 0.6).any()
+    assert h.min() == 0.0 and h.max() > 0.5
+    # Recolouring changes the unit color, not the mortar tone.
+    t2 = scene3d.texture_maps('wbrick:3a6ea5', n=128)[1]
+    assert t2[..., 2].mean() > t[..., 2].mean()
+    assert not np.allclose(t, t2)
+
+
+# ---- save / load / UI ----------------------------------------------------------
+def _make_window():
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtWidgets import QApplication
+    import mainwindow
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    return mainwindow.MainWindow()
+
+
+def test_ui_state_filters_colors_by_material_and_clamps():
+    w = _make_window()
+    assert not w._est_wain_on.isChecked()
+    assert w._est_wain_ht.value() == 3.0
+    assert (w._est_wain_ht.minimum(), w._est_wain_ht.maximum()) == (3.0, 6.0)
+    w._est_set_wain(True, 9, 'thin_brick', 'Alamo')
+    st = w._est_wain_state()
+    assert st == {'on': True, 'height_ft': 6.0, 'material': 'thin_brick', 'color': 'Alamo'}
+    names = [w._est_wain_color.itemText(i) for i in range(w._est_wain_color.count())]
+    assert names == [n for n, _ in wc.color_choices('thin_brick')]
+    # Changing the material refills the colors from that material's list.
+    w._est_wain_mat.setCurrentIndex(w._est_wain_mat.findData('metal_panel'))
+    names = [w._est_wain_color.itemText(i) for i in range(w._est_wain_color.count())]
+    assert names == [n for n, _ in wc.color_choices('metal_panel')]
+    assert w._est_wain_color.itemData(0) == names[0]
+    kw = w._est_optional_settings_kwargs()
+    assert kw['wainscot_on'] is True and kw['wainscot_material'] == 'metal_panel'
+
+
+def test_save_writes_keys_only_when_on_and_loads_them_back(tmp_path):
+    import json
+    w = _make_window()
+    p = tmp_path / 'h.acad'
+    p.write_text(json.dumps({'items': [], 'estimator': {}}), encoding='utf-8')
+    w._est_write_settings_to_file(str(p))
+    est = json.loads(p.read_text(encoding='utf-8'))['estimator']
+    assert not any(k.startswith('wainscot') for k in est)
+    w._est_set_wain(True, 4.5, 'cedar_bb', 'Redwood SW 3501')
+    w._est_write_settings_to_file(str(p))
+    est = json.loads(p.read_text(encoding='utf-8'))['estimator']
+    assert est['wainscot_on'] is True and est['wainscot_height_ft'] == 4.5
+    assert est['wainscot_material'] == 'cedar_bb'
+    assert est['wainscot_color'] == 'Redwood SW 3501'
+    w._est_set_wain()                       # off, defaults
+    assert not w._est_wain_on.isChecked()
+    w._est_read_settings_from_file(str(p))
+    assert w._est_wain_state() == {'on': True, 'height_ft': 4.5,
+                                   'material': 'cedar_bb', 'color': 'Redwood SW 3501'}
+    # An old file (no keys) turns it back off.
+    p.write_text(json.dumps({'items': [], 'estimator': {}}), encoding='utf-8')
+    w._est_read_settings_from_file(str(p))
+    assert not w._est_wain_on.isChecked()
+    # Turning it off removes the keys again.
+    w._est_set_wain(True, 3.0, 'stucco', 'Shell')
+    w._est_write_settings_to_file(str(p))
+    w._est_set_wain(False)
+    w._est_write_settings_to_file(str(p))
+    est = json.loads(p.read_text(encoding='utf-8'))['estimator']
+    assert not any(k.startswith('wainscot') for k in est)
+
+
+
+

@@ -259,6 +259,11 @@ def set_for(spec):
     if kind == 'siding':
         alb = str(_get(spec, 'albedo', '') or '')
         return SIDING_SET.get(alb.partition(':')[0], (None, None, 1.0, {}))
+    if kind == 'wain':                     # per-structure wainscot (owner t795u)
+        pre = str(_get(spec, 'albedo', '') or '').partition(':')[0]
+        if pre in ('lap', 'stucco'):
+            return SIDING_SET[pre]
+        return None, None, 1.0, {}         # stone / brick / block / batten / rib: baked maps
     return KIND_SET.get(kind, (None, None, 1.0, {}))
 
 
@@ -293,7 +298,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
     if not sid:
         # Bake the Mac-D / AG rib procedural maps so DennGL's file-backed
         # MaterialBinder can bind them (no CC0 set matches this profile).
-        if kind == 'macdroof':
+        if kind in ('macdroof', 'wain'):
             alb = str(_get(spec, 'albedo', '') or 'macdrib')
             try:
                 maps = _procedural_map_paths(alb, size=1024)
@@ -301,13 +306,19 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
                 Path(__file__).resolve().parent.joinpath(
                     '.cp_scratch', 'proc_tex_error.txt').write_text(repr(e), encoding='utf-8')
                 raise
+            # Stone / brick / block carry the maker's color in the baked
+            # albedo (tint mode 0 keeps it); rib, batten and shake are
+            # luminance maps the spec's base color tints.
+            colored = alb.partition(':')[0] in ('wstone', 'wbrick', 'wblock')
             out.update({
                 'maps': maps,
-                'tint_mode': 1,
+                'tint_mode': 0 if colored else 1,
                 'tint_ref': 1.0,
                 'uv_scale': (1.0, 1.0),
                 'stochastic': False,
             })
+            if colored:
+                out['base'] = (1.0, 1.0, 1.0)
         return out
     if sid in PROC_SETS:
         pid, strip = PROC_SETS[sid]
@@ -318,7 +329,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
             'normal_strength': float(nstr),      # the spec's 2.2 was for the classic height map
             'weather': float(extra.get('weather', 0.0)), 'stochastic': False,
         })
-        if kind == 'siding':               # r9: vinyl laps (u_lap) on the procedural set
+        if kind in ('siding', 'wain'):     # r9: vinyl laps (u_lap) on the procedural set
             lap = lap_params(_get(spec, 'albedo', ''), tile)
             if lap is not None:
                 out['lap'] = lap
@@ -356,7 +367,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         out['base'] = (1.0, 1.0, 1.0)      # photo colour as-is (grass, soil, OSB, plywood)
     if kind == 'siding' and tint == 'texture':
         out['base'] = (1.0, 1.0, 1.0)      # brick: photo colour; spec base is '#ffffff' already
-    if kind == 'siding':                   # r8: board / lap lines stay aligned (no stochastic offsets)
+    if kind in ('siding', 'wain'):         # r8: board / lap lines stay aligned (no stochastic offsets)
         alb = str(_get(spec, 'albedo', '') or '').partition(':')[0]
         if alb in DIRECTIONAL_SIDING:
             out['stochastic'] = False

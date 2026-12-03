@@ -2365,6 +2365,15 @@ class EstimatorSettings:
     pb_wainscot_height_ft:  float = 3.0      # clamped 3-6 ft
     pb_wainscot_color:      str   = '#535654'  # Charcoal; separate from wall
 
+    # Per-structure wainscot for houses, sheds and other non-pole buildings
+    # (owner t795u). Off by default: old .acad files and every takeoff stay
+    # byte-identical. Material ids and color names are wainscot_catalog's;
+    # pole barns keep the metal pb_wainscot path above.
+    wainscot_on:            bool  = False
+    wainscot_height_ft:     float = 3.0      # clamped 3-6 ft
+    wainscot_material:      str   = 'stone_veneer'
+    wainscot_color:         str   = ''       # '' = the material's first color
+
     # Stock lengths
     stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])
 
@@ -10200,6 +10209,20 @@ class MaterialEstimator:
                 area_walls, [(d, 80) for d in ext_doors]
                 + [(x, 36) for x in ext_windows], settings,
                 skip_ids=self._metal_clad_ids(walls, settings))
+        # Building-level wainscot (owner t795u): off by default, so nothing
+        # below runs for an old drawing. The band comes off the siding order
+        # (openings inside it come back once); the wrap still covers it.
+        bw = None
+        bw_walls = self._bldg_wainscot_walls(area_walls, settings)
+        if bw_walls:
+            bw_h = self._bldg_wainscot_h_in(settings)
+            bw_gross = sum(bw_h / 12.0 * self._wall_len_ft(w) for w in bw_walls)
+            bw_open = [(d, 80) for d in ext_doors] + [(x, 36) for x in ext_windows]
+            bw_ovl = self._bldg_wainscot_overlap_sqft(bw_walls, bw_open, bw_h)
+            bw_door_lf = self._bldg_wainscot_door_lf(bw_walls, ext_doors)
+            wall_area -= bw_gross
+            wall_area += bw_ovl
+            bw = (bw_walls, bw_h, max(0.0, bw_gross - bw_ovl), bw_door_lf)
         # Floating exterior walls (off every room edge) are in the siding and
         # the housewrap once, at their own height, less their openings and
         # wainscot (qb-port1d). Metal-clad ones are panels, housewrap only.
@@ -10242,6 +10265,11 @@ class MaterialEstimator:
                        f'{len(on_fl)} floating exterior wall(s)'
                        if on_fl else '')
         wall_area = max(0.0, wall_area)
+        if bw is not None:
+            self._calc_building_wainscot(
+                report, bw, settings,
+                corners=int(round(out_corners / max(1, int(
+                    getattr(settings, 'num_stories', 1) or 1)))))
         self._add_overhead_door_trim(report, doors, ext, settings)
         # qb-gc3 fix 5: metal-clad walls get metal trim (corners, J-mold,
         # base) as pieces @ inches, and no vinyl trim. When every exterior
@@ -10554,6 +10582,91 @@ class MaterialEstimator:
             if fin is not None and fin.cladding == 'metal' and id(w) in ext_ids:
                 ids.add(id(w))
         return ids
+
+    @staticmethod
+    def _bldg_wainscot_on(settings) -> bool:
+        """The per-structure wainscot option (houses, sheds, garages). Pole
+        barns use pb_wainscot instead, so it is ignored for them."""
+        return bool(getattr(settings, 'wainscot_on', False)
+                    and getattr(settings, 'building_type', 'building')
+                    != 'pole_barn')
+
+    @staticmethod
+    def _bldg_wainscot_h_in(settings) -> float:
+        from wainscot_catalog import clamp_height_ft
+        return clamp_height_ft(
+            getattr(settings, 'wainscot_height_ft', 3.0)) * 12.0
+
+    def _bldg_wainscot_walls(self, area_walls: list[dict], settings) -> list:
+        """Ground-floor exterior walls that carry the building wainscot: not
+        metal-clad, and with no wainscot of their own (a per-wall wainscot
+        wins)."""
+        if not self._bldg_wainscot_on(settings):
+            return []
+        ext_ids = {id(w) for w in self._exterior_walls(area_walls)}
+        skip = self._metal_clad_ids(area_walls, settings)
+        out = []
+        for w in area_walls:
+            if id(w) not in ext_ids or id(w) in skip:
+                continue
+            if self._story_of(w) != 1 or self._wall_len_ft(w) <= 0:
+                continue
+            fin = self._wall_finish(w, settings)
+            if fin is not None and fin.wainscot in ('metal', 'stone'):
+                continue
+            out.append(w)
+        return out
+
+    def _bldg_wainscot_overlap_sqft(self, walls, openings, h_in) -> float:
+        """Sqft of openings that lie inside the building wainscot band (the
+        part below ``h_in``), taken off the siding twice otherwise."""
+        from wall_hosting import opening_from_dict
+        total = 0.0
+        for o, default_h in openings:
+            if o.get('_unplaced'):
+                continue
+            host = self._opening_host(o, walls)
+            if host is None:
+                continue
+            w_in, oh_in = self._opening_wh(o, default_h=default_h)
+            try:
+                sill = max(0.0, float(opening_from_dict(o).sill_in))
+            except (TypeError, ValueError):
+                sill = 0.0
+            top = min(sill + oh_in, float(h_in))
+            if top > sill:
+                total += self._ft(w_in) * self._ft(top - sill)
+        return total
+
+    def _bldg_wainscot_door_lf(self, walls, doors) -> float:
+        """Width of the doors that break the wainscot (and its cap trim)."""
+        lf = 0.0
+        for d in doors:
+            if d.get('_unplaced') or self._opening_host(d, walls) is None:
+                continue
+            w_in, _h = self._opening_wh(d, default_h=80)
+            lf += self._ft(w_in)
+        return lf
+
+    def _calc_building_wainscot(self, report: MaterialReport, bw,
+                                settings: EstimatorSettings, corners=0):
+        """Wainscot material + cap trim lines for a house, shed or garage.
+        Units and coverage come from wainscot_catalog (maker pages); 10%
+        waste is the owner rule, rounded up."""
+        import wainscot_catalog as wc
+        walls, h_in, net_sqft, door_lf = bw
+        mid = str(getattr(settings, 'wainscot_material', '')
+                  or wc.DEFAULT_MATERIAL)
+        color = wc.color_name(mid, getattr(settings, 'wainscot_color', ''))
+        lfs = [self._wall_len_ft(w) for w in walls]
+        cap_lf = max(0.0, sum(lfs) - door_lf)
+        for row in wc.wainscot_lines(
+                mid, color, net_sqft, lfs, cap_lf, h_in, corners=corners,
+                waste=self._CLAD_WASTE_PCT,
+                trim_waste=float(settings.waste_pct)):
+            extra = {'display': row['display']} if row.get('display') else {}
+            report.add(self.CAT_EXT, row['desc'], row['qty'], row['unit'],
+                       row['note'], **extra)
 
     def _wainscot_area_sqft(self, walls: list[dict], settings,
                             skip_ids=None) -> float:
