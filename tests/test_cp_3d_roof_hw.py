@@ -33,9 +33,9 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2578, '81f75e0c3efaf632cd5d8a8c749419346430706f62dc24250d6446b40c6a7e84'),
-    'gable_24x30_e24': (2048, 'ef7369dc4b856cd51fb961e5ab4b40c27cdc0e62d60829d5e2dc22b26c7084ca'),
-    'gable_30x40_e0': (2314, '9fe2cd7a98300dbc7d3e771e40eb44afb6160fcd5c8cce7842e1e6f2d9d2d218'),
+    'gable_30x40_e18': (2582, '768010390eaa90847c6f6a70a061582e6ef1586c64be74f7ff5d27c73aab0189'),  # t806u: house gable flush with wall + frieze (+4); was (2578, '81f75e0c')
+    'gable_24x30_e24': (2052, 'bfdec0892c7183bf69a1e391d16af4afe894c81c673c781f3c79d208eed904fc'),  # t806u: house gable flush with wall + frieze (+4); was (2048, 'ef7369dc')
+    'gable_30x40_e0': (2318, '6086b9e074cacd53b476b92f5d6fa0042312a2c64423cdf4e1753878d3ac628e'),  # t806u: house gable flush with wall + frieze (+4); was (2314, '9fe2cd7a')
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
     'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
 }

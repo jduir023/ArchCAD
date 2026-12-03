@@ -1966,6 +1966,59 @@ def _grid_quad(face, target=64.0):
     return out
 
 
+def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
+    """House gable ends: siding to the peak in the wall plane, plus a frieze.
+
+    The gable triangle used to sit on the wall centerline, which left the
+    wall top as a bare ledge under it and read as pole-barn trim. Move it out
+    to the wall face and run a frieze board under the rake. Render only; the
+    takeoff never reads these faces. Pole barns do not call this.
+    """
+    if ht <= 0:
+        return raw
+    minx, miny, maxx, maxy = bb
+    cx, cy = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+    extra = []
+    for f in raw:
+        if f.get('m') != 'gable' or len(f.get('v', ())) != 3:
+            continue
+        vs = [tuple(v) for v in f['v']]
+        base = min(v[2] for v in vs)
+        hit = None
+        for axis, lo, hi in ((1, miny, maxy), (0, minx, maxx)):
+            c = vs[0][axis]
+            if all(abs(v[axis] - c) < 1e-6 for v in vs):
+                if abs(c - lo) < 1e-6:
+                    hit = (axis, -1.0)
+                elif abs(c - hi) < 1e-6:
+                    hit = (axis, 1.0)
+        if hit is None:
+            continue
+        axis, sg = hit
+        other = 1 - axis
+        mid = cx if other == 0 else cy
+        nv = []
+        for v in vs:
+            v = list(v)
+            v[axis] += sg * ht
+            if abs(v[2] - base) < 1e-6:
+                v[other] += ht if v[other] > mid else -ht
+            nv.append(tuple(v))
+        f['v'] = nv
+        for i in range(3):
+            u, w = nv[i], nv[(i + 1) % 3]
+            if abs(u[2] - base) < 1e-6 and abs(w[2] - base) < 1e-6:
+                continue
+            a = list(u); a[axis] += sg * proud
+            b = list(w); b[axis] += sg * proud
+            g = dict(f)
+            g['m'] = 'fascia'
+            g['v'] = [tuple(a), tuple(b),
+                      (b[0], b[1], b[2] - frieze_h), (a[0], a[1], a[2] - frieze_h)]
+            extra.append(g)
+    return raw + extra
+
+
 def _roof_faces(bb, h, pitch, style, eave, lift):
     minx, miny, maxx, maxy = bb
     W, D = max(maxx - minx, 1.0), max(maxy - miny, 1.0)
@@ -5316,6 +5369,35 @@ def _point_near_boxes(pt, boxes, pad):
     return False
 
 
+_HOME_PART_KINDS = frozenset((
+    'stair', 'stair_l', 'stair_u', 'stair_spiral', 'deck', 'fence', 'shrub'))
+_HOME_PART_WORDS = ('deck', 'porch', 'stair', 'step', 'awning', 'fence', 'railing',
+                    'shrub', 'hedge', 'bush')
+
+
+def _home_part_fixture(d):
+    """A fixture that is part of the home (deck, porch, stairs, awning, fence, shrub).
+
+    Only these follow the house at any distance. Cars, sheds, dumpsters and the
+    other yard extras still need to be drawn near a building.
+    """
+    if d.get('type') != 'fixture':
+        return False
+    try:
+        from fixture3d import classify_fixture
+        spec = _specs().get(d.get('fixture_type', ''))
+        ftype = d.get('fixture_type', '')
+        label = spec[0] if spec else ftype
+        cat = spec[1] if spec else ''
+        if classify_fixture(ftype, label, cat, spec[4] if spec and len(spec) > 4 else None) \
+                in _HOME_PART_KINDS:
+            return True
+        blob = f'{ftype} {label}'.lower()
+        return any(w in blob for w in _HOME_PART_WORDS)
+    except Exception:
+        return False
+
+
 def _cluster_items(items, gap=36.0):
     """Group items whose footprints sit within ``gap`` inches of each other."""
     seeds = []
@@ -5366,7 +5448,7 @@ def _cluster_items(items, gap=36.0):
             dist = math.hypot(dx, dy)
             if dist < best_d:
                 best, best_d = group, dist
-        if best is not None and best_d <= gap * 3.0:
+        if best is not None and (best_d <= gap * 3.0 or _home_part_fixture(d)):
             best.append(d)
     return result
 
@@ -5948,6 +6030,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             if raw is None:
                 raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
                                   eave_in, n_stories + 1)
+                if structure != 'pole' and roof_style == 'gable':
+                    _ext_t = [w['t'] for w in framed if w.get('ext')]
+                    raw = _house_gable_dress(
+                        raw, bb, (max(_ext_t) / 2.0) if _ext_t else 0.0)
         for f in raw:
             f['detail'] = detail
             if mac_rgb and f.get('m') in ('roof', 'ridge') and not f.get('rgb'):
