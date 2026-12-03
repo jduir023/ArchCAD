@@ -29,7 +29,6 @@ KIND_SET = {
     'plywood': ('Wood089', 'texture', 0.6, {}),
     'lumber': ('Wood049', 'tint', 0.8, {}),
     'bark': ('Wood049', 'tint', 1.5, {}),
-    'deckwood': ('Wood049', 'tint', 1.0, {}),
     'floorwood': ('Wood049', 'tint', 0.6, {}),
     'drywall': ('Plaster001', 'tint', 0.25, {}),
     'paint': ('Plaster001', 'tint', 0.12, {}),

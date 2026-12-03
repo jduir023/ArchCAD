@@ -1025,6 +1025,7 @@ def _roofs(b, info):
                                (*b.xy(t1, d_f), zb), (*b.xy(t1, dw0), zb)], 'soffit', 1)
             for f in b.faces[-1:]:
                 f['rgb'] = '#d8d2c0'
+                f['detail'] = 'beadboard'
         out['roof_underside_front'] = z_front
     else:
         detail = 'metal' if (cfg['aw_roofing'] == 'metal' or str(b.roofing) == 'metal') else 'shingles'

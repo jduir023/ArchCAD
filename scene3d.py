@@ -245,6 +245,8 @@ class MaterialResolver:
             if det.startswith(('leaf_storefront', 'panel_storefront')):
                 return f'alu:{_hexn(rgb)}'
             return f"doorpaint:{_hexn(rgb or self.pal.get('door'))}"
+        if m == 'soffit' and det == 'beadboard':
+            return f"beadboard:{_hexn(rgb or '#d8d2c0')}"
         if m == 'trim' and det in ('hardware', 'hinge'):
             return f'hardware:{_hexn(rgb)}'
         if m == 'sill' and det == 'threshold':
@@ -437,6 +439,9 @@ class MaterialResolver:
             if q.isValid() and min(q.redF(), q.greenF(), q.blueF()) > 0.93:
                 arg = '#ecebe6'
             return MaterialSpec(key, arg, roughness=0.55, specular=0.4)
+        if kind == 'beadboard':
+            return MaterialSpec(key, arg, roughness=0.50, albedo='beadboard', normal='beadboard',
+                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.4)
         if kind == 'concrete':
             return MaterialSpec(key, arg, roughness=0.93, albedo='concrete', normal='concrete',
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
@@ -606,7 +611,10 @@ def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
         sc += k
     r = np.asarray(rnd, np.float32)[sid]
     corner = np.exp(-(edge_x * edge_y) / 0.9) * 0.35          # rounded, chipped corners
-    edge = np.minimum(edge_x, edge_y) - corner + (grit - 0.5) * 0.10 + (fine - 0.5) * 0.30
+    chip = _noise(rng, n, 7)
+    spall = _noise_aniso(rng, n, 30, 22, 2)
+    edge = (np.minimum(edge_x, edge_y) - corner + (grit - 0.5) * 0.18 + (fine - 0.5) * 0.45
+            + (chip - 0.5) * 0.85 + (spall - 0.5) * 0.55)
     thr = 0.5 * jw * (0.55 + 0.9 * r[..., 7])                  # joint width varies stone to stone
     joint = edge < thr
     e_in = edge - thr
@@ -627,14 +635,14 @@ def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
     tilt = ((r[..., 4] - 0.5) * 0.30 * ((vv - 0.5) * 2.0) + (r[..., 5] - 0.5) * 0.22 * ((uu - 0.5) * 2.0))
     inner = (0.90 + 0.20 * fine) * (0.94 + 0.12 * strata) * (0.95 + 0.10 * chisel)
     spec = np.where(grit > 0.975, 0.72, np.where(grit < 0.02, 1.16, 1.0))
-    ao = 0.70 + 0.30 * _smooth01(e_in / (1.7 if ledge else 1.0))
+    ao = 0.62 + 0.38 * _smooth01(e_in / (1.1 if ledge else 0.7))
     face = base[None, None, :] * (shade * (inner + tilt) * spec * ao)[..., None] * tone
     under = np.where(edge_y <= edge_x, 0.70, 0.90)             # horizontal joints sit in the overhang's shadow
     mort = _MORTAR_STONE[None, None, :] * (under * (0.80 + 0.35 * grit))[..., None]
     tint = np.where(joint[..., None], mort, face)
-    bev = _smooth01(e_in / (1.1 if ledge else 0.6))
+    bev = _smooth01(e_in / (0.45 if ledge else 0.30))
     face_h = (0.38 + 0.34 * bev + 0.20 * (0.55 * pit + 0.45 * chisel) + 0.10 * (grit - 0.5)
-              + 0.16 * (r[..., 6] - 0.5) + 0.22 * tilt)
+              + 0.34 * (r[..., 6] - 0.5) + 0.22 * tilt + 0.22 * (spall - 0.5))
     height = np.where(joint, 0.04 + 0.08 * grit, face_h)
     return np.clip(height, 0, 1).astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
 
@@ -1057,6 +1065,17 @@ def texture_maps(name, n=None):
         khaki = np.stack([lum * 1.05, lum * 0.95, lum * 0.45], -1)
         tint = green * (1.0 - dry[..., None] * 0.55) + khaki * (dry[..., None] * 0.55)
         height = blades * 0.85 + fine * 0.35 + 0.2 * patches
+    elif kind == 'beadboard':
+        # 3-1/2 in tongue-and-groove planks: a V-groove at each joint, a round bead
+        # beside it, brush-marked paint on the flats (porch ceilings).
+        cols = 14
+        x = (uu * cols) % 1.0
+        groove = _smooth01(1.0 - np.abs(x - 0.03) / 0.045)
+        bead = np.exp(-((x - 0.15) / 0.045) ** 2)
+        brush = _noise_aniso(rng, n, cols * 5, 2, 3)
+        lum = (0.97 + 0.05 * (brush - 0.5)) * (1.0 - 0.60 * groove) * (1.0 + 0.10 * bead)
+        lum = lum * (0.985 + 0.03 * fine)
+        height = 0.70 - 0.62 * groove + 0.18 * bead + 0.02 * (brush - 0.5)
     elif kind == 'boards':
         cols = 9
         x = (uu * cols) % 1.0
