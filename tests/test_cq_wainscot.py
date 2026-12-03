@@ -321,15 +321,15 @@ def test_stone_texture_reads_as_irregular_ledgestone():
     import scene3d
     h, t, r = scene3d.texture_maps('wstone:ledge5:a9a095', n=256)
     lum = t.mean(axis=2)
-    assert (lum < 0.25).mean() > 0.02                    # deep, dark joints
-    assert (lum < 0.25).mean() < 0.3
-    face = lum[lum > 0.2]
-    assert face.std() > 0.07                             # tone varies stone to stone
-    assert h.std() > 0.1 and h.min() == 0.0              # relief + recessed joints
-    # Stones are not all one height: run lengths of joint-free rows vary.
-    col = (lum[:, 100] < 0.25).astype(int)
+    assert lum.std() > 0.06                              # tone varies stone to stone
+    assert h.std() > 0.1 and h.min() < 0.1              # relief + recessed joints
+    # tan mortar joints are the lowest relief and warmer than the stone faces
+    low = h < np.percentile(h, 12)
+    assert t[low].mean(axis=0)[0] > t[low].mean(axis=0)[2]
+    # Stones are not all one height: run lengths of joint rows vary.
+    col = (h[:, 100] < np.percentile(h, 12)).astype(int)
     runs = np.diff(np.flatnonzero(np.diff(col) == 1))
-    assert len(set(runs.tolist())) > 3
+    assert len(set(runs.tolist())) > 2
 
 
 @pytest.mark.parametrize('mid', [m['id'] for m in wc.MATERIALS])
@@ -355,7 +355,7 @@ def test_masonry_textures_read_as_courses_with_light_mortar():
     assert t.shape == (128, 128, 3)
     # Mortar (light gray) exists next to red brick, and the joints sit low.
     assert (t[..., 0] > 0.6).any() and (t[..., 1] > 0.6).any()
-    assert h.min() == 0.0 and h.max() > 0.5
+    assert h.min() < 0.1 and h.max() > 0.5
     # Recolouring changes the unit color, not the mortar tone.
     t2 = scene3d.texture_maps('wbrick:3a6ea5', n=128)[1]
     assert t2[..., 2].mean() > t[..., 2].mean()

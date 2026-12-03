@@ -225,6 +225,21 @@ def _write_png_rgba(path, rgba_bytes, n, srgb=False):
                            + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
 
 
+PROC_TEX_VER = 'm8'      # fallback; the live value hashes scene3d.py (stale baked PNGs after a generator edit)
+_PROC_VER_CACHE = []
+
+
+def _proc_ver():
+    if not _PROC_VER_CACHE:
+        try:
+            import hashlib, scene3d
+            with open(scene3d.__file__, 'rb') as fh:
+                _PROC_VER_CACHE.append('h' + hashlib.md5(fh.read()).hexdigest()[:8])
+        except Exception:
+            _PROC_VER_CACHE.append(PROC_TEX_VER)
+    return _PROC_VER_CACHE[0]
+
+
 def _procedural_map_paths(name, size=1024):
     """Cache albedo / normal / roughness PNGs for a procedural texture name."""
     from scene3d import texture_rgba
@@ -235,7 +250,7 @@ def _procedural_map_paths(name, size=1024):
     maps = {}
     safe = ''.join(ch if ch.isalnum() or ch in '._-' else '_' for ch in str(name))
     for role in ('albedo', 'normal', 'roughness'):
-        dest = cache / f'{safe}_{role}_{size}.png'
+        dest = cache / f'{safe}_{role}_{size}_{_proc_ver()}.png'
         if not dest.is_file() or dest.stat().st_size < 32:
             _write_png_rgba(dest, texture_rgba(name, role, size=size), size,
                             srgb=(role == 'albedo'))

@@ -635,7 +635,9 @@ def build_access(v, faces, plan, roofing='shingles'):
 
 
 def _lattice(b, axis, a0, a1, fixed, z0, z1):
-    """Square lattice skirting (1x1.5 slats on 4.5 in centres over a dark back) between two points."""
+    """Diagonal (45 deg) lattice skirting like store-bought panels: 1.5 in wide x
+    3/8 in slats crossing in two layers at about 3.5 in openings, inside a 1.5 in
+    frame, over a dark back so the openings read as shade."""
     if a1 - a0 < 6.0 or z1 - z0 < 6.0:
         return
 
@@ -644,15 +646,32 @@ def _lattice(b, axis, a0, a1, fixed, z0, z1):
             b.box(s0, s1, f0, f1, za, zb, 'deck_frame', rgb)
         else:
             b.box(f0, f1, s0, s1, za, zb, 'deck_frame', rgb)
+
+    def slat(sa, za, sb, zb, f):
+        pa = (sa, f, za) if axis == 't' else (f, sa, za)
+        pb = (sb, f, zb) if axis == 't' else (f, sb, zb)
+        n0 = b.board(pa, pb, 0.4, 2.1, z0, 'deck_frame', LATTICE)
+        return n0
+
     bx(a0, a1, fixed, fixed + 0.25, z0, z1, LATTICE_BACK)
-    n = int((a1 - a0) / 4.5)
-    for i in range(n + 1):
-        c = a0 + 0.75 + (a1 - a0 - 1.5) * i / max(n, 1)
-        bx(c - 0.375, c + 0.375, fixed + 0.25, fixed + 1.0, z0, z1, LATTICE)
-    m = int((z1 - z0) / 4.5)
-    for j in range(m + 1):
-        z = z0 + 0.75 + (z1 - z0 - 1.5) * j / max(m, 1)
-        bx(a0, a1, fixed + 0.25, fixed + 1.0, z - 0.375, z + 0.375, LATTICE)
+    fw = 1.5
+    ia0, ia1, iz0, iz1 = a0 + fw, a1 - fw, z0 + fw, z1 - fw
+    pitch = 5.0                                  # horizontal pitch of a 45 deg slat = 3.5 in clear x sqrt(2)
+    h = iz1 - iz0
+    for sign, f in ((1, fixed + 0.5), (-1, fixed + 0.9)):
+        c = ia0 - h if sign > 0 else ia0
+        while c <= ia1 + (h if sign < 0 else 0.0):
+            # line: s = c + sign * (z - iz0), clipped to the inner rectangle
+            zs = [iz0, iz1, iz0 + (ia0 - c) * sign, iz0 + (ia1 - c) * sign]
+            zl = max(iz0, min(iz0 + (ia0 - c) * sign, iz0 + (ia1 - c) * sign))
+            zh = min(iz1, max(iz0 + (ia0 - c) * sign, iz0 + (ia1 - c) * sign))
+            if zh - zl > 1.0:
+                slat(c + sign * (zl - iz0), zl, c + sign * (zh - iz0), zh, f)
+            c += pitch
+    bx(a0, a0 + fw, fixed + 0.25, fixed + 1.4, z0, z1, LATTICE)
+    bx(a1 - fw, a1, fixed + 0.25, fixed + 1.4, z0, z1, LATTICE)
+    bx(a0, a1, fixed + 0.25, fixed + 1.4, z0, z0 + fw, LATTICE)
+    bx(a0, a1, fixed + 0.25, fixed + 1.4, z1 - fw, z1, LATTICE)
 
 
 def _split(a0, a1, op):

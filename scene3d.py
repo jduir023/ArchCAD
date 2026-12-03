@@ -307,6 +307,11 @@ class MaterialResolver:
         if r == 'lap':
             e = float(cov.get('exposure_in', 4.0) or 4.0)
             joint = 'top' if m['id'] == 'vinyl_lap' else 'bottom'
+            if m['id'] in ('fc_lap', 'lp_lap'):
+                n = f"wlap:{e:g}:{1 if m['id'] == 'fc_lap' else 2}"
+                return MaterialSpec(key, _tone_white(hx), roughness=0.58, albedo=n, normal=n,
+                                    roughness_map=n, normal_strength=2.3, tile=(48.0, 48.0),
+                                    specular=0.30)
             alb, nrm, tile = siding_texture({'kind': 'lap', 'exposure': e, 'joint': joint})
             return MaterialSpec(key, _tone_white(hx), roughness=0.62, albedo=alb,
                                 normal=nrm, roughness_map=alb, normal_strength=2.1,
@@ -315,23 +320,24 @@ class MaterialResolver:
             n = 'wshake:7'
             return MaterialSpec(key, _tone_white(hx), roughness=0.7, albedo=n,
                                 normal=n, roughness_map=n, normal_strength=2.2,
-                                tile=(48.0, 42.0), specular=0.25)
+                                tile=(48.0, 48.0), specular=0.25)
         if r in ('board_batten', 'cedar_bb'):
             sp = 12.0 if r == 'board_batten' else 11.75
-            n = f'wbatten:{sp:g}:2.5'
+            grade = 3 if r == 'cedar_bb' else (2 if m['id'].startswith('lp_') else 1)
+            n = f'wbatten:{sp:g}:{2.5 if grade == 3 else 1.5:g}:{grade}'
             wood = r == 'cedar_bb'
             return MaterialSpec(key, _tone_white(hx), roughness=0.8 if wood else 0.7,
                                 albedo=n, normal=n, roughness_map=n,
                                 normal_strength=2.0, tile=(sp * max(1, int(round(48.0 / sp))), 48.0),
                                 specular=0.22 if wood else 0.3)
         if r == 'metal_rib':
-            return MaterialSpec(key, hx, roughness=0.22, metalness=0.08,
-                                albedo='macdrib', normal='macdrib',
-                                roughness_map='macdrib', normal_strength=2.8,
-                                tile=(METAL_COVER_IN, METAL_COVER_IN),
-                                specular=0.78, clearcoat=0.45)
-        return MaterialSpec(key, hx, roughness=0.95, albedo='stucco', normal='stucco',
-                            normal_strength=0.8, tile=(60.0, 60.0), specular=0.25)
+            return MaterialSpec(key, hx, roughness=0.26, metalness=0.10,
+                                albedo='wmetal', normal='wmetal',
+                                roughness_map='wmetal', normal_strength=2.4,
+                                tile=(36.0, 36.0),
+                                specular=0.72, clearcoat=0.40)
+        return MaterialSpec(key, hx, roughness=0.95, albedo='wstucco', normal='wstucco',
+                            normal_strength=1.4, tile=(60.0, 60.0), specular=0.22)
 
     # -- spec for a key ---------------------------------------------------
     def spec(self, key):
@@ -513,37 +519,9 @@ def _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine):
     in the texture name, so mortar stays light while the units take the color."""
     ramp = lambda d, w: np.clip(d / w, 0.0, 1.0)
     if kind == 'wbrick':
-        base = _rgb_of(arg)
-        rows = 16                                       # 3 in course (2-5/8 + 3/8 joint)
-        row = np.minimum((vv * rows).astype(int), rows - 1)
-        t = (vv * rows) % 1.0
-        xx = (uu * 6.0 + (row % 2) * 0.5) % 6.0         # 8 in unit
-        bi = xx.astype(int)
-        x = xx % 1.0
-        joint = (t < 0.125) | (x < 0.047)
-        bid = (bi * 7 + row * 13) % 31
-        shade = rng.uniform(0.82, 1.14, size=31)[bid] * (0.94 + 0.1 * fine)
-        tint = base[None, None, :] * shade[..., None]
-        tint = np.where(joint[..., None], np.array([0.70, 0.68, 0.64], np.float32), tint)
-        edge = np.minimum(np.minimum(t, 1.0 - t) * 8.0, np.minimum(x, 1.0 - x) * 6.0 * 8.0 / 3.0)
-        height = np.where(joint, 0.0, 0.7 + 0.3 * ramp(edge, 0.5)) * (0.97 + 0.04 * fine)
-        return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+        return _wain_brick_maps(_rgb_of(arg), rng, n, uu, vv, fine)
     if kind == 'wblock':
-        base = _rgb_of(arg)
-        rows, cols = 6, 3                               # 8 x 16 in units
-        row = np.minimum((vv * rows).astype(int), rows - 1)
-        t = (vv * rows) % 1.0
-        xx = (uu * cols + (row % 2) * 0.5) % cols
-        bi = xx.astype(int)
-        x = xx % 1.0
-        joint = (t < 0.047) | (x < 0.023)
-        bid = (bi * 5 + row * 3) % 17
-        shade = rng.uniform(0.88, 1.08, size=17)[bid]
-        grain = 0.82 + 0.3 * fine + 0.12 * (rng.random((n, n)).astype(np.float32) - 0.5)
-        tint = base[None, None, :] * (shade * grain)[..., None]
-        tint = np.where(joint[..., None], base[None, None, :] * 0.62 + 0.18, tint)
-        height = np.where(joint, 0.0, 0.35 + 0.65 * (0.5 * fine + 0.5 * rng.random((n, n)).astype(np.float32)))
-        return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+        return _wain_block_maps(_rgb_of(arg), rng, n, uu, vv, fine)
     # wstone: natural ledgestone / dry-stack. Irregular stones are Voronoi cells
     # around jittered, staggered seeds (so heights, lengths and edges all vary),
     # each stone with its own tone, a gentle face tilt and a deep, dark joint.
@@ -553,69 +531,320 @@ def _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine):
     return _wain_stone_maps(base, ledge, rng, n, uu, vv, fine)
 
 
+def _noise_aniso(rng, n, cu, cv, octaves=3):
+    """Periodic value noise with ``cu`` cells across u and ``cv`` along v
+    (stretched noise: wood grain, rock strata, brushed metal)."""
+    out = np.zeros((n, n), np.float32)
+    amp, tot = 1.0, 0.0
+    for o in range(octaves):
+        au, av = max(1, cu * (2 ** o)), max(1, cv * (2 ** o))
+        g = rng.random((av + 1, au + 1)).astype(np.float32)
+        g[-1, :] = g[0, :]
+        g[:, -1] = g[:, 0]
+        xs = np.linspace(0, au, n, endpoint=False)
+        ys = np.linspace(0, av, n, endpoint=False)
+        xi, yi = xs.astype(int), ys.astype(int)
+        tx, ty = xs - xi, ys - yi
+        tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+        top = g[yi][:, xi] * (1 - tx)[None, :] + g[yi][:, xi + 1] * tx[None, :]
+        bot = g[yi + 1][:, xi] * (1 - tx)[None, :] + g[yi + 1][:, xi + 1] * tx[None, :]
+        out += amp * (top * (1 - ty)[:, None] + bot * ty[:, None])
+        tot += amp
+        amp *= 0.5
+    return out / tot
+
+
+def _smooth01(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+_MORTAR = np.array([0.56, 0.54, 0.50], np.float32)
+_MORTAR_STONE = np.array([0.62, 0.54, 0.42], np.float32)   # buff/tan (maker photos)
+_MORTAR_BRICK = np.array([0.70, 0.66, 0.58], np.float32)
+
+
 def _wain_stone_maps(base, ledge, rng, n, uu, vv, fine):
-    ax = 4.2 if ledge else 3.0                       # stones run long on the bed
-    h_lo, h_hi = (2.0, 4.4) if ledge else (1.8, 3.0)
-    l_lo, l_hi = (8.0, 20.0) if ledge else (6.0, 12.0)
-    cedges = _course_edges(rng, h_lo, h_hi) * 48.0
-    seeds = []
-    x0 = 0.0
-    for c in range(len(cedges) - 1):
-        yc = 0.5 * (cedges[c] + cedges[c + 1])
-        hc = cedges[c + 1] - cedges[c]
-        k = max(3, int(round(48.0 / (0.5 * (l_lo + l_hi)))))
-        lens = rng.uniform(l_lo, l_hi, size=k)
-        lens = lens * (48.0 / float(lens.sum()))        # runs close exactly at the tile edge
-        x = (x0 + 0.5 * 0.5 * (l_lo + l_hi) + float(rng.uniform(-2.5, 2.5))) % 48.0 if c else float(rng.uniform(0.0, 48.0))
-        x0 = x
-        for ln in lens:
-            seeds.append(((x + 0.5 * float(ln)) % 48.0,
-                          (yc + float(rng.uniform(-0.10, 0.10)) * hc) % 48.0,
-                          rng.random(8)))
-            x += float(ln)
-    m = len(seeds)
-    # Edge wobble so joints are not straight lines.
-    warp = _noise(rng, n, 4)
-    warp2 = _noise(rng, n, 5)
-    ux = (uu * 48.0 + (warp - 0.5) * 1.0 + (fine - 0.5) * 0.4)
-    vy = (vv * 48.0 + (warp2 - 0.5) * 0.6 + (fine - 0.5) * 0.3)
-    d1 = np.full((n, n), 1e9, np.float32)
-    d2 = np.full((n, n), 1e9, np.float32)
-    idx = np.zeros((n, n), np.int32)
-    for k, (sx, sy, _r) in enumerate(seeds):
-        dx = np.abs(ux - sx)
-        dx = np.minimum(dx, 48.0 - dx) / ax
-        dy = np.abs(vy - sy)
-        dy = np.minimum(dy, 48.0 - dy)
-        d = ((dx ** 4 + dy ** 4) ** 0.25).astype(np.float32)   # boxy cells, not hexagons
-        better = d < d1
-        d2 = np.where(better, d1, np.minimum(d2, d))
-        idx = np.where(better, k, idx)
-        d1 = np.where(better, d, d1)
-    edge = (d2 - d1) * 1.0                            # ~inches from a joint
-    jw = 0.20 if ledge else 0.16
-    joint = edge < jw
-    rnd = np.asarray([r for _x, _y, r in seeds], np.float32)        # (m, 8)
-    r = rnd[idx]                                                      # (n, n, 8)
-    shade = 0.80 + 0.40 * r[..., 0]                                   # stone to stone
-    warm = (r[..., 1] - 0.5) * 0.07
-    cool = (r[..., 2] - 0.5) * 0.05
-    tone = np.stack([1.0 + warm, 1.0 + 0.3 * warm + cool * 0.4, 1.0 - warm * 0.9 + cool], -1)
-    dark = (r[..., 3] > 0.78)[..., None]                              # rust / mineral stones
-    tone = np.where(dark, tone * np.array([0.88, 0.84, 0.80], np.float32), tone)
-    # Face tilt: each stone lit slightly differently, like a split face.
-    tilt = (r[..., 4] - 0.5) * 0.35 * ((vv - 0.5) * 2.0) + (r[..., 5] - 0.5) * 0.25 * ((uu - 0.5) * 2.0)
-    face = base[None, None, :] * (shade * (0.9 + 0.2 * fine + tilt))[..., None] * tone
-    ao = 0.62 + 0.38 * np.clip(edge / (1.8 if ledge else 1.2), 0.0, 1.0)
-    face = face * ao[..., None]
-    gap = np.array([0.20, 0.19, 0.18], np.float32)
-    tint = np.where(joint[..., None], gap, face)
+    """Cut-and-split ledgestone / stacked ledger panel.
+
+    Square-ish stones in staggered courses (real product sizes: ledgestone
+    2-4.5 in high, 7-20 in long; stacked panel 1.7-2.6 in high strips, 9-24 in),
+    chipped irregular edges, a recessed sandy mortar line, pitted split faces
+    with sedimentary strata, per-stone tone, and AO at every joint.
+    """
+    T = 48.0
+    if ledge:
+        h_lo, h_hi, l_lo, l_hi, jw = 2.2, 4.6, 7.0, 20.0, 0.46
+    else:
+        h_lo, h_hi, l_lo, l_hi, jw = 1.7, 2.6, 9.0, 24.0, 0.22
+    ce = _course_edges(rng, h_lo, h_hi) * T
+    nc = len(ce) - 1
+    warp, warp2 = _noise(rng, n, 4), _noise(rng, n, 5)
     grit = rng.random((n, n)).astype(np.float32)
-    bev = np.clip((edge - jw) / (1.4 if ledge else 0.9), 0.0, 1.0)
-    height = np.where(joint, 0.0, 0.30 + 0.45 * bev + 0.25 * (0.6 * fine + 0.4 * grit)
-                      + 0.18 * (r[..., 6] - 0.5) + 0.2 * tilt)
-    height = np.clip(height, 0.0, 1.0)
-    return height.astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+    pit = _noise(rng, n, 6)
+    ux = (uu * T + (warp - 0.5) * 1.0 + (fine - 0.5) * 0.4) % T
+    vy = (vv * T + (warp2 - 0.5) * 0.8 + (fine - 0.5) * 0.3) % T
+    course = np.clip(np.searchsorted(ce, vy, side='right') - 1, 0, nc - 1)
+    edge_y = np.minimum(vy - ce[course], ce[course + 1] - vy)
+    edge_x = np.zeros((n, n), np.float32)
+    sid = np.zeros((n, n), np.int32)
+    rnd = []
+    sc = 0
+    for c in range(nc):
+        k = max(3, int(round(T / (0.5 * (l_lo + l_hi)))))
+        lens = rng.uniform(l_lo, l_hi, size=k)
+        lens *= T / float(lens.sum())
+        e = np.concatenate([[0.0], np.cumsum(lens)])
+        off = float(rng.uniform(0.0, T))
+        m = course == c
+        xs = (ux[m] - off) % T
+        si = np.clip(np.searchsorted(e, xs, side='right') - 1, 0, k - 1)
+        edge_x[m] = np.minimum(xs - e[si], e[si + 1] - xs)
+        sid[m] = sc + si
+        for _ in range(k):
+            rnd.append(rng.random(10))
+        sc += k
+    r = np.asarray(rnd, np.float32)[sid]
+    corner = np.exp(-(edge_x * edge_y) / 0.9) * 0.35          # rounded, chipped corners
+    edge = np.minimum(edge_x, edge_y) - corner + (grit - 0.5) * 0.10 + (fine - 0.5) * 0.30
+    thr = 0.5 * jw * (0.55 + 0.9 * r[..., 7])                  # joint width varies stone to stone
+    joint = edge < thr
+    e_in = edge - thr
+    strata = _noise_aniso(rng, n, 3, 44, 2)
+    chisel = _noise_aniso(rng, n, 26, 9, 3)
+    shade = 0.80 + 0.40 * r[..., 0]
+    warm = (r[..., 1] - 0.5) * 0.10
+    cool = (r[..., 2] - 0.5) * 0.06
+    tone = np.stack([1.0 + warm, 1.0 + 0.3 * warm + 0.4 * cool, 1.0 - warm * 0.9 + cool], -1)
+    rust = (r[..., 3] > 0.80)[..., None]
+    tone = np.where(rust, tone * np.array([0.90, 0.84, 0.76], np.float32), tone)
+    tilt = ((r[..., 4] - 0.5) * 0.30 * ((vv - 0.5) * 2.0) + (r[..., 5] - 0.5) * 0.22 * ((uu - 0.5) * 2.0))
+    inner = (0.90 + 0.20 * fine) * (0.94 + 0.12 * strata) * (0.95 + 0.10 * chisel)
+    spec = np.where(grit > 0.975, 0.72, np.where(grit < 0.02, 1.16, 1.0))
+    ao = 0.70 + 0.30 * _smooth01(e_in / (1.7 if ledge else 1.0))
+    face = base[None, None, :] * (shade * (inner + tilt) * spec * ao)[..., None] * tone
+    under = np.where(edge_y <= edge_x, 0.72, 0.90)             # horizontal joints sit in the overhang's shadow
+    mort = _MORTAR_STONE[None, None, :] * (under * (0.80 + 0.35 * grit))[..., None]
+    tint = np.where(joint[..., None], mort, face)
+    bev = _smooth01(e_in / (1.1 if ledge else 0.6))
+    face_h = (0.38 + 0.34 * bev + 0.20 * (0.55 * pit + 0.45 * chisel) + 0.10 * (grit - 0.5)
+              + 0.16 * (r[..., 6] - 0.5) + 0.22 * tilt)
+    height = np.where(joint, 0.04 + 0.08 * grit, face_h)
+    return np.clip(height, 0, 1).astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+
+
+def _wain_brick_maps(base, rng, n, uu, vv, fine):
+    """Thin brick (2-1/4 x 7-5/8, 3/8 joint): kiln-run colour families, flashed
+    (dark) and light units, sand-struck faces, arris chips, recessed raked joint."""
+    rows, per = 16, 6
+    row = np.minimum((vv * rows).astype(int), rows - 1)
+    t = (vv * rows) % 1.0
+    xx = (uu * per + (row % 2) * 0.5) % per
+    bi = np.minimum(xx.astype(int), per - 1)
+    x = xx % 1.0
+    uid = row * per + bi
+    tab = rng.random((rows * per, 6)).astype(np.float32)
+    q = tab[uid]
+    shade = 0.80 + 0.36 * q[..., 0]
+    shade = np.where(q[..., 1] > 0.88, shade * 0.74, shade)          # flashed / clinker
+    shade = np.where(q[..., 1] < 0.07, shade * 1.14, shade)          # light unit
+    warm = (q[..., 2] - 0.5) * 0.14
+    tone = np.stack([1.0 + warm, 1.0 - 0.15 * warm, 1.0 - warm * 0.9], -1)
+    grad = 1.0 + 0.10 * (q[..., 3] - 0.5) * (t - 0.5) * 2.0
+    sand = _noise(rng, n, 6)
+    pores = rng.random((n, n)).astype(np.float32)
+    speck = np.where(pores > 0.985, 0.70, np.where(pores < 0.012, 1.15, 1.0))
+    cloud = 0.93 + 0.14 * fine
+    ey = np.minimum(t, 1.0 - t) * 3.0                     # inches (3 in course)
+    ex = np.minimum(x, 1.0 - x) * 8.0                     # inches (8 in unit incl. joint)
+    edge = np.minimum(ey, ex) + (sand - 0.5) * 0.12 - np.exp(-(ex * ey) / 0.25) * 0.10
+    joint = (t < 0.125) | (x < 0.047)
+    e_in = np.minimum(np.minimum((t - 0.125) * 3.0, (1.0 - t) * 3.0), np.minimum((x - 0.047) * 8.0, (1.0 - x) * 8.0))
+    ao = 0.66 + 0.34 * _smooth01(e_in / 0.45)
+    face = base[None, None, :] * (shade * grad * cloud * speck * ao)[..., None] * tone
+    mort = _MORTAR_BRICK[None, None, :] * (0.84 + 0.30 * pores)[..., None]
+    tint = np.where(joint[..., None], mort, face)
+    face_h = 0.62 + 0.20 * _smooth01(e_in / 0.4) + 0.12 * (sand - 0.5) + 0.05 * (pores - 0.5) + 0.04 * (q[..., 4] - 0.5)
+    height = np.where(joint, 0.0 + 0.06 * pores, face_h)
+    return np.clip(height, 0, 1).astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+
+
+def _wain_block_maps(base, rng, n, uu, vv, fine):
+    """Split-face CMU (8 x 16 in unit, 3/8 joint): fractured rock face between
+    smooth top/bottom margins, aggregate speckle, block-to-block tone, recessed mortar."""
+    rows, cols = 6, 3
+    row = np.minimum((vv * rows).astype(int), rows - 1)
+    t = (vv * rows) % 1.0
+    xx = (uu * cols + (row % 2) * 0.5) % cols
+    bi = np.minimum(xx.astype(int), cols - 1)
+    x = xx % 1.0
+    uid = row * cols + bi
+    tab = rng.random((rows * cols, 5)).astype(np.float32)
+    q = tab[uid]
+    joint = (t < 0.047) | (x < 0.023)
+    frac = _noise_aniso(rng, n, 7, 4, 4)                  # rock-face relief, wider than tall
+    pitting = rng.random((n, n)).astype(np.float32)
+    mid = _noise(rng, n, 6)
+    e_in = np.minimum(np.minimum((t - 0.047) * 8.0, (1.0 - t) * 8.0), np.minimum((x - 0.023) * 16.0, (1.0 - x) * 16.0))
+    margin = _smooth01((e_in - 0.15) / 0.35)               # smooth 3/8 in margin, split face inside
+    relief = (0.55 * frac + 0.30 * mid + 0.15 * pitting) * margin + 0.35 * (1.0 - margin)
+    shade = (0.86 + 0.24 * q[..., 0]) * (0.66 + 0.62 * relief)
+    warm = (q[..., 1] - 0.5) * 0.06
+    tone = np.stack([1.0 + warm, np.ones_like(warm), 1.0 - warm], -1)
+    agg = np.where(pitting > 0.965, 0.66, np.where(pitting < 0.03, 1.18, 1.0))
+    ao = 0.80 + 0.20 * _smooth01(e_in / 0.6)
+    face = base[None, None, :] * (shade * agg * ao)[..., None] * tone
+    mort = base[None, None, :] * 0.55 + _MORTAR[None, None, :] * 0.55
+    mort = mort * (0.82 + 0.3 * pitting)[..., None]
+    tint = np.where(joint[..., None], mort, face)
+    height = np.where(joint, 0.03 * pitting, 0.30 + 0.62 * relief)
+    return np.clip(height, 0, 1).astype(np.float32), np.clip(tint, 0, 1).astype(np.float32)
+
+
+def _wain_shake_maps(rng, n, uu, vv, fine):
+    """Cedar-shake style shingle courses (7 in exposure): staggered random widths,
+    ragged butts, vertical grain, per-shingle colour, a deep shadow under every butt."""
+    rows = 7
+    T = 48.0
+    t = (vv * rows) % 1.0                                 # 0 at the butt, 1 at the course top
+    row = np.minimum((vv * rows).astype(int), rows - 1)
+    warp = _noise(rng, n, 5)
+    grain = _noise_aniso(rng, n, 70, 3, 3)
+    fibre = _noise_aniso(rng, n, 140, 2, 2)
+    x = ((uu * T + (warp - 0.5) * 0.35) + row * 7.9) % T
+    sid = np.zeros((n, n), np.int32)
+    edge = np.zeros((n, n), np.float32)
+    rnd, sc = [], 0
+    for r_ in range(rows):
+        widths = []
+        while sum(widths) < T - 1e-6:
+            widths.append(float(rng.uniform(4.0, 9.0)))
+        if len(widths) > 1 and T - sum(widths[:-1]) < 3.0:
+            widths.pop()
+        widths = np.asarray(widths) * (T / float(np.sum(widths)))
+        e = np.concatenate([[0.0], np.cumsum(widths)])
+        m = row == r_
+        xs = x[m]
+        si = np.clip(np.searchsorted(e, xs, side='right') - 1, 0, len(widths) - 1)
+        edge[m] = np.minimum(xs - e[si], e[si + 1] - xs)
+        sid[m] = sc + si
+        for _ in widths:
+            rnd.append(rng.random(6))
+        sc += len(widths)
+    q = np.asarray(rnd, np.float32)[sid]
+    butt = 0.18 * (q[..., 1] - 0.5) * 2.0 / rows           # ragged butt line, +-0.18 of a course
+    tt = np.clip(t - butt * 0.5, 0.0, 1.0)
+    shade = 0.78 + 0.36 * q[..., 0]
+    taper = 1.0 + 0.10 * (q[..., 2] - 0.5) * (uu * 0.0 + 1.0)
+    streak = 0.88 + 0.24 * grain + 0.10 * (fibre - 0.5)
+    dark_under = 0.45 + 0.55 * _smooth01(tt / 0.22)          # shadow gathers under the butt
+    gap = edge < 0.10
+    lum = shade * streak * taper * dark_under * (0.92 + 0.10 * fine)
+    lum = np.where(gap, 0.30, lum)
+    height = (0.30 + 0.60 * (1.0 - tt) ** 0.7) * (0.92 + 0.10 * grain) + 0.05 * (fibre - 0.5)
+    height = np.where(gap, 0.0, height)
+    height = np.where(tt < 0.035, height * 0.4, height)
+    return np.clip(height, 0, 1).astype(np.float32), lum.astype(np.float32), np.clip(0.60 + 0.30 * (1.0 - dark_under) + 0.12 * (1 - streak), 0, 1)
+
+
+def _wain_batten_maps(sp, bw, grade, rng, n, uu, vv, fine):
+    """Board and batten: boards full height, battens over the seams. ``grade``
+    1 = smooth fiber cement (faint embossed grain), 2 = LP embossed wood grain,
+    3 = real cedar (heavy grain, knots, board-to-board colour, shrink checks)."""
+    T = 48.0
+    cols = max(1, int(round(T / sp)))
+    xs = (uu * cols) % 1.0 * sp
+    bd = np.minimum((uu * cols).astype(int), cols - 1)
+    on = np.abs(xs - sp / 2.0) < bw / 2.0
+    ed = np.abs(np.abs(xs - sp / 2.0) - bw / 2.0)         # distance to a batten edge (in)
+    amp = {1: 0.35, 2: 0.7, 3: 1.0}.get(grade, 0.5)
+    g1 = _noise_aniso(rng, n, cols * 14, 2, 3)
+    g2 = _noise_aniso(rng, n, cols * 40, 3, 2)
+    streak = g1 * 0.65 + g2 * 0.35
+    shade_tab = rng.uniform(0.86, 1.10, size=cols + 1) if grade == 3 else rng.uniform(0.97, 1.03, size=cols + 1)
+    shade = shade_tab[bd]
+    lum = shade * (1.0 + amp * 0.22 * (streak - 0.5) * 2.0)
+    if grade == 3:
+        kn = np.zeros((n, n), np.float32)
+        for _ in range(7):
+            cx, cy = rng.random(), rng.random()
+            dx = np.minimum(np.abs(uu - cx), 1.0 - np.abs(uu - cx)) * T / 1.0
+            dy = np.minimum(np.abs(vv - cy), 1.0 - np.abs(vv - cy)) * T
+            kn = np.maximum(kn, np.exp(-((dx / 0.45) ** 2 + (dy / 0.9) ** 2)))
+        lum = lum * (1.0 - 0.45 * kn)
+        check = (_noise_aniso(rng, n, cols * 25, 1, 2) > 0.80) & (_noise(rng, n, 6) > 0.5)
+        lum = np.where(check, lum * 0.62, lum)
+    lum = lum * (0.97 + 0.05 * fine)
+    shadow = np.exp(-(ed / 0.45) ** 2) * np.where(on, 0.0, 1.0)      # batten casts onto the board
+    lum = lum * (1.0 - 0.38 * shadow)
+    lum = np.where(on, lum * 1.03, lum)
+    rise = _smooth01(np.where(on, (bw / 2.0 - np.abs(xs - sp / 2.0)) / 0.5, 0.0))
+    height = 0.30 + 0.55 * rise + amp * 0.10 * (streak - 0.5)
+    seam = (np.abs(xs - 0.0) < 0.07) | (np.abs(xs - sp) < 0.07)
+    height = np.where(seam & ~on, 0.12, height)
+    rough = np.clip(0.70 + 0.2 * (0.5 - streak) * amp + 0.1 * (1.0 - rise), 0, 1)
+    return height.astype(np.float32), np.clip(lum, 0, 1.2).astype(np.float32), rough.astype(np.float32)
+
+
+def _wain_metal_maps(rng, n, uu, vv, fine):
+    """Residential 9 in rib wall panel (36 in cover): trapezoid majors with lit flats
+    (no dark valleys), a stiffening mini-rib in each pan, small fasteners, oil-canning."""
+    period = 9.0
+    x = (uu * 36.0) % period
+
+    def trap(d, hb, ht, h):
+        out = np.where(d <= ht, h, 0.0)
+        sl = (d > ht) & (d < hb)
+        return np.where(sl, h * (1.0 - (d - ht) / max(hb - ht, 1e-6)), out)
+
+    major = trap(np.abs(x - period / 2.0), 1.1, 0.40, 1.0)
+    minor = np.maximum(trap(np.abs(x - 2.25), 0.30, 0.10, 0.18), trap(np.abs(x - 6.75), 0.30, 0.10, 0.18))
+    can = _noise(rng, n, 3)
+    height = np.maximum(major, minor) + 0.05 * (can - 0.5)
+    lum = np.ones((n, n), np.float32) * (0.97 + 0.06 * can) * (0.99 + 0.02 * fine)
+    slope = (major > 0.03) & (major < 0.97)
+    lum = np.where(slope, lum * 0.93, lum)
+    lum = np.where(major >= 0.97, lum * 1.04, lum)
+    y_in = vv * 36.0
+    dist = np.sqrt((x - 3.15) ** 2 + np.minimum.reduce([np.abs(y_in - c) for c in (6.0, 18.0, 30.0)]) ** 2)
+    lum = lum * (1.0 - 0.25 * np.clip(1.0 - dist / 0.14, 0, 1))
+    rough = 0.22 + 0.12 * major + 0.04 * np.abs(can - 0.5)
+    return np.clip(height, 0, 1).astype(np.float32), lum.astype(np.float32), np.clip(rough, 0, 1).astype(np.float32)
+
+
+def _wain_stucco_maps(rng, n, uu, vv, fine):
+    """Sand-float stucco: fine sand grit over soft trowel waves."""
+    sand = rng.random((n, n)).astype(np.float32)
+    wave = _noise(rng, n, 4)
+    swirl = _noise_aniso(rng, n, 5, 9, 3)
+    grains = _noise(rng, n, 6)
+    height = 0.30 * wave + 0.25 * swirl + 0.55 * grains + 0.30 * sand
+    lum = 0.88 + 0.10 * wave + 0.08 * (swirl - 0.5) + 0.16 * (grains - 0.5) + 0.10 * (sand - 0.5)
+    lum = np.where(sand > 0.992, lum * 0.8, lum)
+    return np.clip(height, 0, 1).astype(np.float32), lum.astype(np.float32)
+
+
+def _wain_lap_maps(exposure, grade, rng, n, uu, vv, fine):
+    """Fiber-cement / engineered-wood lap: horizontal cedarmill grain (wavy
+    cathedral streaks along the board), crisp dark shadow under every butt,
+    satin face. grade 1 = fiber cement (fine), 2 = LP cedar texture (deeper)."""
+    courses = max(1, int(round(48.0 / float(exposure))))
+    t = (vv * courses) % 1.0                              # 0 at the butt, 1 at the top edge
+    row = np.minimum((vv * courses).astype(int), courses - 1)
+    amp = 0.55 if grade == 1 else 1.0
+    g1 = _noise_aniso(rng, n, 3, courses * 26, 3)         # long streaks along u
+    g2 = _noise_aniso(rng, n, 7, courses * 60, 2)
+    warp = _noise_aniso(rng, n, 2, courses * 3, 2)
+    caths = np.sin((t * 5.5 + warp * 2.2 + g1 * 0.8) * math.pi * 2.0) * 0.5 + 0.5
+    streak = 0.45 * g1 + 0.25 * g2 + 0.30 * caths
+    board = rng.uniform(0.97, 1.03, size=courses)[row] if grade == 1 else rng.uniform(0.95, 1.05, size=courses)[row]
+    lum = board * (1.0 + amp * 0.22 * (streak - 0.5) * 2.0) * (0.98 + 0.04 * fine)
+    shadow = 0.28 + 0.72 * _smooth01(t / 0.07)           # dark crisp line under the butt
+    lum = lum * shadow
+    lum = lum * (0.94 + 0.08 * t)                         # face tilts up a touch toward the top
+    height = np.where(t < 0.07, 0.10 + 6.0 * t, 0.52 + 0.30 * (1.0 - t)) + amp * 0.10 * (streak - 0.5)
+    rough = np.clip(0.55 + 0.12 * (0.5 - streak) * amp + 0.25 * (1.0 - shadow), 0, 1)
+    return np.clip(height, 0, 1).astype(np.float32), np.clip(lum, 0, 1.2).astype(np.float32), rough.astype(np.float32)
 
 
 def texture_maps(name, n=None):
@@ -626,10 +855,7 @@ def texture_maps(name, n=None):
     vv, uu = np.meshgrid(v, v, indexing='ij')
     fine = _noise(rng, n, 5)
     kind, _, arg = name.partition(':')
-    if kind == 'wbatten':               # same board and batten, procedural-only name
-        kind = 'batten'
-    elif kind == 'wshake':              # staggered shakes, baked (no wood-grain set)
-        kind = 'shake'
+    rough_override = None
     lum = np.ones((n, n), np.float32)
     height = np.zeros((n, n), np.float32)
     tint = None
@@ -793,6 +1019,21 @@ def texture_maps(name, n=None):
         height = np.where(joint, 0.0, 1.0)
     elif kind in ('wbrick', 'wblock', 'wstone'):
         height, tint = _wain_masonry_maps(kind, arg, rng, n, uu, vv, fine)
+        rough_override = np.clip(0.74 + 0.22 * (1.0 - height) + 0.06 * (fine - 0.5), 0.0, 1.0)
+    elif kind == 'wlap':
+        e_s, _, g_s = arg.partition(':')
+        height, lum, rough_override = _wain_lap_maps(float(e_s), int(g_s or 1), rng, n, uu, vv, fine)
+    elif kind == 'wshake':
+        height, lum, rough_override = _wain_shake_maps(rng, n, uu, vv, fine)
+    elif kind == 'wbatten':
+        sp_s, _, rest = arg.partition(':')
+        bw_s, _, g_s = rest.partition(':')
+        height, lum, rough_override = _wain_batten_maps(
+            float(sp_s), float(bw_s or 2.5), int(g_s or 1), rng, n, uu, vv, fine)
+    elif kind == 'wmetal':
+        height, lum, rough_override = _wain_metal_maps(rng, n, uu, vv, fine)
+    elif kind == 'wstucco':
+        height, lum = _wain_stucco_maps(rng, n, uu, vv, fine)
     elif kind == 'stucco':
         height = fine * 0.6 + 0.4 * rng.random((n, n)).astype(np.float32)
         lum = 0.94 + 0.08 * fine
@@ -813,13 +1054,31 @@ def texture_maps(name, n=None):
         cols = 9
         x = (uu * cols) % 1.0
         b = (uu * cols).astype(int)
-        gap = x < 0.04
-        lum = (0.88 + 0.18 * fine) * rng.uniform(0.85, 1.1, size=cols)[b]
-        lum = np.where(gap, 0.35, lum)
-        height = np.where(gap, 0.0, 1.0)
+        gap = (x < 0.035) | (x > 0.985)
+        g1 = _noise_aniso(rng, n, cols * 12, 2, 3)
+        g2 = _noise_aniso(rng, n, cols * 36, 4, 2)
+        streak = 0.6 * g1 + 0.4 * g2
+        # per-board colour and an end-to-end tone drift along the board
+        bt = rng.uniform(0.84, 1.12, size=cols)[b]
+        drift = 0.94 + 0.12 * _noise_aniso(rng, n, cols, 3, 1)
+        kn = np.zeros((n, n), np.float32)
+        for _ in range(5):
+            cx, cy = rng.random(), rng.random()
+            dx = np.minimum(np.abs(uu - cx), 1.0 - np.abs(uu - cx)) * 48.0
+            dy = np.minimum(np.abs(vv - cy), 1.0 - np.abs(vv - cy)) * 48.0
+            kn = np.maximum(kn, np.exp(-((dx / 0.5) ** 2 + (dy / 1.1) ** 2)))
+        lum = bt * drift * (1.0 + 0.30 * (streak - 0.5) * 2.0) * (1.0 - 0.40 * kn)
+        edge_d = np.minimum(x, 1.0 - x) * 5.33
+        lum = lum * (0.78 + 0.22 * _smooth01(edge_d / 0.35))
+        lum = np.where(gap, 0.28, lum)
+        height = np.where(gap, 0.0, 0.62 + 0.18 * _smooth01(edge_d / 0.3) + 0.14 * (streak - 0.5) - 0.12 * kn)
     elif kind == 'grain':
-        g = np.sin((vv * 40.0 + fine * 6.0) * math.pi) * 0.5 + 0.5
-        lum = 0.88 + 0.14 * g
+        g1 = _noise_aniso(rng, n, 6, 1, 3)
+        g2 = _noise_aniso(rng, n, 26, 2, 2)
+        warpd = _noise(rng, n, 3)
+        rings = np.sin((uu * 14.0 + warpd * 0.9 + g1 * 0.5) * math.pi * 2.0) * 0.5 + 0.5
+        lum = 0.82 + 0.16 * rings + 0.14 * (g2 - 0.5) + 0.06 * (fine - 0.5)
+        height = 0.5 + 0.25 * rings + 0.15 * (g2 - 0.5)
     elif kind == 'glassrefl':
         # Soft diagonal light streaks, as on real panes by day. Periodic in
         # u + v, so it tiles with no seam whatever the pane size.
@@ -834,7 +1093,9 @@ def texture_maps(name, n=None):
         height = flakes * 0.3
     if tint is None:
         tint = np.repeat(lum[..., None], 3, axis=2)
-    if kind == 'lap':
+    if rough_override is not None:
+        rough = rough_override
+    elif kind == 'lap':
         courses_t = (vv * max(1, int(round(48.0 / float(arg.partition(':')[0] or 4))))) % 1.0
         rough = 0.48 + 0.28 * (1.0 - courses_t) + 0.08 * fine
         rough = np.where(courses_t < 0.06, np.minimum(rough + 0.18, 1.0), rough)
