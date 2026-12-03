@@ -3741,13 +3741,15 @@ def _roof_flat(minx, miny, maxx, maxy, h, lift):
 
 # ── foundation, floors, framing, fixtures ─────────────────────────────────────
 
-def _foundation(faces, bb, kind):
+def _foundation(faces, bb, kind, perimeter=False):
     if not bb:
         return
     minx, miny, maxx, maxy = bb
     pad = 8.0
     if kind == 'grade':
         return
+    if kind == 'piers' and perimeter:
+        return          # houses: a continuous perimeter wall instead (_add_house_foundation)
     if kind == 'piers':
         step = 96.0
         x = minx
@@ -5635,6 +5637,57 @@ def _building_wainscot_cfg(spec):
     }
 
 
+_FDN_T = 8.0                # CMU / poured wall thickness
+_FDN_PROUD = 0.75           # flush with the 3/4 in base band above it
+_FDN_RGB = '#a4a49f'        # gray CMU
+
+
+def _add_house_foundation(faces, walls, bb, grade_z):
+    """Continuous 8 in perimeter foundation under a house that would otherwise
+    stand on a grid of posts (3D only; the takeoff is untouched): a CMU wall
+    from grade up to the bottom of the siding under every ground-floor outside
+    wall, plus a post only where an upper outside wall is cantilevered past the
+    foundation (interior support)."""
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    ground = [w for w in walls if w.get('ext') and w.get('story') == 1
+              and float(w.get('z0', 0.0) or 0.0) <= 6.0]
+    for wall in ground:
+        ext = _wall_ext_sign(wall, cx, cy)
+        half = float(wall.get('t') or 4.0) / 2.0
+        top = float(wall.get('z0', 0.0) or 0.0)
+        start = len(faces)
+        _wall_strip(faces, wall, -half, float(wall['seg'][0]) + half,
+                    ext * (half - _FDN_T), ext * (half + _FDN_PROUD),
+                    grade_z, top, material='foundation')
+        for f in faces[start:]:
+            f['part'] = 'foundation_wall'
+            if _RICH:
+                f['m'] = 'wall_ext'
+                f['side'] = 'ext'
+                f['finish'] = {'wainscot': 'material', 'wainscot_material': 'split_face_block',
+                               'wainscot_color': _FDN_RGB, 'foundation_solid': True}
+    # Cantilevered upper walls: a post where nothing below carries the wall line.
+    def _dist(px, py, w):
+        length, ux, uy, _nx, _ny = w['seg']
+        t = max(0.0, min(length, (px - w['x1']) * ux + (py - w['y1']) * uy))
+        return math.hypot(px - (w['x1'] + ux * t), py - (w['y1'] + uy * t))
+    for wall in walls:
+        if not wall.get('ext') or int(wall.get('story') or 1) < 2:
+            continue
+        length = float(wall['seg'][0])
+        n_pts = max(2, int(math.ceil(length / 96.0)) + 1)
+        for i in range(n_pts):
+            s = length * i / (n_pts - 1)
+            px, py = _wall_xy(wall, s, 0.0)
+            if any(_dist(px, py, g) <= 8.0 for g in ground):
+                continue
+            ext = _wall_ext_sign(wall, cx, cy)
+            half = float(wall.get('t') or 4.0) / 2.0
+            qx, qy = _wall_xy(wall, s, ext * (half - 3.0))
+            _axis_box(faces, qx, qy, 5.5, 5.5, grade_z,
+                      float(wall.get('z0', 0.0) or 0.0) - 9.25, 'post', 1)
+
+
 _WAIN_CASING_PAD = 5.0      # rich casing is 3.5 in wide, sill horns 4.5 in: stay clear
 _WAIN_CAP_H = 1.5
 _WAIN_MIN_BAND = 3.0
@@ -5752,8 +5805,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # slab or crawl wall would sit inside it.
     # Pole barns are post-in-ground: skip the house slab/pier/crawl box so
     # the embedded posts and buried footings actually go into the grade.
+    house_fdn = (structure != 'pole' and kind == 'piers'
+                 and bool((pole or {}).get('house_foundation')))
     if not _has_basement(items) and structure != 'pole':
-        _foundation(faces, bb, kind)
+        _foundation(faces, bb, kind, perimeter=house_fdn)
     _floors(faces, rooms, wall_h)
     if not rooms and bb:
         if structure == 'pole':
@@ -5769,6 +5824,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
                          (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
     framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
+    if house_fdn and not _has_basement(items):
+        _add_house_foundation(faces, framed, bb, _grade_z(kind))
     if structure == 'pole':
         spec = pole or {}
         _build_pole_frame(

@@ -453,3 +453,71 @@ def test_columns_drop_a_short_stub_between_two_windows():
     wall['ops'] = [{'s0': 100.0, 's1': 136.0, 'z0': 0.0, 'z1': 80.0, 'kind': 'door'}]
     cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
     assert all(s1 <= 95.1 or s0 >= 140.9 for s0, s1, top in cols)
+
+# ---- house perimeter foundation (owner t796u) ------------------------------------
+def _fdn_faces(pole=None, structure='stick', items=None, stories=1):
+    import viewer3d
+    return viewer3d.build_model(items or _house_items(), foundation='piers',
+                                include_roof=False, structure=structure, pole=pole,
+                                rich=True, stories=stories)
+
+
+def _piers(faces):
+    return [f for f in faces if f['m'] == 'foundation' and f.get('part') != 'foundation_wall'
+            and all(abs(v[2]) <= 36.01 for v in f['v'])]
+
+
+def test_house_on_piers_gets_a_perimeter_wall_instead_of_posts():
+    old = _fdn_faces()
+    new = _fdn_faces({'house_foundation': True})
+    assert _piers(old)                                      # default stays the post grid
+    assert not _piers(new)                                  # no posts under a house
+    fw = [f for f in new if f.get('part') == 'foundation_wall']
+    assert fw and all(f['finish'].get('foundation_solid') for f in fw)
+    zs = [v[2] for f in fw for v in f['v']]
+    assert min(zs) == pytest.approx(-36.0, abs=0.01) and max(zs) == pytest.approx(0.0, abs=0.01)
+    # 8 in thick, a continuous ring: every outside wall has a strip.
+    xs = [v[0] for f in fw for v in f['v']]
+    assert min(xs) < 0 and max(xs) > 240 - 1e-6
+
+
+def test_perimeter_foundation_is_house_only_and_pole_barn_and_other_kinds_unchanged():
+    base = _fdn_faces()
+    assert len(_fdn_faces({'house_foundation': False})) == len(base)
+    pole = _fdn_faces({'house_foundation': True}, structure='pole')
+    assert not [f for f in pole if f.get('part') == 'foundation_wall']
+    import viewer3d
+    crawl = viewer3d.build_model(_house_items(), foundation='crawl', include_roof=False,
+                                 structure='stick', pole={'house_foundation': True}, rich=True)
+    assert not [f for f in crawl if f.get('part') == 'foundation_wall']
+
+
+def test_foundation_wall_uses_cmu_block_texture_in_every_view():
+    import scene3d
+    faces = _fdn_faces({'house_foundation': True})
+    for mode in ('exterior', 'framing'):
+        sc = scene3d.build_scene(faces, mode=mode)
+        keys = {m.material for m in sc.meshes if m.part == 'foundation_wall'}
+        assert keys, mode
+        assert next(iter(keys)).startswith('wain:split_face_block:')
+        assert sc.materials[next(iter(keys))].albedo.startswith('wblock:')
+
+
+def test_wainscot_band_starts_on_top_of_the_foundation():
+    faces = _fdn_faces({'house_foundation': True,
+                        'wainscot_cfg': {'material': 'thin_brick', 'height_in': 36}})
+    fz = max(v[2] for f in faces if f.get('part') == 'foundation_wall' for v in f['v'])
+    bz = min(v[2] for f in _band(faces) for v in f['v'])
+    assert bz == pytest.approx(fz, abs=0.01)
+
+
+def test_post_only_where_an_upper_wall_is_cantilevered():
+    items = _house_items()
+    # Second storey wall that overhangs the ground floor by 60 in.
+    items.append({'type': 'wall', 'id': 'u1', 'x1': 0, 'y1': 420, 'x2': 240, 'y2': 420,
+                  'wall_type': 'exterior', '_story': 2})
+    faces = _fdn_faces({'house_foundation': True}, items=items, stories=2)
+    posts = [f for f in faces if f['m'] == 'post' and all(v[1] > 380 for v in f['v'])]
+    assert posts                                            # carried by a post at the overhang
+    stacked = _fdn_faces({'house_foundation': True}, stories=2)
+    assert not [f for f in stacked if f['m'] == 'post' and f.get('part') != 'wall']

@@ -1420,6 +1420,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         wk = fin.get('wainscot')
         skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
                 and res.style == 'shaded' and res.stage != 'sheathing')
+        if fin.get('foundation_solid'):
+            # House perimeter foundation (viewer3d): CMU block, every view.
+            put(uid, 'foundation_wall', res.key_for(fc, wainscot=True), vs, n, mat)
+            continue
         if fin.get('wainscot_solid'):
             # Solid building wainscot band (viewer3d): its own geometry around
             # the openings; only the shaded finished look shows it.

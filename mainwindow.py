@@ -5713,14 +5713,18 @@ class MainWindow(QMainWindow):
         roof_sys = getattr(self, '_est_roof_system', None)
         roof_framing = normalize_roof_framing(
             roof_sys.currentText() if roof_sys is not None else None)
+        if structure != 'pole' and bkey in ('building', 'garage'):
+            # Houses stand on a perimeter foundation wall, never a post grid
+            # (3D only; sheds keep their blocks). Rides in the spec dict.
+            pole = {'house_foundation': True}
         if structure != 'pole' and bkey in _ENCLOSED_KEYS and hasattr(self, '_est_wain_on'):
             wst = self._est_wain_state()
             if wst['on']:
                 # Rides in the (otherwise pole-only) spec dict; build_model
                 # reads it for non-pole buildings only.
-                pole = {'wainscot_cfg': {
+                pole = dict(pole or {}, wainscot_cfg={
                     'material': wst['material'], 'color': wst['color'],
-                    'height_in': wst['height_ft'] * 12.0}}
+                    'height_in': wst['height_ft'] * 12.0})
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
