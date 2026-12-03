@@ -438,3 +438,18 @@ def test_columns_step_down_under_windows_and_drop_short_stubs():
     wall['ops'][1].update(s0=108.0, s1=156.0)
     cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
     assert not any(c[2] >= 36.0 and 88.0 < c[0] < 108.0 for c in cols)
+
+def test_columns_drop_a_short_stub_between_two_windows():
+    import viewer3d
+    wall = {'seg': (400.0, 1, 0, 0, 1), 't': 4.0,
+            'ops': [{'s0': 60.0, 's1': 108.0, 'z0': 32.0, 'z1': 80.0, 'kind': 'window'},
+                    {'s0': 130.0, 's1': 178.0, 'z0': 32.0, 'z1': 80.0, 'kind': 'window'}]}
+    cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
+    # The 10 in sliver between the two casings never stands at full height.
+    assert all(top < 36.0 for s0, s1, top in cols if 100 < s0 < 125)
+    # Under each window the band stops below the sill trim (32 - 1.25).
+    assert all(top <= 32.0 - 1.25 for s0, s1, top in cols if s0 >= 55 and s1 <= 113)
+    # A door removes the band entirely across its casing clearance.
+    wall['ops'] = [{'s0': 100.0, 's1': 136.0, 'z0': 0.0, 'z1': 80.0, 'kind': 'door'}]
+    cols = viewer3d._wain_columns(wall, 0.0, 36.0, 'none')
+    assert all(s1 <= 95.1 or s0 >= 140.9 for s0, s1, top in cols)
