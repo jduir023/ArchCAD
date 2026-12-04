@@ -3775,6 +3775,15 @@ class MainWindow(QMainWindow):
         self._est_wain_ht_row = _row('📏  Wainscot height:', self._est_wain_ht)
         self._est_wain_mat_row = _row('🧱  Wainscot material:', self._est_wain_mat)
         self._est_wain_color_row = _row('🎨  Wainscot color:', self._est_wain_color)
+        # Which walls get it (owner t809u): every outside wall by default; a wall can be left
+        # out from its right-click menu or here (selected walls only).
+        self._est_wain_scope = _combo_data([('All exterior walls', 'all'),
+                                            ('Selected walls only', 'selected')], 'all')
+        self._est_wain_scope.setToolTip(
+            'Which outside walls carry the wainscot. All exterior walls is the default.\n'
+            'Select walls on the plan, then pick Selected walls only (or right-click a wall).')
+        self._est_wain_scope.activated.connect(self._est_on_wain_scope)
+        self._est_wain_scope_row = _row('🧱  Wainscot walls:', self._est_wain_scope)
         self._est_sync_wain_rows()
         self._est_roofing_type_row   = _row('🔺  Roofing:',     self._est_roofing_type)
         self._est_ceiling_insul_row  = _row('🧥  Ceiling insul:', self._est_ceiling_insul)
@@ -3799,6 +3808,7 @@ class MainWindow(QMainWindow):
         self._est_sec_mat_types.add_widget(self._est_wain_ht_row)
         self._est_sec_mat_types.add_widget(self._est_wain_mat_row)
         self._est_sec_mat_types.add_widget(self._est_wain_color_row)
+        self._est_sec_mat_types.add_widget(self._est_wain_scope_row)
         self._est_sec_mat_types.add_widget(self._est_roofing_type_row)
         self._est_sec_mat_types.add_widget(self._est_ceiling_insul_row)
         self._est_sec_mat_types.add_widget(self._est_drywall_wall_row)
@@ -5029,7 +5039,7 @@ class MainWindow(QMainWindow):
                   self._est_siding_type_row, self._est_roofing_type_row,
                   self._est_wain_row, self._est_wain_ht_row,
                   self._est_wain_mat_row, self._est_wain_color_row,
-                  self._est_ceiling_insul_row,
+                  self._est_wain_scope_row, self._est_ceiling_insul_row,
                   self._est_drywall_wall_row, self._est_drywall_ceiling_row):
             w.setVisible(is_enclosed)
 
@@ -7311,6 +7321,7 @@ class MainWindow(QMainWindow):
             self._est_pull_openings()
         finally:
             self._est_syncing = False
+        self._est_sync_wain_scope()
         self._est_on_materials_changed()
 
     def _est_opening_specs(self, kind: str) -> list[tuple]:
@@ -7986,8 +7997,120 @@ class MainWindow(QMainWindow):
     def _est_sync_wain_rows(self, _checked=None):
         """Height, material and color apply only when the wainscot is on."""
         on = bool(self._est_wain_on.isChecked())
-        for w in (self._est_wain_ht, self._est_wain_mat, self._est_wain_color):
-            w.setEnabled(on)
+        for w in (self._est_wain_ht, self._est_wain_mat, self._est_wain_color,
+                  getattr(self, '_est_wain_scope', None)):
+            if w is not None:
+                w.setEnabled(on)
+
+    # ── per-wall wainscot choice (owner t809u) ────────────────────────────────
+
+    def _wain_scene_walls(self) -> list:
+        """Every drawn outside wall (interior partitions never carry the building wainscot)."""
+        from items import WallItem as _WI
+        return [i for i in self._canvas.scene().items()
+                if isinstance(i, _WI) and i.wall_type != 'interior']
+
+    def _wain_selected_walls(self) -> list:
+        from items import WallItem as _WI
+        return [i for i in self._canvas.scene().selectedItems() if isinstance(i, _WI)]
+
+    def _wain_push(self, rows, text: str) -> bool:
+        """rows = [(wall, old_off, new_off)]; one undo step. False when nothing changes."""
+        rows = [(w, bool(o), bool(n)) for w, o, n in rows if bool(o) != bool(n)]
+        if not rows:
+            return False
+
+        def _set(vals):
+            for w, v in vals:
+                w.wainscot_off = bool(v)
+                w.update()
+
+        def _a(r=rows):
+            _set([(w, n) for w, _o, n in r])
+
+        def _r(r=rows):
+            _set([(w, o) for w, o, _n in r])
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd(text, _a, _r))
+        self._est_sync_wain_scope()
+        return True
+
+    def _wain_set_selected(self, on: bool):
+        walls = self._wain_selected_walls()
+        n = len(walls)
+        self._wain_push([(w, w.wainscot_off, not on) for w in walls],
+                        f"Wainscot {'on' if on else 'off'} ({n} wall{'s' if n != 1 else ''})")
+
+    def _wain_only_selected(self):
+        sel = self._wain_selected_walls()
+        if not sel:
+            return
+        chosen = {id(w) for w in sel}
+        rows = [(w, w.wainscot_off, id(w) not in chosen) for w in self._wain_scene_walls()]
+        rows += [(w, w.wainscot_off, False) for w in sel if w.wall_type == 'interior']
+        self._wain_push(rows, 'Wainscot on selected walls only')
+
+    def _wain_all(self):
+        self._wain_push([(w, w.wainscot_off, False) for w in self._wain_scene_walls()
+                         + self._wain_selected_walls()], 'Wainscot on all walls')
+
+    def _wain_none(self):
+        self._wain_push([(w, w.wainscot_off, True) for w in self._wain_scene_walls()],
+                        'Clear wainscot from all walls')
+
+    def _add_wainscot_menu(self, menu, selected):
+        """Right-click on a wall: choose which walls get the building wainscot."""
+        from items import WallItem as _WI
+        sel = [i for i in selected if isinstance(i, _WI)]
+        if not sel:
+            return
+        menu.addSeparator()
+        wm = menu.addMenu('&Wainscot')
+        all_on = all(not w.wainscot_off for w in sel)
+        a_here = wm.addAction(('Wainscot on this wall' if len(sel) == 1
+                               else f'Wainscot on these {len(sel)} walls'))
+        a_here.setCheckable(True)
+        a_here.setChecked(all_on)
+        a_here.triggered.connect(lambda _=False, on=not all_on: self._wain_set_selected(on))
+        a_only = wm.addAction('Only the selected walls get wainscot')
+        a_only.triggered.connect(self._wain_only_selected)
+        wm.addSeparator()
+        wm.addAction('Apply to all walls').triggered.connect(self._wain_all)
+        wm.addAction('Clear from all walls').triggered.connect(self._wain_none)
+        if not self._est_wain_on.isChecked():
+            wm.addSeparator()
+            hint = wm.addAction('(Turn on Wainscot in the Estimator to see it)')
+            hint.setEnabled(False)
+
+    def _est_sync_wain_scope(self):
+        """Dock control state from the walls: All exterior walls / Selected walls only."""
+        cb = getattr(self, '_est_wain_scope', None)
+        if cb is None:
+            return
+        walls = self._wain_scene_walls()
+        off = [w for w in walls if w.wainscot_off]
+        cb.blockSignals(True)
+        try:
+            cb.setCurrentIndex(1 if off else 0)
+            cb.setItemText(1, f'Selected walls only ({len(walls) - len(off)} of {len(walls)})'
+                           if off else 'Selected walls only')
+        finally:
+            cb.blockSignals(False)
+
+    def _est_on_wain_scope(self, _idx=None):
+        mode = self._est_wain_scope.currentData()
+        if mode == 'selected':
+            if not self._wain_selected_walls():
+                QMessageBox.information(
+                    self, 'Wainscot walls',
+                    'Select the walls that should get wainscot on the plan first '
+                    '(Ctrl+click for several), then choose Selected walls only.')
+                self._est_sync_wain_scope()
+                return
+            self._wain_only_selected()
+        else:
+            self._wain_all()
 
     def _est_wain_state(self) -> dict:
         import wainscot_catalog as wc
@@ -11110,6 +11233,8 @@ class MainWindow(QMainWindow):
                 menu.addAction('Rotate 90\u00b0 \u21ba',
                                lambda: self._canvas._rotate_selection(-90))
                 menu.addSeparator()
+
+            self._add_wainscot_menu(menu, selected)
 
             # Move to Layer submenu
             lm = menu.addMenu('Move to &Layer')

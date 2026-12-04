@@ -665,6 +665,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         self.height_in = None         # None uses the building ceiling
         self.bearing = None           # None = unset (estimator default); True/False explicit
         self.finish = WallFinish()    # port item 4: thickness/color/cladding overrides
+        self.wainscot_off = False     # True = this wall is left out of the building wainscot (default: on)
         self._apply_pen()
 
     # ── per-wall finish (port item 4) ─────────────────────────────────────────
@@ -721,6 +722,8 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         if self.bearing is not None:
             d['bearing'] = bool(self.bearing)
         d.update(self.finish.to_dict())   # only set fields; none by default
+        if getattr(self, 'wainscot_off', False):
+            d['wainscot_off'] = True      # written only when chosen, so old files stay byte-identical
         return d
 
     @classmethod
@@ -743,6 +746,7 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
                     and getattr(item, attr) is not None)
         flag = d.get('bearing', d.get('load_bearing'))
         item.bearing = flag if isinstance(flag, bool) else None
+        item.wainscot_off = d.get('wainscot_off') is True
         if any(k in d for k in _WALL_FINISH_KEYS):
             item.set_finish(finish_from_wall_dict(d, float(item.height_in or 96.0)))
         return item

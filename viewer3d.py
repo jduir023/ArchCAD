@@ -1128,6 +1128,8 @@ def _rich_wall(wall, d, wt):
         fin = None
     wall['uid'] = d.get('_uid3d')
     wall['finish'] = fin.to_dict() if fin is not None else {}
+    if d.get('wainscot_off') is True:
+        wall['wain_off'] = True              # per-wall wainscot choice (default: every outside wall)
     if fin is not None and fin.thickness_in:
         wall['t'] = max(2.0, float(fin.thickness_in))
 
@@ -5896,6 +5898,8 @@ def _add_building_wainscot(faces, walls, bb, cfg, shutters='none'):
                                     (q.redF(), q.greenF(), q.blueF()))).name()
     for wall in walls:
         if not wall.get('ext') or float(wall.get('z0', 0.0) or 0.0) > 6.0:
+            continue
+        if wall.get('wain_off'):
             continue
         wf = wall.get('finish') or {}
         if wf.get('cladding') == 'metal':

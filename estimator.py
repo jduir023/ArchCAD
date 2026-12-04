@@ -4565,6 +4565,7 @@ class MaterialEstimator:
                                             if k in w})
         out = self._apply_drawn_segments(out, drawn, ceiling_in,
                                          partial=partial, stud_size=stud_size)
+        out = self._tag_wainscot_off(out, drawn)
         for w in drawn:
             if any(self._seg_covers(d, w) for d in derived):
                 continue
@@ -10153,6 +10154,7 @@ class MaterialEstimator:
             area_walls = self._apply_drawn_segments(
                 area_walls, walls, self._wall_height_in({}, settings),
                 keys=('height_in',))
+            area_walls = self._tag_wainscot_off(area_walls, walls)
             if not any(not r.get('_synth') for r in rooms):
                 # No drawn rooms: the outline is the entered size and the drawn
                 # walls are partial. A drawn exterior wall that is not on that
@@ -10266,10 +10268,12 @@ class MaterialEstimator:
                        if on_fl else '')
         wall_area = max(0.0, wall_area)
         if bw is not None:
-            self._calc_building_wainscot(
-                report, bw, settings,
-                corners=int(round(out_corners / max(1, int(
-                    getattr(settings, 'num_stories', 1) or 1)))))
+            if self._bldg_wainscot_subset(area_walls):
+                bw_corners = self._bldg_wainscot_corners(bw[0])
+            else:
+                bw_corners = int(round(out_corners / max(1, int(
+                    getattr(settings, 'num_stories', 1) or 1))))
+            self._calc_building_wainscot(report, bw, settings, corners=bw_corners)
         self._add_overhead_door_trim(report, doors, ext, settings)
         self._add_door_access(report, settings)
         # qb-gc3 fix 5: metal-clad walls get metal trim (corners, J-mold,
@@ -10612,11 +10616,75 @@ class MaterialEstimator:
                 continue
             if self._story_of(w) != 1 or self._wall_len_ft(w) <= 0:
                 continue
+            if w.get('wainscot_off') is True:      # the user left this wall out
+                continue
             fin = self._wall_finish(w, settings)
             if fin is not None and fin.wainscot in ('metal', 'stone'):
                 continue
             out.append(w)
         return out
+
+    def _tag_wainscot_off(self, dest: list[dict], drawn: list[dict]) -> list[dict]:
+        """A drawn wall the user left out of the wainscot passes that choice to the
+        outline wall it sits on (same rule as its other finish keys). No such
+        wall: ``dest`` comes back untouched, so old drawings are unchanged."""
+        off = [w for w in drawn if isinstance(w, dict) and w.get('wainscot_off') is True]
+        if not off:
+            return dest
+        out = []
+        for d in dest:
+            if d.get('wainscot_off') is True or not any(self._seg_covers(d, w) for w in off):
+                out.append(d)
+            else:
+                out.append(dict(d, wainscot_off=True))
+        return out
+
+    @staticmethod
+    def _bldg_wainscot_subset(area_walls) -> bool:
+        """True when the user left at least one wall out of the building wainscot."""
+        return any(isinstance(w, dict) and w.get('wainscot_off') is True for w in area_walls)
+
+    def _bldg_wainscot_corners(self, walls) -> int:
+        """Outside corners where two chosen wainscot walls meet (subset only; with the
+        default every-wall choice the building's own corner count is used)."""
+        pts = []
+        for w in walls:
+            try:
+                pts.append(((float(w['x1']), float(w['y1']), float(w['x2']), float(w['y2']))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        uniq = []
+        for p in pts:                    # the outline can list one wall twice
+            if not any((abs(p[0] - q[0]) < 6 and abs(p[1] - q[1]) < 6 and abs(p[2] - q[2]) < 6
+                        and abs(p[3] - q[3]) < 6) for q in uniq):
+                uniq.append(p)
+        pts = uniq
+        if len(pts) < 2:
+            return 0
+        cx = sum((a + c) / 2.0 for a, b, c, d in pts) / len(pts)
+        cy = sum((b + d) / 2.0 for a, b, c, d in pts) / len(pts)
+        tol = 6.0
+        n = 0
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                a1, b1, c1, d1 = pts[i]
+                a2, b2, c2, d2 = pts[j]
+                for p, q in (((a1, b1), (c1, d1)), ((c1, d1), (a1, b1))):
+                    for r, s in (((a2, b2), (c2, d2)), ((c2, d2), (a2, b2))):
+                        if abs(p[0] - r[0]) > tol or abs(p[1] - r[1]) > tol:
+                            continue
+                        u = (q[0] - p[0], q[1] - p[1])
+                        v = (s[0] - r[0], s[1] - r[1])
+                        cross = u[0] * v[1] - u[1] * v[0]
+                        if abs(cross) < 1e-6 * (math.hypot(*u) * math.hypot(*v) or 1.0):
+                            continue                  # straight run: no corner
+                        g = (cx - p[0], cy - p[1])    # building middle inside the corner's cone = outside corner
+                        det = u[0] * v[1] - u[1] * v[0]
+                        al = (g[0] * v[1] - g[1] * v[0]) / det
+                        be = (u[0] * g[1] - u[1] * g[0]) / det
+                        if al > 0 and be > 0:
+                            n += 1
+        return n
 
     def _bldg_wainscot_overlap_sqft(self, walls, openings, h_in) -> float:
         """Sqft of openings that lie inside the building wainscot band (the
