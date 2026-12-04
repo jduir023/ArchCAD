@@ -347,6 +347,17 @@ def _ray_hit_z(origin, direction, z):
     return (float(hit[0]), float(hit[1]))
 
 
+def edit_enabled(host):
+    """Edit in 3D switch (session only, default OFF, never saved in a drawing)."""
+    return bool(getattr(host, '_edit3d_on', False))
+
+
+def edit_kinds(host):
+    """What a 3D drag may move: 'wall' and/or 'opening' (right-click menu choice)."""
+    k = getattr(host, '_edit3d_kinds', None)
+    return set(k) if k is not None else {'wall', 'opening'}
+
+
 def editable_kind(item):
     """'wall' or 'opening' if this item can be 3D-dragged in v1, else None."""
     if item is None:
@@ -388,6 +399,8 @@ class Drag3DController:
             return False
         if getattr(self.view, '_walk', False):
             return False
+        if not edit_enabled(self.host):
+            return False                  # Edit in 3D is OFF: no gesture can ever edit
         pos = e.position()
         pick = getattr(self.view, 'pick_at', None)
         if pick is None:
@@ -395,7 +408,7 @@ class Drag3DController:
         res = pick(pos.x(), pos.y(), emit=False)
         item = self.host._3d_item_for_pick(res)
         kind = editable_kind(item)
-        if kind is None:
+        if kind is None or kind not in edit_kinds(self.host):
             return False
         z = 48.0
         if res and res.get('pos') is not None:
@@ -432,7 +445,8 @@ class Drag3DController:
 
     def _fine(self, e):
         from PySide6.QtCore import Qt
-        return bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        return bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier) or bool(
+            getattr(self.host, '_edit3d_fine', False))
 
     def on_move(self, e):
         st = self._st

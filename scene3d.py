@@ -190,7 +190,9 @@ class MaterialResolver:
             return 'glass'
         if m == 'ground':
             return 'grass'
-        if self.stage == 'sheathing' and m in ('wall_ext', 'gable', 'roof'):
+        if self.stage in v3.WALL_BARE_STAGES and m in ('wall_ext', 'gable'):
+            return 'wrap' if self.stage in v3.WRB_STAGES else 'osb'
+        if self.stage in v3.ROOF_BARE_STAGES and m == 'roof':
             return 'osb'
         if m in ('wall_ext', 'wall_int', 'gable'):
             fin = f.get('finish') or {}
@@ -378,6 +380,8 @@ class MaterialResolver:
             return MaterialSpec(key, '#dedad2', roughness=1.0, specular=0.0)
         if kind == 'osb':
             return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=(48.0, 48.0))
+        if kind == 'wrap':             # house wrap (WRB): plain white-grey sheet, no printing
+            return MaterialSpec(key, '#e8e6e0', roughness=0.82)
         if kind == 'metalwall':
             # Exact palette hex as the base colour; ribs come from the normal map.
             # Painted steel: a dielectric paint coat, not bare metal.
@@ -1527,7 +1531,7 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
     out = []
     for fc in faces:
         mat = fc['m']
-        if not v3._stage_allows(mat, rank):
+        if not v3._stage_allows(mat, rank, filters.get('framing_ghost')):
             continue
         if not filters.get('framing', True) and mat in v3._FRAMING:
             continue
@@ -1788,7 +1792,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         fin = fc.get('finish') or {}
         wk = fin.get('wainscot')
         skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
-                and res.style == 'shaded' and res.stage != 'sheathing')
+                and res.style == 'shaded' and res.stage not in v3.WALL_BARE_STAGES)
         if fin.get('foundation_solid'):
             # House perimeter foundation (viewer3d): CMU block, every view.
             put(uid, 'foundation_wall', res.key_for(fc, wainscot=True), vs, n, mat)

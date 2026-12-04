@@ -41,7 +41,7 @@ from PySide6.QtGui import (
     QLinearGradient, QRadialGradient, QFont,
     QShortcut, QKeySequence,
 )
-from PySide6.QtCore import Qt, QPointF, QPoint, Signal
+from PySide6.QtCore import Qt, QPointF, QPoint, Signal, QTimer
 
 import viewer3d_roof_hw as _roof_hw
 
@@ -341,12 +341,83 @@ BUILD_STAGES = (
 _FLOOR_SYSTEM = ''
 
 
-def _stage_allows(mat, rank):
+def _stage_allows(mat, rank, ghost=False):
+    """Does a face of material ``mat`` show at stage rank ``rank``?  ``ghost`` (framing ghost)
+    keeps every framing member visible at every stage."""
+    if ghost and mat in _FRAMING:
+        return True
+    if rank >= SEQ_BASE:
+        i = rank - SEQ_BASE
+        if mat in _FIXTURES:
+            return False                  # fixtures arrive with the finished building
+        lo, hi = _SEQ_SPAN.get(mat, (0, 10))
+        return lo <= i <= hi
     if mat in _FIXTURES:
         lo, hi = 4, 4
     else:
         lo, hi = _STAGE_SPAN.get(mat, (0, 4))
     return lo <= rank <= hi
+
+# -- Build sequence (owner t813u, Phase 1): finer, ordered construction stages -----------------
+# The classic five stages above stay exactly as they were.  The sequence is an extra, ordered set
+# of keys 'seq_*' (the last position is the classic 'furnished' = everything built).  Ranks are
+# 100 + index so one _stage_allows() serves both.  Spans are (first, last) sequence index.
+BUILD_SEQUENCE = (
+    ('Site / footings', 'seq_site'),
+    ('Foundation', 'seq_foundation'),
+    ('Floor framing', 'seq_floor'),
+    ('Wall framing', 'seq_walls'),
+    ('Roof framing', 'seq_roofframe'),
+    ('Sheathing', 'seq_sheath'),
+    ('Wrap, windows, doors', 'seq_openings'),
+    ('Roofing', 'seq_roofing'),
+    ('Siding, decking, exterior', 'seq_exterior'),
+    ('Drywall', 'seq_drywall'),
+    ('Finished', 'furnished'),
+)
+SEQ_BASE = 100
+_SEQ_LAST = len(BUILD_SEQUENCE) - 1
+for _i, (_lab, _key) in enumerate(BUILD_SEQUENCE[:-1]):
+    _STAGE_RANK[_key] = SEQ_BASE + _i
+_SEQ_SPAN = {
+    'ground': (0, 10), 'footing': (0, 2), 'foundation': (1, 10), 'post': (1, 10), 'porch': (1, 10),
+    'beam': (1, 4),
+    'joist': (2, 2), 'tji_flange': (2, 2), 'tji_web': (2, 2), 'osb_rim': (2, 2), 'lvl': (2, 2),
+    'deck_frame': (2, 10), 'floor': (3, 10),
+    'stud': (3, 4), 'plate': (3, 4), 'header': (3, 4), 'pole': (3, 4), 'girt': (3, 4),
+    'roof_frame': (4, 4), 'hurricane': (4, 4),
+    'wall_ext': (5, 10), 'gable': (5, 10), 'roof': (5, 10),
+    'frame': (6, 10), 'glass': (6, 10), 'sill': (6, 10), 'door': (6, 10),
+    'ridge': (7, 10), 'parapet': (7, 10),
+    'fascia': (8, 10), 'soffit': (8, 10), 'trim': (8, 10), 'shutter': (8, 10),
+    'deck': (8, 10), 'rail': (8, 10),
+    'wall_int': (9, 10), 'ceiling': (9, 10),
+}
+# Materials that make a stage worth showing on the scrubber (a stage that would show nothing
+# new for this model is skipped; no stage is invented for work the viewer cannot draw).
+_SEQ_APPEARS = (
+    {'ground', 'footing'}, {'foundation', 'post', 'porch', 'beam'},
+    {'joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'deck_frame'},
+    {'stud', 'plate', 'header', 'pole', 'girt', 'floor'}, {'roof_frame', 'hurricane'},
+    {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof'},
+    {'fascia', 'soffit', 'trim', 'shutter', 'deck', 'rail', 'ridge', 'parapet'},
+    {'wall_int', 'ceiling'}, None,
+)
+# Looks: bare sheathing until siding goes on; house wrap from the openings stage; bare roof deck
+# until the roofing stage.
+WALL_BARE_STAGES = ('sheathing', 'seq_sheath', 'seq_openings', 'seq_roofing')
+WRB_STAGES = ('seq_openings', 'seq_roofing')
+ROOF_BARE_STAGES = ('sheathing', 'seq_sheath', 'seq_openings')
+
+
+def available_sequence(mats):
+    """Indexes into BUILD_SEQUENCE worth showing for a model with these face materials."""
+    mats = set(mats or ())
+    out = []
+    for i, need in enumerate(_SEQ_APPEARS):
+        if need is None or i == 0 or (mats & need):
+            out.append(i)
+    return out
 # Interior-only masses. Drawn in a solid exterior view they sort over the roof.
 _INSIDE = {'ceiling', 'joist', 'post'}
 # One pen on every tile of these turns a hip into a spiderweb.
@@ -7334,7 +7405,7 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
     cy = h / 2 + cam.get('pany', 0)
     view_world = R.T @ np.array([0.0, 1.0, 0.0])
     view_right = R.T @ np.array([1.0, 0.0, 0.0])
-    show_framing = filters.get('framing', True)
+    show_framing = filters.get('framing', True) or bool(filters.get('framing_ghost'))
     show_fixtures = filters.get('fixtures', True)
     cutaway = bool(filters.get('cutaway'))
     stage = filters.get('stage') or 'furnished'
@@ -7356,7 +7427,7 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
     maxz = 1.0
     for fc in faces:
         mat = fc['m']
-        if not _stage_allows(mat, rank):
+        if not _stage_allows(mat, rank, filters.get('framing_ghost')):
             continue
         if not show_framing and mat in _FRAMING:
             continue
@@ -7611,6 +7682,7 @@ class Viewer3DWidget(QWidget):
         self._foundation = 'Slab'
         self._cutaway = False
         self._framing = True
+        self._framing_ghost = False       # Phase 1: framing stays visible (ghosted walls) at every stage
         self._fixtures = True
         self._stage = 'furnished'
         self._walk = False
@@ -7830,6 +7902,9 @@ class Viewer3DWidget(QWidget):
         self._cutaway = bool(on)
         self.update()
 
+    def stage_changed_hook(self):
+        pass
+
     def set_framing(self, on):
         self._framing = bool(on)
         self.update()
@@ -7838,8 +7913,13 @@ class Viewer3DWidget(QWidget):
         self._fixtures = bool(on)
         self.update()
 
+    def set_framing_ghost(self, on):
+        self._framing_ghost = bool(on)
+        self.update()
+
     def set_stage(self, stage):
         self._stage = stage if stage in _STAGE_RANK else 'furnished'
+        self.stage_changed_hook()
         self.update()
 
     def set_explode(self, inches):
@@ -7858,9 +7938,12 @@ class Viewer3DWidget(QWidget):
         self.update()
 
     def _filters(self):
-        return {'cutaway': self._cutaway, 'framing': self._framing,
+        gh = bool(getattr(self, '_framing_ghost', False))
+        return {'cutaway': self._cutaway, 'framing': self._framing or gh,
+                'framing_ghost': gh,
                 'fixtures': self._fixtures, 'stage': self._stage,
-                'style': self._style, 'edges': self._edges, 'ghost': self._ghost,
+                'style': self._style, 'edges': self._edges,
+                'ghost': max(self._ghost, 0.62) if gh else self._ghost,
                 'hour': self._hour, 'story': self._story, 'sky': self._sky,
                 'section': self._section, 'roof_off': self._roof_off}
 
@@ -8447,6 +8530,12 @@ class Viewer3DDialog(QDialog):
         shown.addWidget(save)
         shown.addWidget(reset)
         root.addLayout(shown)
+        self._stage_key = 'furnished'
+        self._seq_avail = list(range(len(BUILD_SEQUENCE)))
+        self._seq_timer = QTimer(self)
+        self._seq_timer.setInterval(1100)
+        self._seq_timer.timeout.connect(self._seq_tick)
+        root.addLayout(self._build_seq_row())
         for extra in (bar, bar2, bar3):
             host = QWidget(self)
             host.setLayout(extra)
@@ -8474,6 +8563,8 @@ class Viewer3DDialog(QDialog):
         if depth_idx >= 0:
             self._deck_depth.setCurrentIndex(depth_idx)
         self._view.set_stage(self._stage.currentData() or 'furnished')
+        self._seq_refresh()
+        self._sync_edit_ui()
         # Alt+V must open the main window's View menu even while this
         # dialog holds focus (menu mnemonics otherwise stay on the parent).
         try:
@@ -8512,8 +8603,251 @@ class Viewer3DDialog(QDialog):
         root.addWidget(hint)
 
     def _show_menu(self, global_pos):
-        menu = self._build_menu()
+        item, res = self._pick_under(global_pos)
+        menu = self._build_menu(item, res)
         menu.exec(global_pos)
+
+    # -- Phase 1 (owner t813u): Edit in 3D switch, build-sequence scrubber, framing ghost --------
+    def _build_seq_row(self):
+        row = QHBoxLayout()
+        self._edit_btn = QPushButton('Edit in 3D: OFF')
+        self._edit_btn.setCheckable(True)
+        self._edit_btn.setToolTip(
+            'OFF (default): drag orbits, right-drag pans, wheel zooms; nothing in the drawing can change.\n'
+            'ON: drag a wall or a door / window to move it (one undo step per drag).')
+        self._edit_btn.toggled.connect(self._on_edit_toggle)
+        row.addWidget(self._edit_btn)
+        row.addSpacing(14)
+        row.addWidget(QLabel('Build sequence'))
+        self._seq_prev = QPushButton('\u25c0')
+        self._seq_next = QPushButton('\u25b6')
+        self._seq_play = QPushButton('Play')
+        for b in (self._seq_prev, self._seq_next):
+            b.setFixedWidth(34)
+        self._seq_prev.setToolTip('Previous stage')
+        self._seq_next.setToolTip('Next stage')
+        self._seq_prev.clicked.connect(lambda: self._seq_step(-1))
+        self._seq_next.clicked.connect(lambda: self._seq_step(1))
+        self._seq_play.clicked.connect(self._seq_toggle_play)
+        self._seq_slider = QSlider(Qt.Orientation.Horizontal)
+        self._seq_slider.setMinimumWidth(260)
+        self._seq_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self._seq_slider.setTickInterval(1)
+        self._seq_slider.setRange(0, len(BUILD_SEQUENCE) - 1)
+        self._seq_slider.setValue(len(BUILD_SEQUENCE) - 1)
+        self._seq_slider.valueChanged.connect(self._on_seq_slider)
+        self._seq_label = QLabel(BUILD_SEQUENCE[-1][0])
+        self._seq_label.setMinimumWidth(190)
+        self._seq_label.setStyleSheet('font-weight:600;')
+        self._ghost_chk = QCheckBox('Framing ghost')
+        self._ghost_chk.setToolTip('Keep the studs, joists, rafters and trusses visible (walls ghosted) at every stage.')
+        self._ghost_chk.toggled.connect(lambda on: self._view.set_framing_ghost(on))
+        for w in (self._seq_prev, self._seq_slider, self._seq_next, self._seq_play, self._seq_label):
+            row.addWidget(w)
+        row.addSpacing(10)
+        row.addWidget(self._ghost_chk)
+        row.addStretch()
+        self._restyle_edit_btn(False)
+        return row
+
+    def _restyle_edit_btn(self, on):
+        self._edit_btn.setText('Edit in 3D: ON' if on else 'Edit in 3D: OFF')
+        self._edit_btn.setStyleSheet(
+            'QPushButton{background:#b5651d;color:#fff;font-weight:700;border:1px solid #ffb066;'
+            'border-radius:5px;padding:4px 12px;}' if on else
+            'QPushButton{background:#26303c;color:#9fb2c4;border:1px solid #3a4b5d;'
+            'border-radius:5px;padding:4px 12px;}')
+
+    def _edit_host(self):
+        return getattr(self._view, '_edit_host', None)
+
+    def _can_edit_3d(self):
+        return self.renderer_kind in ('quick', 'denngl') and self._edit_host() is not None
+
+    def _sync_edit_ui(self):
+        host = self._edit_host()
+        on = bool(getattr(host, '_edit3d_on', False)) if host is not None else False
+        can = self._can_edit_3d()
+        self._edit_btn.blockSignals(True)
+        self._edit_btn.setChecked(on and can)
+        self._edit_btn.blockSignals(False)
+        self._edit_btn.setEnabled(can)
+        self._restyle_edit_btn(on and can)
+        if not can:
+            self._edit_btn.setToolTip('Classic 3D is view-only. Quick 3D and DennGL can edit.')
+
+    def set_edit_mode(self, on):
+        """Turn Edit in 3D on or off (button, menu, tests). Session only; never saved."""
+        host = self._edit_host()
+        if host is None or not self._can_edit_3d():
+            on = False
+        if host is not None:
+            host._edit3d_on = bool(on)
+        self._sync_edit_ui()
+        self._view.setCursor(Qt.CursorShape.SizeAllCursor if on else Qt.CursorShape.ArrowCursor)
+        hint = getattr(self, '_hint', None)
+        if hint is not None:
+            hint.setText(self._hint_text())
+        return bool(on)
+
+    def _on_edit_toggle(self, on):
+        self.set_edit_mode(bool(on))
+
+    def _seq_refresh(self):
+        """Recompute which sequence stages show something for this model."""
+        mats = {fc.get('m') for fc in getattr(self._view, '_faces', ()) or ()}
+        self._seq_avail = available_sequence(mats)
+        self._seq_slider.blockSignals(True)
+        self._seq_slider.setRange(0, len(self._seq_avail) - 1)
+        key = self._stage_key
+        pos = len(self._seq_avail) - 1
+        for p, i in enumerate(self._seq_avail):
+            if BUILD_SEQUENCE[i][1] == key:
+                pos = p
+        self._seq_slider.setValue(pos)
+        self._seq_slider.blockSignals(False)
+        self._seq_slider.setToolTip(' > '.join(BUILD_SEQUENCE[i][0] for i in self._seq_avail))
+
+    def _seq_set_pos(self, pos):
+        pos = max(0, min(len(self._seq_avail) - 1, int(pos)))
+        self._seq_slider.setValue(pos)
+
+    def _on_seq_slider(self, pos):
+        pos = max(0, min(len(self._seq_avail) - 1, int(pos)))
+        idx = self._seq_avail[pos]
+        label, key = BUILD_SEQUENCE[idx]
+        self._stage_key = key
+        self._seq_label.setText(f'{pos + 1}/{len(self._seq_avail)}  {label}')
+        self._apply_stage_key(key)
+        # keep the classic combo honest: it shows the classic stage only when asked for directly
+        self._stage.blockSignals(True)
+        if key == 'furnished':
+            self._stage.setCurrentIndex(4)
+        self._stage.blockSignals(False)
+
+    def _apply_stage_key(self, key):
+        self._view.set_stage(key)
+        rank = _STAGE_RANK.get(key, 4)
+        show = key == 'framing' or (SEQ_BASE <= rank <= SEQ_BASE + 4)
+        self._framing.blockSignals(True)
+        self._framing.setChecked(show)
+        self._framing.blockSignals(False)
+        self._view.set_framing(show)
+
+    def _seq_step(self, d):
+        self._seq_set_pos(self._seq_slider.value() + d)
+
+    def _seq_toggle_play(self):
+        if self._seq_timer.isActive():
+            self._seq_timer.stop()
+            self._seq_play.setText('Play')
+            return
+        if self._seq_slider.value() >= self._seq_slider.maximum():
+            self._seq_set_pos(0)
+        self._seq_play.setText('Pause')
+        self._seq_timer.start()
+
+    def _seq_tick(self):
+        if self._seq_slider.value() >= self._seq_slider.maximum():
+            self._seq_timer.stop()
+            self._seq_play.setText('Play')
+            return
+        self._seq_step(1)
+
+    def _pick_under(self, global_pos):
+        """(drawing item, pick result) under a global point, or (None, None)."""
+        host = self._edit_host()
+        pick = getattr(self._view, 'pick_at', None)
+        if host is None or pick is None:
+            return None, None
+        try:
+            lp = self._view.mapFromGlobal(global_pos)
+            res = pick(float(lp.x()), float(lp.y()), emit=False)
+            return host._3d_item_for_pick(res), res
+        except Exception:
+            return None, None
+
+    def _menu_edit3d(self, menu, item, res):
+        """3D editing settings and the actions for what is under the cursor."""
+        host = self._edit_host()
+        can = self._can_edit_3d()
+        sub = menu.addMenu('3D editing')
+        on = sub.addAction('Edit in 3D')
+        on.setCheckable(True)
+        on.setChecked(bool(getattr(host, '_edit3d_on', False)) and can)
+        on.setEnabled(can)
+        on.triggered.connect(lambda v: self._edit_btn.setChecked(bool(v)) if self._edit_btn.isEnabled()
+                             else None)
+        sub.addSeparator()
+        canvas = getattr(host, '_canvas', None)
+        snap = sub.addAction('Snap to grid')
+        snap.setCheckable(True)
+        snap.setChecked(bool(getattr(canvas, '_snap_enabled', True)))
+        snap.setEnabled(canvas is not None)
+        snap.triggered.connect(lambda v: setattr(canvas, '_snap_enabled', bool(v)))
+        step = float(getattr(canvas, '_snap', 12) or 12)
+        fine = bool(getattr(host, '_edit3d_fine', False))
+        for label, is_fine in ((f'Step: grid ({step:g} in)', False), ('Step: 1 in (fine)', True)):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(fine == is_fine)
+            a.setEnabled(host is not None)
+            a.triggered.connect(lambda _v=False, f=is_fine: setattr(host, '_edit3d_fine', f))
+        sub.addSeparator()
+        kinds = set(getattr(host, '_edit3d_kinds', {'wall', 'opening'}))
+        for label, k in (('Walls are editable', 'wall'), ('Doors and windows are editable', 'opening')):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(k in kinds)
+            a.setEnabled(host is not None)
+            a.triggered.connect(lambda v, kk=k: (host._edit3d_kinds.add(kk) if v
+                                                 else host._edit3d_kinds.discard(kk)))
+        d = sub.addAction('Deck items are editable (2D only for now)')
+        d.setCheckable(True)
+        d.setEnabled(False)
+        if not can:
+            sub.setToolTip('Classic 3D is view-only.')
+        if item is None or host is None:
+            return
+        menu.addSeparator()
+        name = type(item).__name__.replace('Item', '')
+        wt = getattr(item, 'wall_type', '')
+        head = menu.addAction(f'{name}{" - " + wt if wt else ""}')
+        head.setEnabled(False)
+        menu.addAction('Select', lambda: host._select_3d_item(item))
+        def _props():
+            host._select_3d_item(item)
+            host.raise_()
+            host.activateWindow()
+        menu.addAction('Properties (main window)', _props)
+        dele = menu.addAction('Delete')
+        def _del():
+            host._select_3d_item(item)
+            host._delete_selected()
+        dele.triggered.connect(_del)
+        from items import WallItem as _WI
+        if isinstance(item, _WI) and hasattr(host, '_add_wainscot_menu'):
+            host._select_3d_item(item)
+            host._add_wainscot_menu(menu, [item])
+
+    def _menu_sequence(self, menu):
+        sub = menu.addMenu('Build sequence')
+        for pos, idx in enumerate(self._seq_avail):
+            label, key = BUILD_SEQUENCE[idx]
+            a = sub.addAction(f'{pos + 1}. {label}')
+            a.setCheckable(True)
+            a.setChecked(key == self._stage_key)
+            a.triggered.connect(lambda _v=False, p=pos: self._seq_set_pos(p))
+        sub.addSeparator()
+        sub.addAction('Previous', lambda: self._seq_step(-1))
+        sub.addAction('Next', lambda: self._seq_step(1))
+        sub.addAction('Play / pause', self._seq_toggle_play)
+        sub.addSeparator()
+        g = sub.addAction('Framing ghost')
+        g.setCheckable(True)
+        g.setChecked(self._ghost_chk.isChecked())
+        g.triggered.connect(lambda v: self._ghost_chk.setChecked(bool(v)))
+        return sub
 
     # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────
     def closeEvent(self, event):
@@ -8696,6 +9030,10 @@ class Viewer3DDialog(QDialog):
         return Viewer3DWidget(self)
 
     def _hint_text(self):
+        host = getattr(getattr(self, '_view', None), '_edit_host', None)
+        if getattr(host, '_edit3d_on', False) and self.renderer_kind in ('quick', 'denngl'):
+            return ('EDIT IN 3D IS ON: drag a wall or a door / window to move it (Shift = 1 in, Esc cancels, '
+                    'Ctrl+Z undoes).    Right-click = all 3D editing settings')
         tip = ('Drag = orbit    Right-drag = pan    Right-click = menu    '
                'Wheel = zoom    '
                'Menu: elevations, section, clay, sun, floors    '
@@ -8737,7 +9075,8 @@ class Viewer3DDialog(QDialog):
             self._refresh()
         new.update()
 
-    def _build_menu(self):
+    def _build_menu(self, item=None, res=None):
+        self._sync_edit_ui()
         menu = QMenu(self)
         menu.setStyleSheet(
             'QMenu{background:#182131;color:#dbe8f5;border:1px solid #2b3a4d;'
@@ -8747,8 +9086,11 @@ class Viewer3DDialog(QDialog):
             'QMenu::item:disabled{color:#6a7a8a;}'
             'QMenu::separator{height:1px;background:#2b3a4d;margin:4px 8px;}'
         )
+        self._menu_edit3d(menu, item, res)
+        menu.addSeparator()
+        self._menu_sequence(menu)
         stage_labels = [self._stage.itemText(i) for i in range(self._stage.count())]
-        self._menu_choices(menu, 'Build', stage_labels, self._stage.currentText(),
+        self._menu_choices(menu, 'Build (classic 5 stages)', stage_labels, self._stage.currentText(),
                            lambda name: self._stage.setCurrentText(name))
         self._menu_choices(menu, 'Camera', list(CAMERA_VIEWS),
                            self._camview.currentText(),
@@ -8966,8 +9308,10 @@ class Viewer3DDialog(QDialog):
         self._view.set_framing(show)
 
     def _on_stage(self, _index):
-        self._view.set_stage(self._stage.currentData() or 'furnished')
+        self._stage_key = self._stage.currentData() or 'furnished'
+        self._view.set_stage(self._stage_key)
         self._sync_framing_to_stage()
+        self._seq_refresh()
 
     def _on_siding(self, _index):
         sid = self._siding.currentData()
@@ -9132,6 +9476,7 @@ class Viewer3DDialog(QDialog):
                     faces = self._rebuild(style)
         if faces is not None:
             self._view.set_model(faces, reset=False, items=getattr(self, '_story_items', None))
+            self._seq_refresh()
             self._view.set_roof_style(style)
             self._view.set_foundation_name(self._fdn.currentText())
 

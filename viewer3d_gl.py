@@ -527,9 +527,14 @@ def _face_color(mat, rgb, colors, style, stage, mode):
         return _hex(rgb)
     if mode == 'interior' and mat == 'ceiling':
         return _hex('#f7f4ee')
-    if stage == 'sheathing' and mat in ('wall_ext', 'gable', 'roof'):
+    if stage in ('sheathing', 'seq_sheath') and mat in ('wall_ext', 'gable', 'roof'):
         return _hex('#d8b56a')
-    if stage in ('sheathing', 'exterior', 'drywall') and mat == 'floor':
+    if stage in ('seq_openings', 'seq_roofing') and mat in ('wall_ext', 'gable'):
+        return _hex('#e8e6e0')
+    if stage == 'seq_openings' and mat == 'roof':
+        return _hex('#d8b56a')
+    if stage in ('sheathing', 'exterior', 'drywall', 'seq_sheath', 'seq_openings', 'seq_roofing',
+                 'seq_exterior', 'seq_drywall') and mat == 'floor':
         return _hex('#c9a66b')
     return _hex(colors.get(mat, '#888888'))
 
@@ -743,7 +748,7 @@ class _Gpu:
             style = 'shaded'
         ghost = float(filters.get('ghost') or 0.0)
         story = int(filters.get('story') or 0)
-        pattern = style == 'shaded' and stage != 'sheathing' and ghost <= 0.0
+        pattern = style == 'shaded' and stage not in ('sheathing', 'seq_sheath', 'seq_openings', 'seq_roofing') and ghost <= 0.0
         R = _camera_matrix(cam['az'], cam['el'])
         center = np.asarray(cam['center'], float)
         view_world = R.T @ np.array([0.0, 1.0, 0.0])
@@ -760,7 +765,7 @@ class _Gpu:
 
         for fc in faces:
             mat = fc['m']
-            if not _stage_allows(mat, rank):
+            if not _stage_allows(mat, rank, filters.get('framing_ghost')):
                 continue
             if not show_framing and mat in _FRAMING:
                 continue

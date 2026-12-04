@@ -220,6 +220,8 @@ def test_esc_cancels_armed_or_live_drag_without_a_command():
         off0 = float(door.offset_in)
 
         class _Host:
+            _edit3d_on = True          # Edit in 3D is on for these gesture tests
+
             def __init__(self, win, walls):
                 self._canvas = win._canvas
                 self._walls = walls
@@ -431,6 +433,7 @@ def test_garage_live_wall_drag_undo_restores_stored_poses_and_3d_hash():
         refreshed = []
 
         class _Host:
+            _edit3d_on = True
             _canvas = win._canvas
 
             def _3d_item_for_pick(self, res):
