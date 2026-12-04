@@ -4262,6 +4262,26 @@ def _grade_z(kind):
     return {'crawl': -30.0, 'poured': -32.0, 'piers': -36.0, 'grade': -0.6}.get(kind, -6.15)
 
 
+# Deck surface looks (visual only; the takeoff has its own decking choice).  (kind, label, hex)
+DECK_LOOKS = (
+    ('pt', 'Pressure-treated pine', '#8f8556'),
+    ('cedar', 'Cedar', '#b27a4c'),
+    ('redwood', 'Redwood', '#99492f'),
+)
+DECK_COMPOSITE_COLORS = (
+    ('Coastal gray', '#8a8c8b'), ('Walnut', '#6b5141'), ('Sandy tan', '#a68f70'),
+    ('Charcoal', '#4b4b4d'), ('Redwood tone', '#8a4a35'), ('Driftwood', '#9a8e82'),
+)
+
+
+def _tag_faces(faces, start, detail=None, rgb=None):
+    for f in faces[start:]:
+        if detail:
+            f['detail'] = detail
+        if rgb:
+            f['rgb'] = rgb
+
+
 def _deck_gap(kind):
     """Inches past the plan line. Slab and crawl already project about 8 in."""
     if kind in ('slab', 'crawl', 'poured'):
@@ -4492,6 +4512,36 @@ def _add_deck(faces, bb, side, depth_in, foundation):
                 pos = inner0 + span * i / n_j
                 box(inner_h, inner_o, pos - 0.75, pos + 0.75,
                     frame_bot, frame_top, 'deck_frame')
+        # Ledger: Z-flashing up the wall and over the ledger (takeoff: 'Ledger Z-flashing'),
+        # and a joist hanger on each side of every joist at the ledger (takeoff: hangers).
+        s0 = len(faces)
+        box(house, house + outward * 0.25, along0, along1, frame_top, frame_top + 6.0, 'sill')
+        _tag_faces(faces, s0, 'threshold', '#b9bec2')
+        if n_j > 1:
+            for i in range(1, n_j):
+                pos = inner0 + span * i / n_j
+                for sgn in (-1.0, 1.0):
+                    a0 = pos + sgn * 0.75
+                    s0 = len(faces)
+                    box(inner_h, inner_h + outward * 3.0, min(a0, a0 + sgn * 0.25),
+                        max(a0, a0 + sgn * 0.25), frame_top - 7.0, frame_top - 0.4, 'trim')
+                    _tag_faces(faces, s0, 'hardware', '#8e9499')
+        # Fascia boards on the three outside faces of the rim (not across the stair opening).
+        fz0 = frame_bot
+        fth = 0.75
+
+        def fascia_run(span0, span1, a, b):
+            s1 = len(faces)
+            box(span0, span1, a, b, fz0, board_top, 'trim')
+            _tag_faces(faces, s1, 'deckfascia')
+
+        if plan['stairs']:
+            fascia_run(outer, outer + outward * fth, along0 - fth, plan['gap0'])
+            fascia_run(outer, outer + outward * fth, plan['gap1'], along1 + fth)
+        else:
+            fascia_run(outer, outer + outward * fth, along0 - fth, along1 + fth)
+        fascia_run(house, outer, along0 - fth, along0)
+        fascia_run(house, outer, along1, along1 + fth)
         post_top = frame_bot - 0.02
         if post_top - grade >= 12.0:
             pier_top = grade + 6.0
@@ -4499,7 +4549,9 @@ def _add_deck(faces, bb, side, depth_in, foundation):
 
             def struct_post(span, along):
                 post_at(span, along, 10.0, grade, pier_top, 'foundation')
+                s0 = len(faces)
                 post_at(span, along, size, pier_top - 0.2, post_top, 'porch')
+                _tag_faces(faces, s0, 'woodpost')      # a wood post, not poured concrete
 
             def bays(a, b, step=96.0):
                 dist = abs(b - a)
@@ -4630,7 +4682,9 @@ def _add_drawn_deck(faces, bb, foundation):
             for x in bays(x0, x1):
                 for y in bays(y0, y1):
                     _axis_box(faces, x, y, 10.0, 10.0, grade, grade + 6.0, 'foundation', 1)
+                    s0 = len(faces)
                     _axis_box(faces, x, y, 5.5, 5.5, grade + 5.8, frame_bot, 'porch', 1)
+                    _tag_faces(faces, s0, 'woodpost')
     for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
         _axis_box(faces, x, y, 3.5, 3.5, top, top + 40.0, 'rail', 1)
     rail_z0, rail_z1 = top + 34.0, top + 36.2
@@ -7683,6 +7737,7 @@ class Viewer3DWidget(QWidget):
         self._cutaway = False
         self._framing = True
         self._framing_ghost = False       # Phase 1: framing stays visible (ghosted walls) at every stage
+        self._deck_look = None            # (kind, hex): deck surface look, session only
         self._fixtures = True
         self._stage = 'furnished'
         self._walk = False
@@ -7917,6 +7972,11 @@ class Viewer3DWidget(QWidget):
         self._framing_ghost = bool(on)
         self.update()
 
+    def set_deck_look(self, kind=None, hexv=None):
+        """Deck surface: None = the plan's default, or ('pt'|'cedar'|'redwood'|'compg'|'comps', hex)."""
+        self._deck_look = (str(kind), str(hexv)) if kind else None
+        self.update()
+
     def set_stage(self, stage):
         self._stage = stage if stage in _STAGE_RANK else 'furnished'
         self.stage_changed_hook()
@@ -7940,7 +8000,7 @@ class Viewer3DWidget(QWidget):
     def _filters(self):
         gh = bool(getattr(self, '_framing_ghost', False))
         return {'cutaway': self._cutaway, 'framing': self._framing or gh,
-                'framing_ghost': gh,
+                'framing_ghost': gh, 'deck_look': getattr(self, '_deck_look', None),
                 'fixtures': self._fixtures, 'stage': self._stage,
                 'style': self._style, 'edges': self._edges,
                 'ghost': max(self._ghost, 0.62) if gh else self._ghost,
@@ -8830,6 +8890,31 @@ class Viewer3DDialog(QDialog):
             host._select_3d_item(item)
             host._add_wainscot_menu(menu, [item])
 
+    def _menu_deck_look(self, menu):
+        """Deck surface look (wood species or composite, grooved / solid, colour): view only."""
+        if not any(fc.get('m') == 'deck' for fc in (getattr(self._view, '_faces', None) or ())):
+            return None
+        sub = menu.addMenu('Deck material')
+        cur = getattr(self._view, '_deck_look', None)
+        a = sub.addAction('Plan default')
+        a.setCheckable(True)
+        a.setChecked(cur is None)
+        a.triggered.connect(lambda _v=False: self._view.set_deck_look(None))
+        sub.addSeparator()
+        for kind, label, hx in DECK_LOOKS:
+            w = sub.addAction('Wood: ' + label)
+            w.setCheckable(True)
+            w.setChecked(bool(cur) and cur[0] == kind)
+            w.triggered.connect(lambda _v=False, k=kind, h=hx: self._view.set_deck_look(k, h))
+        for kind, title in (('compg', 'Composite, grooved'), ('comps', 'Composite, solid face')):
+            m = sub.addMenu(title)
+            for name, hx in DECK_COMPOSITE_COLORS:
+                c = m.addAction(name)
+                c.setCheckable(True)
+                c.setChecked(bool(cur) and cur[0] == kind and cur[1].lower() == hx.lower())
+                c.triggered.connect(lambda _v=False, k=kind, h=hx: self._view.set_deck_look(k, h))
+        return sub
+
     def _menu_sequence(self, menu):
         sub = menu.addMenu('Build sequence')
         for pos, idx in enumerate(self._seq_avail):
@@ -9089,6 +9174,7 @@ class Viewer3DDialog(QDialog):
         self._menu_edit3d(menu, item, res)
         menu.addSeparator()
         self._menu_sequence(menu)
+        self._menu_deck_look(menu)
         stage_labels = [self._stage.itemText(i) for i in range(self._stage.count())]
         self._menu_choices(menu, 'Build (classic 5 stages)', stage_labels, self._stage.currentText(),
                            lambda name: self._stage.setCurrentText(name))

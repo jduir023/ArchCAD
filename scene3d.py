@@ -163,7 +163,7 @@ class MaterialResolver:
     """Face -> material key; key -> MaterialSpec. Same keys share one material."""
 
     def __init__(self, colors, siding_id=None, wall_hex=None, style='shaded',
-                 stage='furnished', mode='exterior', ghost=0.0):
+                 stage='furnished', mode='exterior', ghost=0.0, deck_look=None):
         pal = dict(v3.COLOR_PRESETS[v3.DEFAULT_PRESET])
         pal.update(v3._palette(colors))
         if wall_hex:
@@ -173,6 +173,7 @@ class MaterialResolver:
         self.siding = v3.SIDING_BY_ID.get(siding_id or '', None) or v3._siding_of(colors)
         self.style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
         self.stage = stage or 'furnished'
+        self.deck_look = tuple(deck_look) if deck_look else None
         self.mode = mode
         self.ghost = float(ghost or 0.0)
         self.specs: dict[str, MaterialSpec] = {}
@@ -254,14 +255,27 @@ class MaterialResolver:
             return f'hardware:{_hexn(rgb)}'
         if m == 'sill' and det == 'threshold':
             return f'alu:{_hexn(rgb)}'
+        if m in ('fascia', 'trim') and det == 'deckfascia':
+            look = self.deck_look
+            if look and look[0] in ('compg', 'comps'):
+                return f"deckcomps:{_hexn(look[1])}"      # composite fascia board: plain face
+            return f"lumber:{_hexn(look[1] if look else (self.pal.get('deck') or '#8f8556'))}"
         if m in ('trim', 'frame', 'sill', 'fascia', 'soffit', 'rail', 'shutter', 'ridge', 'parapet'):
             base = rgb or self.pal.get(m) or self.pal.get('trim')
             if m in ('frame', 'sill') and not rgb:
                 base = self.pal.get('trim', '#ffffff')
             return f'trimpaint:{_hexn(base)}'
+        if m == 'porch' and det == 'woodpost':
+            look = self.deck_look
+            wood = look[1] if look and look[0] in ('pt', 'cedar', 'redwood') else '#8f8556'
+            return f"lumber:{_hexn(wood)}"
         if m in ('foundation', 'porch'):
             return f"concrete:{_hexn(rgb or self.pal.get(m))}"
-        if m in ('deck', 'deck_frame'):
+        if m == 'deck_frame':
+            return f"lumber:{_hexn(rgb or self.pal.get(m) or '#8f8556')}"      # joists / rims are lumber
+        if m == 'deck':
+            if self.deck_look:
+                return f"deck{self.deck_look[0]}:{_hexn(self.deck_look[1])}"
             return f"deckwood:{_hexn(rgb or self.pal.get(m))}"
         if m == 'floor':
             return f"floorwood:{_hexn(rgb or self.pal.get('floor'))}"
@@ -450,6 +464,15 @@ class MaterialResolver:
         if kind == 'concrete':
             return MaterialSpec(key, arg, roughness=0.93, albedo='concrete', normal='concrete',
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
+        if kind in ('deckpt', 'deckcedar', 'deckredwood'):
+            return MaterialSpec(key, arg, roughness=0.72, albedo='boards', normal='boards',
+                                normal_strength=1.3, tile=(48.0, 48.0), specular=0.3)
+        if kind == 'deckcompg':        # grooved composite boards, hidden fasteners (no screw heads)
+            return MaterialSpec(key, arg, roughness=0.55, albedo='wcompg', normal='wcompg',
+                                normal_strength=1.4, tile=(48.0, 48.0), specular=0.35)
+        if kind == 'deckcomps':        # solid-face composite boards
+            return MaterialSpec(key, arg, roughness=0.55, albedo='wcomps', normal='wcomps',
+                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.35)
         if kind == 'deckwood':
             return MaterialSpec(key, arg, roughness=0.75, albedo='boards', normal='boards',
                                 normal_strength=1.2, tile=(48.0, 48.0), specular=0.3)
@@ -1103,6 +1126,29 @@ def texture_maps(name, n=None):
         lum = lum * (0.78 + 0.22 * _smooth01(edge_d / 0.35))
         lum = np.where(gap, 0.28, lum)
         height = np.where(gap, 0.0, 0.62 + 0.18 * _smooth01(edge_d / 0.3) + 0.14 * (streak - 0.5) - 0.12 * kn)
+    elif kind in ('wcomps', 'wcompg'):
+        # Composite decking: capstock colour is even from board to board, a fine embossed grain
+        # runs the length, edges are eased, gaps are narrow and dark.  'g' adds the grooved face.
+        cols = 9
+        x = (uu * cols) % 1.0
+        b = (uu * cols).astype(int)
+        gap = (x < 0.03) | (x > 0.985)
+        emb = 0.6 * _noise_aniso(rng, n, cols * 30, 3, 2) + 0.4 * _noise_aniso(rng, n, cols * 70, 6, 2)
+        bt = rng.uniform(0.95, 1.05, size=cols)[b]
+        drift = 0.97 + 0.06 * _noise_aniso(rng, n, cols, 2, 1)
+        edge_d = np.minimum(x, 1.0 - x) * 5.33
+        lum = bt * drift * (1.0 + 0.16 * (emb - 0.5) * 2.0) * (0.84 + 0.16 * _smooth01(edge_d / 0.30))
+        height = 0.7 + 0.12 * (emb - 0.5) + 0.1 * _smooth01(edge_d / 0.3)
+        if kind == 'wcompg':
+            xb = (x - 0.03) / 0.955
+            gr = np.zeros_like(x)
+            for k in range(7):
+                c = 0.10 + k * 0.133
+                gr = np.maximum(gr, np.exp(-((xb - c) / 0.014) ** 2))
+            lum = lum * (1.0 - 0.30 * gr)
+            height = height - 0.30 * gr
+        lum = np.where(gap, 0.22, lum)
+        height = np.where(gap, 0.0, height)
     elif kind == 'grain':
         g1 = _noise_aniso(rng, n, 6, 1, 3)
         g2 = _noise_aniso(rng, n, 26, 2, 2)
@@ -1693,7 +1739,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     res = MaterialResolver(colors, siding_id, wall_hex,
                            style=filters.get('style') or 'shaded',
                            stage=filters.get('stage') or 'furnished',
-                           mode=mode, ghost=filters.get('ghost') or 0.0)
+                           mode=mode, ghost=filters.get('ghost') or 0.0,
+                           deck_look=filters.get('deck_look'))
     buckets: dict = {}
     lo = [1e18, 1e18, 1e18]
     hi = [-1e18, -1e18, -1e18]
