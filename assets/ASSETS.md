@@ -333,3 +333,31 @@ veils over each moss card, which the card's alpha test drew as opaque gray block
 maps the shader's procedural strands (`bake.moss_alpha`, the numpy twin of `veg_moss_alpha`) onto
 the moss cards.  Same atlas layout and size (1664x828); re-baked by `python -m
 denngl_passes.veg_lib.bake --impostors` from the two unchanged files above, deterministic.
+
+## Scan detail overlays (owner t809u, round 4) - `assets/pbr_detail/`
+
+Used only as a high-passed luminance overlay on the baked procedural wainscot maps (`scene3d._scan_overlay`): no scan
+colour is shipped into the picture, the user's colour stays. Both are ambientCG assets, **CC0 1.0** (commercial use, no
+attribution, no payment); only the Color and Displacement maps are kept, unmodified 1K JPGs. Downloaded 2026-12-03.
+The Concrete034, WhiteStucco02 and Metal032 sets under `assets/pbr/` (listed above) feed the same overlay for block,
+stucco and metal panels.
+
+### Bricks099 (1K) - stacked / ledge stone grain
+- Source: https://ambientcg.com/view?id=Bricks099
+- Download: https://ambientcg.com/get?file=Bricks099_1K-JPG.zip
+- Licence: CC0-1.0 (https://docs.ambientcg.com/license/)
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| Bricks099_1K-JPG_Color.jpg | 1297436 | 421E62A2C053E957111A2736EC7F0A34300071F66A3B1244AF4E5BD7CF73517C |
+| Bricks099_1K-JPG_Displacement.jpg | 362050 | 8C8E946EBC25B76F34E0E3D09A6DD3B8A2EF8D50FE44256F902546AFC7F61B56 |
+
+### WoodSiding011 (1K) - weathered cedar shake grain
+- Source: https://ambientcg.com/view?id=WoodSiding011
+- Download: https://ambientcg.com/get?file=WoodSiding011_1K-JPG.zip
+- Licence: CC0-1.0 (https://docs.ambientcg.com/license/)
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| WoodSiding011_1K-JPG_Color.jpg | 1126899 | A6A62B84ACD1604DF9CE823FCF96481584A82060C0953C7842F8EDD44D0F53DC |
+| WoodSiding011_1K-JPG_Displacement.jpg | 399680 | 62878EC04422933B1F449AE60B5BE01076D99D5A39A40E61CE0C4224B43E0627 |

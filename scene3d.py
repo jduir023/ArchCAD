@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 import viewer3d as v3
@@ -1134,9 +1135,77 @@ def texture_maps(name, n=None):
         rough = np.where(head > 0.3, 0.14, rough)
     else:
         rough = np.clip(0.55 + 0.3 * (1.0 - lum) + 0.15 * height, 0.0, 1.0)
+    height, tint, rough = _scan_overlay(kind, n, height, tint, rough)
     return (np.asarray(height, np.float32),
             np.clip(np.asarray(tint, np.float32), 0, 1),
             np.clip(np.asarray(rough, np.float32), 0, 1))
+
+
+# -- CC0 scan detail (owner t809u) --------------------------------------------------------------
+# Real scanned surface grain (CC0, see assets/ASSETS.md) is high-passed and laid over the baked
+# procedural maps: our layout (courses, joints, colours, product scale) stays, the scan supplies the
+# chips, pores, fibres and lichen speckle a generator cannot fake.  Luminance only, so the user's
+# colour is never changed; no scan colour leaks in.
+_SCAN_DETAIL = {
+    # kind: (folder, colour map, height map, tiles per bake, albedo amt, height amt, rough amt)
+    'wstone': ('pbr_detail/Bricks099', 'Bricks099_1K-JPG_Color.jpg', 'Bricks099_1K-JPG_Displacement.jpg',
+               2, 0.30, 0.060, 0.10),
+    'wblock': ('pbr/Concrete034', 'Concrete034_2K-JPG_Color.jpg', 'Concrete034_2K-JPG_Displacement.jpg',
+               3, 0.22, 0.030, 0.08),
+    'wshake': ('pbr_detail/WoodSiding011', 'WoodSiding011_1K-JPG_Color.jpg',
+               'WoodSiding011_1K-JPG_Displacement.jpg', 1, 0.20, 0.050, 0.05),
+    'wstucco': ('pbr/WhiteStucco02', 'white_stucco_02_diff_1k.jpg', 'white_stucco_02_disp_1k.jpg',
+                2, 0.20, 0.050, 0.06),
+    'wmetal': ('pbr/Metal032', 'Metal032_1K-JPG_Color.jpg', 'Metal032_1K-JPG_Displacement.jpg',
+               2, 0.07, 0.010, 0.05),
+}
+_SCAN_CACHE: dict = {}
+
+
+def _scan_gray(path, n, reps):
+    """High-passed luminance of a scan, tiled ``reps`` times over an n x n map; None when absent."""
+    key = (path, n, reps)
+    if key in _SCAN_CACHE:
+        return _SCAN_CACHE[key]
+    out = None
+    try:
+        from PySide6.QtGui import QImage
+        img = QImage(path)
+        if not img.isNull():
+            m = max(8, n // reps)
+            img = img.convertToFormat(QImage.Format.Format_Grayscale8).scaled(
+                m, m, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            a = np.frombuffer(img.constBits(), np.uint8).reshape(m, img.bytesPerLine())[:, :m]
+            a = a.astype(np.float32) / 255.0
+            f = np.fft.rfft2(a)
+            ky = np.fft.fftfreq(m)[:, None]
+            kx = np.fft.rfftfreq(m)[None, :]
+            low = np.exp(-(kx * kx + ky * ky) / (2 * (1.0 / 24.0) ** 2))     # ~24 px lows removed
+            hp = np.fft.irfft2(f * (1.0 - low), s=(m, m)).astype(np.float32)
+            hp /= max(float(np.percentile(np.abs(hp), 97)), 1e-4)
+            hp = np.clip(hp, -1.0, 1.0)
+            t = np.tile(hp, (reps + 1, reps + 1))[:n, :n]
+            out = t if t.shape == (n, n) else None
+    except Exception:
+        out = None
+    _SCAN_CACHE[key] = out
+    return out
+
+
+def _scan_overlay(kind, n, height, tint, rough):
+    spec = _SCAN_DETAIL.get(kind)
+    if spec is None or os.environ.get('DENNCAD_NO_SCAN') == '1':
+        return height, tint, rough
+    root = Path(__file__).resolve().parent / 'assets'
+    d = root / spec[0]
+    lum = _scan_gray(str(d / spec[1]), n, spec[3])
+    hgt = _scan_gray(str(d / spec[2]), n, spec[3])
+    if lum is not None:
+        tint = np.clip(np.asarray(tint, np.float32) * (1.0 + spec[4] * lum[..., None]), 0.0, 1.0)
+    if hgt is not None:
+        height = np.asarray(height, np.float32) + spec[5] * hgt
+        rough = np.asarray(rough, np.float32) - spec[6] * hgt
+    return height, tint, rough
 
 
 def normal_from_height(height, strength=3.0):
