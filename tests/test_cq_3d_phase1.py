@@ -219,18 +219,13 @@ def test_deck_stage_visibility_and_look_filter():
 
     def mats(stage):
         flt = {'stage': stage, 'framing': True, 'framing_ghost': False, 'fixtures': True}
-        try:
-            return {(t[0] if isinstance(t, tuple) else t)['m'] for t in scene3d.visible_faces(faces, cam, 'exterior', flt)}
-        except Exception:
-            return None
+        return {(t[0] if isinstance(t, tuple) else t)['m'] for t in scene3d.visible_faces(faces, cam, 'exterior', flt)}
     # decking surface must not show before the exterior stage; framing shows from floor stage
     a = mats('seq_floor')
     b = mats('seq_exterior')
-    if a is not None and b is not None:
-        assert 'deck' not in a
-        assert 'deck' in b and 'deck_frame' in b
+    assert 'deck' not in a and 'deck_frame' in a
+    assert 'deck' in b and 'deck_frame' in b
     # deck look is a view-only setting carried in the filter dict, never in drawing data
-    w = v3.Viewer3DWidget.__new__(v3.Viewer3DWidget)
     assert getattr(v3.Viewer3DWidget, 'set_deck_look', None) is not None
     assert [k for k, *_ in v3.DECK_LOOKS]
     assert v3.DECK_COMPOSITE_COLORS

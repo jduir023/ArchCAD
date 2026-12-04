@@ -1868,6 +1868,12 @@ def _place_3d_inside_main(main, dlg, width=1180, height=820):
         pass
 
 
+# Deck surface / cover choices (owner t815u); saved in the estimator block only
+# when not the default, so files without them stay byte-identical.
+_DECK_OPTS_DEFAULT = {'material': 'wood', 'comp_style': 'grooved', 'comp_color': '',
+                      'cover': 'none', 'cover_roofing': 'metal', 'cover_pitch': 2.0}
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self):
@@ -1912,6 +1918,7 @@ class MainWindow(QMainWindow):
         self._clipboard: list = []
         self._props_updating: bool = False
         self._edit3d_on = False                 # Edit in 3D switch (session only; default OFF)
+        self._deck_opts = dict(_DECK_OPTS_DEFAULT)  # deck surface + cover (saved with the file)
         self._edit3d_fine = False               # 3D drags snap to 1 in instead of the grid step
         self._edit3d_kinds = {'wall', 'opening'}   # what a 3D drag may move
         self._canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -5753,6 +5760,14 @@ class MainWindow(QMainWindow):
                 pole = dict(pole or {}, wainscot_cfg={
                     'material': wst['material'], 'color': wst['color'],
                     'height_in': wst['height_ft'] * 12.0})
+        if structure != 'pole' and (self._deck_opt('cover') != 'none'
+                                    or self._deck_opt('material') == 'composite'):
+            # Deck cover + composite fascia for decks drawn against the house (t815u).
+            pole = dict(pole or {},
+                        deck_cover={'style': self._deck_opt('cover'),
+                                    'roofing': self._deck_opt('cover_roofing'),
+                                    'pitch': float(self._deck_opt('cover_pitch'))},
+                        deck_surface={'material': self._deck_opt('material')})
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
@@ -6632,6 +6647,7 @@ class MainWindow(QMainWindow):
                 dlg._denncad_primed_key = key
         dlg._on_user_close = self._on_3d_user_close
         self._viewer3d_dialog = dlg
+        self._apply_deck_look(dlg)
         self._bind_3d_signals(dlg)
         ready = self._3d_house_ready(dlg, key) if key is not None else True
         if reveal is None:
@@ -7149,6 +7165,60 @@ class MainWindow(QMainWindow):
         if stack is not None and not stack.isClean():
             return True
         return bool(getattr(self, '_est_settings_dirty', False))
+
+    def _deck_opt(self, key):
+        o = getattr(self, '_deck_opts', None) or _DECK_OPTS_DEFAULT
+        return o.get(key, _DECK_OPTS_DEFAULT[key])
+
+    def _deck_opts_read(self, path):
+        """Deck surface / cover from the file's estimator block (missing = wood, no cover)."""
+        import json
+        o = dict(_DECK_OPTS_DEFAULT)
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                est = (json.load(f) or {}).get('estimator') or {}
+        except (OSError, ValueError, TypeError, AttributeError):
+            est = {}
+        ds = est.get('deck_surface') if isinstance(est, dict) else None
+        if isinstance(ds, dict) and ds.get('material') == 'composite':
+            o.update(material='composite',
+                     comp_style='solid' if ds.get('style') == 'solid' else 'grooved',
+                     comp_color=str(ds.get('color') or ''))
+        dc = est.get('deck_cover') if isinstance(est, dict) else None
+        if isinstance(dc, dict) and dc.get('style') in ('awning', 'pergola'):
+            import deck_cover
+            n = deck_cover.norm(dc)
+            o.update(cover=n['style'], cover_roofing=n['roofing'], cover_pitch=n['pitch'])
+        self._deck_opts = o
+
+    def _set_deck_opts(self, **kw):
+        """3D right-click menu: deck surface / cover. Retakes the list and rebuilds 3D."""
+        o = dict(getattr(self, '_deck_opts', None) or _DECK_OPTS_DEFAULT)
+        o.update({k: v for k, v in kw.items() if k in _DECK_OPTS_DEFAULT})
+        if o == getattr(self, '_deck_opts', None):
+            return
+        self._deck_opts = o
+        self._est_on_materials_option_edited()
+        self._apply_deck_look(getattr(self, '_viewer3d_dialog', None))
+
+    def _apply_deck_look(self, dlg):
+        """A composite deck shows its composite look in 3D; wood keeps the session look."""
+        view = getattr(dlg, '_view', None) if dlg is not None else None
+        if view is None or not hasattr(view, 'set_deck_look'):
+            return
+        try:
+            if self._deck_opt('material') == 'composite':
+                from viewer3d import DECK_COMPOSITE_COLORS
+                hx = dict(DECK_COMPOSITE_COLORS).get(self._deck_opt('comp_color'), '#8a8c8b')
+                kind = 'comps' if self._deck_opt('comp_style') == 'solid' else 'compg'
+                if tuple(getattr(view, '_deck_look', None) or ()) != (kind, hx):
+                    view.set_deck_look(kind, hx)
+            else:
+                cur = getattr(view, '_deck_look', None)
+                if cur and cur[0] in ('compg', 'comps'):
+                    view.set_deck_look(None)
+        except RuntimeError:
+            pass
 
     def _est_on_materials_option_edited(self, *_):
         """A Materials control changed: mark dirty, then retake the list."""
@@ -8169,6 +8239,12 @@ class MainWindow(QMainWindow):
             'wainscot_color': self._est_wain_state()['color']
                 if hasattr(self, '_est_wain_on') else '',
             'ground_snow_psf': float(self._est_ground_snow_value()),
+            'deck_material': self._deck_opt('material'),
+            'deck_comp_style': self._deck_opt('comp_style'),
+            'deck_comp_color': self._deck_opt('comp_color'),
+            'deck_cover': self._deck_opt('cover'),
+            'deck_cover_roofing': self._deck_opt('cover_roofing'),
+            'deck_cover_pitch': float(self._deck_opt('cover_pitch')),
             # TODO(qb-r15): passed only when EstimatorSettings defines the field.
             'prefer_2ply_beams': self._est_prefer_2ply_beams_value(),
         }
@@ -8384,6 +8460,16 @@ class MainWindow(QMainWindow):
                 est['wainscot_height_ft'] = wst['height_ft']
                 est['wainscot_material'] = wst['material']
                 est['wainscot_color'] = wst['color']
+            for k in ('deck_surface', 'deck_cover'):
+                est.pop(k, None)
+            if self._deck_opt('material') == 'composite':
+                est['deck_surface'] = {'material': 'composite',
+                                       'style': self._deck_opt('comp_style'),
+                                       'color': self._deck_opt('comp_color')}
+            if self._deck_opt('cover') != 'none':
+                est['deck_cover'] = {'style': self._deck_opt('cover'),
+                                     'roofing': self._deck_opt('cover_roofing'),
+                                     'pitch': float(self._deck_opt('cover_pitch'))}
             data['estimator'] = est
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2)
@@ -8589,6 +8675,7 @@ class MainWindow(QMainWindow):
                 self._est_reset_type_defaults()
                 self._est_settings_dirty = False
                 self._est_read_settings_from_file(canvas.project_path)
+                self._deck_opts_read(canvas.project_path)
                 self._est_refresh_preset_blurb()
                 self._schedule_stealth_reprime()
                 self._sync_title()
@@ -8597,6 +8684,7 @@ class MainWindow(QMainWindow):
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
             self._est_reset_type_defaults()
+            self._deck_opts = dict(_DECK_OPTS_DEFAULT)
             self._est_settings_dirty = False
             self._est_reset_supply_defaults()
             self._est_refresh_preset_blurb()

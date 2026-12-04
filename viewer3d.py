@@ -104,7 +104,7 @@ MATERIAL_DEFAULTS = {
     'plumb': '#f2f4f5', 'stair': '#b08968', 'tree': '#2f6b3a',
     'trunk': '#6b4a2a', 'shrub': '#3e7a45', 'vehicle': '#3a4450',
     'shape': '#6a7c90', 'shutter': '#2a3138',
-    'deck': '#c4a06a', 'deck_frame': '#8d6239', 'rail': '#f4f1ea',
+    'deck': '#c4a06a', 'deck_frame': '#8d6239', 'cover_frame': '#8d6239', 'rail': '#f4f1ea',
     'stud': '#e6d3a1', 'plate': '#d7c08a', 'header': '#c4a36a',
     'roof_frame': '#b9926a', 'pole': '#8d6239', 'girt': '#c9a36a',
     'hurricane': '#8a9096',
@@ -307,7 +307,7 @@ _SHELL = {
 _CUT = _SHELL | {
     'glass', 'frame', 'sill', 'door', 'shutter',
     'joist', 'post', 'beam', 'floor',
-    'deck', 'deck_frame', 'rail', 'porch',
+    'deck', 'deck_frame', 'rail', 'porch', 'cover_frame',
     'stud', 'plate', 'header', 'roof_frame', 'pole', 'girt', 'hurricane',
     'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'footing',
 }
@@ -323,7 +323,7 @@ _STAGE_SPAN = {
     'lvl': (0, 0), 'footing': (0, 0),
     'beam': (0, 1),
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
-    'porch': (0, 4), 'deck_frame': (0, 4),
+    'porch': (0, 4), 'deck_frame': (0, 4), 'cover_frame': (0, 4),
     'wall_ext': (1, 4), 'floor': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
     'fascia': (2, 4), 'soffit': (2, 4), 'ridge': (2, 4), 'parapet': (2, 4),
     'trim': (2, 4), 'glass': (2, 4), 'frame': (2, 4), 'sill': (2, 4),
@@ -383,7 +383,7 @@ _SEQ_SPAN = {
     'ground': (0, 10), 'footing': (0, 2), 'foundation': (1, 10), 'post': (1, 10), 'porch': (1, 10),
     'beam': (1, 4),
     'joist': (2, 2), 'tji_flange': (2, 2), 'tji_web': (2, 2), 'osb_rim': (2, 2), 'lvl': (2, 2),
-    'deck_frame': (2, 10), 'floor': (3, 10),
+    'deck_frame': (2, 10), 'floor': (3, 10), 'cover_frame': (4, 10),
     'stud': (3, 4), 'plate': (3, 4), 'header': (3, 4), 'pole': (3, 4), 'girt': (3, 4),
     'roof_frame': (4, 4), 'hurricane': (4, 4),
     'wall_ext': (5, 10), 'gable': (5, 10), 'roof': (5, 10),
@@ -4269,7 +4269,7 @@ DECK_LOOKS = (
     ('redwood', 'Redwood', '#99492f'),
 )
 DECK_COMPOSITE_COLORS = (
-    ('Coastal gray', '#8a8c8b'), ('Walnut', '#6b5141'), ('Sandy tan', '#a68f70'),
+    ('Coastal gray', '#8e8a84'), ('Walnut', '#6b5141'), ('Sandy tan', '#a68f70'),
     ('Charcoal', '#4b4b4d'), ('Redwood tone', '#8a4a35'), ('Driftwood', '#9a8e82'),
 )
 
@@ -4632,7 +4632,102 @@ def _add_deck(faces, bb, side, depth_in, foundation):
         rail_run('along', outer_line, side0, side1)
 
 
-def _add_drawn_deck(faces, bb, foundation):
+def _drawn_deck_frame(house_bb, bb, tol=30.0):
+    """Ledger frame of a drawn deck that meets the house (same rule as the take-off:
+    the deck edge within about 2 ft of the house), else None (freestanding)."""
+    if not house_bb or not bb:
+        return None
+    side, _d = _side_and_depth(house_bb, bb)
+    if not side:
+        return None
+    hx0, hy0, hx1, hy1 = [float(v) for v in house_bb]
+    x0, y0, x1, y1 = [float(v) for v in bb]
+    if side == 'rear':
+        fr = dict(side_x=False, house=y0, outer=y1, outward=1.0, along0=x0, along1=x1); g = y0 - hy1
+    elif side == 'front':
+        fr = dict(side_x=False, house=y1, outer=y0, outward=-1.0, along0=x0, along1=x1); g = hy0 - y1
+    elif side == 'left':
+        fr = dict(side_x=True, house=x1, outer=x0, outward=-1.0, along0=y0, along1=y1); g = hx0 - x1
+    else:
+        fr = dict(side_x=True, house=x0, outer=x1, outward=1.0, along0=y0, along1=y1); g = x0 - hx1
+    if g > tol:
+        return None
+    fr['side'] = side
+    return fr
+
+
+def _add_deck_cover(faces, fr, cfg, wall_h, grade):
+    """Attached awning / pergola over a drawn deck (owner t815u). The counts come from
+    deck_cover.plan, the same plan the take-off lists."""
+    import deck_cover as dc
+    a0 = min(fr['along0'], fr['along1'])
+    L = abs(fr['along1'] - fr['along0'])
+    D = abs(fr['outer'] - fr['house'])
+    cp = dc.plan(L, D, cfg, wall_h, 0.0 - grade)
+    if not cp:
+        return None
+    sx, h, o = fr['side_x'], fr['house'], fr['outward']
+
+    def P(s, a, z):
+        return _deck_point(sx, h + o * s, a0 + a, z)
+
+    def box(s0, s1, a_0, a_1, z0, z1, mat, det=None, rgb=None):
+        S0, S1 = sorted((h + o * s0, h + o * s1))
+        A0, A1 = sorted((a0 + a_0, a0 + a_1))
+        if S1 - S0 < 0.1 or A1 - A0 < 0.1 or z1 - z0 < 0.1:
+            return
+        pts = ([(S0, A0), (S1, A0), (S1, A1), (S0, A1)] if sx
+               else [(A0, S0), (A1, S0), (A1, S1), (A0, S1)])
+        st = len(faces)
+        _prism(faces, pts, z0, z1, mat, 1)
+        if det or rgb:
+            _tag_faces(faces, st, det, rgb)
+
+    zb, zl, bd, ps = cp['z_beam'], cp['z_ledger'], dc.BEAM_DEPTH_IN, dc.POST_IN
+    beam_s = D + ps / 2.0 + 1.0               # post / beam line just outside the rim
+    end_s = beam_s + dc.OVERHANG_IN
+    for a in cp['posts']:
+        box(beam_s - 6.0, beam_s + 6.0, a - 6.0, a + 6.0, grade - 1.0, grade + 2.0, 'foundation')
+        box(beam_s - ps / 2, beam_s + ps / 2, a - ps / 2, a + ps / 2, grade + 2.0, zb - bd,
+            'cover_frame', 'coverpost')
+    box(beam_s - 1.5, beam_s + 1.5, -6.0, L + 6.0, zb - bd, zb, 'cover_frame')
+    if cp['style'] == 'awning':
+        rd = cp['rdepth']
+        box(0.0, 1.5, 0.0, L, zl - 7.25, zl, 'cover_frame')                    # ledger
+        box(0.0, 0.3, 0.0, L, zl, zl + 4.0, 'sill', 'threshold', '#b9bec2')     # flashing
+        ztb = zb + rd
+
+        def ztop(s):
+            return zl + (ztb - zl) * (s / beam_s)
+        for a in cp['rafters']:
+            st = len(faces)
+            _sloped_board(faces, P(1.5, a, ztop(1.5)), P(end_s, a, ztop(end_s)), 1.5, rd,
+                          -1e4, 'cover_frame')
+            _tag_faces(faces, st, 'coverrafter')
+        lift = 0.0
+        for s in cp['purlins']:
+            s_ = min(max(s, 3.0), end_s - 2.0)
+            z = ztop(s_)
+            box(s_ - 1.75, s_ + 1.75, 0.0, L, z, z + 1.5, 'cover_frame')
+            lift = 1.5
+        mat, det = {'metal': ('roof', 'metal'), 'shingles': ('roof', None),
+                    'polycarbonate': ('glass', None)}[cp['roofing']]
+        st = len(faces)
+        _sloped_board(faces, P(0.0, L / 2.0, ztop(0.0) + lift + 0.5),
+                      P(end_s + 1.0, L / 2.0, ztop(end_s + 1.0) + lift + 0.5), L + 2.0, 0.5,
+                      -1e4, mat)
+        if det:
+            _tag_faces(faces, st, det)
+    else:
+        box(0.0, 1.5, 0.0, L, zb, zb + 7.25, 'cover_frame')                     # ledger
+        for a in cp['rafters']:
+            box(1.5, end_s, a - 0.75, a + 0.75, zb, zb + 7.25, 'cover_frame', 'coverrafter')
+        for s in cp['slats']:
+            box(s - 0.75, s + 0.75, -12.0, L + 12.0, zb + 7.25, zb + 8.75, 'cover_frame', 'coverslat')
+    return cp
+
+
+def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None):
     """A deck that is already on the plan, sitting on its own footprint."""
     if not bb:
         return
@@ -4657,6 +4752,21 @@ def _add_drawn_deck(faces, bb, foundation):
                frame_bot, frame_top, 'deck_frame', 1)
         _prism(faces, [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)],
                frame_bot, frame_top, 'deck_frame', 1)
+        if (surface or {}).get('material') == 'composite':
+            # Composite fascia on the open sides (take-off: composite fascia board).
+            th = 0.75
+            skip = {'rear': 'y0', 'front': 'y1', 'left': 'x1', 'right': 'x0'}.get(
+                (frame or {}).get('side'))
+            edges = {'y0': [(x0 - th, y0 - th), (x1 + th, y0 - th), (x1 + th, y0), (x0 - th, y0)],
+                     'y1': [(x0 - th, y1), (x1 + th, y1), (x1 + th, y1 + th), (x0 - th, y1 + th)],
+                     'x0': [(x0 - th, y0), (x0, y0), (x0, y1), (x0 - th, y1)],
+                     'x1': [(x1, y0), (x1 + th, y0), (x1 + th, y1), (x1, y1)]}
+            for k, pts in edges.items():
+                if k == skip:
+                    continue
+                st = len(faces)
+                _prism(faces, pts, frame_bot, top, 'trim', 1)
+                _tag_faces(faces, st, 'deckfascia')
         short_y = (y1 - y0) <= (x1 - x0)
         if short_y:
             span = x1 - x0
@@ -5613,7 +5723,10 @@ def _plan_groups(items, gap=36.0):
             rest.append(d)
             continue
         center = _box_center(box)
-        on_deck = bool(deck_boxes) and _point_near_boxes(center, deck_boxes, 8.0)
+        # A house wall / opening on the deck edge stays with the house (t815u): it used to
+        # join the deck group, which widened the deck and dropped that wall from 3D.
+        on_deck = (bool(deck_boxes) and _point_near_boxes(center, deck_boxes, 8.0)
+                   and d.get('type') not in ('wall', 'door', 'window', 'cased_opening'))
         outside = (d.get('type') == 'joist_fill'
                    and room_boxes
                    and not _point_near_boxes(center, room_boxes, 4.0)
@@ -6343,9 +6456,14 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     faces: list[dict] = []
     if ground and ground_bb:
         _ground(faces, ground_bb, kind)
+    _dcov = (pole or {}).get('deck_cover') if structure != 'pole' else None
+    _dsurf = (pole or {}).get('deck_surface') if structure != 'pole' else None
     for g in groups:
         if g['kind'] == 'deck':
-            _add_drawn_deck(faces, g['bb'], kind)
+            _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
+            _add_drawn_deck(faces, g['bb'], kind, surface=_dsurf, frame=_fr)
+            if _fr and _dcov:
+                _add_deck_cover(faces, _fr, _dcov, wall_h, _grade_z(kind))
             continue
         levels = max((_item_story(d) for d in g['items']), default=1)
         levels = max(1, levels)
@@ -8899,20 +9017,73 @@ class Viewer3DDialog(QDialog):
         a = sub.addAction('Plan default')
         a.setCheckable(True)
         a.setChecked(cur is None)
-        a.triggered.connect(lambda _v=False: self._view.set_deck_look(None))
+        a.triggered.connect(lambda _v=False: self._deck_pick(None))
         sub.addSeparator()
         for kind, label, hx in DECK_LOOKS:
             w = sub.addAction('Wood: ' + label)
             w.setCheckable(True)
             w.setChecked(bool(cur) and cur[0] == kind)
-            w.triggered.connect(lambda _v=False, k=kind, h=hx: self._view.set_deck_look(k, h))
+            w.triggered.connect(lambda _v=False, k=kind, h=hx: self._deck_pick(k, h))
         for kind, title in (('compg', 'Composite, grooved'), ('comps', 'Composite, solid face')):
             m = sub.addMenu(title)
             for name, hx in DECK_COMPOSITE_COLORS:
                 c = m.addAction(name)
                 c.setCheckable(True)
                 c.setChecked(bool(cur) and cur[0] == kind and cur[1].lower() == hx.lower())
-                c.triggered.connect(lambda _v=False, k=kind, h=hx: self._view.set_deck_look(k, h))
+                c.triggered.connect(lambda _v=False, k=kind, h=hx, nm=name: self._deck_pick(k, h, nm))
+        return sub
+
+    def _deck_host(self):
+        """Main window for drawing-level deck choices (DennGL / Quick; Classic is view-only)."""
+        if getattr(self, 'renderer_kind', '') not in ('quick', 'denngl'):
+            return None
+        h = getattr(self, '_denncad_host', None) or self._edit_host()
+        return h if h is not None and hasattr(h, '_set_deck_opts') else None
+
+    def _deck_pick(self, kind, hx=None, name=''):
+        """Deck material from the menu: the look, and (composite or back to wood) the
+        drawing's deck surface so the estimate follows (owner t815u)."""
+        self._view.set_deck_look(kind, hx) if kind else self._view.set_deck_look(None)
+        h = self._deck_host()
+        if h is None:
+            return
+        if kind in ('compg', 'comps'):
+            h._set_deck_opts(material='composite',
+                             comp_style='grooved' if kind == 'compg' else 'solid',
+                             comp_color=name)
+        else:
+            h._set_deck_opts(material='wood')
+
+    def _menu_deck_cover(self, menu):
+        """Awning / pergola over a deck drawn against the house (estimate + 3D)."""
+        h = self._deck_host()
+        if h is None or not any(fc.get('m') == 'deck' for fc in (getattr(self._view, '_faces', None) or ())):
+            return None
+        o = dict(getattr(h, '_deck_opts', None) or {})
+        sub = menu.addMenu('Deck cover (awning / pergola)')
+        cur_s, cur_r = o.get('cover', 'none'), o.get('cover_roofing', 'metal')
+        for label, st, rf in (('No cover', 'none', None),
+                              ('Awning, metal roof', 'awning', 'metal'),
+                              ('Awning, shingle roof', 'awning', 'shingles'),
+                              ('Awning, clear polycarbonate', 'awning', 'polycarbonate'),
+                              ('Pergola (open slats)', 'pergola', None)):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(cur_s == st and (rf is None or cur_r == rf))
+            kw = {'cover': st}
+            if rf:
+                kw['cover_roofing'] = rf
+            a.triggered.connect(lambda _v=False, k=kw: h._set_deck_opts(**k))
+        pm = sub.addMenu('Awning pitch')
+        for pv in (1.0, 2.0, 3.0, 4.0):
+            a = pm.addAction(f'{pv:g} in 12')
+            a.setCheckable(True)
+            a.setChecked(abs(float(o.get('cover_pitch', 2.0)) - pv) < 1e-6)
+            a.triggered.connect(lambda _v=False, p=pv: h._set_deck_opts(cover_pitch=p))
+        pm.setEnabled(cur_s == 'awning')
+        sub.addSeparator()
+        n = sub.addAction('On decks drawn against the house; listed in the estimate')
+        n.setEnabled(False)
         return sub
 
     def _menu_sequence(self, menu):
@@ -9175,6 +9346,7 @@ class Viewer3DDialog(QDialog):
         menu.addSeparator()
         self._menu_sequence(menu)
         self._menu_deck_look(menu)
+        self._menu_deck_cover(menu)
         stage_labels = [self._stage.itemText(i) for i in range(self._stage.count())]
         self._menu_choices(menu, 'Build (classic 5 stages)', stage_labels, self._stage.currentText(),
                            lambda name: self._stage.setCurrentText(name))

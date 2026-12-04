@@ -2216,6 +2216,14 @@ class EstimatorSettings:
     # Decking
     decking_type:      str    = 'deck_board'   # 'deck_board' | 'plywood'
     deck_board_width:  float  = 5.5            # actual inches (5/4×6 default)
+    # Composite decking and the deck cover (owner t815u). The defaults keep
+    # every old take-off identical (wood boards, no cover).
+    deck_material:     str    = 'wood'      # 'wood' | 'composite'
+    deck_comp_style:   str    = 'grooved'   # 'grooved' (hidden clips) | 'solid' (face screws)
+    deck_comp_color:   str    = ''          # maker colour name
+    deck_cover:        str    = 'none'      # 'none' | 'awning' | 'pergola'
+    deck_cover_roofing: str   = 'metal'     # 'metal' | 'shingles' | 'polycarbonate'
+    deck_cover_pitch:  float  = 2.0         # awning pitch, in/12
     waste_pct:         float  = 10.0           # % overage
 
     # Wall / rail framing
@@ -6151,6 +6159,17 @@ class MaterialEstimator:
                 report.add(cat, f'{pre}2-1/2" deck screws (balusters, rails)',
                            math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4, 'each', '')
 
+        if framing and ledger_axis and getattr(settings, 'deck_cover', 'none') != 'none':
+            # Attached awning / pergola over the deck (owner t815u): same plan as 3D.
+            import deck_cover as _dc
+            _cp = _dc.plan(ledger_in, span_in,
+                           {'style': settings.deck_cover,
+                            'roofing': getattr(settings, 'deck_cover_roofing', 'metal'),
+                            'pitch': getattr(settings, 'deck_cover_pitch', 2.0)},
+                           self._wall_height_in({}, settings), height_ft * 12.0)
+            for _d, _q, _u, _n in _dc.lines(_cp, waste):
+                report.add(cat, f'{pre}{_d}', _q, _u, _n)
+        _comp_start = len(report.lines)
         if boards:
             # Boards cover the deck room as drawn, not just the joist fill
             # (CQ r5): they run along the ledger, across the joists.
@@ -6189,6 +6208,52 @@ class MaterialEstimator:
                        math.ceil(screws / 50) * 50, 'each',
                        '2 per joist per board, rounded to nearest 50')
             report.add(cat, f'{pre}Total deck area', area, 'sqft', 'Before waste factor')
+            if getattr(settings, 'deck_material', 'wood') == 'composite':
+                _fl = ((ledger_in + 2 * span_in) if ledger_axis
+                       else 2 * (ledger_in + span_in)) / 12.0
+                self._deck_composite_swap(report, _comp_start, cat, pre, area,
+                                          _fl if framing else 0.0, settings)
+
+    def _fills_perimeter_ft(self, fills) -> float:
+        """Outline of the joist fills' bounding box, ft (composite fascia run)."""
+        xs, ys = [], []
+        for f in fills or []:
+            try:
+                x0, y0, x1, y1 = self._box(f)
+            except Exception:
+                continue
+            xs += [x0, x1]
+            ys += [y0, y1]
+        if not xs:
+            return 0.0
+        return 2.0 * ((max(xs) - min(xs)) + (max(ys) - min(ys))) / 12.0
+
+    def _deck_composite_swap(self, report, start, cat, pre, area, fascia_lf, settings):
+        """Composite decking (owner t815u): the wood deck-board lines become composite
+        boards (same rows and lengths), the 3 in wood deck screws give way to hidden
+        clips (grooved) or colour-matched screws (solid), plus composite fascia."""
+        import deck_cover as _dc
+        style = 'solid' if getattr(settings, 'deck_comp_style', 'grooved') == 'solid' else 'grooved'
+        color = str(getattr(settings, 'deck_comp_color', '') or '')
+        tag = f'Composite deck board, {style}' + (f', {color}' if color else '') + ' ('
+        screws = 0
+        i = start
+        while i < len(report.lines):
+            ln = report.lines[i]
+            if ln.category == cat and ln.description.startswith(f'{pre}Deck board ('):
+                tmp = MaterialReport()
+                tmp.add(ln.category, ln.description.replace(f'{pre}Deck board (', f'{pre}{tag}', 1),
+                        ln.qty, ln.unit,
+                        (ln.notes + '; ' if ln.notes else '') + 'composite: confirm lengths with the maker')
+                report.lines[i] = tmp.lines[0]
+            elif ln.category == cat and ln.description == f'{pre}3" deck screws (exterior)':
+                screws = int(ln.qty)
+                del report.lines[i]
+                continue
+            i += 1
+        for d, q, u, nt in _dc.composite_lines(area, fascia_lf, screws, style, color,
+                                               float(settings.waste_pct)):
+            report.add(cat, f'{pre}{d}', q, u, nt)
 
     # ── Phase 1.6 — Decking / Subfloor ───────────────────────────────────────
 
@@ -6231,6 +6296,7 @@ class MaterialEstimator:
                        '~40 per sheet, rounded to nearest 100')
         else:
             # Deck boards
+            _comp_start = len(report.lines)
             bw_ft = settings.deck_board_width / 12
             if bw_ft <= 0:
                 bw_ft = 5.5 / 12
@@ -6288,6 +6354,10 @@ class MaterialEstimator:
             report.add(self.CAT_DECK, f'{prefix}3" deck screws (exterior)',
                        math.ceil(screws / 50) * 50, 'each',
                        '2 per joist per board, rounded to nearest 50')
+            if getattr(settings, 'deck_material', 'wood') == 'composite':
+                self._deck_composite_swap(report, _comp_start, self.CAT_DECK, prefix,
+                                          total_area_sqft,
+                                          self._fills_perimeter_ft(joistfills), settings)
 
         report.add(self.CAT_DECK, f'{prefix}Total deck area', total_area_sqft, 'sqft',
                    'Before waste factor')

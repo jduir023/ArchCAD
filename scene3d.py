@@ -271,8 +271,8 @@ class MaterialResolver:
             return f"lumber:{_hexn(wood)}"
         if m in ('foundation', 'porch'):
             return f"concrete:{_hexn(rgb or self.pal.get(m))}"
-        if m == 'deck_frame':
-            return f"lumber:{_hexn(rgb or self.pal.get(m) or '#8f8556')}"      # joists / rims are lumber
+        if m in ('deck_frame', 'cover_frame'):
+            return f"lumber:{_hexn(rgb or self.pal.get(m) or self.pal.get('deck_frame') or '#8f8556')}"      # joists / rims are lumber
         if m == 'deck':
             if self.deck_look:
                 return f"deck{self.deck_look[0]}:{_hexn(self.deck_look[1])}"
@@ -465,17 +465,17 @@ class MaterialResolver:
             return MaterialSpec(key, arg, roughness=0.93, albedo='concrete', normal='concrete',
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
         if kind in ('deckpt', 'deckcedar', 'deckredwood'):
-            return MaterialSpec(key, arg, roughness=0.72, albedo='boards', normal='boards',
-                                normal_strength=1.3, tile=(48.0, 48.0), specular=0.3)
+            return MaterialSpec(key, arg, roughness=0.78, albedo='boards', normal='boards',
+                                normal_strength=1.3, tile=(48.0, 48.0), specular=0.2)
         if kind == 'deckcompg':        # grooved composite boards, hidden fasteners (no screw heads)
-            return MaterialSpec(key, arg, roughness=0.55, albedo='wcompg', normal='wcompg',
-                                normal_strength=1.4, tile=(48.0, 48.0), specular=0.35)
+            return MaterialSpec(key, arg, roughness=0.74, albedo='wcompg', normal='wcompg',
+                                normal_strength=1.4, tile=(48.0, 48.0), specular=0.18)
         if kind == 'deckcomps':        # solid-face composite boards
-            return MaterialSpec(key, arg, roughness=0.55, albedo='wcomps', normal='wcomps',
-                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.35)
+            return MaterialSpec(key, arg, roughness=0.74, albedo='wcomps', normal='wcomps',
+                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.18)
         if kind == 'deckwood':
-            return MaterialSpec(key, arg, roughness=0.75, albedo='boards', normal='boards',
-                                normal_strength=1.2, tile=(48.0, 48.0), specular=0.3)
+            return MaterialSpec(key, arg, roughness=0.8, albedo='boards', normal='boards',
+                                normal_strength=1.2, tile=(48.0, 48.0), specular=0.2)
         if kind == 'floorwood':
             return MaterialSpec(key, arg, roughness=0.45, albedo='boards', normal='boards',
                                 normal_strength=0.5, tile=(48.0, 48.0), specular=0.5, clearcoat=0.3)
