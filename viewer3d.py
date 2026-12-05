@@ -341,9 +341,11 @@ BUILD_STAGES = (
 _FLOOR_SYSTEM = ''
 
 
-def _stage_allows(mat, rank, ghost=False):
+def _stage_allows(mat, rank, ghost=False, subfloor=True):
     """Does a face of material ``mat`` show at stage rank ``rank``?  ``ghost`` (framing ghost)
     keeps every framing member visible at every stage."""
+    if not subfloor and mat == 'floor':
+        return False                      # session view option: sub-floor not installed
     if ghost and mat in _FRAMING:
         return True
     if rank >= SEQ_BASE:
@@ -7599,7 +7601,7 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
     maxz = 1.0
     for fc in faces:
         mat = fc['m']
-        if not _stage_allows(mat, rank, filters.get('framing_ghost')):
+        if not _stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not show_framing and mat in _FRAMING:
             continue
@@ -7854,6 +7856,7 @@ class Viewer3DWidget(QWidget):
         self._foundation = 'Slab'
         self._cutaway = False
         self._framing = True
+        self._subfloor = True             # session-only view option: sub-floor installed (default yes)
         self._framing_ghost = False       # Phase 1: framing stays visible (ghosted walls) at every stage
         self._deck_look = None            # (kind, hex): deck surface look, session only
         self._fixtures = True
@@ -8090,6 +8093,10 @@ class Viewer3DWidget(QWidget):
         self._framing_ghost = bool(on)
         self.update()
 
+    def set_subfloor(self, on):
+        self._subfloor = bool(on)
+        self.update()
+
     def set_deck_look(self, kind=None, hexv=None):
         """Deck surface: None = the plan's default, or ('pt'|'cedar'|'redwood'|'compg'|'comps', hex)."""
         self._deck_look = (str(kind), str(hexv)) if kind else None
@@ -8118,7 +8125,7 @@ class Viewer3DWidget(QWidget):
     def _filters(self):
         gh = bool(getattr(self, '_framing_ghost', False))
         return {'cutaway': self._cutaway, 'framing': self._framing or gh,
-                'framing_ghost': gh, 'deck_look': getattr(self, '_deck_look', None),
+                'framing_ghost': gh, 'subfloor': bool(getattr(self, '_subfloor', True)), 'deck_look': getattr(self, '_deck_look', None),
                 'fixtures': self._fixtures, 'stage': self._stage,
                 'style': self._style, 'edges': self._edges,
                 'ghost': max(self._ghost, 0.62) if gh else self._ghost,
@@ -8820,10 +8827,15 @@ class Viewer3DDialog(QDialog):
         self._ghost_chk = QCheckBox('Framing ghost')
         self._ghost_chk.setToolTip('Keep the studs, joists, rafters and trusses visible (walls ghosted) at every stage.')
         self._ghost_chk.toggled.connect(lambda on: self._view.set_framing_ghost(on))
+        self._subfloor_chk = QCheckBox('Sub-floor')
+        self._subfloor_chk.setChecked(True)
+        self._subfloor_chk.setToolTip('Sub-floor installed (checked) or not installed (unchecked), so the floor framing shows. View only; the estimate is not affected.')
+        self._subfloor_chk.toggled.connect(lambda on: self._view.set_subfloor(on))
         for w in (self._seq_prev, self._seq_slider, self._seq_next, self._seq_play, self._seq_label):
             row.addWidget(w)
         row.addSpacing(10)
         row.addWidget(self._ghost_chk)
+        row.addWidget(self._subfloor_chk)
         row.addStretch()
         self._restyle_edit_btn(False)
         return row
@@ -9103,6 +9115,10 @@ class Viewer3DDialog(QDialog):
         g.setCheckable(True)
         g.setChecked(self._ghost_chk.isChecked())
         g.triggered.connect(lambda v: self._ghost_chk.setChecked(bool(v)))
+        sf = sub.addAction('Sub-floor installed')
+        sf.setCheckable(True)
+        sf.setChecked(self._subfloor_chk.isChecked())
+        sf.triggered.connect(lambda v: self._subfloor_chk.setChecked(bool(v)))
         return sub
 
     # ── renderer: Quick 3D (default) or Classic 3D ────────────────────────

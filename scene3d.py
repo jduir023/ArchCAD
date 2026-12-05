@@ -364,7 +364,8 @@ class MaterialResolver:
         if s is None:
             s = self._make(key)
             if self.ghost > 0.0 and key.split(':')[0] in (
-                    'siding', 'paint', 'stucco', 'metalwall', 'stone', 'drywall', 'trimpaint'):
+                    'siding', 'paint', 'stucco', 'metalwall', 'stone', 'drywall', 'trimpaint',
+                    'osb', 'wrap'):
                 s.opacity = max(0.12, 1.0 - self.ghost)
                 s.blend = True
             self.specs[key] = s
@@ -1577,7 +1578,7 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
     out = []
     for fc in faces:
         mat = fc['m']
-        if not v3._stage_allows(mat, rank, filters.get('framing_ghost')):
+        if not v3._stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not filters.get('framing', True) and mat in v3._FRAMING:
             continue

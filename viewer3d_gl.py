@@ -765,7 +765,7 @@ class _Gpu:
 
         for fc in faces:
             mat = fc['m']
-            if not _stage_allows(mat, rank, filters.get('framing_ghost')):
+            if not _stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
                 continue
             if not show_framing and mat in _FRAMING:
                 continue
