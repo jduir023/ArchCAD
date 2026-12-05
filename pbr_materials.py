@@ -116,6 +116,7 @@ WET_KIND = {
 WET_DEFAULT = 0.3
 # r5: puddle amount on the flat (up-facing) parts of a finish (pbr.frag u_wet_pool): paving pools,
 # a deck holds shallower films between boards; everything else none.
+DECK_HUE_NEUTRAL = 0.85   # share of the sky ambient hue taken out on deck boards (t818u)
 WET_POOL = {'concrete': 1.0, 'lines_ground': 1.0, 'stone': 0.8, 'cutstone': 0.8, 'deckwood': 0.7}
 # r7 (QB PROPOSE_TO_CP QB-15x15 ask 1): roof-film sky sheen share and water-film gloss share per kind
 # (wet.glsl cp_wet_pool_fg film_scale / gloss; default 1 = full wet.glsl).  Thin, near-flat leaves
@@ -301,6 +302,9 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         'weather': 0.0, 'var': (0.0, 0.0, 1.0, 1.0), 'stochastic': True, 'proc': 0, 'lap': (0.0, 0.0, 0.0, 0.0),
         'wet': float(WET_KIND.get('grass' if _get(spec, 'grass') else kind, WET_DEFAULT)),
         'wet_pool': 0.0 if _get(spec, 'grass') else float(WET_POOL.get(kind, 0.0)),
+        # t818u: decking in the house's shade took the blue sky dome's hue (grey composite read blue);
+        # pbr.frag u_hue_neutral swaps the ambient's hue for the board's own, by this share.
+        'hue_neutral': DECK_HUE_NEUTRAL if kind.startswith('deck') else 0.0,
     }
     if out['kind'] == 'glass':
         out.update({k: float(_get(spec, k, v) or v) for k, v in GLASS_DEFAULT.items()

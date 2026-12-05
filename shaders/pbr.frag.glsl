@@ -70,6 +70,7 @@ uniform float u_ground_fill;       // r8: dusk sky fill on near-horizontal groun
 #ifndef GROUND_FILL_SHADE
 #define GROUND_FILL_SHADE 2.0      // r9: dusk ground fill x this in the sun's shadow (lawn in the house's shadow read near-black)
 #endif
+uniform float u_hue_neutral;       // t818u: decking: share of the sky ambient's hue taken out on any facing (0 = off)
 uniform float u_wall_neutral;      // r9: daylight walls: share of the sky ambient's hue taken out (look.wall_neutral; 0 = off)
 #ifndef WALL_NEUTRAL_TINT
 #define WALL_NEUTRAL_TINT vec3(1.02, 1.0, 0.97)   // r9: what's left is a hair warm, never blue
@@ -204,6 +205,8 @@ void main() {
     float wall_n = 0.0;
     if (u_wall_neutral > 0.0 && !bad_f(u_wall_neutral))
         wall_n = min(u_wall_neutral, 1.0) * (1.0 - smoothstep(0.35, 0.75, abs(Ng.y))) * (1.0 - s.metal);
+    if (u_hue_neutral > 0.0 && !bad_f(u_hue_neutral))      // t818u: deck boards in shade keep their own colour
+        wall_n = max(wall_n, min(u_hue_neutral, 1.0) * (1.0 - s.metal));
     vec3 a_hue = s.albedo / max(luminance(s.albedo), 1e-3) * WALL_NEUTRAL_TINT;
     if (wall_n > 0.0)
         amb = hdr_safe(mix(amb, a_hue * luminance(amb), wall_n));
