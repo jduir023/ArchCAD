@@ -159,11 +159,15 @@ def siding_texture(sid):
     return 'stucco', 'stucco', (60.0, 60.0)
 
 
+SEL_SUFFIX = '|sel'
+SEL_EMISSIVE = (0.014, 0.024, 0.042)      # subtle highlight for the picked roof / floor / stair
+
+
 class MaterialResolver:
     """Face -> material key; key -> MaterialSpec. Same keys share one material."""
 
     def __init__(self, colors, siding_id=None, wall_hex=None, style='shaded',
-                 stage='furnished', mode='exterior', ghost=0.0, deck_look=None):
+                 stage='furnished', mode='exterior', ghost=0.0, deck_look=None, sel_mats=None):
         pal = dict(v3.COLOR_PRESETS[v3.DEFAULT_PRESET])
         pal.update(v3._palette(colors))
         if wall_hex:
@@ -176,10 +180,18 @@ class MaterialResolver:
         self.deck_look = tuple(deck_look) if deck_look else None
         self.mode = mode
         self.ghost = float(ghost or 0.0)
+        self.sel_mats = frozenset(sel_mats or ())     # Phase 2: face materials drawn with the selection tint
         self.specs: dict[str, MaterialSpec] = {}
 
     # -- key for one face -------------------------------------------------
     def key_for(self, f, wainscot=False):
+        k = self._key_for(f, wainscot)
+        if self.sel_mats and (('m:' + f['m']) in self.sel_mats
+                              or ('u:%s:%s' % (f.get('uid'), f.get('part'))) in self.sel_mats) and k not in ('glass', 'grass', 'lines', 'lines_ground'):
+            return k + SEL_SUFFIX
+        return k
+
+    def _key_for(self, f, wainscot=False):
         m = f['m']
         det = f.get('detail') or ''
         rgb = f.get('rgb')
@@ -361,6 +373,12 @@ class MaterialResolver:
     # -- spec for a key ---------------------------------------------------
     def spec(self, key):
         s = self.specs.get(key)
+        if s is None and key.endswith(SEL_SUFFIX):
+            # Selection tint: the same material plus a faint cool glow (view only).
+            base = self.spec(key[:-len(SEL_SUFFIX)])
+            s = _dc_replace(base, key=key, emissive=SEL_EMISSIVE)
+            self.specs[key] = s
+            return s
         if s is None:
             s = self._make(key)
             if self.ghost > 0.0 and key.split(':')[0] in (
@@ -1742,7 +1760,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                            style=filters.get('style') or 'shaded',
                            stage=filters.get('stage') or 'furnished',
                            mode=mode, ghost=filters.get('ghost') or 0.0,
-                           deck_look=filters.get('deck_look'))
+                           deck_look=filters.get('deck_look'),
+                           sel_mats=filters.get('sel_mats'))
     buckets: dict = {}
     lo = [1e18, 1e18, 1e18]
     hi = [-1e18, -1e18, -1e18]
@@ -1762,7 +1781,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         if b is None:
             b = buckets[(uid, part, key)] = _Bucket()
         if fc is not None and fc.get('axis') is not None and FM.is_framing_key(key):
-            FM.emit_face(b, vs, n, key, axis=fc['axis'], member_id=fc.get('pid'), origin=fc.get('origin'))
+            FM.emit_face(b, vs, n, key.replace(SEL_SUFFIX, ''), axis=fc['axis'], member_id=fc.get('pid'), origin=fc.get('origin'))
             return
         _emit(b, vs, n, spec.tile, matname)
 

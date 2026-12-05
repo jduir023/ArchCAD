@@ -229,3 +229,123 @@ def test_roof_menu_item_only_when_edit_on_and_roof_picked():
     assert 'Roof properties...' not in _menu_texts(off)
     hidden, _ = _roof_host(rows_hidden=True)
     assert 'Roof properties...' not in _menu_texts(hidden)
+
+# ---- Phase 2 slice 2: selection tint, floor and stair edit -----------------------------------
+def test_selection_tint_is_view_only_and_scoped():
+    faces = v3.build_model(_items('Garage_30x40.acad'), foundation='crawl', rich=True, stories=1)
+    f = {'stage': 'furnished', 'framing': True, 'subfloor': True, 'style': 'shaded', 'fixtures': True}
+    cam = {'az': 0.6, 'el': 0.6}
+    base = scene3d.build_scene(faces, cam, 'exterior', dict(f))
+    sel = scene3d.build_scene(faces, cam, 'exterior', dict(f, sel_mats=v3.sel_tint_for('roof')))
+    tinted = [m for m in sel.meshes if str(m.material).endswith('|sel')]
+    assert tinted and all(m.part in ('roof', 'ridge') for m in tinted)
+    assert not [m for m in base.meshes if str(m.material).endswith('|sel')]
+    # same geometry, same count; only the roof materials differ and glow
+    assert len(base.meshes) == len(sel.meshes)
+    spec = sel.materials[tinted[0].material]
+    assert max(spec.emissive) > 0 and spec.key.endswith('|sel')
+    plain = base.materials[str(tinted[0].material)[:-4]]
+    assert spec.base == plain.base and spec.albedo == plain.albedo
+    floor = scene3d.build_scene(faces, cam, 'exterior', dict(f, sel_mats=v3.sel_tint_for('floor')))
+    assert any(m.part in v3.FLOOR_PICK_PARTS for m in floor.meshes if str(m.material).endswith('|sel'))
+    assert not any(m.part in ('roof', 'wall') for m in floor.meshes if str(m.material).endswith('|sel'))
+
+
+def _floor_host():
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox, QWidget
+    from PySide6.QtGui import QUndoStack
+    import mainwindow as mw
+    QApplication.instance() or QApplication([])
+    fs = QComboBox()
+    for t, v in (('2x10', '2x10'), ('2x10 @ 12', '2x10_12'), ('2x12', '2x12'), ('TJI', 'tji')):
+        fs.addItem(t, v)
+    crawl = QDoubleSpinBox(); crawl.setRange(18, 72); crawl.setDecimals(0); crawl.setValue(30)
+    js = QComboBox(); js.addItems(['2x6', '2x8', '2x10', '2x12']); js.setCurrentText('2x10')
+    holder = QWidget()
+    frow, crow, jrow = QWidget(holder), QWidget(holder), QWidget(holder)
+    jrow.hide()
+    fdn = QComboBox(); fdn.addItem('Footer & CMU Block')
+    stack = QUndoStack()
+    host = SimpleNamespace(_holder=holder, _est_floor_system=fs, _est_crawl_ht=crawl, _est_joist_sz=js,
+                           _est_floor_system_row=frow, _est_crawl_row=crow, _est_joist_sz_row=jrow,
+                           _est_foundation=fdn, _canvas=SimpleNamespace(_undo_stack=stack))
+    host._est_set_floor_edit = lambda **kw: mw.MainWindow._est_set_floor_edit(host, **kw)
+    return host, stack
+
+
+def test_floor_edit_writes_materials_with_one_undo_step():
+    host, stack = _floor_host()
+    assert v3.floor_edit_available(host)
+    dlg = v3.floor_properties_dialog(None, host)
+    assert set(dlg._fields) == {'fs', 'crawl'}                 # deck joist size row is hidden here
+    dlg._fields['fs'].setCurrentIndex(dlg._fields['fs'].findData('2x12'))
+    dlg._fields['crawl'].setValue(42)
+    dlg._buttons.accepted.emit()
+    assert host._est_floor_system.currentData() == '2x12' and host._est_crawl_ht.value() == 42
+    assert stack.count() == 1
+    stack.undo()
+    assert host._est_floor_system.currentData() == '2x10' and host._est_crawl_ht.value() == 30
+    stack.redo()
+    assert host._est_floor_system.currentData() == '2x12'
+    assert not host._est_set_floor_edit(floor_system='2x12')   # no change, no step
+    assert not host._est_set_floor_edit(floor_system='nope')
+    assert stack.count() == 1
+    host._est_foundation.clear(); host._est_foundation.addItem('Concrete Pad (Slab)')
+    assert not v3.floor_edit_available(host)                   # slab on grade: no floor framing to edit
+
+
+def test_stair_edit_door_access_and_fixture_one_undo_step():
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QUndoStack
+    import mainwindow as mw
+    QApplication.instance() or QApplication([])
+    stack = QUndoStack()
+    door = SimpleNamespace(access={'access': 'stairs', 'stair_dir': 'out', 'stair_n': 0, 'stair_tread': 0.0,
+                                   'stair_w': 0.0, 'stair_stringers': 0, 'access_h': 0.0})
+    calls = []
+    host = SimpleNamespace(_canvas=SimpleNamespace(_undo_stack=stack))
+    def apply(item, ch, label):
+        old = dict(item.access)
+        item.access.update(ch)
+        stack.push(mw._PropCmd(label, lambda: item.access.update(ch), lambda: (item.access.clear(), item.access.update(old))))
+        calls.append(label)
+        return True
+    host._door_access_apply = apply
+    host._fix_set_size = lambda it, w, h: mw.MainWindow._fix_set_size(host, it, w, h)
+    assert v3.stair_pick_item(host, door, 'door_access') is door
+    assert v3.stair_pick_item(host, door, 'fixture') is None
+    door.access['stair_dir'] = 'none'
+    assert v3.stair_pick_item(host, door, 'door_access') is None
+    door.access['stair_dir'] = 'out'
+    dlg = v3.stairs_properties_dialog(None, host, door, 'door_access')
+    dlg._fields['n'].setValue(6); dlg._fields['w'].setValue(48); dlg._fields['tread'].setValue(11)
+    dlg._buttons.accepted.emit()
+    assert (door.access['stair_n'], door.access['stair_w'], door.access['stair_tread']) == (6, 48.0, 11.0)
+    assert calls == ['Edit stairs'] and stack.count() == 1
+    stack.undo()
+    assert (door.access['stair_n'], door.access['stair_w']) == (0, 0.0)
+    # stair fixture: width / length through one undo step
+    class Fx:
+        _ftype = 'stairs_straight'; _w = 36.0; _h = 96.0
+        def prepareGeometryChange(self): pass
+        def _update_transform_origin(self): pass
+        def update(self): pass
+    fx = Fx()
+    assert v3.stair_pick_item(host, fx, 'fixture') is fx
+    d2 = v3.stairs_properties_dialog(None, host, fx, 'fixture')
+    d2._fields['w'].setValue(42); d2._fields['l'].setValue(120)
+    d2._buttons.accepted.emit()
+    assert (fx._w, fx._h) == (42.0, 120.0) and stack.count() == 2 - 1   # redo branch dropped by the new push
+    stack.undo()
+    assert (fx._w, fx._h) == (36.0, 96.0)
+
+
+def test_access_faces_carry_door_uid():
+    from tests.test_cq_door_access import _build
+    faces = _build({'_uid3d': 77})
+    acc = [x for x in faces if x.get('part') == 'door_access']
+    assert acc and all(x.get('uid') == 77 for x in acc)
+    noid = [x for x in _build() if x.get('part') == 'door_access']
+    assert noid and all(x.get('uid') in (None, -1) for x in noid)

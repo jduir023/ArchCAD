@@ -8136,6 +8136,13 @@ class Viewer3DWidget(QWidget):
         self._subfloor = bool(on)
         self.update()
 
+    def set_selection(self, mats=()):
+        """Tint the faces of these materials (the picked roof / floor framing / stair). View only."""
+        mats = tuple(sorted(mats or ()))
+        if mats != tuple(getattr(self, '_sel_mats', ())):
+            self._sel_mats = mats
+            self.update()
+
     def set_deck_look(self, kind=None, hexv=None):
         """Deck surface: None = the plan's default, or ('pt'|'cedar'|'redwood'|'compg'|'comps', hex)."""
         self._deck_look = (str(kind), str(hexv)) if kind else None
@@ -8164,7 +8171,7 @@ class Viewer3DWidget(QWidget):
     def _filters(self):
         gh = bool(getattr(self, '_framing_ghost', False))
         return {'cutaway': self._cutaway, 'framing': self._framing or gh,
-                'framing_ghost': gh, 'subfloor': bool(getattr(self, '_subfloor', True)), 'deck_look': getattr(self, '_deck_look', None),
+                'framing_ghost': gh, 'subfloor': bool(getattr(self, '_subfloor', True)), 'sel_mats': tuple(getattr(self, '_sel_mats', ())), 'deck_look': getattr(self, '_deck_look', None),
                 'fixtures': self._fixtures, 'stage': self._stage,
                 'style': self._style, 'edges': self._edges,
                 'ghost': max(self._ghost, 0.62) if gh else self._ghost,
@@ -8444,6 +8451,179 @@ def roof_properties_dialog(parent, host):
 
     bb.accepted.connect(_apply)
     bb.rejected.connect(dlg.reject)
+    return dlg
+
+
+# -- Phase 2 slice 2: floor framing and stairs ---------------------------------------------------
+FLOOR_PICK_PARTS = ('joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'floor')
+SEL_TINT = {
+    'roof': ('m:roof', 'm:ridge'),
+    'floor': tuple('m:' + m for m in FLOOR_PICK_PARTS),
+}
+
+
+def floor_edit_available(host):
+    """A framed floor can be edited from 3D: enclosed building on a framed foundation (Floor system,
+    Crawl space on the Materials page) or a deck (Joist size)."""
+    if host is None or not hasattr(host, '_est_set_floor_edit'):
+        return False
+    fs = getattr(host, '_est_floor_system_row', None)
+    js = getattr(host, '_est_joist_sz_row', None)
+    fdn = ''
+    try:
+        fdn = host._est_foundation.currentText()
+    except Exception:
+        pass
+    enclosed = fs is not None and not fs.isHidden() and not fdn.startswith('Concrete Pad')
+    deck = js is not None and not js.isHidden()
+    return bool(enclosed or deck)
+
+
+def stair_pick_item(host, item, part):
+    """The drawing item behind a picked stair, or None: a stair fixture, or a door whose exterior access has a flight."""
+    if host is None or item is None:
+        return None
+    if part == 'fixture' and hasattr(host, '_fix_set_size'):
+        ft = str(getattr(item, '_ftype', None) or getattr(item, 'fixture_type', '') or '').lower()
+        return item if ft.startswith('stairs') else None
+    if part == 'door_access' and hasattr(host, '_door_access_apply'):
+        acc = getattr(item, 'access', None) or {}
+        if acc.get('access', 'none') != 'none' and acc.get('stair_dir', 'out') != 'none':
+            return item
+    return None
+
+
+def sel_tint_for(kind, item=None, uid=None):
+    """Selection-tint tokens for scene3d (face material 'm:<mat>' or one item's faces 'u:<uid>:<part>')."""
+    if kind in SEL_TINT:
+        return SEL_TINT[kind]
+    if kind == 'stair' and uid is not None:
+        return ('u:%s:fixture' % uid, 'u:%s:door_access' % uid)
+    return ()
+
+
+def _props_dialog(parent, title, note, apply):
+    from PySide6.QtWidgets import QDialogButtonBox, QFormLayout
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(title)
+    form = QFormLayout(dlg)
+    dlg._form = form
+    n = QLabel(note)
+    n.setWordWrap(True)
+    n.setStyleSheet('color:#8aa; font-size:8pt;')
+    bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    dlg._buttons, dlg._note = bb, n
+
+    def _finish():
+        form.addRow(n)
+        form.addRow(bb)
+
+    dlg._finish = _finish
+    bb.accepted.connect(lambda: (apply(), dlg.accept()))
+    bb.rejected.connect(dlg.reject)
+    return dlg
+
+
+def floor_properties_dialog(parent, host):
+    """Floor system (joist size, spacing, rim), crawl-space height, deck joist size: whatever the
+    Materials page shows for this plan. OK applies through ``_est_set_floor_edit`` (one undo step)."""
+    from PySide6.QtWidgets import QDoubleSpinBox
+    f = {}
+
+    def _apply():
+        kw = {}
+        if 'fs' in f:
+            kw['floor_system'] = f['fs'].currentData()
+        if 'crawl' in f:
+            kw['crawl_ht'] = f['crawl'].value()
+        if 'joist' in f:
+            kw['joist_size'] = f['joist'].currentText()
+        host._est_set_floor_edit(**kw)
+
+    dlg = _props_dialog(parent, 'Floor properties',
+                        'Changes the Materials page (floor system, crawl space, joist size); the estimate follows. '
+                        'One undo step. Joist depth and spacing come from the floor system; drawn joist sections '
+                        'and per-door deck frames are edited in 2D / the door panel.', _apply)
+    fs_row = getattr(host, '_est_floor_system_row', None)
+    if fs_row is not None and not fs_row.isHidden():
+        c = QComboBox()
+        src = host._est_floor_system
+        for i in range(src.count()):
+            c.addItem(src.itemText(i), src.itemData(i))
+        c.setCurrentIndex(max(0, c.findData(src.currentData())))
+        f['fs'] = c
+        dlg._form.addRow('Floor system:', c)
+    cr = getattr(host, '_est_crawl_row', None)
+    if cr is not None and not cr.isHidden() and 'fs' in f:
+        s = QDoubleSpinBox()
+        src = host._est_crawl_ht
+        s.setRange(src.minimum(), src.maximum())
+        s.setDecimals(0)
+        s.setSingleStep(src.singleStep())
+        s.setSuffix(' in')
+        s.setValue(src.value())
+        f['crawl'] = s
+        dlg._form.addRow('Floor height above grade (crawl space):', s)
+    jr = getattr(host, '_est_joist_sz_row', None)
+    if jr is not None and not jr.isHidden():
+        c = QComboBox()
+        src = host._est_joist_sz
+        for i in range(src.count()):
+            c.addItem(src.itemText(i))
+        c.setCurrentText(src.currentText())
+        f['joist'] = c
+        dlg._form.addRow('Deck joist size:', c)
+    dlg._fields = f
+    dlg._finish()
+    return dlg
+
+
+def stairs_properties_dialog(parent, host, item, part):
+    """Stairs: a door's exterior-access flight (risers, tread, width, stringers, platform elevation,
+    all 0 = Auto) or a stair fixture (width, length). Written back as one undo step."""
+    from PySide6.QtWidgets import QDoubleSpinBox
+    f = {}
+    if part == 'door_access':
+        def _apply():
+            ch = {'stair_n': int(f['n'].value()), 'stair_tread': float(f['tread'].value()),
+                  'stair_w': float(f['w'].value()), 'stair_stringers': int(f['str'].value()),
+                  'access_h': float(f['h'].value())}
+            host._door_access_apply(item, ch, 'Edit stairs')
+        dlg = _props_dialog(parent, 'Stair properties',
+                            'Edits this door\'s exterior-access stairs (same values as the door\'s Exterior access '
+                            'panel; 0 = Auto). One undo step.', _apply)
+        acc = item.access
+        for key, label, lo, hi, dec, auto, suf in (
+                ('n', 'Risers:', 0, 30, 0, 'Auto', ''), ('tread', 'Tread depth:', 0, 16, 2, 'Auto (10.5)', ' in'),
+                ('w', 'Stair width:', 0, 96, 0, 'Auto (43)', ' in'), ('str', 'Stringers:', 0, 8, 0, 'Auto', ''),
+                ('h', 'Platform elevation:', 0, 120, 1, 'From threshold', ' in')):
+            s = QDoubleSpinBox()
+            s.setRange(lo, hi)
+            s.setDecimals(dec)
+            s.setSpecialValueText(auto)
+            s.setSuffix(suf)
+            k = {'n': 'stair_n', 'tread': 'stair_tread', 'w': 'stair_w', 'str': 'stair_stringers',
+                 'h': 'access_h'}[key]
+            s.setValue(float(acc.get(k, 0) or 0))
+            f[key] = s
+            dlg._form.addRow(label, s)
+    else:
+        def _apply():
+            host._fix_set_size(item, float(f['w'].value()), float(f['l'].value()))
+        dlg = _props_dialog(parent, 'Stair properties',
+                            'Width and length of this stair on the plan (same as Properties). Rise and tread '
+                            'are not stored on a stair fixture (3D picks them from the wall height). One undo step.',
+                            _apply)
+        for key, label, v in (('w', 'Width:', item._w), ('l', 'Length (run):', item._h)):
+            s = QDoubleSpinBox()
+            s.setRange(12, 600)
+            s.setDecimals(0)
+            s.setSuffix(' in')
+            s.setValue(float(v))
+            f[key] = s
+            dlg._form.addRow(label, s)
+    dlg._fields = f
+    dlg._finish()
     return dlg
 
 
@@ -8962,6 +9142,11 @@ class Viewer3DDialog(QDialog):
             on = False
         if host is not None:
             host._edit3d_on = bool(on)
+            if not on:
+                host._3d_sel_kind = None
+                host._3d_roof_selected = False
+                if hasattr(host, '_3d_apply_sel_tint'):
+                    host._3d_apply_sel_tint()
         self._sync_edit_ui()
         self._view.setCursor(Qt.CursorShape.SizeAllCursor if on else Qt.CursorShape.ArrowCursor)
         hint = getattr(self, '_hint', None)
@@ -9094,6 +9279,21 @@ class Viewer3DDialog(QDialog):
             head.setEnabled(False)
             menu.addAction('Roof properties...', lambda: roof_properties_dialog(self, host).exec())
             return
+        part = (res.get('part') or '') if (res and res.get('hit')) else ''
+        edit_on = bool(host is not None and can and getattr(host, '_edit3d_on', False))
+        if item is None and edit_on and part in FLOOR_PICK_PARTS and floor_edit_available(host):
+            menu.addSeparator()
+            head = menu.addAction('Floor')
+            head.setEnabled(False)
+            menu.addAction('Floor properties...', lambda: floor_properties_dialog(self, host).exec())
+            return
+        stair = stair_pick_item(host, item, part) if edit_on else None
+        if stair is not None:
+            menu.addSeparator()
+            head = menu.addAction('Stairs')
+            head.setEnabled(False)
+            menu.addAction('Stair properties...',
+                           lambda it=stair, p=part: stairs_properties_dialog(self, host, it, p).exec())
         if item is None or host is None:
             return
         menu.addSeparator()

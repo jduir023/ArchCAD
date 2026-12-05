@@ -1,6 +1,6 @@
 ﻿# Phase 2 design: editing roof pitch and overhang from 3D
 
-Status: slice 1 built and verified in the launched app: write-back core, roof pick, right-click "Roof properties..." dialog. Drag handles are not built.
+Status: slices 1 and 2 built (roof; floor and stairs; selection tint). Slice 1: built and verified in the launched app: write-back core, roof pick, right-click "Roof properties..." dialog. Drag handles are not built.
 Branch `cq-3d-phase1c`. Drawing and takeoff formulas are unchanged.
 
 ## What a roof is in this app
@@ -31,3 +31,28 @@ A 3D roof edit must change exactly what the Roof page changes, so the estimate f
 
 ## Tests
 `tests/test_cq_3d_phase1c.py::test_roof_edit_writes_roof_page_with_one_undo_step` covers one undo step, redo, no-op, invalid pitch and clamping, on stand-in widgets. Still to add once the pick exists: a pick on a roof face with Edit off gives no menu item, and with Edit on writes back and rebuilds 3D.
+
+## Slice 2: selection tint, floor framing and stairs (built)
+
+Same pattern as the roof: Edit in 3D ON, Quick or DennGL only, click selects, right-click shows "Properties...", OK writes through one host method as ONE undo step. No new data fields, no takeoff formula change.
+
+### Selection tint (roof, floor framing, stairs)
+Walls and openings are selected in 2D only (there was never a 3D tint for them), so this is new, view-only and session-only.
+- `MaterialResolver.key_for` adds `|sel` to the key of a selected face; `spec('x|sel')` is the base material plus a faint cool emissive (`SEL_EMISSIVE`), same texture and colour.
+- Selection is a filter, `sel_mats`: tokens `m:<material>` (roof: roof and ridge; floor: joist, TJI flange/web, OSB rim, LVL, sub-floor) or `u:<uid>:<part>` (one stair or one door's access). It is in `_filters()` and the Quick and DennGL geometry keys, so the scene rebuilds with the tint and clears with the next pick, a click on nothing, or Edit off.
+- Not saved, no drawing or estimate effect.
+
+### Floor framing
+- Pick parts: `FLOOR_PICK_PARTS` (joist, tji_flange, tji_web, osb_rim, lvl, floor). Offered when `floor_edit_available`: an enclosed building on a framed foundation (Floor system row visible, foundation not slab) or a deck (Joist size row visible).
+- Dialog (only the rows the Materials page shows): Floor system (joist size, 12 or 16 in spacing, rim: 2x10, 2x12, TJI, floor truss), crawl-space height (floor height above grade), deck joist size.
+- Write-back: `MainWindow._est_set_floor_edit(floor_system, crawl_ht, joist_size)` sets `_est_floor_system`, `_est_crawl_ht`, `_est_joist_sz` and pushes one `Edit floor` command. The existing handlers refresh the estimate and 3D.
+
+### Stairs
+- A door's exterior-access stairs: those faces now carry the owning door's id (`door_access3d` plan `uid`; part stays `door_access`). A click selects the door in 2D too. Dialog: risers, tread depth, stair width, stringers, platform elevation (0 = Auto). Write-back: `_door_access_apply(item, changes, 'Edit stairs')`, the same call as the door's Exterior access panel, one undo step.
+- A stair fixture (stairs_straight, _l, _spiral): dialog for width and length. Write-back: `MainWindow._fix_set_size`, one `Resize stair` step (same as Properties).
+
+### Not exposed today (skipped, not invented)
+- Stair fixture: rise, riser count, tread depth, direction. The 3D picks 7.5 in rise from wall height; nothing is stored.
+- Floor: joist spacing and size are fixed by the Floor system list (no separate fields); there is no per-floor height field for a house other than crawl height; a drawn joist section (`joist_fill`) has spacing and direction on the item but its 3D faces carry no id yet, so it cannot be picked; per-door deck frame (joist size, spacing, beam) lives in the door panel and is not in this dialog.
+- Elevation of an upper-story floor (room `elev_in`) is a room property, not editable from the floor pick.
+- Drag handles for any of these.

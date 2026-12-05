@@ -6209,18 +6209,45 @@ class MainWindow(QMainWindow):
         finally:
             self._3d_sel_guard = False
 
+    def _3d_apply_sel_tint(self, uid=None):
+        """Tint what is selected in 3D (roof, floor framing, stairs). Edit in 3D on only; view only."""
+        from viewer3d import sel_tint_for
+        kind = getattr(self, '_3d_sel_kind', None)
+        view = getattr(getattr(self, '_viewer3d_dialog', None), '_view', None)
+        if view is None or not hasattr(view, 'set_selection'):
+            return
+        try:
+            view.set_selection(sel_tint_for(kind, uid=uid) if kind else ())
+        except Exception:
+            logging.getLogger('denncad.3d').exception('selection tint')
+
     def _on_3d_pick(self, res):
         """Quick 3D click: select the drawing item and show it in Properties."""
         item = self._3d_item_for_pick(res)
         self._select_3d_item(item)
         uid = int(res.get('uid', -1)) if res else -1
-        from viewer3d import ROOF_PICK_PARTS, roof_edit_available
+        from viewer3d import (ROOF_PICK_PARTS, roof_edit_available, FLOOR_PICK_PARTS,
+                              floor_edit_available, stair_pick_item)
         self._3d_roof_selected = bool(
             item is None and getattr(self, '_edit3d_on', False) and res and res.get('hit')
             and (res.get('part') or '') in ROOF_PICK_PARTS and roof_edit_available(self))
+        part = (res.get('part') or '') if (res and res.get('hit')) else ''
+        edit_on = bool(getattr(self, '_edit3d_on', False))
+        self._3d_sel_kind = None
+        if self._3d_roof_selected:
+            self._3d_sel_kind = 'roof'
+        elif edit_on and item is None and part in FLOOR_PICK_PARTS and floor_edit_available(self):
+            self._3d_sel_kind = 'floor'
+        elif edit_on and stair_pick_item(self, item, part) is not None:
+            self._3d_sel_kind = 'stair'
+        self._3d_apply_sel_tint(uid)
         if self._3d_roof_selected:
             msg = (f"3D: Roof selected ({self._est_pitch.currentText()} pitch, "
                    f"{int(self._est_rafter_overhang.value())} in overhang). Right-click for Roof properties.")
+        elif self._3d_sel_kind == 'floor':
+            msg = "3D: Floor framing selected. Right-click for Floor properties."
+        elif self._3d_sel_kind == 'stair':
+            msg = "3D: Stairs selected. Right-click for Stair properties."
         elif res and res.get('hit') and (res.get('part') or '') != 'ground':
             what = type(item).__name__ if item is not None else (res.get('part') or 'model')
             msg = f"3D: {what} (pick id {uid}, {res.get('part', '')})"
@@ -7163,6 +7190,53 @@ class MainWindow(QMainWindow):
         _set(new_p, new_o)
         self._canvas._undo_stack.push(_PropCmd(
             'Edit roof', lambda: _set(new_p, new_o), lambda: _set(cur_p, cur_o)))
+        return True
+
+    def _est_set_floor_edit(self, floor_system=None, crawl_ht=None, joist_size=None) -> bool:
+        """Write a 3D floor edit back to the Materials page (Phase 2, slice 2): the Floor system
+        list (joist size, spacing, rim), the crawl-space height and the deck joist size. These
+        widgets are what the estimator and the 3D model already read. One call is one undo step.
+        Returns False when nothing changed or a value is not offered."""
+        fs_w, cr_w, js_w = self._est_floor_system, self._est_crawl_ht, self._est_joist_sz
+        old = (fs_w.currentData(), cr_w.value(), js_w.currentText())
+        new_fs, new_cr, new_js = old
+        if floor_system is not None:
+            if fs_w.findData(floor_system) < 0:
+                return False
+            new_fs = floor_system
+        if crawl_ht is not None:
+            new_cr = max(cr_w.minimum(), min(cr_w.maximum(), float(crawl_ht)))
+        if joist_size is not None:
+            if js_w.findText(str(joist_size)) < 0:
+                return False
+            new_js = str(joist_size)
+        if (new_fs, new_cr, new_js) == old:
+            return False
+
+        def _set(v):
+            fs_w.setCurrentIndex(max(0, fs_w.findData(v[0])))
+            cr_w.setValue(v[1])
+            js_w.setCurrentText(v[2])
+
+        new = (new_fs, new_cr, new_js)
+        _set(new)
+        self._canvas._undo_stack.push(_PropCmd('Edit floor', lambda: _set(new), lambda: _set(old)))
+        return True
+
+    def _fix_set_size(self, item, w, h) -> bool:
+        """One undo step: resize a fixture (a stair picked in 3D), same as the Properties width/depth."""
+        ow, oh = item._w, item._h
+        if (ow, oh) == (w, h):
+            return False
+
+        def _s(a, b, it=item):
+            it.prepareGeometryChange()
+            it._w, it._h = a, b
+            it._update_transform_origin()
+            it.update()
+
+        _s(w, h)
+        self._canvas._undo_stack.push(_PropCmd('Resize stair', lambda: _s(w, h), lambda: _s(ow, oh)))
         return True
 
     def _est_on_foundation_changed(self, *_):

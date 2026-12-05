@@ -895,7 +895,7 @@ class DennGLWidget(v3.Viewer3DWidget):
         sec = f.get('section')
         cam = self._cam
         key = [id(self._faces), len(self._faces), self._mode, f.get('cutaway'),
-               f.get('framing'), f.get('framing_ghost'), f.get('subfloor', True), repr(f.get('deck_look')), f.get('fixtures'), f.get('stage'), f.get('style'),
+               f.get('framing'), f.get('framing_ghost'), f.get('subfloor', True), f.get('sel_mats'), repr(f.get('deck_look')), f.get('fixtures'), f.get('stage'), f.get('style'),
                round(float(f.get('ghost') or 0), 3), f.get('story'),
                repr(sorted(sec.items())) if isinstance(sec, dict) else None,
                f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),

@@ -432,7 +432,7 @@ def plan_door_access(v, walls, bb, grade_z, structure='stick'):
             o = (ext * nx, ext * ny)
             plan = dict(L)
             plan.update({
-                'wall': wall, 'ext': ext, 's_c': s_c, 'dw': dw,
+                'wall': wall, 'ext': ext, 's_c': s_c, 'dw': dw, 'uid': op.get('uid'),
                 'u': (-o[1], o[0]), 'o': o,       # +t is the right of a person outside facing the house, as the 3D view shows it
                 'base': v._wall_xy(wall, s_c, 0.0),
                 'kind': kind, 'cfg': cfg, 'awning': awning,
@@ -560,6 +560,10 @@ class _B:
 
     def tag(self, part):
         self.v._mark_part(self.faces, self.start, part)
+        uid = self.p.get('uid')
+        if uid is not None:                    # Phase 2: 3D pick -> the door that owns this access
+            for f in self.faces[self.start:]:
+                f['uid'] = uid
 
 
 def baluster_centers(a0, a1, bw=BAL_W):
