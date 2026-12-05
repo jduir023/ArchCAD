@@ -1,6 +1,6 @@
 ﻿# Phase 2 design: editing roof pitch and overhang from 3D
 
-Status: design plus slice 1 (write-back core, tested). The 3D click, menu and dialog are not built yet.
+Status: slice 1 built and verified in the launched app: write-back core, roof pick, right-click "Roof properties..." dialog. Drag handles are not built.
 Branch `cq-3d-phase1c`. Drawing and takeoff formulas are unchanged.
 
 ## What a roof is in this app
@@ -22,8 +22,8 @@ A 3D roof edit must change exactly what the Roof page changes, so the estimate f
 4. Guards: a pitch not in the combo is refused, which returns False and leaves no undo step. Overhang is clamped to the spin box limits. A no-op change returns False and leaves no step.
 5. Undo and redo call the same setter, so the Roof page, the saved file and 3D stay in step.
 
-## The 3D side (not built yet)
-- Pick: the Quick and DennGL pick results only carry `wall` and `opening` today (`_edit3d_kinds`). Roof faces need a `roof` pick kind. `scene3d` meshes already carry `part` for roof meshes, so the pick proxy is small.
+## The 3D side (built)
+- Pick: roof meshes already carry `part` = `roof` (or `ridge`), so `ROOF_PICK_PARTS` in viewer3d.py is enough; no new pick proxy. With Edit in 3D ON a click on the roof sets `_3d_roof_selected` and shows the Roof pitch and overhang in the status bar. With it OFF nothing changes.
 - Gate: only when Edit in 3D is ON (`_edit3d_on`), and Quick or DennGL only (Classic stays view-only).
 - UI: right-click on a roof face shows "Roof properties..." with a pitch combo (the same six values) and an overhang spin box. OK calls `_est_set_roof_edit` once.
 - Pole barns: the Roof page hides the pitch and overhang rows for them (`_est_pitch_row` is hidden), so the menu item is not offered.
