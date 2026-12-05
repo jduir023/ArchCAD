@@ -1593,7 +1593,8 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
         if len(vs) < 3:
             continue
         if (mode == 'exterior' and not cutaway and explode < 1.0
-                and mat in v3._INSIDE and rank != 0):
+                and mat in v3._INSIDE and rank != 0
+                and not (mat == 'joist' and (rank >= v3.SEQ_BASE or filters.get('framing_ghost')))):
             continue
         if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
                                            'ridge', 'parapet', 'ground'):

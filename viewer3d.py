@@ -339,6 +339,12 @@ BUILD_STAGES = (
 )
 
 _FLOOR_SYSTEM = ''
+_PLATE_COUNT = 2           # top plates per wall (estimator plate_count: 1 or 2); 3D follows it
+
+
+def _top_plates_in():
+    return 1.5 * (1 if _PLATE_COUNT == 1 else 2)
+
 
 
 def _stage_allows(mat, rank, ghost=False, subfloor=True):
@@ -1415,7 +1421,7 @@ def _add_three_stud_corner(faces, wall, end_s, wall_h, extra=True):
     length, ux, uy, nx, ny = wall['seg']
     zbase = wall.get('z0', _story_z0(wall['story'], wall_h))
     stud_z0 = zbase + 1.5
-    stud_z1 = zbase + wall.get('height', wall_h) - 3.0
+    stud_z1 = zbase + wall.get('height', wall_h) - _top_plates_in()
     inward = 1.0 if end_s < length * 0.5 else -1.0
     stations = [end_s + inward * 0.75, end_s + inward * 2.25]
     if extra:
@@ -1434,19 +1440,23 @@ def _add_cap_laps(faces, walls, wall_h):
         length = wall['seg'][0]
         zbase = wall.get('z0', _story_z0(wall['story'], wall_h))
         plate_top = zbase + wall.get('height', wall_h)
-        plate_bot = plate_top - 3.0
+        plate_bot = plate_top - _top_plates_in()
         # Lower top plate: joint near mid-span on long walls.
         if length > 192.0:
             mid = length * 0.5
             _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', 0.0, mid, 'top_plate_lo')
             _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', mid + 0.125, length, 'top_plate_lo')
             # Upper plate joints offset at least 24 in (IRC).
-            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, mid + lap, 'top_plate_hi')
-            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', mid + lap + 0.125, length, 'top_plate_hi')
+            if _PLATE_COUNT != 1:
+                _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, mid + lap, 'top_plate_hi')
+                _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', mid + lap + 0.125, length, 'top_plate_hi')
         else:
             _plate_run(faces, wall, plate_bot, plate_bot + 1.5, 'plate', 0.0, length, 'top_plate_lo')
-            _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, length, 'top_plate_hi')
+            if _PLATE_COUNT != 1:
+                _plate_run(faces, wall, plate_bot + 1.5, plate_top, 'plate', 0.0, length, 'top_plate_hi')
     # Lap the cap plate of one wall onto the adjoining wall at each corner.
+    if _PLATE_COUNT == 1:
+        return
     seen = set()
     for wa, sa, wb, sb in _corner_meets(walls):
         key = (id(wa), id(wb), round(sa, 1), round(sb, 1))
@@ -1456,7 +1466,7 @@ def _add_cap_laps(faces, walls, wall_h):
         length_b = wb['seg'][0]
         zbase = wb.get('z0', _story_z0(wb['story'], wall_h))
         plate_top = zbase + wb.get('height', wall_h)
-        plate_bot = plate_top - 3.0
+        plate_bot = plate_top - _top_plates_in()
         if sb <= 1.0:
             s0, s1 = 0.0, min(length_b, lap)
         else:
@@ -1880,7 +1890,7 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
         story = wall['story']
         zbase = wall.get('z0', _story_z0(story, wall_h))
         plate_top = zbase + wall.get('height', wall_h)
-        plate_bot = plate_top - 3.0
+        plate_bot = plate_top - _top_plates_in()
         stud_z0 = zbase + 1.5
         stud_z1 = plate_bot
         _plate_run(faces, wall, zbase, zbase + 1.5, 'plate', 0.0, length, 'sill_plate')
@@ -1996,7 +2006,7 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                 if off > 6 or s < 4 or s > hlen - 4:
                     continue
                 hz0 = host.get('z0', (host['story'] - 1) * wall_h) + 1.5
-                hz1 = host.get('z0', (host['story'] - 1) * wall_h) + host.get('height', wall_h) - 3.0
+                hz1 = host.get('z0', (host['story'] - 1) * wall_h) + host.get('height', wall_h) - _top_plates_in()
                 for ds in (-1.75, 0.0, 1.75):
                     _stick(faces, host['x1'] + hux * (s + ds),
                            host['y1'] + huy * (s + ds),
@@ -3966,7 +3976,13 @@ def _foundation(faces, bb, kind, perimeter=False):
         _add(faces, quad, 'foundation', 0)
 
 
-def _floors(faces, rooms, wall_h):
+SUBFLOOR_IN = 0.75        # sub-floor sheathing thickness: sits on the joists, top face stays at floor level
+
+
+def _floors(faces, rooms, wall_h, framed=()):
+    """Room floors.  A story listed in ``framed`` has floor joists under it, so its sub-floor is a
+    real 3/4 in slab (top face exactly where the flat floor was, joists lowered to carry it).
+    Slab-on-grade or unframed rooms keep the single flat quad."""
     if not rooms:
         return
     for d in rooms:
@@ -3983,6 +3999,14 @@ def _floors(faces, rooms, wall_h):
              'floor', story)
         for tile in chunk:
             faces.extend(_grid_quad(tile, 48.0))
+        if story in framed:
+            zb = z - SUBFLOOR_IN
+            for quad in ([(x, y, zb), (x, y + l, zb), (x + w, y + l, zb), (x + w, y, zb)],
+                         [(x, y, zb), (x + w, y, zb), (x + w, y, z), (x, y, z)],
+                         [(x + w, y, zb), (x + w, y + l, zb), (x + w, y + l, z), (x + w, y, z)],
+                         [(x + w, y + l, zb), (x, y + l, zb), (x, y + l, z), (x + w, y + l, z)],
+                         [(x, y + l, zb), (x, y, zb), (x, y, z), (x, y + l, z)]):
+                _add(faces, quad, 'floor', story)
         inset = 4.0
         _add(faces, [(x + inset, y + inset, z + ht - 0.6),
                      (x + w - inset, y + inset, z + ht - 0.6),
@@ -6185,7 +6209,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                  and bool((pole or {}).get('house_foundation')))
     if not _has_basement(items) and structure != 'pole':
         _foundation(faces, bb, kind, perimeter=house_fdn)
-    _floors(faces, rooms, wall_h)
+    framed_floors = set()
+    if structure != 'pole':
+        if (not any(d.get('type') == 'joist_fill' for d in items)
+                and kind in ('crawl', 'poured', 'piers')):
+            framed_floors.add(1)
+        framed_floors.update(range(2, int(n_stories) + 1))
+    _floors(faces, rooms, wall_h, framed_floors)
     if not rooms and bb:
         if structure == 'pole':
             # Grade-level concrete slab, flush with the wall line, 4 in into
@@ -6227,7 +6257,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                           wall_h, bb)
         has_fill = any(d.get('type') == 'joist_fill' for d in items)
         if not has_fill and kind in ('crawl', 'poured', 'piers'):
-            _floor_frame(faces, bb, -9.25, 0.0, 1)
+            _floor_frame(faces, bb, -9.25 - SUBFLOOR_IN, -SUBFLOOR_IN, 1)
         if n_stories >= 2:
             upper = [r for r in rooms if _item_story(r) >= 2
                      and _num_or_none(r.get('elev_in')) is not None]
@@ -6237,11 +6267,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     bb_r = (float(r['x']), float(r['y']),
                             float(r['x']) + float(r['w']),
                             float(r['y']) + float(r['h']))
-                    _floor_frame(faces, bb_r, z1 - 9.25, z1, int(r.get('_story', 2)))
+                    _floor_frame(faces, bb_r, z1 - 9.25 - SUBFLOOR_IN, z1 - SUBFLOOR_IN, int(r.get('_story', 2)))
             else:
                 for story in range(2, n_stories + 1):
                     z1 = (story - 1) * wall_h
-                    _floor_frame(faces, bb, z1 - 9.25, z1, story)
+                    _floor_frame(faces, bb, z1 - 9.25 - SUBFLOOR_IN, z1 - SUBFLOOR_IN, story)
     _fixtures(faces, items, wall_h, grade=_grade_z(kind))
     _shapes(faces, items, wall_h)
     if include_roof:
@@ -6362,7 +6392,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
                 rich: bool = False, roof_framing: str | None = None,
-                floor_system: str | None = None) -> list[dict]:
+                floor_system: str | None = None, plate_count=None) -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -6390,8 +6420,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     dict to read it from). Missing or None is stick, as the estimator reads
     it; it picks the gable-end detail in the Framing view.
     """
-    global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS
-    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS)
+    global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT
+    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT)
     _RICH, _STAMP = bool(rich), None
     wall_clad = str((pole or {}).get('wall_cladding')
                     or (pole or {}).get('pb_wall_cladding')
@@ -6408,6 +6438,15 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     else:
         _ROOF_FRAMING = _roof_hw.normalize_roof_framing(roof_framing)
     _FLOOR_SYSTEM = _normalize_floor_system(floor_system)
+    if plate_count is None and isinstance(roof_framing, dict):
+        _est = roof_framing.get('estimator') if isinstance(roof_framing.get('estimator'), dict) else roof_framing
+        plate_count = (_est or {}).get('plate_count')
+    try:
+        _PLATE_COUNT = 1 if int(plate_count) == 1 else 2
+    except (TypeError, ValueError):
+        _PLATE_COUNT = 2
+    if structure == 'pole':
+        _PLATE_COUNT = 2
     if roofing is None:
         roofing = 'metal' if structure == 'pole' else 'shingles'
     if shutters is None:
@@ -6418,7 +6457,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS = prev
+        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,

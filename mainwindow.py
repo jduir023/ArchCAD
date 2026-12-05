@@ -5776,7 +5776,8 @@ class MainWindow(QMainWindow):
             deck=deck or 'none', deck_depth_in=deck_depth_in,
             structure=structure, pole=pole, rich=bool(rich),
             roof_framing=roof_framing,
-            floor_system=self._est_floor_system_value())
+            floor_system=self._est_floor_system_value(),
+            plate_count={'Single (1)': 1, 'Double (2)': 2}.get(self._est_plates.currentText(), 2))
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):
@@ -7127,6 +7128,35 @@ class MainWindow(QMainWindow):
             'Rename room',
             lambda it=room, v=new, r=row: _write(it, v, r),
             lambda it=room, v=old, r=row: _write(it, v, r)))
+
+    def _est_set_roof_edit(self, pitch=None, overhang_in=None) -> bool:
+        """Write a 3D roof edit back to the Roof page (Phase 2, slice 1).
+
+        ``pitch`` is the rise over 12 (one of the Roof-page choices) and ``overhang_in`` the eave
+        overhang in inches. Both live in the Roof-page widgets that the estimator and the 3D
+        model already read, so the estimate follows the drawing as it does today. One call is
+        one undo step. Returns False when nothing changed or the value is not available."""
+        pitch_w, oh_w = self._est_pitch, self._est_rafter_overhang
+        cur_p, cur_o = pitch_w.currentText(), int(oh_w.value())
+        new_p, new_o = cur_p, cur_o
+        if pitch is not None:
+            cand = f'{int(round(float(pitch)))}/12'
+            if pitch_w.findText(cand) < 0:
+                return False
+            new_p = cand
+        if overhang_in is not None:
+            new_o = int(round(max(oh_w.minimum(), min(oh_w.maximum(), float(overhang_in)))))
+        if (new_p, new_o) == (cur_p, cur_o):
+            return False
+
+        def _set(p, o):
+            pitch_w.setCurrentText(p)
+            oh_w.setValue(o)
+
+        _set(new_p, new_o)
+        self._canvas._undo_stack.push(_PropCmd(
+            'Edit roof', lambda: _set(new_p, new_o), lambda: _set(cur_p, cur_o)))
+        return True
 
     def _est_on_foundation_changed(self, *_):
         """Estimator foundation changes update 3D on the next open/refresh.

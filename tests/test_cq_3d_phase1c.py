@@ -69,3 +69,87 @@ def test_takeoff_plates_one_bottom_two_top():
     d = [l.description for l in rep.lines]
     assert any('bottom plate' in x for x in d) and any('top plate' in x for x in d) and any('cap plate' in x for x in d)
     assert sum('bottom plate' in x for x in d) <= sum('top plate' in x for x in d)
+
+
+def _parts(faces, mat='plate'):
+    out = {}
+    for x in faces:
+        if x['m'] == mat:
+            out[x.get('part')] = out.get(x.get('part'), 0) + 1
+    return out
+
+
+def test_3d_top_plates_follow_plate_count():
+    items = _items('Garage_30x40.acad')
+    dflt = v3.build_model(items, foundation='crawl', rich=True, stories=1)
+    two = v3.build_model(items, foundation='crawl', rich=True, stories=1, plate_count=2)
+    one = v3.build_model(items, foundation='crawl', rich=True, stories=1, plate_count=1)
+    assert _parts(dflt) == _parts(two)                         # default stays 2 top + 1 bottom
+    assert _parts(two).get('top_plate_hi') and _parts(two).get('sill_plate')
+    p1 = _parts(one)
+    assert p1.get('top_plate_lo') and p1.get('sill_plate')
+    assert not p1.get('top_plate_hi') and not p1.get('top_plate_lap')
+    # the module setting is restored after each build
+    assert v3._PLATE_COUNT == 2
+    # a single plate lets the studs run 1.5 in taller
+    top = lambda fs: max(p[2] for x in fs if x['m'] == 'stud' for p in x['v'])
+    assert abs((top(one) - top(two)) - 1.5) < 1e-6
+    # pole barns ignore it
+    assert v3.build_model(items, structure='pole', plate_count=1) is not None
+
+
+def test_framed_floor_gets_real_subfloor_slab_on_joists():
+    items = _items('Garage_30x40.acad')
+    crawl = v3.build_model(items, foundation='crawl', rich=True, stories=1)
+    slab = v3.build_model(items, foundation='slab', rich=True, stories=1)
+    def zs(fs, mat):
+        return [p[2] for x in fs if x['m'] == mat for p in x['v']]
+    # crawl: sub-floor is a 3/4 slab whose top is the old floor level; joists end under it
+    assert abs(min(zs(crawl, 'floor')) - (-v3.SUBFLOOR_IN)) < 1e-6 and max(zs(crawl, 'floor')) == 0.0
+    assert abs(max(zs(crawl, 'joist')) - (-v3.SUBFLOOR_IN)) < 1e-6
+    # slab on grade: unchanged flat floor, no joists
+    assert set(zs(slab, 'floor')) == {0.0} and not zs(slab, 'joist')
+
+
+def test_joists_show_in_floor_framing_stage_and_with_ghost():
+    items = _items('Garage_30x40.acad')
+    faces = v3.build_model(items, foundation='crawl', rich=True, stories=1)
+    def n(stage, **kw):
+        f = {'stage': stage, 'framing': True, 'subfloor': True, 'fixtures': True, 'style': 'shaded'}
+        f.update(kw)
+        sc = scene3d.build_scene(faces, {'az': 0.6, 'el': 0.6}, 'exterior', f)
+        return [m.material for m in sc.meshes]
+    assert any('lumber' in str(m) for m in n('seq_floor'))
+    assert not any(str(m).startswith('floorwood') for m in n('seq_floor'))
+    assert any(str(m).startswith('floorwood') for m in n('seq_walls'))
+    assert not any(str(m).startswith('floorwood') for m in n('seq_walls', subfloor=False))
+
+
+def test_roof_edit_writes_roof_page_with_one_undo_step():
+    """The write-back method on stand-in Roof-page widgets (no main window, no caches touched)."""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QComboBox, QSpinBox
+    from PySide6.QtGui import QUndoStack
+    import mainwindow as mw
+    app = QApplication.instance() or QApplication([])
+    pitch = QComboBox()
+    pitch.addItems(['3/12', '4/12', '5/12', '6/12', '8/12', '12/12'])
+    pitch.setCurrentText('4/12')
+    oh = QSpinBox()
+    oh.setRange(12, 96)
+    oh.setValue(18)
+    stack = QUndoStack()
+    me = SimpleNamespace(_est_pitch=pitch, _est_rafter_overhang=oh,
+                         _canvas=SimpleNamespace(_undo_stack=stack))
+    edit = lambda **kw: mw.MainWindow._est_set_roof_edit(me, **kw)
+    assert edit(pitch=6, overhang_in=24)
+    assert (pitch.currentText(), oh.value()) == ('6/12', 24)
+    assert stack.count() == 1                                  # one undo step for both values
+    assert not edit(pitch=6, overhang_in=24)                   # no change, no step
+    assert not edit(pitch=7)                                   # not a Roof-page choice
+    assert stack.count() == 1
+    stack.undo()
+    assert (pitch.currentText(), oh.value()) == ('4/12', 18)
+    stack.redo()
+    assert (pitch.currentText(), oh.value()) == ('6/12', 24)
+    assert edit(overhang_in=1000) and oh.value() == 96         # clamps to the spin box limit
