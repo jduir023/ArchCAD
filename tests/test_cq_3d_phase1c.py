@@ -153,3 +153,79 @@ def test_roof_edit_writes_roof_page_with_one_undo_step():
     stack.redo()
     assert (pitch.currentText(), oh.value()) == ('6/12', 24)
     assert edit(overhang_in=1000) and oh.value() == 96         # clamps to the spin box limit
+
+
+def _roof_host(edit_on=True, rows_hidden=False):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QComboBox, QSpinBox, QWidget
+    from PySide6.QtGui import QUndoStack
+    import mainwindow as mw
+    QApplication.instance() or QApplication([])
+    pitch = QComboBox()
+    pitch.addItems(['3/12', '4/12', '5/12', '6/12', '8/12', '12/12'])
+    pitch.setCurrentText('4/12')
+    oh = QSpinBox()
+    oh.setRange(12, 96)
+    oh.setValue(18)
+    holder = QWidget()                       # rows are children, as on the Roof page
+    prow, orow = QWidget(holder), QWidget(holder)
+    if rows_hidden:
+        prow.hide(); orow.hide()
+    stack = QUndoStack()
+    host = SimpleNamespace(_holder=holder, _est_pitch=pitch, _est_rafter_overhang=oh, _est_pitch_row=prow,
+                           _est_overhang_row=orow, _canvas=SimpleNamespace(_undo_stack=stack),
+                           _edit3d_on=edit_on, _edit3d_kinds={'wall', 'opening'}, _edit3d_fine=False,
+                           _3d_item_for_pick=lambda res: None)
+    host._est_set_roof_edit = lambda **kw: mw.MainWindow._est_set_roof_edit(host, **kw)
+    return host, stack
+
+
+def test_roof_properties_dialog_applies_one_undo_step():
+    host, stack = _roof_host()
+    assert v3.roof_edit_available(host)
+    dlg = v3.roof_properties_dialog(None, host)
+    assert dlg._pitch.currentText() == '4/12' and dlg._overhang.value() == 18
+    dlg._pitch.setCurrentText('8/12')
+    dlg._overhang.setValue(30)
+    dlg._buttons.accepted.emit()
+    assert (host._est_pitch.currentText(), host._est_rafter_overhang.value()) == ('8/12', 30)
+    assert stack.count() == 1
+    stack.undo()
+    assert (host._est_pitch.currentText(), host._est_rafter_overhang.value()) == ('4/12', 18)
+    # cancel changes nothing
+    dlg2 = v3.roof_properties_dialog(None, host)
+    dlg2._pitch.setCurrentText('12/12')
+    dlg2._buttons.rejected.emit()
+    assert host._est_pitch.currentText() == '4/12' and stack.count() == 1
+    # hidden Roof-page rows (pole barn, no roof) mean no roof edit
+    assert not v3.roof_edit_available(_roof_host(rows_hidden=True)[0])
+
+
+def _menu_texts(host, part='roof', hit=True):
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    faces = v3.build_model(_items('Garage_30x40.acad'))
+    d = v3.Viewer3DDialog(faces, renderer='classic', load_qml=False)
+    d.renderer_kind = 'quick'
+    d._view._edit_host = host
+    res = {'hit': hit, 'uid': -1000, 'part': part, 'material': 'shingle'}
+    menu = d._build_menu(None, res)
+    texts = []
+    def walk(m):
+        for a in m.actions():
+            texts.append(a.text())
+            if a.menu() is not None:
+                walk(a.menu())
+    walk(menu)
+    return texts
+
+
+def test_roof_menu_item_only_when_edit_on_and_roof_picked():
+    host, _ = _roof_host(edit_on=True)
+    assert 'Roof properties...' in _menu_texts(host)
+    assert 'Roof properties...' not in _menu_texts(host, part='wall')
+    assert 'Roof properties...' not in _menu_texts(host, hit=False)
+    off, _ = _roof_host(edit_on=False)
+    assert 'Roof properties...' not in _menu_texts(off)
+    hidden, _ = _roof_host(rows_hidden=True)
+    assert 'Roof properties...' not in _menu_texts(hidden)

@@ -34,7 +34,7 @@ import numpy as np
 
 from PySide6.QtWidgets import (
     QWidget, QDialog, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
-    QLabel, QCheckBox, QSlider, QMenu, QColorDialog,
+    QLabel, QCheckBox, QSlider, QMenu, QColorDialog, QSpinBox,
 )
 from PySide6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPolygonF, QImage,
@@ -8397,6 +8397,56 @@ def effective_renderer(renderer):
     return r if r in ('denngl', 'quick', 'classic') else 'quick'
 
 
+ROOF_PICK_PARTS = ('roof', 'ridge')    # pick parts that mean "the roof" (Phase 2)
+
+
+def roof_edit_available(host):
+    """The roof can be edited from 3D: the host has the write-back and shows the Roof-page rows
+    (pole barns and plans with no roof hide them)."""
+    if host is None or not hasattr(host, '_est_set_roof_edit'):
+        return False
+    for row in ('_est_pitch_row', '_est_overhang_row'):
+        w = getattr(host, row, None)
+        if w is None or w.isHidden():
+            return False
+    return True
+
+
+def roof_properties_dialog(parent, host):
+    """Pitch (Roof-page list) and eave overhang (inches). OK applies through the host's
+    ``_est_set_roof_edit``: one undo step. Returns the (not yet shown) dialog."""
+    from PySide6.QtWidgets import QDialogButtonBox, QFormLayout
+    dlg = QDialog(parent)
+    dlg.setWindowTitle('Roof properties')
+    form = QFormLayout(dlg)
+    pitch = QComboBox()
+    src = host._est_pitch
+    for i in range(src.count()):
+        pitch.addItem(src.itemText(i))
+    pitch.setCurrentText(src.currentText())
+    oh = QSpinBox()
+    oh.setRange(host._est_rafter_overhang.minimum(), host._est_rafter_overhang.maximum())
+    oh.setSuffix(' in')
+    oh.setValue(int(host._est_rafter_overhang.value()))
+    form.addRow('Pitch (rise / 12):', pitch)
+    form.addRow('Eave overhang:', oh)
+    note = QLabel('Changes the Roof page; the estimate follows. One undo step.')
+    note.setStyleSheet('color:#8aa; font-size:8pt;')
+    form.addRow(note)
+    bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    form.addRow(bb)
+    dlg._pitch, dlg._overhang, dlg._buttons = pitch, oh, bb
+
+    def _apply():
+        host._est_set_roof_edit(pitch=int(pitch.currentText().split('/')[0]),
+                                overhang_in=oh.value())
+        dlg.accept()
+
+    bb.accepted.connect(_apply)
+    bb.rejected.connect(dlg.reject)
+    return dlg
+
+
 class Viewer3DDialog(QDialog):
     """3D window: colours, siding, shutters, deck, roof, cutaway, walk."""
 
@@ -9036,6 +9086,14 @@ class Viewer3DDialog(QDialog):
         d.setEnabled(False)
         if not can:
             sub.setToolTip('Classic 3D is view-only.')
+        if (item is None and host is not None and can and getattr(host, '_edit3d_on', False)
+                and res and res.get('hit') and (res.get('part') or '') in ROOF_PICK_PARTS
+                and roof_edit_available(host)):
+            menu.addSeparator()
+            head = menu.addAction('Roof')
+            head.setEnabled(False)
+            menu.addAction('Roof properties...', lambda: roof_properties_dialog(self, host).exec())
+            return
         if item is None or host is None:
             return
         menu.addSeparator()

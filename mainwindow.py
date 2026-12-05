@@ -6214,7 +6214,14 @@ class MainWindow(QMainWindow):
         item = self._3d_item_for_pick(res)
         self._select_3d_item(item)
         uid = int(res.get('uid', -1)) if res else -1
-        if res and res.get('hit') and (res.get('part') or '') != 'ground':
+        from viewer3d import ROOF_PICK_PARTS, roof_edit_available
+        self._3d_roof_selected = bool(
+            item is None and getattr(self, '_edit3d_on', False) and res and res.get('hit')
+            and (res.get('part') or '') in ROOF_PICK_PARTS and roof_edit_available(self))
+        if self._3d_roof_selected:
+            msg = (f"3D: Roof selected ({self._est_pitch.currentText()} pitch, "
+                   f"{int(self._est_rafter_overhang.value())} in overhang). Right-click for Roof properties.")
+        elif res and res.get('hit') and (res.get('part') or '') != 'ground':
             what = type(item).__name__ if item is not None else (res.get('part') or 'model')
             msg = f"3D: {what} (pick id {uid}, {res.get('part', '')})"
         else:
