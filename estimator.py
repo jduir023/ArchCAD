@@ -11553,7 +11553,9 @@ class MaterialEstimator:
         rafter_len_ft = rafter_length(run_ft, pitch, ov_ft * 12.0)
         roof_area     = rafter_len_ft * (eave_ft + 2 * ov_ft) * 2   # both slopes, with rakes
 
-        rtype = settings.roofing_type
+        # Owner 12-06 8:28: the chosen material, never the building type.
+        from takeoff_rules import roof_material
+        rtype = roof_material(settings)
         perimeter_lf = (eave_ft + span_ft) * 2 + 4 * ov_ft
         # A gable has two eaves. A hip breaks all four sides.
         if getattr(settings, 'truss_type', '') == 'hip':
@@ -12213,25 +12215,45 @@ class MaterialEstimator:
         self._add_lumber_summary(report, sched, CAT_FRAME, '2x8 rafter',
                                  rafter_lengths,
                                  f'{rafter_count} rafters @ {raft_sp:.0f}" o.c.')
-        self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
-                                 [8.0] * math.ceil(purlin_lf / 8),
-                                 f'{purlin_lf:.0f} lf roof purlins')
-
-        # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
-        # _add_metal_roof). Metal trim gets the job waste (GC item 20).
+        from takeoff_rules import roof_material
         waste = settings.waste_pct
-        for eave_ft, slope_in, slopes in metal_jobs:
-            self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
-        report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
-                   math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
-        report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
-                   self._waste_pcs(ridge_lf / 10, waste), 'each',
-                   f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
-        report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
-                   math.ceil(ridge_lf * 2 / 4), 'each')
-        report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
-                   self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
-                   f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
+        if roof_material(settings, 'carport') == 'shingles':
+            # Owner 12-06 8:28: shingles when chosen; no metal-roof trim.
+            report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
+                       math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
+                       f'{roof_area:.0f} sqft')
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles',
+                       f'{roof_area:.0f} sqft + {waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Synthetic underlayment (400 sqft roll)',
+                       max(1, math.ceil(roof_area / 400)), 'rolls')
+            report.add(CAT_ROOF, 'Ridge cap shingles (bundle, ~20 lf)',
+                       max(1, math.ceil(ridge_lf / 20)), 'bundles', f'{ridge_lf:.0f} lf ridge')
+            edge_lf = sum(2 * j[0] + 4 * j[1] / 12.0 for j in metal_jobs)
+            report.add(CAT_ROOF, 'Drip edge (10 ft)', self._waste_pcs(edge_lf / 10, waste),
+                       'each', f'{edge_lf:.0f} lf eaves + rakes, +{waste:.0f}% waste '
+                       f'(2024 IRC R905.2.8.5)')
+            report.add(CAT_ROOF, 'Roofing nails (5 lb box)',
+                       max(1, math.ceil(roof_area / 100 * 2 / 5)), 'boxes')
+        else:
+            self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
+                                     [8.0] * math.ceil(purlin_lf / 8),
+                                     f'{purlin_lf:.0f} lf roof purlins')
+
+            # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
+            # _add_metal_roof). Metal trim gets the job waste (GC item 20).
+            for eave_ft, slope_in, slopes in metal_jobs:
+                self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
+            report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
+                       self._waste_pcs(ridge_lf / 10, waste), 'each',
+                       f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
+                       math.ceil(ridge_lf * 2 / 4), 'each')
+            report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
+                       self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                       f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
 
         # Slab
         if settings.include_concrete:
@@ -12391,8 +12413,22 @@ class MaterialEstimator:
         report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                    math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                    f'{roof_area:.0f} sqft hip roof')
-        report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
-                   math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
+        from takeoff_rules import roof_material
+        if roof_material(settings, 'gazebo') == 'metal':
+            # Owner 12-06 8:28: metal when chosen (panels cut to the hip facets).
+            report.add(CAT_ROOF, 'Metal roof panels (sqft, cut to the hip facets)',
+                       math.ceil(self._waste(roof_area, max(waste, 15.0))), 'sqft',
+                       f'{roof_area:.0f} sqft hip roof + {max(waste, 15.0):.0f}% cut waste. '
+                       f'Profile per supplier.')
+            hip_lf = sum(rafter_lengths)
+            report.add(CAT_ROOF, 'Hip cap (metal, 10 ft)',
+                       self._waste_pcs(hip_lf / 10.0, waste), 'pcs',
+                       f'{hip_lf:.0f} lf hips, +{waste:.0f}% waste. Profile per supplier.')
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       max(1, math.ceil(roof_area / 150)), 'boxes', '~1 screw/sqft')
+        else:
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
         report.add(CAT_ROOF, 'Cupola / finial (optional)', len(sections), 'each',
                    'Owner option')
 
@@ -12489,7 +12525,8 @@ class MaterialEstimator:
             report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                        math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                        f'{roof_area:.0f} sqft')
-            if settings.roofing_type == 'metal':
+            from takeoff_rules import roof_material
+            if roof_material(settings, 'porch') == 'metal':
                 for sec in sections:
                     W = sec.get('width_ft', settings.building_width_ft)
                     L = sec.get('length_ft', settings.building_length_ft)
@@ -12856,9 +12893,11 @@ class MaterialEstimator:
                    f'pick; no code table here).')
 
         # ── Roof cladding ─────────────────────────────────────────────────────
+        from takeoff_rules import roof_material
+        _pb_roof_metal = roof_material(settings, 'pole_barn') == 'metal'
         if not settings.include_roofing:
             pass
-        elif settings.pb_roof_cladding == 'metal':
+        elif _pb_roof_metal:
             # 3 ft coverage across each eave, rake overhang included at both
             # ends (L + 2 x overhang, GC item 25). Length is eave to peak
             # + 1.5 in. Sheet waste is added in _add_metal_roof.
@@ -13366,7 +13405,8 @@ class MaterialEstimator:
                            f'{lf:.0f} lf {note}, +{waste:.0f}% waste. '
                            f'Profile per supplier.', **ov)
 
-        if settings.include_roofing and settings.pb_roof_cladding == 'metal':
+        from takeoff_rules import roof_material
+        if settings.include_roofing and roof_material(settings, 'pole_barn') == 'metal':
             eave_lf = rake_lf = ridge_lf = 0.0
             for sec in sections:
                 W = sec.get('width_ft', settings.building_width_ft)

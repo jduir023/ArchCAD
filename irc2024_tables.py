@@ -88,3 +88,49 @@ INSULATION_SECTION: str = 'Table N1102.1.3'
 # in CZ 5-8 and Marine 4; elsewhere the class is limited by R702.7.
 VAPOR_RETARDER_REQUIRED_ZONES: tuple[str, ...] = ('4C', '5', '6', '7', '8')
 VAPOR_RETARDER_SECTION: str = 'R702.7'
+
+# ── Roof (cites for the takeoff and for the B2 roof-on warning) ─────────────
+# Import these, never retype them: a future edition is one edit here.
+# All loaded by GC from the ICC 2024 pages (fixes/GC-IRC2024-check.md).
+# R806.2: attic NFA 1/150; 1/300 only in CZ 6-8 with a Class I/II ceiling
+# retarder AND 40-50% of the area in upper vents (rest low).
+ATTIC_VENT_SECTION: str = 'R806.2'
+ATTIC_VENT_SQFT_PER_NFA_REDUCED: float = 300.0
+ATTIC_VENT_REDUCED_ZONES: tuple = ('6', '7', '8')
+ATTIC_VENT_UPPER_SHARE: tuple = (0.40, 0.50)
+ATTIC_CROSS_VENT_SECTION: str = 'R806.1'
+ATTIC_AIR_SPACE_SECTION: str = 'R806.3'       # 1" air space at the vents
+# R905.1.2 ice barrier: eave edge to 24" inside the exterior wall line;
+# 36" along the slope at 8:12 and steeper; detached unconditioned accessory
+# structures exempt. Whether the takeoff lists it is an owner call (GC-A09).
+ICE_BARRIER_SECTION: str = 'R905.1.2'
+ICE_BARRIER_INSIDE_WALL_IN: float = 24.0
+ICE_BARRIER_STEEP_PITCH: int = 8
+ICE_BARRIER_STEEP_ALONG_SLOPE_IN: float = 36.0
+# R905.2.8.5: drip edge at eaves and rake edges of shingle roofs (code
+# flashing, not metal-roof trim).
+DRIP_EDGE_SECTION: str = 'R905.2.8.5'
+
+# One lookup for warnings: {topic: 'YYYY IRC Rnnn'}.
+CITES: dict = {
+    'attic_vent': f'{IRC_EDITION} {ATTIC_VENT_SECTION}',
+    'attic_cross_vent': f'{IRC_EDITION} {ATTIC_CROSS_VENT_SECTION}',
+    'ice_barrier': f'{IRC_EDITION} {ICE_BARRIER_SECTION}',
+    'drip_edge': f'{IRC_EDITION} {DRIP_EDGE_SECTION}',
+    'crawl_vent': f'{IRC_EDITION} R408.2',
+    'crawl_access': f'{IRC_EDITION} R408.4',
+    'anchor_bolts': f'{IRC_EDITION} R403.1.6',
+    'insulation': f'{IRC_EDITION} {INSULATION_SECTION}',
+    'vapor_retarder': f'{IRC_EDITION} {VAPOR_RETARDER_SECTION}',
+    'guards': f'{IRC_EDITION} R321.1',
+    'stairs': f'{IRC_EDITION} R318.7',
+    'handrails': f'{IRC_EDITION} R320',
+    'decay_protection': f'{IRC_EDITION} R304.1',
+    'deck_connectors': f'{IRC_EDITION} R507.2.3',
+    'fireblocking': f'{IRC_EDITION} R302.11',
+}
+
+
+def cite(topic: str) -> str:
+    """'2024 IRC R806.2' for a CITES topic (KeyError on a typo, on purpose)."""
+    return CITES[topic]

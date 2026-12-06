@@ -122,3 +122,65 @@ def test_pole_barn_brackets_and_carriers():
     assert by['Truss-to-column bracket (Simpson H10 or equal)'] == 4
     assert by['Truss-to-carrier connector (per post-frame supplier)'] == 14
     assert any('size rows' in w for w in rep.warnings)
+
+
+# ── Owner 2026-12-06 8:28: roof material is a choice on every type ─────────
+
+_BOX = [{"type": "room", "x": 0, "y": 0, "w": 240, "h": 288, "label": "Box"}]
+
+
+def _run(bt, **kw):
+    s = EstimatorSettings(building_type=bt)
+    s.include_roofing = True
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return MaterialEstimator().run([dict(i) for i in _BOX], s)
+
+
+def _metal_trim(rep):
+    return [ln.description for ln in rep.lines if R.is_metal_roof_trim(ln.description)]
+
+
+def test_roof_material_follows_the_choice_not_the_type():
+    s = EstimatorSettings(building_type='carport')
+    assert R.roof_material(s) == 'metal'                 # unchanged default
+    s.os_roof_type = 'shingles'
+    assert R.roof_material(s) == 'shingles'
+    s = EstimatorSettings(building_type='pole_barn')
+    s.pb_roof_cladding = 'shingles'
+    assert R.roof_material(s) == 'shingles'
+    s = EstimatorSettings(building_type='building')
+    s.roofing_type = 'metal'
+    assert R.roof_material(s) == 'metal'
+    s.roof_material = 'shingles'                         # one key wins on every type
+    assert R.roof_material(s) == 'shingles'
+
+
+def test_shingled_roof_never_gets_metal_trim_on_any_type():
+    cases = [('building', {'roofing_type': 'shingles'}),
+             ('porch', {'roofing_type': 'shingles'}),
+             ('carport', {'os_roof_type': 'shingles'}),
+             ('gazebo', {}),
+             ('pole_barn', {'pb_roof_cladding': 'shingles'})]
+    for bt, kw in cases:
+        rep = _run(bt, **kw)
+        assert not _metal_trim(rep), (bt, _metal_trim(rep))
+
+
+def test_metal_roof_available_on_every_type():
+    cases = [('building', {'roofing_type': 'metal'}),
+             ('porch', {'roofing_type': 'metal'}),
+             ('carport', {}),
+             ('gazebo', {'os_roof_type': 'metal'}),
+             ('pole_barn', {})]
+    for bt, kw in cases:
+        rep = _run(bt, **kw)
+        descs = ' | '.join(ln.description.lower() for ln in rep.lines)
+        assert 'metal' in descs and 'architectural shingles' not in descs, bt
+
+
+def test_code_edition_module_exposes_roof_cites():
+    assert T.cite('attic_vent') == '2024 IRC R806.2'
+    assert T.cite('ice_barrier') == '2024 IRC R905.1.2'
+    assert T.cite('drip_edge') == '2024 IRC R905.2.8.5'
+    assert T.ATTIC_VENT_SQFT_PER_NFA == 150

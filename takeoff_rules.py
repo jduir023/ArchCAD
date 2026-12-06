@@ -366,3 +366,45 @@ def drawn_size_mismatch_warning(sections, walls, rooms, tol_ft: float = 0.5) -> 
     return (f'The takeoff uses the size rows ({rows[0]:g} x {rows[1]:g} ft) but the drawing '
             f'is {drawn[0]:.1f} x {drawn[1]:.1f} ft; the 3D view shows the drawing. Update '
             f'the size rows or use the drawn size.')
+
+
+# ── Roof / wall material (owner 2026-12-06 8:28 AM) ──────────────────────────
+# Material is a choice on every building type, metal included. Metal roof and
+# trim lines follow the chosen material, never the building type, and a
+# shingled roof never gets metal-roof trim (ridge cap, closures, rake/eave
+# trim). Code drip edge on shingles (R905.2.8.5) is flashing, not that trim.
+
+ROOF_MATERIALS = ('shingles', 'metal')
+# Used only when no material is chosen for that type: today's lists unchanged.
+_ROOF_DEFAULT_BY_TYPE = {'pole_barn': 'metal', 'carport': 'metal', 'gazebo': 'shingles'}
+
+
+def roof_material(settings, building_type: str | None = None) -> str:
+    """'shingles' or 'metal' for this building's roof.
+
+    Order: an explicit settings.roof_material (one key for every type, for
+    the UI/project settings), then the type's own existing choice field
+    (pole barn pb_roof_cladding; carport/gazebo os_roof_type when it names a
+    roofing), then roofing_type for houses/porches, then the type default."""
+    bt = str(building_type or getattr(settings, 'building_type', '') or '')
+    chosen = str(getattr(settings, 'roof_material', '') or '').lower()
+    if chosen in ROOF_MATERIALS:
+        return chosen
+    if bt == 'pole_barn':
+        v = str(getattr(settings, 'pb_roof_cladding', '') or '').lower()
+        return v if v in ROOF_MATERIALS else 'metal'
+    if bt in ('carport', 'gazebo'):
+        v = str(getattr(settings, 'os_roof_type', '') or '').lower()
+        return v if v in ROOF_MATERIALS else _ROOF_DEFAULT_BY_TYPE[bt]
+    v = str(getattr(settings, 'roofing_type', '') or '').lower()
+    return v if v in ROOF_MATERIALS else 'shingles'
+
+
+def is_metal_roof_trim(description: str) -> bool:
+    """True for a metal-roof trim/accessory line (never on a shingled roof)."""
+    d = str(description or '').lower()
+    if 'drip edge' in d and 'metal' not in d:
+        return False
+    keys = ('ridge cap (metal', 'closure strip', 'rake trim (metal', 'eave / fascia trim (metal',
+            'gable / rake + eave trim', 'metal roofing', 'drip edge (metal')
+    return any(k in d for k in keys)
