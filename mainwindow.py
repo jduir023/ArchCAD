@@ -9008,6 +9008,9 @@ class MainWindow(QMainWindow):
             plate_count={'Single (1)': 1, 'Double (2)': 2}.get(
                 self._est_plates.currentText(), 2),
             joist_size=self._est_joist_sz.currentText(),
+            # No Materials widget yet (B1/B6): kept from the file. B3 10:29.
+            frost_depth_in=float(getattr(self, '_est_frost_depth_in',
+                                         ProjectSettings.frost_depth_in)),
         )
 
     def _est_apply_project_settings(self, ps: ProjectSettings) -> None:
@@ -9019,6 +9022,7 @@ class MainWindow(QMainWindow):
         self._est_plates.setCurrentText(ps.plates_text)
         if self._est_joist_sz.findText(ps.joist_size) >= 0:
             self._est_joist_sz.setCurrentText(ps.joist_size)
+        self._est_frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
 
     def _est_decking_value(self) -> str:
         data = self._est_deck_type.currentData()
@@ -9186,6 +9190,8 @@ class MainWindow(QMainWindow):
             wall_insul         = self._est_insul_fields()[2],
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
         )
+        # Frost depth for footing depth / block courses (2024 IRC R403.1.4.1).
+        settings.frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)
         return settings

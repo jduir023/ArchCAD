@@ -18,6 +18,10 @@ FLOOR_SYSTEMS = ('2x10', '2x10_12', '2x12', '2x12_12', 'tji', 'floor_truss')
 JOIST_SIZES = ('2x6', '2x8', '2x10', '2x12')
 PLATE_COUNTS = (1, 2)
 CRAWL_MIN_IN, CRAWL_MAX_IN = 18.0, 72.0
+# Frost depth below grade (in). 2024 IRC R403.1.4 / R403.1.4.1: footings go
+# 12 in below grade minimum and below the local frost depth (Table R301.2
+# 'frost line depth', set by the building dept). B3 10:29.
+FROST_MIN_IN, FROST_MAX_IN = 0.0, 120.0
 
 # estimator-block key for each field (the EstimatorSettings names).
 FILE_KEYS = {
@@ -26,6 +30,7 @@ FILE_KEYS = {
     'crawl_space_ht_in': 'crawl_space_ht_in',
     'plate_count': 'plate_count',
     'joist_size': 'joist_size',
+    'frost_depth_in': 'frost_depth_in',   # B3 10:29, 2024 IRC R403.1.4.1
 }
 
 
@@ -36,6 +41,9 @@ class ProjectSettings:
     crawl_space_ht_in: float = 30.0   # Crawl space height (in)
     plate_count: int = 2              # Top plates: Double (2)
     joist_size: str = '2x10'          # Deck joist size
+    # Frost depth (in). Default 12 = the R403.1.4 minimum, which keeps every
+    # existing takeoff identical; set the local value (Table R301.2).
+    frost_depth_in: float = 12.0
 
     # ── file block ──────────────────────────────────────────────────────────
     @classmethod
@@ -101,6 +109,10 @@ def _parse(field, v):
         if field == 'plate_count':
             n = int(v)
             return (n in PLATE_COUNTS and not isinstance(v, bool)), n
+        if field == 'frost_depth_in':
+            x = float(v)
+            return (FROST_MIN_IN <= x <= FROST_MAX_IN
+                    and not isinstance(v, bool)), x
         if field == 'crawl_space_ht_in':
             x = float(v)
             return (CRAWL_MIN_IN <= x <= CRAWL_MAX_IN), x
