@@ -9353,12 +9353,13 @@ class MainWindow(QMainWindow):
 
         report = CodeChecker().run(item_dicts, settings, ky)
         from app_defaults import span_table_note
+        from estimator import IRC_EDITION, RAFTER_CITE
         note = span_table_note(ky)
         if note:
             grade = lumber_species_grade(ky.get('lumber_species'))
             report.add(
                 'Span tables', 'loads', note,
-                f'2021 IRC R802.4.1(1), 20 psf roof live load, {grade}',
+                f'{IRC_EDITION} {RAFTER_CITE}, 20 psf roof live load, {grade}',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "

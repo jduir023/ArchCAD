@@ -242,9 +242,10 @@ def span_table_note(ky: dict) -> str:
         return ''
     species = str(ky.get('lumber_species') or 'SP').strip() or 'SP'
     grade = f'{species} #2'
+    from estimator import IRC_EDITION, RAFTER_CITE
     return (
         'Span tables stay the published IRC numbers '
-        f'(2021 IRC R802.4.1(1), 20 psf roof live load, {grade}). '
+        f'({IRC_EDITION} {RAFTER_CITE}, 20 psf roof live load, {grade}). '
         'Check this load against the local code.'
     )
 

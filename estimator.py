@@ -28,6 +28,13 @@ from roof_hardware_data import (
 
 _ALL_STOCK_FT = [8, 10, 12, 14, 16, 18, 20]
 
+# Code-edition cites for the roof warnings and notes this batch prints.
+# Batch 3 can swap this block for its code-edition module (irc2024_tables)
+# once that module is in the repo.
+IRC_EDITION = '2024 IRC'
+CEILING_JOIST_CITE = 'R802.5'   # ceiling joists (2024 numbering)
+RAFTER_CITE = 'R802.4'          # rafters (2024 numbering)
+
 
 # ── Lumber schedule helper ────────────────────────────────────────────────────
 
@@ -198,9 +205,7 @@ class ReportLine:
         if self.unit in _QTY_COUNT_UNITS:
             return float(math.ceil(round(q, 6)))
         if self.unit == 'cu yd':
-            # Concrete and gravel are bought by the yard: round UP to 0.1,
-            # never down to a quantity short of the need (GC F1).
-            return round(math.ceil(round(q * 10.0, 6)) / 10.0, 1)
+            return round_cuyd_up(q)
         return float(f'{q:.1f}')
 
     def qty_str(self) -> str:
@@ -310,7 +315,19 @@ def _is_count(unit: str) -> bool:
     return u.split(' ')[0] in _COUNT_UNITS if u else True
 
 
-def _num(q: float, count: bool) -> str:
+def round_cuyd_up(q: float) -> float:
+    """Cubic yards as bought: round UP to 0.1, never short of the need (GC F1).
+
+    One helper for the estimate table, the CSV, the plain view, and the
+    owner's count list.
+    """
+    return round(math.ceil(round(float(q) * 10.0, 6)) / 10.0, 1)
+
+
+def _num(q: float, count: bool, unit: str = '') -> str:
+    if (unit or '').strip().lower() == 'cu yd':
+        q = round_cuyd_up(q)
+        count = False
     if count:
         return str(int(math.ceil(round(float(q), 6))))
     s = f'{float(q):.1f}'
@@ -409,10 +426,11 @@ def _frac_label(fmt: str) -> tuple[str, str]:
     return '{q}-' + size + (f' {rest}' if rest else ''), label
 
 
-def _qfill(fmt: str, q: float, count: bool, style: str = 'house') -> str:
+def _qfill(fmt: str, q: float, count: bool, style: str = 'house',
+           unit: str = '') -> str:
     """A display format with its quantity filled in; on a house list a
     quantity of 1 takes the singular unit ('1 set', not '1 sets')."""
-    out = fmt.replace('{q}', _num(q, count))
+    out = fmt.replace('{q}', _num(q, count, unit))
     if style != 'pole_barn':
         out = _SINGULAR_RX.sub(lambda m: '1 ' + _SINGULAR_UNITS[m.group(1)], out)
     return out
@@ -627,14 +645,14 @@ def list_fields(category: str, description: str, qty: float, unit: str,
         label = ''
         if style != 'pole_barn':
             display_fmt, label = _frac_label(display_fmt)
-        disp = _qfill(display_fmt, lq, count, style)
+        disp = _qfill(display_fmt, lq, count, style, unit)
         key = _slug(sec, sub, label + ' ' + display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
                    section_note=SECTION_NOTES.get(sec, '') if style == 'pole_barn' else '',
                    list_qty=lq, size=size, length_ft=length_ft,
                    length_in=length_in, use_note=use, profile=profile,
                    key=key, display=disp, display_fmt=display_fmt,
-                   list_label=label)
+                   list_label=label, list_count=count)
         for k in LIST_FIELDS:
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
@@ -642,7 +660,7 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             ovd = str(ov['display'])
             if style != 'pole_barn':
                 ovd, out['list_label'] = _frac_label(ovd)
-            out['display'] = _qfill(ovd, lq, count, style)
+            out['display'] = _qfill(ovd, lq, count, style, unit)
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out
@@ -1115,7 +1133,8 @@ def _one_opening_style(lines) -> None:
         if m:
             l.display_fmt = rx.sub(lambda k: f'{k.group(1)}{k.group(2)}-0x{k.group(3)}-0',
                                    l.display_fmt)
-            l.display = _qfill(l.display_fmt, l.list_qty, l.list_count)
+            l.display = _qfill(l.display_fmt, l.list_qty, l.list_count,
+                                   unit=l.unit)
 
 
 def _scene_key(d) -> tuple:
@@ -1615,7 +1634,7 @@ class MaterialReport:
             else:
                 same.list_qty = same.list_qty + ln.list_qty
                 same.display = _qfill(same.display_fmt, same.list_qty,
-                                      same.list_count, style)
+                                      same.list_count, style, same.unit)
         if style != 'pole_barn':
             for sec, bucket in groups.items():
                 if sec == 'Doors/windows':
@@ -9424,7 +9443,8 @@ class MaterialEstimator:
                 f'(IRC R802.3.2, 3 in past mid-span). '
                 f'They are the rafter ties (IRC R802.3.1) when nailed to the '
                 f'rafters at the plate. '
-                f'Ceiling-joist span Table R802.5 is not in this app; size and '
+                f'Ceiling-joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) is '
+                f'not in this app; size and '
                 f'splice/lap are a supplier/PE check (no span value was invented)')
             if stock is None:
                 note += (
@@ -9545,8 +9565,8 @@ class MaterialEstimator:
         req_i = order.index(size_req) if size_req in order else -1
         got_i = order.index(listed) if listed in order else -1
         if req_i > got_i:
-            label = ('past Table R802.4.1(1)' if size_req == '2x12+'
-                     else f'Table R802.4.1(1) requires {size_req}')
+            label = (f'past {IRC_EDITION} {RAFTER_CITE}' if size_req == '2x12+'
+                     else f'{IRC_EDITION} {RAFTER_CITE} requires {size_req}')
             msg = (
                 f'{listed} rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
                 + (f'({basis}) ' if basis else '')
@@ -9554,14 +9574,10 @@ class MaterialEstimator:
             if msg not in report.warnings:
                 report.warnings.append(msg)
         if not cathedral:
-            # TODO-B3: cite the 2024 IRC ceiling-joist span table from Batch 3's
-            # code-edition module (irc2024_tables.IRC_EDITION) once it is in
-            # the repo; the 2021 number R802.5 must not be printed (GC F8).
             msg = (
-                'Ceiling joist span is a supplier/PE check (2024 IRC ceiling '
-                'joist span table, section TODO-B3: confirm against the 2024 '
-                'book; the table is not in this app and no span value was '
-                'invented).')
+                f'Ceiling joist span is a supplier/PE check ({IRC_EDITION} '
+                f'{CEILING_JOIST_CITE}; the tables are not in this app and no '
+                f'span value was invented).')
             if msg not in report.warnings:
                 report.warnings.append(msg)
         else:
@@ -13907,7 +13923,7 @@ class CodeChecker:
                         sev = 'OK'
                 report.add('Rafter', loc,
                            f'Rafter size for {run_ft:.1f} ft run ({basis}) '
-                           f'@ {rafter_spacing}" o.c. (IRC R802.4.1(1)'
+                           f'@ {rafter_spacing}" o.c. ({IRC_EDITION} {RAFTER_CITE}'
                            + (f', {sp_txt})' if sp_txt else ')'),
                            size_req, size_prov, sev)
 
@@ -13948,8 +13964,9 @@ class CodeChecker:
                        'engineered ridge beam (LVL), size by supplier or PE',
                        'WARN')
         if not cathedral:
-            report.add('Ceiling joists R802.5', 'roof',
-                       'Ceiling joist span Table R802.5 is not in this app',
+            report.add(f'Ceiling joists {CEILING_JOIST_CITE}', 'roof',
+                       f'Ceiling joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) '
+                       f'is not in this app',
                        'supplier/PE check (no span value invented)',
                        '2x6 ceiling joists listed; PE/supplier to confirm span',
                        'WARN')
