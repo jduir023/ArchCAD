@@ -69,14 +69,14 @@ WIND_EXPOSURES = ('B', 'C', 'D')
 WIND_EXPOSURE_DEFAULT = 'B'
 LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
 LUMBER_SPECIES_DEFAULT = 'SP'
-WIND_TIP = 'Per the 2024 IRC wind map (R301.2.1); confirm with local building dept.'
+WIND_TIP = 'Per 2024 IRC Figure R301.2(2) (R301.2.1); confirm with local building dept.'
 
 GROUND_SNOW_MIN = 0
 GROUND_SNOW_MAX = 300
 GROUND_SNOW_DEFAULT = 30
 GROUND_SNOW_TIP = (
     'Ground snow load for your area, from your building department '
-    '(2024 IRC R301.2.3 ground snow map). '
+    '(2024 IRC Figure R301.2(3), ASD ground snow, R301.2.3; or IBC 1608). '
     'Headers over 70 psf are sized as LVL.'
 )
 

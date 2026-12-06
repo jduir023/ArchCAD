@@ -20,7 +20,7 @@ KY_FOOTING = (
     "Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; "
     "confirm with the local building official."
 )
-MAX_POST_6_4 = "Max post spacing 6'-4\""
+MAX_POST_6_4 = "Max post spacing 5'-10\""  # B3 10:29: 2024 R507.5(1) 16&0 column, Wren deck 1-2x12 (was 6'-4" 2-2x10)
 
 
 def _notes_block(text: str) -> str:

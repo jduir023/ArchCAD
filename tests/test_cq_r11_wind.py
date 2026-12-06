@@ -67,7 +67,7 @@ def test_cq_r11_tooltip_cites_r301_2_2():
     qapp, w = _window()
     assert w._est_wind_speed.toolTip() == WIND_TIP
     assert w._est_wind_exposure.toolTip() == WIND_TIP
-    assert "2024 IRC" in WIND_TIP and "R301.2.1" in WIND_TIP  # B3 9:26: 2024 only (was 2021 Fig. R301.2(2))
+    assert "2024 IRC Figure R301.2(2)" in WIND_TIP and "R301.2.1" in WIND_TIP  # B3 9:26: 2024 only (was 2021 Fig. R301.2(2))
     assert "R301.2(5)A" not in WIND_TIP
     assert "2021 IRC" not in WIND_TIP  # B3 9:26
     w.close()

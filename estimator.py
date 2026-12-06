@@ -4834,7 +4834,8 @@ class MaterialEstimator:
                 > cls._posts_per_beam(beam_len_ft, post_sp_ft))
 
     def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
-                              snow_psf=0.0, prefer_2ply=False):
+                              snow_psf=0.0, prefer_2ply=False,
+                              cantilever_ft=0.0):
         """Size a dropped deck beam from 2024 IRC Table R507.5(1).
 
         Returns (spec, post_sp_ft, column, note, is_pe). Calls
@@ -4878,7 +4879,8 @@ class MaterialEstimator:
         best = None
         for plies, size in sorted(keys, key=lambda k: (k[0], _depth(k[1]))):
             post_sp, edition = max_deck_beam_span_2024(
-                size, plies, joist_span_ft, species, round='up')
+                size, plies, joist_span_ft, species, round='up',
+                cantilever_ft=cantilever_ft)
             if post_sp is None or post_sp <= 0:
                 continue
             n = self._deck_posts_per_beam(beam_len_ft, post_sp)
@@ -4898,9 +4900,11 @@ class MaterialEstimator:
             return ('', None, col, pe, True)
         _tier, n, plies, _d, spec, post_sp, edition = best
         sp_txt = self._lumber_species_label(species)
+        cant_txt = (f" + {float(cantilever_ft):g} ft joist cantilever"
+                    if float(cantilever_ft or 0) > 1e-9 else "")
         note = (f"Max post spacing {self._ft_in_hyphen(post_sp)} per "
                 f"{self._deck_beam_table_cite(edition)}, {sp_txt} No.2, "
-                f"40 psf, joist span {int(col)} ft")
+                f"40 psf, joist span {int(col)} ft{cant_txt}")
         return (spec, post_sp, col, note, False)
 
     @staticmethod
@@ -5002,9 +5006,12 @@ class MaterialEstimator:
             snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
             species = self._lumber_species(settings)
             prefer_2ply = bool(getattr(settings, 'prefer_2ply_beams', False))
+            # GC B3 (10:27): 2024 R507.5(1) columns are joist span AND
+            # cantilever; a single beam line passes the joist tail past it.
             spec, post_sp, col, beam_note, is_pe = self._deck_beam_from_table(
                 design_span, bay_in / 12.0, species, snow,
-                prefer_2ply=prefer_2ply)
+                prefer_2ply=prefer_2ply,
+                cantilever_ft=(round(cant_in / 12.0, 2) if n_beams == 1 else 0.0))
             if is_pe:
                 spec = spec or 'built-up'
             pe_warn = beam_note if is_pe else ''
@@ -8564,6 +8571,15 @@ class MaterialEstimator:
                        settings: EstimatorSettings):
         ftype     = settings.foundation_type
         depth_ft  = settings.footing_depth_in / 12   # frost / footing depth
+        # GC B3 (10:29): post/pier footings above a set frost depth warn
+        # (2024 IRC R403.1.4 / R403.1.4.1). No frost depth set: no warning.
+        if ftype == 'posts' and post_count > 0:
+            import takeoff_rules as _tr
+            _fw = _tr.footing_above_frost_warning(
+                settings.footing_depth_in, getattr(settings, 'frost_depth_in', None),
+                'Post footing')
+            if _fw and _fw not in report.warnings:
+                report.warnings.append(_fw)
 
         if ftype == 'posts':
             # ── Helical / tube-form post footings ────────────────────────────
@@ -8654,8 +8670,12 @@ class MaterialEstimator:
                 import takeoff_rules as _tr
                 crawl_ht_ft    = settings.crawl_space_ht_in / 12
                 blocks_per_row = perim_ft / (16/12)      # 16" long block
-                stem_in        = _tr.crawl_stem_wall_in(settings.crawl_space_ht_in)
-                courses        = _tr.crawl_block_courses(settings.crawl_space_ht_in)
+                # GC B3 (10:29): footing bottom = max(12 in, frost depth)
+                # (R403.1.4 / R403.1.4.1); 12 in when no frost depth is set.
+                frost_in       = getattr(settings, 'frost_depth_in', None)
+                ftg_bot_in     = _tr.footing_bottom_in(frost_in)
+                stem_in        = _tr.crawl_stem_wall_in(settings.crawl_space_ht_in, ftg_bot_in)
+                courses        = _tr.crawl_block_courses(settings.crawl_space_ht_in, ftg_bot_in)
                 _cw = _tr.crawl_clearance_warning(settings.crawl_space_ht_in)
                 if _cw and _cw not in report.warnings:
                     report.warnings.append(_cw)
@@ -8667,8 +8687,12 @@ class MaterialEstimator:
                            f'{courses} courses × {perim_ft:.0f} lf perimeter '
                            f'+ {settings.waste_pct:.0f}% waste; stem wall '
                            f'{stem_in:g} in = {settings.crawl_space_ht_in:g} in crawl '
-                           f'(grade to joist bottom, {_T.cite("crawl_clearance")}) + 4 in '
-                           f'footing top below grade ({_T.cite("footing_depth")}) - 1.5 in sill')
+                           f'(grade to joist bottom, {_T.cite("crawl_clearance")}) + '
+                           f'{ftg_bot_in - _tr.STEM_FOOTING_THICK_IN:g} in '
+                           f'footing top below grade ({_T.cite("footing_depth")}'
+                           + (f'; {ftg_bot_in:g} in frost depth, {_T.FROST_PROTECTION_SECTION}'
+                              if ftg_bot_in > _T.FOOTING_MIN_DEPTH_IN + 1e-9 else '')
+                           + ') - 1.5 in sill')
 
                 # Mortar: 1 bag (60 lb) per 25 blocks
                 mortar_bags = math.ceil(total_blocks / 25)
@@ -9649,8 +9673,15 @@ class MaterialEstimator:
                 rtype = self._stick_ridge_and_warnings(
                     report, sched, ridge_ft, r_run, settings, basis, r_sp,
                     rafter_size=member, cathedral=cathedral)
+                # GC B3 A07: the tie spans the drawn roof, not the plan box
+                # (kyle2: 41 ft roof -> ~13.7 ft tie, not 116 ft / 3).
+                tie_span_ft = span_ft
+                if basis:
+                    _m = re.search(r'([0-9.]+) ft roof span', basis)
+                    if _m:
+                        tie_span_ft = float(_m.group(1))
                 self._add_stick_collar_ties(
-                    report, sched, span_ft, eave_ft, settings,
+                    report, sched, tie_span_ft, eave_ft, settings,
                     ridge_is_beam=(rtype == RIDGE_TYPE_LVL))
                 self._add_stick_ceiling_and_ties(
                     report, sched, span_ft, eave_ft, settings, joist_cathedral,
@@ -11681,7 +11712,10 @@ class MaterialEstimator:
         # 2024 IRC R905.1.2: eave to 24 in inside the wall line along the
         # slope, 36 in rolls, eaves only (not the rakes).
         import takeoff_rules as _tr
-        if bool(getattr(settings, 'include_ice_barrier', False)):
+        # GC B3 (10:29): R905.1.2 exception, detached unconditioned garage /
+        # shed (and the other accessory types) never list it, toggle or not.
+        if (bool(getattr(settings, 'include_ice_barrier', False))
+                and not _tr.ice_barrier_exempt(getattr(settings, 'building_type', ''))):
             ice_courses = _tr.ice_barrier_courses(float(ov_ft or 0) * 12.0, pitch)
             ice_sqft = eaves_lf * 3 * ice_courses
             report.add(self.CAT_ROOFING, 'Ice & water shield (225 sqft roll)',

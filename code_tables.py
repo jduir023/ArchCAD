@@ -829,23 +829,116 @@ def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
     return spans[col] / 12.0
 
 
-def max_deck_beam_span_2024(size, plies, joist_span_ft, species=None,
-                            round=None):
-    """2024 IRC Table R507.5(1) deck beam span: (span_ft, '2024') or (None, None).
+# -- 2024 IRC Table R507.5(1): ten joist-span & cantilever columns (B3, GC 10:27)
+# 2024 heads each column with (joist span ft, joist cantilever ft) pairs that
+# share one beam span. The seven columns transcribed above
+# (DECK_BEAM_R507_5_SPANS_IN, labelled 6...18) are 2024 columns c2, c4, c5,
+# c7, c8, c9, c10 (GC 252/252). c1, c3 and c6 are not transcribed yet,
+# except the DF-L/HF/SPF c6 cells GC read from the 2024 print. A missing cell
+# reads the next column to the right, which is always a shorter beam span
+# (the conservative side). Footnote a: interpolation only at zero
+# cantilever; the takeoff never interpolates (joist span rounds up to the
+# next tabulated span, cantilever to the next tabulated cantilever).
+DECK_BEAM_2024_COLUMNS = (
+    ((6, 0.0),),
+    ((6, 1.5), (8, 0.0)),
+    ((8, 1.0), (10, 0.0)),
+    ((8, 2.0), (10, 1.0), (12, 0.0)),
+    ((10, 2.5), (12, 1.0), (14, 0.0)),
+    ((12, 2.0), (14, 1.0), (16, 0.0)),
+    ((12, 3.0), (14, 2.0), (16, 1.0), (18, 0.0)),
+    ((14, 3.5), (16, 2.5), (18, 1.5)),
+    ((18, 3.0),),
+    ((18, 4.5),),
+)
+_DECK_BEAM_2024_KNOWN_COLS = (1, 3, 4, 6, 7, 8, 9)   # where the 7 transcribed columns sit
+# 2024 c6 (12&2 / 14&1 / 16&0) cells read by GC (GC-check-B3, 2026-12-06).
+DECK_BEAM_2024_C6_CELLS_IN = {
+    'DF-L/HF/SPF': {(2, '2x8'): 72, (2, '2x10'): 88, (3, '2x8'): 91, (1, '2x12'): 69},
+}
 
-    B3 (owner 7:22 "National building code always", GC 9:26): the takeoff
-    uses the national table only. A joist span under 6 ft reads the 6 ft
-    column (a shorter joist span never allows a shorter beam span, so this
-    is the conservative reading); over 18 ft is None (supplier/PE).
+
+def deck_beam_2024_column(joist_span_ft, cantilever_ft=0.0):
+    """0-based 2024 Table R507.5(1) column for a joist span and cantilever.
+
+    The joist span rounds up to the next tabulated span (6 ... 18 ft; under 6
+    reads 6) and the cantilever to the smallest tabulated cantilever at or
+    above it for that span. None past 18 ft or past the span's largest
+    cantilever (supplier/PE).
     """
+    import math
     try:
         j = float(joist_span_ft)
+        c = max(0.0, float(cantilever_ft or 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(j) and math.isfinite(c)) or j > 18 + 1e-9:
+        return None
+    jr = 6 if j <= 6 else int(math.ceil(j / 2.0 - 1e-9)) * 2
+    best = None
+    for i, col in enumerate(DECK_BEAM_2024_COLUMNS):
+        for jj, cc in col:
+            if jj == jr and cc + 1e-9 >= c and (best is None or cc < best[1]):
+                best = (i, cc)
+    return None if best is None else best[0]
+
+
+def deck_beam_2024_cells(group, key):
+    """Ten 2024 cells (in) for one species group and (plies, size); None = not transcribed."""
+    row = DECK_BEAM_R507_5_SPANS_IN.get(group, {}).get(key)
+    if row is None:
+        return None
+    cells = [None] * len(DECK_BEAM_2024_COLUMNS)
+    for i, v in zip(_DECK_BEAM_2024_KNOWN_COLS, row):
+        cells[i] = v
+    c6 = DECK_BEAM_2024_C6_CELLS_IN.get(group, {}).get(key)
+    if c6 is not None:
+        cells[5] = c6
+    return tuple(cells)
+
+
+def _deck_beam_2024_read(cells, col):
+    for k in range(col, len(cells)):
+        if cells[k] is not None:
+            return cells[k]
+    return None
+
+
+def max_deck_beam_span_2024(size, plies, joist_span_ft, species=None,
+                            round=None, cantilever_ft=0.0):
+    """2024 IRC Table R507.5(1) deck beam span: (span_ft, '2024') or (None, None).
+
+    B3 (owner 7:22 "National building code always"; GC 10:27): reads the
+    2024 column for (joist span, joist cantilever), default no cantilever.
+    DF-L 16 ft joists, no cantilever: 2-2x8 is 6-0. ``round`` is kept for
+    callers; the read is always the conservative column (no interpolation).
+    """
+    try:
+        plies_i = int(plies)
+        sz = str(size).strip().lower()
+        if '-' in sz:
+            left, right = sz.split('-', 1)
+            sz = right
+            if left.isdigit() and int(left) != plies_i:
+                return None, None
     except (TypeError, ValueError):
         return None, None
-    if j < DECK_BEAM_R507_5_JOIST_FT[0]:
-        j = float(DECK_BEAM_R507_5_JOIST_FT[0])
-    v = max_deck_beam_span_ft(size, plies, j, species, round=round)
-    return (v, '2024') if v is not None else (None, None)
+    col = deck_beam_2024_column(joist_span_ft, cantilever_ft)
+    if col is None:
+        return None, None
+    key = (plies_i, sz)
+    group = _deck_beam_species_group(species)
+    groups = list(DECK_BEAM_R507_5_SPANS_IN) if group is None else [group]
+    vals = []
+    for g in groups:
+        cells = deck_beam_2024_cells(g, key)
+        if cells is None:
+            return None, None
+        v = _deck_beam_2024_read(cells, col)
+        if v is None:
+            return None, None
+        vals.append(v)
+    return min(vals) / 12.0, '2024'
 
 
 def max_deck_beam_span_governing(size, plies, joist_span_ft, species=None,

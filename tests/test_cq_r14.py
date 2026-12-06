@@ -147,7 +147,7 @@ def test_cq_r14_ground_snow_round_trip_clamp_and_passthrough():
         assert w._est_ground_snow.value() == GROUND_SNOW_DEFAULT
         assert w._est_ground_snow_value() == GROUND_SNOW_DEFAULT
         assert w._est_ground_snow.toolTip() == GROUND_SNOW_TIP
-        assert "2024 IRC R301.2.3" in GROUND_SNOW_TIP  # B3 9:26: 2024 only
+        assert "2024 IRC Figure R301.2(3)" in GROUND_SNOW_TIP and "R301.2.3" in GROUND_SNOW_TIP  # B3 9:26: 2024 only
         assert "70 psf" in GROUND_SNOW_TIP
         settings = w._build_est_settings()
         assert float(getattr(settings, "ground_snow_psf")) == float(GROUND_SNOW_DEFAULT)

@@ -514,3 +514,46 @@ def ice_barrier_courses(overhang_in: float, pitch: float,
     if p + 1e-9 >= T.ICE_BARRIER_STEEP_PITCH:
         along = max(along, T.ICE_BARRIER_STEEP_ALONG_SLOPE_IN)
     return max(1, int(math.ceil(along / float(roll_width_in) - 1e-9)))
+
+
+# -- 10:29 (GC-check-B3) ---------------------------------------------------------
+
+def footing_bottom_in(frost_depth_in: float | None = None) -> float:
+    """Footing bottom below grade (in): max(12 in, frost depth).
+
+    2024 IRC R403.1.4 (12 in minimum below undisturbed ground) and
+    R403.1.4.1 (below the frost line from Table R301.2). A missing or bad
+    frost depth reads the 12 in minimum, so old files keep their takeoff.
+    """
+    try:
+        f = float(frost_depth_in) if frost_depth_in is not None else 0.0
+    except (TypeError, ValueError):
+        f = 0.0
+    return max(T.FOOTING_MIN_DEPTH_IN, f if f == f else 0.0)
+
+
+def footing_above_frost_warning(footing_bottom: float, frost_depth_in: float | None,
+                                what: str = 'Footing') -> str | None:
+    """Warning when a footing bottom is shallower than the frost depth."""
+    try:
+        f = float(frost_depth_in or 0)
+        b = float(footing_bottom or 0)
+    except (TypeError, ValueError):
+        return None
+    if b + 1e-9 >= f:
+        return None
+    return (f'{what} bottom {b:g} in below grade is above the {f:g} in frost depth; '
+            f'extend it below the frost line ({T.cite("footing_depth")} / '
+            f'{T.FROST_PROTECTION_SECTION}).')
+
+
+ICE_BARRIER_EXEMPT_TYPES = ('garage', 'shed', 'carport', 'gazebo')
+
+
+def ice_barrier_exempt(building_type: str) -> bool:
+    """2024 IRC R905.1.2 exception: detached accessory structures with no
+    conditioned floor area need no ice barrier. The project types listed in
+    ICE_BARRIER_EXEMPT_TYPES are detached and unconditioned in DennCad (a pole
+    barn can hold conditioned space, so it is not on the list)."""
+    return str(building_type or '').strip().lower() in ICE_BARRIER_EXEMPT_TYPES
+

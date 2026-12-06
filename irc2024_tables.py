@@ -134,6 +134,10 @@ CRAWL_CLEARANCE_MIN_IN: float = 18.0
 CRAWL_ACCESS_SECTION: str = 'R408.4'
 FOOTING_MIN_DEPTH_SECTION: str = 'R403.1.4'    # 12" below undisturbed grade
 FOOTING_MIN_DEPTH_IN: float = 12.0
+FROST_PROTECTION_SECTION: str = 'R403.1.4.1'  # below the frost line (Table R301.2)
+WIND_MAP_FIGURE: str = 'Figure R301.2(2)'       # ultimate design wind speeds
+SNOW_MAP_FIGURE: str = 'Figure R301.2(3)'       # ASD ground snow loads (or IBC 1608)
+GROUND_SNOW_SECTION: str = 'R301.2.3'
 
 
 def irc(ref: str) -> str:
@@ -170,6 +174,10 @@ CITES: dict = {
     'climate': f'{IRC_EDITION} {CLIMATE_SECTION}',
     'crawl_clearance': f'{IRC_EDITION} {CRAWL_CLEARANCE_SECTION}',
     'footing_depth': f'{IRC_EDITION} {FOOTING_MIN_DEPTH_SECTION}',
+    'frost_protection': f'{IRC_EDITION} {FROST_PROTECTION_SECTION}',
+    'wind_map': f'{IRC_EDITION} {WIND_MAP_FIGURE}',
+    'snow_map': f'{IRC_EDITION} {SNOW_MAP_FIGURE}',
+    'ice_barrier_exception': f'{IRC_EDITION} {ICE_BARRIER_SECTION} exception',
 }
 
 

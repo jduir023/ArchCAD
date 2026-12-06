@@ -214,15 +214,33 @@ def test_ice_barrier_off_by_default_on_house_garage_shed():
         assert not any('Ice & water' in d for d in descs), bt
         vent = [ln for ln in rep.lines if ln.description.startswith('Roof vent (static')]
         assert vent and '1/150' in vent[0].notes and '2024 IRC R806.2' in vent[0].notes, bt
-    rep = _run('garage', include_ice_barrier=True)
+    rep = _run('building', include_ice_barrier=True)
     ice = [ln for ln in rep.lines if 'Ice & water' in ln.description]
     assert ice and '2024 IRC R905.1.2' in ice[0].notes
+    # GC 10:29: R905.1.2 exception, detached unconditioned garage / shed
+    # stay off even with the toggle on.
+    for bt in ('garage', 'shed'):
+        rep = _run(bt, include_ice_barrier=True)
+        assert not any('Ice & water' in ln.description for ln in rep.lines), bt
     assert R.ice_barrier_courses(12, 6) == 2       # (12 + 24) x 1.118 = 40 in
 
 
 def test_deck_beam_reads_the_2024_table_only():
-    from code_tables import max_deck_beam_span_2024
-    assert max_deck_beam_span_2024('2x10', 2, 16, 'SP') == (6 + 4 / 12, '2024')
+    from code_tables import max_deck_beam_span_2024, deck_beam_2024_column
+    # GC 10:29: ten joist-span & cantilever columns. 16&0 is c6 (index 5);
+    # SP c6 is not transcribed, so it reads c7 (16&1) = 7-4, conservative.
+    assert deck_beam_2024_column(16, 0) == 5 and deck_beam_2024_column(16, 1) == 6
+    assert deck_beam_2024_column(16, 2.5) == 7 and deck_beam_2024_column(16, 3) is None
+    assert deck_beam_2024_column(15, 0) == 5 and deck_beam_2024_column(6, 0) == 0
+    assert max_deck_beam_span_2024('2x10', 2, 16, 'SP') == (88 / 12, '2024')
+    # GC example: DF-L 16 ft joists, 12 ft beam, posts at 6'-0": 2-2x8 with
+    # no cantilever, 2-2x10 with a 1 ft joist cantilever (c7, 7-0).
+    assert max_deck_beam_span_2024('2x8', 2, 16, 'DF-L') == (6.0, '2024')
+    spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(16.0, 12.0, 'DF-L', 0)
+    assert (spec, post_sp, pe) == ('2-2x8', 6.0, False)
+    spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
+        16.0, 12.0, 'DF-L', 0, cantilever_ft=1.0)
+    assert spec == '2-2x10' and '1 ft joist cantilever' in note
     # under 6 ft reads the 6 ft column; past 18 ft is supplier/PE
     assert max_deck_beam_span_2024('2x10', 2, 4, 'SP') == max_deck_beam_span_2024('2x10', 2, 6, 'SP')
     assert max_deck_beam_span_2024('2x10', 2, 19, 'SP') == (None, None)
@@ -245,3 +263,30 @@ def test_no_older_edition_cite_in_takeoff_output():
     assert T.cite('crawl_clearance') == '2024 IRC R304.1'
     assert T.cite('crawl_access') == '2024 IRC R408.4'
 
+
+def test_frost_depth_moves_the_footing_and_courses():
+    assert R.footing_bottom_in(None) == 12.0 and R.footing_bottom_in(8) == 12.0
+    assert R.footing_bottom_in(24) == 24.0
+    assert [R.crawl_block_courses(c, 24) for c in (18, 24, 30)] == [4, 5, 6]
+    assert R.footing_above_frost_warning(42, 24) is None
+    assert 'R403.1.4' in R.footing_above_frost_warning(18, 24, 'Post footing')
+
+
+def test_collar_tie_uses_the_drawn_roof_span():
+    import json
+    import test_takeoff_accuracy as TA
+    with open(os.path.join(ROOT, 'kyle2.acad'), encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    s = TA._settings(TA._sections(False), roof_framing='stick', roof_pitch=4,
+                     foundation_type='footer_block', ceiling_ht_ft=12.0)
+    rep = MaterialEstimator().run([dict(i) for i in items], s)
+    ties = [ln for ln in rep.lines if 'collar tie' in ln.description]
+    # ~13.7 ft tie (41 ft drawn roof / 3), cut from the owner's stock list
+    # 8/10/12/16 ft, so a 16 (a 14 when 14 is on the list). Was 40 ft.
+    assert ties and ties[0].description == "2x4 collar tie × 16'", ties[0].description
+    assert '~13.7 ft' in ties[0].notes
+
+
+def test_wind_and_snow_tooltips_cite_the_figures():
+    assert T.cite('wind_map') == '2024 IRC Figure R301.2(2)'
+    assert T.cite('snow_map') == '2024 IRC Figure R301.2(3)'
