@@ -4,9 +4,15 @@ Scene unit = 1 inch.  Grid minor = 12 in (1 ft).  Grid major = 48 in (4 ft).
 Default zoom: 2 px/in  →  1 ft = 24 px on screen.
 """
 
+import copy
 import json
+import logging
 import math
 import uuid
+
+import project_io
+
+_log = logging.getLogger('denncad.canvas')
 
 import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import (
@@ -346,6 +352,13 @@ def _items_have_basement(items) -> bool:
         if kids and _items_have_basement(kids):
             return True
     return False
+
+
+def _same_file(a, b) -> bool:
+    try:
+        return _Path(str(a)).resolve() == _Path(str(b)).resolve()
+    except OSError:
+        return str(a) == str(b)
 
 
 def _foundation_from_project(data) -> str | None:
@@ -1732,17 +1745,56 @@ class CADCanvas(QGraphicsView):
         if 0 <= idx < len(self._layers):
             self._active_layer = idx
 
+    def _layer_state(self, with_items=False):
+        items = None
+        if with_items:
+            items = [(it, getattr(it, '_layer_idx', 0))
+                     for it in self.scene().items() if hasattr(it, 'to_dict')]
+        return (copy.deepcopy(self._layers), self._active_layer, items)
+
+    def _item_layer_locked(self, item, layers=None) -> bool:
+        layers = self._layers if layers is None else layers
+        idx = getattr(item, '_layer_idx', 0)
+        return bool(0 <= idx < len(layers) and layers[idx].get('locked'))
+
+    def _apply_layer_state(self, state):
+        """Restore a _layer_state snapshot (undo/redo of a layer change)."""
+        layers, active, items = state
+        scene_items = [it for it in self.scene().items() if hasattr(it, 'to_dict')]
+        was_locked = {id(it): self._item_layer_locked(it) for it in scene_items}
+        if items is not None:
+            for it, idx in items:
+                it._layer_idx = idx
+        self._layers = copy.deepcopy(layers)
+        self._active_layer = max(0, min(int(active), len(self._layers) - 1))
+        for it in scene_items:
+            self._sync_item_visible(it)
+            locked = self._item_layer_locked(it)
+            if locked != was_locked[id(it)]:
+                it.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
+                it.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, not locked)
+        self.layers_changed.emit()
+
+    def _push_layer_change(self, label, before, after):
+        """One undo step for a layer edit that is already applied."""
+        self._undo_stack.push(_PropCmd(
+            label, lambda: self._apply_layer_state(after),
+            lambda: self._apply_layer_state(before)))
+
     def add_layer(self, name: str = '') -> int:
+        before = self._layer_state()
         idx = len(self._layers)
         self._layers.append({'name': name or f'Layer {idx}',
                              'visible': True, 'locked': False})
         self.layers_changed.emit()
+        self._push_layer_change('Add layer', before, self._layer_state())
         return idx
 
     def delete_layer(self, idx: int):
         """Delete layer idx; items on it move to Layer 0.  Layer 0 is protected."""
         if len(self._layers) <= 1 or idx <= 0:
             return
+        before = self._layer_state(with_items=True)
         for item in self.scene().items():
             li = getattr(item, '_layer_idx', 0)
             if li == idx:
@@ -1753,11 +1805,17 @@ class CADCanvas(QGraphicsView):
         if self._active_layer >= len(self._layers):
             self._active_layer = len(self._layers) - 1
         self.layers_changed.emit()
+        self._push_layer_change('Delete layer', before,
+                                self._layer_state(with_items=True))
 
     def rename_layer(self, idx: int, name: str):
         if 0 <= idx < len(self._layers) and name.strip():
+            if self._layers[idx]['name'] == name.strip():
+                return
+            before = self._layer_state()
             self._layers[idx]['name'] = name.strip()
             self.layers_changed.emit()
+            self._push_layer_change('Rename layer', before, self._layer_state())
 
     def _item_layer_visible(self, item) -> bool:
         idx = getattr(item, '_layer_idx', 0)
@@ -1785,13 +1843,21 @@ class CADCanvas(QGraphicsView):
 
     def set_layer_visible(self, idx: int, visible: bool):
         if 0 <= idx < len(self._layers):
+            if bool(self._layers[idx]['visible']) == bool(visible):
+                return
+            before = self._layer_state()
             self._layers[idx]['visible'] = visible
             for item in self.scene().items():
                 if getattr(item, '_layer_idx', 0) == idx:
                     self._sync_item_visible(item)
+            self._push_layer_change(
+                'Show layer' if visible else 'Hide layer', before, self._layer_state())
 
     def set_layer_locked(self, idx: int, locked: bool):
         if 0 <= idx < len(self._layers):
+            if bool(self._layers[idx]['locked']) == bool(locked):
+                return
+            before = self._layer_state()
             self._layers[idx]['locked'] = locked
             for item in self.scene().items():
                 if getattr(item, '_layer_idx', 0) == idx:
@@ -1799,6 +1865,8 @@ class CADCanvas(QGraphicsView):
                                  not locked)
                     item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
                                  not locked)
+            self._push_layer_change(
+                'Lock layer' if locked else 'Unlock layer', before, self._layer_state())
     # ── Zoom helpers ──────────────────────────────────────────────────────────
 
     # ── Scale / page ──────────────────────────────────────────────────────────
@@ -1837,8 +1905,65 @@ class CADCanvas(QGraphicsView):
         self.layers_changed.emit()
         self.project_path = None
         self._project_foundation = None
+        self._reset_file_state()
+
+    def _reset_file_state(self):
+        """Forget per-file data carried for round-trips (extras, unknown items)."""
+        self._file_extra = {}
+        self._unknown_items = []
+        self._read_only = False
+        self._file_version = project_io.CURRENT_VERSION
+
+    def project_dict(self) -> dict:
+        """The drawing as the .acad dict (no estimator block; save hooks add it)."""
+        items_data = []
+        for item in self.scene().items(Qt.SortOrder.AscendingOrder):
+            if hasattr(item, 'to_dict'):
+                # Skip items that are children of a group (serialized inside it)
+                if isinstance(item.parentItem(), GroupItem):
+                    continue
+                d = item.to_dict()
+                d['layer_idx'] = getattr(item, '_layer_idx', 0)
+                items_data.append(d)
+        # Item types this build does not know ride through unchanged (CQ-07).
+        items_data.extend(copy.deepcopy(getattr(self, '_unknown_items', None) or []))
+        project = {
+            'version':      project_io.CURRENT_VERSION,
+            'schema':       project_io.CURRENT_SCHEMA,
+            'scale_ratio':  self.scale_ratio,
+            'paper_w':      self._paper_phys_w,
+            'paper_h':      self._paper_phys_h,
+            'layers':       self._layers,
+            'items':        items_data,
+        }
+        if getattr(self, '_project_foundation', None) in FOUNDATION_KEYS:
+            project['foundation'] = self._project_foundation
+        # Top-level blocks from the opened file (estimator, newer-build keys).
+        for k, v in (getattr(self, '_file_extra', None) or {}).items():
+            if k not in project:
+                project[k] = copy.deepcopy(v)
+        return project
+
+    def add_save_hook(self, fn):
+        """fn(project_dict) fills its block before the single atomic write."""
+        hooks = list(getattr(self, '_save_hooks', None) or [])
+        if fn not in hooks:
+            hooks.append(fn)
+        self._save_hooks = hooks
 
     def save_project(self, force_dialog: bool = False) -> bool:
+        read_only_src = None
+        if getattr(self, '_read_only', False):
+            ans = QMessageBox.question(
+                self, 'Read-only drawing',
+                'This drawing was saved by a newer DennCad and is open read-only.\n\n'
+                'Save a copy under a new name? This version may not keep '
+                'everything the newer version stored in walls, doors and other items.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if ans != QMessageBox.StandardButton.Yes:
+                return False
+            force_dialog = True
+            read_only_src = self.project_path
         path = None if force_dialog else self.project_path
 
         if path is None:
@@ -1849,70 +1974,52 @@ class CADCanvas(QGraphicsView):
                 return False
             if not path.endswith('.acad'):
                 path += '.acad'
+        if read_only_src and _same_file(path, read_only_src):
+            QMessageBox.critical(
+                self, 'Save Failed',
+                'Choose a different name: the original file came from a newer '
+                'DennCad and is left as it is.')
+            return False
 
-        items_data = []
-        for item in self.scene().items(Qt.SortOrder.AscendingOrder):
-            if hasattr(item, 'to_dict'):
-                # Skip items that are children of a group (serialized inside it)
-                if isinstance(item.parentItem(), GroupItem):
-                    continue
-                d = item.to_dict()
-                d['layer_idx'] = getattr(item, '_layer_idx', 0)
-                items_data.append(d)
-        project = {
-            'version':      3,
-            'schema':       'denncad-v3-hosted-openings',
-            'scale_ratio':  self.scale_ratio,
-            'paper_w':      self._paper_phys_w,
-            'paper_h':      self._paper_phys_h,
-            'layers':       self._layers,
-            'items':        items_data,
-        }
-        if getattr(self, '_project_foundation', None) in FOUNDATION_KEYS:
-            project['foundation'] = self._project_foundation
         try:
-            with open(path, 'w', encoding='utf-8') as f:
-                json.dump(project, f, indent=2)
-        except OSError as exc:
+            project = self.project_dict()
+            for hook in list(getattr(self, '_save_hooks', None) or []):
+                try:
+                    hook(project)
+                except Exception:
+                    # The drawing still saves; the hook's block keeps its last value.
+                    _log.exception('save hook %r failed', hook)
+            project_io.atomic_write_json(path, project)
+        except project_io.ProjectSaveError as exc:
+            _log.warning('save failed: %s', exc)
+            QMessageBox.critical(self, 'Save Failed', f'Could not save project:\n{exc}')
+            return False
+        except (OSError, TypeError, ValueError) as exc:
+            _log.exception('save failed')
             QMessageBox.critical(self, 'Save Failed',
-                                 f'Could not save project:\n{exc}')
+                                 f'Could not save project:\n{exc}\n\n'
+                                 'The file on disk was not changed.')
             return False
 
         self.project_path = path
+        self._read_only = False
         remember_file_dir(path)
         self._undo_stack.setClean()
         return True
 
-    def open_project(self, path=None) -> bool:
-        if not path:
-            path = choose_file_path(
-                self, 'Open Project',
-                'DennCad Files (*.acad);;All Files (*)')
-            if not path:
-                return False
+    def _confirm_open_newer(self, path, version) -> bool:
+        name = _Path(str(path)).name
+        ans = QMessageBox.question(
+            self, 'Newer DennCad file',
+            f'{name} was saved by a newer DennCad (file version {version}; this '
+            f'version reads up to {project_io.CURRENT_VERSION}).\n\n'
+            'Open it read-only? You can look and measure; Save will ask for a '
+            'new name so the original is not changed.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        return ans == QMessageBox.StandardButton.Yes
 
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            QMessageBox.critical(self, 'Open Failed',
-                                 f'Could not open project:\n{exc}')
-            return False
-
-        self.scene().clear()
-        self._undo_stack.clear()
-        self._undo_stack.setClean()
-        # Restore page settings if present (v2+)
-        if 'scale_ratio' in data:
-            self.scale_ratio    = data['scale_ratio']
-            self._paper_phys_w  = data.get('paper_w', 8.5)
-            self._paper_phys_h  = data.get('paper_h', 11.0)
-            self.scale_changed.emit(self.scale_ratio)
-        # Restore layers
-        self._layers = data.get('layers',
-                                [{'name': 'Layer 0', 'visible': True, 'locked': False}])
-        self._active_layer = 0
-        loaders = {
+    def _loader_classes(self):
+        return {
             RoomItem.item_type:      RoomItem,
             RoofItem.item_type:      RoofItem,
             WallItem.item_type:      WallItem,
@@ -1927,22 +2034,130 @@ class CADCanvas(QGraphicsView):
             TextItem.item_type:      TextItem,
             FixtureItem.item_type:   FixtureItem,
         }
-        for d in data.get('items', []):
-            if d.get('type') == GroupItem.item_type:
-                g = GroupItem.from_dict(d)
-                self.scene().addItem(g)
-                for cd in d.get('children', []):
-                    ccls = loaders.get(cd.get('type'))
-                    if ccls:
-                        child = ccls.from_dict(cd)
-                        child._layer_idx = cd.get('layer_idx', 0)
-                        g.addToGroup(child)
+
+    def _build_loaded_items(self, item_dicts, name='file'):
+        """Build every item off-scene first. Raises ProjectOpenError naming the
+        first bad item, so a damaged file never touches the open drawing."""
+        loaders = self._loader_classes()
+        built, unknown = [], []
+        for n, d in enumerate(item_dicts, 1):
+            if not isinstance(d, dict):
+                raise project_io.ProjectOpenError(
+                    f'{name} is damaged: item {n} is not an item record.')
+            kind = d.get('type')
+            try:
+                if kind == GroupItem.item_type:
+                    g = GroupItem.from_dict(d)
+                    kids = []
+                    for cd in d.get('children', []) or []:
+                        if not isinstance(cd, dict):
+                            continue
+                        ccls = loaders.get(cd.get('type'))
+                        if ccls:
+                            kids.append((ccls.from_dict(cd), cd.get('layer_idx', 0)))
+                    built.append(('group', g, kids, d))
+                else:
+                    cls = loaders.get(kind)
+                    if cls:
+                        built.append(('item', cls.from_dict(d), None, d))
+                    else:
+                        unknown.append(copy.deepcopy(d))
+            except Exception as exc:
+                _log.warning('open: item %d (%s) in %s failed: %r', n, kind, name, exc)
+                raise project_io.ProjectOpenError(
+                    f'{name} is damaged: item {n} ({kind or "no type"}) could not be '
+                    f'read ({type(exc).__name__}: {exc}).') from exc
+        if unknown:
+            _log.info('open: %d item(s) of unknown type kept for re-save', len(unknown))
+        return built, unknown
+
+    def _view_state(self):
+        return (self.scale_ratio, self._paper_phys_w, self._paper_phys_h,
+                copy.deepcopy(self._layers), self._active_layer)
+
+    def _restore_view_state(self, st):
+        (self.scale_ratio, self._paper_phys_w, self._paper_phys_h,
+         self._layers, self._active_layer) = st
+        self.scale_changed.emit(self.scale_ratio)
+        self.layers_changed.emit()
+
+    def open_project(self, path=None) -> bool:
+        if not path:
+            path = choose_file_path(
+                self, 'Open Project',
+                'DennCad Files (*.acad);;All Files (*)')
+            if not path:
+                return False
+        name = _Path(str(path)).name
+        keep = '\n\nYour current drawing was not changed.'
+        try:
+            mig = project_io.migrate(project_io.read_project_json(path))
+            data = mig.data
+            read_only = False
+            if mig.newer:
+                if not self._confirm_open_newer(path, mig.from_version):
+                    return False
+                read_only = True
+            built, unknown = self._build_loaded_items(data.get('items', []), name)
+        except project_io.ProjectOpenError as exc:
+            _log.warning('open failed: %s', exc)
+            QMessageBox.critical(self, 'Open Failed', f'Could not open project:\n{exc}{keep}')
+            return False
+
+        # Detach (not delete) the current drawing so any late failure can put it back.
+        scene = self.scene()
+        old_items = [it for it in scene.items(Qt.SortOrder.AscendingOrder)
+                     if it.parentItem() is None]
+        old_view = self._view_state()
+        for it in old_items:
+            scene.removeItem(it)
+        try:
+            self._apply_loaded_project(data, built)
+        except Exception as exc:
+            _log.exception('open: applying %s failed; restoring the previous drawing', name)
+            for it in [i for i in scene.items() if i.parentItem() is None]:
+                scene.removeItem(it)
+            for it in old_items:
+                scene.addItem(it)
+            self._restore_view_state(old_view)
+            QMessageBox.critical(self, 'Open Failed',
+                                 f'Could not open project:\n{name}: {type(exc).__name__}: {exc}{keep}')
+            return False
+        old_items.clear()
+        self._undo_stack.clear()
+        self._undo_stack.setClean()
+        self._file_extra = project_io.extra_top_level(data)
+        self._unknown_items = unknown
+        self._read_only = read_only
+        self._file_version = mig.from_version
+        if mig.steps:
+            _log.info('open: %s upgraded %s', name, ', '.join(mig.steps))
+
+        self._project_foundation = _foundation_from_project(data)
+        self.project_path = path
+        remember_file_dir(path)
+        return True
+
+    def _apply_loaded_project(self, data, built):
+        # Restore page settings if present (v2+)
+        if 'scale_ratio' in data:
+            self.scale_ratio    = data['scale_ratio']
+            self._paper_phys_w  = data.get('paper_w', 8.5)
+            self._paper_phys_h  = data.get('paper_h', 11.0)
+            self.scale_changed.emit(self.scale_ratio)
+        # Restore layers
+        self._layers = data.get('layers',
+                                [{'name': 'Layer 0', 'visible': True, 'locked': False}])
+        self._active_layer = 0
+        for kind, obj, kids, d in built:
+            if kind == 'group':
+                self.scene().addItem(obj)
+                for child, layer_idx in kids:
+                    child._layer_idx = layer_idx
+                    obj.addToGroup(child)
             else:
-                cls = loaders.get(d.get('type'))
-                if cls:
-                    item = cls.from_dict(d)
-                    item._layer_idx = d.get('layer_idx', 0)
-                    self.scene().addItem(item)
+                obj._layer_idx = d.get('layer_idx', 0)
+                self.scene().addItem(obj)
         # Wall-hosted openings: keep saved hosts, bind old free ones in place.
         self.bind_openings_in_place()
         # Apply visibility and lock from restored layers (and the plan-floor filter).
@@ -1953,11 +2168,6 @@ class CADCanvas(QGraphicsView):
                 item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
                 item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.layers_changed.emit()
-
-        self._project_foundation = _foundation_from_project(data)
-        self.project_path = path
-        remember_file_dir(path)
-        return True
 
     # ── Auto post grid ────────────────────────────────────────────────────────
 
