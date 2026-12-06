@@ -6090,7 +6090,8 @@ def _flat_joists(faces, poly, z_top, bb):
 
 
 def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
-                       pitch=6, eave_in=0.0, roof_style=None, rafters=True):
+                       pitch=6, eave_in=0.0, roof_style=None, rafters=True,
+                       chords=True):
     """Rafters under arbitrary planar roof faces (the hip / shed / gambrel /
     mansard / flat / drawn-roof sheathing already built for this building).
 
@@ -6168,7 +6169,7 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
                       min(za, zb) - PLANE_HIP[1] - 1.0, 'roof_frame')
         _tally('plane_hip_valley')   # hips and valleys of a drawn roof
     # a flat roof's joists are its ceiling joists; sloped roofs get the chords
-    for r in ((rects or [tuple(bb)]) if sloped else ()):
+    for r in ((rects or [tuple(bb)]) if sloped and chords else ()):
         x0, y0, x1, y1 = (float(v) for v in r[:4])
         if x1 - x0 < 24 or y1 - y0 < 24:
             continue
@@ -6244,6 +6245,24 @@ def _takeoff_eave_in(items, kind):
     except Exception:
         _crash_log.note_swallowed('viewer3d._takeoff_eave_in')
         return None
+
+
+def _piece_ceiling_lines_for_3d(items, kind):
+    """Per-drawn-piece ceiling joists from the takeoff (None: not piece mode)."""
+    try:
+        return framing_layout._est().piece_ceiling_joist_lines(items, _fl_settings(kind))
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._piece_ceiling_lines_for_3d')
+        return None
+
+
+def _roof_piece_plate_z(d, wall_h):
+    """Plate of one drawn roof piece, as _elev_roof_faces sets it."""
+    plate = _num_or_none(d.get('plate_in'))
+    if plate is None:
+        story = _item_story(d)
+        plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
+    return float(plate)
 
 
 def _ceiling_lines_for_3d(items, kind):
@@ -7396,9 +7415,19 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     hip_groups = _hip_groups_for_3d(
                         items, _hip_drawn_rects(items, roof_pitch)
                         or _hip_room_rects(items, roof_pitch), kind)
+                # Roofs framed per drawn piece: the takeoff's ceiling joists,
+                # room to room (wall to wall) under each clipped piece at that
+                # piece's plate, not chords across the plan box (owner 3:14 PM:
+                # kyle2's joists floated outside the building).
+                piece_cj = (_piece_ceiling_lines_for_3d(items, kind)
+                            if explicit and not hip_groups else None)
                 _build_plane_frame(faces, raw, bb, plate_z, rects,
                                    pitch=roof_pitch, eave_in=eave_in,
-                                   roof_style=style, rafters=not hip_groups)
+                                   roof_style=style, rafters=not hip_groups,
+                                   chords=piece_cj is None)
+                for _ln in piece_cj or ():
+                    _draw_ceiling_joists(faces, [_ln],
+                                         _roof_piece_plate_z(_ln['rf'], wall_h))
                 if hip_groups:
                     _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
                                            eave_in, kind)

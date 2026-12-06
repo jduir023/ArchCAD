@@ -265,3 +265,43 @@ def test_wren_g10_lvl_note_shares_add_up_to_the_qty():
         shares = [int(n) for n, f in _re.findall(r': (\d+) x (\d+) ft of ', l.notes)
                   if int(f) == ft]
         assert sum(shares) == l.qty, (l.description, l.qty, shares)
+
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_owner_1514_ceiling_joists_inside_the_walls_under_each_piece():
+    items = _kyle2_items()
+    st = T._settings(T._sections(False), **STICK_B)
+    lines = MaterialEstimator().piece_ceiling_joist_lines(items, st)
+    got = sorted((ln['box'], ln['rf'].get('label'), len(ln['offsets'])) for ln in lines)
+    # Wings at their 108 in plate, the second story (not the first-floor
+    # Center under it) at 216 in; none over the porch strip (no walls);
+    # nothing on the overhang or outside the rooms.
+    assert got == [((0.0, 0.0, 360.0, 600.0), 'Main roof', 24),
+                   ((360.0, 108.0, 1032.0, 600.0), 'Upper roof', 43),
+                   ((1032.0, 0.0, 1392.0, 600.0), 'Main roof', 24)], got
+    rep = _run(_kyle2_items(), **STICK_B)
+    cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
+    assert cj == 2 * sum(n for _b, _l, n in got) == 182
+
+
+def test_owner_1514_room_under_another_story_gets_no_roof_joists():
+    est = MaterialEstimator()
+    g = {'x0': 0, 'y0': 0, 'x1': 480, 'y1': 360}
+    low = {'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Down'}
+    up = {'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Up', '_story': 2}
+    wide = {'type': 'room', 'x': -48, 'y': 0, 'w': 576, 'h': 360, 'label': 'Wide'}
+    assert [r['label'] for r in est._piece_under_rooms(g, [low], [low, up])] == ['Up']
+    cut = est._piece_under_rooms(g, [wide], [])
+    assert (cut[0]['x'], cut[0]['w']) == (0, 480)
+
+
+def test_owner_1514_single_piece_and_trusses_keep_the_3d_chords():
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Shop'},
+             {'type': 'roof', 'x': -24, 'y': -24, 'w': 528, 'h': 408,
+              'pitch': 6, 'ridge': 'x'}]
+    st = T._settings(T._sections(False), **STICK_B)
+    assert MaterialEstimator().piece_ceiling_joist_lines(items, st) is None
+    if os.path.exists(KYLE2):
+        st_t = T._settings(T._sections(False))          # truss preset
+        assert MaterialEstimator().piece_ceiling_joist_lines(_kyle2_items(), st_t) is None
