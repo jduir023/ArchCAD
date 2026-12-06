@@ -193,6 +193,8 @@ def _vao(ctx, prog, parts, ibo=None, cache=None, key=None):
     return v
 
 
+AC_SHRUB_CLEAR = 18.0      # QB-A23: in, shrub canopy to the AC pad corner (12-24 in service clearance)
+
 class VegPlantsPass(Pass):
     # class-level defaults so stub / __new__-built passes (tests) work before __init__ state exists
     _vt_memo = _lod_memo = _draw_memo = None
@@ -302,7 +304,10 @@ class VegPlantsPass(Pass):
             keep = []
             ac = anchors(site).get('ac') if site is not None else None
             if ac:
-                keep.append((ac[0], ac[1], 40.0))            # AC pad: no shrub on it
+                # QB-A23: the condenser needs 12-24 in of open air round it; the shrub's
+                # canopy (not just its stem) stays AC_SHRUB_CLEAR off the pad's corners.
+                from .veg_lib.lot import AC_PAD_HALF
+                keep.append((ac[0], ac[1], AC_PAD_HALF * 2 ** 0.5 + AC_SHRUB_CLEAR, True))
             for x, y, _k in ((getattr(site, 'hard', None) or {}).get('accents') or ()):
                 keep.append((x, y, 42.0))                    # corner accent plant + mulch ring
             if site is not None:

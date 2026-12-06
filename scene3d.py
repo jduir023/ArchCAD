@@ -160,7 +160,25 @@ def siding_texture(sid):
 
 
 SEL_SUFFIX = '|sel'
-SEL_EMISSIVE = (0.014, 0.024, 0.042)      # subtle highlight for the picked roof / floor / stair
+# US 3-tab asphalt: 36 in strip (three 12 in tabs), 5 in exposure. The texture tile holds six
+# courses, so one tile is 36 x 30 in (QB-A20; was 33.75 in = a metric 5-5/8 in course).
+SHINGLE_EXPOSURE_IN = 5.0
+SHINGLE_TILE = (36.0, 6 * SHINGLE_EXPOSURE_IN)
+# QB-A08: deck boards are 5.5 in wide with 1/8 in gaps (5.625 in on centre); the board maps hold
+# DECK_BOARDS boards per tile, so the deck tile is DECK_BOARDS x 5.625 in. Floors keep 48 in.
+DECK_BOARD_IN = 5.5
+DECK_GAP_IN = 0.125
+DECK_BOARDS = 9
+DECK_TILE = (DECK_BOARDS * (DECK_BOARD_IN + DECK_GAP_IN),) * 2
+DECK_GAP_FRAC = DECK_GAP_IN / (DECK_BOARD_IN + DECK_GAP_IN)
+DECK_KINDS = ('deckwood', 'deckpt', 'deckcedar', 'deckredwood', 'deckcompg', 'deckcomps')
+# OSB sheathing: 4x8 sheets laid long side across, two staggered courses per tile (QB-A19).
+OSB_PANEL_IN = (96.0, 48.0)
+OSB_TILE = (96.0, 96.0)
+# Picked roof / floor / stair (QB-A16): an amber lift that contrasts in hue with
+# the navy, charcoal, green or white roofs and sidings the palettes offer (the old
+# faint blue only brightened a navy roof in its own hue).
+SEL_EMISSIVE = (0.13, 0.065, 0.0)
 
 
 class MaterialResolver:
@@ -178,6 +196,9 @@ class MaterialResolver:
         self.style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
         self.stage = stage or 'furnished'
         self.deck_look = tuple(deck_look) if deck_look else None
+        # Post-frame (pole barn) model: no OSB / house-wrap looks; build_scene sets it
+        # from the faces (poles or girts present), never from a fixture name.
+        self.post_frame = False
         self.mode = mode
         self.ghost = float(ghost or 0.0)
         self.sel_mats = frozenset(sel_mats or ())     # Phase 2: face materials drawn with the selection tint
@@ -203,9 +224,11 @@ class MaterialResolver:
             return 'glass'
         if m == 'ground':
             return 'grass'
-        if self.stage in v3.WALL_BARE_STAGES and m in ('wall_ext', 'gable'):
+        if (self.stage in v3.WALL_BARE_STAGES and m in ('wall_ext', 'gable')
+                and f.get('part') != 'foundation_wall'       # block is never sheathed
+                and not self.post_frame):                    # metal goes on the girts (QB-A10)
             return 'wrap' if self.stage in v3.WRB_STAGES else 'osb'
-        if self.stage in v3.ROOF_BARE_STAGES and m == 'roof':
+        if self.stage in v3.ROOF_BARE_STAGES and m == 'roof' and not self.post_frame:
             return 'osb'
         if m in ('wall_ext', 'wall_int', 'gable'):
             fin = f.get('finish') or {}
@@ -255,6 +278,12 @@ class MaterialResolver:
         if m == 'ridge' and det in ('mac_d', 'macd'):
             col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
             return f'macdroof:{col}'
+        if m == 'ridge' and det in ('metal', 'shingles', 'shingle'):
+            # The ridge cap is the roof's own material on every building type
+            # (owner rule): shingle cap on a shingled roof, metal cap on metal,
+            # never painted trim. Same colour rule as the roof planes.
+            col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
+            return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
         if m == 'door':
             if det in ('garage', 'garage_panel'):
                 return f'garage:{_hexn(rgb)}'
@@ -412,7 +441,8 @@ class MaterialResolver:
         if kind == 'lines_ground':
             return MaterialSpec(key, '#dedad2', roughness=1.0, specular=0.0)
         if kind == 'osb':
-            return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=(48.0, 48.0))
+            # One tile = two 4x8 courses laid long side across, joints staggered 4 ft (QB-A19).
+            return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=OSB_TILE)
         if kind == 'wrap':             # house wrap (WRB): plain white-grey sheet, no printing
             return MaterialSpec(key, '#e8e6e0', roughness=0.82)
         if kind == 'metalwall':
@@ -460,7 +490,7 @@ class MaterialResolver:
         if kind == 'shingle':
             return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
                                 roughness_map='shingle', normal_strength=2.8,
-                                tile=(36.0, 33.75), specular=0.25)
+                                tile=SHINGLE_TILE, specular=0.25)
         if kind == 'doorpaint':
             return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
         if kind == 'garage':
@@ -485,16 +515,16 @@ class MaterialResolver:
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
         if kind in ('deckpt', 'deckcedar', 'deckredwood'):
             return MaterialSpec(key, arg, roughness=0.78, albedo='boards', normal='boards',
-                                normal_strength=1.3, tile=(48.0, 48.0), specular=0.2)
+                                normal_strength=1.3, tile=DECK_TILE, specular=0.2)
         if kind == 'deckcompg':        # grooved composite boards, hidden fasteners (no screw heads)
             return MaterialSpec(key, arg, roughness=0.74, albedo='wcompg', normal='wcompg',
-                                normal_strength=1.4, tile=(48.0, 48.0), specular=0.18)
+                                normal_strength=1.4, tile=DECK_TILE, specular=0.18)
         if kind == 'deckcomps':        # solid-face composite boards
             return MaterialSpec(key, arg, roughness=0.74, albedo='wcomps', normal='wcomps',
-                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.18)
+                                normal_strength=1.0, tile=DECK_TILE, specular=0.18)
         if kind == 'deckwood':
             return MaterialSpec(key, arg, roughness=0.8, albedo='boards', normal='boards',
-                                normal_strength=1.2, tile=(48.0, 48.0), specular=0.2)
+                                normal_strength=1.2, tile=DECK_TILE, specular=0.2)
         if kind == 'floorwood':
             return MaterialSpec(key, arg, roughness=0.45, albedo='boards', normal='boards',
                                 normal_strength=0.5, tile=(48.0, 48.0), specular=0.5, clearcoat=0.3)
@@ -1127,7 +1157,7 @@ def texture_maps(name, n=None):
         cols = 9
         x = (uu * cols) % 1.0
         b = (uu * cols).astype(int)
-        gap = (x < 0.035) | (x > 0.985)
+        gap = (x < DECK_GAP_FRAC / 2) | (x > 1.0 - DECK_GAP_FRAC / 2)       # QB-A08: 1/8 in
         g1 = _noise_aniso(rng, n, cols * 12, 2, 3)
         g2 = _noise_aniso(rng, n, cols * 36, 4, 2)
         streak = 0.6 * g1 + 0.4 * g2
@@ -1151,7 +1181,7 @@ def texture_maps(name, n=None):
         cols = 9
         x = (uu * cols) % 1.0
         b = (uu * cols).astype(int)
-        gap = (x < 0.03) | (x > 0.985)
+        gap = (x < DECK_GAP_FRAC / 2) | (x > 1.0 - DECK_GAP_FRAC / 2)       # QB-A08: 1/8 in
         emb = 0.6 * _noise_aniso(rng, n, cols * 30, 3, 2) + 0.4 * _noise_aniso(rng, n, cols * 70, 6, 2)
         bt = rng.uniform(0.95, 1.05, size=cols)[b]
         drift = 0.97 + 0.06 * _noise_aniso(rng, n, cols, 2, 1)
@@ -1184,9 +1214,16 @@ def texture_maps(name, n=None):
         b3 = np.exp(-((d - 0.80) / 0.12) ** 2)
         lum = 0.5 + 0.38 * b1 + 0.3 * b2 + 0.14 * b3 + 0.04 * fine
     elif kind == 'osb':
-        flakes = _noise(rng, n, 6)
+        flakes = _noise(rng, n, 12)          # same chip size on the 96 in tile
         lum = 0.8 + 0.35 * flakes
         height = flakes * 0.3
+        # 4x8 panel joints (QB-A19): courses 48 in up, 96 in panels staggered half a panel.
+        jw = max(1.5 / n, 0.15 / OSB_TILE[0])
+        row = (vv * 2.0).astype(int)
+        jx = (uu + 0.5 * row) % 1.0
+        joint = (np.minimum(jx, 1.0 - jx) < jw) | (np.minimum((vv * 2.0) % 1.0, 1.0 - (vv * 2.0) % 1.0) < jw * 2.0)
+        lum = np.where(joint, lum * 0.45, lum)
+        height = np.where(joint, 0.0, height)
     if tint is None:
         tint = np.repeat(lum[..., None], 3, axis=2)
     if rough_override is not None:
@@ -1485,6 +1522,17 @@ def _axes(n, mat):
     return along, (sx / sl, sy / sl, sz / sl)
 
 
+def _deck_axes(vs, along, up):
+    """QB-A08: deck boards run the long way of the deck (the joists span the short way,
+    viewer3d._add_drawn_deck), i.e. across the joists. The board maps run their boards
+    along v, so a deck that is longer in x turns its texture a quarter turn."""
+    xs = [p[0] for p in vs]
+    ys = [p[1] for p in vs]
+    if (max(xs) - min(xs)) > (max(ys) - min(ys)):
+        return (0.0, -1.0, 0.0), (1.0, 0.0, 0.0)
+    return along, up
+
+
 def _grain_axes(vs, n):
     """Texture axes for rough framing lumber (CP 8.7, CQ-authorised): u along the face's
     longest edge, so the wood grain (it runs along u in the CC0 lumber set) follows the
@@ -1541,6 +1589,8 @@ def _emit(bucket, vs, n, tile, mat):
     """Fan-triangulate one polygon into the bucket, both sides."""
     ga = _grain_axes(vs, n) if mat in v3._FRAMING else None
     along, up = ga if ga is not None else _axes(n, mat)
+    if mat == 'deck' and abs(n[2]) > 0.9:
+        along, up = _deck_axes(vs, along, up)
     tu, tv = tile
     rows = bucket.rows
     base = len(rows)
@@ -1593,10 +1643,11 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
         planes.extend(v3._section_planes(faces, section, explode))
     if cutaway and mode == 'exterior':
         planes.append((center, R.T @ np.array([1.0, 0.0, 0.0])))
+    interior_skip = v3.interior_hidden(faces, center, view_world) if mode == 'interior' else None
     out = []
     for fc in faces:
         mat = fc['m']
-        if not v3._stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
+        if not v3._stage_allows(v3.stage_mat(fc), rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not filters.get('framing', True) and mat in v3._FRAMING:
             continue
@@ -1614,15 +1665,8 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
                 and mat in v3._INSIDE and rank != 0
                 and not (mat == 'joist' and (rank >= v3.SEQ_BASE or filters.get('framing_ghost')))):
             continue
-        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
-                                           'ridge', 'parapet', 'ground'):
+        if interior_skip is not None and id(fc) in interior_skip:
             continue
-        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
-            cx = sum(p[0] for p in vs) / len(vs)
-            cy = sum(p[1] for p in vs) / len(vs)
-            cz = sum(p[2] for p in vs) / len(vs)
-            if float(np.dot(np.array([cx, cy, cz]) - center, view_world)) < 0.0:
-                continue
         if style == 'lines' and mat == 'glass':
             continue
         if planes and mat != 'ground':
@@ -1733,6 +1777,253 @@ def _add_opening_pick_proxies(meshes, inset=0.0, proud=0.35):
     meshes.extend(extras)
 
 
+# Drip edge on a shingled roof (owner rule: a shingled roof gets drip edge,
+# never metal rake / eave trim). Render only: never in the face list, the
+# takeoff or the file. Built from the roof planes themselves, so any roof
+# shape the owner draws gets it on its outer eaves and rakes.
+DRIP_DROP_IN = 2.0          # face over the top of the fascia
+DRIP_PROUD_IN = 0.3         # outside the roof edge
+DRIP_LIFT_IN = 0.12         # over the shingle surface (no z-fight)
+
+
+def _pip_xy(x, y, poly):
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i][0], poly[i][1]
+        x2, y2 = poly[(i + 1) % n][0], poly[(i + 1) % n][1]
+        if (y1 > y) != (y2 > y):
+            xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < xi:
+                inside = not inside
+    return inside
+
+
+def _plane_z(n, p0, x, y):
+    if abs(n[2]) < 1e-6:
+        return None
+    return p0[2] - (n[0] * (x - p0[0]) + n[1] * (y - p0[1])) / n[2]
+
+
+def shingle_drip_edges(roofs, probe=2.0):
+    """Drip-edge quads [(poly, normal)] for the outer edges of shingled roof
+    planes. ``roofs`` is [(vs, n)] with n pointing up. An edge is outer when
+    the roof surface does not continue past it (eave or rake): the point
+    ``probe`` in beyond it, in its own plane, is on no roof plane. Ridges,
+    hips and valleys are covered by the next plane; edges that run up-slope
+    (a shed's high side, a lean-to against a wall) get none."""
+    planes = []
+    for vs, n in roofs:
+        if n is None or n[2] < 0.2 or n[2] > 0.995 or len(vs) < 3:
+            continue
+        planes.append((vs, n))
+    out = []
+    for vs, n in planes:
+        P = np.asarray(vs, float)
+        cen = P.mean(axis=0)
+        nn = np.asarray(n, float)
+        for i in range(len(P)):
+            a, b = P[i], P[(i + 1) % len(P)]
+            e = b - a
+            ln = float(np.linalg.norm(e))
+            if ln < 6.0:
+                continue
+            e = e / ln
+            o = np.cross(e, nn)
+            mid = (a + b) / 2.0
+            if float(np.dot(o, mid - cen)) < 0:
+                o = -o
+            if o[2] > 0.05:
+                continue                       # up-slope edge
+            q = mid + o * probe
+            covered = False
+            for vs2, n2 in planes:
+                z = _plane_z(n2, vs2[0], q[0], q[1])
+                if z is None or abs(z - q[2]) > 4.0:
+                    continue
+                if _pip_xy(q[0], q[1], vs2):
+                    covered = True
+                    break
+            if covered:
+                continue
+            oh = np.array([o[0], o[1], 0.0])
+            hl = float(np.linalg.norm(oh))
+            if hl < 1e-6:
+                continue
+            oh = oh / hl
+            lift = nn * DRIP_LIFT_IN
+            a1, b1 = a + lift + oh * DRIP_PROUD_IN, b + lift + oh * DRIP_PROUD_IN
+            dz = np.array([0.0, 0.0, DRIP_DROP_IN])
+            face = [tuple(a1), tuple(b1), tuple(b1 - dz), tuple(a1 - dz)]
+            out.append((face, tuple(oh)))
+            top = [tuple(a + lift), tuple(b + lift), tuple(b1), tuple(a1)]
+            out.append((top, tuple(nn)))
+    return out
+
+
+def gable_finishes(faces):
+    """{id(gable face): wall finish} so a gable end shows the cladding of the
+    outside wall under it (metal, stone, stucco...) on any building type, not
+    the building siding. Render only; gables that already carry a finish
+    (pole barns) are left alone."""
+    walls = []
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') not in ('ext', None):
+            continue
+        fin = f.get('finish') or {}
+        if not fin.get('cladding') or f.get('part') in ('wainscot', 'wainscot_cap', 'foundation_wall'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        P = np.asarray(f['v'], float)
+        walls.append((np.asarray(n, float), P, fin))
+    if not walls:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or f.get('finish'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        n = np.asarray(n, float)
+        G = np.asarray(f['v'], float)
+        t = np.array([-n[1], n[0], 0.0])
+        g0, g1 = float((G @ t).min()), float((G @ t).max())
+        gz = float(G[:, 2].min())
+        best = {}
+        for wn, W, fin in walls:
+            if abs(float(np.dot(wn, n))) < 0.98:
+                continue
+            if abs(float(np.dot(W.mean(axis=0) - G.mean(axis=0), n))) > 14.0:
+                continue
+            if abs(float(W[:, 2].max()) - gz) > 30.0:
+                continue
+            w0, w1 = float((W @ t).min()), float((W @ t).max())
+            ov = min(g1, w1) - max(g0, w0)
+            if ov <= 1.0:
+                continue
+            k = tuple(sorted((k, str(v)) for k, v in fin.items()))
+            best[k] = (best.get(k, (0.0, fin))[0] + ov, fin)
+        if best:
+            ov, fin = max(best.values(), key=lambda r: r[0])
+            if ov >= 0.5 * (g1 - g0):
+                out[id(f)] = dict(fin)
+    return out
+
+
+def gable_snaps(faces, reach=8.0):
+    """{id(gable face): (dx, dy, 0)} that moves a gable triangle out onto the
+    outer face of the wall under it (QB-A22). Pole-barn gables are built on the
+    wall centre line, so the gable sheets sat 3 in behind the wall sheets and the
+    step showed as a dark band level with the eaves. Houses already dress their
+    gables onto the wall face, so they get no move. Render only."""
+    walls = []
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') not in ('ext', None):
+            continue
+        if f.get('part') in ('wainscot', 'wainscot_cap', 'foundation_wall'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        walls.append((np.asarray(n, float), np.asarray(f['v'], float)))
+    if not walls:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or len(f.get('v', ())) < 3:
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        n = np.asarray(n, float)
+        G = np.asarray(f['v'], float)
+        t = np.array([-n[1], n[0], 0.0])
+        g0, g1 = float((G @ t).min()), float((G @ t).max())
+        gz = float(G[:, 2].min())
+        gc = G.mean(axis=0)
+        planes = {}          # wall plane offset -> [overlap along the gable, normal]
+        for wn, W in walls:
+            if abs(float(np.dot(wn, n))) < 0.98:
+                continue
+            if abs(float(W[:, 2].max()) - gz) > 3.0:
+                continue
+            w0, w1 = float((W @ t).min()), float((W @ t).max())
+            ov = min(g1, w1) - max(g0, w0)
+            if ov <= 1.0:
+                continue
+            d = float(np.dot(W.mean(axis=0) - gc, wn))
+            rec = planes.setdefault(round(d, 1), [0.0, wn])
+            rec[0] += ov
+        flush = [r for d, r in planes.items() if abs(d) <= 0.25 and r[0] >= 0.5 * (g1 - g0)]
+        fits = [(d, r) for d, r in planes.items() if 0.25 < d <= reach and r[0] >= 0.5 * (g1 - g0)]
+        if fits and not flush:
+            d, (_ov, wn) = max(fits, key=lambda dr: dr[1][0])
+            out[id(f)] = (float(wn[0] * d), float(wn[1] * d), 0.0)
+    return out
+
+
+def _clip_plane(vs, h):
+    """Keep the part of polygon ``vs`` where h(p) <= 0 (Sutherland-Hodgman)."""
+    out = []
+    n = len(vs)
+    for i in range(n):
+        a, b = vs[i], vs[(i + 1) % n]
+        ha, hb = h(a), h(b)
+        if ha <= 0.0:
+            out.append(tuple(a))
+        if (ha < 0.0 < hb) or (hb < 0.0 < ha):
+            t = ha / (ha - hb)
+            out.append(tuple(a[k] + (b[k] - a[k]) * t for k in range(3)))
+    return out
+
+
+def gable_roof_clips(faces, moves=None, reach=3.0, eps=0.02):
+    """{id(gable face): polygon} trimmed so no gable siding rises above the roof
+    over it (QB rake line, P3 after A01). The house gable is pushed out to the
+    wall face with its eave corners widened by the same amount but kept at the
+    plate height, so a sliver of up to an inch of siding stuck up through the
+    shingles along each rake and read as a light line. Render only."""
+    moves = moves or {}
+    roofs = []
+    for f in faces:
+        if f.get('m') != 'roof' or len(f.get('v', ())) < 3:
+            continue
+        P = np.asarray(f['v'], float)
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) < 0.2 or abs(n[2]) > 0.995:
+            continue
+        n = np.asarray(n, float)
+        roofs.append((n, float(np.dot(n, P[0])), P[:, 0].min(), P[:, 0].max(), P[:, 1].min(), P[:, 1].max()))
+    if not roofs:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or len(f.get('v', ())) < 3:
+            continue
+        dx, dy, dz = moves.get(id(f), (0.0, 0.0, 0.0))
+        vs = [(float(p[0]) + dx, float(p[1]) + dy, float(p[2]) + dz) for p in f['v']]
+        cut = []
+        for n, d, x0, x1, y0, y1 in roofs:
+            def h(p, n=n, d=d):
+                return (n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d) / n[2]
+            for p in vs:
+                if (x0 - 0.5 <= p[0] <= x1 + 0.5 and y0 - 0.5 <= p[1] <= y1 + 0.5
+                        and eps < h(p) <= reach):
+                    cut.append(h)
+                    break
+        if not cut:
+            continue
+        for h in cut:
+            vs = _clip_plane(vs, lambda p, h=h: h(p) - eps)
+            if len(vs) < 3:
+                break
+        out[id(f)] = vs if len(vs) >= 3 else []
+    return out
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None, plants=False):
     """Face list -> Scene of per-(item, material) meshes and PBR materials.
@@ -1762,6 +2053,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                            mode=mode, ghost=filters.get('ghost') or 0.0,
                            deck_look=filters.get('deck_look'),
                            sel_mats=filters.get('sel_mats'))
+    res.post_frame = any(f.get('m') in ('pole', 'girt') for f in faces)
     buckets: dict = {}
     lo = [1e18, 1e18, 1e18]
     hi = [-1e18, -1e18, -1e18]
@@ -1774,6 +2066,12 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     entries = {}          # entry door uid -> points -> front walk
 
     FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
+    shaded = res.style == 'shaded'
+    gable_fin = gable_finishes(faces) if shaded else {}
+    gable_mv = gable_snaps(faces)
+    gable_cut = gable_roof_clips(faces, gable_mv)
+    unclipped = not (filters.get('section') or (filters.get('cutaway') and mode == 'exterior'))
+    drip_roofs = []       # shingled roof planes -> drip edge (owner rule)
 
     def put(uid, part, key, vs, n, matname, fc=None):
         spec = res.spec(key)
@@ -1814,6 +2112,22 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         uid = fc.get('uid')
         mat = fc['m']
+        if mat == 'gable' and id(fc) in gable_cut and len(vs) == len(fc['v']):
+            lz = float(vs[0][2]) - float(fc['v'][0][2])     # storey lift / explode
+            vs = [(p[0], p[1], p[2] + lz) for p in gable_cut[id(fc)]]
+            if len(vs) < 3:
+                continue
+            n = _normal(vs)
+            if n is None:
+                continue
+        elif mat == 'gable' and id(fc) in gable_mv:
+            dx, dy, dz = gable_mv[id(fc)]
+            vs = [(p[0] + dx, p[1] + dy, p[2] + dz) for p in vs]
+        if mat == 'gable' and id(fc) in gable_fin:
+            fc = dict(fc, finish=gable_fin[id(fc)])
+        if (mat == 'roof' and shaded and unclipped
+                and res.key_for(fc).startswith('shingle:')):
+            drip_roofs.append((vs, n if n[2] >= 0 else tuple(-float(c) for c in n)))
         if mat == 'ground':
             # The viewer draws one large ground plane that fades into the fog
             # instead of a lot-sized square with a hard edge.
@@ -1893,6 +2207,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         put(uid, part, res.key_for(fc), vs, n, mat, fc)
 
+    if drip_roofs:
+        dkey = f"trimpaint:{_hexn(res.pal.get('fascia') or res.pal.get('trim'), '#ffffff')}"
+        for poly, dn in shingle_drip_edges(drip_roofs):
+            put(-1, 'drip_edge', dkey, poly, dn, 'fascia')
     meshes = []
     for (uid, part, key), b in buckets.items():
         if not b.idx:
@@ -2198,7 +2516,7 @@ def camera_params(cam, w, h):
         # View3D.lookAt uses world Y-up and does not receive the orbit up,
         # so CPU rays (253-pick harness, 3D drag) must use the same up.
         'eye': to_quick(eye), 'target': to_quick(target), 'up': (0.0, 1.0, 0.0),
-        'fov': max(1.0, min(150.0, vfov)), 'ortho': ortho, 'mag': scale,
+        'fov': max(1.0, min(75.0, vfov)), 'ortho': ortho, 'mag': scale,  # QB-A12: was 150
         'near': max(1.0, dist * 0.01), 'far': dist * 40.0 + 20000.0,
     }
 

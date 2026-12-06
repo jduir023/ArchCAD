@@ -901,8 +901,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),
                repr(sorted(self._paint_colors().items())), self._wall_hex]
         if self._mode == 'interior' or f.get('cutaway'):
-            key += [round(cam['az'], 2), round(cam['el'], 2),
-                    tuple(np.round(np.asarray(cam['center'], float), 0).tolist())]
+            key += list(self._cut_cam_key())     # held while an orbit drag is live (CQ-22)
         return tuple(key)
 
     def _sync(self):
@@ -1030,13 +1029,12 @@ class DennGLWidget(v3.Viewer3DWidget):
 
     def wheelEvent(self, e):
         """Zoom toward the cursor: the point under it stays put."""
-        f = 1.0015 ** e.angleDelta().y()
         w, h = max(1, self.width()), max(1, self.height())
         px = e.position().x() - w / 2.0
         py = e.position().y() - h / 2.0
+        f = self._zoom_by(1.0015 ** e.angleDelta().y())     # clamped (QB-A12)
         self._cam['panx'] = px - (px - self._cam.get('panx', 0.0)) * f
         self._cam['pany'] = py - (py - self._cam.get('pany', 0.0)) * f
-        self._cam['scale'] *= f
         self.update()
 
     # -- rays and picking ----------------------------------------------------------
@@ -1255,11 +1253,18 @@ class DennGLWidget(v3.Viewer3DWidget):
             self._request_frame()   # passes were resized for the still: settle the screen again
 
     def save_png(self, path, supersample=2):
-        img = self.render_image(max(1, self.width()) * supersample,
-                                max(1, self.height()) * supersample)
+        """Save Image: the view's frame at the view's size.  supersample > 1 renders the
+        still at N x and filters it back down (anti-aliasing), so the file is the size and
+        framing on screen, not N x larger (QB-A18).  Falls back to the screen grab."""
+        ss = max(1, int(supersample or 1))
+        vw, vh = self._view_px()
+        img = self.render_image(vw * ss, vh * ss)
         if img is None or img.isNull():
             return super().save_png(path, supersample=supersample)
-        return img.save(path)
+        if ss > 1:
+            img = img.scaled(vw, vh, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        return bool(img.save(path))
 
     def grab(self, *args):
         if not args and not self._failed and self._ctx is not None:

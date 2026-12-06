@@ -321,10 +321,13 @@ _STAGE_SPAN = {
     'hurricane': (0, 0),
     'tji_flange': (0, 0), 'tji_web': (0, 0), 'osb_rim': (0, 0),
     'lvl': (0, 0), 'footing': (0, 0),
-    'beam': (0, 1),
+    'beam': (0, 4),                       # a beam stays with the posts it spans (QB-A17)
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
     'porch': (0, 4), 'deck_frame': (0, 4), 'cover_frame': (0, 4),
-    'wall_ext': (1, 4), 'floor': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
+    # The subfloor is decked before the walls go up (platform framing), so it
+    # shows from Framing on; a picked floor is visible there (QB-A16/A17).
+    'floor': (0, 4),
+    'wall_ext': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
     'fascia': (2, 4), 'soffit': (2, 4), 'ridge': (2, 4), 'parapet': (2, 4),
     'trim': (2, 4), 'glass': (2, 4), 'frame': (2, 4), 'sill': (2, 4),
     'door': (2, 4), 'shutter': (2, 4), 'deck': (2, 4), 'rail': (2, 4),
@@ -365,12 +368,35 @@ def _top_plates_in():
 
 
 
+# Floor framing of an upper storey is built on the walls below it, so in the build
+# sequence it arrives with the wall framing, not with the ground-floor deck (QB-A09).
+_UPPER_FLOOR_FRAMING = ('joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl')
+
+
+def stage_mat(fc):
+    """The material a face is STAGED as.  The shaded house foundation wall is
+    drawn with the wall-skin pipeline (m 'wall_ext', block wainscot finish) but
+    it is poured / laid before the framing, so it shows from the foundation step
+    on like any foundation (QB-A05: the house floated at the framing stage).
+    Floor framing on storey 2 and up stages as '<mat>_up' (QB-A09)."""
+    if fc.get('part') == 'foundation_wall':
+        return 'foundation'
+    m = fc.get('m')
+    if m in _UPPER_FLOOR_FRAMING:
+        try:
+            if int(fc.get('lift') or 0) >= 2:
+                return m + '_up'
+        except (TypeError, ValueError):
+            pass
+    return m
+
+
 def _stage_allows(mat, rank, ghost=False, subfloor=True):
     """Does a face of material ``mat`` show at stage rank ``rank``?  ``ghost`` (framing ghost)
     keeps every framing member visible at every stage."""
     if not subfloor and mat == 'floor':
         return False                      # session view option: sub-floor not installed
-    if ghost and mat in _FRAMING:
+    if ghost and (mat in _FRAMING or (mat.endswith('_up') and mat[:-3] in _FRAMING)):
         return True
     if rank >= SEQ_BASE:
         i = rank - SEQ_BASE
@@ -407,25 +433,32 @@ for _i, (_lab, _key) in enumerate(BUILD_SEQUENCE[:-1]):
     _STAGE_RANK[_key] = SEQ_BASE + _i
 _SEQ_SPAN = {
     'ground': (0, 10), 'footing': (0, 2), 'foundation': (1, 10), 'post': (1, 10), 'porch': (1, 10),
-    'beam': (1, 4),
-    'joist': (2, 2), 'tji_flange': (2, 2), 'tji_web': (2, 2), 'osb_rim': (2, 2), 'lvl': (2, 2),
+    # QB-A17: a real build. The beam stays with its posts; floor joists stay through wall and
+    # roof framing (until the deck and sheathing close them in); fascia, soffit and the drip
+    # edge go on with the roofing, before the shingles are finished.
+    'beam': (1, 10),
+    'joist': (2, 4), 'tji_flange': (2, 4), 'tji_web': (2, 4), 'osb_rim': (2, 4), 'lvl': (2, 4),
     'deck_frame': (2, 10), 'floor': (3, 10), 'cover_frame': (4, 10),
     'stud': (3, 4), 'plate': (3, 4), 'header': (3, 4), 'pole': (3, 4), 'girt': (3, 4),
     'roof_frame': (4, 4), 'hurricane': (4, 4),
     'wall_ext': (5, 10), 'gable': (5, 10), 'roof': (5, 10),
     'frame': (6, 10), 'glass': (6, 10), 'sill': (6, 10), 'door': (6, 10),
     'ridge': (7, 10), 'parapet': (7, 10),
-    'fascia': (8, 10), 'soffit': (8, 10), 'trim': (8, 10), 'shutter': (8, 10),
+    'fascia': (7, 10), 'soffit': (7, 10), 'trim': (8, 10), 'shutter': (8, 10),
     'deck': (8, 10), 'rail': (8, 10),
     'wall_int': (9, 10), 'ceiling': (9, 10),
 }
+for _m in _UPPER_FLOOR_FRAMING:
+    _STAGE_SPAN[_m + '_up'] = _STAGE_SPAN[_m]
+    _SEQ_SPAN[_m + '_up'] = (3, 4)          # with the wall framing it stands on
 # Materials that make a stage worth showing on the scrubber (a stage that would show nothing
 # new for this model is skipped; no stage is invented for work the viewer cannot draw).
 _SEQ_APPEARS = (
     {'ground', 'footing'}, {'foundation', 'post', 'porch', 'beam'},
     {'joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'deck_frame'},
-    {'stud', 'plate', 'header', 'pole', 'girt', 'floor'}, {'roof_frame', 'hurricane'},
-    {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof'},
+    {'stud', 'plate', 'header', 'pole', 'girt', 'floor', 'joist_up', 'tji_flange_up', 'tji_web_up',
+     'osb_rim_up', 'lvl_up'}, {'roof_frame', 'hurricane'},
+    {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof', 'fascia', 'soffit'},
     {'fascia', 'soffit', 'trim', 'shutter', 'deck', 'rail', 'ridge', 'parapet'},
     {'wall_int', 'ceiling'}, None,
 )
@@ -444,6 +477,43 @@ def available_sequence(mats):
         if need is None or i == 0 or (mats & need):
             out.append(i)
     return out
+# Interior mode (QB-A03): the lid comes off (roof, rakes, soffits, ridge, parapet and the
+# ceilings, so the rooms read from above) and the walls nearer the camera than the model's
+# centre go. An opening (glass, frame, sill, shutter, door, trim with one item uid) goes or
+# stays as one piece, judged by the centre of all its faces, so it never floats without its
+# wall. The ground stays: yard, beds and props keep standing on it.
+INTERIOR_LID = frozenset({'roof', 'gable', 'fascia', 'soffit', 'ridge', 'parapet', 'ceiling'})
+INTERIOR_NEAR = frozenset({'wall_ext', 'wall_int', 'trim'})
+INTERIOR_OPENING = frozenset({'glass', 'frame', 'sill', 'shutter', 'door', 'trim'})
+
+
+def interior_hidden(faces, center, view_world):
+    """ids of the faces Interior mode leaves out, for a camera looking along view_world
+    at center.  Shared by Classic (painter and GL), Quick and DennGL."""
+    center = np.asarray(center, float)
+    vw = np.asarray(view_world, float)
+    hidden = set()
+    groups = {}
+    for f in faces:
+        m = f.get('m')
+        if m in INTERIOR_LID:
+            hidden.add(id(f))
+            continue
+        uid = f.get('uid')
+        if m in INTERIOR_OPENING and uid is not None and not f.get('ext_wall'):
+            groups.setdefault(uid, []).append(f)
+            continue
+        if m in INTERIOR_NEAR and f.get('v'):
+            c = np.mean(np.asarray(f['v'], float), axis=0)
+            if float(np.dot(c - center, vw)) < 0.0:
+                hidden.add(id(f))
+    for fs in groups.values():
+        pts = np.asarray([p for f in fs for p in f['v']], float)
+        if len(pts) and float(np.dot(pts.mean(axis=0) - center, vw)) < 0.0:
+            hidden.update(id(f) for f in fs)
+    return hidden
+
+
 # Interior-only masses. Drawn in a solid exterior view they sort over the roof.
 _INSIDE = {'ceiling', 'joist', 'post'}
 # One pen on every tile of these turns a hip into a spiderweb.
@@ -1578,6 +1648,10 @@ def _floor_truss_joist(faces, x0, y0, x1, y1, z0, z1, story):
 
 
 
+# Fascia board depth on eaves and rakes; the boxed soffit closes at its bottom edge.
+FASCIA_H = 8.0
+
+
 def _rake_overhang(eave):
     """Gable/rake overhang past the end wall, same edge the roof uses.
 
@@ -1594,7 +1668,22 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
     r = _rake_overhang(e) if rake is None else float(rake)
     if r < 1:
         return
-    fascia_h = 8.0
+    fascia_h = FASCIA_H
+
+    def close_corner(P, s_e, s_w, d_in, d_out, z_w):
+        """At an eave end the flat eave soffit stays at the fascia top (ze) while the
+        rake soffit now starts at the fascia bottom: close the step with a fascia
+        return across the rake overhang and a cheek on the wall line, so no slot opens
+        into the box.  z_w: rake soffit height over the wall line."""
+        lo = ze - fascia_h
+        _add(faces, [P(s_e, d_in, lo), P(s_e, d_out, lo), P(s_e, d_out, ze), P(s_e, d_in, ze)],
+             'fascia', lift)
+        if z_w <= ze:
+            cheek = [P(s_e, d_in, lo), P(s_w, d_in, z_w), P(s_w, d_in, ze), P(s_e, d_in, ze)]
+        else:
+            sc = s_e + (s_w - s_e) * fascia_h / max(z_w - lo, 1e-6)
+            cheek = [P(s_e, d_in, lo), P(sc, d_in, ze), P(s_e, d_in, ze)]
+        _add(faces, cheek, 'fascia', lift)
     if along_y:
         midx = (minx + maxx) / 2.0
         for y, y_in in ((miny - r, miny), (maxy + r, maxy)):
@@ -1614,9 +1703,14 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
                 za, zb = z_at(x0), z_at(x1)
                 _add(faces, [(x0, y, za - fascia_h), (x1, y, zb - fascia_h),
                              (x1, y, zb), (x0, y, za)], 'fascia', lift)
-                # Soffit under the rake, wall line to fly.
-                _add(faces, [(x0, y_in, za), (x1, y_in, zb),
-                             (x1, y, zb), (x0, y, za)], 'soffit', lift)
+                # Soffit under the rake, wall line to fly, at the fascia bottom: parallel
+                # to the roof but never in its plane (QB-A01: it z-fought the shingles).
+                _add(faces, [(x0, y_in, za - fascia_h), (x1, y_in, zb - fascia_h),
+                             (x1, y, zb - fascia_h), (x0, y, za - fascia_h)], 'soffit', lift)
+                for s_e, s_w in ((minx - e, minx), (maxx + e, maxx)):
+                    if s_e in (x0, x1):
+                        close_corner(lambda s_, d_, z_: (s_, d_, z_), s_e, s_w, y_in, y,
+                                     z_at(s_w) - fascia_h)
     else:
         midy = (miny + maxy) / 2.0
         for x, x_in in ((minx - r, minx), (maxx + r, maxx)):
@@ -1632,8 +1726,12 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
                 za, zb = z_at(y0), z_at(y1)
                 _add(faces, [(x, y0, za - fascia_h), (x, y1, zb - fascia_h),
                              (x, y1, zb), (x, y0, za)], 'fascia', lift)
-                _add(faces, [(x_in, y0, za), (x_in, y1, zb),
-                             (x, y1, zb), (x, y0, za)], 'soffit', lift)
+                _add(faces, [(x_in, y0, za - fascia_h), (x_in, y1, zb - fascia_h),
+                             (x, y1, zb - fascia_h), (x, y0, za - fascia_h)], 'soffit', lift)
+                for s_e, s_w in ((miny - e, miny), (maxy + e, maxy)):
+                    if s_e in (y0, y1):
+                        close_corner(lambda s_, d_, z_: (d_, s_, z_), s_e, s_w, x_in, x,
+                                     z_at(s_w) - fascia_h)
 
 
 def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing):
@@ -2082,6 +2180,11 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
         return raw
     minx, miny, maxx, maxy = bb
     cx, cy = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+    # A boxed rake (sloped soffit faces present) closes FASCIA_H under the roof plane;
+    # the frieze hangs under that soffit, not hidden inside the box (QB-A01).
+    rake_box = any(f.get('m') == 'soffit' and len(f.get('v', ())) >= 3
+                   and max(v[2] for v in f['v']) - min(v[2] for v in f['v']) > 0.5 for f in raw)
+    drop = FASCIA_H if rake_box else 0.0
     extra = []
     for f in raw:
         if f.get('m') != 'gable' or len(f.get('v', ())) != 3:
@@ -2117,8 +2220,8 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
             b = list(w); b[axis] += sg * proud
             g = dict(f)
             g['m'] = 'fascia'
-            g['v'] = [tuple(a), tuple(b),
-                      (b[0], b[1], b[2] - frieze_h), (a[0], a[1], a[2] - frieze_h)]
+            g['v'] = [(a[0], a[1], a[2] - drop), (b[0], b[1], b[2] - drop),
+                      (b[0], b[1], b[2] - drop - frieze_h), (a[0], a[1], a[2] - drop - frieze_h)]
             extra.append(g)
     return raw + extra
 
@@ -7969,6 +8072,8 @@ def _draw_face(painter, rec, colors):
     mat, pts, sh = rec['mat'], rec['pts'], rec['shade']
     if rec.get('rgb'):
         base = QColor(rec['rgb'])
+    elif mat == 'ridge' and (rec.get('detail') or '') in ('metal', 'shingles', 'shingle'):
+        base = QColor(colors.get('roof', '#888888'))     # ridge cap = roof material (owner rule)
     else:
         base = QColor(colors.get(mat, '#888888'))
     # A dim face used to pull white siding down to gray. Course shadows
@@ -8246,10 +8351,11 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
         top_lift = max(lifts) if lifts else 1
 
     ground, building, base_pts = [], [], []
+    interior_skip = interior_hidden(faces, center, view_world) if mode == 'interior' else None
     maxz = 1.0
     for fc in faces:
         mat = fc['m']
-        if not _stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
+        if not _stage_allows(stage_mat(fc), rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not show_framing and mat in _FRAMING:
             continue
@@ -8268,12 +8374,8 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
         if (mode == 'exterior' and not cutaway and explode < 1.0
                 and mat in _INSIDE and rank != 0):
             continue
-        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
-                                           'ridge', 'parapet', 'ground'):
+        if interior_skip is not None and id(fc) in interior_skip:
             continue
-        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
-            if float(np.dot(cen - center, view_world)) < 0:
-                continue
         cuts_world = []
         clip_list = []
         if cutaway and mat in _CUT:
@@ -8836,6 +8938,30 @@ class Viewer3DWidget(QWidget):
         }
 
     def save_png(self, path, supersample=2):
+        """Save Image writes the picture on screen: same renderer, camera, toggles and
+        size (QB-A02 / QB-A13).  Only when the view cannot be grabbed does it fall back
+        to the painter, then scaled back to the view's size."""
+        img = self._screen_image(supersample)
+        if img is None or img.isNull():
+            img = self._painter_image(supersample)
+        return bool(img is not None and not img.isNull() and img.save(path))
+
+    def _view_px(self):
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        return max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr)))
+
+    def _screen_image(self, supersample=1):
+        """The widget exactly as drawn on screen (children included), or None."""
+        try:
+            pm = self.grab()
+        except Exception:
+            return None
+        if pm is None or pm.isNull():
+            return None
+        return pm.toImage().convertToFormat(QImage.Format.Format_RGB32)
+
+    def _painter_image(self, supersample=2):
+        supersample = max(1, int(supersample or 1))
         w = max(1, self.width()) * supersample
         h = max(1, self.height()) * supersample
         img = QImage(w, h, QImage.Format.Format_RGB32)
@@ -8849,7 +8975,11 @@ class Viewer3DWidget(QWidget):
                     mode=self._mode, hud=self._hud(), reflect=self._reflect,
                     filters=self._filters())
         p.end()
-        return img.save(path)
+        if supersample > 1:
+            vw, vh = self._view_px()
+            img = img.scaled(vw, vh, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        return img
 
     def reset_view(self):
         w = max(1, self.width())
@@ -8942,7 +9072,7 @@ class Viewer3DWidget(QWidget):
         self._dragged = True
         if self._btn == Qt.MouseButton.LeftButton:
             self._cam['az'] += dx * 0.01
-            self._cam['el'] = max(-1.5, min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
+            self._cam['el'] = max(self._min_elev(), min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
         else:
             self._cam['panx'] += dx
             self._cam['pany'] += dy
@@ -8952,17 +9082,87 @@ class Viewer3DWidget(QWidget):
         show_menu = (
             self._btn == Qt.MouseButton.RightButton and not self._dragged
         )
+        was_drag = bool(self._dragged)
         pos = e.globalPosition().toPoint()
         self._last = None
         self._press = None
         self._btn = None
         self._dragged = False
+        if was_drag and (self._mode == 'interior' or self._cutaway):
+            self.update()                  # the held cut view rebuilds once, now (CQ-22)
         if show_menu:
             self.menu_requested.emit(pos)
 
+    def _cut_cam_key(self):
+        """Camera part of the scene key in Interior / Cutaway views, where the cut follows the
+        camera. While an orbit / pan drag is live the key holds the value from the drag's start,
+        so the scene is rebuilt once on release instead of on almost every frame (CQ-22)."""
+        cam = self._cam
+        cur = (round(float(cam['az']), 2), round(float(cam['el']), 2),
+               tuple(np.round(np.asarray(cam['center'], float), 0).tolist()))
+        held = getattr(self, '_cut_key_held', None)
+        if getattr(self, '_press', None) is not None and getattr(self, '_dragged', False) and held is not None:
+            return held
+        self._cut_key_held = cur
+        return cur
+
     def wheelEvent(self, e):
-        self._cam['scale'] *= 1.0015 ** e.angleDelta().y()
+        self._zoom_by(1.0015 ** e.angleDelta().y())
         self.update()
+
+    # Orbit / zoom limits (QB-A11, QB-A12), from this model's own size and grade.
+    EYE_OVER_GRADE_IN = 12.0
+    MAX_FOV_DEG = 75.0
+    MAX_ZOOM_X_FIT = 20.0
+
+    def _grade_z(self):
+        faces = self._faces or ()
+        key = (id(faces), len(faces))
+        if getattr(self, '_grade_key', None) != key:
+            gz = [max(p[2] for p in fc['v']) for fc in faces if fc.get('m') == 'ground' and fc.get('v')]
+            if not gz:
+                gz = [min(p[2] for p in fc['v']) for fc in faces if fc.get('v')]
+            self._grade_key, self._grade_val = key, (max(gz) if gz else 0.0)
+        return self._grade_val
+
+    def _min_elev(self):
+        """Lowest orbit elevation that keeps the eye above the grade.  A section view is
+        the deliberate way under the ground and keeps the old free range."""
+        try:
+            if self._filters().get('section'):
+                return -1.5
+        except Exception:
+            pass
+        cam = self._cam
+        fovm = max(0.35, min(3.0, float(cam.get('fov', 1.0) or 1.0)))
+        dist = float(cam.get('dist', 1000.0) or 1000.0) * fovm
+        tz = float(np.asarray(cam.get('center', (0.0, 0.0, 0.0)), float)[2])
+        # eye_z = target_z + sin(el) * dist (camera above when el > 0).
+        s = (self._grade_z() + self.EYE_OVER_GRADE_IN - tz) / max(dist, 1e-6)
+        return max(-1.5, math.asin(max(-1.0, min(1.0, s))))
+
+    def _zoom_range(self):
+        """(min, max) camera scale: never wider than MAX_FOV_DEG, never closer than
+        MAX_ZOOM_X_FIT times the Reset View fit."""
+        cam = self._cam
+        w, h = max(1, self.width()), max(1, self.height())
+        fovm = max(0.35, min(3.0, float(cam.get('fov', 1.0) or 1.0)))
+        raw = float(cam.get('dist', 1000.0) or 1000.0)
+        lo = (h / 2.0) / (raw * fovm * math.tan(math.radians(self.MAX_FOV_DEG / 2.0)))
+        fit = 0.60 * min(w, h) * 2.6 / raw          # reset_view: scale 0.6*min/diag, dist 2.6*diag
+        return lo, max(lo, fit * self.MAX_ZOOM_X_FIT)
+
+    def _zoom_by(self, f):
+        """Multiply the zoom by f inside the limits; returns the factor applied."""
+        old = float(self._cam.get('scale', 1.0) or 1.0)
+        lo, hi = self._zoom_range()
+        new = old * f
+        if f < 1.0:
+            new = max(new, min(old, lo))
+        elif f > 1.0:
+            new = min(new, max(old, hi))
+        self._cam['scale'] = new
+        return new / old if old else 1.0
 
     def keyPressEvent(self, e):
         if not self._walk:
@@ -8996,6 +9196,20 @@ class Viewer3DWidget(QWidget):
             return
         self._cam['center'] = np.asarray(self._cam['center'], float) + move
         self.update()
+
+
+_BASE_VIEW_KEYS = None
+
+
+def _base_view_keys(parent=None):
+    """Attribute names a plain Viewer3DWidget sets up: the view state every renderer shares."""
+    global _BASE_VIEW_KEYS
+    if _BASE_VIEW_KEYS is None:
+        w = Viewer3DWidget(parent)
+        _BASE_VIEW_KEYS = frozenset(vars(w))
+        w.hide()
+        w.deleteLater()
+    return _BASE_VIEW_KEYS
 
 
 RENDERER_ENV = 'DENNCAD_RENDERER'
@@ -9372,6 +9586,16 @@ class Viewer3DDialog(QDialog):
                 view.set_story_items(items)
             except Exception:
                 pass
+        # The kept dialog must describe the NEW drawing, as a fresh one does: the build
+        # sequence list and the caption came from the previous (often the pre-warm)
+        # model before, so the same plan showed 10 stages or 2 (QB-A04 / W-010).
+        try:
+            view.set_roof_style(self._roof_style)
+            view.set_foundation_name(self._fdn.currentText())
+            view.set_stage(self._stage_key or 'furnished')
+        except Exception:
+            pass
+        self._seq_refresh()
         try:
             view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
         except Exception:
@@ -9433,6 +9657,7 @@ class Viewer3DDialog(QDialog):
         self.setWindowTitle('DennCad 3D')
         self.renderer_kind = 'classic'
         self.renderer_note = ''
+        self.renderer_log = []
         self.resize(1180, 820)
         self.setStyleSheet(
             'QDialog{background:#0e1116;} QLabel{color:#cfe0f0;font-size:9pt;} '
@@ -9768,7 +9993,7 @@ class Viewer3DDialog(QDialog):
 
     def _seq_refresh(self):
         """Recompute which sequence stages show something for this model."""
-        mats = {fc.get('m') for fc in getattr(self._view, '_faces', ()) or ()}
+        mats = {stage_mat(fc) for fc in getattr(self._view, '_faces', ()) or ()}
         self._seq_avail = available_sequence(mats)
         self._seq_slider.blockSignals(True)
         self._seq_slider.setRange(0, len(self._seq_avail) - 1)
@@ -9780,6 +10005,9 @@ class Viewer3DDialog(QDialog):
         self._seq_slider.setValue(pos)
         self._seq_slider.blockSignals(False)
         self._seq_slider.setToolTip(' > '.join(BUILD_SEQUENCE[i][0] for i in self._seq_avail))
+        lab = getattr(self, '_seq_label', None)
+        if lab is not None and self._seq_avail:
+            lab.setText(f'{pos + 1}/{len(self._seq_avail)}  {BUILD_SEQUENCE[self._seq_avail[pos]][0]}')
 
     def _seq_set_pos(self, pos):
         pos = max(0, min(len(self._seq_avail) - 1, int(pos)))
@@ -10190,8 +10418,10 @@ class Viewer3DDialog(QDialog):
                     self.renderer_kind = 'denngl'
                     return view
                 self.renderer_note = f'DennGL unavailable: {why}'[:160]
+                self._log_renderer('denngl', why)
             except Exception as exc:  # never crash the 3D window
                 self.renderer_note = f'DennGL unavailable: {type(exc).__name__}: {exc}'[:160]
+                self._log_renderer('denngl', f'{type(exc).__name__}: {exc}')
         if renderer != 'classic':
             try:
                 from viewer3d_quick import QuickViewer3DWidget, quick_available
@@ -10202,8 +10432,10 @@ class Viewer3DDialog(QDialog):
                     self.renderer_kind = 'quick'
                     return view
                 self.renderer_note = why
+                self._log_renderer('quick', why)
             except Exception as exc:  # never crash the 3D window
                 self.renderer_note = f'{type(exc).__name__}: {exc}'
+                self._log_renderer('quick', self.renderer_note)
         self.renderer_kind = 'classic'
         return Viewer3DWidget(self)
 
@@ -10222,30 +10454,62 @@ class Viewer3DDialog(QDialog):
             return f'Classic 3D ({self.renderer_note})    ' + tip
         return tip
 
+    def _log_renderer(self, kind, reason):
+        """Keep (renderer, reason) for every renderer that could not start or draw (CQ-10)."""
+        log = list(getattr(self, 'renderer_log', None) or [])
+        log.append((kind, str(reason)[:160]))
+        self.renderer_log = log
+        import logging
+        logging.getLogger('denncad.3d').warning('3D renderer %s unavailable: %s', kind, str(reason)[:160])
+
     def _quick_failed(self, reason):
-        """Quick 3D / DennGL could not draw: swap in Classic 3D with the same state."""
+        """The live view could not draw: swap in the next renderer of the one ordered chain
+        (DennGL, then Quick 3D, then Classic 3D) with the same view state (CQ-10). Each
+        reason is kept in ``renderer_log`` and the note names every renderer that failed."""
         old = self._view
         if self.renderer_kind not in ('quick', 'denngl') or old is None:
             return
         failed_kind = 'DennGL' if self.renderer_kind == 'denngl' else 'Quick 3D'
+        self._log_renderer(self.renderer_kind, reason)
         rel = getattr(old, 'release', None) if failed_kind == 'DennGL' else None
         if rel is not None:
             try:
                 rel()
             except Exception:
                 pass
-        new = Viewer3DWidget(self)
+        new, kind = None, 'classic'
+        if failed_kind == 'DennGL':
+            try:
+                from viewer3d_quick import QuickViewer3DWidget, quick_available
+                ok, why = quick_available()
+                if ok:
+                    new = QuickViewer3DWidget(self, load_qml=getattr(self, "_quick_load_qml", True))
+                    kind = 'quick'
+                else:
+                    self._log_renderer('quick', why)
+            except Exception as exc:  # never crash the 3D window
+                self._log_renderer('quick', f'{type(exc).__name__}: {exc}')
+                new = None
+        if new is None:
+            new = Viewer3DWidget(self)
+        # Carry the shared view state (camera, stage, toggles, faces). Only keys every 3D view
+        # has: a renderer's own internals (GL objects, upload queues) never cross over.
+        shared = _base_view_keys(self)
         for key in list(vars(new)):
-            if key in vars(old):
+            if key in vars(old) and (kind == 'classic' or key in shared):
                 setattr(new, key, getattr(old, key))
         lay = self.layout()
         lay.replaceWidget(old, new)
         old.hide()
         old.deleteLater()
         new.menu_requested.connect(self._show_menu)
+        if kind != 'classic':
+            new.failed.connect(self._quick_failed)
         self._view = new
-        self.renderer_kind = 'classic'
-        self.renderer_note = f'{failed_kind} unavailable: {reason}'[:160]
+        self.renderer_kind = kind
+        names = {'denngl': 'DennGL', 'quick': 'Quick 3D'}
+        self.renderer_note = '; '.join(f'{names.get(k, k)} unavailable: {r}'
+                                       for k, r in self.renderer_log)[:160]
         hint = getattr(self, '_hint', None)
         if hint is not None:
             hint.setText(self._hint_text())

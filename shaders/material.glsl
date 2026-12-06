@@ -72,22 +72,24 @@ vec2 parallax_uv(vec2 uv, vec3 view_ts) {
 
 struct Surface { vec3 albedo; vec3 N; float rough; float metal; float ao; float spec; };
 
-// Asphalt 3-tab shingles (task 7.2, own procedural).  uv in strips: u = one 36 in strip of three
-// 12 in tabs, v = six 5-5/8 in courses; v runs up-slope (the classic texture_maps convention:
-// t = 0 at the butt edge).  Granules fade out with the pixel footprint (no shimmer).
+// Asphalt 3-tab shingles (task 7.2, own procedural).  uv in strip units (36 x 33.75 in, the
+// PROC_SETS size), turned into inches: US 36 in strips of three 12 in tabs laid at a 5 in
+// exposure (QB-A20; was a metric 5-5/8 in course on a US strip); v runs up-slope
+// (t = 0 at the butt edge).  Granules fade out with the pixel footprint (no shimmer).
+const float SHINGLE_EXPOSURE_IN = 5.0;
 void proc_asphalt(vec2 uv, mat3 tbn, inout Surface s) {
     vec2 inch = uv * vec2(36.0, 33.75);
-    float cv = uv.y * 6.0;
+    float cv = inch.y / SHINGLE_EXPOSURE_IN;
     float course = floor(cv), t = fract(cv);
     float off = mod(course, 2.0) * 0.5 + (hash12(vec2(course, 3.1)) - 0.5) * 0.16;
-    float tu = uv.x * 3.0 + off;
+    float tu = inch.x / 12.0 + off;
     float tab = floor(tu), fu = fract(tu);
     float fw = max(max(fwidth(inch.x), fwidth(inch.y)), 1e-4);
     float aa = fw;
     // keyway slots (1/4 in) between tabs, from the butt up through the exposure
     float slot = 1.0 - smoothstep(0.125, 0.125 + aa, min(fu, 1.0 - fu) * 12.0);
     // shadow line: the course above overhangs this one by its butt thickness
-    float edge_in = (1.0 - t) * 5.625;
+    float edge_in = (1.0 - t) * SHINGLE_EXPOSURE_IN;
     float shadow = 1.0 - smoothstep(0.0, 0.45 + aa, edge_in);
     float h1 = hash12(vec2(tab, course) + 17.0), h2 = hash12(vec2(tab, course) * 1.7 + 5.0);
     float g1 = value_noise(inch * 11.0), g2 = value_noise(inch * 3.1 + 7.3);
@@ -125,6 +127,22 @@ void proc_vinyl(vec3 Nn, inout Surface s) {
 // along the member (side faces) or across its section (cut ends); T = member axis, |B| / |T| - 1 = piece seed.
 // Own procedural code, no texture files.
 uniform vec4 u_frame;               // r12: type (1 sawn, 2 LVL, 3 OSB, 4 PT), species (0 SPF .. 1 fir), incised, veneer stack (0 b2, 1 b1)
+uniform vec4 u_panel;               // QB-A19 sheathing joints: panel size in uv units (x, y), stagger per course, on
+
+// 4x8 sheathing joints (QB-A19): 1/8 in gaps on the panel grid, staggered half a panel per course,
+// faded out once a gap is under a pixel (no moire at distance).
+void panel_joints(vec2 uv, inout Surface s) {
+    vec2 p = uv / max(u_panel.xy, vec2(1e-4));
+    float row = floor(p.y);
+    vec2 f = fract(vec2(p.x + u_panel.z * mod(row, 2.0), p.y));
+    vec2 d_in = min(f, 1.0 - f) * vec2(96.0, 48.0);
+    float d = min(d_in.x, d_in.y);
+    float fw = max(fwidth(d), 1e-4);
+    float gap = 1.0 - smoothstep(0.0625, 0.0625 + fw, d);
+    float vis = 1.0 - smoothstep(0.6, 2.5, fw);
+    s.albedo *= 1.0 - 0.6 * gap * vis;
+    s.ao *= 1.0 - 0.45 * gap * vis;
+}
 
 float fr_h(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
 
@@ -347,6 +365,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     Tn = tl > 1e-5 ? Tn / tl : normalize(cross(abs(Nn.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0), Nn));
     vec3 Bn = cross(Nn, Tn) * (dot(cross(Nn, Tn), B) < 0.0 ? -1.0 : 1.0);
     mat3 tbn = mat3(Tn, Bn, Nn);
+    vec2 uv_tile = uv;                  // repeats of the spec tile (before the set-size scale)
     uv *= u_uv_scale;
     uv = parallax_uv(uv, transpose(tbn) * V);
     vec3 base = u_base_color;
@@ -367,6 +386,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     if (u_proc == 1) proc_asphalt(uv, tbn, s);
     if (u_proc == 2) proc_vinyl(Nn, s);
     if (u_proc == 3) proc_framing(uv, T, B, Nn, tbn, s);
+    if (u_panel.w > 0.5 && !bad_v(u_panel)) panel_joints(uv_tile, s);
     if (u_var.x > 0.0 || u_var.y > 0.0) {
         // tab-scale variation (shingles): smooth noise at the tab grid, so no hard cell edges
         float n1 = value_noise(uv * u_var.zw);

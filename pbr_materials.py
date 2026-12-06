@@ -95,14 +95,17 @@ def lap_params(albedo, tile):
 
 
 # No CC0 set (stay on the procedural texture_maps fallback for now).
+DECK_KINDS = ('deckwood', 'deckpt', 'deckcedar', 'deckredwood', 'deckcompg', 'deckcomps')
 PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage', 'macdroof'}
 
 # Procedural sets (no texture files): set id -> (shader id for u_proc, strip size in inches).
-# asphalt3tab: one 36 in strip of three 12 in tabs across, six 5-5/8 in courses up.
+# asphalt3tab: uv unit 36 x 33.75 in; the shader works in inches (three 12 in tabs per 36 in strip,
+# 5 in US exposure, QB-A20), so any spec tile (scene3d SHINGLE_TILE 36 x 30) lands at true size.
 # r9 vinyl_lap: flat vinyl (uniform colour, satin), the lap profile and the shadow under each butt come
 # from pbr.frag u_lap; one 48 in strip so the uv is the spec's own (scene3d tile).
 # r12 framing: framing members by tag (framing_mat.py: sawn SPF / fir, LVL, OSB, pressure treated); uv in inches
 PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75)), 'proc:vinyl_lap': (2, (48.0, 48.0)), 'proc:framing': (3, (1.0, 1.0))}
+OSB_PANEL_IN = (96.0, 48.0)     # QB-A19: a 4x8 sheet laid long side across
 VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 sits inside)
 
 # Task 9.4: how much each finish shows rain (look option 'wet' x this; pbr.frag u_wet_k).
@@ -356,7 +359,9 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
     if not sid:
         # Bake the Mac-D / AG rib procedural maps so DennGL's file-backed
         # MaterialBinder can bind them (no CC0 set matches this profile).
-        if kind in ('macdroof', 'wain'):
+        # QB-A08: decks had no CC0 set and no baked maps, so DennGL drew a flat tan slab;
+        # they now bind the same procedural board maps Quick uses (5.5 in boards, 1/8 in gaps).
+        if kind in ('macdroof', 'wain') or kind in DECK_KINDS:
             alb = str(_get(spec, 'albedo', '') or 'macdrib')
             try:
                 maps = _procedural_map_paths(alb, size=1024)
@@ -426,6 +431,10 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
     })
     if tint == 'texture' and kind != 'siding':
         out['base'] = (1.0, 1.0, 1.0)      # photo colour as-is (grass, soil, OSB, plywood)
+    if kind == 'osb':
+        # QB-A19: 4x8 panel joints (pbr.frag u_panel): panel size in uv units (uv = repeats of the
+        # spec tile), half-panel stagger per 48 in course, on.
+        out['panel'] = (OSB_PANEL_IN[0] / float(tile[0]), OSB_PANEL_IN[1] / float(tile[1]), 0.5, 1.0)
     if kind == 'siding' and tint == 'texture':
         out['base'] = (1.0, 1.0, 1.0)      # brick: photo colour; spec base is '#ffffff' already
     if kind in ('siding', 'wain'):         # r8: board / lap lines stay aligned (no stochastic offsets)

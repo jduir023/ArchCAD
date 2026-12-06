@@ -171,7 +171,9 @@ def _shrubs(site, keep_out=()):
                 hib.append((x, y))
             elif i in drop:
                 continue
-            if any((x - kx) ** 2 + (y - ky) ** 2 < kr * kr for kx, ky, kr in keep_out):
+            if any((x - k[0]) ** 2 + (y - k[1]) ** 2
+                   < (k[2] + (canopy_r(this, sc[1]) if len(k) > 3 and k[3] else 0.0)) ** 2
+                   for k in keep_out):
                 continue
             rows.append(_row(rng, x, y, site.ground_z, SHRUB, sc, this))
             owner.append((('f', kb), bed, [None if j in drop else q for j, q in enumerate(pts)], i))
@@ -247,7 +249,8 @@ def shrub_beds(site, inst):
 
 def place(site, vt, keep_out=()) -> np.ndarray:
     """-> float32 (n, INST_FLOATS) plants for this site and tier knobs (may be empty).
-    keep_out: (x, y, r) circles left free for props (AC pad)."""
+    keep_out: (x, y, r) circles left free for props (AC pad); (x, y, r, True) also keeps the
+    shrub's canopy outside r (QB-A23: AC service clearance)."""
     if site is None or not vt.get('veg_plants'):
         return np.zeros((0, INST_FLOATS), 'f4')
     z = site.ground_z

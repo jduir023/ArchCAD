@@ -31,7 +31,7 @@ import numpy as np
 from PySide6.QtCore import (
     QByteArray, QObject, QSize, QTimer, QUrl, Qt, Signal, Slot,
 )
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 import viewer3d as v3
@@ -325,6 +325,19 @@ _WARM_KEYS: set = set()
 WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
 # Cap geometry uploaded in one GUI turn so a house swap does not stall 400 ms.
 MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 1)
+# Leftover (non-shell) meshes per upload slice when their shader is already warm.
+TAIL_MAX_MESHES = 32
+TAIL_MAX_VERTS = 60000
+
+
+def _shader_sig(spec):
+    """Shader-relevant flags of a plain (untextured) material, else None."""
+    if spec is None or spec.albedo or spec.normal or spec.roughness_map:
+        return None
+    return (bool(spec.blend or float(spec.opacity) < 1.0), float(spec.transmission) > 0.0,
+            float(spec.clearcoat) > 0.0)
+
+
 SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
                'foundation', 'floor', 'fascia', 'ridge', 'soffit')
 # Parts the official probe (and the user) count as "walls and roof visible".
@@ -960,7 +973,39 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             # compiled leftovers in one go. First open still slices new
             # materials so compiles cannot stack.
             return len(leftover)
-        return MESH_UPLOAD_BATCH
+        return max(MESH_UPLOAD_BATCH, self._tail_batch(leftover))
+
+    def _tail_batch(self, leftover):
+        """Meshes after the shell (fixtures, decks, posts, trees...) in one slice.
+
+        A plain colour material (no texture maps) compiles to the same shader as any
+        other plain material with the same blend / transmission / clearcoat flags; only
+        its uniforms differ.  So every leftover mesh whose shader is already warm goes
+        in the slice, plus at most one new shader, capped by mesh and vertex count.
+        One mesh per turn took ~6 s to finish a furnished house, and a grab or a look
+        in that window showed a house without its doors, posts and fixtures (W-003).
+        """
+        sc = getattr(self, '_scene', None)
+        mats = getattr(sc, 'materials', None) or {}
+        warm = {_shader_sig(mats.get(k)) for k in _WARM_KEYS if k in mats}
+        warm.discard(None)
+        new_sig = None
+        n = verts = 0
+        for m in leftover:
+            sig = _shader_sig(mats.get(m.material))
+            if not (m.material in _WARM_KEYS or (sig is not None and sig in warm)):
+                if new_sig is not None or sig is None:
+                    if n == 0:
+                        return 1        # a textured or second new shader: alone
+                    break
+                new_sig = sig
+                warm.add(sig)
+            nv = int(len(m.verts)) if getattr(m, 'verts', None) is not None else 0
+            if n and (n >= TAIL_MAX_MESHES or verts + nv > TAIL_MAX_VERTS):
+                break
+            n += 1
+            verts += nv
+        return max(1, n)
 
     def _stripped_new_materials(self, sc, new_keys):
         """First publish of a textured material is color-only so the
@@ -1205,13 +1250,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def wheelEvent(self, e):
         """Zoom toward the cursor: the point under it stays put."""
-        f = 1.0015 ** e.angleDelta().y()
         w, h = max(1, self.width()), max(1, self.height())
         px = e.position().x() - w / 2.0
         py = e.position().y() - h / 2.0
+        f = self._zoom_by(1.0015 ** e.angleDelta().y())     # clamped (QB-A12)
         self._cam['panx'] = px - (px - self._cam.get('panx', 0.0)) * f
         self._cam['pany'] = py - (py - self._cam.get('pany', 0.0)) * f
-        self._cam['scale'] *= f
         self.update()
 
     def pick_at(self, x, y, emit=True):
@@ -1388,6 +1432,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def paintEvent(self, _e):
         pass
 
+    def _screen_image(self, supersample=1):
+        """Save Image = the Quick 3D frame on screen (QB-A02), never the Classic painter:
+        the scene graph's own framebuffer at the view's device size."""
+        q = getattr(self, '_quick', None)
+        if q is not None and not self._failed:
+            try:
+                img = q.grabFramebuffer()
+            except Exception:
+                img = None
+            if img is not None and not img.isNull():
+                return img.convertToFormat(QImage.Format.Format_RGB32)
+        return super()._screen_image(supersample)
+
     def update(self, *args):
         # Camera-only orbit (the official fps probe) must not queue a
         # full _sync on every 1 ms tick: that path stacked mid-sample
@@ -1437,8 +1494,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),
                repr(sorted(self._paint_colors().items())), self._wall_hex]
         if self._mode == 'interior' or f.get('cutaway'):
-            key += [round(cam['az'], 2), round(cam['el'], 2),
-                    tuple(np.round(np.asarray(cam['center'], float), 0).tolist())]
+            key += list(self._cut_cam_key())     # held while an orbit drag is live (CQ-22)
         return tuple(key)
 
     def _sync(self):

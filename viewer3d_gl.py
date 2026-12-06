@@ -32,6 +32,7 @@ from viewer3d import (
     _FILL, _FIXTURES, _FRAMING, _INSIDE, _LIGHT, _ROOF_LID, _ROOF_MATS,
     _STAGE_RANK, _camera_matrix, _lifted, _normal, _palette, _section_planes,
     _siding_of, _stage_allows, _story_keeps, _sun_from_hour, SKY_LOOKS,
+    interior_hidden, stage_mat,
 )
 
 _MAX_EDGE = 1600
@@ -762,10 +763,12 @@ class _Gpu:
         buckets = {'ground': [], 'opaque': [], 'ghost': [], 'glass': []}
         edges = {}
         ground_z = []
+        interior_skip = (interior_hidden(faces, center, view_world)
+                         if mode == 'interior' else None)
 
         for fc in faces:
             mat = fc['m']
-            if not _stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
+            if not _stage_allows(stage_mat(fc), rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
                 continue
             if not show_framing and mat in _FRAMING:
                 continue
@@ -783,16 +786,15 @@ class _Gpu:
             if (mode == 'exterior' and not cutaway and explode < 1.0
                     and mat in _INSIDE and rank != 0):
                 continue
-            if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
-                                               'ridge', 'parapet', 'ground'):
+            if interior_skip is not None and id(fc) in interior_skip:
                 continue
-            if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
-                if float(np.dot(cen - center, view_world)) < 0.0:
-                    continue
             if style == 'lines' and mat == 'glass':
                 continue
             n = _normal(verts)
-            col = _face_color(mat, fc.get('rgb'), colors, style, stage, mode)
+            # Ridge cap in the roof's own material (owner rule), not trim paint.
+            cmat = ('roof' if mat == 'ridge' and not fc.get('rgb')
+                    and (fc.get('detail') or '') in ('metal', 'shingles', 'shingle') else mat)
+            col = _face_color(cmat, fc.get('rgb'), colors, style, stage, mode)
             kind = _kind_for(mat, fc.get('detail'), pattern, style)
             along, across = _axes(verts, n, mat)
             base = len(pack)

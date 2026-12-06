@@ -33,19 +33,24 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    # CQ-21 B4: truss chords sized like the takeoff (2x4 up to 32 ft span), stations at the
-    # takeoff's truss spacing. Same face count; only roof_frame geometry moved (the rest is
-    # pinned unchanged in BASE_NONROOF). Was e18 '76801039', e24 'bfdec089', e0 '6086b9e0'.
-    'gable_30x40_e18': (2582, 'f9e023330d8d2ddf8863ec9cb9ca2d5fbabb20e32764031bd9dbaebaf971a33c'),
-    'gable_24x30_e24': (2052, '3b6b76bacb3c278f524d5dcaebe547bc1cb1f5a503a702949660ae3b6d7d8d44'),
+    # cq-fix-integ pin: two passed rows meet here. CQ-21 B4 (b9d4d18) moves only roof_frame
+    # (truss chords/stations like the takeoff); QB-A01 (27e7779) moves only non-roof faces
+    # (rake soffit + eave-end returns, +8). Checked: integ roof_frame == B4 roof_frame and
+    # integ non-roof == B5 non-roof, byte for byte, on all three gables. e0 has no eave so
+    # QB-A01 adds nothing there and it equals the B4 pin. Was B4 (2582,'f9e02333')/(2052,
+    # '3b6b76ba')/(2318,'47ad94cf'); B5 (2590,'baf69bb4')/(2060,'13b5dcf5')/(2318,'6086b9e0').
+    'gable_30x40_e18': (2590, 'e3ce8c2627847f41e38e74b17b1f22ba4fe1931c71ecbbd2e26b64058ccbdb84'),
+    'gable_24x30_e24': (2060, 'fd1d9de722b882281b27c938149b9e7ba3fb169d45c30bf7531de41b5384d4c7'),
     'gable_30x40_e0': (2318, '47ad94cf62e78f7a6618da69a8aaff23932e066daba3b33bde03628501b9a5db'),
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
-    'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
+    'pole_30x40_e18': (1917, 'd2357208131995cd0b99f819315272388cff5e39f7eb7fd04188bfad3fd8ca5e'),  # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
 }
-# Everything except roof_frame on the truss gables: identical to the pre-B4 base.
+# Everything except roof_frame on the truss gables: identical to the pre-B4 base plus
+# QB-A01's rake soffit + eave-end returns (cq-fix-integ pin: equals cq-fix-b5 27e7779's
+# non-roof faces exactly; was e18 (1406,'85b7b398'), e24 (1146,'73563b41')). e0 unchanged.
 BASE_NONROOF = {
-    'gable_30x40_e18': (1406, '85b7b3985b38892aa9a207c0b54148402d1513fbd0d981eb0b4c35edca7a15b9'),
-    'gable_24x30_e24': (1146, '73563b4184d36f5be57fb2a604e1782011841352262618b4b36f3375938de081'),
+    'gable_30x40_e18': (1414, '8822388c5e4a692b33f75afb6212e40ccb94e2cea062a865e844c378de6170be'),
+    'gable_24x30_e24': (1154, 'db104033fba366f8cc62bfa11c4998b7f32184bc800f491832b0dae9b82ff755'),
     'gable_30x40_e0': (1394, '694a910158967e43c01e5463eef15e7f58ba97f6914ebaa9e37b87133ca9ff42'),
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
