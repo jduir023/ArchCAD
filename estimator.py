@@ -10300,8 +10300,9 @@ class MaterialEstimator:
 
     def _opening_unit_note(self, w_in: float, h_in: float) -> str:
         """Unit size, then the rough-opening width the headers use (CP-UI-048)."""
+        # round(), not int(): a canvas width of 35.99999999999997 is 36" (GC F2)
         ro = w_in + self._RO_SHIM_IN
-        return (f'{int(w_in)}" W × {int(h_in)}" H unit size; '
+        return (f'{int(round(w_in))}" W × {int(round(h_in))}" H unit size; '
                 f'rough opening {ro:g}" W (unit + {self._RO_SHIM_IN:g}")')
 
     def _calc_doors_windows(self, report: MaterialReport,
@@ -10316,13 +10317,13 @@ class MaterialEstimator:
             if style == 'open':
                 continue          # an open passage: framing only, no unit
             if style == 'overhead':
-                label = f'{int(w_in)}"×{int(h_in)}" overhead garage door unit'
+                label = f'{int(round(w_in))}"×{int(round(h_in))}" overhead garage door unit'
             elif style in ('glass', 'storefront'):
-                label = (f'{int(w_in)}"×{int(h_in)}" '
+                label = (f'{int(round(w_in))}"×{int(round(h_in))}" '
                          + ('storefront glass door unit' if style == 'storefront'
                             else 'glass door unit'))
             else:
-                label = f'{int(w_in)}"×{int(h_in)}" pre-hung door unit'
+                label = f'{int(round(w_in))}"×{int(round(h_in))}" pre-hung door unit'
             k = (label, self._opening_unit_note(w_in, h_in))
             units[k] = units.get(k, 0) + 1
         for (label, note), n in units.items():
@@ -10345,7 +10346,7 @@ class MaterialEstimator:
         units = {}
         for wn in windows:
             w_in, h_in = self._opening_wh(wn)
-            label = f'{int(w_in)}"×{int(h_in)}" window unit'
+            label = f'{int(round(w_in))}"×{int(round(h_in))}" window unit'
             k = (label, self._opening_unit_note(w_in, h_in))
             units[k] = units.get(k, 0) + 1
         for (label, note), n in units.items():

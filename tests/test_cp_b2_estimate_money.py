@@ -460,3 +460,22 @@ def test_gc_f1_cu_yd_rounds_up_to_a_tenth(need, shown):
 def test_gc_f1_other_measured_units_unchanged():
     assert ReportLine('X', 'sheathing', 2.44, 'sqft').qty_str() == '2.4'
     assert ReportLine('X', 'trim', 2.46, 'lf').qty_str() == '2.5'
+
+
+# F2: float noise in a canvas width must not change the label, note or group
+def test_gc_f2_window_labels_round_not_truncate():
+    noisy = 36 - 3.0e-14                                  # 35.99999999999997
+    big = 48 - 1.0e-14                                    # 47.99999999999999
+    items = _wrect(30, 20) + [
+        _win(noisy, 48, 0), _win(36, 48, 60), _win(noisy, 48, 120), _win(36, 48, 180),
+        _win(big, 48, 240), _win(48, 48, 300),
+        _door(noisy, 80, 10), _door(36, 80, 100)]
+    r = MaterialEstimator().run(items, EstimatorSettings(**_only('doors_windows')))
+    wins = sorted((ln.description, ln.qty) for ln in r.lines if 'window unit' in ln.description)
+    assert wins == [('36"×48" window unit', 4), ('48"×48" window unit', 2)]
+    notes = {ln.description: ln.notes for ln in r.lines if 'window unit' in ln.description}
+    assert 'unit size' in notes['36"×48" window unit']
+    assert notes['36"×48" window unit'].startswith('36" W × 48" H unit size; rough opening 37" W')
+    assert notes['48"×48" window unit'].startswith('48" W × 48" H unit size; rough opening 49" W')
+    doors = [(ln.description, ln.qty) for ln in r.lines if 'door unit' in ln.description]
+    assert doors == [('36"×80" pre-hung door unit', 2)]
