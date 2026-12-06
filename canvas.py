@@ -1619,7 +1619,7 @@ class CADCanvas(QGraphicsView):
             if not self._typed_len:
                 self._end_wall_chain()
                 return True
-            from lengths import parse_length_in
+            from rulers import parse_length_in
             text, self._typed_len = self._typed_len, ''
             L = parse_length_in(text)
             if L is None:

@@ -1725,7 +1725,7 @@ class _FeetBox(QLineEdit):
             self.setValue(0.0)
 
     def _parse(self, text):
-        from lengths import parse_length_in
+        from rulers import parse_length_in
         text = (text or '').strip()
         if text in ('', '-'):
             return 0.0
@@ -1737,7 +1737,7 @@ class _FeetBox(QLineEdit):
         return None if parsed is None else sign * parsed
 
     def _check_entry(self):
-        from lengths import mark_length_field
+        from rulers import mark_length_field
         text = self.text().strip()
         ok = self._parse(text) is not None
         if not ok:
@@ -1762,7 +1762,7 @@ class _FeetBox(QLineEdit):
             self.setText(shown)
             self.blockSignals(False)
             if self.property('_cp_bad'):      # a new value clears the red flag
-                from lengths import mark_length_field
+                from rulers import mark_length_field
                 mark_length_field(self, True)
 
 
@@ -9424,16 +9424,16 @@ class MainWindow(QMainWindow):
     def _act_del_layer(self):
         row = self._layer_tbl.currentRow()
         if row < 0:
-            QMessageBox.information(self, 'Remove Layer',
+            QMessageBox.information(self, 'Delete Layer',
                                     'Pick the layer to remove first.')
             return
         if row == 0:
-            QMessageBox.information(self, 'Remove Layer',
+            QMessageBox.information(self, 'Delete Layer',
                                     'Layer 0 is the base layer and cannot be removed.')
             return
         layer_name = self._canvas.get_layers()[row]['name']
         if (QMessageBox.question(
-                self, 'Remove Layer',
+                self, 'Delete Layer',
                 f'Remove \u201c{layer_name}\u201d? Items on it will move to Layer 0.',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
                 == QMessageBox.StandardButton.Yes):
@@ -10763,7 +10763,7 @@ class MainWindow(QMainWindow):
           9 3/4"   60'   9"   3/4"   10' 6''   729.75 (bare number = inches)
         Returns float inches, or None on parse failure (zero is None).
         """
-        from lengths import parse_length_in
+        from rulers import parse_length_in
         return parse_length_in(s)
 
     def _prop_commit_line_length(self):
@@ -10781,7 +10781,7 @@ class MainWindow(QMainWindow):
             return
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
-        from lengths import mark_length_field
+        from rulers import mark_length_field
         mark_length_field(self._prop_line_length,
                           new_inches is not None and new_inches > 0, text)
         if new_inches is None or new_inches <= 0:
@@ -11747,9 +11747,16 @@ class MainWindow(QMainWindow):
                 'Toggle &Grid',
                 lambda: self._set_grid_visible(not self._canvas._show_grid))
 
-        # W-001: open at the clicked point on the canvas's own screen,
-        # not wherever the mouse cursor happens to be.
-        menu.exec(self._canvas.viewport().mapToGlobal(pos))
+        # Pop the menu on the canvas's monitor, not wherever the cursor last sat
+        # (W-001: with the window on the far-left the menu opened on the primary).
+        global_pos = self._canvas.viewport().mapToGlobal(pos)
+        try:
+            screen = self._canvas.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     def _show_layers_context_menu(self, pos):
         row = self._layer_tbl.rowAt(pos.y())
@@ -11764,8 +11771,16 @@ class MainWindow(QMainWindow):
         menu.addAction('&Add Layer',   self._act_add_layer)
         if row > 0:
             menu.addAction('Re&name Layer', self._act_ren_layer)
-            menu.addAction('&Remove Layer', self._act_del_layer)
-        menu.exec(self._layer_tbl.viewport().mapToGlobal(pos))   # W-001
+            menu.addAction('&Delete Layer', self._act_del_layer)
+        # W-001: same placement as the canvas menu (viewport + this screen).
+        global_pos = self._layer_tbl.viewport().mapToGlobal(pos)
+        try:
+            screen = self._layer_tbl.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     # ── File actions ──────────────────────────────────────────────────────────
 
