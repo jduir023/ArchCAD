@@ -4539,7 +4539,7 @@ def s26_defaults_roundtrip_and_price():
     folder = tempfile.mkdtemp()
     path = os.path.join(folder, 'defaults.json')
     data = builtin_defaults()
-    assert data['code']['frost_depth_in'] == 12  # B3 GC 14:27: DEFAULT_FROST_DEPTH_IN (was 24)
+    assert data['code']['frost_depth_in'] == 24  # B3 GC 14:53: DEFAULT_FROST_DEPTH_IN (24 in floor)
     assert data['prices'] == []
     data['code']['frost_depth_in'] = 36
     data['labor_rate'] = 45
@@ -4642,12 +4642,14 @@ def s26_settings_frost_reaches_the_checker():
     w = None
     try:
         dlg = SettingsDialog(path=path)
-        dlg._frost.setValue(42)
+        # B3 GC 14:53: 42" is now a built-in dropdown value, so use 48"
+        # to still cover the custom '(saved)' item.
+        dlg._frost.setValue(48)
         dlg.save_to_disk()
-        assert load_defaults(path)['code']['frost_depth_in'] == 42
+        assert load_defaults(path)['code']['frost_depth_in'] == 48
         w = MainWindow()
         ky = w._build_ky_settings()
-        assert ky['frost_depth_in'] == 42, ky
+        assert ky['frost_depth_in'] == 48, ky
         assert ky['floor_live_psf'] == 40
         assert ky['dead_load_psf'] == 10
         assert 'saved' in w._est_ky_frost.currentText()

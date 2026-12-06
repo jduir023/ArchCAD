@@ -3435,7 +3435,7 @@ class MainWindow(QMainWindow):
                                         '6x6')
         # Column spacing: 8, 10, 12 ft typical; KBC allows up to 12 ft
         self._est_pb_col_sp    = _dsb(10.0, 6, 20, 2, 0, ' ft')
-        # Column embedment depth (KY frost 24"; rule-of-thumb = building ht/5 + 2 ft)
+        # Column embedment depth (DEFAULT_FROST_DEPTH_IN floor; rule-of-thumb = building ht/5 + 2 ft)
         self._est_pb_col_embed = _dsb(4.0, 2, 8, 0.5, 1, ' ft')
         # Column height above grade
         self._est_pb_col_ht    = _dsb(12.0, 8, 30, 1, 0, ' ft')
@@ -3691,10 +3691,10 @@ class MainWindow(QMainWindow):
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
                                     '1500 psf (default)')
-        # B3 GC 14:27: 12 in default (2024 IRC R403.1.4 minimum), confirm local.
-        self._est_ky_frost = _combo(['12" (IRC min, confirm local)', '18"',
-                                     '24" (most of KY)', '30"'],
-                                    '12" (IRC min, confirm local)')
+        # B3 GC 14:53: 24 in minimum / default (owner); drop 12/18.
+        self._est_ky_frost = _combo(['24" (minimum, default)', '30"',
+                                     '36"', '42"'],
+                                    '24" (minimum, default)')
         self._est_sec_ky.add_widget(_row('❄️  Ground snow:', self._est_ky_snow))
         self._est_sec_ky.add_widget(_row('🌍  Soil bearing:', self._est_ky_soil))
         self._est_sec_ky.add_widget(_row('❄️  Frost depth:',  self._est_ky_frost))
@@ -7912,16 +7912,16 @@ class MainWindow(QMainWindow):
             {1500: '1500 psf (default)', 2000: '2000 psf', 3000: '3000 psf'}, 'psf')
         self._pick_code_combo(
             self._est_ky_frost, code['frost_depth_in'],
-            {12: '12" (IRC min, confirm local)', 24: '24" (most of KY)', 18: '18"',
-             30: '30"'}, 'in')
+            {24: '24" (minimum, default)', 30: '30"', 36: '36"',
+             42: '42"'}, 'in')
 
     def _build_ky_settings(self) -> dict:
         """Saved code numbers, with the dock lists winning for a known label."""
         from app_defaults import load_defaults
         snow_map  = {'20 psf (central KY)': 20, '25 psf': 25, '30 psf': 30}
         soil_map  = {'1500 psf (default)': 1500, '2000 psf': 2000, '3000 psf': 3000}
-        frost_map = {'12" (IRC min, confirm local)': 12, '24" (most of KY)': 24,
-                     '18"': 18, '30"': 30}
+        frost_map = {'24" (minimum, default)': 24, '30"': 30,
+                     '36"': 36, '42"': 42}
         ky = dict(load_defaults()['code'])
         snow_label = self._est_ky_snow.currentText()
         soil_label = self._est_ky_soil.currentText()

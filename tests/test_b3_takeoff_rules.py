@@ -201,8 +201,12 @@ def test_station_count_is_ceil_plus_one():
 
 
 def test_crawl_courses_from_grade_to_joist_bottom():
-    assert [R.crawl_block_courses(c) for c in (18, 24, 30, 36)] == [3, 4, 4, 5]
-    assert R.crawl_stem_wall_in(30) == 32.5        # 30 + (12 - 8) - 1.5
+    # B3 GC 14:53: default footing bottom is the 24 in frost floor.
+    assert [R.crawl_block_courses(c) for c in (18, 24, 30, 36)] == [4, 5, 6, 7]
+    assert R.crawl_stem_wall_in(30) == 44.5        # 30 + (24 - 8) - 1.5
+    # Geometry at an explicit 12 in bottom (the old default):
+    assert [R.crawl_block_courses(c, 12) for c in (18, 24, 30, 36)] == [3, 4, 4, 5]
+    assert R.crawl_stem_wall_in(30, 12) == 32.5
     assert R.crawl_floor_above_grade_in(30, 9.25, 0.75) == 40.0
     assert R.crawl_clearance_warning(18) is None
     assert '2024 IRC R304.1' in R.crawl_clearance_warning(16)
@@ -273,9 +277,18 @@ def test_no_older_edition_cite_in_takeoff_output():
 
 
 def test_frost_depth_moves_the_footing_and_courses():
-    assert R.footing_bottom_in(None) == 12.0 and R.footing_bottom_in(8) == 12.0
-    assert R.footing_bottom_in(24) == 24.0
+    # B3 GC 14:53: 24 in is a floor. Under-floor values (but > 0) raise to 24.
+    assert R.footing_bottom_in(None) == 24.0 and R.footing_bottom_in(8) == 24.0
+    assert R.footing_bottom_in(0) == 24.0 and R.footing_bottom_in(24) == 24.0
+    assert R.footing_bottom_in(30) == 30.0
     assert [R.crawl_block_courses(c, 24) for c in (18, 24, 30)] == [4, 5, 6]
+    assert R.frost_raised_note(18) == 'Frost depth 18 in raised to the 24 in minimum.'
+    assert R.frost_raised_note(None) == '' and R.frost_raised_note(30) == ''
+    assert R.frost_raised_note(0) == ''          # invalid: confirm warning, not raise
+    assert R.pier_footing_depth_in(42, None) == 42
+    assert R.pier_footing_depth_in(18, None) == 24
+    assert R.pier_footing_depth_in(42, 36) == 42
+    assert R.pier_footing_depth_in(30, 36) == 36
     assert R.footing_above_frost_warning(42, 24) is None
     assert 'R403.1.4' in R.footing_above_frost_warning(18, 24, 'Post footing')
 
@@ -335,16 +348,18 @@ def test_house_cantilever_ply_joints_land_on_posts():
 
 
 def test_frost_confirm_warning_text_is_ready():
-    # GC 11:15: owner still choosing; default stays 12 in, text not shown yet.
+    # B3 GC 14:53: owner wording for the 24 in floor.
     w = R.frost_confirm_warning(None)
-    assert w == R.FROST_CONFIRM_WARNING and 'R403.1.4' in w and 'R403.1.4.1' in w
-    assert 'Confirm the local frost depth' in w
+    assert w == R.FROST_CONFIRM_WARNING
+    assert w == ('24 in minimum used; confirm local frost depth with the '
+                 'building department, code may require deeper.')
     assert R.frost_confirm_warning(24) == ''
 
 
 def test_frost_warning_on_every_job_with_footings_until_set():
-    """B3 GC 12:54: owner skipped the frost question. 12 in stays; every
-    job with footings warns until a frost depth is set; no takeoff change."""
+    """B3 GC 14:53: 24 in floor; every job with footings warns until a
+    frost depth is set. A set value of 24 matches the unset floor, so
+    line qty stays the same for default 42 in piers."""
     w = R.FROST_CONFIRM_WARNING
     for bt in ('building', 'deck', 'shed', 'garage', 'pole_barn', 'pergola',
                'carport', 'gazebo', 'porch'):
@@ -382,29 +397,34 @@ def test_saved_frost_depth_counts_only_when_sane():
 
 
 def test_one_frost_default_for_takeoff_and_code_checker():
-    """B3 GC 14:27: DEFAULT_FROST_DEPTH_IN = 12 is the one source; the code
-    checker reads it (KY 24 -> 12) and adds a confirm-local-frost note."""
+    """B3 GC 14:53: DEFAULT_FROST_DEPTH_IN = 24 is the one source and floor;
+    the code checker requires 24 and adds the confirm-local note."""
     import code_tables as C
     from estimator import CodeChecker
-    assert T.DEFAULT_FROST_DEPTH_IN == 12 and T.FROST_DEPTH_MAX_IN == 120
+    assert T.DEFAULT_FROST_DEPTH_IN == 24 and T.FROST_DEPTH_MAX_IN == 120
     assert C.KY_DEFAULTS['frost_depth_in'] == T.DEFAULT_FROST_DEPTH_IN
-    assert C.footing_depth_required() == 12 and C.footing_depth_required(30) == 30
-    assert f'the {T.DEFAULT_FROST_DEPTH_IN} in minimum' in R.FROST_CONFIRM_WARNING
+    assert C.footing_depth_required() == 24
+    assert C.footing_depth_required(18) == 24 and C.footing_depth_required(30) == 30
+    assert R.FROST_CONFIRM_WARNING.startswith('24 in minimum used')
     items = [{"type": "post", "x": 0, "y": 0}]
     s = EstimatorSettings(building_type='deck')
     rep = CodeChecker().run(items, s, dict(C.KY_DEFAULTS))
-    notes = [i for i in rep.issues if i.location == 'job' and 'Confirm the local frost depth' in i.check]
-    assert len(notes) == 1 and notes[0].severity == 'WARN' and 'R403.1.4.1' in notes[0].check
+    notes = [i for i in rep.issues if i.location == 'job' and 'confirm local frost depth' in i.check]
+    assert len(notes) == 1 and notes[0].severity == 'WARN'
+    assert notes[0].check == R.FROST_CONFIRM_WARNING
     depth = [i for i in rep.issues if i.check.startswith(('Footing depth', 'Depth below frost'))]
-    assert depth and all(i.required == '12"' for i in depth)
-    # A code default other than 12 (e.g. a saved 24) or a set job value: no note.
-    rep24 = CodeChecker().run(items, s, dict(C.KY_DEFAULTS, frost_depth_in=24))
-    assert not [i for i in rep24.issues if i.location == 'job']
-    assert all(i.required == '24"' for i in rep24.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
+    assert depth and all(i.required == '24"' for i in depth)
+    # A set job value above the floor: no note, required is that value.
     s.frost_depth_set, s.frost_depth_in = True, 30
     rep30 = CodeChecker().run(items, s, dict(C.KY_DEFAULTS))
     assert not [i for i in rep30.issues if i.location == 'job']
     assert all(i.required == '30"' for i in rep30.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
+    # A set value under the floor is used as 24, with the raise note.
+    s.frost_depth_in = 18
+    rep18 = CodeChecker().run(items, s, dict(C.KY_DEFAULTS))
+    raised = [i for i in rep18.issues if i.location == 'job']
+    assert len(raised) == 1 and 'raised to the 24 in minimum' in raised[0].check
+    assert all(i.required == '24"' for i in rep18.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
 
 def test_r507_5_all_360_cells_and_book_check_guard():
     # GC 11:32: all 360 2024 cells loaded; next-column fallback is a guard.

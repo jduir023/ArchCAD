@@ -460,22 +460,22 @@ SILL_IN = 1.5                   # PT 2x mudsill
 
 
 def crawl_stem_wall_in(crawl_in: float,
-                       footing_bottom_in: float = T.FOOTING_MIN_DEPTH_IN,
+                       footing_bottom_in: float = T.DEFAULT_FROST_DEPTH_IN,
                        footing_thick_in: float = STEM_FOOTING_THICK_IN,
                        sill_in: float = SILL_IN) -> float:
     """CMU stem wall height W (in) for a crawl height C.
 
     C is grade to the BOTTOM of the floor joists (2024 IRC R304.1 clearance).
     The wall runs from the footing top (F - T below grade) up to the sill:
-    W = C + (F - T) - sill. F defaults to 12 in (R403.1.4 minimum; a deeper
-    frost line raises F and W).
+    W = C + (F - T) - sill. F defaults to the 24 in frost floor (owner
+    2026-12-06; a deeper job frost raises F and W).
     """
     c = max(0.0, float(crawl_in or 0))
     return c + (float(footing_bottom_in) - float(footing_thick_in)) - float(sill_in)
 
 
 def crawl_block_courses(crawl_in: float,
-                        footing_bottom_in: float = T.FOOTING_MIN_DEPTH_IN,
+                        footing_bottom_in: float = T.DEFAULT_FROST_DEPTH_IN,
                         footing_thick_in: float = STEM_FOOTING_THICK_IN,
                         sill_in: float = SILL_IN) -> int:
     """8 in CMU courses for the stem wall: ceil((W - joint tol) / 8), min 1.
@@ -528,27 +528,56 @@ def ice_barrier_courses(overhang_in: float, pitch: float,
 
 # -- 10:29 (GC-check-B3) ---------------------------------------------------------
 
-def footing_bottom_in(frost_depth_in: float | None = None) -> float:
-    """Footing bottom below grade (in): max(12 in, frost depth).
+def resolved_frost_depth_in(frost_depth_in=None) -> tuple[float, str]:
+    """(depth used, raise-note or '').
 
-    2024 IRC R403.1.4 (12 in minimum below undisturbed ground) and
-    R403.1.4.1 (below the frost line from Table R301.2). A missing or bad
-    frost depth reads the 12 in minimum, so old files keep their takeoff.
+    B3 GC 14:53: 24 in (DEFAULT_FROST_DEPTH_IN) is a floor. A missing or
+    invalid value (0, NaN, > 120, non-numeric) uses the floor with no raise
+    note (the confirm-local warning covers that). A value under 24 but > 0
+    is used as 24, with 'Frost depth X in raised to the 24 in minimum.'
+    A value 24..120 is used as entered.
     """
+    floor = float(T.DEFAULT_FROST_DEPTH_IN)
+    if not frost_depth_is_set(frost_depth_in):
+        return floor, ''
+    f = float(frost_depth_in)
+    if f + 1e-9 < floor:
+        x = int(f) if abs(f - round(f)) < 1e-9 else f
+        return floor, f'Frost depth {x:g} in raised to the {int(floor)} in minimum.'
+    return f, ''
+
+
+def frost_raised_note(frost_depth_in=None) -> str:
+    """Takeoff note when a saved frost depth is under the 24 in floor."""
+    return resolved_frost_depth_in(frost_depth_in)[1]
+
+
+def footing_bottom_in(frost_depth_in: float | None = None) -> float:
+    """Footing bottom below grade (in): max(24 in floor, job frost).
+
+    Owner 2026-12-06: frost depth is a 24 in minimum. Deeper only if the
+    job frost is greater (2024 IRC R403.1.4.1, Table R301.2). The IRC
+    R403.1.4 12 in minimum stays in FOOTING_MIN_DEPTH_IN.
+    """
+    return resolved_frost_depth_in(frost_depth_in)[0]
+
+
+def pier_footing_depth_in(footing_depth_in, frost_depth_in=None) -> float:
+    """Tube / pier / post-hole depth (in): at least the frost floor."""
     try:
-        f = float(frost_depth_in) if frost_depth_in is not None else 0.0
+        d = float(footing_depth_in or 0)
     except (TypeError, ValueError):
-        f = 0.0
-    return max(T.FOOTING_MIN_DEPTH_IN, f if f == f else 0.0)
+        d = 0.0
+    if d != d or d <= 0:
+        d = 0.0
+    return max(d, footing_bottom_in(frost_depth_in))
 
 
-# GC 11:15 / 12:54 / 14:27: the owner skipped the frost question, so the
-# default stays T.DEFAULT_FROST_DEPTH_IN (12 in) and this warning shows on
-# every job with footings until the job has a frost depth.
+# B3 GC 14:53 (owner: 24 in minimum): this warning shows on every job
+# with footings until the job has a frost depth.
 FROST_CONFIRM_WARNING = (
-    f'Frost depth not set for this job: footings use the {T.DEFAULT_FROST_DEPTH_IN} in minimum below '
-    'grade (2024 IRC R403.1.4). Confirm the local frost depth with the '
-    'building department (R403.1.4.1, Table R301.2) and set it before ordering.')
+    f'{T.DEFAULT_FROST_DEPTH_IN} in minimum used; confirm local frost depth '
+    'with the building department, code may require deeper.')
 
 
 def frost_depth_is_set(frost_depth_in) -> bool:

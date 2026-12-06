@@ -48,7 +48,8 @@ def _plan(warnings):
     # B3 (GC-A32): the climate-zone insulation note is not a plan warning.
     # B3 GC 12:54: nor is the job-level 'frost depth not set' notice.
     return [w for w in warnings if w != ky and not w.startswith('Climate zone not set')
-            and not w.startswith('Frost depth not set')]
+            and 'confirm local frost depth' not in w.lower()
+            and not w.startswith('Frost depth ')]
 
 
 def _house(walls, extra=(), **kw):
@@ -102,7 +103,8 @@ def test_warnings_in_list_text_plain_text_and_csv():
     assert ['Warning', ky, '', '', ''] in one_rows
     assert not any(r and r[0] == 'Warning' and r[1] != ky
                    and not r[1].startswith('Climate zone not set')
-                   and not r[1].startswith('Frost depth not set') for r in one_rows)  # B3 GC 12:54
+                   and 'confirm local frost depth' not in r[1].lower()
+                   and not r[1].startswith('Frost depth ') for r in one_rows)  # B3 GC 14:53
 
 
 # -- item 5: trim waste, trusses ceil + 1 -------------------------------------

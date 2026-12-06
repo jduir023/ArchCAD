@@ -3927,7 +3927,9 @@ def _foundation(faces, bb, kind, perimeter=False):
     if kind == 'poured':
         # Poured concrete wall without a basement: a spread footing below
         # frost and a full-height frost / crawl wall up to the sill.
-        frost_in = 24.0
+        # B3 GC 14:53: same 24 in floor as the takeoff (DEFAULT_FROST_DEPTH_IN).
+        import takeoff_rules as _tr
+        frost_in = float(_tr.footing_bottom_in(None))
         footing_h = 10.0
         footing_depth = 42.0          # typical estimator footing_depth_in
         wall_t = 8.0

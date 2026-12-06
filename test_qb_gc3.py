@@ -221,7 +221,7 @@ def test_footing_cmu_and_mudsill_take_10pct():
     ftg = _lines(rep, 'footing concrete (ready-mix)')
     assert any('+ 10% waste' in ln.notes for ln in ftg if not ln.description.lower().startswith('cantilever'))
     cmu = _lines(rep, 'cmu concrete block')[0]
-    assert int(cmu.qty) == 462 and '+ 10% waste' in cmu.notes
+    assert int(cmu.qty) == 693 and '+ 10% waste' in cmu.notes  # B3 GC 14:53: 6 courses at 24 in floor (was 462)
     sill = _lines(rep, 'mudsill')
     assert all('140 lf perimeter + 10% waste = 154 lf in stock boards' in ln.notes for ln in sill)
     assert sum(int(ln.qty) * int(ln.description.split('(')[1].split(' ft')[0]) for ln in sill) >= 154

@@ -2358,7 +2358,7 @@ class EstimatorSettings:
     # Pole Barn specific (used when building_type == 'pole_barn')
     pb_col_size:         str   = '6x6'       # column timber size
     pb_col_spacing_ft:   float = 10.0        # column spacing along walls (ft)
-    pb_col_embed_ft:     float = 4.0         # embed depth below grade (ft) — KY frost 24"
+    pb_col_embed_ft:     float = 4.0         # embed depth below grade (ft); at least DEFAULT_FROST_DEPTH_IN
     pb_col_height_ft:    float = 12.0        # column height above grade (ft)
     pb_girt_spacing_in:  float = 36.0        # horizontal girt o.c. (in), 3 ft
     pb_truss_spacing_ft: float = 4.0         # roof truss spacing (ft)
@@ -3259,19 +3259,23 @@ class MaterialEstimator:
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
         report = self._run(scene_items, settings)
-        # B3 GC 12:54 (owner skipped the frost question): frost depth stays
-        # 12 in; every job with footings warns until a frost depth is set
-        # for the job (2024 IRC R403.1.4 / R403.1.4.1). Warning only, no
-        # takeoff change. settings.frost_depth_set comes from the project
-        # file (frost_depth_in saved); missing = not set.
+        # B3 GC 14:53: 24 in frost floor; confirm-local warning until a
+        # frost depth is set. A saved value under 24 but > 0 is used as 24
+        # with a raise note. settings.frost_depth_set comes from the project
+        # file (frost_depth_in saved); missing = not set. B3 GC 14:27: the
+        # saved value must be a number > 0 and <= 120 in.
         import takeoff_rules as _tr
-        # B3 GC 14:27: and the saved value must be a number > 0 and <= 120 in.
+        job_frost = getattr(settings, 'frost_depth_in', None)
+        job_set = (bool(getattr(settings, 'frost_depth_set', False))
+                   and _tr.frost_depth_is_set(job_frost))
         w = _tr.frost_confirm_job_warning(
-            [ln.description for ln in report.lines],
-            bool(getattr(settings, 'frost_depth_set', False))
-            and _tr.frost_depth_is_set(getattr(settings, 'frost_depth_in', None)))
+            [ln.description for ln in report.lines], job_set)
         if w and w not in report.warnings:
             report.warnings.append(w)
+        if job_set:
+            raised = _tr.frost_raised_note(job_frost)
+            if raised and raised not in report.warnings:
+                report.warnings.append(raised)
         return report
 
     def _run(self, scene_items: list[dict],
@@ -6289,7 +6293,7 @@ class MaterialEstimator:
             trib = (span_ft / 2.0) * (L_ft / max(1, per_beam - 1))
             dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
             dia = max(float(settings.footing_dia_in), 2 * math.ceil(dia / 2))
-            depth_ft = settings.footing_depth_in / 12.0
+            depth_ft = self._footing_depth_ft(settings)
             report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
                        math.ceil(depth_ft / 4) * n_posts, 'pcs',
                        f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1) '
@@ -8657,12 +8661,20 @@ class MaterialEstimator:
                        f'{perim_ft:.0f} lf perimeter + {waste:.0f}% waste = '
                        f'{run:.0f} lf in stock boards')
 
+    def _footing_depth_ft(self, settings) -> float:
+        """Pier / tube / wall depth in feet: at least the 24 in frost floor."""
+        import takeoff_rules as _tr
+        return _tr.pier_footing_depth_in(
+            getattr(settings, 'footing_depth_in', 0),
+            getattr(settings, 'frost_depth_in', None)) / 12.0
+
     def _calc_concrete(self, report: MaterialReport,
                        post_count: int,
                        rooms: list[dict],
                        settings: EstimatorSettings):
         ftype     = settings.foundation_type
-        depth_ft  = settings.footing_depth_in / 12   # frost / footing depth
+        # B3 GC 14:53: pier / wall depth is at least the 24 in frost floor.
+        depth_ft  = self._footing_depth_ft(settings)
         # GC B3 (10:29): post/pier footings above a set frost depth warn
         # (2024 IRC R403.1.4 / R403.1.4.1). No frost depth set: no warning.
         if ftype == 'posts' and post_count > 0:
@@ -8762,8 +8774,7 @@ class MaterialEstimator:
                 import takeoff_rules as _tr
                 crawl_ht_ft    = settings.crawl_space_ht_in / 12
                 blocks_per_row = perim_ft / (16/12)      # 16" long block
-                # GC B3 (10:29): footing bottom = max(12 in, frost depth)
-                # (R403.1.4 / R403.1.4.1); 12 in when no frost depth is set.
+                # B3 GC 14:53: footing bottom = max(24 in floor, job frost).
                 frost_in       = getattr(settings, 'frost_depth_in', None)
                 ftg_bot_in     = _tr.footing_bottom_in(frost_in)
                 stem_in        = _tr.crawl_stem_wall_in(settings.crawl_space_ht_in, ftg_bot_in)
@@ -8793,7 +8804,9 @@ class MaterialEstimator:
 
                 # Rebar vertical in CMU cores: #4 every 32" (IRC minimum)
                 vert_bars   = math.ceil(perim_ft * 12 / 32)
-                bar_len_ft  = crawl_ht_ft + 1.5   # extends into footing
+                # Stem wall height (includes the below-grade run to the
+                # footing top) plus 1.5 ft into the footing.
+                bar_len_ft  = stem_in / 12.0 + 1.5
                 report.add(self.CAT_CONC, '#4 rebar vertical in CMU cores (10 ft)',
                            math.ceil(vert_bars * bar_len_ft / 10), 'each',
                            f'{vert_bars} cores × {bar_len_ft:.1f} ft each  (32" o.c.)')
@@ -8847,8 +8860,9 @@ class MaterialEstimator:
                            f'+{settings.waste_pct:.0f}% waste; grout cells with steel '
                            f'(R606)')
 
-                # Dampproofing: exterior CMU face
-                damp_area = perim_ft * crawl_ht_ft
+                # Dampproofing: exterior CMU face, grade-to-joist plus the
+                # below-grade stem (F - T), which grows with the frost floor.
+                damp_area = perim_ft * ((stem_in + _tr.SILL_IN) / 12.0)
                 report.add(self.CAT_CONC, 'CMU block sealer / dampproofing (1 gal)',
                            max(1, math.ceil(damp_area / 100)), 'gal',
                            f'{damp_area:.0f} sqft exterior face')
@@ -9103,7 +9117,7 @@ class MaterialEstimator:
         if n <= 0:
             return
         dia_in = settings.footing_dia_in
-        depth_ft = settings.footing_depth_in / 12.0
+        depth_ft = self._footing_depth_ft(settings)
         dia_ft = dia_in / 12.0
         each_cuft = math.pi * (dia_ft / 2) ** 2 * depth_ft
         per_hole = math.ceil(each_cuft / 0.60 - 1e-9)
@@ -12225,7 +12239,7 @@ class MaterialEstimator:
         raft_sp   = settings.os_rafter_spacing_in
         slat_sp   = settings.os_slat_spacing_in
         overhang  = 1.0                        # aesthetic overhang each end (ft)
-        depth_ft  = settings.footing_depth_in / 12.0
+        depth_ft  = self._footing_depth_ft(settings)
         dia_ft    = settings.footing_dia_in / 12.0
         waste     = settings.waste_pct
 
@@ -12319,7 +12333,7 @@ class MaterialEstimator:
         pitch    = settings.roof_pitch
         overhang = settings.rafter_overhang_ft
         raft_sp  = settings.os_rafter_spacing_in
-        depth_ft = settings.footing_depth_in / 12.0
+        depth_ft = self._footing_depth_ft(settings)
         dia_ft   = settings.footing_dia_in / 12.0
         slope    = math.sqrt(1 + (pitch / 12) ** 2)
 
@@ -12470,7 +12484,7 @@ class MaterialEstimator:
         post_sz  = settings.os_post_size
         post_ht  = settings.os_post_height_ft
         pitch    = max(settings.roof_pitch, 6)   # gazebos are steep
-        depth_ft = settings.footing_depth_in / 12.0
+        depth_ft = self._footing_depth_ft(settings)
         dia_ft   = settings.footing_dia_in / 12.0
         waste    = settings.waste_pct
         slope    = math.sqrt(1 + (pitch / 12) ** 2)
@@ -12621,7 +12635,7 @@ class MaterialEstimator:
         raft_sp  = settings.os_rafter_spacing_in
         pitch    = settings.roof_pitch
         overhang = settings.rafter_overhang_ft
-        depth_ft = settings.footing_depth_in / 12.0
+        depth_ft = self._footing_depth_ft(settings)
         dia_ft   = settings.footing_dia_in / 12.0
         waste    = settings.waste_pct
         slope    = math.sqrt(1 + (pitch / 12) ** 2)
@@ -12822,7 +12836,7 @@ class MaterialEstimator:
         """
         Pole barn (post-frame) material estimate.
         References: 2024 IRC R602 (national model code); post-frame per NFBA / supplier.
-        Minimum column: 6×6  |  Max col spacing: 12 ft  |  Frost depth: 24"
+        Minimum column: 6×6  |  Max col spacing: 12 ft  |  Frost depth: DEFAULT_FROST_DEPTH_IN
         Embed rule-of-thumb: building_ht / 5 + 2 ft  (min embed 4 ft for KY).
         """
         CAT_COL   = 'Pole Barn – Columns'
@@ -12839,7 +12853,10 @@ class MaterialEstimator:
         if _m and _m not in report.warnings:
             report.warnings.append(_m)
         col_sp    = settings.pb_col_spacing_ft
-        embed     = settings.pb_col_embed_ft
+        import takeoff_rules as _tr
+        # B3 GC 14:53: embed is at least the DEFAULT_FROST_DEPTH_IN floor.
+        frost_bot = _tr.footing_bottom_in(getattr(settings, 'frost_depth_in', None))
+        embed     = max(float(settings.pb_col_embed_ft), frost_bot / 12.0)
         col_ht    = settings.pb_col_height_ft
         girt_sp   = settings.pb_girt_spacing_in / 12.0   # convert to ft
         truss_sp  = settings.pb_truss_spacing_ft
@@ -12960,7 +12977,7 @@ class MaterialEstimator:
         report.add(CAT_COL, f'{col_size} column × {col_stock_ft}\'',
                    grid_cols, 'pcs',
                    f'{grid_cols} columns: {embed:.1f} ft embed + {col_ht:.0f} ft above grade  '
-                   f'(KY min embed 4 ft, frost 24")'
+                   f'(KY min embed 4 ft, frost {frost_bot:g}")'
                    + (f'. One {sections[0]["width_ft"]:g}x{sections[0]["length_ft"]:g} '
                       f'shell: the outline of {sections[0]["_rooms"]} drawn rooms'
                       if len(sections) == 1 and sections[0].get('_rooms') else '')
@@ -13932,25 +13949,29 @@ class CodeChecker:
         """Footing diameter (2024 IRC Table R507.3.1) and frost depth (R507.3.2)."""
         from code_tables import (deck_footing_dia_in, deck_footing_load_block,
                                  deck_footing_soil_block, DECK_FOOTING_MAX_TRIB_FT2)
-        # B3 GC 14:27: one default (irc2024_tables.DEFAULT_FROST_DEPTH_IN,
-        # 12 in) for the checker and the takeoff; a job frost depth that is
-        # set (and > 0, <= 120 in) wins over the code defaults.
+        # B3 GC 14:53: one default / floor (DEFAULT_FROST_DEPTH_IN = 24)
+        # for the checker and the takeoff. A job frost depth that is set
+        # (and > 0, <= 120 in) wins, but is raised to 24 if shallower.
         import takeoff_rules as _tr
         job_frost = getattr(settings, 'frost_depth_in', None)
         job_set = (bool(getattr(settings, 'frost_depth_set', False))
                    and _tr.frost_depth_is_set(job_frost))
-        frost_in    = (int(round(float(job_frost))) if job_set
-                       else ky.get('frost_depth_in', _T.DEFAULT_FROST_DEPTH_IN))
+        raw_frost = (job_frost if job_set
+                     else ky.get('frost_depth_in', _T.DEFAULT_FROST_DEPTH_IN))
+        used_frost, raised = _tr.resolved_frost_depth_in(
+            raw_frost if _tr.frost_depth_is_set(raw_frost) else None)
+        frost_in    = int(round(used_frost))
         soil_psf    = ky.get('soil_bearing_psf', 1500)
         min_depth   = footing_depth_required(frost_in)
-        if not job_set and frost_in == _T.DEFAULT_FROST_DEPTH_IN:
+        if not job_set and frost_in == _T.DEFAULT_FROST_DEPTH_IN and not raised:
             report.add(
                 'Footing', 'job',
-                f'Frost depth is the {_T.DEFAULT_FROST_DEPTH_IN} in default '
-                f'({_T.IRC_EDITION} {_T.FOOTING_MIN_DEPTH_SECTION} minimum). '
-                f'Confirm the local frost depth with the building department '
-                f'({_T.FROST_PROTECTION_SECTION}, Table R301.2) and set it',
+                _tr.FROST_CONFIRM_WARNING,
                 'local frost depth', f'{frost_in}" (default)', 'WARN')
+        elif raised:
+            report.add(
+                'Footing', 'job', raised,
+                'local frost depth', f'{frost_in}" (floor)', 'WARN')
         live_psf    = ky.get('deck_live_psf', 40)
         snow_psf    = ky.get('ground_snow_psf', 20)
         load_blk    = deck_footing_load_block(live_psf, snow_psf)

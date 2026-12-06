@@ -7,8 +7,8 @@ transcribed from an earlier printing, the 2024 table number is the one used
 in every cite; GC confirms the cell values against the 2024 print.
 Regional load defaults (central Kentucky, Louisville / Lexington area):
   Ground snow load : 20 psf
-  Frost depth      : 12 in default (irc2024_tables.DEFAULT_FROST_DEPTH_IN,
-                     the R403.1.4 minimum; confirm local, R403.1.4.1)
+  Frost depth      : 24 in default and floor (irc2024_tables.DEFAULT_FROST_DEPTH_IN,
+                     owner 2026-12-06; confirm local, may require deeper, R403.1.4.1)
   Wind speed       : 90 mph, Exposure B
   Seismic category : A / B
 """
@@ -20,7 +20,7 @@ from irc2024_tables import DEFAULT_FROST_DEPTH_IN, FOOTING_MIN_DEPTH_IN
 
 KY_DEFAULTS: dict = {
     "ground_snow_psf":  20,
-    "frost_depth_in":   DEFAULT_FROST_DEPTH_IN,   # B3 GC 14:27: 12 (was 24, KY)
+    "frost_depth_in":   DEFAULT_FROST_DEPTH_IN,   # B3 GC 14:53: 24 in floor (was 12 at 14:27)
     "floor_live_psf":   40,   # living areas, IRC R502.3.2
     "deck_live_psf":    40,   # IRC R507
     "dead_load_psf":    10,
@@ -1154,8 +1154,13 @@ def rafter_length(half_span_ft: float, pitch: int, overhang_in: float) -> float:
 
 def footing_depth_required(frost_depth_in: int = DEFAULT_FROST_DEPTH_IN) -> int:
     """2024 IRC R507.3.2 / R403.1.4.1: footings extend below the frost line,
-    and at least 12 in below grade (R403.1.4). Returns inches."""
-    return max(frost_depth_in, int(FOOTING_MIN_DEPTH_IN))
+    and at least DEFAULT_FROST_DEPTH_IN (24 in floor, owner 2026-12-06).
+    The IRC R403.1.4 12 in minimum stays in FOOTING_MIN_DEPTH_IN. Returns inches."""
+    try:
+        f = int(round(float(frost_depth_in)))
+    except (TypeError, ValueError):
+        f = int(DEFAULT_FROST_DEPTH_IN)
+    return max(f, int(DEFAULT_FROST_DEPTH_IN))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

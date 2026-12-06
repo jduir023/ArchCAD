@@ -85,7 +85,8 @@ def test_overlapping_and_off_wall_openings_are_not_framed():
     ky = MaterialEstimator._KY_JURISDICTION_NOTE
     assert [w for w in two.warnings
             if w != ky and not w.startswith('Climate zone not set')
-            and not w.startswith('Frost depth not set')] == [  # B3 GC-A32 / GC 12:54
+            and 'confirm local frost depth' not in w.lower()
+            and not w.startswith('Frost depth ')] == [  # B3 GC-A32 / GC 14:53
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
         'within 18"); not framed.',
         'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
