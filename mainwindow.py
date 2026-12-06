@@ -1740,9 +1740,9 @@ class _FeetBox(QLineEdit):
         from lengths import mark_length_field
         text = self.text().strip()
         ok = self._parse(text) is not None
-        mark_length_field(self, ok, text)
         if not ok:
             self.setValue(self._last)
+        mark_length_field(self, ok, text)
 
     def value(self) -> float:
         parsed = self._parse(self.text())
@@ -1761,9 +1761,9 @@ class _FeetBox(QLineEdit):
             self.blockSignals(True)
             self.setText(shown)
             self.blockSignals(False)
-        if self.property('_cp_bad'):
-            from lengths import mark_length_field
-            mark_length_field(self, True)
+            if self.property('_cp_bad'):      # a new value clears the red flag
+                from lengths import mark_length_field
+                mark_length_field(self, True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2188,6 +2188,12 @@ class MainWindow(QMainWindow):
         root.setFixedHeight(TAB_H + CONTENT_H)
         tb.addWidget(root)
         tb.setFixedHeight(TAB_H + CONTENT_H + 2)
+        # CP-UI-015: an explicit minimum width (setMinimumWidth / QSS
+        # min-width) beats the Minimum size policy in a layout, so raise each
+        # ribbon button's floor to its own label width once the QSS is on.
+        for b in root.findChildren(QToolButton, 'rbtn'):
+            b.ensurePolished()
+            b.setMinimumWidth(max(b.minimumWidth(), b.sizeHint().width()))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
 
     # ── Home tab ──────────────────────────────────────────────────────────────

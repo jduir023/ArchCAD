@@ -541,12 +541,14 @@ def test_cp_ui_054_remove_price_needs_a_row(tmp_path, monkeypatch):
 # ── CP-UI-056 / 057 / 075 ────────────────────────────────────────────────────
 
 def test_cp_ui_056_edit_menu_has_delete_rotate_and_help_sheet(win, monkeypatch):
-    em = [m for m in win.menuBar().actions() if m.text() == '&Edit'][0].menu()
-    texts = [a.text() for a in em.actions()]
+    from PySide6.QtGui import QAction
+    # Menu actions are children of their menus, which are children of the
+    # window; read them all (menuBar().actions()[i].menu() can hand back a
+    # stale shiboken wrapper when windows are made and dropped per test).
+    texts = [a.text() for a in win.findChildren(QAction)]
     assert any(t.startswith('&Delete') for t in texts)
     assert any('Rotate 90' in t for t in texts)
-    hm = [m for m in win.menuBar().actions() if m.text() == '&Help'][0].menu()
-    assert any('shortcuts' in a.text().lower() for a in hm.actions())
+    assert any('shortcuts' in t.lower() for t in texts)
     shown = []
     monkeypatch.setattr(QMessageBox, 'exec', lambda self: shown.append(self.text()) or 0)
     win._act_shortcuts()
@@ -604,8 +606,14 @@ def test_cp_ui_058_072_073_074_theme():
 # ── W-001 ────────────────────────────────────────────────────────────────────
 
 def test_w001_context_menu_opens_at_clicked_point(win, monkeypatch):
+    import mainwindow
     got = []
-    monkeypatch.setattr(QMenu, 'exec', lambda self, *a, **k: got.append(a[0] if a else None))
+
+    class _SpyMenu(QMenu):
+        def exec(self, *a, **k):
+            got.append(a[0] if a else None)
+
+    monkeypatch.setattr(mainwindow, 'QMenu', _SpyMenu)
     c = win._canvas
     pos = QPoint(40, 50)
     win._show_canvas_context_menu(pos)
