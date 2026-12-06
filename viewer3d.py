@@ -4069,6 +4069,72 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
 
 
     @staticmethod
+    def roof_groups(items, s=None):
+        """Roof framing boxes as the takeoff frames them (estimator.calculate,
+        'want_roof' + _calc_roof): one per roof mass (house, garage) when
+        _roof_masses finds them, else one over the footprint rooms. A stick hip
+        uses the drawn roof piece over that group (_drawn_roof_item) as its box.
+        Each: {'box': (x0, y0, x1, y1) in, 'run_ft', 'hip'}. Empty when the plan
+        has no drawn rooms (the takeoff then frames the size rows; GC-A17/A19)."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        if not rooms:
+            return []
+        walls = [d for d in items if d.get('type') == 'wall']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        foot = model['foot_rooms']
+        if not foot:
+            return []
+        masses = est._roof_masses(foot, classify)
+        groups = [foot] if len(masses) <= 1 else [[m] for m in masses]
+        roofs = [d for d in items if d.get('type') == 'roof']
+        hip = bool(est._stick_roof_is_hip(s, roofs))
+        out = []
+        for g in groups:
+            span_ft, _eave_ft = est._plan_span(g)
+            bxs = [est._box(r) for r in g]
+            box = (min(b[0] for b in bxs), min(b[1] for b in bxs),
+                   max(b[2] for b in bxs), max(b[3] for b in bxs))
+            run_ft = span_ft / 2.0
+            drawn = est._drawn_roof_run(g, roofs)
+            if drawn:
+                run_ft = float(drawn[0])
+            if hip:
+                rf = est._drawn_roof_item(g, roofs)
+                if rf is not None:
+                    b = est._box(rf)
+                    if b[2] - b[0] > 12 and b[3] - b[1] > 12:
+                        box = tuple(float(v) for v in b)
+            out.append({'box': box, 'run_ft': run_ft, 'hip': hip})
+        return out
+
+    @staticmethod
+    def hip_layout(box, run_ft, s=None):
+        """Stick hip members over one box exactly as _calc_hip_rafters counts
+        them. Offsets in inches: 'commons' along the ridge from its start (both
+        sides), 'kings' (2, or 4 on a square), 'jacks' distances from each
+        corner (8 members per distance), W/L the short/long sides, ridge L - W."""
+        s = framing_layout.settings_or_default(s)
+        r_sp = float(getattr(s, 'rafter_spacing', 16) or 16)
+        x0, y0, x1, y1 = box
+        W_ft = min(x1 - x0, y1 - y0) / 12.0
+        L_ft = max(x1 - x0, y1 - y0) / 12.0
+        run = float(run_ft) if run_ft else W_ft / 2.0
+        ridge_ft = max(0.0, L_ft - W_ft)
+        per_side = (math.floor(ridge_ft * 12 / r_sp) + 1) if ridge_ft > 0 else 0
+        jacks = []
+        i = 1
+        while i * r_sp / 12.0 < run - 1e-6:
+            jacks.append(i * r_sp)
+            i += 1
+        return {'W': W_ft * 12.0, 'L': L_ft * 12.0, 'ridge': ridge_ft * 12.0,
+                'commons': [j * r_sp for j in range(per_side)],
+                'kings': 2 if ridge_ft > 0 else 4, 'hips': 4, 'jacks': jacks,
+                'spacing': r_sp}
+
+    @staticmethod
     def upper_floor_regions(items, s=None, story=2):
         """Upper-floor joist regions as the takeoff picks them."""
         s = framing_layout.settings_or_default(s)
@@ -5788,7 +5854,7 @@ def _flat_joists(faces, poly, z_top, bb):
 
 
 def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
-                       pitch=6, eave_in=0.0, roof_style=None):
+                       pitch=6, eave_in=0.0, roof_style=None, rafters=True):
     """Rafters under arbitrary planar roof faces (the hip / shed / gambrel /
     mansard / flat / drawn-roof sheathing already built for this building).
 
@@ -5822,6 +5888,8 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         if nrm[2] < 0.2:                           # wall-steep: not a roof plane
             continue
         sloped += 1
+        if not rafters:                            # drawn by _build_hip_stick_frame
+            continue
         g = np.array([-nrm[0], -nrm[1]]) / nrm[2]  # dz / d(plan) up the slope
         u = g / float(np.linalg.norm(g))
         t = (-u[1], u[0])
@@ -5895,6 +5963,88 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         for t in spec.get('ties') or []:
             _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     return len(faces) - start
+
+
+def _hip_groups_for_3d(items, rects, kind=None):
+    """The takeoff's stick hip boxes when 3D draws the same hips: every box
+    matches one 3D hip rectangle (within 2 in). None otherwise (plane frame)."""
+    if _roof_hw.normalize_roof_framing(_ROOF_FRAMING) != 'stick' or not rects:
+        return None
+    try:
+        groups = framing_layout.roof_groups(items, _fl_settings(kind))
+    except Exception:
+        import logging
+        logging.getLogger('denncad.viewer3d').warning(
+            'hip layout: takeoff roof groups failed', exc_info=True)
+        return None
+    if not groups or not all(g['hip'] for g in groups) or len(groups) != len(rects):
+        return None
+    out = []
+    for g in groups:
+        hit = next((r for r in rects
+                    if all(abs(float(a) - float(b)) <= 2.0 for a, b in zip(r[:4], g['box']))), None)
+        if hit is None:
+            return None
+        out.append(dict(g, pitch=float(hit[4]) if len(hit) > 4 else None))
+    return out
+
+
+def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None):
+    """Stick hip framing laid out by the takeoff (framing_layout.hip_layout ==
+    estimator._calc_hip_rafters): commons both sides along the ridge, king
+    commons, 4 hips (2x8) and jacks at the rafter spacing from every corner,
+    ridge board L - W. Tops on the roof plane, 3.5 in over the plate at the wall
+    line, tails out to the eave. Tallies rafter / hip_rafter / jack_rafter."""
+    s = _fl_settings(kind)
+    ov = max(0.0, float(eave_in or 0.0))
+    rw, rd = PLANE_RAFTER
+    hw, hd = PLANE_HIP
+    for g in groups:
+        x0, y0, x1, y1 = (float(v) for v in g['box'])
+        lay = framing_layout.hip_layout(g['box'], g['run_ft'], s)
+        W, L, ridge = lay['W'], lay['L'], lay['ridge']
+        if W < 24 or L < 24:
+            continue
+        p = float(g.get('pitch') or pitch or 6) / 12.0
+        along_y = (x1 - x0) <= (y1 - y0)
+        half = W / 2.0
+
+        def P(a, b, d):
+            z = plate_z + PLANE_TOP + d * p
+            return ((x0 + a, y0 + b, z) if along_y else (x0 + b, y0 + a, z))
+
+        def board(a0, b0, d0, a1, b1, d1, w, dep):
+            q0, q1 = P(a0, b0, d0), P(a1, b1, d1)
+            _sloped_board(faces, q0, q1, w, dep, min(q0[2], q1[2]) - dep - 1.0, 'roof_frame')
+
+        n_rafter = n_jack = n_hip = 0
+        for off in lay['commons']:
+            b = half + off
+            board(-ov, b, -ov, half, b, half, rw, rd)
+            board(W + ov, b, -ov, half, b, half, rw, rd)
+            n_rafter += 2
+        board(half, -ov, -ov, half, min(half, L / 2.0), min(half, L / 2.0), rw, rd)
+        board(half, L + ov, -ov, half, max(L - half, L / 2.0), min(half, L / 2.0), rw, rd)
+        n_rafter += 2
+        if lay['kings'] == 4:
+            board(-ov, L / 2.0, -ov, half, L / 2.0, half, rw, rd)
+            board(W + ov, L / 2.0, -ov, half, L / 2.0, half, rw, rd)
+            n_rafter += 2
+        for (ca, cb, sa, sb) in ((0.0, 0.0, 1, 1), (W, 0.0, -1, 1), (0.0, L, 1, -1), (W, L, -1, -1)):
+            ea, eb = (half, half) if cb == 0.0 else (half, L - half)
+            board(ca - sa * ov, cb - sb * ov, -ov, ea, eb, half, hw, hd)
+            n_hip += 1
+            for x in lay['jacks']:
+                x = min(x, half)
+                # long-wall jack (runs across the short side), end-wall jack (along the long side)
+                board(ca - sa * ov, cb + sb * x, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
+                board(ca + sa * x, cb - sb * ov, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
+                n_jack += 2
+        if ridge > 0:
+            board(half, half, half, half, L - half, half, hw, hd)
+        _tally('rafter', n_rafter)
+        _tally('hip_rafter', n_hip)
+        _tally('jack_rafter', n_jack)
 
 
 def _pole_shell(walls, bb):
@@ -6915,9 +7065,20 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
+                # Stick hips the takeoff frames (house / garage masses): the same
+                # commons, kings, hips and jacks (CQ-21 B4b); other roofs keep the
+                # plane frame.
+                hip_groups = None
+                if style == 'hip' and not explicit:
+                    hip_groups = _hip_groups_for_3d(
+                        items, _hip_drawn_rects(items, roof_pitch)
+                        or _hip_room_rects(items, roof_pitch), kind)
                 _build_plane_frame(faces, raw, bb, plate_z, rects,
                                    pitch=roof_pitch, eave_in=eave_in,
-                                   roof_style=style)
+                                   roof_style=style, rafters=not hip_groups)
+                if hip_groups:
+                    _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
+                                           eave_in, kind)
                 # The rafters only show at the framing stage; keep them out of the
                 # camera fit and the size label so every other view stays as before.
                 for f in faces[n0:]:
@@ -10528,7 +10689,7 @@ class Viewer3DDialog(QDialog):
         button.setText(text)
         button.setStyleSheet(
             f'QPushButton{{background:{hex_color};color:{fg};'
-            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;}}'
+            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;}'
             'QPushButton:hover{border-color:#4a86c0;}')
 
     def _style_menu(self, menu):
