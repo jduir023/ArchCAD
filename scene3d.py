@@ -2198,7 +2198,7 @@ def camera_params(cam, w, h):
         # View3D.lookAt uses world Y-up and does not receive the orbit up,
         # so CPU rays (253-pick harness, 3D drag) must use the same up.
         'eye': to_quick(eye), 'target': to_quick(target), 'up': (0.0, 1.0, 0.0),
-        'fov': max(1.0, min(150.0, vfov)), 'ortho': ortho, 'mag': scale,
+        'fov': max(1.0, min(75.0, vfov)), 'ortho': ortho, 'mag': scale,  # QB-A12: was 150
         'near': max(1.0, dist * 0.01), 'far': dist * 40.0 + 20000.0,
     }
 

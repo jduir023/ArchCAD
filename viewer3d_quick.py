@@ -1250,13 +1250,12 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
 
     def wheelEvent(self, e):
         """Zoom toward the cursor: the point under it stays put."""
-        f = 1.0015 ** e.angleDelta().y()
         w, h = max(1, self.width()), max(1, self.height())
         px = e.position().x() - w / 2.0
         py = e.position().y() - h / 2.0
+        f = self._zoom_by(1.0015 ** e.angleDelta().y())     # clamped (QB-A12)
         self._cam['panx'] = px - (px - self._cam.get('panx', 0.0)) * f
         self._cam['pany'] = py - (py - self._cam.get('pany', 0.0)) * f
-        self._cam['scale'] *= f
         self.update()
 
     def pick_at(self, x, y, emit=True):

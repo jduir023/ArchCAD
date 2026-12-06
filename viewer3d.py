@@ -8455,7 +8455,7 @@ class Viewer3DWidget(QWidget):
         self._dragged = True
         if self._btn == Qt.MouseButton.LeftButton:
             self._cam['az'] += dx * 0.01
-            self._cam['el'] = max(-1.5, min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
+            self._cam['el'] = max(self._min_elev(), min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
         else:
             self._cam['panx'] += dx
             self._cam['pany'] += dy
@@ -8474,8 +8474,62 @@ class Viewer3DWidget(QWidget):
             self.menu_requested.emit(pos)
 
     def wheelEvent(self, e):
-        self._cam['scale'] *= 1.0015 ** e.angleDelta().y()
+        self._zoom_by(1.0015 ** e.angleDelta().y())
         self.update()
+
+    # Orbit / zoom limits (QB-A11, QB-A12), from this model's own size and grade.
+    EYE_OVER_GRADE_IN = 12.0
+    MAX_FOV_DEG = 75.0
+    MAX_ZOOM_X_FIT = 20.0
+
+    def _grade_z(self):
+        faces = self._faces or ()
+        key = (id(faces), len(faces))
+        if getattr(self, '_grade_key', None) != key:
+            gz = [max(p[2] for p in fc['v']) for fc in faces if fc.get('m') == 'ground' and fc.get('v')]
+            if not gz:
+                gz = [min(p[2] for p in fc['v']) for fc in faces if fc.get('v')]
+            self._grade_key, self._grade_val = key, (max(gz) if gz else 0.0)
+        return self._grade_val
+
+    def _min_elev(self):
+        """Lowest orbit elevation that keeps the eye above the grade.  A section view is
+        the deliberate way under the ground and keeps the old free range."""
+        try:
+            if self._filters().get('section'):
+                return -1.5
+        except Exception:
+            pass
+        cam = self._cam
+        fovm = max(0.35, min(3.0, float(cam.get('fov', 1.0) or 1.0)))
+        dist = float(cam.get('dist', 1000.0) or 1000.0) * fovm
+        tz = float(np.asarray(cam.get('center', (0.0, 0.0, 0.0)), float)[2])
+        # eye_z = target_z + sin(el) * dist (camera above when el > 0).
+        s = (self._grade_z() + self.EYE_OVER_GRADE_IN - tz) / max(dist, 1e-6)
+        return max(-1.5, math.asin(max(-1.0, min(1.0, s))))
+
+    def _zoom_range(self):
+        """(min, max) camera scale: never wider than MAX_FOV_DEG, never closer than
+        MAX_ZOOM_X_FIT times the Reset View fit."""
+        cam = self._cam
+        w, h = max(1, self.width()), max(1, self.height())
+        fovm = max(0.35, min(3.0, float(cam.get('fov', 1.0) or 1.0)))
+        raw = float(cam.get('dist', 1000.0) or 1000.0)
+        lo = (h / 2.0) / (raw * fovm * math.tan(math.radians(self.MAX_FOV_DEG / 2.0)))
+        fit = 0.60 * min(w, h) * 2.6 / raw          # reset_view: scale 0.6*min/diag, dist 2.6*diag
+        return lo, max(lo, fit * self.MAX_ZOOM_X_FIT)
+
+    def _zoom_by(self, f):
+        """Multiply the zoom by f inside the limits; returns the factor applied."""
+        old = float(self._cam.get('scale', 1.0) or 1.0)
+        lo, hi = self._zoom_range()
+        new = old * f
+        if f < 1.0:
+            new = max(new, min(old, lo))
+        elif f > 1.0:
+            new = min(new, max(old, hi))
+        self._cam['scale'] = new
+        return new / old if old else 1.0
 
     def keyPressEvent(self, e):
         if not self._walk:
