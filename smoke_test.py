@@ -2381,7 +2381,11 @@ def s20_27_ridge_continuous():
     assert _qsum(r, 'ridge board') == 0
     line = _find(r, 'engineered ridge beam')
     assert line and 'lvl' in line.description.lower()
-    assert "× 63'" in line.description or "x 63'" in line.description.lower()
+    # B4c (GC-check-INTEG roof-on #3): the 63 lf ridge is 3 supplier LVL
+    # lengths of 22 ft, spliced only over a post or bearing.
+    assert "× 22'" in line.description and line.qty == 3, (line.description, line.qty)
+    assert '63 lf ridge' in line.notes and 'spliced only over a post or bearing' in line.notes
+    assert 'size by LVL supplier or licensed PE' in line.notes
 
 def s20_28_roof_hclips_nails():
     r = _E([_room(40, 30)], **_only('roof'))
