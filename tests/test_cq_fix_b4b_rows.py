@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import viewer3d
 from viewer3d import framing_layout as fl
 from estimator import (EstimatorSettings, MaterialEstimator, HOUSE_DEFAULT_FOUNDATION,
-                       FOUNDATION_LABELS)
+                       FOUNDATION_LABELS, FOUNDATION_WHEN_MISSING)
 from roof_hardware_data import station_count, truss_stations_in
 from code_checks_irc import first_floor_above_grade_in
 from tests.test_cq_fix_b4 import _build, _room, _settings, _takeoff
@@ -39,9 +39,12 @@ def test_crawl_grade_is_b3_grade_to_floor():
     assert fl.grade_z('crawl', s) < -float(s.crawl_space_ht_in)   # floor depth counts
 
 
-def test_house_default_foundation_is_one_constant():
-    assert HOUSE_DEFAULT_FOUNDATION in FOUNDATION_LABELS
-    assert EstimatorSettings().foundation_type == HOUSE_DEFAULT_FOUNDATION
+def test_house_default_foundation_new_houses_only():
+    # Owner 10:25: new houses on a block crawl; old/missing keeps Posts.
+    assert HOUSE_DEFAULT_FOUNDATION == 'footer_block'
+    assert FOUNDATION_WHEN_MISSING == 'posts'
+    assert EstimatorSettings().foundation_type == FOUNDATION_WHEN_MISSING
+    assert EstimatorSettings().crawl_space_ht_in == 30.0
 
 
 def test_3d_ceiling_joists_and_piers_match_the_takeoff():

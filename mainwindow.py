@@ -45,6 +45,7 @@ from estimator import (
     rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
     HOUSE_DEFAULT_FOUNDATION as _HOUSE_DEFAULT_FOUNDATION,
     FOUNDATION_LABELS as _EST_FOUNDATION_LABELS,
+    FOUNDATION_WHEN_MISSING as _EST_FOUNDATION_WHEN_MISSING,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -73,7 +74,8 @@ from project_settings import ProjectSettings
 _EST_MANAGED_KEYS = frozenset((
     'concrete_supply', 'truss_source', 'wind_speed_mph', 'wind_exposure',
     'ground_snow_psf', 'prefer_2ply_beams', 'lumber_species', 'roof_framing',
-    'stick_roof_style', 'rafter_overhang_ft', 'pb_band_size', 'pb_hole_dia_in',
+    'stick_roof_style', 'rafter_overhang_ft', 'include_roof', 'foundation_label',
+    'pb_band_size', 'pb_hole_dia_in',
     'pb_bags_per_hole', 'drywall_wall_in', 'drywall_ceiling_in', 'building_type',
     'building_type_label', 'ceiling_ht_ft', 'pb_col_height_ft', 'pb_roof_color',
     'pb_wall_color', 'pb_trim_color', 'pb_wainscot', 'pb_wainscot_height_ft',
@@ -538,6 +540,12 @@ def _clip_ftg_dia(dia: int) -> int:
 def _op(width_in, height_in, qty=1):
     """One opening-schedule entry (rough-opening width/height in inches)."""
     return {'width_in': float(width_in), 'height_in': float(height_in), 'qty': int(qty)}
+
+
+# GC-check-B4 B4-13: roof framing is on for new house projects; a loaded file
+# without the saved field keeps the pre-B4b default (off). A saved value wins.
+EST_ROOF_DEFAULT_NEW_PROJECT = True
+EST_ROOF_DEFAULT_OLD_FILE = False
 
 
 def _est_push_keep_tags(owner, cmd):
@@ -3371,7 +3379,7 @@ class MainWindow(QMainWindow):
         self._est_foundation = _combo(
             ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
              'Concrete Pad (Slab)', 'Poured Concrete Wall'],
-            _EST_FOUNDATION_LABELS[_HOUSE_DEFAULT_FOUNDATION])   # one constant (B4-6)
+            _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING])   # B4-6: new projects set the house default
         self._est_post_sx   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_sy   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_ht   = _dsb(3.0, 1, 30, 0.5, 1, ' ft')
@@ -5101,11 +5109,13 @@ class MainWindow(QMainWindow):
                 chk.setEnabled(False)
 
         # GC-check-B4 B4-13: a house lists its roof framing by default (no silent
-        # omission); a deck has none.
-        if key == 'building':
-            self._est_chk_roof.setChecked(True)
-        elif key == 'deck':
-            self._est_chk_roof.setChecked(False)
+        # omission); a deck has none. Only on the user's own type change, never
+        # while a file or preset loads (old files open with the old default).
+        if not getattr(self, '_est_loading', False):
+            if key == 'building':
+                self._est_chk_roof.setChecked(True)
+            elif key == 'deck':
+                self._est_chk_roof.setChecked(False)
         # Structural roofing/roof-framing sensible for enclosed shells
         if key in ('garage', 'shed'):
             self._est_chk_roof.setChecked(True)
@@ -8735,6 +8745,16 @@ class MainWindow(QMainWindow):
                 or getattr(self, '_est_overhang_in_file', True)
                 or self._est_rafter_overhang.value() != RAFTER_OVERHANG_LEGACY_IN):
             est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
+        # B4-13: old files with no roof field stay field-free (old default off)
+        # unless the user ticks it; new projects and files that had it save it.
+        if getattr(self, '_est_roof_in_file', False) or self._est_chk_roof.isChecked():
+            est['include_roof'] = bool(self._est_chk_roof.isChecked())
+        # B4-6: same rule for the Materials foundation. Old files stay field-free
+        # while the combo shows the old default; new projects save it.
+        _fdn_txt = self._est_foundation.currentText()
+        if (getattr(self, '_est_fdn_in_file', False)
+                or _fdn_txt != _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]):
+            est['foundation_label'] = _fdn_txt
         est['pb_band_size'] = self._est_pb_band_size_value()
         est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
         est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -8819,6 +8839,8 @@ class MainWindow(QMainWindow):
         stick_style = 'gable'
         overhang_ft = RAFTER_OVERHANG_LEGACY_FT
         overhang_in_file = False
+        roof_inc = None          # B4-13: absent = old default (off), set by the caller
+        fdn_label = None         # B4-6: absent = old default (Posts), set by the caller
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
         if path:
@@ -8919,6 +8941,10 @@ class MainWindow(QMainWindow):
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
                 overhang_in_file = 'rafter_overhang_ft' in est
+                if 'include_roof' in est:
+                    roof_inc = bool(est.get('include_roof'))
+                if isinstance(est.get('foundation_label'), str):
+                    fdn_label = est.get('foundation_label')
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
                 warnings.extend(ps_warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
@@ -8971,6 +8997,14 @@ class MainWindow(QMainWindow):
             self._est_set_stick_roof_style(stick_style)
             self._est_set_rafter_overhang_ft(overhang_ft)
             self._est_overhang_in_file = overhang_in_file
+            if roof_inc is not None:
+                self._est_chk_roof.setChecked(roof_inc)      # a saved value wins
+            self._est_roof_in_file = roof_inc is not None
+            if fdn_label is not None and self._est_foundation.findText(fdn_label) >= 0:
+                self._est_foundation.blockSignals(True)       # keep the file's 3D key
+                self._est_foundation.setCurrentText(fdn_label)
+                self._est_foundation.blockSignals(False)
+            self._est_fdn_in_file = fdn_label is not None
             self._est_apply_project_settings(proj_set)
             self._est_ps_in_file = set(proj_present)
         finally:
@@ -9003,6 +9037,17 @@ class MainWindow(QMainWindow):
                 # Drop leftover pole-barn / type settings from the previous
                 # drawing, then apply any estimator block saved in this file.
                 self._est_reset_type_defaults()
+                # B4-13: a file without the saved roof field keeps the old
+                # default (off) so old takeoffs stay identical; a saved value
+                # (includes.roof) is applied next and always wins.
+                self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_OLD_FILE)
+                # B4-6: same for the foundation (old default Posts; no signal,
+                # so the file's saved 3D foundation key is kept).
+                _old = _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]
+                if self._est_foundation.findText(_old) >= 0:
+                    self._est_foundation.blockSignals(True)
+                    self._est_foundation.setCurrentText(_old)
+                    self._est_foundation.blockSignals(False)
                 self._est_settings_dirty = False
                 self._est_read_settings_from_file(canvas.project_path)
                 self._deck_opts_read(canvas.project_path)
@@ -9015,6 +9060,21 @@ class MainWindow(QMainWindow):
             result = orig_new(*args, **kwargs)
             self._est_ps_in_file = set()
             self._est_reset_type_defaults()
+            # B4-13: NEW projects (File > New, Start a house) list roof framing.
+            self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_NEW_PROJECT)
+            self._est_roof_in_file = True        # a new file saves the field
+            # B4-6 (owner 10:25): new houses start on a block crawl (Footer &
+            # CMU, R403.1 perimeter) at the 30 in crawl default.
+            _new = _EST_FOUNDATION_LABELS[_HOUSE_DEFAULT_FOUNDATION]
+            if self._est_foundation.findText(_new) >= 0:
+                self._est_foundation.blockSignals(True)
+                self._est_foundation.setCurrentText(_new)
+                self._est_foundation.blockSignals(False)
+            if hasattr(self, '_est_crawl_ht'):
+                self._est_crawl_ht.setValue(30.0)
+            self._est_fdn_in_file = True
+            if hasattr(self, '_canvas'):
+                self._canvas._project_foundation = None
             self._deck_opts = dict(_DECK_OPTS_DEFAULT)
             self._est_settings_dirty = False
             self._est_reset_supply_defaults()

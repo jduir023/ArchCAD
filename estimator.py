@@ -1765,11 +1765,13 @@ def describe_estimate(width_ft: float, length_ft: float, kind: str,
 ROOF_FRAMING_WHEN_MISSING = 'stick'
 # New drawings, the Roof page, and a newly saved .acad default to trusses.
 # GC-check-B4 B4-2 / B4-6 (IRC 2024 R403.1): a house or garage needs a perimeter
-# foundation; posts are for decks, porches, pergolas and pole barns. Which one
-# (crawl 'footer_block' or 'slab') is an OWNER DECISION. Until it is made this
-# single constant keeps today's value, so no takeoff moves; the Materials combo
-# and EstimatorSettings both read it.
-HOUSE_DEFAULT_FOUNDATION = 'posts'
+# foundation; posts are for decks, porches, pergolas and pole barns.
+# Owner 2026-12-06 10:25 ("block or pad, u choose"): NEW houses start on a block
+# crawl, Footer & CMU at the 30 in crawl default. Old files and settings with no
+# saved foundation keep the pre-B4b value (FOUNDATION_WHEN_MISSING), so their
+# takeoffs do not move; a saved value always wins.
+HOUSE_DEFAULT_FOUNDATION = 'footer_block'
+FOUNDATION_WHEN_MISSING = 'posts'
 FOUNDATION_LABELS = {'posts': 'Posts (4x4)', 'footer_block': 'Footer & CMU Block',
                      'slab': 'Concrete Pad (Slab)', 'concrete_wall': 'Poured Concrete Wall'}
 
@@ -2328,7 +2330,7 @@ class EstimatorSettings:
     window_specs:        list  = field(default_factory=list)
 
     # Foundation
-    foundation_type:     str   = HOUSE_DEFAULT_FOUNDATION   # 'posts'|'footer_block'|'slab'|'concrete_wall'
+    foundation_type:     str   = FOUNDATION_WHEN_MISSING   # 'posts'|'footer_block'|'slab'|'concrete_wall'
     post_size:           str   = '4x4'     # '4x4' | '6x6'
     crawl_space_ht_in:   float = 30.0      # crawl space height for footer_block (in)
 

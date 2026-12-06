@@ -4457,7 +4457,7 @@ def _fl_settings(kind=None):
     return EstimatorSettings(**kw)
 
 
-def _foundation(faces, bb, kind, perimeter=False, points=None):
+def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
     if not bb:
         return
     minx, miny, maxx, maxy = bb
@@ -4504,6 +4504,19 @@ def _foundation(faces, bb, kind, perimeter=False, points=None):
                -12, -1.5, 'beam', 1)
         _prism(faces, [(minx, maxy - 6), (maxx, maxy - 6), (maxx, maxy), (minx, maxy)],
                -12, -1.5, 'beam', 1)
+        return
+    if kind == 'crawl' and perimeter:
+        return          # houses: the CMU crawl wall follows the walls (_add_house_foundation)
+    if kind == 'crawl' and inset:
+        # A house with rooms but no drawn walls (a bare room): the CMU crawl
+        # wall sits under the floor edge, inside the plan box, not proud of it.
+        t = 8.0
+        gz = _grade_z('crawl')
+        for pts in ([(minx, miny), (maxx, miny), (maxx, miny + t), (minx, miny + t)],
+                    [(minx, maxy - t), (maxx, maxy - t), (maxx, maxy), (minx, maxy)],
+                    [(minx, miny + t), (minx + t, miny + t), (minx + t, maxy - t), (minx, maxy - t)],
+                    [(maxx - t, miny + t), (maxx, miny + t), (maxx, maxy - t), (maxx - t, maxy - t)]):
+            _prism(faces, pts, gz, 0, 'foundation', 0)
         return
     if kind == 'crawl':
         t = 8.0
@@ -7137,6 +7150,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # the embedded posts and buried footings actually go into the grade.
     house_fdn = (structure != 'pole' and kind == 'piers'
                  and bool((pole or {}).get('house_foundation')))
+    # cq-fix-b4b (owner 10:25, new houses on a block crawl): a house on a crawl
+    # gets its CMU wall under the real outside walls (_add_house_foundation at
+    # the crawl grade), not four bands round the plan box (odd-angle plans).
+    if (structure != 'pole' and kind == 'crawl'
+            and bool((pole or {}).get('house_foundation'))
+            and any(d.get('type') == 'wall' for d in items)):
+        house_fdn = True
     if not _has_basement(items) and structure != 'pole':
         pier_pts = None
         if kind == 'piers':
@@ -7157,7 +7177,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             except Exception:
                 _crash_log.note_swallowed('viewer3d.build_model.pier_points')
                 pier_pts = None
-        _foundation(faces, bb, kind, perimeter=house_fdn, points=pier_pts)
+        _foundation(faces, bb, kind, perimeter=house_fdn, points=pier_pts,
+                    inset=(kind == 'crawl' and not house_fdn and structure != 'pole'
+                           and bool((pole or {}).get('house_foundation'))))
     framed_floors = set()
     if structure != 'pole':
         if (not any(d.get('type') == 'joist_fill' for d in items)

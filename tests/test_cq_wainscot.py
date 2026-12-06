@@ -493,7 +493,14 @@ def test_perimeter_foundation_is_house_only_and_pole_barn_and_other_kinds_unchan
     import viewer3d
     crawl = viewer3d.build_model(_house_items(), foundation='crawl', include_roof=False,
                                  structure='stick', pole={'house_foundation': True}, rich=True)
-    assert not [f for f in crawl if f.get('part') == 'foundation_wall']
+    # cq-fix-b4b: a house on a crawl now gets the CMU wall under its outside
+    # walls at the crawl grade (was the plan-box bands).
+    cw = [f for f in crawl if f.get('part') == 'foundation_wall']
+    assert cw and min(v[2] for f in cw for v in f['v']) == pytest.approx(
+        viewer3d._grade_z('crawl'), abs=0.01)
+    bare = viewer3d.build_model(_house_items(), foundation='crawl', include_roof=False,
+                                structure='stick', rich=True)
+    assert not [f for f in bare if f.get('part') == 'foundation_wall']
 
 
 def test_foundation_wall_uses_cmu_block_texture_in_every_view():
