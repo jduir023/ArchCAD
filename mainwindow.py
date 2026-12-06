@@ -3750,6 +3750,27 @@ class MainWindow(QMainWindow):
             self._est_siding_type.setItemData(
                 i, choice['tip'], Qt.ItemDataRole.ToolTipRole)
         self._est_roofing_type = _combo(['Shingles', 'Metal'], 'Shingles')
+        # One roof and one wall material for every project type (owner call
+        # via CQ). The type-specific combos above/below stay as hidden state
+        # and follow these, so the 3D spec and presets keep working.
+        self._est_mat_syncing = False
+        self._est_mat_default = None
+        self._est_sec_material = _section('🎨  Roof & wall material')
+        self._est_roof_material = _combo(['Shingles', 'Metal'], 'Shingles')
+        self._est_roof_material.setToolTip(
+            'Roof material for this project. Metal roof panels, ridge cap, '
+            'closures and trim appear only when Metal is chosen; a shingled '
+            'roof never gets metal trim. A barn or carport starts on Metal; '
+            'you can change it on any project type.')
+        self._est_wall_material = _combo(['Siding', 'Metal panels'], 'Siding')
+        self._est_wall_material.setToolTip(
+            'Wall material for this project. Metal panels give metal wall '
+            'panels and trim instead of siding. A barn starts on Metal '
+            'panels; you can change it on any project type.')
+        self._est_roof_material_row = _row('🔺  Roof material:', self._est_roof_material)
+        self._est_wall_material_row = _row('🧱  Wall material:', self._est_wall_material)
+        self._est_sec_material.add_widget(self._est_roof_material_row)
+        self._est_sec_material.add_widget(self._est_wall_material_row)
         self._est_ceiling_insul = _combo([
             'Batt R-30', 'Batt R-38', 'Batt R-49',
             'Blow-in cellulose (R-30)', 'Blow-in fiberglass (R-30)',
@@ -4109,6 +4130,7 @@ class MainWindow(QMainWindow):
         options = _page('options')
         options.addWidget(self._est_sec_general)
         options.addWidget(self._est_sec_include)
+        options.addWidget(self._est_sec_material)
         options.addWidget(self._est_sec_mat_types)
         options.addStretch(1)
 
@@ -5026,6 +5048,85 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_est_wall_insul_row'):
             self._est_wall_insul_row.setVisible(show_studs)
 
+    # -- Roof and wall material: one choice for every project type ----------
+
+    def _est_apply_material_layout(self, key, is_enclosed, is_pb, has_roof):
+        """Show the roof/wall material rows for this type and default the
+        material only when the type's own default changes (House -> Barn goes
+        to Metal; Barn -> House back to Shingles). The choice stays editable."""
+        show_roof = has_roof or is_pb
+        show_wall = is_enclosed or is_pb
+        self._est_roofing_type_row.setVisible(False)       # follows the roof material
+        self._est_pb_roof_row.setVisible(False)
+        self._est_roof_material_row.setVisible(show_roof)
+        self._est_wall_material_row.setVisible(show_wall)
+        self._est_sec_material.setVisible(show_roof or show_wall)
+        rdef = 'Metal' if key in ('pole_barn', 'carport') else 'Shingles'
+        wdef = 'Metal panels' if key == 'pole_barn' else 'Siding'
+        prev = self._est_mat_default
+        self._est_mat_default = (rdef, wdef)
+        if prev is None or prev[0] != rdef:
+            self._est_roof_material.setCurrentText(rdef)
+        if prev is None or prev[1] != wdef:
+            self._est_wall_material.setCurrentText(wdef)
+        self._est_mat_from_unified()
+
+    def _est_mat_key(self) -> str:
+        return _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+
+    def _est_mat_from_unified(self, *_):
+        """Unified roof/wall combos -> the type-specific combos the 3D spec
+        and presets read."""
+        if self._est_mat_syncing:
+            return
+        self._est_mat_syncing = True
+        try:
+            key = self._est_mat_key()
+            roof = self._est_roof_material.currentText()
+            self._est_roofing_type.setCurrentText(roof)
+            self._est_pb_roof_type.setCurrentText(
+                'Metal panels' if roof == 'Metal' else 'Shingles')
+            if key in ('carport', 'gazebo', 'porch', 'lean_to'):
+                self._est_os_roof.setCurrentText(roof)
+            wall_metal = 'Metal' in self._est_wall_material.currentText()
+            cur = self._est_pb_siding.currentText()
+            if wall_metal:
+                self._est_pb_siding.setCurrentText('Metal panels')
+            elif cur == 'Metal panels':
+                self._est_pb_siding.setCurrentText('Board & batten')
+            self._est_pb_siding_row.setVisible(key == 'pole_barn' and not wall_metal)
+        finally:
+            self._est_mat_syncing = False
+
+    def _est_mat_from_legacy(self, kind: str, *_):
+        """A preset or file set a type-specific combo: the unified combos
+        follow it (only the combo that applies to the current type counts)."""
+        if self._est_mat_syncing:
+            return
+        key = self._est_mat_key()
+        self._est_mat_syncing = True
+        try:
+            if kind == 'roof_house' and key not in ('pole_barn', 'carport',
+                                                     'gazebo', 'porch', 'lean_to'):
+                self._est_roof_material.setCurrentText(
+                    'Metal' if 'Metal' in self._est_roofing_type.currentText()
+                    else 'Shingles')
+            elif kind == 'roof_pb' and key == 'pole_barn':
+                self._est_roof_material.setCurrentText(
+                    'Shingles' if 'Shingle' in self._est_pb_roof_type.currentText()
+                    else 'Metal')
+            elif kind == 'roof_os' and key in ('carport', 'gazebo', 'porch', 'lean_to'):
+                txt = self._est_os_roof.currentText()
+                if txt in ('Metal', 'Shingles'):
+                    self._est_roof_material.setCurrentText(txt)
+            elif kind == 'wall_pb' and key == 'pole_barn':
+                self._est_wall_material.setCurrentText(
+                    'Metal panels' if 'Metal' in self._est_pb_siding.currentText()
+                    else 'Siding')
+        finally:
+            self._est_mat_syncing = False
+        self._est_mat_from_unified()
+
     def _est_apply_type_layout(self, btype: str):
         """Show/hide settings rows and apply sensible defaults for the project type."""
         key = _PROJECT_TYPE_KEY.get(btype, 'building')
@@ -5079,8 +5180,7 @@ class MainWindow(QMainWindow):
         for r in (self._est_pb_col_size_row, self._est_pb_col_sp_row,
                   self._est_pb_col_embed_row, self._est_pb_col_ht_row,
                   self._est_pb_girt_sp_row,   self._est_pb_truss_sp_row,
-                  self._est_pb_purlin_sp_row, self._est_pb_roof_row,
-                  self._est_pb_siding_row,    self._est_pb_roof_color_row,
+                  self._est_pb_purlin_sp_row, self._est_pb_roof_color_row,
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
                   self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
                   self._est_pb_wainscot_color_row,
@@ -5090,6 +5190,7 @@ class MainWindow(QMainWindow):
             r.setVisible(is_pb)
         if is_pb:
             self._est_sync_pb_wainscot_rows()
+        self._est_apply_material_layout(key, is_enclosed, is_pb, has_roof)
 
         # ── Open Structure fields ────────────────────────────────────────
         self._est_sec_os.setVisible(is_open)
@@ -5138,7 +5239,7 @@ class MainWindow(QMainWindow):
 
         # ── Material Types ───────────────────────────────────────────────
         for w in (self._est_sec_mat_types, self._est_flooring_type_row,
-                  self._est_siding_type_row, self._est_roofing_type_row,
+                  self._est_siding_type_row,
                   self._est_wain_row, self._est_wain_ht_row,
                   self._est_wain_mat_row, self._est_wain_color_row,
                   self._est_wain_scope_row, self._est_ceiling_insul_row,
@@ -7503,6 +7604,18 @@ class MainWindow(QMainWindow):
             spin.valueChanged.connect(poke)
         for combo in combos:
             combo.currentTextChanged.connect(poke)
+        self._est_roof_material.currentTextChanged.connect(self._est_mat_from_unified)
+        self._est_wall_material.currentTextChanged.connect(self._est_mat_from_unified)
+        self._est_roof_material.currentTextChanged.connect(poke)
+        self._est_wall_material.currentTextChanged.connect(poke)
+        self._est_roofing_type.currentTextChanged.connect(
+            lambda *_: self._est_mat_from_legacy('roof_house'))
+        self._est_pb_roof_type.currentTextChanged.connect(
+            lambda *_: self._est_mat_from_legacy('roof_pb'))
+        self._est_os_roof.currentTextChanged.connect(
+            lambda *_: self._est_mat_from_legacy('roof_os'))
+        self._est_pb_siding.currentTextChanged.connect(
+            lambda *_: self._est_mat_from_legacy('wall_pb'))
         self._est_foundation.currentTextChanged.connect(
             self._est_on_foundation_changed)
         self._est_foundation.currentTextChanged.connect(self._sync_access_foundation)
@@ -9078,7 +9191,7 @@ class MainWindow(QMainWindow):
         }
         pb_cladding_map = {
             'Metal panels': 'metal', 'Board & batten': 'board_batten',
-            'LP SmartSide': 'lp_smartside',
+            'LP SmartSide': 'lp_smartside', 'Shingles': 'shingles',
         }
         pb_skirt_map = {
             'Pressure-treated skirt board': 'pt_skirt',
@@ -9178,6 +9291,10 @@ class MainWindow(QMainWindow):
             siding_type        = self._est_siding_fields()[0],
             siding_profile     = self._est_siding_fields()[1],
             roofing_type       = self._est_roofing_type.currentText().lower(),
+            roof_material      = ('metal' if 'Metal' in self._est_roof_material.currentText()
+                                  else 'shingles'),
+            wall_material      = ('metal' if 'Metal' in self._est_wall_material.currentText()
+                                  else 'siding'),
             ceiling_insul_r    = self._est_insul_fields()[0],
             attic_insul        = self._est_insul_fields()[1],
             wall_insul         = self._est_insul_fields()[2],

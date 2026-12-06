@@ -576,3 +576,150 @@ def test_gc_f8_ceiling_joist_warning_cites_2024_not_2021():
     assert '2024 IRC' in msgs[0] and 'TODO-B3' in msgs[0]
     assert '2021' not in msgs[0] and 'R802.5' not in msgs[0]
     assert 'no span value was invented' in msgs[0]
+
+
+# ==== F6 (owner via CQ): roof and wall material on EVERY project type ======
+
+_ROOF_TYPES = ('building', 'garage', 'shed', 'pole_barn', 'carport', 'gazebo', 'porch', 'lean_to')
+_METAL_WORDS = ('metal', 'closure strip', 'rake trim', 'fascia trim', 'j-mold', 'hip cap',
+                'corner trim', 'base trim')
+
+
+def _mat_run(bt, **kw):
+    s = EstimatorSettings(building_type=bt, include_roof=True, include_roofing=True,
+                          include_siding=True, include_walls=True, **kw)
+    items = _wrect(30, 20) if bt in ('building', 'garage', 'shed') else []
+    return MaterialEstimator().run(items, s)
+
+
+def _metal_lines(rep):
+    return sorted({ln.description for ln in rep.lines
+                   if any(w in (ln.description + ' ' + ln.category).lower() for w in _METAL_WORDS)})
+
+
+@pytest.mark.parametrize('bt', _ROOF_TYPES)
+def test_gc_f6_shingled_roof_and_siding_never_get_metal_lines(bt):
+    rep = _mat_run(bt, roof_material='shingles', wall_material='siding',
+                   pb_wall_cladding='lp_smartside')
+    assert _metal_lines(rep) == []
+    assert any('shingle' in ln.description.lower() for ln in rep.lines)
+
+
+@pytest.mark.parametrize('bt', _ROOF_TYPES)
+def test_gc_f6_metal_roof_comes_from_the_material_on_every_type(bt):
+    rep = _mat_run(bt, roof_material='metal', wall_material='siding',
+                   pb_wall_cladding='lp_smartside')
+    metal = _metal_lines(rep)
+    assert any(d.startswith('Metal roofing') for d in metal), (bt, metal)
+    assert not any('shingle' in ln.description.lower() and 'ridge' not in ln.description.lower()
+                   for ln in rep.lines), bt
+    # walls stay siding: no metal wall panel, base trim or corner trim
+    assert not any('wall panel' in d.lower() or 'base trim' in d.lower() for d in metal)
+
+
+@pytest.mark.parametrize('bt', ('building', 'garage', 'shed', 'pole_barn'))
+def test_gc_f6_metal_walls_on_house_garage_shed_and_barn(bt):
+    rep = _mat_run(bt, roof_material='shingles', wall_material='metal')
+    metal = _metal_lines(rep)
+    assert any('wall panel' in d.lower() for d in metal), (bt, metal)
+    assert not any(d.startswith('Metal roofing') or 'ridge cap' in d.lower() for d in metal)
+    assert not any('vinyl siding' in ln.description.lower() for ln in rep.lines)
+    plain = _mat_run(bt, roof_material='shingles', wall_material='siding',
+                     pb_wall_cladding='lp_smartside')
+    assert not any('wall panel' in d.lower() for d in _metal_lines(plain))
+
+
+def test_gc_f6_old_defaults_derive_per_type_when_material_is_not_set():
+    # no roof_material / wall_material: the old per-type defaults, byte for byte
+    def desc(rep):
+        return [(ln.category, ln.description, ln.qty, ln.unit) for ln in rep.lines]
+    for bt, rm, wm in (('building', 'shingles', 'siding'), ('garage', 'shingles', 'siding'),
+                       ('shed', 'shingles', 'siding'), ('pole_barn', 'metal', 'metal'),
+                       ('carport', 'metal', 'siding'), ('gazebo', 'shingles', 'siding'),
+                       ('porch', 'shingles', 'siding')):
+        assert desc(_mat_run(bt)) == desc(_mat_run(bt, roof_material=rm, wall_material=wm)), bt
+    # legacy fields still drive it when no material is chosen
+    assert desc(_mat_run('building', roofing_type='metal')) == desc(
+        _mat_run('building', roof_material='metal'))
+    barn = _mat_run('pole_barn', pb_roof_cladding='shingles', pb_wall_cladding='lp_smartside')
+    assert _metal_lines(barn) == []
+
+
+def test_gc_f6_explicit_wall_cladding_beats_the_project_material():
+    walls = _wrect(30, 20)
+    walls[0] = dict(walls[0], cladding='stone')
+    s = EstimatorSettings(building_type='building', include_siding=True, include_walls=True,
+                          wall_material='metal')
+    rep = MaterialEstimator().run(walls, s)
+    assert any('wall panel' in ln.description.lower() for ln in rep.lines)   # the other 3 walls
+    # the stone wall was not turned into metal: input dicts are never mutated
+    assert walls[0]['cladding'] == 'stone' and 'cladding' not in walls[1]
+
+
+def test_gc_f6_ui_defaults_follow_type_and_stay_changeable(win):
+    _open_house(win)
+    assert (win._est_roof_material.currentText(), win._est_wall_material.currentText()) == ('Shingles', 'Siding')
+    assert not win._est_roof_material_row.isHidden() and not win._est_wall_material_row.isHidden()
+    win._est_bldg_type.setCurrentText('Barn (Pole Barn)')
+    app().processEvents()
+    assert (win._est_roof_material.currentText(), win._est_wall_material.currentText()) == ('Metal', 'Metal panels')
+    win._est_roof_material.setCurrentText('Shingles')           # changeable on a barn
+    win._act_calculate_materials(); app().processEvents()
+    assert win._build_est_settings().roof_material == 'shingles'
+    assert win._build_est_settings().pb_roof_cladding == 'shingles'
+    assert not any('metal' in ln.description.lower() and 'wall' not in ln.description.lower()
+                   and 'trim' not in ln.description.lower() and 'j-mold' not in ln.description.lower()
+                   for ln in win._estimator_report.lines)
+    assert not any(ln.description.startswith(('Metal roofing', 'Drip edge (metal', 'Rake trim',
+                                              'Eave / fascia', 'Ridge cap (metal'))
+                   for ln in win._estimator_report.lines)
+    win._est_wall_material.setCurrentText('Siding')
+    assert not win._est_pb_siding_row.isHidden()                # pick board & batten / LP
+    win._act_calculate_materials(); app().processEvents()
+    assert _metal_lines(win._estimator_report) == []
+    # a House can be metal-roofed and metal-walled
+    win._est_bldg_type.setCurrentText('House - Single Story')
+    app().processEvents()
+    assert (win._est_roof_material.currentText(), win._est_wall_material.currentText()) == ('Shingles', 'Siding')
+    win._est_roof_material.setCurrentText('Metal')
+    win._est_wall_material.setCurrentText('Metal panels')
+    win._act_calculate_materials(); app().processEvents()
+    metal = _metal_lines(win._estimator_report)
+    assert any(d.startswith('Metal roofing') for d in metal)
+    assert any('wall panel' in d.lower() for d in metal)
+    # the choice survives a switch to a type with the same default
+    win._est_bldg_type.setCurrentText('Garage - Detached')
+    app().processEvents()
+    assert win._est_roof_material.currentText() == 'Metal'
+    # Barn -> House puts the type default back
+    win._est_bldg_type.setCurrentText('Barn (Pole Barn)')
+    win._est_bldg_type.setCurrentText('House - Single Story')
+    app().processEvents()
+    assert (win._est_roof_material.currentText(), win._est_wall_material.currentText()) == ('Shingles', 'Siding')
+
+
+def test_gc_f6_preset_and_legacy_combos_keep_the_unified_choice_in_step(win):
+    win._est_bldg_type.setCurrentText('Barn (Pole Barn)')
+    app().processEvents()
+    win._est_pb_roof_type.setCurrentText('Shingles')            # a preset/file sets the barn combo
+    win._est_pb_siding.setCurrentText('LP SmartSide')
+    assert win._est_roof_material.currentText() == 'Shingles'
+    assert win._est_wall_material.currentText() == 'Siding'
+    s = win._build_est_settings()
+    assert (s.roof_material, s.wall_material, s.pb_wall_cladding) == ('shingles', 'siding', 'lp_smartside')
+    win._est_bldg_type.setCurrentText('Carport')
+    app().processEvents()
+    assert win._est_roof_material.currentText() == 'Metal'      # carport's own default
+    win._est_roof_material.setCurrentText('Shingles')
+    assert win._est_os_roof.currentText() == 'Shingles'
+
+
+def test_gc_f6_old_acad_files_open_unchanged_and_take_off_as_before(win):
+    sample = ROOT / 'samples' / 'house.acad'
+    before = sample.read_bytes()
+    _open_house(win)
+    assert sample.read_bytes() == before
+    rep = win._estimator_report
+    assert _metal_lines(rep) == []                              # house default: siding + shingles
+    s = win._build_est_settings()
+    assert (s.roof_material, s.wall_material) == ('shingles', 'siding')

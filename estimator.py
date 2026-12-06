@@ -2502,7 +2502,7 @@ class EstimatorSettings:
     pb_girt_spacing_in:  float = 36.0        # horizontal girt o.c. (in), 3 ft
     pb_truss_spacing_ft: float = 4.0         # roof truss spacing (ft)
     pb_purlin_spacing_in: float = 24.0       # roof purlin o.c. (in)
-    pb_roof_cladding:    str   = 'metal'     # 'metal' | 'shingles'
+    pb_roof_cladding:    str   = 'metal'     # 'metal' | 'shingles' (legacy; see roof_material)
     pb_wall_cladding:    str   = 'metal'     # 'metal' | 'board_batten' | 'lp_smartside'
     pb_skirt_type:       str   = 'pt_skirt'  # 'pt_skirt' | 'grade_beam' | 'none'
     pb_floor_type:       str   = 'gravel'    # 'concrete' | 'gravel' | 'none'
@@ -2533,8 +2533,58 @@ class EstimatorSettings:
     wainscot_material:      str   = 'stone_veneer'
     wainscot_color:         str   = ''       # '' = the material's first color
 
+    # Roof and wall material, one choice for EVERY project type (owner call
+    # via CQ, GC F6). '' = not chosen: derive the old default for the type
+    # (see roof_material_of / wall_material_of), so a file or caller that never
+    # set it takes off exactly as before. Metal roof, trim, closure and wall
+    # lines come only from the chosen material, never from the building type.
+    roof_material:       str   = ''          # '' | 'shingles' | 'metal'
+    wall_material:       str   = ''          # '' | 'siding' | 'metal'
+
     # Stock lengths
     stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])
+
+
+ROOF_MATERIALS = ('shingles', 'metal')
+WALL_MATERIALS = ('siding', 'metal')
+
+
+def roof_material_of(settings) -> str:
+    """'metal' or 'shingles' for this project. An explicit roof_material wins;
+    otherwise the old per-type default: a barn follows its roof cladding, a
+    carport is metal, everything else follows roofing_type."""
+    m = str(getattr(settings, 'roof_material', '') or '').strip().lower()
+    if m in ROOF_MATERIALS:
+        return m
+    bt = getattr(settings, 'building_type', 'building')
+    if bt == 'pole_barn':
+        return ('shingles' if str(getattr(settings, 'pb_roof_cladding', 'metal')
+                                  ).lower() == 'shingles' else 'metal')
+    if bt == 'carport':
+        return 'metal'
+    return ('metal' if str(getattr(settings, 'roofing_type', 'shingles') or ''
+                           ).lower() == 'metal' else 'shingles')
+
+
+def wall_material_of(settings) -> str:
+    """'metal' or 'siding'. Explicit wall_material wins; otherwise a barn is
+    metal unless its wall cladding says otherwise, and every other type is
+    siding (old default)."""
+    m = str(getattr(settings, 'wall_material', '') or '').strip().lower()
+    if m in WALL_MATERIALS:
+        return m
+    if getattr(settings, 'building_type', 'building') == 'pole_barn':
+        return ('metal' if str(getattr(settings, 'pb_wall_cladding', 'metal')
+                               ).lower() == 'metal' else 'siding')
+    return 'siding'
+
+
+def pb_wall_cladding_of(settings) -> str:
+    """Pole-barn wall cladding: 'metal', or the chosen non-metal one."""
+    if wall_material_of(settings) == 'metal':
+        return 'metal'
+    c = str(getattr(settings, 'pb_wall_cladding', '') or '')
+    return c if c in ('board_batten', 'lp_smartside') else 'board_batten'
 
 
 # ── Header size by span ───────────────────────────────────────────────────────
@@ -3556,6 +3606,9 @@ class MaterialEstimator:
                         report.warnings.append(msg)
                 walls = merged
                 walls_derived = True
+        walls, _fl = self._stamp_wall_material(walls, settings, floating)
+        if _fl is not None:
+            floating = _fl
         # Openings off every wall (drawn or from the rooms), or overlapping
         # on one wall: warned and not framed (CQ r10, GC item 11). They stay
         # in the drawing. Framing (kings, jacks, header, cripples) is skipped;
@@ -6904,6 +6957,28 @@ class MaterialEstimator:
         h_in = self._wall_height_in(w, settings)
         raw['height_in'] = h_in
         return finish_from_wall_dict(raw, h_in)
+
+    def _stamp_wall_material(self, walls: list, settings, floating=None):
+        """Project wall material 'metal' on a house, garage or shed: every
+        exterior wall with no cladding of its own is metal-clad, so the one
+        existing metal-wall takeoff (panels, trim, no siding package) runs.
+        Copies the wall dicts; a wall's own cladding always wins, and the
+        default (siding) changes nothing. Returns (walls, floating)."""
+        if (getattr(settings, 'building_type', 'building') not in
+                ('building', 'garage', 'shed')
+                or wall_material_of(settings) != 'metal'):
+            return walls, floating
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        float_ids = {id(w) for w in (floating or ())}
+
+        def stamp(w):
+            if 'cladding' in w or (id(w) not in ext_ids and id(w) not in float_ids):
+                return w
+            return dict(w, cladding='metal')
+        new = [stamp(w) for w in walls]
+        by_old = {id(o): n for o, n in zip(walls, new)}
+        fl = [by_old.get(id(w), stamp(w)) for w in (floating or ())]
+        return new, (fl if floating is not None else None)
 
     def _wall_stud_override(self, w: dict, settings=None):
         """'2x4' or '2x6' from a wall's own thickness_in, else None. The
@@ -11472,7 +11547,7 @@ class MaterialEstimator:
         rafter_len_ft = rafter_length(run_ft, pitch, ov_ft * 12.0)
         roof_area     = rafter_len_ft * (eave_ft + 2 * ov_ft) * 2   # both slopes, with rakes
 
-        rtype = settings.roofing_type
+        rtype = roof_material_of(settings)
         perimeter_lf = (eave_ft + span_ft) * 2 + 4 * ov_ft
         # A gable has two eaves. A hip breaks all four sides.
         if getattr(settings, 'truss_type', '') == 'hip':
@@ -12073,25 +12148,45 @@ class MaterialEstimator:
         self._add_lumber_summary(report, sched, CAT_FRAME, '2x8 rafter',
                                  rafter_lengths,
                                  f'{rafter_count} rafters @ {raft_sp:.0f}" o.c.')
-        self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
-                                 [8.0] * math.ceil(purlin_lf / 8),
-                                 f'{purlin_lf:.0f} lf roof purlins')
-
-        # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
-        # _add_metal_roof). Metal trim gets the job waste (GC item 20).
         waste = settings.waste_pct
-        for eave_ft, slope_in, slopes in metal_jobs:
-            self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
-        report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
-                   math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
-        report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
-                   self._waste_pcs(ridge_lf / 10, waste), 'each',
-                   f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
-        report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
-                   math.ceil(ridge_lf * 2 / 4), 'each')
-        report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
-                   self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
-                   f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
+        if roof_material_of(settings) == 'metal':
+            self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
+                                     [8.0] * math.ceil(purlin_lf / 8),
+                                     f'{purlin_lf:.0f} lf roof purlins')
+            # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
+            # _add_metal_roof). Metal trim gets the job waste (GC item 20).
+            for eave_ft, slope_in, slopes in metal_jobs:
+                self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
+            report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
+                       self._waste_pcs(ridge_lf / 10, waste), 'each',
+                       f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
+                       math.ceil(ridge_lf * 2 / 4), 'each')
+            report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
+                       self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                       f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
+        else:
+            # Shingled carport roof: sheathing under the shingles instead of
+            # purlins, and no metal panels, closures or trim.
+            report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
+                       math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
+                       f'{roof_area:.0f} sqft')
+            report.add(CAT_ROOF, 'Synthetic underlayment (400 sqft roll)',
+                       max(1, math.ceil(roof_area / 400)), 'rolls')
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles',
+                       f'{roof_area:.0f} sqft + {waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Ridge cap shingles (bundle ≈ 35 lf)',
+                       max(1, self._waste_pcs(ridge_lf / 35, waste)), 'bundles',
+                       f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Roofing nails (5 lb box)',
+                       max(1, math.ceil(roof_area / 100 * 2 / 5)), 'boxes',
+                       '2 lbs per square')
+            report.add(CAT_ROOF, 'Drip edge (10 ft)',
+                       self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                       f'{ridge_lf * 2:.0f} lf eaves, +{waste:.0f}% waste')
 
         # Slab
         if settings.include_concrete:
@@ -12251,8 +12346,20 @@ class MaterialEstimator:
         report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                    math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                    f'{roof_area:.0f} sqft hip roof')
-        report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
-                   math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
+        if roof_material_of(settings) == 'metal':
+            report.add(CAT_ROOF, 'Metal roofing panel 29 ga (sqft)',
+                       math.ceil(self._waste(roof_area, waste)), 'sqft',
+                       f'{roof_area:.0f} sqft hip roof + {waste:.0f}% waste; panels '
+                       f'are cut to the hips on site. Profile per supplier.')
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft')
+            hip_lf = sum(rafter_lengths)
+            report.add(CAT_ROOF, 'Hip cap (metal, 10 ft)',
+                       self._waste_pcs(hip_lf / 10, waste), 'each',
+                       f'{hip_lf:.0f} lf of hips, +{waste:.0f}% waste')
+        else:
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
         report.add(CAT_ROOF, 'Cupola / finial (optional)', len(sections), 'each',
                    'Owner option')
 
@@ -12349,7 +12456,7 @@ class MaterialEstimator:
             report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                        math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                        f'{roof_area:.0f} sqft')
-            if settings.roofing_type == 'metal':
+            if roof_material_of(settings) == 'metal':
                 for sec in sections:
                     W = sec.get('width_ft', settings.building_width_ft)
                     L = sec.get('length_ft', settings.building_length_ft)
@@ -12709,7 +12816,7 @@ class MaterialEstimator:
         # ── Roof cladding ─────────────────────────────────────────────────────
         if not settings.include_roofing:
             pass
-        elif settings.pb_roof_cladding == 'metal':
+        elif roof_material_of(settings) == 'metal':
             # 3 ft coverage across each eave, rake overhang included at both
             # ends (L + 2 x overhang, GC item 25). Length is eave to peak
             # + 1.5 in. Sheet waste is added in _add_metal_roof.
@@ -12737,7 +12844,7 @@ class MaterialEstimator:
         net_wall_sf = total_wall_sf * (1 + waste / 100)
         if not settings.include_siding:
             pass
-        elif settings.pb_wall_cladding == 'metal':
+        elif pb_wall_cladding_of(settings) == 'metal':
             panel_width_ft = 3.0
             # Owner default D (Nov 29 2026, via GC): the sheet is the wall
             # height, so a 16 ft wall takes 192" sheets (was col_ht + 1 ft).
@@ -12846,7 +12953,7 @@ class MaterialEstimator:
                        'pcs', f'4 corners × {int(math.ceil(col_ht / 10.0 - 1e-9))} pieces '
                        f'up the {col_ht:g} ft wall = {corner_raw}, +{waste:.0f}% waste. '
                        f'Profile per supplier.')
-        elif settings.pb_wall_cladding == 'board_batten':
+        elif pb_wall_cladding_of(settings) == 'board_batten':
             report.add(CAT_CLAD, '1×6 board (board & batten siding)',
                        int(math.ceil(net_wall_sf / 4)), 'pcs @ 8\'',
                        f'{net_wall_sf:.0f} sqft wall area (rough estimate)')
@@ -13199,7 +13306,7 @@ class MaterialEstimator:
                            f'{lf:.0f} lf {note}, +{waste:.0f}% waste. '
                            f'Profile per supplier.', **ov)
 
-        if settings.include_roofing and settings.pb_roof_cladding == 'metal':
+        if settings.include_roofing and roof_material_of(settings) == 'metal':
             eave_lf = rake_lf = ridge_lf = 0.0
             for sec in sections:
                 W = sec.get('width_ft', settings.building_width_ft)
@@ -13221,7 +13328,7 @@ class MaterialEstimator:
                        f'{2 * ridge_lf:.0f} lf, ridge both sides, +{waste:.0f}% waste. '
                        f'Profile per supplier.',
                        display='{q}-outside closures (ridge)')
-        if settings.include_siding and settings.pb_wall_cladding == 'metal':
+        if settings.include_siding and pb_wall_cladding_of(settings) == 'metal':
             door_w_lf = j_lf = oh_lf = 0.0
             for d in doors:
                 ow, oh = self._opening_wh(d, default_h=80)
