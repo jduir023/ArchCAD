@@ -759,7 +759,10 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         length = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                         p.x() + ln.x2(), p.y() + ln.y2()).length()
         label  = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[0]
-        text = f"Wall ({label})\n  {_ft(length / 12)} long"
+        # CP-UI-065: 'Interior Wall, 4"' instead of 'Wall (Interior (4"))'.
+        name, _sp, size = label.partition(' (')
+        head = f'{name} Wall, {size[:-1]}' if size.endswith(')') else f'{label} Wall'
+        text = f"{head}\n  {_ft(length / 12)} long"
         stamp = story_stamp(self.story)
         if stamp:
             text += f"\n  {stamp}"
@@ -1584,8 +1587,9 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         head = 'Door'
         if self.door_style != DEFAULT_STYLE:
             head = DOOR_STYLES.get(self.door_style, 'Door')
+        # CP-UI-067: the width shows once here; Properties W has it in ft-in.
         return (f"{head}\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
-                f"  {_ft(self.door_width/12)} wide\n  Angle: {self.rotation():.0f}\u00b0")
+                f"  Angle: {self.rotation():.0f}\u00b0")
 
 
 
@@ -1923,8 +1927,7 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
 
     def info_str(self) -> str:
         w_in = math.hypot(self.dx, self.dy)
-        return (f"Window\n  {int(round(w_in))}\" × {int(self.win_height)}\" (W×H)\n"
-                f"  {_ft(w_in / 12)} wide")
+        return f"Window\n  {int(round(w_in))}\" × {int(self.win_height)}\" (W×H)"
 
 
 # ── Shared resize handles (Post, JoistFill, Dimension) ────────────────────────
@@ -2795,6 +2798,33 @@ def _lbl_visible(painter) -> bool:
     return PRINT_MODE or _paint_lod(painter) >= LBL_MIN_LOD
 
 
+# CP-UI-038: on the screen, a plan label that would land on one already
+# drawn this frame is skipped, so junction labels stay readable.  The canvas
+# starts each frame with lbl_frame_reset(painter); print, PDF and PNG output
+# (another painter, or PRINT_MODE) keep every label.
+_LBL_FRAME: dict = {'painter': None, 'rects': []}
+
+
+def lbl_frame_reset(painter=None) -> None:
+    import shiboken6
+    _LBL_FRAME['painter'] = (shiboken6.getCppPointer(painter)[0]
+                             if painter is not None else None)
+    _LBL_FRAME['rects'] = []
+
+
+def _lbl_collides(painter, rect: QRectF) -> bool:
+    if PRINT_MODE or _LBL_FRAME['painter'] is None:
+        return False
+    import shiboken6
+    if shiboken6.getCppPointer(painter)[0] != _LBL_FRAME['painter']:
+        return False
+    dev = painter.worldTransform().mapRect(rect).adjusted(-1, -1, 1, 1)
+    if any(dev.intersects(r) for r in _LBL_FRAME['rects']):
+        return True
+    _LBL_FRAME['rects'].append(dev)
+    return False
+
+
 def _lbl(painter, text: str, cx: float, cy: float) -> None:
     """Draw a compact dimension tag centred at (cx, cy) in scene coords.
     Uses painter.fontMetrics() so sizes are always in the current scene-unit space.
@@ -2811,6 +2841,9 @@ def _lbl(painter, text: str, cx: float, cy: float) -> None:
     fm = painter.fontMetrics()          # scene-coordinate metrics (zoom-aware)
     tw = fm.horizontalAdvance(text)
     th = fm.height()
+    if _lbl_collides(painter, QRectF(cx - tw / 2 - 2, cy - th, tw + 4, th + 2)):
+        painter.restore()
+        return
     painter.fillRect(QRectF(cx - tw / 2 - 2, cy - th, tw + 4, th + 2), _LBL_BG)
     painter.setPen(_LBL_PEN)
     painter.drawText(QPointF(cx - tw / 2, cy), text)

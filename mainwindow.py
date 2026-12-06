@@ -1050,13 +1050,15 @@ _POST_SIZES  = [3.5, 5.5, 7.5]
 _ROOF_PITCHES = [3, 4, 5, 6, 7, 8, 9, 10, 12]
 
 _TOOL_HINTS = {
-    TOOL_SELECT:    'Select: click an item, or drag empty space to pan. Esc cancels.',
+    TOOL_SELECT:    'Select: click an item, or drag on empty space to box-select. '
+                    'Middle-drag or Space+drag pans. Esc cancels.',
     TOOL_PAN:       'Pan: drag the sheet. Scroll zooms.',
     TOOL_ROOM:      'Room: drag a rectangle. Elevation sets the floor. Esc cancels.',
     TOOL_ROOF:      'Roof: drag each piece. Set the plate, peak, and ridge on Elevation. Esc cancels.',
-    TOOL_WALL:      'Wall: drag a line. Elevation sets the base and the height. Esc cancels.',
-    TOOL_DOOR:      'Door: click a wall. Drag turns it when it is not on a wall. Esc cancels.',
-    TOOL_WINDOW:    'Window: click a wall. The width is the size for this tool. Esc cancels.',
+    TOOL_WALL:      'Wall: drag a line. Ends snap to other wall ends; hold Shift to keep it '
+                    'level or plumb. Elevation sets the base and the height. Esc cancels.',
+    TOOL_DOOR:      'Door: click on a wall (within 3 ft). Esc cancels.',
+    TOOL_WINDOW:    'Window: click on a wall (within 3 ft). The width is the size for this tool. Esc cancels.',
     TOOL_DIMENSION: 'Dimension: drag the measurement. Esc cancels.',
     TOOL_POST:      'Post: click to place. Esc cancels.',
     TOOL_JOIST:     'Joists: drag a rectangle. Esc cancels.',
@@ -1123,13 +1125,16 @@ def _rbtn(text: str, tip: str = '', checkable: bool = False) -> QToolButton:
     b.setToolTip(tip)
     b.setCheckable(checkable)
     b.setMinimumWidth(42)
+    # CP-UI-015: never squeeze below the label (no "…w" fragments); the
+    # ribbon page scrolls sideways instead when the window is narrow.
+    b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
     return b
 
 
 def _sep() -> QFrame:
     f = QFrame()
     f.setFrameShape(QFrame.Shape.VLine)
-    f.setStyleSheet('color: #b0bccc; margin: 4px 2px;')
+    f.setStyleSheet('color: #333333; margin: 4px 2px;')   # CP-UI-058
     f.setFixedWidth(5)
     return f
 
@@ -1723,28 +1728,59 @@ class _FeetBox(QLineEdit):
         self._last = 0.0
         self.setText('0"')
         self.setFixedWidth(108)
+        self._zero_text = ''
+        # CP-UI-007: runs before any outside editingFinished slot, so a bad
+        # entry is flagged and put back before the value is read.
+        self.editingFinished.connect(self._check_entry)
 
-    def value(self) -> float:
-        text = self.text().strip()
-        if text in ('', '0', '0"', "0'", '-0', '-0"', "-0'"):
-            self._last = 0.0
+    def set_zero_text(self, text: str):
+        """Show e.g. 'Auto' instead of 0" where 0 means automatic (CP-UI-039)."""
+        self._zero_text = str(text or '')
+        if self._zero_text:
+            self.setPlaceholderText(self._zero_text)
+        if abs(self._last) < 1e-9:
+            self.setValue(0.0)
+
+    def _parse(self, text):
+        from rulers import parse_length_in
+        text = (text or '').strip()
+        if text in ('', '-'):
+            return 0.0
+        if self._zero_text and text.lower() == self._zero_text.lower():
             return 0.0
         sign = -1.0 if text.startswith('-') else 1.0
         body = text[1:].strip() if sign < 0 else text
-        parsed = MainWindow._parse_length_to_inches(body)
+        parsed = parse_length_in(body, allow_zero=True)
+        return None if parsed is None else sign * parsed
+
+    def _check_entry(self):
+        from rulers import mark_length_field
+        text = self.text().strip()
+        ok = self._parse(text) is not None
+        if not ok:
+            self.setValue(self._last)
+        mark_length_field(self, ok, text)
+
+    def value(self) -> float:
+        parsed = self._parse(self.text())
         if parsed is None:
             return self._last
-        self._last = sign * parsed
+        self._last = parsed
         return self._last
 
     def setValue(self, inches: float):
         from items import _ft
         self._last = float(inches)
         shown = _ft(self._last / 12.0)
+        if self._zero_text and abs(self._last) < 1e-9:
+            shown = self._zero_text
         if self.text() != shown:
             self.blockSignals(True)
             self.setText(shown)
             self.blockSignals(False)
+            if self.property('_cp_bad'):      # a new value clears the red flag
+                from rulers import mark_length_field
+                mark_length_field(self, True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1973,6 +2009,9 @@ class MainWindow(QMainWindow):
         ]:
             a = QAction(lbl, self); a.setShortcut(key)
             a.triggered.connect(slot); fm.addAction(a)
+        # CP-UI-029: File > Open Recent (filled when the menu opens).
+        self._recent_menu = fm.addMenu('Open &Recent')
+        self._recent_menu.aboutToShow.connect(self._fill_recent_menu)
         fm.addSeparator()
         a = QAction('Export &PNG…', self)
         a.triggered.connect(self._canvas.export_png); fm.addAction(a)
@@ -1990,14 +2029,15 @@ class MainWindow(QMainWindow):
         a.setShortcut('Alt+F4'); a.triggered.connect(self.close); fm.addAction(a)
 
         em = mb.addMenu('&Edit')
-        ua = QAction('&Undo', self)
+        # CP-UI-075: Qt's own actions grey out with nothing to undo and name
+        # the step ("Undo Wall finish").
+        ua = self._canvas._undo_stack.createUndoAction(self, '&Undo')
         ua.setShortcut(QKeySequence.StandardKey.Undo)
-        ua.triggered.connect(self._canvas._undo_stack.undo)
         em.addAction(ua)
-        ra = QAction('&Redo', self)
+        ra = self._canvas._undo_stack.createRedoAction(self, '&Redo')
         ra.setShortcut(QKeySequence.StandardKey.Redo)
-        ra.triggered.connect(self._canvas._undo_stack.redo)
         em.addAction(ra)
+        self._act_undo, self._act_redo = ua, ra
         em.addSeparator()
         for lbl, key, slot in [
             ('Cu&t',       'Ctrl+X', self._cut_selected),
@@ -2007,6 +2047,15 @@ class MainWindow(QMainWindow):
         ]:
             a = QAction(lbl, self); a.setShortcut(key)
             a.triggered.connect(slot); em.addAction(a)
+        em.addSeparator()
+        # CP-UI-056: Delete and Rotate in the menu.  The keys stay on the
+        # canvas (Del, R, Shift+R); the text after the tab only shows them.
+        a = QAction('&Delete\tDel', self)
+        a.triggered.connect(self._delete_selected); em.addAction(a)
+        a = QAction('&Rotate 90\u00b0 clockwise\tR', self)
+        a.triggered.connect(lambda: self._canvas._rotate_selection(90)); em.addAction(a)
+        a = QAction('Rotate 90\u00b0 &counter-clockwise\tShift+R', self)
+        a.triggered.connect(lambda: self._canvas._rotate_selection(-90)); em.addAction(a)
         em.addSeparator()
         a = QAction('Select &All', self)
         a.setShortcut(QKeySequence.StandardKey.SelectAll)
@@ -2084,6 +2133,8 @@ class MainWindow(QMainWindow):
         hm = mb.addMenu('&Help')
         a = QAction('DennCad &Manual', self)
         a.triggered.connect(self._act_open_manual); hm.addAction(a)
+        a = QAction('&Keyboard shortcuts', self)
+        a.triggered.connect(self._act_shortcuts); hm.addAction(a)
         a = QAction('&Privacy', self)
         a.triggered.connect(self._act_open_privacy); hm.addAction(a)
         hm.addSeparator()
@@ -2130,16 +2181,36 @@ class MainWindow(QMainWindow):
         vlay.addWidget(tab_row)
 
         # ── Ribbon content ────────────────────────────────────────────────────
-        self._tab_stack.addWidget(self._build_home_tab())
-        self._tab_stack.addWidget(self._build_design_tab())
-        self._tab_stack.addWidget(self._build_page_tab())
+        # CP-UI-015 / W-008: each page sits in a sideways-scrolling strip so a
+        # narrow window scrolls the ribbon instead of cutting labels.
+        def _strip(page):
+            sa = QScrollArea()
+            sa.setObjectName('ribbon_strip')
+            sa.setWidget(page)
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.Shape.NoFrame)
+            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            sa.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sa.setStyleSheet(
+                'QScrollArea#ribbon_strip { background: transparent; }'
+                'QScrollArea#ribbon_strip QScrollBar:horizontal { height: 6px; }')
+            return sa
+        self._tab_stack.addWidget(_strip(self._build_home_tab()))
+        self._tab_stack.addWidget(_strip(self._build_design_tab()))
+        self._tab_stack.addWidget(_strip(self._build_page_tab()))
         vlay.addWidget(self._tab_stack)
 
         TAB_H    = 26
-        CONTENT_H = 56
+        CONTENT_H = 62   # 56 + room for the thin sideways scroll bar
         root.setFixedHeight(TAB_H + CONTENT_H)
         tb.addWidget(root)
         tb.setFixedHeight(TAB_H + CONTENT_H + 2)
+        # CP-UI-015: an explicit minimum width (setMinimumWidth / QSS
+        # min-width) beats the Minimum size policy in a layout, so raise each
+        # ribbon button's floor to its own label width once the QSS is on.
+        for b in root.findChildren(QToolButton, 'rbtn'):
+            b.ensurePolished()
+            b.setMinimumWidth(max(b.minimumWidth(), b.sizeHint().width()))
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
 
     # ── Home tab ──────────────────────────────────────────────────────────────
@@ -2180,7 +2251,8 @@ class MainWindow(QMainWindow):
         bzo.clicked.connect(lambda: self._canvas.scale(1 / 1.25, 1 / 1.25))
         bgrid = _rbtn('Grid', 'Toggle grid', checkable=True)
         bgrid.setChecked(True)
-        bgrid.toggled.connect(self._canvas.toggle_grid)
+        self._btn_hgrid = bgrid
+        bgrid.toggled.connect(self._set_grid_visible)   # CP-UI-057: one grid state
         bun = _rbtn('Undo', 'Undo  (Ctrl+Z)')
         brd = _rbtn('Redo', 'Redo  (Ctrl+Y)')
         bun.clicked.connect(self._canvas._undo_stack.undo)
@@ -2193,9 +2265,11 @@ class MainWindow(QMainWindow):
         self._tool_btns: dict[str, QToolButton] = {}
         tbgrp = QButtonGroup(self)
         tbgrp.setExclusive(True)
+        self._tool_btn_grp = tbgrp
         tool_widgets = []
         for tool, label, key in _TOOLS:
-            b = _rbtn(label, f'{label}  (key: {key})', checkable=True)
+            plain = label.split(' ', 1)[-1]
+            b = _rbtn(label, f'{plain}  (key: {key})', checkable=True)   # CP-UI-070
             b.clicked.connect(lambda _, t=tool: self._set_tool(t))
             tbgrp.addButton(b)
             self._tool_btns[tool] = b
@@ -2203,6 +2277,9 @@ class MainWindow(QMainWindow):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda t=tool: self._set_tool(t))
         self._tool_btns[TOOL_SELECT].setChecked(True)
+        # CP-UI-056: H picks Pan (Space + drag also pans in Select).
+        sc = QShortcut(QKeySequence('H'), self)
+        sc.activated.connect(lambda: self._set_tool(TOOL_PAN))
         lay.addWidget(_grp('Tools', *tool_widgets))
         lay.addStretch()
         return w
@@ -2411,7 +2488,7 @@ class MainWindow(QMainWindow):
         # Selection actions
         bsa  = _rbtn('Select All',  'Select all items  (Ctrl+A)')
         bsl  = _rbtn('All Lines',   'Select all lines')
-        bdel = _rbtn('Delete Sel',  'Delete selected  (Del)')
+        bdel = _rbtn('Delete',      'Delete the selected items  (Del)')
         bsa.clicked.connect(self._select_all)
         bsl.clicked.connect(self._select_all_lines)
         bdel.clicked.connect(self._delete_selected)
@@ -2427,11 +2504,11 @@ class MainWindow(QMainWindow):
             ('← L',  'Align Left edges',           'left'),
             ('↔ H',  'Center on vertical axis',     'center_h'),
             ('R →',  'Align Right edges',           'right'),
-            ('⟺ H',  'Distribute Horizontally',     'dist_h'),
+            ('Even ↔', 'Distribute Horizontally (even gaps)', 'dist_h'),
             ('↑ T',  'Align Top edges',             'top'),
             ('↕ V',  'Center on horizontal axis',   'center_v'),
             ('B ↓',  'Align Bottom edges',          'bottom'),
-            ('⟳ V',  'Distribute Vertically',       'dist_v'),
+            ('Even ↕', 'Distribute Vertically (even gaps)',   'dist_v'),
         ]
         agw = QWidget()
         agl = QVBoxLayout(agw); agl.setSpacing(2); agl.setContentsMargins(4, 2, 4, 1)
@@ -2508,7 +2585,7 @@ class MainWindow(QMainWindow):
             b.setChecked(True)
         self._btn_pbnd.setChecked(False)
         self._btn_rulers.toggled.connect(self._on_rulers_toggled)
-        self._btn_pgrid.toggled.connect(self._canvas.toggle_grid)
+        self._btn_pgrid.toggled.connect(self._set_grid_visible)
         self._btn_pbnd.toggled.connect(self._canvas.set_show_page_boundary)
         self._btn_psnap.toggled.connect(self._on_snap_toggle)
         lay.addWidget(_grp('Display',
@@ -2700,11 +2777,11 @@ class MainWindow(QMainWindow):
 
         def _sep_h():
             s = QFrame(); s.setFrameShape(QFrame.Shape.HLine)
-            s.setStyleSheet('color:#d0d0cc; margin:0;'); return s
+            s.setStyleSheet('color:#333333; margin:0;'); return s   # CP-UI-058
 
         def _sec(text):
             lbl = QLabel(f'<b>{text}</b>')
-            lbl.setStyleSheet('color:#ff8833; font-size:10px; margin-top:4px;')
+            lbl.setStyleSheet('color:#ff8833; font-size:8pt; margin-top:4px;')  # CP-UI-074
             return lbl
 
         def _dbl(lo=-9999.0, hi=9999.0, dec=2, suf=''):
@@ -2725,7 +2802,7 @@ class MainWindow(QMainWindow):
         # — Info label —
         self._prop_info = QLabel('No selection')
         self._prop_info.setWordWrap(True)
-        self._prop_info.setFont(QFont('Courier New', 9))
+        self._prop_info.setFont(QFont('Segoe UI', 9))   # CP-UI-074: the UI font
         pvl.addWidget(self._prop_info)
         pvl.addWidget(_sep_h())
 
@@ -2739,6 +2816,11 @@ class MainWindow(QMainWindow):
         self._prop_y = _FeetBox()
         pfm.addRow('X:', self._prop_x)
         pfm.addRow('Y:', self._prop_y)
+        # CP-UI-039: walls and lines show their start point (above) and end.
+        self._prop_pos_form = pfm
+        self._prop_end_lbl = QLabel('')
+        pfm.addRow('End:', self._prop_end_lbl)
+        pfm.setRowVisible(self._prop_end_lbl, False)
         pf.addLayout(pfm)
         pvl.addWidget(self._prop_pos_frame)
 
@@ -2904,6 +2986,28 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_wfin_frame)
         self._port_prop_frames.append(self._prop_wfin_frame)
 
+        # — Joist fill spacing / direction (CP-UI-042) —
+        self._prop_joist_frame = QFrame()
+        jfl = QVBoxLayout(self._prop_joist_frame)
+        jfl.setContentsMargins(0, 0, 0, 0)
+        jfl.setSpacing(3)
+        jfl.addWidget(_sec('Joists'))
+        jform = QFormLayout()
+        jform.setSpacing(3)
+        self._prop_jspacing = QComboBox()
+        for _sp in (12.0, 16.0, 19.2, 24.0):
+            self._prop_jspacing.addItem(f'{_sp:g}" on center', _sp)
+        self._prop_jdir = QComboBox()
+        self._prop_jdir.addItem('Left to right', 'h')
+        self._prop_jdir.addItem('Top to bottom', 'v')
+        jform.addRow('Spacing:', self._prop_jspacing)
+        jform.addRow('Run:', self._prop_jdir)
+        jfl.addLayout(jform)
+        pvl.addWidget(self._prop_joist_frame)
+        self._port_prop_frames.append(self._prop_joist_frame)
+        self._prop_jspacing.currentIndexChanged.connect(self._prop_commit_joist)
+        self._prop_jdir.currentIndexChanged.connect(self._prop_commit_joist)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -2913,7 +3017,7 @@ class MainWindow(QMainWindow):
         self._prop_pitch = QComboBox()
         self._prop_pitch.setFixedWidth(148)
         self._prop_pitch.addItem('Same as building')
-        for n in (3, 4, 5, 6, 7, 8, 9, 10, 12):
+        for n in range(1, 13):   # CP-UI-041: every pitch 1/12-12/12
             self._prop_pitch.addItem(f'{n}/12')
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
@@ -2923,8 +3027,8 @@ class MainWindow(QMainWindow):
         self._prop_ceiling.addItems(['Flat', 'Cathedral'])
         self._prop_ceiling.setCurrentText('Flat')
         self._prop_ceiling.setToolTip(
-            'Per-room ceiling. Flat is the default (and is omitted from '
-            'saved files). Cathedral is written as ceiling_type on the room.')
+            'Ceiling for this room. Flat is the usual ceiling under an attic. '
+            'Cathedral follows the roof slope.')
         self._prop_ceiling_lbl = QLabel('Ceiling:')
         pifm.addRow(self._prop_ceiling_lbl, self._prop_ceiling)
         pif.addLayout(pifm)
@@ -2978,6 +3082,10 @@ class MainWindow(QMainWindow):
             'centered. Past the far edge, the slope keeps going to that ridge.')
         self._prop_overhang = _FeetBox()
         self._prop_overhang.setToolTip('Eave overhang. 0 uses the building overhang.')
+        # CP-UI-039: say what 0 means instead of showing 0".
+        self._prop_elev_h.set_zero_text('Auto')
+        self._prop_ridge_at.set_zero_text('Centered')
+        self._prop_overhang.set_zero_text('Auto')
         rform.addRow('Ridge:', self._prop_ridge)
         rform.addRow('Ridge at:', self._prop_ridge_at)
         rform.addRow('Overhang:', self._prop_overhang)
@@ -3040,13 +3148,26 @@ class MainWindow(QMainWindow):
         self._btn_style.setToolTip('Change color / style (Shape, Line, Text)')
         self._btn_style.clicked.connect(self._act_style_dialog)
         pvl.addWidget(self._btn_style)
-        self._btn_lock = QPushButton('🔓  Lock')
+        self._btn_lock = QPushButton('Lock')
         self._btn_lock.setToolTip('Lock selected items so they cannot be moved')
         self._btn_lock.clicked.connect(self._prop_commit_lock)
         pvl.addWidget(self._btn_lock)
         pvl.addStretch()
+        # CP-UI-066: every Properties form uses one label column width, so
+        # the fields line up from section to section.
+        _plabels = []
+        for _f in pw.findChildren(QFormLayout):
+            for _r in range(_f.rowCount()):
+                _li = _f.itemAt(_r, QFormLayout.ItemRole.LabelRole)
+                if _li is not None and _li.widget() is not None:
+                    _plabels.append(_li.widget())
+        if _plabels:
+            _lw = min(120, max(l.sizeHint().width() for l in _plabels))
+            for l in _plabels:
+                l.setMinimumWidth(_lw)
 
         scroll.setWidget(pw)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # CP-UI-021: Tab skips the frame
         tabs = QTabWidget()
         tabs.addTab(scroll, 'Properties')
         tabs.addTab(self._build_layers_page(), 'Layers')
@@ -3155,7 +3276,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QCheckBox, QSpinBox, QSizePolicy
         dock = _EstimatorDock(
             'Estimator', self, Qt.DockWidgetArea.RightDockWidgetArea)
-        dock.setMinimumWidth(480)
+        dock.setMinimumWidth(380)   # CP-UI-035: was 480; more canvas on laptops
         self._est_ready   = False   # gate auto-recalc until the dock is built
         self._est_loading = False   # True while a preset is being applied
         self._est_syncing = False   # True while drawing and panel copy each other
@@ -3524,9 +3645,11 @@ class MainWindow(QMainWindow):
         self._est_pb_band_size.setToolTip(
             'Skirt/band board size. Leave at Per supplier/PE unless the drawing specifies one.')
         self._est_pb_hole_dia = _dsb(0.0, 0, 36, 1, 1, ' in')
+        self._est_pb_hole_dia.setSpecialValueText('Per supplier')   # CP-UI-069
         self._est_pb_hole_dia.setToolTip(
             'Auger hole diameter in inches. 0 means per supplier/PE.')
         self._est_pb_bags = _dsb(0.0, 0, 40, 1, 1, '')
+        self._est_pb_bags.setSpecialValueText('Per supplier')       # CP-UI-069
         self._est_pb_bags.setToolTip(
             'Concrete bags per hole. 0 means per supplier/PE.')
         self._est_pb_band_row = _row('🪵  Band board:', self._est_pb_band_size)
@@ -3987,6 +4110,9 @@ class MainWindow(QMainWindow):
         top.setSpacing(8)
         self._est_preset_lbl = QLabel('Preset')
         self._est_preset_lbl.setObjectName('est_form_lbl')
+        # CP-UI-063: one label ("Preset:") on the checkbox, not two.
+        self._est_preset_lbl.setVisible(False)
+        self._est_presets_on.setText('Preset:')
         code_lbl = QLabel('KY / IRC 2021')
         code_lbl.setObjectName('est_code_line')
         self._est_preset_cat.setMinimumWidth(108)
@@ -9635,6 +9761,9 @@ class MainWindow(QMainWindow):
             self._layer_combo.blockSignals(False)
 
     def _on_layer_row_changed(self, row: int):
+        if hasattr(self, '_btn_del_layer'):
+            self._btn_del_layer.setEnabled(row > 0)   # CP-UI-034
+            self._btn_ren_layer.setEnabled(row >= 0)
         if row < 0:
             return
         self._canvas.set_active_layer(row)
@@ -9660,23 +9789,39 @@ class MainWindow(QMainWindow):
             self._canvas.set_layer_locked(row,
                 item.checkState() == Qt.CheckState.Checked)
 
+    def _layer_name_taken(self, name: str, skip_row: int = -1) -> bool:
+        """CP-UI-034: layer names are unique (case does not count)."""
+        want = name.strip().casefold()
+        for i, layer in enumerate(self._canvas.get_layers()):
+            if i != skip_row and str(layer.get('name', '')).strip().casefold() == want:
+                QMessageBox.information(
+                    self, 'Layer name in use',
+                    f'There is already a layer called \u201c{layer.get("name")}\u201d. '
+                    'Pick another name.')
+                return True
+        return False
+
     def _act_add_layer(self):
         name, ok = QInputDialog.getText(
             self, 'Add Layer', 'Layer name:',
             text=f'Layer {len(self._canvas.get_layers())}')
-        if ok and name.strip():
+        if ok and name.strip() and not self._layer_name_taken(name):
             self._canvas.add_layer(name.strip())
 
     def _act_del_layer(self):
         row = self._layer_tbl.currentRow()
-        if row <= 0:
+        if row < 0:
             QMessageBox.information(self, 'Delete Layer',
-                                    'Cannot delete Layer 0.')
+                                    'Pick the layer to remove first.')
+            return
+        if row == 0:
+            QMessageBox.information(self, 'Delete Layer',
+                                    'Layer 0 is the base layer and cannot be removed.')
             return
         layer_name = self._canvas.get_layers()[row]['name']
         if (QMessageBox.question(
                 self, 'Delete Layer',
-                f'Delete \u201c{layer_name}\u201d? Items on it will move to Layer 0.',
+                f'Remove \u201c{layer_name}\u201d? Items on it will move to Layer 0.',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
                 == QMessageBox.StandardButton.Yes):
             self._canvas.delete_layer(row)
@@ -9687,7 +9832,7 @@ class MainWindow(QMainWindow):
             return
         old  = self._canvas.get_layers()[row]['name']
         name, ok = QInputDialog.getText(self, 'Rename Layer', 'New name:', text=old)
-        if ok and name.strip():
+        if ok and name.strip() and not self._layer_name_taken(name, skip_row=row):
             self._canvas.rename_layer(row, name.strip())
 
     # ── Properties dock ──────────────────────────────────────────────────────────
@@ -9713,7 +9858,7 @@ class MainWindow(QMainWindow):
                 self._prop_line_frame.setVisible(False)
                 self._prop_bearing_frame.setVisible(False)
                 self._prop_rotation_frame.setVisible(False)
-                self._btn_lock.setText('\U0001f513  Lock')
+                self._btn_lock.setText('Lock')
                 self._btn_lock.setEnabled(False)
                 return
 
@@ -9723,10 +9868,11 @@ class MainWindow(QMainWindow):
                     item.info_str() if hasattr(item, 'info_str')
                     else type(item).__name__)
 
-                # Position
-                p = item.pos()
+                # Position (a wall or line shows its start and end, CP-UI-039)
+                p = item.pos() + self._prop_start_offset(item)
                 self._prop_x.setValue(p.x())
                 self._prop_y.setValue(p.y())
+                self._fill_prop_ends(item)
                 self._prop_pos_frame.setVisible(True)
 
                 # Size
@@ -9855,8 +10001,9 @@ class MainWindow(QMainWindow):
 
                 # Lock button
                 lk = getattr(item, '_locked', False)
-                self._btn_lock.setText('\U0001f512  Unlock' if lk else '\U0001f513  Lock')
+                self._btn_lock.setText('Unlock' if lk else 'Lock')
                 self._btn_lock.setEnabled(True)
+                self._sync_lock_fields(lk)
 
             else:
                 lines = [f'{len(items)} item(s) selected']
@@ -9882,7 +10029,7 @@ class MainWindow(QMainWindow):
 
                 # Lock button
                 any_locked = any(getattr(it, '_locked', False) for it in items)
-                self._btn_lock.setText('\U0001f512  Unlock' if any_locked else '\U0001f513  Lock')
+                self._btn_lock.setText('Unlock' if any_locked else 'Lock')
                 self._btn_lock.setEnabled(True)
         finally:
             self._props_updating = False
@@ -9923,6 +10070,49 @@ class MainWindow(QMainWindow):
         self._fill_prop_host(item)
         self._fill_prop_door_style(item)
         self._fill_prop_wall_finish(item)
+        self._fill_prop_joist(item)
+
+    def _fill_prop_joist(self, item):
+        from items import JoistFillItem as _J
+        if not isinstance(item, _J):
+            return
+        for combo, val in ((self._prop_jspacing, float(item.spacing)),
+                           (self._prop_jdir, item.direction)):
+            combo.blockSignals(True)
+            idx = combo.findData(val)
+            if idx < 0 and combo is self._prop_jspacing:
+                combo.addItem(f'{val:g}" on center', val)   # a spacing from the file
+                idx = combo.count() - 1
+            combo.setCurrentIndex(max(idx, 0))
+            combo.blockSignals(False)
+        self._prop_joist_frame.setVisible(True)
+
+    def _prop_commit_joist(self, *_):
+        """CP-UI-042: change a joist fill's spacing or run; one undo step."""
+        if self._props_updating:
+            return
+        from items import JoistFillItem as _J
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _J):
+            return
+        item = items[0]
+        if self._locked_edit_blocked(item):
+            return
+        new = (float(self._prop_jspacing.currentData() or item.spacing),
+               self._prop_jdir.currentData() or item.direction)
+        old = (float(item.spacing), item.direction)
+        if new == old:
+            return
+
+        def _set(st, it=item):
+            it.spacing, it.direction = float(st[0]), st[1]
+            it.update()
+
+        _a = lambda: _set(new)
+        _r = lambda: _set(old)
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Joist spacing', _a, _r))
+        self._on_selection_changed([item])
 
     # Cladding choices offered for a wall (metal panel siding: item 5).
     _PORT_CLADDING_KEYS = ('metal', 'siding', 'stone', 'concrete', 'plain')
@@ -10092,7 +10282,10 @@ class MainWindow(QMainWindow):
 
         _a()
         text = 'Wall finish' if len(rows) == 1 else f'Wall finish ({len(rows)} walls)'
-        self._canvas._undo_stack.push(_PropCmd(text, _a, _r))
+        # CP-UI-059: clicking a spin arrow 4 times on the same walls is one
+        # undo step, not four.
+        key = ('wall_finish', tuple(sorted(changed)), tuple(id(w) for w, _o, _n in rows))
+        self._canvas._undo_stack.push(_PropCmd(text, _a, _r, merge_key=key))
         self._wfin_shown = cur
         self._sync_wainscot_rows(walls)
         if len(walls) == 1 and hasattr(self, '_prop_info'):
@@ -10283,6 +10476,8 @@ class MainWindow(QMainWindow):
         item = self._selected_hosted_opening()
         if item is None:
             return
+        if self._locked_edit_blocked(item):
+            return
         new = float(self._prop_host_offset.value())
         if abs(new - float(item.offset_in)) < 1e-6:
             return
@@ -10325,10 +10520,38 @@ class MainWindow(QMainWindow):
         if len(items) != 1:
             return
         item = items[0]
+        if self._locked_edit_blocked(item):
+            return
         old  = item.pos()
-        new  = QPointF(self._prop_x.value(), self._prop_y.value())
+        new  = (QPointF(self._prop_x.value(), self._prop_y.value())
+                - self._prop_start_offset(item))
         if old != new:
             self._canvas._undo_stack.push(_MoveCmd([(item, old, new)]))
+
+    @staticmethod
+    def _prop_start_offset(item) -> QPointF:
+        """CP-UI-039: X/Y of a wall or line is its start point, not pos()."""
+        from items import WallItem as _W, LineItem as _L
+        if isinstance(item, (_W, _L)):
+            return QPointF(item.line().p1())
+        return QPointF(0, 0)
+
+    def _fill_prop_ends(self, item):
+        from items import WallItem as _W, LineItem as _L, _ft as _ft_fn
+        form = getattr(self, '_prop_pos_form', None)
+        if form is None:
+            return
+        is_seg = isinstance(item, (_W, _L))
+        for fld, plain, start in ((self._prop_x, 'X:', 'Start X:'),
+                                  (self._prop_y, 'Y:', 'Start Y:')):
+            lbl = form.labelForField(fld)
+            if lbl is not None:
+                lbl.setText(start if is_seg else plain)
+        form.setRowVisible(self._prop_end_lbl, is_seg)
+        if is_seg:
+            e = item.mapToScene(item.line().p2())
+            self._prop_end_lbl.setText(
+                f'X {_ft_fn(e.x() / 12)},  Y {_ft_fn(e.y() / 12)}')
 
     def _prop_commit_pitch(self, *_):
         if self._props_updating:
@@ -10681,6 +10904,8 @@ class MainWindow(QMainWindow):
         if len(items) != 1:
             return
         item = items[0]
+        if self._locked_edit_blocked(item):
+            return
         nw, nh = self._prop_w.value(), self._prop_h.value()
         if isinstance(item, (RoomItem, RoofItem)):
             r = item.rect()
@@ -10834,6 +11059,8 @@ class MainWindow(QMainWindow):
         if len(items) != 1:
             return
         item  = items[0]
+        if self._locked_edit_blocked(item):
+            return
         angle = self._prop_rotation.value()
         if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
@@ -10894,44 +11121,37 @@ class MainWindow(QMainWindow):
         if not items:
             return
         any_locked = any(getattr(i, '_locked', False) for i in items)
-        self._btn_lock.setText('\U0001f512  Unlock' if any_locked else '\U0001f513  Lock')
+        self._btn_lock.setText('Unlock' if any_locked else 'Lock')
+        if len(items) == 1:
+            self._sync_lock_fields(any_locked)
+
+    def _sync_lock_fields(self, locked: bool):
+        """CP-UI-009: grey out the geometry fields of a locked item."""
+        for name in ('_prop_pos_frame', '_prop_size_frame', '_prop_line_frame',
+                     '_prop_rotation_frame'):
+            fr = getattr(self, name, None)
+            if fr is not None:
+                fr.setEnabled(not locked)
+
+    def _locked_edit_blocked(self, item) -> bool:
+        """True (and a status note) when a typed edit targets a locked item."""
+        if not getattr(item, '_locked', False):
+            return False
+        self._on_canvas_notice('This item is locked. Unlock it to move or resize it.')
+        self._on_selection_changed([item])
+        return True
 
     @staticmethod
     def _parse_length_to_inches(s: str):
         """Parse a measurement string to total inches.
 
-        Accepted forms (case-insensitive, spaces optional):
-          60' 9 3/4"   60'9"   9 3/4"   60'   9"   3/4"   729.75
-        Returns float inches, or None on parse failure.
+        Accepted forms (case-insensitive, spaces optional), CP-UI-007:
+          60' 9 3/4"   60'9"   12'-6"   12' 6   12 6   12ft 6in   6 in
+          9 3/4"   60'   9"   3/4"   10' 6''   729.75 (bare number = inches)
+        Returns float inches, or None on parse failure (zero is None).
         """
-        import re, math
-        s = s.strip().replace('\u201c', '"').replace('\u201d', '"')
-        pat = re.compile(
-            r"""^\s*
-            (?:(\d+(?:\.\d+)?)\s*')?      # optional feet
-            \s*
-            (?:
-              (\d+(?:\.\d+)?)\s+(\d+)/(\d+)\s*"   # whole-inches + fraction
-            | (\d+(?:\.\d+)?)\s*/\s*(\d+)\s*"     # fraction only (no whole)
-            | (\d+(?:\.\d+)?)\s*"                  # decimal / whole inches
-            )?
-            \s*$""", re.VERBOSE)
-        m = pat.match(s)
-        if not m:
-            try:
-                return float(s)    # bare number → inches
-            except ValueError:
-                return None
-        total = 0.0
-        if m.group(1) is not None:
-            total += float(m.group(1)) * 12.0
-        if m.group(2) is not None:                         # whole + fraction
-            total += float(m.group(2)) + float(m.group(3)) / float(m.group(4))
-        elif m.group(5) is not None:                       # fraction only
-            total += float(m.group(5)) / float(m.group(6))
-        elif m.group(7) is not None:                       # decimal/whole
-            total += float(m.group(7))
-        return total if total > 0 else None
+        from rulers import parse_length_in
+        return parse_length_in(s)
 
     def _prop_commit_line_length(self):
         if self._props_updating:
@@ -10944,8 +11164,13 @@ class MainWindow(QMainWindow):
         if len(items) != 1 or not isinstance(items[0], (_LineItem, _WallItem, _DimItem)):
             return
         item  = items[0]
+        if self._locked_edit_blocked(item):
+            return
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
+        from rulers import mark_length_field
+        mark_length_field(self._prop_line_length,
+                          new_inches is not None and new_inches > 0, text)
         if new_inches is None or new_inches <= 0:
             if isinstance(item, _DimItem):
                 L = math.hypot(item.dx, item.dy)
@@ -11077,7 +11302,7 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         self._status = QStatusBar()
         self.setStatusBar(self._status)
-        self._coord_lbl = QLabel("X:  0'-00\"    Y:  0'-00\"")
+        self._coord_lbl = QLabel('X: 0"   Y: 0"')
         self._coord_lbl.setStyleSheet(
             'color:#c8c8c8;font-size:8pt;margin-right:12px;background:transparent;')
         self._scale_lbl = QLabel("Scale: 1/4\" = 1'")
@@ -11102,6 +11327,14 @@ class MainWindow(QMainWindow):
         btn = self._tool_btns.get(tool)
         if btn:
             btn.setChecked(True)
+        else:
+            # CP-UI-057: Pan / Fixture have no Home button, so none stays lit.
+            grp = getattr(self, '_tool_btn_grp', None)
+            if grp is not None:
+                grp.setExclusive(False)
+                for b in self._tool_btns.values():
+                    b.setChecked(False)
+                grp.setExclusive(True)
         # Keep the presets-dock Select/Pan buttons in sync with any tool change
         if hasattr(self, '_preset_btn_sel'):
             self._preset_btn_sel.setChecked(tool == TOOL_SELECT)
@@ -11368,6 +11601,17 @@ class MainWindow(QMainWindow):
 
     def _on_snap_changed(self, idx: int):
         self._canvas._snap = _SNAP_IN[idx] if idx < len(_SNAP_IN) else 12
+
+    def _set_grid_visible(self, on: bool):
+        """One grid state for the Home and Page Grid buttons (CP-UI-057)."""
+        on = bool(on)
+        self._canvas.toggle_grid(on)
+        for name in ('_btn_hgrid', '_btn_pgrid'):
+            b = getattr(self, name, None)
+            if b is not None and b.isChecked() != on:
+                b.blockSignals(True)
+                b.setChecked(on)
+                b.blockSignals(False)
 
     def _on_snap_toggle(self, on: bool):
         self._canvas._snap_enabled = on
@@ -11888,9 +12132,18 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction(
                 'Toggle &Grid',
-                lambda: self._canvas.toggle_grid(not self._canvas._show_grid))
+                lambda: self._set_grid_visible(not self._canvas._show_grid))
 
-        menu.exec(QCursor.pos())
+        # Pop the menu on the canvas's monitor, not wherever the cursor last sat
+        # (W-001: with the window on the far-left the menu opened on the primary).
+        global_pos = self._canvas.viewport().mapToGlobal(pos)
+        try:
+            screen = self._canvas.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     def _show_layers_context_menu(self, pos):
         row = self._layer_tbl.rowAt(pos.y())
@@ -11906,7 +12159,15 @@ class MainWindow(QMainWindow):
         if row > 0:
             menu.addAction('Re&name Layer', self._act_ren_layer)
             menu.addAction('&Delete Layer', self._act_del_layer)
-        menu.exec(QCursor.pos())
+        # W-001: same placement as the canvas menu (viewport + this screen).
+        global_pos = self._layer_tbl.viewport().mapToGlobal(pos)
+        try:
+            screen = self._layer_tbl.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     # ── File actions ──────────────────────────────────────────────────────────
 
@@ -11988,6 +12249,7 @@ class MainWindow(QMainWindow):
         self._refresh_sheet_start()
         self._canvas.centerOn(0, 0)
         self.setWindowTitle('DennCad  -  Untitled')
+        self.setWindowFilePath('')
 
     def _act_open(self):
         if not self._confirm_save_discard_cancel('opening a project'):
@@ -12285,18 +12547,114 @@ class MainWindow(QMainWindow):
             pass
 
     def _sync_title(self):
-        p = self._canvas.project_path or 'Untitled'
-        title = f'DennCad  -  {p}'
+        # CP-UI-076: file name in the title; the full path is the window's
+        # file path (shown by the OS on hover) and goes to Open Recent.
+        p = self._canvas.project_path
+        title = f'DennCad  -  {Path(p).name if p else "Untitled"}'
         if self._document_is_dirty():
             title += ' *'
         self.setWindowTitle(title)
+        self.setWindowFilePath(str(p) if p else '')
+        if p:
+            self._remember_recent(str(p))
+
+    _RECENT_KEY = 'recent_files'
+    _RECENT_MAX = 8
+
+    def _recent_paths(self) -> list:
+        from PySide6.QtCore import QSettings
+        raw = QSettings().value(self._RECENT_KEY, []) or []
+        if isinstance(raw, str):
+            raw = [raw]
+        return [str(x) for x in raw if str(x)]
+
+    def _remember_recent(self, path: str):
+        from PySide6.QtCore import QSettings
+        try:
+            path = str(Path(path).resolve())
+        except OSError:
+            path = str(path)
+        cur = self._recent_paths()
+        if cur and os.path.normcase(cur[0]) == os.path.normcase(path):
+            return
+        cur = [path] + [x for x in cur if os.path.normcase(x) != os.path.normcase(path)]
+        QSettings().setValue(self._RECENT_KEY, cur[:self._RECENT_MAX])
+
+    def _fill_recent_menu(self):
+        menu = self._recent_menu
+        menu.clear()
+        paths = [p for p in self._recent_paths() if os.path.isfile(p)]
+        if not paths:
+            a = menu.addAction('(no recent projects)')
+            a.setEnabled(False)
+            return
+        for i, p in enumerate(paths, 1):
+            a = menu.addAction(f'&{i}  {_qt_amp(Path(p).name)}')
+            a.setToolTip(p)
+            a.setStatusTip(p)
+            a.triggered.connect(lambda _c=False, path=p: self._open_recent(path))
+        menu.addSeparator()
+        menu.addAction('&Clear list', self._clear_recent)
+
+    def _clear_recent(self):
+        from PySide6.QtCore import QSettings
+        QSettings().setValue(self._RECENT_KEY, [])
+
+    def _act_shortcuts(self):
+        """Help > Keyboard shortcuts (CP-UI-056)."""
+        tools = '\n'.join(f'  {key}   {label.split(" ", 1)[-1]}' for _t, label, key in _TOOLS)
+        text = (
+            'Tools\n' + tools + '\n  H   Pan\n\n'
+            'Editing\n'
+            '  Arrow keys   nudge by the snap step (1 in with Shift or snap off)\n'
+            '  Del          delete the selection (locked items stay)\n'
+            '  R / Shift+R  rotate a door, window or fixture; on a wall, flip the swing\n'
+            '  Esc          cancel the line or box being drawn\n'
+            '  Shift (Wall) keep the wall level or plumb\n'
+            '  Ctrl+Z / Ctrl+Y   undo / redo\n'
+            '  Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D   copy, cut, paste, duplicate\n'
+            '  Ctrl+G / Ctrl+Shift+G   group / ungroup\n\n'
+            'View\n'
+            '  Drag on empty space (Select)   box-select\n'
+            '  Middle-drag or Space+drag      pan\n'
+            '  Mouse wheel                    zoom\n'
+            '  Ctrl+0   fit all      Ctrl+3   3D view\n\n'
+            'File\n'
+            '  Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+P print, '
+            'Ctrl+Shift+P export PDF, Ctrl+E estimate')
+        box = QMessageBox(self)
+        box.setWindowTitle('Keyboard shortcuts')
+        box.setText(text)
+        box.setFont(QFont('Consolas', 9))
+        box.exec()
 
     # ── Auto-fill posts dialog ────────────────────────────────────────────────
 
+    def _auto_posts_region(self):
+        """(x, y, w, h) in feet from the selected room/deck/joists, else None."""
+        from items import RoomItem, JoistFillItem
+        sel = [i for i in self._canvas.scene().selectedItems()
+               if isinstance(i, (RoomItem, JoistFillItem))]
+        if not sel:
+            return None
+        def _rect(it):
+            if isinstance(it, RoomItem):
+                return it.mapRectToScene(it.rect())
+            return QRectF(it.pos().x(), it.pos().y(), float(it.w), float(it.h))
+        r = _rect(sel[0])
+        for it in sel[1:]:
+            r = r.united(_rect(it))
+        if r.width() < 12 or r.height() < 12:
+            return None
+        return (round(r.x() / 12.0, 2), round(r.y() / 12.0, 2),
+                round(r.width() / 12.0, 2), round(r.height() / 12.0, 2))
+
     def _act_auto_posts(self):
+        """Tools > Auto-fill Posts (CP-UI-020: plain labels, start from the
+        selection, post size, skip spots that already have a post)."""
         dlg = QDialog(self)
         dlg.setWindowTitle('Auto-fill Posts')
-        dlg.setFixedWidth(330)
+        dlg.setMinimumWidth(340)
         lay = QFormLayout(dlg)
 
         def _dsb(val, lo=-9999, hi=9999, suf=' ft', dec=1):
@@ -12305,15 +12663,30 @@ class MainWindow(QMainWindow):
             sb.setSuffix(suf);   sb.setDecimals(dec)
             return sb
 
-        ox = _dsb(0);  oy = _dsb(0)
-        rw = _dsb(20, 1); rh = _dsb(20, 1)
+        region = self._auto_posts_region()
+        x0, y0, w0, h0 = region or (0.0, 0.0, 20.0, 20.0)
+        ox = _dsb(x0, dec=2);  oy = _dsb(y0, dec=2)
+        rw = _dsb(w0, 1, dec=2); rh = _dsb(h0, 1, dec=2)
         sx = _dsb(8, 1);  sy = _dsb(8, 1)
-        lay.addRow('Origin X (ft):',       ox)
-        lay.addRow('Origin Y (ft):',       oy)
-        lay.addRow('Region Width (ft):',   rw)
-        lay.addRow('Region Height (ft):',  rh)
-        lay.addRow('Column Spacing X (ft):', sx)
-        lay.addRow('Column Spacing Y (ft):', sy)
+        size = QComboBox()
+        for inches, label in ((3.5, '4x4'), (5.5, '6x6'), (7.5, '8x8')):
+            size.addItem(label, inches)
+        cur = float(getattr(self._canvas, '_post_size', 3.5) or 3.5)
+        size.setCurrentIndex(max(0, size.findData(cur)))
+        skip = QCheckBox('Skip spots that already have a post')
+        skip.setChecked(True)
+        src = QLabel('Area from the selected room.' if region else
+                     'Tip: select a room or deck first to fill just that area.')
+        src.setWordWrap(True)
+        lay.addRow(src)
+        lay.addRow('Left edge (X):', ox)
+        lay.addRow('Top edge (Y):', oy)
+        lay.addRow('Width:', rw)
+        lay.addRow('Depth:', rh)
+        lay.addRow('Post spacing across:', sx)
+        lay.addRow('Post spacing down:', sy)
+        lay.addRow('Post size:', size)
+        lay.addRow(skip)
 
         btns = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok |
@@ -12321,13 +12694,18 @@ class MainWindow(QMainWindow):
         btns.accepted.connect(dlg.accept)
         btns.rejected.connect(dlg.reject)
         lay.addRow(btns)
+        # CP-UI-021: Tab goes down the form in reading order.
+        chain = [ox, oy, rw, rh, sx, sy, size, skip]
+        for a, b in zip(chain, chain[1:]):
+            QWidget.setTabOrder(a, b)
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._canvas.place_post_grid(
                 ox.value() * 12, oy.value() * 12,
                 rw.value() * 12, rh.value() * 12,
                 sx.value() * 12, sy.value() * 12,
-                self._canvas._post_size,
+                float(size.currentData() or cur),
+                skip_existing=skip.isChecked(),
             )
 
 

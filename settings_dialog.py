@@ -122,6 +122,10 @@ class SettingsDialog(QDialog):
         remove_btn = QPushButton('Remove price')
         add_btn.clicked.connect(lambda: self._append_price_row({}))
         remove_btn.clicked.connect(self._remove_price_row)
+        self._remove_btn = remove_btn
+        remove_btn.setEnabled(False)
+        self._prices.itemSelectionChanged.connect(
+            lambda: remove_btn.setEnabled(bool(self._prices.selectedItems())))
         buttons.addWidget(add_btn)
         buttons.addWidget(remove_btn)
         buttons.addStretch(1)
@@ -206,8 +210,8 @@ class SettingsDialog(QDialog):
 
     def _remove_price_row(self):
         rows = sorted({item.row() for item in self._prices.selectedItems()}, reverse=True)
-        if not rows and self._prices.rowCount():
-            rows = [self._prices.rowCount() - 1]
+        # CP-UI-054: with no row picked, remove nothing (it used to drop the
+        # last row).  The button is greyed out until a row is picked.
         for row in rows:
             self._prices.removeRow(row)
 
