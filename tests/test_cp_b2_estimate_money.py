@@ -207,7 +207,8 @@ def test_cp_ui_006_extension_uses_shown_qty():
     ln = ReportLine('X', 'board', 37.3, 'pcs', unit_price=5.0)
     assert ln.qty_str() == '38' and ln.extension() == 190.0
     conc = ReportLine('C', 'concrete', 2.44, 'cu yd', unit_price=6.25)
-    assert conc.qty_str() == '2.4' and conc.extension() == 15.0
+    # GC F1: cubic yards round UP to 0.1 (was 2.4, short of the 2.44 need)
+    assert conc.qty_str() == '2.5' and conc.extension() == 15.63
     noise = ReportLine('X', 'board', 3.0000000004, 'pcs', unit_price=1.0)
     assert noise.qty_str() == '3' and noise.extension() == 3.0
 
@@ -440,3 +441,22 @@ def test_w009_new_resets_size_rows(win):
     assert rows == [('Main', 20.0, 30.0)]
     assert win._estimator_report is None
     assert win._est_table.rowCount() == 0
+
+
+# ==== GC check of B2 (GC-check-B2.md), follow-up fixes F1..F8 ================
+
+# F1: concrete cu yd rounds UP to 0.1, never down
+@pytest.mark.parametrize('need,shown', [
+    (2.44, '2.5'), (3.05, '3.1'), (7.11, '7.2'), (2.4, '2.4'), (2.4000000000001, '2.4'),
+    (0.01, '0.1'), (10.0, '10.0')])
+def test_gc_f1_cu_yd_rounds_up_to_a_tenth(need, shown):
+    ln = ReportLine('Concrete & Footings', 'Post footing concrete (ready-mix)', need, 'cu yd',
+                    unit_price=6.25)
+    assert ln.qty_str() == shown
+    assert ln.purchase_qty() >= need - 1e-9            # never short of the need
+    assert ln.extension() == round(float(shown) * 6.25 + 1e-9, 2)
+
+
+def test_gc_f1_other_measured_units_unchanged():
+    assert ReportLine('X', 'sheathing', 2.44, 'sqft').qty_str() == '2.4'
+    assert ReportLine('X', 'trim', 2.46, 'lf').qty_str() == '2.5'

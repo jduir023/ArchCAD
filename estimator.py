@@ -187,13 +187,17 @@ class ReportLine:
         """The quantity shown in the Qty column, and the one that is priced.
 
         Counted units round up to whole pieces (lbs too: nails and screws
-        are bought by the whole pound or 1 lb box, CP-UI-053); measured
-        units show one decimal. Extension and per-unit labor use this same
+        are bought by the whole pound or 1 lb box, CP-UI-053); cubic yards
+        round up to 0.1; other measured units show one decimal. Extension and per-unit labor use this same
         number, so Qty x Unit price = Extension (CP-UI-006).
         """
         q = float(self.qty or 0)
         if self.unit in _QTY_COUNT_UNITS:
             return float(math.ceil(round(q, 6)))
+        if self.unit == 'cu yd':
+            # Concrete and gravel are bought by the yard: round UP to 0.1,
+            # never down to a quantity short of the need (GC F1).
+            return round(math.ceil(round(q * 10.0, 6)) / 10.0, 1)
         return float(f'{q:.1f}')
 
     def qty_str(self) -> str:
