@@ -146,11 +146,16 @@ def test_gable_stick_roof_is_unchanged():
     # (43 lf at the 1.5 ft default; was 33 with the ridge on the short side).
     want = 40 + 2 * ov
     assert abs(want - 43) < 0.01, want
-    assert any(
-        ("× 43'" in (ln.description or '')
-         or "x 43'" in (ln.description or '').lower())
-        for ln in lvl
-    ), [ln.description for ln in lvl]
+    # GC-check-INTEG roof-on #3: the 43 lf ridge is listed as supplier LVL
+    # lengths (2 x 22 ft), spliced only over a post or bearing wall.
+    assert [(ln.description, ln.qty) for ln in lvl] == [
+        ("engineered ridge beam (LVL) × 22'", 2)], [
+        (ln.description, ln.qty) for ln in lvl]
+    assert all('43 lf ridge' in (ln.notes or '') for ln in lvl)
+    assert all('spliced only over a post or bearing' in (ln.notes or '')
+               for ln in lvl)
+    assert all('size by LVL supplier or licensed PE' in (ln.notes or '')
+               for ln in lvl)
     assert any('7.25' in (ln.notes or '') for ln in lvl)
     commons = [ln for ln in _lines(r, 'rafter ×')
                if 'hip' not in ln.description.lower()
