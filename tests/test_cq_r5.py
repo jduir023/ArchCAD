@@ -41,9 +41,11 @@ def test_cq_r5_live_unsaved_basement_auto_selects_foundation():
     w._canvas._project_foundation = "piers"
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
     assert fdn == "piers", fdn
+    # CQ-06 (B4): a saved non-3D-only key draws the takeoff's foundation
+    # (Materials default Posts), still never the basement auto-select.
     w._canvas._project_foundation = "slab"
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
-    assert fdn == "slab", fdn
+    assert fdn == "piers", fdn
 
     # No basement items and no saved choice keeps the estimator default
     # (not forced to Basement).

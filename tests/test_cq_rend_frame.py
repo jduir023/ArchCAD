@@ -203,9 +203,11 @@ def test_cq_frame_L_hip_gets_a_valley():
 
 def test_cq_frame_gable_frame_unchanged():
     faces = _model([MAIN], 'gable')
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1200
+    # CQ-21 B4: stick gables follow the takeoff (16 in rafters, 2x6, no truss webs);
+    # was 1200 / 2010.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 822
     faces = _model([MAIN, WING], 'gable')
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 2010
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1302
 
 
 def test_cq_frame_house_fixture_hip_roof_has_rafters():

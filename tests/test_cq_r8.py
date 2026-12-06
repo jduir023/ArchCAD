@@ -94,10 +94,11 @@ def test_cq_r8_estimator_foundation_updates_3d_after_first_open():
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
     assert fdn == "slab", fdn
 
-    # A file-saved key still wins on open, until the estimator combo changes.
+    # CQ-06 (B4): a file-saved non-3D-only key no longer overrides the
+    # estimator combo (the takeoff is the contract).
     w._canvas._project_foundation = "piers"
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
-    assert fdn == "piers", fdn
+    assert fdn == "slab", fdn
 
     w.close()
     qapp.processEvents()

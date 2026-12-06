@@ -339,6 +339,24 @@ BUILD_STAGES = (
 )
 
 _FLOOR_SYSTEM = ''
+# The estimator's settings (EstimatorSettings) for this build: the 3D framing
+# reads its counts, sizes and heights through framing_layout (CQ-21 Batch 4).
+# None reads the estimator defaults. build_model sets and restores it.
+_EST_SETTINGS = None
+# Members drawn by the last build, by kind (framing_layout counts); tests and
+# the member-count gate compare it with the takeoff.
+_FRAMING_TALLY: dict = {}
+
+
+def _tally(kind, n=1):
+    _FRAMING_TALLY[kind] = _FRAMING_TALLY.get(kind, 0) + int(n)
+
+
+def last_framing_counts() -> dict:
+    """Members the last build_model drew, by kind (floor_joist, girder, ...)."""
+    return dict(_FRAMING_TALLY)
+
+
 _PLATE_COUNT = 2           # top plates per wall (estimator plate_count: 1 or 2); 3D follows it
 
 
@@ -1649,8 +1667,9 @@ def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_fr
             _prism(faces, [
                 (midx - span, y - 0.75), (midx + span, y - 0.75),
                 (midx + span, y + 0.75), (midx - span, y + 0.75),
-            ], zc - 1.5, zc, 'roof_frame', 1)
+            ], zc - 3.5, zc, 'roof_frame', 1)
             _mark_part(faces, start, 'collar')
+            _tally('collar')
     else:
         run = maxy - miny
         midy = (miny + maxy) / 2.0
@@ -1672,8 +1691,9 @@ def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_fr
             _prism(faces, [
                 (x - 0.75, midy - span), (x + 0.75, midy - span),
                 (x + 0.75, midy + span), (x - 0.75, midy + span),
-            ], zc - 1.5, zc, 'roof_frame', 1)
+            ], zc - 3.5, zc, 'roof_frame', 1)
             _mark_part(faces, start, 'collar')
+            _tally('collar')
 
 
 def _flat_purlin(faces, x0, z0, y0, y1, sx, sz, nx, nz,
@@ -1915,9 +1935,8 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                     return True
             return False
 
-        spacing = 16.0
-        if length / spacing > 70:
-            spacing = length / 70.0
+        _fl = framing_layout
+        spacing = _fl.stud_spacing_in(_EST_SETTINGS)
         s = spacing
         while s < length - 0.75:
             if not blocked(s):
@@ -3884,6 +3903,413 @@ def _roof_flat(minx, miny, maxx, maxy, h, lift):
 
 # ── foundation, floors, framing, fixtures ─────────────────────────────────────
 
+
+# ── Takeoff framing layout (CQ-21 Batch 4: 3D matches the takeoff) ────────────
+class framing_layout:  # noqa: N801  (a namespace, used as a module)
+    """One source per framing quantity. The 3D framing asks these for its members.
+
+    Every count, size and spacing comes from the estimator's own named rule
+    functions (MaterialEstimator._joist_span_bay, _floor_beam_lines,
+    _add_cantilever, _grid_post_points, _deck_beam_from_table,
+    _deck_posts_per_beam, code_tables.min_deck_joist / blocking_rows_required,
+    roof_hardware_data.truss_stations_in, ...). Nothing here sets a rule of its
+    own, so a rule change in the estimator (Batch 3, IRC 2024 tables) moves the
+    3D model with it; only the short glue that turns counts into plan
+    positions lives here. Lives in viewer3d (not a new module) so packaging
+    allow-lists need no change. The settings object is the estimator's
+    EstimatorSettings; None reads the estimator defaults.
+    """
+
+    # 3D foundation key for each Materials-page foundation (CQ-06: the takeoff's
+    # choice is the one source). basement and grade stay 3D-only overrides.
+    FOUNDATION_3D = {
+        'posts': 'piers',
+        'footer_block': 'crawl',
+        'slab': 'slab',
+        'concrete_wall': 'poured',
+    }
+    FOUNDATION_FROM_3D = {'piers': 'posts', 'crawl': 'footer_block', 'slab': 'slab',
+                          'poured': 'concrete_wall'}
+    OVERRIDE_3D_ONLY = ('basement', 'grade')
+
+    _EST = None
+
+
+    @staticmethod
+    def _est():
+        if framing_layout._EST is None:
+            from estimator import MaterialEstimator
+            framing_layout._EST = MaterialEstimator()
+        return framing_layout._EST
+
+
+    @staticmethod
+    def settings_or_default(s=None):
+        if s is not None:
+            return s
+        from estimator import EstimatorSettings
+        return EstimatorSettings()
+
+
+    @staticmethod
+    def _f(v, default=0.0):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return float(default)
+
+
+    # ── Foundation and grade (CQ-03, CQ-05, CQ-06) ────────────────────────────
+
+    @staticmethod
+    def foundation_kind(s=None) -> str:
+        """3D foundation key from the estimator's foundation_type."""
+        s = framing_layout.settings_or_default(s)
+        return framing_layout.FOUNDATION_3D.get(str(getattr(s, 'foundation_type', '') or ''), 'slab')
+
+
+    @staticmethod
+    def resolve_foundation(s=None, saved=None, has_basement=False) -> str:
+        """The foundation the 3D model draws. The Materials page wins (CQ-06);
+        a saved 3D key only counts when it is a 3D-only kind (basement, grade)."""
+        if saved in framing_layout.OVERRIDE_3D_ONLY:
+            return saved
+        if has_basement and saved is None:
+            return 'basement'
+        return framing_layout.foundation_kind(s)
+
+
+    @staticmethod
+    def crawl_height_in(s=None) -> float:
+        s = framing_layout.settings_or_default(s)
+        return max(0.0, framing_layout._f(getattr(s, 'crawl_space_ht_in', 30.0), 30.0))
+
+
+    @staticmethod
+    def post_height_in(s=None) -> float:
+        """Posts above grade (EstimatorSettings.post_height_ft, the takeoff's)."""
+        s = framing_layout.settings_or_default(s)
+        return max(0.0, framing_layout._f(getattr(s, 'post_height_ft', 3.0), 3.0) * 12.0)
+
+
+    @staticmethod
+    def deck_height_in(s=None) -> float:
+        """Deck surface above grade as the takeoff sizes deck and cover posts
+        (_calc_house_deck: height_ft = post_height_ft; cover deck_h = height*12)."""
+        return framing_layout.post_height_in(s)
+
+
+    _GRADE_FIXED = {'poured': -32.0, 'grade': -0.6}
+
+
+    @staticmethod
+    def grade_z(kind, s=None) -> float:
+        """Ground level under the first floor (z = 0 is the finished floor).
+        Crawl reads the crawl-space height and piers the post height, the same
+        settings the takeoff uses. Defaults give the old -30 / -36."""
+        if kind == 'crawl':
+            return -framing_layout.crawl_height_in(s)
+        if kind == 'piers':
+            return -framing_layout.post_height_in(s)
+        return framing_layout._GRADE_FIXED.get(kind, -6.15)
+
+
+    # ── Floor framing (CQ-09, GC-A10, GC-A11, CQ-14) ──────────────────────────
+
+    @staticmethod
+    def floor_system(s=None) -> str:
+        """'2x10' | '2x12' | 'tji' | 'floor_truss' | '' (estimator key)."""
+        from estimator import MaterialEstimator
+        return MaterialEstimator._floor_system_key(framing_layout.settings_or_default(s))
+
+
+    @staticmethod
+    def joist_depth_in(size, default=9.25) -> float:
+        from estimator import MaterialEstimator
+        return float(MaterialEstimator._JOIST_DEPTH_IN.get(str(size or '').lower(), default))
+
+
+    @staticmethod
+    def floor_depth_in(system, s=None) -> float:
+        """Depth of the floor members the takeoff lists. TJI stays 9.5 in and a
+        floor truss 16 in: the takeoff says 'size by manufacturer' (GC-A48)."""
+        if system == 'tji':
+            return 9.5
+        if system == 'floor_truss':
+            return 16.0
+        if system in ('2x10', '2x12'):
+            return framing_layout.joist_depth_in(system)
+        s = framing_layout.settings_or_default(s)
+        return framing_layout.joist_depth_in(getattr(s, 'joist_size', '2x10'))
+
+
+    @staticmethod
+    def house_floor_regions(items, s=None):
+        """First-floor joist regions exactly as the takeoff picks them:
+        drawn joist fills under the house, plus one region for conditioned
+        rooms with none (estimator.calculate, 'Floor framing' block)."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        walls = [d for d in items if d.get('type') == 'wall']
+        fills = [d for d in items if d.get('type') == 'joist_fill']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        if not classify:
+            return list(fills), []
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        open_rooms = model['open_rooms']
+        deck_jf = [jf for jf in fills if est._center_inside(jf, open_rooms)]
+        deck_ids = {id(jf) for jf in deck_jf}
+        house_jf = [jf for jf in fills if id(jf) not in deck_ids]
+        bare = [r for r in model['ground_cond']
+                if not any(est._rects_overlap(r, jf) for jf in house_jf)]
+        for reg in est._regions_for_rooms(bare):
+            house_jf.append(dict(reg, type='joist_fill', direction='h'))
+        return house_jf, deck_jf
+
+
+    @staticmethod
+    def upper_floor_regions(items, s=None, story=2):
+        """Upper-floor joist regions as the takeoff picks them."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        walls = [d for d in items if d.get('type') == 'wall']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        src = model['upper_rooms'].get(story) or model['ground_cond']
+        return est._regions_for_rooms(src)
+
+
+    @staticmethod
+    def floor_layout(jf, s=None, *, upper=False):
+        """Member layout of one joist region.
+
+        Returns a dict, plan offsets in inches from the region's corner:
+          span_axis 'x' | 'y' (the axis the joists run along),
+          span_in, bay_in, spacing, system, depth, rim_t,
+          joists  : offsets along the bay of the interior joists,
+          girders : offsets along the span of the girder lines,
+          girder_spec, girder_posts : offsets along the bay of the posts under
+                    each girder (first floor on a crawl foundation),
+          grid_posts : plan points (absolute) of the post grid (post foundation),
+          blocks  : offsets along the span of the solid-blocking rows.
+        """
+        from estimator import MaterialEstimator, MaterialReport, LumberSchedule
+        from code_tables import blocking_rows_required
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        system = framing_layout.floor_system(s)
+        enclosed = str(getattr(s, 'building_type', 'building')) in ('building', 'garage', 'shed')
+        if upper:
+            system = system or '2x10'
+        package = bool(system) and (enclosed or upper)
+        w, h = framing_layout._f(jf.get('w')), framing_layout._f(jf.get('h'))
+        span_in, bay_in, spacing = MaterialEstimator._joist_span_bay(jf)
+        span_axis = 'x' if w <= h else 'y'
+        lumber = system in ('2x10', '2x12')
+        if package:
+            joist = '2x12' if system == '2x12' else '2x10'
+            if system == 'floor_truss':
+                spacing = 24.0
+            elif lumber and MaterialEstimator._floor_joist_oc(s):
+                spacing = MaterialEstimator._floor_joist_oc(s)
+        else:
+            joist = str(getattr(s, 'joist_size', '2x10') or '2x10')
+        num_interior = max(0, math.ceil(bay_in / spacing) - 1)
+        joists = [spacing * k for k in range(1, num_interior + 1)]
+        n_beams = est._floor_beam_lines(span_in, joist, spacing, s, bool(upper))
+        # A joist longer than stock is lapped pieces over the girder(s)
+        # (_emit_floor_package: pieces = max(girders + 1, ceil(span / (stock - 0.5)))).
+        sched0 = LumberSchedule(getattr(s, 'stock_lengths_ft', None))
+        max_stock = max(sched0._stock) if getattr(sched0, '_stock', None) else 16
+        pieces = 1
+        if package and lumber and span_in / 12.0 > max_stock:
+            pieces = max(n_beams + 1, math.ceil((span_in / 12.0) / max(1.0, max_stock - 0.5)))
+        girders = [span_in * i / (n_beams + 1) for i in range(1, n_beams + 1)]
+        crawl = str(getattr(s, 'foundation_type', '')) in ('footer_block', 'concrete_wall')
+        # Posts under the girders: the takeoff's own _add_cantilever count.
+        girder_posts: list[float] = []
+        girder_spec = ''
+        if n_beams and not upper:
+            along_ft = (s.post_spacing_y_ft if w <= h else s.post_spacing_x_ft)
+            rep = MaterialReport()
+            sched = LumberSchedule(getattr(s, 'stock_lengths_ft', None))
+            total = est._add_cantilever(
+                rep, sched, span_in, bay_in, spacing, joist, s,
+                force=False, post_sp_ft=along_ft,
+                joist_check=lumber, sawn_blocking=lumber) or 0
+            if crawl and total:
+                per = max(1, int(round(total / max(1, n_beams))))
+                girder_posts = ([bay_in * i / (per - 1) for i in range(per)]
+                                if per > 1 else [bay_in / 2.0])
+            try:
+                design = round(max(1.0, (span_in / 12.0) / (n_beams + 1)), 1)
+                girder_spec = est._house_girder(
+                    design, float(along_ft or 8.0),
+                    bool(getattr(s, 'prefer_2ply_beams', False)))[0]
+            except Exception:
+                girder_spec = ''
+        elif n_beams and upper:
+            try:
+                design = round(max(1.0, (span_in / 12.0) / (n_beams + 1)), 1)
+                girder_spec = est._house_girder(
+                    design, float(s.post_spacing_x_ft or 8.0),
+                    bool(getattr(s, 'prefer_2ply_beams', False)))[0]
+            except Exception:
+                girder_spec = ''
+        grid_posts = []
+        if not upper and not crawl and str(getattr(s, 'foundation_type', '')) == 'posts':
+            grid_posts = sorted(est._grid_post_points(jf, s))
+        blocks: list[float] = []
+        if package and lumber:
+            bays = n_beams + 1
+            rows = blocking_rows_required(span_in / bays)
+            bay_len = span_in / bays
+            for b in range(bays):
+                for r in range(1, rows + 1):
+                    blocks.append(bay_len * b + bay_len * r / (rows + 1))
+        elif not package:
+            rows = blocking_rows_required(span_in)
+            blocks = [span_in * r / (rows + 1) for r in range(1, rows + 1)]
+        # Solid blocking over each girder line (_add_cantilever, sawn_blocking:
+        # sawn-lumber floors and the deck-style band floor; not TJI / floor truss).
+        girder_blocks = list(girders) if (lumber or not package) else []
+        return {
+            'span_axis': span_axis, 'span_in': span_in, 'bay_in': bay_in,
+            'spacing': spacing, 'system': system if package else '',
+            'joist_size': joist,
+            'depth': framing_layout.floor_depth_in(system if package else '', s),
+            'rim_t': 1.75 if system in ('tji', 'floor_truss') and package else 1.5,
+            'joists': joists, 'pieces': pieces,
+            'girders': girders, 'girder_spec': girder_spec,
+            'girder_posts': girder_posts, 'grid_posts': grid_posts,
+            'blocks': blocks, 'girder_blocks': girder_blocks,
+            'blocks_per_row': num_interior + 1,
+        }
+
+
+    # ── Drawn deck (CQ-09 group: GC-A10/A11 deck half, CQ-05) ─────────────────
+
+    @staticmethod
+    def _box(d):
+        x, y = framing_layout._f(d.get('x')), framing_layout._f(d.get('y'))
+        return x, y, x + framing_layout._f(d.get('w')), y + framing_layout._f(d.get('h'))
+
+
+    @staticmethod
+    def deck_ledger(bb, house_rooms, tol=24.0):
+        """Which deck edge is the ledger, as _calc_house_deck finds it:
+        'y0' | 'y1' | 'x0' | 'x1' | None (freestanding)."""
+        rx0, ry0, rx1, ry1 = bb
+        for hr in house_rooms or []:
+            hx0, hy0, hx1, hy1 = framing_layout._box(hr)
+            ox = min(rx1, hx1) - max(rx0, hx0)
+            oy = min(ry1, hy1) - max(ry0, hy0)
+            if ox > 12 and (abs(ry0 - hy1) <= tol or abs(ry1 - hy0) <= tol):
+                return 'y0' if abs(ry0 - hy1) <= tol else 'y1'
+            if oy > 12 and (abs(rx0 - hx1) <= tol or abs(rx1 - hx0) <= tol):
+                return 'x0' if abs(rx0 - hx1) <= tol else 'x1'
+        return None
+
+
+    @staticmethod
+    def deck_layout(bb, house_rooms, s=None, spacing=None):
+        """A drawn deck's framing, with the takeoff's counts and sizes."""
+        from code_tables import min_deck_joist
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        x0, y0, x1, y1 = [float(v) for v in bb]
+        W, H = x1 - x0, y1 - y0
+        edge = framing_layout.deck_ledger((x0, y0, x1, y1), house_rooms)
+        if edge in ('y0', 'y1'):
+            ledger_in, span_in, ledger_axis = W, H, 'x'
+        elif edge in ('x0', 'x1'):
+            ledger_in, span_in, ledger_axis = H, W, 'y'
+        else:
+            ledger_in, span_in = max(W, H), min(W, H)
+            ledger_axis = 'x' if W >= H else 'y'
+        sp = float(spacing or 16) or 16.0
+        L_ft, span_ft = ledger_in / 12.0, span_in / 12.0
+        joist = min_deck_joist(span_ft, sp).rstrip('+') or '2x12'
+        n_joists = math.ceil(ledger_in / sp) + 1
+        beams = 1 if edge else 2
+        height_ft = framing_layout._f(getattr(s, 'post_height_ft', 3.0), 3.0)
+        post = s.post_size if height_ft <= 6.75 else '6x6'
+        species = est._lumber_species(s)
+        snow = framing_layout._f(getattr(s, 'ground_snow_psf', 0), 0)
+        prefer_2ply = bool(getattr(s, 'prefer_2ply_beams', False))
+        spec, post_sp, _col, _note, is_pe = est._deck_beam_from_table(
+            span_ft, L_ft, species, snow, prefer_2ply=prefer_2ply)
+        plies, member = 2, '2x10'
+        if is_pe:
+            per_beam = est._deck_posts_per_beam(L_ft, None)
+        else:
+            plies, member = est._split_beam(spec)
+            per_beam = est._deck_posts_per_beam(L_ft, post_sp)
+            if plies >= 3:
+                post = '6x6'
+        joists = [min(ledger_in, sp * k) for k in range(n_joists - 1)] + [ledger_in]
+        posts = ([ledger_in * i / (per_beam - 1) for i in range(per_beam)]
+                 if per_beam > 1 else [ledger_in / 2.0])
+        return {
+            'edge': edge, 'ledger_axis': ledger_axis, 'ledger_in': ledger_in,
+            'span_in': span_in, 'spacing': sp, 'joist_size': joist,
+            'depth': framing_layout.joist_depth_in(joist), 'n_joists': n_joists, 'joists': joists,
+            'beams': beams, 'beam_plies': plies, 'beam_member': member,
+            'beam_depth': framing_layout.joist_depth_in(member, 9.25),
+            'posts_per_beam': per_beam, 'posts': posts,
+            'post_size': post, 'post_in': 5.5 if post == '6x6' else 3.5,
+            'height_in': height_ft * 12.0,
+        }
+
+
+    # ── Roof and wall spacing (GC-A06, GC-A24, GC-A45) ────────────────────────
+
+    @staticmethod
+    def roof_stations(length_in, s=None, framing='stick'):
+        """Rafter-pair (stick) or truss stations along the eave: the takeoff's
+        count, floor(L / spacing) + 1, end walls included."""
+        from roof_hardware_data import truss_stations_in
+        s = framing_layout.settings_or_default(s)
+        if str(framing) == 'truss':
+            sp = framing_layout._f(getattr(s, 'truss_spacing_in', 24.0), 24.0) or 24.0
+        else:
+            sp = framing_layout._f(getattr(s, 'rafter_spacing', 16), 16) or 16.0
+        return truss_stations_in(float(length_in), sp)
+
+
+    @staticmethod
+    def truss_chord_depth_in(span_in, s=None) -> float:
+        """Top / bottom chord depth: the takeoff's chord (2x4 to 32 ft, else 2x6)."""
+        s = framing_layout.settings_or_default(s)
+        span_ft = float(span_in) / 12.0
+        chord = getattr(s, 'truss_chord', '') or ('2x6' if span_ft > 32 else '2x4')
+        return 5.5 if '2x6' in str(chord) else 3.5
+
+
+    @staticmethod
+    def stud_spacing_in(s=None) -> float:
+        s = framing_layout.settings_or_default(s)
+        return framing_layout._f(getattr(s, 'stud_spacing', 16), 16) or 16.0
+
+
+def _fl_settings(kind=None):
+    """The takeoff settings for this build (build_model's est_settings). With none (older
+    callers) the build's floor system and foundation feed the estimator defaults, so the
+    layout matches what that caller asked for."""
+    if _EST_SETTINGS is not None:
+        return _EST_SETTINGS
+    from estimator import EstimatorSettings
+    kw = {}
+    if _FLOOR_SYSTEM:
+        kw['floor_system'] = _FLOOR_SYSTEM
+    ft = framing_layout.FOUNDATION_FROM_3D.get(kind)
+    if ft:
+        kw['foundation_type'] = ft
+    return EstimatorSettings(**kw)
+
+
 def _foundation(faces, bb, kind, perimeter=False):
     if not bb:
         return
@@ -3894,14 +4320,15 @@ def _foundation(faces, bb, kind, perimeter=False):
     if kind == 'piers' and perimeter:
         return          # houses: a continuous perimeter wall instead (_add_house_foundation)
     if kind == 'piers':
-        step = 96.0
-        x = minx
-        while x <= maxx + 1:
-            y = miny
-            while y <= maxy + 1:
-                _axis_box(faces, x, y, 8, 8, -36, 0, 'foundation', 0)
-                y += step
-            x += step
+        # The takeoff's post grid (post_spacing_x/y_ft, _grid_positions) to grade.
+        _fl = framing_layout
+        from estimator import MaterialEstimator as _ME
+        s = _fl_settings('piers')
+        gz = _grade_z('piers')
+        for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0):
+            for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0):
+                _axis_box(faces, minx + x, miny + y, 8, 8, gz, 0, 'foundation', 0)
+                _tally('pier_post')
         _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + 6), (minx, miny + 6)],
                -12, -1.5, 'beam', 1)
         _prism(faces, [(minx, maxy - 6), (maxx, maxy - 6), (maxx, maxy), (minx, maxy)],
@@ -3915,13 +4342,15 @@ def _foundation(faces, bb, kind, perimeter=False):
             [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
             [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
         )
+        gz = _grade_z('crawl')
         for pts in bands:
-            _prism(faces, pts, -30, 2, 'foundation', 0)
-        # A pair of crawl vents on the long sides.
-        if (maxx - minx) > 80:
+            _prism(faces, pts, gz, 2, 'foundation', 0)
+        # A pair of crawl vents on the long sides, 14 in over grade.
+        vz0, vz1 = gz + 14.0, min(gz + 22.0, -2.0)
+        if (maxx - minx) > 80 and vz1 - vz0 > 2.0:
             for x in (minx + (maxx - minx) * 0.3, minx + (maxx - minx) * 0.7):
-                _add(faces, [(x - 8, miny - t - 0.2, -16), (x + 8, miny - t - 0.2, -16),
-                             (x + 8, miny - t - 0.2, -8), (x - 8, miny - t - 0.2, -8)],
+                _add(faces, [(x - 8, miny - t - 0.2, vz0), (x + 8, miny - t - 0.2, vz0),
+                             (x + 8, miny - t - 0.2, vz1), (x - 8, miny - t - 0.2, vz1)],
                      'glass', 0)
         return
     if kind == 'poured':
@@ -4066,44 +4495,9 @@ def _posts_and_joists(faces, items, rooms, wall_h, bb):
                                    (max(x, x2), y + thick / 2),
                                    (min(x, x2), y + thick / 2)],
                            z0, z1, 'porch', 1)
-    for d in items:
-        if d.get('type') != 'joist_fill':
-            continue
-        story = _item_story(d)
-        w, h = float(d.get('w', 0)), float(d.get('h', 0))
-        if w < 4 or h < 4:
-            continue
-        sp = max(12.0, float(d.get('spacing', 16)))
-        span = h if d.get('direction', 'h') == 'h' else w
-        count = int(span / sp)
-        if count > 60:
-            sp *= math.ceil(count / 60)
-        x, y = float(d['x']), float(d['y'])
-        z1 = _item_z0(d, wall_h) + _item_height(d, wall_h) - 1.0
-        z0 = z1 - 9.25
-        if d.get('direction', 'h') == 'h':
-            yy = y + sp
-            while yy < y + h - 1:
-                _prism(faces, [(x, yy - 0.75), (x + w, yy - 0.75),
-                               (x + w, yy + 0.75), (x, yy + 0.75)],
-                       z0, z1, 'joist', story)
-                yy += sp
-        else:
-            xx = x + sp
-            while xx < x + w - 1:
-                _prism(faces, [(xx - 0.75, y), (xx + 0.75, y),
-                               (xx + 0.75, y + h), (xx - 0.75, y + h)],
-                       z0, z1, 'joist', story)
-                xx += sp
-        t = 1.5
-        _prism(faces, [(x, y), (x + w, y), (x + w, y + t), (x, y + t)],
-               z0, z1, 'joist', story)
-        _prism(faces, [(x, y + h - t), (x + w, y + h - t), (x + w, y + h), (x, y + h)],
-               z0, z1, 'joist', story)
-        _prism(faces, [(x, y), (x + t, y), (x + t, y + h), (x, y + h)],
-               z0, z1, 'joist', story)
-        _prism(faces, [(x + w - t, y), (x + w, y), (x + w, y + h), (x + w - t, y + h)],
-               z0, z1, 'joist', story)
+    # Joist fills are drawn by _build_one through _draw_floor_region (the takeoff's
+    # layout, CQ-21 Batch 4), not here.
+    return
 
 
 def _fixture_kind(ftype, label, cat):
@@ -4285,7 +4679,10 @@ def _shapes(faces, items, wall_h):
 
 
 def _grade_z(kind):
-    return {'crawl': -30.0, 'poured': -32.0, 'piers': -36.0, 'grade': -0.6}.get(kind, -6.15)
+    """Ground under the first floor. Crawl follows the crawl-space height and piers the
+    post height (the takeoff's settings, CQ-03); defaults stay -30 / -36."""
+    _fl = framing_layout
+    return _fl.grade_z(kind, _EST_SETTINGS)
 
 
 # Deck surface looks (visual only; the takeoff has its own decking choice).  (kind, label, hex)
@@ -4689,9 +5086,14 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade):
     a0 = min(fr['along0'], fr['along1'])
     L = abs(fr['along1'] - fr['along0'])
     D = abs(fr['outer'] - fr['house'])
-    cp = dc.plan(L, D, cfg, wall_h, 0.0 - grade)
+    # CQ-05: the takeoff plans the cover on the deck height it lists for the deck posts
+    # (post_height_ft); the 3D cover uses the same number, so post lengths match.
+    _fl = framing_layout
+    deck_h = _fl.deck_height_in(_EST_SETTINGS)
+    cp = dc.plan(L, D, cfg, wall_h, deck_h)
     if not cp:
         return None
+    grade = -deck_h
     sx, h, o = fr['side_x'], fr['house'], fr['outward']
 
     def P(s, a, z):
@@ -4716,6 +5118,7 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade):
         box(beam_s - 6.0, beam_s + 6.0, a - 6.0, a + 6.0, grade - 1.0, grade + 2.0, 'foundation')
         box(beam_s - ps / 2, beam_s + ps / 2, a - ps / 2, a + ps / 2, grade + 2.0, zb - bd,
             'cover_frame', 'coverpost')
+        _tally('cover_post')
     box(beam_s - 1.5, beam_s + 1.5, -6.0, L + 6.0, zb - bd, zb, 'cover_frame')
     if cp['style'] == 'awning':
         rd = cp['rdepth']
@@ -4753,31 +5156,40 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade):
     return cp
 
 
-def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None):
-    """A deck that is already on the plan, sitting on its own footprint."""
+def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None,
+                    house_rooms=None, spacing=None, drawn_posts=None):
+    """A deck that is already on the plan, sitting on its own footprint. Its framing is
+    the takeoff's (framing_layout.deck_layout: _calc_house_deck's ledger rule, joist size
+    and count, beam table and posts per beam)."""
     if not bb:
         return
     x0, y0, x1, y1 = [float(v) for v in bb]
     if x1 - x0 < 36.0 or y1 - y0 < 36.0:
         return
+    _fl = framing_layout
     grade = _grade_z(foundation)
     top = 0.0
     bot = max(grade + 0.35, top - 1.0)
     _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], bot, top, 'deck', 1)
+    lay = _fl.deck_layout((x0, y0, x1, y1), house_rooms, _fl_settings(foundation), spacing)
     frame_top = bot - 0.05
-    frame_bot = frame_top - 9.25
+    frame_bot = frame_top - lay['depth']
     if frame_bot < grade + 0.35:
         frame_bot = grade + 0.35
     t = 1.5
     if frame_top - frame_bot >= 1.6:
-        _prism(faces, [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
-               frame_bot, frame_top, 'deck_frame', 1)
-        _prism(faces, [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
-               frame_bot, frame_top, 'deck_frame', 1)
-        _prism(faces, [(x0, y0), (x0 + t, y0), (x0 + t, y1), (x0, y1)],
-               frame_bot, frame_top, 'deck_frame', 1)
-        _prism(faces, [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)],
-               frame_bot, frame_top, 'deck_frame', 1)
+        lx = lay['ledger_axis'] == 'x'      # ledger and rim run along x; joists along y
+        edge = lay['edge']
+        # Ledger on the house side; outer rim(s) on the other side(s).
+        if lx:
+            sides = {'y0': [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+                     'y1': [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)]}
+        else:
+            sides = {'x0': [(x0, y0), (x0 + t, y0), (x0 + t, y1), (x0, y1)],
+                     'x1': [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)]}
+        for k, pts in sides.items():
+            _prism(faces, pts, frame_bot, frame_top, 'deck_frame', 1)
+            _tally('deck_ledger' if k == edge else 'deck_rim')
         if (surface or {}).get('material') == 'composite':
             # Composite fascia on the open sides (take-off: composite fascia board).
             th = 0.75
@@ -4793,34 +5205,59 @@ def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None):
                 st = len(faces)
                 _prism(faces, pts, frame_bot, top, 'trim', 1)
                 _tag_faces(faces, st, 'deckfascia')
-        short_y = (y1 - y0) <= (x1 - x0)
-        if short_y:
-            span = x1 - x0
-            n = max(1, int(span / 16.0))
-            for i in range(1, n):
-                x = x0 + span * i / n
-                _prism(faces, [(x - 0.75, y0 + t), (x + 0.75, y0 + t),
-                               (x + 0.75, y1 - t), (x - 0.75, y1 - t)],
-                       frame_bot, frame_top, 'deck_frame', 1)
+        # Joists: the takeoff count, ceil(ledger / spacing) + 1, end joists included.
+        for off in lay['joists']:
+            off = min(max(off, 0.75), lay['ledger_in'] - 0.75)
+            if lx:
+                pts = [(x0 + off - 0.75, y0 + t), (x0 + off + 0.75, y0 + t),
+                       (x0 + off + 0.75, y1 - t), (x0 + off - 0.75, y1 - t)]
+            else:
+                pts = [(x0 + t, y0 + off - 0.75), (x1 - t, y0 + off - 0.75),
+                       (x1 - t, y0 + off + 0.75), (x0 + t, y0 + off + 0.75)]
+            _prism(faces, pts, frame_bot, frame_top, 'deck_frame', 1)
+            _tally('deck_joist')
+        # Beam line(s) under the joists near the open end(s); posts per beam to grade.
+        span = lay['span_in']
+        back = min(24.0, span / 4.0)
+        if edge in ('y0', 'x0'):
+            beam_s = [span - back]
+        elif edge in ('y1', 'x1'):
+            beam_s = [back]
         else:
-            span = y1 - y0
-            n = max(1, int(span / 16.0))
-            for i in range(1, n):
-                y = y0 + span * i / n
-                _prism(faces, [(x0 + t, y - 0.75), (x1 - t, y - 0.75),
-                               (x1 - t, y + 0.75), (x0 + t, y + 0.75)],
-                       frame_bot, frame_top, 'deck_frame', 1)
-        if frame_bot - grade >= 12.0:
-            def bays(a, b, step=96.0):
-                dist = abs(b - a)
-                n = max(1, int(dist / step + 0.5))
-                return [a + (b - a) * i / n for i in range(n + 1)]
-            for x in bays(x0, x1):
-                for y in bays(y0, y1):
-                    _axis_box(faces, x, y, 10.0, 10.0, grade, grade + 6.0, 'foundation', 1)
+            beam_s = [back, span - back]
+        bw = 1.5 * max(1, lay['beam_plies']) / 2.0
+        bz0 = frame_bot - lay['beam_depth']
+        ps = lay['post_in']
+        if bz0 - grade >= 2.0:
+            for s_ in beam_s:
+                if lx:
+                    pts = [(x0, y0 + s_ - bw), (x1, y0 + s_ - bw),
+                           (x1, y0 + s_ + bw), (x0, y0 + s_ + bw)]
+                else:
+                    pts = [(x0 + s_ - bw, y0), (x0 + s_ + bw, y0),
+                           (x0 + s_ + bw, y1), (x0 + s_ - bw, y1)]
+                _prism(faces, pts, bz0, frame_bot, 'deck_frame', 1)
+                _tally('deck_beam')
+                if drawn_posts:
+                    continue
+                for a in lay['posts']:
+                    a = min(max(a, ps / 2.0), lay['ledger_in'] - ps / 2.0)
+                    px, py = (x0 + a, y0 + s_) if lx else (x0 + s_, y0 + a)
+                    _axis_box(faces, px, py, 10.0, 10.0, grade, grade + 6.0, 'foundation', 1)
+                    if bz0 - (grade + 5.8) > 0.5:
+                        s0 = len(faces)
+                        _axis_box(faces, px, py, ps, ps, grade + 5.8, bz0, 'porch', 1)
+                        _tag_faces(faces, s0, 'woodpost')
+                        _tally('deck_post')
+            for d in drawn_posts or ():
+                px, py = float(d.get('x', 0)), float(d.get('y', 0))
+                pz = max(3.5, float(d.get('size', ps) or ps))
+                _axis_box(faces, px, py, 10.0, 10.0, grade, grade + 6.0, 'foundation', 1)
+                if bz0 - (grade + 5.8) > 0.5:
                     s0 = len(faces)
-                    _axis_box(faces, x, y, 5.5, 5.5, grade + 5.8, frame_bot, 'porch', 1)
+                    _axis_box(faces, px, py, pz, pz, grade + 5.8, bz0, 'porch', 1)
                     _tag_faces(faces, s0, 'woodpost')
+                    _tally('deck_post')
     for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
         _axis_box(faces, x, y, 3.5, 3.5, top, top + 40.0, 'rail', 1)
     rail_z0, rail_z1 = top + 34.0, top + 36.2
@@ -4843,6 +5280,127 @@ def _ground(faces, bb, kind):
     _add(faces, [(minx - pad, miny - pad, z), (maxx + pad, miny - pad, z),
                  (maxx + pad, maxy + pad, z), (minx - pad, maxy + pad, z)],
          'ground', 0)
+
+
+def _region_box(jf):
+    x, y = float(jf.get('x', 0)), float(jf.get('y', 0))
+    return x, y, float(jf.get('w', 0)), float(jf.get('h', 0))
+
+
+def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None):
+    """One joist region framed as the takeoff lists it (framing_layout.floor_layout):
+    joists the short way at the takeoff spacing and count, the takeoff depth, a rim on
+    all four sides, girder lines and the posts under them, and the blocking rows."""
+    _fl = framing_layout
+    x, y, w, h = _region_box(jf)
+    if w < 4 or h < 4:
+        return None
+    lay = _fl.floor_layout(jf, _fl_settings(kind), upper=upper)
+    system = lay['system']
+    z1 = float(z_top)
+    z0 = z1 - float(lay['depth'])
+    t = lay['rim_t']
+    eng = system in ('tji', 'floor_truss')
+    rim_m = 'osb_rim' if eng else 'joist'
+    start = len(faces)
+    _prism(faces, [(x, y), (x + w, y), (x + w, y + t), (x, y + t)], z0, z1, rim_m, story)
+    _prism(faces, [(x, y + h - t), (x + w, y + h - t), (x + w, y + h), (x, y + h)],
+           z0, z1, rim_m, story)
+    _prism(faces, [(x, y), (x + t, y), (x + t, y + h), (x, y + h)], z0, z1, rim_m, story)
+    _prism(faces, [(x + w - t, y), (x + w, y), (x + w, y + h), (x + w - t, y + h)],
+           z0, z1, rim_m, story)
+    if eng:
+        _tag_kind(faces, start, 'osb_rim', 'osb_rim')
+    _tally('rim', 4)
+    along_x = lay['span_axis'] == 'x'      # joists run along x, spaced along y
+
+    pieces = max(1, int(lay.get('pieces', 1) or 1))
+    if pieces > 1:
+        # Bay-length pieces lapped over the girder lines (the takeoff's pieces).
+        cuts = (list(lay['girders']) if len(lay['girders']) == pieces - 1 else
+                [lay['span_in'] * i / pieces for i in range(1, pieces)])
+        for off in lay['joists']:
+            bounds = [0.0] + cuts + [lay['span_in']]
+            for i in range(pieces):
+                s0 = max(0.0, bounds[i] - (6.0 if i else 0.0))
+                s1 = min(lay['span_in'], bounds[i + 1] + (6.0 if i < pieces - 1 else 0.0))
+                o = off + (0.75 if i % 2 else -0.75)
+                if along_x:
+                    pts = [(x + s0, y + o - 0.75), (x + s1, y + o - 0.75),
+                           (x + s1, y + o + 0.75), (x + s0, y + o + 0.75)]
+                else:
+                    pts = [(x + o - 0.75, y + s0), (x + o + 0.75, y + s0),
+                           (x + o + 0.75, y + s1), (x + o - 0.75, y + s1)]
+                _prism(faces, pts, z0, z1, 'joist', story)
+                _tally('floor_joist')
+        lay = dict(lay, joists_drawn=True)
+
+    def joist_at(off):
+        if along_x:
+            a, b = (x, y + off), (x + w, y + off)
+        else:
+            a, b = (x + off, y), (x + off, y + h)
+        if system == 'tji':
+            _tji_joist(faces, a[0], a[1], b[0], b[1], z0, z1, story)
+        elif system == 'floor_truss':
+            _floor_truss_joist(faces, a[0], a[1], b[0], b[1], z0, z1, story)
+        elif along_x:
+            _prism(faces, [(x, y + off - 0.75), (x + w, y + off - 0.75),
+                           (x + w, y + off + 0.75), (x, y + off + 0.75)], z0, z1, 'joist', story)
+        else:
+            _prism(faces, [(x + off - 0.75, y), (x + off + 0.75, y),
+                           (x + off + 0.75, y + h), (x + off - 0.75, y + h)], z0, z1, 'joist', story)
+        _tally('floor_joist')
+    if not lay.get('joists_drawn'):
+        for off in lay['joists']:
+            joist_at(off)
+    # Solid blocking rows between every pair of joists (rims included).
+    stations = [0.0] + list(lay['joists']) + [lay['bay_in']]
+    for s_off in list(lay['blocks']) + list(lay.get('girder_blocks', ())):
+        for a, b in zip(stations[:-1], stations[1:]):
+            if b - a < 3.5:
+                continue
+            a0, b0 = a + 0.75, b - 0.75
+            if along_x:
+                pts = [(x + s_off - 0.75, y + a0), (x + s_off + 0.75, y + a0),
+                       (x + s_off + 0.75, y + b0), (x + s_off - 0.75, y + b0)]
+            else:
+                pts = [(x + a0, y + s_off - 0.75), (x + b0, y + s_off - 0.75),
+                       (x + b0, y + s_off + 0.75), (x + a0, y + s_off + 0.75)]
+            _prism(faces, pts, z0 + 0.5, z1 - 0.5, 'joist', story)
+            _tally('block')
+    # Girder lines under the joists, along the bay; posts under them to grade.
+    spec = str(lay.get('girder_spec') or '2-2x10')
+    try:
+        plies = int(spec.split('-', 1)[0]) if '-' in spec else 2
+    except ValueError:
+        plies = 2
+    member = spec.split('-', 1)[1].rstrip('+') if '-' in spec else '2x10'
+    gd = _fl.joist_depth_in(member, 9.25)
+    gw = 1.5 * max(1, plies) / 2.0
+    gz0, gz1 = z0 - gd, z0
+    for g_off in lay['girders']:
+        if along_x:
+            pts = [(x + g_off - gw, y), (x + g_off + gw, y),
+                   (x + g_off + gw, y + h), (x + g_off - gw, y + h)]
+        else:
+            pts = [(x, y + g_off - gw), (x + w, y + g_off - gw),
+                   (x + w, y + g_off + gw), (x, y + g_off + gw)]
+        _prism(faces, pts, gz0, gz1, 'beam', story)
+        _tally('girder')
+        if upper:
+            continue
+        gz = _grade_z(kind or 'crawl') if lay['girder_posts'] else None
+        s = _fl_settings(kind)
+        ps = 5.5 if str(getattr(s, 'post_size', '4x4')) == '6x6' else 3.5
+        for p_off in lay['girder_posts']:
+            p_off = min(max(p_off, ps / 2 + t), lay['bay_in'] - ps / 2 - t)
+            px, py = (x + g_off, y + p_off) if along_x else (x + p_off, y + g_off)
+            if gz is not None and gz0 - gz > 1.0:
+                # Sawn framing (beam material), not a finished porch post.
+                _axis_box(faces, px, py, ps, ps, gz, gz0, 'beam', story)
+                _tally('girder_post')
+    return lay
 
 
 def _floor_frame(faces, bb, z0, z1, story, system=None):
@@ -5106,55 +5664,56 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
         return
     pitch = max(1, int(pitch or 4))
     along_y = True  # stick rafters span the width, matching the takeoff
+    _fl = framing_layout
+    stick = roof_framing == 'stick'
     stations = []
     end_chords = []  # top chords of the two gable-end trusses
     z_heel = plate_z + 3.5
-    if along_y:
-        run = D
-        rise = (W / 2.0) * (pitch / 12.0)
-        n = max(2, min(28, int(math.ceil(run / 24.0)) + 1))
-        step = run / (n - 1)
-        midx = (minx + maxx) / 2.0
-        for i in range(n):
-            y = miny + i * step
+    span = W if along_y else D
+    chord = 5.5 if stick else _fl.truss_chord_depth_in(span, _EST_SETTINGS)
+    run = D if along_y else W
+    rise = (span / 2.0) * (pitch / 12.0)
+    offs = _fl.roof_stations(run, _EST_SETTINGS, 'stick' if stick else 'truss')
+    for i, off in enumerate(offs):
+        if along_y:
+            y = miny + off
             stations.append(y)
             _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
                            (maxx, y + 0.75), (minx, y + 0.75)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
-            _sloped_board(faces, (minx, y, z_heel),
-                          (midx, y, z_heel + rise),
-                          1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (maxx, y, z_heel),
-                          (midx, y, z_heel + rise),
-                          1.5, 5.5, plate_z, 'roof_frame')
-            if i in (0, n - 1):
+            midx = (minx + maxx) / 2.0
+            _sloped_board(faces, (minx, y, z_heel), (midx, y, z_heel + rise),
+                          1.5, chord, plate_z, 'roof_frame')
+            _sloped_board(faces, (maxx, y, z_heel), (midx, y, z_heel + rise),
+                          1.5, chord, plate_z, 'roof_frame')
+            if i in (0, len(offs) - 1):
                 end_chords.append((c0, len(faces)))
             _rafter_tails(faces, minx, maxx, y, z_heel, pitch, eave_in, True)
-            _fink_webs(faces, minx, maxx, y, z_heel, rise, True)
-    else:
-        run = W
-        rise = (D / 2.0) * (pitch / 12.0)
-        n = max(2, min(28, int(math.ceil(run / 24.0)) + 1))
-        step = run / (n - 1)
-        midy = (miny + maxy) / 2.0
-        for i in range(n):
-            x = minx + i * step
+            if not stick:
+                _fink_webs(faces, minx, maxx, y, z_heel, rise, True)
+        else:
+            x = minx + off
             stations.append(x)
             _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
                            (x + 0.75, maxy), (x - 0.75, maxy)],
                    plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
-            _sloped_board(faces, (x, miny, z_heel),
-                          (x, midy, z_heel + rise),
-                          1.5, 5.5, plate_z, 'roof_frame')
-            _sloped_board(faces, (x, maxy, z_heel),
-                          (x, midy, z_heel + rise),
-                          1.5, 5.5, plate_z, 'roof_frame')
-            if i in (0, n - 1):
+            midy = (miny + maxy) / 2.0
+            _sloped_board(faces, (x, miny, z_heel), (x, midy, z_heel + rise),
+                          1.5, chord, plate_z, 'roof_frame')
+            _sloped_board(faces, (x, maxy, z_heel), (x, midy, z_heel + rise),
+                          1.5, chord, plate_z, 'roof_frame')
+            if i in (0, len(offs) - 1):
                 end_chords.append((c0, len(faces)))
             _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
-            _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+            if not stick:
+                _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+        if stick:
+            _tally('rafter', 2)
+            _tally('ceiling_joist')
+        else:
+            _tally('truss')
     _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing)
     spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
                               along_y, overhang=True, roof_framing=roof_framing)
@@ -6194,6 +6753,50 @@ def _add_building_wainscot(faces, walls, bb, cfg, shutters='none'):
                 f['rgb'] = cap_rgb
 
 
+def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
+    """Floor framing from the takeoff's regions and layout (CQ-21 Batch 4). On a framed
+    foundation the first floor is the takeoff's house regions (drawn joist fills plus
+    the bare conditioned rooms); otherwise only the drawn joist fills. Upper floors are
+    the takeoff's upper regions."""
+    _fl = framing_layout
+    drawn = [d for d in items if d.get('type') == 'joist_fill']
+    drawn_ids = {id(d) for d in drawn}
+    if kind in ('crawl', 'poured', 'piers'):
+        house_jf, deck_jf = _fl.house_floor_regions(items, _fl_settings(kind))
+        regions = house_jf + deck_jf
+        if not regions and bb and not rooms:
+            minx, miny, maxx, maxy = bb
+            regions = [{'type': 'joist_fill', 'x': minx, 'y': miny,
+                        'w': maxx - minx, 'h': maxy - miny, 'spacing': 16}]
+    else:
+        regions = drawn
+    for jf in regions:
+        story = _item_story(jf)
+        if id(jf) in drawn_ids:
+            z_top = _item_z0(jf, wall_h) + _item_height(jf, wall_h) - 1.0
+        else:
+            z_top = -SUBFLOOR_IN
+        _draw_floor_region(faces, jf, z_top, story, upper=story >= 2, kind=kind)
+    if n_stories >= 2:
+        upper = [r for r in rooms if _item_story(r) >= 2
+                 and _num_or_none(r.get('elev_in')) is not None]
+        if upper:
+            for r in upper:
+                z1 = _item_z0(r, wall_h)
+                _draw_floor_region(faces, {'x': r['x'], 'y': r['y'], 'w': r['w'],
+                                           'h': r['h'], 'spacing': 16},
+                                   z1 - SUBFLOOR_IN, int(r.get('_story', 2)), upper=True,
+                                   kind=kind)
+        else:
+            for story in range(2, n_stories + 1):
+                z1 = (story - 1) * wall_h
+                regs = _fl.upper_floor_regions(items, _fl_settings(kind), story) or (
+                    [{'x': bb[0], 'y': bb[1], 'w': bb[2] - bb[0], 'h': bb[3] - bb[1],
+                      'spacing': 16}] if bb else [])
+                for jf in regs:
+                    _draw_floor_region(faces, jf, z1 - SUBFLOOR_IN, story, upper=True, kind=kind)
+
+
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                eave_in, kind, n_stories, roofing, shutters, structure, pole):
     """One building: its own walls, frame, and roof, at its drawn box."""
@@ -6255,23 +6858,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _build_studs(faces, framed, wall_h, bb, n_stories)
         _posts_and_joists(faces, items, [r for r in rooms if r.get('_story', 1) == 1],
                           wall_h, bb)
-        has_fill = any(d.get('type') == 'joist_fill' for d in items)
-        if not has_fill and kind in ('crawl', 'poured', 'piers'):
-            _floor_frame(faces, bb, -9.25 - SUBFLOOR_IN, -SUBFLOOR_IN, 1)
-        if n_stories >= 2:
-            upper = [r for r in rooms if _item_story(r) >= 2
-                     and _num_or_none(r.get('elev_in')) is not None]
-            if upper:
-                for r in upper:
-                    z1 = _item_z0(r, wall_h)
-                    bb_r = (float(r['x']), float(r['y']),
-                            float(r['x']) + float(r['w']),
-                            float(r['y']) + float(r['h']))
-                    _floor_frame(faces, bb_r, z1 - 9.25 - SUBFLOOR_IN, z1 - SUBFLOOR_IN, int(r.get('_story', 2)))
-            else:
-                for story in range(2, n_stories + 1):
-                    z1 = (story - 1) * wall_h
-                    _floor_frame(faces, bb, z1 - 9.25 - SUBFLOOR_IN, z1 - SUBFLOOR_IN, story)
+        _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories)
     _fixtures(faces, items, wall_h, grade=_grade_z(kind))
     _shapes(faces, items, wall_h)
     if include_roof:
@@ -6392,7 +6979,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 deck_depth_in: float = DEFAULT_DECK_DEPTH_IN,
                 structure: str = 'stick', pole: dict | None = None,
                 rich: bool = False, roof_framing: str | None = None,
-                floor_system: str | None = None, plate_count=None) -> list[dict]:
+                floor_system: str | None = None, plate_count=None,
+                est_settings=None) -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -6419,10 +7007,18 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     ``roof_framing`` is the estimator's stick / truss setting (or a .acad
     dict to read it from). Missing or None is stick, as the estimator reads
     it; it picks the gable-end detail in the Framing view.
+    ``est_settings`` is the estimator's EstimatorSettings (MainWindow._build_est_settings).
+    The framing (joists, rim, blocking, girders, deck framing, cover posts, crawl height,
+    rafter / truss / stud spacing) reads its counts and sizes through framing_layout,
+    the takeoff's own functions. None reads the estimator defaults.
     """
     global _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT
-    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT)
+    global _EST_SETTINGS
+    prev = (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT,
+            _EST_SETTINGS)
     _RICH, _STAMP = bool(rich), None
+    _EST_SETTINGS = est_settings
+    _FRAMING_TALLY.clear()
     wall_clad = str((pole or {}).get('wall_cladding')
                     or (pole or {}).get('pb_wall_cladding')
                     or 'metal').lower().replace('&', ' ').replace('_', ' ')
@@ -6457,7 +7053,8 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
             deck_depth_in, structure, pole)
     finally:
-        _RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT = prev
+        (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT,
+         _EST_SETTINGS) = prev
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
@@ -6502,7 +7099,19 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     for g in groups:
         if g['kind'] == 'deck':
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
-            _add_drawn_deck(faces, g['bb'], kind, surface=_dsurf, frame=_fr)
+            _hr = [d for d in (primary or {}).get('items', ())
+                   if d.get('type') == 'room' and _item_story(d) == 1]
+            _sp = next((d.get('spacing') for d in g['items']
+                        if d.get('type') == 'joist_fill' and d.get('spacing')), None)
+            # The deck's drawn posts, as the takeoff assigns them (_post_at_room, CQ r9).
+            _fl = framing_layout
+            _gb = g['bb']
+            _room = next((d for d in g['items'] if d.get('type') == 'room'), None) or {
+                'x': _gb[0], 'y': _gb[1], 'w': _gb[2] - _gb[0], 'h': _gb[3] - _gb[1]}
+            _dp = [d for d in items if d.get('type') == 'post'
+                   and _fl._est()._post_at_room(d, _room)]
+            _add_drawn_deck(faces, g['bb'], kind, surface=_dsurf, frame=_fr,
+                            house_rooms=_hr, spacing=_sp, drawn_posts=_dp)
             if _fr and _dcov:
                 _add_deck_cover(faces, _fr, _dcov, wall_h, _grade_z(kind))
             continue

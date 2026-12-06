@@ -159,7 +159,9 @@ def test_cq_r4_foundation_saved_and_auto_basement():
         data = json.loads(out.read_text(encoding="utf-8"))
         assert data.get("foundation") == "basement"
 
-        # Explicit slab is restored, not overridden by basement items.
+        # Explicit slab is restored as the 3D key and still blocks the basement
+        # auto-select, but the drawn foundation is the takeoff's (CQ-06, B4: the
+        # Materials page wins; default Posts -> piers).
         path_s = Path(td) / "explicit-slab.acad"
         path_s.write_text(json.dumps({
             "version": 2,
@@ -170,7 +172,8 @@ def test_cq_r4_foundation_saved_and_auto_basement():
         assert w._canvas.open_project(str(path_s))
         assert w._canvas._project_foundation == "slab"
         _faces, _st, fdn, _h, _p = w._build_3d_faces()
-        assert fdn == "slab"
+        assert fdn != "basement"
+        assert fdn == "piers", fdn
 
         # Changing the remembered 3D choice is what Save writes.
         w._canvas._project_foundation = "crawl"
