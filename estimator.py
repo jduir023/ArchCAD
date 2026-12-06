@@ -5251,6 +5251,12 @@ class MaterialEstimator:
                 bx0, by0, bx1, by1 = self._box(r)
                 cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
                 if g['x0'] <= cx <= g['x1'] and g['y0'] <= cy <= g['y1']:
+                    # Ceiling joists follow the clipped piece: a room that
+                    # runs past the piece is cut to it (Wren gate 10 #1).
+                    cx0, cy0 = max(bx0, g['x0']), max(by0, g['y0'])
+                    cx1, cy1 = min(bx1, g['x1']), min(by1, g['y1'])
+                    if (cx0, cy0, cx1, cy1) != (bx0, by0, bx1, by1) and not r.get('rotation'):
+                        r = dict(r, x=cx0, y=cy0, w=cx1 - cx0, h=cy1 - cy0)
                     under.append(r)
             part = MaterialReport()
             a = self._frame_roof_piece(part, sched, g, settings, under, scene_items)
