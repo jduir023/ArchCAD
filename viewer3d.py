@@ -347,12 +347,35 @@ def _top_plates_in():
 
 
 
+# Floor framing of an upper storey is built on the walls below it, so in the build
+# sequence it arrives with the wall framing, not with the ground-floor deck (QB-A09).
+_UPPER_FLOOR_FRAMING = ('joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl')
+
+
+def stage_mat(fc):
+    """The material a face is STAGED as.  The shaded house foundation wall is
+    drawn with the wall-skin pipeline (m 'wall_ext', block wainscot finish) but
+    it is poured / laid before the framing, so it shows from the foundation step
+    on like any foundation (QB-A05: the house floated at the framing stage).
+    Floor framing on storey 2 and up stages as '<mat>_up' (QB-A09)."""
+    if fc.get('part') == 'foundation_wall':
+        return 'foundation'
+    m = fc.get('m')
+    if m in _UPPER_FLOOR_FRAMING:
+        try:
+            if int(fc.get('lift') or 0) >= 2:
+                return m + '_up'
+        except (TypeError, ValueError):
+            pass
+    return m
+
+
 def _stage_allows(mat, rank, ghost=False, subfloor=True):
     """Does a face of material ``mat`` show at stage rank ``rank``?  ``ghost`` (framing ghost)
     keeps every framing member visible at every stage."""
     if not subfloor and mat == 'floor':
         return False                      # session view option: sub-floor not installed
-    if ghost and mat in _FRAMING:
+    if ghost and (mat in _FRAMING or (mat.endswith('_up') and mat[:-3] in _FRAMING)):
         return True
     if rank >= SEQ_BASE:
         i = rank - SEQ_BASE
@@ -401,12 +424,16 @@ _SEQ_SPAN = {
     'deck': (8, 10), 'rail': (8, 10),
     'wall_int': (9, 10), 'ceiling': (9, 10),
 }
+for _m in _UPPER_FLOOR_FRAMING:
+    _STAGE_SPAN[_m + '_up'] = _STAGE_SPAN[_m]
+    _SEQ_SPAN[_m + '_up'] = (3, 4)          # with the wall framing it stands on
 # Materials that make a stage worth showing on the scrubber (a stage that would show nothing
 # new for this model is skipped; no stage is invented for work the viewer cannot draw).
 _SEQ_APPEARS = (
     {'ground', 'footing'}, {'foundation', 'post', 'porch', 'beam'},
     {'joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'deck_frame'},
-    {'stud', 'plate', 'header', 'pole', 'girt', 'floor'}, {'roof_frame', 'hurricane'},
+    {'stud', 'plate', 'header', 'pole', 'girt', 'floor', 'joist_up', 'tji_flange_up', 'tji_web_up',
+     'osb_rim_up', 'lvl_up'}, {'roof_frame', 'hurricane'},
     {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof'},
     {'fascia', 'soffit', 'trim', 'shutter', 'deck', 'rail', 'ridge', 'parapet'},
     {'wall_int', 'ceiling'}, None,
@@ -426,6 +453,43 @@ def available_sequence(mats):
         if need is None or i == 0 or (mats & need):
             out.append(i)
     return out
+# Interior mode (QB-A03): the lid comes off (roof, rakes, soffits, ridge, parapet and the
+# ceilings, so the rooms read from above) and the walls nearer the camera than the model's
+# centre go. An opening (glass, frame, sill, shutter, door, trim with one item uid) goes or
+# stays as one piece, judged by the centre of all its faces, so it never floats without its
+# wall. The ground stays: yard, beds and props keep standing on it.
+INTERIOR_LID = frozenset({'roof', 'gable', 'fascia', 'soffit', 'ridge', 'parapet', 'ceiling'})
+INTERIOR_NEAR = frozenset({'wall_ext', 'wall_int', 'trim'})
+INTERIOR_OPENING = frozenset({'glass', 'frame', 'sill', 'shutter', 'door', 'trim'})
+
+
+def interior_hidden(faces, center, view_world):
+    """ids of the faces Interior mode leaves out, for a camera looking along view_world
+    at center.  Shared by Classic (painter and GL), Quick and DennGL."""
+    center = np.asarray(center, float)
+    vw = np.asarray(view_world, float)
+    hidden = set()
+    groups = {}
+    for f in faces:
+        m = f.get('m')
+        if m in INTERIOR_LID:
+            hidden.add(id(f))
+            continue
+        uid = f.get('uid')
+        if m in INTERIOR_OPENING and uid is not None and not f.get('ext_wall'):
+            groups.setdefault(uid, []).append(f)
+            continue
+        if m in INTERIOR_NEAR and f.get('v'):
+            c = np.mean(np.asarray(f['v'], float), axis=0)
+            if float(np.dot(c - center, vw)) < 0.0:
+                hidden.add(id(f))
+    for fs in groups.values():
+        pts = np.asarray([p for f in fs for p in f['v']], float)
+        if len(pts) and float(np.dot(pts.mean(axis=0) - center, vw)) < 0.0:
+            hidden.update(id(f) for f in fs)
+    return hidden
+
+
 # Interior-only masses. Drawn in a solid exterior view they sort over the roof.
 _INSIDE = {'ceiling', 'joist', 'post'}
 # One pen on every tile of these turns a hip into a spiderweb.
@@ -7670,10 +7734,11 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
         top_lift = max(lifts) if lifts else 1
 
     ground, building, base_pts = [], [], []
+    interior_skip = interior_hidden(faces, center, view_world) if mode == 'interior' else None
     maxz = 1.0
     for fc in faces:
         mat = fc['m']
-        if not _stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
+        if not _stage_allows(stage_mat(fc), rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not show_framing and mat in _FRAMING:
             continue
@@ -7692,12 +7757,8 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
         if (mode == 'exterior' and not cutaway and explode < 1.0
                 and mat in _INSIDE and rank != 0):
             continue
-        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
-                                           'ridge', 'parapet', 'ground'):
+        if interior_skip is not None and id(fc) in interior_skip:
             continue
-        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
-            if float(np.dot(cen - center, view_world)) < 0:
-                continue
         cuts_world = []
         clip_list = []
         if cutaway and mat in _CUT:
@@ -9230,7 +9291,7 @@ class Viewer3DDialog(QDialog):
 
     def _seq_refresh(self):
         """Recompute which sequence stages show something for this model."""
-        mats = {fc.get('m') for fc in getattr(self._view, '_faces', ()) or ()}
+        mats = {stage_mat(fc) for fc in getattr(self._view, '_faces', ()) or ()}
         self._seq_avail = available_sequence(mats)
         self._seq_slider.blockSignals(True)
         self._seq_slider.setRange(0, len(self._seq_avail) - 1)

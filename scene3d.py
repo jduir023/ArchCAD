@@ -178,6 +178,9 @@ class MaterialResolver:
         self.style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
         self.stage = stage or 'furnished'
         self.deck_look = tuple(deck_look) if deck_look else None
+        # Post-frame (pole barn) model: no OSB / house-wrap looks; build_scene sets it
+        # from the faces (poles or girts present), never from a fixture name.
+        self.post_frame = False
         self.mode = mode
         self.ghost = float(ghost or 0.0)
         self.sel_mats = frozenset(sel_mats or ())     # Phase 2: face materials drawn with the selection tint
@@ -203,9 +206,11 @@ class MaterialResolver:
             return 'glass'
         if m == 'ground':
             return 'grass'
-        if self.stage in v3.WALL_BARE_STAGES and m in ('wall_ext', 'gable'):
+        if (self.stage in v3.WALL_BARE_STAGES and m in ('wall_ext', 'gable')
+                and f.get('part') != 'foundation_wall'       # block is never sheathed
+                and not self.post_frame):                    # metal goes on the girts (QB-A10)
             return 'wrap' if self.stage in v3.WRB_STAGES else 'osb'
-        if self.stage in v3.ROOF_BARE_STAGES and m == 'roof':
+        if self.stage in v3.ROOF_BARE_STAGES and m == 'roof' and not self.post_frame:
             return 'osb'
         if m in ('wall_ext', 'wall_int', 'gable'):
             fin = f.get('finish') or {}
@@ -1593,10 +1598,11 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
         planes.extend(v3._section_planes(faces, section, explode))
     if cutaway and mode == 'exterior':
         planes.append((center, R.T @ np.array([1.0, 0.0, 0.0])))
+    interior_skip = v3.interior_hidden(faces, center, view_world) if mode == 'interior' else None
     out = []
     for fc in faces:
         mat = fc['m']
-        if not v3._stage_allows(mat, rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
+        if not v3._stage_allows(v3.stage_mat(fc), rank, filters.get('framing_ghost'), filters.get('subfloor', True)):
             continue
         if not filters.get('framing', True) and mat in v3._FRAMING:
             continue
@@ -1614,15 +1620,8 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
                 and mat in v3._INSIDE and rank != 0
                 and not (mat == 'joist' and (rank >= v3.SEQ_BASE or filters.get('framing_ghost')))):
             continue
-        if mode == 'interior' and mat in ('roof', 'gable', 'fascia', 'soffit',
-                                           'ridge', 'parapet', 'ground'):
+        if interior_skip is not None and id(fc) in interior_skip:
             continue
-        if mode == 'interior' and mat in ('wall_ext', 'wall_int', 'trim'):
-            cx = sum(p[0] for p in vs) / len(vs)
-            cy = sum(p[1] for p in vs) / len(vs)
-            cz = sum(p[2] for p in vs) / len(vs)
-            if float(np.dot(np.array([cx, cy, cz]) - center, view_world)) < 0.0:
-                continue
         if style == 'lines' and mat == 'glass':
             continue
         if planes and mat != 'ground':
@@ -1762,6 +1761,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                            mode=mode, ghost=filters.get('ghost') or 0.0,
                            deck_look=filters.get('deck_look'),
                            sel_mats=filters.get('sel_mats'))
+    res.post_frame = any(f.get('m') in ('pole', 'girt') for f in faces)
     buckets: dict = {}
     lo = [1e18, 1e18, 1e18]
     hi = [-1e18, -1e18, -1e18]
