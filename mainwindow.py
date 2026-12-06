@@ -9192,6 +9192,10 @@ class MainWindow(QMainWindow):
         )
         # Frost depth for footing depth / block courses (2024 IRC R403.1.4.1).
         settings.frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
+        # B3 GC 12:54: the takeoff warns on every job with footings until a
+        # frost depth is set for the job (frost_depth_in saved in the file).
+        settings.frost_depth_set = 'frost_depth_in' in set(
+            getattr(self, '_est_ps_in_file', None) or ())
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)
         return settings

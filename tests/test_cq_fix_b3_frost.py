@@ -31,3 +31,17 @@ def test_mainwindow_keeps_and_passes_frost_depth():
     assert "frost_depth_in=float(getattr(self, '_est_frost_depth_in'" in src
     assert 'self._est_frost_depth_in = float(ps.frost_depth_in)' in src
     assert 'settings.frost_depth_in = float(ps.frost_depth_in)' in src
+
+
+def test_frost_depth_set_only_when_the_file_has_it():
+    """B3 GC 12:54: estimator warns until a frost depth is set for the job."""
+    import os
+    import project_settings
+    path = os.path.join(os.path.dirname(project_settings.__file__), 'mainwindow.py')
+    src = open(path, encoding='utf-8').read()
+    assert "settings.frost_depth_set = 'frost_depth_in' in set(" in src
+    assert "getattr(self, '_est_ps_in_file', None)" in src
+    _, present, _ = project_settings.ProjectSettings.from_estimator_block({'frost_depth_in': 12})
+    assert 'frost_depth_in' in present
+    _, present, _ = project_settings.ProjectSettings.from_estimator_block({})
+    assert 'frost_depth_in' not in present
