@@ -18,7 +18,7 @@ def test_frost_round_trips_and_bad_values_fall_back():
     assert est['frost_depth_in'] == 24.0
     ps, present, warns = ProjectSettings.from_estimator_block(est)
     assert ps.frost_depth_in == 24.0 and 'frost_depth_in' in present
-    for bad in (-1, 500, 'deep', True, None):
+    for bad in (-1, 0, 120.5, 500, 'deep', True, None, float('nan')):
         ps, _, warns = ProjectSettings.from_estimator_block({'frost_depth_in': bad})
         assert ps.frost_depth_in == 12.0 and warns
 
@@ -39,9 +39,19 @@ def test_frost_depth_set_only_when_the_file_has_it():
     import project_settings
     path = os.path.join(os.path.dirname(project_settings.__file__), 'mainwindow.py')
     src = open(path, encoding='utf-8').read()
-    assert "settings.frost_depth_set = 'frost_depth_in' in set(" in src
-    assert "getattr(self, '_est_ps_in_file', None)" in src
+    assert "settings.frost_depth_set = bool(getattr(self, '_est_frost_saved', False))" in src
+    assert 'proj_frost_saved = frost_depth_saved(est)' in src
     _, present, _ = project_settings.ProjectSettings.from_estimator_block({'frost_depth_in': 12})
     assert 'frost_depth_in' in present
     _, present, _ = project_settings.ProjectSettings.from_estimator_block({})
     assert 'frost_depth_in' not in present
+
+
+def test_saved_frost_counts_only_when_sane():
+    """B3 GC 14:27: > 0 and <= 120 in, a number; else ignored (warning stays)."""
+    from project_settings import frost_depth_saved
+    for ok in (1, 12, 24.0, '30', 120):
+        assert frost_depth_saved({'frost_depth_in': ok}), ok
+    for bad in (0, -5, 121, 500, 'deep', '', None, True, False, float('nan')):
+        assert not frost_depth_saved({'frost_depth_in': bad}), bad
+    assert not frost_depth_saved({}) and not frost_depth_saved(None)

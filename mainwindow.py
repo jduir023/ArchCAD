@@ -63,7 +63,7 @@ import re
 _log = logging.getLogger(__name__)
 
 import project_io
-from project_settings import ProjectSettings
+from project_settings import ProjectSettings, frost_depth_saved
 
 # Estimator-block keys this build writes itself. On save they are rebuilt from
 # the widgets; any other key in the opened file's block is kept (CQ-07).
@@ -8691,6 +8691,7 @@ class MainWindow(QMainWindow):
         overhang_in_file = False
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
+        proj_frost_saved = False
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -8790,6 +8791,7 @@ class MainWindow(QMainWindow):
                 overhang_ft = rafter_overhang_from_acad(data)
                 overhang_in_file = 'rafter_overhang_ft' in est
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
+                proj_frost_saved = frost_depth_saved(est)
                 warnings.extend(ps_warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
                 _log.warning('estimator settings not read from %s: %s', path, exc)
@@ -8843,6 +8845,7 @@ class MainWindow(QMainWindow):
             self._est_overhang_in_file = overhang_in_file
             self._est_apply_project_settings(proj_set)
             self._est_ps_in_file = set(proj_present)
+            self._est_frost_saved = proj_frost_saved  # B3 GC 14:27
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -9194,8 +9197,8 @@ class MainWindow(QMainWindow):
         settings.frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
         # B3 GC 12:54: the takeoff warns on every job with footings until a
         # frost depth is set for the job (frost_depth_in saved in the file).
-        settings.frost_depth_set = 'frost_depth_in' in set(
-            getattr(self, '_est_ps_in_file', None) or ())
+        # B3 GC 14:27: only a usable saved value (> 0, <= 120 in) counts.
+        settings.frost_depth_set = bool(getattr(self, '_est_frost_saved', False))
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)
         return settings

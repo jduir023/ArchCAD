@@ -21,7 +21,8 @@ CRAWL_MIN_IN, CRAWL_MAX_IN = 18.0, 72.0
 # Frost depth below grade (in). 2024 IRC R403.1.4 / R403.1.4.1: footings go
 # 12 in below grade minimum and below the local frost depth (Table R301.2
 # 'frost line depth', set by the building dept). B3 10:29.
-FROST_MIN_IN, FROST_MAX_IN = 0.0, 120.0
+# B3 GC 14:27: a saved frost depth counts only if > 0 and <= 120 in.
+FROST_MIN_IN, FROST_MAX_IN = 0.0, 120.0   # exclusive min, inclusive max
 
 # estimator-block key for each field (the EstimatorSettings names).
 FILE_KEYS = {
@@ -43,7 +44,7 @@ class ProjectSettings:
     joist_size: str = '2x10'          # Deck joist size
     # Frost depth (in). Default 12 = the R403.1.4 minimum, which keeps every
     # existing takeoff identical; set the local value (Table R301.2).
-    frost_depth_in: float = 12.0
+    frost_depth_in: float = 12.0   # = irc2024_tables.DEFAULT_FROST_DEPTH_IN on cq-fix-b3 (integ: import it at merge)
 
     # ── file block ──────────────────────────────────────────────────────────
     @classmethod
@@ -111,7 +112,7 @@ def _parse(field, v):
             return (n in PLATE_COUNTS and not isinstance(v, bool)), n
         if field == 'frost_depth_in':
             x = float(v)
-            return (FROST_MIN_IN <= x <= FROST_MAX_IN
+            return (FROST_MIN_IN < x <= FROST_MAX_IN and x == x
                     and not isinstance(v, bool)), x
         if field == 'crawl_space_ht_in':
             x = float(v)
@@ -119,3 +120,14 @@ def _parse(field, v):
     except (TypeError, ValueError):
         pass
     return False, None
+
+
+def frost_depth_saved(est) -> bool:
+    """B3 GC 14:27: True only when the estimator block has a usable frost
+    depth (a number > 0 and <= 120 in). Missing, zero, negative, too deep or
+    non-numeric values are ignored, so the takeoff keeps the 'frost depth not
+    set' warning."""
+    if not isinstance(est, dict) or 'frost_depth_in' not in est:
+        return False
+    ok, _ = _parse('frost_depth_in', est.get('frost_depth_in'))
+    return bool(ok)
