@@ -492,9 +492,11 @@ def test_ceiling_joist_stock_past_16_is_a_note_not_a_size():
     assert ceiling_joist_stock_ft(24) == 16
     assert ceiling_joist_stock_ft(32) is None  # 16 + 0.25 lap
     # A 36 ft span would have been invented as 18+18 or 16+12+8; it is not.
-    rep = _stick_rep(36, 24, roof_pitch=4)
+    # B4b row 8: the ridge runs the long side, so a 36 ft span is 36 x 48;
+    # stations are ceil(L/s)+1 (row 7).
+    rep = _stick_rep(36, 48, roof_pitch=4)
     js = _lines(rep, '2x6 ceiling joist')
-    assert js and js[0].qty == 2 * (math.floor(24 * 12 / 16) + 1)
+    assert js and js[0].qty == 2 * (math.ceil(48 * 12 / 16 - 1e-9) + 1)
     assert '16' not in js[0].description or 'ceiling joist' == js[0].description
     # No invented 18 ft stock in the description.
     assert all('18' not in ln.description for ln in js)
@@ -573,8 +575,8 @@ def test_stick_rafters_size_up_to_2x8_only():
     assert stick_listed_rafter_size('2x12') == '2x8'
     assert stick_listed_rafter_size('2x12+') == '2x8'
     # A run past 2x8 still lists 2x8 (no invented 2x10) and keeps a PE note.
-    # 18 ft @ 16" requires 2x10.
-    wide = _stick_rep(36, 24, roof_pitch=4)
+    # 18 ft @ 16" requires 2x10 (36 ft span: 36 x 48, ridge on the long side).
+    wide = _stick_rep(36, 48, roof_pitch=4)
     rafters = [ln for ln in wide.lines
                if '2x8 rafter' in ln.description.lower()
                and 'barge' not in ln.description.lower()]

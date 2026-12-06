@@ -471,7 +471,11 @@ def test_house_on_piers_gets_a_perimeter_wall_instead_of_posts():
     old = _fdn_faces()
     new = _fdn_faces({'house_foundation': True})
     assert _piers(old)                                      # default stays the post grid
-    assert not _piers(new)                                  # no posts under a house
+    # cq-fix-b4b (Wren b9d4d18 walk): the takeoff's post grid stands inside the
+    # perimeter wall so sub_post matches; part 'pier', none outside the wall.
+    inner = _piers(new)
+    assert inner and all(f.get('part') == 'pier' for f in inner)
+    assert all(-1 - 4 <= v[0] <= 240 + 1 + 4 for f in inner for v in f['v'])
     fw = [f for f in new if f.get('part') == 'foundation_wall']
     assert fw and all(f['finish'].get('foundation_solid') for f in fw)
     zs = [v[2] for f in fw for v in f['v']]
@@ -489,7 +493,14 @@ def test_perimeter_foundation_is_house_only_and_pole_barn_and_other_kinds_unchan
     import viewer3d
     crawl = viewer3d.build_model(_house_items(), foundation='crawl', include_roof=False,
                                  structure='stick', pole={'house_foundation': True}, rich=True)
-    assert not [f for f in crawl if f.get('part') == 'foundation_wall']
+    # cq-fix-b4b: a house on a crawl now gets the CMU wall under its outside
+    # walls at the crawl grade (was the plan-box bands).
+    cw = [f for f in crawl if f.get('part') == 'foundation_wall']
+    assert cw and min(v[2] for f in cw for v in f['v']) == pytest.approx(
+        viewer3d._grade_z('crawl'), abs=0.01)
+    bare = viewer3d.build_model(_house_items(), foundation='crawl', include_roof=False,
+                                structure='stick', rich=True)
+    assert not [f for f in bare if f.get('part') == 'foundation_wall']
 
 
 def test_foundation_wall_uses_cmu_block_texture_in_every_view():

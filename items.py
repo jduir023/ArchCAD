@@ -4,6 +4,7 @@ Scene coordinate unit: 1 = 1 inch
 Grid minor: 12 in = 1 ft  |  Grid major: 48 in = 4 ft
 """
 
+import copy
 import math
 import re
 import uuid
@@ -2717,6 +2718,8 @@ class GroupItem(QGraphicsItemGroup):
                 d = child.to_dict()
                 d['layer_idx'] = getattr(child, '_layer_idx', 0)
                 children.append(d)
+        # Child types this build does not know ride through unchanged (CQ-07).
+        children.extend(copy.deepcopy(getattr(self, '_unknown_children', None) or []))
         return {
             'type':      self.item_type,
             'id':        self.item_id,

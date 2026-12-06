@@ -27,6 +27,7 @@ Coordinates: scene inches. Plan X → world X, plan Y → world Y, Z up.
 """
 from __future__ import annotations
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 import math
 import sys
 import os
@@ -546,6 +547,7 @@ def _specs():
             from fixtures import FIXTURE_SPECS
             _SPEC_CACHE = FIXTURE_SPECS
         except Exception:
+            _crash_log.note_swallowed('viewer3d._specs')
             _SPEC_CACHE = {}
     return _SPEC_CACHE
 
@@ -1292,6 +1294,7 @@ def _rich_wall(wall, d, wt):
     try:
         fin = finish_from_wall_dict(d, float(wall.get('height') or 96.0))
     except Exception:
+        _crash_log.note_swallowed('viewer3d._rich_wall')
         fin = None
     wall['uid'] = d.get('_uid3d')
     wall['finish'] = fin.to_dict() if fin is not None else {}
@@ -2543,8 +2546,8 @@ def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
 def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     faces = []
     r = _rake_overhang(e)
-    # Width (X) is the front wall. The gable spans it and the ridge runs the depth.
-    along_y = True
+    # Ridge on the long side, the takeoff's rule (estimator.ridge_along_y, B4-9).
+    along_y = framing_layout.ridge_along_y(W, D)
     if along_y:
         midx = (minx + maxx) / 2
         rise = (W / 2) * (pitch / 12.0)
@@ -4106,12 +4109,26 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
 
 
     @staticmethod
+    def ridge_along_y(w, h) -> bool:
+        from estimator import MaterialEstimator
+        return MaterialEstimator.ridge_along_y(w, h)
+
+    @staticmethod
     def grade_z(kind, s=None) -> float:
         """Ground level under the first floor (z = 0 is the finished floor).
-        Crawl reads the crawl-space height and piers the post height, the same
-        settings the takeoff uses. Defaults give the old -30 / -36."""
+        Crawl: the crawl height is finish grade to the BOTTOM of the joists
+        (IRC 2024 R304.1 clearance; GC-check-B4 B4-3), so grade sits the floor
+        depth lower, from B3's code_checks_irc.first_floor_above_grade_in.
+        Piers read the post height. Defaults: crawl -(30 + floor), piers -36."""
         if kind == 'crawl':
-            return -framing_layout.crawl_height_in(s)
+            from dataclasses import replace as _rep
+            from code_checks_irc import first_floor_above_grade_in
+            s = framing_layout.settings_or_default(s)
+            try:
+                s2 = _rep(s, foundation_type='footer_block')
+            except TypeError:
+                s2 = s
+            return -float(first_floor_above_grade_in(s2))
         if kind == 'piers':
             return -framing_layout.post_height_in(s)
         return framing_layout._GRADE_FIXED.get(kind, -6.15)
@@ -4170,6 +4187,134 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
             house_jf.append(dict(reg, type='joist_fill', direction='h'))
         return house_jf, deck_jf
 
+
+    @staticmethod
+    def roof_groups(items, s=None):
+        """Roof framing boxes as the takeoff frames them (estimator.calculate,
+        'want_roof' + _calc_roof): one per roof mass (house, garage) when
+        _roof_masses finds them, else one over the footprint rooms. A stick hip
+        uses the drawn roof piece over that group (_drawn_roof_item) as its box.
+        Each: {'box': (x0, y0, x1, y1) in, 'run_ft', 'hip'}. Empty when the plan
+        has no drawn rooms (the takeoff then frames the size rows; GC-A17/A19)."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        if not rooms:
+            return []
+        walls = [d for d in items if d.get('type') == 'wall']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        foot = model['foot_rooms']
+        if not foot:
+            return []
+        masses = est._roof_masses(foot, classify)
+        groups = [foot] if len(masses) <= 1 else [[m] for m in masses]
+        roofs = [d for d in items if d.get('type') == 'roof']
+        hip = bool(est._stick_roof_is_hip(s, roofs))
+        out = []
+        for g in groups:
+            span_ft, _eave_ft = est._plan_span(g)
+            bxs = [est._box(r) for r in g]
+            box = (min(b[0] for b in bxs), min(b[1] for b in bxs),
+                   max(b[2] for b in bxs), max(b[3] for b in bxs))
+            run_ft = span_ft / 2.0
+            drawn = est._drawn_roof_run(g, roofs)
+            if drawn:
+                run_ft = float(drawn[0])
+            if hip:
+                rf = est._drawn_roof_item(g, roofs)
+                if rf is not None:
+                    b = est._box(rf)
+                    if b[2] - b[0] > 12 and b[3] - b[1] > 12:
+                        box = tuple(float(v) for v in b)
+            out.append({'box': box, 'run_ft': run_ft, 'hip': hip})
+        return out
+
+    @staticmethod
+    def roof_room_groups(items, s=None):
+        """The room groups the takeoff frames one roof over (_calc_roof per
+        mass, or one over the footprint rooms)."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        if not rooms:
+            return []
+        walls = [d for d in items if d.get('type') == 'wall']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        foot = model['foot_rooms']
+        if not foot:
+            return []
+        masses = est._roof_masses(foot, classify)
+        return [foot] if len(masses) <= 1 else [[m] for m in masses]
+
+    @staticmethod
+    def ceiling_joist_lines(items, s=None):
+        """Stick ceiling joists as the takeoff lists them
+        (_add_stick_ceiling_and_ties via _ceiling_joist_jobs): per job a box,
+        the axis (along_y: joists span X at stations along Y), the station
+        offsets and the half-span lap. Each line is two lapped boards.
+        Empty for trusses or a global cathedral ceiling."""
+        s = framing_layout.settings_or_default(s)
+        if _roof_hw.normalize_roof_framing(getattr(s, 'roof_framing', None)) != 'stick':
+            return []
+        if bool(getattr(s, 'cathedral_ceiling', False)):
+            return []
+        from roof_hardware_data import truss_stations_in
+        from estimator import CEILING_JOIST_LAP_PAST_CENTER_FT
+        est = framing_layout._est()
+        r_sp = float(getattr(s, 'rafter_spacing', 16) or 16)
+        out = []
+        for g in framing_layout.roof_room_groups(items, s):
+            span_ft, eave_ft = est._plan_span(g)
+            bxs = [est._box(r) for r in g]
+            gbox = (min(b[0] for b in bxs), min(b[1] for b in bxs),
+                    max(b[2] for b in bxs), max(b[3] for b in bxs))
+            for j_span, j_eave, r in est._ceiling_joist_jobs(g, span_ft, eave_ft):
+                box = tuple(float(v) for v in (est._box(r) if r is not None else gbox))
+                bw, bh = box[2] - box[0], box[3] - box[1]
+                along_y = abs(bw - j_span * 12.0) <= abs(bh - j_span * 12.0)
+                out.append({'box': box, 'along_y': along_y,
+                            'offsets': truss_stations_in(j_eave * 12.0, r_sp),
+                            'lap': float(CEILING_JOIST_LAP_PAST_CENTER_FT) * 12.0})
+        return out
+
+    @staticmethod
+    def pier_points(items, s=None):
+        """The takeoff's post grid under the house floor (the floor regions of
+        house_floor_regions, _grid_post_points each; a shared edge point is one
+        post). Plan inches."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        house_jf, _deck = framing_layout.house_floor_regions(items, s)
+        pts = set()
+        for jf in house_jf:
+            pts |= est._grid_post_points(jf, s)
+        return sorted(pts)
+
+    @staticmethod
+    def hip_layout(box, run_ft, s=None):
+        """Stick hip members over one box exactly as _calc_hip_rafters counts
+        them. Offsets in inches: 'commons' along the ridge from its start (both
+        sides), 'kings' (2, or 4 on a square), 'jacks' distances from each
+        corner (8 members per distance), W/L the short/long sides, ridge L - W."""
+        s = framing_layout.settings_or_default(s)
+        r_sp = float(getattr(s, 'rafter_spacing', 16) or 16)
+        x0, y0, x1, y1 = box
+        W_ft = min(x1 - x0, y1 - y0) / 12.0
+        L_ft = max(x1 - x0, y1 - y0) / 12.0
+        run = float(run_ft) if run_ft else W_ft / 2.0
+        ridge_ft = max(0.0, L_ft - W_ft)
+        per_side = (math.floor(ridge_ft * 12 / r_sp) + 1) if ridge_ft > 0 else 0
+        jacks = []
+        i = 1
+        while i * r_sp / 12.0 < run - 1e-6:
+            jacks.append(i * r_sp)
+            i += 1
+        return {'W': W_ft * 12.0, 'L': L_ft * 12.0, 'ridge': ridge_ft * 12.0,
+                'commons': [j * r_sp for j in range(per_side)],
+                'kings': 2 if ridge_ft > 0 else 4, 'hips': 4, 'jacks': jacks,
+                'spacing': r_sp}
 
     @staticmethod
     def upper_floor_regions(items, s=None, story=2):
@@ -4252,6 +4397,7 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                     design, float(along_ft or 8.0),
                     bool(getattr(s, 'prefer_2ply_beams', False)))[0]
             except Exception:
+                _crash_log.note_swallowed('viewer3d.framing_layout.floor_layout')
                 girder_spec = ''
         elif n_beams and upper:
             try:
@@ -4260,6 +4406,7 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                     design, float(s.post_spacing_x_ft or 8.0),
                     bool(getattr(s, 'prefer_2ply_beams', False)))[0]
             except Exception:
+                _crash_log.note_swallowed('viewer3d.framing_layout.floor_layout')
                 girder_spec = ''
         grid_posts = []
         if not upper and not crawl and str(getattr(s, 'foundation_type', '')) == 'posts':
@@ -4413,7 +4560,7 @@ def _fl_settings(kind=None):
     return EstimatorSettings(**kw)
 
 
-def _foundation(faces, bb, kind, perimeter=False):
+def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
     if not bb:
         return
     minx, miny, maxx, maxy = bb
@@ -4421,21 +4568,58 @@ def _foundation(faces, bb, kind, perimeter=False):
     if kind == 'grade':
         return
     if kind == 'piers' and perimeter:
-        return          # houses: a continuous perimeter wall instead (_add_house_foundation)
+        # Houses: a continuous perimeter wall (_add_house_foundation) plus the
+        # takeoff's post grid under the floor (sub_post = takeoff), no beams.
+        # Part 'pier' (not 'foundation'): the yard reads ground-reaching
+        # 'foundation' parts as wall stems, and these sit under the floor.
+        gz = _grade_z('piers')
+        start = len(faces)
+        if points is None:
+            # No house floor regions (no rooms, e.g. kyles): the takeoff's
+            # plan-box grid (_grid_positions), as the open-pier branch below.
+            from estimator import MaterialEstimator as _ME
+            s = _fl_settings('piers')
+            points = [(minx + x, miny + y)
+                      for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0)
+                      for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0)]
+        for (x, y) in points:
+            _axis_box(faces, float(x), float(y), 8, 8, gz, 0, 'foundation', 0)
+            _tally('sub_post')
+        _mark_part(faces, start, 'pier')
+        return
     if kind == 'piers':
         # The takeoff's post grid (post_spacing_x/y_ft, _grid_positions) to grade.
         _fl = framing_layout
         from estimator import MaterialEstimator as _ME
         s = _fl_settings('piers')
         gz = _grade_z('piers')
-        for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0):
-            for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0):
-                _axis_box(faces, minx + x, miny + y, 8, 8, gz, 0, 'foundation', 0)
-                _tally('pier_post')
+        if points:
+            # The takeoff's own post points (framing_layout.pier_points).
+            for (x, y) in points:
+                _axis_box(faces, float(x), float(y), 8, 8, gz, 0, 'foundation', 0)
+                _tally('sub_post')
+        else:
+            for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0):
+                for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0):
+                    _axis_box(faces, minx + x, miny + y, 8, 8, gz, 0, 'foundation', 0)
+                    _tally('sub_post')
         _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + 6), (minx, miny + 6)],
                -12, -1.5, 'beam', 1)
         _prism(faces, [(minx, maxy - 6), (maxx, maxy - 6), (maxx, maxy), (minx, maxy)],
                -12, -1.5, 'beam', 1)
+        return
+    if kind == 'crawl' and perimeter:
+        return          # houses: the CMU crawl wall follows the walls (_add_house_foundation)
+    if kind == 'crawl' and inset:
+        # A house with rooms but no drawn walls (a bare room): the CMU crawl
+        # wall sits under the floor edge, inside the plan box, not proud of it.
+        t = 8.0
+        gz = _grade_z('crawl')
+        for pts in ([(minx, miny), (maxx, miny), (maxx, miny + t), (minx, miny + t)],
+                    [(minx, maxy - t), (maxx, maxy - t), (maxx, maxy), (minx, maxy)],
+                    [(minx, miny + t), (minx + t, miny + t), (minx + t, maxy - t), (minx, maxy - t)],
+                    [(maxx - t, miny + t), (maxx, miny + t), (maxx, maxy - t), (maxx - t, maxy - t)]):
+            _prism(faces, pts, gz, 0, 'foundation', 0)
         return
     if kind == 'crawl':
         t = 8.0
@@ -4654,6 +4838,7 @@ def has_buildable_3d(item_dicts):
                 try:
                     specs = _specs()
                 except Exception:
+                    _crash_log.note_swallowed('viewer3d.has_buildable_3d')
                     specs = {}
             ftype = d.get('fixture_type', '')
             spec = specs.get(ftype)
@@ -5752,7 +5937,8 @@ def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
     return spec
 
 
-def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None):
+def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None,
+                      ceiling=None, eave_len=None):
     """Gable truss sticks under the roof sheathing. The roof quads stay whole.
 
     roof_framing is 'stick' or 'truss' (missing = stick, as the estimator
@@ -5766,7 +5952,7 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
     if W < 24 or D < 24:
         return
     pitch = max(1, int(pitch or 4))
-    along_y = True  # stick rafters span the width, matching the takeoff
+    along_y = _fl_ridge_along_y(W, D)  # same rule as the takeoff (B4-9)
     _fl = framing_layout
     stick = roof_framing == 'stick'
     stations = []
@@ -5776,14 +5962,23 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
     chord = 5.5 if stick else _fl.truss_chord_depth_in(span, _EST_SETTINGS)
     run = D if along_y else W
     rise = (span / 2.0) * (pitch / 12.0)
-    offs = _fl.roof_stations(run, _EST_SETTINGS, 'stick' if stick else 'truss')
+    if eave_len and 0 < float(eave_len) <= run + 0.5:
+        # The takeoff's eave (rooms, not the wall-outside box): same station
+        # count, centred on the box (B4-7 counts must agree).
+        _e = float(eave_len)
+        offs = [o + (run - _e) / 2.0
+                for o in _fl.roof_stations(_e, _EST_SETTINGS, 'stick' if stick else 'truss')]
+    else:
+        offs = _fl.roof_stations(run, _EST_SETTINGS, 'stick' if stick else 'truss')
     for i, off in enumerate(offs):
+        own_cj = stick and ceiling is not None      # takeoff's per-room joists
         if along_y:
             y = miny + off
             stations.append(y)
-            _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
-                           (maxx, y + 0.75), (minx, y + 0.75)],
-                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            if not own_cj:
+                _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
+                               (maxx, y + 0.75), (minx, y + 0.75)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
             midx = (minx + maxx) / 2.0
             _sloped_board(faces, (minx, y, z_heel), (midx, y, z_heel + rise),
@@ -5798,9 +5993,10 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
         else:
             x = minx + off
             stations.append(x)
-            _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
-                           (x + 0.75, maxy), (x - 0.75, maxy)],
-                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            if not own_cj:
+                _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
+                               (x + 0.75, maxy), (x - 0.75, maxy)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
             midy = (miny + maxy) / 2.0
             _sloped_board(faces, (x, miny, z_heel), (x, midy, z_heel + rise),
@@ -5814,9 +6010,12 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
                 _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
         if stick:
             _tally('rafter', 2)
-            _tally('ceiling_joist')
+            if not own_cj:
+                _tally('ceiling_joist')
         else:
             _tally('truss')
+    if stick and ceiling is not None:
+        _draw_ceiling_joists(faces, ceiling, plate_z)
     _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing)
     spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
                               along_y, overhang=True, roof_framing=roof_framing)
@@ -5891,7 +6090,7 @@ def _flat_joists(faces, poly, z_top, bb):
 
 
 def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
-                       pitch=6, eave_in=0.0, roof_style=None):
+                       pitch=6, eave_in=0.0, roof_style=None, rafters=True):
     """Rafters under arbitrary planar roof faces (the hip / shed / gambrel /
     mansard / flat / drawn-roof sheathing already built for this building).
 
@@ -5925,6 +6124,8 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         if nrm[2] < 0.2:                           # wall-steep: not a roof plane
             continue
         sloped += 1
+        if not rafters:                            # drawn by _build_hip_stick_frame
+            continue
         g = np.array([-nrm[0], -nrm[1]]) / nrm[2]  # dz / d(plan) up the slope
         u = g / float(np.linalg.norm(g))
         t = (-u[1], u[0])
@@ -5944,6 +6145,7 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
                 _sloped_board(faces, (a[0], a[1], za), (b[0], b[1], zb),
                               PLANE_RAFTER[0], PLANE_RAFTER[1],
                               min(za, zb) - PLANE_RAFTER[1] - 1.0, 'roof_frame')
+                _tally('plane_rafter')     # 24 in o.c. members (Wren b9d4d18 walk)
             s += PLANE_RAFTER_OC
         ze = min(v[2] for v in verts)
         n = len(verts)
@@ -5964,6 +6166,7 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         za, zb = p[2] + PLANE_TOP, q[2] + PLANE_TOP
         _sloped_board(faces, (p[0], p[1], za), (q[0], q[1], zb), PLANE_HIP[0], PLANE_HIP[1],
                       min(za, zb) - PLANE_HIP[1] - 1.0, 'roof_frame')
+        _tally('plane_hip_valley')   # hips and valleys of a drawn roof
     # a flat roof's joists are its ceiling joists; sloped roofs get the chords
     for r in ((rects or [tuple(bb)]) if sloped else ()):
         x0, y0, x1, y1 = (float(v) for v in r[:4])
@@ -5998,6 +6201,142 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         for t in spec.get('ties') or []:
             _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     return len(faces) - start
+
+
+def _draw_ceiling_joists(faces, lines, plate_z):
+    """2x6 ceiling joists as the takeoff lists them: per line two boards from
+    the walls, lapped side by side past the center (R802.3.2). Tally 2/line."""
+    for ln in lines or ():
+        x0, y0, x1, y1 = ln['box']
+        lap = float(ln.get('lap', 3.0))
+        for off in ln['offsets']:
+            if ln['along_y']:
+                y = min(y1 - 0.75, max(y0 + 0.75, y0 + off))
+                xm = (x0 + x1) / 2.0
+                d = 1.5 if y + 2.25 <= y1 else -1.5
+                _prism(faces, [(x0, y - 0.75), (xm + lap, y - 0.75),
+                               (xm + lap, y + 0.75), (x0, y + 0.75)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+                _prism(faces, [(xm - lap, y - 0.75 + d), (x1, y - 0.75 + d),
+                               (x1, y + 0.75 + d), (xm - lap, y + 0.75 + d)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+            else:
+                x = min(x1 - 0.75, max(x0 + 0.75, x0 + off))
+                ym = (y0 + y1) / 2.0
+                d = 1.5 if x + 2.25 <= x1 else -1.5
+                _prism(faces, [(x - 0.75, y0), (x + 0.75, y0),
+                               (x + 0.75, ym + lap), (x - 0.75, ym + lap)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+                _prism(faces, [(x - 0.75 + d, ym - lap), (x + 0.75 + d, ym - lap),
+                               (x + 0.75 + d, y1), (x - 0.75 + d, y1)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+            _tally('ceiling_joist', 2)
+
+
+def _takeoff_eave_in(items, kind):
+    """Eave length (in) the takeoff counts gable stations over, for one roof
+    mass; None when the plan has several masses or no rooms."""
+    try:
+        groups = framing_layout.roof_room_groups(items, _fl_settings(kind))
+        if len(groups) != 1:
+            return None
+        return framing_layout._est()._plan_span(groups[0])[1] * 12.0 or None
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._takeoff_eave_in')
+        return None
+
+
+def _ceiling_lines_for_3d(items, kind):
+    try:
+        return framing_layout.ceiling_joist_lines(items, _fl_settings(kind))
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._ceiling_lines_for_3d')
+        return None
+
+
+def _fl_ridge_along_y(w, h):
+    return framing_layout.ridge_along_y(w, h)
+
+
+def _hip_groups_for_3d(items, rects, kind=None):
+    """The takeoff's stick hip boxes when 3D draws the same hips: every box
+    matches one 3D hip rectangle (within 2 in). None otherwise (plane frame)."""
+    if _roof_hw.normalize_roof_framing(_ROOF_FRAMING) != 'stick' or not rects:
+        return None
+    try:
+        groups = framing_layout.roof_groups(items, _fl_settings(kind))
+    except Exception:
+        import logging
+        logging.getLogger('denncad.viewer3d').warning(
+            'hip layout: takeoff roof groups failed', exc_info=True)
+        return None
+    if not groups or not all(g['hip'] for g in groups) or len(groups) != len(rects):
+        return None
+    out = []
+    for g in groups:
+        hit = next((r for r in rects
+                    if all(abs(float(a) - float(b)) <= 2.0 for a, b in zip(r[:4], g['box']))), None)
+        if hit is None:
+            return None
+        out.append(dict(g, pitch=float(hit[4]) if len(hit) > 4 else None))
+    return out
+
+
+def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None):
+    """Stick hip framing laid out by the takeoff (framing_layout.hip_layout ==
+    estimator._calc_hip_rafters): commons both sides along the ridge, king
+    commons, 4 hips (2x8) and jacks at the rafter spacing from every corner,
+    ridge board L - W. Tops on the roof plane, 3.5 in over the plate at the wall
+    line, tails out to the eave. Tallies rafter / hip_rafter / jack_rafter."""
+    s = _fl_settings(kind)
+    ov = max(0.0, float(eave_in or 0.0))
+    rw, rd = PLANE_RAFTER
+    hw, hd = PLANE_HIP
+    for g in groups:
+        x0, y0, x1, y1 = (float(v) for v in g['box'])
+        lay = framing_layout.hip_layout(g['box'], g['run_ft'], s)
+        W, L, ridge = lay['W'], lay['L'], lay['ridge']
+        if W < 24 or L < 24:
+            continue
+        p = float(g.get('pitch') or pitch or 6) / 12.0
+        along_y = (x1 - x0) <= (y1 - y0)
+        half = W / 2.0
+
+        def P(a, b, d):
+            z = plate_z + PLANE_TOP + d * p
+            return ((x0 + a, y0 + b, z) if along_y else (x0 + b, y0 + a, z))
+
+        def board(a0, b0, d0, a1, b1, d1, w, dep):
+            q0, q1 = P(a0, b0, d0), P(a1, b1, d1)
+            _sloped_board(faces, q0, q1, w, dep, min(q0[2], q1[2]) - dep - 1.0, 'roof_frame')
+
+        n_rafter = n_jack = n_hip = 0
+        for off in lay['commons']:
+            b = half + off
+            board(-ov, b, -ov, half, b, half, rw, rd)
+            board(W + ov, b, -ov, half, b, half, rw, rd)
+            n_rafter += 2
+        board(half, -ov, -ov, half, min(half, L / 2.0), min(half, L / 2.0), rw, rd)
+        board(half, L + ov, -ov, half, max(L - half, L / 2.0), min(half, L / 2.0), rw, rd)
+        n_rafter += 2
+        if lay['kings'] == 4:
+            board(-ov, L / 2.0, -ov, half, L / 2.0, half, rw, rd)
+            board(W + ov, L / 2.0, -ov, half, L / 2.0, half, rw, rd)
+            n_rafter += 2
+        for (ca, cb, sa, sb) in ((0.0, 0.0, 1, 1), (W, 0.0, -1, 1), (0.0, L, 1, -1), (W, L, -1, -1)):
+            ea, eb = (half, half) if cb == 0.0 else (half, L - half)
+            # The hip board itself is the plane frame's hip edge (drawn once).
+            n_hip += 1
+            for x in lay['jacks']:
+                x = min(x, half)
+                # long-wall jack (runs across the short side), end-wall jack (along the long side)
+                board(ca - sa * ov, cb + sb * x, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
+                board(ca + sa * x, cb - sb * ov, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
+                n_jack += 2
+        # Ridge board: the plane frame's ridge edge (drawn once).
+        _tally('rafter', n_rafter)
+        _tally('hip_rafter', n_hip)
+        _tally('jack_rafter', n_jack)
 
 
 def _pole_shell(walls, bb):
@@ -6320,6 +6659,7 @@ def _home_part_fixture(d):
         blob = f'{ftype} {label}'.lower()
         return any(w in blob for w in _HOME_PART_WORDS)
     except Exception:
+        _crash_log.note_swallowed('viewer3d._home_part_fixture')
         return False
 
 
@@ -6913,8 +7253,36 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # the embedded posts and buried footings actually go into the grade.
     house_fdn = (structure != 'pole' and kind == 'piers'
                  and bool((pole or {}).get('house_foundation')))
+    # cq-fix-b4b (owner 10:25, new houses on a block crawl): a house on a crawl
+    # gets its CMU wall under the real outside walls (_add_house_foundation at
+    # the crawl grade), not four bands round the plan box (odd-angle plans).
+    if (structure != 'pole' and kind == 'crawl'
+            and bool((pole or {}).get('house_foundation'))
+            and any(d.get('type') == 'wall' for d in items)):
+        house_fdn = True
     if not _has_basement(items) and structure != 'pole':
-        _foundation(faces, bb, kind, perimeter=house_fdn)
+        pier_pts = None
+        if kind == 'piers':
+            try:
+                pier_pts = framing_layout.pier_points(items, _fl_settings(kind)) or None
+                if pier_pts and house_fdn and not any(
+                        d.get('type') == 'wall' for d in items):
+                    # No walls (james sheindel: joist fills only) is a deck, not
+                    # a house: the R507 path waits on the owner's type rule, so
+                    # keep b9d4d18's drawing (no house post grid).
+                    pier_pts = []
+                if pier_pts and house_fdn and bb:
+                    # Under a house only the posts inside its perimeter wall; a
+                    # grid past the walls is a deck's (R507 path, owner rule).
+                    pier_pts = [p for p in pier_pts
+                                if bb[0] - 1 <= p[0] <= bb[2] + 1
+                                and bb[1] - 1 <= p[1] <= bb[3] + 1]
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.build_model.pier_points')
+                pier_pts = None
+        _foundation(faces, bb, kind, perimeter=house_fdn, points=pier_pts,
+                    inset=(kind == 'crawl' and not house_fdn and structure != 'pole'
+                           and bool((pole or {}).get('house_foundation'))))
     framed_floors = set()
     if structure != 'pole':
         if (not any(d.get('type') == 'joist_fill' for d in items)
@@ -7011,16 +7379,30 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if structure != 'pole':
             if style == 'gable' and not explicit:
                 _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
-                                  roof_framing=_ROOF_FRAMING)
+                                  roof_framing=_ROOF_FRAMING,
+                                  ceiling=_ceiling_lines_for_3d(items, kind),
+                                  eave_len=_takeoff_eave_in(items, kind))
             else:
                 rects = None
                 if style == 'hip' and not explicit:
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
+                # Stick hips the takeoff frames (house / garage masses): the same
+                # commons, kings, hips and jacks (CQ-21 B4b); other roofs keep the
+                # plane frame.
+                hip_groups = None
+                if style == 'hip' and not explicit:
+                    hip_groups = _hip_groups_for_3d(
+                        items, _hip_drawn_rects(items, roof_pitch)
+                        or _hip_room_rects(items, roof_pitch), kind)
                 _build_plane_frame(faces, raw, bb, plate_z, rects,
                                    pitch=roof_pitch, eave_in=eave_in,
-                                   roof_style=style)
+                                   roof_style=style, rafters=not hip_groups)
+                if hip_groups:
+                    _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
+                                           eave_in, kind)
+                    _draw_ceiling_joists(faces, _ceiling_lines_for_3d(items, kind), plate_z)
                 # The rafters only show at the framing stage; keep them out of the
                 # camera fit and the size label so every other view stays as before.
                 for f in faces[n0:]:
@@ -9033,6 +9415,7 @@ class Viewer3DWidget(QWidget):
                     mode=self._mode, reflect=self._reflect,
                     filters=self._filters())
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DWidget.paintEvent')
                 img = None
             if img is not None and not img.isNull():
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -9296,6 +9679,7 @@ def floor_edit_available(host):
     try:
         fdn = host._est_foundation.currentText()
     except Exception:
+        _crash_log.note_swallowed('viewer3d.floor_edit_available')
         pass
     enclosed = fs is not None and not fs.isHidden() and not fdn.startswith('Concrete Pad')
     deck = js is not None and not js.isHidden()
@@ -9533,6 +9917,7 @@ class Viewer3DDialog(QDialog):
         try:
             fc0 = int(view.frame_count() or 0)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             fc0 = 0
         self._denncad_house_fc0 = fc0
         # Invalidate warmup-scene warm_done immediately so a reveal cannot
@@ -9553,6 +9938,7 @@ class Viewer3DDialog(QDialog):
                 view._ground_first_done = False
                 view._shell_sent = False
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
                 pass
         # Update existing bars in place; never shiboken6.delete the layout.
         def _set_combo(attr, value, by_data=False):
@@ -9568,11 +9954,13 @@ class Viewer3DDialog(QDialog):
                 elif isinstance(value, str) and w.findText(value) >= 0:
                     w.setCurrentText(value)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing._set_combo')
                 pass
             finally:
                 try:
                     w.blockSignals(False)
                 except Exception:
+                    _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing._set_combo')
                     pass
         _set_combo('_roof', self._roof_style)
         _set_combo('_fdn', foundation, by_data=True)
@@ -9585,6 +9973,7 @@ class Viewer3DDialog(QDialog):
             try:
                 view.set_story_items(items)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
                 pass
         # The kept dialog must describe the NEW drawing, as a fresh one does: the build
         # sequence list and the caption came from the previous (often the pre-warm)
@@ -9599,10 +9988,12 @@ class Viewer3DDialog(QDialog):
         try:
             view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             pass
         try:
             view._request_frame()
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             pass
 
     def reject(self):
@@ -9869,6 +10260,7 @@ class Viewer3DDialog(QDialog):
             sc2.activated.connect(self._forward_alt_v)
             self._alt_v_shortcut_app = sc2
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._setup')
             pass
         self._install_alt_v_filters()
         self._sync_framing_to_stage()
@@ -10066,6 +10458,7 @@ class Viewer3DDialog(QDialog):
             res = pick(float(lp.x()), float(lp.y()), emit=False)
             return host._3d_item_for_pick(res), res
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._pick_under')
             return None, None
 
     def _menu_edit3d(self, menu, item, res):
@@ -10300,6 +10693,7 @@ class Viewer3DDialog(QDialog):
             if app is not None:
                 app.installEventFilter(self)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._install_alt_v_filters')
             pass
 
     def _alt_v_dialog_active(self):
@@ -10309,6 +10703,7 @@ class Viewer3DDialog(QDialog):
             if getattr(self, '_denncad_prewarm', False):
                 return False
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._alt_v_dialog_active')
             return False
         return True
 
@@ -10325,6 +10720,7 @@ class Viewer3DDialog(QDialog):
                             Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
                         self._alt_menu_armed = True
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.eventFilter')
             pass
         return super().eventFilter(obj, e)
 
@@ -10342,6 +10738,7 @@ class Viewer3DDialog(QDialog):
             try:
                 p = p.parent()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 p = None
                 break
         if p is None:
@@ -10355,17 +10752,20 @@ class Viewer3DDialog(QDialog):
                         p = w
                         break
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 p = None
         if p is None:
             return
         try:
             mb = p.menuBar()
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
             return
         for act in mb.actions():
             try:
                 menu = act.menu()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 menu = None
             if menu is None:
                 continue
@@ -10383,12 +10783,14 @@ class Viewer3DDialog(QDialog):
                     try:
                         menu.activateWindow()
                     except Exception:
+                        _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                         pass
                 except Exception:
                     try:
                         menu.show()
                         menu.raise_()
                     except Exception:
+                        _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                         pass
                 return
 
@@ -10476,6 +10878,7 @@ class Viewer3DDialog(QDialog):
             try:
                 rel()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._quick_failed')
                 pass
         new, kind = None, 'classic'
         if failed_kind == 'DennGL':
@@ -10603,6 +11006,7 @@ class Viewer3DDialog(QDialog):
         try:                        # QB: owner yard switches (DennGL; no effect in Quick / Classic)
             from denngl_passes.veg_lib import toggles as veg_sw
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._build_menu')
             veg_sw = None
         for label, get, put in (() if veg_sw is None else (
                 ('Foliage', veg_sw.foliage_enabled, veg_sw.set_foliage_enabled),
@@ -10792,7 +11196,7 @@ class Viewer3DDialog(QDialog):
         button.setText(text)
         button.setStyleSheet(
             f'QPushButton{{background:{hex_color};color:{fg};'
-            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;}}'
+            'border:1px solid #2b3a4d;border-radius:5px;padding:4px 10px;}'
             'QPushButton:hover{border-color:#4a86c0;}')
 
     def _style_menu(self, menu):
@@ -10943,6 +11347,7 @@ def shutdown_all_3d_windows():
         import d3d_shader_cache as dsc
         dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
     except Exception:
+        _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
         pass
     try:
         from PySide6.QtWidgets import QApplication
@@ -10957,27 +11362,33 @@ def shutdown_all_3d_windows():
                 w._on_user_close = None
                 w._denncad_prewarm = False
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 rel = getattr(getattr(w, '_view', None), 'release', None)
                 if rel is not None:
                     rel()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 w.close()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 if shiboken6.isValid(w):
                     shiboken6.delete(w)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
         app.processEvents()
         try:
             import d3d_shader_cache as dsc
             dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
             pass
     except Exception:
+        _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
         pass

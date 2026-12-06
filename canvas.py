@@ -4,6 +4,7 @@ Scene unit = 1 inch.  Grid minor = 12 in (1 ft).  Grid major = 48 in (4 ft).
 Default zoom: 2 px/in  →  1 ft = 24 px on screen.
 """
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 import copy
 import json
 import logging
@@ -74,6 +75,7 @@ def _is_app_source_dir(path) -> bool:
         root = app_source_dir()
         return p == root or root in p.parents
     except Exception:
+        _crash_log.note_swallowed('canvas._is_app_source_dir')
         return False
 
 
@@ -82,6 +84,7 @@ def _looks_usable_dir(path) -> bool:
         p = _Path(path).expanduser()
         return bool(path) and p.is_dir() and not _is_app_source_dir(p)
     except Exception:
+        _crash_log.note_swallowed('canvas._looks_usable_dir')
         return False
 
 
@@ -93,6 +96,7 @@ def remember_file_dir(path: str) -> None:
     try:
         folder = str(_Path(path).expanduser().resolve().parent)
     except Exception:
+        _crash_log.note_swallowed('canvas.remember_file_dir')
         return
     if _is_app_source_dir(folder):
         return
@@ -100,6 +104,7 @@ def remember_file_dir(path: str) -> None:
     try:
         QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).setValue(_FILE_DIR_KEY, folder)
     except Exception:
+        _crash_log.note_swallowed('canvas.remember_file_dir')
         pass
 
 
@@ -110,12 +115,14 @@ def default_projects_dir() -> str:
         docs = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.DocumentsLocation)
     except Exception:
+        _crash_log.note_swallowed('canvas.default_projects_dir')
         docs = ''
     base = _Path(docs) if docs else (_Path.home() / 'Documents')
     dest = base / 'DennCad'
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except Exception:
+        _crash_log.note_swallowed('canvas.default_projects_dir')
         pass
     if dest.is_dir() and not _is_app_source_dir(dest):
         return str(dest.resolve())
@@ -126,6 +133,7 @@ def default_projects_dir() -> str:
         if home.is_dir() and not _is_app_source_dir(home):
             return str(home.resolve())
     except Exception:
+        _crash_log.note_swallowed('canvas.default_projects_dir')
         pass
     return ''
 
@@ -141,6 +149,7 @@ def default_file_dir() -> str:
         if stored:
             candidates.append(stored)
     except Exception:
+        _crash_log.note_swallowed('canvas.default_file_dir')
         pass
     for c in candidates:
         if _looks_usable_dir(c):
@@ -328,17 +337,32 @@ class _GroupCmd(QUndoCommand):
 
 class _UngroupCmd(QUndoCommand):
     """Ungroup: redo = removeFromGroup + remove group; undo = add group + addToGroup children."""
-    def __init__(self, scene, group, children, parent=None):
+    def __init__(self, scene, group, children, parent=None, sink=None):
         super().__init__('Ungroup', parent)
         self._scene    = scene
         self._group    = group
         self._children = children
         self._first    = True
+        # Unknown-type children (CQ-07) become top-level unknown items while
+        # ungrouped, so a save still writes them; undo puts them back.
+        self._sink     = sink
+        self._unknown  = list(getattr(group, '_unknown_children', None) or [])
+        self._release_unknown()
+
+    def _release_unknown(self):
+        if self._sink is None or not self._unknown:
+            return
+        self._sink.extend(self._unknown)
+        self._group._unknown_children = []
 
     def undo(self):
         self._scene.addItem(self._group)
         for child in self._children:
             self._group.addToGroup(child)
+        if self._sink is not None and self._unknown:
+            ids = {id(u) for u in self._unknown}
+            self._sink[:] = [u for u in self._sink if id(u) not in ids]
+            self._group._unknown_children = list(self._unknown)
 
     def redo(self):
         if self._first:
@@ -347,6 +371,7 @@ class _UngroupCmd(QUndoCommand):
         for child in list(self._group.childItems()):
             self._group.removeFromGroup(child)
         self._scene.removeItem(self._group)
+        self._release_unknown()
 
 
 class _PropCmd(QUndoCommand):
@@ -422,6 +447,70 @@ def _foundation_from_project(data) -> str | None:
     return None
 
 
+# CP-UI-001: commands that only add, remove or (un)group items are not edits of
+# a preset plan item; everything else that touches one makes it the builder's.
+_PRESET_KEEP_CMDS = ('_AddCmd', '_DeleteCmd', '_GroupCmd', '_UngroupCmd', '_AutoDrawCmd')
+
+
+def _cmd_items(cmd) -> list:
+    """Scene items an undo command edits: its item fields, and the items its
+    apply callable holds (bound self, closure cells, default args)."""
+    out = []
+
+    def take(v, depth=0):
+        if isinstance(v, QGraphicsItem):
+            out.append(v)
+        elif depth < 2 and isinstance(v, (list, tuple, set)):
+            for x in v:
+                take(x, depth + 1)
+
+    for name in ('_item', '_items', '_data', '_pairs'):
+        take(getattr(cmd, name, None))
+    for name in ('_apply', '_apply_fn'):
+        fn = getattr(cmd, name, None)
+        if fn is None:
+            continue
+        take(getattr(fn, '__self__', None))
+        for cell in (getattr(fn, '__closure__', None) or ()):
+            try:
+                take(cell.cell_contents)
+            except ValueError:          # empty cell
+                pass
+        for d in (getattr(fn, '__defaults__', None) or ()):
+            take(d)
+    return out
+
+
+def clear_preset_tags(items) -> int:
+    """Make edited preset-plan items the builder's own (CP-UI-001): clear
+    _preset_plan on each, its parent groups, its children and the openings
+    hosted on an edited wall, so the next preset load keeps them. Undo does not
+    put the tag back. Returns how many tags were cleared."""
+    seen, n = set(), 0
+    todo = list(items)
+    while todo:
+        it = todo.pop()
+        if id(it) in seen:
+            continue
+        seen.add(id(it))
+        if getattr(it, '_preset_plan', False):
+            it._preset_plan = False
+            n += 1
+        try:
+            par = it.parentItem()
+            if par is not None:
+                todo.append(par)
+            todo.extend(it.childItems())
+            if isinstance(it, WallItem) and it.scene() is not None:
+                wid = getattr(it, 'item_id', None)
+                todo.extend(o for o in it.scene().items()
+                            if isinstance(o, (DoorItem, WindowItem))
+                            and wid and getattr(o, 'wall_id', None) == wid)
+        except RuntimeError:            # C++ item already gone
+            continue
+    return n
+
+
 class _NoticeUndoStack(QUndoStack):
     """QUndoStack that knows when a push or a macro is still running.
 
@@ -434,8 +523,31 @@ class _NoticeUndoStack(QUndoStack):
         super().__init__(parent)
         self._push_depth = 0
         self._macro_depth = 0
+        self._preset_hold = 0
+
+    class _Hold:
+        def __init__(self, stack):
+            self._s = stack
+
+        def __enter__(self):
+            self._s._preset_hold += 1
+            return self._s
+
+        def __exit__(self, *exc):
+            self._s._preset_hold -= 1
+            return False
+
+    def keeping_preset_tags(self):
+        """Context: pushes inside are the preset/estimator drawing the plan,
+        not builder edits, so _preset_plan tags stay (CP-UI-001)."""
+        return _NoticeUndoStack._Hold(self)
 
     def push(self, cmd):
+        if not self._preset_hold and type(cmd).__name__ not in _PRESET_KEEP_CMDS:
+            try:
+                clear_preset_tags(_cmd_items(cmd))
+            except Exception:
+                logging.getLogger(__name__).warning('preset tag clear failed', exc_info=True)
         self._push_depth += 1
         try:
             super().push(cmd)
@@ -873,6 +985,7 @@ class CADCanvas(QGraphicsView):
                     outward[run.wall_id] = (ox + run.outward[0] * run.length_in,
                                             oy + run.outward[1] * run.length_in)
         except Exception:
+            _crash_log.note_swallowed('canvas.CADCanvas._detect')
             rooms, outward = [], {}
         self._room_cache = (sig, rooms, outward)
         return rooms, outward
@@ -1452,6 +1565,7 @@ class CADCanvas(QGraphicsView):
             if item.scene() is not None:
                 item.setZValue(z)
         except Exception:
+            _crash_log.note_swallowed('canvas.CADCanvas._restore_stack_raise')
             pass
 
     def mouseReleaseEvent(self, event):
@@ -2033,6 +2147,9 @@ class CADCanvas(QGraphicsView):
                         child.item_id = str(uuid.uuid4())
                         child._layer_idx = cd.get('layer_idx', 0)
                         g.addToGroup(child)
+                    elif isinstance(cd, dict):
+                        g._unknown_children = getattr(g, '_unknown_children', [])
+                        g._unknown_children.append(copy.deepcopy(cd))   # CQ-07
                 self._undo_stack.push(_AddCmd(self.scene(), g))
                 new_items.append(g)
                 continue
@@ -2095,7 +2212,10 @@ class CADCanvas(QGraphicsView):
                 g.removeFromGroup(child)
                 child.setSelected(True)
             self.scene().removeItem(g)
-            self._undo_stack.push(_UngroupCmd(self.scene(), g, children))
+            if getattr(self, '_unknown_items', None) is None:
+                self._unknown_items = []
+            self._undo_stack.push(_UngroupCmd(self.scene(), g, children,
+                                              sink=self._unknown_items))
         if len(groups) > 1:
             self._undo_stack.endMacro()
 
@@ -2425,6 +2545,13 @@ class CADCanvas(QGraphicsView):
                         ccls = loaders.get(cd.get('type'))
                         if ccls:
                             kids.append((ccls.from_dict(cd), cd.get('layer_idx', 0)))
+                        else:
+                            # Unknown child type: kept on the group for re-save (CQ-07).
+                            g._unknown_children = getattr(g, '_unknown_children', [])
+                            g._unknown_children.append(copy.deepcopy(cd))
+                    if getattr(g, '_unknown_children', None):
+                        _log.info('open: group %s keeps %d child(ren) of unknown type',
+                                  g.item_id, len(g._unknown_children))
                     built.append(('group', g, kids, d))
                 else:
                     cls = loaders.get(kind)

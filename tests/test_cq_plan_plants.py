@@ -92,7 +92,10 @@ def _zmin(faces, fid_pred):
 
 def test_yard_fixtures_sit_on_the_ground_not_the_floor():
     shed = {'type': 'fixture', 'fixture_type': 'si_shed', 'x': 300, 'y': 100, 'w': 120, 'h': 144, 'rotation': 0}
-    for kind, gz in (('crawl', -30.0), ('slab', -6.15), ('piers', -36.0)):
+    from code_checks_irc import first_floor_above_grade_in
+    from estimator import EstimatorSettings as _ES
+    _cz = -first_floor_above_grade_in(_ES(foundation_type='footer_block'))
+    for kind, gz in (('crawl', _cz), ('slab', -6.15), ('piers', -36.0)):
         its = [dict(i) for i in _house_items()] + [dict(shed)]
         faces = viewer3d.build_model(its, foundation=kind, include_roof=False, rich=True)
         furn = [f for f in faces if f['m'] == 'furniture']

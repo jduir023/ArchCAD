@@ -2,6 +2,7 @@
 DennCad — Main window  (Phase 4: Ribbon + Rulers + Scale + Page Boundary)
 """
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 from PySide6.QtWidgets import (
     QMainWindow, QToolBar, QStatusBar, QDockWidget, QWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolButton,
@@ -42,6 +43,9 @@ from estimator import (
     RAFTER_OVERHANG_DEFAULT_FT, RAFTER_OVERHANG_UI_INIT_IN,
     RAFTER_OVERHANG_LEGACY_FT, RAFTER_OVERHANG_LEGACY_IN,
     rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
+    HOUSE_DEFAULT_FOUNDATION as _HOUSE_DEFAULT_FOUNDATION,
+    FOUNDATION_LABELS as _EST_FOUNDATION_LABELS,
+    FOUNDATION_WHEN_MISSING as _EST_FOUNDATION_WHEN_MISSING,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -70,7 +74,8 @@ from project_settings import ProjectSettings
 _EST_MANAGED_KEYS = frozenset((
     'concrete_supply', 'truss_source', 'wind_speed_mph', 'wind_exposure',
     'ground_snow_psf', 'prefer_2ply_beams', 'lumber_species', 'roof_framing',
-    'stick_roof_style', 'rafter_overhang_ft', 'pb_band_size', 'pb_hole_dia_in',
+    'stick_roof_style', 'rafter_overhang_ft', 'include_roof', 'foundation_label',
+    'pb_band_size', 'pb_hole_dia_in',
     'pb_bags_per_hole', 'drywall_wall_in', 'drywall_ceiling_in', 'building_type',
     'building_type_label', 'ceiling_ht_ft', 'pb_col_height_ft', 'pb_roof_color',
     'pb_wall_color', 'pb_trim_color', 'pb_wainscot', 'pb_wainscot_height_ft',
@@ -535,6 +540,24 @@ def _clip_ftg_dia(dia: int) -> int:
 def _op(width_in, height_in, qty=1):
     """One opening-schedule entry (rough-opening width/height in inches)."""
     return {'width_in': float(width_in), 'height_in': float(height_in), 'qty': int(qty)}
+
+
+# GC-check-B4 B4-13: roof framing is on for new house projects; a loaded file
+# without the saved field keeps the pre-B4b default (off). A saved value wins.
+EST_ROOF_DEFAULT_NEW_PROJECT = True
+EST_ROOF_DEFAULT_OLD_FILE = False
+
+
+def _est_push_keep_tags(owner, cmd):
+    """Push an estimator-page sheet edit without clearing preset tags (CP-UI-001).
+    Module-level so tests that call MainWindow methods on a stand-in work."""
+    stack = owner._canvas._undo_stack
+    keep = getattr(stack, 'keeping_preset_tags', None)
+    if keep is None:
+        stack.push(cmd)
+        return
+    with keep():
+        stack.push(cmd)
 
 
 class _GeomSnapCmd(QUndoCommand):
@@ -1918,6 +1941,7 @@ def _place_3d_inside_main(main, dlg, width=1180, height=820):
         dlg.resize(int(width), int(height))
         dlg.move(x, y)
     except Exception:
+        _crash_log.note_swallowed('mainwindow._place_3d_inside_main')
         pass
 
 
@@ -3476,7 +3500,7 @@ class MainWindow(QMainWindow):
         self._est_foundation = _combo(
             ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
              'Concrete Pad (Slab)', 'Poured Concrete Wall'],
-            'Posts (4x4)')
+            _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING])   # B4-6: new projects set the house default
         self._est_post_sx   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_sy   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_ht   = _dsb(3.0, 1, 30, 0.5, 1, ' ft')
@@ -3852,7 +3876,7 @@ class MainWindow(QMainWindow):
         self._est_chk_flooring      = _chk('🪵  Flooring',                  True)
         self._est_chk_doors_windows = _chk('🚪  Doors & windows',           True)
         self._est_chk_siding        = _chk('🏠  Exterior siding',           True)
-        self._est_chk_roof          = _chk('🔺  Roof framing',              False)
+        self._est_chk_roof          = _chk('🔺  Roof framing',              True)   # B4-13
         self._est_chk_roofing       = _chk('🏠  Roofing materials',         False)
         self._est_chk_roof_extras   = _chk('🌬️  Roof vents + ice & water shield', False)
         self._est_chk_roof_extras.setToolTip(
@@ -5403,6 +5427,15 @@ class MainWindow(QMainWindow):
                 chk.setChecked(False)
                 chk.setEnabled(False)
 
+        # GC-check-B4 B4-13 (b4b): a deck has no roof framing; on the user's own type
+        # change only, never while a file or preset loads (old files keep the old
+        # default). cq-fix-integ: B2's house rule below (CP-UI-012 / GC-A18, Batch 3
+        # owns calc rules) still turns Roof framing + Roofing on for a house.
+        if not getattr(self, '_est_loading', False):
+            if key == 'building':
+                self._est_chk_roof.setChecked(True)
+            elif key == 'deck':
+                self._est_chk_roof.setChecked(False)
         # Structural roofing/roof-framing sensible for enclosed shells; a
         # house is drawn with a roof in 3D, so it is on its list too.
         if key in ('building', 'garage', 'shed'):
@@ -5549,15 +5582,29 @@ class MainWindow(QMainWindow):
         Replacing an auto-drawn plan is ONE undo step: the remove and the new
         load sit in one macro, so a single Ctrl+Z brings the previous plan back
         (Wren gate 6d)."""
-        n_old = len(self._preset_plan_top_items())
-        if not n_old:
-            return self._est_apply_preset_body(preset)
-        stack = self._canvas._undo_stack
-        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
-        try:
-            return self._est_apply_preset_body(preset)
-        finally:
-            stack.endMacro()
+        with self._keeping_preset_tags():
+            n_old = len(self._preset_plan_top_items())
+            if not n_old:
+                return self._est_apply_preset_body(preset)
+            stack = self._canvas._undo_stack
+            stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+            try:
+                return self._est_apply_preset_body(preset)
+            finally:
+                stack.endMacro()
+
+    def _keeping_preset_tags(self):
+        """Pushes made by the estimator page itself (preset load, size rows,
+        section labels, Materials edits) are not builder edits of the preset
+        plan; they keep its _preset_plan tags (CP-UI-001)."""
+        keep = getattr(self._canvas._undo_stack, 'keeping_preset_tags', None)
+        if keep is None:
+            import contextlib
+            return contextlib.nullcontext()
+        return keep()
+
+    def _est_push_keep_tags(self, cmd):
+        _est_push_keep_tags(self, cmd)
 
     def _est_apply_preset_body(self, preset: dict):
         p = dict(preset)
@@ -5745,6 +5792,7 @@ class MainWindow(QMainWindow):
                 try:
                     fn(v)
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._est_apply_preset_body')
                     pass
         for k, v in deferred:
             fn = setters.get(k)
@@ -5752,6 +5800,7 @@ class MainWindow(QMainWindow):
                 try:
                     fn(v)
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._est_apply_preset_body')
                     pass
 
         # 6) Refresh truss/rafter row visibility to match the roof system.
@@ -5970,21 +6019,22 @@ class MainWindow(QMainWindow):
 
         Replacing a plan is ONE undo step: remove + load sit in one macro, so a
         single Ctrl+Z brings the previous plan back (Wren gate 6d)."""
-        n_old = len(self._preset_plan_top_items())
-        if not n_old:
-            items = self._est_make_floorplan(program_key, w_ft, l_ft)
-            if items:
-                self._est_commit_plan(items)
-            return
-        stack = self._canvas._undo_stack
-        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
-        try:
-            self._remove_preset_plan_items()
-            items = self._est_make_floorplan(program_key, w_ft, l_ft)
-            if items:
-                self._est_commit_plan(items)
-        finally:
-            stack.endMacro()
+        with self._keeping_preset_tags():
+            n_old = len(self._preset_plan_top_items())
+            if not n_old:
+                items = self._est_make_floorplan(program_key, w_ft, l_ft)
+                if items:
+                    self._est_commit_plan(items)
+                return
+            stack = self._canvas._undo_stack
+            stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+            try:
+                self._remove_preset_plan_items()
+                items = self._est_make_floorplan(program_key, w_ft, l_ft)
+                if items:
+                    self._est_commit_plan(items)
+            finally:
+                stack.endMacro()
 
     def _scene_dicts_for_3d(self, uids=False):
         from items import GroupItem
@@ -6131,8 +6181,10 @@ class MainWindow(QMainWindow):
         roof_framing = normalize_roof_framing(
             roof_sys.currentText() if roof_sys is not None else None)
         if structure != 'pole' and bkey in ('building', 'garage'):
-            # Houses stand on a perimeter foundation wall, never a post grid
-            # (3D only; sheds keep their blocks). Rides in the spec dict.
+            # Houses stand on a perimeter foundation wall (GC-check-B4: R403.1),
+            # never a bare post grid. On Posts (HOUSE_DEFAULT_FOUNDATION, owner
+            # to pick crawl or slab) 3D also draws the takeoff's post grid
+            # inside the wall so sub_post matches (Wren b9d4d18 walk).
             pole = {'house_foundation': True}
         if structure != 'pole' and bkey in _ENCLOSED_KEYS and hasattr(self, '_est_wain_on'):
             wst = self._est_wain_state()
@@ -6206,6 +6258,7 @@ class MainWindow(QMainWindow):
         try:
             dlg.set_story_items(self._scene_dicts_for_3d())
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_open_3d')
             pass
         dlg._refresh()
         if reset:
@@ -6241,7 +6294,7 @@ class MainWindow(QMainWindow):
         def _set(t):
             cmb.setCurrentText(t)
         _set(new)
-        self._canvas._undo_stack.push(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Materials: Edit foundation', lambda: _set(new), lambda: _set(cur)))
         return True
 
@@ -6284,6 +6337,7 @@ class MainWindow(QMainWindow):
             try:
                 self._prewarm_3d()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                 pass
             if self._reusable_3d_dialog() is None:
                 self._act_show_3d()
@@ -6292,6 +6346,7 @@ class MainWindow(QMainWindow):
                     try:
                         new.reject()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                         pass
         else:
             self._act_show_3d()
@@ -6301,6 +6356,7 @@ class MainWindow(QMainWindow):
                     try:
                         new.reject()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                         pass
 
     def _reusable_3d_dialog(self):
@@ -6352,6 +6408,7 @@ class MainWindow(QMainWindow):
         try:
             wh = self.windowHandle()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._hook_3d_screen_changes')
             wh = None
         if wh is None:
             return
@@ -6359,6 +6416,7 @@ class MainWindow(QMainWindow):
         try:
             wh.screenChanged.connect(lambda *_: self._reposition_stealth_3d())
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._hook_3d_screen_changes')
             self._3d_screen_hooked = False
 
     def _prewarm_3d(self):
@@ -6405,14 +6463,17 @@ class MainWindow(QMainWindow):
                     try:
                         dlg._view._request_frame()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         pass
                     try:
                         fc = int(dlg._view.frame_count() or 0)
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         fc = 0
                     try:
                         _pin_window_beneath(self, dlg)
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         pass
                     # Load the current drawing into the tucked window as
                     # soon as QML can accept a scene. Waiting for IBL/AO
@@ -6425,6 +6486,7 @@ class MainWindow(QMainWindow):
                     try:
                         qml_ok = bool(dlg._view.is_ready())
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         qml_ok = False
                     if ((qml_ok or stage >= 1)
                             and not getattr(dlg, '_denncad_primed_key', None)
@@ -6480,6 +6542,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             dlg.setWindowTitle('')
             dlg.setWindowOpacity(0.0)
@@ -6489,16 +6552,19 @@ class MainWindow(QMainWindow):
             try:
                 _stealth_window_styles(int(dlg.winId()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             try:
                 self.raise_()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             try:
                 # Pin after raise_ so the tucked window stays immediately
                 # beneath main (owned windows cannot do this).
                 _pin_window_beneath(self, dlg)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
         except RuntimeError:
             return
@@ -6510,6 +6576,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             dlg.setWindowTitle('DennCad 3D')
             dlg.setWindowOpacity(1.0)
@@ -6520,16 +6587,19 @@ class MainWindow(QMainWindow):
             try:
                 _visible_window_styles(int(dlg.winId()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             dlg.show()
             dlg.raise_()
             try:
                 dlg.activateWindow()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             try:
                 dlg._view._request_frame()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
         except RuntimeError:
             return
@@ -6542,6 +6612,7 @@ class MainWindow(QMainWindow):
             _place_3d_inside_main(self, dlg)
             _pin_window_beneath(self, dlg)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._reposition_stealth_3d')
             pass
 
     def _on_3d_user_close(self, dlg, event):
@@ -6552,12 +6623,14 @@ class MainWindow(QMainWindow):
                 event.accept()
                 return
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_user_close')
             pass
         event.ignore()
         try:
             if getattr(dlg, 'set_loading', None):
                 dlg.set_loading(False)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_user_close')
             pass
         self._tuck_3d_stealth(dlg, first=False)
 
@@ -6575,6 +6648,7 @@ class MainWindow(QMainWindow):
             old._on_user_close = None
             old._denncad_prewarm = False
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._retire_3d_dialog')
             pass
         try:
             old.close()
@@ -6665,6 +6739,7 @@ class MainWindow(QMainWindow):
         try:
             self.statusBar().showMessage(msg, 4000)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_pick')
             pass
 
 
@@ -6691,10 +6766,21 @@ class MainWindow(QMainWindow):
                 or d.get('peak_in') not in (None, '', 0, 0.0)
                 or d.get('ridge_at') not in (None, ''))
             for d in item_dicts)
-        open_style = (
-            'gable' if set_roof
-            else 'hip' if any(d.get('type') == 'roof' for d in item_dicts)
-            else 'gable')
+        # 3D follows the takeoff's roof style (GC-check-B4 B4-14): explicit
+        # roof pieces draw as drawn; otherwise the estimator's own hip rule
+        # (stick: Hip style or a bare drawn roof piece; truss: Hip truss type).
+        if set_roof:
+            open_style = 'gable'
+        else:
+            try:
+                from estimator import MaterialEstimator as _ME
+                _roofs = [d for d in item_dicts if d.get('type') == 'roof']
+                open_style = ('hip' if _ME._stick_roof_is_hip(self._build_est_settings(), _roofs)
+                              else 'gable')
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
+                open_style = ('hip' if any(d.get('type') == 'roof' for d in item_dicts)
+                              else 'gable')
         renderer = self._3d_renderer_pref()
         rich = False
         if renderer == 'denngl':
@@ -6702,6 +6788,7 @@ class MainWindow(QMainWindow):
                 from viewer3d_denngl import denngl_available
                 rich = denngl_available()[0]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
                 rich = False
             if not rich:
                 renderer = 'quick'
@@ -6710,6 +6797,7 @@ class MainWindow(QMainWindow):
                 from viewer3d_quick import quick_available
                 rich = quick_available()[0]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
                 rich = False
         deck_side, deck_depth = 'none', 144
         choice = self._plan_deck_choice()
@@ -6774,6 +6862,7 @@ class MainWindow(QMainWindow):
                 return False
             return True
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._3d_warmup_pipelines_ready')
             return False
 
     def _wait_3d_prewarm(self, timeout_s=8.0):
@@ -6800,6 +6889,7 @@ class MainWindow(QMainWindow):
                     if dlg is not None:
                         dlg._view._request_frame()
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._wait_3d_prewarm')
                     pass
                 ready = dlg is not None and self._3d_warmup_pipelines_ready(dlg)
                 if ready:
@@ -6862,6 +6952,7 @@ class MainWindow(QMainWindow):
                 return False
             return fc > int(pushed)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._3d_house_ready')
             return False
 
     def _apply_3d_drawing(self, dlg, faces, kw, key):
@@ -6923,12 +7014,14 @@ class MainWindow(QMainWindow):
                 picked.connect(self._on_3d_pick)
                 view._denncad_picked_bound = True
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         bind = getattr(view, 'bind_edit_host', None)
         if bind is not None:
             try:
                 bind(self)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         if not getattr(dlg, '_denncad_3d_undo_shortcuts', False):
             try:
@@ -6942,10 +7035,12 @@ class MainWindow(QMainWindow):
                     sc.activated.connect(slot)
                 dlg._denncad_3d_undo_shortcuts = True
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         try:
             dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
             pass
 
     def _act_show_3d(self):
@@ -6964,6 +7059,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.set_loading(False)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
                 pass
             self._hide_lightweight_3d_loading()
             self._reveal_3d_dialog(dlg)
@@ -6975,6 +7071,7 @@ class MainWindow(QMainWindow):
             try:
                 self._prewarm_3d()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
                 pass
             dlg = self._reusable_3d_dialog()
         if dlg is None:
@@ -7043,6 +7140,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg._view._request_frame()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                 pass
             if (key is not None
                     and getattr(dlg, '_denncad_primed_key', None) != key
@@ -7055,6 +7153,7 @@ class MainWindow(QMainWindow):
                     try:
                         qml_ok = bool(dlg._view.is_ready())
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                         qml_ok = False
                     # Do not wait for IBL/AO/MSAA (stage 4, 8 frames)
                     # before loading the shell; that delayed walls and
@@ -7062,6 +7161,7 @@ class MainWindow(QMainWindow):
                     # a scene.
                     can_apply = qml_ok or stage >= 1 or n > 20
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                     can_apply = n > 20
                 if can_apply:
                     dlg._denncad_priming = True
@@ -7109,6 +7209,7 @@ class MainWindow(QMainWindow):
         try:
             dlg.set_loading(False)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._finish_show_3d')
             pass
         self._hide_lightweight_3d_loading()
 
@@ -7123,6 +7224,7 @@ class MainWindow(QMainWindow):
                 try:
                     dlg._view._request_frame()
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._watch_3d_loading.check')
                     pass
                 if dlg._view.warm_done() or state['n'] > 400:
                     dlg.set_loading(False)
@@ -7566,7 +7668,7 @@ class MainWindow(QMainWindow):
         row['applied_label'] = new
         room.label = new
         room.update()
-        self._canvas._undo_stack.push(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Rename room',
             lambda it=room, v=new, r=row: _write(it, v, r),
             lambda it=room, v=old, r=row: _write(it, v, r)))
@@ -7600,6 +7702,7 @@ class MainWindow(QMainWindow):
                 roofs = [it for it in self._canvas.scene().items()
                          if isinstance(it, RoofItem) and getattr(it, 'peak_in', None) is None]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._est_set_roof_edit')
                 roofs = []
         old_rp = [(r, r.pitch) for r in roofs]
         new_n = int(new_p.split('/')[0])
@@ -7616,7 +7719,7 @@ class MainWindow(QMainWindow):
                     pass
 
         _set(new_p, new_o, new_rp)
-        self._canvas._undo_stack.push(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Materials: Edit roof', lambda: _set(new_p, new_o, new_rp),
             lambda: _set(cur_p, cur_o, old_rp)))
         return True
@@ -7649,7 +7752,7 @@ class MainWindow(QMainWindow):
 
         new = (new_fs, new_cr, new_js)
         _set(new)
-        self._canvas._undo_stack.push(_PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
+        _est_push_keep_tags(self, _PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
         return True
 
     def _fix_set_size(self, item, w, h) -> bool:
@@ -8135,7 +8238,7 @@ class MainWindow(QMainWindow):
                 pairs.append((it, before, after))
         host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
         if pairs or host:
-            self._canvas._undo_stack.push(
+            _est_push_keep_tags(self, 
                 _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
             if gone:
                 self._canvas.status_notice.emit(detach_notice_text(len(gone)))
@@ -8994,6 +9097,16 @@ class MainWindow(QMainWindow):
                 or getattr(self, '_est_overhang_in_file', True)
                 or self._est_rafter_overhang.value() != RAFTER_OVERHANG_LEGACY_IN):
             est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
+        # B4-13: old files with no roof field stay field-free (old default off)
+        # unless the user ticks it; new projects and files that had it save it.
+        if getattr(self, '_est_roof_in_file', False) or self._est_chk_roof.isChecked():
+            est['include_roof'] = bool(self._est_chk_roof.isChecked())
+        # B4-6: same rule for the Materials foundation. Old files stay field-free
+        # while the combo shows the old default; new projects save it.
+        _fdn_txt = self._est_foundation.currentText()
+        if (getattr(self, '_est_fdn_in_file', False)
+                or _fdn_txt != _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]):
+            est['foundation_label'] = _fdn_txt
         est['pb_band_size'] = self._est_pb_band_size_value()
         est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
         est['pb_bags_per_hole'] = self._est_pb_bags_value()
@@ -9078,6 +9191,8 @@ class MainWindow(QMainWindow):
         stick_style = 'gable'
         overhang_ft = RAFTER_OVERHANG_LEGACY_FT
         overhang_in_file = False
+        roof_inc = None          # B4-13: absent = old default (off), set by the caller
+        fdn_label = None         # B4-6: absent = old default (Posts), set by the caller
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
         if path:
@@ -9178,6 +9293,10 @@ class MainWindow(QMainWindow):
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
                 overhang_in_file = 'rafter_overhang_ft' in est
+                if 'include_roof' in est:
+                    roof_inc = bool(est.get('include_roof'))
+                if isinstance(est.get('foundation_label'), str):
+                    fdn_label = est.get('foundation_label')
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
                 warnings.extend(ps_warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
@@ -9230,6 +9349,14 @@ class MainWindow(QMainWindow):
             self._est_set_stick_roof_style(stick_style)
             self._est_set_rafter_overhang_ft(overhang_ft)
             self._est_overhang_in_file = overhang_in_file
+            if roof_inc is not None:
+                self._est_chk_roof.setChecked(roof_inc)      # a saved value wins
+            self._est_roof_in_file = roof_inc is not None
+            if fdn_label is not None and self._est_foundation.findText(fdn_label) >= 0:
+                self._est_foundation.blockSignals(True)       # keep the file's 3D key
+                self._est_foundation.setCurrentText(fdn_label)
+                self._est_foundation.blockSignals(False)
+            self._est_fdn_in_file = fdn_label is not None
             self._est_apply_project_settings(proj_set)
             self._est_ps_in_file = set(proj_present)
         finally:
@@ -9262,6 +9389,17 @@ class MainWindow(QMainWindow):
                 # Drop leftover pole-barn / type settings from the previous
                 # drawing, then apply any estimator block saved in this file.
                 self._est_reset_type_defaults()
+                # B4-13: a file without the saved roof field keeps the old
+                # default (off) so old takeoffs stay identical; a saved value
+                # (includes.roof) is applied next and always wins.
+                self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_OLD_FILE)
+                # B4-6: same for the foundation (old default Posts; no signal,
+                # so the file's saved 3D foundation key is kept).
+                _old = _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]
+                if self._est_foundation.findText(_old) >= 0:
+                    self._est_foundation.blockSignals(True)
+                    self._est_foundation.setCurrentText(_old)
+                    self._est_foundation.blockSignals(False)
                 self._est_settings_dirty = False
                 self._est_read_settings_from_file(canvas.project_path)
                 self._deck_opts_read(canvas.project_path)
@@ -9275,6 +9413,21 @@ class MainWindow(QMainWindow):
             self._est_ps_in_file = set()
             self._est_reset_section_rows()
             self._est_reset_type_defaults()
+            # B4-13: NEW projects (File > New, Start a house) list roof framing.
+            self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_NEW_PROJECT)
+            self._est_roof_in_file = True        # a new file saves the field
+            # B4-6 (owner 10:25): new houses start on a block crawl (Footer &
+            # CMU, R403.1 perimeter) at the 30 in crawl default.
+            _new = _EST_FOUNDATION_LABELS[_HOUSE_DEFAULT_FOUNDATION]
+            if self._est_foundation.findText(_new) >= 0:
+                self._est_foundation.blockSignals(True)
+                self._est_foundation.setCurrentText(_new)
+                self._est_foundation.blockSignals(False)
+            if hasattr(self, '_est_crawl_ht'):
+                self._est_crawl_ht.setValue(30.0)
+            self._est_fdn_in_file = True
+            if hasattr(self, '_canvas'):
+                self._canvas._project_foundation = None
             self._deck_opts = dict(_DECK_OPTS_DEFAULT)
             self._est_settings_dirty = False
             self._est_reset_supply_defaults()
@@ -10323,11 +10476,13 @@ class MainWindow(QMainWindow):
         try:
             txt = self._est_foundation.currentText()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_access_foundation')
             txt = ''
         _items.set_access_foundation(self._FDN_ACCESS_KIND.get(txt, 'piers' if txt.startswith('Posts') else 'slab'))
         try:
             self._canvas.scene().update()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_access_foundation')
             pass
 
     def _fill_prop_door_access(self, item):
@@ -12453,11 +12608,13 @@ class MainWindow(QMainWindow):
             try:
                 dlg._denncad_pos_before_min = (int(dlg.x()), int(dlg.y()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 dlg._denncad_pos_before_min = None
             try:
                 # hide() can drop a QQuickWidget swapchain; park off-screen.
                 dlg.move(-32000, -32000)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
             return
         pos = getattr(dlg, '_denncad_pos_before_min', None)
@@ -12465,16 +12622,19 @@ class MainWindow(QMainWindow):
             try:
                 dlg.move(pos[0], pos[1])
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
             dlg._denncad_pos_before_min = None
         else:
             try:
                 _place_3d_inside_main(self, dlg)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
         try:
             _pin_window_beneath(self, dlg)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
             pass
 
     def closeEvent(self, event):
@@ -12530,6 +12690,7 @@ class MainWindow(QMainWindow):
             import d3d_shader_cache as _dsc
             _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._drop_3d_on_exit')
             pass
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is not None:
@@ -12544,6 +12705,7 @@ class MainWindow(QMainWindow):
             import d3d_shader_cache as _dsc
             _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._drop_3d_on_exit')
             pass
 
     def _sync_title(self):

@@ -1818,7 +1818,9 @@ def s17_rail_framing_and_truss_spacing():
     ))
     commons = [ln for ln in truss.lines if 'roof truss' in ln.description and 'gable' not in ln.description]
     gables = [ln for ln in truss.lines if 'gable-end truss' in ln.description]
-    assert len(commons) == 1 and int(commons[0].qty) == 6, commons
+    # cq-fix-b4b (GC-check-B4 B4-7): stations ceil(30 ft / 4 ft) + 1 = 9
+    # (was floor + 1 = 8), so 7 commons + 2 gable ends.
+    assert len(commons) == 1 and int(commons[0].qty) == 7, commons
     assert len(gables) == 1 and int(gables[0].qty) == 2, gables
     assert '4 ft o.c. (48")' in commons[0].notes, commons[0].notes
 
@@ -2372,13 +2374,14 @@ def s20_26_roof_members():
     assert _find(r, 'rafter') and _find(r, 'ridge') and _find(r, 'sheathing')
 
 def s20_27_ridge_continuous():
-    # Owner LVL ridge rule (f6c919d): a long run lists an LVL x 43'
-    # instead of a ridge board.
+    # Owner LVL ridge rule (f6c919d): a long run lists an LVL instead of a
+    # ridge board. cq-fix-b4b (GC-check-B4 B4-9, owner gable rule): the ridge
+    # runs the 60 ft long side, 60 + 2 x 1.5 = 63' (was 43' on the 40 ft side).
     r = _E([_room(60, 40)], **_only('roof'))
     assert _qsum(r, 'ridge board') == 0
     line = _find(r, 'engineered ridge beam')
     assert line and 'lvl' in line.description.lower()
-    assert "× 43'" in line.description or "x 43'" in line.description.lower()
+    assert "× 63'" in line.description or "x 63'" in line.description.lower()
 
 def s20_28_roof_hclips_nails():
     r = _E([_room(40, 30)], **_only('roof'))
@@ -2925,14 +2928,16 @@ def s22_stick_rafter_follows_span():
 
 
 def s22_metal_eave_is_the_depth():
-    # 40 ft wide by 30 ft deep. Sheets run the 30 ft eave, 10 per slope.
+    # 40 ft wide by 30 ft deep. cq-fix-b4b (GC-check-B4 B4-9, owner gable
+    # rule): the ridge and eaves run the 40 ft long side, 14 sheets per slope
+    # (was the 30 ft eave, 10 per slope / 22).
     r = _E([_room(40, 30)], **_only(
         'roofing', roofing_type='metal', roof_pitch=4, rafter_overhang_ft=1.5,
         waste_pct=0))
     line = _find(r, 'metal roofing')
-    assert line and '10-sheets' in line.description, line.description if line else None
-    assert '30 ft eave' in (line.notes or '')
-    assert float(line.qty) == 22   # 2 x 10 + 10% sheet waste (owner, r8)
+    assert line and '14-sheets' in line.description, line.description if line else None
+    assert '40 ft eave' in (line.notes or '')
+    assert float(line.qty) == 31   # 2 x 14 + 10% sheet waste (owner, r8)
 
 
 def s22_partition_is_not_sided():
@@ -2981,8 +2986,10 @@ def s22_wide_gable_spans_the_front():
     # 40 ft wide, 30 ft deep, 8 ft wall, 4/12, no overhang.
     faces = _roof_gable(0, 0, 480, 360, 480, 360, 96, 4, 0, 1)
     peak = max(v[2] for f in faces if f['m'] == 'roof' for v in f['v'])
-    # Rise is half of 480 in times 4/12 = 80. Peak = 176. A depth span would be 156.
-    assert abs(peak - 176.0) < 0.2, peak
+    # cq-fix-b4b (GC-check-B4 B4-9, owner gable rule): rafters span the 30 ft
+    # short side, ridge on the 40 ft side: rise 180 x 4/12 = 60, peak 156
+    # (was 176 with the 40 ft span).
+    assert abs(peak - 156.0) < 0.2, peak
 
 
 def s22_live_house_calculate_and_3d():
