@@ -480,7 +480,7 @@ class CADCanvas(QGraphicsView):
         self._est_include_roof      = False
         self._est_include_finish    = False
         self._est_include_electrical = False
-        self._est_stock_lengths     = [8, 10, 12, 16]
+        self._est_stock_lengths     = [8, 10, 12, 14, 16]  # B3 GC 11:32 (takeoff_rules.STOCK_LENGTHS_FT)
 
         # ── view settings ─────────────────────────────────────────────────────
         self.setRenderHint(QPainter.RenderHint.Antialiasing)

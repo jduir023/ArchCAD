@@ -132,7 +132,16 @@ def deck_stair_plan(rise_in: float, along_in: float) -> dict | None:
     }
 
 
-# ── Stock nesting (owner rule: nest cut pieces into 8/10/12/16 ft stock) ─────
+# ── Stock lengths (app default) ─────────────────────────────────────────────
+# GC 11:15 / 11:32: 14 ft is stock. App default is 8/10/12/14/16 ft
+# (EstimatorSettings, LumberSchedule, the Materials 'Stock lengths' combo,
+# which already offers '8,10,12,14,16 ft'); a job can still pick another
+# list on the Materials page. Not saved in .acad files or settings, so no
+# owner-saved value changes. 18/20 ft wait on the owner (estimator
+# _ALL_STOCK_FT lists them; unused).
+STOCK_LENGTHS_FT = (8, 10, 12, 14, 16)
+
+# ── Stock nesting (nest cut pieces into the job's stock lengths) ────────────
 
 def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int]:
     """Boards per stock length for short cut pieces (owner nesting rule).
@@ -143,7 +152,7 @@ def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int
     (so 10% waste on 30 blocks is 33 blocks, not 10% more boards per
     length). A piece longer than every stock is returned at its own
     rounded-up length (caller's run rule applies)."""
-    stocks = tuple(sorted({int(s) for s in (stocks or (8, 10, 12, 16)) if int(s) > 0}))
+    stocks = tuple(sorted({int(s) for s in (stocks or STOCK_LENGTHS_FT) if int(s) > 0}))
     groups: dict[float, int] = {}
     out: dict[int, int] = {}
     for L in lengths_ft or ():
@@ -532,6 +541,27 @@ def footing_bottom_in(frost_depth_in: float | None = None) -> float:
     return max(T.FOOTING_MIN_DEPTH_IN, f if f == f else 0.0)
 
 
+# GC 11:15: frost-depth policy is an owner call (required per job / 12 in
+# default with a "confirm local frost depth" warning / 24 in default). The
+# default stays 12 in; this text is ready for the warning option and is not
+# shown yet.
+FROST_CONFIRM_WARNING = (
+    'Frost depth not set for this job: footings use the 12 in minimum below '
+    'grade (2024 IRC R403.1.4). Confirm the local frost depth with the '
+    'building department (R403.1.4.1, Table R301.2) and set it before ordering.')
+
+
+def frost_confirm_warning(frost_depth_in) -> str:
+    """The 'confirm local frost depth' text when no frost depth was entered
+    for the job, else ''. Not wired into the takeoff until the owner picks
+    the policy (GC 11:15)."""
+    try:
+        f = float(frost_depth_in)
+    except (TypeError, ValueError):
+        return FROST_CONFIRM_WARNING
+    return '' if f > 0 else FROST_CONFIRM_WARNING
+
+
 def footing_above_frost_warning(footing_bottom: float, frost_depth_in: float | None,
                                 what: str = 'Footing') -> str | None:
     """Warning when a footing bottom is shallower than the frost depth."""
@@ -547,13 +577,21 @@ def footing_above_frost_warning(footing_bottom: float, frost_depth_in: float | N
             f'{T.FROST_PROTECTION_SECTION}).')
 
 
-ICE_BARRIER_EXEMPT_TYPES = ('garage', 'shed', 'carport', 'gazebo')
+ICE_BARRIER_EXEMPT_TYPES = ('garage', 'shed', 'carport', 'gazebo', 'pole_barn')
 
 
-def ice_barrier_exempt(building_type: str) -> bool:
+def ice_barrier_exempt(building_type: str, conditioned: bool = False,
+                       attached: bool = False) -> bool:
     """2024 IRC R905.1.2 exception: detached accessory structures with no
     conditioned floor area need no ice barrier. The project types listed in
-    ICE_BARRIER_EXEMPT_TYPES are detached and unconditioned in DennCad (a pole
-    barn can hold conditioned space, so it is not on the list)."""
+    ICE_BARRIER_EXEMPT_TYPES are detached and unconditioned in DennCad.
+
+    GC 11:15: detached unconditioned pole barns are exempt too; attached or
+    conditioned ones are not. DennCad has no attached/conditioned flag for a
+    pole barn (a pole barn project is a free-standing building), so it is
+    exempt as detached. ``conditioned=True`` or ``attached=True`` (for a
+    future flag) removes the exemption for any type."""
+    if conditioned or attached:
+        return False
     return str(building_type or '').strip().lower() in ICE_BARRIER_EXEMPT_TYPES
 

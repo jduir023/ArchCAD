@@ -119,11 +119,11 @@ def test_floor_truss_24x40_crawl_takeoff():
 def test_sawn_24x40_floor_unchanged():
     rep = go(_h24x40(), floor_system='2x10')
     assert [(ln.description, int(ln.qty)) for ln in _lines(rep, '2x10 joist ×')] == [
-        ("2x10 joist × 16'", 64)]
+        ("2x10 joist × 14'", 64)]  # B3 GC 11:32: 12 ft bay + lap fits 14 ft stock
     rim = _stock(rep, '2x10 rim joist')
     assert rim == {8: 2, 10: 2, 12: 2, 16: 6}, rim
     # B3 GC-A13: blocks nested into stock boards (was one board per block: 66 / 30).
-    assert int(_q(rep, '2x10 blocking ×')) == 11
+    assert int(_q(rep, '2x10 blocking ×')) == 6  # B3 GC 11:32: 66 blocks nest 11 per 14 ft board (was 11 x 8 ft)
     assert int(_q(rep, '2x10 blocking at cantilever')) == 3
     assert int(_q(rep, '6x6 post ×')) == 6
     assert not _lines(rep, 'osb', 'band')
@@ -162,4 +162,7 @@ def test_old_file_floor_system_round_trip():
 
 def test_osb_rim_stock_is_the_named_constant():
     assert OSB_RIM_STOCK_FT == (8, 10, 12, 16)
-    assert SQUASH_BLOCK_STOCK_FT == OSB_RIM_STOCK_FT
+    # B3 GC 11:32: squash blocks are 2x6 lumber, so they use the job stock
+    # (14 ft added); the OSB rim product list stays 8/10/12/16 (owner call).
+    from takeoff_rules import STOCK_LENGTHS_FT
+    assert SQUASH_BLOCK_STOCK_FT == STOCK_LENGTHS_FT == (8, 10, 12, 14, 16)

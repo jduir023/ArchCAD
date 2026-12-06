@@ -3691,7 +3691,7 @@ class MainWindow(QMainWindow):
         self._est_waste     = _dsb(10, 0, 50, 5, 0, '%')
         self._est_stock     = _combo(['8,10,12,16 ft','8,10,12,14,16 ft',
                                       '8,10,12,14,16,18,20 ft'],
-                                     '8,10,12,16 ft')
+                                     '8,10,12,14,16 ft')  # B3 GC 11:32 default
         self._est_sec_general.add_widget(_row('♻️  Waste factor:',  self._est_waste))
         self._est_sec_general.add_widget(_row('📦  Stock lengths:', self._est_stock))
         self._est_prefer_2ply_beams = _chk(
@@ -9067,7 +9067,8 @@ class MainWindow(QMainWindow):
             ceiling_insul_r    = self._est_insul_fields()[0],
             attic_insul        = self._est_insul_fields()[1],
             wall_insul         = self._est_insul_fields()[2],
-            stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
+            stock_lengths_ft   = stock_map.get(self._est_stock.currentText(),
+                                           [8, 10, 12, 14, 16]),  # B3 GC 11:32
         )
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)

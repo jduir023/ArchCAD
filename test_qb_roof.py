@@ -270,7 +270,7 @@ def test_stick_30x40_and_24x24_takeoffs():
     jb = _lines(b, '2x6 ceiling joist')
     assert len(ja) == 1 and ja[0].qty == 62 and '16' in ja[0].description
     assert 'two boards lapped over the center bearing' in ja[0].notes
-    assert len(jb) == 1 and jb[0].qty == 38 and '16' in jb[0].description
+    assert len(jb) == 1 and jb[0].qty == 38 and '14' in jb[0].description  # B3 GC 11:32: 12.25 ft -> 14 ft stock
     # 24x24 (2x6 rafters) still uses fewest purchased feet of 2x8 ridge:
     # 27 lf -> 1-16 + 1-12.
     rb = list(_lines(b, '2x8 ridge board'))
@@ -396,7 +396,7 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     # rest of the pin suite.
     # B3 (cq-fix-b3): re-pinned with kyle2_slab (2024 IRC code accuracy; was 63c1051f1933cf4d...).
     # B3 9:26: 2024-only cites and ceil(L/s)+1 stations (was 0c5f418da067f49c...).
-    assert digest == '35a997b31bdeaf9a05cc0fc26bb0f578627cfa8eb7a28fff5001aa56f6211d3d'
+    assert digest == '0db54e5ead5ce5783932cef6342b4fbb3491515f8b0c9b73c37847946c0f2fe0'  # B3 GC 11:15 14 ft stock, 2-ply first, all 360 R507.5(1) cells (was 35a997b31bdeaf9a...)
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()
@@ -489,7 +489,8 @@ def test_stick_roof_style_defaults_to_gable_and_round_trips():
 
 def test_ceiling_joist_stock_past_16_is_a_note_not_a_size():
     assert ceiling_joist_stock_ft(30) == 16
-    assert ceiling_joist_stock_ft(24) == 16
+    assert ceiling_joist_stock_ft(24) == 14  # B3 GC 11:32: 14 ft is stock
+    assert ceiling_joist_stock_ft(24, [8, 10, 12, 16]) == 16
     assert ceiling_joist_stock_ft(32) is None  # 16 + 0.25 lap
     # A 36 ft span would have been invented as 18+18 or 16+12+8; it is not.
     rep = _stick_rep(36, 24, roof_pitch=4)

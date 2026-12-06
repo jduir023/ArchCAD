@@ -120,7 +120,7 @@ def _settings(sections, **kw):
         flooring_type='lvp', siding_type='vinyl', siding_profile='vinyl_lap4',
         roofing_type='shingles', ceiling_insul_r=30, wall_insul='R-13',
         attic_insul='batt', building_type='building', num_stories=2,
-        stock_lengths_ft=[8, 10, 12, 16])
+        stock_lengths_ft=[8, 10, 12, 14, 16])  # B3 GC 11:32: app default (14 ft is stock)
     for name in EstimatorSettings.__dataclass_fields__:
         if name.startswith('include_'):
             base[name] = True

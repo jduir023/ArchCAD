@@ -19,6 +19,7 @@ from typing import List, Optional
 
 import irc2024_tables as _T  # B3: one code-edition module (2024 IRC)
 from takeoff_rules import station_count as _tr_station_count  # B3 (GC B4-7)
+from takeoff_rules import STOCK_LENGTHS_FT  # B3 GC 11:32: 8/10/12/14/16 ft
 # Code cites in one block, read from the code-edition module (B2's
 # cq-fix-b2 2edc24d block has the same names; on merge keep these).
 IRC_EDITION = _T.IRC_EDITION                    # '2024 IRC'
@@ -41,7 +42,7 @@ class LumberSchedule:
     """Groups a list of required raw lengths into purchasable stock lengths."""
 
     def __init__(self, stock_lengths_ft: list[int] | None = None):
-        self._stock = sorted(stock_lengths_ft or [8, 10, 12, 16])
+        self._stock = sorted(stock_lengths_ft or list(STOCK_LENGTHS_FT))
 
     def round_up(self, raw_ft: float) -> int:
         """Return the smallest available stock length >= raw_ft.
@@ -80,7 +81,7 @@ class LumberSchedule:
         """Cover one continuous run with stock lengths, minimizing total
         purchased LF and then board count.
 
-        Greedy fill_run on a 30 ft run with 8/10/12/16 buys 16+12+8 (36 ft).
+        Example with 8/10/12/16 stock: greedy fill_run on a 30 ft run buys 16+12+8 (36 ft).
         This packs to a minimum cover (30 ft exactly, e.g. 10+10+10 or
         12+10+8; 16+16 = 32 ft is better than greedy but not minimum LF).
         Off-cuts are the waste; callers must not add a separate waste
@@ -1836,9 +1837,9 @@ def put_roof_framing(data: dict, roof_framing: str) -> dict:
 STICK_ROOF_STYLE_WHEN_MISSING = 'gable'
 STICK_ROOF_STYLE_NEW_DEFAULT = 'gable'
 # Each ceiling-joist line is two boards lapped over the center bearing.
-# A board must reach this far past mid-span; stock is 8/10/12/16 only.
+# A board must reach this far past mid-span; stock is STOCK_LENGTHS_FT.
 CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in, 2024 IRC R802.5.2.1 minimum
-CEILING_JOIST_MAX_STOCK_FT = 16
+CEILING_JOIST_MAX_STOCK_FT = max(STOCK_LENGTHS_FT)  # 16 ft (GC 11:32)
 
 
 def normalize_stick_roof_style(value, *, missing=STICK_ROOF_STYLE_WHEN_MISSING) -> str:
@@ -1912,15 +1913,16 @@ def put_rafter_overhang(data: dict, feet) -> dict:
     return out
 
 
-def ceiling_joist_stock_ft(span_ft: float) -> int | None:
-    """Shortest 8/10/12/16 ft stock that reaches past mid-span with the lap.
+def ceiling_joist_stock_ft(span_ft: float, stocks=None) -> int | None:
+    """Shortest STOCK_LENGTHS_FT board that reaches past mid-span with the lap.
 
-    Returns None when half-span plus lap exceeds 16 ft (do not invent a size).
+    Returns None when half-span plus lap exceeds the longest stock (16 ft;
+    do not invent a size).
     """
     need = float(span_ft or 0.0) / 2.0 + CEILING_JOIST_LAP_PAST_CENTER_FT
     if need <= 0:
         return None
-    for stock in (8, 10, 12, 16):
+    for stock in sorted(int(x) for x in (stocks or STOCK_LENGTHS_FT)):
         if stock + 1e-9 >= need:
             return stock
     return None
@@ -1944,8 +1946,9 @@ RAFTER_OVERHANG_UI_INIT_IN = 18
 RAFTER_OVERHANG_LEGACY_FT = 2.0
 RAFTER_OVERHANG_LEGACY_IN = 24
 
-# No dedicated OSB rim-board stock list lives in the repo. Same lengths
-# as the default LumberSchedule (8/10/12/16). Used only to nest 1-3/4"
+# No dedicated OSB rim-board stock list lives in the repo. Kept at the old
+# 8/10/12/16 (GC 11:32: an engineered rim-board product list, not 2x lumber;
+# whether 14 ft OSB rim is stocked is an owner call). Used only to nest 1-3/4"
 # OSB band boards on a TJI or floor-truss floor.
 OSB_RIM_STOCK_FT = (8, 10, 12, 16)
 
@@ -1954,7 +1957,7 @@ OSB_RIM_STOCK_FT = (8, 10, 12, 16)
 # Squash-block yield only: each block is cut to the joist depth from
 # stock 2x6. These inches match the joist portion already used in
 # FLOOR_SYSTEM_DEPTH_IN (stair rise) and are not a listed joist size.
-SQUASH_BLOCK_STOCK_FT = OSB_RIM_STOCK_FT
+SQUASH_BLOCK_STOCK_FT = STOCK_LENGTHS_FT  # 2x6 lumber: job stock (B3 GC 11:32; was the OSB rim list)
 SQUASH_BLOCK_CUT_IN = {'tji': 11.875, 'floor_truss': 16.0}
 
 
@@ -2390,7 +2393,7 @@ class EstimatorSettings:
     wainscot_color:         str   = ''       # '' = the material's first color
 
     # Stock lengths
-    stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])
+    stock_lengths_ft:  list[int] = field(default_factory=lambda: list(STOCK_LENGTHS_FT))  # GC 11:32: 8/10/12/14/16
 
 
 # ── Header size by span ───────────────────────────────────────────────────────
@@ -4844,7 +4847,8 @@ class MaterialEstimator:
         (owner 7:22 / GC 9:26): national code only, the older-edition
         lesser-of is gone. Snow over 40 psf,
         or a span past the table, is a supplier/PE note.
-        Picks the fewest posts (minimum 3), then the smallest member.
+        Picks the fewest posts (minimum 3), then 2-ply over 1-ply over
+        3-ply (GC 11:15), then the smallest member.
         When prefer_2ply is true, 1- and 2-ply members are tried first
         (more posts if needed) and 3-ply is used only if no 2-ply fits.
         Beam overhangs, if used, stay ≤ 1/4 of the adjacent post span.
@@ -4889,16 +4893,19 @@ class MaterialEstimator:
             # that adjacent span (_max_beam_overhang_ft).
             if float(beam_len_ft) / max(n - 1, 1) > post_sp + 1e-9:
                 continue
-            # Default: fewest posts, then fewest plies, then shallowest.
+            # Default: fewest posts, then plies ranked 2 > 1 > 3 (GC 11:15:
+            # at a post-count tie a 2-ply beam with a standard BCS cap beats
+            # a single ply), then shallowest.
             # prefer_2ply: keep 1- and 2-ply ahead of any 3-ply.
             tier = 1 if (prefer_2ply and plies >= 3) else 0
-            cand = (tier, n, plies, _depth(size), f'{plies}-{size}',
+            ply_rank = {2: 0, 1: 1}.get(plies, plies)
+            cand = (tier, n, ply_rank, _depth(size), f'{plies}-{size}',
                     post_sp, edition)
             if best is None or cand < best:
                 best = cand
         if best is None:
             return ('', None, col, pe, True)
-        _tier, n, plies, _d, spec, post_sp, edition = best
+        _tier, n, _ply_rank, _d, spec, post_sp, edition = best
         sp_txt = self._lumber_species_label(species)
         cant_txt = (f" + {float(cantilever_ft):g} ft joist cantilever"
                     if float(cantilever_ft or 0) > 1e-9 else "")
@@ -5031,8 +5038,23 @@ class MaterialEstimator:
         if end_beam:
             n_beams = n_cant + 1
         counts: dict[int, int] = {}
+        # B3 GC 11:15: once 14 ft is stock a spliced house cantilever
+        # (girder) could put ply joints mid-bay (e.g. 14 + 14 + 12 on posts
+        # every 8 ft). Cut the plies from stock that is a whole number of
+        # post spacings so every joint lands on a post; fall back to all
+        # stock if none.
+        beam_sched = sched
+        _stk = sorted(getattr(sched, '_stock', None) or STOCK_LENGTHS_FT)
+        splice_on_posts = False
+        if house_floor and post_sp and bay_in / 12.0 > _stk[-1] + 1e-9:
+            _on = [s for s in _stk if s + 1e-9 >= post_sp
+                   and abs(s / post_sp - round(s / post_sp)) < 1e-6]
+            if _on and (LumberSchedule(_on).fill_run(bay_in / 12.0)
+                        != sched.fill_run(bay_in / 12.0)):
+                beam_sched = LumberSchedule(_on)
+                splice_on_posts = True
         for _ in range(plies * n_beams):
-            for stock, cnt in sched.fill_run(bay_in / 12.0).items():
+            for stock, cnt in beam_sched.fill_run(bay_in / 12.0).items():
                 counts[stock] = counts.get(stock, 0) + cnt
         if where:
             place = where
@@ -5077,7 +5099,8 @@ class MaterialEstimator:
                'continuous members bear on the Cantilever. ')
             + f'Posts about every {post_sp:g} ft '
             f'({n_posts} under each cantilever).{girder_extra}'
-            f' {self._GIRDER_PRELIM}') if house_floor else ''
+            + (' Ply joints land on posts.' if splice_on_posts else '')
+            + f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
         first = True
@@ -6513,7 +6536,7 @@ class MaterialEstimator:
         """Cap lengths whose ends land on a post center. Longest stock that reaches one."""
         if len(centers_in) < 2:
             return []
-        stocks = sorted(int(s) for s in stock_ft) or [8, 10, 12, 16]
+        stocks = sorted(int(s) for s in stock_ft) or list(STOCK_LENGTHS_FT)
         max_stock = stocks[-1]
         pieces: list[float] = []
         i = 0
@@ -7639,7 +7662,7 @@ class MaterialEstimator:
 
         # Stud cut: each wall's own height_in, else the building ceiling,
         # minus bottom plate + top plate(s). The next stock length in
-        # sched (default 8, 10, 12, 16) is ordered; mixed heights are
+        # sched (default STOCK_LENGTHS_FT) is ordered; mixed heights are
         # separate lines. No height_in (or height at the ceiling) keeps
         # the same single line as before.
         n_plates = 1 + max(1, pc)
@@ -8094,7 +8117,7 @@ class MaterialEstimator:
         (port1h c4: it steered the search to more feet); it is a last pass
         that costs nothing (_nest_prefer). The pieces are sorted first, so
         the answer does not depend on the order they arrive in."""
-        stocks = sorted(getattr(sched, '_stock', None) or [8, 10, 12, 16])
+        stocks = sorted(getattr(sched, '_stock', None) or STOCK_LENGTHS_FT)
         u = cls._NEST_UNIT
         top = int(round(float(stocks[-1]) * u))
         ps = sorted((max(1, int(round(float(x) * u)))
@@ -9418,7 +9441,7 @@ class MaterialEstimator:
         listed = 0
         for j_span, j_eave, _room in jobs:
             n = _tr_station_count(j_eave * 12, r_sp)  # B3: ceil(L/s)+1, 2024 IRC R802.5
-            stock = ceiling_joist_stock_ft(j_span)
+            stock = ceiling_joist_stock_ft(j_span, getattr(sched, '_stock', None))  # B3 GC 11:32: job stock
             half = float(j_span or 0.0) / 2.0
             need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
             note = (
@@ -9432,11 +9455,11 @@ class MaterialEstimator:
             if stock is None:
                 note += (
                     f' Half-span plus lap is {need:.2f} ft, past '
-                    f'{CEILING_JOIST_MAX_STOCK_FT:g} ft stock; length is a '
+                    f'{max(getattr(sched, '_stock', None) or [CEILING_JOIST_MAX_STOCK_FT]):g} ft stock; length is a '
                     f'supplier/PE check (no size was invented).')
                 msg = (
                     f'Ceiling joists spanning {j_span:.1f} ft: half-span plus '
-                    f'lap is {need:.2f} ft, past {CEILING_JOIST_MAX_STOCK_FT:g} ft '
+                    f'lap is {need:.2f} ft, past {max(getattr(sched, '_stock', None) or [CEILING_JOIST_MAX_STOCK_FT]):g} ft '
                     f'stock. Length by supplier or PE (no size was invented).')
                 if msg not in report.warnings:
                     report.warnings.append(msg)
@@ -9534,7 +9557,7 @@ class MaterialEstimator:
                 if msg not in report.warnings:
                     report.warnings.append(msg)
             else:
-                # Fewest purchased feet of 8/10/12/16 stock; leftover-board
+                # Fewest purchased feet of the job's stock; leftover-board
                 # fill_run bought 50 lf for a 43 lf ridge.
                 if hip_lw is not None:
                     L, W = hip_lw

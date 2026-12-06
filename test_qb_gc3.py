@@ -163,7 +163,7 @@ def test_barn_headers_and_sills_nest_into_stock_boards():
     win = [dict(type='window', x1=0, y1=y, x2=0, y2=y + 36, height=36) for y in (126, 222, 318)]
     rep = _barn(win + [dict(type='door', x=0, y=24, width=36, height=80)])
     hdr = {ln.description: int(ln.qty) for ln in _lines(rep, '2x6 header ×')}
-    assert hdr == {"2x6 header × 16' (door & window)": 2}, hdr    # 8 x 3.5 ft
+    assert hdr == {"2x6 header × 14' (door & window)": 2}, hdr    # 8 x 3.5 ft = 28 lf (B3 GC 11:32: 14 ft is stock, was 16 ft)
     sill = {ln.description: int(ln.qty) for ln in _lines(rep, 'window sill ×')}
     assert sill == {"2x4 window sill × 10'": 1}, sill            # 3 x 3 ft
 

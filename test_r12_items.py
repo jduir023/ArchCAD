@@ -310,11 +310,11 @@ def test_pole_barn_headers_stay_as_built():
     # 2x10 sandwich on 6'-10' doors, 2x12 over 10', doubled 2x6 on walk
     # doors and windows (owner, 3:30 AM).
     assert "2x10 header × 8' (garage door, sandwich)" in hdr
-    assert "2x12 header × 16' (garage door, sandwich)" in hdr
+    assert "2x12 header × 14' (garage door, sandwich)" in hdr  # B3 GC 11:32: 14 ft is stock (was 16)
     # qb-gc3 fix 8: the walk door and window 2x6 header plies (4 x 3.5 ft)
-    # nest into one 16 ft board.
-    assert "2x6 header × 16' (door & window)" in hdr
-    assert int(hdr["2x6 header × 16' (door & window)"].qty) == 1
+    # nest into one board (B3 GC 11:32: 14 ft, was 16 ft).
+    assert "2x6 header × 14' (door & window)" in hdr
+    assert int(hdr["2x6 header × 14' (door & window)"].qty) == 1
 
 
 # -- _plan_span of nothing --------------------------------------------------------

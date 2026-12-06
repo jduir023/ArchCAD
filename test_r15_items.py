@@ -51,11 +51,12 @@ def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
     # beam, 16 ft joists): 3-2x12 at 9'-4", 3 posts at 8 ft. 3-ply needs a
     # 6x6, ABU66, and a 3-ply cap (R507.5.1), even when the post setting is
     # 4x4.
-    # B3 10:29: with the 2024 16&0 column SP 2-2x12 spans 8'-7", so SP no
-    # longer needs 3-ply here; redwood (2-2x12 7'-10", 3-2x10 8'-6") does.
+    # B3 GC 11:32 (all 360 2024 cells): only an 18 ft redwood joist span
+    # still needs 3-ply on 3 posts (3-2x10 8'-6"), so this is a 16 x 18
+    # attached redwood deck (16 ft beam, 18 ft joists).
     s = T._settings([], post_height_ft=3.0, num_stories=1, post_size='4x4',
                     lumber_species='RW')
-    rep = MaterialEstimator().run(_house_and_deck(192, 192), s)
+    rep = MaterialEstimator().run(_house_and_deck(192, 216), s)
     beams = [ln for ln in rep.lines
              if 'Deck' in (ln.category or '') and '3-ply 2x10 beam' in ln.description]
     assert beams
@@ -81,7 +82,7 @@ def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
                 and 'BCS2-2/4 post-to-beam cap' in ln.description]  # B3 GC-A30
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
-    assert ftg and '20"' in ftg[0].description and '64 sqft' in ftg[0].notes
+    assert ftg and '22"' in ftg[0].description and '72 sqft' in ftg[0].notes  # B3 GC 11:32: 18 ft joists
 
 
 def test_prefer_2ply_beams_picks_2ply_with_more_posts():
@@ -199,10 +200,10 @@ def test_governing_edition_label_2021():
     from code_tables import max_deck_beam_span_governing
     ft, ed = max_deck_beam_span_governing('2x12', 2, 16, 'SP', round='up')
     assert ed == '2021' and abs(ft - (7 + 5 / 12)) < 1e-9
-    # B3 10:29: 2024 16&0 (SP c6 not transcribed -> c7): 2-2x10 at 7'-4"
-    # on 4 posts (20/3 = 6.7 ft); 2-2x12 also needs 4, so the shallower wins.
+    # B3 GC 11:32: SP c6 (16&0) 2-2x10 is 7'-8", 4 posts (20/3 = 6.7 ft);
+    # 2-2x12 also needs 4, so the shallower 2-ply wins.
     expect = (
-        "Max post spacing 7'-4\" per 2024 IRC Table R507.5(1), SP No.2, "
+        "Max post spacing 7'-8\" per 2024 IRC Table R507.5(1), SP No.2, "
         "40 psf, joist span 16 ft")
     spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
         16.0, 20.0, 'SP', 0)
@@ -218,17 +219,18 @@ def test_governing_edition_label_both_and_wren_deck():
     assert ed == 'both' and abs(ft - (6 + 4 / 12)) < 1e-9
     assert MaterialEstimator._deck_beam_table_cite('both') == (
         '2024 IRC Table R507.5(1)')  # B3 9:26: 2024 only
-    # B3 10:29: 2024 16&0 -> 1-2x12 SP at 5'-10" (c7), 3 posts on 11 ft.
-    W_NOTE = ("Max post spacing 5'-10\" per 2024 IRC Table R507.5(1), SP No.2, "
+    # B3 GC 11:32: SP c6 (16&0); 2-ply ahead of 1-ply at a post tie (GC
+    # 11:15) -> 2-2x8 at 6'-5", 3 posts on 11 ft.
+    W_NOTE = ("Max post spacing 6'-5\" per 2024 IRC Table R507.5(1), SP No.2, "
               "40 psf, joist span 16 ft")
     spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
         16.0, 11.0, 'SP', 0)
-    assert not pe and spec == '1-2x12' and col == 16
+    assert not pe and spec == '2-2x8' and col == 16
     assert note == W_NOTE
     # Wren Rear Deck: same cell, 3 posts needed, 4 drawn, no shortfall.
     rep = T.drawing_report()
     beams = [ln for ln in rep.lines
-             if 'Deck' in (ln.category or '') and '2x12' in ln.description
+             if 'Deck' in (ln.category or '') and '2x8' in ln.description
              and 'beam' in ln.description.lower()
              and 'joist' not in ln.description.lower()]
     assert beams and beams[0].notes == W_NOTE

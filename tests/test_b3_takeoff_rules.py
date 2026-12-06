@@ -222,17 +222,24 @@ def test_ice_barrier_off_by_default_on_house_garage_shed():
     for bt in ('garage', 'shed'):
         rep = _run(bt, include_ice_barrier=True)
         assert not any('Ice & water' in ln.description for ln in rep.lines), bt
+    # GC 11:15: detached unconditioned pole barns are exempt; no attached /
+    # conditioned flag exists, so a pole barn is exempt as detached. A
+    # conditioned or attached structure (future flag) is never exempt.
+    assert R.ice_barrier_exempt('pole_barn')
+    assert not R.ice_barrier_exempt('pole_barn', conditioned=True)
+    assert not R.ice_barrier_exempt('garage', attached=True)
+    assert not R.ice_barrier_exempt('building')
     assert R.ice_barrier_courses(12, 6) == 2       # (12 + 24) x 1.118 = 40 in
 
 
 def test_deck_beam_reads_the_2024_table_only():
     from code_tables import max_deck_beam_span_2024, deck_beam_2024_column
     # GC 10:29: ten joist-span & cantilever columns. 16&0 is c6 (index 5);
-    # SP c6 is not transcribed, so it reads c7 (16&1) = 7-4, conservative.
+    # GC 11:32: all 360 cells loaded; SP 2-2x10 c6 (16&0) is 7-8.
     assert deck_beam_2024_column(16, 0) == 5 and deck_beam_2024_column(16, 1) == 6
     assert deck_beam_2024_column(16, 2.5) == 7 and deck_beam_2024_column(16, 3) is None
     assert deck_beam_2024_column(15, 0) == 5 and deck_beam_2024_column(6, 0) == 0
-    assert max_deck_beam_span_2024('2x10', 2, 16, 'SP') == (88 / 12, '2024')
+    assert max_deck_beam_span_2024('2x10', 2, 16, 'SP') == (92 / 12, '2024')
     # GC example: DF-L 16 ft joists, 12 ft beam, posts at 6'-0": 2-2x8 with
     # no cantilever, 2-2x10 with a 1 ft joist cantilever (c7, 7-0).
     assert max_deck_beam_span_2024('2x8', 2, 16, 'DF-L') == (6.0, '2024')
@@ -281,12 +288,69 @@ def test_collar_tie_uses_the_drawn_roof_span():
                      foundation_type='footer_block', ceiling_ht_ft=12.0)
     rep = MaterialEstimator().run([dict(i) for i in items], s)
     ties = [ln for ln in rep.lines if 'collar tie' in ln.description]
-    # ~13.7 ft tie (41 ft drawn roof / 3), cut from the owner's stock list
-    # 8/10/12/16 ft, so a 16 (a 14 when 14 is on the list). Was 40 ft.
-    assert ties and ties[0].description == "2x4 collar tie × 16'", ties[0].description
+    # ~13.7 ft tie (41 ft drawn roof / 3) -> 14 ft stock (GC 11:15/11:32:
+    # 14 ft is stock). Was 40 ft, then 16 ft.
+    assert ties and ties[0].description == "2x4 collar tie × 14'", ties[0].description
     assert '~13.7 ft' in ties[0].notes
 
 
 def test_wind_and_snow_tooltips_cite_the_figures():
     assert T.cite('wind_map') == '2024 IRC Figure R301.2(2)'
     assert T.cite('snow_map') == '2024 IRC Figure R301.2(3)'
+
+def test_stock_lengths_add_14_ft():
+    # GC 11:15 / 11:32: 14 ft is stock; app default 8/10/12/14/16 everywhere.
+    import estimator as E
+    assert R.STOCK_LENGTHS_FT == (8, 10, 12, 14, 16)
+    assert E.EstimatorSettings().stock_lengths_ft == list(R.STOCK_LENGTHS_FT)
+    assert E.LumberSchedule()._stock == list(R.STOCK_LENGTHS_FT)
+    assert E.SQUASH_BLOCK_STOCK_FT == R.STOCK_LENGTHS_FT      # 2x6 lumber
+    assert E.OSB_RIM_STOCK_FT == (8, 10, 12, 16)              # OSB rim product, owner call
+    assert E.CEILING_JOIST_MAX_STOCK_FT == 16
+    assert E.ceiling_joist_stock_ft(24) == 14
+    assert E.ceiling_joist_stock_ft(24, [8, 10, 12, 16]) == 16   # follows the job list
+    src = open(E.__file__.replace('estimator.py', 'mainwindow.py'), encoding='utf-8').read()
+    assert "'8,10,12,14,16 ft')  # B3 GC 11:32 default" in src
+    assert 'for d in (8, 10, 12, 16):' in src     # footing diameter, untouched
+
+
+def test_deck_beam_ranks_2ply_ahead_of_1ply_at_a_post_tie():
+    # GC 11:15: same post count -> 2-ply (standard BCS cap) over 1-ply.
+    spec, post_sp, _c, note, pe = MaterialEstimator()._deck_beam_from_table(16, 11, 'SP', 0)
+    assert not pe and spec == '2-2x8' and abs(post_sp - 77 / 12) < 1e-9   # SP c6 6-5
+    spec, post_sp, *_ = MaterialEstimator()._deck_beam_from_table(12, 20, 'SP', 0)
+    assert spec == '2-2x8' and abs(post_sp - 91 / 12) < 1e-9                # SP c4 7-7
+    spec, *_ = MaterialEstimator()._deck_beam_from_table(16, 12, 'DF-L', 0)
+    assert spec == '2-2x8'
+
+
+def test_house_cantilever_ply_joints_land_on_posts():
+    # GC 11:15: with 14 ft stock a 40 ft girder on 8 ft posts is not cut
+    # 14 + 14 + 12 (joints mid-bay); plies use 16 + 16 + 8.
+    import test_r3_list_cleanup_allowances as W
+    g = sorted((ln.description, int(ln.qty)) for ln in W.wren().lines
+               if '3-ply 2x10 cantilever' in ln.description)
+    assert g == [("3-ply 2x10 cantilever × 16'", 6), ("3-ply 2x10 cantilever × 8'", 3)], g
+
+
+def test_frost_confirm_warning_text_is_ready():
+    # GC 11:15: owner still choosing; default stays 12 in, text not shown yet.
+    w = R.frost_confirm_warning(None)
+    assert w == R.FROST_CONFIRM_WARNING and 'R403.1.4' in w and 'R403.1.4.1' in w
+    assert 'Confirm the local frost depth' in w
+    assert R.frost_confirm_warning(24) == ''
+
+def test_r507_5_all_360_cells_and_book_check_guard():
+    # GC 11:32: all 360 2024 cells loaded; next-column fallback is a guard.
+    import code_tables as C
+    n = sum(len(row) for g in C.DECK_BEAM_2024_CELLS_IN.values() for row in g.values())
+    assert n == 360 and all(None not in row for g in C.DECK_BEAM_2024_CELLS_IN.values()
+                            for row in g.values())
+    assert C.deck_beam_2024_cells('SP', (2, '2x8'))[5] == 77          # c6 16&0 6-5
+    # Printed cells kept as is ...
+    assert C.DECK_BEAM_2024_CELLS_IN['RW'][(2, '2x10')][0] == 146      # 12-2
+    assert C.DECK_BEAM_2024_CELLS_IN['RW'][(2, '2x12')][0] == 141      # 11-9
+    # ... but a beam never spans farther than the next-deeper one.
+    assert C.max_deck_beam_span_2024('2x10', 2, 6, 'RW')[0] == 141 / 12
+    assert C.max_deck_beam_span_2024('2x10', 1, 18, 'DF-L', cantilever_ft=3)[0] == 45 / 12
+    assert len(C.DECK_BEAM_2024_BOOK_CHECK) == 3
