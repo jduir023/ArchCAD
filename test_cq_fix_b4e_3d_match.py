@@ -65,10 +65,13 @@ def test_kyle2_3d_members_match_takeoff_notes():
     # 43+43 Upper, 48+48 wings, 74 strip commons; 4 hips, 24 jacks
     assert want['rafter'] == 256, want
     assert want['hip_rafter'] == 4 and want['jack_rafter'] == 24, want
+    cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
+    assert cj == 242
     _faces, d3, per, s = _build(items, **B.STICK_B)
     assert d3.get('rafter') == 256, d3
     assert d3.get('hip_rafter') == 4, d3
     assert d3.get('jack_rafter') == 24, d3
+    assert d3.get('ceiling_joist') == 242, d3
     lay = MaterialEstimator().piece_roof_frame_layout(items, s)
     assert lay and len(lay) == 4
     labels = sorted(p['label'] for p in lay)
@@ -95,6 +98,10 @@ def test_kyles_3d_drops_the_nested_roof_and_matches():
     assert d3.get('rafter') == 102, d3
     assert d3.get('hip_rafter') == 4 and d3.get('jack_rafter') == 144, d3
     assert d3.get('plane_rafter', 0) == 0
+    rep = B._run(items, **B.STICK_B)
+    cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
+    assert cj == 176
+    assert d3.get('ceiling_joist') == 176, d3
     assert all(row['drawn'].get('rafter', 0) == row['counts']['rafter'] for row in per)
 
 
