@@ -1,0 +1,95 @@
+"""QB Batch 5, second set (assessment 2026-12-06 P2/P3 rows and the owner's
+roof / siding material rule). Each rule runs over generated plans and every
+building type, never one fixture."""
+import numpy as np
+import pytest
+
+import viewer3d as v3
+from scene3d import build_scene, shingle_drip_edges
+from tests._general_plans import plan_items
+
+PLANS = ('shed', 'lshape', 'ushape', 'twostory', 'house_garage')
+CAM = {'az': 0.85, 'el': 0.58, 'center': np.zeros(3)}
+
+
+def _faces(plan, metal_walls=False, **kw):
+    items = []
+    for d in plan_items(plan):
+        d = dict(d)
+        if metal_walls and d.get('type') == 'wall':
+            d['cladding'] = 'metal'
+            d['color'] = '#7a2a22'
+        items.append(d)
+    kw.setdefault('rich', True)
+    try:
+        return v3.build_model(items, stories=2 if plan == 'twostory' else 1, **kw)
+    finally:
+        v3._RICH = False
+
+
+def _scene(faces, **filters):
+    f = {'stage': 'furnished', 'style': 'shaded', 'framing': True, 'fixtures': True}
+    f.update(filters)
+    return build_scene(faces, CAM, 'exterior', f)
+
+
+TYPES = [('stick', None), ('pole', {'wall_cladding': 'metal'}), ('pole', {'wall_cladding': 'board_batten'})]
+
+
+@pytest.mark.parametrize('roofing', ['shingles', 'metal'])
+@pytest.mark.parametrize('structure,pole', TYPES)
+@pytest.mark.parametrize('plan', PLANS)
+def test_owner_rule_roof_material_and_no_metal_trim_on_shingles(plan, structure, pole, roofing):
+    sc = _scene(_faces(plan, roofing=roofing, structure=structure, pole=pole, roof_style='gable'))
+    ridge = [m.material for m in sc.meshes if m.part in ('ridge', 'ridge_cap')]
+    roofk = {m.material.split(':')[0] for m in sc.meshes if m.part == 'roof'}
+    drips = [m for m in sc.meshes if m.part == 'drip_edge']
+    if roofing == 'shingles':
+        assert roofk == {'shingle'}, roofk
+        assert ridge and all(k.startswith('shingle:') for k in ridge), ridge
+        assert not any(m.part == 'ridge_cap' for m in sc.meshes)
+        assert drips, 'a shingled roof gets drip edge'
+    else:
+        assert roofk <= {'metalroof', 'macdroof'} and roofk, roofk
+        assert all(k.split(':')[0] in ('metalroof', 'macdroof') for k in ridge), ridge
+        assert not drips
+    assert not any(k.startswith('trimpaint') for k in ridge)
+
+
+@pytest.mark.parametrize('style', ['gable', 'hip'])
+@pytest.mark.parametrize('plan', PLANS)
+def test_drip_edge_only_on_outer_eaves_and_rakes(plan, style):
+    faces = _faces(plan, roofing='shingles', roof_style=style)
+    roofs = []
+    for f in faces:
+        if f['m'] == 'roof':
+            n = np.cross(np.subtract(f['v'][1], f['v'][0]), np.subtract(f['v'][2], f['v'][0]))
+            ln = np.linalg.norm(n)
+            if ln > 1e-9:
+                n = n / ln
+                roofs.append((f['v'], tuple(n if n[2] >= 0 else -n)))
+    quads = shingle_drip_edges(roofs)
+    assert quads
+    eave_z = min(p[2] for vs, _n in roofs for p in vs)
+    peaks = [max(p[2] for p in vs) for vs, _n in roofs]
+    for poly, _n in quads:
+        zs = [p[2] for p in poly]
+        # Never along a ridge or hip top: the highest drip point is a rake
+        # running up to the peak, so its lowest point is near an eave or rake.
+        assert min(zs) < max(peaks) - 1.0
+        assert min(zs) >= eave_z - v3_drip() - 0.5
+
+
+def v3_drip():
+    from scene3d import DRIP_DROP_IN
+    return DRIP_DROP_IN
+
+
+@pytest.mark.parametrize('plan', PLANS)
+def test_gable_end_follows_the_wall_cladding_on_a_house(plan):
+    sc = _scene(_faces(plan, metal_walls=True, roofing='metal', roof_style='gable'))
+    gk = {m.material.split(':')[0] for m in sc.meshes if m.part == 'gable'}
+    assert gk and gk <= {'metalwall', 'macdroof'}, gk
+    sc2 = _scene(_faces(plan, roofing='shingles', roof_style='gable'))
+    gk2 = {m.material.split(':')[0] for m in sc2.meshes if m.part == 'gable'}
+    assert gk2 == {'siding'}, gk2

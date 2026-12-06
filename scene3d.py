@@ -260,6 +260,12 @@ class MaterialResolver:
         if m == 'ridge' and det in ('mac_d', 'macd'):
             col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
             return f'macdroof:{col}'
+        if m == 'ridge' and det in ('metal', 'shingles', 'shingle'):
+            # The ridge cap is the roof's own material on every building type
+            # (owner rule): shingle cap on a shingled roof, metal cap on metal,
+            # never painted trim. Same colour rule as the roof planes.
+            col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
+            return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
         if m == 'door':
             if det in ('garage', 'garage_panel'):
                 return f'garage:{_hexn(rgb)}'
@@ -1732,6 +1738,142 @@ def _add_opening_pick_proxies(meshes, inset=0.0, proud=0.35):
     meshes.extend(extras)
 
 
+# Drip edge on a shingled roof (owner rule: a shingled roof gets drip edge,
+# never metal rake / eave trim). Render only: never in the face list, the
+# takeoff or the file. Built from the roof planes themselves, so any roof
+# shape the owner draws gets it on its outer eaves and rakes.
+DRIP_DROP_IN = 2.0          # face over the top of the fascia
+DRIP_PROUD_IN = 0.3         # outside the roof edge
+DRIP_LIFT_IN = 0.12         # over the shingle surface (no z-fight)
+
+
+def _pip_xy(x, y, poly):
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i][0], poly[i][1]
+        x2, y2 = poly[(i + 1) % n][0], poly[(i + 1) % n][1]
+        if (y1 > y) != (y2 > y):
+            xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < xi:
+                inside = not inside
+    return inside
+
+
+def _plane_z(n, p0, x, y):
+    if abs(n[2]) < 1e-6:
+        return None
+    return p0[2] - (n[0] * (x - p0[0]) + n[1] * (y - p0[1])) / n[2]
+
+
+def shingle_drip_edges(roofs, probe=2.0):
+    """Drip-edge quads [(poly, normal)] for the outer edges of shingled roof
+    planes. ``roofs`` is [(vs, n)] with n pointing up. An edge is outer when
+    the roof surface does not continue past it (eave or rake): the point
+    ``probe`` in beyond it, in its own plane, is on no roof plane. Ridges,
+    hips and valleys are covered by the next plane; edges that run up-slope
+    (a shed's high side, a lean-to against a wall) get none."""
+    planes = []
+    for vs, n in roofs:
+        if n is None or n[2] < 0.2 or n[2] > 0.995 or len(vs) < 3:
+            continue
+        planes.append((vs, n))
+    out = []
+    for vs, n in planes:
+        P = np.asarray(vs, float)
+        cen = P.mean(axis=0)
+        nn = np.asarray(n, float)
+        for i in range(len(P)):
+            a, b = P[i], P[(i + 1) % len(P)]
+            e = b - a
+            ln = float(np.linalg.norm(e))
+            if ln < 6.0:
+                continue
+            e = e / ln
+            o = np.cross(e, nn)
+            mid = (a + b) / 2.0
+            if float(np.dot(o, mid - cen)) < 0:
+                o = -o
+            if o[2] > 0.05:
+                continue                       # up-slope edge
+            q = mid + o * probe
+            covered = False
+            for vs2, n2 in planes:
+                z = _plane_z(n2, vs2[0], q[0], q[1])
+                if z is None or abs(z - q[2]) > 4.0:
+                    continue
+                if _pip_xy(q[0], q[1], vs2):
+                    covered = True
+                    break
+            if covered:
+                continue
+            oh = np.array([o[0], o[1], 0.0])
+            hl = float(np.linalg.norm(oh))
+            if hl < 1e-6:
+                continue
+            oh = oh / hl
+            lift = nn * DRIP_LIFT_IN
+            a1, b1 = a + lift + oh * DRIP_PROUD_IN, b + lift + oh * DRIP_PROUD_IN
+            dz = np.array([0.0, 0.0, DRIP_DROP_IN])
+            face = [tuple(a1), tuple(b1), tuple(b1 - dz), tuple(a1 - dz)]
+            out.append((face, tuple(oh)))
+            top = [tuple(a + lift), tuple(b + lift), tuple(b1), tuple(a1)]
+            out.append((top, tuple(nn)))
+    return out
+
+
+def gable_finishes(faces):
+    """{id(gable face): wall finish} so a gable end shows the cladding of the
+    outside wall under it (metal, stone, stucco...) on any building type, not
+    the building siding. Render only; gables that already carry a finish
+    (pole barns) are left alone."""
+    walls = []
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') not in ('ext', None):
+            continue
+        fin = f.get('finish') or {}
+        if not fin.get('cladding') or f.get('part') in ('wainscot', 'wainscot_cap', 'foundation_wall'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        P = np.asarray(f['v'], float)
+        walls.append((np.asarray(n, float), P, fin))
+    if not walls:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or f.get('finish'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        n = np.asarray(n, float)
+        G = np.asarray(f['v'], float)
+        t = np.array([-n[1], n[0], 0.0])
+        g0, g1 = float((G @ t).min()), float((G @ t).max())
+        gz = float(G[:, 2].min())
+        best = {}
+        for wn, W, fin in walls:
+            if abs(float(np.dot(wn, n))) < 0.98:
+                continue
+            if abs(float(np.dot(W.mean(axis=0) - G.mean(axis=0), n))) > 14.0:
+                continue
+            if abs(float(W[:, 2].max()) - gz) > 30.0:
+                continue
+            w0, w1 = float((W @ t).min()), float((W @ t).max())
+            ov = min(g1, w1) - max(g0, w0)
+            if ov <= 1.0:
+                continue
+            k = tuple(sorted((k, str(v)) for k, v in fin.items()))
+            best[k] = (best.get(k, (0.0, fin))[0] + ov, fin)
+        if best:
+            ov, fin = max(best.values(), key=lambda r: r[0])
+            if ov >= 0.5 * (g1 - g0):
+                out[id(f)] = dict(fin)
+    return out
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None, plants=False):
     """Face list -> Scene of per-(item, material) meshes and PBR materials.
@@ -1774,6 +1916,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     entries = {}          # entry door uid -> points -> front walk
 
     FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
+    shaded = res.style == 'shaded'
+    gable_fin = gable_finishes(faces) if shaded else {}
+    unclipped = not (filters.get('section') or (filters.get('cutaway') and mode == 'exterior'))
+    drip_roofs = []       # shingled roof planes -> drip edge (owner rule)
 
     def put(uid, part, key, vs, n, matname, fc=None):
         spec = res.spec(key)
@@ -1814,6 +1960,11 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         uid = fc.get('uid')
         mat = fc['m']
+        if mat == 'gable' and id(fc) in gable_fin:
+            fc = dict(fc, finish=gable_fin[id(fc)])
+        if (mat == 'roof' and shaded and unclipped
+                and res.key_for(fc).startswith('shingle:')):
+            drip_roofs.append((vs, n if n[2] >= 0 else tuple(-float(c) for c in n)))
         if mat == 'ground':
             # The viewer draws one large ground plane that fades into the fog
             # instead of a lot-sized square with a hard edge.
@@ -1893,6 +2044,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         put(uid, part, res.key_for(fc), vs, n, mat, fc)
 
+    if drip_roofs:
+        dkey = f"trimpaint:{_hexn(res.pal.get('fascia') or res.pal.get('trim'), '#ffffff')}"
+        for poly, dn in shingle_drip_edges(drip_roofs):
+            put(-1, 'drip_edge', dkey, poly, dn, 'fascia')
     meshes = []
     for (uid, part, key), b in buckets.items():
         if not b.idx:

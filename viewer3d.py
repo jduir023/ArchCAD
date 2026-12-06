@@ -7457,6 +7457,8 @@ def _draw_face(painter, rec, colors):
     mat, pts, sh = rec['mat'], rec['pts'], rec['shade']
     if rec.get('rgb'):
         base = QColor(rec['rgb'])
+    elif mat == 'ridge' and (rec.get('detail') or '') in ('metal', 'shingles', 'shingle'):
+        base = QColor(colors.get('roof', '#888888'))     # ridge cap = roof material (owner rule)
     else:
         base = QColor(colors.get(mat, '#888888'))
     # A dim face used to pull white siding down to gray. Course shadows

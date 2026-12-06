@@ -791,7 +791,10 @@ class _Gpu:
             if style == 'lines' and mat == 'glass':
                 continue
             n = _normal(verts)
-            col = _face_color(mat, fc.get('rgb'), colors, style, stage, mode)
+            # Ridge cap in the roof's own material (owner rule), not trim paint.
+            cmat = ('roof' if mat == 'ridge' and not fc.get('rgb')
+                    and (fc.get('detail') or '') in ('metal', 'shingles', 'shingle') else mat)
+            col = _face_color(cmat, fc.get('rgb'), colors, style, stage, mode)
             kind = _kind_for(mat, fc.get('detail'), pattern, style)
             along, across = _axes(verts, n, mat)
             base = len(pack)
