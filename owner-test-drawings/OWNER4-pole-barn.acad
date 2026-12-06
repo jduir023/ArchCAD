@@ -1,0 +1,142 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "fefaeaae-73ed-494e-8661-e9998a708538",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 480.0,
+      "label": "Pole Barn",
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "b7b7737e-c8e7-47fa-a7a3-25ce2d7ac9fa",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 360.0,
+      "h": 480.0,
+      "label": "",
+      "pitch": 4,
+      "ridge_at": 0.5,
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "5be62c17-86b7-49d0-ad97-4e18ad0f3135",
+      "x1": 0.0,
+      "y1": 0.0,
+      "x2": 360.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "7946a78c-d29b-4569-be95-fe2c29f37d31",
+      "x1": 360.0,
+      "y1": 0.0,
+      "x2": 360.0,
+      "y2": 480.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "25ff0dda-2584-4574-9dfd-15382bb5a9a9",
+      "x1": 360.0,
+      "y1": 480.0,
+      "x2": 0.0,
+      "y2": 480.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "wall",
+      "id": "62af075a-0477-4f4c-9504-12c0043cd92a",
+      "x1": 0.0,
+      "y1": 480.0,
+      "x2": 0.0,
+      "y2": 0.0,
+      "wall_type": "exterior_6",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "3c506a62-fca1-43bd-90eb-87b30974dd76",
+      "x": 120.0,
+      "y": 0.0,
+      "width": 120.0,
+      "height": 96.0,
+      "rotation": 0.0,
+      "door_style": "overhead",
+      "wall_id": "5be62c17-86b7-49d0-ad97-4e18ad0f3135",
+      "offset_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "a8de3da8-79da-41a4-9f21-4430363f0627",
+      "x": 0.0,
+      "y": 114.0,
+      "width": 36.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_style": "entry",
+      "wall_id": "62af075a-0477-4f4c-9504-12c0043cd92a",
+      "offset_in": 366.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "52a53c83-f2bd-4cc7-b2a9-f1b362d73736",
+      "x1": 360.0,
+      "y1": 222.0,
+      "x2": 360.0,
+      "y2": 258.0,
+      "height": 36.0,
+      "wall_id": "7946a78c-d29b-4569-be95-fe2c29f37d31",
+      "offset_in": 222.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_roof": true,
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "pole_barn",
+    "building_type_label": "Barn (Pole Barn)",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "pb_roof_color": "#535654",
+    "pb_wall_color": "#c5bda0",
+    "pb_trim_color": "#292d2d",
+    "pb_wainscot": false,
+    "pb_wainscot_height_ft": 3.0,
+    "pb_wainscot_color": "#535654"
+  }
+}

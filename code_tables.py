@@ -1033,6 +1033,23 @@ GRADE_FLOOR_MAX_SILL_IN: float = 44.0   # R202 grade floor opening: sill <= 44" 
 BASEMENT_STORY: int = 0                 # story 0 is the basement (below grade)
 BASEMENT_EERO_EXEMPT_SF: float = 200.0  # R310.1 exception: mechanical-only basement <= 200 sf
 
+# ── Egress rules added for every drawing (owner t883u, 2026-12-06, IRC 2024) ──
+# Values as the owner gave them. The drawing has no sash type, sill or door
+# stop, so the *_DEDUCT / HEAD / FRAME values turn a drawn size into the clear
+# size the code limits; they are conservative app assumptions, not code values.
+EGRESS_DOOR_MIN_CLEAR_W_IN: float = 32.0  # R311.2 egress door clear width
+EGRESS_DOOR_MIN_CLEAR_H_IN: float = 78.0  # R311.2 egress door clear height
+DOOR_CLEAR_W_DEDUCT_IN: float = 3.5       # leaf + stop at 90 deg: 36" door = 32-1/2" clear
+DOOR_CLEAR_H_DEDUCT_IN: float = 2.0       # head stop + threshold: 80" door = 78" clear
+EGRESS_DOOR_SIDE_HINGED_STYLES = ('entry', 'glass', 'storefront', 'interior')
+HALLWAY_MIN_WIDTH_IN: float = 36.0        # R311.6 hallway width
+EGRESS_WELL_MIN_AREA_SF: float = 9.0      # R310.4 area well floor area
+EGRESS_WELL_MIN_PROJECTION_IN: float = 36.0  # R310.4 well projection
+EGRESS_WELL_LADDER_DEPTH_IN: float = 44.0 # R310.4 ladder/steps when deeper
+WINDOW_HEAD_HEIGHT_IN: float = 80.0       # drawn windows carry no sill: head at 6'-8"
+DH_NET_FRAME_W_IN: float = 4.0            # double-hung net clear width = RO - 4"
+DH_NET_FRAME_H_IN: float = 6.0            # double-hung net clear height = (RO - 6") / 2
+
 # ── R403.1.6 Foundation anchorage ────────────────────────────────────────────
 ANCHOR_BOLT_DIA_IN: float = 0.5         # 1/2" diameter
 ANCHOR_BOLT_EMBED_IN: float = 7.0       # 7" into concrete or grouted masonry

@@ -1011,6 +1011,14 @@ _EST_PRESET_GROUPS = [
     ]),
 ]
 
+# Owner test drawings (owner t886u, 2026-12-06): the four drawings drawn in
+# the drawing board (home, pole barn, shed, deck) as one preset group.
+try:
+    from drawing_library import preset_groups as _library_preset_groups
+    _EST_PRESET_GROUPS.extend(_library_preset_groups())
+except Exception:  # a broken library never blocks the app's own presets
+    logging.getLogger(__name__).exception('drawing library presets not loaded')
+
 # ── Scale & paper options ─────────────────────────────────────────────────────
 # ratio = scene_inches_per_paper_physical_inch
 # (At 1/4"=1ft: 1 drawing-inch represents 4 real feet = 48 real inches → ratio 48)
@@ -5644,6 +5652,17 @@ class MainWindow(QMainWindow):
         self._est_loading = True
         fp_key = p.pop('_floorplan', None)
         draw_key = p.pop('_draw', None)
+        lib_items = p.pop('_items', None)
+        lib_cover = p.pop('_deck_cover', None)
+        p.pop('_case', None)
+        if draw_key == 'items':
+            # Library drawings set the deck surface / cover they were drawn with.
+            o = dict(_DECK_OPTS_DEFAULT)
+            if isinstance(lib_cover, dict) and lib_cover.get('style') in ('awning', 'pergola'):
+                o.update(cover=lib_cover['style'],
+                         cover_roofing=lib_cover.get('roofing', 'metal'),
+                         cover_pitch=float(lib_cover.get('pitch', 2.0)))
+            self._deck_opts = o
         # Clear any previously auto-drawn preset plan so a shell preset isn't
         # taken off from leftover rooms.  The operator's own items are kept.
         self._remove_preset_plan_items()
@@ -5857,7 +5876,10 @@ class MainWindow(QMainWindow):
         if self._est_autodraw_plan.isChecked():
             secs = self._est_get_sections()
             items = []
-            if draw_key == 'indent_116':
+            if draw_key == 'items' and lib_items:
+                self._est_scope.setCurrentText('Full project')
+                items = self._est_make_library_items(lib_items)
+            elif draw_key == 'indent_116':
                 self._est_scope.setCurrentText('Full project')
                 items = self._est_make_indent_116()
             elif fp_key and secs:
@@ -5888,6 +5910,21 @@ class MainWindow(QMainWindow):
                 items.append(it)
         elif program_key in _FP_LAYOUTS:
             items = _build_floorplan(w_ft, l_ft, _FP_LAYOUTS[program_key][1])
+        return items
+
+    def _est_make_library_items(self, dicts):
+        """Canvas items for an owner test drawing preset (item dicts, inches)."""
+        import copy as _copy
+        import uuid as _uuid
+        loaders = self._canvas._loader_classes()
+        items = []
+        for d in dicts or []:
+            cls = loaders.get(d.get('type'))
+            if cls is None:
+                continue
+            d = _copy.deepcopy(d)
+            d.setdefault('id', str(_uuid.uuid4()))   # each load is a new drawing
+            items.append(cls.from_dict(d))
         return items
 
     def _est_make_indent_116(self):
