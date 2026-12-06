@@ -77,11 +77,18 @@ def test_kyle2_lvl_is_stock_pieces_with_pe_note():
         length = int(l.description.split('×')[1].strip().rstrip("'"))
         assert length in E.LVL_STOCK_LENGTHS_FT and length <= 24
         assert 'size by LVL supplier or licensed PE' in l.notes
-        assert 'spliced only over a post or bearing' in l.notes
-    # Upper roof 56 + 2 x 2 ft rakes = 60 lf (3 x 20); wings 34 lf (2 x 18 each).
+        assert 'joints at' in l.notes
+    # GC-check-INTEG-f101ca4 #2: no silent equal lengths. Upper roof 56 lf
+    # (both rakes inside, no overhang) = 24+24+8; each wing 30 + 1 ft drawn
+    # rake overhang = 31 = 24+8; ridgeless strip hip ridge 47 = 24+24.
     got = sorted((l.description, l.qty) for l in lvl)
-    assert got == [("engineered ridge beam (LVL) × 18'", 4),
-                   ("engineered ridge beam (LVL) × 20'", 3)], got
+    assert got == [("engineered ridge beam (LVL) × 24'", 6),
+                   ("engineered ridge beam (LVL) × 8'", 3)], got
+    spl = [w for w in rep.warnings if w.startswith('LVL splice at ')]
+    assert len(spl) == 5, spl
+    assert all(w.endswith(E.LVL_SPLICE_WARNING) for w in spl)
+    assert any('"Main roof (1 of 2)"' in w for w in spl)
+    assert any('"Main roof (2 of 2)"' in w for w in spl)
 
 
 @pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
@@ -132,8 +139,115 @@ def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
     rep = _run(_kyle2_items(), **STICK_B)
     cap = [l for l in rep.lines if l.description.startswith('Ridge cap shingles')]
     assert len(cap) == 1
-    # Upper 56 + 4 = 60, wings 30 + 4 = 34 each, strip hip 56 - 9 = 47 (+ hips).
-    assert cap[0].notes.startswith('175 lf ridge + ')
+    # Upper 56 (rakes inside), wings 30 + 1 ft exterior rake = 31 each,
+    # strip hip 56 - 9 = 47 (+ hips).
+    assert cap[0].notes.startswith('165 lf ridge + ')
     # Area / eaves stay on the plan outline (no shared edge counted twice).
     und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
     assert und.notes == '6337 sqft roof area'
+
+
+
+# ---- GC-check-INTEG-f101ca4 (kyle2 / kyles held) -------------------------
+
+KYLES = os.path.join(HERE, 'kyles monstrosity.acad')
+
+
+def _items(path):
+    with open(path, encoding='utf-8') as f:
+        return [dict(i) for i in json.load(f)['items']]
+
+
+def _osb(rep):
+    l = next(l for l in rep.lines if l.description.startswith('7/16" OSB roof sheathing'))
+    return l.qty, l.notes
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_f101_1_piece_warnings_are_carried():
+    rep = _run(_kyle2_items(), **STICK_B)
+    roofw = [w for w in rep.warnings if 'roof' in w.lower() or 'rafter' in w.lower()
+             or 'ridge' in w.lower() or 'ceiling joist' in w.lower()]
+    assert len(roofw) >= 7, roofw
+    assert 'Ceiling joists need a center bearing wall or beam to lap on.' in rep.warnings
+
+
+@pytest.mark.parametrize('ridge, sup, pieces, joints', [
+    (56, [], [24, 24, 8], [(24.0, False), (48.0, False)]),
+    (40, [20.0], [20, 20], [(20.0, True)]),
+    (44, [22.0, 30.0], [22, 22], [(22.0, True)]),
+    (24, [10.0], [24], []),
+    (60, [20.0, 40.0], [20, 20, 20], [(20.0, True), (40.0, True)]),
+    (50, [30.0], [24, 8, 20], [(24.0, False), (30.0, True)]),
+])
+def test_f101_2_splice_plan_prefers_supports(ridge, sup, pieces, joints):
+    got_p, got_j = E.lvl_splice_plan(ridge, sup)
+    assert sorted(got_p) == sorted(pieces) and got_j == joints, (got_p, got_j)
+    assert all(p in E.LVL_STOCK_LENGTHS_FT for p in got_p)
+
+
+def test_f101_2_joint_over_a_drawn_post_has_no_warning():
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'A'},
+             {'type': 'room', 'x': 480, 'y': 0, 'w': 480, 'h': 360, 'label': 'B'},
+             {'type': 'roof', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'pitch': 4,
+              'ridge': 'x', 'overhang_in': 0, 'label': 'West'},
+             {'type': 'roof', 'x': 480, 'y': 0, 'w': 480, 'h': 360, 'pitch': 4,
+              'ridge': 'x', 'overhang_in': 0, 'label': 'East'},
+             {'type': 'post', 'x': 240, 'y': 180}, {'type': 'post', 'x': 720, 'y': 180}]
+    rep = _run(items, **STICK_B)
+    lvl = [l for l in rep.lines if 'ridge beam (LVL)' in l.description]
+    assert lvl and all('(over post/bearing)' in l.notes for l in lvl), [l.notes for l in lvl]
+    assert not [w for w in rep.warnings if w.startswith('LVL splice at ')]
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_f101_3_kyle2_shared_edges_sheathed_once():
+    q, notes = _osb(_run(_kyle2_items(), **STICK_B))
+    assert 'shared edges and nested roofs once' in notes
+    assert '6513 sqft' in notes and q == 224          # was 8107 sqft at f101ca4
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_f101_3_kyles_nested_roof_framed_once():
+    for kw in (STICK_B, {}):
+        rep = _run(_items(KYLES), **kw)
+        assert any('lies inside' in w and 'nested roof' in w for w in rep.warnings)
+        q, notes = _osb(rep)
+        assert '6831 sqft' in notes and q == 235, notes
+    rep = _run(_items(KYLES), **STICK_B)
+    assert _qty(rep, '2x8 rafter') == 113                # once, not 2 x 113
+    rep = _run(_items(KYLES))
+    assert sum(l.qty for l in rep.lines if 'Hip roof truss' in l.description) == 57
+
+
+def test_f101_4_piece_values_and_legacy_overhang():
+    base = [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 240, 'label': 'A'},
+            {'type': 'room', 'x': 360, 'y': 0, 'w': 360, 'h': 240, 'label': 'B'}]
+    a = dict(type='roof', x=0, y=0, w=360, h=240, ridge='x', label='A roof')
+    b = dict(type='roof', x=360, y=0, w=360, h=240, ridge='x', label='B roof')
+    rep = _run(base + [dict(a, pitch=8, overhang_in=0), dict(b)], **STICK_B)
+    s = MaterialEstimator()
+    st = T._settings(T._sections(False), **STICK_B)
+    pa = s._piece_settings(st, dict(a, pitch=8, overhang_in=0))
+    pb = s._piece_settings(st, dict(b))
+    assert pa.roof_pitch == 8 and pa.rafter_overhang_ft == 0
+    assert pb.roof_pitch == st.roof_pitch and pb.rafter_overhang_ft == st.rafter_overhang_ft
+    assert st.rafter_overhang_ft == 2.0                    # legacy 24 in
+    assert s._piece_ridge_at({'ridge_at': 0.39}) == 0.39
+    assert s._piece_ridge_at({}) == 0.5
+    assert s._piece_ridge_at({'ridge_at': 0.01}) == 0.08
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_f101_5_no_tie_strip_gets_lvl_not_a_ridge_board():
+    rep = _run(_kyle2_items(), **STICK_B)
+    assert not any('ridge board' in l.description for l in rep.lines
+                   if l.category == 'Roof Framing')
+    assert any('no ceiling joists or rafter ties' in w for w in rep.warnings)
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_f101_5_hip_piece_warns_structural_ridge():
+    rep = _run(_items(KYLES), **STICK_B)
+    assert any(w.startswith('Hip roof piece "') and 'structural ridge beam unless '
+               'the ceiling joists act as rafter ties' in w for w in rep.warnings)

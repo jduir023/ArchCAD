@@ -2018,6 +2018,67 @@ LVL_STOCK_LENGTHS_FT = (8, 10, 12, 14, 16, 18, 20, 22, 24)
 ROOF_FRAME_PER_DRAWN_PIECE = True
 
 
+LVL_SPLICE_WARNING = ('LVL splice needs post/bearing under it - locate and size '
+                      'by LVL supplier or licensed PE.')
+
+
+def lvl_splice_plan(ridge_ft: float, supports_ft=()) -> tuple[list, list]:
+    """Supplier LVL pieces for one ridge run with the joints at real supports.
+
+    supports_ft: positions (ft from the ridge start) of posts / bearing walls
+    under the ridge line. Joints go on a support wherever one is in reach
+    (<= 24 ft from the last joint); where none is, the joint is 24 ft on and
+    is returned as unsupported (the caller warns per joint). Order of
+    preference: fewest unsupported joints, fewest pieces, fewest feet bought.
+    Returns ([stock_len_ft, ...], [(joint_ft, supported), ...]).
+    """
+    L = float(ridge_ft or 0.0)
+    if L <= 0:
+        return [], []
+    top = float(LVL_STOCK_LENGTHS_FT[-1])
+    sup = sorted({round(float(x), 3) for x in (supports_ft or ())
+                  if 0.5 < float(x) < L - 0.5})
+
+    def stock(seg):
+        return next(int(v) for v in LVL_STOCK_LENGTHS_FT if v + 1e-6 >= seg)
+
+    memo = {}
+
+    def best(pos):
+        key = round(pos, 3)
+        if key in memo:
+            return memo[key]
+        if L - pos <= top + 1e-6:
+            st = stock(L - pos)
+            res = (0, 1, st, (st,), ())
+        else:
+            res = None
+            cands = [(x, True) for x in sup if pos + 1e-6 < x <= pos + top + 1e-6]
+            cands.append((pos + top, False))
+            for x, ok in cands:
+                u, n, buy, pcs, joints = best(x)
+                st = stock(x - pos)
+                cand = (u + (0 if ok else 1), n + 1, buy + st,
+                        (st,) + pcs, ((round(x, 2), ok),) + joints)
+                if res is None or cand[:3] < res[:3]:
+                    res = cand
+        memo[key] = res
+        return res
+
+    r = best(0.0)
+    return list(r[3]), list(r[4])
+
+
+def _dedupe_ft(xs, gap=1.0):
+    """Collapse support positions closer than gap ft (a wall under the
+    ridge is sampled every 6 in.) to their first point."""
+    out = []
+    for x in sorted(xs or ()):
+        if not out or x - out[-1] > gap:
+            out.append(x)
+    return out
+
+
 def lvl_ridge_pieces(ridge_ft: float) -> tuple[int, int]:
     """(count, length_ft) of supplier LVL pieces for one ridge run.
 
@@ -3860,8 +3921,33 @@ class MaterialEstimator:
             else:
                 # House and garage are framed as their own roofs, each over
                 # its own span, not one truss across the box around both.
+                # A mass that sees two or more drawn roof pieces is framed
+                # with every other mass that sees the same pieces, once; the
+                # loop framed kyles' pieces once per mass (x2) and dropped
+                # their warnings (GC-check-INTEG-f101ca4 #1, #3).
+                keys = []
                 for mass in masses:
+                    keys.append(frozenset(
+                        id(p[0]) for p in
+                        self._drawn_roof_pieces([mass], roof_items)))
+                done = set()
+                for i, mass in enumerate(masses):
                     part = MaterialReport()
+                    if len(keys[i]) >= 2:
+                        if keys[i] <= done:
+                            continue
+                        group = [m for m, k in zip(masses, keys)
+                                 if k and k <= keys[i]]
+                        self._frame_roof_mass(part, sched, group, settings,
+                                              roof_items, scene_items)
+                        done |= keys[i]
+                        self._merge_lines(report, part)
+                        for w in part.warnings:
+                            if w not in report.warnings:
+                                report.warnings.append(w)
+                        continue
+                    if keys[i] and keys[i] <= done:
+                        continue
                     self._frame_roof_mass(part, sched, [mass], settings,
                                           roof_items, scene_items)
                     self._merge_lines(report, part)
@@ -4989,7 +5075,8 @@ class MaterialEstimator:
 
     def _drawn_roof_pieces(self, rooms: list[dict], roof_items) -> list:
         """(piece, box, room-dict for its box) for every drawn roof piece
-        over these rooms; [] when ROOF_FRAME_PER_DRAWN_PIECE is off."""
+        over these rooms; [] when ROOF_FRAME_PER_DRAWN_PIECE is off.
+        Raw pieces (no clipping); _roof_piece_geoms clips them."""
         if not ROOF_FRAME_PER_DRAWN_PIECE or not rooms or not roof_items:
             return []
         boxes = [self._box(r) for r in rooms]
@@ -5012,37 +5099,400 @@ class MaterialEstimator:
             pieces.append((rf, (x0, y0, x1, y1), box))
         return pieces
 
+    _PIECE_TOL_IN = 3.0
+
+    def _roof_piece_geoms(self, pieces: list, warnings: list) -> list:
+        """Clip raw drawn roof pieces so nothing is framed or sheathed twice
+        (GC-check-INTEG-f101ca4 #3).
+
+        - A piece lying (>= 95 %) inside another is a nested roof: dropped.
+        - A piece that overlaps another across its full width or depth is cut
+          back to the other's edge.
+        - Any other overlap stays and gets a warning.
+        Then each side is exterior unless another piece abuts it along at
+        least half its length; overhang only goes on exterior sides.
+        Returns dicts: rf, x0, y0, x1, y1, label, ext {'x0','x1','y0','y1'}.
+        """
+        tol = self._PIECE_TOL_IN
+        items = []
+        for idx, (rf, (x0, y0, x1, y1), _box) in enumerate(pieces):
+            lab = str(rf.get('label') or '') or (
+                f'unlabelled {(x1 - x0) / 12:.0f}x{(y1 - y0) / 12:.0f} ft roof piece')
+            items.append({'rf': rf, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1,
+                          'label': lab, 'area': (x1 - x0) * (y1 - y0)})
+        # Two pieces with one label (kyle2's two "Main roof" wings) get
+        # "(1 of 2)" etc. in drawing order, so every warning names one piece.
+        by_lab = {}
+        for g in items:
+            by_lab.setdefault(g['label'], []).append(g)
+        for lab, gs in by_lab.items():
+            if len(gs) > 1:
+                gs.sort(key=lambda g: (g['x0'], g['y0']))
+                for n, g in enumerate(gs, 1):
+                    g['label'] = f'{lab} ({n} of {len(gs)})'
+        items.sort(key=lambda g: -g['area'])
+        kept = []
+        for g in items:
+            drop = False
+            for k in kept:
+                ox = min(g['x1'], k['x1']) - max(g['x0'], k['x0'])
+                oy = min(g['y1'], k['y1']) - max(g['y0'], k['y0'])
+                if ox <= tol or oy <= tol:
+                    continue
+                if ox * oy >= 0.95 * (g['x1'] - g['x0']) * (g['y1'] - g['y0']):
+                    msg = (f'Roof piece "{g["label"]}" lies inside "{k["label"]}"; '
+                           f'it is not framed or sheathed again (nested roof).')
+                    if msg not in warnings:
+                        warnings.append(msg)
+                    drop = True
+                    break
+                full_y = g['y0'] >= k['y0'] - tol and g['y1'] <= k['y1'] + tol
+                full_x = g['x0'] >= k['x0'] - tol and g['x1'] <= k['x1'] + tol
+                if full_y and g['x0'] < k['x0'] < g['x1'] <= k['x1'] + tol:
+                    g['x1'] = k['x0']
+                elif full_y and k['x0'] - tol <= g['x0'] < k['x1'] < g['x1']:
+                    g['x0'] = k['x1']
+                elif full_x and g['y0'] < k['y0'] < g['y1'] <= k['y1'] + tol:
+                    g['y1'] = k['y0']
+                elif full_x and k['y0'] - tol <= g['y0'] < k['y1'] < g['y1']:
+                    g['y0'] = k['y1']
+                else:
+                    msg = (f'Roof pieces "{g["label"]}" and "{k["label"]}" overlap; '
+                           f'the overlap is framed twice. Check the drawing.')
+                    if msg not in warnings:
+                        warnings.append(msg)
+            if not drop and g['x1'] - g['x0'] > 12 and g['y1'] - g['y0'] > 12:
+                kept.append(g)
+        for g in kept:
+            ext = {}
+            for side in ('x0', 'x1', 'y0', 'y1'):
+                axis_x = side[0] == 'x'
+                c = g[side]
+                lo, hi = (g['y0'], g['y1']) if axis_x else (g['x0'], g['x1'])
+                opp = ('x1' if side == 'x0' else 'x0') if axis_x else \
+                      ('y1' if side == 'y0' else 'y0')
+                cov = 0.0
+                for k in kept:
+                    if k is g or abs(k[opp] - c) > tol:
+                        continue
+                    klo, khi = (k['y0'], k['y1']) if axis_x else (k['x0'], k['x1'])
+                    cov += max(0.0, min(hi, khi) - max(lo, klo))
+                ext[side] = cov < 0.5 * (hi - lo)
+            g['ext'] = ext
+        return kept
+
+    @staticmethod
+    def _piece_settings(settings: EstimatorSettings, rf: dict) -> EstimatorSettings:
+        """The piece's drawn pitch and overhang; the project values when the
+        piece has none (GC #4). The project overhang already carries the
+        legacy 24 in. for an old file with no saved overhang."""
+        kw = {}
+        try:
+            p = float(rf.get('pitch'))
+            if p > 0:
+                kw['roof_pitch'] = p
+        except (TypeError, ValueError):
+            pass
+        try:
+            if rf.get('overhang_in') is not None:
+                ov = float(rf.get('overhang_in'))
+                if ov >= 0:
+                    kw['rafter_overhang_ft'] = ov / 12.0
+        except (TypeError, ValueError):
+            pass
+        return replace(settings, **kw) if kw else settings
+
+    @staticmethod
+    def _piece_ridge_at(rf: dict) -> float:
+        raw = rf.get('ridge_at')
+        try:
+            t = 0.5 if raw in (None, '') else float(raw)
+        except (TypeError, ValueError):
+            t = 0.5
+        return min(0.92, max(0.08, t))
+
+    def _ridge_supports(self, scene_items, along_x: bool, line: float,
+                        a: float, b: float) -> list:
+        """Positions (ft from a) of posts and bearing walls under a ridge line
+        running along X (along_x) at y = line from x = a to b (or along Y at
+        x = line), plan inches. Walls crossing the line, walls lying under
+        it (sampled every 6 in.), and posts within 6 in. of it."""
+        out = []
+        for d in scene_items or []:
+            if not isinstance(d, dict):
+                continue
+            t = d.get('type')
+            if t == 'wall':
+                try:
+                    x1, y1 = float(d.get('x1')), float(d.get('y1'))
+                    x2, y2 = float(d.get('x2')), float(d.get('y2'))
+                except (TypeError, ValueError):
+                    continue
+                u1, v1, u2, v2 = (x1, y1, x2, y2) if along_x else (y1, x1, y2, x2)
+                if abs(v1 - line) <= 3 and abs(v2 - line) <= 3:
+                    lo, hi = sorted((u1, u2))
+                    u = lo
+                    while u <= hi + 1e-6:
+                        if a < u < b:
+                            out.append((u - a) / 12.0)
+                        u += 6.0
+                elif (v1 - line) * (v2 - line) < 0:
+                    u = u1 + (u2 - u1) * (line - v1) / (v2 - v1)
+                    if a < u < b:
+                        out.append((u - a) / 12.0)
+            elif t == 'post':
+                try:
+                    px, py = float(d.get('x')), float(d.get('y'))
+                except (TypeError, ValueError):
+                    continue
+                u, v = (px, py) if along_x else (py, px)
+                if abs(v - line) <= 6 and a < u < b:
+                    out.append((u - a) / 12.0)
+        return sorted(out)
+
+    def _add_lvl_spliced(self, report: MaterialReport, ridge_ft: float,
+                         supports, label: str, why: list) -> None:
+        """LVL ridge pieces with the joints on posts/bearing where they exist,
+        else a warning per joint (GC-check-INTEG-f101ca4 #2)."""
+        pcs, joints = lvl_splice_plan(ridge_ft, supports)
+        on = [j for j, ok in joints if ok]
+        off = [j for j, ok in joints if not ok]
+        where = f' along the {label} ridge' if label else ''
+        jtxt = ('; joints at ' + ', '.join(
+            f'{j:.1f} ft' + (' (over post/bearing)' if ok else ' (no post/bearing)')
+            for j, ok in joints)) if joints else ''
+        note = (f'{ridge_ft:.0f} lf ridge{where}, engineered ridge beam (LVL), '
+                f'{len(pcs)} supplier length(s) {"+".join(str(p) for p in pcs)} ft'
+                f'{jtxt}; posts/bearing walls under the ridge line: '
+                + (', '.join(f'{x:.1f} ft' for x in _dedupe_ft(supports)) or 'none drawn')
+                + '; size by LVL supplier or licensed PE. ' + '; '.join(why))
+        counts = {}
+        for p in pcs:
+            counts[p] = counts.get(p, 0) + 1
+        for ln_ft, n in sorted(counts.items()):
+            report.add(self.CAT_ROOF, f'engineered ridge beam (LVL) × {ln_ft}\'',
+                       n, 'pcs', note)
+        for j in off:
+            msg = f'LVL splice at {j:.1f} ft{where}: {LVL_SPLICE_WARNING}'
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+
+    def _piece_edges(self, g: dict, ov: float) -> dict:
+        """Exterior edge runs (ft, with overhang at exterior corners) and the
+        plan area with overhang on exterior sides only."""
+        w = (g['x1'] - g['x0']) / 12.0
+        h = (g['y1'] - g['y0']) / 12.0
+        e = g['ext']
+        def run(side):
+            if side in ('y0', 'y1'):
+                return w + ov * (e['x0'] + e['x1'])
+            return h + ov * (e['y0'] + e['y1'])
+        runs = {sd: run(sd) for sd in e if e[sd]}
+        corners = sum(1 for a, b in (('x0', 'y0'), ('x0', 'y1'), ('x1', 'y0'), ('x1', 'y1'))
+                      if e[a] and e[b])
+        plan = (w * h + ov * sum((h if sd[0] == 'x' else w) for sd in e if e[sd])
+                + ov * ov * corners)
+        return {'w': w, 'h': h, 'runs': runs, 'plan': plan}
+
+    def _frame_roof_piece(self, report: MaterialReport, sched: LumberSchedule,
+                          g: dict, settings: EstimatorSettings, under: list,
+                          scene_items) -> float:
+        """Frame one clipped drawn roof piece; return its sheathing area.
+
+        Its own pitch, overhang (exterior sides only) and ridge position
+        (ridge_at) (GC #3/#4). Gable: rafters on both sides at the drawn
+        spacing, each side cut to its own run. Hip: the hip takeoff on the
+        piece. A piece with no rooms under it has no ties: its ridge is an
+        LVL (GC #5); a hip piece with ties warns the ridge must be
+        structural unless the ceiling joists act as ties."""
+        from code_tables import min_rafter, rafter_length
+        rf = g['rf']
+        sp = self._piece_settings(settings, rf)
+        pitch = float(sp.roof_pitch or 0)
+        ov = float(sp.rafter_overhang_ft or 0)
+        r_sp = float(sp.rafter_spacing or 16)
+        e = g['ext']
+        ed = self._piece_edges(g, ov)
+        w, h = ed['w'], ed['h']
+        hip = self._stick_roof_is_hip(sp, [rf])
+        rdg = str(rf.get('ridge') or '').lower()
+        if rdg not in ('x', 'y'):
+            rdg = 'y' if self.ridge_along_y(w, h) else 'x'
+        ridge_x = rdg == 'x'
+        span, length = (h, w) if ridge_x else (w, h)
+        slope_k = math.sqrt(1 + (pitch / 12.0) ** 2)
+        area = ed['plan'] * slope_k
+        no_ties = not under
+        global_cath = bool(getattr(sp, 'cathedral_ceiling', False))
+        room_cath = any(room_ceiling_type(r) == 'cathedral' and not _room_is_open_ceiling(r)
+                        for r in under if isinstance(r, dict))
+        cathedral = global_cath or room_cath
+        joist_cath = global_cath or no_ties
+        lab = g['label']
+        all_items = list(scene_items or [])
+        if getattr(sp, 'roof_framing', 'stick') == 'truss':
+            self._calc_trusses(report, sched, span, length, sp)
+            return area
+        species = getattr(sp, 'lumber_species', 'SP')
+        if hip:
+            W, L = min(w, h), max(w, h)
+            r_run = W / 2.0
+            size = min_rafter(r_run, r_sp, species)
+            member = stick_listed_rafter_size(size)
+            basis = f'drawn roof piece "{lab}", {W:.1f} ft span'
+            n_raf = self._calc_hip_rafters(report, sched, w, h, r_run, basis,
+                                           member, size, sp)
+            along_x = w >= h
+            if along_x:
+                line, a, b = (g['y0'] + g['y1']) / 2.0, g['x0'] + W * 6, g['x1'] - W * 6
+            else:
+                line, a, b = (g['x0'] + g['x1']) / 2.0, g['y0'] + W * 6, g['y1'] - W * 6
+            sup = self._ridge_supports(scene_items, along_x, line, a, b)
+            self._stick_ridge_and_warnings(
+                report, sched, max(0.0, L - W), r_run, sp, basis, r_sp,
+                rafter_size=member, cathedral=cathedral, hip_lw=(L, W),
+                splice_supports=sup, splice_label=f'"{lab}" hip',
+                no_ties=no_ties)
+            if not no_ties and not cathedral and L - W > 0:
+                msg = (f'Hip roof piece "{lab}": the hip ridge must be a structural '
+                       f'ridge beam unless the ceiling joists act as rafter ties '
+                       f'(IRC R802.3, R802.3.1); confirm with the LVL supplier or a '
+                       f'licensed PE.')
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
+            self._add_stick_ceiling_and_ties(
+                report, sched, W, L, sp, joist_cath, rooms=under,
+                scene_items=all_items, along_y=(w <= h))
+            runs = list(ed['runs'].values())
+            self._piece_accessories(report, sched, runs, [], [], 0, n_raf, sp,
+                                    'all exterior eaves (hip)')
+            return area
+        t = self._piece_ridge_at(rf)
+        run1, run2 = span * t, span * (1 - t)
+        e1, e2 = (e['y0'], e['y1']) if ridge_x else (e['x0'], e['x1'])
+        k1, k2 = (e['x0'], e['x1']) if ridge_x else (e['y0'], e['y1'])
+        r_run = max(run1, run2)
+        size = min_rafter(r_run, r_sp, species)
+        member = stick_listed_rafter_size(size)
+        over_table = size not in ('2x4', '2x6', '2x8')
+        s1 = rafter_length(run1, pitch, ov * 12.0 if e1 else 0.0)
+        s2 = rafter_length(run2, pitch, ov * 12.0 if e2 else 0.0)
+        n = station_count(length * 12, r_sp)
+        basis = (f'drawn roof piece "{lab}", {span:.1f} ft span'
+                 + (f', ridge at {t:.2f}' if abs(t - 0.5) > 1e-6 else ''))
+        by_stock = {}
+        for sl in (s1, s2):
+            st = sched.round_up(sl)
+            by_stock[st] = by_stock.get(st, 0) + n
+        for st, cnt in sorted(by_stock.items()):
+            note = (f'{cnt} rafters × {st} ft. IRC size for a {r_run:.1f} ft run '
+                    f'({basis}) at {r_sp:g}" o.c. is {size}; listed as {member}.')
+            if over_table:
+                note += ' That run is past the rafter table. Have the rafters checked.'
+            report.add(self.CAT_ROOF, f'{member} rafter × {st}\'', cnt, 'pcs', note)
+        ridge_ft = length + ov * (k1 + k2)
+        if ridge_x:
+            line = g['y0'] + t * (g['y1'] - g['y0'])
+            a, b = g['x0'] - ov * 12 * k1, g['x1'] + ov * 12 * k2
+        else:
+            line = g['x0'] + t * (g['x1'] - g['x0'])
+            a, b = g['y0'] - ov * 12 * k1, g['y1'] + ov * 12 * k2
+        sup = self._ridge_supports(scene_items, ridge_x, line, a, b)
+        rtype = self._stick_ridge_and_warnings(
+            report, sched, ridge_ft, r_run, sp, basis, r_sp, rafter_size=member,
+            cathedral=cathedral, splice_supports=sup, splice_label=f'"{lab}"',
+            no_ties=no_ties)
+        self._add_stick_collar_ties(report, sched, span, length, sp,
+                                    ridge_is_beam=(rtype == RIDGE_TYPE_LVL))
+        self._add_stick_ceiling_and_ties(
+            report, sched, span, length, sp, joist_cath, rooms=under,
+            scene_items=all_items, along_y=not ridge_x)
+        eaves = [ed['runs'][sd] for sd in ((('y0', 'y1') if ridge_x else ('x0', 'x1')))
+                 if sd in ed['runs']]
+        rakes, barges = [], []
+        for ext_rake in (k1, k2):
+            if ext_rake:
+                rakes += [s1, s2]
+                barges += [s1, s2]
+        looks = (math.floor(span * 12 / 24) + 1) * (int(k1) + int(k2))
+        self._piece_accessories(report, sched, eaves + rakes, barges, [], looks,
+                                2 * n, sp, 'exterior eaves + rakes')
+        return area
+
+    def _piece_accessories(self, report, sched, sub_runs, barges, _unused,
+                           looks, rafter_count, settings, cover):
+        """Fascia/subfascia on exterior runs only, barges and lookouts on
+        exterior rakes only, one hurricane tie per rafter."""
+        ov_ft = float(settings.rafter_overhang_ft or 0.0)
+
+        def _nested(runs, desc, note):
+            net = {}
+            for run in runs:
+                for stock, count in sched.fill_run(run).items():
+                    net[stock] = net.get(stock, 0) + count
+            for stock, count in sorted(net.items()):
+                report.add(self.CAT_ROOF, f'{desc} × {stock}\'', count, 'pcs', note)
+        if sub_runs:
+            _nested(sub_runs, '2x6 subfascia (gutter board)',
+                    f'{sum(sub_runs):.0f} lf {cover}; subfascia / gutter board')
+            _nested(sub_runs, '1x6 fascia',
+                    f'{sum(sub_runs):.0f} lf fascia over the subfascia')
+        if barges:
+            _nested(barges, '2x6 barge rafter', 'Two barge rafters on each exterior gable rake')
+        if looks:
+            look_len = sched.round_up(max(6.0, ov_ft + 3.0))
+            report.add(self.CAT_ROOF, f'2x4 lookout × {look_len}\'', looks, 'pcs',
+                       'Exterior gable overhangs @ 24" o.c.')
+        report.add(self.CAT_ROOF, 'Hurricane tie (Simpson H2.5A)',
+                   rafter_count, 'each', '1 per rafter')
+        if rafter_count:
+            report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
+                       max(1, math.ceil(rafter_count * 8 / 100)), 'lbs',
+                       '~8 nails per connector')
+
     def _frame_roof_mass(self, report: MaterialReport, sched: LumberSchedule,
                          rooms: list[dict], settings: EstimatorSettings,
                          roof_items: list[dict], scene_items) -> None:
         """Frame one roof mass. With two or more drawn roof pieces over it,
-        each piece is framed on its own box, its own ridge ('x'/'y', else the
-        owner rule) at the drawn spacing, so the rafters follow the drawn
-        planes (GC-check-INTEG roof-on #2: kyle2's four pieces were framed as
-        one 116 x 50 ft gable, 176 rafters and a 120 ft LVL). One piece or
-        none keeps the plan-box path unchanged."""
+        each piece is framed on its own clipped box, its own ridge, pitch,
+        overhang and ridge position at the drawn spacing (GC-check-INTEG
+        roof-on #2, GC-check-INTEG-f101ca4 #1-#5). One piece or none keeps
+        the plan-box path unchanged."""
         pieces = self._drawn_roof_pieces(rooms, roof_items)
         if len(pieces) < 2:
             self._calc_roof(report, sched, rooms, settings,
                             roofs=roof_items, scene_items=scene_items)
             return
-        for rf, (x0, y0, x1, y1), box in pieces:
-            # Hip per piece, the 3D view rule: the hip setting, or a piece
-            # drawn with no ridge direction, ridge position, plate or peak.
-            hip = self._stick_roof_is_hip(settings, [rf])
+        geoms = self._roof_piece_geoms(pieces, report.warnings)
+        total_area = 0.0
+        notes = []
+        for g in geoms:
             under = []
             for r in rooms:
                 bx0, by0, bx1, by1 = self._box(r)
                 cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
-                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                if g['x0'] <= cx <= g['x1'] and g['y0'] <= cy <= g['y1']:
                     under.append(r)
-            rdg = str(rf.get('ridge') or '').lower()
             part = MaterialReport()
-            self._calc_roof(part, sched, [box], settings, roofs=[rf],
-                            scene_items=scene_items,
-                            ridge=rdg if rdg in ('x', 'y') else None,
-                            joist_rooms=under, hip=hip)
+            a = self._frame_roof_piece(part, sched, g, settings, under, scene_items)
+            total_area += a
+            notes.append(f'{g["label"]} {a:.0f}')
             self._merge_lines(report, part)
+            # GC-check-INTEG-f101ca4 #1: the piece's warnings come too.
+            for wmsg in part.warnings:
+                if wmsg not in report.warnings:
+                    report.warnings.append(wmsg)
+        waste = settings.waste_pct
+        sheets = math.ceil(self._waste(total_area, waste) / 32)
+        report.add(self.CAT_ROOF, '7/16" OSB roof sheathing (4×8 sheet)',
+                   sheets, 'sheets',
+                   f'{total_area:.0f} sqft roof area (drawn pieces, shared edges and '
+                   f'nested roofs once: ' + ', '.join(notes) + f' sqft) + {waste:.0f}% waste')
+        report.add(self.CAT_ROOF, '8d ring-shank roof sheathing nails (per lb)',
+                   max(1, math.ceil(sheets * 60 / 100)), 'lbs',
+                   '~60 nails per 4×8 sheet')
+        report.add(self.CAT_ROOF, 'Plywood H-clips (panel edge support)',
+                   sheets * 2, 'each', '~2 clips per sheet')
 
     @staticmethod
     def _merge_lines(report: MaterialReport, part: MaterialReport) -> None:
@@ -9637,7 +10087,9 @@ class MaterialEstimator:
                                   basis: str, r_sp: float,
                                   rafter_size: str = '2x6',
                                   cathedral: bool | None = None,
-                                  hip_lw: tuple[float, float] | None = None) -> str:
+                                  hip_lw: tuple[float, float] | None = None,
+                                  splice_supports=None, splice_label: str = '',
+                                  no_ties: bool = False) -> str:
         """List the 2x8 ridge or an unsized LVL; emit code/PE warnings.
 
         Returns the ridge_type schema value. Plumb-cut vs a 2x8 ridge uses
@@ -9648,11 +10100,15 @@ class MaterialEstimator:
             cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
         pitch = float(settings.roof_pitch or 4)
         member = rafter_size or '2x6'
-        rtype = ridge_type_for_stick(pitch, cathedral=cathedral, rafter_size=member)
+        rtype = ridge_type_for_stick(pitch, cathedral=(cathedral or no_ties),
+                                     rafter_size=member)
         plumb = plumb_cut_depth_in(member, pitch)
         if ridge_ft > 0:
             if rtype == RIDGE_TYPE_LVL:
                 why = []
+                if no_ties and not cathedral:
+                    why.append('no ceiling joists or rafter ties under this '
+                               'roof piece')
                 if cathedral:
                     why.append(
                         'cathedral ceiling (no ceiling joists or rafter ties)')
@@ -9660,7 +10116,12 @@ class MaterialEstimator:
                     why.append(
                         f'{member} plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
                         f'({RIDGE_2X8_DEPTH_IN:g}", IRC R802.3)')
-                n_lvl, lvl_len = lvl_ridge_pieces(ridge_ft)
+                if splice_supports is not None:
+                    self._add_lvl_spliced(report, ridge_ft, splice_supports,
+                                          splice_label, why)
+                    n_lvl, lvl_len = 0, 0
+                else:
+                    n_lvl, lvl_len = lvl_ridge_pieces(ridge_ft)
                 splice = (
                     f'{n_lvl} supplier lengths of {lvl_len} ft, spliced only '
                     f'over a post or bearing wall (no splice in a clear span); '
@@ -9671,9 +10132,10 @@ class MaterialEstimator:
                     + splice
                     + 'size by LVL supplier or licensed PE. '
                     + '; '.join(why))
-                report.add(self.CAT_ROOF,
-                           f'engineered ridge beam (LVL) × {lvl_len}\'',
-                           n_lvl, 'pcs', note)
+                if n_lvl:
+                    report.add(self.CAT_ROOF,
+                               f'engineered ridge beam (LVL) × {lvl_len}\'',
+                               n_lvl, 'pcs', note)
                 msg = (
                     'Engineered ridge beam (LVL) required: ' + '; '.join(why)
                     + '. Size by LVL supplier or licensed PE (IRC R802.3).')
@@ -9705,6 +10167,13 @@ class MaterialEstimator:
                 f'{listed} rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
                 + (f'({basis}) ' if basis else '')
                 + f'is {label}. Have the rafters checked by a supplier or PE.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        if no_ties and not cathedral:
+            msg = (
+                'Roof piece with no ceiling joists or rafter ties: engineered '
+                'ridge beam (LVL), size by LVL supplier or licensed PE '
+                '(IRC R802.3).')
             if msg not in report.warnings:
                 report.warnings.append(msg)
         if not cathedral:
@@ -11716,17 +12185,27 @@ class MaterialEstimator:
         cap = None
         pieces = self._drawn_roof_pieces(rooms, roofs)
         if len(pieces) >= 2:
-            ov = float(settings.rafter_overhang_ft or 0)
             ridge_lf = hip_lf = 0.0
-            for rf, _bx, box in pieces:
-                hp = self._hip_roof_edges([box], settings, [rf])
+            for g in self._roof_piece_geoms(pieces, []):
+                rf = g['rf']
+                sp = self._piece_settings(settings, rf)
+                ov = float(sp.rafter_overhang_ft or 0)
+                box = {'type': 'room', 'x': g['x0'], 'y': g['y0'],
+                       'w': g['x1'] - g['x0'], 'h': g['y1'] - g['y0']}
+                hp = self._hip_roof_edges([box], sp, [rf])
                 if hp is not None:
                     ridge_lf += hp['ridge_lf']
                     hip_lf += hp['hip_lf']
                 else:
                     rdg = str(rf.get('ridge') or '').lower()
-                    _sp, ev = self._plan_span([box], rdg if rdg in ('x', 'y') else None)
-                    ridge_lf += ev + 2 * ov
+                    w, h = box['w'] / 12.0, box['h'] / 12.0
+                    if rdg not in ('x', 'y'):
+                        rdg = 'y' if self.ridge_along_y(w, h) else 'x'
+                    e = g['ext']
+                    if rdg == 'x':
+                        ridge_lf += w + ov * (e['x0'] + e['x1'])
+                    else:
+                        ridge_lf += h + ov * (e['y0'] + e['y1'])
             cap = (ridge_lf, hip_lf)
         self._calc_roofing_one(report, rooms, settings, roofs=roofs, cap=cap)
 
