@@ -759,7 +759,10 @@ class WallItem(_SelectableMixin, QGraphicsLineItem):
         length = QLineF(p.x() + ln.x1(), p.y() + ln.y1(),
                         p.x() + ln.x2(), p.y() + ln.y2()).length()
         label  = WALL_TYPES.get(self.wall_type, WALL_TYPES['interior'])[0]
-        text = f"Wall ({label})\n  {_ft(length / 12)} long"
+        # CP-UI-065: 'Interior wall, 4"' instead of 'Wall (Interior (4"))'.
+        name, _sp, size = label.partition(' (')
+        head = f'{name} wall, {size[:-1]}' if size.endswith(')') else f'{label} wall'
+        text = f"{head}\n  {_ft(length / 12)} long"
         stamp = story_stamp(self.story)
         if stamp:
             text += f"\n  {stamp}"

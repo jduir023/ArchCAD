@@ -17,6 +17,7 @@ from pathlib import Path as _Path
 
 from PySide6.QtCore  import (
     Qt, QPointF, QLineF, QRectF, Signal, QEvent, QSettings, QStandardPaths,
+    QTimer,
 )
 from PySide6.QtGui   import (QPainter, QPen, QBrush, QColor, QImage, QPixmap,
                            QUndoStack, QUndoCommand, QPolygonF)
@@ -187,7 +188,11 @@ def choose_file_path(parent, title, name_filter, save=False, start_dir=''):
 GRID_MINOR  = 12    # inches (1 ft)
 GRID_MAJOR  = 48    # inches (4 ft)
 SNAP_IN     = 12    # default snap — 1 ft
-SCENE_HALF  = 1440  # 120 ft each way  (240 ft total canvas)
+SCENE_HALF  = 1440  # 120 ft each way at start; grows to fit (CP-UI-027)
+SCENE_GROW  = 600   # 50 ft margin kept around the drawing when the sheet grows
+ZOOM_MIN    = 0.02  # view scale limits, px per inch (CP-UI-025)
+ZOOM_MAX    = 50.0
+ENDPOINT_SNAP_PX = 10   # wall-end snap reach in screen pixels (CP-UI-019)
 
 # ── Tool IDs ─────────────────────────────────────────────────────────────────
 
@@ -239,10 +244,17 @@ class _DeleteCmd(QUndoCommand):
 
 
 class _MoveCmd(QUndoCommand):
-    """data: list of (item, old_QPointF, new_QPointF)"""
-    def __init__(self, data, parent=None):
+    """data: list of (item, old_QPointF, new_QPointF)
+
+    merge_key (CP-UI-026): arrow-key nudges of the same selection fold into
+    one undo step; mouse drags and typed moves pass None and never merge.
+    """
+    _MERGE_ID = 0x4D56  # 'MV'
+
+    def __init__(self, data, parent=None, merge_key=None):
         super().__init__(f'Move {len(data)} item(s)', parent)
         self._data = data
+        self._merge_key = merge_key
         # Doors/windows moved together with their own wall go rigidly with it.
         # Their wall_id, offset and flip cannot change in such a move, so keep
         # them and put them back after every redo/undo, whatever the order.
@@ -253,6 +265,19 @@ class _MoveCmd(QUndoCommand):
                     and it.wall_id in wall_ids and it.parentItem() is None):
                 self._rigid.append((it, it.wall_id, float(it.offset_in),
                                     bool(it._host_flip), it._host_pref))
+
+    def id(self):
+        return self._MERGE_ID if self._merge_key is not None else -1
+
+    def mergeWith(self, other):
+        if (not isinstance(other, _MoveCmd) or self._merge_key is None
+                or other._merge_key != self._merge_key
+                or len(other._data) != len(self._data)
+                or any(a[0] is not b[0] for a, b in zip(self._data, other._data))):
+            return False
+        self._data = [(it, old, o_new) for (it, old, _n), (_i, _o, o_new)
+                      in zip(self._data, other._data)]
+        return True
 
     def _run(self, forward: bool):
         for it, *_r in self._rigid:
@@ -319,12 +344,37 @@ class _UngroupCmd(QUndoCommand):
 
 
 class _PropCmd(QUndoCommand):
-    """Generic property change: stores apply/revert callables. First redo is a no-op."""
-    def __init__(self, label: str, apply_fn, revert_fn, parent=None):
+    """Generic property change: stores apply/revert callables.
+
+    Contract (CQ-30): the caller applies the change itself, then pushes the
+    command.  QUndoStack.push() calls redo() once at once; that first redo is
+    a no-op so the change is not applied twice.  Later redos call apply_fn,
+    undo calls revert_fn.
+
+    merge_key (CP-UI-059): commands pushed one after another with the same
+    non-None key fold into one undo step (e.g. four spin-box clicks on the
+    same wall's thickness).  The first command keeps its revert_fn (the
+    value before the run) and takes the newest apply_fn.
+    """
+    _MERGE_ID = 0x5043  # 'PC'
+
+    def __init__(self, label: str, apply_fn, revert_fn, parent=None,
+                 merge_key=None):
         super().__init__(label, parent)
         self._apply  = apply_fn
         self._revert = revert_fn
         self._first  = True
+        self._merge_key = merge_key
+
+    def id(self):
+        return self._MERGE_ID if self._merge_key is not None else -1
+
+    def mergeWith(self, other):
+        if (not isinstance(other, _PropCmd) or self._merge_key is None
+                or other._merge_key != self._merge_key):
+            return False
+        self._apply = other._apply
+        return True
 
     def undo(self): self._revert()
 
@@ -440,6 +490,9 @@ class CADCanvas(QGraphicsView):
         self._roof_pitch      = 4         # rise per 12, for the Roof tool
         self._elev_story      = 1         # floor the next room, wall, or roof sits on
         self._stack_raise     = None      # (item, z) temporarily raised for stacked pick
+        self._space_down      = False     # Space held: left-drag pans (CP-UI-008)
+        self._snap_marker     = None      # QPointF of the wall end being snapped to
+        self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
         self._project_foundation = None   # 3D foundation key saved in the .acad
         self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
@@ -506,6 +559,7 @@ class CADCanvas(QGraphicsView):
             except RuntimeError:
                 pass  # C++ object deleted during teardown
         scene.selectionChanged.connect(_on_sel_changed)
+        scene.changed.connect(self._queue_scene_grow)
 
     # ── Tool ──────────────────────────────────────────────────────────────────
 
@@ -631,13 +685,126 @@ class CADCanvas(QGraphicsView):
         s = self._snap
         return QPointF(round(pt.x() / s) * s, round(pt.y() / s) * s)
 
+    # ── B6 editor helpers (CP-UI-019/022/024/025/027/031/033) ───────────────────
+
+    def _wall_snap_pt(self, raw: QPointF, fallback: QPointF) -> QPointF:
+        """A wall end within ENDPOINT_SNAP_PX screen pixels wins over the grid.
+
+        Lets a 13' 6" wall meet the next wall exactly even on a 12" grid.
+        Sets _snap_marker so drawForeground shows where it snapped.
+        """
+        if not self._snap_enabled:
+            marker = None
+            best = fallback
+        else:
+            m11 = abs(self.transform().m11()) or 1.0
+            reach = ENDPOINT_SNAP_PX / m11
+            best, best_d, marker = fallback, reach, None
+            for item in self.scene().items():
+                if (item is self._preview or not isinstance(item, WallItem)
+                        or item.parentItem() is not None or not item.isVisible()):
+                    continue
+                ln = item.line()
+                for end in (ln.p1(), ln.p2()):
+                    q = item.mapToScene(end)
+                    d = math.hypot(q.x() - raw.x(), q.y() - raw.y())
+                    if d <= best_d:
+                        best, best_d, marker = QPointF(q), d, QPointF(q)
+        if marker != self._snap_marker:
+            self._snap_marker = marker
+            self.viewport().update()
+        return best
+
+    def _opening_on_wall(self, item) -> bool:
+        """True when a door, window or cased opening sits on a wall."""
+        if item is None:
+            return False
+        if isinstance(item, (DoorItem, WindowItem)):
+            return bool(getattr(item, 'wall_id', None))
+        hit = self._nearest_wall_hit(item.pos(), reach=1.0)
+        return hit is not None
+
+    def _prompt_text_at(self, pt: QPointF):
+        """Text tool: ask for the label once the click is done (CP-UI-024)."""
+        text, ok = QInputDialog.getText(self, 'Add Text', 'Enter label:')
+        if ok and text.strip():
+            item = TextItem(text.strip(), self._text_size)
+            item.setPos(pt)
+            self.scene().addItem(item)
+            item._layer_idx = self._active_layer
+            self._apply_layer_state(item, notify=True)
+            self._undo_stack.push(_AddCmd(self.scene(), item))
+
+    def _apply_layer_state(self, item, notify: bool = False):
+        """Give an item its layer's visibility and lock (CP-UI-031/032/033).
+
+        The item's own lock (Lock button) and the layer lock are kept apart:
+        it is movable only when neither is set, and selectable unless the
+        layer is locked, so a hand-locked item can still be picked and
+        unlocked.
+        """
+        idx = getattr(item, '_layer_idx', 0)
+        layer = self._layers[idx] if 0 <= idx < len(self._layers) else None
+        layer_locked = bool(layer and layer.get('locked'))
+        self._sync_item_visible(item)
+        if hasattr(item, 'to_dict'):
+            own = bool(getattr(item, '_locked', False))
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable,
+                         not (layer_locked or own))
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
+                         not layer_locked)
+        if notify and layer is not None and (layer_locked or not layer.get('visible', True)):
+            state = 'hidden' if not layer.get('visible', True) else 'locked'
+            if layer_locked and not layer.get('visible', True):
+                state = 'hidden and locked'
+            self.status_notice.emit(
+                f'Drawn on layer \u201c{layer.get("name", "")}\u201d, which is {state}. '
+                'Change it on the Layers tab.')
+
+    def scale(self, sx, sy):
+        """QGraphicsView.scale with zoom limits (CP-UI-025)."""
+        cur = abs(self.transform().m11()) or 1.0
+        target = cur * abs(sx)
+        if sx == sy and sx > 0:
+            clamped = min(max(target, ZOOM_MIN), ZOOM_MAX)
+            if abs(clamped - target) > 1e-12:
+                f = clamped / cur
+                sx = sy = f
+            if abs(sx - 1.0) < 1e-12:
+                return
+        super().scale(sx, sy)
+
+    def _queue_scene_grow(self, *_):
+        if self._grow_pending:
+            return
+        self._grow_pending = True
+        QTimer.singleShot(0, self._grow_scene_rect)
+
+    def _grow_scene_rect(self, extra: QPointF | None = None):
+        """Grow (never shrink) the sheet to fit the drawing plus 50 ft (CP-UI-027)."""
+        self._grow_pending = False
+        try:
+            sc = self.scene()
+        except RuntimeError:
+            return
+        if sc is None:
+            return
+        rect = QRectF(sc.sceneRect())
+        want = sc.itemsBoundingRect()
+        if extra is not None:
+            want = want.united(QRectF(extra, extra).adjusted(-1, -1, 1, 1))
+        if want.isEmpty():
+            return
+        want = want.adjusted(-SCENE_GROW, -SCENE_GROW, SCENE_GROW, SCENE_GROW)
+        if rect.contains(want):
+            return
+        sc.setSceneRect(rect.united(want))
+
     def _fmt_pos(self, pt: QPointF) -> str:
-        def _fi(v):
-            total = int(round(abs(v)))
-            sign  = '-' if v < 0 else ' '
-            return f"{sign}{total // 12}'-{total % 12:02d}\""
+        # CP-UI-060: the same ft-in format as the plan labels and Properties.
+        from items import _ft
         scale_str = f'  [{self.scale_ratio}:1 scale]'
-        return f"X: {_fi(pt.x())}   Y: {_fi(pt.y())}{scale_str}"
+        return f"X: {_ft(pt.x() / 12.0)}   Y: {_ft(pt.y() / 12.0)}{scale_str}"
 
     # ── Detected rooms (port item 2, room_detect.py) ───────────────────────────
 
@@ -830,6 +997,16 @@ class CADCanvas(QGraphicsView):
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        mk = getattr(self, '_snap_marker', None)
+        if mk is not None and self._tool == TOOL_WALL:
+            # CP-UI-019: square on the wall end being snapped to.
+            m11 = abs(self.transform().m11()) or 1.0
+            h = 5.0 / m11
+            painter.save()
+            painter.setPen(QPen(QColor('#40d0ff'), 0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(mk.x() - h, mk.y() - h, 2 * h, 2 * h))
+            painter.restore()
         if not getattr(self, '_show_room_dims', False):
             return
         from items import _lbl
@@ -922,8 +1099,9 @@ class CADCanvas(QGraphicsView):
 
         if self._tool == TOOL_SELECT:
             if (event.button() == Qt.MouseButton.LeftButton
-                    and self.itemAt(event.pos()) is None):
-                # Drag on empty space → pan the canvas
+                    and self._space_down):
+                # Space + drag pans (CP-UI-008); a plain drag on empty space
+                # now draws a selection box (RubberBandDrag, set_tool).
                 self._sel_pan_last = event.position()
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
@@ -946,6 +1124,8 @@ class CADCanvas(QGraphicsView):
 
         if event.button() == Qt.MouseButton.LeftButton:
             pt = self._snap_pt(self.mapToScene(event.position().toPoint()))
+            if self._tool == TOOL_WALL:
+                pt = self._wall_snap_pt(self.mapToScene(event.position().toPoint()), pt)
             self._drawing    = True
             self._draw_start = pt
 
@@ -1012,6 +1192,7 @@ class CADCanvas(QGraphicsView):
                 post.setPos(pt)
                 self.scene().addItem(post)
                 post._layer_idx = self._active_layer
+                self._apply_layer_state(post, notify=True)
                 self._undo_stack.push(_AddCmd(self.scene(), post))
                 self._drawing = False   # no drag phase
 
@@ -1038,14 +1219,10 @@ class CADCanvas(QGraphicsView):
                 self.scene().addItem(self._preview)
 
             elif self._tool == TOOL_TEXT:
-                text, ok = QInputDialog.getText(self, 'Add Text', 'Enter label:')
-                if ok and text.strip():
-                    item = TextItem(text.strip(), self._text_size)
-                    item.setPos(pt)
-                    self.scene().addItem(item)
-                    item._layer_idx = self._active_layer
-                    self._undo_stack.push(_AddCmd(self.scene(), item))
+                # CP-UI-024: ask after the click has finished, not inside
+                # the press, so the release does not land in the dialog.
                 self._drawing = False
+                QTimer.singleShot(0, lambda p=QPointF(pt): self._prompt_text_at(p))
 
             elif self._tool == TOOL_FIXTURE and self._fixture_type:
                 if is_cased_catalog_key(self._fixture_type):
@@ -1065,6 +1242,7 @@ class CADCanvas(QGraphicsView):
                     item.setPos(pt)
                     item._layer_idx = self._active_layer
                     self.scene().addItem(item)
+                    self._apply_layer_state(item, notify=True)
                     self._undo_stack.push(_AddCmd(self.scene(), item))
                     self._drawing = False
 
@@ -1095,7 +1273,21 @@ class CADCanvas(QGraphicsView):
             event.accept()
             return
 
-        pt = self._snap_pt(self.mapToScene(event.position().toPoint()))
+        raw_scene = self.mapToScene(event.position().toPoint())
+        pt = self._snap_pt(raw_scene)
+        if self._tool == TOOL_WALL:
+            pt = self._wall_snap_pt(raw_scene, pt)
+            if (self._drawing and self._draw_start is not None
+                    and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                # Shift = ortho: keep the wall level or plumb (CP-UI-019).
+                s = self._draw_start
+                if abs(pt.x() - s.x()) >= abs(pt.y() - s.y()):
+                    pt = QPointF(pt.x(), s.y())
+                else:
+                    pt = QPointF(s.x(), pt.y())
+        elif self._snap_marker is not None:
+            self._snap_marker = None
+            self.viewport().update()
         self.status_message.emit(self._fmt_pos(pt))
 
         if self._drawing and self._preview:
@@ -1267,10 +1459,19 @@ class CADCanvas(QGraphicsView):
                     keep = self._preview.line().length() >= self._snap
 
                 elif self._tool == TOOL_DOOR or isinstance(self._preview, CasedOpeningItem):
-                    keep = True   # single-click placement
+                    # CP-UI-022: an opening must sit on a wall.
+                    keep = self._opening_on_wall(self._preview)
+                    if not keep:
+                        self.status_notice.emit(
+                            'Click on a wall to place a door or opening '
+                            '(within 3 ft of the wall line). Nothing was added.')
 
                 elif self._tool == TOOL_WINDOW:
-                    keep = True   # click-to-place at preset width
+                    keep = self._opening_on_wall(self._preview)
+                    if not keep:
+                        self.status_notice.emit(
+                            'Click on a wall to place a window '
+                            '(within 3 ft of the wall line). Nothing was added.')
 
                 elif self._tool == TOOL_DIMENSION:
                     keep = math.hypot(
@@ -1292,15 +1493,18 @@ class CADCanvas(QGraphicsView):
                     self._preview.setOpacity(1.0)
                     if isinstance(self._preview, CasedOpeningItem):
                         self._preview._refresh_host_walls()
+                    self._apply_layer_state(self._preview, notify=True)
                     self._undo_stack.push(_AddCmd(self.scene(), self._preview))
-                    if self._tool == TOOL_LINE:
-                        self.set_tool(TOOL_SELECT)
+                    # CP-UI-023: the Line tool stays active like the others.
                 else:
                     self.scene().removeItem(self._preview)
 
             self._preview    = None
             self._drawing    = False
             self._draw_start = None
+            if self._snap_marker is not None:
+                self._snap_marker = None
+                self.viewport().update()
             event.accept()
             return
 
@@ -1441,7 +1645,9 @@ class CADCanvas(QGraphicsView):
                     for i in self._items:
                         self._sc.addItem(i)
 
-            self._undo_stack.push(_MultiDelCmd(self.scene(), selected))
+            selected = self._skip_locked(list(selected), 'deleted')
+            if selected:
+                self._undo_stack.push(_MultiDelCmd(self.scene(), selected))
 
     def wheelEvent(self, event):
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
@@ -1476,14 +1682,24 @@ class CADCanvas(QGraphicsView):
             sel = [i for i in self.scene().selectedItems()
                    if hasattr(i, 'to_dict') and not getattr(i, '_locked', False)]
             if sel:
-                # Shift = 1-inch fine step; otherwise snap increment
-                step  = (1.0 if mods & Qt.KeyboardModifier.ShiftModifier
-                         else self._snap)
+                # Shift = 1-inch fine step; otherwise the snap increment,
+                # or 1 inch when snap is off (CP-UI-026).
+                fine = bool(mods & Qt.KeyboardModifier.ShiftModifier) or not self._snap_enabled
+                step  = 1.0 if fine else self._snap
                 delta = _ARROW[k] * step
                 data  = [(it, it.pos(), it.pos() + delta) for it in sel]
-                self._undo_stack.push(_MoveCmd(data))
+                # Consecutive nudges of the same items are one undo step.
+                self._undo_stack.push(_MoveCmd(data, merge_key='nudge'))
                 event.accept()
                 return
+
+        if k == Qt.Key.Key_Space and not event.isAutoRepeat():
+            # Space + left-drag pans in Select (CP-UI-008).
+            self._space_down = True
+            if self._tool == TOOL_SELECT:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
 
         if k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selected()
@@ -1500,9 +1716,32 @@ class CADCanvas(QGraphicsView):
         else:
             super().keyPressEvent(event)
 
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_down = False
+            if self._tool == TOOL_SELECT and not hasattr(self, '_sel_pan_last'):
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        self._space_down = False
+        super().focusOutEvent(event)
+
+    def _skip_locked(self, items, verb: str):
+        """Drop hand-locked items from an edit and say so (CP-UI-009)."""
+        locked = [i for i in items if getattr(i, '_locked', False)]
+        if locked:
+            n = len(locked)
+            self.status_notice.emit(
+                f'{n} locked item{"s" if n != 1 else ""} not {verb}. '
+                'Unlock it first (Properties > Unlock).')
+        return [i for i in items if not getattr(i, '_locked', False)]
+
     def delete_selected(self):
-        """Remove selected items via the undo stack."""
-        items = list(self.scene().selectedItems())
+        """Remove selected items via the undo stack. Locked items stay."""
+        items = self._skip_locked(list(self.scene().selectedItems()), 'deleted')
         if items:
             left = 0
             gone = {id(i) for i in items}
@@ -1527,6 +1766,7 @@ class CADCanvas(QGraphicsView):
         from fixtures import FixtureItem
         sel = [i for i in self.scene().selectedItems()
                if isinstance(i, (DoorItem, WindowItem, FixtureItem, CasedOpeningItem))]
+        sel = self._skip_locked(sel, 'rotated')
         if not sel:
             return
         cmds = []          # (label, apply, revert)
@@ -1743,15 +1983,20 @@ class CADCanvas(QGraphicsView):
         """Delete layer idx; items on it move to Layer 0.  Layer 0 is protected."""
         if len(self._layers) <= 1 or idx <= 0:
             return
+        moved = []
         for item in self.scene().items():
             li = getattr(item, '_layer_idx', 0)
             if li == idx:
                 item._layer_idx = 0
+                moved.append(item)
             elif li > idx:
                 item._layer_idx = li - 1
         self._layers.pop(idx)
         if self._active_layer >= len(self._layers):
             self._active_layer = len(self._layers) - 1
+        # CP-UI-033: moved items take Layer 0's visibility and lock.
+        for item in moved:
+            self._apply_layer_state(item)
         self.layers_changed.emit()
 
     def rename_layer(self, idx: int, name: str):
@@ -1795,10 +2040,8 @@ class CADCanvas(QGraphicsView):
             self._layers[idx]['locked'] = locked
             for item in self.scene().items():
                 if getattr(item, '_layer_idx', 0) == idx:
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable,
-                                 not locked)
-                    item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable,
-                                 not locked)
+                    # CP-UI-032: a hand lock survives a layer unlock.
+                    self._apply_layer_state(item)
     # ── Zoom helpers ──────────────────────────────────────────────────────────
 
     # ── Scale / page ──────────────────────────────────────────────────────────
@@ -1964,7 +2207,7 @@ class CADCanvas(QGraphicsView):
     def place_post_grid(self, origin_x: float, origin_y: float,
                         width: float, height: float,
                         spacing_x: float, spacing_y: float,
-                        post_size: float):
+                        post_size: float, skip_existing: bool = False):
         """Place a grid of posts at spacing_x / spacing_y intervals (undoable).
 
         Uses the same grid as the material takeoff, so the far edge is a post
@@ -1975,9 +2218,16 @@ class CADCanvas(QGraphicsView):
         from estimator import MaterialEstimator
         xs = MaterialEstimator._grid_positions(width, spacing_x)
         ys = MaterialEstimator._grid_positions(height, spacing_y)
+        have = []
+        if skip_existing:   # CP-UI-020: no doubled posts
+            have = [(p.pos().x(), p.pos().y()) for p in self.scene().items()
+                    if isinstance(p, PostItem) and p.parentItem() is None]
         posts = []
         for x in xs:
             for y in ys:
+                px, py = origin_x + x, origin_y + y
+                if any(abs(px - hx) < 1.0 and abs(py - hy) < 1.0 for hx, hy in have):
+                    continue
                 post = PostItem(post_size)
                 post.setPos(origin_x + x, origin_y + y)
                 post._layer_idx = self._active_layer
@@ -1995,17 +2245,18 @@ class CADCanvas(QGraphicsView):
         import store_license
         if not store_license.allow(self):
             return False
+        # CP-UI-047: say so before asking for a file name.
+        rect = self.scene().itemsBoundingRect()
+        if rect.isEmpty():
+            QMessageBox.information(
+                self, 'Export PNG', 'The drawing is empty, so there is nothing to export.')
+            return False
         path = choose_file_path(
             self, 'Export PNG', 'PNG Images (*.png)', save=True)
         if not path:
             return False
-        if not path.endswith('.png'):
+        if not path.lower().endswith('.png'):
             path += '.png'
-
-        rect = self.scene().itemsBoundingRect()
-        if rect.isEmpty():
-            QMessageBox.information(self, 'Export', 'Nothing to export.')
-            return False
 
         margin = GRID_MAJOR
         rect.adjust(-margin, -margin, margin, margin)

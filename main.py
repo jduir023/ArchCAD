@@ -143,6 +143,62 @@ QCheckBox::indicator {
     border: 1px solid #444; border-radius: 2px; background: #141414;
 }
 QCheckBox::indicator:checked { background: #c85a14; border-color: #e07020; }
+/* CP-UI-040: partly ticked (= auto) must not look like unticked. */
+QCheckBox::indicator:indeterminate {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #141414, stop:0.42 #141414, stop:0.43 #8a5a30,
+        stop:0.57 #8a5a30, stop:0.58 #141414, stop:1 #141414);
+    border-color: #c85a14;
+}
+QRadioButton { color: #e6e6e6; spacing: 6px; }
+QRadioButton::indicator {
+    width: 13px; height: 13px; border-radius: 7px;
+    border: 1px solid #444; background: #141414;
+}
+QRadioButton::indicator:checked { background: #c85a14; border-color: #e07020; }
+
+/* CP-UI-072: visible spin-box arrows on the dark theme. */
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    background: #1e1e1e; border-left: 1px solid #333; width: 16px;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: #2a2a2a; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    width: 0; height: 0;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-bottom: 5px solid #d0d0d0;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    width: 0; height: 0;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid #d0d0d0;
+}
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled { border-bottom-color: #555; }
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled { border-top-color: #555; }
+QComboBox::down-arrow {
+    width: 0; height: 0;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid #d0d0d0;
+}
+
+/* CP-UI-073: explicit dark rules instead of the Fusion fallback. */
+QGroupBox {
+    border: 1px solid #2a2a2a; border-radius: 4px;
+    margin-top: 10px; padding-top: 6px; color: #e6e6e6;
+}
+QGroupBox::title {
+    subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #ff8833;
+}
+QTextEdit, QPlainTextEdit, QTextBrowser {
+    background: #0d0d0d; color: #e6e6e6; border: 1px solid #222;
+    selection-background-color: #c85a14;
+}
+QProgressBar {
+    background: #141414; color: #e6e6e6; border: 1px solid #333;
+    border-radius: 3px; text-align: center;
+}
+QProgressBar::chunk { background: #c85a14; border-radius: 2px; }
 
 QHeaderView::section {
     background: #111;
