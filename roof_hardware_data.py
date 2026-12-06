@@ -43,13 +43,26 @@ def _f(v, default=0.0):
         return float(default)
 
 
+def station_count(length_in, spacing_in) -> int:
+    """Rafter pairs / trusses / joists along a run, both ends included:
+    ceil(L / s) + 1, so no bay is wider than the spacing (GC-check-B4 B4-7,
+    owner formula (L/s + 1) rounded up; IRC R802.4 spacing is a maximum).
+    Exact multiples are unchanged (480/16 -> 31)."""
+    length_in = float(length_in or 0.0)
+    spacing_in = float(spacing_in or 0.0) or 24.0
+    if length_in <= 0:
+        return 0
+    return int(math.ceil(length_in / spacing_in - 1e-9)) + 1
+
+
 def truss_stations_in(length_in, spacing_in):
-    """Truss (or rafter-pair) stations along the eave, both end walls included."""
+    """Truss (or rafter-pair) stations along the eave, both end walls included.
+    The last bay is the short one (station_count)."""
     length_in = float(length_in)
     spacing_in = float(spacing_in) or 24.0
     if length_in <= 0:
         return []
-    total = int(math.floor(length_in / spacing_in)) + 1
+    total = station_count(length_in, spacing_in)
     if total <= 1:
         return [0.0, length_in] if length_in > 0 else [0.0]
     return [i * spacing_in for i in range(total - 1)] + [length_in]

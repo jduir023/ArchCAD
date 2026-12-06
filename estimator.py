@@ -20,7 +20,7 @@ from typing import List, Optional
 from roof_hardware_data import (
     BRACE_STOCK_FT, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_LVL,
     hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
-    ridge_type_for_stick, roof_hardware_points, truss_stations_in,
+    ridge_type_for_stick, roof_hardware_points, truss_stations_in, station_count,
 )
 
 # ── Stock lumber lengths available for purchase ───────────────────────────────
@@ -1764,6 +1764,15 @@ def describe_estimate(width_ft: float, length_ft: float, kind: str,
 # swap when the file actually records trusses).
 ROOF_FRAMING_WHEN_MISSING = 'stick'
 # New drawings, the Roof page, and a newly saved .acad default to trusses.
+# GC-check-B4 B4-2 / B4-6 (IRC 2024 R403.1): a house or garage needs a perimeter
+# foundation; posts are for decks, porches, pergolas and pole barns. Which one
+# (crawl 'footer_block' or 'slab') is an OWNER DECISION. Until it is made this
+# single constant keeps today's value, so no takeoff moves; the Materials combo
+# and EstimatorSettings both read it.
+HOUSE_DEFAULT_FOUNDATION = 'posts'
+FOUNDATION_LABELS = {'posts': 'Posts (4x4)', 'footer_block': 'Footer & CMU Block',
+                     'slab': 'Concrete Pad (Slab)', 'concrete_wall': 'Poured Concrete Wall'}
+
 ROOF_FRAMING_NEW_DEFAULT = 'truss'
 
 
@@ -2319,7 +2328,7 @@ class EstimatorSettings:
     window_specs:        list  = field(default_factory=list)
 
     # Foundation
-    foundation_type:     str   = 'posts'   # 'posts'|'footer_block'|'slab'|'concrete_wall'
+    foundation_type:     str   = HOUSE_DEFAULT_FOUNDATION   # 'posts'|'footer_block'|'slab'|'concrete_wall'
     post_size:           str   = '4x4'     # '4x4' | '6x6'
     crawl_space_ht_in:   float = 30.0      # crawl space height for footer_block (in)
 
@@ -3142,7 +3151,7 @@ def collar_tie_count_and_oc(eave_ft, rafter_spacing_in) -> tuple[int, float]:
     if r <= 0:
         r = 24.0
     oc = collar_tie_oc_in(r)
-    n_rafters = math.floor(float(eave_ft) * 12.0 / r) + 1
+    n_rafters = station_count(float(eave_ft) * 12.0, r)       # B4-7
     step = max(1, int(round(oc / r)))
     n = len([i for i in range(1, n_rafters - 1) if i % step == 0])
     return n, oc
@@ -4016,17 +4025,28 @@ class MaterialEstimator:
         return inches / 12.0
 
     @staticmethod
+    def ridge_along_y(w, h) -> bool:
+        """Gable ridge direction for a w (X) x h (Y) box: the owner rule, rafters
+        span the short side, ridge and eaves on the long side, gable ends on the
+        short ends (GC-check-B4 B4-9). Square boxes keep the ridge along Y.
+        The 3D roof asks this same function (framing_layout.ridge_along_y)."""
+        return float(w) <= float(h)
+
+    @staticmethod
     def _plan_span(rooms: list[dict]) -> tuple[float, float]:
         """Return (span_ft, eave_ft) for a gable over these rooms.
 
-        Width, the X extent, is the front wall, so the rafters span it.
-        The ridge and the eaves run the depth, the Y extent.
+        The rafters span the short side and the ridge and eaves run the long
+        side (ridge_along_y; B4-9). Before B4b the X extent was always the span.
         """
         if not rooms:
             return 0.0, 0.0       # walls but no rooms: max() of nothing raised
         xs = [r['x'] for r in rooms] + [r['x'] + r['w'] for r in rooms]
         ys = [r['y'] for r in rooms] + [r['y'] + r['h'] for r in rooms]
-        return (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
+        w_ft, h_ft = (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
+        if MaterialEstimator.ridge_along_y(w_ft, h_ft):
+            return w_ft, h_ft
+        return h_ft, w_ft
 
     @staticmethod
     def _wall_len_ft(d: dict) -> float:
@@ -9152,6 +9172,36 @@ class MaterialEstimator:
                        max(1, math.ceil(rafter_count * 8 / 100)), 'lbs',
                        '~8 nails per connector')
 
+    @staticmethod
+    def _ceiling_joist_jobs(rooms, span_ft: float, eave_ft: float) -> list:
+        """(span_ft, eave_ft, room) per ceiling-joist job: every room that is
+        not open or cathedral, joists parallel to the rafters, i.e. spanning
+        the roof box's short side (ridge_along_y, B4-9). No rooms: one job over
+        the plan box. The 3D view draws these same jobs
+        (framing_layout.ceiling_joist_lines)."""
+        jobs = []
+        room_list = [r for r in (rooms or [])
+                     if isinstance(r, dict) and r.get('type', 'room') == 'room']
+        if not room_list:
+            return [(span_ft, eave_ft, None)]
+        xs = [float(r.get('x', 0) or 0) for r in room_list]
+        xs += [float(r.get('x', 0) or 0) + float(r.get('w', 0) or 0) for r in room_list]
+        ys = [float(r.get('y', 0) or 0) for r in room_list]
+        ys += [float(r.get('y', 0) or 0) + float(r.get('h', 0) or 0) for r in room_list]
+        along_y = MaterialEstimator.ridge_along_y(max(xs) - min(xs), max(ys) - min(ys))
+        for r in room_list:
+            if _room_is_open_ceiling(r):
+                continue
+            if room_ceiling_type(r) == 'cathedral':
+                continue
+            w_ft = float(r.get('w', 0) or 0) / 12.0
+            h_ft = float(r.get('h', 0) or 0) / 12.0
+            r_span, r_eave = (w_ft, h_ft) if along_y else (h_ft, w_ft)
+            if r_span <= 0 or r_eave <= 0:
+                continue
+            jobs.append((r_span, r_eave, r))
+        return jobs
+
     def _add_stick_ceiling_and_ties(self, report: MaterialReport,
                                     sched: LumberSchedule, span_ft: float,
                                     eave_ft: float, settings: EstimatorSettings,
@@ -9166,28 +9216,12 @@ class MaterialEstimator:
         if cathedral:
             return
         r_sp = float(settings.rafter_spacing or 16)
-        jobs = []
-        room_list = [r for r in (rooms or [])
-                     if isinstance(r, dict) and r.get('type', 'room') == 'room']
-        if room_list:
-            for r in room_list:
-                if _room_is_open_ceiling(r):
-                    continue
-                if room_ceiling_type(r) == 'cathedral':
-                    continue
-                # Same axes as _plan_span: rafters/joists span X (width).
-                r_span = float(r.get('w', 0) or 0) / 12.0
-                r_eave = float(r.get('h', 0) or 0) / 12.0
-                if r_span <= 0 or r_eave <= 0:
-                    continue
-                jobs.append((r_span, r_eave, r))
-        else:
-            jobs.append((span_ft, eave_ft, None))
+        jobs = self._ceiling_joist_jobs(rooms, span_ft, eave_ft)
         if not jobs:
             return
         listed = 0
         for j_span, j_eave, _room in jobs:
-            n = math.floor(j_eave * 12 / r_sp) + 1
+            n = station_count(j_eave * 12, r_sp)               # B4-7
             stock = ceiling_joist_stock_ft(j_span)
             half = float(j_span or 0.0) / 2.0
             need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
@@ -9423,7 +9457,7 @@ class MaterialEstimator:
                     hip=True)
             else:
                 rafter_stock = sched.round_up(slope_len_ft)
-                rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
+                rafter_count = station_count(eave_ft * 12, r_sp) * 2  # both sides (B4-7)
                 note = (f'{rafter_count} rafters × {rafter_stock} ft. '
                         f'IRC size for a {r_run:.1f} ft run '
                         + (f'({basis}) ' if basis else '')
@@ -9497,7 +9531,7 @@ class MaterialEstimator:
             sp_label = f'{sp_in:.0f}" o.c.'
         else:
             sp_label = f'{sp_in:g}" o.c.'
-        total      = math.floor(bldg_l_ft * 12 / sp_in) + 1
+        total      = station_count(bldg_l_ft * 12, sp_in)       # B4-7
         gable_ends = 2 if total >= 2 else 0
         common     = max(0, total - gable_ends)
 

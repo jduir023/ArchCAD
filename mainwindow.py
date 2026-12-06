@@ -43,6 +43,8 @@ from estimator import (
     RAFTER_OVERHANG_DEFAULT_FT, RAFTER_OVERHANG_UI_INIT_IN,
     RAFTER_OVERHANG_LEGACY_FT, RAFTER_OVERHANG_LEGACY_IN,
     rafter_overhang_from_acad, put_rafter_overhang, room_ceiling_combo_state,
+    HOUSE_DEFAULT_FOUNDATION as _HOUSE_DEFAULT_FOUNDATION,
+    FOUNDATION_LABELS as _EST_FOUNDATION_LABELS,
 )
 from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
@@ -536,6 +538,18 @@ def _clip_ftg_dia(dia: int) -> int:
 def _op(width_in, height_in, qty=1):
     """One opening-schedule entry (rough-opening width/height in inches)."""
     return {'width_in': float(width_in), 'height_in': float(height_in), 'qty': int(qty)}
+
+
+def _est_push_keep_tags(owner, cmd):
+    """Push an estimator-page sheet edit without clearing preset tags (CP-UI-001).
+    Module-level so tests that call MainWindow methods on a stand-in work."""
+    stack = owner._canvas._undo_stack
+    keep = getattr(stack, 'keeping_preset_tags', None)
+    if keep is None:
+        stack.push(cmd)
+        return
+    with keep():
+        stack.push(cmd)
 
 
 class _GeomSnapCmd(QUndoCommand):
@@ -3357,7 +3371,7 @@ class MainWindow(QMainWindow):
         self._est_foundation = _combo(
             ['Posts (4x4)', 'Posts (6x6)', 'Footer & CMU Block',
              'Concrete Pad (Slab)', 'Poured Concrete Wall'],
-            'Posts (4x4)')
+            _EST_FOUNDATION_LABELS[_HOUSE_DEFAULT_FOUNDATION])   # one constant (B4-6)
         self._est_post_sx   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_sy   = _dsb(8.0, 1, 50, 0.5, 1, ' ft')
         self._est_post_ht   = _dsb(3.0, 1, 30, 0.5, 1, ' ft')
@@ -3731,7 +3745,7 @@ class MainWindow(QMainWindow):
         self._est_chk_flooring      = _chk('🪵  Flooring',                  True)
         self._est_chk_doors_windows = _chk('🚪  Doors & windows',           True)
         self._est_chk_siding        = _chk('🏠  Exterior siding',           True)
-        self._est_chk_roof          = _chk('🔺  Roof framing',              False)
+        self._est_chk_roof          = _chk('🔺  Roof framing',              True)   # B4-13
         self._est_chk_roofing       = _chk('🏠  Roofing materials',         False)
         self._est_chk_trim          = _chk('🖼️  Interior trim',             False)
         self._est_chk_finish        = _chk('🎨  Finish & paint',            False)
@@ -5086,6 +5100,12 @@ class MainWindow(QMainWindow):
                 chk.setChecked(False)
                 chk.setEnabled(False)
 
+        # GC-check-B4 B4-13: a house lists its roof framing by default (no silent
+        # omission); a deck has none.
+        if key == 'building':
+            self._est_chk_roof.setChecked(True)
+        elif key == 'deck':
+            self._est_chk_roof.setChecked(False)
         # Structural roofing/roof-framing sensible for enclosed shells
         if key in ('garage', 'shed'):
             self._est_chk_roof.setChecked(True)
@@ -5245,8 +5265,7 @@ class MainWindow(QMainWindow):
         return keep()
 
     def _est_push_keep_tags(self, cmd):
-        with self._keeping_preset_tags():
-            self._canvas._undo_stack.push(cmd)
+        _est_push_keep_tags(self, cmd)
 
     def _est_apply_preset_body(self, preset: dict):
         p = dict(preset)
@@ -5818,8 +5837,10 @@ class MainWindow(QMainWindow):
         roof_framing = normalize_roof_framing(
             roof_sys.currentText() if roof_sys is not None else None)
         if structure != 'pole' and bkey in ('building', 'garage'):
-            # Houses stand on a perimeter foundation wall, never a post grid
-            # (3D only; sheds keep their blocks). Rides in the spec dict.
+            # Houses stand on a perimeter foundation wall (GC-check-B4: R403.1),
+            # never a bare post grid. On Posts (HOUSE_DEFAULT_FOUNDATION, owner
+            # to pick crawl or slab) 3D also draws the takeoff's post grid
+            # inside the wall so sub_post matches (Wren b9d4d18 walk).
             pole = {'house_foundation': True}
         if structure != 'pole' and bkey in _ENCLOSED_KEYS and hasattr(self, '_est_wain_on'):
             wst = self._est_wain_state()
@@ -5929,7 +5950,7 @@ class MainWindow(QMainWindow):
         def _set(t):
             cmb.setCurrentText(t)
         _set(new)
-        self._est_push_keep_tags(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Materials: Edit foundation', lambda: _set(new), lambda: _set(cur)))
         return True
 
@@ -6401,10 +6422,21 @@ class MainWindow(QMainWindow):
                 or d.get('peak_in') not in (None, '', 0, 0.0)
                 or d.get('ridge_at') not in (None, ''))
             for d in item_dicts)
-        open_style = (
-            'gable' if set_roof
-            else 'hip' if any(d.get('type') == 'roof' for d in item_dicts)
-            else 'gable')
+        # 3D follows the takeoff's roof style (GC-check-B4 B4-14): explicit
+        # roof pieces draw as drawn; otherwise the estimator's own hip rule
+        # (stick: Hip style or a bare drawn roof piece; truss: Hip truss type).
+        if set_roof:
+            open_style = 'gable'
+        else:
+            try:
+                from estimator import MaterialEstimator as _ME
+                _roofs = [d for d in item_dicts if d.get('type') == 'roof']
+                open_style = ('hip' if _ME._stick_roof_is_hip(self._build_est_settings(), _roofs)
+                              else 'gable')
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
+                open_style = ('hip' if any(d.get('type') == 'roof' for d in item_dicts)
+                              else 'gable')
         renderer = self._3d_renderer_pref()
         rich = False
         if renderer == 'denngl':
@@ -7292,7 +7324,7 @@ class MainWindow(QMainWindow):
         row['applied_label'] = new
         room.label = new
         room.update()
-        self._est_push_keep_tags(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Rename room',
             lambda it=room, v=new, r=row: _write(it, v, r),
             lambda it=room, v=old, r=row: _write(it, v, r)))
@@ -7343,7 +7375,7 @@ class MainWindow(QMainWindow):
                     pass
 
         _set(new_p, new_o, new_rp)
-        self._est_push_keep_tags(_PropCmd(
+        _est_push_keep_tags(self, _PropCmd(
             'Materials: Edit roof', lambda: _set(new_p, new_o, new_rp),
             lambda: _set(cur_p, cur_o, old_rp)))
         return True
@@ -7376,7 +7408,7 @@ class MainWindow(QMainWindow):
 
         new = (new_fs, new_cr, new_js)
         _set(new)
-        self._est_push_keep_tags(_PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
+        _est_push_keep_tags(self, _PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
         return True
 
     def _fix_set_size(self, item, w, h) -> bool:
@@ -7849,7 +7881,7 @@ class MainWindow(QMainWindow):
                 pairs.append((it, before, after))
         host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
         if pairs or host:
-            self._est_push_keep_tags(
+            _est_push_keep_tags(self, 
                 _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
             if gone:
                 self._canvas.status_notice.emit(detach_notice_text(len(gone)))

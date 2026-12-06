@@ -71,17 +71,25 @@ def _build(items, s, **kw):
 
 # ── CQ-03 / CQ-06: ground level and foundation from the takeoff settings ──────
 def test_grade_follows_crawl_and_post_height():
+    # B4b row 9 (GC): crawl grade is B3's grade-to-top-of-floor
+    # (crawl + floor depth), not the crawl height alone.
+    from code_checks_irc import first_floor_above_grade_in
+    s30 = _settings(foundation_type='footer_block')
+    s42 = _settings(foundation_type='footer_block', crawl_space_ht_in=42.0)
+    z30, z42 = -first_floor_above_grade_in(s30), -first_floor_above_grade_in(s42)
+    assert z42 - z30 == -12.0 and z30 < -30.0
     items = [_room(0, 0, 240, 360)]
-    for kind, s, z in (('crawl', _settings(foundation_type='footer_block'), -30.0),
-                       ('crawl', _settings(foundation_type='footer_block',
-                                           crawl_space_ht_in=42.0), -42.0),
+    for kind, s, z in (('crawl', s30, z30),
+                       ('crawl', s42, z42),
                        ('piers', _settings(), -36.0),
                        ('piers', _settings(post_height_ft=5.0), -60.0)):
         faces, _ = _build(items, s, foundation=kind)
         ground = {round(p[2], 3) for f in faces if f.get('m') == 'ground' for p in f['v']}
         assert ground == {z}, (kind, ground)
     assert viewer3d._EST_SETTINGS is None          # restored after the build
-    assert viewer3d._grade_z('crawl') == -30.0 and viewer3d._grade_z('piers') == -36.0
+    assert viewer3d._grade_z('crawl') == round(-first_floor_above_grade_in(
+        EstimatorSettings(foundation_type='footer_block')), 3) \
+        and viewer3d._grade_z('piers') == -36.0
 
 
 def test_foundation_resolves_from_materials_page():
@@ -182,8 +190,13 @@ def test_stick_roof_is_rafters_at_the_takeoff_spacing(sp):
     faces, d3 = _build(items, s, include_roof=True, roof_style='gable', foundation='slab')
     from roof_hardware_data import truss_stations_in
     n = len(truss_stations_in(480, sp))
-    assert d3.get('rafter') == 2 * n and d3.get('ceiling_joist') == n and not d3.get('truss')
-    assert d3.get('rafter') == _takeoff(items, replace(s, include_roof=True)).get('rafter')
+    # B4b: ceiling joists are 2 lapped pcs per line, as the takeoff lists them.
+    assert d3.get('rafter') == 2 * n and d3.get('ceiling_joist') == 2 * n and not d3.get('truss')
+    tk = _takeoff(items, replace(s, include_roof=True))
+    assert d3.get('rafter') == tk.get('rafter')
+    rep = MaterialEstimator().run(items, replace(s, include_roof=True))
+    cj = sum(ln.qty for ln in rep.lines if 'ceiling joist' in ln.description.lower())
+    assert d3.get('ceiling_joist') == cj
     collars = [f for f in faces if f.get('part') == 'collar']
     zs = [p[2] for f in collars for p in f['v']]
     assert collars and round(max(zs) - min(zs), 2) == 3.5     # 2x4, not 2x2

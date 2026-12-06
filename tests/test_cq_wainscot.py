@@ -471,7 +471,11 @@ def test_house_on_piers_gets_a_perimeter_wall_instead_of_posts():
     old = _fdn_faces()
     new = _fdn_faces({'house_foundation': True})
     assert _piers(old)                                      # default stays the post grid
-    assert not _piers(new)                                  # no posts under a house
+    # cq-fix-b4b (Wren b9d4d18 walk): the takeoff's post grid stands inside the
+    # perimeter wall so sub_post matches; part 'pier', none outside the wall.
+    inner = _piers(new)
+    assert inner and all(f.get('part') == 'pier' for f in inner)
+    assert all(-1 - 4 <= v[0] <= 240 + 1 + 4 for f in inner for v in f['v'])
     fw = [f for f in new if f.get('part') == 'foundation_wall']
     assert fw and all(f['finish'].get('foundation_solid') for f in fw)
     zs = [v[2] for f in fw for v in f['v']]

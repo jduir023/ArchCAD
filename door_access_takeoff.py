@@ -347,7 +347,9 @@ def door_access_plans(items, settings, wall_h, structure='stick'):
     v._RICH = True
     try:
         walls = v._build_walls([], its, float(wall_h), 0, 0, 'none')
-        plans = da.plan_door_access(v, walls, bb, v._grade_z(kind), structure)
+        # The project's crawl / post height, not the 3D defaults (B4-10).
+        plans = da.plan_door_access(v, walls, bb, v.framing_layout.grade_z(kind, settings),
+                                    structure)
     finally:
         v._RICH = prev
     return plans

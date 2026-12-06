@@ -520,8 +520,9 @@ def test_stick_old_file_is_base_minus_truss_bracing_only():
         assert any(f.get('part') == 'ridge_board' for f in stick)
         assert any(f.get('part') == 'collar' for f in stick)
         length = CASES[name]['h']
-        assert t_counts.get('truss') == int(length // 24) + 1, t_counts
-        assert s_counts.get('rafter') == 2 * (int(length // 16) + 1), s_counts
+        from roof_hardware_data import station_count    # B4b row 7: ceil
+        assert t_counts.get('truss') == station_count(length, 24), t_counts
+        assert s_counts.get('rafter') == 2 * station_count(length, 16), s_counts
         assert not s_counts.get('truss'), s_counts
 
 

@@ -2443,8 +2443,8 @@ def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
 def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     faces = []
     r = _rake_overhang(e)
-    # Width (X) is the front wall. The gable spans it and the ridge runs the depth.
-    along_y = True
+    # Ridge on the long side, the takeoff's rule (estimator.ridge_along_y, B4-9).
+    along_y = framing_layout.ridge_along_y(W, D)
     if along_y:
         midx = (minx + maxx) / 2
         rise = (W / 2) * (pitch / 12.0)
@@ -4006,12 +4006,26 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
 
 
     @staticmethod
+    def ridge_along_y(w, h) -> bool:
+        from estimator import MaterialEstimator
+        return MaterialEstimator.ridge_along_y(w, h)
+
+    @staticmethod
     def grade_z(kind, s=None) -> float:
         """Ground level under the first floor (z = 0 is the finished floor).
-        Crawl reads the crawl-space height and piers the post height, the same
-        settings the takeoff uses. Defaults give the old -30 / -36."""
+        Crawl: the crawl height is finish grade to the BOTTOM of the joists
+        (IRC 2024 R304.1 clearance; GC-check-B4 B4-3), so grade sits the floor
+        depth lower, from B3's code_checks_irc.first_floor_above_grade_in.
+        Piers read the post height. Defaults: crawl -(30 + floor), piers -36."""
         if kind == 'crawl':
-            return -framing_layout.crawl_height_in(s)
+            from dataclasses import replace as _rep
+            from code_checks_irc import first_floor_above_grade_in
+            s = framing_layout.settings_or_default(s)
+            try:
+                s2 = _rep(s, foundation_type='footer_block')
+            except TypeError:
+                s2 = s
+            return -float(first_floor_above_grade_in(s2))
         if kind == 'piers':
             return -framing_layout.post_height_in(s)
         return framing_layout._GRADE_FIXED.get(kind, -6.15)
@@ -4112,6 +4126,68 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                         box = tuple(float(v) for v in b)
             out.append({'box': box, 'run_ft': run_ft, 'hip': hip})
         return out
+
+    @staticmethod
+    def roof_room_groups(items, s=None):
+        """The room groups the takeoff frames one roof over (_calc_roof per
+        mass, or one over the footprint rooms)."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        rooms = [d for d in items if d.get('type') == 'room']
+        if not rooms:
+            return []
+        walls = [d for d in items if d.get('type') == 'wall']
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        model = est._building_model(rooms, walls, classify, est._stories_count(s))
+        foot = model['foot_rooms']
+        if not foot:
+            return []
+        masses = est._roof_masses(foot, classify)
+        return [foot] if len(masses) <= 1 else [[m] for m in masses]
+
+    @staticmethod
+    def ceiling_joist_lines(items, s=None):
+        """Stick ceiling joists as the takeoff lists them
+        (_add_stick_ceiling_and_ties via _ceiling_joist_jobs): per job a box,
+        the axis (along_y: joists span X at stations along Y), the station
+        offsets and the half-span lap. Each line is two lapped boards.
+        Empty for trusses or a global cathedral ceiling."""
+        s = framing_layout.settings_or_default(s)
+        if _roof_hw.normalize_roof_framing(getattr(s, 'roof_framing', None)) != 'stick':
+            return []
+        if bool(getattr(s, 'cathedral_ceiling', False)):
+            return []
+        from roof_hardware_data import truss_stations_in
+        from estimator import CEILING_JOIST_LAP_PAST_CENTER_FT
+        est = framing_layout._est()
+        r_sp = float(getattr(s, 'rafter_spacing', 16) or 16)
+        out = []
+        for g in framing_layout.roof_room_groups(items, s):
+            span_ft, eave_ft = est._plan_span(g)
+            bxs = [est._box(r) for r in g]
+            gbox = (min(b[0] for b in bxs), min(b[1] for b in bxs),
+                    max(b[2] for b in bxs), max(b[3] for b in bxs))
+            for j_span, j_eave, r in est._ceiling_joist_jobs(g, span_ft, eave_ft):
+                box = tuple(float(v) for v in (est._box(r) if r is not None else gbox))
+                bw, bh = box[2] - box[0], box[3] - box[1]
+                along_y = abs(bw - j_span * 12.0) <= abs(bh - j_span * 12.0)
+                out.append({'box': box, 'along_y': along_y,
+                            'offsets': truss_stations_in(j_eave * 12.0, r_sp),
+                            'lap': float(CEILING_JOIST_LAP_PAST_CENTER_FT) * 12.0})
+        return out
+
+    @staticmethod
+    def pier_points(items, s=None):
+        """The takeoff's post grid under the house floor (the floor regions of
+        house_floor_regions, _grid_post_points each; a shared edge point is one
+        post). Plan inches."""
+        s = framing_layout.settings_or_default(s)
+        est = framing_layout._est()
+        house_jf, _deck = framing_layout.house_floor_regions(items, s)
+        pts = set()
+        for jf in house_jf:
+            pts |= est._grid_post_points(jf, s)
+        return sorted(pts)
 
     @staticmethod
     def hip_layout(box, run_ft, s=None):
@@ -4381,7 +4457,7 @@ def _fl_settings(kind=None):
     return EstimatorSettings(**kw)
 
 
-def _foundation(faces, bb, kind, perimeter=False):
+def _foundation(faces, bb, kind, perimeter=False, points=None):
     if not bb:
         return
     minx, miny, maxx, maxy = bb
@@ -4389,17 +4465,41 @@ def _foundation(faces, bb, kind, perimeter=False):
     if kind == 'grade':
         return
     if kind == 'piers' and perimeter:
-        return          # houses: a continuous perimeter wall instead (_add_house_foundation)
+        # Houses: a continuous perimeter wall (_add_house_foundation) plus the
+        # takeoff's post grid under the floor (sub_post = takeoff), no beams.
+        # Part 'pier' (not 'foundation'): the yard reads ground-reaching
+        # 'foundation' parts as wall stems, and these sit under the floor.
+        gz = _grade_z('piers')
+        start = len(faces)
+        if points is None:
+            # No house floor regions (no rooms, e.g. kyles): the takeoff's
+            # plan-box grid (_grid_positions), as the open-pier branch below.
+            from estimator import MaterialEstimator as _ME
+            s = _fl_settings('piers')
+            points = [(minx + x, miny + y)
+                      for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0)
+                      for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0)]
+        for (x, y) in points:
+            _axis_box(faces, float(x), float(y), 8, 8, gz, 0, 'foundation', 0)
+            _tally('sub_post')
+        _mark_part(faces, start, 'pier')
+        return
     if kind == 'piers':
         # The takeoff's post grid (post_spacing_x/y_ft, _grid_positions) to grade.
         _fl = framing_layout
         from estimator import MaterialEstimator as _ME
         s = _fl_settings('piers')
         gz = _grade_z('piers')
-        for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0):
-            for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0):
-                _axis_box(faces, minx + x, miny + y, 8, 8, gz, 0, 'foundation', 0)
-                _tally('pier_post')
+        if points:
+            # The takeoff's own post points (framing_layout.pier_points).
+            for (x, y) in points:
+                _axis_box(faces, float(x), float(y), 8, 8, gz, 0, 'foundation', 0)
+                _tally('sub_post')
+        else:
+            for x in _ME._grid_positions(maxx - minx, float(s.post_spacing_x_ft) * 12.0):
+                for y in _ME._grid_positions(maxy - miny, float(s.post_spacing_y_ft) * 12.0):
+                    _axis_box(faces, minx + x, miny + y, 8, 8, gz, 0, 'foundation', 0)
+                    _tally('sub_post')
         _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + 6), (minx, miny + 6)],
                -12, -1.5, 'beam', 1)
         _prism(faces, [(minx, maxy - 6), (maxx, maxy - 6), (maxx, maxy), (minx, maxy)],
@@ -5721,7 +5821,8 @@ def _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
     return spec
 
 
-def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None):
+def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None,
+                      ceiling=None, eave_len=None):
     """Gable truss sticks under the roof sheathing. The roof quads stay whole.
 
     roof_framing is 'stick' or 'truss' (missing = stick, as the estimator
@@ -5735,7 +5836,7 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
     if W < 24 or D < 24:
         return
     pitch = max(1, int(pitch or 4))
-    along_y = True  # stick rafters span the width, matching the takeoff
+    along_y = _fl_ridge_along_y(W, D)  # same rule as the takeoff (B4-9)
     _fl = framing_layout
     stick = roof_framing == 'stick'
     stations = []
@@ -5745,14 +5846,23 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
     chord = 5.5 if stick else _fl.truss_chord_depth_in(span, _EST_SETTINGS)
     run = D if along_y else W
     rise = (span / 2.0) * (pitch / 12.0)
-    offs = _fl.roof_stations(run, _EST_SETTINGS, 'stick' if stick else 'truss')
+    if eave_len and 0 < float(eave_len) <= run + 0.5:
+        # The takeoff's eave (rooms, not the wall-outside box): same station
+        # count, centred on the box (B4-7 counts must agree).
+        _e = float(eave_len)
+        offs = [o + (run - _e) / 2.0
+                for o in _fl.roof_stations(_e, _EST_SETTINGS, 'stick' if stick else 'truss')]
+    else:
+        offs = _fl.roof_stations(run, _EST_SETTINGS, 'stick' if stick else 'truss')
     for i, off in enumerate(offs):
+        own_cj = stick and ceiling is not None      # takeoff's per-room joists
         if along_y:
             y = miny + off
             stations.append(y)
-            _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
-                           (maxx, y + 0.75), (minx, y + 0.75)],
-                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            if not own_cj:
+                _prism(faces, [(minx, y - 0.75), (maxx, y - 0.75),
+                               (maxx, y + 0.75), (minx, y + 0.75)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
             midx = (minx + maxx) / 2.0
             _sloped_board(faces, (minx, y, z_heel), (midx, y, z_heel + rise),
@@ -5767,9 +5877,10 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
         else:
             x = minx + off
             stations.append(x)
-            _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
-                           (x + 0.75, maxy), (x - 0.75, maxy)],
-                   plate_z, plate_z + 3.5, 'roof_frame', 1)
+            if not own_cj:
+                _prism(faces, [(x - 0.75, miny), (x + 0.75, miny),
+                               (x + 0.75, maxy), (x - 0.75, maxy)],
+                       plate_z, plate_z + 3.5, 'roof_frame', 1)
             c0 = len(faces)
             midy = (miny + maxy) / 2.0
             _sloped_board(faces, (x, miny, z_heel), (x, midy, z_heel + rise),
@@ -5783,9 +5894,12 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None)
                 _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
         if stick:
             _tally('rafter', 2)
-            _tally('ceiling_joist')
+            if not own_cj:
+                _tally('ceiling_joist')
         else:
             _tally('truss')
+    if stick and ceiling is not None:
+        _draw_ceiling_joists(faces, ceiling, plate_z)
     _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing)
     spec = _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations,
                               along_y, overhang=True, roof_framing=roof_framing)
@@ -5915,6 +6029,7 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
                 _sloped_board(faces, (a[0], a[1], za), (b[0], b[1], zb),
                               PLANE_RAFTER[0], PLANE_RAFTER[1],
                               min(za, zb) - PLANE_RAFTER[1] - 1.0, 'roof_frame')
+                _tally('plane_rafter')     # 24 in o.c. members (Wren b9d4d18 walk)
             s += PLANE_RAFTER_OC
         ze = min(v[2] for v in verts)
         n = len(verts)
@@ -5935,6 +6050,7 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         za, zb = p[2] + PLANE_TOP, q[2] + PLANE_TOP
         _sloped_board(faces, (p[0], p[1], za), (q[0], q[1], zb), PLANE_HIP[0], PLANE_HIP[1],
                       min(za, zb) - PLANE_HIP[1] - 1.0, 'roof_frame')
+        _tally('plane_hip_valley')   # hips and valleys of a drawn roof
     # a flat roof's joists are its ceiling joists; sloped roofs get the chords
     for r in ((rects or [tuple(bb)]) if sloped else ()):
         x0, y0, x1, y1 = (float(v) for v in r[:4])
@@ -5969,6 +6085,61 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
         for t in spec.get('ties') or []:
             _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
     return len(faces) - start
+
+
+def _draw_ceiling_joists(faces, lines, plate_z):
+    """2x6 ceiling joists as the takeoff lists them: per line two boards from
+    the walls, lapped side by side past the center (R802.3.2). Tally 2/line."""
+    for ln in lines or ():
+        x0, y0, x1, y1 = ln['box']
+        lap = float(ln.get('lap', 3.0))
+        for off in ln['offsets']:
+            if ln['along_y']:
+                y = min(y1 - 0.75, max(y0 + 0.75, y0 + off))
+                xm = (x0 + x1) / 2.0
+                d = 1.5 if y + 2.25 <= y1 else -1.5
+                _prism(faces, [(x0, y - 0.75), (xm + lap, y - 0.75),
+                               (xm + lap, y + 0.75), (x0, y + 0.75)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+                _prism(faces, [(xm - lap, y - 0.75 + d), (x1, y - 0.75 + d),
+                               (x1, y + 0.75 + d), (xm - lap, y + 0.75 + d)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+            else:
+                x = min(x1 - 0.75, max(x0 + 0.75, x0 + off))
+                ym = (y0 + y1) / 2.0
+                d = 1.5 if x + 2.25 <= x1 else -1.5
+                _prism(faces, [(x - 0.75, y0), (x + 0.75, y0),
+                               (x + 0.75, ym + lap), (x - 0.75, ym + lap)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+                _prism(faces, [(x - 0.75 + d, ym - lap), (x + 0.75 + d, ym - lap),
+                               (x + 0.75 + d, y1), (x - 0.75 + d, y1)],
+                       plate_z, plate_z + 5.5, 'roof_frame', 1)
+            _tally('ceiling_joist', 2)
+
+
+def _takeoff_eave_in(items, kind):
+    """Eave length (in) the takeoff counts gable stations over, for one roof
+    mass; None when the plan has several masses or no rooms."""
+    try:
+        groups = framing_layout.roof_room_groups(items, _fl_settings(kind))
+        if len(groups) != 1:
+            return None
+        return framing_layout._est()._plan_span(groups[0])[1] * 12.0 or None
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._takeoff_eave_in')
+        return None
+
+
+def _ceiling_lines_for_3d(items, kind):
+    try:
+        return framing_layout.ceiling_joist_lines(items, _fl_settings(kind))
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._ceiling_lines_for_3d')
+        return None
+
+
+def _fl_ridge_along_y(w, h):
+    return framing_layout.ridge_along_y(w, h)
 
 
 def _hip_groups_for_3d(items, rects, kind=None):
@@ -6038,7 +6209,7 @@ def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None
             n_rafter += 2
         for (ca, cb, sa, sb) in ((0.0, 0.0, 1, 1), (W, 0.0, -1, 1), (0.0, L, 1, -1), (W, L, -1, -1)):
             ea, eb = (half, half) if cb == 0.0 else (half, L - half)
-            board(ca - sa * ov, cb - sb * ov, -ov, ea, eb, half, hw, hd)
+            # The hip board itself is the plane frame's hip edge (drawn once).
             n_hip += 1
             for x in lay['jacks']:
                 x = min(x, half)
@@ -6046,8 +6217,7 @@ def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None
                 board(ca - sa * ov, cb + sb * x, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
                 board(ca + sa * x, cb - sb * ov, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
                 n_jack += 2
-        if ridge > 0:
-            board(half, half, half, half, L - half, half, hw, hd)
+        # Ridge board: the plane frame's ridge edge (drawn once).
         _tally('rafter', n_rafter)
         _tally('hip_rafter', n_hip)
         _tally('jack_rafter', n_jack)
@@ -6968,7 +7138,26 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     house_fdn = (structure != 'pole' and kind == 'piers'
                  and bool((pole or {}).get('house_foundation')))
     if not _has_basement(items) and structure != 'pole':
-        _foundation(faces, bb, kind, perimeter=house_fdn)
+        pier_pts = None
+        if kind == 'piers':
+            try:
+                pier_pts = framing_layout.pier_points(items, _fl_settings(kind)) or None
+                if pier_pts and house_fdn and not any(
+                        d.get('type') == 'wall' for d in items):
+                    # No walls (james sheindel: joist fills only) is a deck, not
+                    # a house: the R507 path waits on the owner's type rule, so
+                    # keep b9d4d18's drawing (no house post grid).
+                    pier_pts = []
+                if pier_pts and house_fdn and bb:
+                    # Under a house only the posts inside its perimeter wall; a
+                    # grid past the walls is a deck's (R507 path, owner rule).
+                    pier_pts = [p for p in pier_pts
+                                if bb[0] - 1 <= p[0] <= bb[2] + 1
+                                and bb[1] - 1 <= p[1] <= bb[3] + 1]
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.build_model.pier_points')
+                pier_pts = None
+        _foundation(faces, bb, kind, perimeter=house_fdn, points=pier_pts)
     framed_floors = set()
     if structure != 'pole':
         if (not any(d.get('type') == 'joist_fill' for d in items)
@@ -7065,7 +7254,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if structure != 'pole':
             if style == 'gable' and not explicit:
                 _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
-                                  roof_framing=_ROOF_FRAMING)
+                                  roof_framing=_ROOF_FRAMING,
+                                  ceiling=_ceiling_lines_for_3d(items, kind),
+                                  eave_len=_takeoff_eave_in(items, kind))
             else:
                 rects = None
                 if style == 'hip' and not explicit:
@@ -7086,6 +7277,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 if hip_groups:
                     _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
                                            eave_in, kind)
+                    _draw_ceiling_joists(faces, _ceiling_lines_for_3d(items, kind), plate_z)
                 # The rafters only show at the framing stage; keep them out of the
                 # camera fit and the size label so every other view stays as before.
                 for f in faces[n0:]:

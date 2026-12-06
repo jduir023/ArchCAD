@@ -98,7 +98,8 @@ def test_hip_frame_tops_sit_on_the_roof_plane():
         return min(o[2] - (n[0] * (x - o[0]) + n[1] * (y - o[1])) / n[2] for o, n in planes)
 
     tops = [f for f in faces if f.get('m') == 'roof_frame'][0::6]   # top face first
-    assert len(tops) == 2 * 8 + 2 + 4 + 8 * 7 + 1      # commons, kings, hips, jacks, ridge
+    # B4b: hip boards and the ridge board are drawn once, by the plane frame.
+    assert len(tops) == 2 * 8 + 2 + 8 * 7              # commons, kings, jacks
     for f in tops:
         c = [sum(p[i] for p in f['v']) / len(f['v']) for i in range(3)]
         assert -eave - 1 <= c[0] <= 240 + eave + 1 and -eave - 1 <= c[1] <= 360 + eave + 1

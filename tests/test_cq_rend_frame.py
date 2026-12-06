@@ -205,9 +205,11 @@ def test_cq_frame_gable_frame_unchanged():
     faces = _model([MAIN], 'gable')
     # CQ-21 B4: stick gables follow the takeoff (16 in rafters, 2x6, no truss webs);
     # was 1200 / 2010.
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 822
+    # B4b: ridge on the long side (Main 40x20: 31 stations, was 16) and the
+    # takeoff's lapped ceiling joists (2 per line); was 822 / 1302.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1368
     faces = _model([MAIN, WING], 'gable')
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1302
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1500
 
 
 def test_cq_frame_house_fixture_hip_roof_has_rafters():
