@@ -1560,6 +1560,10 @@ def _floor_truss_joist(faces, x0, y0, x1, y1, z0, z1, story):
 
 
 
+# Fascia board depth on eaves and rakes; the boxed soffit closes at its bottom edge.
+FASCIA_H = 8.0
+
+
 def _rake_overhang(eave):
     """Gable/rake overhang past the end wall, same edge the roof uses.
 
@@ -1576,7 +1580,22 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
     r = _rake_overhang(e) if rake is None else float(rake)
     if r < 1:
         return
-    fascia_h = 8.0
+    fascia_h = FASCIA_H
+
+    def close_corner(P, s_e, s_w, d_in, d_out, z_w):
+        """At an eave end the flat eave soffit stays at the fascia top (ze) while the
+        rake soffit now starts at the fascia bottom: close the step with a fascia
+        return across the rake overhang and a cheek on the wall line, so no slot opens
+        into the box.  z_w: rake soffit height over the wall line."""
+        lo = ze - fascia_h
+        _add(faces, [P(s_e, d_in, lo), P(s_e, d_out, lo), P(s_e, d_out, ze), P(s_e, d_in, ze)],
+             'fascia', lift)
+        if z_w <= ze:
+            cheek = [P(s_e, d_in, lo), P(s_w, d_in, z_w), P(s_w, d_in, ze), P(s_e, d_in, ze)]
+        else:
+            sc = s_e + (s_w - s_e) * fascia_h / max(z_w - lo, 1e-6)
+            cheek = [P(s_e, d_in, lo), P(sc, d_in, ze), P(s_e, d_in, ze)]
+        _add(faces, cheek, 'fascia', lift)
     if along_y:
         midx = (minx + maxx) / 2.0
         for y, y_in in ((miny - r, miny), (maxy + r, maxy)):
@@ -1596,9 +1615,14 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
                 za, zb = z_at(x0), z_at(x1)
                 _add(faces, [(x0, y, za - fascia_h), (x1, y, zb - fascia_h),
                              (x1, y, zb), (x0, y, za)], 'fascia', lift)
-                # Soffit under the rake, wall line to fly.
-                _add(faces, [(x0, y_in, za), (x1, y_in, zb),
-                             (x1, y, zb), (x0, y, za)], 'soffit', lift)
+                # Soffit under the rake, wall line to fly, at the fascia bottom: parallel
+                # to the roof but never in its plane (QB-A01: it z-fought the shingles).
+                _add(faces, [(x0, y_in, za - fascia_h), (x1, y_in, zb - fascia_h),
+                             (x1, y, zb - fascia_h), (x0, y, za - fascia_h)], 'soffit', lift)
+                for s_e, s_w in ((minx - e, minx), (maxx + e, maxx)):
+                    if s_e in (x0, x1):
+                        close_corner(lambda s_, d_, z_: (s_, d_, z_), s_e, s_w, y_in, y,
+                                     z_at(s_w) - fascia_h)
     else:
         midy = (miny + maxy) / 2.0
         for x, x_in in ((minx - r, minx), (maxx + r, maxx)):
@@ -1614,8 +1638,12 @@ def _rake_kit(faces, minx, miny, maxx, maxy, e, ze, rz, lift, along_y, rake=None
                 za, zb = z_at(y0), z_at(y1)
                 _add(faces, [(x, y0, za - fascia_h), (x, y1, zb - fascia_h),
                              (x, y1, zb), (x, y0, za)], 'fascia', lift)
-                _add(faces, [(x_in, y0, za), (x_in, y1, zb),
-                             (x, y1, zb), (x, y0, za)], 'soffit', lift)
+                _add(faces, [(x_in, y0, za - fascia_h), (x_in, y1, zb - fascia_h),
+                             (x, y1, zb - fascia_h), (x, y0, za - fascia_h)], 'soffit', lift)
+                for s_e, s_w in ((miny - e, miny), (maxy + e, maxy)):
+                    if s_e in (y0, y1):
+                        close_corner(lambda s_, d_, z_: (d_, s_, z_), s_e, s_w, x_in, x,
+                                     z_at(s_w) - fascia_h)
 
 
 def _add_ridge_and_collars(faces, bb, plate_z, pitch, stations, along_y, roof_framing):
@@ -2063,6 +2091,11 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
         return raw
     minx, miny, maxx, maxy = bb
     cx, cy = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+    # A boxed rake (sloped soffit faces present) closes FASCIA_H under the roof plane;
+    # the frieze hangs under that soffit, not hidden inside the box (QB-A01).
+    rake_box = any(f.get('m') == 'soffit' and len(f.get('v', ())) >= 3
+                   and max(v[2] for v in f['v']) - min(v[2] for v in f['v']) > 0.5 for f in raw)
+    drop = FASCIA_H if rake_box else 0.0
     extra = []
     for f in raw:
         if f.get('m') != 'gable' or len(f.get('v', ())) != 3:
@@ -2098,8 +2131,8 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
             b = list(w); b[axis] += sg * proud
             g = dict(f)
             g['m'] = 'fascia'
-            g['v'] = [tuple(a), tuple(b),
-                      (b[0], b[1], b[2] - frieze_h), (a[0], a[1], a[2] - frieze_h)]
+            g['v'] = [(a[0], a[1], a[2] - drop), (b[0], b[1], b[2] - drop),
+                      (b[0], b[1], b[2] - drop - frieze_h), (a[0], a[1], a[2] - drop - frieze_h)]
             extra.append(g)
     return raw + extra
 

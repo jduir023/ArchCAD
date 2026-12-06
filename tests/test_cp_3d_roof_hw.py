@@ -33,11 +33,11 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2582, '768010390eaa90847c6f6a70a061582e6ef1586c64be74f7ff5d27c73aab0189'),  # t806u: house gable flush with wall + frieze (+4); was (2578, '81f75e0c')
-    'gable_24x30_e24': (2052, 'bfdec0892c7183bf69a1e391d16af4afe894c81c673c781f3c79d208eed904fc'),  # t806u: house gable flush with wall + frieze (+4); was (2048, 'ef7369dc')
+    'gable_30x40_e18': (2590, 'baf69bb4126f1243dc223fdc4170cf718346f6bbfb7a59fad974a8e99ed36c51'),  # QB-A01: rake soffit at the fascia bottom + eave-end returns (+8); was (2582, '76801039')
+    'gable_24x30_e24': (2060, '13b5dcf5508851e3d633bcdfa7e17c4ac47b8abe8ae50c15bb0a373952536853'),  # QB-A01: rake soffit at the fascia bottom + eave-end returns (+8); was (2052, 'bfdec089')
     'gable_30x40_e0': (2318, '6086b9e074cacd53b476b92f5d6fa0042312a2c64423cdf4e1753878d3ac628e'),  # t806u: house gable flush with wall + frieze (+4); was (2314, '9fe2cd7a')
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
-    'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
+    'pole_30x40_e18': (1917, 'd2357208131995cd0b99f819315272388cff5e39f7eb7fd04188bfad3fd8ca5e'),  # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
