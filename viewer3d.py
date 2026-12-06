@@ -8824,6 +8824,16 @@ class Viewer3DDialog(QDialog):
                 view.set_story_items(items)
             except Exception:
                 pass
+        # The kept dialog must describe the NEW drawing, as a fresh one does: the build
+        # sequence list and the caption came from the previous (often the pre-warm)
+        # model before, so the same plan showed 10 stages or 2 (QB-A04 / W-010).
+        try:
+            view.set_roof_style(self._roof_style)
+            view.set_foundation_name(self._fdn.currentText())
+            view.set_stage(self._stage_key or 'furnished')
+        except Exception:
+            pass
+        self._seq_refresh()
         try:
             view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
         except Exception:
@@ -9232,6 +9242,9 @@ class Viewer3DDialog(QDialog):
         self._seq_slider.setValue(pos)
         self._seq_slider.blockSignals(False)
         self._seq_slider.setToolTip(' > '.join(BUILD_SEQUENCE[i][0] for i in self._seq_avail))
+        lab = getattr(self, '_seq_label', None)
+        if lab is not None and self._seq_avail:
+            lab.setText(f'{pos + 1}/{len(self._seq_avail)}  {BUILD_SEQUENCE[self._seq_avail[pos]][0]}')
 
     def _seq_set_pos(self, pos):
         pos = max(0, min(len(self._seq_avail) - 1, int(pos)))
