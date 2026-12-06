@@ -6266,20 +6266,10 @@ def _build_gable_piece_frame(faces, p):
     _tally('rafter', n)
     if n_ridge:
         _tally('ridge_beam', n_ridge)
-    if p.get('has_walls'):
-        bb = (x0, y0, x1, y1)
-        pts, flags = [], []
-        if ridge_x:
-            for off in p['stations']:
-                x = x0 + off
-                pts.extend(((x, y0), (x, y1)))
-                flags.extend((False, False))
-        else:
-            for off in p['stations']:
-                y = y0 + off
-                pts.extend(((x0, y), (x1, y)))
-                flags.extend((True, True))
-        _ties_at_rafter_plates(faces, pts, plate, flags, bb)
+    tp = p.get('tie_points') or ()
+    if tp:
+        _ties_at_rafter_plates(faces, [(t[0], t[1]) for t in tp], plate,
+                               [t[2] for t in tp], (x0, y0, x1, y1))
 
 
 def _build_piece_stick_frame(faces, pieces):
@@ -6290,7 +6280,7 @@ def _build_piece_stick_frame(faces, pieces):
         before = dict(_FRAMING_TALLY)
         if p['kind'] == 'hip':
             g = {'box': p['box'], 'run_ft': p['run_ft'], 'hip': True, 'pitch': p['pitch']}
-            g['has_walls'] = bool(p.get('has_walls'))
+            g['tie_points'] = p.get('tie_points') or ()
             _build_hip_stick_frame(faces, [g], p['plate_in'], p['pitch'],
                                    p['ov_in'], None, draw_edges=True,
                                    ridge_pcs=p.get('ridge_pcs'),
@@ -6428,32 +6418,10 @@ def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None
         _tally('jack_rafter', n_jack)
         if n_ridge:
             _tally('ridge_beam', n_ridge)
-        if draw_edges and g.get('has_walls'):
-            pts, flags = [], []
-            def world(a, b):
-                return (x0 + a, y0 + b) if along_y else (x0 + b, y0 + a)
-            def add(a, b, on_end):
-                pts.append(world(a, b))
-                wall_at_x = (along_y and not on_end) or ((not along_y) and on_end)
-                flags.append(wall_at_x)
-            for off in lay['commons']:
-                b = half + off
-                add(0.0, b, False)
-                add(W, b, False)
-            add(half, 0.0, True)
-            add(half, L, True)
-            if lay['kings'] == 4:
-                add(0.0, L / 2.0, False)
-                add(W, L / 2.0, False)
-            for (ca, cb, sa, sb) in (
-                    (0.0, 0.0, 1, 1), (W, 0.0, -1, 1),
-                    (0.0, L, 1, -1), (W, L, -1, -1)):
-                add(ca, cb, abs(cb) < 1.0 or abs(cb - L) < 1.0)
-                for jx in lay['jacks']:
-                    jx = min(jx, half)
-                    add(ca, cb + sb * jx, abs(cb) < 1.0 or abs(cb - L) < 1.0)
-                    add(ca + sa * jx, cb, abs(cb) < 1.0 or abs(cb - L) < 1.0)
-            _ties_at_rafter_plates(faces, pts, plate_z, flags, (x0, y0, x1, y1))
+        if draw_edges and g.get('tie_points'):
+            tp = g['tie_points']
+            _ties_at_rafter_plates(faces, [(t[0], t[1]) for t in tp], plate_z,
+                                   [t[2] for t in tp], (x0, y0, x1, y1))
 
 
 def _pole_shell(walls, bb):

@@ -5072,6 +5072,117 @@ class MaterialEstimator:
         st = self._room_story(rf) if isinstance(rf, dict) else 1
         return 0.0 if st == 0 else max(1, st) * wall_h
 
+    def _piece_bearing(self, g: dict, has_walls: bool, scene_items) -> dict:
+        """Which sides of a clipped piece bear on a drawn member (a wall
+        along it, or posts carrying a beam along it). A piece with rooms
+        under it bears on their plates on every side. A piece with none (the
+        porch strip) bears only where a wall or a post line runs along the
+        side (owner 4:20 PM, ties follow the bearing)."""
+        if has_walls:
+            return {sd: True for sd in ('x0', 'x1', 'y0', 'y1')}
+        tol = 6.0
+        out = {}
+        for sd in ('x0', 'x1', 'y0', 'y1'):
+            axis_x = sd[0] == 'x'              # a vertical side at x = c
+            c = g[sd]
+            lo, hi = (g['y0'], g['y1']) if axis_x else (g['x0'], g['x1'])
+            need = 0.5 * (hi - lo)
+            cov = 0.0
+            posts = []
+            for d in scene_items or []:
+                if not isinstance(d, dict):
+                    continue
+                t = d.get('type')
+                if t == 'wall':
+                    if d.get('bearing') is False:
+                        continue
+                    try:
+                        x1, y1 = float(d.get('x1')), float(d.get('y1'))
+                        x2, y2 = float(d.get('x2')), float(d.get('y2'))
+                    except (TypeError, ValueError):
+                        continue
+                    u1, v1, u2, v2 = (y1, x1, y2, x2) if axis_x else (x1, y1, x2, y2)
+                    if abs(v1 - c) <= tol and abs(v2 - c) <= tol:
+                        cov += max(0.0, min(hi, max(u1, u2)) - max(lo, min(u1, u2)))
+                elif t == 'post':
+                    try:
+                        px, py = float(d.get('x')), float(d.get('y'))
+                    except (TypeError, ValueError):
+                        continue
+                    u, v = (py, px) if axis_x else (px, py)
+                    if abs(v - c) <= tol and lo - tol <= u <= hi + tol:
+                        posts.append(u)
+            if len(posts) >= 2:
+                cov = max(cov, max(posts) - min(posts))
+            out[sd] = cov >= need - 1e-6 and need > 0
+        return out
+
+    def _piece_tie_points(self, entry: dict) -> list:
+        """Hurricane-tie points of a framed piece, one per rafter at its
+        plate bearing: [(x, y, wall_at_x, sides)], the takeoff's own rafter
+        stations. sides = the box sides the rafter bears on; a tie is counted
+        only where one of them bears (entry['bearing']). The 3D view draws
+        exactly these points."""
+        x0, y0, x1, y1 = entry['box']
+        bear = entry.get('bearing') or {sd: True for sd in ('x0', 'x1', 'y0', 'y1')}
+        pts = []
+
+        def add(x, y, wall_at_x, *sides):
+            if any(bear.get(sd, True) for sd in sides):
+                pts.append((x, y, wall_at_x, sides))
+
+        if entry['kind'] == 'gable':
+            if entry['ridge'] == 'x':
+                for off in entry['stations']:
+                    add(x0 + off, y0, False, 'y0')
+                    add(x0 + off, y1, False, 'y1')
+            else:
+                for off in entry['stations']:
+                    add(x0, y0 + off, True, 'x0')
+                    add(x1, y0 + off, True, 'x1')
+            return pts
+        lay = entry['hip_layout']
+        W, L, half = lay['W'], lay['L'], lay['W'] / 2.0
+        along_y = (x1 - x0) <= (y1 - y0)
+        a_sides = ('x0', 'x1') if along_y else ('y0', 'y1')
+        b_sides = ('y0', 'y1') if along_y else ('x0', 'x1')
+
+        def world(a, b):
+            return (x0 + a, y0 + b) if along_y else (x0 + b, y0 + a)
+
+        def aside(a):
+            return a_sides[0] if a < 1.0 else a_sides[1]
+
+        def bside(b):
+            return b_sides[0] if b < 1.0 else b_sides[1]
+
+        def on_a(a, b):                       # rafter bears on the a-side plate
+            x, y = world(a, b)
+            add(x, y, along_y, aside(a))
+
+        def on_b(a, b):                       # rafter bears on the b-end plate
+            x, y = world(a, b)
+            add(x, y, not along_y, bside(b))
+
+        for off in lay['commons']:
+            b = half + off
+            on_a(0.0, b)
+            on_a(W, b)
+        on_b(half, 0.0)
+        on_b(half, L)
+        if lay['kings'] == 4:
+            on_a(0.0, L / 2.0)
+            on_a(W, L / 2.0)
+        for (ca, cb, sa, sb) in ((0.0, 0.0, 1, 1), (W, 0.0, -1, 1),
+                                 (0.0, L, 1, -1), (W, L, -1, -1)):
+            x, y = world(ca, cb)
+            add(x, y, not along_y, aside(ca), bside(cb))      # hip, at the corner
+            for jx in lay['jacks']:
+                jx = min(jx, half)
+                on_a(ca, cb + sb * jx)
+                on_b(ca + sa * jx, cb)
+        return pts
+
     def _piece_frame_entry(self, g: dict, settings, scene_items) -> dict:
         from roof_hardware_data import truss_stations_in
         rf = g['rf']
@@ -5087,6 +5198,8 @@ class MaterialEstimator:
         ridge_x = rdg == 'x'
         t = 0.5 if hip else self._piece_ridge_at(rf)
         plate = self._piece_plate_in(rf, settings)
+        if rf.get('plate_in') in (None, '') and g.get('plate_guess') is not None:
+            plate = float(g['plate_guess'])
         drawn = [d for d in (scene_items or [])
                  if isinstance(d, dict) and d.get('type') == 'room']
         under = self._piece_under_rooms(
@@ -5100,6 +5213,7 @@ class MaterialEstimator:
             'ext': dict(e), 'ridge': rdg, 'ridge_at': t,
             'label': g['label'], 'rf': rf, 'spacing': r_sp,
             'has_walls': bool(under),
+            'bearing': self._piece_bearing(g, bool(under), scene_items),
         }
         if hip:
             W, L = min(w, h), max(w, h)
@@ -5131,6 +5245,7 @@ class MaterialEstimator:
                 'counts': {'rafter': n_com, 'hip_rafter': 4,
                            'jack_rafter': n_jack, 'ridge_beam': len(pcs)},
             })
+            entry['tie_points'] = self._piece_tie_points(entry)
             return entry
         span, length = (h, w) if ridge_x else (w, h)
         run1, run2 = span * t, span * (1 - t)
@@ -5154,6 +5269,7 @@ class MaterialEstimator:
             'counts': {'rafter': 2 * n, 'hip_rafter': 0, 'jack_rafter': 0,
                        'ridge_beam': len(pcs)},
         })
+        entry['tie_points'] = self._piece_tie_points(entry)
         return entry
 
     def _roof_piece_geoms(self, pieces: list, warnings: list) -> list:
@@ -5269,6 +5385,25 @@ class MaterialEstimator:
                     cov += max(0.0, min(hi, khi) - max(lo, klo))
                 ext[side] = cov < 0.5 * (hi - lo)
             g['ext'] = ext
+        # A piece with no drawn plate (the porch strip) sits at the plate of
+        # a same-story piece it touches, not the default wall height.
+        for g in kept:
+            rf = g['rf']
+            if rf.get('plate_in') not in (None, ''):
+                continue
+            sg = _share_z(rf)[1]
+            for k in kept:
+                if k is g or k['rf'].get('plate_in') in (None, ''):
+                    continue
+                if _share_z(k['rf'])[1] != sg:
+                    continue
+                if (min(g['x1'], k['x1']) - max(g['x0'], k['x0']) >= -tol
+                        and min(g['y1'], k['y1']) - max(g['y0'], k['y0']) >= -tol):
+                    try:
+                        g['plate_guess'] = float(k['rf'].get('plate_in'))
+                    except (TypeError, ValueError):
+                        pass
+                    break
         return kept
 
     @staticmethod
@@ -5461,8 +5596,10 @@ class MaterialEstimator:
                 report, sched, W, L, sp, joist_cath, rooms=under,
                 scene_items=all_items, along_y=(w <= h), short_way=True)
             runs = list(ed['runs'].values())
+            ties = self._piece_tie_count(report, g, settings, under, scene_items,
+                                         n_raf)
             self._piece_accessories(report, sched, runs, [], [], 0, n_raf, sp,
-                                    'all exterior eaves (hip)')
+                                    'all exterior eaves (hip)', ties=ties)
             return area
         run1, run2 = span * t, span * (1 - t)
         e1, e2 = (e['y0'], e['y1']) if ridge_x else (e['x0'], e['x1'])
@@ -5511,12 +5648,13 @@ class MaterialEstimator:
                 rakes += [s1, s2]
                 barges += [s1, s2]
         looks = (math.floor(span * 12 / 24) + 1) * (int(k1) + int(k2))
+        ties = self._piece_tie_count(report, g, settings, under, scene_items, 2 * n)
         self._piece_accessories(report, sched, eaves + rakes, barges, [], looks,
-                                2 * n, sp, 'exterior eaves + rakes')
+                                2 * n, sp, 'exterior eaves + rakes', ties=ties)
         return area
 
     def _piece_accessories(self, report, sched, sub_runs, barges, _unused,
-                           looks, rafter_count, settings, cover):
+                           looks, rafter_count, settings, cover, ties=None):
         """Fascia/subfascia on exterior runs only, barges and lookouts on
         exterior rakes only, one hurricane tie per rafter."""
         ov_ft = float(settings.rafter_overhang_ft or 0.0)
@@ -5539,12 +5677,46 @@ class MaterialEstimator:
             look_len = sched.round_up(max(6.0, ov_ft + 3.0))
             report.add(self.CAT_ROOF, f'2x4 lookout × {look_len}\'', looks, 'pcs',
                        'Exterior gable overhangs @ 24" o.c.')
-        report.add(self.CAT_ROOF, 'Hurricane tie (Simpson H2.5A)',
-                   rafter_count, 'each', '1 per rafter')
-        if rafter_count:
+        n_tie = rafter_count if ties is None else int(ties)
+        if n_tie:
+            report.add(self.CAT_ROOF, 'Hurricane tie (Simpson H2.5A)',
+                       n_tie, 'each',
+                       '1 per rafter' if ties is None or n_tie == rafter_count
+                       else f'1 per rafter that bears on a wall or beam ({n_tie} '
+                            f'of {rafter_count}; none on an unsupported edge)')
             report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
-                       max(1, math.ceil(rafter_count * 8 / 100)), 'lbs',
+                       max(1, math.ceil(n_tie * 8 / 100)), 'lbs',
                        '~8 nails per connector')
+
+    def _piece_tie_count(self, report, g, settings, under, scene_items,
+                         rafter_count):
+        """Ties of one piece from the same points the 3D view draws, with a
+        warning for each edge that has no bearing wall or beam (no ties are
+        counted there). None = every side bears: one tie per rafter."""
+        entry = self._piece_frame_entry(g, settings, scene_items)
+        bear = entry['bearing']
+        if all(bear.values()):
+            return None
+        names = {'x0': 'west', 'x1': 'east', 'y0': 'north', 'y1': 'south'}
+        pts = entry.get('tie_points') or []
+        # Edges the rafters bear on that carry no member.
+        used = set()
+        for _x, _y, _w, sides in self._piece_tie_points(
+                dict(entry, bearing=None)):
+            used.update(sides)
+        # A rafter bears on the side its eave end meets; hips/corners count
+        # on either adjacent side.
+        gaps = [sd for sd in ('y0', 'y1', 'x0', 'x1')
+                if sd in used and not bear.get(sd)]
+        lab = g['label']
+        for sd in gaps:
+            msg = (f'Roof piece "{lab}": the {names[sd]} edge has no drawn bearing '
+                   f'wall or beam under its rafters, so no hurricane ties are '
+                   f'counted there. Add a wall or porch beam, or have a PE size '
+                   f'the support.')
+            if msg not in report.warnings:
+                report.warnings.append(msg)
+        return len(pts)
 
     def _frame_roof_mass(self, report: MaterialReport, sched: LumberSchedule,
                          rooms: list[dict], settings: EstimatorSettings,

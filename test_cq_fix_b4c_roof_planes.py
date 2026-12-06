@@ -379,5 +379,7 @@ def test_gc27c3_trusses_honor_ridge_at():
 def test_gc27c3_kyle2_b_warning_count():
     """Reconcile the kyle2 B warning count (GC saw 23, not 22)."""
     rep = _run(_kyle2_items(), **STICK_B)
-    assert len(rep.warnings) == 23, len(rep.warnings)
+    # 23 at 0e4b883 (Wren / GC count), plus the porch strip's no-bearing
+    # warning (owner 4:20 PM) = 24; 16 roof + 1 = 17 roof warnings.
+    assert len(rep.warnings) == 24, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

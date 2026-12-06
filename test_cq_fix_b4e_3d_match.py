@@ -142,16 +142,33 @@ def test_kyle2_hurricane_ties_sit_on_the_piece_plates():
     # Strap boxes run plate to plate+6; flange is at plate+3.5. No plan-box 192.
     assert all((107.5 <= z <= 114.5) or (215.5 <= z <= 222.5) for z in zs), set(round(z,1) for z in zs)
     assert not any(abs(z - 192.0) < 1.0 for z in zs)
-    # None over the porch strip (no walls / no plate). y=108 is the Upper south plate.
-    n_strip = 0
+    # Porch strip: ties only where its rafters bear (the house wall at
+    # y=108 and the wing walls), none along its beamless north edge y=0.
+    north, south = 0, 0
     for f in faces:
         if f.get('m') != 'hurricane' and f.get('part') != 'tie':
             continue
         xs = [v[0] for v in f['v']]; ys = [v[1] for v in f['v']]
         cx, cy = sum(xs)/len(xs), sum(ys)/len(ys)
-        # Interior of the porch only (not the wing corners at x=360 / 1032, y=0).
-        if 360.0 + 24 <= cx <= 1032.0 - 24 and -6 <= cy <= 108.0 - 24:
-            n_strip += 1
-    assert n_strip == 0, n_strip
-    # Gable commons only: Upper 86 + two wings 48+48 = 182.
-    assert d3.get('hurricane') == 182, d3
+        if 360.0 + 24 <= cx <= 1032.0 - 24:
+            if cy < 54.0:
+                north += 1
+            elif cy < 108.0 + 8:
+                south += 1
+    assert north == 0, north
+    assert south > 0
+    # Same number as the list: 182 on the gables + 60 of the strip's 102.
+    rep = B._run(items, **B.STICK_B)
+    n_list = sum(l.qty for l in rep.lines if l.description.startswith('Hurricane tie (Simpson H2.5A)'))
+    assert d3.get('hurricane') == n_list == 242, (d3.get('hurricane'), n_list)
+    assert any('north edge has no drawn bearing wall or beam' in w for w in rep.warnings)
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_kyles_ties_3d_equal_list():
+    items = _items(KYLES)
+    faces, d3, per, s = _build(items, **B.STICK_B)
+    rep = B._run(items, **B.STICK_B)
+    n_list = sum(l.qty for l in rep.lines if l.description.startswith('Hurricane tie (Simpson H2.5A)'))
+    assert d3.get('hurricane') == n_list == 250
+    assert not [w for w in rep.warnings if 'no drawn bearing wall or beam under' in w]
