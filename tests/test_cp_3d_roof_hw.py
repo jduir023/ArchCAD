@@ -33,11 +33,20 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2582, '768010390eaa90847c6f6a70a061582e6ef1586c64be74f7ff5d27c73aab0189'),  # t806u: house gable flush with wall + frieze (+4); was (2578, '81f75e0c')
-    'gable_24x30_e24': (2052, 'bfdec0892c7183bf69a1e391d16af4afe894c81c673c781f3c79d208eed904fc'),  # t806u: house gable flush with wall + frieze (+4); was (2048, 'ef7369dc')
-    'gable_30x40_e0': (2318, '6086b9e074cacd53b476b92f5d6fa0042312a2c64423cdf4e1753878d3ac628e'),  # t806u: house gable flush with wall + frieze (+4); was (2314, '9fe2cd7a')
+    # CQ-21 B4: truss chords sized like the takeoff (2x4 up to 32 ft span), stations at the
+    # takeoff's truss spacing. Same face count; only roof_frame geometry moved (the rest is
+    # pinned unchanged in BASE_NONROOF). Was e18 '76801039', e24 'bfdec089', e0 '6086b9e0'.
+    'gable_30x40_e18': (2582, 'f9e023330d8d2ddf8863ec9cb9ca2d5fbabb20e32764031bd9dbaebaf971a33c'),
+    'gable_24x30_e24': (2052, '3b6b76bacb3c278f524d5dcaebe547bc1cb1f5a503a702949660ae3b6d7d8d44'),
+    'gable_30x40_e0': (2318, '47ad94cf62e78f7a6618da69a8aaff23932e066daba3b33bde03628501b9a5db'),
     'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
     'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
+}
+# Everything except roof_frame on the truss gables: identical to the pre-B4 base.
+BASE_NONROOF = {
+    'gable_30x40_e18': (1406, '85b7b3985b38892aa9a207c0b54148402d1513fbd0d981eb0b4c35edca7a15b9'),
+    'gable_24x30_e24': (1146, '73563b4184d36f5be57fb2a604e1782011841352262618b4b36f3375938de081'),
+    'gable_30x40_e0': (1394, '694a910158967e43c01e5463eef15e7f58ba97f6914ebaa9e37b87133ca9ff42'),
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
@@ -446,8 +455,9 @@ def test_30x40_stick_gable_counts():
     assert len(raw['barge_lines']) == 4
     assert len(raw['lookouts']) == 32
     assert len(raw['subfascia_runs']) == 2
-    assert len(raw['tail_ends']) == 2 * 21
-    assert len(raw['ties']) == 2 * 21
+    # CQ-21 B4: rafters at the takeoff's rafter spacing (16 in): 40 ft -> 31 lines.
+    assert len(raw['tail_ends']) == 2 * 31
+    assert len(raw['ties']) == 2 * 31
     # Stick-built: no truss laterals, diagonals or gable braces (schema).
     assert raw['laterals'] == [] and raw['diagonals'] == [] and raw['gable_braces'] == []
     assert _boards(faces, 'barge') == 4
@@ -490,21 +500,29 @@ def test_stick_lookouts_sit_over_the_gable_end_wall_and_rafter():
 
 def test_stick_old_file_is_base_minus_truss_bracing_only():
     """Keys absent + stick: truss laterals / diagonals / gable braces go away
-    (schema). Stick adds a viewer-only 2x8 ridge board and collar ties; once
-    those are stripped the frames match. Truss stays byte-identical to the
-    pinned base (test_old_file_keys_absent_renders_identical_to_base)."""
-    extra = ('ridge_board', 'collar')
+    (schema). Since CQ-21 B4 stick is no longer "truss minus bracing": rafters
+    sit at the takeoff's rafter spacing (16 in) as 2x6 pairs with ceiling joists
+    and no truss webs, plus the viewer-only ridge board and collar ties. Truss
+    stays pinned (BASE_DIGESTS) and its non-roof faces match the old base."""
+    import viewer3d as v3
     for name in ('gable_30x40_e18', 'gable_24x30_e24', 'gable_30x40_e0'):
         with _Provider(_required_only):
             truss = _faces(**CASES[name], roof_framing='truss')
+            t_counts = dict(v3.last_framing_counts())
             stick = _faces(**CASES[name], roof_framing='stick')
+            s_counts = dict(v3.last_framing_counts())
         n, dig = BASE_DIGESTS[name]
         assert (len(truss), _digest(truss)) == (n, dig)
+        bare = [f for f in truss if f.get('m') != 'roof_frame']
+        assert (len(bare), _digest(bare)) == BASE_NONROOF[name]
         assert not any(f.get('part') in NEW_PARTS for f in stick)
-        core = [f for f in stick if f.get('part') not in extra]
-        assert _digest(core) == _digest(_brace_free(truss))
+        assert not any(f.get('part') == 'brace' for f in stick)
         assert any(f.get('part') == 'ridge_board' for f in stick)
         assert any(f.get('part') == 'collar' for f in stick)
+        length = CASES[name]['h']
+        assert t_counts.get('truss') == int(length // 24) + 1, t_counts
+        assert s_counts.get('rafter') == 2 * (int(length // 16) + 1), s_counts
+        assert not s_counts.get('truss'), s_counts
 
 
 # ------------------------------------------------- mainwindow 3D build path

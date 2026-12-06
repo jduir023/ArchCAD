@@ -87,10 +87,14 @@ def test_cq_r7_3d_follows_estimator_poured_wall():
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
     assert fdn == "basement", fdn
 
-    # An explicit saved key still wins over the estimator type and basement items.
+    # CQ-06 (B4): the estimator type wins over a saved non-3D-only key; the
+    # saved key still blocks the basement auto-select.
     w._canvas._project_foundation = "slab"
     _faces, _st, fdn, _h, _p = w._build_3d_faces()
-    assert fdn == "slab", fdn
+    assert fdn == "poured", fdn
+    w._canvas._project_foundation = "grade"
+    _faces, _st, fdn, _h, _p = w._build_3d_faces()
+    assert fdn == "grade", fdn   # 3D-only kinds still win
 
     # The new key round-trips on save / open.
     with tempfile.TemporaryDirectory() as td:

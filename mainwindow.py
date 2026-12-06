@@ -5750,26 +5750,17 @@ class MainWindow(QMainWindow):
         ps = self._project_settings()
         pitch = int(ps.roof_pitch)
         eave = float(self._est_rafter_overhang.value())
-        fdn_map = {
-            'Posts (4x4)': 'piers',
-            'Posts (6x6)': 'piers',
-            'Footer & CMU Block': 'crawl',
-            'Concrete Pad (Slab)': 'slab',
-            'Poured Concrete Wall': 'poured',
-        }
+        # One source (CQ-21 Batch 4): the 3D framing reads the estimator's settings.
+        est_settings = self._build_est_settings()
         if foundation is None:
-            from canvas import FOUNDATION_KEYS, _items_have_basement
+            # CQ-06: the Materials-page foundation is the one source (the takeoff is the
+            # contract). A saved 3D key only counts for the 3D-only kinds (basement,
+            # grade); basement items start at Basement when nothing was saved (cq-r5 I).
+            from canvas import _items_have_basement
+            from viewer3d import framing_layout as _fl
             saved = getattr(self._canvas, '_project_foundation', None)
-            if saved in FOUNDATION_KEYS:
-                # A real 3D combo choice, or the file's saved key, wins.
-                # First 3D open does not stamp an auto/estimator pick here.
-                foundation = saved
-            elif _items_have_basement(dicts):
-                # First 3D open of a live (including unsaved) model with
-                # basement items starts at Foundation=Basement (cq-r5 I).
-                foundation = 'basement'
-            else:
-                foundation = fdn_map.get(self._est_foundation.currentText(), 'slab')
+            foundation = _fl.resolve_foundation(
+                est_settings, saved, _items_have_basement(dicts))
         has_upper = any(d.get('_upper_ref') for d in dicts)
         item_stories = 1
         for d in dicts:
@@ -5835,7 +5826,7 @@ class MainWindow(QMainWindow):
             structure=structure, pole=pole, rich=bool(rich),
             roof_framing=roof_framing,
             floor_system=self._est_floor_system_value(),
-            plate_count=ps.plate_count)
+            plate_count=ps.plate_count, est_settings=est_settings)
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):
@@ -5893,7 +5884,33 @@ class MainWindow(QMainWindow):
             return
         key = dlg._fdn.currentData()
         if key:
+            # CQ-06: a 3D pick of a takeoff foundation is a Materials-page pick.
+            self._est_foundation_from_3d(key)
             self._canvas._project_foundation = key
+
+    def _est_foundation_from_3d(self, key) -> bool:
+        """Set the Materials foundation for a 3D foundation key (crawl, slab, poured,
+        piers). basement and grade are 3D-only and leave it. One undo step."""
+        texts = {'crawl': ('Footer & CMU Block',), 'slab': ('Concrete Pad (Slab)',),
+                 'poured': ('Poured Concrete Wall',),
+                 'piers': ('Posts (4x4)', 'Posts (6x6)')}
+        want = texts.get(key)
+        cmb = getattr(self, '_est_foundation', None)
+        if not want or cmb is None:
+            return False
+        cur = cmb.currentText()
+        if cur in want:
+            return False
+        new = next((t for t in want if cmb.findText(t) >= 0), None)
+        if new is None:
+            return False
+
+        def _set(t):
+            cmb.setCurrentText(t)
+        _set(new)
+        self._canvas._undo_stack.push(_PropCmd(
+            'Materials: Edit foundation', lambda: _set(new), lambda: _set(cur)))
+        return True
 
     # ── 3D renderer choice (QSettings, not the drawing) ───────────────
     def _3d_renderer_pref(self):
@@ -7241,13 +7258,34 @@ class MainWindow(QMainWindow):
         if (new_p, new_o) == (cur_p, cur_o):
             return False
 
-        def _set(p, o):
+        roofs = []
+        if new_p != cur_p:
+            # CQ-16: the takeoff prices one project pitch; drawn roofs that follow a pitch
+            # (no fixed peak height) take the new one too, in the same undo step.
+            from items import RoofItem
+            try:
+                roofs = [it for it in self._canvas.scene().items()
+                         if isinstance(it, RoofItem) and getattr(it, 'peak_in', None) is None]
+            except Exception:
+                roofs = []
+        old_rp = [(r, r.pitch) for r in roofs]
+        new_n = int(new_p.split('/')[0])
+        new_rp = [(r, new_n) for r in roofs]
+
+        def _set(p, o, rp=()):
             pitch_w.setCurrentText(p)
             oh_w.setValue(o)
+            for r, v in rp:
+                try:
+                    r.pitch = v
+                    r.update()
+                except RuntimeError:
+                    pass
 
-        _set(new_p, new_o)
+        _set(new_p, new_o, new_rp)
         self._canvas._undo_stack.push(_PropCmd(
-            'Materials: Edit roof', lambda: _set(new_p, new_o), lambda: _set(cur_p, cur_o)))
+            'Materials: Edit roof', lambda: _set(new_p, new_o, new_rp),
+            lambda: _set(cur_p, cur_o, old_rp)))
         return True
 
     def _est_set_floor_edit(self, floor_system=None, crawl_ht=None, joist_size=None) -> bool:
