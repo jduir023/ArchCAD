@@ -324,7 +324,10 @@ _STAGE_SPAN = {
     'beam': (0, 1),
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
     'porch': (0, 4), 'deck_frame': (0, 4), 'cover_frame': (0, 4),
-    'wall_ext': (1, 4), 'floor': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
+    # The subfloor is decked before the walls go up (platform framing), so it
+    # shows from Framing on; a picked floor is visible there (QB-A16/A17).
+    'floor': (0, 4),
+    'wall_ext': (1, 4), 'roof': (1, 4), 'gable': (1, 4),
     'fascia': (2, 4), 'soffit': (2, 4), 'ridge': (2, 4), 'parapet': (2, 4),
     'trim': (2, 4), 'glass': (2, 4), 'frame': (2, 4), 'sill': (2, 4),
     'door': (2, 4), 'shutter': (2, 4), 'deck': (2, 4), 'rail': (2, 4),

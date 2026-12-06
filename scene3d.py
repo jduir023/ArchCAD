@@ -160,7 +160,10 @@ def siding_texture(sid):
 
 
 SEL_SUFFIX = '|sel'
-SEL_EMISSIVE = (0.014, 0.024, 0.042)      # subtle highlight for the picked roof / floor / stair
+# Picked roof / floor / stair (QB-A16): an amber lift that contrasts in hue with
+# the navy, charcoal, green or white roofs and sidings the palettes offer (the old
+# faint blue only brightened a navy roof in its own hue).
+SEL_EMISSIVE = (0.13, 0.065, 0.0)
 
 
 class MaterialResolver:

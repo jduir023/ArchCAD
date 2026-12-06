@@ -93,3 +93,22 @@ def test_gable_end_follows_the_wall_cladding_on_a_house(plan):
     sc2 = _scene(_faces(plan, roofing='shingles', roof_style='gable'))
     gk2 = {m.material.split(':')[0] for m in sc2.meshes if m.part == 'gable'}
     assert gk2 == {'siding'}, gk2
+
+
+# -- QB-A16 selection tint ------------------------------------------------------------------
+
+def test_a16_selection_tint_contrasts_in_hue():
+    from scene3d import SEL_EMISSIVE
+    r, g, b = SEL_EMISSIVE
+    assert r >= 0.1 and r > g > b, SEL_EMISSIVE       # warm, not the roof's own blue
+    assert 0.2126 * r + 0.7152 * g + 0.0722 * b >= 0.06
+
+
+@pytest.mark.parametrize('plan', ['shed', 'lshape', 'twostory'])
+def test_a16_selected_floor_shows_at_framing(plan):
+    faces = _faces(plan, roofing='shingles', roof_style='gable', foundation='crawl')
+    sel = tuple(v3.sel_tint_for('floor')) if hasattr(v3, 'sel_tint_for') else ('m:floor',)
+    sc = _scene(faces, stage='framing', sel_mats=sel)
+    tinted = [m for m in sc.meshes if m.material.endswith('|sel')]
+    assert any(m.part == 'floor' or m.material.startswith('floorwood') for m in tinted), \
+        sorted({(m.part, m.material) for m in tinted})[:8]
