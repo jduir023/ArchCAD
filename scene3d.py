@@ -160,6 +160,10 @@ def siding_texture(sid):
 
 
 SEL_SUFFIX = '|sel'
+# US 3-tab asphalt: 36 in strip (three 12 in tabs), 5 in exposure. The texture tile holds six
+# courses, so one tile is 36 x 30 in (QB-A20; was 33.75 in = a metric 5-5/8 in course).
+SHINGLE_EXPOSURE_IN = 5.0
+SHINGLE_TILE = (36.0, 6 * SHINGLE_EXPOSURE_IN)
 # Picked roof / floor / stair (QB-A16): an amber lift that contrasts in hue with
 # the navy, charcoal, green or white roofs and sidings the palettes offer (the old
 # faint blue only brightened a navy roof in its own hue).
@@ -474,7 +478,7 @@ class MaterialResolver:
         if kind == 'shingle':
             return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
                                 roughness_map='shingle', normal_strength=2.8,
-                                tile=(36.0, 33.75), specular=0.25)
+                                tile=SHINGLE_TILE, specular=0.25)
         if kind == 'doorpaint':
             return MaterialSpec(key, arg, roughness=0.42, specular=0.5, clearcoat=0.2)
         if kind == 'garage':

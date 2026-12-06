@@ -72,22 +72,24 @@ vec2 parallax_uv(vec2 uv, vec3 view_ts) {
 
 struct Surface { vec3 albedo; vec3 N; float rough; float metal; float ao; float spec; };
 
-// Asphalt 3-tab shingles (task 7.2, own procedural).  uv in strips: u = one 36 in strip of three
-// 12 in tabs, v = six 5-5/8 in courses; v runs up-slope (the classic texture_maps convention:
-// t = 0 at the butt edge).  Granules fade out with the pixel footprint (no shimmer).
+// Asphalt 3-tab shingles (task 7.2, own procedural).  uv in strip units (36 x 33.75 in, the
+// PROC_SETS size), turned into inches: US 36 in strips of three 12 in tabs laid at a 5 in
+// exposure (QB-A20; was a metric 5-5/8 in course on a US strip); v runs up-slope
+// (t = 0 at the butt edge).  Granules fade out with the pixel footprint (no shimmer).
+const float SHINGLE_EXPOSURE_IN = 5.0;
 void proc_asphalt(vec2 uv, mat3 tbn, inout Surface s) {
     vec2 inch = uv * vec2(36.0, 33.75);
-    float cv = uv.y * 6.0;
+    float cv = inch.y / SHINGLE_EXPOSURE_IN;
     float course = floor(cv), t = fract(cv);
     float off = mod(course, 2.0) * 0.5 + (hash12(vec2(course, 3.1)) - 0.5) * 0.16;
-    float tu = uv.x * 3.0 + off;
+    float tu = inch.x / 12.0 + off;
     float tab = floor(tu), fu = fract(tu);
     float fw = max(max(fwidth(inch.x), fwidth(inch.y)), 1e-4);
     float aa = fw;
     // keyway slots (1/4 in) between tabs, from the butt up through the exposure
     float slot = 1.0 - smoothstep(0.125, 0.125 + aa, min(fu, 1.0 - fu) * 12.0);
     // shadow line: the course above overhangs this one by its butt thickness
-    float edge_in = (1.0 - t) * 5.625;
+    float edge_in = (1.0 - t) * SHINGLE_EXPOSURE_IN;
     float shadow = 1.0 - smoothstep(0.0, 0.45 + aa, edge_in);
     float h1 = hash12(vec2(tab, course) + 17.0), h2 = hash12(vec2(tab, course) * 1.7 + 5.0);
     float g1 = value_noise(inch * 11.0), g2 = value_noise(inch * 3.1 + 7.3);

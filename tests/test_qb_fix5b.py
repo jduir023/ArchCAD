@@ -230,3 +230,16 @@ def test_cq22_cut_views_hold_the_scene_key_during_a_drag(mode, cutaway):
         assert all(k1[n] != k0[n] for n in k1)                  # one rebuild after release
     finally:
         w.deleteLater()
+
+
+# -- QB-A20 US 3-tab shingle: 36 in strip, 5 in exposure -------------------------------------
+
+def test_a20_shingle_courses_are_us_five_inch():
+    from pathlib import Path
+    import scene3d
+    spec = scene3d.MaterialResolver({}).spec('shingle:#3a3d42')
+    assert spec.tile == (36.0, 30.0)                      # six 5 in courses, three 12 in tabs
+    glsl = (Path(scene3d.__file__).parent / 'shaders' / 'material.glsl').read_text()
+    body = glsl.split('void proc_asphalt')[1].split('\n}\n')[0]
+    assert 'SHINGLE_EXPOSURE_IN = 5.0' in glsl and '5.625' not in body
+    assert 'inch.y / SHINGLE_EXPOSURE_IN' in body and 'inch.x / 12.0' in body
