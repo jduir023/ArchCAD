@@ -112,3 +112,29 @@ def test_a16_selected_floor_shows_at_framing(plan):
     tinted = [m for m in sc.meshes if m.material.endswith('|sel')]
     assert any(m.part == 'floor' or m.material.startswith('floorwood') for m in tinted), \
         sorted({(m.part, m.material) for m in tinted})[:8]
+
+
+# -- QB-A17 stage timing follows a real build ------------------------------------------------
+
+def test_a17_stage_spans_follow_a_real_build():
+    S, Q = v3._STAGE_SPAN, v3._SEQ_SPAN
+    roofing = [k for _l, k in v3.BUILD_SEQUENCE].index('seq_roofing')
+    walls = [k for _l, k in v3.BUILD_SEQUENCE].index('seq_walls')
+    assert S['floor'][0] == 0                                  # decked before the walls
+    assert S['beam'] == S['post'] and Q['beam'][1] >= Q['post'][1]
+    for m in v3._UPPER_FLOOR_FRAMING:
+        assert Q[m][1] >= Q['stud'][1] >= walls               # joists stay through wall framing
+    assert Q['fascia'][0] <= roofing and Q['soffit'][0] <= roofing
+    assert Q['ridge'][0] == roofing
+
+
+@pytest.mark.parametrize('plan', PLANS)
+def test_a17_posts_never_stand_without_their_beam(plan):
+    faces = _faces(plan, roofing='shingles', foundation='piers')
+    mats = {v3.stage_mat(f) for f in faces}
+    if not ({'post', 'beam'} <= mats):
+        pytest.skip('no post-and-beam floor on this plan')
+    for _lab, key in list(v3.BUILD_STAGES) + list(v3.BUILD_SEQUENCE):
+        r = v3._STAGE_RANK.get(key, 4)
+        if v3._stage_allows('post', r):
+            assert v3._stage_allows('beam', r), key

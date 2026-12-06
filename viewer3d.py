@@ -321,7 +321,7 @@ _STAGE_SPAN = {
     'hurricane': (0, 0),
     'tji_flange': (0, 0), 'tji_web': (0, 0), 'osb_rim': (0, 0),
     'lvl': (0, 0), 'footing': (0, 0),
-    'beam': (0, 1),
+    'beam': (0, 4),                       # a beam stays with the posts it spans (QB-A17)
     'post': (0, 4), 'foundation': (0, 4), 'ground': (0, 4),
     'porch': (0, 4), 'deck_frame': (0, 4), 'cover_frame': (0, 4),
     # The subfloor is decked before the walls go up (platform framing), so it
@@ -415,15 +415,18 @@ for _i, (_lab, _key) in enumerate(BUILD_SEQUENCE[:-1]):
     _STAGE_RANK[_key] = SEQ_BASE + _i
 _SEQ_SPAN = {
     'ground': (0, 10), 'footing': (0, 2), 'foundation': (1, 10), 'post': (1, 10), 'porch': (1, 10),
-    'beam': (1, 4),
-    'joist': (2, 2), 'tji_flange': (2, 2), 'tji_web': (2, 2), 'osb_rim': (2, 2), 'lvl': (2, 2),
+    # QB-A17: a real build. The beam stays with its posts; floor joists stay through wall and
+    # roof framing (until the deck and sheathing close them in); fascia, soffit and the drip
+    # edge go on with the roofing, before the shingles are finished.
+    'beam': (1, 10),
+    'joist': (2, 4), 'tji_flange': (2, 4), 'tji_web': (2, 4), 'osb_rim': (2, 4), 'lvl': (2, 4),
     'deck_frame': (2, 10), 'floor': (3, 10), 'cover_frame': (4, 10),
     'stud': (3, 4), 'plate': (3, 4), 'header': (3, 4), 'pole': (3, 4), 'girt': (3, 4),
     'roof_frame': (4, 4), 'hurricane': (4, 4),
     'wall_ext': (5, 10), 'gable': (5, 10), 'roof': (5, 10),
     'frame': (6, 10), 'glass': (6, 10), 'sill': (6, 10), 'door': (6, 10),
     'ridge': (7, 10), 'parapet': (7, 10),
-    'fascia': (8, 10), 'soffit': (8, 10), 'trim': (8, 10), 'shutter': (8, 10),
+    'fascia': (7, 10), 'soffit': (7, 10), 'trim': (8, 10), 'shutter': (8, 10),
     'deck': (8, 10), 'rail': (8, 10),
     'wall_int': (9, 10), 'ceiling': (9, 10),
 }
@@ -437,7 +440,7 @@ _SEQ_APPEARS = (
     {'joist', 'tji_flange', 'tji_web', 'osb_rim', 'lvl', 'deck_frame'},
     {'stud', 'plate', 'header', 'pole', 'girt', 'floor', 'joist_up', 'tji_flange_up', 'tji_web_up',
      'osb_rim_up', 'lvl_up'}, {'roof_frame', 'hurricane'},
-    {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof'},
+    {'wall_ext', 'gable'}, {'frame', 'glass', 'sill', 'door'}, {'roof', 'fascia', 'soffit'},
     {'fascia', 'soffit', 'trim', 'shutter', 'deck', 'rail', 'ridge', 'parapet'},
     {'wall_int', 'ceiling'}, None,
 )
