@@ -126,3 +126,14 @@ def test_kyle2_ceiling_joists_parallel_to_the_drawn_rafters():
     assert 'spanning 41.0 ft' in notes          # centre room under Upper roof
     assert sum(l.qty for l in cj) == 2 * (station_count(672, 16)
                                           + 2 * station_count(360, 16))
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
+    rep = _run(_kyle2_items(), **STICK_B)
+    cap = [l for l in rep.lines if l.description.startswith('Ridge cap shingles')]
+    assert len(cap) == 1
+    # Upper 56 + 4 = 60, wings 30 + 4 = 34 each, strip hip 56 - 9 = 47 (+ hips).
+    assert cap[0].notes.startswith('175 lf ridge + ')
+    # Area / eaves stay on the plan outline (no shared edge counted twice).
+    und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
+    assert und.notes == '6337 sqft roof area'
