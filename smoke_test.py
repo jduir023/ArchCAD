@@ -4539,7 +4539,7 @@ def s26_defaults_roundtrip_and_price():
     folder = tempfile.mkdtemp()
     path = os.path.join(folder, 'defaults.json')
     data = builtin_defaults()
-    assert data['code']['frost_depth_in'] == 24
+    assert data['code']['frost_depth_in'] == 12  # B3 GC 14:27: DEFAULT_FROST_DEPTH_IN (was 24)
     assert data['prices'] == []
     data['code']['frost_depth_in'] = 36
     data['labor_rate'] = 45

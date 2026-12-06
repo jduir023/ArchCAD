@@ -3265,9 +3265,11 @@ class MaterialEstimator:
         # takeoff change. settings.frost_depth_set comes from the project
         # file (frost_depth_in saved); missing = not set.
         import takeoff_rules as _tr
+        # B3 GC 14:27: and the saved value must be a number > 0 and <= 120 in.
         w = _tr.frost_confirm_job_warning(
             [ln.description for ln in report.lines],
-            bool(getattr(settings, 'frost_depth_set', False)))
+            bool(getattr(settings, 'frost_depth_set', False))
+            and _tr.frost_depth_is_set(getattr(settings, 'frost_depth_in', None)))
         if w and w not in report.warnings:
             report.warnings.append(w)
         return report
@@ -13930,9 +13932,25 @@ class CodeChecker:
         """Footing diameter (2024 IRC Table R507.3.1) and frost depth (R507.3.2)."""
         from code_tables import (deck_footing_dia_in, deck_footing_load_block,
                                  deck_footing_soil_block, DECK_FOOTING_MAX_TRIB_FT2)
-        frost_in    = ky.get('frost_depth_in', 24)
+        # B3 GC 14:27: one default (irc2024_tables.DEFAULT_FROST_DEPTH_IN,
+        # 12 in) for the checker and the takeoff; a job frost depth that is
+        # set (and > 0, <= 120 in) wins over the code defaults.
+        import takeoff_rules as _tr
+        job_frost = getattr(settings, 'frost_depth_in', None)
+        job_set = (bool(getattr(settings, 'frost_depth_set', False))
+                   and _tr.frost_depth_is_set(job_frost))
+        frost_in    = (int(round(float(job_frost))) if job_set
+                       else ky.get('frost_depth_in', _T.DEFAULT_FROST_DEPTH_IN))
         soil_psf    = ky.get('soil_bearing_psf', 1500)
         min_depth   = footing_depth_required(frost_in)
+        if not job_set and frost_in == _T.DEFAULT_FROST_DEPTH_IN:
+            report.add(
+                'Footing', 'job',
+                f'Frost depth is the {_T.DEFAULT_FROST_DEPTH_IN} in default '
+                f'({_T.IRC_EDITION} {_T.FOOTING_MIN_DEPTH_SECTION} minimum). '
+                f'Confirm the local frost depth with the building department '
+                f'({_T.FROST_PROTECTION_SECTION}, Table R301.2) and set it',
+                'local frost depth', f'{frost_in}" (default)', 'WARN')
         live_psf    = ky.get('deck_live_psf', 40)
         snow_psf    = ky.get('ground_snow_psf', 20)
         load_blk    = deck_footing_load_block(live_psf, snow_psf)
@@ -14011,7 +14029,7 @@ class CodeChecker:
 
             if act_depth_in < min_depth:
                 report.add('Footing', loc,
-                           f'Depth below frost line (IRC R507.3.2, KY={frost_in}")',
+                           f'Depth below frost line (IRC R507.3.2, frost={frost_in}")',
                            f'{min_depth}"', f'{act_depth_in}"',
                            'ERROR')
             else:

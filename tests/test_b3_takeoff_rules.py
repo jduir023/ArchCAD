@@ -353,6 +353,7 @@ def test_frost_warning_on_every_job_with_footings_until_set():
         assert rep.warnings.count(w) == 1
         s = EstimatorSettings(building_type=bt)
         s.frost_depth_set = True
+        s.frost_depth_in = 24.0
         items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "X"}]
         rep2 = MaterialEstimator().run(items, s)
         assert w not in rep2.warnings, bt
@@ -363,6 +364,47 @@ def test_frost_warning_on_every_job_with_footings_until_set():
     assert R.frost_confirm_job_warning(['Concrete slab (ready-mix)'], False) == ''
     assert R.frost_confirm_job_warning(['Post hole concrete'], False) == w
     assert R.frost_confirm_job_warning(['Post hole concrete'], True) == ''
+
+
+def test_saved_frost_depth_counts_only_when_sane():
+    """B3 GC 14:27: a saved frost depth is set only if it is a number > 0 and
+    <= 120 in; otherwise it is ignored and the warning shows."""
+    for ok in (1, 12, 24.5, '36', 120):
+        assert R.frost_depth_is_set(ok), ok
+    for bad in (0, -6, 121, 500, 'deep', '', None, True, False, float('nan')):
+        assert not R.frost_depth_is_set(bad), bad
+    items = [{"type": "room", "x": 0, "y": 0, "w": 240, "h": 240, "label": "D"}]
+    w = R.FROST_CONFIRM_WARNING
+    for v, shows in ((0, True), (-1, True), (500, True), ('x', True), (None, True), (30, False)):
+        s = EstimatorSettings(building_type='deck')
+        s.frost_depth_set, s.frost_depth_in = True, v
+        assert (w in MaterialEstimator().run(items, s).warnings) is shows, v
+
+
+def test_one_frost_default_for_takeoff_and_code_checker():
+    """B3 GC 14:27: DEFAULT_FROST_DEPTH_IN = 12 is the one source; the code
+    checker reads it (KY 24 -> 12) and adds a confirm-local-frost note."""
+    import code_tables as C
+    from estimator import CodeChecker
+    assert T.DEFAULT_FROST_DEPTH_IN == 12 and T.FROST_DEPTH_MAX_IN == 120
+    assert C.KY_DEFAULTS['frost_depth_in'] == T.DEFAULT_FROST_DEPTH_IN
+    assert C.footing_depth_required() == 12 and C.footing_depth_required(30) == 30
+    assert f'the {T.DEFAULT_FROST_DEPTH_IN} in minimum' in R.FROST_CONFIRM_WARNING
+    items = [{"type": "post", "x": 0, "y": 0}]
+    s = EstimatorSettings(building_type='deck')
+    rep = CodeChecker().run(items, s, dict(C.KY_DEFAULTS))
+    notes = [i for i in rep.issues if i.location == 'job' and 'Confirm the local frost depth' in i.check]
+    assert len(notes) == 1 and notes[0].severity == 'WARN' and 'R403.1.4.1' in notes[0].check
+    depth = [i for i in rep.issues if i.check.startswith(('Footing depth', 'Depth below frost'))]
+    assert depth and all(i.required == '12"' for i in depth)
+    # A code default other than 12 (e.g. a saved 24) or a set job value: no note.
+    rep24 = CodeChecker().run(items, s, dict(C.KY_DEFAULTS, frost_depth_in=24))
+    assert not [i for i in rep24.issues if i.location == 'job']
+    assert all(i.required == '24"' for i in rep24.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
+    s.frost_depth_set, s.frost_depth_in = True, 30
+    rep30 = CodeChecker().run(items, s, dict(C.KY_DEFAULTS))
+    assert not [i for i in rep30.issues if i.location == 'job']
+    assert all(i.required == '30"' for i in rep30.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
 
 def test_r507_5_all_360_cells_and_book_check_guard():
     # GC 11:32: all 360 2024 cells loaded; next-column fallback is a guard.

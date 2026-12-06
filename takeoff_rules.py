@@ -542,25 +542,33 @@ def footing_bottom_in(frost_depth_in: float | None = None) -> float:
     return max(T.FOOTING_MIN_DEPTH_IN, f if f == f else 0.0)
 
 
-# GC 11:15: frost-depth policy is an owner call (required per job / 12 in
-# default with a "confirm local frost depth" warning / 24 in default). The
-# default stays 12 in; this text is ready for the warning option and is not
-# shown yet.
+# GC 11:15 / 12:54 / 14:27: the owner skipped the frost question, so the
+# default stays T.DEFAULT_FROST_DEPTH_IN (12 in) and this warning shows on
+# every job with footings until the job has a frost depth.
 FROST_CONFIRM_WARNING = (
-    'Frost depth not set for this job: footings use the 12 in minimum below '
+    f'Frost depth not set for this job: footings use the {T.DEFAULT_FROST_DEPTH_IN} in minimum below '
     'grade (2024 IRC R403.1.4). Confirm the local frost depth with the '
     'building department (R403.1.4.1, Table R301.2) and set it before ordering.')
+
+
+def frost_depth_is_set(frost_depth_in) -> bool:
+    """B3 GC 14:27: a saved job frost depth counts only when it is a number
+    > 0 and <= T.FROST_DEPTH_MAX_IN (120 in); anything else is ignored and
+    the 'confirm local frost depth' warning stays."""
+    if isinstance(frost_depth_in, bool) or frost_depth_in is None:
+        return False
+    try:
+        f = float(frost_depth_in)
+    except (TypeError, ValueError):
+        return False
+    return f == f and 0.0 < f <= T.FROST_DEPTH_MAX_IN
 
 
 def frost_confirm_warning(frost_depth_in) -> str:
     """The 'confirm local frost depth' text when no frost depth was entered
     for the job, else ''. The takeoff uses frost_confirm_job_warning (B3 GC
     12:54: on every job with footings until a frost depth is set)."""
-    try:
-        f = float(frost_depth_in)
-    except (TypeError, ValueError):
-        return FROST_CONFIRM_WARNING
-    return '' if f > 0 else FROST_CONFIRM_WARNING
+    return '' if frost_depth_is_set(frost_depth_in) else FROST_CONFIRM_WARNING
 
 
 _FOOTING_LINE_RE = re.compile(r'footing|footer|sonotube|tube form|post hole', re.I)

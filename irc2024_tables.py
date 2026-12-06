@@ -135,6 +135,13 @@ CRAWL_ACCESS_SECTION: str = 'R408.4'
 FOOTING_MIN_DEPTH_SECTION: str = 'R403.1.4'    # 12" below undisturbed grade
 FOOTING_MIN_DEPTH_IN: float = 12.0
 FROST_PROTECTION_SECTION: str = 'R403.1.4.1'  # below the frost line (Table R301.2)
+# B3 GC 14:27: the one default frost depth for the takeoff and the code
+# checker. The owner skipped the frost question, so it is the R403.1.4
+# 12 in minimum plus a 'confirm local frost depth' warning / code-check note
+# until the job has a frost depth (R403.1.4.1, Table R301.2).
+DEFAULT_FROST_DEPTH_IN: int = 12
+# A saved job frost depth counts only when it is a number > 0 and <= this.
+FROST_DEPTH_MAX_IN: float = 120.0
 WIND_MAP_FIGURE: str = 'Figure R301.2(2)'       # ultimate design wind speeds
 SNOW_MAP_FIGURE: str = 'Figure R301.2(3)'       # ASD ground snow loads (or IBC 1608)
 GROUND_SNOW_SECTION: str = 'R301.2.3'

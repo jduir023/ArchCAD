@@ -47,6 +47,7 @@ from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
     deck_footing_dia_in,
 )
+from irc2024_tables import DEFAULT_FROST_DEPTH_IN  # B3 GC 14:27: one frost default
 from floorplan import (
     build_floorplan as _build_floorplan,
     build_floorplan_2story as _build_floorplan_2s,
@@ -499,7 +500,7 @@ def _truss_spacing_in(text: str) -> float:
 # Each preset is a dict of EstimatorSettings-style overrides consumed by
 # MainWindow._est_apply_preset().  'includes' is a short-name->bool trade map.
 
-_KY_FROST_IN = int(KY_DEFAULTS.get('frost_depth_in', 24))
+_KY_FROST_IN = int(KY_DEFAULTS.get('frost_depth_in', DEFAULT_FROST_DEPTH_IN))  # B3 GC 14:27
 
 
 def _clip_joist(sz: str) -> str:
@@ -648,7 +649,7 @@ def _P_garage(w, l, wins):
 
 
 def _P_pole_barn(w, l, ht):
-    # KBC post-frame: 6x6 min column; embed below the 24" frost line.
+    # KBC post-frame: 6x6 min column; embed below the frost line (code default).
     embed = round(max(_KY_FROST_IN / 12.0 + 1.0, ht / 5.0 + 2.0), 1)
     col = '6x6' if w <= 40 else '6x8'
     truss_sp = 4 if w <= 40 else 8
@@ -3690,8 +3691,10 @@ class MainWindow(QMainWindow):
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
                                     '1500 psf (default)')
-        self._est_ky_frost = _combo(['24" (most of KY)','18"','30"'],
-                                    '24" (most of KY)')
+        # B3 GC 14:27: 12 in default (2024 IRC R403.1.4 minimum), confirm local.
+        self._est_ky_frost = _combo(['12" (IRC min, confirm local)', '18"',
+                                     '24" (most of KY)', '30"'],
+                                    '12" (IRC min, confirm local)')
         self._est_sec_ky.add_widget(_row('❄️  Ground snow:', self._est_ky_snow))
         self._est_sec_ky.add_widget(_row('🌍  Soil bearing:', self._est_ky_soil))
         self._est_sec_ky.add_widget(_row('❄️  Frost depth:',  self._est_ky_frost))
@@ -7909,14 +7912,16 @@ class MainWindow(QMainWindow):
             {1500: '1500 psf (default)', 2000: '2000 psf', 3000: '3000 psf'}, 'psf')
         self._pick_code_combo(
             self._est_ky_frost, code['frost_depth_in'],
-            {24: '24" (most of KY)', 18: '18"', 30: '30"'}, 'in')
+            {12: '12" (IRC min, confirm local)', 24: '24" (most of KY)', 18: '18"',
+             30: '30"'}, 'in')
 
     def _build_ky_settings(self) -> dict:
         """Saved code numbers, with the dock lists winning for a known label."""
         from app_defaults import load_defaults
         snow_map  = {'20 psf (central KY)': 20, '25 psf': 25, '30 psf': 30}
         soil_map  = {'1500 psf (default)': 1500, '2000 psf': 2000, '3000 psf': 3000}
-        frost_map = {'24" (most of KY)': 24, '18"': 18, '30"': 30}
+        frost_map = {'12" (IRC min, confirm local)': 12, '24" (most of KY)': 24,
+                     '18"': 18, '30"': 30}
         ky = dict(load_defaults()['code'])
         snow_label = self._est_ky_snow.currentText()
         soil_label = self._est_ky_soil.currentText()
