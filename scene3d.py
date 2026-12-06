@@ -1944,6 +1944,65 @@ def gable_snaps(faces, reach=8.0):
     return out
 
 
+def _clip_plane(vs, h):
+    """Keep the part of polygon ``vs`` where h(p) <= 0 (Sutherland-Hodgman)."""
+    out = []
+    n = len(vs)
+    for i in range(n):
+        a, b = vs[i], vs[(i + 1) % n]
+        ha, hb = h(a), h(b)
+        if ha <= 0.0:
+            out.append(tuple(a))
+        if (ha < 0.0 < hb) or (hb < 0.0 < ha):
+            t = ha / (ha - hb)
+            out.append(tuple(a[k] + (b[k] - a[k]) * t for k in range(3)))
+    return out
+
+
+def gable_roof_clips(faces, moves=None, reach=3.0, eps=0.02):
+    """{id(gable face): polygon} trimmed so no gable siding rises above the roof
+    over it (QB rake line, P3 after A01). The house gable is pushed out to the
+    wall face with its eave corners widened by the same amount but kept at the
+    plate height, so a sliver of up to an inch of siding stuck up through the
+    shingles along each rake and read as a light line. Render only."""
+    moves = moves or {}
+    roofs = []
+    for f in faces:
+        if f.get('m') != 'roof' or len(f.get('v', ())) < 3:
+            continue
+        P = np.asarray(f['v'], float)
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) < 0.2 or abs(n[2]) > 0.995:
+            continue
+        n = np.asarray(n, float)
+        roofs.append((n, float(np.dot(n, P[0])), P[:, 0].min(), P[:, 0].max(), P[:, 1].min(), P[:, 1].max()))
+    if not roofs:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or len(f.get('v', ())) < 3:
+            continue
+        dx, dy, dz = moves.get(id(f), (0.0, 0.0, 0.0))
+        vs = [(float(p[0]) + dx, float(p[1]) + dy, float(p[2]) + dz) for p in f['v']]
+        cut = []
+        for n, d, x0, x1, y0, y1 in roofs:
+            def h(p, n=n, d=d):
+                return (n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d) / n[2]
+            for p in vs:
+                if (x0 - 0.5 <= p[0] <= x1 + 0.5 and y0 - 0.5 <= p[1] <= y1 + 0.5
+                        and eps < h(p) <= reach):
+                    cut.append(h)
+                    break
+        if not cut:
+            continue
+        for h in cut:
+            vs = _clip_plane(vs, lambda p, h=h: h(p) - eps)
+            if len(vs) < 3:
+                break
+        out[id(f)] = vs if len(vs) >= 3 else []
+    return out
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None, plants=False):
     """Face list -> Scene of per-(item, material) meshes and PBR materials.
@@ -1989,6 +2048,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     shaded = res.style == 'shaded'
     gable_fin = gable_finishes(faces) if shaded else {}
     gable_mv = gable_snaps(faces)
+    gable_cut = gable_roof_clips(faces, gable_mv)
     unclipped = not (filters.get('section') or (filters.get('cutaway') and mode == 'exterior'))
     drip_roofs = []       # shingled roof planes -> drip edge (owner rule)
 
@@ -2031,7 +2091,15 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         uid = fc.get('uid')
         mat = fc['m']
-        if mat == 'gable' and id(fc) in gable_mv:
+        if mat == 'gable' and id(fc) in gable_cut and len(vs) == len(fc['v']):
+            lz = float(vs[0][2]) - float(fc['v'][0][2])     # storey lift / explode
+            vs = [(p[0], p[1], p[2] + lz) for p in gable_cut[id(fc)]]
+            if len(vs) < 3:
+                continue
+            n = _normal(vs)
+            if n is None:
+                continue
+        elif mat == 'gable' and id(fc) in gable_mv:
             dx, dy, dz = gable_mv[id(fc)]
             vs = [(p[0] + dx, p[1] + dy, p[2] + dz) for p in vs]
         if mat == 'gable' and id(fc) in gable_fin:

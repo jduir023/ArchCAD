@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import viewer3d as v3
-from scene3d import build_scene, shingle_drip_edges, gable_snaps
+from scene3d import build_scene, shingle_drip_edges, gable_snaps, gable_roof_clips
 from tests._general_plans import plan_items
 
 PLANS = ('shed', 'lshape', 'ushape', 'twostory', 'house_garage')
@@ -314,5 +314,51 @@ def test_a22_gable_sheets_sit_on_the_wall_face(plan, structure, pole):
         assert not mv
     else:
         assert mv
+    _scene(faces)
+
+
+def _roof_planes(faces):
+    out = []
+    for f in faces:
+        if f.get('m') != 'roof':
+            continue
+        P = np.asarray(f['v'], float)
+        n = np.cross(P[1] - P[0], P[2] - P[0])
+        if np.linalg.norm(n) < 1e-9:
+            continue
+        n = n / np.linalg.norm(n)
+        if abs(n[2]) < 0.2 or abs(n[2]) > 0.995:
+            continue
+        out.append((n, float(np.dot(n, P[0])), P))
+    return out
+
+
+@pytest.mark.parametrize('roofing', ['shingles', 'metal'])
+@pytest.mark.parametrize('plan', PLANS)
+@pytest.mark.parametrize('structure,pole', TYPES)
+def test_rake_line_no_gable_siding_above_the_roof(plan, structure, pole, roofing):
+    """P3 rake line after A01: no gable corner sticks up through the roof, so no
+    light sliver of siding shows along the rakes. Every type, both roofings."""
+    faces = _faces(plan, structure=structure, pole=pole, roof_style='gable', roofing=roofing)
+    mv = gable_snaps(faces)
+    cut = gable_roof_clips(faces, mv)
+    roofs = _roof_planes(faces)
+    poked = 0
+    for g in (f for f in faces if f.get('m') == 'gable'):
+        d = np.asarray(mv.get(id(g), (0.0, 0.0, 0.0)))
+        raw = np.asarray(g['v'], float) + d
+        vs = np.asarray(cut[id(g)], float) if id(g) in cut else raw
+        for n, dd, P in roofs:
+            x0, x1, y0, y1 = P[:, 0].min(), P[:, 0].max(), P[:, 1].min(), P[:, 1].max()
+            for q in raw:
+                h = (np.dot(n, q) - dd) / n[2]
+                if x0 - 0.5 <= q[0] <= x1 + 0.5 and y0 - 0.5 <= q[1] <= y1 + 0.5 and 0.02 < h <= 3.0:
+                    poked += 1
+            for q in vs:
+                h = (np.dot(n, q) - dd) / n[2]
+                if x0 - 0.5 <= q[0] <= x1 + 0.5 and y0 - 0.5 <= q[1] <= y1 + 0.5:
+                    assert not (0.03 < h <= 3.0), (plan, structure, tuple(q), h)
+    if structure == 'stick':
+        assert poked and cut, 'house gables should have needed the trim (base had the sliver)'
     _scene(faces)
 
