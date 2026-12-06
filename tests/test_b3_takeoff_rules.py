@@ -184,3 +184,64 @@ def test_code_edition_module_exposes_roof_cites():
     assert T.cite('ice_barrier') == '2024 IRC R905.1.2'
     assert T.cite('drip_edge') == '2024 IRC R905.2.8.5'
     assert T.ATTIC_VENT_SQFT_PER_NFA == 150
+
+
+# -- 9:26 steering (GC B2-recheck / B4) ---------------------------------------
+
+def test_station_count_is_ceil_plus_one():
+    assert R.station_count(360, 16) == 24          # was floor+1 = 23
+    assert R.station_count(480, 16) == 31          # exact multiple unchanged
+    assert R.station_count(192, 16) == 13
+    assert R.station_count(0, 16) == 0
+    pos = R.station_positions_in(360, 16)
+    assert pos[-1] == 360 and max(b - a for a, b in zip(pos, pos[1:])) <= 16
+    from roof_hardware_data import truss_stations_in
+    assert truss_stations_in(360, 16) == pos
+
+
+def test_crawl_courses_from_grade_to_joist_bottom():
+    assert [R.crawl_block_courses(c) for c in (18, 24, 30, 36)] == [3, 4, 4, 5]
+    assert R.crawl_stem_wall_in(30) == 32.5        # 30 + (12 - 8) - 1.5
+    assert R.crawl_floor_above_grade_in(30, 9.25, 0.75) == 40.0
+    assert R.crawl_clearance_warning(18) is None
+    assert '2024 IRC R304.1' in R.crawl_clearance_warning(16)
+
+
+def test_ice_barrier_off_by_default_on_house_garage_shed():
+    for bt in ('building', 'garage', 'shed'):
+        rep = _run(bt)
+        descs = [ln.description for ln in rep.lines]
+        assert not any('Ice & water' in d for d in descs), bt
+        vent = [ln for ln in rep.lines if ln.description.startswith('Roof vent (static')]
+        assert vent and '1/150' in vent[0].notes and '2024 IRC R806.2' in vent[0].notes, bt
+    rep = _run('garage', include_ice_barrier=True)
+    ice = [ln for ln in rep.lines if 'Ice & water' in ln.description]
+    assert ice and '2024 IRC R905.1.2' in ice[0].notes
+    assert R.ice_barrier_courses(12, 6) == 2       # (12 + 24) x 1.118 = 40 in
+
+
+def test_deck_beam_reads_the_2024_table_only():
+    from code_tables import max_deck_beam_span_2024
+    assert max_deck_beam_span_2024('2x10', 2, 16, 'SP') == (6 + 4 / 12, '2024')
+    # under 6 ft reads the 6 ft column; past 18 ft is supplier/PE
+    assert max_deck_beam_span_2024('2x10', 2, 4, 'SP') == max_deck_beam_span_2024('2x10', 2, 6, 'SP')
+    assert max_deck_beam_span_2024('2x10', 2, 19, 'SP') == (None, None)
+    assert MaterialEstimator._deck_beam_table_cite('2015') == '2024 IRC Table R507.5(1)'
+
+
+def test_no_older_edition_cite_in_takeoff_output():
+    import re
+    old = re.compile(r'(?:IRC 20(?:15|18|21)|20(?:15|18|21) IRC|KRC|Kentucky)')
+    for bt in ('building', 'garage', 'shed', 'carport', 'pole_barn', 'gazebo', 'porch'):
+        rep = _run(bt)
+        text = ' '.join([ln.notes or '' for ln in rep.lines] + list(rep.warnings))
+        assert not old.search(text), (bt, old.findall(text))
+    assert T.cite('ceiling_joists') == '2024 IRC R802.5'
+    assert T.cite('rafters') == '2024 IRC R802.4'
+    assert T.cite('ceiling_joist_lap') == '2024 IRC R802.5.2.1'
+    assert T.cite('rafter_ties') == '2024 IRC R802.5.2.2'
+    assert T.CEILING_JOIST_TABLES == 'Tables R802.5.1(1) and R802.5.1(2)'
+    assert T.RAFTER_TABLES == 'Tables R802.4.1(1) through R802.4.1(9)'
+    assert T.cite('crawl_clearance') == '2024 IRC R304.1'
+    assert T.cite('crawl_access') == '2024 IRC R408.4'
+

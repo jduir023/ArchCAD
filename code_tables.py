@@ -1,8 +1,11 @@
 """
-code_tables.py - Kentucky / IRC 2021 structural lookup tables and helpers.
+code_tables.py - 2024 IRC structural lookup tables and helpers.
 
-Kentucky Building Code (KBC) adopts IRC 2021.
-Regional defaults for most of central Kentucky (Louisville / Lexington area):
+Code basis: the national model code, 2024 IRC (owner 2026-12-06; edition
+and section names live in irc2024_tables). Where a table here was
+transcribed from an earlier printing, the 2024 table number is the one used
+in every cite; GC confirms the cell values against the 2024 print.
+Regional load defaults (central Kentucky, Louisville / Lexington area):
   Ground snow load : 20 psf
   Frost depth      : 24 in
   Wind speed       : 90 mph, Exposure B
@@ -607,7 +610,7 @@ def _deck_beam_species_group(species) -> str | None:
 
 def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None,
                           round=None) -> float | None:
-    """2021 IRC Table R507.5(1): maximum deck beam span in feet, or None.
+    """2024 IRC Table R507.5(1): maximum deck beam span in feet, or None.
 
     40 psf live load, No. 2 grade, wet service. Example, two 2x10s of
     Southern pine at a 16 ft effective joist span (table value 6-4):
@@ -639,9 +642,8 @@ def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None,
 
     None also means the size or ply count is not in the table.
 
-    This is the 2021 table only. Kentucky enforces the 2015 IRC; for the
-    lesser of 2015 R507.6 and 2021 R507.5(1) call
-    max_deck_beam_span_governing.
+    The takeoff calls max_deck_beam_span_2024 (B3), which reads this table
+    and clamps a joist span under 6 ft to the 6 ft column.
     """
     import math
     if round not in (None, 'up'):
@@ -788,7 +790,8 @@ def _deck_beam_column_up(j):
 
 def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
                                round=None) -> float | None:
-    """2015 IRC Table R507.6 deck beam span in feet, or None.
+    """Legacy older-edition beam table (r12), not used by the takeoff since
+    B3 (national code, 2024 IRC). Deck beam span in feet, or None.
 
     Step table: the joist span reads the first column that is >= the span
     (6, 8, 10, 12, 14, 16, 18 ft; 6 for anything shorter), no interpolation.
@@ -826,9 +829,29 @@ def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
     return spans[col] / 12.0
 
 
+def max_deck_beam_span_2024(size, plies, joist_span_ft, species=None,
+                            round=None):
+    """2024 IRC Table R507.5(1) deck beam span: (span_ft, '2024') or (None, None).
+
+    B3 (owner 7:22 "National building code always", GC 9:26): the takeoff
+    uses the national table only. A joist span under 6 ft reads the 6 ft
+    column (a shorter joist span never allows a shorter beam span, so this
+    is the conservative reading); over 18 ft is None (supplier/PE).
+    """
+    try:
+        j = float(joist_span_ft)
+    except (TypeError, ValueError):
+        return None, None
+    if j < DECK_BEAM_R507_5_JOIST_FT[0]:
+        j = float(DECK_BEAM_R507_5_JOIST_FT[0])
+    v = max_deck_beam_span_ft(size, plies, j, species, round=round)
+    return (v, '2024') if v is not None else (None, None)
+
+
 def max_deck_beam_span_governing(size, plies, joist_span_ft, species=None,
                                  round=None):
-    """Lesser of 2015 R507.6 and 2021 R507.5(1): (span_ft, edition).
+    """Legacy lesser-of helper (r12), not used by the takeoff since B3;
+    the takeoff calls max_deck_beam_span_2024. (span_ft, edition).
 
     Edition is '2015' when the 2015 value is the smaller, '2021' when the 2021
     value is the smaller, 'both' when they are equal. Returns (None, None) when
@@ -1080,7 +1103,7 @@ UPLIFT_TOENAIL_MAX_LB: float = 200.0
 # (NOT taken here); e) x0.70 permitted on 5:12+ hips (NOT taken); f) wall
 # connections; g) linear interpolation between tabulated spans and wind speeds
 # is permitted; h) 12 in o.c. values may be read as plf.
-UPLIFT_TABLE_SOURCE: str = "2021 IRC Table R802.11"
+UPLIFT_TABLE_SOURCE: str = "2024 IRC Table R802.11"
 UPLIFT_WIND_SPEEDS_MPH: tuple = (110, 115, 120, 130, 140)
 UPLIFT_SPANS_FT: tuple = (12, 18, 24, 28, 32, 36, 42, 48)
 UPLIFT_SPACINGS_IN: tuple = (12, 16, 24)
@@ -1271,7 +1294,7 @@ def deck_footing_soil_block(soil_psf: float):
 
 def deck_footing_dia_in(trib_ft2: float, load_psf: float = 40,
                         soil_psf: float = 1500):
-    """Min round footing diameter (in) from IRC 2021 Table R507.3.1.
+    """Min round footing diameter (in) from 2024 IRC Table R507.3.1.
 
     Interpolates between area rows; returns None when the area, load or soil
     is outside the table (do not extrapolate).
@@ -1501,7 +1524,7 @@ HEADER_R602_7_1 = {
 def header_span_r602_7_1(size: str, plies: int, building_width_ft: float,
                          ground_snow_psf: float = 30.0,
                          supporting: str = 'roof_ceiling'):
-    """2021 IRC Table R602.7(1): (max span in inches, NJ) or None.
+    """2024 IRC Table R602.7(1): (max span in inches, NJ) or None.
 
     Headers and girders in an EXTERIOR bearing wall, No. 2 grade DF-L, HF, SP
     or SPF (one value for all four). Example, two 2x8s under roof and ceiling,

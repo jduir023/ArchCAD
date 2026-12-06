@@ -111,6 +111,36 @@ ICE_BARRIER_STEEP_ALONG_SLOPE_IN: float = 36.0
 # flashing, not metal-roof trim).
 DRIP_EDGE_SECTION: str = 'R905.2.8.5'
 
+# 9:26 edition cleanup (GC B2-recheck / B4): every table and section the
+# takeoff names, 2024 numbering only. No 2015/2021/KRC cite anywhere else.
+HEADER_EXT_TABLE: str = 'Table R602.7(1)'      # exterior bearing wall headers
+HEADER_INT_TABLE: str = 'Table R602.7(2)'      # interior bearing wall headers
+DECK_BEAM_TABLE: str = 'Table R507.5(1)'       # deck beam spans
+DECK_FOOTING_TABLE: str = 'Table R507.3.1'     # deck footing sizes
+DECK_JOIST_TABLE: str = 'Table R507.6'         # deck joist spans
+FLOOR_JOIST_TABLE: str = 'Table R502.3.1(2)'
+FLOOR_JOIST_LAP_SECTION: str = 'R502.6'        # joists lapped over bearing
+CEILING_JOIST_SECTION: str = 'R802.5'          # ceiling joists
+CEILING_JOIST_TABLES: str = 'Tables R802.5.1(1) and R802.5.1(2)'
+CEILING_JOIST_LAP_SECTION: str = 'R802.5.2.1'  # ceiling joists lapped over bearing
+RAFTER_TIE_SECTION: str = 'R802.5.2.2'         # ceiling joists as rafter ties
+RAFTER_SECTION: str = 'R802.4'                 # rafters
+RAFTER_TABLE: str = 'Table R802.4.1(1)'
+RAFTER_TABLES: str = 'Tables R802.4.1(1) through R802.4.1(9)'
+UPLIFT_TABLE: str = 'Table R802.11'            # rafter/truss uplift
+CLIMATE_SECTION: str = 'R301.2'                # wind / snow / design criteria
+CRAWL_CLEARANCE_SECTION: str = 'R304.1'        # 18" grade to joist bottom
+CRAWL_CLEARANCE_MIN_IN: float = 18.0
+CRAWL_ACCESS_SECTION: str = 'R408.4'
+FOOTING_MIN_DEPTH_SECTION: str = 'R403.1.4'    # 12" below undisturbed grade
+FOOTING_MIN_DEPTH_IN: float = 12.0
+
+
+def irc(ref: str) -> str:
+    """'2024 IRC Table R602.7(1)' for a section or table string."""
+    return f'{IRC_EDITION} {ref}'
+
+
 # One lookup for warnings: {topic: 'YYYY IRC Rnnn'}.
 CITES: dict = {
     'attic_vent': f'{IRC_EDITION} {ATTIC_VENT_SECTION}',
@@ -128,6 +158,18 @@ CITES: dict = {
     'decay_protection': f'{IRC_EDITION} R304.1',
     'deck_connectors': f'{IRC_EDITION} R507.2.3',
     'fireblocking': f'{IRC_EDITION} R302.11',
+    'headers_ext': f'{IRC_EDITION} {HEADER_EXT_TABLE}',
+    'headers_int': f'{IRC_EDITION} {HEADER_INT_TABLE}',
+    'deck_beam': f'{IRC_EDITION} {DECK_BEAM_TABLE}',
+    'deck_footing': f'{IRC_EDITION} {DECK_FOOTING_TABLE}',
+    'ceiling_joists': f'{IRC_EDITION} {CEILING_JOIST_SECTION}',
+    'ceiling_joist_lap': f'{IRC_EDITION} {CEILING_JOIST_LAP_SECTION}',
+    'rafters': f'{IRC_EDITION} {RAFTER_SECTION}',
+    'rafter_ties': f'{IRC_EDITION} {RAFTER_TIE_SECTION}',
+    'uplift': f'{IRC_EDITION} {UPLIFT_TABLE}',
+    'climate': f'{IRC_EDITION} {CLIMATE_SECTION}',
+    'crawl_clearance': f'{IRC_EDITION} {CRAWL_CLEARANCE_SECTION}',
+    'footing_depth': f'{IRC_EDITION} {FOOTING_MIN_DEPTH_SECTION}',
 }
 
 

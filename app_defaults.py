@@ -145,7 +145,7 @@ def span_table_note(ky: dict) -> str:
     grade = f'{species} #2'
     return (
         'Span tables stay the published IRC numbers '
-        f'(2021 IRC R802.4.1(1), 20 psf roof live load, {grade}). '
+        f'(2024 IRC R802.4.1(1), 20 psf roof live load, {grade}). '
         'Check this load against the local code.'
     )
 

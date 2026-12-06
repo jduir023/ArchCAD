@@ -408,3 +408,109 @@ def is_metal_roof_trim(description: str) -> bool:
     keys = ('ridge cap (metal', 'closure strip', 'rake trim (metal', 'eave / fascia trim (metal',
             'gable / rake + eave trim', 'metal roofing', 'drip edge (metal')
     return any(k in d for k in keys)
+
+
+# -- 9:26 steering (GC B2-recheck / B4) ---------------------------------------
+
+def station_count(length_in: float, spacing_in: float) -> int:
+    """Framing stations along a run, both ends included: ceil(L/s) + 1.
+
+    GC B4-7 (owner formula): 360 in at 16 in o.c. is 24 stations, not 23;
+    the spacing is a maximum (2024 IRC R802.4 rafters, R802.5 ceiling joists),
+    so the last bay is short, never long. Exact multiples are unchanged
+    (480/16 -> 31). 0 for an empty run. One function for the takeoff and
+    the 3D framing layout (B4).
+    """
+    try:
+        L = float(length_in)
+        s = float(spacing_in) or 24.0
+    except (TypeError, ValueError):
+        return 0
+    if L <= 0:
+        return 0
+    if s <= 0:
+        s = 24.0
+    return int(math.ceil(L / s - 1e-9)) + 1
+
+
+def station_positions_in(length_in: float, spacing_in: float) -> list[float]:
+    """Station offsets (in) for station_count: 0, s, 2s, ... and the far end."""
+    n = station_count(length_in, spacing_in)
+    if n <= 0:
+        return []
+    L = float(length_in)
+    s = float(spacing_in) or 24.0
+    return [i * s for i in range(n - 1)] + [L]
+
+
+CMU_COURSE_IN = 8.0
+CMU_JOINT_TOL_IN = 0.5          # one bed joint of play (GC B4: C 30 -> 4 courses)
+STEM_FOOTING_THICK_IN = 8.0     # the takeoff's continuous footing is 16" x 8"
+SILL_IN = 1.5                   # PT 2x mudsill
+
+
+def crawl_stem_wall_in(crawl_in: float,
+                       footing_bottom_in: float = T.FOOTING_MIN_DEPTH_IN,
+                       footing_thick_in: float = STEM_FOOTING_THICK_IN,
+                       sill_in: float = SILL_IN) -> float:
+    """CMU stem wall height W (in) for a crawl height C.
+
+    C is grade to the BOTTOM of the floor joists (2024 IRC R304.1 clearance).
+    The wall runs from the footing top (F - T below grade) up to the sill:
+    W = C + (F - T) - sill. F defaults to 12 in (R403.1.4 minimum; a deeper
+    frost line raises F and W).
+    """
+    c = max(0.0, float(crawl_in or 0))
+    return c + (float(footing_bottom_in) - float(footing_thick_in)) - float(sill_in)
+
+
+def crawl_block_courses(crawl_in: float,
+                        footing_bottom_in: float = T.FOOTING_MIN_DEPTH_IN,
+                        footing_thick_in: float = STEM_FOOTING_THICK_IN,
+                        sill_in: float = SILL_IN) -> int:
+    """8 in CMU courses for the stem wall: ceil((W - joint tol) / 8), min 1.
+
+    C 18 -> 3, 24 -> 4 (ceil(C/8) gave 3, short of the joists), 30 -> 4,
+    36 -> 5.
+    """
+    w = crawl_stem_wall_in(crawl_in, footing_bottom_in, footing_thick_in, sill_in)
+    return max(1, int(math.ceil((w - CMU_JOINT_TOL_IN) / CMU_COURSE_IN - 1e-9)))
+
+
+def crawl_floor_above_grade_in(crawl_in: float, joist_depth_in: float,
+                               subfloor_in: float = 0.75) -> float:
+    """Top of the first floor above grade (in): C + joist depth + subfloor.
+
+    For the 3D (B4): grade sits this far below the floor surface on a crawl
+    house, so the drawn grade and the takeoff block count agree.
+    """
+    return (max(0.0, float(crawl_in or 0)) + float(joist_depth_in or 0)
+            + float(subfloor_in or 0))
+
+
+def crawl_clearance_warning(crawl_in: float) -> str | None:
+    """2024 IRC R304.1: wood joists under 18 in above exposed ground in a
+    crawl space need naturally durable or treated lumber."""
+    c = float(crawl_in or 0)
+    if c + 1e-9 >= T.CRAWL_CLEARANCE_MIN_IN:
+        return None
+    return (f'Crawl height {c:g} in is under {T.CRAWL_CLEARANCE_MIN_IN:g} in from grade '
+            f'to the bottom of the joists; joists must be treated or naturally durable '
+            f'({T.cite("crawl_clearance")}).')
+
+
+def ice_barrier_courses(overhang_in: float, pitch: float,
+                        roll_width_in: float = 36.0) -> int:
+    """36 in courses of ice barrier up from the eave (2024 IRC R905.1.2).
+
+    Eave edge to 24 in inside the exterior wall line, measured along the
+    slope (overhang + 24 in, times the slope factor); at 8:12 and steeper at
+    least 36 in along the slope. Only listed when the owner turns it on
+    (GC-A09, default off).
+    """
+    p = max(0.0, float(pitch or 0))
+    k = math.sqrt(1.0 + (p / 12.0) ** 2)
+    along = (max(0.0, float(overhang_in or 0)) + T.ICE_BARRIER_INSIDE_WALL_IN) * k
+    if p + 1e-9 >= T.ICE_BARRIER_STEEP_PITCH:
+        along = max(along, T.ICE_BARRIER_STEEP_ALONG_SLOPE_IN)
+    return max(1, int(math.ceil(along / float(roll_width_in) - 1e-9)))

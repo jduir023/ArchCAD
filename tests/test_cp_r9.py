@@ -186,7 +186,7 @@ def _non_ascii_string_constants(path, marker=None):
 @pytest.mark.parametrize('name,marker', [
     ('code_checks_irc.py', None),
     ('code_tables.py', None),
-    ('estimator.py', 'Kentucky / IRC 2021 Code Compliance Engine'),   # CodeChecker part
+    ('estimator.py', '2024 IRC Code Compliance Engine'),  # B3 9:26   # CodeChecker part
 ])
 def test_codechecker_sources_have_no_non_ascii_string_constants(name, marker):
     # Parsed strings, so '\u2265' escapes count the same as typed glyphs.

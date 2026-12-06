@@ -38,7 +38,7 @@ def test_cq_r17_rear_deck_shows_max_post_spacing_note():
     body, _, notes = text.partition("\n" + NOTES_HEADER + "\n")
     assert NOTES_HEADER in text.splitlines()
     assert MAX_POST_6_4 in notes
-    assert "per IRC" in notes
+    assert "per 2024 IRC" in notes  # B3 9:26: 2024 only
     # Item lines before Notes stay free of the room name (owner style).
     assert "Rear Deck" not in body
     # Prefixed by the Deck section / beam item, not a bullet or dash glyph.

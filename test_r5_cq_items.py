@@ -262,7 +262,8 @@ def test_hip_commons_from_the_drawn_roof_outline():
     rep = MaterialEstimator().run([dict(i) for i in T.WREN_HOUSE], s)
     notes = ' '.join(ln.notes for ln in _lines(rep, 'rafter ×')
                      if 'hip' not in ln.description and 'jack' not in ln.description)
-    assert '20 commons' in notes and 'along the 11.0 ft ridge' in notes, notes
+    # B3 (GC B4-7): ceil(132/16)+1 = 10 a side + 2 kings (was floor+1 = 9).
+    assert '22 commons' in notes and 'along the 11.0 ft ridge' in notes, notes
 
 
 # ── 11: cased opening ────────────────────────────────────────────────────────
@@ -290,7 +291,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     # (Wren ~28 ft wide, one floor). 49" RO: doubled 2x8, preliminary.
     hdr = _cuts(cased, 'header', '(cased opening)')
     assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')
-    assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes
+    assert '2024 IRC Table R602.7(2)' in hdr[0].notes  # B3 9:26
     assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
     # Kings and jacks by the door rule (_opening_trimmers): 2 + 2 up to
     # 3'-6"; a 48" opening gets 4 kings + 2 jacks, like a 48" door.

@@ -69,14 +69,14 @@ WIND_EXPOSURES = ('B', 'C', 'D')
 WIND_EXPOSURE_DEFAULT = 'B'
 LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
 LUMBER_SPECIES_DEFAULT = 'SP'
-WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
+WIND_TIP = 'Per the 2024 IRC wind map (R301.2.1); confirm with local building dept.'
 
 GROUND_SNOW_MIN = 0
 GROUND_SNOW_MAX = 300
 GROUND_SNOW_DEFAULT = 30
 GROUND_SNOW_TIP = (
     'Ground snow load for your area, from your building department '
-    '(2021 IRC Table R301.2(1)/Figure R301.2(6)). '
+    '(2024 IRC R301.2.3 ground snow map). '
     'Headers over 70 psf are sized as LVL.'
 )
 
@@ -492,10 +492,10 @@ def _truss_spacing_in(text: str) -> float:
         return 24.0
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Estimator presets — KY / IRC 2021 code-accurate
+# Estimator presets — 2024 IRC code-accurate
 # ═════════════════════════════════════════════════════════════════════════════
 # Structural member sizes are derived from code_tables span tables so every
-# preset satisfies the Kentucky Building Code (IRC 2021) for its geometry.
+# preset satisfies the 2024 IRC (national model code) for its geometry.
 # Each preset is a dict of EstimatorSettings-style overrides consumed by
 # MainWindow._est_apply_preset().  'includes' is a short-name->bool trade map.
 
@@ -3675,7 +3675,7 @@ class MainWindow(QMainWindow):
         self._est_sec_roof.add_widget(self._est_cathedral_row)
         self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
-        self._est_sec_ky = _section('📘  Kentucky / IRC 2021')
+        self._est_sec_ky = _section('📘  Code: 2024 IRC')
         self._est_ky_snow  = _combo(['20 psf (central KY)','25 psf','30 psf'],
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
@@ -3945,7 +3945,7 @@ class MainWindow(QMainWindow):
         top.setSpacing(8)
         self._est_preset_lbl = QLabel('Preset')
         self._est_preset_lbl.setObjectName('est_form_lbl')
-        code_lbl = QLabel('KY / IRC 2021')
+        code_lbl = QLabel('2024 IRC')
         code_lbl.setObjectName('est_code_line')
         self._est_preset_cat.setMinimumWidth(108)
         self._est_preset_sel.setSizePolicy(
@@ -3993,7 +3993,7 @@ class MainWindow(QMainWindow):
             ('roof', 'Roof', 'roof',
              'Pitch, overhang, rafters, or trusses.'),
             ('code', 'Code', 'code',
-             'Kentucky defaults used by the code check.'),
+             '2024 IRC defaults used by the code check.'),
             ('options', 'Options', 'options',
              'Waste, stock lengths, trades, and finishes.'),
             ('results', 'Results', 'results',
@@ -4284,7 +4284,7 @@ class MainWindow(QMainWindow):
         code_btn = QPushButton('Code Check')
         code_btn.setObjectName('est_footer_btn')
         code_btn.setIcon(_est_icon('code', '#d5d5dc', 16))
-        code_btn.setToolTip('Check this plan against the Kentucky / IRC 2021 defaults.')
+        code_btn.setToolTip('Check this plan against the 2024 IRC defaults.')
         code_btn.clicked.connect(self._est_click_code)
         view3d_btn = QPushButton('View 3D')
         view3d_btn.setObjectName('est_footer_btn')
@@ -9127,7 +9127,7 @@ class MainWindow(QMainWindow):
             grade = lumber_species_grade(ky.get('lumber_species'))
             report.add(
                 'Span tables', 'loads', note,
-                f'2021 IRC R802.4.1(1), 20 psf roof live load, {grade}',
+                f'2024 IRC R802.4.1(1), 20 psf roof live load, {grade}',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
@@ -9149,7 +9149,7 @@ class MainWindow(QMainWindow):
             ok_count = len(report.ok_items())
             from app_defaults import DISCLAIMER
             QMessageBox.information(
-                self, 'Code Check Complete (KY / IRC 2021)',
+                self, 'Code Check Complete (2024 IRC)',
                 f'{errors} ERROR(s)   {warnings} WARNING(s)   {ok_count} PASSING\n\n'
                 f'Results are on the Results page, under Code check.\n'
                 f'Auto-draw missing fixes the items that can be drawn.\n\n'
@@ -9188,7 +9188,7 @@ class MainWindow(QMainWindow):
                 self, 'Auto-Draw Missing Elements',
                 'Nothing to auto-draw right now.\n\n'
                 'This tool adds missing deck/floor BLOCKING and BEAMS that the '
-                'KY / IRC code check flags. It needs Joist-Fill areas on the '
+                '2024 IRC code check flags. It needs Joist-Fill areas on the '
                 'drawing (use the Joist tool), and only fills in blocking and '
                 'beams - other items (headers, footings, joist sizes) are '
                 'upgraded manually.')

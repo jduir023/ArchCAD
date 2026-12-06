@@ -154,7 +154,7 @@ def test_joist_span_over_18_and_snow_over_40_are_report_warnings():
     ]
     s = T._settings([], post_height_ft=3.0, num_stories=1)
     rep = MaterialEstimator().run([house, long, *walls], s)
-    assert any('past IRC 2015 Table R507.6 / 2021 Table R507.5(1)' in w and 'per supplier/PE' in w
+    assert any('past 2024 IRC Table R507.5(1)' in w and 'per supplier/PE' in w  # B3 9:26
                for w in rep.warnings)
 
     deck = {'type': 'room', 'x': 0, 'y': 192, 'w': 132, 'h': 192, 'label': 'Rear Deck'}
@@ -170,24 +170,22 @@ def test_joist_span_over_18_and_snow_over_40_are_report_warnings():
     assert any('over 40 psf' in w and 'per supplier/PE' in w for w in rep2.warnings)
 
 BOTH_NOTE = (
-    "Max post spacing 6'-4\" per IRC 2015 Table R507.6 / 2021 Table R507.5(1) "
-    "(both), SP No.2, 40 psf, joist span 16 ft")
+    "Max post spacing 6'-4\" per 2024 IRC Table R507.5(1), "  # B3 9:26
+    "SP No.2, 40 psf, joist span 16 ft")
 
 
 def test_governing_edition_label_2015():
-    # DF-L 2x group is shorter in 2015 than 2021. A 16 ft joist / 12 ft
-    # beam picks 3-2x8 at 6'-0" (2015); the note cites R507.6 only.
-    from code_tables import max_deck_beam_span_governing
-    ft, ed = max_deck_beam_span_governing('2x8', 3, 16, 'DF-L', round='up')
-    assert ed == '2015'
+    # B3 9:26 (GC): national code only, the older-edition lesser-of is gone.
+    # DF-L, 16 ft joist / 12 ft beam now reads 2024 IRC Table R507.5(1)
+    # alone: 2-2x10 at 6'-0" (was 3-2x8 when the older table governed).
     expect = (
-        "Max post spacing 6'-0\" per IRC 2015 Table R507.6, DF-L No.2, "
+        "Max post spacing 6'-0\" per 2024 IRC Table R507.5(1), DF-L No.2, "
         "40 psf, joist span 16 ft")
     spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
         16.0, 12.0, 'DF-L', 0)
-    assert not pe and spec == '3-2x8' and col == 16
+    assert not pe and spec == '2-2x10' and col == 16
     assert note == expect
-    assert MaterialEstimator._deck_beam_table_cite('2015') == 'IRC 2015 Table R507.6'
+    assert MaterialEstimator._deck_beam_table_cite('2015') == '2024 IRC Table R507.5(1)'
 
 
 def test_governing_edition_label_2021():
@@ -197,13 +195,13 @@ def test_governing_edition_label_2021():
     ft, ed = max_deck_beam_span_governing('2x12', 2, 16, 'SP', round='up')
     assert ed == '2021' and abs(ft - (7 + 5 / 12)) < 1e-9
     expect = (
-        "Max post spacing 7'-5\" per IRC 2021 Table R507.5(1), SP No.2, "
+        "Max post spacing 7'-5\" per 2024 IRC Table R507.5(1), SP No.2, "  # B3 9:26
         "40 psf, joist span 16 ft")
     spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
         16.0, 20.0, 'SP', 0)
     assert not pe and spec == '2-2x12' and col == 16
     assert note == expect
-    assert MaterialEstimator._deck_beam_table_cite('2021') == 'IRC 2021 Table R507.5(1)'
+    assert MaterialEstimator._deck_beam_table_cite('2021') == '2024 IRC Table R507.5(1)'  # B3 9:26
 
 
 def test_governing_edition_label_both_and_wren_deck():
@@ -212,7 +210,7 @@ def test_governing_edition_label_both_and_wren_deck():
     ft, ed = max_deck_beam_span_governing('2x10', 2, 16, 'SP', round='up')
     assert ed == 'both' and abs(ft - (6 + 4 / 12)) < 1e-9
     assert MaterialEstimator._deck_beam_table_cite('both') == (
-        'IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both)')
+        '2024 IRC Table R507.5(1)')  # B3 9:26: 2024 only
     spec, post_sp, col, note, pe = MaterialEstimator()._deck_beam_from_table(
         16.0, 11.0, 'SP', 0)
     assert not pe and spec == '2-2x10' and col == 16

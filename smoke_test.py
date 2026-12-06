@@ -1818,7 +1818,8 @@ def s17_rail_framing_and_truss_spacing():
     ))
     commons = [ln for ln in truss.lines if 'roof truss' in ln.description and 'gable' not in ln.description]
     gables = [ln for ln in truss.lines if 'gable-end truss' in ln.description]
-    assert len(commons) == 1 and int(commons[0].qty) == 6, commons
+    # B3 (GC B4-7): stations ceil(360/48)+1 = 9 (was floor+1 = 8): 7 commons + 2 gables.
+    assert len(commons) == 1 and int(commons[0].qty) == 7, commons
     assert len(gables) == 1 and int(gables[0].qty) == 2, gables
     assert '4 ft o.c. (48")' in commons[0].notes, commons[0].notes
 

@@ -44,15 +44,14 @@ def _f(v, default=0.0):
 
 
 def truss_stations_in(length_in, spacing_in):
-    """Truss (or rafter-pair) stations along the eave, both end walls included."""
-    length_in = float(length_in)
-    spacing_in = float(spacing_in) or 24.0
-    if length_in <= 0:
-        return []
-    total = int(math.floor(length_in / spacing_in)) + 1
-    if total <= 1:
-        return [0.0, length_in] if length_in > 0 else [0.0]
-    return [i * spacing_in for i in range(total - 1)] + [length_in]
+    """Truss (or rafter-pair) stations along the eave, both end walls included.
+
+    B3 (GC B4-7): ceil(L/s) + 1 stations through takeoff_rules, so no bay
+    is wider than the spacing (was floor(L/s) + 1: 360 in at 16 o.c. left a
+    24 in last bay). 2024 IRC R802.4: the spacing is a maximum.
+    """
+    from takeoff_rules import station_positions_in
+    return station_positions_in(float(length_in), float(spacing_in) or 24.0)
 
 
 def plumb_cut_depth_in(rafter_size: str, pitch) -> float:

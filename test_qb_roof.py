@@ -395,7 +395,8 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     # (include_roof is False). Inlined so this test does not import the
     # rest of the pin suite.
     # B3 (cq-fix-b3): re-pinned with kyle2_slab (2024 IRC code accuracy; was 63c1051f1933cf4d...).
-    assert digest == '0c5f418da067f49c9ba403f12db7289f8b3aafe0081aa092d1cc3f5c3f68909c'
+    # B3 9:26: 2024-only cites and ceil(L/s)+1 stations (was 0c5f418da067f49c...).
+    assert digest == '35a997b31bdeaf9a05cc0fc26bb0f578627cfa8eb7a28fff5001aa56f6211d3d'
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()

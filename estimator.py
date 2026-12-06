@@ -17,6 +17,13 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import List, Optional
 
+import irc2024_tables as _T  # B3: one code-edition module (2024 IRC)
+from takeoff_rules import station_count as _tr_station_count  # B3 (GC B4-7)
+# Code cites in one block, read from the code-edition module (B2's
+# cq-fix-b2 2edc24d block has the same names; on merge keep these).
+IRC_EDITION = _T.IRC_EDITION                    # '2024 IRC'
+CEILING_JOIST_CITE = _T.CEILING_JOIST_SECTION   # 'R802.5'
+RAFTER_CITE = _T.RAFTER_SECTION                 # 'R802.4'
 from roof_hardware_data import (
     BRACE_STOCK_FT, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_LVL,
     hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
@@ -1830,7 +1837,7 @@ STICK_ROOF_STYLE_WHEN_MISSING = 'gable'
 STICK_ROOF_STYLE_NEW_DEFAULT = 'gable'
 # Each ceiling-joist line is two boards lapped over the center bearing.
 # A board must reach this far past mid-span; stock is 8/10/12/16 only.
-CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in, IRC R802.3.2 minimum
+CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in, 2024 IRC R802.5.2.1 minimum
 CEILING_JOIST_MAX_STOCK_FT = 16
 
 
@@ -2068,7 +2075,7 @@ def ceiling_joists_have_center_bearing(
         rooms, items, settings, *, span_is_x: bool = True) -> bool:
     """True when a center bearing wall or Cantilever/beam sits under the lap.
 
-    Ceiling joists are two boards lapped at mid-span (R802.3.2). A bearing
+    Ceiling joists are two boards lapped at mid-span (2024 IRC R802.5.2.1). A bearing
     is a wall near that mid-line (not an explicit non-bearing exterior
     wall) or a joist-fill beam, or the house-floor Cantilever the
     takeoff would place (crawl / foundation wall, one center beam up to
@@ -2507,15 +2514,15 @@ _PRELIMINARY_PE = 'preliminary, verify with the building department or a PE'
 def _interior_header_spec(opening_in: float, width_ft: float, floors: int,
                           allow_3ply: bool) -> tuple[str, int, str, None]:
     """(member, piece_count, note, NJ=None) for a header in an interior
-    bearing wall, looked up in IRC 2021 Table R602.7(2)."""
+    bearing wall, looked up in 2024 IRC Table R602.7(2)."""
     from code_tables import max_girder_span_in
     width = max(12.0, float(width_ft))
     floors_n = 1 if int(floors) <= 1 else 2
     why_floors = 'one floor' if floors_n == 1 else 'two floors'
     if int(floors) >= 3 or width > 36.0 + 1e-9:
-        why = (f'{int(floors)} floors is past IRC 2021 Table R602.7(2)'
+        why = (f'{int(floors)} floors is past {_T.cite("headers_int")}'
                if int(floors) >= 3
-               else f'{width:g} ft wide is past IRC 2021 Table R602.7(2) (36 ft)')
+               else f'{width:g} ft wide is past {_T.cite("headers_int")} (36 ft)')
         mem, plies, note, nj = _lvl_header_spec(opening_in, why)
         return mem, plies, f'{note}; {_PRELIMINARY_PE}', None
     for plies, size in _R602_7_2_ORDER:
@@ -2529,13 +2536,13 @@ def _interior_header_spec(opening_in: float, width_ft: float, floors: int,
             ft, inches = divmod(int(span), 12)
             span_txt = "%d'-%d\"" % (ft, inches)
             return (size, plies,
-                    f'{word} {size} (IRC 2021 Table R602.7(2): {width:g} ft wide, '
+                    f'{word} {size} ({_T.cite("headers_int")}: {width:g} ft wide, '
                     f'{why_floors}, spans {span_txt}; {_PRELIMINARY_PE})',
                     None)
     mem, plies, note, nj = _lvl_header_spec(
         opening_in,
         f'{opening_in:g}" RO is past the longest dimensional header in '
-        f'IRC 2021 Table R602.7(2) ({width:g} ft wide, {why_floors})')
+        f'{_T.cite("headers_int")} ({width:g} ft wide, {why_floors})')
     return mem, plies, f'{note}; {_PRELIMINARY_PE}', None
 
 
@@ -2559,14 +2566,14 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
     if snow > 70:
         return _lvl_header_spec(
             opening_in, f'ground snow {snow:g} psf is past the '
-                        f'IRC 2021 Table R602.7(1) (70 psf)')
+                        f'{_T.cite("headers_ext")} (70 psf)')
     if row is None:
         return _lvl_header_spec(
             opening_in, f'{int(floors_above)} floors above is past the '
-                        f'IRC 2021 Table R602.7(1) (two floors)')
+                        f'{_T.cite("headers_ext")} (two floors)')
     if width > 36.0 + 1e-9:
         return _lvl_header_spec(
-            opening_in, f'{width:g} ft wide is past IRC 2021 Table R602.7(1) (36 ft)')
+            opening_in, f'{width:g} ft wide is past {_T.cite("headers_ext")} (36 ft)')
     snow_col = 30 if snow <= 30 else 50 if snow <= 50 else 70
     last_nj = None
     for plies, size in _R602_7_1_ORDER:
@@ -2580,14 +2587,14 @@ def _exterior_header_spec(opening_in: float, width_ft: float, snow_psf: float,
         if opening_in <= span + 1e-9:
             word = 'doubled' if plies == 2 else 'tripled'
             return (size, plies,
-                    f'{word} {size} (IRC 2021 Table R602.7(1): {snow_col} psf, '
+                    f'{word} {size} ({_T.cite("headers_ext")}: {snow_col} psf, '
                     f'{width:g} ft wide, {_R602_7_1_LOAD_NAME[row]}, '
                     f"spans {int(span) // 12}'-{int(span) % 12}\", "
                     f"{nj} jack{'' if nj == 1 else 's'} a side)",
                     nj)
     return _lvl_header_spec(
         opening_in, f'{opening_in:g}" RO is past the longest dimensional '
-                    f'header in IRC 2021 Table R602.7(1) ({snow_col} psf, {width:g} ft wide, '
+                    f'header in {_T.cite("headers_ext")} ({snow_col} psf, {width:g} ft wide, '
                     f'{_R602_7_1_LOAD_NAME[row]})', last_nj)
 
 
@@ -3142,7 +3149,7 @@ def collar_tie_count_and_oc(eave_ft, rafter_spacing_in) -> tuple[int, float]:
     if r <= 0:
         r = 24.0
     oc = collar_tie_oc_in(r)
-    n_rafters = math.floor(float(eave_ft) * 12.0 / r) + 1
+    n_rafters = _tr_station_count(float(eave_ft) * 12.0, r)  # B3: ceil(L/s)+1 (2024 IRC R802.4)
     step = max(1, int(round(oc / r)))
     n = len([i for i in range(1, n_rafters - 1) if i % step == 0])
     return n, oc
@@ -4784,8 +4791,8 @@ class MaterialEstimator:
 
         Reads DECK_BEAM_R507_5_JOIST_FT (do not hard-code the columns).
         Used for the note's column N. The span itself is looked up by
-        max_deck_beam_span_governing(..., round='up'), which reads the
-        next tabulated column on each table. None if past the table.
+        max_deck_beam_span_2024(..., round='up'), which reads the next
+        tabulated column of 2024 IRC Table R507.5(1). None if past the table.
         """
         from code_tables import DECK_BEAM_R507_5_JOIST_FT
         try:
@@ -4828,19 +4835,20 @@ class MaterialEstimator:
 
     def _deck_beam_from_table(self, joist_span_ft, beam_len_ft, species,
                               snow_psf=0.0, prefer_2ply=False):
-        """Size a dropped deck beam from the governing 2015/2021 table.
+        """Size a dropped deck beam from 2024 IRC Table R507.5(1).
 
         Returns (spec, post_sp_ft, column, note, is_pe). Calls
-        max_deck_beam_span_governing(..., round='up') with the actual
-        joist span (no pre-rounding). The lesser of 2015 R507.6 and
-        2021 R507.5(1) governs (KY, 815 KAR 7:125). Snow over 40 psf,
+        max_deck_beam_span_2024(..., round='up') with the actual joist
+        span (no pre-rounding; under 6 ft reads the 6 ft column). B3
+        (owner 7:22 / GC 9:26): national code only, the older-edition
+        lesser-of is gone. Snow over 40 psf,
         or a span past the table, is a supplier/PE note.
         Picks the fewest posts (minimum 3), then the smallest member.
         When prefer_2ply is true, 1- and 2-ply members are tried first
         (more posts if needed) and 3-ply is used only if no 2-ply fits.
         Beam overhangs, if used, stay ≤ 1/4 of the adjacent post span.
         """
-        from code_tables import (max_deck_beam_span_governing,
+        from code_tables import (max_deck_beam_span_2024,
                                  DECK_BEAM_R507_5_SPANS_IN)
         snow = float(snow_psf or 0)
         pe = 'Beam size and post spacing per supplier/PE.'
@@ -4855,9 +4863,8 @@ class MaterialEstimator:
             except (TypeError, ValueError):
                 shown = str(joist_span_ft)
             return ('', None, None,
-                    f'Joist span {shown} ft is past IRC 2015 Table '
-                    f'R507.6 / 2021 Table R507.5(1) (18 ft); beam size '
-                    f'and post spacing per supplier/PE.', True)
+                    f'Joist span {shown} ft is past {_T.cite("deck_beam")} '
+                    f'(18 ft); beam size and post spacing per supplier/PE.', True)
         keys = set()
         for tab in DECK_BEAM_R507_5_SPANS_IN.values():
             keys.update(tab)
@@ -4870,7 +4877,7 @@ class MaterialEstimator:
 
         best = None
         for plies, size in sorted(keys, key=lambda k: (k[0], _depth(k[1]))):
-            post_sp, edition = max_deck_beam_span_governing(
+            post_sp, edition = max_deck_beam_span_2024(
                 size, plies, joist_span_ft, species, round='up')
             if post_sp is None or post_sp <= 0:
                 continue
@@ -4898,12 +4905,9 @@ class MaterialEstimator:
 
     @staticmethod
     def _deck_beam_table_cite(edition) -> str:
-        """Table citation for the governing edition label."""
-        if edition == '2015':
-            return 'IRC 2015 Table R507.6'
-        if edition == '2021':
-            return 'IRC 2021 Table R507.5(1)'
-        return 'IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both)'
+        """Deck beam table cite: 2024 IRC Table R507.5(1) for every edition
+        label (B3: national code only; the label is kept for callers)."""
+        return _T.cite('deck_beam')
 
     @staticmethod
     def _lumber_species_label(species) -> str:
@@ -5267,7 +5271,7 @@ class MaterialEstimator:
                          settings: EstimatorSettings):
         """(cantilever_in, allowed_in or None, back_span_ft) for deck joists.
 
-        The tail is 1/4 of the back span (span/5), capped by 2021 IRC Table
+        The tail is 1/4 of the back span (span/5), capped by 2024 IRC Table
         R507.6 for the lumber species at the joist's back span
         (code_tables.max_deck_cantilever_in; interpolated, no extrapolation).
         One beam: the back span is the span less the tail. More beams: the
@@ -5349,7 +5353,7 @@ class MaterialEstimator:
 
     def _takeoff_floor_joist(self, span_ft: float, spacing_in: float,
                              settings: EstimatorSettings) -> str:
-        """Smallest floor joist for a span in the takeoff: 2021 IRC Table
+        """Smallest floor joist for a span in the takeoff: 2024 IRC Table
         R502.3.1(2), No. 2, for the lumber species (code_tables)."""
         from code_tables import min_floor_joist
         return min_floor_joist(span_ft, spacing_in, self._lumber_species(settings))
@@ -7484,12 +7488,6 @@ class MaterialEstimator:
 
     _WIDE_BUILDING_NOTE = (
         'building width over 36 ft: headers sized as LVL; verify with supplier/PE')
-    # Official KY sources (read 2026-11-28): DHBC "Notice on Kentucky Building
-    # and Residential Codes" (https://dhbc.ky.gov/newstatic_info.aspx?static_id=328)
-    # and 815 KAR 7:125 (https://apps.legislature.ky.gov/Law/kar/titles/815/007/125/):
-    # Kentucky adopted the 2018 KRC, based on the 2015 IRC with Kentucky
-    # amendments. The 2018 KRC Third Edition, August 2024 (eff. 12-3-2024)
-    # still sits on the 2015 IRC.
     # Owner 2026-12-06 7:22: always the national model code, 2024 IRC.
     _KY_JURISDICTION_NOTE = (
         'Code basis: 2024 IRC (national model code); confirm with the local building official.')
@@ -7518,9 +7516,9 @@ class MaterialEstimator:
                         interior_table: bool = False
                         ) -> tuple[str, int, str, int | None]:
         """Header for a bearing-wall opening, by rough opening (unit + 1 in).
-        Exterior walls follow IRC 2021 Table R602.7(1) (building width,
+        Exterior walls follow 2024 IRC Table R602.7(1) (building width,
         ground snow, floors above) and go to an LVL past the table. A
-        cased opening in an interior bearing wall uses IRC 2021 Table
+        cased opening in an interior bearing wall uses 2024 IRC Table
         R602.7(2) (qb-r13). Other interior bearing openings keep the
         rough-opening rows (_header_spec). Table NJ is applied only to
         exterior bearing openings (qb-r13). The 4th value is the table
@@ -8649,16 +8647,28 @@ class MaterialEstimator:
                            f'2 bars × {perim_ft:.0f} lf continuous footing')
 
                 # CMU blocks: 8×8×16 nominal
+                # B3 (GC B4): crawl height is grade to the bottom of the
+                # joists (2024 IRC R304.1); the stem wall runs from the
+                # footing top to the sill: W = C + (F - T) - sill, courses
+                # ceil((W - joint)/8) (was ceil(C/8), one short at C = 24).
+                import takeoff_rules as _tr
                 crawl_ht_ft    = settings.crawl_space_ht_in / 12
                 blocks_per_row = perim_ft / (16/12)      # 16" long block
-                courses        = math.ceil(crawl_ht_ft / (8/12))   # 8" tall
+                stem_in        = _tr.crawl_stem_wall_in(settings.crawl_space_ht_in)
+                courses        = _tr.crawl_block_courses(settings.crawl_space_ht_in)
+                _cw = _tr.crawl_clearance_warning(settings.crawl_space_ht_in)
+                if _cw and _cw not in report.warnings:
+                    report.warnings.append(_cw)
                 # qb-gc3 fix 6: the owner's 10% (was 5%).
                 total_blocks   = self._waste_pcs(blocks_per_row * courses,
                                                  settings.waste_pct)
                 report.add(self.CAT_CONC, '8×8×16 CMU concrete block',
                            total_blocks, 'each',
                            f'{courses} courses × {perim_ft:.0f} lf perimeter '
-                           f'+ {settings.waste_pct:.0f}% waste')
+                           f'+ {settings.waste_pct:.0f}% waste; stem wall '
+                           f'{stem_in:g} in = {settings.crawl_space_ht_in:g} in crawl '
+                           f'(grade to joist bottom, {_T.cite("crawl_clearance")}) + 4 in '
+                           f'footing top below grade ({_T.cite("footing_depth")}) - 1.5 in sill')
 
                 # Mortar: 1 bag (60 lb) per 25 blocks
                 mortar_bags = math.ceil(total_blocks / 25)
@@ -9161,7 +9171,7 @@ class MaterialEstimator:
         # each hip end (the end-wall center rafter).
         common_len = _rafter_len(run, pitch, ov_ft * 12.0)
         common_stock = sched.round_up(common_len)
-        per_side = (math.floor(ridge_ft * 12 / r_sp) + 1) if ridge_ft > 0 else 0
+        per_side = _tr_station_count(ridge_ft * 12, r_sp) if ridge_ft > 0 else 0  # B3: ceil(L/s)+1, 2024 IRC R802.4
         kings = 2 if ridge_ft > 0 else 4
         commons = per_side * 2 + kings
         note = (f'{commons} commons × {common_stock} ft (+{waste:.0f}% waste): '
@@ -9353,11 +9363,11 @@ class MaterialEstimator:
                                     eave_ft: float, settings: EstimatorSettings,
                                     cathedral: bool,
                                     rooms=None, scene_items=None) -> None:
-        """2x6 ceiling joists; they are the R802.3.1 rafter ties when present.
+        """2x6 ceiling joists; they are the R802.5.2.2 rafter ties when present.
 
         Joists are listed only for non-cathedral rooms (global cathedral
         still suppresses all of them). Each line is two stock boards
-        lapped over center (R802.3.2, 3 in past mid-span).
+        lapped over center (2024 IRC R802.5.2.1, 3 in past mid-span).
         """
         if cathedral:
             return
@@ -9383,17 +9393,17 @@ class MaterialEstimator:
             return
         listed = 0
         for j_span, j_eave, _room in jobs:
-            n = math.floor(j_eave * 12 / r_sp) + 1
+            n = _tr_station_count(j_eave * 12, r_sp)  # B3: ceil(L/s)+1, 2024 IRC R802.5
             stock = ceiling_joist_stock_ft(j_span)
             half = float(j_span or 0.0) / 2.0
             need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
             note = (
                 f'{n} ceiling joists at {r_sp:g}" o.c. spanning {j_span:.1f} ft; '
                 f'each line is two boards lapped over the center bearing '
-                f'(IRC R802.3.2, 3 in past mid-span). '
-                f'They are the rafter ties (IRC R802.3.1) when nailed to the '
+                f'({_T.cite("ceiling_joist_lap")}, 3 in past mid-span). '
+                f'They are the rafter ties ({_T.cite("rafter_ties")}) when nailed to the '
                 f'rafters at the plate. '
-                f'Ceiling-joist span Table R802.5 is not in this app; size and '
+                f'Ceiling-joist span {_T.CEILING_JOIST_TABLES} are not in this app; size and '
                 f'splice/lap are a supplier/PE check (no span value was invented)')
             if stock is None:
                 note += (
@@ -9529,8 +9539,9 @@ class MaterialEstimator:
                 report.warnings.append(msg)
         if not cathedral:
             msg = (
-                'Ceiling joist span is a supplier/PE check (2021 IRC Table '
-                'R802.5 is not in this app; no span value was invented).')
+                f'Ceiling joist span is a supplier/PE check ({_T.IRC_EDITION} '
+                f'{_T.CEILING_JOIST_TABLES} are not in this app; no span value '
+                f'was invented).')
             if msg not in report.warnings:
                 report.warnings.append(msg)
         else:
@@ -9624,7 +9635,7 @@ class MaterialEstimator:
                     hip=True)
             else:
                 rafter_stock = sched.round_up(slope_len_ft)
-                rafter_count = (math.floor(eave_ft * 12 / r_sp) + 1) * 2  # both sides
+                rafter_count = _tr_station_count(eave_ft * 12, r_sp) * 2  # both sides; B3: ceil(L/s)+1, 2024 IRC R802.4
                 note = (f'{rafter_count} rafters × {rafter_stock} ft. '
                         f'IRC size for a {r_run:.1f} ft run '
                         + (f'({basis}) ' if basis else '')
@@ -9698,7 +9709,7 @@ class MaterialEstimator:
             sp_label = f'{sp_in:.0f}" o.c.'
         else:
             sp_label = f'{sp_in:g}" o.c.'
-        total      = math.floor(bldg_l_ft * 12 / sp_in) + 1
+        total      = _tr_station_count(bldg_l_ft * 12, sp_in)  # B3: ceil(L/s)+1 (GC B4-7)
         gable_ends = 2 if total >= 2 else 0
         common     = max(0, total - gable_ends)
 
@@ -11665,11 +11676,18 @@ class MaterialEstimator:
                        f'the pole barn rule (1 box of 250 per 150 sqft)',
                        display='{q} boxes of 250 metal roofing screws w/ neoprene washer')
 
-        # Ice & water shield: first 3 ft up from each eave, not the rakes.
-        ice_sqft = eaves_lf * 3
-        report.add(self.CAT_ROOFING, 'Ice & water shield (225 sqft roll)',
-                   max(1, math.ceil(ice_sqft / 225)), 'rolls',
-                   'First 3 ft up from the eaves')
+        # GC-A09 (B3): ice barrier is an owner call; default OFF on every
+        # type (house, garage, shed alike) until the owner rules. When on,
+        # 2024 IRC R905.1.2: eave to 24 in inside the wall line along the
+        # slope, 36 in rolls, eaves only (not the rakes).
+        import takeoff_rules as _tr
+        if bool(getattr(settings, 'include_ice_barrier', False)):
+            ice_courses = _tr.ice_barrier_courses(float(ov_ft or 0) * 12.0, pitch)
+            ice_sqft = eaves_lf * 3 * ice_courses
+            report.add(self.CAT_ROOFING, 'Ice & water shield (225 sqft roll)',
+                       max(1, math.ceil(ice_sqft / 225)), 'rolls',
+                       f'{ice_courses} x 36 in course(s) up from {eaves_lf:.0f} lf of eaves: '
+                       f'eave edge to 24 in inside the wall line ({_T.cite("ice_barrier")})')
 
         # GC-A05: net free area 1/150 of the attic (2024 IRC R806.2; the
         # 1/300 exception is CZ 6-8 with a ceiling retarder only). Exhaust
@@ -12093,7 +12111,7 @@ class MaterialEstimator:
             beam_lengths += [L, L, L, L]           # 2 sides × 2-ply
 
             # Rafters span the width, spaced along the length
-            n_raft = math.floor(L * 12 / raft_sp) + 1
+            n_raft = _tr_station_count(L * 12, raft_sp)  # B3: ceil(L/s)+1, 2024 IRC R802.4
             rafter_count += n_raft
             rafter_lengths += [W + 2 * overhang] * n_raft
 
@@ -12187,7 +12205,7 @@ class MaterialEstimator:
             total_posts += self._perimeter_posts(W, L, post_sp)
             beam_lengths += [L, L, L, L]            # 2 sides × 2-ply carrier
             rlen = (W / 2.0 + overhang) * slope
-            n_raft = math.floor(L * 12 / raft_sp) + 1
+            n_raft = _tr_station_count(L * 12, raft_sp)  # B3: ceil(L/s)+1, 2024 IRC R802.4
             rafter_count += n_raft * 2              # both slopes (gable)
             rafter_lengths += [rlen] * (n_raft * 2)
             # metal purlins @ 24" o.c. up each slope
@@ -12493,7 +12511,7 @@ class MaterialEstimator:
             ledger_lf += L
             beam_lengths += [L, L]                    # front carrier beam, 2-ply
             rlen = (W + overhang) * slope             # mono-slope, overhang included in the run
-            n_raft = math.floor(L * 12 / raft_sp) + 1
+            n_raft = _tr_station_count(L * 12, raft_sp)  # B3: ceil(L/s)+1, 2024 IRC R802.4
             rafter_count += n_raft
             rafter_lengths += [rlen] * n_raft
             roof_area += rlen * (L + 2 * overhang)
@@ -12668,8 +12686,8 @@ class MaterialEstimator:
                         walls: list[dict] | None = None,
                         rooms: list[dict] | None = None):
         """
-        Kentucky pole barn (post-frame) material estimate.
-        References: KBC 2013/2018, IRC 2021 §R602, KY Ag Extension AEN-110.
+        Pole barn (post-frame) material estimate.
+        References: 2024 IRC R602 (national model code); post-frame per NFBA / supplier.
         Minimum column: 6×6  |  Max col spacing: 12 ft  |  Frost depth: 24"
         Embed rule-of-thumb: building_ht / 5 + 2 ft  (min embed 4 ft for KY).
         """
@@ -13463,7 +13481,7 @@ class MaterialEstimator:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Kentucky / IRC 2021 Code Compliance Engine
+# 2024 IRC Code Compliance Engine
 # ══════════════════════════════════════════════════════════════════════════════
 
 from code_tables import (
@@ -13525,7 +13543,7 @@ class CodeReport:
 
     def to_plain_text(self) -> str:
         from app_defaults import DISCLAIMER
-        lines = ['DennCad - Code Compliance Report (Kentucky / IRC 2021)',
+        lines = [f'DennCad - Code Compliance Report ({_T.IRC_EDITION})',
                  DISCLAIMER,
                  '=' * 60]
         for sev, label in (('ERROR', 'ERRORS'), ('WARN', 'WARNINGS'), ('OK', 'PASSING')):
@@ -13578,7 +13596,7 @@ def _beam_meets(provided: str, required: str) -> bool:
 
 class CodeChecker:
     """
-    Validates scene items against Kentucky / IRC 2021 structural requirements.
+    Validates scene items against 2024 IRC structural requirements.
 
     Usage:
         ky  = KY_DEFAULTS.copy()
@@ -13765,7 +13783,7 @@ class CodeChecker:
                         settings: EstimatorSettings,
                         ky: dict,
                         scene_items: list[dict] | None = None):
-        """Footing diameter (IRC 2021 Table R507.3.1) and frost depth (R507.3.2)."""
+        """Footing diameter (2024 IRC Table R507.3.1) and frost depth (R507.3.2)."""
         from code_tables import (deck_footing_dia_in, deck_footing_load_block,
                                  deck_footing_soil_block, DECK_FOOTING_MAX_TRIB_FT2)
         frost_in    = ky.get('frost_depth_in', 24)
@@ -14049,7 +14067,7 @@ class CodeChecker:
                        'WARN')
         if not cathedral:
             report.add('Ceiling joists R802.5', 'roof',
-                       'Ceiling joist span Table R802.5 is not in this app',
+                       f'Ceiling joist span {_T.CEILING_JOIST_TABLES} are not in this app',
                        'supplier/PE check (no span value invented)',
                        '2x6 ceiling joists listed; PE/supplier to confirm span',
                        'WARN')

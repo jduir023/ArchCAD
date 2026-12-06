@@ -124,7 +124,9 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
     commons = [ln for ln in _lines(rep, 'rafter ×')
                if 'hip' not in ln.description and 'jack' not in ln.description]
     notes = ' '.join(ln.notes for ln in commons)
-    assert '20 commons' in notes and '4 commons' in notes, notes
+    # B3 (GC B4-7): stations ceil(L/s)+1: 10 a side + 2 kings = 22; the
+    # garage's 1 ft ridge is 2 a side + 2 kings = 6.
+    assert '22 commons' in notes and '6 commons' in notes, notes
     assert 'L 38 - W 27' in ' '.join(ln.notes for ln in ridge)
     assert not _lines(rep, 'outrigger')
 

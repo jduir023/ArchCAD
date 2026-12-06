@@ -151,7 +151,7 @@ def test_header_source_is_irc_2021_table_and_ky_note():
     rep = T.drawing_report()
     notes = ' '.join(ln.notes or '' for ln in rep.lines if 'header' in ln.description.lower()
                      and 'R602.7(1)' in (ln.notes or ''))
-    assert 'IRC 2021 Table R602.7(1)' in notes
+    assert '2024 IRC Table R602.7(1)' in notes  # B3 9:26: 2024 only
     assert MaterialEstimator._KY_JURISDICTION_NOTE in rep.warnings
     # B3 (owner 2026-12-06 7:22): national model code, 2024 IRC, not a state code.
     assert MaterialEstimator._KY_JURISDICTION_NOTE == (
@@ -176,7 +176,7 @@ def test_interior_cased_opening_uses_r602_7_2_via_code_tables():
     assert max_girder_span_in(2, '2x10', 24, 1) == 78.0
     size, plies, note, nj = _interior_header_spec(49, 24, 1, False)
     assert (size, plies, nj) == ('2x6', 2, None)
-    assert 'IRC 2021 Table R602.7(2)' in note
+    assert '2024 IRC Table R602.7(2)' in note  # B3 9:26
     assert 'preliminary, verify with the building department or a PE' in note
     assert "spans 4'-4\"" in note
     # A 48" cased opening on an interior bearing wall of a 24 ft box.
@@ -209,7 +209,7 @@ def test_interior_cased_opening_uses_r602_7_2_via_code_tables():
     hdr = [ln for ln in rep.cut_lines if 'cased opening' in ln.description
            and 'header' in ln.description]
     assert hdr and hdr[0].description.startswith('2x6 header'), hdr
-    assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes
+    assert '2024 IRC Table R602.7(2)' in hdr[0].notes  # B3 9:26
     assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
     # Estimator does not copy the span table.
     src = open(__import__('estimator', fromlist=['__file__']).__file__, encoding='utf-8').read()
