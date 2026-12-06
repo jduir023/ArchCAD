@@ -111,7 +111,7 @@ def test_int_r2_materials_view_export_uses_owner_list():
         w._est_write_owner_list(list_path)
         w._est_write_detailed_csv(csv_path)
         list_txt = Path(list_path).read_text(encoding="utf-8")
-        csv_txt = Path(csv_path).read_text(encoding="utf-8")
+        csv_txt = Path(csv_path).read_text(encoding="utf-8-sig")  # B2: CSV has a BOM (CP-UI-044)
         assert first_secs[0] in list_txt
         # Job blurb may lead; the body is the owner-format list.
         assert render_material_list(report).strip() in list_txt

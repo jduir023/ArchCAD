@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '0a5837c9d561fd9706191ff83ba0b398bb3a6a3a63e3a21b34c269039ceac76a'  # qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
+ALL_KEYS_DIGEST = 'db83c7ac5db6e0f714dae8bd48159386b01727c0a59b9b9b4ad9dc4b5d1c65f7'  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 0a5837c9d561fd97... ; qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
 
 
 def _all_keys():

@@ -807,7 +807,7 @@ def test_stick_rafter_uses_drawn_roof_runs():
             and i.check.startswith('Rafter size')]
     assert len(size) == 2
     assert '13.5 ft run' in size[0].check and '11.0 ft run' in size[1].check
-    assert all('R802.4.1' in i.check for i in size)
+    assert all('2024 IRC R802.4' in i.check for i in size)
     assert not [i for i in size if i.required == '2x12+']
     # Owner (2026-11-29): size up to 2x8 when Table R802.4.1(1) requires it.
     # 13.5 ft @ 24" requires 2x8, so the takeoff lists 2x8. The 11.0 ft run

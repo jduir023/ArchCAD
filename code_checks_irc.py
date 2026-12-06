@@ -224,8 +224,9 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
         req_i = order.index(size_req) if size_req in order else -1
         got_i = order.index(listed) if listed in order else -1
         if req_i > got_i:
-            req = ('past Table R802.4.1(1)' if size_req == '2x12+'
-                   else f'{size_req} (Table R802.4.1(1))')
+            from estimator import IRC_EDITION, RAFTER_CITE
+            req = (f'past {IRC_EDITION} {RAFTER_CITE}' if size_req == '2x12+'
+                   else f'{size_req} ({IRC_EDITION} {RAFTER_CITE})')
             report.add('Rafter span R802.4.1', 'roof',
                        f'{listed} rafter at {spacing:g}" o.c. for a {run_ft:.1f} ft run',
                        req, f'{listed} listed; supplier/PE to confirm', 'WARN')
@@ -244,8 +245,10 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
                    'engineered ridge beam (LVL), size by supplier or PE',
                    'WARN')
     if not cathedral:
+        from estimator import IRC_EDITION, CEILING_JOIST_CITE
         report.add('Ceiling joists R802.5', 'roof',
-                   'Ceiling joist span Table R802.5 is not in this app',
+                   f'Ceiling joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) '
+                   f'is not in this app',
                    'supplier/PE check (no span value invented)',
                    '2x6 ceiling joists listed; PE/supplier to confirm span',
                    'WARN')

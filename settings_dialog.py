@@ -4,13 +4,20 @@ from __future__ import annotations
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QDoubleSpinBox,
     QSpinBox, QTableWidget, QTableWidgetItem, QPushButton, QHeaderView,
-    QAbstractItemView, QDialogButtonBox,
+    QAbstractItemView, QDialogButtonBox, QComboBox,
 )
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 
 from app_defaults import (
     DISCLAIMER, CODE_KEYS, load_defaults, save_defaults, defaults_path,
+    parse_money, parse_number, price_row_errors, count_matches,
 )
+
+# Columns of the price table.
+COL_MATCH, COL_UNIT, COL_PRICE, COL_HOURS, COL_PER, COL_COUNT = range(6)
+_HOURS_PER_LABELS = (('line', 'per line'), ('unit', 'per unit'))
+_BAD_CELL = QColor('#7a2828')
 
 
 class SettingsDialog(QDialog):
@@ -19,11 +26,15 @@ class SettingsDialog(QDialog):
     Span tables are not edited here. They stay the published IRC tables.
     """
 
-    def __init__(self, parent=None, path=None, code: dict | None = None):
+    def __init__(self, parent=None, path=None, code: dict | None = None,
+                 lines=None):
+        """lines: material lines of the current estimate, if any, so each
+        price row shows how many lines it prices (CP-UI-018)."""
         super().__init__(parent)
         self.setWindowTitle('Local prices and code')
-        self.resize(720, 560)
+        self.resize(760, 560)
         self._path = path or defaults_path()
+        self._lines = list(lines or [])
         data = load_defaults(self._path)
         if code:
             for key in CODE_KEYS:
@@ -72,17 +83,24 @@ class SettingsDialog(QDialog):
         form.addRow('Labor rate', self._labor)
         root.addLayout(form)
 
-        root.addWidget(QLabel(
-            'Optional prices. A row matches the first material line whose '
-            'description contains the text. Leave Unit blank to match any unit. '
-            'Hours are for that line. They are not multiplied by the quantity.'
-        ))
-        self._prices = QTableWidget(0, 4)
+        help_text = QLabel(
+            'Optional prices. A row prices every material line whose description '
+            'has its words as whole words ("stud" prices "2x4 stud" and "studs", '
+            'not "2x4x8"). End with * to match the start of a word ("2x*" prices '
+            '2x4, 2x6, 2x10), or start with = to match one whole description. '
+            'When several rows match a line, the most specific row wins. '
+            'Leave Unit blank to match any unit. Prices may be typed as 6.25, '
+            '$6.25 or 1,250.00. Hours are per line unless set to per unit.'
+        )
+        help_text.setWordWrap(True)
+        root.addWidget(help_text)
+        self._prices = QTableWidget(0, 6)
         self._prices.setHorizontalHeaderLabels(
-            ['Description contains', 'Unit', 'Unit price', 'Hours'])
+            ['Description has', 'Unit', 'Unit price', 'Hours', 'Hours are',
+             'Lines priced'])
         self._prices.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch)
-        for col in (1, 2, 3):
+        for col in (1, 2, 3, 4, 5):
             self._prices.horizontalHeader().setSectionResizeMode(
                 col, QHeaderView.ResizeMode.ResizeToContents)
         self._prices.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -90,7 +108,14 @@ class SettingsDialog(QDialog):
         self._prices.setMinimumHeight(160)
         for row in data.get('prices') or []:
             self._append_price_row(row)
+        self._prices.itemChanged.connect(self._on_price_item_changed)
+        self._refresh_match_counts()
         root.addWidget(self._prices, 1)
+        self._error = QLabel('')
+        self._error.setWordWrap(True)
+        self._error.setStyleSheet('color: #ff8080;')
+        self._error.hide()
+        root.addWidget(self._error)
 
         buttons = QHBoxLayout()
         add_btn = QPushButton('Add price')
@@ -114,16 +139,70 @@ class SettingsDialog(QDialog):
 
     def _append_price_row(self, row: dict):
         index = self._prices.rowCount()
-        self._prices.insertRow(index)
-        self._prices.setItem(index, 0, QTableWidgetItem(str(row.get('match') or '')))
-        self._prices.setItem(index, 1, QTableWidgetItem(str(row.get('unit') or '')))
-        price = QTableWidgetItem(f"{float(row.get('price') or 0):.2f}")
-        hours = QTableWidgetItem(f"{float(row.get('labor_hours') or 0):.2f}")
-        for item in (price, hours):
-            item.setTextAlignment(
+        blocked = self._prices.blockSignals(True)
+        try:
+            self._prices.insertRow(index)
+            self._prices.setItem(index, COL_MATCH, QTableWidgetItem(str(row.get('match') or '')))
+            self._prices.setItem(index, COL_UNIT, QTableWidgetItem(str(row.get('unit') or '')))
+            price = QTableWidgetItem(f"{float(row.get('price') or 0):.2f}")
+            hours = QTableWidgetItem(f"{float(row.get('labor_hours') or 0):.2f}")
+            for item in (price, hours):
+                item.setTextAlignment(
+                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
+            self._prices.setItem(index, COL_PRICE, price)
+            self._prices.setItem(index, COL_HOURS, hours)
+            per = QComboBox()
+            for key, label in _HOURS_PER_LABELS:
+                per.addItem(label, key)
+            per.setCurrentIndex(1 if str(row.get('hours_per') or '') == 'unit' else 0)
+            self._prices.setCellWidget(index, COL_PER, per)
+            count = QTableWidgetItem('')
+            count.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            count.setTextAlignment(
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
-        self._prices.setItem(index, 2, price)
-        self._prices.setItem(index, 3, hours)
+            self._prices.setItem(index, COL_COUNT, count)
+        finally:
+            self._prices.blockSignals(blocked)
+        self._refresh_match_counts()
+
+    def _on_price_item_changed(self, item):
+        if item is not None and item.column() in (COL_MATCH, COL_UNIT):
+            self._refresh_match_counts()
+        if item is not None and item.column() in (COL_PRICE, COL_HOURS):
+            self._mark_cell(item)
+
+    def _mark_cell(self, item) -> bool:
+        """Tint a price/hours cell that does not read as a number."""
+        text = item.text()
+        try:
+            parse_number(text, money=item.column() == COL_PRICE)
+            ok = True
+        except ValueError:
+            ok = False
+        blocked = self._prices.blockSignals(True)
+        try:
+            item.setBackground(QBrush() if ok else QBrush(_BAD_CELL))
+        finally:
+            self._prices.blockSignals(blocked)
+        return ok
+
+    def _refresh_match_counts(self):
+        """'Lines priced' per row against the current estimate."""
+        if not hasattr(self, '_prices'):
+            return
+        rows = self._rows(strict=False)
+        counts = count_matches(rows, self._lines) if self._lines else None
+        blocked = self._prices.blockSignals(True)
+        try:
+            for r in range(self._prices.rowCount()):
+                item = self._prices.item(r, COL_COUNT)
+                if item is None:
+                    continue
+                item.setText('' if counts is None else str(counts[r]))
+                item.setToolTip('' if counts is None else
+                                'Material lines in the current estimate that this row prices.')
+        finally:
+            self._prices.blockSignals(blocked)
 
     def _remove_price_row(self):
         rows = sorted({item.row() for item in self._prices.selectedItems()}, reverse=True)
@@ -132,18 +211,61 @@ class SettingsDialog(QDialog):
         for row in rows:
             self._prices.removeRow(row)
 
-    def collected(self) -> dict:
+    def _rows(self, strict: bool = True) -> list[dict]:
+        """Table rows as dicts. strict=False reads bad numbers as 0 (counts only)."""
         prices = []
         for row in range(self._prices.rowCount()):
             def cell(col: int, r=row) -> str:
                 item = self._prices.item(r, col)
                 return item.text().strip() if item else ''
+            per = self._prices.cellWidget(row, COL_PER)
+            price, hours = cell(COL_PRICE) or '0', cell(COL_HOURS) or '0'
+            if not strict:
+                try:
+                    price = parse_money(price)
+                except ValueError:
+                    price = 0.0
+                try:
+                    hours = parse_number(hours, money=False)
+                except ValueError:
+                    hours = 0.0
             prices.append({
-                'match': cell(0),
-                'unit': cell(1),
-                'price': cell(2) or '0',
-                'labor_hours': cell(3) or '0',
+                'match': cell(COL_MATCH),
+                'unit': cell(COL_UNIT),
+                'price': price,
+                'labor_hours': hours,
+                'hours_per': (per.currentData() if per is not None else 'line') or 'line',
             })
+        return prices
+
+    def validation_errors(self) -> list[str]:
+        """Bad price rows as sentences; also tints the bad cells."""
+        for r in range(self._prices.rowCount()):
+            for col in (COL_PRICE, COL_HOURS):
+                item = self._prices.item(r, col)
+                if item is not None:
+                    self._mark_cell(item)
+        return price_row_errors(self._rows())
+
+    def _focus_first_bad_cell(self):
+        for r in range(self._prices.rowCount()):
+            for col in (COL_MATCH, COL_PRICE, COL_HOURS):
+                item = self._prices.item(r, col)
+                if item is None:
+                    continue
+                bad = (col == COL_MATCH and not item.text().strip()
+                       and price_row_errors([self._rows()[r]]))
+                if col != COL_MATCH:
+                    try:
+                        parse_number(item.text(), money=col == COL_PRICE)
+                    except ValueError:
+                        bad = True
+                if bad:
+                    self._prices.setCurrentCell(r, col)
+                    return
+
+    def collected(self) -> dict:
+        prices = self._rows()
         return {
             'code': {
                 'ground_snow_psf': self._snow.value(),
@@ -161,5 +283,14 @@ class SettingsDialog(QDialog):
         save_defaults(self.collected(), self._path)
 
     def accept(self):
+        errors = self.validation_errors()
+        if errors:
+            # Never save a typo as $0 (CP-UI-004 / CP-UI-037): say what is
+            # wrong, keep the dialog open, keep what was typed.
+            self._error.setText('Not saved. Fix the marked price rows:\n' + '\n'.join(errors))
+            self._error.show()
+            self._focus_first_bad_cell()
+            return
+        self._error.hide()
         self.save_to_disk()
         super().accept()

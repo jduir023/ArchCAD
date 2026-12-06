@@ -15,6 +15,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
 from roof_hardware_data import (
@@ -26,6 +27,13 @@ from roof_hardware_data import (
 # ── Stock lumber lengths available for purchase ───────────────────────────────
 
 _ALL_STOCK_FT = [8, 10, 12, 14, 16, 18, 20]
+
+# Code-edition cites for the roof warnings and notes this batch prints.
+# Batch 3 can swap this block for its code-edition module (irc2024_tables)
+# once that module is in the repo.
+IRC_EDITION = '2024 IRC'
+CEILING_JOIST_CITE = 'R802.5'   # ceiling joists (2024 numbering)
+RAFTER_CITE = 'R802.4'          # rafters (2024 numbering)
 
 
 # ── Lumber schedule helper ────────────────────────────────────────────────────
@@ -173,6 +181,11 @@ class ReportLine:
     list_label: str = field(default='', repr=False, compare=False)
     list_count: bool = field(default=True, repr=False, compare=False)
     list_overrides: dict = field(default_factory=dict, repr=False, compare=False)
+    # Price row text that priced this line (app_defaults.apply_prices).
+    price_match: str = field(default='', repr=False, compare=False)
+    # A grouped line (one line for N identical doors/windows): a price row's
+    # labor hours are per unit, as when each unit was its own line (GC F7).
+    labor_per_unit: bool = field(default=False, repr=False, compare=False)
 
     def refresh_list_fields(self, style: str = 'house') -> None:
         vals = list_fields(self.category, self.description, self.qty,
@@ -180,12 +193,75 @@ class ReportLine:
         for k, v in vals.items():
             setattr(self, k, v)
 
+    def purchase_qty(self) -> float:
+        """The quantity shown in the Qty column, and the one that is priced.
+
+        Counted units round up to whole pieces (lbs too: nails and screws
+        are bought by the whole pound or 1 lb box, CP-UI-053); cubic yards
+        round up to 0.1; other measured units show one decimal. Extension and per-unit labor use this same
+        number, so Qty x Unit price = Extension (CP-UI-006).
+        """
+        q = float(self.qty or 0)
+        if self.unit in _QTY_COUNT_UNITS:
+            return float(math.ceil(round(q, 6)))
+        if self.unit == 'cu yd':
+            return round_cuyd_up(q)
+        return float(f'{q:.1f}')
+
     def qty_str(self) -> str:
-        if self.unit in ('pcs', 'bags', 'rolls', 'each', 'sheets', 'set',
-                         'tube', 'box', 'boxes', 'pairs', 'bundles', 'squares',
-                         'section', 'ref', 'note', 'allowance'):
-            return str(int(math.ceil(self.qty)))
-        return f'{self.qty:.1f}'
+        q = self.purchase_qty()
+        if self.unit in _QTY_COUNT_UNITS:
+            return str(int(q))
+        return f'{q:.1f}'
+
+    def price_cents(self) -> float:
+        """Unit price rounded to cents, as displayed."""
+        return _cents(getattr(self, 'unit_price', 0) or 0)
+
+    def extension(self) -> float:
+        """Displayed qty x displayed unit price, rounded to cents."""
+        price = self.price_cents()
+        if not price:
+            return 0.0
+        return _cents(Decimal(repr(self.purchase_qty())) * Decimal(repr(price)))
+
+    def hours_shown(self) -> float:
+        return _cents(getattr(self, 'labor_hours', 0) or 0)
+
+    def labor_cost(self, rate: float) -> float:
+        """Displayed hours x labor rate, rounded to cents."""
+        hours = self.hours_shown()
+        if not hours or not rate:
+            return 0.0
+        return _cents(Decimal(repr(hours)) * Decimal(repr(_cents(rate))))
+
+
+# Units whose Qty is a whole purchase count (ReportLine.qty_str).
+_QTY_COUNT_UNITS = ('pcs', 'bags', 'rolls', 'each', 'sheets', 'set',
+                    'tube', 'box', 'boxes', 'pairs', 'bundles', 'squares',
+                    'section', 'ref', 'note', 'allowance', 'tubes', 'lb', 'lbs')
+
+
+def _cents(value) -> float:
+    """Round to cents, half up (as an invoice does)."""
+    if not isinstance(value, Decimal):
+        value = Decimal(repr(float(value or 0)))
+    return float(value.quantize(Decimal('0.01'), ROUND_HALF_UP))
+
+
+def money_str(value) -> str:
+    return f'${_cents(value):,.2f}'
+
+
+# House / garage / shed reports reuse the deck-era category keys. The keys
+# stay (checks, filters and tests read them); only the printed name changes
+# with the project type (CP-UI-049).
+_ENCLOSED_CATEGORY_LABELS = {
+    'Substructure': 'Floor Framing',
+    'Decking / Subfloor': 'Subfloor',
+    'Wall / Rail Framing': 'Wall Framing',
+}
+_DECK_ONLY_TYPES = ('deck', 'pole_barn')
 
 
 # ── Material list format (owner template, Nov 27 2026) ────────────────────────
@@ -239,7 +315,19 @@ def _is_count(unit: str) -> bool:
     return u.split(' ')[0] in _COUNT_UNITS if u else True
 
 
-def _num(q: float, count: bool) -> str:
+def round_cuyd_up(q: float) -> float:
+    """Cubic yards as bought: round UP to 0.1, never short of the need (GC F1).
+
+    One helper for the estimate table, the CSV, the plain view, and the
+    owner's count list.
+    """
+    return round(math.ceil(round(float(q) * 10.0, 6)) / 10.0, 1)
+
+
+def _num(q: float, count: bool, unit: str = '') -> str:
+    if (unit or '').strip().lower() == 'cu yd':
+        q = round_cuyd_up(q)
+        count = False
     if count:
         return str(int(math.ceil(round(float(q), 6))))
     s = f'{float(q):.1f}'
@@ -338,10 +426,11 @@ def _frac_label(fmt: str) -> tuple[str, str]:
     return '{q}-' + size + (f' {rest}' if rest else ''), label
 
 
-def _qfill(fmt: str, q: float, count: bool, style: str = 'house') -> str:
+def _qfill(fmt: str, q: float, count: bool, style: str = 'house',
+           unit: str = '') -> str:
     """A display format with its quantity filled in; on a house list a
     quantity of 1 takes the singular unit ('1 set', not '1 sets')."""
-    out = fmt.replace('{q}', _num(q, count))
+    out = fmt.replace('{q}', _num(q, count, unit))
     if style != 'pole_barn':
         out = _SINGULAR_RX.sub(lambda m: '1 ' + _SINGULAR_UNITS[m.group(1)], out)
     return out
@@ -556,14 +645,14 @@ def list_fields(category: str, description: str, qty: float, unit: str,
         label = ''
         if style != 'pole_barn':
             display_fmt, label = _frac_label(display_fmt)
-        disp = _qfill(display_fmt, lq, count, style)
+        disp = _qfill(display_fmt, lq, count, style, unit)
         key = _slug(sec, sub, label + ' ' + display_fmt.replace('{q}', '#'))
         out = dict(section=sec, subsection=sub,
                    section_note=SECTION_NOTES.get(sec, '') if style == 'pole_barn' else '',
                    list_qty=lq, size=size, length_ft=length_ft,
                    length_in=length_in, use_note=use, profile=profile,
                    key=key, display=disp, display_fmt=display_fmt,
-                   list_label=label)
+                   list_label=label, list_count=count)
         for k in LIST_FIELDS:
             if k in ov and k not in ('section', 'subsection'):
                 out[k] = ov[k]
@@ -571,7 +660,7 @@ def list_fields(category: str, description: str, qty: float, unit: str,
             ovd = str(ov['display'])
             if style != 'pole_barn':
                 ovd, out['list_label'] = _frac_label(ovd)
-            out['display'] = _qfill(ovd, lq, count, style)
+            out['display'] = _qfill(ovd, lq, count, style, unit)
         if 'section_note' in ov:
             out['section_note'] = ov['section_note']
         return out
@@ -1044,7 +1133,8 @@ def _one_opening_style(lines) -> None:
         if m:
             l.display_fmt = rx.sub(lambda k: f'{k.group(1)}{k.group(2)}-0x{k.group(3)}-0',
                                    l.display_fmt)
-            l.display = _qfill(l.display_fmt, l.list_qty, l.list_count)
+            l.display = _qfill(l.display_fmt, l.list_qty, l.list_count,
+                                   unit=l.unit)
 
 
 def _scene_key(d) -> tuple:
@@ -1105,6 +1195,19 @@ def render_material_list(report) -> str:
 
 WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
 NOTES_HEADER = 'Code and engineering notes'
+# The owner's material list is count-and-size lines only (his 11/27 format): no
+# prices, extensions or totals here. Pricing lives in the estimate table, the
+# plain-text view and the CSV (GC F9).
+
+
+def _total_rows(report, tot) -> list[str]:
+    rate = float(getattr(report, 'labor_rate', 0) or 0)
+    rows = [f'Material total  {money_str(tot["material"])}']
+    if tot['hours']:
+        rows.append(f'Labor  {tot["hours"]:.2f} hr at {money_str(rate)}/hr'
+                    f'  {money_str(tot["labor"])}')
+    rows.append(f'Grand total  {money_str(tot["grand"])}')
+    return rows
 
 _ROOM_PREFIX_RE = re.compile(r'^[^:"]{1,30}:\s*')
 _STOCK_LEN_RE = re.compile(
@@ -1436,6 +1539,57 @@ class MaterialReport:
     # description and note. Not material lines; for tests and the notes.
     cut_lines: list[ReportLine] = field(default_factory=list, repr=False,
                                         compare=False)
+    # settings.building_type of the run ('building', 'deck', 'pole_barn' ...).
+    building_type: str = field(default='', repr=False, compare=False)
+
+    def category_label(self, category: str) -> str:
+        """Printed category name for this project type (CP-UI-049)."""
+        btype = str(getattr(self, 'building_type', '') or '')
+        if btype and btype not in _DECK_ONLY_TYPES:
+            return _ENCLOSED_CATEGORY_LABELS.get(category, category)
+        return category
+
+    def line_label(self, ln) -> str:
+        """Printed description: 'Total deck area' reads 'Total floor area'
+        on a house (CP-UI-049). ln.description itself is unchanged."""
+        desc = ln.description
+        if (self.category_label(ln.category) != ln.category
+                and desc.lower().startswith('total deck area')):
+            return 'Total floor area' + desc[len('total deck area'):]
+        return desc
+
+    def money_totals(self) -> dict:
+        """Extensions and labor from the displayed numbers (CP-UI-006/010).
+
+        Every total is the sum of the displayed, cent-rounded line amounts,
+        so the printed lines always add up to the printed totals.
+        """
+        rate = float(getattr(self, 'labor_rate', 0) or 0)
+        lines = [ln for ln in self.lines
+                 if (getattr(ln, 'unit_price', 0) or 0) > 0
+                 or (getattr(ln, 'labor_hours', 0) or 0) > 0]
+        cats: dict[str, list[float]] = {}
+        material = Decimal('0')
+        labor = Decimal('0')
+        hours = Decimal('0')
+        for ln in lines:
+            ext = Decimal(repr(ln.extension()))
+            lab = Decimal(repr(ln.labor_cost(rate)))
+            material += ext
+            labor += lab
+            hours += Decimal(repr(ln.hours_shown()))
+            c = cats.setdefault(ln.category, [Decimal('0'), Decimal('0')])
+            c[0] += ext
+            c[1] += lab
+        return {
+            'priced': bool(lines),
+            'lines': lines,
+            'categories': [(k, float(v[0]), float(v[1])) for k, v in cats.items()],
+            'material': float(material),
+            'labor': float(labor),
+            'hours': float(hours),
+            'grand': float(material + labor),
+        }
 
     def add(self, category: str, description: str, qty: float,
             unit: str, notes: str = '', **list_overrides):
@@ -1480,7 +1634,7 @@ class MaterialReport:
             else:
                 same.list_qty = same.list_qty + ln.list_qty
                 same.display = _qfill(same.display_fmt, same.list_qty,
-                                      same.list_count, style)
+                                      same.list_count, style, same.unit)
         if style != 'pole_barn':
             for sec, bucket in groups.items():
                 if sec == 'Doors/windows':
@@ -1536,36 +1690,55 @@ class MaterialReport:
         return [ln for ln in self.lines if ln.category == category]
 
     def to_csv(self) -> str:
+        """Detailed list for a spreadsheet: the header row first, one row
+        per line, then (when priced) a subtotal per category and the
+        Material, Labor and Grand total rows, then warnings and the note
+        (CP-UI-010 / CP-UI-044)."""
         from app_defaults import DISCLAIMER
-        priced = any(
-            (getattr(ln, 'unit_price', 0) or 0) > 0
-            or (getattr(ln, 'labor_hours', 0) or 0) > 0
-            for ln in self.lines)
+        tot = self.money_totals()
+        priced = tot['priced']
         rate = float(getattr(self, 'labor_rate', 0) or 0)
         buf = io.StringIO()
         w = csv.writer(buf)
         header = ['Category', 'Description', 'Qty', 'Unit', 'Notes']
         if priced:
-            header += ['Unit price', 'Extension', 'Labor hours', 'Labor $']
+            header += ['Unit price', 'Extension', 'Labor hours', 'Labor $', 'Price row']
         w.writerow(header)
-        extension = 0.0
-        labor_total = 0.0
         for ln in self.lines:
-            row = [ln.category, ln.description, ln.qty_str(), ln.unit, ln.notes]
+            row = [self.category_label(ln.category), self.line_label(ln),
+                   ln.qty_str(), ln.unit, ln.notes]
             if priced:
-                price = float(getattr(ln, 'unit_price', 0) or 0)
-                hours = float(getattr(ln, 'labor_hours', 0) or 0)
-                ext = ln.qty * price if price else 0.0
-                labor = hours * rate if hours and rate else 0.0
-                extension += ext
-                labor_total += labor
+                price = ln.price_cents()
+                ext = ln.extension()
+                hours = ln.hours_shown()
+                labor = ln.labor_cost(rate)
                 row += [
                     f'{price:.2f}' if price else '',
-                    f'{ext:.2f}' if ext else '',
+                    f'{ext:.2f}' if price else '',
                     f'{hours:.2f}' if hours else '',
                     f'{labor:.2f}' if labor else '',
+                    getattr(ln, 'price_match', '') or '',
                 ]
             w.writerow(row)
+        if priced:
+            def total_row(label, desc, ext, labor):
+                r = [''] * len(header)
+                r[0], r[1] = label, desc
+                r[6] = f'{ext:.2f}'
+                r[8] = f'{labor:.2f}' if labor else ''
+                return r
+            w.writerow([''] * len(header))
+            for cat, ext, labor in tot['categories']:
+                w.writerow(total_row('Subtotal', self.category_label(cat), ext, labor))
+            w.writerow(total_row('Total', 'Material', tot['material'], 0))
+            if tot['labor']:
+                lab = [''] * len(header)
+                lab[0], lab[1] = 'Total', f'Labor ({tot["hours"]:.2f} hr at ${rate:.2f}/hr)'
+                lab[8] = f'{tot["labor"]:.2f}'
+                w.writerow(lab)
+            grand = [''] * len(header)
+            grand[0], grand[1], grand[6] = 'Total', 'Grand total', f'{tot["grand"]:.2f}'
+            w.writerow(grand)
         for msg in self.warnings:
             warn = [''] * len(header)
             warn[0] = 'Warning'
@@ -1581,38 +1754,29 @@ class MaterialReport:
         from app_defaults import DISCLAIMER
         lines = ['DennCad - Material Estimate', DISCLAIMER, '=' * 48]
         cur_cat = ''
-        extension = 0.0
-        labor_total = 0.0
-        rate = float(getattr(self, 'labor_rate', 0) or 0)
-        priced = False
+        tot = self.money_totals()
         for ln in self.lines:
             if ln.category != cur_cat:
                 cur_cat = ln.category
-                lines.append(f'\n{cur_cat}')
-                lines.append('-' * len(cur_cat))
-            price = float(getattr(ln, 'unit_price', 0) or 0)
-            hours = float(getattr(ln, 'labor_hours', 0) or 0)
+                label = self.category_label(cur_cat)
+                lines.append(f'\n{label}')
+                lines.append('-' * len(label))
             extra = ''
+            price = ln.price_cents()
+            hours = ln.hours_shown()
             if price or hours:
-                priced = True
-                ext = ln.qty * price if price else 0.0
-                labor = hours * rate if hours and rate else 0.0
-                extension += ext
-                labor_total += labor
                 bits = []
                 if price:
-                    bits.append(f'${price:.2f}  ext ${ext:.2f}')
+                    bits.append(f'x ${price:,.2f} = ${ln.extension():,.2f}')
                 if hours:
                     bits.append(f'{hours:.2f} hr')
                 extra = '   ' + '  '.join(bits)
-            lines.append(f'  {ln.description:<36}  {ln.qty_str():>6} {ln.unit}{extra}')
+            lines.append(f'  {self.line_label(ln):<36}  {ln.qty_str():>6} {ln.unit}{extra}')
             if ln.notes:
                 lines.append(f'    ↳ {ln.notes}')
-        if priced:
+        if tot['priced']:
             lines.append('')
-            lines.append(f'Unit-price extension  ${extension:,.2f}')
-            if labor_total:
-                lines.append(f'Labor at ${rate:.2f}/hr  ${labor_total:,.2f}')
+            lines.extend(_total_rows(self, tot))
         if self.warnings:
             lines.append('')
             lines.append(WARNINGS_HEADER)
@@ -2285,6 +2449,12 @@ class EstimatorSettings:
     include_doors_windows: bool = True
     include_siding:      bool = True
     include_roofing:     bool = False
+    # Roof vents and ice & water shield inside the roofing takeoff. Their
+    # rules wait on Batch 3 (GC-A05 vent net-free-area, GC-A09 ice barrier)
+    # and the owner's call, so the app turns them on only where they were on
+    # before B2 (garage, shed, presets that ask for roofing). Default True
+    # keeps every direct caller of the estimator unchanged.
+    include_roof_extras: bool = True
     include_trim:        bool = False
     include_plumbing:    bool = False
     include_hvac:        bool = False
@@ -2351,7 +2521,7 @@ class EstimatorSettings:
     pb_girt_spacing_in:  float = 36.0        # horizontal girt o.c. (in), 3 ft
     pb_truss_spacing_ft: float = 4.0         # roof truss spacing (ft)
     pb_purlin_spacing_in: float = 24.0       # roof purlin o.c. (in)
-    pb_roof_cladding:    str   = 'metal'     # 'metal' | 'shingles'
+    pb_roof_cladding:    str   = 'metal'     # 'metal' | 'shingles' (legacy; see roof_material)
     pb_wall_cladding:    str   = 'metal'     # 'metal' | 'board_batten' | 'lp_smartside'
     pb_skirt_type:       str   = 'pt_skirt'  # 'pt_skirt' | 'grade_beam' | 'none'
     pb_floor_type:       str   = 'gravel'    # 'concrete' | 'gravel' | 'none'
@@ -2382,8 +2552,58 @@ class EstimatorSettings:
     wainscot_material:      str   = 'stone_veneer'
     wainscot_color:         str   = ''       # '' = the material's first color
 
+    # Roof and wall material, one choice for EVERY project type (owner call
+    # via CQ, GC F6). '' = not chosen: derive the old default for the type
+    # (see roof_material_of / wall_material_of), so a file or caller that never
+    # set it takes off exactly as before. Metal roof, trim, closure and wall
+    # lines come only from the chosen material, never from the building type.
+    roof_material:       str   = ''          # '' | 'shingles' | 'metal'
+    wall_material:       str   = ''          # '' | 'siding' | 'metal'
+
     # Stock lengths
     stock_lengths_ft:  list[int] = field(default_factory=lambda: [8, 10, 12, 16])
+
+
+ROOF_MATERIALS = ('shingles', 'metal')
+WALL_MATERIALS = ('siding', 'metal')
+
+
+def roof_material_of(settings) -> str:
+    """'metal' or 'shingles' for this project. An explicit roof_material wins;
+    otherwise the old per-type default: a barn follows its roof cladding, a
+    carport is metal, everything else follows roofing_type."""
+    m = str(getattr(settings, 'roof_material', '') or '').strip().lower()
+    if m in ROOF_MATERIALS:
+        return m
+    bt = getattr(settings, 'building_type', 'building')
+    if bt == 'pole_barn':
+        return ('shingles' if str(getattr(settings, 'pb_roof_cladding', 'metal')
+                                  ).lower() == 'shingles' else 'metal')
+    if bt == 'carport':
+        return 'metal'
+    return ('metal' if str(getattr(settings, 'roofing_type', 'shingles') or ''
+                           ).lower() == 'metal' else 'shingles')
+
+
+def wall_material_of(settings) -> str:
+    """'metal' or 'siding'. Explicit wall_material wins; otherwise a barn is
+    metal unless its wall cladding says otherwise, and every other type is
+    siding (old default)."""
+    m = str(getattr(settings, 'wall_material', '') or '').strip().lower()
+    if m in WALL_MATERIALS:
+        return m
+    if getattr(settings, 'building_type', 'building') == 'pole_barn':
+        return ('metal' if str(getattr(settings, 'pb_wall_cladding', 'metal')
+                               ).lower() == 'metal' else 'siding')
+    return 'siding'
+
+
+def pb_wall_cladding_of(settings) -> str:
+    """Pole-barn wall cladding: 'metal', or the chosen non-metal one."""
+    if wall_material_of(settings) == 'metal':
+        return 'metal'
+    c = str(getattr(settings, 'pb_wall_cladding', '') or '')
+    return c if c in ('board_batten', 'lp_smartside') else 'board_batten'
 
 
 # ── Header size by span ───────────────────────────────────────────────────────
@@ -3244,6 +3464,7 @@ class MaterialEstimator:
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')
+        report.building_type = str(settings.building_type or '')
         # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
         self._girder_footing_posts = 0
         self._upper_girder_posts = 0
@@ -3404,6 +3625,9 @@ class MaterialEstimator:
                         report.warnings.append(msg)
                 walls = merged
                 walls_derived = True
+        walls, _fl = self._stamp_wall_material(walls, settings, floating)
+        if _fl is not None:
+            floating = _fl
         # Openings off every wall (drawn or from the rooms), or overlapping
         # on one wall: warned and not framed (CQ r10, GC item 11). They stay
         # in the drawing. Framing (kings, jacks, header, cripples) is skipped;
@@ -6753,6 +6977,28 @@ class MaterialEstimator:
         raw['height_in'] = h_in
         return finish_from_wall_dict(raw, h_in)
 
+    def _stamp_wall_material(self, walls: list, settings, floating=None):
+        """Project wall material 'metal' on a house, garage or shed: every
+        exterior wall with no cladding of its own is metal-clad, so the one
+        existing metal-wall takeoff (panels, trim, no siding package) runs.
+        Copies the wall dicts; a wall's own cladding always wins, and the
+        default (siding) changes nothing. Returns (walls, floating)."""
+        if (getattr(settings, 'building_type', 'building') not in
+                ('building', 'garage', 'shed')
+                or wall_material_of(settings) != 'metal'):
+            return walls, floating
+        ext_ids = {id(w) for w in self._exterior_walls(walls)}
+        float_ids = {id(w) for w in (floating or ())}
+
+        def stamp(w):
+            if 'cladding' in w or (id(w) not in ext_ids and id(w) not in float_ids):
+                return w
+            return dict(w, cladding='metal')
+        new = [stamp(w) for w in walls]
+        by_old = {id(o): n for o, n in zip(walls, new)}
+        fl = [by_old.get(id(w), stamp(w)) for w in (floating or ())]
+        return new, (fl if floating is not None else None)
+
     def _wall_stud_override(self, w: dict, settings=None):
         """'2x4' or '2x6' from a wall's own thickness_in, else None. The
         Walls setting stays the size of every wall with no thickness."""
@@ -9197,7 +9443,8 @@ class MaterialEstimator:
                 f'(IRC R802.3.2, 3 in past mid-span). '
                 f'They are the rafter ties (IRC R802.3.1) when nailed to the '
                 f'rafters at the plate. '
-                f'Ceiling-joist span Table R802.5 is not in this app; size and '
+                f'Ceiling-joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) is '
+                f'not in this app; size and '
                 f'splice/lap are a supplier/PE check (no span value was invented)')
             if stock is None:
                 note += (
@@ -9318,8 +9565,8 @@ class MaterialEstimator:
         req_i = order.index(size_req) if size_req in order else -1
         got_i = order.index(listed) if listed in order else -1
         if req_i > got_i:
-            label = ('past Table R802.4.1(1)' if size_req == '2x12+'
-                     else f'Table R802.4.1(1) requires {size_req}')
+            label = (f'past {IRC_EDITION} {RAFTER_CITE}' if size_req == '2x12+'
+                     else f'{IRC_EDITION} {RAFTER_CITE} requires {size_req}')
             msg = (
                 f'{listed} rafter at {r_sp:g}" o.c. for a {run_ft:.1f} ft run '
                 + (f'({basis}) ' if basis else '')
@@ -9328,8 +9575,9 @@ class MaterialEstimator:
                 report.warnings.append(msg)
         if not cathedral:
             msg = (
-                'Ceiling joist span is a supplier/PE check (2021 IRC Table '
-                'R802.5 is not in this app; no span value was invented).')
+                f'Ceiling joist span is a supplier/PE check ({IRC_EDITION} '
+                f'{CEILING_JOIST_CITE}; the tables are not in this app and no '
+                f'span value was invented).')
             if msg not in report.warnings:
                 report.warnings.append(msg)
         else:
@@ -10134,25 +10382,37 @@ class MaterialEstimator:
 
     # ── Phase 1.16 — Doors & Windows ─────────────────────────────────────────
 
+    def _opening_unit_note(self, w_in: float, h_in: float) -> str:
+        """Unit size, then the rough-opening width the headers use (CP-UI-048)."""
+        # round(), not int(): a canvas width of 35.99999999999997 is 36" (GC F2)
+        ro = w_in + self._RO_SHIM_IN
+        return (f'{int(round(w_in))}" W × {int(round(h_in))}" H unit size; '
+                f'rough opening {ro:g}" W (unit + {self._RO_SHIM_IN:g}")')
+
     def _calc_doors_windows(self, report: MaterialReport,
                             doors: list[dict],
                             windows: list[dict],
                             settings: EstimatorSettings):
+        # Identical units are one line with a count (CP-UI-050), first-seen order.
+        units: dict[tuple, int] = {}
         for d in doors:
             w_in, h_in = self._opening_wh(d, default_h=80)
             style = self._door_style(d)
             if style == 'open':
                 continue          # an open passage: framing only, no unit
             if style == 'overhead':
-                label = f'{int(w_in)}"×{int(h_in)}" overhead garage door unit'
+                label = f'{int(round(w_in))}"×{int(round(h_in))}" overhead garage door unit'
             elif style in ('glass', 'storefront'):
-                label = (f'{int(w_in)}"×{int(h_in)}" '
+                label = (f'{int(round(w_in))}"×{int(round(h_in))}" '
                          + ('storefront glass door unit' if style == 'storefront'
                             else 'glass door unit'))
             else:
-                label = f'{int(w_in)}"×{int(h_in)}" pre-hung door unit'
-            report.add(self.CAT_DWIN, label, 1, 'each',
-                       f'{int(w_in)}" W × {int(h_in)}" H rough opening')
+                label = f'{int(round(w_in))}"×{int(round(h_in))}" pre-hung door unit'
+            k = (label, self._opening_unit_note(w_in, h_in))
+            units[k] = units.get(k, 0) + 1
+        for (label, note), n in units.items():
+            report.add(self.CAT_DWIN, label, n, 'each', note)
+            report.lines[-1].labor_per_unit = True
 
         hw_doors = [d for d in doors if self._door_hardware(d)]
         hinged = [d for d in hw_doors if not self._door_sliding(d)]
@@ -10168,11 +10428,15 @@ class MaterialEstimator:
                        len(sliding), 'each',
                        '1 per glass or storefront door')
 
+        units = {}
         for wn in windows:
             w_in, h_in = self._opening_wh(wn)
-            label = f'{int(w_in)}"×{int(h_in)}" window unit'
-            report.add(self.CAT_DWIN, label, 1, 'each',
-                       f'{int(w_in)}" W × {int(h_in)}" H rough opening')
+            label = f'{int(round(w_in))}"×{int(round(h_in))}" window unit'
+            k = (label, self._opening_unit_note(w_in, h_in))
+            units[k] = units.get(k, 0) + 1
+        for (label, note), n in units.items():
+            report.add(self.CAT_DWIN, label, n, 'each', note)
+            report.lines[-1].labor_per_unit = True
 
         if windows:
             report.add(self.CAT_DWIN, 'Window lock / hardware set',
@@ -11299,7 +11563,7 @@ class MaterialEstimator:
         rafter_len_ft = rafter_length(run_ft, pitch, ov_ft * 12.0)
         roof_area     = rafter_len_ft * (eave_ft + 2 * ov_ft) * 2   # both slopes, with rakes
 
-        rtype = settings.roofing_type
+        rtype = roof_material_of(settings)
         perimeter_lf = (eave_ft + span_ft) * 2 + 4 * ov_ft
         # A gable has two eaves. A hip breaks all four sides.
         if getattr(settings, 'truss_type', '') == 'hip':
@@ -11399,6 +11663,9 @@ class MaterialEstimator:
                        f'{roof_area:.0f} sqft roof, ~1 screw per sqft, boxed by '
                        f'the pole barn rule (1 box of 250 per 150 sqft)',
                        display='{q} boxes of 250 metal roofing screws w/ neoprene washer')
+
+        if not getattr(settings, 'include_roof_extras', True):
+            return        # GC F3/F4: vents + ice barrier off (rules wait on B3 / owner)
 
         # Ice & water shield: first 3 ft up from each eave, not the rakes.
         ice_sqft = eaves_lf * 3
@@ -11897,25 +12164,45 @@ class MaterialEstimator:
         self._add_lumber_summary(report, sched, CAT_FRAME, '2x8 rafter',
                                  rafter_lengths,
                                  f'{rafter_count} rafters @ {raft_sp:.0f}" o.c.')
-        self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
-                                 [8.0] * math.ceil(purlin_lf / 8),
-                                 f'{purlin_lf:.0f} lf roof purlins')
-
-        # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
-        # _add_metal_roof). Metal trim gets the job waste (GC item 20).
         waste = settings.waste_pct
-        for eave_ft, slope_in, slopes in metal_jobs:
-            self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
-        report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
-                   math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
-        report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
-                   self._waste_pcs(ridge_lf / 10, waste), 'each',
-                   f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
-        report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
-                   math.ceil(ridge_lf * 2 / 4), 'each')
-        report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
-                   self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
-                   f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
+        if roof_material_of(settings) == 'metal':
+            self._add_lumber_summary(report, sched, CAT_FRAME, '2x4 purlin',
+                                     [8.0] * math.ceil(purlin_lf / 8),
+                                     f'{purlin_lf:.0f} lf roof purlins')
+            # Metal roofing: 3 ft sheets, both slopes (sheet waste is added in
+            # _add_metal_roof). Metal trim gets the job waste (GC item 20).
+            for eave_ft, slope_in, slopes in metal_jobs:
+                self._add_metal_roof(report, CAT_ROOF, eave_ft, slope_in, slopes)
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft at purlins')
+            report.add(CAT_ROOF, 'Ridge cap (metal, 10 ft)',
+                       self._waste_pcs(ridge_lf / 10, waste), 'each',
+                       f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Foam closure strip (ridge + eave)',
+                       math.ceil(ridge_lf * 2 / 4), 'each')
+            report.add(CAT_ROOF, 'Gable / rake + eave trim (10 ft)',
+                       self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                       f'{ridge_lf * 2:.0f} lf, +{waste:.0f}% waste')
+        else:
+            # Shingled carport roof: sheathing under the shingles instead of
+            # purlins, and no metal panels, closures or trim.
+            report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
+                       math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
+                       f'{roof_area:.0f} sqft')
+            report.add(CAT_ROOF, 'Synthetic underlayment (400 sqft roll)',
+                       max(1, math.ceil(roof_area / 400)), 'rolls')
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles',
+                       f'{roof_area:.0f} sqft + {waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Ridge cap shingles (bundle ≈ 35 lf)',
+                       max(1, self._waste_pcs(ridge_lf / 35, waste)), 'bundles',
+                       f'{ridge_lf:.0f} lf ridge, +{waste:.0f}% waste')
+            report.add(CAT_ROOF, 'Roofing nails (5 lb box)',
+                       max(1, math.ceil(roof_area / 100 * 2 / 5)), 'boxes',
+                       '2 lbs per square')
+            report.add(CAT_ROOF, 'Drip edge (10 ft)',
+                       self._waste_pcs((ridge_lf * 2) / 10, waste), 'each',
+                       f'{ridge_lf * 2:.0f} lf eaves, +{waste:.0f}% waste')
 
         # Slab
         if settings.include_concrete:
@@ -12075,8 +12362,20 @@ class MaterialEstimator:
         report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                    math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                    f'{roof_area:.0f} sqft hip roof')
-        report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
-                   math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
+        if roof_material_of(settings) == 'metal':
+            report.add(CAT_ROOF, 'Metal roofing panel 29 ga (sqft)',
+                       math.ceil(self._waste(roof_area, waste)), 'sqft',
+                       f'{roof_area:.0f} sqft hip roof + {waste:.0f}% waste; panels '
+                       f'are cut to the hips on site. Profile per supplier.')
+            report.add(CAT_ROOF, 'Metal roofing screws w/ washer (250 ct)',
+                       math.ceil(roof_area / 150), 'boxes', '~1 screw/sqft')
+            hip_lf = sum(rafter_lengths)
+            report.add(CAT_ROOF, 'Hip cap (metal, 10 ft)',
+                       self._waste_pcs(hip_lf / 10, waste), 'each',
+                       f'{hip_lf:.0f} lf of hips, +{waste:.0f}% waste')
+        else:
+            report.add(CAT_ROOF, 'Architectural shingles (bundle, 33 sqft)',
+                       math.ceil(self._waste(roof_area, waste) / 33), 'bundles')
         report.add(CAT_ROOF, 'Cupola / finial (optional)', len(sections), 'each',
                    'Owner option')
 
@@ -12173,7 +12472,7 @@ class MaterialEstimator:
             report.add(CAT_ROOF, '7/16" OSB roof sheathing (4×8)',
                        math.ceil(self._waste(roof_area, waste) / 32), 'sheets',
                        f'{roof_area:.0f} sqft')
-            if settings.roofing_type == 'metal':
+            if roof_material_of(settings) == 'metal':
                 for sec in sections:
                     W = sec.get('width_ft', settings.building_width_ft)
                     L = sec.get('length_ft', settings.building_length_ft)
@@ -12533,7 +12832,7 @@ class MaterialEstimator:
         # ── Roof cladding ─────────────────────────────────────────────────────
         if not settings.include_roofing:
             pass
-        elif settings.pb_roof_cladding == 'metal':
+        elif roof_material_of(settings) == 'metal':
             # 3 ft coverage across each eave, rake overhang included at both
             # ends (L + 2 x overhang, GC item 25). Length is eave to peak
             # + 1.5 in. Sheet waste is added in _add_metal_roof.
@@ -12561,7 +12860,7 @@ class MaterialEstimator:
         net_wall_sf = total_wall_sf * (1 + waste / 100)
         if not settings.include_siding:
             pass
-        elif settings.pb_wall_cladding == 'metal':
+        elif pb_wall_cladding_of(settings) == 'metal':
             panel_width_ft = 3.0
             # Owner default D (Nov 29 2026, via GC): the sheet is the wall
             # height, so a 16 ft wall takes 192" sheets (was col_ht + 1 ft).
@@ -12670,7 +12969,7 @@ class MaterialEstimator:
                        'pcs', f'4 corners × {int(math.ceil(col_ht / 10.0 - 1e-9))} pieces '
                        f'up the {col_ht:g} ft wall = {corner_raw}, +{waste:.0f}% waste. '
                        f'Profile per supplier.')
-        elif settings.pb_wall_cladding == 'board_batten':
+        elif pb_wall_cladding_of(settings) == 'board_batten':
             report.add(CAT_CLAD, '1×6 board (board & batten siding)',
                        int(math.ceil(net_wall_sf / 4)), 'pcs @ 8\'',
                        f'{net_wall_sf:.0f} sqft wall area (rough estimate)')
@@ -13023,7 +13322,7 @@ class MaterialEstimator:
                            f'{lf:.0f} lf {note}, +{waste:.0f}% waste. '
                            f'Profile per supplier.', **ov)
 
-        if settings.include_roofing and settings.pb_roof_cladding == 'metal':
+        if settings.include_roofing and roof_material_of(settings) == 'metal':
             eave_lf = rake_lf = ridge_lf = 0.0
             for sec in sections:
                 W = sec.get('width_ft', settings.building_width_ft)
@@ -13045,7 +13344,7 @@ class MaterialEstimator:
                        f'{2 * ridge_lf:.0f} lf, ridge both sides, +{waste:.0f}% waste. '
                        f'Profile per supplier.',
                        display='{q}-outside closures (ridge)')
-        if settings.include_siding and settings.pb_wall_cladding == 'metal':
+        if settings.include_siding and pb_wall_cladding_of(settings) == 'metal':
             door_w_lf = j_lf = oh_lf = 0.0
             for d in doors:
                 ow, oh = self._opening_wh(d, default_h=80)
@@ -13624,7 +13923,7 @@ class CodeChecker:
                         sev = 'OK'
                 report.add('Rafter', loc,
                            f'Rafter size for {run_ft:.1f} ft run ({basis}) '
-                           f'@ {rafter_spacing}" o.c. (IRC R802.4.1(1)'
+                           f'@ {rafter_spacing}" o.c. ({IRC_EDITION} {RAFTER_CITE}'
                            + (f', {sp_txt})' if sp_txt else ')'),
                            size_req, size_prov, sev)
 
@@ -13665,8 +13964,9 @@ class CodeChecker:
                        'engineered ridge beam (LVL), size by supplier or PE',
                        'WARN')
         if not cathedral:
-            report.add('Ceiling joists R802.5', 'roof',
-                       'Ceiling joist span Table R802.5 is not in this app',
+            report.add(f'Ceiling joists {CEILING_JOIST_CITE}', 'roof',
+                       f'Ceiling joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) '
+                       f'is not in this app',
                        'supplier/PE check (no span value invented)',
                        '2x6 ceiling joists listed; PE/supplier to confirm span',
                        'WARN')

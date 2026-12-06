@@ -233,7 +233,7 @@ def test_rafter_check_follows_species():
                    roof_framing='stick', rafter_spacing=16)
         row = _rows(rep, 'Rafter')[0]
         req[sp] = row.required
-        assert 'R802.4.1(1)' in row.check
+        assert '2024 IRC R802.4' in row.check
     assert req == {'SP': '2x8', 'DF-L': '2x6', 'HF': '2x6', 'SPF': '2x6'}
     rep = _run(items, include_roof=True, roof_framing='stick', rafter_spacing=16)
     row = _rows(rep, 'Rafter')[0]
