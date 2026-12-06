@@ -151,8 +151,11 @@ def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
     und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
     sh = next(l for l in rep.lines if l.description.startswith('Architectural shingles'))
     osb = next(l for l in rep.lines if l.description.startswith('7/16" OSB roof sheathing'))
-    assert und.notes == '6662 sqft roof area'
-    assert '6662 sqft' in sh.notes and '6662 sqft' in osb.notes
+    # One geometry for stick, trusses and 3D (GC-check-INTEG-28a4434 #2): the
+    # Upper's low edge holds the drawn 4/12 and the far side follows the shared
+    # peak, so the area is 6615 sqft (was 6662 with 4/12 on both slopes).
+    assert und.notes == '6615 sqft roof area'
+    assert '6615 sqft' in sh.notes and '6615 sqft' in osb.notes
 
 
 
@@ -214,7 +217,9 @@ def test_f101_3_kyle2_shared_edges_sheathed_once():
     assert 'shared edges and nested roofs once' in notes
     # Upper rakes + south eave are 9 ft above the lower roofs, so they
     # keep an overhang: 6513 + ~149 sqft, 224 + 6 sheets (#3).
-    assert '6662 sqft' in notes and q == 230
+    # (GC-check-INTEG-28a4434 #2: one peak for the off-center Upper ridge,
+    # 6615 sqft and 228 sheets; was 6662 / 230 with 4/12 on both slopes.)
+    assert '6615 sqft' in notes and q == 228
 
 
 @pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
@@ -354,10 +359,11 @@ def test_gc27c3_kyles_joists_one_path():
     assert foot and foot[0].get('_from_walls')
     rep = _run(items, **STICK_B)
     cj = [l for l in rep.lines if 'ceiling joist' in l.description]
-    # App Calculate writes the wall bbox into origin-placed sections;
-    # clipped to the roof that is 44.8 ft (Wren: 168 joists).
-    assert sum(l.qty for l in cj) == 168
-    assert 'spanning 44.8 ft' in ' '.join(l.notes or '' for l in cj)
+    # The room box is the real wall box (GC-check-INTEG-28a4434 #1, wall x
+    # -70..545, y -76..1318), not a box at the origin: 50 ft span, 88 lines,
+    # 176 boards (28a4434 had 44.8 ft / 168 with 83 joists short of the wall).
+    assert sum(l.qty for l in cj) == 176
+    assert 'spanning 50.0 ft' in ' '.join(l.notes or '' for l in cj)
 
 
 @pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
@@ -380,6 +386,9 @@ def test_gc27c3_kyle2_b_warning_count():
     """Reconcile the kyle2 B warning count (GC saw 23, not 22)."""
     rep = _run(_kyle2_items(), **STICK_B)
     # 23 at 0e4b883 (Wren / GC count), plus the porch strip's no-bearing
-    # warning (owner 4:20 PM) = 24; 16 roof + 1 = 17 roof warnings.
-    assert len(rep.warnings) == 24, len(rep.warnings)
+    # warning (owner 4:20 PM) = 24; 16 roof + 1 = 17 roof warnings. Then
+    # (GC-check-INTEG-28a4434 #4 / Wren 5:29 PM) the parallel-joist LVL
+    # reason for the two wings gets its own line (+1) and each wing warns
+    # that its east joist ends have no wall under them (+2) = 27.
+    assert len(rep.warnings) == 27, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

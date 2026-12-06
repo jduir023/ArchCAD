@@ -98,6 +98,45 @@ def ridge_type_for_stick(pitch, cathedral=False, rafter_size: str = '2x6') -> st
     return RIDGE_TYPE_2X8
 
 
+def gable_roof_geometry(span_ft, ridge_at=0.5, pitch=4.0, ov1_ft=0.0, ov2_ft=0.0):
+    """One gable geometry from the drawing, for the stick takeoff, trusses
+    and the 3D view (GC-check-INTEG-28a4434 B).
+
+    span_ft is the plate-to-plate span, ridge_at the ridge as a fraction of
+    it from the low edge. One plate height and one ridge means one peak:
+    the low-edge slope holds the drawn pitch and the far slope follows the
+    shared peak, so with the ridge off-centre the two pitches differ (with
+    a drawn pitch on both sides the eave heights would differ instead).
+    ov1_ft / ov2_ft are the eave overhangs on the low / far side (plan ft).
+
+    Returns run1, run2 (ft), rise (ft, plate to peak), slope1, slope2
+    (rise per run), pitch1, pitch2 (rise per 12), fac1, fac2 (slope
+    factors) and len1, len2 (sloped rafter length incl. overhang, ft).
+    """
+    try:
+        t = float(ridge_at)
+    except (TypeError, ValueError):
+        t = 0.5
+    t = max(0.08, min(0.92, t))
+    span = max(0.0, float(span_ft or 0.0))
+    p = max(0.0, float(pitch or 0.0))
+    run1, run2 = span * t, span * (1.0 - t)
+    slope1 = p / 12.0
+    rise = run1 * slope1
+    slope2 = (rise / run2) if run2 > 1e-9 else slope1
+    fac1 = math.sqrt(1.0 + slope1 ** 2)
+    fac2 = math.sqrt(1.0 + slope2 ** 2)
+    return {
+        't': t, 'run1': run1, 'run2': run2, 'rise': rise,
+        'slope1': slope1, 'slope2': slope2,
+        'pitch1': slope1 * 12.0, 'pitch2': slope2 * 12.0,
+        'fac1': fac1, 'fac2': fac2,
+        'len1': (run1 + float(ov1_ft or 0.0)) * fac1,
+        'len2': (run2 + float(ov2_ft or 0.0)) * fac2,
+        'offset': abs(t - 0.5) > 1e-6,
+    }
+
+
 def hardware_run_length_in(rec: dict) -> float:
     """Plan or 3D length of a laterals/diagonals/gable_braces run, inches."""
     if not rec:

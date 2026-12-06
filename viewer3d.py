@@ -4267,7 +4267,8 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
         if bool(getattr(s, 'cathedral_ceiling', False)):
             return []
         from roof_hardware_data import truss_stations_in
-        from estimator import CEILING_JOIST_LAP_PAST_CENTER_FT
+        from estimator import (CEILING_JOIST_LAP_PAST_CENTER_FT,
+                               ceiling_joist_single_stock_ft)
         est = framing_layout._est()
         r_sp = float(getattr(s, 'rafter_spacing', 16) or 16)
         out = []
@@ -4282,7 +4283,8 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                 along_y = abs(bw - j_span * 12.0) <= abs(bh - j_span * 12.0)
                 out.append({'box': box, 'along_y': along_y,
                             'offsets': truss_stations_in(j_eave * 12.0, r_sp),
-                            'lap': float(CEILING_JOIST_LAP_PAST_CENTER_FT) * 12.0})
+                            'lap': float(CEILING_JOIST_LAP_PAST_CENTER_FT) * 12.0,
+                            'single': ceiling_joist_single_stock_ft(j_span) is not None})
         return out
 
     @staticmethod
@@ -6227,6 +6229,21 @@ def _draw_ceiling_joists(faces, lines, plate_z):
     for ln in lines or ():
         x0, y0, x1, y1 = ln['box']
         lap = float(ln.get('lap', 3.0))
+        if ln.get('single'):
+            # The span fits one stock board: one board wall to wall, no lap.
+            for off in ln['offsets']:
+                if ln['along_y']:
+                    y = min(y1 - 0.75, max(y0 + 0.75, y0 + off))
+                    _prism(faces, [(x0, y - 0.75), (x1, y - 0.75),
+                                   (x1, y + 0.75), (x0, y + 0.75)],
+                           plate_z, plate_z + 5.5, 'roof_frame', 1)
+                else:
+                    x = min(x1 - 0.75, max(x0 + 0.75, x0 + off))
+                    _prism(faces, [(x - 0.75, y0), (x + 0.75, y0),
+                                   (x + 0.75, y1), (x - 0.75, y1)],
+                           plate_z, plate_z + 5.5, 'roof_frame', 1)
+                _tally('ceiling_joist', 1)
+            continue
         for off in ln['offsets']:
             if ln['along_y']:
                 y = min(y1 - 0.75, max(y0 + 0.75, y0 + off))
@@ -6322,9 +6339,11 @@ def _build_gable_piece_frame(faces, p):
     def Z(d):
         return plate + PLANE_TOP + d * pitch
 
-    peak = Z(run1)
-    # The far eave uses the same peak (off-centre ridge: the other slope may
-    # differ). Heel at the wall is plate + PLANE_TOP.
+    # One peak from the takeoff's gable geometry (gable_roof_geometry): the
+    # low-edge slope holds the drawn pitch, the far slope follows the peak.
+    peak = (plate + PLANE_TOP + float(p['rise_in'])
+            if p.get('rise_in') is not None else Z(run1))
+    # Heel at the wall is plate + PLANE_TOP.
 
     def board(p0, p1, w, dep):
         _sloped_board(faces, p0, p1, w, dep, min(p0[2], p1[2]) - dep - 1.0, 'roof_frame')

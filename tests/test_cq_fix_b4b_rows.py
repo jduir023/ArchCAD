@@ -65,7 +65,9 @@ def test_two_room_ceiling_joists_follow_each_room():
     lines = fl.ceiling_joist_lines(items, s)
     rep = MaterialEstimator().run([dict(i) for i in items], replace(s, include_roof=True))
     cj = sum(int(ln.qty) for ln in rep.lines if 'ceiling joist' in ln.description.lower())
-    assert len(lines) == 2 and cj == 2 * sum(len(j['offsets']) for j in lines)
+    # A 16 ft wing fits one stock board (no lap): one board per line there.
+    assert len(lines) == 2 and cj == sum(
+        len(j['offsets']) * (1 if j.get('single') else 2) for j in lines)
     main = [j for j in lines if j['box'][2] - j['box'][0] == 480.0]
     # Axis from the whole roof box (40x40 here: ridge along Y), as the takeoff:
     # Main's joists span its 40 ft at 16 stations along its 20 ft.

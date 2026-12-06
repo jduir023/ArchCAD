@@ -20,8 +20,9 @@ from typing import List, Optional
 
 from roof_hardware_data import (
     BRACE_STOCK_FT, RIDGE_2X8_DEPTH_IN, RIDGE_TYPE_LVL,
-    hardware_run_length_in, plumb_cut_depth_in, ridge_needs_engineered,
-    ridge_type_for_stick, roof_hardware_points, truss_stations_in, station_count,
+    gable_roof_geometry, hardware_run_length_in, plumb_cut_depth_in,
+    ridge_needs_engineered, ridge_type_for_stick, roof_hardware_points,
+    truss_stations_in, station_count,
 )
 
 # ── Stock lumber lengths available for purchase ───────────────────────────────
@@ -2166,6 +2167,19 @@ def put_rafter_overhang(data: dict, feet) -> dict:
     return out
 
 
+def ceiling_joist_single_stock_ft(span_ft: float) -> int | None:
+    '''Shortest 8/10/12/16 ft stock board that spans wall to wall in one
+    piece, or None when the span needs two lapped boards (> 16 ft)
+    (owner 5:05 PM: no lap, no lap warning when one board fits).'''
+    span = float(span_ft or 0.0)
+    if span <= 0:
+        return None
+    for stock in (8, 10, 12, 16):
+        if stock + 1e-9 >= span:
+            return stock
+    return None
+
+
 def ceiling_joist_stock_ft(span_ft: float) -> int | None:
     """Shortest 8/10/12/16 ft stock that reaches past mid-span with the lap.
 
@@ -2277,6 +2291,9 @@ CEILING_JOIST_CENTER_BEARING_NOTE = (
     'Ceiling joists need a center bearing wall or beam to lap on.')
 CEILING_JOIST_LAP_NEEDS_BEARING = (
     'lap needs bearing wall or beam - add or have PE size.')
+# Cite for a ridge that carries the roof when the ceiling joists are not ties
+# (owner 5:05 PM): R802.3 ridge beam, R802.5.2.2 as given by the owner.
+CEILING_JOIST_RIDGE_CITE = 'R802.3 / R802.5.2.2'
 # Mid-span lap line: a wall or beam within this of center counts as bearing.
 CEILING_JOIST_BEARING_TOL_IN = 18.0  # 1.5 ft
 
@@ -4603,11 +4620,11 @@ class MaterialEstimator:
         w, h = x1 - x0, y1 - y0
         if w < 12.0 or h < 12.0:
             return []
-        # Origin-placed, same as the app's Calculate (wall bbox written
-        # into building_sections as width/height only). kyles clips to
-        # the roof at x>=0, y>=0: 84 lines, 168 boards (Wren / #4).
+        # Placed where the walls really stand (GC-check-INTEG-28a4434 A):
+        # clipping to each roof piece then gives the true span and lines,
+        # not the ones from a box moved to the origin.
         return [{'type': 'room', '_synth': True, '_from_walls': True,
-                 'x': 0.0, 'y': 0.0, 'w': w, 'h': h, 'label': 'building'}]
+                 'x': x0, 'y': y0, 'w': w, 'h': h, 'label': 'building'}]
 
     def _rooms_from_sections(self, sections: list[dict], classify: bool,
                              n_stories: int) -> list[dict]:
@@ -5255,7 +5272,9 @@ class MaterialEstimator:
                 out.append({'box': tuple(float(v) for v in self._box(r)),
                             'along_y': bool(r.get('_joist_along_y', along_y)),
                             'offsets': truss_stations_in(j_eave * 12.0, r_sp),
-                            'lap': lap, 'rf': rf})
+                            'lap': lap, 'rf': rf,
+                            'single': ceiling_joist_single_stock_ft(_js) is not None,
+                            'plate_in': self._piece_plate_for(g, s)})
         return out
 
     def piece_roof_frame_layout(self, items, settings=None):
@@ -5295,6 +5314,15 @@ class MaterialEstimator:
             wall_h = float(getattr(settings, 'ceiling_ht_ft', 8) or 8) * 12.0
         st = self._room_story(rf) if isinstance(rf, dict) else 1
         return 0.0 if st == 0 else max(1, st) * wall_h
+
+    def _piece_plate_for(self, g: dict, settings):
+        '''Plate height (in) of a clipped piece: its own plate_in, else the
+        plate of the touching piece (plate_guess), else the story default.'''
+        rf = g['rf']
+        plate = self._piece_plate_in(rf, settings)
+        if rf.get('plate_in') in (None, '') and g.get('plate_guess') is not None:
+            plate = float(g['plate_guess'])
+        return plate
 
     def _piece_bearing(self, g: dict, has_walls: bool, scene_items) -> dict:
         """Which sides of a clipped piece bear on a drawn member (a wall
@@ -5486,7 +5514,11 @@ class MaterialEstimator:
         sup = self._ridge_supports(scene_items, ridge_x, line, a, b)
         pcs, _j = lvl_splice_plan(ridge_ft, sup) if ridge_ft else ([], [])
         n = len(stations)
+        geo = gable_roof_geometry(span, t, pitch, ov * int(bool(e1)),
+                                  ov * int(bool(e2)))
         entry.update({
+            'rise_in': geo['rise'] * 12.0, 'pitch1': geo['pitch1'],
+            'pitch2': geo['pitch2'],
             'stations': stations, 'run1_in': run1 * 12.0, 'run2_in': run2 * 12.0,
             'eave1': bool(e1), 'eave2': bool(e2), 'rake1': bool(k1), 'rake2': bool(k2),
             'ridge_ft': ridge_ft, 'ridge_pcs': pcs, 'supports': list(sup),
@@ -5746,6 +5778,47 @@ class MaterialEstimator:
                 + ov * ov * corners)
         return {'w': w, 'h': h, 'runs': runs, 'plan': plan}
 
+    def _piece_slope_area(self, g: dict, sp, ed: dict | None = None):
+        '''Sloped roof area of one clipped piece and its gable geometry.
+
+        One geometry for the sheathing, the roofing and the framing
+        (gable_roof_geometry): with the ridge off-centre the two slopes
+        have different pitches, so each side is its own plan area times
+        its own slope factor. Hip pieces keep one pitch. Returns
+        (area_sqft, geo or None, sides) where sides lists
+        (plan_sqft, slope_factor, across_ft, slope_len_in) per gable slope
+        (the metal panel count across the eave and its cut length).'''
+        ov = float(sp.rafter_overhang_ft or 0)
+        pitch = float(sp.roof_pitch or 0)
+        ed = ed or self._piece_edges(g, ov)
+        rf = g['rf']
+        slope_k = math.sqrt(1 + (pitch / 12.0) ** 2)
+        if self._stick_roof_is_hip(sp, [rf]):
+            return ed['plan'] * slope_k, None, []
+        w, h = ed['w'], ed['h']
+        rdg = str(rf.get('ridge') or '').lower()
+        if rdg not in ('x', 'y'):
+            rdg = 'y' if self.ridge_along_y(w, h) else 'x'
+        ridge_x = rdg == 'x'
+        span, length = (h, w) if ridge_x else (w, h)
+        e = g['ext']
+        e1, e2 = (e['y0'], e['y1']) if ridge_x else (e['x0'], e['x1'])
+        k1, k2 = (e['x0'], e['x1']) if ridge_x else (e['y0'], e['y1'])
+        t = self._piece_ridge_at(rf)
+        geo = gable_roof_geometry(span, t, pitch, ov * int(bool(e1)), ov * int(bool(e2)))
+        cross = length + ov * (int(bool(k1)) + int(bool(k2)))
+        sides = []
+        for run, fac, eave in ((geo['run1'], geo['fac1'], e1),
+                               (geo['run2'], geo['fac2'], e2)):
+            plan = (run + ov * int(bool(eave))) * cross
+            sides.append((plan, fac, cross,
+                          (run + ov * int(bool(eave))) * fac * 12.0))
+        if geo['offset']:
+            area = sum(pl * fc for pl, fc, _c, _s in sides)
+        else:
+            area = ed['plan'] * slope_k
+        return area, geo, sides
+
     def _frame_roof_piece(self, report: MaterialReport, sched: LumberSchedule,
                           g: dict, settings: EstimatorSettings, under: list,
                           scene_items) -> float:
@@ -5772,8 +5845,7 @@ class MaterialEstimator:
             rdg = 'y' if self.ridge_along_y(w, h) else 'x'
         ridge_x = rdg == 'x'
         span, length = (h, w) if ridge_x else (w, h)
-        slope_k = math.sqrt(1 + (pitch / 12.0) ** 2)
-        area = ed['plan'] * slope_k
+        area, _geo_unused, _sides_unused = self._piece_slope_area(g, sp, ed)
         no_ties = not under
         global_cath = bool(getattr(sp, 'cathedral_ceiling', False))
         room_cath = any(room_ceiling_type(r) == 'cathedral' and not _room_is_open_ceiling(r)
@@ -5787,7 +5859,23 @@ class MaterialEstimator:
         if getattr(sp, 'roof_framing', 'stick') == 'truss':
             # Presets A and C honor the drawn ridge_at, including a hip
             # truss on a piece with an offset ridge (GC-check-INTEG-27c34f1 #5).
-            self._calc_trusses(report, sched, span, length, sp, ridge_at=t_drawn)
+            # Clips only at a bearing that sits on a wall, a post line or a
+            # room's plate; the others are warned like the stick ties.
+            bear = self._piece_bearing(g, bool(under), scene_items)
+            e_sides = ('y0', 'y1') if ridge_x else ('x0', 'x1')
+            names = {'x0': 'west', 'x1': 'east', 'y0': 'north', 'y1': 'south'}
+            n_bear = sum(1 for sd in e_sides if bear.get(sd))
+            self._calc_trusses(report, sched, span, length, sp, ridge_at=t_drawn,
+                               clip_sides=n_bear)
+            for sd in e_sides:
+                if bear.get(sd):
+                    continue
+                msg = (f'Roof piece "{lab}": the {names[sd]} edge has no drawn '
+                       f'bearing wall or beam under its trusses, so no truss '
+                       f'clips are counted there. Add a wall or porch beam, or '
+                       f'have a PE size the support.')
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
             return area
         species = getattr(sp, 'lumber_species', 'SP')
         if hip:
@@ -5818,7 +5906,8 @@ class MaterialEstimator:
                     report.warnings.append(msg)
             self._add_stick_ceiling_and_ties(
                 report, sched, W, L, sp, joist_cath, rooms=under,
-                scene_items=all_items, along_y=(w <= h), short_way=True)
+                scene_items=all_items, along_y=(w <= h), short_way=True,
+                plate_in=self._piece_plate_for(g, settings), label=lab)
             runs = list(ed['runs'].values())
             ties = self._piece_tie_count(report, g, settings, under, scene_items,
                                          n_raf)
@@ -5832,8 +5921,11 @@ class MaterialEstimator:
         size = min_rafter(r_run, r_sp, species)
         member = stick_listed_rafter_size(size)
         over_table = size not in ('2x4', '2x6', '2x8')
-        s1 = rafter_length(run1, pitch, ov * 12.0 if e1 else 0.0)
-        s2 = rafter_length(run2, pitch, ov * 12.0 if e2 else 0.0)
+        # One geometry: the low-edge slope holds the drawn pitch and the far
+        # slope follows the shared peak (A, C and 3D read the same numbers).
+        geo = gable_roof_geometry(span, t, pitch, ov * int(bool(e1)),
+                                  ov * int(bool(e2)))
+        s1, s2 = geo['len1'], geo['len2']
         n = station_count(length * 12, r_sp)
         basis = (f'drawn roof piece "{lab}", {span:.1f} ft span'
                  + (f', ridge at {t:.2f}' if abs(t - 0.5) > 1e-6 else ''))
@@ -5855,15 +5947,25 @@ class MaterialEstimator:
             line = g['x0'] + t * (g['x1'] - g['x0'])
             a, b = g['y0'] - ov * 12 * k1, g['y1'] + ov * 12 * k2
         sup = self._ridge_supports(scene_items, ridge_x, line, a, b)
+        sp_ridge = sp
+        if geo['offset'] and max(geo['pitch1'], geo['pitch2']) > pitch + 1e-9:
+            # The steeper short side sets the plumb cut at the ridge.
+            sp_ridge = replace(sp, roof_pitch=max(geo['pitch1'], geo['pitch2']))
+        # Ceiling joists that run parallel to the ridge are not rafter ties:
+        # the ridge has to be structural (LVL), not a board.
+        ties_parallel = (not joist_cath) and self._ceiling_joists_parallel(
+            under, span, length, not ridge_x, rdg, short_way=True)
         rtype = self._stick_ridge_and_warnings(
-            report, sched, ridge_ft, r_run, sp, basis, r_sp, rafter_size=member,
+            report, sched, ridge_ft, r_run, sp_ridge, basis, r_sp, rafter_size=member,
             cathedral=cathedral, splice_supports=sup, splice_label=f'"{lab}"',
-            no_ties=no_ties)
+            no_ties=no_ties, ties_parallel=ties_parallel)
         self._add_stick_collar_ties(report, sched, span, length, sp,
                                     ridge_is_beam=(rtype == RIDGE_TYPE_LVL))
         self._add_stick_ceiling_and_ties(
             report, sched, span, length, sp, joist_cath, rooms=under,
-            scene_items=all_items, along_y=not ridge_x, short_way=True)
+            scene_items=all_items, along_y=not ridge_x, short_way=True,
+            ridge_axis=rdg, plate_in=self._piece_plate_for(g, settings),
+            label=lab)
         eaves = [ed['runs'][sd] for sd in ((('y0', 'y1') if ridge_x else ('x0', 'x1')))
                  if sd in ed['runs']]
         rakes, barges = [], []
@@ -10494,8 +10596,14 @@ class MaterialEstimator:
                                     cathedral: bool,
                                     rooms=None, scene_items=None,
                                     along_y: bool | None = None,
-                                    short_way: bool = False) -> None:
-        """2x6 ceiling joists; they are the R802.3.1 rafter ties when present.
+                                    short_way: bool = False,
+                                    ridge_axis: str | None = None,
+                                    plate_in: float | None = None,
+                                    label: str = '') -> None:
+        """2x6 ceiling joists. They are the R802.3.1 rafter ties only when they run
+        across the ridge; parallel to the ridge they are not ties and the LVL
+        ridge carries the roof (R802.3 / R802.5.2.2). One board when the span
+        fits one stock board, two lapped boards otherwise.
 
         Joists are listed only for non-cathedral rooms (global cathedral
         still suppresses all of them). Each line is two stock boards
@@ -10508,21 +10616,57 @@ class MaterialEstimator:
                                            short_way=short_way)
         if not jobs:
             return
-        listed = 0
-        for j_span, j_eave, _room in jobs:
+        lapped_entries = []        # (room, line) of every lapped joist line
+        end_lines = []             # joist lines for the end-bearing check
+        for j_span, j_eave, room in jobs:
             n = station_count(j_eave * 12, r_sp)               # B4-7
+            if isinstance(room, dict) and n > 0:
+                end_lines.append({
+                    'box': tuple(float(v) for v in self._box(room)),
+                    'along_y': bool(room.get('_joist_along_y',
+                                             True if along_y is None else along_y)),
+                    'offsets': truss_stations_in(j_eave * 12.0, r_sp)})
+            one = ceiling_joist_single_stock_ft(j_span)
             stock = ceiling_joist_stock_ft(j_span)
             half = float(j_span or 0.0) / 2.0
             need = half + CEILING_JOIST_LAP_PAST_CENTER_FT
+            # Joists that run across the rafters tie them (R802.3.1). Joists
+            # parallel to the ridge do not: the ridge must carry the roof.
+            parallel = False
+            if ridge_axis in ('x', 'y') and isinstance(room, dict):
+                j_axis = 'x' if room.get('_joist_along_y') else 'y'
+                parallel = j_axis == ridge_axis
+            if parallel:
+                tie_txt = (
+                    f'They run parallel to the ridge, so they are not rafter '
+                    f'ties. The LVL ridge carries the roof (structural ridge '
+                    f'per {IRC_EDITION} {CEILING_JOIST_RIDGE_CITE}; size by LVL '
+                    f'supplier or licensed PE). ')
+            else:
+                tie_txt = (
+                    'They are the rafter ties (IRC R802.3.1) when nailed to the '
+                    'rafters at the plate. ')
+            span_txt = (
+                f'Ceiling-joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) is '
+                f'not in this app; ')
+            if one is not None:
+                # The span fits one stock board: wall to wall, no lap, no
+                # center bearing needed (owner rule 5:05 PM).
+                note = (
+                    f'{n} ceiling joists at {r_sp:g}" o.c. spanning {j_span:.1f} '
+                    f'ft; one {one}\' board each, wall to wall, so there is no '
+                    f'lap and no center bearing is needed. ' + tie_txt + span_txt
+                    + 'size is a supplier/PE check (no span value was invented)')
+                if n > 0:
+                    report.add(self.CAT_ROOF, f'2x6 ceiling joist × {one}\'',
+                               n, 'pcs', note)
+                continue
             note = (
                 f'{n} ceiling joists at {r_sp:g}" o.c. spanning {j_span:.1f} ft; '
                 f'each line is two boards lapped over the center bearing '
-                f'(IRC R802.3.2, 3 in past mid-span). '
-                f'They are the rafter ties (IRC R802.3.1) when nailed to the '
-                f'rafters at the plate. '
-                f'Ceiling-joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) is '
-                f'not in this app; size and '
-                f'splice/lap are a supplier/PE check (no span value was invented)')
+                f'(IRC R802.3.2, 3 in past mid-span). ' + tie_txt + span_txt
+                + 'size and splice/lap are a supplier/PE check (no span value '
+                'was invented)')
             if stock is None:
                 note += (
                     f' Half-span plus lap is {need:.2f} ft, past '
@@ -10537,48 +10681,170 @@ class MaterialEstimator:
                 if n > 0:
                     report.add(self.CAT_ROOF, '2x6 ceiling joist',
                                2 * n, 'pcs', note)
-                    listed += n
+                    lapped_entries.append((room, report.lines[-1]))
             elif n > 0:
                 report.add(self.CAT_ROOF, f'2x6 ceiling joist × {stock}\'',
                            2 * n, 'pcs', note)
-                listed += n
-        if listed:
-            bear_rooms = [j[2] for j in jobs if j[2] is not None] or rooms
-            # Piece-mode jobs may span the short way (along_y on the room).
-            # Legacy path: the lap is tested on the x mid-line. Piece mode
-            # tests the line across each room's own (short) joist span.
-            span_is_x = True
-            if short_way:
-                for _js, _je, r in jobs:
-                    if r is not None and '_joist_along_y' in r:
-                        span_is_x = bool(r.get('_joist_along_y'))
-                        break
-            has_bear = ceiling_joists_have_center_bearing(
-                bear_rooms, scene_items, settings,
-                span_is_x=span_is_x, drawn_only=short_way)
-        else:
-            has_bear = True
-        if listed and not has_bear:
-            msg = CEILING_JOIST_CENTER_BEARING_NOTE
+                lapped_entries.append((room, report.lines[-1]))
+        if end_lines:
+            chk = self.joist_end_support(end_lines, scene_items, plate_in, settings)
+            if chk['bad_lines']:
+                where = (f' on roof piece "{label}"' if label else '')
+                n_bad, n_all = chk['bad_lines'], chk['lines']
+                msg = (f'{n_bad} of {n_all} ceiling joists{where} '
+                       f'have an end with no drawn wall or beam under it. Draw '
+                       f'the wall, or have a PE check the support.')
+                if msg not in report.warnings:
+                    report.warnings.append(msg)
+        if not lapped_entries:
+            return
+        # Only lapped lines need a bearing under the lap, and the note and the
+        # warning list come from the same test, line by line.
+        legacy_ok = None
+        if not short_way:
+            bear_rooms = [r for r, _l in lapped_entries if r is not None] or rooms
+            legacy_ok = ceiling_joists_have_center_bearing(
+                bear_rooms, scene_items, settings, span_is_x=True,
+                drawn_only=False)
+        msg = CEILING_JOIST_CENTER_BEARING_NOTE
+        lap = CEILING_JOIST_LAP_NEEDS_BEARING
+        extra = 'No drawn bearing wall or beam for the mid-span lap. ' + lap
+        for room, ln in lapped_entries:
+            if legacy_ok is not None:
+                ok = legacy_ok
+            elif room is not None and '_joist_along_y' in room:
+                ok = ceiling_joists_have_center_bearing(
+                    [room], scene_items, settings,
+                    span_is_x=bool(room.get('_joist_along_y')), drawn_only=True)
+            else:
+                ok = ceiling_joists_have_center_bearing(
+                    rooms, scene_items, settings, span_is_x=True, drawn_only=True)
+            if ok:
+                continue
             if msg not in report.warnings:
                 report.warnings.append(msg)
-            lap = CEILING_JOIST_LAP_NEEDS_BEARING
             if lap not in report.warnings:
                 report.warnings.append(lap)
-            # The note must say there is no drawn bearing, plus the lap
-            # warning (GC-check-INTEG-27c34f1 #2).
-            extra = ('No drawn bearing wall or beam for the mid-span lap. '
-                     + lap)
-            for ln in report.lines:
-                if 'ceiling joist' not in (ln.description or '').lower():
-                    continue
-                note = ln.notes or ''
-                if msg not in note:
-                    note = ((note + ' ') if note else '') + msg
-                if 'No drawn bearing wall or beam' not in note:
-                    note = ((note + ' ') if note else '') + extra
-                ln.notes = note
+            note = ln.notes or ''
+            if msg not in note:
+                note = ((note + ' ') if note else '') + msg
+            if 'No drawn bearing wall or beam' not in note:
+                note = ((note + ' ') if note else '') + extra
+            ln.notes = note
 
+    JOIST_END_TOL_IN = 8.0
+
+    def _joist_support_members(self, items, plate_in, wall_h, bearing_only=True):
+        """(wall segments, joist-fill beam boxes) that can carry a ceiling
+        joist whose plate is plate_in: drawn walls (bearing is not False)
+        whose top is within 12 in of that plate, and joist-fill beams."""
+        segs = []
+        for w in items:
+            if w.get('type') != 'wall' or w.get('bearing') is False:
+                continue
+            try:
+                x1, y1 = float(w.get('x1')), float(w.get('y1'))
+                x2, y2 = float(w.get('x2')), float(w.get('y2'))
+            except (TypeError, ValueError):
+                continue
+            if plate_in is not None and (
+                    w.get('height_in') not in (None, '')
+                    or w.get('elev_in') not in (None, '')
+                    or w.get('_story') not in (None, '')):
+                try:
+                    base = float(w.get('elev_in') or 0)
+                except (TypeError, ValueError):
+                    base = 0.0
+                try:
+                    hh = float(w.get('height_in')) if w.get('height_in') \
+                        not in (None, '') else wall_h
+                except (TypeError, ValueError):
+                    hh = wall_h
+                if abs(base + hh - float(plate_in)) > 12.0:
+                    continue          # a wall on another level, not under this plate
+            segs.append((x1, y1, x2, y2))
+        beams = []
+        for jf in items:
+            if jf.get('type') == 'joist_fill' and str(jf.get('beam_size') or '').strip():
+                try:
+                    bx = float(jf.get('x', 0)); by = float(jf.get('y', 0))
+                    beams.append((bx, by, bx + float(jf.get('w', 0)),
+                                  by + float(jf.get('h', 0))))
+                except (TypeError, ValueError):
+                    pass
+        return segs, beams
+
+    def joist_end_support(self, lines, scene_items, plate_in=None,
+                          settings=None) -> dict:
+        '''Shared check (owner 5:05 PM): every ceiling joist end must sit on a
+        plate or beam. lines are {box, along_y, offsets[, plate_in]} as the
+        takeoff lists them and the 3D view draws them. An end bears when a
+        drawn wall (bearing is not False) on that level passes within 8 in of
+        it, or a joist-fill beam covers it. With no wall drawn at all the
+        takeoff frames the walls from the rooms, so every end bears. Returns
+        {'lines', 'bad_lines', 'bad_ends', 'checked', 'bad'}; bad is
+        [(x, y)] of the first few unsupported ends.'''
+        items = [d for d in (scene_items or []) if isinstance(d, dict)]
+        out = {'lines': 0, 'bad_lines': 0, 'bad_ends': 0, 'checked': False,
+               'bad': []}
+        if not any(d.get('type') == 'wall' for d in items):
+            out['lines'] = sum(len(l.get('offsets') or ()) for l in (lines or ()))
+            return out
+        out['checked'] = True
+        tol = self.JOIST_END_TOL_IN
+        wall_h = float(getattr(settings, 'ceiling_ht_ft', 8) or 8) * 12.0
+        cache = {}
+
+        def members(pl):
+            if pl not in cache:
+                cache[pl] = self._joist_support_members(items, pl, wall_h)
+            return cache[pl]
+
+        def bears(px, py, segs, beams):
+            for x1, y1, x2, y2 in segs:
+                dx, dy = x2 - x1, y2 - y1
+                L2 = dx * dx + dy * dy
+                t = 0.0 if L2 <= 1e-9 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+                if math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) <= tol:
+                    return True
+            for bx0, by0, bx1, by1 in beams:
+                if bx0 - tol <= px <= bx1 + tol and by0 - tol <= py <= by1 + tol:
+                    return True
+            return False
+
+        for ln in lines or ():
+            x0, y0, x1, y1 = ln['box']
+            pl = ln.get('plate_in', plate_in)
+            segs, beams = members(None if pl is None else round(float(pl), 3))
+            for off in ln.get('offsets') or ():
+                out['lines'] += 1
+                if ln['along_y']:
+                    y = min(y1 - 0.75, max(y0 + 0.75, y0 + off))
+                    ends = ((x0, y), (x1, y))
+                else:
+                    x = min(x1 - 0.75, max(x0 + 0.75, x0 + off))
+                    ends = ((x, y0), (x, y1))
+                bad = [e for e in ends if not bears(e[0], e[1], segs, beams)]
+                if bad:
+                    out['bad_lines'] += 1
+                    out['bad_ends'] += len(bad)
+                    if len(out['bad']) < 6:
+                        out['bad'].extend(bad)
+        return out
+
+    def _ceiling_joists_parallel(self, rooms, span_ft, eave_ft, along_y,
+                                 ridge_axis, short_way=True) -> bool:
+        '''True when a listed ceiling joist runs parallel to the ridge (so it
+        is not a rafter tie and the ridge has to carry the roof).'''
+        if ridge_axis not in ('x', 'y'):
+            return False
+        for _js, _je, r in self._ceiling_joist_jobs(
+                rooms, span_ft, eave_ft, along_y, short_way=short_way):
+            if r is None:
+                continue
+            if ('x' if r.get('_joist_along_y') else 'y') == ridge_axis:
+                return True
+        return False
 
 
     def _add_stick_collar_ties(self, report: MaterialReport,
@@ -10614,7 +10880,8 @@ class MaterialEstimator:
                                   cathedral: bool | None = None,
                                   hip_lw: tuple[float, float] | None = None,
                                   splice_supports=None, splice_label: str = '',
-                                  no_ties: bool = False) -> str:
+                                  no_ties: bool = False,
+                                  ties_parallel: bool = False) -> str:
         """List the 2x8 ridge or an unsized LVL; emit code/PE warnings.
 
         Returns the ridge_type schema value. Plumb-cut vs a 2x8 ridge uses
@@ -10625,8 +10892,9 @@ class MaterialEstimator:
             cathedral = bool(getattr(settings, 'cathedral_ceiling', False))
         pitch = float(settings.roof_pitch or 4)
         member = rafter_size or '2x6'
-        rtype = ridge_type_for_stick(pitch, cathedral=(cathedral or no_ties),
-                                     rafter_size=member)
+        rtype = ridge_type_for_stick(
+            pitch, cathedral=(cathedral or no_ties or ties_parallel),
+            rafter_size=member)
         plumb = plumb_cut_depth_in(member, pitch)
         if ridge_ft > 0:
             if rtype == RIDGE_TYPE_LVL:
@@ -10634,6 +10902,10 @@ class MaterialEstimator:
                 if no_ties and not cathedral:
                     why.append('no ceiling joists or rafter ties under this '
                                'roof piece')
+                if ties_parallel and not (no_ties or cathedral):
+                    why.append('the ceiling joists run parallel to the ridge, so '
+                               'they are not rafter ties (the ridge carries the '
+                               'roof, IRC R802.3 / R802.5.2.2)')
                 if cathedral:
                     why.append(
                         'cathedral ceiling (no ceiling joists or rafter ties)')
@@ -10868,7 +11140,8 @@ class MaterialEstimator:
                       bldg_w_ft: float,
                       bldg_l_ft: float,
                       settings: EstimatorSettings,
-                      ridge_at: float | None = None):
+                      ridge_at: float | None = None,
+                      clip_sides: int | None = None):
         """Engineered roof-truss take-off — count, geometry, chord/web board-feet,
         connectors and bracing.  Overhang comes from the eave-overhang setting.
         Piece mode may pass ridge_at so the peak is offset (GC-check-INTEG-27c34f1 #5)."""
@@ -10886,19 +11159,18 @@ class MaterialEstimator:
                 t = max(0.08, min(0.92, float(ridge_at)))
         except (TypeError, ValueError):
             t = 0.5
-        run1, run2 = span * t, span * (1.0 - t)
-        offset = abs(t - 0.5) > 1e-6
-        slope_fac  = math.sqrt(1 + (pitch / 12) ** 2)
-        # Pitch is the drawn slope on the ridge_at / start side; the far
-        # side shares the same peak height, so its slope may differ.
-        rise_ft    = run1 * (pitch / 12)                           # peak rise above heel
-        slope2     = (rise_ft / run2) if run2 > 1e-9 else (pitch / 12)
-        slope_fac2 = math.sqrt(1 + slope2 ** 2)
+        # The same gable geometry the stick takeoff and the 3D view use: the
+        # low-edge slope holds the drawn pitch, the far slope follows the
+        # shared peak (GC-check-INTEG-28a4434 B).
+        geo = gable_roof_geometry(span, t, pitch, oh_ft, oh_ft)
+        run1, run2 = geo['run1'], geo['run2']
+        offset = geo['offset']
+        rise_ft    = geo['rise']                                   # peak rise above heel
         chord_dep  = 5.5 if chord.endswith('x6') else 3.5          # actual chord depth (in)
         heel_in    = chord_dep / math.cos(math.atan(pitch / 12))   # plumb-cut heel height
         overall_ft = rise_ft + heel_in / 12                        # peak → bottom chord
-        tc_len_ft  = (run1 + oh_ft) * slope_fac
-        tc_len_ft2 = (run2 + oh_ft) * slope_fac2
+        tc_len_ft  = geo['len1']
+        tc_len_ft2 = geo['len2']
         bc_len_ft  = span                                          # bottom chord
         oh_in      = int(round(oh_ft * 12))
 
@@ -10969,14 +11241,17 @@ class MaterialEstimator:
                      'howe': 0.50, 'scissor': 0.45, 'hip': 0.45, 'attic': 0.55,
                      'double_fink': 0.65, 'gambrel': 0.60}.get(ttype, 0.45)
         n_web        = common if common else total     # webs on common trusses (gable = studs)
-        chord_ft_per = 2 * tc_len_ft + bc_len_ft
-        tc_ft        = 2 * tc_len_ft * total
+        tc_pair_ft   = tc_len_ft + tc_len_ft2          # both top chords of one truss
+        chord_ft_per = tc_pair_ft + bc_len_ft
+        tc_ft        = tc_pair_ft * total
         bc_ft        = bc_len_ft * total
         web_ft       = web_pct * chord_ft_per * n_web
         if site_built:
             report.add(self.CAT_ROOF, f'Truss top-chord lumber ({chord}) — board feet',
                        math.ceil(tc_ft * bf_per_ft), 'bd ft',
-                       f'2 × {_fi(tc_len_ft)} × {total} trusses (incl. {oh_in}" overhang tails)')
+                       (f'2 × {_fi(tc_len_ft)} × {total} trusses (incl. {oh_in}" overhang tails)'
+                        if not offset else
+                        f'{_fi(tc_len_ft)} + {_fi(tc_len_ft2)} × {total} trusses (incl. {oh_in}" overhang tails)'))
             report.add(self.CAT_ROOF, f'Truss bottom-chord lumber ({chord}) — board feet',
                        math.ceil(bc_ft * bf_per_ft), 'bd ft',
                        f'{_fi(bc_len_ft)} × {total} trusses')
@@ -10998,9 +11273,16 @@ class MaterialEstimator:
                        'Glue-and-nail each gusset plate')
 
         # Truss-to-top-plate connectors (uplift)
-        ties = total * 2
+        # A piece's truss bears on a wall or beam at each end; a bearing with
+        # nothing drawn under it gets no clip (same rule as the stick ties,
+        # GC-check-INTEG-28a4434 D). None = both ends bear.
+        sides_n = 2 if clip_sides is None else max(0, min(2, int(clip_sides)))
+        ties = total * sides_n
         report.add(self.CAT_ROOF, 'Hurricane tie / truss clip (Simpson H2.5A)',
-                   ties, 'each', '2 per truss (one at each bearing)')
+                   ties, 'each',
+                   '2 per truss (one at each bearing)' if sides_n == 2 else
+                   f'1 per truss at each bearing that sits on a wall or beam '
+                   f'({ties} of {total * 2}; none at an unsupported bearing)')
         report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
                    max(1, math.ceil(ties * 8 / 100)), 'lbs', '~8 nails per connector')
 
@@ -12682,6 +12964,30 @@ class MaterialEstimator:
         report.add(category, f'Metal roofing ({per}-sheets @ {length_in}")',
                    total, 'sheets', note)
 
+    def _add_metal_roof_faces(self, report: MaterialReport, category: str,
+                              faces: list) -> None:
+        '''Metal panels for drawn roof faces: (across_ft, slope_len_in) each.
+        Panels are 3 ft wide; a face is its across length / 3 ft panels, cut
+        to its own slope length. Faces of one cut length are one line, with
+        the same 10% sheet waste as the single-roof rule.'''
+        by_len: dict = {}
+        for across, sl_in in faces:
+            per, length_in = self._metal_sheets(across, sl_in)
+            if per <= 0:
+                continue
+            slot = by_len.setdefault(length_in, [0, 0])
+            slot[0] += per
+            slot[1] += 1
+        pct = self._METAL_ROOF_SHEET_WASTE_PCT
+        for length_in, (per, n_faces) in sorted(by_len.items()):
+            total = self._waste_pcs(per, pct) if pct else per
+            plus = f' + {pct:.0f}% waste' if pct else ''
+            report.add(category, f'Metal roofing ({per}-sheets @ {length_in}")',
+                       total, 'sheets',
+                       f'Order {total} sheets ({n_faces} roof faces, {per} panels '
+                       f'at 3 ft{plus}) off the drawn roof pieces, cut {length_in}" '
+                       f'(eave to peak + 1.5").')
+
     def _hip_roof_edges(self, rooms: list[dict], settings: EstimatorSettings,
                         roofs=None) -> dict | None:
         """Edges of a hip roof over these rooms, or None for a gable.
@@ -12778,6 +13084,7 @@ class MaterialEstimator:
         area = eaves = perim = attic = 0.0
         has_rakes = False
         all_hip = True
+        metal = []              # (across_ft, slope_len_in) per roof face
         for g in geoms:
             rf = g['rf']
             sp = self._piece_settings(settings, rf)
@@ -12785,9 +13092,30 @@ class MaterialEstimator:
             pitch = float(sp.roof_pitch or 0)
             slope = math.sqrt(1 + (pitch / 12.0) ** 2)
             ed = self._piece_edges(g, ov)
-            area += ed['plan'] * slope
+            p_area, _geo, p_sides = self._piece_slope_area(g, sp, ed)
+            area += p_area
             attic += ed['w'] * ed['h']
             hip = self._stick_roof_is_hip(sp, [rf])
+            if hip:
+                # Four faces at one pitch. A long face is a trapezoid (eave
+                # E, ridge L - W) and an end face a triangle: the panels are
+                # cut from coil, so the sheet count is the face's sloped
+                # footage at its longest cut (across = mean width).
+                e = g['ext']
+                w_ft, h_ft = ed['w'], ed['h']
+                W, L = min(w_ft, h_ft), max(w_ft, h_ft)
+                long_x = w_ft >= h_ft
+                for side in ('y0', 'y1', 'x0', 'x1'):
+                    across = ((w_ft + ov * (e['x0'] + e['x1']))
+                              if side in ('y0', 'y1')
+                              else (h_ft + ov * (e['y0'] + e['y1'])))
+                    is_long = (side in ('y0', 'y1')) == long_x
+                    ridge_len = max(0.0, L - W) if is_long else 0.0
+                    run = W / 2.0 + ov * int(bool(e[side]))
+                    mean_w = (across + ridge_len) / 2.0
+                    metal.append((mean_w, run * slope * 12.0))
+            else:
+                metal.extend((cross, sl_in) for _pl, _fc, cross, sl_in in p_sides)
             rdg = str(rf.get('ridge') or '').lower()
             if rdg not in ('x', 'y'):
                 rdg = 'y' if (hip and ed['w'] <= ed['h']) or (
@@ -12807,7 +13135,8 @@ class MaterialEstimator:
                 if rv:
                     has_rakes = True
         return {'area': area, 'eaves_lf': eaves, 'perim_lf': perim,
-                'attic': attic, 'has_rakes': has_rakes, 'all_hip': all_hip}
+                'attic': attic, 'has_rakes': has_rakes, 'all_hip': all_hip,
+                'metal': metal}
 
     def _calc_roofing_one(self, report: MaterialReport,
                           rooms: list[dict],
@@ -12914,7 +13243,13 @@ class MaterialEstimator:
                 sheet_run = span_ft / 2.0 + ov_ft
                 slopes = 2
             slope_in = sheet_run * math.sqrt(1 + (pitch / 12) ** 2) * 12.0
-            self._add_metal_roof(report, self.CAT_ROOFING, eave_ft, slope_in, slopes)
+            if metrics and metrics.get('metal'):
+                # Drawn pieces: panels off each roof face, like the shingles
+                # (GC-check-INTEG-28a4434 D).
+                self._add_metal_roof_faces(report, self.CAT_ROOFING,
+                                           metrics['metal'])
+            else:
+                self._add_metal_roof(report, self.CAT_ROOFING, eave_ft, slope_in, slopes)
             # qb-gc3 fix 4: ridge cap, closures and boxed screws, the same
             # rules as the pole barn path (pieces + the job waste; profiles
             # per supplier). A mono roof has no ridge.
