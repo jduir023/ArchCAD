@@ -616,6 +616,7 @@ MIN_DROP_H = 12 * FT     # minimum attachment height above grade (low / flat roo
 DROP_WALL_THICK = 8.0    # wall-volume half-thickness for the geometric test
 DROP_END = 18.0          # last inches at the weatherhead may reach the roof edge
 GABLE_INSET = 36.0       # drop may graze a gable's corner, not its face
+GABLE_EDGE = 6.0         # keep the weatherhead this far off a gable triangle's end on a mixed face
 
 
 def pole_xy(site):
@@ -704,12 +705,90 @@ def _slide_clear(site, a, ab, L, t, lo, hi):
     return None
 
 
+def eave_intervals(e, L=None):
+    """Where along face ``e`` (inches from e.a) a weatherhead may go: under a real roof eave and
+    off every gable triangle, from the roof geometry (Eave.eave_spans / gable_spans).  Faces built
+    without roof triangles (eave_spans None) fall back to the whole-face gable flag: the whole
+    face when it is not a gable, else nothing."""
+    if L is None:
+        L = float(np.linalg.norm(np.asarray(e.b, 'f8')[:2] - np.asarray(e.a, 'f8')[:2]))
+    es = getattr(e, 'eave_spans', None)
+    if es is None:
+        return [] if getattr(e, 'gable', False) else [(0.0, L)]
+    out = []
+    for s0, s1 in es:
+        segs = [(max(0.0, float(s0)), min(L, float(s1)))]
+        for g0, g1 in getattr(e, 'gable_spans', ()) or ():
+            g0, g1 = float(g0) - GABLE_EDGE, float(g1) + GABLE_EDGE
+            nxt = []
+            for a, b in segs:
+                if g1 <= a or g0 >= b:
+                    nxt.append((a, b))
+                    continue
+                if g0 > a:
+                    nxt.append((a, g0))
+                if g1 < b:
+                    nxt.append((g1, b))
+            segs = nxt
+        out.extend((a, b) for a, b in segs if b - a >= 12.0)
+    return out
+
+
+def drop_on_eave(site, drop):
+    """True if the drop's weatherhead face point lies under a roof eave of its wall (and off its
+    gable triangles), judged from the roof geometry the Site was built from."""
+    if site is None or drop is None:
+        return False
+    w = drop['wall']
+    a = np.asarray(w.a, 'f8')[:2]
+    ab = np.asarray(w.b, 'f8')[:2] - a
+    L = float(np.linalg.norm(ab)) or 1.0
+    s = float((np.asarray(drop['face'][:2], 'f8') - a) @ (ab / L))
+    return any(s0 - 0.5 <= s <= s1 + 0.5 for s0, s1 in eave_intervals(w, L))
+
+
+def _drop_pick(site, pole, items):
+    """Best (key, wall, point, normal) over (wall, s0, s1) spans: nearest to the pole, facing it."""
+    best = None
+    for w, s0, s1 in items:
+        a, b = np.asarray(w.a, 'f8')[:2], np.asarray(w.b, 'f8')[:2]
+        ab = b - a
+        L = float(np.linalg.norm(ab))
+        if L < 24.0:
+            continue
+        n = np.asarray(w.n, 'f8')[:2]
+        n = n / max(float(np.linalg.norm(n)), 1e-9)
+        if s0 <= 0.0 and s1 >= L:
+            lo, hi = (CORNER_IN / L, 1.0 - CORNER_IN / L) if L > 2 * CORNER_IN + 1.0 else (0.15, 0.85)
+        else:
+            lo, hi = max(s0, CORNER_IN) / L, min(s1, L - CORNER_IN) / L
+            if hi - lo < 6.0 / L:
+                lo = hi = 0.5 * (s0 + s1) / L           # short eave run near a corner: its middle
+        t = float(np.clip(np.dot(pole - a, ab) / (L * L), lo, hi))
+        t = _slide_clear(site, a, ab, L, t, lo, hi)
+        if t is None:
+            continue                                  # no spot on this span clear of every stair / awning
+        pnt = a + ab * t
+        outward = float(np.dot(pole - pnt, n))
+        if outward <= 6.0:
+            continue
+        d = float(np.linalg.norm(pole - pnt))
+        key = (d, -outward / max(d, 1e-9))
+        if best is None or key < best[0]:
+            best = (key, w, pnt, n)
+    return best
+
+
 def service_drop(site):
     """Route the drop from the pole to a weatherhead on the roof edge of the wall
     facing the pole, then a riser down that wall to the meter.  None when the site
     has no usable wall or the pole sits in a footprint.  Dict keys: pole (x, y),
     low, attach, meter (each a 3-vector), eave_z, sag, wall, pts (N, 3), face
-    (x, y, nx, ny) of the wall point under the weatherhead."""
+    (x, y, nx, ny) of the wall point under the weatherhead.
+
+    The weatherhead goes under an EAVE: the spans of each face where a roof's low edge runs
+    (from the roof triangles, so it follows the ridge whichever way the roof is framed) minus
+    the gable triangles.  Only when no eave span faces the pole does it fall back to any wall."""
     if site is None or not site.walls:
         return None
     pole = pole_xy(site)
@@ -717,33 +796,10 @@ def service_drop(site):
         return None
     gz = float(site.ground_z)
     edges = _edges(site)
-    # prefer eave-side walls so the span does not run in front of a gable face
-    pools = [[e for e in edges if not getattr(e, 'gable', False)], list(edges)]
-    best = None
-    for pool in pools:
-        for w in pool:
-            a, b = np.asarray(w.a, 'f8')[:2], np.asarray(w.b, 'f8')[:2]
-            ab = b - a
-            L = float(np.linalg.norm(ab))
-            if L < 24.0:
-                continue
-            n = np.asarray(w.n, 'f8')[:2]
-            n = n / max(float(np.linalg.norm(n)), 1e-9)
-            lo, hi = (CORNER_IN / L, 1.0 - CORNER_IN / L) if L > 2 * CORNER_IN + 1.0 else (0.15, 0.85)
-            t = float(np.clip(np.dot(pole - a, ab) / (L * L), lo, hi))
-            t = _slide_clear(site, a, ab, L, t, lo, hi)
-            if t is None:
-                continue                                  # no spot on this wall clear of every stair / awning
-            pnt = a + ab * t
-            outward = float(np.dot(pole - pnt, n))
-            if outward <= 6.0:
-                continue
-            d = float(np.linalg.norm(pole - pnt))
-            key = (d, -outward / max(d, 1e-9))
-            if best is None or key < best[0]:
-                best = (key, w, pnt, n)
-        if best is not None:
-            break
+    eave_items = [(w, s0, s1) for w in edges for s0, s1 in eave_intervals(w)]
+    any_items = [(w, 0.0, float(np.linalg.norm(np.asarray(w.b, 'f8')[:2] - np.asarray(w.a, 'f8')[:2])))
+                 for w in edges]
+    best = _drop_pick(site, pole, eave_items) or _drop_pick(site, pole, any_items)
     if best is None:
         return None
     _key, w, p, n = best
@@ -773,14 +829,20 @@ def drop_crosses_gable(site, drop, inset=GABLE_INSET, end_in=DROP_END):
         n = np.asarray(e.n, 'f8')[:2]
         n = n / max(float(np.linalg.norm(n)), 1e-9)
         L = float(np.linalg.norm(b - a)) or 1.0
-        lo, hi = (inset / L, 1.0 - inset / L) if L > 2 * inset else (0.2, 0.8)
+        gs = tuple(getattr(e, 'gable_spans', ()) or ())
+        if getattr(e, 'eave_spans', None) is not None and gs:
+            # mixed face (an eave run and a gable on one wall line): only the gable triangles count
+            wins = [((g0 + min(inset, 0.25 * (g1 - g0))) / L, (g1 - min(inset, 0.25 * (g1 - g0))) / L)
+                    for g0, g1 in gs]
+        else:
+            wins = [(inset / L, 1.0 - inset / L) if L > 2 * inset else (0.2, 0.8)]
         for p in list(pts) + [0.5 * (u + v) for u, v in zip(pts[:-1], pts[1:])]:
             p = np.asarray(p, 'f8')
             if np.linalg.norm(p[:2] - att[:2]) <= end_in:
                 continue
             t, q = _closest_on_seg(p[:2], a, b)
             out = float(np.dot(p[:2] - q, n))
-            if lo < t < hi and out > 2.0:
+            if out > 2.0 and any(lo < t < hi for lo, hi in wins):
                 return True
     return False
 

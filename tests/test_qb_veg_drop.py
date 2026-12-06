@@ -222,10 +222,18 @@ def test_qb_drop_weatherhead_on_twostory_pole_and_single_story(case):
     assert not lot.drop_crosses_gable(site, d)
     assert not lot.drop_hits_building(site, d)
     fx, fy, nx, ny = d['face']
-    # if the plan has a gable, we attached on a non-gable eave side
-    gables = [e for e in (site.eaves or ()) if e.gable]
-    if gables:
-        assert not any(abs(e.n[0] * nx + e.n[1] * ny) > 0.85 and e.gable for e in site.eaves)
+    if any(getattr(e, 'eave_spans', None) for e in (site.eaves or ())):
+        # QB-5b: the weatherhead sits under a real roof eave of its wall and off every gable
+        # triangle, read from the roof meshes, whichever way the ridge runs (b4b turns the
+        # house_garage ridge to the long side; the front wall then carries the house eave AND
+        # the garage gable on one line).
+        assert lot.drop_on_eave(site, d), (case, d['face'], [(e.n, e.eave_spans, e.gable_spans)
+                                                            for e in site.eaves])
+    else:
+        # no roof triangles: the whole-face gable flag decides
+        gables = [e for e in (site.eaves or ()) if e.gable]
+        if gables:
+            assert not any(abs(e.n[0] * nx + e.n[1] * ny) > 0.85 and e.gable for e in site.eaves)
 
 
 def test_qb_meter_wall_extras_are_on_the_meter_wall_and_deterministic():
@@ -265,3 +273,123 @@ def test_qb_meter_wall_extras_on_twostory_pole_and_single_story(case):
         out = (x - fx) * nx + (y - fy) * ny
         assert -6.0 <= out <= 24.0, (case, key, out)
 
+
+
+# -- QB-5b: the drop follows the ROOF, not wall length or fixture constants -------------------
+from types import SimpleNamespace  # noqa: E402
+
+from denngl_passes.veg_lib.common import collect_eaves  # noqa: E402
+
+
+def _roof_mesh(polys):
+    """A MeshSpec-shaped roof from plan polygons [(x, y, z), ...] (Quick frame x, y-up, -plan y)."""
+    V, I = [], []
+    for poly in polys:
+        base = len(V)
+        for x, y, z in poly:
+            V.append((x, z, -y))
+        for k in range(1, len(poly) - 1):
+            I.extend((base, base + k, base + k + 1))
+    V = np.asarray(V, 'f4')
+    return SimpleNamespace(part='roof', material='shingles', verts=V, index=np.asarray(I, 'u4'),
+                           bmin=tuple(V.min(0)), bmax=tuple(V.max(0)), pick_only=False)
+
+
+def _gable_mesh(p, q, z0, z1):
+    """A vertical gable triangle on plan segment p-q (bounds only matter)."""
+    V = np.asarray(((p[0], z0, -p[1]), (q[0], z0, -q[1]),
+                    (0.5 * (p[0] + q[0]), z1, -0.5 * (p[1] + q[1]))), 'f4')
+    return SimpleNamespace(part='gable', material='siding', verts=V, index=np.asarray((0, 1, 2), 'u4'),
+                           bmin=tuple(V.min(0)), bmax=tuple(V.max(0)), pick_only=False)
+
+
+def _gable_roof(x0, y0, x1, y1, eave, peak, ridge='x', oh=12.0):
+    """Two roof planes + two gable triangles for a rect, ridge along x or y."""
+    if ridge == 'x':
+        ym = 0.5 * (y0 + y1)
+        roofs = [[(x0 - oh, y0 - oh, eave), (x1 + oh, y0 - oh, eave), (x1 + oh, ym, peak), (x0 - oh, ym, peak)],
+                 [(x0 - oh, ym, peak), (x1 + oh, ym, peak), (x1 + oh, y1 + oh, eave), (x0 - oh, y1 + oh, eave)]]
+        gables = [_gable_mesh((x0, y0), (x0, y1), eave, peak), _gable_mesh((x1, y0), (x1, y1), eave, peak)]
+    else:
+        xm = 0.5 * (x0 + x1)
+        roofs = [[(x0 - oh, y0 - oh, eave), (xm, y0 - oh, peak), (xm, y1 + oh, peak), (x0 - oh, y1 + oh, eave)],
+                 [(xm, y0 - oh, peak), (x1 + oh, y0 - oh, eave), (x1 + oh, y1 + oh, eave), (xm, y1 + oh, peak)]]
+        gables = [_gable_mesh((x0, y0), (x1, y0), eave, peak), _gable_mesh((x0, y1), (x1, y1), eave, peak)]
+    return [_roof_mesh(roofs)] + gables
+
+
+FRONTS = [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)]
+
+
+@pytest.mark.parametrize('ridge', ['x', 'y'])
+@pytest.mark.parametrize('front', FRONTS)
+def test_qb5b_drop_goes_under_an_eave_whichever_way_the_ridge_runs(ridge, front):
+    """Same 40x28 box, ridge turned both ways, pole on every side: the weatherhead is always on
+    an eave wall (perpendicular to the ridge), never a gable end, from the roof triangles."""
+    site = _box(40, 28, eave=108.0, front=front)
+    w, d = 40 * FT, 28 * FT
+    meshes = _gable_roof(0.0, 0.0, w, d, 108.0, 180.0, ridge=ridge)
+    site.eaves = collect_eaves(meshes, site.walls, 0.0)
+    for e in site.eaves:
+        along_x = abs(e.n[1]) > 0.5                     # front / back faces
+        has_eave = bool(e.eave_spans)
+        assert has_eave == (along_x if ridge == 'x' else not along_x), (ridge, e.n, e.eave_spans)
+        assert bool(e.gable_spans) == (not has_eave)
+    drop = lot.service_drop(site)
+    assert drop is not None
+    assert lot.drop_on_eave(site, drop), (ridge, front, drop['face'])
+    nx, ny = drop['face'][2], drop['face'][3]
+    if ridge == 'x':
+        assert abs(ny) > 0.9, 'attached on a gable end'
+    else:
+        assert abs(nx) > 0.9, 'attached on a gable end'
+    assert not lot.drop_hits_building(site, drop)
+
+
+@pytest.mark.parametrize('front', FRONTS)
+def test_qb5b_drop_mixed_face_house_eave_and_garage_gable_on_one_wall(front):
+    """House (ridge along x, eave on the front line) and a garage beside it (ridge along y, gable
+    on the SAME front line): the front face is part eave, part gable.  The weatherhead must land
+    on the house eave stretch, never under the garage gable (the b4b house_garage case)."""
+    hw, gw, gap, d = 40 * FT, 24 * FT, 0.0, 28 * FT
+    site = _box((hw + gap + gw) / FT, d / FT, eave=108.0, front=front)
+    meshes = (_gable_roof(0.0, 0.0, hw, d, 108.0, 180.0, ridge='x')
+              + _gable_roof(hw + gap, 0.0, hw + gap + gw, d, 108.0, 168.0, ridge='y'))
+    site.eaves = collect_eaves(meshes, site.walls, 0.0)
+    front_face = next(e for e in site.eaves if e.n[1] < -0.5)
+    assert front_face.gable                               # the old whole-face flag (what b4b tripped)
+    assert front_face.eave_spans and front_face.gable_spans
+    ivs = lot.eave_intervals(front_face)
+    assert ivs and max(b for a, b in ivs) <= hw + 1.0  # usable stretch is the house, not the garage
+    drop = lot.service_drop(site)
+    assert drop is not None
+    assert lot.drop_on_eave(site, drop), (front, drop['face'])
+    assert not lot.drop_hits_building(site, drop)
+    fx, fy, nx, ny = drop['face']
+    if abs(ny) > 0.9:                                     # front or back line: must be the house part
+        assert fx < hw - lot.GABLE_EDGE + 0.5, (front, fx)
+
+
+def test_qb5b_drop_hip_roof_every_face_is_an_eave():
+    site = _box(36, 30, eave=108.0)
+    w, d = 36 * FT, 30 * FT
+    cx, cy, oh = w / 2, d / 2, 12.0
+    roofs = [[(-oh, -oh, 108.0), (w + oh, -oh, 108.0), (cx + 36, cy, 170.0), (cx - 36, cy, 170.0)],
+             [(w + oh, -oh, 108.0), (w + oh, d + oh, 108.0), (cx + 36, cy, 170.0)],
+             [(w + oh, d + oh, 108.0), (-oh, d + oh, 108.0), (cx - 36, cy, 170.0), (cx + 36, cy, 170.0)],
+             [(-oh, d + oh, 108.0), (-oh, -oh, 108.0), (cx - 36, cy, 170.0)]]
+    site.eaves = collect_eaves([_roof_mesh(roofs)], site.walls, 0.0)
+    assert all(e.eave_spans for e in site.eaves) and not any(e.gable_spans for e in site.eaves)
+    drop = lot.service_drop(site)
+    assert drop is not None and lot.drop_on_eave(site, drop)
+
+
+def test_qb5b_flat_roof_has_no_eave_spans_and_still_gets_a_drop():
+    site = _box(30, 40, eave=120.0)
+    w, d = 30 * FT, 40 * FT
+    flat = _roof_mesh([[(0, 0, 122.0), (w, 0, 122.0), (w, d, 122.0), (0, d, 122.0)]])
+    site.eaves = collect_eaves([flat], site.walls, 0.0)
+    assert all(e.eave_spans == () for e in site.eaves)
+    drop = lot.service_drop(site)
+    assert drop is not None and drop['attach'][2] >= site.ground_z + lot.MIN_DROP_H - 1e-6
+    assert not lot.drop_hits_building(site, drop)
