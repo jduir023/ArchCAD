@@ -15,6 +15,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
 from roof_hardware_data import (
@@ -173,6 +174,8 @@ class ReportLine:
     list_label: str = field(default='', repr=False, compare=False)
     list_count: bool = field(default=True, repr=False, compare=False)
     list_overrides: dict = field(default_factory=dict, repr=False, compare=False)
+    # Price row text that priced this line (app_defaults.apply_prices).
+    price_match: str = field(default='', repr=False, compare=False)
 
     def refresh_list_fields(self, style: str = 'house') -> None:
         vals = list_fields(self.category, self.description, self.qty,
@@ -180,12 +183,73 @@ class ReportLine:
         for k, v in vals.items():
             setattr(self, k, v)
 
+    def purchase_qty(self) -> float:
+        """The quantity shown in the Qty column, and the one that is priced.
+
+        Counted units round up to whole pieces (lbs too: nails and screws
+        are bought by the whole pound or 1 lb box, CP-UI-053); measured
+        units show one decimal. Extension and per-unit labor use this same
+        number, so Qty x Unit price = Extension (CP-UI-006).
+        """
+        q = float(self.qty or 0)
+        if self.unit in _QTY_COUNT_UNITS:
+            return float(math.ceil(round(q, 6)))
+        return float(f'{q:.1f}')
+
     def qty_str(self) -> str:
-        if self.unit in ('pcs', 'bags', 'rolls', 'each', 'sheets', 'set',
-                         'tube', 'box', 'boxes', 'pairs', 'bundles', 'squares',
-                         'section', 'ref', 'note', 'allowance'):
-            return str(int(math.ceil(self.qty)))
-        return f'{self.qty:.1f}'
+        q = self.purchase_qty()
+        if self.unit in _QTY_COUNT_UNITS:
+            return str(int(q))
+        return f'{q:.1f}'
+
+    def price_cents(self) -> float:
+        """Unit price rounded to cents, as displayed."""
+        return _cents(getattr(self, 'unit_price', 0) or 0)
+
+    def extension(self) -> float:
+        """Displayed qty x displayed unit price, rounded to cents."""
+        price = self.price_cents()
+        if not price:
+            return 0.0
+        return _cents(Decimal(repr(self.purchase_qty())) * Decimal(repr(price)))
+
+    def hours_shown(self) -> float:
+        return _cents(getattr(self, 'labor_hours', 0) or 0)
+
+    def labor_cost(self, rate: float) -> float:
+        """Displayed hours x labor rate, rounded to cents."""
+        hours = self.hours_shown()
+        if not hours or not rate:
+            return 0.0
+        return _cents(Decimal(repr(hours)) * Decimal(repr(_cents(rate))))
+
+
+# Units whose Qty is a whole purchase count (ReportLine.qty_str).
+_QTY_COUNT_UNITS = ('pcs', 'bags', 'rolls', 'each', 'sheets', 'set',
+                    'tube', 'box', 'boxes', 'pairs', 'bundles', 'squares',
+                    'section', 'ref', 'note', 'allowance', 'tubes', 'lb', 'lbs')
+
+
+def _cents(value) -> float:
+    """Round to cents, half up (as an invoice does)."""
+    if not isinstance(value, Decimal):
+        value = Decimal(repr(float(value or 0)))
+    return float(value.quantize(Decimal('0.01'), ROUND_HALF_UP))
+
+
+def money_str(value) -> str:
+    return f'${_cents(value):,.2f}'
+
+
+# House / garage / shed reports reuse the deck-era category keys. The keys
+# stay (checks, filters and tests read them); only the printed name changes
+# with the project type (CP-UI-049).
+_ENCLOSED_CATEGORY_LABELS = {
+    'Substructure': 'Floor Framing',
+    'Decking / Subfloor': 'Subfloor',
+    'Wall / Rail Framing': 'Wall Framing',
+}
+_DECK_ONLY_TYPES = ('deck', 'pole_barn')
 
 
 # ── Material list format (owner template, Nov 27 2026) ────────────────────────
@@ -1096,6 +1160,7 @@ def render_material_list(report) -> str:
                 out.extend(_labelled(l for l in lines if l.subsection == s))
         else:
             out.extend(_labelled(lines))
+    out.extend(_priced_lines(report, bool(out)))
     out.extend(_owner_note_lines(report, bool(out)))
     out.extend(_warning_lines(report, bool(out)))
     # Notes are already ASCII; fold any leftover multiplication sign
@@ -1105,6 +1170,39 @@ def render_material_list(report) -> str:
 
 WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
 NOTES_HEADER = 'Code and engineering notes'
+PRICES_HEADER = 'Prices (from Settings: qty x unit price = extension)'
+
+
+def _priced_lines(report, gap: bool = True) -> list[str]:
+    """Owner list: every priced line as qty x price = extension, then the
+    Material, Labor and Total rows. Nothing when no line has a price."""
+    if not hasattr(report, 'money_totals'):
+        return []
+    tot = report.money_totals()
+    if not tot['priced']:
+        return []
+    out = ([''] if gap else []) + [PRICES_HEADER]
+    for ln in tot['lines']:
+        bits = []
+        if ln.price_cents():
+            bits.append(f'{ln.qty_str()} {ln.unit} x {money_str(ln.price_cents())}'
+                        f' = {money_str(ln.extension())}')
+        if ln.hours_shown():
+            bits.append(f'{ln.hours_shown():.2f} hr')
+        by = f' [price row "{ln.price_match}"]' if getattr(ln, 'price_match', '') else ''
+        out.append(f'{report.line_label(ln)}: ' + ', '.join(bits) + by)
+    out.extend(_total_rows(report, tot))
+    return out
+
+
+def _total_rows(report, tot) -> list[str]:
+    rate = float(getattr(report, 'labor_rate', 0) or 0)
+    rows = [f'Material total  {money_str(tot["material"])}']
+    if tot['hours']:
+        rows.append(f'Labor  {tot["hours"]:.2f} hr at {money_str(rate)}/hr'
+                    f'  {money_str(tot["labor"])}')
+    rows.append(f'Grand total  {money_str(tot["grand"])}')
+    return rows
 
 _ROOM_PREFIX_RE = re.compile(r'^[^:"]{1,30}:\s*')
 _STOCK_LEN_RE = re.compile(
@@ -1436,6 +1534,57 @@ class MaterialReport:
     # description and note. Not material lines; for tests and the notes.
     cut_lines: list[ReportLine] = field(default_factory=list, repr=False,
                                         compare=False)
+    # settings.building_type of the run ('building', 'deck', 'pole_barn' ...).
+    building_type: str = field(default='', repr=False, compare=False)
+
+    def category_label(self, category: str) -> str:
+        """Printed category name for this project type (CP-UI-049)."""
+        btype = str(getattr(self, 'building_type', '') or '')
+        if btype and btype not in _DECK_ONLY_TYPES:
+            return _ENCLOSED_CATEGORY_LABELS.get(category, category)
+        return category
+
+    def line_label(self, ln) -> str:
+        """Printed description: 'Total deck area' reads 'Total floor area'
+        on a house (CP-UI-049). ln.description itself is unchanged."""
+        desc = ln.description
+        if (self.category_label(ln.category) != ln.category
+                and desc.lower().startswith('total deck area')):
+            return 'Total floor area' + desc[len('total deck area'):]
+        return desc
+
+    def money_totals(self) -> dict:
+        """Extensions and labor from the displayed numbers (CP-UI-006/010).
+
+        Every total is the sum of the displayed, cent-rounded line amounts,
+        so the printed lines always add up to the printed totals.
+        """
+        rate = float(getattr(self, 'labor_rate', 0) or 0)
+        lines = [ln for ln in self.lines
+                 if (getattr(ln, 'unit_price', 0) or 0) > 0
+                 or (getattr(ln, 'labor_hours', 0) or 0) > 0]
+        cats: dict[str, list[float]] = {}
+        material = Decimal('0')
+        labor = Decimal('0')
+        hours = Decimal('0')
+        for ln in lines:
+            ext = Decimal(repr(ln.extension()))
+            lab = Decimal(repr(ln.labor_cost(rate)))
+            material += ext
+            labor += lab
+            hours += Decimal(repr(ln.hours_shown()))
+            c = cats.setdefault(ln.category, [Decimal('0'), Decimal('0')])
+            c[0] += ext
+            c[1] += lab
+        return {
+            'priced': bool(lines),
+            'lines': lines,
+            'categories': [(k, float(v[0]), float(v[1])) for k, v in cats.items()],
+            'material': float(material),
+            'labor': float(labor),
+            'hours': float(hours),
+            'grand': float(material + labor),
+        }
 
     def add(self, category: str, description: str, qty: float,
             unit: str, notes: str = '', **list_overrides):
@@ -1536,36 +1685,55 @@ class MaterialReport:
         return [ln for ln in self.lines if ln.category == category]
 
     def to_csv(self) -> str:
+        """Detailed list for a spreadsheet: the header row first, one row
+        per line, then (when priced) a subtotal per category and the
+        Material, Labor and Grand total rows, then warnings and the note
+        (CP-UI-010 / CP-UI-044)."""
         from app_defaults import DISCLAIMER
-        priced = any(
-            (getattr(ln, 'unit_price', 0) or 0) > 0
-            or (getattr(ln, 'labor_hours', 0) or 0) > 0
-            for ln in self.lines)
+        tot = self.money_totals()
+        priced = tot['priced']
         rate = float(getattr(self, 'labor_rate', 0) or 0)
         buf = io.StringIO()
         w = csv.writer(buf)
         header = ['Category', 'Description', 'Qty', 'Unit', 'Notes']
         if priced:
-            header += ['Unit price', 'Extension', 'Labor hours', 'Labor $']
+            header += ['Unit price', 'Extension', 'Labor hours', 'Labor $', 'Price row']
         w.writerow(header)
-        extension = 0.0
-        labor_total = 0.0
         for ln in self.lines:
-            row = [ln.category, ln.description, ln.qty_str(), ln.unit, ln.notes]
+            row = [self.category_label(ln.category), self.line_label(ln),
+                   ln.qty_str(), ln.unit, ln.notes]
             if priced:
-                price = float(getattr(ln, 'unit_price', 0) or 0)
-                hours = float(getattr(ln, 'labor_hours', 0) or 0)
-                ext = ln.qty * price if price else 0.0
-                labor = hours * rate if hours and rate else 0.0
-                extension += ext
-                labor_total += labor
+                price = ln.price_cents()
+                ext = ln.extension()
+                hours = ln.hours_shown()
+                labor = ln.labor_cost(rate)
                 row += [
                     f'{price:.2f}' if price else '',
-                    f'{ext:.2f}' if ext else '',
+                    f'{ext:.2f}' if price else '',
                     f'{hours:.2f}' if hours else '',
                     f'{labor:.2f}' if labor else '',
+                    getattr(ln, 'price_match', '') or '',
                 ]
             w.writerow(row)
+        if priced:
+            def total_row(label, desc, ext, labor):
+                r = [''] * len(header)
+                r[0], r[1] = label, desc
+                r[6] = f'{ext:.2f}'
+                r[8] = f'{labor:.2f}' if labor else ''
+                return r
+            w.writerow([''] * len(header))
+            for cat, ext, labor in tot['categories']:
+                w.writerow(total_row('Subtotal', self.category_label(cat), ext, labor))
+            w.writerow(total_row('Total', 'Material', tot['material'], 0))
+            if tot['labor']:
+                lab = [''] * len(header)
+                lab[0], lab[1] = 'Total', f'Labor ({tot["hours"]:.2f} hr at ${rate:.2f}/hr)'
+                lab[8] = f'{tot["labor"]:.2f}'
+                w.writerow(lab)
+            grand = [''] * len(header)
+            grand[0], grand[1], grand[6] = 'Total', 'Grand total', f'{tot["grand"]:.2f}'
+            w.writerow(grand)
         for msg in self.warnings:
             warn = [''] * len(header)
             warn[0] = 'Warning'
@@ -1581,38 +1749,29 @@ class MaterialReport:
         from app_defaults import DISCLAIMER
         lines = ['DennCad - Material Estimate', DISCLAIMER, '=' * 48]
         cur_cat = ''
-        extension = 0.0
-        labor_total = 0.0
-        rate = float(getattr(self, 'labor_rate', 0) or 0)
-        priced = False
+        tot = self.money_totals()
         for ln in self.lines:
             if ln.category != cur_cat:
                 cur_cat = ln.category
-                lines.append(f'\n{cur_cat}')
-                lines.append('-' * len(cur_cat))
-            price = float(getattr(ln, 'unit_price', 0) or 0)
-            hours = float(getattr(ln, 'labor_hours', 0) or 0)
+                label = self.category_label(cur_cat)
+                lines.append(f'\n{label}')
+                lines.append('-' * len(label))
             extra = ''
+            price = ln.price_cents()
+            hours = ln.hours_shown()
             if price or hours:
-                priced = True
-                ext = ln.qty * price if price else 0.0
-                labor = hours * rate if hours and rate else 0.0
-                extension += ext
-                labor_total += labor
                 bits = []
                 if price:
-                    bits.append(f'${price:.2f}  ext ${ext:.2f}')
+                    bits.append(f'x ${price:,.2f} = ${ln.extension():,.2f}')
                 if hours:
                     bits.append(f'{hours:.2f} hr')
                 extra = '   ' + '  '.join(bits)
-            lines.append(f'  {ln.description:<36}  {ln.qty_str():>6} {ln.unit}{extra}')
+            lines.append(f'  {self.line_label(ln):<36}  {ln.qty_str():>6} {ln.unit}{extra}')
             if ln.notes:
                 lines.append(f'    ↳ {ln.notes}')
-        if priced:
+        if tot['priced']:
             lines.append('')
-            lines.append(f'Unit-price extension  ${extension:,.2f}')
-            if labor_total:
-                lines.append(f'Labor at ${rate:.2f}/hr  ${labor_total:,.2f}')
+            lines.extend(_total_rows(self, tot))
         if self.warnings:
             lines.append('')
             lines.append(WARNINGS_HEADER)
@@ -3244,6 +3403,7 @@ class MaterialEstimator:
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')
+        report.building_type = str(settings.building_type or '')
         # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
         self._girder_footing_posts = 0
         self._upper_girder_posts = 0
@@ -10134,10 +10294,18 @@ class MaterialEstimator:
 
     # ── Phase 1.16 — Doors & Windows ─────────────────────────────────────────
 
+    def _opening_unit_note(self, w_in: float, h_in: float) -> str:
+        """Unit size, then the rough-opening width the headers use (CP-UI-048)."""
+        ro = w_in + self._RO_SHIM_IN
+        return (f'{int(w_in)}" W × {int(h_in)}" H unit size; '
+                f'rough opening {ro:g}" W (unit + {self._RO_SHIM_IN:g}")')
+
     def _calc_doors_windows(self, report: MaterialReport,
                             doors: list[dict],
                             windows: list[dict],
                             settings: EstimatorSettings):
+        # Identical units are one line with a count (CP-UI-050), first-seen order.
+        units: dict[tuple, int] = {}
         for d in doors:
             w_in, h_in = self._opening_wh(d, default_h=80)
             style = self._door_style(d)
@@ -10151,8 +10319,10 @@ class MaterialEstimator:
                             else 'glass door unit'))
             else:
                 label = f'{int(w_in)}"×{int(h_in)}" pre-hung door unit'
-            report.add(self.CAT_DWIN, label, 1, 'each',
-                       f'{int(w_in)}" W × {int(h_in)}" H rough opening')
+            k = (label, self._opening_unit_note(w_in, h_in))
+            units[k] = units.get(k, 0) + 1
+        for (label, note), n in units.items():
+            report.add(self.CAT_DWIN, label, n, 'each', note)
 
         hw_doors = [d for d in doors if self._door_hardware(d)]
         hinged = [d for d in hw_doors if not self._door_sliding(d)]
@@ -10168,11 +10338,14 @@ class MaterialEstimator:
                        len(sliding), 'each',
                        '1 per glass or storefront door')
 
+        units = {}
         for wn in windows:
             w_in, h_in = self._opening_wh(wn)
             label = f'{int(w_in)}"×{int(h_in)}" window unit'
-            report.add(self.CAT_DWIN, label, 1, 'each',
-                       f'{int(w_in)}" W × {int(h_in)}" H rough opening')
+            k = (label, self._opening_unit_note(w_in, h_in))
+            units[k] = units.get(k, 0) + 1
+        for (label, note), n in units.items():
+            report.add(self.CAT_DWIN, label, n, 'each', note)
 
         if windows:
             report.add(self.CAT_DWIN, 'Window lock / hardware set',
