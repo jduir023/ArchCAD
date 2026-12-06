@@ -320,6 +320,7 @@ class Site:
     eaves: list = field(default_factory=list)       # Eave faces (real eave z, gable flag)
     access: list = field(default_factory=list)      # rects of each door's stairs / deck / porch / awning
     plants: list = field(default_factory=list)      # plan-drawn trees / shrubs (scene3d.Scene.plants)
+    region: str | None = None           # QB-5b A23 planting region (veg_lib.region; None = default)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -494,7 +495,14 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                 layout=layout or None, eaves=collect_eaves(meshes, walls, gz),
                 access=[tuple(r) for r in ((layout or {}).get('access') if layout and 'access' in layout
                                             else yard.access_rects(meshes)) or []],
-                plants=list(getattr(scene, 'plants', None) or []))
+                plants=list(getattr(scene, 'plants', None) or []),
+                region=_region_of(scene))
+
+
+def _region_of(scene):
+    """QB-5b A23: planting region from the scene's read-only site hints (None = default)."""
+    from .region import region_from_hints
+    return region_from_hints(getattr(scene, 'site_hints', None))
 
 
 def lawn_bounds(site):

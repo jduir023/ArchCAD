@@ -890,6 +890,17 @@ class DennGLWidget(v3.Viewer3DWidget):
             self._sync_pending = True
             QTimer.singleShot(0, self._sync)
 
+    def set_site_hints(self, hints):
+        """QB-5b A23: read-only climate hints for the yard's planting region (veg_lib.region)."""
+        hints = dict(hints or {})
+        if hints != getattr(self, '_site_hints', {}):
+            self._site_hints = hints
+            if self._scene is not None:
+                self._geo_key = None                  # rebuild: the yard is planted per scene
+                if not self._sync_pending:
+                    self._sync_pending = True
+                    QTimer.singleShot(0, self._sync)
+
     def _geometry_key(self):
         f = self._filters()
         sec = f.get('section')
@@ -919,6 +930,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                 LOG.exception('DennGL scene build failed')
                 self._fail(f'scene build failed: {exc}')
                 return
+            self._scene.site_hints = dict(getattr(self, '_site_hints', None) or {})
             self._scene.scatter = _ground_scatter(self._scene)
             self.build_ms = (time.perf_counter() - t0) * 1000.0
             self._geo_key = key

@@ -350,7 +350,32 @@ def place(site, vt, keep_out=()) -> np.ndarray:
         # stream and every spacing rule stay what they were)
         if placed:
             _cluster_treeline(rows[-placed:], site)
+    regional(rows, getattr(site, 'region', None))
     return vary(np.asarray(rows, 'f4').reshape(-1, BASE_FLOATS), site)
+
+
+def regional(rows, region):
+    """QB-5b A23 palms by region: swap each placed row's species (and its class / tint) to the
+    one used in `region` (veg_lib.region.SWAP), in place.  Positions, yaw, scale and every RNG
+    draw are untouched; the tint keeps its place inside the new species' range.  Subtropical /
+    None (no hints) leaves the rows exactly as placed."""
+    from .region import swap_species, DEFAULT_REGION
+    if (region or DEFAULT_REGION) == 'subtropical':
+        return rows
+    for row in rows:
+        tl = row[8] >= TREELINE_SPECIES_FLAG
+        old = int(row[10])
+        new = swap_species(old, region, treeline=tl)
+        if new == old:
+            continue
+        (lo0, hi0), (lo1, hi1) = _TINTS[old], _TINTS[new]
+        for c in range(3):
+            span = float(hi0[c] - lo0[c])
+            f = (float(row[5 + c]) - float(lo0[c])) / span if abs(span) > 1e-9 else 0.5
+            row[5 + c] = float(lo1[c]) + min(1.0, max(0.0, f)) * float(hi1[c] - lo1[c])
+        row[10] = float(new)
+        row[8] = float(CLASS_OF[new]) + (TREELINE_SPECIES_FLAG if tl else 0.0)
+    return rows
 
 
 # -- plan-drawn plants (owner t803u: no stacked-prism shrubs) ---------------------------------------
