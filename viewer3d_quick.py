@@ -325,6 +325,19 @@ _WARM_KEYS: set = set()
 WARM_BATCH = max(1, int(os.environ.get('DENNCAD_3D_WARM_BATCH', '0') or 0) or 1)
 # Cap geometry uploaded in one GUI turn so a house swap does not stall 400 ms.
 MESH_UPLOAD_BATCH = max(1, int(os.environ.get('DENNCAD_3D_MESH_BATCH', '0') or 0) or 1)
+# Leftover (non-shell) meshes per upload slice when their shader is already warm.
+TAIL_MAX_MESHES = 32
+TAIL_MAX_VERTS = 60000
+
+
+def _shader_sig(spec):
+    """Shader-relevant flags of a plain (untextured) material, else None."""
+    if spec is None or spec.albedo or spec.normal or spec.roughness_map:
+        return None
+    return (bool(spec.blend or float(spec.opacity) < 1.0), float(spec.transmission) > 0.0,
+            float(spec.clearcoat) > 0.0)
+
+
 SHELL_PARTS = ('wall', 'wainscot', 'base', 'opening', 'roof', 'gable',
                'foundation', 'floor', 'fascia', 'ridge', 'soffit')
 # Parts the official probe (and the user) count as "walls and roof visible".
@@ -960,7 +973,39 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
             # compiled leftovers in one go. First open still slices new
             # materials so compiles cannot stack.
             return len(leftover)
-        return MESH_UPLOAD_BATCH
+        return max(MESH_UPLOAD_BATCH, self._tail_batch(leftover))
+
+    def _tail_batch(self, leftover):
+        """Meshes after the shell (fixtures, decks, posts, trees...) in one slice.
+
+        A plain colour material (no texture maps) compiles to the same shader as any
+        other plain material with the same blend / transmission / clearcoat flags; only
+        its uniforms differ.  So every leftover mesh whose shader is already warm goes
+        in the slice, plus at most one new shader, capped by mesh and vertex count.
+        One mesh per turn took ~6 s to finish a furnished house, and a grab or a look
+        in that window showed a house without its doors, posts and fixtures (W-003).
+        """
+        sc = getattr(self, '_scene', None)
+        mats = getattr(sc, 'materials', None) or {}
+        warm = {_shader_sig(mats.get(k)) for k in _WARM_KEYS if k in mats}
+        warm.discard(None)
+        new_sig = None
+        n = verts = 0
+        for m in leftover:
+            sig = _shader_sig(mats.get(m.material))
+            if not (m.material in _WARM_KEYS or (sig is not None and sig in warm)):
+                if new_sig is not None or sig is None:
+                    if n == 0:
+                        return 1        # a textured or second new shader: alone
+                    break
+                new_sig = sig
+                warm.add(sig)
+            nv = int(len(m.verts)) if getattr(m, 'verts', None) is not None else 0
+            if n and (n >= TAIL_MAX_MESHES or verts + nv > TAIL_MAX_VERTS):
+                break
+            n += 1
+            verts += nv
+        return max(1, n)
 
     def _stripped_new_materials(self, sc, new_keys):
         """First publish of a textured material is color-only so the
