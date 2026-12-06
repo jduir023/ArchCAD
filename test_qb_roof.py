@@ -394,7 +394,7 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     # kyle2_slab PINNED_DIGESTS value is unchanged from d7bd24f
     # (include_roof is False). Inlined so this test does not import the
     # rest of the pin suite.
-    assert digest == '63c1051f1933cf4dcfeb99146fd7e8ad2831057633af8a2512ffd8a40fd43278'
+    assert digest == '709fe749ff4919abdea6ad36cbe51fae5e8f36e010bc3e1b972d81c77b22d2ec'  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 63c1051f1933cf4d...
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()

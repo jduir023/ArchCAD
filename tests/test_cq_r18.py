@@ -33,8 +33,8 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 WREN_FIXTURE_BODY = "0f93b64ccc54d6ac5a3d7783ee9fcfbc4d6f47e0bdc33ae02475e1ed689cce26"  # owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
 WREN_ACAD_BODY = "876d1a922abf70d449c0981b0049d17adec08f40da33a7533fe5f57a151d42f2"  # owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
 POLE_BARN_BODY_BEFORE_X = "9ee07c78d9ca1c3662e356fc8c9406fbdea522181910e263de6584519c5da3cb"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
-WREN_FIXTURE_CSV = "500acd380a91fcd192b644e370265c6ebb8f87bc95283a3fbf2587a40424b5d7"  # owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-WREN_ACAD_CSV = "415928a9f93a0366c66bfa248c173e2ef3c280a754e2823751f0ab7ceab2bcd1"  # owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+WREN_FIXTURE_CSV = "a958ad8a9ba7155b2eed223f153965efb1dce0b60e09f2e44ba926bac7180233"  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 500acd380a91fcd1... ; owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+WREN_ACAD_CSV = "448e2a2bb30ca1a92fe3f5f220b087b9b1fa66844a880957597b830bb33824d9"  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 415928a9f93a0366... ; owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
 POLE_BARN_CSV = "bd596acfb7cfda85661410b86ab83b9c82b47ae8f35a46ea82723eabf2b5b801"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
 
 
