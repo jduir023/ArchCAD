@@ -291,7 +291,9 @@ def test_w001_context_menu_opens_at_the_click_on_its_screen(monkeypatch, which):
         (w._show_canvas_context_menu if which == 'canvas' else w._show_layers_context_menu)(pos)
         assert len(seen) == 1
         gpos, scr = seen[0]
-        assert gpos == host.mapToGlobal(pos)                 # at the click, not QCursor.pos()
+        # cq-fix-integ (10:56 conflict rule): the menu maps the signal's pos from
+        # the viewport (customContextMenuRequested is in viewport coordinates).
+        assert gpos == host.viewport().mapToGlobal(pos)      # at the click, not QCursor.pos()
         assert scr is not None and scr == (host.screen() or w.windowHandle().screen())
     finally:
         w.close()

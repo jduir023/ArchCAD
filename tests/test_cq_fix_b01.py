@@ -205,14 +205,16 @@ def test_save_reopen_round_trip_is_stable(tmp_path, quiet):
     p = _copy(HOUSE, tmp_path)
     w = _window()
     assert w._canvas.open_project(str(p))
-    assert _roof_boxes(w) == (False, False, False)
+    # Owner 12:53 (option a): an old house file opens with B2's house roof
+    # boxes; the roof field equals the House default, so it is not written.
+    assert _roof_boxes(w) == (True, True, False)
     t1 = _takeoff(w)
     assert w._canvas.save_project()
     first = p.read_bytes()
     assert 'include_roof' not in _saved_est(p)
     w2 = _window()
     assert w2._canvas.open_project(str(p))
-    assert _roof_boxes(w2) == (False, False, False)
+    assert _roof_boxes(w2) == (True, True, False)
     assert _takeoff(w2) == t1
     assert w2._canvas.save_project()
     assert p.read_bytes() == first

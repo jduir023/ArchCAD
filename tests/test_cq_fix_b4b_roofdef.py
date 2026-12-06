@@ -56,13 +56,15 @@ def test_new_project_lists_roof_framing():
     assert w._est_chk_roof.isChecked()
 
 
-def test_old_house_file_without_roof_field_has_no_roof_framing(tmp_path):
+def test_old_house_file_without_roof_field_gets_house_roof_framing(tmp_path):
+    # Owner ruling 2026-12-06 12:53 CT (option a, cq-fix-integ): roof framing
+    # on houses also applies when old drawings open.
     w = _window()
-    w._canvas.new_project()                       # roof on in the session first
-    assert w._est_chk_roof.isChecked()
-    assert w._canvas.open_project(_house_file(str(tmp_path / 'old.acad')))
+    w._est_on_type_changed('Deck')                # roof off in the session first
     assert not w._est_chk_roof.isChecked()
-    assert not _roof_lines(w)
+    assert w._canvas.open_project(_house_file(str(tmp_path / 'old.acad')))
+    assert w._est_chk_roof.isChecked()
+    assert _roof_lines(w)
 
 
 def test_saved_roof_value_wins_and_old_file_stays_field_free(tmp_path):
@@ -74,12 +76,16 @@ def test_saved_roof_value_wins_and_old_file_stays_field_free(tmp_path):
     w._canvas.new_project()
     assert w._canvas.open_project(off)
     assert not w._est_chk_roof.isChecked()
-    # Fill hook: an old file (no field, box off) writes no field.
+    # Fill hook (option a): the field is written only when the box differs
+    # from the type default (House: on), so an old file stays field-free...
     assert w._canvas.open_project(_house_file(str(tmp_path / 'old2.acad')))
+    assert w._est_chk_roof.isChecked()
     assert 'include_roof' not in w._est_fill_block({})
-    # A new project writes the field so it reopens the same.
+    # ...and so does a new house; unticking it writes False.
     w._canvas.new_project()
-    assert w._est_fill_block({}).get('include_roof') is True
+    assert 'include_roof' not in w._est_fill_block({})
+    w._est_chk_roof.setChecked(False)
+    assert w._est_fill_block({}).get('include_roof') is False
 
 
 def test_user_type_change_sets_the_house_and_deck_defaults():

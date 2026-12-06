@@ -74,7 +74,54 @@ def test_start_a_house_gets_b2_house_roof_boxes(win):  # noqa: F811
     assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
 
 
-def test_old_house_file_opens_with_roof_boxes_off_even_after_a_new_house(win):  # noqa: F811
+# Owner ruling 2026-12-06 12:53 CT (option a): B2's house roof rule also runs
+# when an old file opens (EST_B2_ROOF_RULE_ON_OPEN). A file with no saved type
+# opens as House (as in B2), so it gets roof + roofing, no extras.
+def test_old_house_file_opens_with_b2_house_roof_boxes(win):  # noqa: F811
+    import mainwindow as MW
+    assert MW.EST_B2_ROOF_RULE_ON_OPEN is True
+    win._est_bldg_type.setCurrentText('Deck')        # previous plan had them off
+    assert _boxes(win) == (False, False, False)
+    assert win._canvas.open_project(str(Path(ROOT) / 'samples' / 'house.acad'))
+    assert _boxes(win) == (True, True, False)
+
+
+def test_saved_deck_type_keeps_the_deck_rule_on_open(win, tmp_path):  # noqa: F811
+    import json
+    d = json.loads((Path(ROOT) / 'samples' / 'deck.acad').read_text(encoding='utf-8'))
+    d['estimator'] = {'building_type': 'deck', 'building_type_label': 'Deck'}
+    p = tmp_path / 'deck-typed.acad'
+    p.write_text(json.dumps(d), encoding='utf-8')
+    win._canvas.new_project()                        # house boxes on first
+    assert win._canvas.open_project(str(p))
+    assert win._est_bldg_type.currentText() == 'Deck'
+    assert _boxes(win) == (False, False, False)
+
+
+def test_option_a_resave_adds_no_roof_field_and_reopens_the_same(win, tmp_path):  # noqa: F811
+    import shutil
+    p = tmp_path / 'house.acad'
+    shutil.copyfile(Path(ROOT) / 'samples' / 'house.acad', p)
+    assert win._canvas.open_project(str(p))
+    assert 'include_roof' not in win._est_fill_block({})   # equals the House default
+    win._act_calculate_materials()
+    t1 = sorted((l.category, l.description, l.qty) for l in win._estimator_report.lines)
+    assert win._canvas.save_project()
+    first = p.read_bytes()
+    assert win._canvas.open_project(str(p))
+    win._act_calculate_materials()
+    t2 = sorted((l.category, l.description, l.qty) for l in win._estimator_report.lines)
+    assert t2 == t1
+    assert win._canvas.save_project()
+    assert p.read_bytes() == first
+    # Unticking roof framing differs from the House default: the field is saved.
+    win._est_chk_roof.setChecked(False)
+    assert win._est_fill_block({}).get('include_roof') is False
+
+
+def test_flag_off_restores_ruling_b_open_path(win, monkeypatch):  # noqa: F811
+    import mainwindow as MW
+    monkeypatch.setattr(MW, 'EST_B2_ROOF_RULE_ON_OPEN', False)
     win._canvas.new_project()                        # start-up / previous plan had them on
     assert win._canvas.open_project(str(Path(ROOT) / 'samples' / 'house.acad'))
     assert _boxes(win) == (False, False, False)
@@ -82,6 +129,7 @@ def test_old_house_file_opens_with_roof_boxes_off_even_after_a_new_house(win):  
 
 def test_user_type_change_still_applies_the_rule(win):  # noqa: F811
     assert win._canvas.open_project(str(Path(ROOT) / 'samples' / 'house.acad'))
+    assert _boxes(win) == (True, True, False)        # option a: on at open
     win._est_bldg_type.setCurrentText('Deck')
     assert _boxes(win) == (False, False, False)
     win._est_bldg_type.setCurrentText('House - Single Story')

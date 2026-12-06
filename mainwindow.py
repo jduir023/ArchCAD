@@ -549,6 +549,25 @@ EST_ROOF_DEFAULT_OLD_FILE = False
 # cq-fix-integ: Roofing materials / roof extras on an old file without a saved
 # includes value (0671be9 default; B2's house rule is for new projects only).
 EST_ROOFING_DEFAULT_OLD_FILE = False
+# Owner ruling 2026-12-06 12:53 CT (option a): "Apply the new fixes, like roof
+# framing on houses, when old drawings open." True = B2's house roof rule
+# (roof framing + Roofing on, extras off, siding on) also runs when a file
+# opens; deck files keep their saved type and get the deck rule (roof off).
+# False = the 11:44 ruling (b): old files open with the 0671be9 roof boxes.
+EST_B2_ROOF_RULE_ON_OPEN = True
+
+
+def _est_type_roof_default(key: str) -> bool:
+    """Roof-framing box a file of this type opens with when it has no saved
+    include_roof (the type rule; option a). Save writes include_roof only
+    when the box differs from this, so an unchanged re-save adds no bytes."""
+    if not EST_B2_ROOF_RULE_ON_OPEN:
+        return EST_ROOF_DEFAULT_OLD_FILE
+    if key in ('building', 'garage', 'shed'):
+        return True
+    if key == 'deck':
+        return False
+    return EST_ROOF_DEFAULT_OLD_FILE
 
 
 def _est_push_keep_tags(owner, cmd):
@@ -5302,8 +5321,9 @@ class MainWindow(QMainWindow):
         GC-A18 house rule, GC F5 deck rule, B4-13 roof framing for a house).
 
         Called for the user's own type change, File > New and presets (Start a
-        house); never for a file load (cq-fix-integ ruling: old files open
-        unchanged, deck files keep what was saved).
+        house), and -- with EST_B2_ROOF_RULE_ON_OPEN (owner 12:53, option a) --
+        when a file opens, for the file's saved type (House when none is
+        saved, as in B2). A saved include_roof is applied after it and wins.
         """
         if key in ('building', 'garage', 'shed'):
             # Structural roofing/roof-framing sensible for enclosed shells; a
@@ -5459,7 +5479,9 @@ class MainWindow(QMainWindow):
         # own type change -- never while a file opens or reopens, so old files
         # open unchanged and a re-saved file reopens with the same takeoff.
         # Garage/shed keep the rule on load as in 0671be9 (base already did it).
-        if key in ('garage', 'shed') or not getattr(self, '_est_loading', False):
+        # Owner 12:53 (option a): EST_B2_ROOF_RULE_ON_OPEN runs it on open too.
+        if (key in ('garage', 'shed') or EST_B2_ROOF_RULE_ON_OPEN
+                or not getattr(self, '_est_loading', False)):
             self._est_apply_type_roof_rule(key)
 
         self._est_refresh_rail()
@@ -7042,7 +7064,7 @@ class MainWindow(QMainWindow):
             try:
                 hints(self._veg_site_hints())
             except Exception:
-                pass
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals.hints')
         picked = getattr(view, 'picked', None)
         if picked is not None and not getattr(view, '_denncad_picked_bound', False):
             try:
@@ -9134,7 +9156,17 @@ class MainWindow(QMainWindow):
             est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
         # B4-13: old files with no roof field stay field-free (old default off)
         # unless the user ticks it; new projects and files that had it save it.
-        if getattr(self, '_est_roof_in_file', False) or self._est_chk_roof.isChecked():
+        # Option a (owner 12:53): written only when the box differs from the
+        # type default (_est_type_roof_default) or the file already had it, so
+        # an unchanged re-save adds no bytes and reopens the same.
+        if EST_B2_ROOF_RULE_ON_OPEN:
+            _rkey = _PROJECT_TYPE_KEY.get(
+                self._est_bldg_type.currentText(), 'building') \
+                if hasattr(self, '_est_bldg_type') else 'building'
+            if (getattr(self, '_est_roof_in_file', False)
+                    or self._est_chk_roof.isChecked() != _est_type_roof_default(_rkey)):
+                est['include_roof'] = bool(self._est_chk_roof.isChecked())
+        elif getattr(self, '_est_roof_in_file', False) or self._est_chk_roof.isChecked():
             est['include_roof'] = bool(self._est_chk_roof.isChecked())
         # B4-6: same rule for the Materials foundation. Old files stay field-free
         # while the combo shows the old default; new projects save it.
@@ -9398,6 +9430,19 @@ class MainWindow(QMainWindow):
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
 
+    def _est_open_old_roof_defaults(self):
+        """Ruling (b) open path (EST_B2_ROOF_RULE_ON_OPEN False).
+
+        B4-13: a file without the saved roof field keeps the old default (off)
+        so old takeoffs stay identical; a saved value (include_roof) is
+        applied next and always wins. B2's Roofing and roof-extras boxes also
+        take their old-file default (off, as in 0671be9). Garage/shed files
+        still get their roof boxes from the type rule, as in base.
+        """
+        self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_OLD_FILE)
+        self._est_chk_roofing.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
+        self._est_chk_roof_extras.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
+
     def _est_install_settings_io(self):
         'Persist concrete, truss, and design-wind settings in the .acad file.'
         canvas = self._canvas
@@ -9424,17 +9469,11 @@ class MainWindow(QMainWindow):
                 # Drop leftover pole-barn / type settings from the previous
                 # drawing, then apply any estimator block saved in this file.
                 self._est_reset_type_defaults()
-                # B4-13: a file without the saved roof field keeps the old
-                # default (off) so old takeoffs stay identical; a saved value
-                # (includes.roof) is applied next and always wins.
-                self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_OLD_FILE)
-                # cq-fix-integ (ruling 11:44): B2's Roofing and roof-extras boxes
-                # also take their old-file default (off, as in 0671be9) instead of
-                # whatever the start-up / previous plan left; a saved includes
-                # value is applied next and wins. Garage/shed files still get
-                # their roof boxes from the type rule, as in base.
-                self._est_chk_roofing.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
-                self._est_chk_roof_extras.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
+                if not EST_B2_ROOF_RULE_ON_OPEN:
+                    self._est_open_old_roof_defaults()
+                # Option a (owner 12:53): the reset above ran the House type
+                # rule; the file's saved type (read next) re-runs it, and a
+                # saved include_roof still wins.
                 # B4-6: same for the foundation (old default Posts; no signal,
                 # so the file's saved 3D foundation key is kept).
                 _old = _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]
@@ -9461,7 +9500,9 @@ class MainWindow(QMainWindow):
                 _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building'))
             # B4-13: NEW projects (File > New, Start a house) list roof framing.
             self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_NEW_PROJECT)
-            self._est_roof_in_file = True        # a new file saves the field
+            # Option a: the field is saved only when it differs from the type
+            # default; (b) saved it on every new file.
+            self._est_roof_in_file = not EST_B2_ROOF_RULE_ON_OPEN
             # B4-6 (owner 10:25): new houses start on a block crawl (Footer &
             # CMU, R403.1 perimeter) at the 30 in crawl default.
             _new = _EST_FOUNDATION_LABELS[_HOUSE_DEFAULT_FOUNDATION]
