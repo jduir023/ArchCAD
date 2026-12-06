@@ -5162,6 +5162,11 @@ class MainWindow(QMainWindow):
             self._est_chk_roofing.setChecked(True)
             self._est_chk_siding.setChecked(True)
             self._est_chk_siding.setEnabled(True)
+        elif is_deck:
+            # A deck has no roof: switching House -> Deck must not carry the
+            # house's roof boxes over (GC F5).
+            self._est_chk_roof.setChecked(False)
+            self._est_chk_roofing.setChecked(False)
 
         self._est_refresh_rail()
 

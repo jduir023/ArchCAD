@@ -499,3 +499,21 @@ def test_gc_f7_grouped_window_labor_is_per_unit():
     # lines that were always one line per item keep per-line hours
     assert by['Window lock / hardware set'].labor_hours == pytest.approx(0.1)
     assert by['36"×48" window unit'].extension() == pytest.approx(3 * 312.0)
+
+
+# F5: House -> Deck clears the roof boxes (and a deck list has no roof lines)
+def test_gc_f5_house_to_deck_clears_roof_boxes(win):
+    _open_house(win)
+    assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
+    win._est_bldg_type.setCurrentText('Deck')
+    app().processEvents()
+    assert not win._est_chk_roof.isChecked() and not win._est_chk_roofing.isChecked()
+    win._act_calculate_materials()
+    app().processEvents()
+    cats = win._estimator_report.categories()
+    assert 'Roof Framing' not in cats and 'Roofing Materials' not in cats
+    assert win._est_scope_note() == ''           # not an enclosed type: no roof note
+    # back to a house: the roof is on again, as at start-up
+    win._est_bldg_type.setCurrentText('House - Single Story')
+    app().processEvents()
+    assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
