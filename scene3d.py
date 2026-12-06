@@ -1892,6 +1892,58 @@ def gable_finishes(faces):
     return out
 
 
+def gable_snaps(faces, reach=8.0):
+    """{id(gable face): (dx, dy, 0)} that moves a gable triangle out onto the
+    outer face of the wall under it (QB-A22). Pole-barn gables are built on the
+    wall centre line, so the gable sheets sat 3 in behind the wall sheets and the
+    step showed as a dark band level with the eaves. Houses already dress their
+    gables onto the wall face, so they get no move. Render only."""
+    walls = []
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') not in ('ext', None):
+            continue
+        if f.get('part') in ('wainscot', 'wainscot_cap', 'foundation_wall'):
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        walls.append((np.asarray(n, float), np.asarray(f['v'], float)))
+    if not walls:
+        return {}
+    out = {}
+    for f in faces:
+        if f.get('m') != 'gable' or len(f.get('v', ())) < 3:
+            continue
+        n = _normal(f['v'])
+        if n is None or abs(n[2]) > 0.2:
+            continue
+        n = np.asarray(n, float)
+        G = np.asarray(f['v'], float)
+        t = np.array([-n[1], n[0], 0.0])
+        g0, g1 = float((G @ t).min()), float((G @ t).max())
+        gz = float(G[:, 2].min())
+        gc = G.mean(axis=0)
+        planes = {}          # wall plane offset -> [overlap along the gable, normal]
+        for wn, W in walls:
+            if abs(float(np.dot(wn, n))) < 0.98:
+                continue
+            if abs(float(W[:, 2].max()) - gz) > 3.0:
+                continue
+            w0, w1 = float((W @ t).min()), float((W @ t).max())
+            ov = min(g1, w1) - max(g0, w0)
+            if ov <= 1.0:
+                continue
+            d = float(np.dot(W.mean(axis=0) - gc, wn))
+            rec = planes.setdefault(round(d, 1), [0.0, wn])
+            rec[0] += ov
+        flush = [r for d, r in planes.items() if abs(d) <= 0.25 and r[0] >= 0.5 * (g1 - g0)]
+        fits = [(d, r) for d, r in planes.items() if 0.25 < d <= reach and r[0] >= 0.5 * (g1 - g0)]
+        if fits and not flush:
+            d, (_ov, wn) = max(fits, key=lambda dr: dr[1][0])
+            out[id(f)] = (float(wn[0] * d), float(wn[1] * d), 0.0)
+    return out
+
+
 def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
                 siding_id=None, wall_hex=None, plants=False):
     """Face list -> Scene of per-(item, material) meshes and PBR materials.
@@ -1936,6 +1988,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
     shaded = res.style == 'shaded'
     gable_fin = gable_finishes(faces) if shaded else {}
+    gable_mv = gable_snaps(faces)
     unclipped = not (filters.get('section') or (filters.get('cutaway') and mode == 'exterior'))
     drip_roofs = []       # shingled roof planes -> drip edge (owner rule)
 
@@ -1978,6 +2031,9 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             continue
         uid = fc.get('uid')
         mat = fc['m']
+        if mat == 'gable' and id(fc) in gable_mv:
+            dx, dy, dz = gable_mv[id(fc)]
+            vs = [(p[0] + dx, p[1] + dy, p[2] + dz) for p in vs]
         if mat == 'gable' and id(fc) in gable_fin:
             fc = dict(fc, finish=gable_fin[id(fc)])
         if (mat == 'roof' and shaded and unclipped

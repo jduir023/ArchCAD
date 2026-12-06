@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import viewer3d as v3
-from scene3d import build_scene, shingle_drip_edges
+from scene3d import build_scene, shingle_drip_edges, gable_snaps
 from tests._general_plans import plan_items
 
 PLANS = ('shed', 'lshape', 'ushape', 'twostory', 'house_garage')
@@ -268,3 +268,51 @@ def test_a19_osb_panel_joints_on_a_staggered_4x8_grid():
     assert 'panel_joints(uv_tile, s)' in glsl
     base = (Path(scene3d.__file__).parent / 'denngl_passes' / 'base.py').read_text()
     assert "'u_panel'" in base
+
+
+@pytest.mark.parametrize('plan', PLANS)
+@pytest.mark.parametrize('structure,pole', TYPES)
+def test_a22_gable_sheets_sit_on_the_wall_face(plan, structure, pole):
+    """QB-A22: the gable triangle is drawn on the outer wall face, so there is no
+    3 in step (dark band) level with the eaves. Houses are already flush."""
+    faces = _faces(plan, structure=structure, pole=pole, roof_style='gable', roofing='metal')
+    mv = gable_snaps(faces)
+    gables = [f for f in faces if f.get('m') == 'gable']
+    assert gables
+    walls = [f for f in faces if f.get('m') == 'wall_ext' and f.get('side') in ('ext', None)]
+    for g in gables:
+        d = np.asarray(mv.get(id(g), (0.0, 0.0, 0.0)))
+        G = np.asarray(g['v'], float) + d
+        n = np.cross(G[1] - G[0], G[2] - G[0]); n = n / np.linalg.norm(n)
+        if abs(n[2]) > 0.2:
+            continue
+        gz = G[:, 2].min()
+        t = np.array([-n[1], n[0], 0.0])
+        span = float((G @ t).max() - (G @ t).min())
+        cover = {}
+        for w in walls:
+            W = np.asarray(w['v'], float)
+            if abs(W[:, 2].max() - gz) > 3.0:
+                continue
+            wn = np.cross(W[1] - W[0], W[2] - W[0])
+            if np.linalg.norm(wn) < 1e-9:
+                continue
+            wn = wn / np.linalg.norm(wn)
+            if abs(np.dot(wn, n)) < 0.98:
+                continue
+            ov = min((G @ t).max(), (W @ t).max()) - max((G @ t).min(), (W @ t).min())
+            if ov > 1.0:
+                k = round(float(np.dot(W.mean(axis=0) - G.mean(axis=0), wn)), 1)
+                if abs(k) > 14.0:
+                    continue
+                cover[k] = cover.get(k, 0.0) + ov
+        main = max(cover.items(), key=lambda kv: kv[1]) if cover else None
+        if main is None or main[1] < 0.5 * span:
+            continue                      # no wall under this gable (open end)
+        assert abs(main[0]) <= 0.3, (plan, structure, g['v'], d, cover)
+    if structure == 'stick':
+        assert not mv
+    else:
+        assert mv
+    _scene(faces)
+
