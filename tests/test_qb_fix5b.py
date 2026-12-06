@@ -138,3 +138,62 @@ def test_a17_posts_never_stand_without_their_beam(plan):
         r = v3._STAGE_RANK.get(key, 4)
         if v3._stage_allows('post', r):
             assert v3._stage_allows('beam', r), key
+
+
+# -- CQ-10 one ordered renderer chain: DennGL -> Quick 3D -> Classic 3D ----------------------
+
+def _standin_quick(monkeypatch, ok=True):
+    from PySide6.QtCore import Signal
+    import viewer3d_quick as vq
+
+    class StandInQuick(v3.Viewer3DWidget):
+        failed = Signal(str)
+        renderer_name = 'quick'
+
+        def __init__(self, parent=None, load_qml=True):
+            super().__init__(parent)
+            self._standin_internal = 'quick-only'
+
+    monkeypatch.setattr(vq, 'QuickViewer3DWidget', StandInQuick)
+    monkeypatch.setattr(vq, 'quick_available', lambda: (ok, '' if ok else 'stand-in: no Quick'))
+    return StandInQuick
+
+
+def _dialog(plan='shed'):
+    from tests._offscreen import app
+    app()
+    return v3.Viewer3DDialog(_faces(plan, rich=False), renderer='classic')
+
+
+def test_cq10_denngl_failure_goes_to_quick_then_classic(monkeypatch):
+    StandIn = _standin_quick(monkeypatch, ok=True)
+    dlg = _dialog()
+    try:
+        old = dlg._view
+        old._cam['az'] = 1.234
+        old._denngl_only = 'gl'
+        dlg.renderer_kind = 'denngl'                   # as if DennGL had started
+        dlg._quick_failed('GL 3.3 context lost')
+        q = dlg._view
+        assert type(q) is StandIn and dlg.renderer_kind == 'quick'
+        assert q._cam['az'] == 1.234                   # shared view state carried over
+        assert not hasattr(q, '_denngl_only')          # renderer internals do not cross
+        assert q._standin_internal == 'quick-only'
+        q.failed.emit('scene graph: device lost')      # Quick fails too
+        assert type(dlg._view) is v3.Viewer3DWidget and dlg.renderer_kind == 'classic'
+        assert [k for k, _r in dlg.renderer_log] == ['denngl', 'quick']
+        assert 'DennGL unavailable' in dlg._hint.text() and 'Quick 3D unavailable' in dlg._hint.text()
+    finally:
+        dlg.close()
+
+
+def test_cq10_denngl_failure_skips_an_unavailable_quick(monkeypatch):
+    _standin_quick(monkeypatch, ok=False)
+    dlg = _dialog()
+    try:
+        dlg.renderer_kind = 'denngl'
+        dlg._quick_failed('GL 3.3 context lost')
+        assert type(dlg._view) is v3.Viewer3DWidget and dlg.renderer_kind == 'classic'
+        assert [k for k, _r in dlg.renderer_log] == ['denngl', 'quick']
+    finally:
+        dlg.close()

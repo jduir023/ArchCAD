@@ -8573,6 +8573,20 @@ class Viewer3DWidget(QWidget):
         self.update()
 
 
+_BASE_VIEW_KEYS = None
+
+
+def _base_view_keys(parent=None):
+    """Attribute names a plain Viewer3DWidget sets up: the view state every renderer shares."""
+    global _BASE_VIEW_KEYS
+    if _BASE_VIEW_KEYS is None:
+        w = Viewer3DWidget(parent)
+        _BASE_VIEW_KEYS = frozenset(vars(w))
+        w.hide()
+        w.deleteLater()
+    return _BASE_VIEW_KEYS
+
+
 RENDERER_ENV = 'DENNCAD_RENDERER'
 
 
@@ -9018,6 +9032,7 @@ class Viewer3DDialog(QDialog):
         self.setWindowTitle('DennCad 3D')
         self.renderer_kind = 'classic'
         self.renderer_note = ''
+        self.renderer_log = []
         self.resize(1180, 820)
         self.setStyleSheet(
             'QDialog{background:#0e1116;} QLabel{color:#cfe0f0;font-size:9pt;} '
@@ -9778,8 +9793,10 @@ class Viewer3DDialog(QDialog):
                     self.renderer_kind = 'denngl'
                     return view
                 self.renderer_note = f'DennGL unavailable: {why}'[:160]
+                self._log_renderer('denngl', why)
             except Exception as exc:  # never crash the 3D window
                 self.renderer_note = f'DennGL unavailable: {type(exc).__name__}: {exc}'[:160]
+                self._log_renderer('denngl', f'{type(exc).__name__}: {exc}')
         if renderer != 'classic':
             try:
                 from viewer3d_quick import QuickViewer3DWidget, quick_available
@@ -9790,8 +9807,10 @@ class Viewer3DDialog(QDialog):
                     self.renderer_kind = 'quick'
                     return view
                 self.renderer_note = why
+                self._log_renderer('quick', why)
             except Exception as exc:  # never crash the 3D window
                 self.renderer_note = f'{type(exc).__name__}: {exc}'
+                self._log_renderer('quick', self.renderer_note)
         self.renderer_kind = 'classic'
         return Viewer3DWidget(self)
 
@@ -9810,30 +9829,62 @@ class Viewer3DDialog(QDialog):
             return f'Classic 3D ({self.renderer_note})    ' + tip
         return tip
 
+    def _log_renderer(self, kind, reason):
+        """Keep (renderer, reason) for every renderer that could not start or draw (CQ-10)."""
+        log = list(getattr(self, 'renderer_log', None) or [])
+        log.append((kind, str(reason)[:160]))
+        self.renderer_log = log
+        import logging
+        logging.getLogger('denncad.3d').warning('3D renderer %s unavailable: %s', kind, str(reason)[:160])
+
     def _quick_failed(self, reason):
-        """Quick 3D / DennGL could not draw: swap in Classic 3D with the same state."""
+        """The live view could not draw: swap in the next renderer of the one ordered chain
+        (DennGL, then Quick 3D, then Classic 3D) with the same view state (CQ-10). Each
+        reason is kept in ``renderer_log`` and the note names every renderer that failed."""
         old = self._view
         if self.renderer_kind not in ('quick', 'denngl') or old is None:
             return
         failed_kind = 'DennGL' if self.renderer_kind == 'denngl' else 'Quick 3D'
+        self._log_renderer(self.renderer_kind, reason)
         rel = getattr(old, 'release', None) if failed_kind == 'DennGL' else None
         if rel is not None:
             try:
                 rel()
             except Exception:
                 pass
-        new = Viewer3DWidget(self)
+        new, kind = None, 'classic'
+        if failed_kind == 'DennGL':
+            try:
+                from viewer3d_quick import QuickViewer3DWidget, quick_available
+                ok, why = quick_available()
+                if ok:
+                    new = QuickViewer3DWidget(self, load_qml=getattr(self, "_quick_load_qml", True))
+                    kind = 'quick'
+                else:
+                    self._log_renderer('quick', why)
+            except Exception as exc:  # never crash the 3D window
+                self._log_renderer('quick', f'{type(exc).__name__}: {exc}')
+                new = None
+        if new is None:
+            new = Viewer3DWidget(self)
+        # Carry the shared view state (camera, stage, toggles, faces). Only keys every 3D view
+        # has: a renderer's own internals (GL objects, upload queues) never cross over.
+        shared = _base_view_keys(self)
         for key in list(vars(new)):
-            if key in vars(old):
+            if key in vars(old) and (kind == 'classic' or key in shared):
                 setattr(new, key, getattr(old, key))
         lay = self.layout()
         lay.replaceWidget(old, new)
         old.hide()
         old.deleteLater()
         new.menu_requested.connect(self._show_menu)
+        if kind != 'classic':
+            new.failed.connect(self._quick_failed)
         self._view = new
-        self.renderer_kind = 'classic'
-        self.renderer_note = f'{failed_kind} unavailable: {reason}'[:160]
+        self.renderer_kind = kind
+        names = {'denngl': 'DennGL', 'quick': 'Quick 3D'}
+        self.renderer_note = '; '.join(f'{names.get(k, k)} unavailable: {r}'
+                                       for k, r in self.renderer_log)[:160]
         hint = getattr(self, '_hint', None)
         if hint is not None:
             hint.setText(self._hint_text())
