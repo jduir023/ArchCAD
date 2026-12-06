@@ -1255,11 +1255,18 @@ class DennGLWidget(v3.Viewer3DWidget):
             self._request_frame()   # passes were resized for the still: settle the screen again
 
     def save_png(self, path, supersample=2):
-        img = self.render_image(max(1, self.width()) * supersample,
-                                max(1, self.height()) * supersample)
+        """Save Image: the view's frame at the view's size.  supersample > 1 renders the
+        still at N x and filters it back down (anti-aliasing), so the file is the size and
+        framing on screen, not N x larger (QB-A18).  Falls back to the screen grab."""
+        ss = max(1, int(supersample or 1))
+        vw, vh = self._view_px()
+        img = self.render_image(vw * ss, vh * ss)
         if img is None or img.isNull():
             return super().save_png(path, supersample=supersample)
-        return img.save(path)
+        if ss > 1:
+            img = img.scaled(vw, vh, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        return bool(img.save(path))
 
     def grab(self, *args):
         if not args and not self._failed and self._ctx is not None:

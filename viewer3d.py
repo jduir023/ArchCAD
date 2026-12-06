@@ -8260,6 +8260,30 @@ class Viewer3DWidget(QWidget):
         }
 
     def save_png(self, path, supersample=2):
+        """Save Image writes the picture on screen: same renderer, camera, toggles and
+        size (QB-A02 / QB-A13).  Only when the view cannot be grabbed does it fall back
+        to the painter, then scaled back to the view's size."""
+        img = self._screen_image(supersample)
+        if img is None or img.isNull():
+            img = self._painter_image(supersample)
+        return bool(img is not None and not img.isNull() and img.save(path))
+
+    def _view_px(self):
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        return max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr)))
+
+    def _screen_image(self, supersample=1):
+        """The widget exactly as drawn on screen (children included), or None."""
+        try:
+            pm = self.grab()
+        except Exception:
+            return None
+        if pm is None or pm.isNull():
+            return None
+        return pm.toImage().convertToFormat(QImage.Format.Format_RGB32)
+
+    def _painter_image(self, supersample=2):
+        supersample = max(1, int(supersample or 1))
         w = max(1, self.width()) * supersample
         h = max(1, self.height()) * supersample
         img = QImage(w, h, QImage.Format.Format_RGB32)
@@ -8273,7 +8297,11 @@ class Viewer3DWidget(QWidget):
                     mode=self._mode, hud=self._hud(), reflect=self._reflect,
                     filters=self._filters())
         p.end()
-        return img.save(path)
+        if supersample > 1:
+            vw, vh = self._view_px()
+            img = img.scaled(vw, vh, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        return img
 
     def reset_view(self):
         w = max(1, self.width())

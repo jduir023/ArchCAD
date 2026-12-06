@@ -31,7 +31,7 @@ import numpy as np
 from PySide6.QtCore import (
     QByteArray, QObject, QSize, QTimer, QUrl, Qt, Signal, Slot,
 )
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 import viewer3d as v3
@@ -1387,6 +1387,19 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     # -- drawing -------------------------------------------------------------
     def paintEvent(self, _e):
         pass
+
+    def _screen_image(self, supersample=1):
+        """Save Image = the Quick 3D frame on screen (QB-A02), never the Classic painter:
+        the scene graph's own framebuffer at the view's device size."""
+        q = getattr(self, '_quick', None)
+        if q is not None and not self._failed:
+            try:
+                img = q.grabFramebuffer()
+            except Exception:
+                img = None
+            if img is not None and not img.isNull():
+                return img.convertToFormat(QImage.Format.Format_RGB32)
+        return super()._screen_image(supersample)
 
     def update(self, *args):
         # Camera-only orbit (the official fps probe) must not queue a
