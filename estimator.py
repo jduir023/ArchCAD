@@ -3258,6 +3258,22 @@ class MaterialEstimator:
 
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
+        report = self._run(scene_items, settings)
+        # B3 GC 12:54 (owner skipped the frost question): frost depth stays
+        # 12 in; every job with footings warns until a frost depth is set
+        # for the job (2024 IRC R403.1.4 / R403.1.4.1). Warning only, no
+        # takeoff change. settings.frost_depth_set comes from the project
+        # file (frost_depth_in saved); missing = not set.
+        import takeoff_rules as _tr
+        w = _tr.frost_confirm_job_warning(
+            [ln.description for ln in report.lines],
+            bool(getattr(settings, 'frost_depth_set', False)))
+        if w and w not in report.warnings:
+            report.warnings.append(w)
+        return report
+
+    def _run(self, scene_items: list[dict],
+             settings: EstimatorSettings) -> MaterialReport:
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')

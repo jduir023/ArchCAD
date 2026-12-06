@@ -8,6 +8,7 @@ practice and catalog values (not code) are named here and say so.
 from __future__ import annotations
 
 import math
+import re
 
 import irc2024_tables as T
 from code_tables import (STAIR_MAX_RISER_IN, STAIR_MIN_TREAD_IN,
@@ -553,13 +554,27 @@ FROST_CONFIRM_WARNING = (
 
 def frost_confirm_warning(frost_depth_in) -> str:
     """The 'confirm local frost depth' text when no frost depth was entered
-    for the job, else ''. Not wired into the takeoff until the owner picks
-    the policy (GC 11:15)."""
+    for the job, else ''. The takeoff uses frost_confirm_job_warning (B3 GC
+    12:54: on every job with footings until a frost depth is set)."""
     try:
         f = float(frost_depth_in)
     except (TypeError, ValueError):
         return FROST_CONFIRM_WARNING
     return '' if f > 0 else FROST_CONFIRM_WARNING
+
+
+_FOOTING_LINE_RE = re.compile(r'footing|footer|sonotube|tube form|post hole', re.I)
+
+
+def frost_confirm_job_warning(descriptions, frost_depth_set: bool) -> str:
+    """FROST_CONFIRM_WARNING for a job whose list has footings (post and
+    deck footings, footers, tube forms, pole-barn post holes) when no frost
+    depth was set for it; else ''. B3 GC 12:54: warning only."""
+    if frost_depth_set:
+        return ''
+    if any(_FOOTING_LINE_RE.search(str(d or '')) for d in descriptions or ()):
+        return FROST_CONFIRM_WARNING
+    return ''
 
 
 def footing_above_frost_warning(footing_bottom: float, frost_depth_in: float | None,

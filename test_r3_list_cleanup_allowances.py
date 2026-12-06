@@ -312,7 +312,7 @@ def test_pole_barn_list_is_unchanged():
     # was 5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d.
     # B3 GC-A15/A36/A19: column vs carrier connectors, skirt minus doors, size warning.
     # was fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5.
-    assert got == 'ef9a0af5e9e2b18edbab19eff82c187a0b684257e6fd4b6b8d2e14bbe478b6fc'
+    assert got == 'b9abb3c18d01447c488804f309b31d8741863ba8bd69d548ae24884852631d84'  # B3 GC 12:54 frost-depth-not-set warning on jobs with footings (was ef9a0af5e9e2b18e...)
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

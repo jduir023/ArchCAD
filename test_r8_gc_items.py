@@ -46,7 +46,9 @@ def _plan(warnings):
     """Drop the jurisdiction note so plan-only warning lists still pin."""
     ky = MaterialEstimator._KY_JURISDICTION_NOTE
     # B3 (GC-A32): the climate-zone insulation note is not a plan warning.
-    return [w for w in warnings if w != ky and not w.startswith('Climate zone not set')]
+    # B3 GC 12:54: nor is the job-level 'frost depth not set' notice.
+    return [w for w in warnings if w != ky and not w.startswith('Climate zone not set')
+            and not w.startswith('Frost depth not set')]
 
 
 def _house(walls, extra=(), **kw):
@@ -99,7 +101,8 @@ def test_warnings_in_list_text_plain_text_and_csv():
     one_rows = list(csv.reader(io.StringIO(one.to_csv())))
     assert ['Warning', ky, '', '', ''] in one_rows
     assert not any(r and r[0] == 'Warning' and r[1] != ky
-                   and not r[1].startswith('Climate zone not set') for r in one_rows)
+                   and not r[1].startswith('Climate zone not set')
+                   and not r[1].startswith('Frost depth not set') for r in one_rows)  # B3 GC 12:54
 
 
 # -- item 5: trim waste, trusses ceil + 1 -------------------------------------

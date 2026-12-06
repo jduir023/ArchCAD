@@ -341,6 +341,29 @@ def test_frost_confirm_warning_text_is_ready():
     assert 'Confirm the local frost depth' in w
     assert R.frost_confirm_warning(24) == ''
 
+
+def test_frost_warning_on_every_job_with_footings_until_set():
+    """B3 GC 12:54: owner skipped the frost question. 12 in stays; every
+    job with footings warns until a frost depth is set; no takeoff change."""
+    w = R.FROST_CONFIRM_WARNING
+    for bt in ('building', 'deck', 'shed', 'garage', 'pole_barn', 'pergola',
+               'carport', 'gazebo', 'porch'):
+        rep = _run(bt) if bt != 'pole_barn' else _pole_barn()
+        assert w in rep.warnings, bt
+        assert rep.warnings.count(w) == 1
+        s = EstimatorSettings(building_type=bt)
+        s.frost_depth_set = True
+        items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "X"}]
+        rep2 = MaterialEstimator().run(items, s)
+        assert w not in rep2.warnings, bt
+        rep1 = MaterialEstimator().run(items, EstimatorSettings(building_type=bt))
+        assert ([(l.description, l.qty) for l in rep1.lines]
+                == [(l.description, l.qty) for l in rep2.lines]), bt
+    # A slab job with no footing lines does not warn.
+    assert R.frost_confirm_job_warning(['Concrete slab (ready-mix)'], False) == ''
+    assert R.frost_confirm_job_warning(['Post hole concrete'], False) == w
+    assert R.frost_confirm_job_warning(['Post hole concrete'], True) == ''
+
 def test_r507_5_all_360_cells_and_book_check_guard():
     # GC 11:32: all 360 2024 cells loaded; next-column fallback is a guard.
     import code_tables as C
