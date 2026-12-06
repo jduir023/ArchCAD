@@ -293,10 +293,11 @@ def test_stick_30x40_and_24x24_takeoffs():
     # Bare plans have no center bearing under the joist lap.
     assert any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in a.warnings)
     assert any(CEILING_JOIST_CENTER_BEARING_NOTE in w for w in b.warnings)
-    # R802.5 PE note on both (table not in the app)
-    # B2 F8: the warning cites the 2024 IRC (section TODO-B3), not the 2021 number
-    assert any('2024 IRC ceiling joist span table' in w for w in a.warnings)
-    assert any('2024 IRC ceiling joist span table' in w for w in b.warnings)
+    # B2 F8: the warning cites 2024 IRC R802.5, never TODO or the 2021 edition
+    assert any('2024 IRC R802.5' in w for w in a.warnings)
+    assert any('2024 IRC R802.5' in w for w in b.warnings)
+    assert not any('TODO' in w for w in a.warnings + b.warnings)
+    assert not any('2021 IRC' in w for w in a.warnings + b.warnings)
 
 
 def test_stick_lvl_triggers():

@@ -466,6 +466,30 @@ def test_gc_f1_other_measured_units_unchanged():
     assert ReportLine('X', 'trim', 2.46, 'lf').qty_str() == '2.5'
 
 
+def test_gc_f1_owner_list_rounds_cu_yd_up_same_helper():
+    """The owner count list uses the same ceil-to-0.1 as the table (GC F1b)."""
+    from estimator import render_material_list, round_cuyd_up, MaterialReport
+    assert round_cuyd_up(3.05) == 3.1
+    assert round_cuyd_up(2.44) == 2.5
+    assert round_cuyd_up(6.31) == 6.4
+    assert round_cuyd_up(13.03) == 13.1
+    ln = ReportLine('Concrete & Footings', 'Post footing concrete (ready-mix)', 3.05, 'cu yd')
+    assert ln.purchase_qty() == round_cuyd_up(3.05) == 3.1
+    ln.refresh_list_fields('house')
+    assert '3.1' in ln.display
+    assert '3 cu yd' not in ln.display
+    r = MaterialReport()
+    r.lines = [
+        ReportLine('Concrete & Footings', 'Post footing concrete (ready-mix)', 3.05, 'cu yd'),
+        ReportLine('Concrete & Footings', 'Post footing concrete (ready-mix) 2', 2.44, 'cu yd'),
+    ]
+    text = render_material_list(r)
+    assert '3.1 cu yd' in text
+    assert '2.5 cu yd' in text
+    assert '3 cu yd' not in text
+    assert '2.4 cu yd' not in text
+
+
 # F2: float noise in a canvas width must not change the label, note or group
 def test_gc_f2_window_labels_round_not_truncate():
     noisy = 36 - 3.0e-14                                  # 35.99999999999997
@@ -573,9 +597,12 @@ def test_gc_f8_ceiling_joist_warning_cites_2024_not_2021():
     r = MaterialEstimator().run(_wrect(30, 20), EstimatorSettings(**_only('roof')))
     msgs = [w for w in r.warnings if w.startswith('Ceiling joist span is a supplier/PE check')]
     assert len(msgs) == 1
-    assert '2024 IRC' in msgs[0] and 'TODO-B3' in msgs[0]
-    assert '2021' not in msgs[0] and 'R802.5' not in msgs[0]
+    from estimator import IRC_EDITION, CEILING_JOIST_CITE
+    assert IRC_EDITION in msgs[0] and CEILING_JOIST_CITE in msgs[0]
+    assert 'TODO' not in msgs[0] and '2021' not in msgs[0]
     assert 'no span value was invented' in msgs[0]
+    assert f'{IRC_EDITION} {CEILING_JOIST_CITE}' in r.lines[0].notes or any(
+        f'{IRC_EDITION} {CEILING_JOIST_CITE}' in (ln.notes or '') for ln in r.lines)
 
 
 # ==== F6 (owner via CQ): roof and wall material on EVERY project type ======
