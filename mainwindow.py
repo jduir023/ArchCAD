@@ -62,6 +62,23 @@ import re
 
 _log = logging.getLogger(__name__)
 
+import project_io
+from project_settings import ProjectSettings
+
+# Estimator-block keys this build writes itself. On save they are rebuilt from
+# the widgets; any other key in the opened file's block is kept (CQ-07).
+_EST_MANAGED_KEYS = frozenset((
+    'concrete_supply', 'truss_source', 'wind_speed_mph', 'wind_exposure',
+    'ground_snow_psf', 'prefer_2ply_beams', 'lumber_species', 'roof_framing',
+    'stick_roof_style', 'rafter_overhang_ft', 'pb_band_size', 'pb_hole_dia_in',
+    'pb_bags_per_hole', 'drywall_wall_in', 'drywall_ceiling_in', 'building_type',
+    'building_type_label', 'ceiling_ht_ft', 'pb_col_height_ft', 'pb_roof_color',
+    'pb_wall_color', 'pb_trim_color', 'pb_wainscot', 'pb_wainscot_height_ft',
+    'pb_wainscot_color', 'wainscot_on', 'wainscot_height_ft', 'wainscot_material',
+    'wainscot_color', 'deck_surface', 'deck_cover',
+    'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
+))
+
 WIND_SPEED_MIN = 85
 WIND_SPEED_MAX = 200
 WIND_SPEED_DEFAULT = 115
@@ -5199,7 +5216,22 @@ class MainWindow(QMainWindow):
         self._est_apply_preset(presets[idx][1])
 
     def _est_apply_preset(self, preset: dict):
-        """Load a KY/IRC-code preset into the estimator widgets and calculate."""
+        """Load a KY/IRC-code preset into the estimator widgets and calculate.
+
+        Replacing an auto-drawn plan is ONE undo step: the remove and the new
+        load sit in one macro, so a single Ctrl+Z brings the previous plan back
+        (Wren gate 6d)."""
+        n_old = len(self._preset_plan_top_items())
+        if not n_old:
+            return self._est_apply_preset_body(preset)
+        stack = self._canvas._undo_stack
+        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+        try:
+            return self._est_apply_preset_body(preset)
+        finally:
+            stack.endMacro()
+
+    def _est_apply_preset_body(self, preset: dict):
         p = dict(preset)
         p.pop('_desc', None)
         self._est_loading = True
@@ -5207,10 +5239,7 @@ class MainWindow(QMainWindow):
         draw_key = p.pop('_draw', None)
         # Clear any previously auto-drawn preset plan so a shell preset isn't
         # taken off from leftover rooms.  The operator's own items are kept.
-        _scene = self._canvas.scene()
-        for _it in list(_scene.items()):
-            if getattr(_it, '_preset_plan', False):
-                _scene.removeItem(_it)
+        self._remove_preset_plan_items()
         # 1) Building type first — sets section visibility and per-type defaults.
         label = p.pop('_type_label', None)
         if label:
@@ -5569,6 +5598,26 @@ class MainWindow(QMainWindow):
             x0 += w + gap
         return items
 
+    def _preset_plan_top_items(self) -> list:
+        scene = self._canvas.scene()
+        tagged = [it for it in scene.items() if getattr(it, '_preset_plan', False)]
+        return [it for it in tagged
+                if not (it.parentItem() is not None
+                        and getattr(it.parentItem(), '_preset_plan', False))]
+
+    def _remove_preset_plan_items(self) -> int:
+        """Remove the auto-drawn preset plan as ONE undo step (CP-UI-001).
+
+        Ctrl+Z brings back the previous plan, including edits made to it."""
+        scene = self._canvas.scene()
+        top = self._preset_plan_top_items()
+        if not top:
+            return 0
+        cmd = _DeleteCmd(scene, top)
+        cmd.setText(f'Replace preset plan ({len(top)} item(s))')
+        self._canvas._undo_stack.push(cmd)
+        return len(top)
+
     def _est_commit_plan(self, items: list):
         """Put a generated plan on the canvas and frame it."""
         scene = self._canvas.scene()
@@ -5584,14 +5633,25 @@ class MainWindow(QMainWindow):
         self._refresh_sheet_start()
 
     def _est_draw_floorplan(self, program_key: str, w_ft: float, l_ft: float):
-        """Auto-draw an editable room layout for a floor-plan preset."""
-        scene = self._canvas.scene()
-        for it in list(scene.items()):
-            if getattr(it, '_preset_plan', False):
-                scene.removeItem(it)
-        items = self._est_make_floorplan(program_key, w_ft, l_ft)
-        if items:
-            self._est_commit_plan(items)
+        """Auto-draw an editable room layout for a floor-plan preset.
+
+        Replacing a plan is ONE undo step: remove + load sit in one macro, so a
+        single Ctrl+Z brings the previous plan back (Wren gate 6d)."""
+        n_old = len(self._preset_plan_top_items())
+        if not n_old:
+            items = self._est_make_floorplan(program_key, w_ft, l_ft)
+            if items:
+                self._est_commit_plan(items)
+            return
+        stack = self._canvas._undo_stack
+        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+        try:
+            self._remove_preset_plan_items()
+            items = self._est_make_floorplan(program_key, w_ft, l_ft)
+            if items:
+                self._est_commit_plan(items)
+        finally:
+            stack.endMacro()
 
     def _scene_dicts_for_3d(self, uids=False):
         from items import GroupItem
@@ -5687,10 +5747,8 @@ class MainWindow(QMainWindow):
                     if hasattr(self, '_est_pb_wainscot_ht') else 3.0,
                 'wainscot_color': self._est_pb_color_hex('wainscot'),
             }
-        try:
-            pitch = int(self._est_pitch.currentText().split('/')[0])
-        except Exception:
-            pitch = 6
+        ps = self._project_settings()
+        pitch = int(ps.roof_pitch)
         eave = float(self._est_rafter_overhang.value())
         fdn_map = {
             'Posts (4x4)': 'piers',
@@ -5777,7 +5835,7 @@ class MainWindow(QMainWindow):
             structure=structure, pole=pole, rich=bool(rich),
             roof_framing=roof_framing,
             floor_system=self._est_floor_system_value(),
-            plate_count={'Single (1)': 1, 'Double (2)': 2}.get(self._est_plates.currentText(), 2))
+            plate_count=ps.plate_count)
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False):
@@ -7189,7 +7247,7 @@ class MainWindow(QMainWindow):
 
         _set(new_p, new_o)
         self._canvas._undo_stack.push(_PropCmd(
-            'Edit roof', lambda: _set(new_p, new_o), lambda: _set(cur_p, cur_o)))
+            'Materials: Edit roof', lambda: _set(new_p, new_o), lambda: _set(cur_p, cur_o)))
         return True
 
     def _est_set_floor_edit(self, floor_system=None, crawl_ht=None, joist_size=None) -> bool:
@@ -7220,7 +7278,7 @@ class MainWindow(QMainWindow):
 
         new = (new_fs, new_cr, new_js)
         _set(new)
-        self._canvas._undo_stack.push(_PropCmd('Edit floor', lambda: _set(new), lambda: _set(old)))
+        self._canvas._undo_stack.push(_PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
         return True
 
     def _fix_set_size(self, item, w, h) -> bool:
@@ -7288,7 +7346,8 @@ class MainWindow(QMainWindow):
         try:
             with open(path, 'r', encoding='utf-8') as f:
                 est = (json.load(f) or {}).get('estimator') or {}
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            _log.warning('deck options not read from %s: %s', path, exc)
             est = {}
         ds = est.get('deck_surface') if isinstance(est, dict) else None
         if isinstance(ds, dict) and ds.get('material') == 'composite':
@@ -8497,6 +8556,11 @@ class MainWindow(QMainWindow):
         self._est_emit_load_warnings([])
 
     def _est_write_settings_to_file(self, path: str) -> None:
+        """Rewrite only the estimator block of an existing file (atomic).
+
+        Save no longer calls this: the estimator block is filled by the save
+        hook ``_est_fill_project`` and written with the drawing in one pass.
+        """
         import json
         if not path:
             return
@@ -8506,86 +8570,102 @@ class MainWindow(QMainWindow):
             if not isinstance(data, dict):
                 return
             est = dict(data.get('estimator') or {})
-            est['concrete_supply'] = self._est_concrete_supply_value()
-            est['truss_source'] = self._est_truss_source_value()
-            est['wind_speed_mph'] = self._est_wind_speed_value()
-            est['wind_exposure'] = self._est_wind_exposure_value()
-            est['ground_snow_psf'] = self._est_ground_snow_value()
-            est['prefer_2ply_beams'] = self._est_prefer_2ply_beams_value()
-            est['lumber_species'] = self._est_lumber_species_value()
-            est['roof_framing'] = (
-                'truss' if self._est_roof_system.currentText().startswith('Truss')
-                else 'stick')
-            est['stick_roof_style'] = (
-                'hip' if self._est_stick_style.currentText().startswith('Hip')
-                else 'gable')
-            # Old files with no overhang field stay field-free unless the
-            # user moves the eave off the legacy 24 in.
-            if ('rafter_overhang_ft' in est
-                    or getattr(self, '_est_overhang_in_file', True)
-                    or self._est_rafter_overhang.value() != RAFTER_OVERHANG_LEGACY_IN):
-                est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
-            est['pb_band_size'] = self._est_pb_band_size_value()
-            est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
-            est['pb_bags_per_hole'] = self._est_pb_bags_value()
-            wall_in = self._est_drywall_in_value(self._est_drywall_wall)
-            ceil_in = self._est_drywall_in_value(self._est_drywall_ceiling)
-            if wall_in:
-                est['drywall_wall_in'] = wall_in
-            else:
-                est.pop('drywall_wall_in', None)
-            if ceil_in:
-                est['drywall_ceiling_in'] = ceil_in
-            else:
-                est.pop('drywall_ceiling_in', None)
-            if hasattr(self, '_est_bldg_type'):
-                est['building_type'] = _PROJECT_TYPE_KEY.get(
-                    self._est_bldg_type.currentText(), 'building')
-                est['building_type_label'] = self._est_bldg_type.currentText()
-            if hasattr(self, '_est_ceil_ht'):
-                est['ceiling_ht_ft'] = self._est_ceil_ht.value()
-            if hasattr(self, '_est_pb_col_ht'):
-                est['pb_col_height_ft'] = self._est_pb_col_ht.value()
-            # Per-building metal colors: write only on pole-barn projects so
-            # house files stay free of the new keys until the type is a barn.
-            bkey_w = _PROJECT_TYPE_KEY.get(
-                self._est_bldg_type.currentText(), 'building') if hasattr(
-                    self, '_est_bldg_type') else 'building'
-            if bkey_w == 'pole_barn' and hasattr(self, '_est_pb_roof_color'):
-                est['pb_roof_color'] = self._est_pb_color_hex('roof')
-                est['pb_wall_color'] = self._est_pb_color_hex('wall')
-                est['pb_trim_color'] = self._est_pb_color_hex('trim')
-                if hasattr(self, '_est_pb_wainscot'):
-                    est['pb_wainscot'] = bool(self._est_pb_wainscot.isChecked())
-                    est['pb_wainscot_height_ft'] = float(self._est_pb_wainscot_ht.value())
-                    est['pb_wainscot_color'] = self._est_pb_color_hex('wainscot')
-            # Building wainscot: keys only when it is on and the project is
-            # not a pole barn, so old and wainscot-free files stay byte-identical.
-            for k in ('wainscot_on', 'wainscot_height_ft',
-                      'wainscot_material', 'wainscot_color'):
-                est.pop(k, None)
-            if (bkey_w != 'pole_barn' and hasattr(self, '_est_wain_on')
-                    and self._est_wain_on.isChecked()):
-                wst = self._est_wain_state()
-                est['wainscot_on'] = True
-                est['wainscot_height_ft'] = wst['height_ft']
-                est['wainscot_material'] = wst['material']
-                est['wainscot_color'] = wst['color']
-            for k in ('deck_surface', 'deck_cover'):
-                est.pop(k, None)
-            if self._deck_opt('material') == 'composite':
-                est['deck_surface'] = {'material': 'composite',
-                                       'style': self._deck_opt('comp_style'),
-                                       'color': self._deck_opt('comp_color')}
-            if self._deck_opt('cover') != 'none':
-                est['deck_cover'] = {'style': self._deck_opt('cover'),
-                                     'roofing': self._deck_opt('cover_roofing'),
-                                     'pitch': float(self._deck_opt('cover_pitch'))}
-            data['estimator'] = est
-            with open(path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            data['estimator'] = self._est_fill_block(est, keep_keys=set(est))
+            project_io.atomic_write_json(path, data, keep_backup=False)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError,
+                project_io.ProjectSaveError) as exc:
+            _log.warning('estimator settings not written to %s: %s', path, exc)
             return
+
+    def _est_fill_project(self, project: dict) -> None:
+        """Save hook: rebuild the estimator block inside the project dict."""
+        prev = project.get('estimator')
+        base = ({k: v for k, v in prev.items() if k not in _EST_MANAGED_KEYS}
+                if isinstance(prev, dict) else {})
+        project['estimator'] = self._est_fill_block(base)
+
+    def _est_fill_block(self, est: dict, keep_keys=()) -> dict:
+        """Write the estimator widgets' values into ``est`` and return it."""
+        est['concrete_supply'] = self._est_concrete_supply_value()
+        est['truss_source'] = self._est_truss_source_value()
+        est['wind_speed_mph'] = self._est_wind_speed_value()
+        est['wind_exposure'] = self._est_wind_exposure_value()
+        est['ground_snow_psf'] = self._est_ground_snow_value()
+        est['prefer_2ply_beams'] = self._est_prefer_2ply_beams_value()
+        est['lumber_species'] = self._est_lumber_species_value()
+        est['roof_framing'] = (
+            'truss' if self._est_roof_system.currentText().startswith('Truss')
+            else 'stick')
+        est['stick_roof_style'] = (
+            'hip' if self._est_stick_style.currentText().startswith('Hip')
+            else 'gable')
+        # Old files with no overhang field stay field-free unless the
+        # user moves the eave off the legacy 24 in.
+        if ('rafter_overhang_ft' in est
+                or getattr(self, '_est_overhang_in_file', True)
+                or self._est_rafter_overhang.value() != RAFTER_OVERHANG_LEGACY_IN):
+            est['rafter_overhang_ft'] = self._est_rafter_overhang.value() / 12.0
+        est['pb_band_size'] = self._est_pb_band_size_value()
+        est['pb_hole_dia_in'] = self._est_pb_hole_dia_value()
+        est['pb_bags_per_hole'] = self._est_pb_bags_value()
+        wall_in = self._est_drywall_in_value(self._est_drywall_wall)
+        ceil_in = self._est_drywall_in_value(self._est_drywall_ceiling)
+        if wall_in:
+            est['drywall_wall_in'] = wall_in
+        else:
+            est.pop('drywall_wall_in', None)
+        if ceil_in:
+            est['drywall_ceiling_in'] = ceil_in
+        else:
+            est.pop('drywall_ceiling_in', None)
+        if hasattr(self, '_est_bldg_type'):
+            est['building_type'] = _PROJECT_TYPE_KEY.get(
+                self._est_bldg_type.currentText(), 'building')
+            est['building_type_label'] = self._est_bldg_type.currentText()
+        if hasattr(self, '_est_ceil_ht'):
+            est['ceiling_ht_ft'] = self._est_ceil_ht.value()
+        if hasattr(self, '_est_pb_col_ht'):
+            est['pb_col_height_ft'] = self._est_pb_col_ht.value()
+        # Per-building metal colors: write only on pole-barn projects so
+        # house files stay free of the new keys until the type is a barn.
+        bkey_w = _PROJECT_TYPE_KEY.get(
+            self._est_bldg_type.currentText(), 'building') if hasattr(
+                self, '_est_bldg_type') else 'building'
+        if bkey_w == 'pole_barn' and hasattr(self, '_est_pb_roof_color'):
+            est['pb_roof_color'] = self._est_pb_color_hex('roof')
+            est['pb_wall_color'] = self._est_pb_color_hex('wall')
+            est['pb_trim_color'] = self._est_pb_color_hex('trim')
+            if hasattr(self, '_est_pb_wainscot'):
+                est['pb_wainscot'] = bool(self._est_pb_wainscot.isChecked())
+                est['pb_wainscot_height_ft'] = float(self._est_pb_wainscot_ht.value())
+                est['pb_wainscot_color'] = self._est_pb_color_hex('wainscot')
+        # Building wainscot: keys only when it is on and the project is
+        # not a pole barn, so old and wainscot-free files stay byte-identical.
+        for k in ('wainscot_on', 'wainscot_height_ft',
+                  'wainscot_material', 'wainscot_color'):
+            est.pop(k, None)
+        if (bkey_w != 'pole_barn' and hasattr(self, '_est_wain_on')
+                and self._est_wain_on.isChecked()):
+            wst = self._est_wain_state()
+            est['wainscot_on'] = True
+            est['wainscot_height_ft'] = wst['height_ft']
+            est['wainscot_material'] = wst['material']
+            est['wainscot_color'] = wst['color']
+        for k in ('deck_surface', 'deck_cover'):
+            est.pop(k, None)
+        if self._deck_opt('material') == 'composite':
+            est['deck_surface'] = {'material': 'composite',
+                                   'style': self._deck_opt('comp_style'),
+                                   'color': self._deck_opt('comp_color')}
+        if self._deck_opt('cover') != 'none':
+            est['deck_cover'] = {'style': self._deck_opt('cover'),
+                                 'roofing': self._deck_opt('cover_roofing'),
+                                 'pitch': float(self._deck_opt('cover_pitch'))}
+        # Pitch, floor system, crawl height, plates, joist size (CQ-02).
+        # Defaults stay out of old files unless the file already had them.
+        self._project_settings().to_estimator_block(
+            est, keep_keys=set(keep_keys) | set(getattr(self, '_est_ps_in_file', ())))
+        return est
 
     def _est_read_settings_from_file(self, path: str) -> None:
         import json
@@ -8609,6 +8689,8 @@ class MainWindow(QMainWindow):
         stick_style = 'gable'
         overhang_ft = RAFTER_OVERHANG_LEGACY_FT
         overhang_in_file = False
+        # Missing keys (old files) = the fresh-window widget defaults.
+        proj_set, proj_present = ProjectSettings(), set()
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -8707,8 +8789,10 @@ class MainWindow(QMainWindow):
                 stick_style = stick_roof_style_from_acad(data)
                 overhang_ft = rafter_overhang_from_acad(data)
                 overhang_in_file = 'rafter_overhang_ft' in est
-            except (OSError, json.JSONDecodeError, TypeError, AttributeError):
-                pass
+                proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
+                warnings.extend(ps_warn)
+            except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
+                _log.warning('estimator settings not read from %s: %s', path, exc)
         was = getattr(self, '_est_loading', False)
         self._est_loading = True
         try:
@@ -8757,6 +8841,8 @@ class MainWindow(QMainWindow):
             self._est_set_stick_roof_style(stick_style)
             self._est_set_rafter_overhang_ft(overhang_ft)
             self._est_overhang_in_file = overhang_in_file
+            self._est_apply_project_settings(proj_set)
+            self._est_ps_in_file = set(proj_present)
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -8770,10 +8856,13 @@ class MainWindow(QMainWindow):
         orig_open = canvas.open_project
         orig_new = canvas.new_project
 
+        # The estimator block is written in the same atomic write as the
+        # drawing (one file write per save; CQ-04).
+        canvas.add_save_hook(self._est_fill_project)
+
         def save_project(force_dialog=False):
             ok = orig_save(force_dialog=force_dialog)
             if ok:
-                self._est_write_settings_to_file(canvas.project_path)
                 self._est_settings_dirty = False
                 self._sync_title()
             return ok
@@ -8794,6 +8883,7 @@ class MainWindow(QMainWindow):
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_ps_in_file = set()
             self._est_reset_type_defaults()
             self._deck_opts = dict(_DECK_OPTS_DEFAULT)
             self._est_settings_dirty = False
@@ -8900,9 +8990,35 @@ class MainWindow(QMainWindow):
 
     def _est_floor_system_value(self) -> str:
         key = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
-        if key not in _ENCLOSED_KEYS:
-            return ''
-        return str(self._est_floor_system.currentData() or '')
+        return self._project_settings().floor_system_for(key in _ENCLOSED_KEYS)
+
+    def _project_settings(self) -> ProjectSettings:
+        """The project's building settings (pitch, floor, crawl, plates, joist).
+
+        The estimator and the 3D model both read this object; the Materials
+        widgets are its editor and the .acad estimator block its storage."""
+        try:
+            pitch = int(self._est_pitch.currentText().split('/')[0])
+        except (TypeError, ValueError):
+            pitch = ProjectSettings.roof_pitch
+        return ProjectSettings(
+            roof_pitch=pitch,
+            floor_system=str(self._est_floor_system.currentData() or ''),
+            crawl_space_ht_in=float(self._est_crawl_ht.value()),
+            plate_count={'Single (1)': 1, 'Double (2)': 2}.get(
+                self._est_plates.currentText(), 2),
+            joist_size=self._est_joist_sz.currentText(),
+        )
+
+    def _est_apply_project_settings(self, ps: ProjectSettings) -> None:
+        """Put a ProjectSettings into the Materials widgets (file open)."""
+        if self._est_pitch.findText(ps.pitch_text) >= 0:
+            self._est_pitch.setCurrentText(ps.pitch_text)
+        self._est_pick_data(self._est_floor_system, ps.floor_system)
+        self._est_crawl_ht.setValue(float(ps.crawl_space_ht_in))
+        self._est_plates.setCurrentText(ps.plates_text)
+        if self._est_joist_sz.findText(ps.joist_size) >= 0:
+            self._est_joist_sz.setCurrentText(ps.joist_size)
 
     def _est_decking_value(self) -> str:
         data = self._est_deck_type.currentData()
@@ -8981,11 +9097,12 @@ class MainWindow(QMainWindow):
         pb_girt_map  = {'24" o.c.': 24.0, '36" o.c.': 36.0, '48" o.c.': 48.0, '60" o.c.': 60.0}
         pb_purlin_map = {'24" o.c.': 24.0, '36" o.c.': 36.0}
         d_specs, w_specs = self._est_get_openings()
+        ps = self._project_settings()
         settings = EstimatorSettings(
             post_spacing_x_ft  = self._est_post_sx.value(),
             post_spacing_y_ft  = self._est_post_sy.value(),
             post_height_ft     = self._est_post_ht.value(),
-            joist_size         = self._est_joist_sz.currentText(),
+            joist_size         = ps.joist_size,
             floor_system       = self._est_floor_system_value(),
             decking_type       = self._est_decking_value(),
             deck_board_width   = self._est_brd_width.value(),
@@ -8996,9 +9113,9 @@ class MainWindow(QMainWindow):
                                   else '2x6'),
             stud_spacing       = stud_sp_map.get(self._est_stud_sp.currentText(), 16),
             stud_size          = self._est_stud_sz.currentText(),
-            plate_count        = plates_map.get(self._est_plates.currentText(), 2),
+            plate_count        = ps.plate_count,
             ceiling_ht_ft      = self._est_ceil_ht.value(),
-            roof_pitch         = pitch_map.get(self._est_pitch.currentText(), 4),
+            roof_pitch         = ps.roof_pitch,
             rafter_spacing     = int(float(self._est_rafter_sp.currentText().split('"')[0])),
             rafter_overhang_ft = self._est_rafter_overhang.value() / 12.0,
             roof_framing       = ('truss' if self._est_roof_system.currentText().startswith('Truss') else 'stick'),
@@ -9017,7 +9134,7 @@ class MainWindow(QMainWindow):
             window_count       = sum(s['qty'] for s in w_specs),
             foundation_type    = fdn_map.get(self._est_foundation.currentText(), ('posts','4x4'))[0],
             post_size          = fdn_map.get(self._est_foundation.currentText(), ('posts','4x4'))[1],
-            crawl_space_ht_in  = self._est_crawl_ht.value(),
+            crawl_space_ht_in  = ps.crawl_space_ht_in,
             building_type      = btype_key,
             num_stories        = num_stories,
             include_fixtures   = self._est_chk_fixtures.isChecked(),

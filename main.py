@@ -214,6 +214,13 @@ def main():
         dsc.isolate_qt_caches()
     except Exception:
         pass
+    try:
+        # After isolate_qt_caches: a redirected LOCALAPPDATA keeps probe logs
+        # out of the owner's folder. Rotating log + error dialog (CQ-08).
+        import crash_log
+        crash_log.install_crash_handlers()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName('DennCad')
     app.setOrganizationName('DennTech')

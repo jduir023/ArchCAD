@@ -240,12 +240,52 @@ def _proc_ver():
     return _PROC_VER_CACHE[0]
 
 
+_PROC_DIR_CACHE = {}
+
+
+def _proc_tex_dir():
+    """Folder for baked procedural textures (QB-A29).
+
+    A source checkout keeps the worktree scratch (not TEMP: live_dgl isolate()
+    redirects TEMP, and tempfile.gettempdir() may be cached from before the
+    redirect). An installed build (frozen, Program Files, or MSIX WindowsApps)
+    has a read-only program folder, so it uses the per-user cache under
+    LOCALAPPDATA like the other caches. DENNCAD_PROC_TEX_DIR overrides both.
+    """
+    import os
+    import sys
+    override = os.environ.get('DENNCAD_PROC_TEX_DIR', '').strip()
+    if override:
+        return Path(override)
+    key = os.environ.get('LOCALAPPDATA', '')
+    hit = _PROC_DIR_CACHE.get(key)
+    if hit is None:
+        hit = _PROC_DIR_CACHE[key] = _proc_tex_dir_uncached()
+    return hit
+
+
+def _proc_tex_dir_uncached():
+    import os
+    import sys
+    app_dir = Path(__file__).resolve().parent
+    scratch = app_dir / '.cp_scratch' / 'proc_tex'
+    if not getattr(sys, 'frozen', False):
+        try:
+            scratch.mkdir(parents=True, exist_ok=True)
+            probe = scratch / '.write_probe'
+            probe.write_bytes(b'')
+            probe.unlink()
+            return scratch
+        except OSError:
+            pass
+    base = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+    return Path(base) / 'DennTech' / 'DennCad' / 'cache' / 'proc_tex'
+
+
 def _procedural_map_paths(name, size=1024):
     """Cache albedo / normal / roughness PNGs for a procedural texture name."""
     from scene3d import texture_rgba
-    # Worktree scratch, not TEMP: live_dgl isolate() redirects TEMP, and
-    # tempfile.gettempdir() may also be cached from before the redirect.
-    cache = Path(__file__).resolve().parent / '.cp_scratch' / 'proc_tex'
+    cache = _proc_tex_dir()
     cache.mkdir(parents=True, exist_ok=True)
     maps = {}
     safe = ''.join(ch if ch.isalnum() or ch in '._-' else '_' for ch in str(name))
@@ -321,8 +361,11 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
             try:
                 maps = _procedural_map_paths(alb, size=1024)
             except Exception as e:
-                Path(__file__).resolve().parent.joinpath(
-                    '.cp_scratch', 'proc_tex_error.txt').write_text(repr(e), encoding='utf-8')
+                try:
+                    (_proc_tex_dir() / 'proc_tex_error.txt').write_text(
+                        repr(e), encoding='utf-8')
+                except OSError:
+                    pass
                 raise
             # Stone / brick / block carry the maker's color in the baked
             # albedo (tint mode 0 keeps it); rib, batten and shake are
