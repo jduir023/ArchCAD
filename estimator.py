@@ -4879,6 +4879,105 @@ class MaterialEstimator:
 
     _PIECE_TOL_IN = 3.0
 
+    @staticmethod
+    def _room_story(r) -> int:
+        raw = r.get('_story', 1) if isinstance(r, dict) else 1
+        try:
+            return int(raw) if raw not in (None, '') else 1
+        except (TypeError, ValueError):
+            return 1
+
+    def _piece_under_rooms(self, g: dict, rooms, scene_items) -> list:
+        """Rooms whose ceiling is this clipped roof piece: centre inside the
+        piece, the top story there (a room under another story's room is
+        dropped: its ceiling is that floor), cut to the piece box. Rooms are
+        drawn wall to wall, so the joists sit inside the bearing walls, never
+        on the overhang; a piece with no room under it (a porch strip) has
+        none and so no ties (owner 3:14 PM, Wren gate 10 #1)."""
+        pool, seen = [], set()
+        extra = [d for d in (scene_items or [])
+                 if isinstance(d, dict) and d.get('type') == 'room']
+        for r in list(rooms or []) + extra:
+            if not isinstance(r, dict):
+                continue
+            try:
+                b = self._box(r)
+            except Exception:
+                continue
+            st = self._room_story(r)
+            key = (round(b[0]), round(b[1]), round(b[2]), round(b[3]), st)
+            if key in seen:
+                continue
+            seen.add(key)
+            cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+            if g['x0'] <= cx <= g['x1'] and g['y0'] <= cy <= g['y1']:
+                pool.append((r, b, st))
+        under = []
+        for r, b, st in pool:
+            area = max(1e-6, (b[2] - b[0]) * (b[3] - b[1]))
+            covered = False
+            for _r2, b2, st2 in pool:
+                if st2 <= st:
+                    continue
+                ox = min(b[2], b2[2]) - max(b[0], b2[0])
+                oy = min(b[3], b2[3]) - max(b[1], b2[1])
+                if ox > 0 and oy > 0 and ox * oy >= 0.5 * area:
+                    covered = True
+                    break
+            if covered:
+                continue
+            cx0, cy0 = max(b[0], g['x0']), max(b[1], g['y0'])
+            cx1, cy1 = min(b[2], g['x1']), min(b[3], g['y1'])
+            if (cx0, cy0, cx1, cy1) != tuple(b) and not r.get('rotation'):
+                r = dict(r, x=cx0, y=cy0, w=cx1 - cx0, h=cy1 - cy0)
+            under.append(r)
+        return under
+
+    def piece_ceiling_joist_lines(self, items, settings=None):
+        """Ceiling joists of the per-drawn-piece roof, as the takeoff lists
+        them, for the 3D view: per job {'box', 'along_y', 'offsets', 'lap',
+        'rf'} (box = the room cut to its clipped piece, wall to wall).
+        None when the roof is not framed per piece or is not stick framed
+        (the 3D view keeps its own chords then)."""
+        from roof_hardware_data import truss_stations_in
+        s = settings or EstimatorSettings()
+        if str(getattr(s, 'roof_framing', 'stick') or 'stick') != 'stick':
+            return None
+        roofs = [d for d in (items or []) if isinstance(d, dict) and d.get('type') == 'roof']
+        rooms = [d for d in (items or []) if isinstance(d, dict)
+                 and d.get('type') == 'room' and self._room_story(d) <= 1]
+        if not self._roof_piece_mode(rooms, True, roofs):
+            return None
+        out = []
+        if bool(getattr(s, 'cathedral_ceiling', False)):
+            return out
+        r_sp = float(s.rafter_spacing or 16)
+        lap = float(CEILING_JOIST_LAP_PAST_CENTER_FT) * 12.0
+        for g in self._roof_piece_geoms(self._drawn_roof_pieces(rooms, roofs), []):
+            rf = g['rf']
+            under = self._piece_under_rooms(g, rooms, items)
+            if not under:
+                continue
+            sp = self._piece_settings(s, rf)
+            w, h = (g['x1'] - g['x0']) / 12.0, (g['y1'] - g['y0']) / 12.0
+            if self._stick_roof_is_hip(sp, [rf]):
+                along_y = w <= h
+                span, length = min(w, h), max(w, h)
+            else:
+                rdg = str(rf.get('ridge') or '').lower()
+                if rdg not in ('x', 'y'):
+                    rdg = 'y' if self.ridge_along_y(w, h) else 'x'
+                along_y = rdg != 'x'
+                span, length = (h, w) if rdg == 'x' else (w, h)
+            for _js, j_eave, r in self._ceiling_joist_jobs(under, span, length, along_y):
+                if r is None:
+                    continue
+                out.append({'box': tuple(float(v) for v in self._box(r)),
+                            'along_y': along_y,
+                            'offsets': truss_stations_in(j_eave * 12.0, r_sp),
+                            'lap': lap, 'rf': rf})
+        return out
+
     def _roof_piece_geoms(self, pieces: list, warnings: list) -> list:
         """Clip raw drawn roof pieces so nothing is framed or sheathed twice
         (GC-check-INTEG-f101ca4 #3).
@@ -5248,18 +5347,7 @@ class MaterialEstimator:
         total_area = 0.0
         notes = []
         for g in geoms:
-            under = []
-            for r in rooms:
-                bx0, by0, bx1, by1 = self._box(r)
-                cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
-                if g['x0'] <= cx <= g['x1'] and g['y0'] <= cy <= g['y1']:
-                    # Ceiling joists follow the clipped piece: a room that
-                    # runs past the piece is cut to it (Wren gate 10 #1).
-                    cx0, cy0 = max(bx0, g['x0']), max(by0, g['y0'])
-                    cx1, cy1 = min(bx1, g['x1']), min(by1, g['y1'])
-                    if (cx0, cy0, cx1, cy1) != (bx0, by0, bx1, by1) and not r.get('rotation'):
-                        r = dict(r, x=cx0, y=cy0, w=cx1 - cx0, h=cy1 - cy0)
-                    under.append(r)
+            under = self._piece_under_rooms(g, rooms, scene_items)
             part = MaterialReport()
             a = self._frame_roof_piece(part, sched, g, settings, under, scene_items)
             total_area += a
