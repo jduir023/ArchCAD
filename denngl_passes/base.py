@@ -350,6 +350,7 @@ class MaterialBinder:
             'u_hue_neutral': float(m.get('hue_neutral', 0.0)),
             'u_lap': tuple(float(x) for x in (m.get('lap') or (0.0, 0.0, 0.0, 0.0))),   # r8 lap siding
             'u_frame': tuple(float(x) for x in (m.get('frame') or (0.0, 0.0, 0.0, 0.0))),   # r12 framing members
+            'u_panel': tuple(float(x) for x in (m.get('panel') or (0.0, 0.0, 0.0, 0.0))),   # QB-A19 OSB joints
         }
 
 

@@ -243,3 +243,28 @@ def test_a20_shingle_courses_are_us_five_inch():
     body = glsl.split('void proc_asphalt')[1].split('\n}\n')[0]
     assert 'SHINGLE_EXPOSURE_IN = 5.0' in glsl and '5.625' not in body
     assert 'inch.y / SHINGLE_EXPOSURE_IN' in body and 'inch.x / 12.0' in body
+
+
+# -- QB-A19 OSB sheathing shows 4x8 panel joints ---------------------------------------------
+
+def test_a19_osb_panel_joints_on_a_staggered_4x8_grid():
+    import scene3d
+    import pbr_materials as pm
+    spec = scene3d.MaterialResolver({}).spec('osb')
+    assert spec.tile == (96.0, 96.0)
+    m = pm.resolve(spec)
+    assert m['set'] == 'Chipboard005' and m['panel'] == (1.0, 0.5, 0.5, 1.0)
+    assert m['uv_scale'] == (96.0 / 36.0, 96.0 / 36.0)         # chips stay at true size
+    _h, alb = scene3d.texture_maps('osb', 256)[:2]
+    lum = np.asarray(alb, float).mean(axis=2) if np.ndim(alb) == 3 else np.asarray(alb, float)
+    field = float(np.median(lum))
+    assert lum[0, 60:200].mean() < 0.7 * field                   # course joint (48 in rows)
+    assert lum[128, 60:200].mean() < 0.7 * field
+    assert lum[20:110, 0].mean() < 0.7 * field                   # end joint, lower course at u = 0
+    assert lum[150:240, 128].mean() < 0.7 * field                # upper course staggered 48 in
+    assert lum[150:240, 0].mean() > 0.85 * field                 # ...and not at u = 0
+    from pathlib import Path
+    glsl = (Path(scene3d.__file__).parent / 'shaders' / 'material.glsl').read_text()
+    assert 'panel_joints(uv_tile, s)' in glsl
+    base = (Path(scene3d.__file__).parent / 'denngl_passes' / 'base.py').read_text()
+    assert "'u_panel'" in base

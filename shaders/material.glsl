@@ -127,6 +127,22 @@ void proc_vinyl(vec3 Nn, inout Surface s) {
 // along the member (side faces) or across its section (cut ends); T = member axis, |B| / |T| - 1 = piece seed.
 // Own procedural code, no texture files.
 uniform vec4 u_frame;               // r12: type (1 sawn, 2 LVL, 3 OSB, 4 PT), species (0 SPF .. 1 fir), incised, veneer stack (0 b2, 1 b1)
+uniform vec4 u_panel;               // QB-A19 sheathing joints: panel size in uv units (x, y), stagger per course, on
+
+// 4x8 sheathing joints (QB-A19): 1/8 in gaps on the panel grid, staggered half a panel per course,
+// faded out once a gap is under a pixel (no moire at distance).
+void panel_joints(vec2 uv, inout Surface s) {
+    vec2 p = uv / max(u_panel.xy, vec2(1e-4));
+    float row = floor(p.y);
+    vec2 f = fract(vec2(p.x + u_panel.z * mod(row, 2.0), p.y));
+    vec2 d_in = min(f, 1.0 - f) * vec2(96.0, 48.0);
+    float d = min(d_in.x, d_in.y);
+    float fw = max(fwidth(d), 1e-4);
+    float gap = 1.0 - smoothstep(0.0625, 0.0625 + fw, d);
+    float vis = 1.0 - smoothstep(0.6, 2.5, fw);
+    s.albedo *= 1.0 - 0.6 * gap * vis;
+    s.ao *= 1.0 - 0.45 * gap * vis;
+}
 
 float fr_h(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
 
@@ -349,6 +365,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     Tn = tl > 1e-5 ? Tn / tl : normalize(cross(abs(Nn.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0), Nn));
     vec3 Bn = cross(Nn, Tn) * (dot(cross(Nn, Tn), B) < 0.0 ? -1.0 : 1.0);
     mat3 tbn = mat3(Tn, Bn, Nn);
+    vec2 uv_tile = uv;                  // repeats of the spec tile (before the set-size scale)
     uv *= u_uv_scale;
     uv = parallax_uv(uv, transpose(tbn) * V);
     vec3 base = u_base_color;
@@ -369,6 +386,7 @@ Surface sample_surface(vec2 uv, vec3 Ng, vec3 T, vec3 B, vec3 V) {
     if (u_proc == 1) proc_asphalt(uv, tbn, s);
     if (u_proc == 2) proc_vinyl(Nn, s);
     if (u_proc == 3) proc_framing(uv, T, B, Nn, tbn, s);
+    if (u_panel.w > 0.5 && !bad_v(u_panel)) panel_joints(uv_tile, s);
     if (u_var.x > 0.0 || u_var.y > 0.0) {
         // tab-scale variation (shingles): smooth noise at the tab grid, so no hard cell edges
         float n1 = value_noise(uv * u_var.zw);

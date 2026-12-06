@@ -164,6 +164,9 @@ SEL_SUFFIX = '|sel'
 # courses, so one tile is 36 x 30 in (QB-A20; was 33.75 in = a metric 5-5/8 in course).
 SHINGLE_EXPOSURE_IN = 5.0
 SHINGLE_TILE = (36.0, 6 * SHINGLE_EXPOSURE_IN)
+# OSB sheathing: 4x8 sheets laid long side across, two staggered courses per tile (QB-A19).
+OSB_PANEL_IN = (96.0, 48.0)
+OSB_TILE = (96.0, 96.0)
 # Picked roof / floor / stair (QB-A16): an amber lift that contrasts in hue with
 # the navy, charcoal, green or white roofs and sidings the palettes offer (the old
 # faint blue only brightened a navy roof in its own hue).
@@ -430,7 +433,8 @@ class MaterialResolver:
         if kind == 'lines_ground':
             return MaterialSpec(key, '#dedad2', roughness=1.0, specular=0.0)
         if kind == 'osb':
-            return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=(48.0, 48.0))
+            # One tile = two 4x8 courses laid long side across, joints staggered 4 ft (QB-A19).
+            return MaterialSpec(key, '#d8b56a', roughness=0.85, albedo='osb', tile=OSB_TILE)
         if kind == 'wrap':             # house wrap (WRB): plain white-grey sheet, no printing
             return MaterialSpec(key, '#e8e6e0', roughness=0.82)
         if kind == 'metalwall':
@@ -1202,9 +1206,16 @@ def texture_maps(name, n=None):
         b3 = np.exp(-((d - 0.80) / 0.12) ** 2)
         lum = 0.5 + 0.38 * b1 + 0.3 * b2 + 0.14 * b3 + 0.04 * fine
     elif kind == 'osb':
-        flakes = _noise(rng, n, 6)
+        flakes = _noise(rng, n, 12)          # same chip size on the 96 in tile
         lum = 0.8 + 0.35 * flakes
         height = flakes * 0.3
+        # 4x8 panel joints (QB-A19): courses 48 in up, 96 in panels staggered half a panel.
+        jw = max(1.5 / n, 0.15 / OSB_TILE[0])
+        row = (vv * 2.0).astype(int)
+        jx = (uu + 0.5 * row) % 1.0
+        joint = (np.minimum(jx, 1.0 - jx) < jw) | (np.minimum((vv * 2.0) % 1.0, 1.0 - (vv * 2.0) % 1.0) < jw * 2.0)
+        lum = np.where(joint, lum * 0.45, lum)
+        height = np.where(joint, 0.0, height)
     if tint is None:
         tint = np.repeat(lum[..., None], 3, axis=2)
     if rough_override is not None:

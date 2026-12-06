@@ -104,6 +104,7 @@ PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel
 # from pbr.frag u_lap; one 48 in strip so the uv is the spec's own (scene3d tile).
 # r12 framing: framing members by tag (framing_mat.py: sawn SPF / fir, LVL, OSB, pressure treated); uv in inches
 PROC_SETS = {'proc:asphalt3tab': (1, (36.0, 33.75)), 'proc:vinyl_lap': (2, (48.0, 48.0)), 'proc:framing': (3, (1.0, 1.0))}
+OSB_PANEL_IN = (96.0, 48.0)     # QB-A19: a 4x8 sheet laid long side across
 VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 sits inside)
 
 # Task 9.4: how much each finish shows rain (look option 'wet' x this; pbr.frag u_wet_k).
@@ -384,6 +385,10 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
     })
     if tint == 'texture' and kind != 'siding':
         out['base'] = (1.0, 1.0, 1.0)      # photo colour as-is (grass, soil, OSB, plywood)
+    if kind == 'osb':
+        # QB-A19: 4x8 panel joints (pbr.frag u_panel): panel size in uv units (uv = repeats of the
+        # spec tile), half-panel stagger per 48 in course, on.
+        out['panel'] = (OSB_PANEL_IN[0] / float(tile[0]), OSB_PANEL_IN[1] / float(tile[1]), 0.5, 1.0)
     if kind == 'siding' and tint == 'texture':
         out['base'] = (1.0, 1.0, 1.0)      # brick: photo colour; spec base is '#ffffff' already
     if kind in ('siding', 'wain'):         # r8: board / lap lines stay aligned (no stochastic offsets)
