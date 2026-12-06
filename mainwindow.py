@@ -2,6 +2,7 @@
 DennCad — Main window  (Phase 4: Ribbon + Rulers + Scale + Page Boundary)
 """
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 from PySide6.QtWidgets import (
     QMainWindow, QToolBar, QStatusBar, QDockWidget, QWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolButton,
@@ -1882,6 +1883,7 @@ def _place_3d_inside_main(main, dlg, width=1180, height=820):
         dlg.resize(int(width), int(height))
         dlg.move(x, y)
     except Exception:
+        _crash_log.note_swallowed('mainwindow._place_3d_inside_main')
         pass
 
 
@@ -5221,15 +5223,30 @@ class MainWindow(QMainWindow):
         Replacing an auto-drawn plan is ONE undo step: the remove and the new
         load sit in one macro, so a single Ctrl+Z brings the previous plan back
         (Wren gate 6d)."""
-        n_old = len(self._preset_plan_top_items())
-        if not n_old:
-            return self._est_apply_preset_body(preset)
-        stack = self._canvas._undo_stack
-        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
-        try:
-            return self._est_apply_preset_body(preset)
-        finally:
-            stack.endMacro()
+        with self._keeping_preset_tags():
+            n_old = len(self._preset_plan_top_items())
+            if not n_old:
+                return self._est_apply_preset_body(preset)
+            stack = self._canvas._undo_stack
+            stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+            try:
+                return self._est_apply_preset_body(preset)
+            finally:
+                stack.endMacro()
+
+    def _keeping_preset_tags(self):
+        """Pushes made by the estimator page itself (preset load, size rows,
+        section labels, Materials edits) are not builder edits of the preset
+        plan; they keep its _preset_plan tags (CP-UI-001)."""
+        keep = getattr(self._canvas._undo_stack, 'keeping_preset_tags', None)
+        if keep is None:
+            import contextlib
+            return contextlib.nullcontext()
+        return keep()
+
+    def _est_push_keep_tags(self, cmd):
+        with self._keeping_preset_tags():
+            self._canvas._undo_stack.push(cmd)
 
     def _est_apply_preset_body(self, preset: dict):
         p = dict(preset)
@@ -5412,6 +5429,7 @@ class MainWindow(QMainWindow):
                 try:
                     fn(v)
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._est_apply_preset_body')
                     pass
         for k, v in deferred:
             fn = setters.get(k)
@@ -5419,6 +5437,7 @@ class MainWindow(QMainWindow):
                 try:
                     fn(v)
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._est_apply_preset_body')
                     pass
 
         # 6) Refresh truss/rafter row visibility to match the roof system.
@@ -5637,21 +5656,22 @@ class MainWindow(QMainWindow):
 
         Replacing a plan is ONE undo step: remove + load sit in one macro, so a
         single Ctrl+Z brings the previous plan back (Wren gate 6d)."""
-        n_old = len(self._preset_plan_top_items())
-        if not n_old:
-            items = self._est_make_floorplan(program_key, w_ft, l_ft)
-            if items:
-                self._est_commit_plan(items)
-            return
-        stack = self._canvas._undo_stack
-        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
-        try:
-            self._remove_preset_plan_items()
-            items = self._est_make_floorplan(program_key, w_ft, l_ft)
-            if items:
-                self._est_commit_plan(items)
-        finally:
-            stack.endMacro()
+        with self._keeping_preset_tags():
+            n_old = len(self._preset_plan_top_items())
+            if not n_old:
+                items = self._est_make_floorplan(program_key, w_ft, l_ft)
+                if items:
+                    self._est_commit_plan(items)
+                return
+            stack = self._canvas._undo_stack
+            stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+            try:
+                self._remove_preset_plan_items()
+                items = self._est_make_floorplan(program_key, w_ft, l_ft)
+                if items:
+                    self._est_commit_plan(items)
+            finally:
+                stack.endMacro()
 
     def _scene_dicts_for_3d(self, uids=False):
         from items import GroupItem
@@ -5873,6 +5893,7 @@ class MainWindow(QMainWindow):
         try:
             dlg.set_story_items(self._scene_dicts_for_3d())
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_open_3d')
             pass
         dlg._refresh()
         if reset:
@@ -5908,7 +5929,7 @@ class MainWindow(QMainWindow):
         def _set(t):
             cmb.setCurrentText(t)
         _set(new)
-        self._canvas._undo_stack.push(_PropCmd(
+        self._est_push_keep_tags(_PropCmd(
             'Materials: Edit foundation', lambda: _set(new), lambda: _set(cur)))
         return True
 
@@ -5951,6 +5972,7 @@ class MainWindow(QMainWindow):
             try:
                 self._prewarm_3d()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                 pass
             if self._reusable_3d_dialog() is None:
                 self._act_show_3d()
@@ -5959,6 +5981,7 @@ class MainWindow(QMainWindow):
                     try:
                         new.reject()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                         pass
         else:
             self._act_show_3d()
@@ -5968,6 +5991,7 @@ class MainWindow(QMainWindow):
                     try:
                         new.reject()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._on_classic_3d_toggled')
                         pass
 
     def _reusable_3d_dialog(self):
@@ -6019,6 +6043,7 @@ class MainWindow(QMainWindow):
         try:
             wh = self.windowHandle()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._hook_3d_screen_changes')
             wh = None
         if wh is None:
             return
@@ -6026,6 +6051,7 @@ class MainWindow(QMainWindow):
         try:
             wh.screenChanged.connect(lambda *_: self._reposition_stealth_3d())
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._hook_3d_screen_changes')
             self._3d_screen_hooked = False
 
     def _prewarm_3d(self):
@@ -6072,14 +6098,17 @@ class MainWindow(QMainWindow):
                     try:
                         dlg._view._request_frame()
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         pass
                     try:
                         fc = int(dlg._view.frame_count() or 0)
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         fc = 0
                     try:
                         _pin_window_beneath(self, dlg)
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         pass
                     # Load the current drawing into the tucked window as
                     # soon as QML can accept a scene. Waiting for IBL/AO
@@ -6092,6 +6121,7 @@ class MainWindow(QMainWindow):
                     try:
                         qml_ok = bool(dlg._view.is_ready())
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._prewarm_3d.check')
                         qml_ok = False
                     if ((qml_ok or stage >= 1)
                             and not getattr(dlg, '_denncad_primed_key', None)
@@ -6147,6 +6177,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             dlg.setWindowTitle('')
             dlg.setWindowOpacity(0.0)
@@ -6156,16 +6187,19 @@ class MainWindow(QMainWindow):
             try:
                 _stealth_window_styles(int(dlg.winId()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             try:
                 self.raise_()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
             try:
                 # Pin after raise_ so the tucked window stays immediately
                 # beneath main (owned windows cannot do this).
                 _pin_window_beneath(self, dlg)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._tuck_3d_stealth')
                 pass
         except RuntimeError:
             return
@@ -6177,6 +6211,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             dlg.setWindowTitle('DennCad 3D')
             dlg.setWindowOpacity(1.0)
@@ -6187,16 +6222,19 @@ class MainWindow(QMainWindow):
             try:
                 _visible_window_styles(int(dlg.winId()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             dlg.show()
             dlg.raise_()
             try:
                 dlg.activateWindow()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
             try:
                 dlg._view._request_frame()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
         except RuntimeError:
             return
@@ -6209,6 +6247,7 @@ class MainWindow(QMainWindow):
             _place_3d_inside_main(self, dlg)
             _pin_window_beneath(self, dlg)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._reposition_stealth_3d')
             pass
 
     def _on_3d_user_close(self, dlg, event):
@@ -6219,12 +6258,14 @@ class MainWindow(QMainWindow):
                 event.accept()
                 return
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_user_close')
             pass
         event.ignore()
         try:
             if getattr(dlg, 'set_loading', None):
                 dlg.set_loading(False)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_user_close')
             pass
         self._tuck_3d_stealth(dlg, first=False)
 
@@ -6242,6 +6283,7 @@ class MainWindow(QMainWindow):
             old._on_user_close = None
             old._denncad_prewarm = False
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._retire_3d_dialog')
             pass
         try:
             old.close()
@@ -6332,6 +6374,7 @@ class MainWindow(QMainWindow):
         try:
             self.statusBar().showMessage(msg, 4000)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_pick')
             pass
 
 
@@ -6369,6 +6412,7 @@ class MainWindow(QMainWindow):
                 from viewer3d_denngl import denngl_available
                 rich = denngl_available()[0]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
                 rich = False
             if not rich:
                 renderer = 'quick'
@@ -6377,6 +6421,7 @@ class MainWindow(QMainWindow):
                 from viewer3d_quick import quick_available
                 rich = quick_available()[0]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
                 rich = False
         deck_side, deck_depth = 'none', 144
         choice = self._plan_deck_choice()
@@ -6441,6 +6486,7 @@ class MainWindow(QMainWindow):
                 return False
             return True
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._3d_warmup_pipelines_ready')
             return False
 
     def _wait_3d_prewarm(self, timeout_s=8.0):
@@ -6467,6 +6513,7 @@ class MainWindow(QMainWindow):
                     if dlg is not None:
                         dlg._view._request_frame()
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._wait_3d_prewarm')
                     pass
                 ready = dlg is not None and self._3d_warmup_pipelines_ready(dlg)
                 if ready:
@@ -6529,6 +6576,7 @@ class MainWindow(QMainWindow):
                 return False
             return fc > int(pushed)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._3d_house_ready')
             return False
 
     def _apply_3d_drawing(self, dlg, faces, kw, key):
@@ -6590,12 +6638,14 @@ class MainWindow(QMainWindow):
                 picked.connect(self._on_3d_pick)
                 view._denncad_picked_bound = True
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         bind = getattr(view, 'bind_edit_host', None)
         if bind is not None:
             try:
                 bind(self)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         if not getattr(dlg, '_denncad_3d_undo_shortcuts', False):
             try:
@@ -6609,10 +6659,12 @@ class MainWindow(QMainWindow):
                     sc.activated.connect(slot)
                 dlg._denncad_3d_undo_shortcuts = True
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
         try:
             dlg._fdn.currentIndexChanged.connect(self._remember_3d_foundation)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
             pass
 
     def _act_show_3d(self):
@@ -6631,6 +6683,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg.set_loading(False)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
                 pass
             self._hide_lightweight_3d_loading()
             self._reveal_3d_dialog(dlg)
@@ -6642,6 +6695,7 @@ class MainWindow(QMainWindow):
             try:
                 self._prewarm_3d()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
                 pass
             dlg = self._reusable_3d_dialog()
         if dlg is None:
@@ -6710,6 +6764,7 @@ class MainWindow(QMainWindow):
             try:
                 dlg._view._request_frame()
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                 pass
             if (key is not None
                     and getattr(dlg, '_denncad_primed_key', None) != key
@@ -6722,6 +6777,7 @@ class MainWindow(QMainWindow):
                     try:
                         qml_ok = bool(dlg._view.is_ready())
                     except Exception:
+                        _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                         qml_ok = False
                     # Do not wait for IBL/AO/MSAA (stage 4, 8 frames)
                     # before loading the shell; that delayed walls and
@@ -6729,6 +6785,7 @@ class MainWindow(QMainWindow):
                     # a scene.
                     can_apply = qml_ok or stage >= 1 or n > 20
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._finish_3d_when_warm')
                     can_apply = n > 20
                 if can_apply:
                     dlg._denncad_priming = True
@@ -6776,6 +6833,7 @@ class MainWindow(QMainWindow):
         try:
             dlg.set_loading(False)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._finish_show_3d')
             pass
         self._hide_lightweight_3d_loading()
 
@@ -6790,6 +6848,7 @@ class MainWindow(QMainWindow):
                 try:
                     dlg._view._request_frame()
                 except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._watch_3d_loading.check')
                     pass
                 if dlg._view.warm_done() or state['n'] > 400:
                     dlg.set_loading(False)
@@ -7233,7 +7292,7 @@ class MainWindow(QMainWindow):
         row['applied_label'] = new
         room.label = new
         room.update()
-        self._canvas._undo_stack.push(_PropCmd(
+        self._est_push_keep_tags(_PropCmd(
             'Rename room',
             lambda it=room, v=new, r=row: _write(it, v, r),
             lambda it=room, v=old, r=row: _write(it, v, r)))
@@ -7267,6 +7326,7 @@ class MainWindow(QMainWindow):
                 roofs = [it for it in self._canvas.scene().items()
                          if isinstance(it, RoofItem) and getattr(it, 'peak_in', None) is None]
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._est_set_roof_edit')
                 roofs = []
         old_rp = [(r, r.pitch) for r in roofs]
         new_n = int(new_p.split('/')[0])
@@ -7283,7 +7343,7 @@ class MainWindow(QMainWindow):
                     pass
 
         _set(new_p, new_o, new_rp)
-        self._canvas._undo_stack.push(_PropCmd(
+        self._est_push_keep_tags(_PropCmd(
             'Materials: Edit roof', lambda: _set(new_p, new_o, new_rp),
             lambda: _set(cur_p, cur_o, old_rp)))
         return True
@@ -7316,7 +7376,7 @@ class MainWindow(QMainWindow):
 
         new = (new_fs, new_cr, new_js)
         _set(new)
-        self._canvas._undo_stack.push(_PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
+        self._est_push_keep_tags(_PropCmd('Materials: Edit floor', lambda: _set(new), lambda: _set(old)))
         return True
 
     def _fix_set_size(self, item, w, h) -> bool:
@@ -7789,7 +7849,7 @@ class MainWindow(QMainWindow):
                 pairs.append((it, before, after))
         host = [(it, before_hs[id(it)], it.host_state()) for it in hosted]
         if pairs or host:
-            self._canvas._undo_stack.push(
+            self._est_push_keep_tags(
                 _GeomSnapCmd(self._geom_apply, pairs, 'Resize room', host))
             if gone:
                 self._canvas.status_notice.emit(detach_notice_text(len(gone)))
@@ -9898,11 +9958,13 @@ class MainWindow(QMainWindow):
         try:
             txt = self._est_foundation.currentText()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_access_foundation')
             txt = ''
         _items.set_access_foundation(self._FDN_ACCESS_KIND.get(txt, 'piers' if txt.startswith('Posts') else 'slab'))
         try:
             self._canvas.scene().update()
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._sync_access_foundation')
             pass
 
     def _fill_prop_door_access(self, item):
@@ -11928,11 +11990,13 @@ class MainWindow(QMainWindow):
             try:
                 dlg._denncad_pos_before_min = (int(dlg.x()), int(dlg.y()))
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 dlg._denncad_pos_before_min = None
             try:
                 # hide() can drop a QQuickWidget swapchain; park off-screen.
                 dlg.move(-32000, -32000)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
             return
         pos = getattr(dlg, '_denncad_pos_before_min', None)
@@ -11940,16 +12004,19 @@ class MainWindow(QMainWindow):
             try:
                 dlg.move(pos[0], pos[1])
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
             dlg._denncad_pos_before_min = None
         else:
             try:
                 _place_3d_inside_main(self, dlg)
             except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
                 pass
         try:
             _pin_window_beneath(self, dlg)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._park_tucked_3d_for_minimize')
             pass
 
     def closeEvent(self, event):
@@ -12005,6 +12072,7 @@ class MainWindow(QMainWindow):
             import d3d_shader_cache as _dsc
             _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._drop_3d_on_exit')
             pass
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is not None:
@@ -12019,6 +12087,7 @@ class MainWindow(QMainWindow):
             import d3d_shader_cache as _dsc
             _dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._drop_3d_on_exit')
             pass
 
     def _sync_title(self):

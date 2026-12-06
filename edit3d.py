@@ -6,6 +6,7 @@ model. No new saved fields. A click or a cancelled drag pushes nothing.
 """
 from __future__ import annotations
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 import math
 
 import qt_compat  # noqa: F401  PySide6 shims (CQ); load before any item code
@@ -160,6 +161,7 @@ def refresh_open_3d(canvas):
     try:
         win = canvas.window()
     except Exception:
+        _crash_log.note_swallowed('edit3d.refresh_open_3d')
         return
     refresh = getattr(win, '_refresh_3d_from_plan', None)
     if refresh is None:
@@ -167,6 +169,7 @@ def refresh_open_3d(canvas):
     try:
         refresh(throttle=False)
     except Exception:
+        _crash_log.note_swallowed('edit3d.refresh_open_3d')
         pass
 
 

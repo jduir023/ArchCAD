@@ -27,6 +27,7 @@ Coordinates: scene inches. Plan X → world X, plan Y → world Y, Z up.
 """
 from __future__ import annotations
 
+import crash_log as _crash_log  # CQ-08: logged, not silent
 import math
 import sys
 import os
@@ -476,6 +477,7 @@ def _specs():
             from fixtures import FIXTURE_SPECS
             _SPEC_CACHE = FIXTURE_SPECS
         except Exception:
+            _crash_log.note_swallowed('viewer3d._specs')
             _SPEC_CACHE = {}
     return _SPEC_CACHE
 
@@ -1222,6 +1224,7 @@ def _rich_wall(wall, d, wt):
     try:
         fin = finish_from_wall_dict(d, float(wall.get('height') or 96.0))
     except Exception:
+        _crash_log.note_swallowed('viewer3d._rich_wall')
         fin = None
     wall['uid'] = d.get('_uid3d')
     wall['finish'] = fin.to_dict() if fin is not None else {}
@@ -4215,6 +4218,7 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                     design, float(along_ft or 8.0),
                     bool(getattr(s, 'prefer_2ply_beams', False)))[0]
             except Exception:
+                _crash_log.note_swallowed('viewer3d.framing_layout.floor_layout')
                 girder_spec = ''
         elif n_beams and upper:
             try:
@@ -4223,6 +4227,7 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
                     design, float(s.post_spacing_x_ft or 8.0),
                     bool(getattr(s, 'prefer_2ply_beams', False)))[0]
             except Exception:
+                _crash_log.note_swallowed('viewer3d.framing_layout.floor_layout')
                 girder_spec = ''
         grid_posts = []
         if not upper and not crawl and str(getattr(s, 'foundation_type', '')) == 'posts':
@@ -4617,6 +4622,7 @@ def has_buildable_3d(item_dicts):
                 try:
                     specs = _specs()
                 except Exception:
+                    _crash_log.note_swallowed('viewer3d.has_buildable_3d')
                     specs = {}
             ftype = d.get('fixture_type', '')
             spec = specs.get(ftype)
@@ -6367,6 +6373,7 @@ def _home_part_fixture(d):
         blob = f'{ftype} {label}'.lower()
         return any(w in blob for w in _HOME_PART_WORDS)
     except Exception:
+        _crash_log.note_swallowed('viewer3d._home_part_fixture')
         return False
 
 
@@ -9064,6 +9071,7 @@ class Viewer3DWidget(QWidget):
                     mode=self._mode, reflect=self._reflect,
                     filters=self._filters())
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DWidget.paintEvent')
                 img = None
             if img is not None and not img.isNull():
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -9243,6 +9251,7 @@ def floor_edit_available(host):
     try:
         fdn = host._est_foundation.currentText()
     except Exception:
+        _crash_log.note_swallowed('viewer3d.floor_edit_available')
         pass
     enclosed = fs is not None and not fs.isHidden() and not fdn.startswith('Concrete Pad')
     deck = js is not None and not js.isHidden()
@@ -9480,6 +9489,7 @@ class Viewer3DDialog(QDialog):
         try:
             fc0 = int(view.frame_count() or 0)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             fc0 = 0
         self._denncad_house_fc0 = fc0
         # Invalidate warmup-scene warm_done immediately so a reveal cannot
@@ -9500,6 +9510,7 @@ class Viewer3DDialog(QDialog):
                 view._ground_first_done = False
                 view._shell_sent = False
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
                 pass
         # Update existing bars in place; never shiboken6.delete the layout.
         def _set_combo(attr, value, by_data=False):
@@ -9515,11 +9526,13 @@ class Viewer3DDialog(QDialog):
                 elif isinstance(value, str) and w.findText(value) >= 0:
                     w.setCurrentText(value)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing._set_combo')
                 pass
             finally:
                 try:
                     w.blockSignals(False)
                 except Exception:
+                    _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing._set_combo')
                     pass
         _set_combo('_roof', self._roof_style)
         _set_combo('_fdn', foundation, by_data=True)
@@ -9532,14 +9545,17 @@ class Viewer3DDialog(QDialog):
             try:
                 view.set_story_items(items)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
                 pass
         try:
             view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             pass
         try:
             view._request_frame()
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
             pass
 
     def reject(self):
@@ -9805,6 +9821,7 @@ class Viewer3DDialog(QDialog):
             sc2.activated.connect(self._forward_alt_v)
             self._alt_v_shortcut_app = sc2
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._setup')
             pass
         self._install_alt_v_filters()
         self._sync_framing_to_stage()
@@ -9999,6 +10016,7 @@ class Viewer3DDialog(QDialog):
             res = pick(float(lp.x()), float(lp.y()), emit=False)
             return host._3d_item_for_pick(res), res
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._pick_under')
             return None, None
 
     def _menu_edit3d(self, menu, item, res):
@@ -10233,6 +10251,7 @@ class Viewer3DDialog(QDialog):
             if app is not None:
                 app.installEventFilter(self)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._install_alt_v_filters')
             pass
 
     def _alt_v_dialog_active(self):
@@ -10242,6 +10261,7 @@ class Viewer3DDialog(QDialog):
             if getattr(self, '_denncad_prewarm', False):
                 return False
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._alt_v_dialog_active')
             return False
         return True
 
@@ -10258,6 +10278,7 @@ class Viewer3DDialog(QDialog):
                             Qt.Key.Key_Alt, Qt.Key.Key_AltGr) and not e.isAutoRepeat():
                         self._alt_menu_armed = True
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.eventFilter')
             pass
         return super().eventFilter(obj, e)
 
@@ -10275,6 +10296,7 @@ class Viewer3DDialog(QDialog):
             try:
                 p = p.parent()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 p = None
                 break
         if p is None:
@@ -10288,17 +10310,20 @@ class Viewer3DDialog(QDialog):
                         p = w
                         break
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 p = None
         if p is None:
             return
         try:
             mb = p.menuBar()
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
             return
         for act in mb.actions():
             try:
                 menu = act.menu()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                 menu = None
             if menu is None:
                 continue
@@ -10316,12 +10341,14 @@ class Viewer3DDialog(QDialog):
                     try:
                         menu.activateWindow()
                     except Exception:
+                        _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                         pass
                 except Exception:
                     try:
                         menu.show()
                         menu.raise_()
                     except Exception:
+                        _crash_log.note_swallowed('viewer3d.Viewer3DDialog._forward_alt_v')
                         pass
                 return
 
@@ -10394,6 +10421,7 @@ class Viewer3DDialog(QDialog):
             try:
                 rel()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._quick_failed')
                 pass
         new = Viewer3DWidget(self)
         for key in list(vars(new)):
@@ -10500,6 +10528,7 @@ class Viewer3DDialog(QDialog):
         try:                        # QB: owner yard switches (DennGL; no effect in Quick / Classic)
             from denngl_passes.veg_lib import toggles as veg_sw
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog._build_menu')
             veg_sw = None
         for label, get, put in (() if veg_sw is None else (
                 ('Foliage', veg_sw.foliage_enabled, veg_sw.set_foliage_enabled),
@@ -10840,6 +10869,7 @@ def shutdown_all_3d_windows():
         import d3d_shader_cache as dsc
         dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
     except Exception:
+        _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
         pass
     try:
         from PySide6.QtWidgets import QApplication
@@ -10854,27 +10884,33 @@ def shutdown_all_3d_windows():
                 w._on_user_close = None
                 w._denncad_prewarm = False
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 rel = getattr(getattr(w, '_view', None), 'release', None)
                 if rel is not None:
                     rel()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 w.close()
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
             try:
                 if shiboken6.isValid(w):
                     shiboken6.delete(w)
             except Exception:
+                _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
                 pass
         app.processEvents()
         try:
             import d3d_shader_cache as dsc
             dsc.stop_background_compile(join=True, timeout=3.0, shutdown=True)
         except Exception:
+            _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
             pass
     except Exception:
+        _crash_log.note_swallowed('viewer3d.shutdown_all_3d_windows')
         pass

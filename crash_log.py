@@ -209,5 +209,29 @@ def install_crash_handlers(qt: bool = True) -> None:
                                         sys.version.split()[0])
 
 
+_swallowed: dict = {}
+
+
+def note_swallowed(where: str, limit: int = 3) -> None:
+    """Log an exception a handler deliberately ignores (CQ-08).
+
+    Call it first thing inside the except block. The handler keeps doing what
+    it did (pass, fall back, return a default); this only writes the traceback
+    to denncad.log, at most `limit` times per site per session, and never
+    raises. With no logging set up (scripts, bare tests) it stays quiet."""
+    try:
+        n = _swallowed.get(where, 0)
+        _swallowed[where] = n + 1
+        if n >= limit:
+            return
+        log = logging.getLogger(LOGGER_NAME + '.swallowed')
+        if not log.hasHandlers():
+            return
+        more = ' (further ones not logged)' if n + 1 == limit else ''
+        log.warning('%s: ignored exception%s', where, more, exc_info=True)
+    except Exception:   # noqa: BLE001 - logging must never break the caller
+        pass
+
+
 def get_logger(name: str = '') -> logging.Logger:
     return logging.getLogger(f'{LOGGER_NAME}.{name}' if name else LOGGER_NAME)
