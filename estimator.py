@@ -10298,12 +10298,14 @@ class MaterialEstimator:
         if listed:
             bear_rooms = [j[2] for j in jobs if j[2] is not None] or rooms
             # Piece-mode jobs may span the short way (along_y on the room).
-            along = along_y
-            for _js, _je, r in jobs:
-                if r is not None and '_joist_along_y' in r:
-                    along = r.get('_joist_along_y')
-                    break
-            span_is_x = not bool(along)
+            # Legacy path: the lap is tested on the x mid-line. Piece mode
+            # tests the line across each room's own (short) joist span.
+            span_is_x = True
+            if short_way:
+                for _js, _je, r in jobs:
+                    if r is not None and '_joist_along_y' in r:
+                        span_is_x = bool(r.get('_joist_along_y'))
+                        break
             has_bear = ceiling_joists_have_center_bearing(
                 bear_rooms, scene_items, settings,
                 span_is_x=span_is_x, drawn_only=short_way)
