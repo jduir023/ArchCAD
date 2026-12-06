@@ -164,6 +164,14 @@ SEL_SUFFIX = '|sel'
 # courses, so one tile is 36 x 30 in (QB-A20; was 33.75 in = a metric 5-5/8 in course).
 SHINGLE_EXPOSURE_IN = 5.0
 SHINGLE_TILE = (36.0, 6 * SHINGLE_EXPOSURE_IN)
+# QB-A08: deck boards are 5.5 in wide with 1/8 in gaps (5.625 in on centre); the board maps hold
+# DECK_BOARDS boards per tile, so the deck tile is DECK_BOARDS x 5.625 in. Floors keep 48 in.
+DECK_BOARD_IN = 5.5
+DECK_GAP_IN = 0.125
+DECK_BOARDS = 9
+DECK_TILE = (DECK_BOARDS * (DECK_BOARD_IN + DECK_GAP_IN),) * 2
+DECK_GAP_FRAC = DECK_GAP_IN / (DECK_BOARD_IN + DECK_GAP_IN)
+DECK_KINDS = ('deckwood', 'deckpt', 'deckcedar', 'deckredwood', 'deckcompg', 'deckcomps')
 # OSB sheathing: 4x8 sheets laid long side across, two staggered courses per tile (QB-A19).
 OSB_PANEL_IN = (96.0, 48.0)
 OSB_TILE = (96.0, 96.0)
@@ -507,16 +515,16 @@ class MaterialResolver:
                                 normal_strength=0.5, tile=(72.0, 72.0), specular=0.25)
         if kind in ('deckpt', 'deckcedar', 'deckredwood'):
             return MaterialSpec(key, arg, roughness=0.78, albedo='boards', normal='boards',
-                                normal_strength=1.3, tile=(48.0, 48.0), specular=0.2)
+                                normal_strength=1.3, tile=DECK_TILE, specular=0.2)
         if kind == 'deckcompg':        # grooved composite boards, hidden fasteners (no screw heads)
             return MaterialSpec(key, arg, roughness=0.74, albedo='wcompg', normal='wcompg',
-                                normal_strength=1.4, tile=(48.0, 48.0), specular=0.18)
+                                normal_strength=1.4, tile=DECK_TILE, specular=0.18)
         if kind == 'deckcomps':        # solid-face composite boards
             return MaterialSpec(key, arg, roughness=0.74, albedo='wcomps', normal='wcomps',
-                                normal_strength=1.0, tile=(48.0, 48.0), specular=0.18)
+                                normal_strength=1.0, tile=DECK_TILE, specular=0.18)
         if kind == 'deckwood':
             return MaterialSpec(key, arg, roughness=0.8, albedo='boards', normal='boards',
-                                normal_strength=1.2, tile=(48.0, 48.0), specular=0.2)
+                                normal_strength=1.2, tile=DECK_TILE, specular=0.2)
         if kind == 'floorwood':
             return MaterialSpec(key, arg, roughness=0.45, albedo='boards', normal='boards',
                                 normal_strength=0.5, tile=(48.0, 48.0), specular=0.5, clearcoat=0.3)
@@ -1149,7 +1157,7 @@ def texture_maps(name, n=None):
         cols = 9
         x = (uu * cols) % 1.0
         b = (uu * cols).astype(int)
-        gap = (x < 0.035) | (x > 0.985)
+        gap = (x < DECK_GAP_FRAC / 2) | (x > 1.0 - DECK_GAP_FRAC / 2)       # QB-A08: 1/8 in
         g1 = _noise_aniso(rng, n, cols * 12, 2, 3)
         g2 = _noise_aniso(rng, n, cols * 36, 4, 2)
         streak = 0.6 * g1 + 0.4 * g2
@@ -1173,7 +1181,7 @@ def texture_maps(name, n=None):
         cols = 9
         x = (uu * cols) % 1.0
         b = (uu * cols).astype(int)
-        gap = (x < 0.03) | (x > 0.985)
+        gap = (x < DECK_GAP_FRAC / 2) | (x > 1.0 - DECK_GAP_FRAC / 2)       # QB-A08: 1/8 in
         emb = 0.6 * _noise_aniso(rng, n, cols * 30, 3, 2) + 0.4 * _noise_aniso(rng, n, cols * 70, 6, 2)
         bt = rng.uniform(0.95, 1.05, size=cols)[b]
         drift = 0.97 + 0.06 * _noise_aniso(rng, n, cols, 2, 1)
@@ -1514,6 +1522,17 @@ def _axes(n, mat):
     return along, (sx / sl, sy / sl, sz / sl)
 
 
+def _deck_axes(vs, along, up):
+    """QB-A08: deck boards run the long way of the deck (the joists span the short way,
+    viewer3d._add_drawn_deck), i.e. across the joists. The board maps run their boards
+    along v, so a deck that is longer in x turns its texture a quarter turn."""
+    xs = [p[0] for p in vs]
+    ys = [p[1] for p in vs]
+    if (max(xs) - min(xs)) > (max(ys) - min(ys)):
+        return (0.0, -1.0, 0.0), (1.0, 0.0, 0.0)
+    return along, up
+
+
 def _grain_axes(vs, n):
     """Texture axes for rough framing lumber (CP 8.7, CQ-authorised): u along the face's
     longest edge, so the wood grain (it runs along u in the CC0 lumber set) follows the
@@ -1570,6 +1589,8 @@ def _emit(bucket, vs, n, tile, mat):
     """Fan-triangulate one polygon into the bucket, both sides."""
     ga = _grain_axes(vs, n) if mat in v3._FRAMING else None
     along, up = ga if ga is not None else _axes(n, mat)
+    if mat == 'deck' and abs(n[2]) > 0.9:
+        along, up = _deck_axes(vs, along, up)
     tu, tv = tile
     rows = bucket.rows
     base = len(rows)

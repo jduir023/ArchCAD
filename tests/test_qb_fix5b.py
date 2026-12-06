@@ -362,3 +362,42 @@ def test_rake_line_no_gable_siding_above_the_roof(plan, structure, pole, roofing
         assert poked and cut, 'house gables should have needed the trim (base had the sliver)'
     _scene(faces)
 
+
+
+@pytest.mark.parametrize('kind', ['deckwood', 'deckpt', 'deckcedar', 'deckcompg', 'deckcomps'])
+def test_a08_deck_boards_are_textured_in_denngl(kind):
+    """QB-A08: DennGL bound no maps for decking (flat tan slab); it now binds the
+    procedural board maps, 5.5 in boards with 1/8 in gaps."""
+    import scene3d
+    import pbr_materials as pm
+    spec = scene3d.MaterialResolver({}).spec('%s:#b08a5a' % kind)
+    assert spec.tile == (50.625, 50.625) == scene3d.DECK_TILE
+    assert abs(spec.tile[0] / scene3d.DECK_BOARDS - 5.625) < 1e-9
+    m = pm.resolve(spec)
+    assert m['maps'].get('albedo') and m['maps'].get('normal'), m
+    assert m['tint_mode'] == 1 and m['stochastic'] is False and m['uv_scale'] == (1.0, 1.0)
+
+
+def test_a08_board_gaps_are_an_eighth_inch():
+    import scene3d
+    alb = np.asarray(scene3d.texture_maps('boards', 1024)[1], float)
+    lum = alb[..., :3].mean(axis=2) if alb.ndim == 3 else alb
+    row = lum[lum.shape[0] // 2]
+    frac = float((row < 0.5 * np.median(row)).mean())
+    want = scene3d.DECK_GAP_FRAC
+    assert 0.5 * want <= frac <= 1.8 * want, (frac, want)
+
+
+@pytest.mark.parametrize('dx,dy', [(240.0, 120.0), (120.0, 240.0)])
+def test_a08_boards_run_the_long_way_across_the_joists(dx, dy):
+    """Boards run along v of the board map; v follows the deck's long side, which the
+    joists cross (viewer3d._add_drawn_deck spans joists the short way)."""
+    import scene3d
+    face = {'m': 'deck', 'uid': 7, 'v': [(0, 0, 30), (dx, 0, 30), (dx, dy, 30), (0, dy, 30)]}
+    sc = build_scene([face], CAM, 'exterior', {'stage': 'furnished', 'style': 'shaded'})
+    m = [m for m in sc.meshes if m.part == 'deck'][0]
+    V = np.asarray(m.verts, float)
+    V = V[: len(V) // 2]                  # front side (the back side mirrors u)
+    tu, tv = scene3d.DECK_TILE
+    assert abs(np.ptp(V[:, 7]) * tv - max(dx, dy)) < 1e-3
+    assert abs(np.ptp(V[:, 6]) * tu - min(dx, dy)) < 1e-3

@@ -95,6 +95,7 @@ def lap_params(albedo, tile):
 
 
 # No CC0 set (stay on the procedural texture_maps fallback for now).
+DECK_KINDS = ('deckwood', 'deckpt', 'deckcedar', 'deckredwood', 'deckcompg', 'deckcomps')
 PROCEDURAL_ONLY = {'cutstone', 'stone', 'clay', 'lines', 'lines_ground', 'enamel', 'doorpaint', 'garage', 'foliage', 'macdroof'}
 
 # Procedural sets (no texture files): set id -> (shader id for u_proc, strip size in inches).
@@ -318,7 +319,9 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
     if not sid:
         # Bake the Mac-D / AG rib procedural maps so DennGL's file-backed
         # MaterialBinder can bind them (no CC0 set matches this profile).
-        if kind in ('macdroof', 'wain'):
+        # QB-A08: decks had no CC0 set and no baked maps, so DennGL drew a flat tan slab;
+        # they now bind the same procedural board maps Quick uses (5.5 in boards, 1/8 in gaps).
+        if kind in ('macdroof', 'wain') or kind in DECK_KINDS:
             alb = str(_get(spec, 'albedo', '') or 'macdrib')
             try:
                 maps = _procedural_map_paths(alb, size=1024)
