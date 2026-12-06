@@ -8753,6 +8753,7 @@ class MaterialEstimator:
             if ftype == 'footer_block':
                 # ── Continuous footing + CMU block stem wall ──────────────────
                 # Footing: 16" wide × 8" deep continuous strip
+                import takeoff_rules as _tr
                 ftg_cuft = perim_ft * (16/12) * (8/12)
                 # qb-gc3 fix 6: the owner's 10% on the footing pour.
                 ftg_buy = self._waste(ftg_cuft, settings.waste_pct)
@@ -8762,10 +8763,14 @@ class MaterialEstimator:
                                    f'+ {settings.waste_pct:.0f}% waste = {ftg_buy:.1f} cu ft',
                                    bag_desc='Footing concrete 80 lb bags')
 
-                # Rebar in footing: 2 × #4 continuous
+                # Rebar in footing: 2 × #4 continuous, plus a 40 db lap
+                # (20 in for #4) at each splice including the closer.
+                _ftg_lap = _tr.bar_lap_in(4)
                 report.add(self.CAT_CONC, '#4 rebar for footing (10 ft length)',
-                           ceil_qty(perim_ft * 2 / 10), 'each',
-                           f'2 bars × {perim_ft:.0f} lf continuous footing')
+                           _tr.continuous_bar_pieces(perim_ft, 2, _tr.REBAR_STOCK_FT, _ftg_lap, True),
+                           'each',
+                           f'2 bars × {perim_ft:.0f} lf continuous footing, '
+                           f'{_ftg_lap:g} in lap (40 db) at each splice')
 
                 # CMU blocks: 8×8×16 nominal
                 # B3 (GC B4): crawl height is grade to the bottom of the
@@ -8887,8 +8892,10 @@ class MaterialEstimator:
                 extra_buy  = self._waste(extra_cuft, settings.waste_pct)
                 job_frost_set = (bool(getattr(settings, 'frost_depth_set', False))
                                  and _tr.frost_depth_is_set(frost_in))
+                cl_ft = _tr.slab_edge_centerline_ft(perim_ft, edge_w)
                 edge_note = (
-                    f'{perim_ft:.0f} lf × {edge_w:g}"w × {edge_bot:g}" bottom below grade '
+                    f'{cl_ft:.2f} lf centerline (P {perim_ft:.0f} lf − 4×{edge_w:g}") '
+                    f'× {edge_w:g}"w × {edge_bot:g}" bottom below grade '
                     f'({_T.cite("footing_depth")} / {_T.FROST_PROTECTION_SECTION}; '
                     f'{slab_th:g}" slab already in the pad pour) = {extra_cuft:.1f} cu ft '
                     f'+ {settings.waste_pct:.0f}% waste = {extra_buy:.1f} cu ft')
@@ -8899,10 +8906,12 @@ class MaterialEstimator:
                     extra_buy, settings, edge_note,
                     bag_desc='Slab edge / perimeter footing 80 lb bags',
                     section='Footings')
+                _edge_lap = _tr.bar_lap_in(4)
                 report.add(self.CAT_CONC, '#4 rebar for slab edge footing (10 ft length)',
-                           ceil_qty(perim_ft * 2 / 10), 'each',
-                           f'2 bars × {perim_ft:.0f} lf turned-down edge / perimeter footing '
-                           f'({_T.cite("footing_depth")})',
+                           _tr.continuous_bar_pieces(cl_ft, 2, _tr.REBAR_STOCK_FT, _edge_lap, True),
+                           'each',
+                           f'2 bars × {cl_ft:.2f} lf centerline turned-down edge / perimeter footing '
+                           f'({_T.cite("footing_depth")}), {_edge_lap:g} in lap (40 db) at each splice',
                            section='Footings')
 
                 # Compacted gravel base: 4" deep
@@ -8936,21 +8945,22 @@ class MaterialEstimator:
                                f'by the IRC; supported per 2024 IRC R506.3.4). Wire mesh is '
                                f'the other option, not both.')
 
-                # Form boards: 2×8 courses to the edge bottom (max of the
-                # existing 8 in forms and the frost floor).
-                form_courses = max(1, int(ceil_qty(edge_bot / _tr.SLAB_FORM_EXISTING_IN - 1e-9)))
+                # Form boards: the trench is earth-formed below grade.
+                # List 2×8 courses only for the exposed slab edge (the 4 in
+                # pad at the default); more only if the drawn exposed height
+                # needs it.
+                form_courses = _tr.slab_edge_form_courses(slab_th)
                 report.add(self.CAT_CONC, '2×8 form board (16 ft length)',
                            ceil_qty(perim_ft / 16) * form_courses, 'each',
-                           f'{perim_ft:.0f} lf perimeter × {form_courses} courses '
-                           f'({edge_bot:g} in edge / frost floor, '
-                           f'max({_tr.SLAB_FORM_EXISTING_IN:g} in forms, '
-                           f'{_T.cite("footing_depth")}))')
-                exc_cuyd = perim_ft * (edge_w / 12.0) * (edge_bot / 12.0) / 27.0
+                           f'{perim_ft:.0f} lf exposed edge × {form_courses} course'
+                           f'{"s" if form_courses != 1 else ""} '
+                           f'({slab_th:g} in exposed; trench earth-formed below grade)')
+                exc_cuyd = _tr.slab_edge_prism_cuft(perim_ft, edge_bot, edge_w) / 27.0
                 report.add(self.CAT_CONC, 'Perimeter footing excavation',
                            round(exc_cuyd, 2), 'cu yd',
-                           f'{perim_ft:.0f} lf × {edge_w:g}"w × {edge_bot:g}" deep '
+                           f'{cl_ft:.2f} lf centerline × {edge_w:g}"w × {edge_bot:g}" deep '
                            f'(bottom at the frost floor, {_T.cite("footing_depth")} / '
-                           f'{_T.FROST_PROTECTION_SECTION})')
+                           f'{_T.FROST_PROTECTION_SECTION}; corners not double-counted)')
 
                 # Fiber reinforcement — whole pour (pad + edge)
                 total_cuyd = (slab_cuft + extra_buy) / 27.0

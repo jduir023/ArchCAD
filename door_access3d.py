@@ -824,7 +824,7 @@ def _platform_and_stairs(b):
             _post_footing(b, cfg['footing'], t, d, gz, z_post_top)
         info['post_count'] = len(pts)
     else:
-        b.box(tL, tR, d0, dF, gz - 2.0, zL, 'porch', cp)
+        b.box(tL, tR, d0, dF, gz, zL, 'porch', cp)
     # ---- flight ------------------------------------------------------------
     line = lambda s: zL - s * riser / run
     if n:
@@ -841,7 +841,7 @@ def _platform_and_stairs(b):
                           'deck_frame', pal['tread'] if cfg['mat'] != 'wood' else PT_FRAME)
             elif i < n:
                 t0_, t1_, d0_, d1_ = rect2(-sw / 2 - 1.0, sw / 2 + 1.0, s_i, s_i + run)
-                b.box(t0_, t1_, d0_, d1_, gz - 2.0, z(i), 'porch', cp)
+                b.box(t0_, t1_, d0_, d1_, gz, z(i), 'porch', cp)
         if not conc:
             s_end = max(run, (rise - riser - 2.5) * run / riser)
             ns = stringer_count(cfg, sw)
@@ -858,7 +858,7 @@ def _platform_and_stairs(b):
                             1.5, 11.25, gz + 0.15, 'deck', pal['fascia'])
         s_last = (n - 1) * run
         t0_, t1_, d0_, d1_ = rect2(-sw / 2 - 6, sw / 2 + 6, s_last, s_last + 48.0)
-        b.box(t0_, t1_, d0_, d1_, gz - 2.0, gz + 0.5, 'porch')
+        b.box(t0_, t1_, d0_, d1_, gz, gz + 0.5, 'porch')
         info['stair_run'] = s_last
     # ---- guards and handrails -----------------------------------------------
     roofed = p['kind'] == 'porch' and cfg['roof'] != 'none'

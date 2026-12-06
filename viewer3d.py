@@ -3894,12 +3894,15 @@ def _foundation(faces, bb, kind, perimeter=False):
     if kind == 'piers' and perimeter:
         return          # houses: a continuous perimeter wall instead (_add_house_foundation)
     if kind == 'piers':
+        # Owner 4:06 PM CT: nothing below finished grade. Piers/tubes
+        # show from grade up to the beam; buried footings are not drawn.
+        grade = _grade_z('piers')  # -36
         step = 96.0
         x = minx
         while x <= maxx + 1:
             y = miny
             while y <= maxy + 1:
-                _axis_box(faces, x, y, 8, 8, -36, 0, 'foundation', 0)
+                _axis_box(faces, x, y, 8, 8, grade, 0, 'foundation', 0)
                 y += step
             x += step
         _prism(faces, [(minx, miny), (maxx, miny), (maxx, miny + 6), (minx, miny + 6)],
@@ -3908,19 +3911,18 @@ def _foundation(faces, bb, kind, perimeter=False):
                -12, -1.5, 'beam', 1)
         return
     if kind == 'crawl':
-        # B3 GC 15:30: same frost floor and stem as the takeoff
-        # (footing_bottom_in / crawl_stem_wall_in). Floor is at z=0
-        # (joist bottom); grade is crawl_space_ht_in below that.
+        # Owner 4:06 PM CT (pt874u): the 24 in footer is in the ground and
+        # is not drawn. Stem height still uses crawl_stem_wall_in /
+        # footing_bottom_in so the above-grade exposed block is right
+        # (grade to the sill). Floor is at z=0; grade is crawl height below.
         import takeoff_rules as _tr
         crawl_in = 30.0   # EstimatorSettings.crawl_space_ht_in default
         frost_in = float(_tr.footing_bottom_in(None))
         stem_in = float(_tr.crawl_stem_wall_in(crawl_in, frost_in))
         thick = float(_tr.STEM_FOOTING_THICK_IN)
         grade = -crawl_in
-        foot_bot = grade - frost_in
-        foot_top = foot_bot + thick
-        wall_bot = foot_top
-        wall_top = wall_bot + stem_in
+        wall_bot = grade - (frost_in - thick)   # footing top (below grade)
+        wall_top = wall_bot + stem_in           # sill, just under the joists
         t = 8.0
         bands = (
             [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
@@ -3928,19 +3930,8 @@ def _foundation(faces, bb, kind, perimeter=False):
             [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
             [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
         )
-        foot_t = 16.0  # takeoff continuous footing is 16 in wide
-        foot_bands = (
-            [(minx - foot_t, miny - foot_t), (maxx + foot_t, miny - foot_t),
-             (maxx + foot_t, miny), (minx - foot_t, miny)],
-            [(minx - foot_t, maxy), (maxx + foot_t, maxy),
-             (maxx + foot_t, maxy + foot_t), (minx - foot_t, maxy + foot_t)],
-            [(minx - foot_t, miny), (minx, miny), (minx, maxy), (minx - foot_t, maxy)],
-            [(maxx, miny), (maxx + foot_t, miny), (maxx + foot_t, maxy), (maxx, maxy)],
-        )
-        for pts in foot_bands:
-            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
         for pts in bands:
-            _prism(faces, pts, wall_bot, wall_top, 'foundation', 0)
+            _prism(faces, pts, grade, wall_top, 'foundation', 0)
         # A pair of crawl vents on the long sides.
         if (maxx - minx) > 80:
             for x in (minx + (maxx - minx) * 0.3, minx + (maxx - minx) * 0.7):
@@ -3970,10 +3961,11 @@ def _foundation(faces, bb, kind, perimeter=False):
                 [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
                 [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
             )
-        for pts in _bands(foot_t):
-            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
+        # Owner 4:06 PM CT: do not draw the spread footing below grade.
+        # The wall is clipped at finished grade (foot_top / _grade_z).
+        grade = float(foot_top)
         for pts in _bands(wall_t):
-            _prism(faces, pts, wall_bot, sill, 'foundation', 0)
+            _prism(faces, pts, max(wall_bot, grade), sill, 'foundation', 0)
         return
     if kind == 'basement':
         h = float(DEFAULT_BASEMENT_H)
@@ -3990,12 +3982,11 @@ def _foundation(faces, bb, kind, perimeter=False):
         for pts in bands:
             _prism(faces, pts, -h, 0.0, 'wall', 0)
         return
-    # Slab-on-grade: 4 in pad plus a turned-down edge / perimeter footing
-    # to the frost floor (B3 GC 15:30, R403.1.4; FPSF R403.3 is not designed).
+    # Slab-on-grade: the 4 in pad at grade. Owner 4:06 PM CT: the
+    # turned-down edge / perimeter footing is in the ground and is not
+    # drawn (the takeoff still lists full frost depth).
     import takeoff_rules as _tr
-    frost_in = float(_tr.slab_edge_bottom_in(None))
     slab_t = float(_tr.SLAB_THICK_IN)
-    edge_w = float(_tr.SLAB_EDGE_WIDTH_IN)
     x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
     z0, z1 = -slab_t, 0.0
     _add(faces, [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], 'foundation', 0)
@@ -4005,15 +3996,6 @@ def _foundation(faces, bb, kind, perimeter=False):
             [(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)],
             [(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)]):
         _add(faces, quad, 'foundation', 0)
-    def _edge_bands(t):
-        return (
-            [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
-            [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
-            [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
-            [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)],
-        )
-    for pts in _edge_bands(edge_w):
-        _prism(faces, pts, -frost_in, 0.0, 'foundation', 0)
 
 
 SUBFLOOR_IN = 0.75        # sub-floor sheathing thickness: sits on the joists, top face stays at floor level
@@ -5549,15 +5531,13 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
             if key in placed_posts:
                 return
             placed_posts.add(key)
-            _stick(faces, px, py, ux, uy, nx, ny, -embed, wall_h, 'pole', 1, face, face)
-            # Buried footing pad under the post, fully below grade.
-            pad = max(16.0, face + 10.0)
-            thick = 8.0
-            zpad = -embed
+            # Owner 4:06 PM CT: do not draw the embed or the buried
+            # footing pad; the post starts at finished grade. The takeoff
+            # still lists full embed depth.
+            _stick(faces, px, py, ux, uy, nx, ny, 0.0, wall_h, 'pole', 1, face, face)
             start_ft = len(faces)
-            _axis_box(faces, px, py, pad, pad, zpad - thick, zpad, 'footing', 1)
-            # A small concrete collar at grade (flush to ~3 in above).
-            _axis_box(faces, px, py, face + 4.0, face + 4.0, -2.0, 3.0, 'footing', 1)
+            # Visible grade collar / rat guard only (no below-grade pad).
+            _axis_box(faces, px, py, face + 4.0, face + 4.0, 0.0, 3.0, 'footing', 1)
             _mark_part(faces, start_ft, 'footing')
 
         for s_pos in stations:

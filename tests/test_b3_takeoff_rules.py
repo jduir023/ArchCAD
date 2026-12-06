@@ -460,8 +460,10 @@ def test_slab_edge_reaches_the_frost_floor():
     assert R.slab_edge_bottom_in(None) == 24.0
     assert R.slab_edge_bottom_in(8) == 24.0          # existing 2x8 forms
     assert R.slab_edge_bottom_in(30) == 30.0
-    # 140 lf, 16" wide, 20" below the 4 in pad: 140 * 16/12 * 20/12
-    assert abs(R.slab_edge_extra_cuft(140) - 140 * (16/12) * (20/12)) < 1e-9
+    # 140 lf outer, 16" wide: centerline is 140 - 4*(16/12). 20" below the 4 in pad.
+    cl140 = 140 - 4 * (16/12)
+    assert abs(R.slab_edge_centerline_ft(140) - cl140) < 1e-9
+    assert abs(R.slab_edge_extra_cuft(140) - cl140 * (16/12) * (20/12)) < 1e-9
     items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "X"}]
     s = EstimatorSettings(foundation_type='slab', building_type='building')
     rep = MaterialEstimator().run(items, s)
@@ -475,10 +477,14 @@ def test_slab_edge_reaches_the_frost_floor():
     bars = [ln for ln in rep.lines if 'slab edge footing' in ln.description.lower()
             and 'rebar' in ln.description.lower()]
     assert pad and edge and forms and exc and bars
-    # 30x40 room, 140 lf: 3 form courses, 2 #4 bars, excavation to 24 in.
-    assert int(forms[0].qty) == R.ceil_qty(140 / 16) * 3
-    assert int(bars[0].qty) == R.ceil_qty(140 * 2 / 10)
-    assert '24' in forms[0].notes and '24' in exc[0].notes
+    # 30x40 room, 140 lf: 1 exposed 2x8 course (trench earth-formed),
+    # centerline bars with 20 in laps, excavation to 24 in on the centerline.
+    assert int(forms[0].qty) == R.ceil_qty(140 / 16) * R.slab_edge_form_courses()
+    assert R.slab_edge_form_courses() == 1
+    assert int(bars[0].qty) == R.continuous_bar_pieces(cl140, 2)
+    assert 'earth-formed' in (forms[0].notes or '')
+    assert '24' in (exc[0].notes or '')
+    assert 'centerline' in (exc[0].notes or '')
     assert R.FROST_CONFIRM_WARNING_SLAB in (edge[0].notes or '')
     s.frost_depth_set, s.frost_depth_in = True, 24.0
     rep2 = MaterialEstimator().run(items, s)
@@ -486,6 +492,52 @@ def test_slab_edge_reaches_the_frost_floor():
     # A set 24 in frost matches the unset floor, so line qty stays the same.
     assert ([(l.description, l.qty) for l in rep.lines]
             == [(l.description, l.qty) for l in rep2.lines])
+
+
+def test_slab_edge_corners_forms_and_laps_on_128_lf():
+    """B3 16:06 follow-up: (P-4W) volume, earth-formed trench, 40 db laps.
+
+    128 lf house, 16 in edge, 24 in frost floor. Concrete and excavation
+    drop the four doubled 16×16 corner squares (~0.46 cy of edge concrete
+    with 10% waste). Forms stay 1 course of 2×8. Bars pick up a 20 in lap
+    per splice on the centerline ring.
+    """
+    w_ft = 16 / 12
+    cl = 128 - 4 * w_ft
+    assert abs(R.slab_edge_centerline_ft(128) - cl) < 1e-9
+    # Extra concrete: 20 in below the 4 in pad, no waste here.
+    extra = cl * w_ft * (20 / 12)
+    assert abs(R.slab_edge_extra_cuft(128) - extra) < 1e-9
+    # About 0.46 cy less than the old P×W×H (with 10% waste) on this house.
+    old_extra = 128 * w_ft * (20 / 12)
+    assert abs((old_extra - extra) * 1.10 / 27 - 0.48) < 0.01
+    assert R.slab_edge_form_courses() == 1
+    assert R.slab_edge_form_courses(4) == 1
+    assert R.slab_edge_form_courses(8) == 1
+    assert R.slab_edge_form_courses(9) == 2
+    assert R.bar_lap_in(4) == 20.0
+    # Closed ring, 10 ft stock, 20 in lap: each piece covers 8.333 ft.
+    assert R.continuous_bar_pieces(128, 2) == 32          # crawl uses outer P
+    assert R.continuous_bar_pieces(cl, 2) == 30           # slab uses centerline
+    items = [{"type": "room", "x": 0, "y": 0, "w": 384, "h": 384, "label": "X"}]
+    s = EstimatorSettings(foundation_type='slab', building_type='building')
+    rep = MaterialEstimator().run(items, s)
+    edge = [ln for ln in rep.lines if 'perimeter footing concrete' in ln.description.lower()
+            or (ln.description.startswith('Slab edge') and 'concrete' in ln.description.lower())]
+    forms = [ln for ln in rep.lines if 'form board' in ln.description.lower()]
+    exc = [ln for ln in rep.lines if 'excavation' in ln.description.lower()]
+    bars = [ln for ln in rep.lines if 'slab edge footing' in ln.description.lower()
+            and 'rebar' in ln.description.lower()]
+    assert edge and forms and exc and bars
+    # Buy volume is extra + 10% waste, reported as ready-mix cu yd via _add_concrete.
+    assert int(forms[0].qty) == R.ceil_qty(128 / 16) * 1 == 8
+    assert int(bars[0].qty) == 30
+    assert abs(float(exc[0].qty) - round(cl * w_ft * (24 / 12) / 27.0, 2)) < 1e-9
+    crawl = EstimatorSettings(foundation_type='footer_block', building_type='building')
+    crep = MaterialEstimator().run(items, crawl)
+    cbars = [ln for ln in crep.lines if ln.description.startswith('#4 rebar for footing')]
+    assert cbars and int(cbars[0].qty) == 32
+    assert '20 in lap' in (cbars[0].notes or '')
 
 
 def test_r507_5_all_360_cells_and_book_check_guard():

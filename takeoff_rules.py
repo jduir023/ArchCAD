@@ -609,15 +609,106 @@ def slab_edge_bottom_in(frost_depth_in=None,
     return max(e, footing_bottom_in(frost_depth_in))
 
 
+def slab_edge_centerline_ft(perim_ft: float,
+                            width_in: float = SLAB_EDGE_WIDTH_IN) -> float:
+    """Centerline length of a rectangular perimeter strip of width W.
+
+    Outer perimeter P times width double-counts a W×W square at each of
+    the four corners. Centerline length is P - 4W (same as the 3D edge
+    prism). Never negative on a tiny plan.
+    """
+    w_ft = float(width_in) / 12.0
+    return max(0.0, float(perim_ft or 0) - 4.0 * w_ft)
+
+
+def slab_edge_prism_cuft(perim_ft: float, depth_in: float,
+                         width_in: float = SLAB_EDGE_WIDTH_IN) -> float:
+    """Volume (cu ft) of a rectangular perimeter strip: (P - 4W) × W × H."""
+    return (slab_edge_centerline_ft(perim_ft, width_in)
+            * (float(width_in) / 12.0)
+            * (max(0.0, float(depth_in)) / 12.0))
+
+
 def slab_edge_extra_cuft(perim_ft: float, frost_depth_in=None,
                          existing_depth_in: float = SLAB_FORM_EXISTING_IN,
                          width_in: float = SLAB_EDGE_WIDTH_IN,
                          slab_thick_in: float = SLAB_THICK_IN) -> float:
     """Extra concrete (cu ft) in the downturn below the 4 in slab, no
-    double-count of the slab thickness already in the pad pour."""
+    double-count of the slab thickness already in the pad pour.
+
+    B3 16:06: uses the centerline length (P - 4W), not P, so the 16×16
+    corner squares are not poured twice.
+    """
     bot = slab_edge_bottom_in(frost_depth_in, existing_depth_in)
     extra_in = max(0.0, bot - float(slab_thick_in))
-    return max(0.0, float(perim_ft)) * (float(width_in) / 12.0) * (extra_in / 12.0)
+    return slab_edge_prism_cuft(perim_ft, extra_in, width_in)
+
+
+def slab_edge_form_courses(exposed_in: float | None = None) -> int:
+    """2×8 form courses for the *exposed* slab edge only.
+
+    A trenched edge is earth-formed below grade (owner 4:06 / GC follow-up).
+    Default exposed height is the 4 in pad; more courses only when the
+    drawn exposed height needs them.
+    """
+    if exposed_in is None:
+        exposed_in = SLAB_THICK_IN
+    try:
+        h = float(exposed_in)
+    except (TypeError, ValueError):
+        h = SLAB_THICK_IN
+    if h != h or h < 0:
+        h = 0.0
+    return max(1, int(ceil_qty(h / SLAB_FORM_EXISTING_IN - 1e-9)))
+
+
+# #4 bar: 4/8 in diameter. Typical lap is 40 bar diameters (20 in for #4).
+REBAR_STOCK_FT = 10.0
+REBAR_LAP_DIAMETERS = 40.0
+
+
+def bar_diameter_in(size: int = 4) -> float:
+    """Nominal bar diameter (in): #4 is 4/8 = 0.5 in."""
+    return float(size) / 8.0
+
+
+def bar_lap_in(size: int = 4, diameters: float = REBAR_LAP_DIAMETERS) -> float:
+    """Lap length (in): 40 bar diameters (20 in for #4)."""
+    return bar_diameter_in(size) * float(diameters)
+
+
+def continuous_bar_pieces(run_ft: float, n_bars: int = 2,
+                          stock_ft: float = REBAR_STOCK_FT,
+                          lap_in: float | None = None,
+                          closed: bool = True) -> int:
+    """Stock-length pieces for continuous bars, with a lap at each splice.
+
+    Each splice adds ``lap_in`` (default 40 db of #4 = 20 in). A closed
+    loop (perimeter footing / slab edge) includes the closing splice:
+    each piece covers (stock − lap) of the run. Corner bends are not
+    added (optional).
+    """
+    run = max(0.0, float(run_ft or 0))
+    bars = max(0, int(n_bars or 0))
+    stock = float(stock_ft or REBAR_STOCK_FT)
+    if stock <= 0 or bars == 0 or run <= 0:
+        return 0
+    if lap_in is None:
+        lap_in = bar_lap_in(4)
+    lap_ft = max(0.0, float(lap_in) / 12.0)
+    effective = stock - lap_ft
+    if effective <= 1e-9:
+        return bars * max(1, int(ceil_qty(run / stock)))
+    total = 0
+    for _ in range(bars):
+        if closed:
+            n = max(1, int(ceil_qty(run / effective)))
+        elif run <= stock + 1e-9:
+            n = 1
+        else:
+            n = max(1, int(ceil_qty((run - lap_ft) / effective)))
+        total += n
+    return total
 
 
 # B3 GC 14:53 (owner: 24 in minimum): this warning shows on every job

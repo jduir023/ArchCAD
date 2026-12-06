@@ -33,16 +33,16 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2606, 'ec53e309ab7edc44a3b5c88ba44ee395667aca80658bbdaa65906c64be4f174c'),  # B3 15:30 slab edge 3D +24; was (2582, '76801039')
-    'gable_24x30_e24': (2076, '511a60e83cf0872b394bbc8794ae8b4bf6047aa5d0c41e82550640e7a3a89163'),  # B3 15:30 slab edge 3D +24; was (2052, 'bfdec089')
-    'gable_30x40_e0': (2342, '5b5c14c7139fd17e751d77ea670c8541ac61ea210338981260207f59aade3058'),  # B3 15:30 slab edge 3D +24; was (2318, '6086b9e0')
-    'hip_30x40_e18': (1416, '8c53c698305e45e40d7a0156336afe373e26879e0006a2a582b62277140206b9'),  # B3 15:30 slab edge 3D +24; was (1392, 'bc6e94c1')
-    'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
+    'gable_30x40_e18': (2582, '15d76fab4044a2ab27e3df6c25deea29557b4ab7cdf82271082179b3eb3a3042'),  # B3 16:06 clip at grade; -24 edge faces; 4 in pad
+    'gable_24x30_e24': (2052, '66a43769dd0a684c675f528913c41c2c711a83f3dcdac7c07c5b3021b48b8114'),  # B3 16:06 clip at grade; -24 edge faces; 4 in pad
+    'gable_30x40_e0': (2318, 'f6140c4b2c1fb4a4e5e8b820b776b91105648da3bb7bb5edb03eda61970e4661'),  # B3 16:06 clip at grade; -24 edge faces; 4 in pad
+    'hip_30x40_e18': (1392, 'c686113c11cc7bb9e55e73ef8f5764be7286428a59dd0c06271a52b6e347d9c3'),  # B3 16:06 clip at grade; -24 edge faces; 4 in pad
+    'pole_30x40_e18': (1801, '520bcc8a30e8a668aaf4553cebf4c050277b262adfa0b1b6be56cd73e5a84584'),  # B3 16:06: no embed, no buried pad; collar at grade
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
 # model including the rafters is pinned here.
-HIP_FRAMED_DIGEST = (2016, 'b5837fec71f9e27d8e0495808cb968d7304492409e1e5a8677bf47c870f1fd68')  # B3 15:30 slab edge 3D +24; was (1992, 'fab708d2')
+HIP_FRAMED_DIGEST = (1992, '9063d135acbabe56affeb7f09f23782d728dffbe4ff55eaa601f4465b2715561')  # B3 16:06 clip at grade; -24 edge faces
 
 
 def _base_view(name, faces):

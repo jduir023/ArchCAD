@@ -198,12 +198,14 @@ def test_cq_frame3_pole_embed_footing_skirt_purlin_carrier_knee():
                         include_roof=True, eave_in=18, wall_height_in=144)
     poles = _mats(faces, 'pole')
     zs = [v[2] for f in poles for v in f['v']]
-    assert zs and min(zs) == pytest.approx(-48.0, abs=0.1)
+    # Owner 4:06 PM CT: posts start at finished grade; the 48 in embed is
+    # in the ground and is not drawn (the takeoff still lists full embed).
+    assert zs and min(zs) == pytest.approx(0.0, abs=0.1)
     foot = _mats(faces, 'footing')
     assert foot
     fz = [v[2] for f in foot for v in f['v']]
-    assert min(fz) < -48.0
-    # Buried pad stays below grade; the grade collar is only a few inches up.
+    # No buried pad; visible grade collar only (0 to ~3 in).
+    assert min(fz) == pytest.approx(0.0, abs=0.1)
     assert max(fz) == pytest.approx(3.0, abs=0.25)
     # No house slab/pier/crawl box at grade under the posts.
     assert not _mats(faces, 'foundation')
