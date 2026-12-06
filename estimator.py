@@ -5270,8 +5270,11 @@ class MaterialEstimator:
         for p in pcs:
             counts[p] = counts.get(p, 0) + 1
         for ln_ft, n in sorted(counts.items()):
+            # Each piece's share leads its note, so a line merged over several
+            # pieces reads e.g. "Upper roof: 1 x 8 ft; Main roof (1 of 2): 1 x 8 ft"
+            # and the shares add up to the line qty (Wren gate 10, 4 pcs x 18').
             report.add(self.CAT_ROOF, f'engineered ridge beam (LVL) × {ln_ft}\'',
-                       n, 'pcs', note)
+                       n, 'pcs', f'{label or "ridge"}: {n} x {ln_ft} ft of ' + note)
         for j in off:
             msg = f'LVL splice at {j:.1f} ft{where}: {LVL_SPLICE_WARNING}'
             if msg not in report.warnings:

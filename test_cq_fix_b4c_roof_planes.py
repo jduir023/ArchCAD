@@ -251,3 +251,17 @@ def test_f101_5_hip_piece_warns_structural_ridge():
     rep = _run(_items(KYLES), **STICK_B)
     assert any(w.startswith('Hip roof piece "') and 'structural ridge beam unless '
                'the ceiling joists act as rafter ties' in w for w in rep.warnings)
+
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_wren_g10_lvl_note_shares_add_up_to_the_qty():
+    import re as _re
+    rep = _run(_kyle2_items(), **STICK_B)
+    for l in rep.lines:
+        if 'engineered ridge beam (LVL) ×' not in l.description:
+            continue
+        ft = int(l.description.split('×')[1].strip().rstrip("'"))
+        shares = [int(n) for n, f in _re.findall(r': (\d+) x (\d+) ft of ', l.notes)
+                  if int(f) == ft]
+        assert sum(shares) == l.qty, (l.description, l.qty, shares)
