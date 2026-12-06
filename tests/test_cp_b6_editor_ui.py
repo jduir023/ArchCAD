@@ -587,7 +587,8 @@ def test_cp_ui_065_wall_header(win):
     c = win._canvas
     w = _wall(c, 0, 0, 120, 0)
     head = w.info_str().split('\n')[0]
-    assert head.endswith('wall, 6"') or ' wall' in head
+    assert head.lower().endswith('wall, 6"') or ' wall' in head.lower()
+    assert 'Wall' in head                     # smoke_test s3_wall reads 'Wall'
     assert '((' not in head and '))' not in head
 
 
@@ -621,3 +622,162 @@ def test_w001_context_menu_opens_at_clicked_point(win, monkeypatch):
     got.clear()
     win._show_layers_context_menu(QPoint(5, 5))
     assert got and got[0] == win._layer_tbl.viewport().mapToGlobal(QPoint(5, 5))
+
+
+# ── B6 resume: CP-UI-019 rest, 038, 039 rest, 042, 066, 067 ──────────────────
+
+def _walls(c):
+    from items import WallItem
+    return [i for i in c.scene().items()
+            if isinstance(i, WallItem) and i is not c._preview]
+
+
+def _key(c, key, text=''):
+    for typ in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(c, QKeyEvent(typ, key, Qt.KeyboardModifier.NoModifier, text))
+    app().processEvents()
+
+
+def _hover(c, pt):
+    _mouse(c, QEvent.Type.MouseMove, pt, button=Qt.MouseButton.NoButton,
+           buttons=Qt.MouseButton.NoButton)
+
+
+def test_cp_ui_019_click_click_chains_walls(win):
+    c = win._canvas
+    win._set_tool('wall')
+    c.centerOn(60, 60)
+    n0 = len(_walls(c))
+    _click(c, QPointF(0, 0))
+    assert c._wall_chain and len(_walls(c)) == n0
+    _hover(c, QPointF(120, 0))
+    _click(c, QPointF(120, 0))
+    _hover(c, QPointF(120, 120))
+    _click(c, QPointF(120, 120))
+    assert len(_walls(c)) == n0 + 2
+    _key(c, Qt.Key.Key_Escape)
+    assert not c._wall_chain and c._preview is None
+    assert len(_walls(c)) == n0 + 2
+    # the two walls share the corner
+    ends = sorted((round(p.x()), round(p.y())) for w in _walls(c)[:2]
+                  for p in (w.mapToScene(w.line().p1()), w.mapToScene(w.line().p2())))
+    assert ends.count((120, 0)) == 2
+
+
+def test_cp_ui_019_click_on_first_corner_closes(win):
+    c = win._canvas
+    win._set_tool('wall')
+    c.centerOn(60, 60)
+    for pt in (QPointF(0, 0), QPointF(120, 0), QPointF(120, 120), QPointF(0, 0)):
+        _hover(c, pt)
+        _click(c, pt)
+    assert not c._wall_chain and c._preview is None
+    assert len(_walls(c)) == 3
+
+
+def test_cp_ui_019_typed_length_places_exact_wall(win):
+    c = win._canvas
+    win._set_tool('wall')
+    c.centerOn(60, 0)
+    _click(c, QPointF(0, 0))
+    _hover(c, QPointF(240, 0))
+    for ch in "12'6":
+        _key(c, Qt.Key.Key_Apostrophe if ch == "'" else getattr(Qt.Key, 'Key_' + ch), ch)
+    assert c._typed_len == "12'6"
+    _key(c, Qt.Key.Key_Return)
+    w = [x for x in _walls(c)][0]
+    a, b = w.mapToScene(w.line().p1()), w.mapToScene(w.line().p2())
+    assert abs(a.x()) < 1e-6 and abs(b.x() - 150.0) < 1e-6 and abs(b.y()) < 1e-6
+    assert c._wall_chain            # keeps going from the new corner
+    _key(c, Qt.Key.Key_Return)      # Enter with nothing typed finishes
+    assert not c._wall_chain
+
+
+def test_cp_ui_019_drag_still_draws_one_wall(win):
+    c = win._canvas
+    win._set_tool('wall')
+    c.centerOn(60, 0)
+    n0 = len(_walls(c))
+    _drag(c, QPointF(0, 0), QPointF(120, 0))
+    assert len(_walls(c)) == n0 + 1 and not c._wall_chain and c._preview is None
+
+
+def test_cp_ui_038_colliding_labels_skip_on_screen_only():
+    import items
+    from PySide6.QtGui import QImage, QPainter
+    app()
+    img = QImage(200, 100, QImage.Format.Format_ARGB32)
+    p = QPainter(img)
+    try:
+        items.lbl_frame_reset(p)
+        items._lbl(p, "12' 6\"", 50, 50)
+        items._lbl(p, "1' 10\"", 52, 50)       # lands on the first: skipped
+        items._lbl(p, "3'", 150, 50)           # clear space: drawn
+        assert len(items._LBL_FRAME['rects']) == 2
+        items.set_print_mode(True)
+        try:
+            items._lbl(p, "1' 10\"", 52, 50)   # print keeps every label
+            assert len(items._LBL_FRAME['rects']) == 2
+        finally:
+            items.set_print_mode(False)
+    finally:
+        p.end()
+        items.lbl_frame_reset(None)
+
+
+def test_cp_ui_039_wall_shows_start_and_end(win):
+    c = win._canvas
+    w = _wall(c, 10, 20, 130, 20)
+    c.scene().clearSelection()
+    w.setSelected(True)
+    win._on_selection_changed([w])
+    assert win._prop_x.value() == 10.0 and win._prop_y.value() == 20.0
+    assert win._prop_pos_form.labelForField(win._prop_x).text() == 'Start X:'
+    assert "10' 10\"" in win._prop_end_lbl.text()
+    win._prop_x.setText('22')
+    win._prop_x.editingFinished.emit()
+    assert abs(w.mapToScene(w.line().p1()).x() - 22.0) < 1e-6
+    p = _post(c, 30, 40)
+    win._on_selection_changed([p])
+    assert win._prop_pos_form.labelForField(win._prop_x).text() == 'X:'
+
+
+def test_cp_ui_042_joist_spacing_and_run_edit(win):
+    from items import JoistFillItem
+    from canvas import _AddCmd
+    c = win._canvas
+    j = JoistFillItem(120, 96, 16, 'h')
+    c.scene().addItem(j)
+    c._undo_stack.push(_AddCmd(c.scene(), j))
+    c.scene().clearSelection()
+    j.setSelected(True)
+    win._on_selection_changed([j])
+    assert win._prop_joist_frame.isVisibleTo(win)
+    win._prop_jspacing.setCurrentIndex(win._prop_jspacing.findData(24.0))
+    assert j.spacing == 24.0
+    win._prop_jdir.setCurrentIndex(win._prop_jdir.findData('v'))
+    assert j.direction == 'v'
+    c._undo_stack.undo()
+    c._undo_stack.undo()
+    assert (j.spacing, j.direction) == (16.0, 'h')
+    assert j.to_dict()['spacing'] == 16.0
+
+
+def test_cp_ui_066_property_labels_share_one_column(win):
+    from PySide6.QtWidgets import QFormLayout
+    widths = set()
+    for f in win._prop_x.parentWidget().parentWidget().findChildren(QFormLayout):
+        for r in range(f.rowCount()):
+            li = f.itemAt(r, QFormLayout.ItemRole.LabelRole)
+            if li is not None and li.widget() is not None:
+                widths.add(li.widget().minimumWidth())
+    assert len(widths) == 1 and widths.pop() > 0
+
+
+def test_cp_ui_067_door_width_once():
+    app()
+    from items import DoorItem, WindowItem
+    d = DoorItem(30, 80)
+    assert 'wide' not in d.info_str() and '30"' in d.info_str()
+    w = WindowItem(36, 0)
+    assert 'wide' not in w.info_str()

@@ -2799,6 +2799,11 @@ class MainWindow(QMainWindow):
         self._prop_y = _FeetBox()
         pfm.addRow('X:', self._prop_x)
         pfm.addRow('Y:', self._prop_y)
+        # CP-UI-039: walls and lines show their start point (above) and end.
+        self._prop_pos_form = pfm
+        self._prop_end_lbl = QLabel('')
+        pfm.addRow('End:', self._prop_end_lbl)
+        pfm.setRowVisible(self._prop_end_lbl, False)
         pf.addLayout(pfm)
         pvl.addWidget(self._prop_pos_frame)
 
@@ -2964,6 +2969,28 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_wfin_frame)
         self._port_prop_frames.append(self._prop_wfin_frame)
 
+        # — Joist fill spacing / direction (CP-UI-042) —
+        self._prop_joist_frame = QFrame()
+        jfl = QVBoxLayout(self._prop_joist_frame)
+        jfl.setContentsMargins(0, 0, 0, 0)
+        jfl.setSpacing(3)
+        jfl.addWidget(_sec('Joists'))
+        jform = QFormLayout()
+        jform.setSpacing(3)
+        self._prop_jspacing = QComboBox()
+        for _sp in (12.0, 16.0, 19.2, 24.0):
+            self._prop_jspacing.addItem(f'{_sp:g}" on center', _sp)
+        self._prop_jdir = QComboBox()
+        self._prop_jdir.addItem('Left to right', 'h')
+        self._prop_jdir.addItem('Top to bottom', 'v')
+        jform.addRow('Spacing:', self._prop_jspacing)
+        jform.addRow('Run:', self._prop_jdir)
+        jfl.addLayout(jform)
+        pvl.addWidget(self._prop_joist_frame)
+        self._port_prop_frames.append(self._prop_joist_frame)
+        self._prop_jspacing.currentIndexChanged.connect(self._prop_commit_joist)
+        self._prop_jdir.currentIndexChanged.connect(self._prop_commit_joist)
+
         # — Roof pitch (one room, or one drawn roof) —
         self._prop_pitch_frame = QFrame()
         pif = QVBoxLayout(self._prop_pitch_frame)
@@ -3109,6 +3136,18 @@ class MainWindow(QMainWindow):
         self._btn_lock.clicked.connect(self._prop_commit_lock)
         pvl.addWidget(self._btn_lock)
         pvl.addStretch()
+        # CP-UI-066: every Properties form uses one label column width, so
+        # the fields line up from section to section.
+        _plabels = []
+        for _f in pw.findChildren(QFormLayout):
+            for _r in range(_f.rowCount()):
+                _li = _f.itemAt(_r, QFormLayout.ItemRole.LabelRole)
+                if _li is not None and _li.widget() is not None:
+                    _plabels.append(_li.widget())
+        if _plabels:
+            _lw = min(120, max(l.sizeHint().width() for l in _plabels))
+            for l in _plabels:
+                l.setMinimumWidth(_lw)
 
         scroll.setWidget(pw)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # CP-UI-021: Tab skips the frame
@@ -9442,10 +9481,11 @@ class MainWindow(QMainWindow):
                     item.info_str() if hasattr(item, 'info_str')
                     else type(item).__name__)
 
-                # Position
-                p = item.pos()
+                # Position (a wall or line shows its start and end, CP-UI-039)
+                p = item.pos() + self._prop_start_offset(item)
                 self._prop_x.setValue(p.x())
                 self._prop_y.setValue(p.y())
+                self._fill_prop_ends(item)
                 self._prop_pos_frame.setVisible(True)
 
                 # Size
@@ -9643,6 +9683,49 @@ class MainWindow(QMainWindow):
         self._fill_prop_host(item)
         self._fill_prop_door_style(item)
         self._fill_prop_wall_finish(item)
+        self._fill_prop_joist(item)
+
+    def _fill_prop_joist(self, item):
+        from items import JoistFillItem as _J
+        if not isinstance(item, _J):
+            return
+        for combo, val in ((self._prop_jspacing, float(item.spacing)),
+                           (self._prop_jdir, item.direction)):
+            combo.blockSignals(True)
+            idx = combo.findData(val)
+            if idx < 0 and combo is self._prop_jspacing:
+                combo.addItem(f'{val:g}" on center', val)   # a spacing from the file
+                idx = combo.count() - 1
+            combo.setCurrentIndex(max(idx, 0))
+            combo.blockSignals(False)
+        self._prop_joist_frame.setVisible(True)
+
+    def _prop_commit_joist(self, *_):
+        """CP-UI-042: change a joist fill's spacing or run; one undo step."""
+        if self._props_updating:
+            return
+        from items import JoistFillItem as _J
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _J):
+            return
+        item = items[0]
+        if self._locked_edit_blocked(item):
+            return
+        new = (float(self._prop_jspacing.currentData() or item.spacing),
+               self._prop_jdir.currentData() or item.direction)
+        old = (float(item.spacing), item.direction)
+        if new == old:
+            return
+
+        def _set(st, it=item):
+            it.spacing, it.direction = float(st[0]), st[1]
+            it.update()
+
+        _a = lambda: _set(new)
+        _r = lambda: _set(old)
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Joist spacing', _a, _r))
+        self._on_selection_changed([item])
 
     # Cladding choices offered for a wall (metal panel siding: item 5).
     _PORT_CLADDING_KEYS = ('metal', 'siding', 'stone', 'concrete', 'plain')
@@ -10053,9 +10136,35 @@ class MainWindow(QMainWindow):
         if self._locked_edit_blocked(item):
             return
         old  = item.pos()
-        new  = QPointF(self._prop_x.value(), self._prop_y.value())
+        new  = (QPointF(self._prop_x.value(), self._prop_y.value())
+                - self._prop_start_offset(item))
         if old != new:
             self._canvas._undo_stack.push(_MoveCmd([(item, old, new)]))
+
+    @staticmethod
+    def _prop_start_offset(item) -> QPointF:
+        """CP-UI-039: X/Y of a wall or line is its start point, not pos()."""
+        from items import WallItem as _W, LineItem as _L
+        if isinstance(item, (_W, _L)):
+            return QPointF(item.line().p1())
+        return QPointF(0, 0)
+
+    def _fill_prop_ends(self, item):
+        from items import WallItem as _W, LineItem as _L, _ft as _ft_fn
+        form = getattr(self, '_prop_pos_form', None)
+        if form is None:
+            return
+        is_seg = isinstance(item, (_W, _L))
+        for fld, plain, start in ((self._prop_x, 'X:', 'Start X:'),
+                                  (self._prop_y, 'Y:', 'Start Y:')):
+            lbl = form.labelForField(fld)
+            if lbl is not None:
+                lbl.setText(start if is_seg else plain)
+        form.setRowVisible(self._prop_end_lbl, is_seg)
+        if is_seg:
+            e = item.mapToScene(item.line().p2())
+            self._prop_end_lbl.setText(
+                f'X {_ft_fn(e.x() / 12)},  Y {_ft_fn(e.y() / 12)}')
 
     def _prop_commit_pitch(self, *_):
         if self._props_updating:

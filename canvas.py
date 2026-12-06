@@ -491,6 +491,9 @@ class CADCanvas(QGraphicsView):
         self._elev_story      = 1         # floor the next room, wall, or roof sits on
         self._stack_raise     = None      # (item, z) temporarily raised for stacked pick
         self._space_down      = False     # Space held: left-drag pans (CP-UI-008)
+        self._wall_chain      = False     # click-click walls in progress (CP-UI-019)
+        self._wall_chain_first = None     # first corner, to close a loop
+        self._typed_len       = ''        # length typed while drawing walls
         self._snap_marker     = None      # QPointF of the wall end being snapped to
         self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
@@ -564,6 +567,8 @@ class CADCanvas(QGraphicsView):
     # ── Tool ──────────────────────────────────────────────────────────────────
 
     def set_tool(self, tool: str):
+        if self._wall_chain:
+            self._end_wall_chain()
         self._tool = tool
         if tool == TOOL_SELECT:
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -1030,6 +1035,8 @@ class CADCanvas(QGraphicsView):
     # ── Grid ──────────────────────────────────────────────────────────────────
 
     def drawBackground(self, painter, rect):
+        import items as _items
+        _items.lbl_frame_reset(painter)     # CP-UI-038: new frame, no labels yet
         super().drawBackground(painter, rect)
         if not self._show_grid:
             return
@@ -1120,6 +1127,12 @@ class CADCanvas(QGraphicsView):
             super().mousePressEvent(event)
             # Record positions after Qt selects item(s), before any drag
             self._move_origins = {i: i.pos() for i in self.scene().selectedItems()}
+            return
+
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self._tool == TOOL_WALL and self._wall_chain
+                and self._preview is not None):
+            event.accept()      # the release places the next corner
             return
 
         if event.button() == Qt.MouseButton.LeftButton:
@@ -1288,7 +1301,8 @@ class CADCanvas(QGraphicsView):
         elif self._snap_marker is not None:
             self._snap_marker = None
             self.viewport().update()
-        self.status_message.emit(self._fmt_pos(pt))
+        self.status_message.emit(self._wall_len_prompt() if self._typed_len
+                                 else self._fmt_pos(pt))
 
         if self._drawing and self._preview:
             s = self._draw_start
@@ -1449,6 +1463,12 @@ class CADCanvas(QGraphicsView):
             event.accept()
             return
 
+        if (event.button() == Qt.MouseButton.LeftButton and self._drawing
+                and self._tool == TOOL_WALL and self._preview is not None):
+            self._wall_release()
+            event.accept()
+            return
+
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
             keep = False
             if self._preview:
@@ -1527,6 +1547,102 @@ class CADCanvas(QGraphicsView):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.viewport_changed.emit()
+
+    # ── Click-to-click walls and typed length (CP-UI-019) ─────────────────────
+    # A drag still draws one wall.  A click without a drag starts a chain:
+    # each later click adds a wall from the last corner.  Double-click, Esc,
+    # Enter with nothing typed, or clicking the first corner again ends it.
+    # While chaining, type a length (12'-6", 12 6, 150) and press Enter to
+    # place a wall of exactly that length toward the mouse.
+
+    def _wall_release(self):
+        w = self._preview
+        if w.line().length() >= self._snap:
+            closes = (self._wall_chain and self._wall_chain_first is not None
+                      and QLineF(w.mapToScene(w.line().p2()),
+                                 self._wall_chain_first).length() < 0.5)
+            self._commit_wall_preview(chain=self._wall_chain and not closes)
+            if closes:
+                self._end_wall_chain()
+        elif not self._wall_chain:
+            self._wall_chain = True
+            self._wall_chain_first = QPointF(self._draw_start)
+            self.status_notice.emit(
+                'Click the next corner. Type a length and press Enter for an '
+                'exact wall. Double-click or Esc to finish.')
+        else:
+            self._end_wall_chain()
+
+    def _commit_wall_preview(self, chain: bool):
+        w = self._preview
+        end = w.mapToScene(w.line().p2())
+        w._layer_idx = self._active_layer
+        w.setOpacity(1.0)
+        self._apply_layer_state(w, notify=True)
+        self._undo_stack.push(_AddCmd(self.scene(), w))
+        self._preview = None
+        self._typed_len = ''
+        if chain:
+            self._draw_start = QPointF(end)
+            self._preview = WallItem(end.x(), end.y(), end.x(), end.y(),
+                                     self._wall_type)
+            self._apply_draw_elev(self._preview)
+            self._preview.setOpacity(0.60)
+            self.scene().addItem(self._preview)
+            self._drawing = True
+        else:
+            self._drawing = False
+            self._draw_start = None
+            if self._snap_marker is not None:
+                self._snap_marker = None
+                self.viewport().update()
+
+    def _end_wall_chain(self):
+        if self._preview is not None and self._preview.scene() is self.scene():
+            self.scene().removeItem(self._preview)
+        self._preview = None
+        self._drawing = False
+        self._draw_start = None
+        self._wall_chain = False
+        self._wall_chain_first = None
+        self._typed_len = ''
+        if self._snap_marker is not None:
+            self._snap_marker = None
+            self.viewport().update()
+
+    def _wall_len_prompt(self) -> str:
+        return f'Wall length: {self._typed_len}   (Enter places it, Esc cancels)'
+
+    def _wall_typed_key(self, event) -> bool:
+        k, t = event.key(), event.text()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not self._typed_len:
+                self._end_wall_chain()
+                return True
+            from lengths import parse_length_in
+            text, self._typed_len = self._typed_len, ''
+            L = parse_length_in(text)
+            if L is None:
+                self.status_notice.emit(
+                    f'Could not read "{text}" as a length. Try 12\'-6", 12 6 or 150.')
+                return True
+            ln = self._preview.line()
+            dx, dy = ln.dx(), ln.dy()
+            n = math.hypot(dx, dy)
+            ux, uy = (dx / n, dy / n) if n > 1e-6 else (1.0, 0.0)
+            self._preview.setLine(ln.x1(), ln.y1(),
+                                  ln.x1() + ux * L, ln.y1() + uy * L)
+            self._commit_wall_preview(chain=True)
+            return True
+        if k == Qt.Key.Key_Backspace and self._typed_len:
+            self._typed_len = self._typed_len[:-1]
+            self.status_message.emit(self._wall_len_prompt())
+            return True
+        if t and len(t) == 1 and (t.isdigit() or (self._typed_len and t in '\'" -./')):
+            self._typed_len += t
+            self.status_message.emit(self._wall_len_prompt())
+            return True
+        return False
 
     def mouseDoubleClickEvent(self, event):
         """Double-click a RoomItem or JoistFillItem to rename it."""
@@ -1678,6 +1794,11 @@ class CADCanvas(QGraphicsView):
             Qt.Key.Key_Up:    QPointF( 0, -1),
             Qt.Key.Key_Down:  QPointF( 0,  1),
         }
+        if (self._tool == TOOL_WALL and self._wall_chain
+                and self._preview is not None and self._wall_typed_key(event)):
+            event.accept()
+            return
+
         if k in _ARROW:
             sel = [i for i in self.scene().selectedItems()
                    if hasattr(i, 'to_dict') and not getattr(i, '_locked', False)]
@@ -1708,6 +1829,8 @@ class CADCanvas(QGraphicsView):
             self._rotate_selection(delta)
             event.accept()
             return
+        elif k == Qt.Key.Key_Escape and self._wall_chain:
+            self._end_wall_chain()
         elif k == Qt.Key.Key_Escape:
             if self._drawing and self._preview:
                 self.scene().removeItem(self._preview)
