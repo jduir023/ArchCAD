@@ -1844,6 +1844,31 @@ STICK_ROOF_STYLE_NEW_DEFAULT = 'gable'
 CEILING_JOIST_LAP_PAST_CENTER_FT = 0.25  # 3 in, IRC R802.3.2 minimum
 CEILING_JOIST_MAX_STOCK_FT = 16
 
+# LVL ridge / beam lengths a supplier carries (STOCK-style even lengths up
+# to 24 ft; the app had no LVL list). A longer ridge is several pieces
+# spliced only over a post or bearing wall (GC-check-INTEG roof-on #3).
+LVL_STOCK_LENGTHS_FT = (8, 10, 12, 14, 16, 18, 20, 22, 24)
+
+# Frame each drawn roof piece on its own when two or more are drawn over one
+# roof mass (GC-check-INTEG roof-on #2). False = the plan-box gable.
+ROOF_FRAME_PER_DRAWN_PIECE = True
+
+
+def lvl_ridge_pieces(ridge_ft: float) -> tuple[int, int]:
+    """(count, length_ft) of supplier LVL pieces for one ridge run.
+
+    Fewest pieces (ceil(ridge / 24)), each the shortest stock length that
+    covers an equal share, so every splice can land on a post or bearing.
+    """
+    ridge_ft = float(ridge_ft or 0.0)
+    if ridge_ft <= 0:
+        return 0, 0
+    top = LVL_STOCK_LENGTHS_FT[-1]
+    n = max(1, int(math.ceil(ridge_ft / top - 1e-9)))
+    share = ridge_ft / n
+    length = next(L for L in LVL_STOCK_LENGTHS_FT if L + 1e-9 >= share)
+    return n, length
+
 
 def normalize_stick_roof_style(value, *, missing=STICK_ROOF_STYLE_WHEN_MISSING) -> str:
     """Return 'gable' or 'hip'. None or a blank value uses *missing*."""
@@ -3606,15 +3631,15 @@ class MaterialEstimator:
             masses = self._roof_masses(foot_rooms, classify)
             roof_items = [d for d in scene_items if d.get('type') == 'roof']
             if len(masses) <= 1:
-                self._calc_roof(report, sched, foot_rooms, settings,
-                                roofs=roof_items, scene_items=scene_items)
+                self._frame_roof_mass(report, sched, foot_rooms, settings,
+                                      roof_items, scene_items)
             else:
                 # House and garage are framed as their own roofs, each over
                 # its own span, not one truss across the box around both.
                 for mass in masses:
                     part = MaterialReport()
-                    self._calc_roof(part, sched, [mass], settings,
-                                    roofs=roof_items, scene_items=scene_items)
+                    self._frame_roof_mass(part, sched, [mass], settings,
+                                          roof_items, scene_items)
                     self._merge_lines(report, part)
         if want_fin:
             self._calc_finish(report, finish_rooms, walls_m, settings)
@@ -4035,17 +4060,22 @@ class MaterialEstimator:
         return float(w) <= float(h)
 
     @staticmethod
-    def _plan_span(rooms: list[dict]) -> tuple[float, float]:
+    def _plan_span(rooms: list[dict], ridge: str | None = None) -> tuple[float, float]:
         """Return (span_ft, eave_ft) for a gable over these rooms.
 
         The rafters span the short side and the ridge and eaves run the long
         side (ridge_along_y; B4-9). Before B4b the X extent was always the span.
+        A drawn roof piece's own ridge ('x' or 'y') wins over the owner rule.
         """
         if not rooms:
             return 0.0, 0.0       # walls but no rooms: max() of nothing raised
         xs = [r['x'] for r in rooms] + [r['x'] + r['w'] for r in rooms]
         ys = [r['y'] for r in rooms] + [r['y'] + r['h'] for r in rooms]
         w_ft, h_ft = (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
+        if ridge == 'y':
+            return w_ft, h_ft
+        if ridge == 'x':
+            return h_ft, w_ft
         if MaterialEstimator.ridge_along_y(w_ft, h_ft):
             return w_ft, h_ft
         return h_ft, w_ft
@@ -4732,6 +4762,57 @@ class MaterialEstimator:
                 return []
             masses.append({'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0})
         return masses
+
+    def _frame_roof_mass(self, report: MaterialReport, sched: LumberSchedule,
+                         rooms: list[dict], settings: EstimatorSettings,
+                         roof_items: list[dict], scene_items) -> None:
+        """Frame one roof mass. With two or more drawn roof pieces over it,
+        each piece is framed on its own box, its own ridge ('x'/'y', else the
+        owner rule) at the drawn spacing, so the rafters follow the drawn
+        planes (GC-check-INTEG roof-on #2: kyle2's four pieces were framed as
+        one 116 x 50 ft gable, 176 rafters and a 120 ft LVL). One piece or
+        none keeps the plan-box path unchanged."""
+        if not ROOF_FRAME_PER_DRAWN_PIECE or not rooms:
+            self._calc_roof(report, sched, rooms, settings,
+                            roofs=roof_items, scene_items=scene_items)
+            return
+        boxes = [self._box(r) for r in rooms]
+        mx0 = min(b[0] for b in boxes); my0 = min(b[1] for b in boxes)
+        mx1 = max(b[2] for b in boxes); my1 = max(b[3] for b in boxes)
+        pieces = []
+        for rf in roof_items or []:
+            try:
+                x0, y0, x1, y1 = self._box(rf)
+            except Exception:
+                continue
+            if x1 - x0 <= 12 or y1 - y0 <= 12:
+                continue
+            if min(x1, mx1) - max(x0, mx0) <= 0 or min(y1, my1) - max(y0, my0) <= 0:
+                continue
+            pieces.append((rf, (x0, y0, x1, y1)))
+        if len(pieces) < 2:
+            self._calc_roof(report, sched, rooms, settings,
+                            roofs=roof_items, scene_items=scene_items)
+            return
+        for rf, (x0, y0, x1, y1) in pieces:
+            # Hip per piece, the 3D view rule: the hip setting, or a piece
+            # drawn with no ridge direction, ridge position, plate or peak.
+            hip = self._stick_roof_is_hip(settings, [rf])
+            box = {'type': 'room', 'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0,
+                   'label': rf.get('label') or 'roof piece'}
+            under = []
+            for r in rooms:
+                bx0, by0, bx1, by1 = self._box(r)
+                cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    under.append(r)
+            rdg = str(rf.get('ridge') or '').lower()
+            part = MaterialReport()
+            self._calc_roof(part, sched, [box], settings, roofs=[rf],
+                            scene_items=scene_items,
+                            ridge=rdg if rdg in ('x', 'y') else None,
+                            joist_rooms=under, hip=hip)
+            self._merge_lines(report, part)
 
     @staticmethod
     def _merge_lines(report: MaterialReport, part: MaterialReport) -> None:
@@ -9175,7 +9256,8 @@ class MaterialEstimator:
                        '~8 nails per connector')
 
     @staticmethod
-    def _ceiling_joist_jobs(rooms, span_ft: float, eave_ft: float) -> list:
+    def _ceiling_joist_jobs(rooms, span_ft: float, eave_ft: float,
+                            along_y: bool | None = None) -> list:
         """(span_ft, eave_ft, room) per ceiling-joist job: every room that is
         not open or cathedral, joists parallel to the rafters, i.e. spanning
         the roof box's short side (ridge_along_y, B4-9). No rooms: one job over
@@ -9190,7 +9272,9 @@ class MaterialEstimator:
         xs += [float(r.get('x', 0) or 0) + float(r.get('w', 0) or 0) for r in room_list]
         ys = [float(r.get('y', 0) or 0) for r in room_list]
         ys += [float(r.get('y', 0) or 0) + float(r.get('h', 0) or 0) for r in room_list]
-        along_y = MaterialEstimator.ridge_along_y(max(xs) - min(xs), max(ys) - min(ys))
+        if along_y is None:
+            along_y = MaterialEstimator.ridge_along_y(
+                max(xs) - min(xs), max(ys) - min(ys))
         for r in room_list:
             if _room_is_open_ceiling(r):
                 continue
@@ -9208,7 +9292,8 @@ class MaterialEstimator:
                                     sched: LumberSchedule, span_ft: float,
                                     eave_ft: float, settings: EstimatorSettings,
                                     cathedral: bool,
-                                    rooms=None, scene_items=None) -> None:
+                                    rooms=None, scene_items=None,
+                                    along_y: bool | None = None) -> None:
         """2x6 ceiling joists; they are the R802.3.1 rafter ties when present.
 
         Joists are listed only for non-cathedral rooms (global cathedral
@@ -9218,7 +9303,7 @@ class MaterialEstimator:
         if cathedral:
             return
         r_sp = float(settings.rafter_spacing or 16)
-        jobs = self._ceiling_joist_jobs(rooms, span_ft, eave_ft)
+        jobs = self._ceiling_joist_jobs(rooms, span_ft, eave_ft, along_y)
         if not jobs:
             return
         listed = 0
@@ -9322,13 +9407,20 @@ class MaterialEstimator:
                     why.append(
                         f'{member} plumb cut {plumb:.2f}" is deeper than a 2x8 ridge '
                         f'({RIDGE_2X8_DEPTH_IN:g}", IRC R802.3)')
+                n_lvl, lvl_len = lvl_ridge_pieces(ridge_ft)
+                splice = (
+                    f'{n_lvl} supplier lengths of {lvl_len} ft, spliced only '
+                    f'over a post or bearing wall (no splice in a clear span); '
+                    if n_lvl > 1 else
+                    f'one supplier length of {lvl_len} ft; ')
                 note = (
-                    f'{ridge_ft:.0f} lf ridge, engineered ridge beam (LVL); '
-                    f'size by LVL supplier or licensed PE. '
+                    f'{ridge_ft:.0f} lf ridge, engineered ridge beam (LVL), '
+                    + splice
+                    + 'size by LVL supplier or licensed PE. '
                     + '; '.join(why))
                 report.add(self.CAT_ROOF,
-                           f'engineered ridge beam (LVL) × {ridge_ft:.0f}\'',
-                           1, 'pcs', note)
+                           f'engineered ridge beam (LVL) × {lvl_len}\'',
+                           n_lvl, 'pcs', note)
                 msg = (
                     'Engineered ridge beam (LVL) required: ' + '; '.join(why)
                     + '. Size by LVL supplier or licensed PE (IRC R802.3).')
@@ -9389,9 +9481,19 @@ class MaterialEstimator:
                    rooms: list[dict],
                    settings: EstimatorSettings,
                    roofs: list[dict] | None = None,
-                   scene_items: list[dict] | None = None):
+                   scene_items: list[dict] | None = None,
+                   *, ridge: str | None = None,
+                   joist_rooms: list[dict] | None = None,
+                   hip: bool | None = None):
+        """Roof framing over rooms (or over one drawn roof piece).
+
+        Per-piece mode (_frame_roof_mass): rooms is the piece's own box,
+        ridge its drawn ridge, joist_rooms the rooms under it (ceiling joists
+        and cathedral test), hip the decision for the whole roof.
+        """
         if not rooms:
             return
+        piece_mode = joist_rooms is not None
 
         from code_tables import min_rafter, rafter_length
         pitch      = settings.roof_pitch
@@ -9400,8 +9502,14 @@ class MaterialEstimator:
         waste      = settings.waste_pct
 
         # Width (X) is the front wall. Rafters span it. The ridge runs the depth.
-        span_ft, eave_ft = self._plan_span(rooms)
+        span_ft, eave_ft = self._plan_span(rooms, ridge)
         run_ft       = span_ft / 2.0
+        joist_along_y = None
+        joist_list = rooms
+        if piece_mode:
+            joist_along_y = abs(span_ft * 12.0 - self._box(rooms[0])[2]
+                                + self._box(rooms[0])[0]) < 1e-6
+            joist_list = joist_rooms
         # Overhang is part of the horizontal run, then the whole run is sloped.
         slope_len_ft = rafter_length(run_ft, pitch, ov_ft * 12.0)
 
@@ -9413,6 +9521,10 @@ class MaterialEstimator:
             # runs need 2x6, not the size for the plan box).
             r_run, basis = run_ft, ''
             drawn = self._drawn_roof_run(rooms, roofs)
+            if piece_mode and ridge is None:
+                # No drawn ridge: the piece's own short-side run (the Code
+                # Check default of a Y ridge would size it on the long side).
+                drawn = (run_ft, f'drawn roof piece, {span_ft:.1f} ft span')
             if drawn:
                 r_run, basis = drawn
                 slope_len_ft = rafter_length(r_run, pitch, ov_ft * 12.0)
@@ -9424,7 +9536,7 @@ class MaterialEstimator:
             all_items = list(scene_items or []) or list(rooms or []) + list(roofs or [])
             room_cath = any(room_ceiling_type(r) == 'cathedral'
                             and not _room_is_open_ceiling(r)
-                            for r in (rooms or [])
+                            for r in (joist_list or [])
                             if isinstance(r, dict) and r.get('type', 'room') == 'room')
             # Global cathedral still suppresses every joist. Per-room
             # cathedral only skips those rooms; LVL still fires if any
@@ -9432,7 +9544,12 @@ class MaterialEstimator:
             global_cath = bool(getattr(settings, 'cathedral_ceiling', False))
             cathedral = bool(global_cath or room_cath)
             joist_cathedral = global_cath
-            if self._stick_roof_is_hip(settings, roofs):
+            is_hip = (hip if hip is not None
+                      else self._stick_roof_is_hip(settings, roofs))
+            if piece_mode and not joist_list:
+                # No room under this piece (porch strip): no ceiling joists.
+                joist_cathedral = True
+            if is_hip:
                 # Hip roof: hip rafters, jacks, commons on the ridge
                 # section only, and a ridge board only L - W long.
                 # The hip's W x L is the drawn roof piece's own outline when
@@ -9453,7 +9570,8 @@ class MaterialEstimator:
                     rafter_size=member, cathedral=cathedral, hip_lw=(L, W))
                 self._add_stick_ceiling_and_ties(
                     report, sched, W, L, settings, joist_cathedral,
-                    rooms=rooms, scene_items=all_items)
+                    rooms=joist_list, scene_items=all_items,
+                    along_y=joist_along_y)
                 self._add_stick_roof_accessories(
                     report, sched, W, L, slope_len_ft, n_rafters, settings,
                     hip=True)
@@ -9478,7 +9596,8 @@ class MaterialEstimator:
                     ridge_is_beam=(rtype == RIDGE_TYPE_LVL))
                 self._add_stick_ceiling_and_ties(
                     report, sched, span_ft, eave_ft, settings, joist_cathedral,
-                    rooms=rooms, scene_items=all_items)
+                    rooms=joist_list, scene_items=all_items,
+                    along_y=joist_along_y)
                 self._add_stick_roof_accessories(
                     report, sched, span_ft, eave_ft, slope_len_ft,
                     rafter_count, settings, hip=False)
