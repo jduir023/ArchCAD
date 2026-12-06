@@ -176,6 +176,9 @@ class ReportLine:
     list_overrides: dict = field(default_factory=dict, repr=False, compare=False)
     # Price row text that priced this line (app_defaults.apply_prices).
     price_match: str = field(default='', repr=False, compare=False)
+    # A grouped line (one line for N identical doors/windows): a price row's
+    # labor hours are per unit, as when each unit was its own line (GC F7).
+    labor_per_unit: bool = field(default=False, repr=False, compare=False)
 
     def refresh_list_fields(self, style: str = 'house') -> None:
         vals = list_fields(self.category, self.description, self.qty,
@@ -10328,6 +10331,7 @@ class MaterialEstimator:
             units[k] = units.get(k, 0) + 1
         for (label, note), n in units.items():
             report.add(self.CAT_DWIN, label, n, 'each', note)
+            report.lines[-1].labor_per_unit = True
 
         hw_doors = [d for d in doors if self._door_hardware(d)]
         hinged = [d for d in hw_doors if not self._door_sliding(d)]
@@ -10351,6 +10355,7 @@ class MaterialEstimator:
             units[k] = units.get(k, 0) + 1
         for (label, note), n in units.items():
             report.add(self.CAT_DWIN, label, n, 'each', note)
+            report.lines[-1].labor_per_unit = True
 
         if windows:
             report.add(self.CAT_DWIN, 'Window lock / hardware set',

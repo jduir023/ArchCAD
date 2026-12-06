@@ -334,7 +334,9 @@ def apply_prices(report, defaults: dict | None = None) -> None:
 
     Each line takes its most specific matching row (see best_price_row).
     A row's hours are for the whole line unless the row says per unit, in
-    which case they are multiplied by the purchase quantity (CP-UI-036).
+    which case they are multiplied by the purchase quantity (CP-UI-036). A
+    grouped door/window line (labor_per_unit) always takes its hours per
+    unit: it stands for N units that were N lines before CP-UI-050.
     line.price_match keeps the row text so the list can show which row
     priced the line. An empty price list changes nothing except storing a
     zero labor rate on the report.
@@ -352,7 +354,8 @@ def apply_prices(report, defaults: dict | None = None) -> None:
             continue
         line.unit_price = _as_float(row.get('price'), 0.0)
         hours = _as_float(row.get('labor_hours'), 0.0)
-        if hours and _hours_per(row.get('hours_per')) == 'unit':
+        if hours and (_hours_per(row.get('hours_per')) == 'unit'
+                      or getattr(line, 'labor_per_unit', False)):
             qty_fn = getattr(line, 'purchase_qty', None)
             qty = qty_fn() if callable(qty_fn) else float(line.qty)
             hours = hours * qty

@@ -479,3 +479,23 @@ def test_gc_f2_window_labels_round_not_truncate():
     assert notes['48"×48" window unit'].startswith('48" W × 48" H unit size; rough opening 49" W')
     doors = [(ln.description, ln.qty) for ln in r.lines if 'door unit' in ln.description]
     assert doors == [('36"×80" pre-hung door unit', 2)]
+
+
+# F7: a grouped window/door line charges labor per unit, as N lines did
+def test_gc_f7_grouped_window_labor_is_per_unit():
+    items = _wrect(30, 20) + [_win(36, 48, 0), _win(36, 48, 60), _win(36, 48, 120),
+                              _win(24, 36, 200), _door(30, 80, 10), _door(30, 80, 100)]
+    r = MaterialEstimator().run(items, EstimatorSettings(**_only('doors_windows')))
+    rows = [{'match': 'window unit', 'price': '312', 'labor_hours': '0.75'},
+            {'match': 'door unit', 'price': '200', 'labor_hours': '1'},
+            {'match': 'window lock', 'price': '9', 'labor_hours': '0.1'}]
+    apply_prices(r, {'prices': rows, 'labor_rate': '55'})
+    by = {ln.description: ln for ln in r.lines}
+    assert by['36"×48" window unit'].labor_hours == pytest.approx(3 * 0.75)
+    assert by['24"×36" window unit'].labor_hours == pytest.approx(0.75)
+    assert by['30"×80" pre-hung door unit'].labor_hours == pytest.approx(2.0)
+    assert sum(ln.labor_hours for ln in r.lines if 'window unit' in ln.description) \
+        == pytest.approx(4 * 0.75)
+    # lines that were always one line per item keep per-line hours
+    assert by['Window lock / hardware set'].labor_hours == pytest.approx(0.1)
+    assert by['36"×48" window unit'].extension() == pytest.approx(3 * 312.0)
