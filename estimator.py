@@ -2451,6 +2451,12 @@ class EstimatorSettings:
     include_doors_windows: bool = True
     include_siding:      bool = True
     include_roofing:     bool = False
+    # Roof vents and ice & water shield inside the roofing takeoff. Their
+    # rules wait on Batch 3 (GC-A05 vent net-free-area, GC-A09 ice barrier)
+    # and the owner's call, so the app turns them on only where they were on
+    # before B2 (garage, shed, presets that ask for roofing). Default True
+    # keeps every direct caller of the estimator unchanged.
+    include_roof_extras: bool = True
     include_trim:        bool = False
     include_plumbing:    bool = False
     include_hvac:        bool = False
@@ -11582,6 +11588,9 @@ class MaterialEstimator:
                        f'{roof_area:.0f} sqft roof, ~1 screw per sqft, boxed by '
                        f'the pole barn rule (1 box of 250 per 150 sqft)',
                        display='{q} boxes of 250 metal roofing screws w/ neoprene washer')
+
+        if not getattr(settings, 'include_roof_extras', True):
+            return        # GC F3/F4: vents + ice barrier off (rules wait on B3 / owner)
 
         # Ice & water shield: first 3 ft up from each eave, not the rakes.
         ice_sqft = eaves_lf * 3

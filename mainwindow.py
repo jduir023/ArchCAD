@@ -3714,6 +3714,10 @@ class MainWindow(QMainWindow):
         self._est_chk_siding        = _chk('🏠  Exterior siding',           True)
         self._est_chk_roof          = _chk('🔺  Roof framing',              False)
         self._est_chk_roofing       = _chk('🏠  Roofing materials',         False)
+        self._est_chk_roof_extras   = _chk('🌬️  Roof vents + ice & water shield', False)
+        self._est_chk_roof_extras.setToolTip(
+            'Roof vents and ice & water shield. Off for a house until the '
+            'vent and ice-barrier rules are settled; on for a garage or shed.')
         self._est_chk_trim          = _chk('🖼️  Interior trim',             False)
         self._est_chk_finish        = _chk('🎨  Finish & paint',            False)
         self._est_chk_electrical    = _chk('⚡  Electrical rough-in',       False)
@@ -3730,8 +3734,8 @@ class MainWindow(QMainWindow):
             self._est_chk_drywall, self._est_chk_insulation,
             self._est_chk_flooring, self._est_chk_doors_windows,
             self._est_chk_siding, self._est_chk_roof,
-            self._est_chk_roofing, self._est_chk_trim,
-            self._est_chk_finish, self._est_chk_electrical,
+            self._est_chk_roofing, self._est_chk_roof_extras,
+            self._est_chk_trim, self._est_chk_finish, self._est_chk_electrical,
             self._est_chk_plumbing, self._est_chk_hvac,
             self._est_chk_fixtures)
         for chk in _include_checks:
@@ -5160,6 +5164,8 @@ class MainWindow(QMainWindow):
         if key in ('building', 'garage', 'shed'):
             self._est_chk_roof.setChecked(True)
             self._est_chk_roofing.setChecked(True)
+            # Vents + ice & water: only where they were on before B2.
+            self._est_chk_roof_extras.setChecked(key in ('garage', 'shed'))
             self._est_chk_siding.setChecked(True)
             self._est_chk_siding.setEnabled(True)
         elif is_deck:
@@ -5167,6 +5173,7 @@ class MainWindow(QMainWindow):
             # house's roof boxes over (GC F5).
             self._est_chk_roof.setChecked(False)
             self._est_chk_roofing.setChecked(False)
+            self._est_chk_roof_extras.setChecked(False)
 
         self._est_refresh_rail()
 
@@ -5356,6 +5363,7 @@ class MainWindow(QMainWindow):
             'decking': self._est_chk_decking, 'walls': self._est_chk_walls,
             'hardware': self._est_chk_hardware, 'concrete': self._est_chk_concrete,
             'roof': self._est_chk_roof, 'roofing': self._est_chk_roofing,
+            'roof_extras': self._est_chk_roof_extras,
             'drywall': self._est_chk_drywall, 'insulation': self._est_chk_insulation,
             'flooring': self._est_chk_flooring,
             'doors_windows': self._est_chk_doors_windows,
@@ -5368,6 +5376,10 @@ class MainWindow(QMainWindow):
             if name in inc:
                 chk.setEnabled(True)
                 chk.setChecked(bool(inc[name]))
+        if 'roofing' in inc and 'roof_extras' not in inc:
+            # A preset/file that asks for roofing gets the vents and ice
+            # barrier it always got (only the start-up default is off).
+            self._est_chk_roof_extras.setChecked(bool(inc['roofing']))
 
         # 5) Scalar / combo settings (inverse of _build_est_settings).
         truss_label   = {v: k for k, v in _TRUSS_TYPE_KEY.items()}
@@ -7480,7 +7492,8 @@ class MainWindow(QMainWindow):
             self._est_chk_hardware, self._est_chk_concrete, self._est_chk_drywall,
             self._est_chk_insulation, self._est_chk_flooring,
             self._est_chk_doors_windows, self._est_chk_siding, self._est_chk_roof,
-            self._est_chk_roofing, self._est_chk_trim, self._est_chk_finish,
+            self._est_chk_roofing, self._est_chk_roof_extras,
+            self._est_chk_trim, self._est_chk_finish,
             self._est_chk_electrical, self._est_chk_plumbing, self._est_chk_hvac,
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
             self._est_cathedral,
@@ -9157,6 +9170,7 @@ class MainWindow(QMainWindow):
             include_doors_windows = self._est_chk_doors_windows.isChecked(),
             include_siding     = self._est_chk_siding.isChecked(),
             include_roofing    = self._est_chk_roofing.isChecked(),
+            include_roof_extras = self._est_chk_roof_extras.isChecked(),
             include_trim       = self._est_chk_trim.isChecked(),
             include_plumbing   = self._est_chk_plumbing.isChecked(),
             include_hvac       = self._est_chk_hvac.isChecked(),

@@ -517,3 +517,48 @@ def test_gc_f5_house_to_deck_clears_roof_boxes(win):
     win._est_bldg_type.setCurrentText('House - Single Story')
     app().processEvents()
     assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
+
+
+# F3/F4: roof vent and ice & water shield stay out of a house list (their rules
+# wait on Batch 3 GC-A05/A09 and the owner); garage/shed/presets keep them
+def _roofing_descs(rep):
+    return [ln.description for ln in rep.lines if ln.category == 'Roofing Materials']
+
+
+def test_gc_f3_f4_estimator_flag_drops_vent_and_ice_barrier():
+    items = _wrect(30, 20)
+    on = MaterialEstimator().run(items, EstimatorSettings(**_only('roof', 'roofing')))
+    off = MaterialEstimator().run(
+        items, EstimatorSettings(**_only('roof', 'roofing'), include_roof_extras=False))
+    d_on, d_off = _roofing_descs(on), _roofing_descs(off)
+    assert any(d.startswith('Ice & water shield') for d in d_on)
+    assert any(d.startswith('Roof vent') for d in d_on)
+    assert not any(d.startswith(('Ice & water shield', 'Roof vent')) for d in d_off)
+    # everything else on the roofing list is untouched
+    assert [d for d in d_on if not d.startswith(('Ice & water shield', 'Roof vent'))] == d_off
+
+
+def test_gc_f3_f4_house_default_has_no_vent_or_ice_barrier(win):
+    _open_house(win)
+    assert win._est_chk_roofing.isChecked() and not win._est_chk_roof_extras.isChecked()
+    descs = _roofing_descs(win._estimator_report)
+    assert descs and not any(d.startswith(('Ice & water shield', 'Roof vent')) for d in descs)
+    win._est_chk_roof_extras.setChecked(True)          # the owner can still ask for them
+    win._act_calculate_materials()
+    app().processEvents()
+    descs = _roofing_descs(win._estimator_report)
+    assert any(d.startswith('Ice & water shield') for d in descs)
+    assert any(d.startswith('Roof vent') for d in descs)
+
+
+def test_gc_f3_f4_garage_and_shed_keep_them_as_before(win):
+    _open_house(win)
+    for label in ('Garage - Detached', 'Shed', 'House - Single Story'):
+        win._est_bldg_type.setCurrentText(label)
+        app().processEvents()
+        win._act_calculate_materials()
+        app().processEvents()
+        descs = _roofing_descs(win._estimator_report)
+        has = any(d.startswith('Ice & water shield') for d in descs)
+        assert has == (label != 'House - Single Story'), label
+        assert has == any(d.startswith('Roof vent') for d in descs), label
