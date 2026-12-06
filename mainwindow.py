@@ -546,6 +546,9 @@ def _op(width_in, height_in, qty=1):
 # without the saved field keeps the pre-B4b default (off). A saved value wins.
 EST_ROOF_DEFAULT_NEW_PROJECT = True
 EST_ROOF_DEFAULT_OLD_FILE = False
+# cq-fix-integ: Roofing materials / roof extras on an old file without a saved
+# includes value (0671be9 default; B2's house rule is for new projects only).
+EST_ROOFING_DEFAULT_OLD_FILE = False
 
 
 def _est_push_keep_tags(owner, cmd):
@@ -5294,6 +5297,30 @@ class MainWindow(QMainWindow):
             self._est_mat_syncing = False
         self._est_mat_from_unified()
 
+    def _est_apply_type_roof_rule(self, key: str):
+        """Roof / roofing / siding boxes for a project type (B2 CP-UI-012 /
+        GC-A18 house rule, GC F5 deck rule, B4-13 roof framing for a house).
+
+        Called for the user's own type change, File > New and presets (Start a
+        house); never for a file load (cq-fix-integ ruling: old files open
+        unchanged, deck files keep what was saved).
+        """
+        if key in ('building', 'garage', 'shed'):
+            # Structural roofing/roof-framing sensible for enclosed shells; a
+            # house is drawn with a roof in 3D, so it is on its list too.
+            self._est_chk_roof.setChecked(True)
+            self._est_chk_roofing.setChecked(True)
+            # Vents + ice & water: only where they were on before B2.
+            self._est_chk_roof_extras.setChecked(key in ('garage', 'shed'))
+            self._est_chk_siding.setChecked(True)
+            self._est_chk_siding.setEnabled(True)
+        elif key == 'deck':
+            # A deck has no roof: switching House -> Deck must not carry the
+            # house's roof boxes over (GC F5; B4-13 deck has no roof framing).
+            self._est_chk_roof.setChecked(False)
+            self._est_chk_roofing.setChecked(False)
+            self._est_chk_roof_extras.setChecked(False)
+
     def _est_apply_type_layout(self, btype: str):
         """Show/hide settings rows and apply sensible defaults for the project type."""
         key = _PROJECT_TYPE_KEY.get(btype, 'building')
@@ -5427,30 +5454,13 @@ class MainWindow(QMainWindow):
                 chk.setChecked(False)
                 chk.setEnabled(False)
 
-        # GC-check-B4 B4-13 (b4b): a deck has no roof framing; on the user's own type
-        # change only, never while a file or preset loads (old files keep the old
-        # default). cq-fix-integ: B2's house rule below (CP-UI-012 / GC-A18, Batch 3
-        # owns calc rules) still turns Roof framing + Roofing on for a house.
-        if not getattr(self, '_est_loading', False):
-            if key == 'building':
-                self._est_chk_roof.setChecked(True)
-            elif key == 'deck':
-                self._est_chk_roof.setChecked(False)
-        # Structural roofing/roof-framing sensible for enclosed shells; a
-        # house is drawn with a roof in 3D, so it is on its list too.
-        if key in ('building', 'garage', 'shed'):
-            self._est_chk_roof.setChecked(True)
-            self._est_chk_roofing.setChecked(True)
-            # Vents + ice & water: only where they were on before B2.
-            self._est_chk_roof_extras.setChecked(key in ('garage', 'shed'))
-            self._est_chk_siding.setChecked(True)
-            self._est_chk_siding.setEnabled(True)
-        elif is_deck:
-            # A deck has no roof: switching House -> Deck must not carry the
-            # house's roof boxes over (GC F5).
-            self._est_chk_roof.setChecked(False)
-            self._est_chk_roofing.setChecked(False)
-            self._est_chk_roof_extras.setChecked(False)
+        # cq-fix-integ (ruling 2026-12-06 11:44, b4b wins): B2's house/deck roof
+        # rule runs only on File > New, Start a house / a preset, or the user's
+        # own type change -- never while a file opens or reopens, so old files
+        # open unchanged and a re-saved file reopens with the same takeoff.
+        # Garage/shed keep the rule on load as in 0671be9 (base already did it).
+        if key in ('garage', 'shed') or not getattr(self, '_est_loading', False):
+            self._est_apply_type_roof_rule(key)
 
         self._est_refresh_rail()
 
@@ -5622,6 +5632,10 @@ class MainWindow(QMainWindow):
             _combo_set_text(self._est_bldg_type, label)
             self._est_bldg_type.blockSignals(False)
             self._est_on_type_changed(self._est_bldg_type.currentText())
+            # cq-fix-integ: a preset (Start a house) is a new plan, so it gets the
+            # type's roof boxes; the preset's own includes (step 4) still win.
+            self._est_apply_type_roof_rule(
+                _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building'))
 
         # 2) Footprint sections (floor-plan).
         secs = p.pop('building_sections', None)
@@ -9393,6 +9407,13 @@ class MainWindow(QMainWindow):
                 # default (off) so old takeoffs stay identical; a saved value
                 # (includes.roof) is applied next and always wins.
                 self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_OLD_FILE)
+                # cq-fix-integ (ruling 11:44): B2's Roofing and roof-extras boxes
+                # also take their old-file default (off, as in 0671be9) instead of
+                # whatever the start-up / previous plan left; a saved includes
+                # value is applied next and wins. Garage/shed files still get
+                # their roof boxes from the type rule, as in base.
+                self._est_chk_roofing.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
+                self._est_chk_roof_extras.setChecked(EST_ROOFING_DEFAULT_OLD_FILE)
                 # B4-6: same for the foundation (old default Posts; no signal,
                 # so the file's saved 3D foundation key is kept).
                 _old = _EST_FOUNDATION_LABELS[_EST_FOUNDATION_WHEN_MISSING]
@@ -9413,6 +9434,10 @@ class MainWindow(QMainWindow):
             self._est_ps_in_file = set()
             self._est_reset_section_rows()
             self._est_reset_type_defaults()
+            # cq-fix-integ: a NEW project gets B2's house roof boxes (the load
+            # path no longer applies them; see _est_apply_type_layout).
+            self._est_apply_type_roof_rule(
+                _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building'))
             # B4-13: NEW projects (File > New, Start a house) list roof framing.
             self._est_chk_roof.setChecked(EST_ROOF_DEFAULT_NEW_PROJECT)
             self._est_roof_in_file = True        # a new file saves the field

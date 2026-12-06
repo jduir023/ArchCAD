@@ -9337,6 +9337,7 @@ class Viewer3DWidget(QWidget):
         try:
             pm = self.grab()
         except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DWidget._screen_image')
             return None
         if pm is None or pm.isNull():
             return None
@@ -9515,7 +9516,7 @@ class Viewer3DWidget(QWidget):
             if self._filters().get('section'):
                 return -1.5
         except Exception:
-            pass
+            _crash_log.note_swallowed('viewer3d.Viewer3DWidget._min_elev')
         cam = self._cam
         fovm = max(0.35, min(3.0, float(cam.get('fov', 1.0) or 1.0)))
         dist = float(cam.get('dist', 1000.0) or 1000.0) * fovm
@@ -9983,7 +9984,7 @@ class Viewer3DDialog(QDialog):
             view.set_foundation_name(self._fdn.currentText())
             view.set_stage(self._stage_key or 'furnished')
         except Exception:
-            pass
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing')
         self._seq_refresh()
         try:
             view.set_deck(deck, (float(deck_depth_in) / 12.0) if deck_depth_in else 12.0)

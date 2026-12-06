@@ -379,10 +379,27 @@ def _open_house(w):
     app().processEvents()
 
 
+# cq-fix-integ (ruling 2026-12-06 11:44 CT, b4b wins): an old file opens
+# unchanged (roof boxes off, as in 0671be9); B2's house roof rule applies on
+# File > New, Start a house, or the user's own type change. These tests now
+# reach the house roof boxes through the user's own type change.
+def _user_picks_house(w):
+    w._est_bldg_type.setCurrentText('Garage - Detached')
+    app().processEvents()
+    w._est_bldg_type.setCurrentText('House - Single Story')
+    app().processEvents()
+    w._act_calculate_materials()
+    app().processEvents()
+
+
 def test_cp_ui_012_house_estimate_has_roof(win):
     sample = ROOT / 'samples' / 'house.acad'
     before = sample.read_bytes()
     _open_house(win)
+    cats = win._estimator_report.categories()
+    # old file: unchanged, no roof lines (cq-fix-integ ruling)
+    assert 'Roof Framing' not in cats and 'Roofing Materials' not in cats
+    _user_picks_house(win)
     cats = win._estimator_report.categories()
     assert 'Roof Framing' in cats and 'Roofing Materials' in cats
     assert win._est_scope_note() == ''
@@ -532,6 +549,10 @@ def test_gc_f7_grouped_window_labor_is_per_unit():
 # F5: House -> Deck clears the roof boxes (and a deck list has no roof lines)
 def test_gc_f5_house_to_deck_clears_roof_boxes(win):
     _open_house(win)
+    # old file opens with the roof boxes off (cq-fix-integ ruling); the user's
+    # own pick of House turns them on
+    assert not win._est_chk_roof.isChecked() and not win._est_chk_roofing.isChecked()
+    _user_picks_house(win)
     assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
     win._est_bldg_type.setCurrentText('Deck')
     app().processEvents()
@@ -568,6 +589,10 @@ def test_gc_f3_f4_estimator_flag_drops_vent_and_ice_barrier():
 
 def test_gc_f3_f4_house_default_has_no_vent_or_ice_barrier(win):
     _open_house(win)
+    # cq-fix-integ ruling: the old file opens with all roof boxes off; the
+    # house default (roofing on, extras off) comes with the user's own pick
+    assert not win._est_chk_roofing.isChecked() and not win._est_chk_roof_extras.isChecked()
+    _user_picks_house(win)
     assert win._est_chk_roofing.isChecked() and not win._est_chk_roof_extras.isChecked()
     descs = _roofing_descs(win._estimator_report)
     assert descs and not any(d.startswith(('Ice & water shield', 'Roof vent')) for d in descs)

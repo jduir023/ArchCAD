@@ -56,3 +56,33 @@ def test_delete_layer_is_undoable_and_resyncs(win):  # noqa: F811
     c._undo_stack.undo()
     assert w._layer_idx == idx and len(c.get_layers()) == idx + 1
     assert not w.isVisible()
+
+
+# ── cq-fix-integ ruling 2026-12-06 11:44 CT (b4b wins over B2 on old files) ──
+def _boxes(w):
+    return (w._est_chk_roof.isChecked(), w._est_chk_roofing.isChecked(),
+            w._est_chk_roof_extras.isChecked())
+
+
+def test_new_project_gets_b2_house_roof_boxes(win):  # noqa: F811
+    win._canvas.new_project()
+    assert _boxes(win) == (True, True, False)       # house: roof + roofing, no extras
+
+
+def test_start_a_house_gets_b2_house_roof_boxes(win):  # noqa: F811
+    assert win._load_preset_by_label('House 2BR/1BA - 24x40')
+    assert win._est_chk_roof.isChecked() and win._est_chk_roofing.isChecked()
+
+
+def test_old_house_file_opens_with_roof_boxes_off_even_after_a_new_house(win):  # noqa: F811
+    win._canvas.new_project()                        # start-up / previous plan had them on
+    assert win._canvas.open_project(str(Path(ROOT) / 'samples' / 'house.acad'))
+    assert _boxes(win) == (False, False, False)
+
+
+def test_user_type_change_still_applies_the_rule(win):  # noqa: F811
+    assert win._canvas.open_project(str(Path(ROOT) / 'samples' / 'house.acad'))
+    win._est_bldg_type.setCurrentText('Deck')
+    assert _boxes(win) == (False, False, False)
+    win._est_bldg_type.setCurrentText('House - Single Story')
+    assert _boxes(win) == (True, True, False)

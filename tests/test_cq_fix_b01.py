@@ -187,15 +187,32 @@ def test_save_failure_keeps_file_drawing_and_dirty_flag(tmp_path, quiet, monkeyp
     assert _cad_count(w) == n and not w._canvas._undo_stack.isClean()
 
 
+# cq-fix-integ (ruling 2026-12-06 11:44 CT, b4b wins): an old file opens with
+# the 0671be9 roof boxes (all off) and B2's house roof rule never runs on open
+# or reopen, so the re-saved file (which now carries building_type) reopens in
+# the same state: same roof boxes, same takeoff, and save adds no roof field.
+def _roof_boxes(w):
+    return (w._est_chk_roof.isChecked(), w._est_chk_roofing.isChecked(),
+            w._est_chk_roof_extras.isChecked())
+
+
+def _saved_est(p):
+    import json
+    return json.loads(p.read_text(encoding='utf-8')).get('estimator') or {}
+
+
 def test_save_reopen_round_trip_is_stable(tmp_path, quiet):
     p = _copy(HOUSE, tmp_path)
     w = _window()
     assert w._canvas.open_project(str(p))
+    assert _roof_boxes(w) == (False, False, False)
     t1 = _takeoff(w)
     assert w._canvas.save_project()
     first = p.read_bytes()
+    assert 'include_roof' not in _saved_est(p)
     w2 = _window()
     assert w2._canvas.open_project(str(p))
+    assert _roof_boxes(w2) == (False, False, False)
     assert _takeoff(w2) == t1
     assert w2._canvas.save_project()
     assert p.read_bytes() == first
@@ -348,8 +365,10 @@ def test_old_file_takeoff_identical_after_resave(tmp_path, quiet, src):
     assert w._canvas.open_project(str(p))
     t1 = _takeoff(w)
     assert w._canvas.save_project()
+    assert 'include_roof' not in _saved_est(p)        # cq-fix-integ ruling
     w2 = _window()
     assert w2._canvas.open_project(str(p))
+    assert _roof_boxes(w2) == _roof_boxes(w)            # same state on reopen
     assert _takeoff(w2) == t1
 
 
