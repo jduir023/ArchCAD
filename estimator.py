@@ -4987,6 +4987,31 @@ class MaterialEstimator:
             masses.append({'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0})
         return masses
 
+    def _drawn_roof_pieces(self, rooms: list[dict], roof_items) -> list:
+        """(piece, box, room-dict for its box) for every drawn roof piece
+        over these rooms; [] when ROOF_FRAME_PER_DRAWN_PIECE is off."""
+        if not ROOF_FRAME_PER_DRAWN_PIECE or not rooms or not roof_items:
+            return []
+        boxes = [self._box(r) for r in rooms]
+        mx0 = min(b[0] for b in boxes); my0 = min(b[1] for b in boxes)
+        mx1 = max(b[2] for b in boxes); my1 = max(b[3] for b in boxes)
+        pieces = []
+        for rf in roof_items:
+            if not isinstance(rf, dict):
+                continue
+            try:
+                x0, y0, x1, y1 = self._box(rf)
+            except Exception:
+                continue
+            if x1 - x0 <= 12 or y1 - y0 <= 12:
+                continue
+            if min(x1, mx1) - max(x0, mx0) <= 0 or min(y1, my1) - max(y0, my0) <= 0:
+                continue
+            box = {'type': 'room', 'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0,
+                   'label': rf.get('label') or 'roof piece'}
+            pieces.append((rf, (x0, y0, x1, y1), box))
+        return pieces
+
     def _frame_roof_mass(self, report: MaterialReport, sched: LumberSchedule,
                          rooms: list[dict], settings: EstimatorSettings,
                          roof_items: list[dict], scene_items) -> None:
@@ -4996,34 +5021,15 @@ class MaterialEstimator:
         planes (GC-check-INTEG roof-on #2: kyle2's four pieces were framed as
         one 116 x 50 ft gable, 176 rafters and a 120 ft LVL). One piece or
         none keeps the plan-box path unchanged."""
-        if not ROOF_FRAME_PER_DRAWN_PIECE or not rooms:
-            self._calc_roof(report, sched, rooms, settings,
-                            roofs=roof_items, scene_items=scene_items)
-            return
-        boxes = [self._box(r) for r in rooms]
-        mx0 = min(b[0] for b in boxes); my0 = min(b[1] for b in boxes)
-        mx1 = max(b[2] for b in boxes); my1 = max(b[3] for b in boxes)
-        pieces = []
-        for rf in roof_items or []:
-            try:
-                x0, y0, x1, y1 = self._box(rf)
-            except Exception:
-                continue
-            if x1 - x0 <= 12 or y1 - y0 <= 12:
-                continue
-            if min(x1, mx1) - max(x0, mx0) <= 0 or min(y1, my1) - max(y0, my0) <= 0:
-                continue
-            pieces.append((rf, (x0, y0, x1, y1)))
+        pieces = self._drawn_roof_pieces(rooms, roof_items)
         if len(pieces) < 2:
             self._calc_roof(report, sched, rooms, settings,
                             roofs=roof_items, scene_items=scene_items)
             return
-        for rf, (x0, y0, x1, y1) in pieces:
+        for rf, (x0, y0, x1, y1), box in pieces:
             # Hip per piece, the 3D view rule: the hip setting, or a piece
             # drawn with no ridge direction, ridge position, plate or peak.
             hip = self._stick_roof_is_hip(settings, [rf])
-            box = {'type': 'room', 'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0,
-                   'label': rf.get('label') or 'roof piece'}
             under = []
             for r in rooms:
                 bx0, by0, bx1, by1 = self._box(r)
@@ -11702,6 +11708,32 @@ class MaterialEstimator:
     def _calc_roofing(self, report: MaterialReport,
                       rooms: list[dict],
                       settings: EstimatorSettings, roofs=None):
+        """Roofing over the rooms. Area, eaves, drip edge and vents stay on
+        the plan outline (no shared edge counted twice). With two or more
+        drawn roof pieces the ridge cap is the sum of the pieces' own ridges
+        (and hips), like the framing (GC-check-INTEG roof-on: kyle2's ridge
+        cap was the 120 ft plan box)."""
+        cap = None
+        pieces = self._drawn_roof_pieces(rooms, roofs)
+        if len(pieces) >= 2:
+            ov = float(settings.rafter_overhang_ft or 0)
+            ridge_lf = hip_lf = 0.0
+            for rf, _bx, box in pieces:
+                hp = self._hip_roof_edges([box], settings, [rf])
+                if hp is not None:
+                    ridge_lf += hp['ridge_lf']
+                    hip_lf += hp['hip_lf']
+                else:
+                    rdg = str(rf.get('ridge') or '').lower()
+                    _sp, ev = self._plan_span([box], rdg if rdg in ('x', 'y') else None)
+                    ridge_lf += ev + 2 * ov
+            cap = (ridge_lf, hip_lf)
+        self._calc_roofing_one(report, rooms, settings, roofs=roofs, cap=cap)
+
+    def _calc_roofing_one(self, report: MaterialReport,
+                          rooms: list[dict],
+                          settings: EstimatorSettings, roofs=None,
+                          cap: tuple[float, float] | None = None):
         if not rooms:
             return
 
@@ -11761,7 +11793,12 @@ class MaterialEstimator:
                        max(1, self._waste_pcs(eaves_lf / 100, waste)), 'bundles',
                        f'Along the eaves + {waste:.0f}% waste')
             # Ridge cap: 1 bundle per 35 lf of ridge (and hips on a hip roof)
-            if hip is not None:
+            if cap is not None:
+                cap_lf = cap[0] + cap[1]
+                cap_note = (f'{cap[0]:.0f} lf ridge'
+                            + (f' + {cap[1]:.0f} lf hips' if cap[1] else '')
+                            + f' + {waste:.0f}% waste')
+            elif hip is not None:
                 cap_lf = hip['ridge_lf'] + hip['hip_lf']
                 cap_note = (f'{hip["ridge_lf"]:.0f} lf ridge + {hip["hip_lf"]:.0f} lf hips '
                             f'+ {waste:.0f}% waste')
@@ -11791,7 +11828,12 @@ class MaterialEstimator:
             # rules as the pole barn path (pieces + the job waste; profiles
             # per supplier). A mono roof has no ridge.
             if not mono:
-                if hip is not None:
+                if cap is not None:
+                    cap_lf = cap[0] + cap[1]
+                    cap_txt = (f'{cap[0]:.0f} lf ridge'
+                               + (f' + {cap[1]:.0f} lf hips' if cap[1] else '')
+                               )
+                elif hip is not None:
                     cap_lf = hip['ridge_lf'] + hip['hip_lf']
                     cap_txt = (f'{hip["ridge_lf"]:.0f} lf ridge + '
                                f'{hip["hip_lf"]:.0f} lf hips')
