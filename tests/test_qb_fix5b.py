@@ -401,3 +401,16 @@ def test_a08_boards_run_the_long_way_across_the_joists(dx, dy):
     tu, tv = scene3d.DECK_TILE
     assert abs(np.ptp(V[:, 7]) * tv - max(dx, dy)) < 1e-3
     assert abs(np.ptp(V[:, 6]) * tu - min(dx, dy)) < 1e-3
+
+
+def test_a28_grass_blade_highlight_is_capped():
+    """QB-A28: no white sparkle on blade tips; the GGX lobe is rougher and capped."""
+    import math
+    import re
+    from pathlib import Path
+    src = (Path(v3.__file__).resolve().parent / 'shaders' / 'grass.frag.glsl').read_text(encoding='utf-8')
+    d = {k: float(v) for k, v in re.findall(r'#define (GRASS_SPEC_\w+) ([0-9.]+)', src)}
+    assert 'spec = min(spec, GRASS_SPEC_MAX);' in src
+    assert d['GRASS_SPEC_MAX'] <= 0.08 and d['GRASS_SPEC_ROUGH'] >= 0.35 and d['GRASS_SPEC_ROUGH_WET'] >= 0.2
+    peak = 1.0 / (math.pi * d['GRASS_SPEC_ROUGH'] ** 2) * 0.04       # D_GGX peak x F0 (dry)
+    assert min(peak, d['GRASS_SPEC_MAX']) <= 0.08

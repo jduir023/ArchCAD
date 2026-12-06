@@ -37,6 +37,10 @@ layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal_rough;
 layout(location = 2) out vec2 o_velocity;
 layout(location = 3) out vec4 o_spec_weight;
+#define GRASS_SPEC_ROUGH 0.40
+#define GRASS_SPEC_ROUGH_WET 0.22
+#define GRASS_SPEC_MAX 0.06
+
 void main() {
     vec3 N = normalize(v_nrm);
     vec3 V = normalize(u_cam_pos - v_world);
@@ -53,7 +57,11 @@ void main() {
         albedo = max(mix(vec3(luminance(albedo)), albedo, 1.0 + GRASS_WET_SATURATE * wet), 0.0);
     }
     vec3 H = normalize(V + L);
-    float spec = D_GGX(saturate(dot(N, H)), mix(0.25, 0.08, wet)) * mix(0.04, 0.12, wet) * saturate(dot(N, L));
+    // QB-A28: blade tips sparkled white in close views (GGX peak x sun, then bloom): rougher
+    // lobe and a hard cap, so a blade's highlight never outshines its own diffuse.
+    float spec = D_GGX(saturate(dot(N, H)), mix(GRASS_SPEC_ROUGH, GRASS_SPEC_ROUGH_WET, wet))
+               * mix(0.04, 0.12, wet) * saturate(dot(N, L));
+    spec = min(spec, GRASS_SPEC_MAX);
     vec3 col = (albedo * INV_PI * (wrap + back) + spec) * u_sun_color * sh;
     vec3 irr = irradiance(N);
     col += irr * albedo * ao * u_ibl_intensity;
