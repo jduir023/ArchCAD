@@ -1,0 +1,115 @@
+"""3D per-piece stick framing matches the takeoff (owner 3:44 PM)."""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+import viewer3d
+from estimator import MaterialEstimator
+import test_takeoff_accuracy as T
+import test_cq_fix_b4c_roof_planes as B
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KYLE2 = os.path.join(HERE, 'kyle2.acad')
+KYLES = os.path.join(HERE, 'kyles monstrosity.acad')
+
+
+def _items(path):
+    with open(path, encoding='utf-8') as f:
+        return [dict(i) for i in json.load(f)['items']]
+
+
+def _note_counts(rep):
+    """Actual members in the notes (not +10% waste qty)."""
+    import re
+    out = {'rafter': 0, 'hip_rafter': 0, 'jack_rafter': 0}
+    seen_jack = seen_hip = False
+    for l in rep.lines:
+        if l.category != 'Roof Framing':
+            continue
+        d = l.description.lower()
+        n = l.notes or ''
+        if 'jack rafter' in d:
+            if not seen_jack:
+                m = re.search(r'(\d+) jacks:', n)
+                if m:
+                    out['jack_rafter'] += int(m.group(1)); seen_jack = True
+            continue
+        if 'hip rafter' in d:
+            if not seen_hip:
+                m = re.search(r'(\d+) hips,', n)
+                if m:
+                    out['hip_rafter'] += int(m.group(1)); seen_hip = True
+            continue
+        if ' rafter \u00d7' in d or d.endswith(" rafter") or ' rafter \u00d7' in d or ' rafter ×' in d:
+            for m in re.finditer(r'(\d+) (?:rafters|commons)', n):
+                out['rafter'] += int(m.group(1))
+    return out
+
+
+def _build(items, **kw):
+    s = T._settings(T._sections(False), **kw)
+    faces = viewer3d.build_model(
+        items, est_settings=s, floor_system=s.floor_system,
+        roof_framing=s.roof_framing, include_roof=True,
+        roof_style='hip' if kw.get('roof_framing') == 'stick' else 'gable',
+        foundation='footer_block')
+    return faces, viewer3d.last_framing_counts(), viewer3d.last_piece_framing_counts(), s
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_kyle2_3d_members_match_takeoff_notes():
+    items = _items(KYLE2)
+    rep = B._run(items, **B.STICK_B)
+    want = _note_counts(rep)
+    # 43+43 Upper, 48+48 wings, 74 strip commons; 4 hips, 24 jacks
+    assert want['rafter'] == 256, want
+    assert want['hip_rafter'] == 4 and want['jack_rafter'] == 24, want
+    _faces, d3, per, s = _build(items, **B.STICK_B)
+    assert d3.get('rafter') == 256, d3
+    assert d3.get('hip_rafter') == 4, d3
+    assert d3.get('jack_rafter') == 24, d3
+    lay = MaterialEstimator().piece_roof_frame_layout(items, s)
+    assert lay and len(lay) == 4
+    labels = sorted(p['label'] for p in lay)
+    assert 'Upper roof' in labels and any('56x9' in x or 'unlabelled' in x for x in labels)
+    by = {p['label']: p['counts'] for p in lay}
+    # wings + upper + strip
+    assert sum(c['rafter'] for c in by.values()) == 256
+    assert sum(c['hip_rafter'] for c in by.values()) == 4
+    for row in per:
+        for k, v in row['counts'].items():
+            if k == 'ridge_beam':
+                continue
+            assert row['drawn'].get(k, 0) == v, (row, k)
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_kyles_3d_drops_the_nested_roof_and_matches():
+    items = _items(KYLES)
+    _faces, d3, per, s = _build(items, **B.STICK_B)
+    lay = MaterialEstimator().piece_roof_frame_layout(items, s)
+    assert lay and len(lay) == 1 and lay[0]['kind'] == 'hip'
+    c = lay[0]['counts']
+    assert c['rafter'] == 102 and c['hip_rafter'] == 4 and c['jack_rafter'] == 144, c
+    assert d3.get('rafter') == 102, d3
+    assert d3.get('hip_rafter') == 4 and d3.get('jack_rafter') == 144, d3
+    assert d3.get('plane_rafter', 0) == 0
+    assert all(row['drawn'].get('rafter', 0) == row['counts']['rafter'] for row in per)
+
+
+def test_single_piece_layout_is_none_and_3d_path_unchanged(monkeypatch):
+    items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 480, 'h': 360, 'label': 'Shop'},
+             {'type': 'roof', 'x': -24, 'y': -24, 'w': 528, 'h': 408,
+              'pitch': 6, 'ridge': 'x'}]
+    s = T._settings(T._sections(False), **B.STICK_B)
+    assert MaterialEstimator().piece_roof_frame_layout(items, s) is None
+    # A one-room hip with no drawn roof stays on the B4b takeoff-matched path.
+    hip = [{'type': 'room', 'x': 0, 'y': 0, 'w': 336, 'h': 480, 'label': 'Living'}]
+    sh = T._settings(T._sections(False), roof_framing='stick', stick_roof_style='hip',
+                     waste_pct=0, include_roof=True, building_type='building')
+    viewer3d.build_model(hip, est_settings=sh, roof_framing='stick', include_roof=True,
+                         roof_style='hip', foundation='slab')
+    d3 = viewer3d.last_framing_counts()
+    assert d3.get('hip_rafter') == 4 and d3.get('rafter', 0) > 0
+    assert not viewer3d.last_piece_framing_counts()

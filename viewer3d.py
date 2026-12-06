@@ -347,6 +347,7 @@ _EST_SETTINGS = None
 # Members drawn by the last build, by kind (framing_layout counts); tests and
 # the member-count gate compare it with the takeoff.
 _FRAMING_TALLY: dict = {}
+_PIECE_FRAMING_TALLY: list = []
 
 
 def _tally(kind, n=1):
@@ -356,6 +357,11 @@ def _tally(kind, n=1):
 def last_framing_counts() -> dict:
     """Members the last build_model drew, by kind (floor_joist, girder, ...)."""
     return dict(_FRAMING_TALLY)
+
+
+def last_piece_framing_counts() -> list:
+    """Per drawn roof piece: label, kind, takeoff counts, 3D drawn counts."""
+    return [dict(p) for p in _PIECE_FRAMING_TALLY]
 
 
 _PLATE_COUNT = 2           # top plates per wall (estimator plate_count: 1 or 2); 3D follows it
@@ -6153,6 +6159,129 @@ def _piece_ceiling_lines_for_3d(items, kind):
         return None
 
 
+def _piece_frame_layout_for_3d(items, kind):
+    """Takeoff per-piece stick layout (None: not piece mode; 3D keeps its path)."""
+    try:
+        return framing_layout._est().piece_roof_frame_layout(items, _fl_settings(kind))
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._piece_frame_layout_for_3d')
+        return None
+
+
+def _piece_roof_faces(pieces, wall_h, roof_pitch, eave_default):
+    """Sheathing for the clipped pieces the takeoff frames (nested dropped)."""
+    faces = []
+    gables = []
+    for p in pieces or ():
+        x0, y0, x1, y1 = p['box']
+        if p['kind'] == 'hip':
+            rect = (x0, y0, x1, y1, p['pitch'])
+            faces.extend(_hip_roof_faces([rect], p['plate_in'], p['ov_in'], 1))
+        else:
+            gables.append({
+                'type': 'roof', 'x': x0, 'y': y0, 'w': x1 - x0, 'h': y1 - y0,
+                'ridge': p['ridge'], 'ridge_at': p['ridge_at'],
+                'pitch': p['pitch'], 'plate_in': p['plate_in'],
+                'overhang_in': p['ov_in'], 'label': p.get('label') or '',
+            })
+    if gables:
+        faces.extend(_elev_roof_faces(gables, wall_h, roof_pitch, eave_default))
+    return faces
+
+
+def _build_gable_piece_frame(faces, p):
+    """Gable commons and ridge of one clipped piece, at the takeoff stations."""
+    x0, y0, x1, y1 = p['box']
+    plate = float(p['plate_in'])
+    pitch = float(p['pitch'] or 4) / 12.0
+    ov = float(p['ov_in'] or 0)
+    ridge_x = p['ridge'] == 'x'
+    t = float(p['ridge_at'] or 0.5)
+    run1, run2 = float(p['run1_in']), float(p['run2_in'])
+    ov1 = ov if p.get('eave1') else 0.0
+    ov2 = ov if p.get('eave2') else 0.0
+    rk1 = ov if p.get('rake1') else 0.0
+    rk2 = ov if p.get('rake2') else 0.0
+    rw, rd = PLANE_RAFTER
+    hw, hd = PLANE_HIP
+
+    def Z(d):
+        return plate + PLANE_TOP + d * pitch
+
+    peak = Z(run1)
+    # The far eave uses the same peak (off-centre ridge: the other slope may
+    # differ). Heel at the wall is plate + PLANE_TOP.
+
+    def board(p0, p1, w, dep):
+        _sloped_board(faces, p0, p1, w, dep, min(p0[2], p1[2]) - dep - 1.0, 'roof_frame')
+
+    n = 0
+    if ridge_x:
+        ry = y0 + t * (y1 - y0)
+        for off in p['stations']:
+            x = x0 + off
+            board((x, y0 - ov1, Z(-ov1)), (x, ry, peak), rw, rd)
+            board((x, y1 + ov2, Z(-ov2) if abs(run2) < 1e-6 else
+                   (plate + PLANE_TOP - ov2 * (peak - plate - PLANE_TOP) / max(run2, 1.0))),
+                  (x, ry, peak), rw, rd)
+            n += 2
+        a0, a1 = x0 - rk1, x1 + rk2
+        pcs = [float(v) * 12.0 for v in (p.get('ridge_pcs') or [])] or [a1 - a0]
+        pos, n_ridge = a0, 0
+        for i, ln in enumerate(pcs):
+            nxt = a1 if i == len(pcs) - 1 else min(a1, pos + ln)
+            if nxt > pos + 0.5:
+                board((pos, ry, peak), (nxt, ry, peak), hw, hd)
+                n_ridge += 1
+            pos = nxt
+    else:
+        rx = x0 + t * (x1 - x0)
+        for off in p['stations']:
+            y = y0 + off
+            board((x0 - ov1, y, Z(-ov1)), (rx, y, peak), rw, rd)
+            board((x1 + ov2, y, Z(-ov2) if abs(run2) < 1e-6 else
+                   (plate + PLANE_TOP - ov2 * (peak - plate - PLANE_TOP) / max(run2, 1.0))),
+                  (rx, y, peak), rw, rd)
+            n += 2
+        a0, a1 = y0 - rk1, y1 + rk2
+        pcs = [float(v) * 12.0 for v in (p.get('ridge_pcs') or [])] or [a1 - a0]
+        pos, n_ridge = a0, 0
+        for i, ln in enumerate(pcs):
+            nxt = a1 if i == len(pcs) - 1 else min(a1, pos + ln)
+            if nxt > pos + 0.5:
+                board((rx, pos, peak), (rx, nxt, peak), hw, hd)
+                n_ridge += 1
+            pos = nxt
+    _tally('rafter', n)
+    if n_ridge:
+        _tally('ridge_beam', n_ridge)
+
+
+def _build_piece_stick_frame(faces, pieces):
+    """Draw every clipped piece from the takeoff layout; tally per piece."""
+    global _PIECE_FRAMING_TALLY
+    _PIECE_FRAMING_TALLY = []
+    for p in pieces or ():
+        before = dict(_FRAMING_TALLY)
+        if p['kind'] == 'hip':
+            g = {'box': p['box'], 'run_ft': p['run_ft'], 'hip': True, 'pitch': p['pitch']}
+            _build_hip_stick_frame(faces, [g], p['plate_in'], p['pitch'],
+                                   p['ov_in'], None, draw_edges=True,
+                                   ridge_pcs=p.get('ridge_pcs'),
+                                   layout=p.get('hip_layout'))
+        else:
+            _build_gable_piece_frame(faces, p)
+        drawn = {}
+        for k, v in _FRAMING_TALLY.items():
+            d = v - before.get(k, 0)
+            if d:
+                drawn[k] = d
+        _PIECE_FRAMING_TALLY.append({
+            'label': p.get('label') or '', 'kind': p['kind'],
+            'counts': dict(p.get('counts') or {}), 'drawn': drawn,
+        })
+
+
 def _roof_piece_plate_z(d, wall_h):
     """Plate of one drawn roof piece, as _elev_roof_faces sets it."""
     plate = _num_or_none(d.get('plate_in'))
@@ -6198,19 +6327,24 @@ def _hip_groups_for_3d(items, rects, kind=None):
     return out
 
 
-def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None):
+def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None,
+                           draw_edges=False, ridge_pcs=None, layout=None):
     """Stick hip framing laid out by the takeoff (framing_layout.hip_layout ==
     estimator._calc_hip_rafters): commons both sides along the ridge, king
     commons, 4 hips (2x8) and jacks at the rafter spacing from every corner,
     ridge board L - W. Tops on the roof plane, 3.5 in over the plate at the wall
-    line, tails out to the eave. Tallies rafter / hip_rafter / jack_rafter."""
+    line, tails out to the eave. Tallies rafter / hip_rafter / jack_rafter.
+
+    draw_edges also draws the four hips and the ridge (piece mode has no
+    plane-frame edges). ridge_pcs, when set, are the LVL stock lengths (ft)."""
     s = _fl_settings(kind)
     ov = max(0.0, float(eave_in or 0.0))
     rw, rd = PLANE_RAFTER
     hw, hd = PLANE_HIP
     for g in groups:
         x0, y0, x1, y1 = (float(v) for v in g['box'])
-        lay = framing_layout.hip_layout(g['box'], g['run_ft'], s)
+        lay = layout if layout is not None else framing_layout.hip_layout(
+            g['box'], g['run_ft'], s)
         W, L, ridge = lay['W'], lay['L'], lay['ridge']
         if W < 24 or L < 24:
             continue
@@ -6241,7 +6375,8 @@ def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None
             n_rafter += 2
         for (ca, cb, sa, sb) in ((0.0, 0.0, 1, 1), (W, 0.0, -1, 1), (0.0, L, 1, -1), (W, L, -1, -1)):
             ea, eb = (half, half) if cb == 0.0 else (half, L - half)
-            # The hip board itself is the plane frame's hip edge (drawn once).
+            if draw_edges:
+                board(ca - sa * ov, cb - sb * ov, -ov, ea, eb, half, hw, hd)
             n_hip += 1
             for x in lay['jacks']:
                 x = min(x, half)
@@ -6249,10 +6384,24 @@ def _build_hip_stick_frame(faces, groups, plate_z, pitch, eave_in=0.0, kind=None
                 board(ca - sa * ov, cb + sb * x, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
                 board(ca + sa * x, cb - sb * ov, -ov, ca + sa * x, cb + sb * x, x, rw, rd)
                 n_jack += 2
-        # Ridge board: the plane frame's ridge edge (drawn once).
+        n_ridge = 0
+        if draw_edges and ridge > 0:
+            pcs = [float(v) * 12.0 for v in (ridge_pcs or [])] or [ridge]
+            pos = half
+            end = L - half
+            for i, ln in enumerate(pcs):
+                nxt = end if i == len(pcs) - 1 else min(end, pos + ln)
+                if nxt > pos + 0.5:
+                    board(half, pos, half, half, nxt, half, hw, hd)
+                    n_ridge += 1
+                pos = nxt
+        # Ridge board: the plane frame's ridge edge (drawn once) unless
+        # draw_edges (piece mode) already put it in.
         _tally('rafter', n_rafter)
         _tally('hip_rafter', n_hip)
         _tally('jack_rafter', n_jack)
+        if n_ridge:
+            _tally('ridge_beam', n_ridge)
 
 
 def _pole_shell(walls, bb):
@@ -7265,7 +7414,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             mac_rgb = None
         plate_z = wall_h * n_stories
         explicit = [d for d in items if _roof_is_explicit(d)]
-        if explicit:
+        piece_lay = (_piece_frame_layout_for_3d(items, kind)
+                     if structure != 'pole' else None)
+        if piece_lay:
+            raw = _piece_roof_faces(piece_lay, wall_h, roof_pitch, eave_in)
+        elif explicit:
             raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in)
         else:
             raw = None
@@ -7293,7 +7446,15 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # is framed from its own planes.
         style = roof_style if roof_style in ROOF_STYLES else 'gable'
         if structure != 'pole':
-            if style == 'gable' and not explicit:
+            if piece_lay:
+                n0 = len(faces)
+                _build_piece_stick_frame(faces, piece_lay)
+                for _ln in (_piece_ceiling_lines_for_3d(items, kind) or ()):
+                    _draw_ceiling_joists(faces, [_ln],
+                                         _roof_piece_plate_z(_ln['rf'], wall_h))
+                for f in faces[n0:]:
+                    f['nofit'] = True
+            elif style == 'gable' and not explicit:
                 _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
                                   roof_framing=_ROOF_FRAMING,
                                   ceiling=_ceiling_lines_for_3d(items, kind),
@@ -7430,6 +7591,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     _RICH, _STAMP = bool(rich), None
     _EST_SETTINGS = est_settings
     _FRAMING_TALLY.clear()
+    _PIECE_FRAMING_TALLY.clear()
     wall_clad = str((pole or {}).get('wall_cladding')
                     or (pole or {}).get('pb_wall_cladding')
                     or 'metal').lower().replace('&', ' ').replace('_', ' ')

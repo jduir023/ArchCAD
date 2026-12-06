@@ -4933,6 +4933,22 @@ class MaterialEstimator:
             under.append(r)
         return under
 
+    def _foot_rooms_for_items(self, items, settings) -> list:
+        """The takeoff's foot rooms for these items (synthesized from the
+        building sections when the file has no rooms, e.g. kyles)."""
+        rooms = [d for d in (items or []) if isinstance(d, dict) and d.get('type') == 'room']
+        walls = [d for d in (items or []) if isinstance(d, dict) and d.get('type') == 'wall']
+        classify = str(getattr(settings, 'building_type', 'building')) == 'building'
+        n_stories = self._stories_count(settings)
+        if not rooms:
+            sections = list(getattr(settings, 'building_sections', None) or []) or [
+                {'label': 'Main',
+                 'width_ft': getattr(settings, 'building_width_ft', 28) or 28,
+                 'length_ft': getattr(settings, 'building_length_ft', 40) or 40}]
+            rooms = list(self._rooms_from_sections(sections, classify, n_stories))
+        return (self._building_model(rooms, walls, classify, n_stories).get('foot_rooms')
+                or rooms)
+
     def piece_ceiling_joist_lines(self, items, settings=None):
         """Ceiling joists of the per-drawn-piece roof, as the takeoff lists
         them, for the 3D view: per job {'box', 'along_y', 'offsets', 'lap',
@@ -4944,9 +4960,9 @@ class MaterialEstimator:
         if str(getattr(s, 'roof_framing', 'stick') or 'stick') != 'stick':
             return None
         roofs = [d for d in (items or []) if isinstance(d, dict) and d.get('type') == 'roof']
-        rooms = [d for d in (items or []) if isinstance(d, dict)
-                 and d.get('type') == 'room' and self._room_story(d) <= 1]
-        if not self._roof_piece_mode(rooms, True, roofs):
+        rooms = self._foot_rooms_for_items(items, s)
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        if not self._roof_piece_mode(rooms, classify, roofs):
             return None
         out = []
         if bool(getattr(s, 'cathedral_ceiling', False)):
@@ -4977,6 +4993,122 @@ class MaterialEstimator:
                             'offsets': truss_stations_in(j_eave * 12.0, r_sp),
                             'lap': lap, 'rf': rf})
         return out
+
+    def piece_roof_frame_layout(self, items, settings=None):
+        """Stick framing of each clipped drawn roof piece, as the takeoff
+        lists it (no waste boards), for the 3D view (owner 3:44 PM).
+
+        None when the roof is not framed per piece or is not stick framed
+        (the 3D view keeps its existing single-piece / plane path).
+        Each entry is a dict: kind 'gable'|'hip', box, plate_in, pitch,
+        ov_in, ext, ridge, ridge_at, label, rf, spacing, counts, plus
+        stations / runs (gable) or hip_layout (hip) and a ridge_plan."""
+        from roof_hardware_data import truss_stations_in
+        s = settings or EstimatorSettings()
+        if str(getattr(s, 'roof_framing', 'stick') or 'stick') != 'stick':
+            return None
+        roofs = [d for d in (items or []) if isinstance(d, dict) and d.get('type') == 'roof']
+        rooms = self._foot_rooms_for_items(items, s)
+        classify = str(getattr(s, 'building_type', 'building')) == 'building'
+        if not self._roof_piece_mode(rooms, classify, roofs):
+            return None
+        out = []
+        for g in self._roof_piece_geoms(self._drawn_roof_pieces(rooms, roofs), []):
+            out.append(self._piece_frame_entry(g, s, items))
+        return out
+
+    def _piece_plate_in(self, rf, settings) -> float:
+        plate = None
+        try:
+            if rf.get('plate_in') not in (None, ''):
+                plate = float(rf.get('plate_in'))
+        except (TypeError, ValueError):
+            plate = None
+        if plate is not None:
+            return plate
+        wall_h = float(getattr(settings, 'wall_height_in', 0) or 0)
+        if wall_h <= 0:
+            wall_h = float(getattr(settings, 'ceiling_ht_ft', 8) or 8) * 12.0
+        st = self._room_story(rf) if isinstance(rf, dict) else 1
+        return 0.0 if st == 0 else max(1, st) * wall_h
+
+    def _piece_frame_entry(self, g: dict, settings, scene_items) -> dict:
+        from roof_hardware_data import truss_stations_in
+        rf = g['rf']
+        sp = self._piece_settings(settings, rf)
+        pitch = float(sp.roof_pitch or 0)
+        ov = float(sp.rafter_overhang_ft or 0)
+        r_sp = float(sp.rafter_spacing or 16)
+        w, h = (g['x1'] - g['x0']) / 12.0, (g['y1'] - g['y0']) / 12.0
+        hip = self._stick_roof_is_hip(sp, [rf])
+        rdg = str(rf.get('ridge') or '').lower()
+        if rdg not in ('x', 'y'):
+            rdg = 'y' if (hip and w <= h) or (not hip and self.ridge_along_y(w, h)) else 'x'
+        ridge_x = rdg == 'x'
+        t = 0.5 if hip else self._piece_ridge_at(rf)
+        plate = self._piece_plate_in(rf, settings)
+        e = g['ext']
+        entry = {
+            'kind': 'hip' if hip else 'gable',
+            'box': (float(g['x0']), float(g['y0']), float(g['x1']), float(g['y1'])),
+            'plate_in': plate, 'pitch': pitch, 'ov_in': ov * 12.0,
+            'ext': dict(e), 'ridge': rdg, 'ridge_at': t,
+            'label': g['label'], 'rf': rf, 'spacing': r_sp,
+        }
+        if hip:
+            W, L = min(w, h), max(w, h)
+            ridge_h = max(0.0, L - W)
+            per_side = (math.floor(ridge_h * 12 / r_sp) + 1) if ridge_h > 0 else 0
+            jacks = []
+            i = 1
+            while i * r_sp / 12.0 < (W / 2.0) - 1e-6:
+                jacks.append(i * r_sp)
+                i += 1
+            lay = {'W': W * 12.0, 'L': L * 12.0, 'ridge': ridge_h * 12.0,
+                   'commons': [j * r_sp for j in range(per_side)],
+                   'kings': 2 if ridge_h > 0 else 4, 'hips': 4, 'jacks': jacks,
+                   'spacing': r_sp}
+            along_x = w >= h
+            if along_x:
+                line, a, b = (g['y0'] + g['y1']) / 2.0, g['x0'] + W * 6, g['x1'] - W * 6
+            else:
+                line, a, b = (g['x0'] + g['x1']) / 2.0, g['y0'] + W * 6, g['y1'] - W * 6
+            sup = self._ridge_supports(scene_items, along_x, line, a, b)
+            ridge_ft = max(0.0, L - W)
+            pcs, _j = lvl_splice_plan(ridge_ft, sup) if ridge_ft else ([], [])
+            n_com = len(lay['commons']) * 2 + int(lay['kings'])
+            n_jack = len(lay['jacks']) * 8
+            entry.update({
+                'hip_layout': lay, 'along_x': along_x,
+                'run_ft': W / 2.0, 'ridge_ft': ridge_ft, 'ridge_pcs': pcs,
+                'supports': list(sup),
+                'counts': {'rafter': n_com, 'hip_rafter': 4,
+                           'jack_rafter': n_jack, 'ridge_beam': len(pcs)},
+            })
+            return entry
+        span, length = (h, w) if ridge_x else (w, h)
+        run1, run2 = span * t, span * (1 - t)
+        e1, e2 = (e['y0'], e['y1']) if ridge_x else (e['x0'], e['x1'])
+        k1, k2 = (e['x0'], e['x1']) if ridge_x else (e['y0'], e['y1'])
+        stations = truss_stations_in(length * 12.0, r_sp)
+        ridge_ft = length + ov * (int(bool(k1)) + int(bool(k2)))
+        if ridge_x:
+            line = g['y0'] + t * (g['y1'] - g['y0'])
+            a, b = g['x0'] - ov * 12 * int(bool(k1)), g['x1'] + ov * 12 * int(bool(k2))
+        else:
+            line = g['x0'] + t * (g['x1'] - g['x0'])
+            a, b = g['y0'] - ov * 12 * int(bool(k1)), g['y1'] + ov * 12 * int(bool(k2))
+        sup = self._ridge_supports(scene_items, ridge_x, line, a, b)
+        pcs, _j = lvl_splice_plan(ridge_ft, sup) if ridge_ft else ([], [])
+        n = len(stations)
+        entry.update({
+            'stations': stations, 'run1_in': run1 * 12.0, 'run2_in': run2 * 12.0,
+            'eave1': bool(e1), 'eave2': bool(e2), 'rake1': bool(k1), 'rake2': bool(k2),
+            'ridge_ft': ridge_ft, 'ridge_pcs': pcs, 'supports': list(sup),
+            'counts': {'rafter': 2 * n, 'hip_rafter': 0, 'jack_rafter': 0,
+                       'ridge_beam': len(pcs)},
+        })
+        return entry
 
     def _roof_piece_geoms(self, pieces: list, warnings: list) -> list:
         """Clip raw drawn roof pieces so nothing is framed or sheathed twice
