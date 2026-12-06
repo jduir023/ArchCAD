@@ -1992,11 +1992,11 @@ class CADCanvas(QGraphicsView):
             project_io.atomic_write_json(path, project)
         except project_io.ProjectSaveError as exc:
             _log.warning('save failed: %s', exc)
-            QMessageBox.critical(self, 'Save Failed', f'Could not save project:\n{exc}')
+            QMessageBox.critical(self.window(), 'Save Failed', f'Could not save project:\n{exc}')
             return False
         except (OSError, TypeError, ValueError) as exc:
             _log.exception('save failed')
-            QMessageBox.critical(self, 'Save Failed',
+            QMessageBox.critical(self.window(), 'Save Failed',
                                  f'Could not save project:\n{exc}\n\n'
                                  'The file on disk was not changed.')
             return False

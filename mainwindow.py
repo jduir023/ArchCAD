@@ -5216,7 +5216,22 @@ class MainWindow(QMainWindow):
         self._est_apply_preset(presets[idx][1])
 
     def _est_apply_preset(self, preset: dict):
-        """Load a KY/IRC-code preset into the estimator widgets and calculate."""
+        """Load a KY/IRC-code preset into the estimator widgets and calculate.
+
+        Replacing an auto-drawn plan is ONE undo step: the remove and the new
+        load sit in one macro, so a single Ctrl+Z brings the previous plan back
+        (Wren gate 6d)."""
+        n_old = len(self._preset_plan_top_items())
+        if not n_old:
+            return self._est_apply_preset_body(preset)
+        stack = self._canvas._undo_stack
+        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+        try:
+            return self._est_apply_preset_body(preset)
+        finally:
+            stack.endMacro()
+
+    def _est_apply_preset_body(self, preset: dict):
         p = dict(preset)
         p.pop('_desc', None)
         self._est_loading = True
@@ -5583,15 +5598,19 @@ class MainWindow(QMainWindow):
             x0 += w + gap
         return items
 
+    def _preset_plan_top_items(self) -> list:
+        scene = self._canvas.scene()
+        tagged = [it for it in scene.items() if getattr(it, '_preset_plan', False)]
+        return [it for it in tagged
+                if not (it.parentItem() is not None
+                        and getattr(it.parentItem(), '_preset_plan', False))]
+
     def _remove_preset_plan_items(self) -> int:
         """Remove the auto-drawn preset plan as ONE undo step (CP-UI-001).
 
         Ctrl+Z brings back the previous plan, including edits made to it."""
         scene = self._canvas.scene()
-        tagged = [it for it in scene.items() if getattr(it, '_preset_plan', False)]
-        top = [it for it in tagged
-               if not (it.parentItem() is not None
-                       and getattr(it.parentItem(), '_preset_plan', False))]
+        top = self._preset_plan_top_items()
         if not top:
             return 0
         cmd = _DeleteCmd(scene, top)
@@ -5614,11 +5633,25 @@ class MainWindow(QMainWindow):
         self._refresh_sheet_start()
 
     def _est_draw_floorplan(self, program_key: str, w_ft: float, l_ft: float):
-        """Auto-draw an editable room layout for a floor-plan preset."""
-        self._remove_preset_plan_items()
-        items = self._est_make_floorplan(program_key, w_ft, l_ft)
-        if items:
-            self._est_commit_plan(items)
+        """Auto-draw an editable room layout for a floor-plan preset.
+
+        Replacing a plan is ONE undo step: remove + load sit in one macro, so a
+        single Ctrl+Z brings the previous plan back (Wren gate 6d)."""
+        n_old = len(self._preset_plan_top_items())
+        if not n_old:
+            items = self._est_make_floorplan(program_key, w_ft, l_ft)
+            if items:
+                self._est_commit_plan(items)
+            return
+        stack = self._canvas._undo_stack
+        stack.beginMacro(f'Replace preset plan ({n_old} item(s))')
+        try:
+            self._remove_preset_plan_items()
+            items = self._est_make_floorplan(program_key, w_ft, l_ft)
+            if items:
+                self._est_commit_plan(items)
+        finally:
+            stack.endMacro()
 
     def _scene_dicts_for_3d(self, uids=False):
         from items import GroupItem

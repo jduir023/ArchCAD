@@ -443,3 +443,148 @@ def test_main_installs_crash_handlers():
     src = open(os.path.join(ROOT, 'main.py'), encoding='utf-8').read()
     assert 'crash_log.install_crash_handlers()' in src
     assert src.index('isolate_qt_caches()') < src.index('crash_log.install_crash_handlers()')
+
+# ── Wren gate 6 follow-ups (real OS locks, one-step preset reload, dialogs) ─
+_WIN = sys.platform == 'win32'
+
+
+def _win_lock(path, share):
+    """Hold ``path`` the way another program would: CreateFileW with ``share``
+    (0 = exclusive read+write; 1 = FILE_SHARE_READ, no write/delete)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    access = 0x80000000 | (0x40000000 if share == 0 else 0)
+    h = k32.CreateFileW(str(path), access, share, None, 3, 0x80, None)
+    assert h and h != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+
+    def close():
+        k32.CloseHandle(h)
+    return close
+
+
+def _bounded(fn, seconds=20.0):
+    """Run ``fn`` in a thread; fail (never hang the suite) if it does not return."""
+    import threading
+    import time
+    out = {}
+
+    def run():
+        t0 = time.monotonic()
+        try:
+            out['value'] = fn()
+        except BaseException as exc:      # noqa: BLE001 - reported to the test
+            out['exc'] = exc
+        out['secs'] = time.monotonic() - t0
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(seconds)
+    assert not th.is_alive(), f'save hung for more than {seconds}s'
+    return out
+
+
+@pytest.mark.skipif(not _WIN, reason='real Windows file locks')
+@pytest.mark.parametrize('mode', ['exclusive', 'share_read', 'msvcrt_range'])
+def test_atomic_write_real_lock_fails_fast_keeps_original(tmp_path, mode):
+    p = tmp_path / 'locked.acad'
+    project_io.atomic_write_json(p, {'version': 3, 'items': [1, 2, 3]})
+    before = p.read_bytes()
+    if mode == 'msvcrt_range':
+        import msvcrt
+        f = open(p, 'r+b')
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, len(before))
+
+        def release():
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, len(before))
+            f.close()
+    else:
+        release = _win_lock(p, 0 if mode == 'exclusive' else 1)
+    try:
+        out = _bounded(lambda: project_io.atomic_write_json(
+            p, {'version': 3, 'items': []}, retry_delay=0.05))
+    finally:
+        release()
+    assert isinstance(out.get('exc'), project_io.ProjectSaveError), out
+    assert 'locked' in str(out['exc']) and 'not changed' in str(out['exc'])
+    assert out['secs'] < 10
+    assert p.read_bytes() == before
+    assert not [n for n in os.listdir(tmp_path) if n.endswith('.tmp')]
+    # Unlocked again: the same save goes through and keeps a .bak of the old file.
+    project_io.atomic_write_json(p, {'version': 3, 'items': []})
+    assert _load(p)['items'] == []
+    assert open(project_io.backup_path(p), 'rb').read() == before
+
+
+@pytest.mark.skipif(not _WIN, reason='real Windows file locks')
+def test_save_on_really_locked_file_shows_message_on_main_window(tmp_path, quiet, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    parents = []
+    real_critical = QMessageBox.critical
+    monkeypatch.setattr(QMessageBox, 'critical', staticmethod(
+        lambda *a, **k: parents.append(a[0]) or real_critical(*a, **k)))
+    w = _window()
+    w._canvas.project_path = str(tmp_path / 'house.acad')
+    assert w._canvas.save_project()
+    w._est_set_roof_edit(pitch=8)            # unsaved change
+    p = tmp_path / 'house.acad'
+    before = p.read_bytes()
+    for share in (0, 1):
+        release = _win_lock(p, share)
+        try:
+            import time
+            t0 = time.monotonic()
+            assert w._canvas.save_project() is False
+            assert time.monotonic() - t0 < 10
+        finally:
+            release()
+        assert p.read_bytes() == before
+        assert 'locked' in quiet['critical'][-1] and 'not changed' in quiet['critical'][-1]
+        assert parents[-1] is w._canvas.window()
+        assert w._document_is_dirty()
+    assert w._canvas.save_project() is True
+
+
+def test_preset_reload_one_ctrl_z_restores_previous_plan():
+    w = _window()
+    scene = w._canvas.scene()
+    stack = w._canvas._undo_stack
+
+    def plan():
+        return {id(it) for it in scene.items() if getattr(it, '_preset_plan', False)}
+    assert w._load_preset_by_label('House 2BR/1BA - 24x40')
+    first = plan()
+    assert first
+    assert w._load_preset_by_label('House 2BR/1BA - 24x40')
+    second = plan()
+    assert second and not (second & first)
+    assert stack.undoText().startswith('Replace preset plan')
+    stack.undo()                                    # ONE Ctrl+Z
+    assert plan() == first
+    stack.redo()
+    assert plan() == second
+
+
+def test_crash_dialog_opens_on_the_main_window():
+    import crash_log
+    from PySide6.QtWidgets import QApplication
+    w = _window()
+    w.setGeometry(-1800, 40, 1000, 800)
+    w.show()
+    QApplication.processEvents()
+    box = crash_log.build_error_box('DennCad - Unexpected error', 'kaboom', 'trace', w)
+    try:
+        assert box.parent() is w
+        c = box.frameGeometry().center()
+        assert w.frameGeometry().contains(c), (box.frameGeometry(), w.frameGeometry())
+    finally:
+        box.deleteLater()
+        w.hide()
+
+
+def test_quick_qml_ground_fade_guards_a_null_bridge():
+    src = open(os.path.join(ROOT, 'viewer3d_quick.qml'), encoding='utf-8').read()
+    assert 'bridge ? bridge.texture("groundfade", "alpha") : null' in src

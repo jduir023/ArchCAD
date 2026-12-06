@@ -84,6 +84,9 @@ def atomic_write_json(path: str, data, *, indent: int = 2,
             raise ProjectSaveError(
                 f'Could not write the project (disk full or not writable?)\n'
                 f'{path}\n\n{exc}\n\nThe file on disk was not changed.') from exc
+        # A locked target fails fast with the plain message BEFORE the .bak copy
+        # (Wren gate 6a): never copy or replace while another program holds it.
+        _check_not_locked(path, base, retries, retry_delay)
         if keep_backup and os.path.isfile(path):
             _rotate_backup(path)
         last_exc = None
@@ -100,16 +103,43 @@ def atomic_write_json(path: str, data, *, indent: int = 2,
                 raise ProjectSaveError(
                     f'Could not replace the project file\n{path}\n\n{exc}\n\n'
                     'The file on disk was not changed.') from exc
-        raise ProjectSaveError(
-            f'{base} is locked by another program (OneDrive sync, antivirus '
-            f'or another DennCad window).\n\nThe file on disk was not changed. '
-            f'Wait a moment and save again, or use Save As.\n\n{last_exc}')
+        raise ProjectSaveError(_locked_message(base, last_exc))
     finally:
         if os.path.exists(tmp):
             try:
                 os.remove(tmp)
             except OSError:
                 log.warning('save: could not remove temp file %s', tmp)
+
+
+def _locked_message(base: str, exc) -> str:
+    return (f'{base} is locked by another program (OneDrive sync, antivirus '
+            f'or another DennCad window).\n\nThe file on disk was not changed. '
+            f'Wait a moment and save again, or use Save As.\n\n{exc}')
+
+
+def _check_not_locked(path: str, base: str, retries: int, retry_delay: float) -> None:
+    """Open the existing target for read+write (no truncate, no write) and close
+    it. A sharing violation means another program holds the file: retry a few
+    times, then raise ``ProjectSaveError``. Missing files and other errors are
+    left to the replace step."""
+    if not os.path.isfile(path):
+        return
+    flags = os.O_RDWR | getattr(os, 'O_BINARY', 0)
+    last_exc = None
+    for attempt in range(max(1, int(retries))):
+        try:
+            fd = os.open(path, flags)
+        except PermissionError as exc:
+            last_exc = exc
+            log.warning('save: %s is locked (probe %d): %s', base, attempt + 1, exc)
+            time.sleep(retry_delay)
+            continue
+        except OSError:
+            return
+        os.close(fd)
+        return
+    raise ProjectSaveError(_locked_message(base, last_exc))
 
 
 def _rotate_backup(path: str) -> None:
@@ -124,7 +154,7 @@ def _rotate_backup(path: str) -> None:
         shutil.copy2(path, tmp)
         os.replace(tmp, bak)
         tmp = None
-    except OSError as exc:
+    except Exception as exc:  # best effort: a failed .bak never blocks the save
         log.warning('save: could not refresh backup %s: %s', bak, exc)
     finally:
         if tmp and os.path.exists(tmp):

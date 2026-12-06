@@ -91,7 +91,7 @@ Item {
                   generateMipmaps: true; mipFilter: Texture.Linear }
         Texture { id: gRgh; tilingModeHorizontal: Texture.Repeat; tilingModeVertical: Texture.Repeat
                   generateMipmaps: true; mipFilter: Texture.Linear }
-        Texture { id: gFade; textureData: bridge.texture("groundfade", "alpha") }
+        Texture { id: gFade; textureData: bridge ? bridge.texture("groundfade", "alpha") : null }
         Model {
             id: groundModel
             objectName: "ground"

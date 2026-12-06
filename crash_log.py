@@ -80,6 +80,45 @@ def _dialogs_enabled() -> bool:
     return 'pytest' not in sys.modules
 
 
+def _dialog_parent(app):
+    """The active window, else the first visible main window, else None."""
+    try:
+        w = app.activeWindow()
+        if w is not None:
+            return w.window()
+        from PySide6.QtWidgets import QMainWindow
+        tops = [t for t in app.topLevelWidgets()
+                if isinstance(t, QMainWindow) and t.isVisible()]
+        return tops[0] if tops else None
+    except Exception:
+        return None
+
+
+def build_error_box(title: str, text: str, detail: str = '', parent=None):
+    """The crash box, parented to and centred on the main window (its screen),
+    or on the screen under the mouse when there is no window yet."""
+    from PySide6.QtGui import QCursor, QGuiApplication
+    from PySide6.QtWidgets import QMessageBox
+    box = QMessageBox(QMessageBox.Icon.Critical, title, text,
+                      QMessageBox.StandardButton.Ok, parent)
+    if detail:
+        box.setDetailedText(detail)
+    try:
+        box.adjustSize()
+        if parent is not None:
+            area = parent.frameGeometry()
+        else:
+            scr = (QGuiApplication.screenAt(QCursor.pos())
+                   or QGuiApplication.primaryScreen())
+            area = scr.availableGeometry()
+        r = box.frameGeometry()
+        r.moveCenter(area.center())
+        box.move(r.topLeft())
+    except Exception:
+        pass
+    return box
+
+
 def show_error_dialog(title: str, text: str, detail: str = '') -> None:
     """One modal error box at a time, at most one per few seconds."""
     if not _dialogs_enabled() or _state['in_dialog']:
@@ -97,9 +136,7 @@ def show_error_dialog(title: str, text: str, detail: str = '') -> None:
     _state['in_dialog'] = True
     _state['last_dialog'] = now
     try:
-        box = QMessageBox(QMessageBox.Icon.Critical, title, text)
-        if detail:
-            box.setDetailedText(detail)
+        box = build_error_box(title, text, detail, _dialog_parent(app))
         box.exec()
     except Exception:
         pass
