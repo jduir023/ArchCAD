@@ -296,3 +296,44 @@ def test_w001_context_menu_opens_at_the_click_on_its_screen(monkeypatch, which):
     finally:
         w.close()
         w.deleteLater()
+
+
+# -- A06 dusk: the house shadow is never brighter than the sunlit lawn ---------------------
+
+def _src(rel):
+    from pathlib import Path
+    return (Path(v3.__file__).resolve().parent / rel).read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('f', ['shaders/pbr.frag.glsl', 'shaders/grass.frag.glsl', 'shaders/grass_card.frag.glsl'])
+def test_a06_shadow_fill_is_capped_by_the_sun_it_replaces(f):
+    import re
+    s = _src(f)
+    cap = float(re.search(r'#define GROUND_FILL_SHADE_CAP ([0-9.]+)', s).group(1))
+    assert 0.0 < cap < 1.0
+    assert 'vec3 col = sun_direct * sh;' in s
+    assert 'max(sun_direct, vec3(0.0)) * GROUND_FILL_SHADE_CAP * (1.0 - unit_safe(sh, 1.0))' in s
+    assert s.index('vec3 sun_direct') < s.index('GROUND_FILL_SHADE_CAP *')
+
+
+def _lawn(direct, fill, sh, shade=2.0, cap=0.8, capped=True):
+    extra = fill * (shade - 1.0) * (1.0 - sh)
+    if capped:
+        extra = np.minimum(extra, direct * cap * (1.0 - sh))
+    return direct * sh + fill + extra
+
+
+@pytest.mark.parametrize('sun_el_deg', [2.0, 6.0, 12.0, 25.0, 60.0])
+def test_a06_model_shadow_never_brighter_than_lit(sun_el_deg):
+    fill = np.linspace(0.0, 0.6, 31)[:, None]
+    direct = (np.sin(np.radians(sun_el_deg)) * np.linspace(0.05, 1.5, 31))[None, :]
+    lit = _lawn(direct, fill, 1.0)
+    for sh in (0.0, 0.25, 0.5, 0.75):
+        assert (_lawn(direct, fill, sh) <= lit + 1e-12).all()
+    # before A06 the r9 boost made the shadow brighter than the lit lawn at a low sun
+    if sun_el_deg <= 6.0:
+        assert (_lawn(direct, fill, 0.0, capped=False) > lit).any()
+    # where the sun is strong the r9 boost (shadow not near-black) is untouched
+    strong = direct >= fill * 1.0 / 0.8
+    np.testing.assert_allclose(_lawn(direct, fill, 0.0)[np.broadcast_to(strong, (31, 31))],
+                               _lawn(direct, fill, 0.0, capped=False)[np.broadcast_to(strong, (31, 31))])
