@@ -78,12 +78,13 @@ def test_kyle2_lvl_is_stock_pieces_with_pe_note():
         assert length in E.LVL_STOCK_LENGTHS_FT and length <= 24
         assert 'size by LVL supplier or licensed PE' in l.notes
         assert 'joints at' in l.notes
-    # GC-check-INTEG-f101ca4 #2: no silent equal lengths. Upper roof 56 lf
-    # (both rakes inside, no overhang) = 24+24+8; each wing 30 + 1 ft drawn
-    # rake overhang = 31 = 24+8; ridgeless strip hip ridge 47 = 24+24.
+    # GC-check-INTEG-f101ca4 #2 / 27c34f1 #3: no silent equal lengths.
+    # Upper roof 58 lf (both rakes now exterior, +1 ft each) = 24+24+10;
+    # each wing 30 + 1 ft drawn rake overhang = 31 = 24+8; strip hip 47 = 24+24.
     got = sorted((l.description, l.qty) for l in lvl)
-    assert got == [("engineered ridge beam (LVL) × 24'", 6),
-                   ("engineered ridge beam (LVL) × 8'", 3)], got
+    assert got == [("engineered ridge beam (LVL) × 10'", 1),
+                   ("engineered ridge beam (LVL) × 24'", 6),
+                   ("engineered ridge beam (LVL) × 8'", 2)], got
     spl = [w for w in rep.warnings if w.startswith('LVL splice at ')]
     assert len(spl) == 5, spl
     assert all(w.endswith(E.LVL_SPLICE_WARNING) for w in spl)
@@ -128,11 +129,15 @@ def test_kyle2_ceiling_joists_parallel_to_the_drawn_rafters():
     rep = _run(_kyle2_items(), **STICK_B)
     cj = [l for l in rep.lines if 'ceiling joist' in l.description]
     notes = ' '.join(l.notes or '' for l in cj)
-    # Wings: rafters span the 50 ft Y side (ridge X), so do the joists.
-    assert 'spanning 50.0 ft' in notes
+    # Wings span the short 30 ft side, not the 50 ft run (GC-check-INTEG-27c34f1 #2).
+    assert 'spanning 30.0 ft' in notes
+    assert 'spanning 50.0 ft' not in notes
     assert 'spanning 41.0 ft' in notes          # centre room under Upper roof
     assert sum(l.qty for l in cj) == 2 * (station_count(672, 16)
-                                          + 2 * station_count(360, 16))
+                                          + 2 * station_count(600, 16)) == 242
+    assert E.CEILING_JOIST_LAP_NEEDS_BEARING in notes
+    assert 'No drawn bearing wall or beam' in notes
+    assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings
 
 @pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
 def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
@@ -141,10 +146,13 @@ def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
     assert len(cap) == 1
     # Upper 56 (rakes inside), wings 30 + 1 ft exterior rake = 31 each,
     # strip hip 56 - 9 = 47 (+ hips).
-    assert cap[0].notes.startswith('165 lf ridge + ')
-    # Area / eaves stay on the plan outline (no shared edge counted twice).
+    assert cap[0].notes.startswith('167 lf ridge + ')
+    # Roofing uses the same clipped piece area as the sheathing (#1 / #3).
     und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
-    assert und.notes == '6337 sqft roof area'
+    sh = next(l for l in rep.lines if l.description.startswith('Architectural shingles'))
+    osb = next(l for l in rep.lines if l.description.startswith('7/16" OSB roof sheathing'))
+    assert und.notes == '6662 sqft roof area'
+    assert '6662 sqft' in sh.notes and '6662 sqft' in osb.notes
 
 
 
@@ -204,7 +212,9 @@ def test_f101_2_joint_over_a_drawn_post_has_no_warning():
 def test_f101_3_kyle2_shared_edges_sheathed_once():
     q, notes = _osb(_run(_kyle2_items(), **STICK_B))
     assert 'shared edges and nested roofs once' in notes
-    assert '6513 sqft' in notes and q == 224          # was 8107 sqft at f101ca4
+    # Upper rakes + south eave are 9 ft above the lower roofs, so they
+    # keep an overhang: 6513 + ~149 sqft, 224 + 6 sheets (#3).
+    assert '6662 sqft' in notes and q == 230
 
 
 @pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
@@ -277,12 +287,21 @@ def test_owner_1514_ceiling_joists_inside_the_walls_under_each_piece():
     # Wings at their 108 in plate, the second story (not the first-floor
     # Center under it) at 216 in; none over the porch strip (no walls);
     # nothing on the overhang or outside the rooms.
-    assert got == [((0.0, 0.0, 360.0, 600.0), 'Main roof', 24),
+    # Wings: stations along the 50 ft eave (short-way span is 30 ft).
+    # Upper: stations along the 56 ft eave (span 41 ft). Boxes unchanged.
+    assert got == [((0.0, 0.0, 360.0, 600.0), 'Main roof', 39),
                    ((360.0, 108.0, 1032.0, 600.0), 'Upper roof', 43),
-                   ((1032.0, 0.0, 1392.0, 600.0), 'Main roof', 24)], got
+                   ((1032.0, 0.0, 1392.0, 600.0), 'Main roof', 39)], got
+    by_along = {(ln['rf'].get('label'), round(ln['box'][0], 1)): ln['along_y']
+                for ln in lines}
+    # along_y True: stations along Y, joists span X (the 30 ft short side).
+    assert by_along[('Main roof', 0.0)] is True
+    assert by_along[('Main roof', 1032.0)] is True
+    # Upper short side is Y (41 ft), stations along the 56 ft X eave.
+    assert by_along[('Upper roof', 360.0)] is False
     rep = _run(_kyle2_items(), **STICK_B)
     cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
-    assert cj == 2 * sum(n for _b, _l, n in got) == 182
+    assert cj == 2 * sum(n for _b, _l, n in got) == 242
 
 
 def test_owner_1514_room_under_another_story_gets_no_roof_joists():
@@ -305,3 +324,62 @@ def test_owner_1514_single_piece_and_trusses_keep_the_3d_chords():
     if os.path.exists(KYLE2):
         st_t = T._settings(T._sections(False))          # truss preset
         assert MaterialEstimator().piece_ceiling_joist_lines(_kyle2_items(), st_t) is None
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_gc27c3_roofing_follows_clipped_piece_area():
+    """Shingles and underlayment use the same area as the sheathing (#1)."""
+    for path in (KYLE2, KYLES):
+        if not os.path.exists(path):
+            continue
+        rep = _run(_items(path), **STICK_B)
+        osb = next(l for l in rep.lines if l.description.startswith('7/16" OSB roof sheathing'))
+        und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
+        sh = next(l for l in rep.lines if l.description.startswith('Architectural shingles'))
+        area = osb.notes.split(' sqft')[0].split()[-1]
+        assert area in und.notes and area in sh.notes, (path, osb.notes, und.notes, sh.notes)
+    if os.path.exists(KYLES):
+        rep = _run(_items(KYLES), **STICK_B)
+        sh = next(l for l in rep.lines if l.description.startswith('Architectural shingles'))
+        und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
+        assert sh.qty == 228 and und.qty == 18, (sh.qty, und.qty)
+
+
+@pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
+def test_gc27c3_kyles_joists_one_path():
+    """No rooms + walls: run() and the 3D foot rooms share the wall box (#4)."""
+    items = _items(KYLES)
+    st = T._settings(T._sections(False), **STICK_B)
+    foot = MaterialEstimator()._foot_rooms_for_items(items, st)
+    assert foot and foot[0].get('_from_walls')
+    rep = _run(items, **STICK_B)
+    cj = [l for l in rep.lines if 'ceiling joist' in l.description]
+    # App Calculate writes the wall bbox into origin-placed sections;
+    # clipped to the roof that is 44.8 ft (Wren: 168 joists).
+    assert sum(l.qty for l in cj) == 168
+    assert 'spanning 44.8 ft' in ' '.join(l.notes or '' for l in cj)
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_gc27c3_trusses_honor_ridge_at():
+    """Presets A (hip truss) and C (gable fink) honor Upper ridge_at 0.39 (#5)."""
+    items = _kyle2_items()
+    for kw in ({},  # preset A
+               dict(foundation_type='slab', roof_framing='truss',
+                    truss_type='fink', roofing_type='metal')):
+        rep = _run(items, **kw)
+        notes = ' '.join(l.notes or '' for l in rep.lines
+                         if l.category == 'Roof Framing'
+                         and "41'" in l.description and 'truss' in l.description)
+        assert 'ridge at 0.39' in notes, notes
+        assert 'TC 17' in notes and '26' in notes, notes
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_gc27c3_kyle2_b_warning_count():
+    """Reconcile the kyle2 B warning count (GC saw 23, not 22)."""
+    rep = _run(_kyle2_items(), **STICK_B)
+    # 23 at 0e4b883 (Wren / GC count), plus the porch strip's no-bearing
+    # warning (owner 4:20 PM) = 24; 16 roof + 1 = 17 roof warnings.
+    assert len(rep.warnings) == 24, len(rep.warnings)
+    assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings
