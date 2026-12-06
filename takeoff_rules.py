@@ -20,6 +20,20 @@ from code_tables import (STAIR_MAX_RISER_IN, STAIR_MIN_TREAD_IN,
 ED = T.IRC_EDITION
 
 
+def ceil_qty(x) -> int:
+    """Whole-unit buy count. Round off 1e-6 float noise, then ceil.
+
+    B3 GC 15:30: 25.000000000000004 must buy 25, not 26.
+    """
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return 0
+    if v != v:  # NaN
+        return 0
+    return int(math.ceil(round(v, 6)))
+
+
 def _depth(size: str) -> float:
     try:
         return float(str(size).lower().split('x', 1)[1].rstrip('+'))
@@ -52,7 +66,7 @@ def deck_ledger_fastener_count(ledger_in: float, joist_span_ft: float) -> tuple[
     """(count, o.c. in, past_table): ceil((L - 2 x end) / oc) + 1."""
     oc, past = deck_ledger_fastener_oc_in(joist_span_ft)
     run = max(0.0, float(ledger_in) - 2 * T.DECK_LEDGER_END_DIST_IN)
-    return int(math.ceil(run / oc - 1e-9)) + 1, oc, past
+    return int(ceil_qty(run / oc - 1e-9)) + 1, oc, past
 
 
 # Simpson face-mount hanger for one 2x joist (catalog, not code). A 2x12
@@ -101,7 +115,7 @@ def deck_stair_risers(rise_in: float) -> int:
     r = float(rise_in or 0)
     if r <= 0:
         return 0
-    return max(1, int(math.ceil(r / STAIR_MAX_RISER_IN - 1e-9)))
+    return max(1, int(ceil_qty(r / STAIR_MAX_RISER_IN - 1e-9)))
 
 
 def deck_stair_plan(rise_in: float, along_in: float) -> dict | None:
@@ -121,7 +135,7 @@ def deck_stair_plan(rise_in: float, along_in: float) -> dict | None:
     n = deck_stair_risers(rise)
     treads = max(0, n - 1)
     run = treads * DECK_STAIR_TREAD_IN
-    stringers = int(math.ceil(width / DECK_STAIR_STRINGER_MAX_OC_IN - 1e-9)) + 1
+    stringers = int(ceil_qty(width / DECK_STAIR_STRINGER_MAX_OC_IN - 1e-9)) + 1
     return {
         'risers': n, 'treads': treads, 'riser_in': rise / n,
         'tread_in': DECK_STAIR_TREAD_IN, 'run_in': run, 'width_in': width,
@@ -161,7 +175,7 @@ def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int
         if L <= 0:
             continue
         if L > stocks[-1]:
-            s = int(math.ceil(L))
+            s = int(ceil_qty(L))
             out[s] = out.get(s, 0) + 1
             continue
         key = round(L * 96.0) / 96.0      # 1/8 in
@@ -173,7 +187,7 @@ def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int
             per = int((s + 1e-9) // L)
             if per <= 0:
                 continue
-            boards = int(math.ceil(n / per - 1e-9))
+            boards = int(ceil_qty(n / per - 1e-9))
             cand = (boards * s, boards, s)
             if best is None or cand < best:
                 best = cand
@@ -183,7 +197,7 @@ def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int
 
 
 def with_waste(count: int, waste_pct: float) -> int:
-    return int(math.ceil(count * (1 + float(waste_pct or 0) / 100.0) - 1e-9))
+    return int(ceil_qty(count * (1 + float(waste_pct or 0) / 100.0) - 1e-9))
 
 
 # ── Crawl space and attic ventilation ────────────────────────────────────────
@@ -201,7 +215,7 @@ def crawl_vent_count(area_sqft: float, nfa_sqin: float = CRAWL_VENT_NFA_SQIN_DEF
     ratio = (T.CRAWL_VENT_SQFT_PER_NFA_WITH_RETARDER if ground_retarder
              else T.CRAWL_VENT_SQFT_PER_NFA)
     need = max(0.0, float(area_sqft)) / ratio * 144.0
-    n = int(math.ceil(need / max(1.0, float(nfa_sqin)) - 1e-9))
+    n = int(ceil_qty(need / max(1.0, float(nfa_sqin)) - 1e-9))
     return max(4 if not ground_retarder else 2, n), need
 
 
@@ -238,7 +252,7 @@ def fireblock_rows(height_ft: float) -> int:
     h = float(height_ft or 0)
     if h <= FIREBLOCK_MAX_HORIZONTAL_FT + 0.01:
         return 0
-    return int(math.ceil(h / FIREBLOCK_MAX_HORIZONTAL_FT - 1e-9)) - 1
+    return int(ceil_qty(h / FIREBLOCK_MAX_HORIZONTAL_FT - 1e-9)) - 1
 
 
 # ── Roof ─────────────────────────────────────────────────────────────────────
@@ -253,7 +267,7 @@ def collar_ties_required(cathedral: bool, structural_ridge_pe: bool = False) -> 
 
 def metal_sheet_cut_in(slope_len_in: float, past_eave_in: float = 1.5) -> int:
     """Metal panel order length: the next full inch, never short (GC-A43)."""
-    return int(math.ceil(float(slope_len_in) + past_eave_in - 1e-9))
+    return int(ceil_qty(float(slope_len_in) + past_eave_in - 1e-9))
 
 
 # ── Foundation ───────────────────────────────────────────────────────────────
@@ -265,11 +279,11 @@ def anchor_bolts_for_run(run_ft: float, max_piece_ft: float = 16.0) -> int:
     run = float(run_ft or 0)
     if run <= 0:
         return 0
-    pieces = max(1, int(math.ceil(run / float(max_piece_ft or 16.0) - 1e-9)))
+    pieces = max(1, int(ceil_qty(run / float(max_piece_ft or 16.0) - 1e-9)))
     piece = run / pieces
     between = max(0.0, piece - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
     per = max(ANCHOR_BOLT_MIN_PER_PLATE,
-              int(math.ceil(between / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)) + 1)
+              int(ceil_qty(between / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)) + 1)
     return per * pieces
 
 
@@ -440,7 +454,7 @@ def station_count(length_in: float, spacing_in: float) -> int:
         return 0
     if s <= 0:
         s = 24.0
-    return int(math.ceil(L / s - 1e-9)) + 1
+    return int(ceil_qty(L / s - 1e-9)) + 1
 
 
 def station_positions_in(length_in: float, spacing_in: float) -> list[float]:
@@ -457,6 +471,11 @@ CMU_COURSE_IN = 8.0
 CMU_JOINT_TOL_IN = 0.5          # one bed joint of play (GC B4: C 30 -> 4 courses)
 STEM_FOOTING_THICK_IN = 8.0     # the takeoff's continuous footing is 16" x 8"
 SILL_IN = 1.5                   # PT 2x mudsill
+# B3 GC 15:30: monolithic slab turned-down edge / perimeter footing (R403.1.4).
+# FPSF (R403.3) is not designed here. Width matches the 16" continuous footing.
+SLAB_THICK_IN = 4.0
+SLAB_EDGE_WIDTH_IN = 16.0
+SLAB_FORM_EXISTING_IN = 8.0     # the 2x8 form boards already listed
 
 
 def crawl_stem_wall_in(crawl_in: float,
@@ -484,7 +503,7 @@ def crawl_block_courses(crawl_in: float,
     36 -> 5.
     """
     w = crawl_stem_wall_in(crawl_in, footing_bottom_in, footing_thick_in, sill_in)
-    return max(1, int(math.ceil((w - CMU_JOINT_TOL_IN) / CMU_COURSE_IN - 1e-9)))
+    return max(1, int(ceil_qty((w - CMU_JOINT_TOL_IN) / CMU_COURSE_IN - 1e-9)))
 
 
 def crawl_floor_above_grade_in(crawl_in: float, joist_depth_in: float,
@@ -523,7 +542,7 @@ def ice_barrier_courses(overhang_in: float, pitch: float,
     along = (max(0.0, float(overhang_in or 0)) + T.ICE_BARRIER_INSIDE_WALL_IN) * k
     if p + 1e-9 >= T.ICE_BARRIER_STEEP_PITCH:
         along = max(along, T.ICE_BARRIER_STEEP_ALONG_SLOPE_IN)
-    return max(1, int(math.ceil(along / float(roll_width_in) - 1e-9)))
+    return max(1, int(ceil_qty(along / float(roll_width_in) - 1e-9)))
 
 
 # -- 10:29 (GC-check-B3) ---------------------------------------------------------
@@ -573,11 +592,45 @@ def pier_footing_depth_in(footing_depth_in, frost_depth_in=None) -> float:
     return max(d, footing_bottom_in(frost_depth_in))
 
 
+def slab_edge_bottom_in(frost_depth_in=None,
+                        existing_depth_in: float = SLAB_FORM_EXISTING_IN) -> float:
+    """Bottom of a slab turned-down edge / perimeter footing, below grade.
+
+    B3 GC 15:30 (R403.1.4; FPSF R403.3 is not designed): at least
+    footing_bottom_in() (the 24 in floor, or the job frost if deeper),
+    and never shallower than an already-listed edge (the 8 in 2x8 forms).
+    """
+    try:
+        e = float(existing_depth_in or 0)
+    except (TypeError, ValueError):
+        e = 0.0
+    if e != e or e < 0:
+        e = 0.0
+    return max(e, footing_bottom_in(frost_depth_in))
+
+
+def slab_edge_extra_cuft(perim_ft: float, frost_depth_in=None,
+                         existing_depth_in: float = SLAB_FORM_EXISTING_IN,
+                         width_in: float = SLAB_EDGE_WIDTH_IN,
+                         slab_thick_in: float = SLAB_THICK_IN) -> float:
+    """Extra concrete (cu ft) in the downturn below the 4 in slab, no
+    double-count of the slab thickness already in the pad pour."""
+    bot = slab_edge_bottom_in(frost_depth_in, existing_depth_in)
+    extra_in = max(0.0, bot - float(slab_thick_in))
+    return max(0.0, float(perim_ft)) * (float(width_in) / 12.0) * (extra_in / 12.0)
+
+
 # B3 GC 14:53 (owner: 24 in minimum): this warning shows on every job
 # with footings until the job has a frost depth.
 FROST_CONFIRM_WARNING = (
     f'{T.DEFAULT_FROST_DEPTH_IN} in minimum used; confirm local frost depth '
     'with the building department, code may require deeper.')
+
+# B3 GC 15:30: slab jobs (R403.1.4; FPSF R403.3 is not designed).
+FROST_CONFIRM_WARNING_SLAB = (
+    f'Slab edge/perimeter footing taken to {T.DEFAULT_FROST_DEPTH_IN} in minimum '
+    'frost depth; confirm local frost depth (code may require deeper). '
+    'Frost-protected shallow foundations (R403.3) not designed by DennCad.')
 
 
 def frost_depth_is_set(frost_depth_in) -> bool:
@@ -603,13 +656,19 @@ def frost_confirm_warning(frost_depth_in) -> str:
 _FOOTING_LINE_RE = re.compile(r'footing|footer|sonotube|tube form|post hole', re.I)
 
 
+_SLAB_EDGE_RE = re.compile(r'slab edge|perimeter footing', re.I)
+
+
 def frost_confirm_job_warning(descriptions, frost_depth_set: bool) -> str:
-    """FROST_CONFIRM_WARNING for a job whose list has footings (post and
-    deck footings, footers, tube forms, pole-barn post holes) when no frost
-    depth was set for it; else ''. B3 GC 12:54: warning only."""
+    """Confirm-local frost warning for a job whose list has footings when
+    no frost depth was set; else ''. Slab edge / perimeter footing jobs
+    get FROST_CONFIRM_WARNING_SLAB (B3 GC 15:30)."""
     if frost_depth_set:
         return ''
-    if any(_FOOTING_LINE_RE.search(str(d or '')) for d in descriptions or ()):
+    descs = [str(d or '') for d in descriptions or ()]
+    if any(_SLAB_EDGE_RE.search(d) for d in descs):
+        return FROST_CONFIRM_WARNING_SLAB
+    if any(_FOOTING_LINE_RE.search(d) for d in descs):
         return FROST_CONFIRM_WARNING
     return ''
 

@@ -34,10 +34,16 @@ def test_cq_r7_3d_follows_estimator_poured_wall():
     cz = _fdn_z(crawl)
     pz = _fdn_z(poured)
     assert cz is not None and pz is not None, (cz, pz)
-    assert pz[0] < cz[0], (pz, cz)          # footing below the crawl stem
+    # B3 GC 15:30: crawl 3D uses footing_bottom_in and crawl_stem_wall_in
+    # like the takeoff (grade at z=-30, floor at 0): footing bottom
+    # -54, stem top -1.5 (sill). Poured still sits on a 42 in spread
+    # footing with the wall above grade. Poured is no longer deeper than
+    # crawl (crawl frost is measured from the raised grade plane).
+    assert cz[0] == -54.0 and cz[1] == -1.5, cz
     assert pz[0] <= -40, pz                 # typical 42" footing depth
     assert pz[1] >= 6, pz                   # wall reaches the sill above grade
     assert pz[0] > -80, pz                  # not a full 8 ft basement
+    assert pz[1] > cz[1], (pz, cz)          # poured wall is above the crawl sill
 
     w = MainWindow()
     qapp.processEvents()

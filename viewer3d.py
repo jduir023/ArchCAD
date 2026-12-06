@@ -3908,6 +3908,19 @@ def _foundation(faces, bb, kind, perimeter=False):
                -12, -1.5, 'beam', 1)
         return
     if kind == 'crawl':
+        # B3 GC 15:30: same frost floor and stem as the takeoff
+        # (footing_bottom_in / crawl_stem_wall_in). Floor is at z=0
+        # (joist bottom); grade is crawl_space_ht_in below that.
+        import takeoff_rules as _tr
+        crawl_in = 30.0   # EstimatorSettings.crawl_space_ht_in default
+        frost_in = float(_tr.footing_bottom_in(None))
+        stem_in = float(_tr.crawl_stem_wall_in(crawl_in, frost_in))
+        thick = float(_tr.STEM_FOOTING_THICK_IN)
+        grade = -crawl_in
+        foot_bot = grade - frost_in
+        foot_top = foot_bot + thick
+        wall_bot = foot_top
+        wall_top = wall_bot + stem_in
         t = 8.0
         bands = (
             [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
@@ -3915,8 +3928,19 @@ def _foundation(faces, bb, kind, perimeter=False):
             [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
             [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
         )
+        foot_t = 16.0  # takeoff continuous footing is 16 in wide
+        foot_bands = (
+            [(minx - foot_t, miny - foot_t), (maxx + foot_t, miny - foot_t),
+             (maxx + foot_t, miny), (minx - foot_t, miny)],
+            [(minx - foot_t, maxy), (maxx + foot_t, maxy),
+             (maxx + foot_t, maxy + foot_t), (minx - foot_t, maxy + foot_t)],
+            [(minx - foot_t, miny), (minx, miny), (minx, maxy), (minx - foot_t, maxy)],
+            [(maxx, miny), (maxx + foot_t, miny), (maxx + foot_t, maxy), (maxx, maxy)],
+        )
+        for pts in foot_bands:
+            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
         for pts in bands:
-            _prism(faces, pts, -30, 2, 'foundation', 0)
+            _prism(faces, pts, wall_bot, wall_top, 'foundation', 0)
         # A pair of crawl vents on the long sides.
         if (maxx - minx) > 80:
             for x in (minx + (maxx - minx) * 0.3, minx + (maxx - minx) * 0.7):
@@ -3966,9 +3990,14 @@ def _foundation(faces, bb, kind, perimeter=False):
         for pts in bands:
             _prism(faces, pts, -h, 0.0, 'wall', 0)
         return
-    # Slab, slightly larger than the footprint, top left open for the floor.
+    # Slab-on-grade: 4 in pad plus a turned-down edge / perimeter footing
+    # to the frost floor (B3 GC 15:30, R403.1.4; FPSF R403.3 is not designed).
+    import takeoff_rules as _tr
+    frost_in = float(_tr.slab_edge_bottom_in(None))
+    slab_t = float(_tr.SLAB_THICK_IN)
+    edge_w = float(_tr.SLAB_EDGE_WIDTH_IN)
     x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
-    z0, z1 = -6.0, 0.0
+    z0, z1 = -slab_t, 0.0
     _add(faces, [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], 'foundation', 0)
     for quad in (
             [(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)],
@@ -3976,6 +4005,15 @@ def _foundation(faces, bb, kind, perimeter=False):
             [(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)],
             [(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)]):
         _add(faces, quad, 'foundation', 0)
+    def _edge_bands(t):
+        return (
+            [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+            [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)],
+            [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
+            [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)],
+        )
+    for pts in _edge_bands(edge_w):
+        _prism(faces, pts, -frost_in, 0.0, 'foundation', 0)
 
 
 SUBFLOOR_IN = 0.75        # sub-floor sheathing thickness: sits on the joists, top face stays at floor level

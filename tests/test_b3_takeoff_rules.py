@@ -375,8 +375,13 @@ def test_frost_warning_on_every_job_with_footings_until_set():
         rep1 = MaterialEstimator().run(items, EstimatorSettings(building_type=bt))
         assert ([(l.description, l.qty) for l in rep1.lines]
                 == [(l.description, l.qty) for l in rep2.lines]), bt
-    # A slab job with no footing lines does not warn.
+    # A 4 in pad with no edge line still does not use the generic warning.
+    # A slab edge / perimeter footing job uses the slab wording (B3 GC 15:30).
     assert R.frost_confirm_job_warning(['Concrete slab (ready-mix)'], False) == ''
+    assert R.frost_confirm_job_warning(
+        ['Slab edge / perimeter footing concrete (ready-mix)'], False) == R.FROST_CONFIRM_WARNING_SLAB
+    assert R.frost_confirm_job_warning(
+        ['Slab edge / perimeter footing concrete (ready-mix)'], True) == ''
     assert R.frost_confirm_job_warning(['Post hole concrete'], False) == w
     assert R.frost_confirm_job_warning(['Post hole concrete'], True) == ''
 
@@ -425,6 +430,63 @@ def test_one_frost_default_for_takeoff_and_code_checker():
     raised = [i for i in rep18.issues if i.location == 'job']
     assert len(raised) == 1 and 'raised to the 24 in minimum' in raised[0].check
     assert all(i.required == '24"' for i in rep18.issues if i.check.startswith(('Footing depth', 'Depth below frost')))
+    # Slab jobs get the R403.3 / edge wording.
+    s_slab = EstimatorSettings(foundation_type='slab', building_type='building')
+    slab_cc = CodeChecker().run(
+        [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "X"}],
+        s_slab, dict(C.KY_DEFAULTS))
+    slab_notes = [i for i in slab_cc.issues if i.location == 'job']
+    assert len(slab_notes) == 1 and slab_notes[0].check == R.FROST_CONFIRM_WARNING_SLAB
+    assert 'R403.3' in slab_notes[0].check
+
+
+def test_ceil_qty_drops_float_noise():
+    """B3 GC 15:30: buy counts use ceil(round(x, 6)) so 25.000000000000004
+    is 25, not 26."""
+    assert R.ceil_qty(25.000000000000004) == 25
+    assert R.ceil_qty(25.0) == 25
+    assert R.ceil_qty(25.6) == 26
+    assert R.ceil_qty(0) == 0
+    assert R.ceil_qty('12.000000000000002') == 12
+    # 128 lf of 2 continuous bars in 10 ft stock is 25.6 → 26 (real fraction).
+    assert R.ceil_qty(128 * 2 / 10) == 26
+
+
+def test_slab_edge_reaches_the_frost_floor():
+    """B3 GC 15:30: slab turned-down edge / perimeter footing bottoms at
+    footing_bottom_in() (24 in floor, or the job frost if deeper)."""
+    import math
+    assert R.SLAB_THICK_IN == 4.0 and R.SLAB_EDGE_WIDTH_IN == 16.0
+    assert R.slab_edge_bottom_in(None) == 24.0
+    assert R.slab_edge_bottom_in(8) == 24.0          # existing 2x8 forms
+    assert R.slab_edge_bottom_in(30) == 30.0
+    # 140 lf, 16" wide, 20" below the 4 in pad: 140 * 16/12 * 20/12
+    assert abs(R.slab_edge_extra_cuft(140) - 140 * (16/12) * (20/12)) < 1e-9
+    items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "X"}]
+    s = EstimatorSettings(foundation_type='slab', building_type='building')
+    rep = MaterialEstimator().run(items, s)
+    assert R.FROST_CONFIRM_WARNING_SLAB in rep.warnings
+    assert R.FROST_CONFIRM_WARNING not in rep.warnings
+    pad = [ln for ln in rep.lines if ln.description.startswith('Concrete slab')]
+    edge = [ln for ln in rep.lines if 'slab edge' in ln.description.lower()
+            or 'perimeter footing concrete' in ln.description.lower()]
+    forms = [ln for ln in rep.lines if 'form board' in ln.description.lower()]
+    exc = [ln for ln in rep.lines if 'excavation' in ln.description.lower()]
+    bars = [ln for ln in rep.lines if 'slab edge footing' in ln.description.lower()
+            and 'rebar' in ln.description.lower()]
+    assert pad and edge and forms and exc and bars
+    # 30x40 room, 140 lf: 3 form courses, 2 #4 bars, excavation to 24 in.
+    assert int(forms[0].qty) == R.ceil_qty(140 / 16) * 3
+    assert int(bars[0].qty) == R.ceil_qty(140 * 2 / 10)
+    assert '24' in forms[0].notes and '24' in exc[0].notes
+    assert R.FROST_CONFIRM_WARNING_SLAB in (edge[0].notes or '')
+    s.frost_depth_set, s.frost_depth_in = True, 24.0
+    rep2 = MaterialEstimator().run(items, s)
+    assert R.FROST_CONFIRM_WARNING_SLAB not in rep2.warnings
+    # A set 24 in frost matches the unset floor, so line qty stays the same.
+    assert ([(l.description, l.qty) for l in rep.lines]
+            == [(l.description, l.qty) for l in rep2.lines])
+
 
 def test_r507_5_all_360_cells_and_book_check_guard():
     # GC 11:32: all 360 2024 cells loaded; next-column fallback is a guard.

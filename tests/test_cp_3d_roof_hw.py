@@ -33,16 +33,16 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
 BASE_DIGESTS = {
-    'gable_30x40_e18': (2582, '768010390eaa90847c6f6a70a061582e6ef1586c64be74f7ff5d27c73aab0189'),  # t806u: house gable flush with wall + frieze (+4); was (2578, '81f75e0c')
-    'gable_24x30_e24': (2052, 'bfdec0892c7183bf69a1e391d16af4afe894c81c673c781f3c79d208eed904fc'),  # t806u: house gable flush with wall + frieze (+4); was (2048, 'ef7369dc')
-    'gable_30x40_e0': (2318, '6086b9e074cacd53b476b92f5d6fa0042312a2c64423cdf4e1753878d3ac628e'),  # t806u: house gable flush with wall + frieze (+4); was (2314, '9fe2cd7a')
-    'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
+    'gable_30x40_e18': (2606, 'ec53e309ab7edc44a3b5c88ba44ee395667aca80658bbdaa65906c64be4f174c'),  # B3 15:30 slab edge 3D +24; was (2582, '76801039')
+    'gable_24x30_e24': (2076, '511a60e83cf0872b394bbc8794ae8b4bf6047aa5d0c41e82550640e7a3a89163'),  # B3 15:30 slab edge 3D +24; was (2052, 'bfdec089')
+    'gable_30x40_e0': (2342, '5b5c14c7139fd17e751d77ea670c8541ac61ea210338981260207f59aade3058'),  # B3 15:30 slab edge 3D +24; was (2318, '6086b9e0')
+    'hip_30x40_e18': (1416, '8c53c698305e45e40d7a0156336afe373e26879e0006a2a582b62277140206b9'),  # B3 15:30 slab edge 3D +24; was (1392, 'bc6e94c1')
     'pole_30x40_e18': (1909, '51bd10a4b8cab44ff33fd163005e8276b3e9c594a9d827022033176af26050a9'),  # + rat guard at grade (CQ t792u); 1869+40
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
 # model including the rafters is pinned here.
-HIP_FRAMED_DIGEST = (1992, 'fab708d232b9dbfd0beba4fb044078fc4033ce966150f3c0c73ad2310aba8b3d')
+HIP_FRAMED_DIGEST = (2016, 'b5837fec71f9e27d8e0495808cb968d7304492409e1e5a8677bf47c870f1fd68')  # B3 15:30 slab edge 3D +24; was (1992, 'fab708d2')
 
 
 def _base_view(name, faces):
