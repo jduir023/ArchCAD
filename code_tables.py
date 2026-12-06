@@ -960,7 +960,7 @@ def rafter_length(half_span_ft: float, pitch: int, overhang_in: float) -> float:
 def footing_depth_required(frost_depth_in: int = 24) -> int:
     """IRC R507.3.2: footings shall extend below frost line.
     Returns required footing depth in inches."""
-    return max(frost_depth_in, 12)   # min 12" even in warm climates
+    return max(frost_depth_in, 24)   # B3 GC 14:53: 24 in floor (owner)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

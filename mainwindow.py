@@ -3697,8 +3697,9 @@ class MainWindow(QMainWindow):
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
                                     '1500 psf (default)')
-        self._est_ky_frost = _combo(['24" (most of KY)','18"','30"'],
-                                    '24" (most of KY)')
+        self._est_ky_frost = _combo(['24" (minimum, default)', '30"',
+                                     '36"', '42"'],
+                                    '24" (minimum, default)')
         self._est_sec_ky.add_widget(_row('❄️  Ground snow:', self._est_ky_snow))
         self._est_sec_ky.add_widget(_row('🌍  Soil bearing:', self._est_ky_soil))
         self._est_sec_ky.add_widget(_row('❄️  Frost depth:',  self._est_ky_frost))
@@ -7955,14 +7956,16 @@ class MainWindow(QMainWindow):
             {1500: '1500 psf (default)', 2000: '2000 psf', 3000: '3000 psf'}, 'psf')
         self._pick_code_combo(
             self._est_ky_frost, code['frost_depth_in'],
-            {24: '24" (most of KY)', 18: '18"', 30: '30"'}, 'in')
+            {24: '24" (minimum, default)', 30: '30"', 36: '36"',
+             42: '42"'}, 'in')
 
     def _build_ky_settings(self) -> dict:
         """Saved code numbers, with the dock lists winning for a known label."""
         from app_defaults import load_defaults
         snow_map  = {'20 psf (central KY)': 20, '25 psf': 25, '30 psf': 30}
         soil_map  = {'1500 psf (default)': 1500, '2000 psf': 2000, '3000 psf': 3000}
-        frost_map = {'24" (most of KY)': 24, '18"': 18, '30"': 30}
+        frost_map = {'24" (minimum, default)': 24, '30"': 30,
+                     '36"': 36, '42"': 42}
         ky = dict(load_defaults()['code'])
         snow_label = self._est_ky_snow.currentText()
         soil_label = self._est_ky_soil.currentText()

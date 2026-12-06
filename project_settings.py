@@ -18,10 +18,11 @@ FLOOR_SYSTEMS = ('2x10', '2x10_12', '2x12', '2x12_12', 'tji', 'floor_truss')
 JOIST_SIZES = ('2x6', '2x8', '2x10', '2x12')
 PLATE_COUNTS = (1, 2)
 CRAWL_MIN_IN, CRAWL_MAX_IN = 18.0, 72.0
-# Frost depth below grade (in). 2024 IRC R403.1.4 / R403.1.4.1: footings go
-# 12 in below grade minimum and below the local frost depth (Table R301.2
-# 'frost line depth', set by the building dept). B3 10:29.
+# Frost depth below grade (in). Owner 2026-12-06: 24 in is the floor
+# (DEFAULT_FROST_DEPTH_IN on cq-fix-b3). 2024 IRC R403.1.4 / R403.1.4.1:
+# footings go below the local frost depth (Table R301.2). B3 10:29.
 # B3 GC 14:27: a saved frost depth counts only if > 0 and <= 120 in.
+# A value under 24 but > 0 stays saved and is used as 24 at takeoff (b3).
 FROST_MIN_IN, FROST_MAX_IN = 0.0, 120.0   # exclusive min, inclusive max
 
 # estimator-block key for each field (the EstimatorSettings names).
@@ -42,9 +43,9 @@ class ProjectSettings:
     crawl_space_ht_in: float = 30.0   # Crawl space height (in)
     plate_count: int = 2              # Top plates: Double (2)
     joist_size: str = '2x10'          # Deck joist size
-    # Frost depth (in). Default 12 = the R403.1.4 minimum, which keeps every
-    # existing takeoff identical; set the local value (Table R301.2).
-    frost_depth_in: float = 12.0   # = irc2024_tables.DEFAULT_FROST_DEPTH_IN on cq-fix-b3 (integ: import it at merge)
+    # Frost depth (in). Default 24 = the owner floor (2026-12-06).
+    # integ: import irc2024_tables.DEFAULT_FROST_DEPTH_IN at merge (not on b01).
+    frost_depth_in: float = 24.0
 
     # ── file block ──────────────────────────────────────────────────────────
     @classmethod
