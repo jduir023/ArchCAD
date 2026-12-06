@@ -414,3 +414,27 @@ def test_a28_grass_blade_highlight_is_capped():
     assert d['GRASS_SPEC_MAX'] <= 0.08 and d['GRASS_SPEC_ROUGH'] >= 0.35 and d['GRASS_SPEC_ROUGH_WET'] >= 0.2
     peak = 1.0 / (math.pi * d['GRASS_SPEC_ROUGH'] ** 2) * 0.04       # D_GGX peak x F0 (dry)
     assert min(peak, d['GRASS_SPEC_MAX']) <= 0.08
+
+
+@pytest.mark.parametrize('dx', [0.0, 48.0, -96.0])
+def test_a23_shrub_canopies_clear_the_ac_unit(dx):
+    """QB-A23: shrubs no longer sit hard against the condenser; every shrub canopy stays
+    AC_SHRUB_CLEAR (12-24 in) off the pad corners."""
+    import math
+    from tests.test_qb_rend_veg import _scene as veg_scene
+    from denngl_passes.veg_lib.common import site_from_scene
+    from denngl_passes.veg_lib.lot import anchors, AC_PAD_HALF
+    from denngl_passes.veg_lib import scatter
+    from denngl_passes import veg_plants
+    assert 12.0 <= veg_plants.AC_SHRUB_CLEAR <= 24.0
+    site = site_from_scene(veg_scene(dx=dx))
+    ac = anchors(site).get('ac')
+    if not ac:
+        pytest.skip('no AC on this site')
+    r = AC_PAD_HALF * math.sqrt(2.0) + veg_plants.AC_SHRUB_CLEAR
+    rows = scatter._shrubs(site, [(ac[0], ac[1], r, True)])
+    assert len(rows)
+    for row in rows:
+        sp = int(row[scatter.SPECIES_COL])
+        need = r + scatter.canopy_r(sp, row[4])
+        assert math.hypot(row[0] - ac[0], row[1] - ac[1]) >= need - 1e-6 or row[0] is None
