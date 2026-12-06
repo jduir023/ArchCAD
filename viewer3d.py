@@ -8473,13 +8473,29 @@ class Viewer3DWidget(QWidget):
         show_menu = (
             self._btn == Qt.MouseButton.RightButton and not self._dragged
         )
+        was_drag = bool(self._dragged)
         pos = e.globalPosition().toPoint()
         self._last = None
         self._press = None
         self._btn = None
         self._dragged = False
+        if was_drag and (self._mode == 'interior' or self._cutaway):
+            self.update()                  # the held cut view rebuilds once, now (CQ-22)
         if show_menu:
             self.menu_requested.emit(pos)
+
+    def _cut_cam_key(self):
+        """Camera part of the scene key in Interior / Cutaway views, where the cut follows the
+        camera. While an orbit / pan drag is live the key holds the value from the drag's start,
+        so the scene is rebuilt once on release instead of on almost every frame (CQ-22)."""
+        cam = self._cam
+        cur = (round(float(cam['az']), 2), round(float(cam['el']), 2),
+               tuple(np.round(np.asarray(cam['center'], float), 0).tolist()))
+        held = getattr(self, '_cut_key_held', None)
+        if getattr(self, '_press', None) is not None and getattr(self, '_dragged', False) and held is not None:
+            return held
+        self._cut_key_held = cur
+        return cur
 
     def wheelEvent(self, e):
         self._zoom_by(1.0015 ** e.angleDelta().y())

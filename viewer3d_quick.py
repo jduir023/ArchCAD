@@ -1494,8 +1494,7 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),
                repr(sorted(self._paint_colors().items())), self._wall_hex]
         if self._mode == 'interior' or f.get('cutaway'):
-            key += [round(cam['az'], 2), round(cam['el'], 2),
-                    tuple(np.round(np.asarray(cam['center'], float), 0).tolist())]
+            key += list(self._cut_cam_key())     # held while an orbit drag is live (CQ-22)
         return tuple(key)
 
     def _sync(self):

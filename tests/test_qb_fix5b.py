@@ -197,3 +197,36 @@ def test_cq10_denngl_failure_skips_an_unavailable_quick(monkeypatch):
         assert [k for k, _r in dlg.renderer_log] == ['denngl', 'quick']
     finally:
         dlg.close()
+
+
+# -- CQ-22 Interior / Cutaway: the cut is rebuilt once per orbit drag, on release ------------
+
+@pytest.mark.parametrize('mode,cutaway', [('interior', False), ('exterior', True)])
+def test_cq22_cut_views_hold_the_scene_key_during_a_drag(mode, cutaway):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from tests._offscreen import app
+    import viewer3d_denngl as vd
+    import viewer3d_quick as vq
+    app()
+    w = v3.Viewer3DWidget()
+    try:
+        w.set_model(_faces('lshape', rich=False))
+        w._mode = mode
+        w._cutaway = cutaway
+        keys = {}
+        for name, cls in (('quick', vq.QuickViewer3DWidget), ('denngl', vd.DennGLWidget)):
+            keys[name] = lambda cls=cls: cls._geometry_key(w)
+        k0 = {n: f() for n, f in keys.items()}
+        L, NB, NM = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier
+        c = QPointF(200, 200)
+        w.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, c, c, L, L, NM))
+        for i in range(1, 30):
+            p = QPointF(200 + 8 * i, 200)
+            v3.Viewer3DWidget.mouseMoveEvent(w, QMouseEvent(QEvent.Type.MouseMove, p, p, NB, L, NM))
+            assert {n: f() for n, f in keys.items()} == k0      # no rebuild mid-drag
+        w.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, p, p, L, NB, NM))
+        k1 = {n: f() for n, f in keys.items()}
+        assert all(k1[n] != k0[n] for n in k1)                  # one rebuild after release
+    finally:
+        w.deleteLater()
