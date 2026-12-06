@@ -11503,7 +11503,16 @@ class MainWindow(QMainWindow):
                 'Toggle &Grid',
                 lambda: self._canvas.toggle_grid(not self._canvas._show_grid))
 
-        menu.exec(QCursor.pos())
+        # Pop the menu on the canvas's monitor, not wherever the cursor last sat
+        # (W-001: with the window on the far-left the menu opened on the primary).
+        global_pos = self._canvas.mapToGlobal(pos)
+        try:
+            screen = self._canvas.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     def _show_layers_context_menu(self, pos):
         row = self._layer_tbl.rowAt(pos.y())
@@ -11519,7 +11528,14 @@ class MainWindow(QMainWindow):
         if row > 0:
             menu.addAction('Re&name Layer', self._act_ren_layer)
             menu.addAction('&Delete Layer', self._act_del_layer)
-        menu.exec(QCursor.pos())
+        global_pos = self._layer_tbl.mapToGlobal(pos)
+        try:
+            screen = self._layer_tbl.screen() or self.windowHandle().screen()
+            if screen is not None:
+                menu.setScreen(screen)
+        except Exception:
+            pass
+        menu.exec(global_pos)
 
     # ── File actions ──────────────────────────────────────────────────────────
 
