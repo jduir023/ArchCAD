@@ -3974,8 +3974,10 @@ class MaterialEstimator:
                 report, walls_m, settings, rooms=foot_rooms,
                 roofs=[d for d in scene_items if d.get('type') == 'roof'])
         if want_roofing:
-            self._calc_roofing(report, foot_rooms, settings,
-                               roofs=[d for d in scene_items if d.get('type') == 'roof'])
+            _roofs = [d for d in scene_items if d.get('type') == 'roof']
+            self._calc_roofing(report, foot_rooms, settings, roofs=_roofs,
+                               piece_mode=self._roof_piece_mode(
+                                   foot_rooms, classify, _roofs))
         if want_trim:
             self._calc_interior_trim(
                 report, finish_rooms, doors_m, windows_m, settings, cased=cased_m,
@@ -12183,9 +12185,22 @@ class MaterialEstimator:
         return {'eave_lf': perim + 8 * ov, 'ridge_lf': ridge_lf, 'hip_lf': hip_lf,
                 'masses': len(masses)}
 
+    def _roof_piece_mode(self, rooms, classify, roofs) -> bool:
+        """True when the framing goes per drawn piece: one roof mass with two
+        or more drawn pieces over it, or a mass (house / garage) that sees
+        two or more. Files whose masses each see one piece keep the plan-box
+        roofing (ridge cap) as at f101ca4 / B2."""
+        if not rooms or not roofs:
+            return False
+        masses = self._roof_masses(rooms, classify)
+        if len(masses) <= 1:
+            return len(self._drawn_roof_pieces(rooms, roofs)) >= 2
+        return any(len(self._drawn_roof_pieces([m], roofs)) >= 2 for m in masses)
+
     def _calc_roofing(self, report: MaterialReport,
                       rooms: list[dict],
-                      settings: EstimatorSettings, roofs=None):
+                      settings: EstimatorSettings, roofs=None,
+                      piece_mode: bool | None = None):
         """Roofing over the rooms. Area, eaves, drip edge and vents stay on
         the plan outline (no shared edge counted twice). With two or more
         drawn roof pieces the ridge cap is the sum of the pieces' own ridges
@@ -12193,7 +12208,9 @@ class MaterialEstimator:
         cap was the 120 ft plan box)."""
         cap = None
         pieces = self._drawn_roof_pieces(rooms, roofs)
-        if len(pieces) >= 2:
+        if piece_mode is None:
+            piece_mode = len(pieces) >= 2
+        if piece_mode and len(pieces) >= 2:
             ridge_lf = hip_lf = 0.0
             for g in self._roof_piece_geoms(pieces, []):
                 rf = g['rf']
