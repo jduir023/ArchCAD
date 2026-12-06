@@ -354,8 +354,10 @@ def test_gc27c3_kyles_joists_one_path():
     assert foot and foot[0].get('_from_walls')
     rep = _run(items, **STICK_B)
     cj = [l for l in rep.lines if 'ceiling joist' in l.description]
-    assert sum(l.qty for l in cj) == 176
-    assert 'spanning 50.0 ft' in ' '.join(l.notes or '' for l in cj)
+    # App Calculate writes the wall bbox into origin-placed sections;
+    # clipped to the roof that is 44.8 ft (Wren: 168 joists).
+    assert sum(l.qty for l in cj) == 168
+    assert 'spanning 44.8 ft' in ' '.join(l.notes or '' for l in cj)
 
 
 @pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')

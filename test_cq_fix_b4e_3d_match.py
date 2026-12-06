@@ -100,8 +100,10 @@ def test_kyles_3d_drops_the_nested_roof_and_matches():
     assert d3.get('plane_rafter', 0) == 0
     rep = B._run(items, **B.STICK_B)
     cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
-    assert cj == 176
-    assert d3.get('ceiling_joist') == 176, d3
+    assert cj == 168
+    assert d3.get('ceiling_joist') == 168, d3
+    assert d3.get('plane_rafter', 0) == 0
+    assert len(lay) == 1  # nested 41x56 dropped
     assert all(row['drawn'].get('rafter', 0) == row['counts']['rafter'] for row in per)
 
 
@@ -120,3 +122,36 @@ def test_single_piece_layout_is_none_and_3d_path_unchanged(monkeypatch):
     d3 = viewer3d.last_framing_counts()
     assert d3.get('hip_rafter') == 4 and d3.get('rafter', 0) > 0
     assert not viewer3d.last_piece_framing_counts()
+
+
+def _hurricane_zs(faces):
+    zs = []
+    for f in faces or []:
+        if f.get('m') == 'hurricane' or f.get('part') == 'tie':
+            zs.append(min(v[2] for v in f['v']))
+    return zs
+
+
+@pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
+def test_kyle2_hurricane_ties_sit_on_the_piece_plates():
+    """Ties at each rafter-to-plate, not the plan-box 192 in (Wren 27c34f1)."""
+    items = _items(KYLE2)
+    faces, d3, per, s = _build(items, **B.STICK_B)
+    zs = _hurricane_zs(faces)
+    assert zs, 'no hurricane ties drawn'
+    # Strap boxes run plate to plate+6; flange is at plate+3.5. No plan-box 192.
+    assert all((107.5 <= z <= 114.5) or (215.5 <= z <= 222.5) for z in zs), set(round(z,1) for z in zs)
+    assert not any(abs(z - 192.0) < 1.0 for z in zs)
+    # None over the porch strip (no walls / no plate). y=108 is the Upper south plate.
+    n_strip = 0
+    for f in faces:
+        if f.get('m') != 'hurricane' and f.get('part') != 'tie':
+            continue
+        xs = [v[0] for v in f['v']]; ys = [v[1] for v in f['v']]
+        cx, cy = sum(xs)/len(xs), sum(ys)/len(ys)
+        # Interior of the porch only (not the wing corners at x=360 / 1032, y=0).
+        if 360.0 + 24 <= cx <= 1032.0 - 24 and -6 <= cy <= 108.0 - 24:
+            n_strip += 1
+    assert n_strip == 0, n_strip
+    # Gable commons only: Upper 86 + two wings 48+48 = 182.
+    assert d3.get('hurricane') == 182, d3

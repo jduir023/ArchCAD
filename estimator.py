@@ -4379,8 +4379,11 @@ class MaterialEstimator:
         w, h = x1 - x0, y1 - y0
         if w < 12.0 or h < 12.0:
             return []
+        # Origin-placed, same as the app's Calculate (wall bbox written
+        # into building_sections as width/height only). kyles clips to
+        # the roof at x>=0, y>=0: 84 lines, 168 boards (Wren / #4).
         return [{'type': 'room', '_synth': True, '_from_walls': True,
-                 'x': x0, 'y': y0, 'w': w, 'h': h, 'label': 'building'}]
+                 'x': 0.0, 'y': 0.0, 'w': w, 'h': h, 'label': 'building'}]
 
     def _rooms_from_sections(self, sections: list[dict], classify: bool,
                              n_stories: int) -> list[dict]:
@@ -5084,6 +5087,11 @@ class MaterialEstimator:
         ridge_x = rdg == 'x'
         t = 0.5 if hip else self._piece_ridge_at(rf)
         plate = self._piece_plate_in(rf, settings)
+        drawn = [d for d in (scene_items or [])
+                 if isinstance(d, dict) and d.get('type') == 'room']
+        under = self._piece_under_rooms(
+            g, drawn or self._foot_rooms_for_items(scene_items, settings),
+            scene_items)
         e = g['ext']
         entry = {
             'kind': 'hip' if hip else 'gable',
@@ -5091,6 +5099,7 @@ class MaterialEstimator:
             'plate_in': plate, 'pitch': pitch, 'ov_in': ov * 12.0,
             'ext': dict(e), 'ridge': rdg, 'ridge_at': t,
             'label': g['label'], 'rf': rf, 'spacing': r_sp,
+            'has_walls': bool(under),
         }
         if hip:
             W, L = min(w, h), max(w, h)
