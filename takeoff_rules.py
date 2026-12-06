@@ -681,12 +681,16 @@ def continuous_bar_pieces(run_ft: float, n_bars: int = 2,
                           stock_ft: float = REBAR_STOCK_FT,
                           lap_in: float | None = None,
                           closed: bool = True) -> int:
-    """Stock-length pieces for continuous bars, with a lap at each splice.
+    """Sticks of stock for continuous / lapped rebar.
 
-    Each splice adds ``lap_in`` (default 40 db of #4 = 20 in). A closed
-    loop (perimeter footing / slab edge) includes the closing splice:
-    each piece covers (stock − lap) of the run. Corner bends are not
-    added (optional).
+    GC 16:28: sticks = ceil_qty(run / (stock − lap)) × bars. A 128 lf
+    closed loop with 10 ft stock and a 20 in lap is ceil(128 / 8.333)
+    = 16 sticks per bar, × 2 = 32. One helper for the slab-edge ring,
+    the crawl footing, and any other lapped rebar line (poured footing
+    and horizontal wall bars). The run is the bar path (outer perimeter
+    for a closed footing / edge, not the concrete centerline). ``closed``
+    is accepted for callers; the formula is the same. Corner bends are
+    not added (optional).
     """
     run = max(0.0, float(run_ft or 0))
     bars = max(0, int(n_bars or 0))
@@ -698,17 +702,8 @@ def continuous_bar_pieces(run_ft: float, n_bars: int = 2,
     lap_ft = max(0.0, float(lap_in) / 12.0)
     effective = stock - lap_ft
     if effective <= 1e-9:
-        return bars * max(1, int(ceil_qty(run / stock)))
-    total = 0
-    for _ in range(bars):
-        if closed:
-            n = max(1, int(ceil_qty(run / effective)))
-        elif run <= stock + 1e-9:
-            n = 1
-        else:
-            n = max(1, int(ceil_qty((run - lap_ft) / effective)))
-        total += n
-    return total
+        return int(ceil_qty(run / stock)) * bars
+    return int(ceil_qty(run / effective)) * bars
 
 
 # B3 GC 14:53 (owner: 24 in minimum): this warning shows on every job

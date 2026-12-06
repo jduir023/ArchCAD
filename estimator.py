@@ -8907,10 +8907,12 @@ class MaterialEstimator:
                     bag_desc='Slab edge / perimeter footing 80 lb bags',
                     section='Footings')
                 _edge_lap = _tr.bar_lap_in(4)
+                # GC 16:28: bar path is the outer perimeter (same 128 lf
+                # closed loop as the crawl footing), not the concrete centerline.
                 report.add(self.CAT_CONC, '#4 rebar for slab edge footing (10 ft length)',
-                           _tr.continuous_bar_pieces(cl_ft, 2, _tr.REBAR_STOCK_FT, _edge_lap, True),
+                           _tr.continuous_bar_pieces(perim_ft, 2, _tr.REBAR_STOCK_FT, _edge_lap, True),
                            'each',
-                           f'2 bars × {cl_ft:.2f} lf centerline turned-down edge / perimeter footing '
+                           f'2 bars × {perim_ft:.0f} lf turned-down edge / perimeter footing '
                            f'({_T.cite("footing_depth")}), {_edge_lap:g} in lap (40 db) at each splice',
                            section='Footings')
 
@@ -9009,23 +9011,30 @@ class MaterialEstimator:
                     f'{ftg_buy:.1f} + walls {wall_cuft:.1f} = {total_cuft:.1f} cu ft',
                     bag_desc='Concrete — footing + walls, 80 lb bags')
 
-                # Rebar in footing: 2 × #4 continuous
+                # Rebar in footing: 2 × #4 continuous, same lap helper as crawl / slab edge.
+                import takeoff_rules as _tr
+                _ftg_lap = _tr.bar_lap_in(4)
                 report.add(self.CAT_CONC, '#4 rebar in footing (10 ft)',
-                           ceil_qty(perim_ft * 2 / 10), 'each',
-                           f'2 continuous bars × {perim_ft:.0f} lf')
+                           _tr.continuous_bar_pieces(perim_ft, 2, _tr.REBAR_STOCK_FT, _ftg_lap, True),
+                           'each',
+                           f'2 continuous bars × {perim_ft:.0f} lf, '
+                           f'{_ftg_lap:g} in lap (40 db) at each splice')
 
-                # Vertical rebar: #5 every 24" (IRC R404.1)
+                # Vertical rebar: #5 every 24" (IRC R404.1). Short dowels, not a
+                # closed ring — stock count stays length / 10 (no ring lap).
                 vert_count  = ceil_qty(perim_ft * 12 / 24)
                 vert_len_ft = wall_ht_ft + 1.5   # extends into footing
                 report.add(self.CAT_CONC, '#5 rebar vertical in walls (10 ft)',
                            ceil_qty(vert_count * vert_len_ft / 10), 'each',
                            f'{vert_count} bars × {vert_len_ft:.1f} ft  (24" o.c. IRC R404.1)')
 
-                # Horizontal rebar: #4 every 24"
+                # Horizontal rebar: #4 every 24"; each row is a closed loop.
                 horiz_rows = ceil_qty(wall_ht_ft / 2)
                 report.add(self.CAT_CONC, '#4 rebar horizontal in walls (10 ft)',
-                           ceil_qty(horiz_rows * perim_ft / 10), 'each',
-                           f'{horiz_rows} rows every 24" × {perim_ft:.0f} lf')
+                           _tr.continuous_bar_pieces(perim_ft, horiz_rows, _tr.REBAR_STOCK_FT, _ftg_lap, True),
+                           'each',
+                           f'{horiz_rows} rows every 24" × {perim_ft:.0f} lf, '
+                           f'{_ftg_lap:g} in lap (40 db) at each splice')
 
                 # Form panels (rental): both faces of wall
                 form_sqft = perim_ft * wall_ht_ft * 2

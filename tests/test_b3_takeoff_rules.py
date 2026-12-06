@@ -478,10 +478,11 @@ def test_slab_edge_reaches_the_frost_floor():
             and 'rebar' in ln.description.lower()]
     assert pad and edge and forms and exc and bars
     # 30x40 room, 140 lf: 1 exposed 2x8 course (trench earth-formed),
-    # centerline bars with 20 in laps, excavation to 24 in on the centerline.
+    # bars on the 140 lf outer ring with 20 in laps (same helper as crawl),
+    # excavation to 24 in on the centerline.
     assert int(forms[0].qty) == R.ceil_qty(140 / 16) * R.slab_edge_form_courses()
     assert R.slab_edge_form_courses() == 1
-    assert int(bars[0].qty) == R.continuous_bar_pieces(cl140, 2)
+    assert int(bars[0].qty) == R.continuous_bar_pieces(140, 2)
     assert 'earth-formed' in (forms[0].notes or '')
     assert '24' in (exc[0].notes or '')
     assert 'centerline' in (exc[0].notes or '')
@@ -516,9 +517,11 @@ def test_slab_edge_corners_forms_and_laps_on_128_lf():
     assert R.slab_edge_form_courses(8) == 1
     assert R.slab_edge_form_courses(9) == 2
     assert R.bar_lap_in(4) == 20.0
-    # Closed ring, 10 ft stock, 20 in lap: each piece covers 8.333 ft.
-    assert R.continuous_bar_pieces(128, 2) == 32          # crawl uses outer P
-    assert R.continuous_bar_pieces(cl, 2) == 30           # slab uses centerline
+    # GC 16:28: one helper, sticks = ceil_qty(run / (stock - lap)) * bars.
+    # 128 lf closed loop, 10 ft stock, 20 in lap: ceil(128/8.333)=16 * 2 = 32.
+    # Same count for the slab-edge ring and the crawl footing (outer P, not centerline).
+    assert R.continuous_bar_pieces(128, 2) == 32
+    assert R.continuous_bar_pieces(128, 2) == R.ceil_qty(128 / (10 - 20/12)) * 2
     items = [{"type": "room", "x": 0, "y": 0, "w": 384, "h": 384, "label": "X"}]
     s = EstimatorSettings(foundation_type='slab', building_type='building')
     rep = MaterialEstimator().run(items, s)
@@ -531,7 +534,7 @@ def test_slab_edge_corners_forms_and_laps_on_128_lf():
     assert edge and forms and exc and bars
     # Buy volume is extra + 10% waste, reported as ready-mix cu yd via _add_concrete.
     assert int(forms[0].qty) == R.ceil_qty(128 / 16) * 1 == 8
-    assert int(bars[0].qty) == 30
+    assert int(bars[0].qty) == 32
     assert abs(float(exc[0].qty) - round(cl * w_ft * (24 / 12) / 27.0, 2)) < 1e-9
     crawl = EstimatorSettings(foundation_type='footer_block', building_type='building')
     crep = MaterialEstimator().run(items, crawl)
