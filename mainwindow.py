@@ -4618,7 +4618,9 @@ class MainWindow(QMainWindow):
         self._est_cat_combo.clear()
         self._est_cat_combo.addItem('All', 'All')
         for cat in report.categories():
-            self._est_cat_combo.addItem(_plain_hyphens(cat), cat)
+            label_fn = getattr(report, 'category_label', None)
+            self._est_cat_combo.addItem(
+                _plain_hyphens(label_fn(cat) if callable(label_fn) else cat), cat)
         self._est_cat_combo.blockSignals(False)
         self._est_cat_combo.setCurrentIndex(0)
 
@@ -4717,12 +4719,17 @@ class MainWindow(QMainWindow):
         else:
             text = report.to_plain_text()
         blurb = getattr(self, '_est_job_text', '')
+        scope = self._est_scope_note()
+        if scope:
+            blurb = (blurb.rstrip() + '\n' + scope) if blurb else scope
         title = 'DennCad - Material Estimate\n'
         if blurb and text.startswith(title):
             text = text.replace(title, f'{title}{blurb}\n', 1)
         elif blurb and getattr(report, 'list_style', ''):
             text = (blurb.rstrip() + '\n\n' + text) if text else blurb.rstrip() + '\n'
-        warns = self._est_warnings_text()
+        # Warnings print once (CP-UI-052): the list body already ends with
+        # them; only a warning the body does not carry goes on top.
+        warns = self._est_warnings_text(missing_from=text)
         if warns:
             if text.startswith(title):
                 first, rest = text.split('\n', 1)
@@ -4730,6 +4737,22 @@ class MainWindow(QMainWindow):
             else:
                 text = warns + text
         return text
+
+    def _est_scope_note(self) -> str:
+        """'Not included: ...' for a building whose roof is left off the list
+        (CP-UI-012): the 3D view always draws the roof."""
+        if not hasattr(self, '_est_chk_roof') or not hasattr(self, '_est_bldg_type'):
+            return ''
+        key = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+        if key not in _ENCLOSED_KEYS:
+            return ''
+        off = [name for name, chk in (('Roof framing', self._est_chk_roof),
+                                      ('Roofing', self._est_chk_roofing))
+               if not chk.isChecked()]
+        if not off:
+            return ''
+        return ('Not included: ' + ', '.join(off)
+                + ' (turned off under Include; the 3D view still shows the roof).')
 
     def _est_filtered_owner_list(self, report, query: str) -> str:
         from estimator import METAL_SUBSECTIONS
@@ -4785,7 +4808,9 @@ class MainWindow(QMainWindow):
                 hrow = tbl.rowCount()
                 tbl.insertRow(hrow)
                 tbl.setRowHeight(hrow, 22)
-                label = QTableWidgetItem(f'  {_plain_hyphens(current_cat)}')
+                label_fn = getattr(self._estimator_report, 'category_label', None)
+                cat_text = label_fn(current_cat) if callable(label_fn) else current_cat
+                label = QTableWidgetItem(f'  {_plain_hyphens(cat_text)}')
                 label.setFont(bold)
                 label.setForeground(header_fg)
                 label.setBackground(header_bg)
@@ -4801,7 +4826,9 @@ class MainWindow(QMainWindow):
             row = tbl.rowCount()
             tbl.insertRow(row)
             tbl.setRowHeight(row, 20)
-            tbl.setItem(row, 0, QTableWidgetItem(_plain_hyphens(ln.description)))
+            line_fn = getattr(self._estimator_report, 'line_label', None)
+            desc = line_fn(ln) if callable(line_fn) else ln.description
+            tbl.setItem(row, 0, QTableWidgetItem(_plain_hyphens(desc)))
             qty_item = QTableWidgetItem(ln.qty_str())
             qty_item.setTextAlignment(Qt.AlignmentFlag.AlignRight |
                                       Qt.AlignmentFlag.AlignVCenter)
@@ -4811,13 +4838,46 @@ class MainWindow(QMainWindow):
             price = float(getattr(ln, 'unit_price', 0) or 0)
             hours = float(getattr(ln, 'labor_hours', 0) or 0)
             if price or hours:
+                # Same numbers as the CSV: shown qty x shown price (CP-UI-006).
                 bits = []
                 if price:
-                    bits.append(f'${price:.2f}')
+                    bits.append(f'x ${ln.price_cents():,.2f} = ${ln.extension():,.2f}')
                 if hours:
-                    bits.append(f'{hours:.2f} hr')
+                    bits.append(f'{ln.hours_shown():.2f} hr')
+                if getattr(ln, 'price_match', ''):
+                    bits.append(f'[price row "{ln.price_match}"]')
                 notes = (notes + '  ' + '  '.join(bits)).strip()
             tbl.setItem(row, 3, QTableWidgetItem(notes))
+        self._est_table_totals(lines)
+
+    def _est_table_totals(self, lines):
+        """Material / Labor / Grand total rows under a priced table (CP-UI-010)."""
+        from PySide6.QtGui import QFont
+        from estimator import MaterialReport, money_str
+        rep = self._estimator_report
+        if rep is None or not all(hasattr(ln, 'extension') for ln in lines):
+            return
+        part = MaterialReport(lines=list(lines))
+        part.labor_rate = getattr(rep, 'labor_rate', 0)
+        tot = part.money_totals()
+        if not tot['priced']:
+            return
+        bold = QFont()
+        bold.setBold(True)
+        rows = [('Material total', money_str(tot['material']))]
+        if tot['hours']:
+            rows.append((f'Labor {tot["hours"]:.2f} hr', money_str(tot['labor'])))
+        rows.append(('Grand total', money_str(tot['grand'])))
+        tbl = self._est_table
+        for name, amount in rows:
+            r = tbl.rowCount()
+            tbl.insertRow(r)
+            tbl.setRowHeight(r, 20)
+            for col, text in ((0, name), (3, amount)):
+                item = QTableWidgetItem(text)
+                item.setFont(bold)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                tbl.setItem(r, col, item)
 
     def _est_write_owner_list(self, path: str) -> None:
         text = self._est_owner_list_text(apply_filter=False)
@@ -4825,14 +4885,25 @@ class MainWindow(QMainWindow):
             f.write(text if text.endswith('\n') else text + '\n')
 
     def _est_write_detailed_csv(self, path: str) -> None:
-        with open(path, 'w', newline='', encoding='utf-8') as f:
-            blurb = getattr(self, '_est_job_text', '')
-            if blurb:
-                f.write(blurb + '\n\n')
-            warns = self._est_warnings_text()
-            if warns:
-                f.write(warns + '\n')
-            f.write(self._estimator_report.to_csv())
+        """Header row first (Excel finds it), then the job blurb and any
+        warning the CSV does not already carry as rows after the lines, in
+        UTF-8 with a BOM so x, arrows and ~ read right (CP-UI-044)."""
+        import csv as _csv
+        import io as _io
+        report = self._estimator_report
+        body = report.to_csv()
+        extra = [['Note', ln] for ln in str(getattr(self, '_est_job_text', '') or '').splitlines()
+                 if ln.strip()]
+        scope = self._est_scope_note()
+        if scope:
+            extra.append(['Note', scope])
+        extra += [['Warning', str(w)] for w in (getattr(report, 'warnings', None) or [])
+                  if str(w) not in body]
+        buf = _io.StringIO()
+        _csv.writer(buf).writerows(extra)
+        with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+            f.write(body if body.endswith('\n') else body + '\n')
+            f.write(_plain_hyphens(buf.getvalue()))
 
     def _est_export_list(self):
         if not self._store_ok():
@@ -4846,7 +4917,12 @@ class MainWindow(QMainWindow):
             save=True)
         if not path:
             return
-        if not path.lower().endswith(('.txt', '.csv')):
+        if path.lower().endswith('.csv'):
+            # A .csv name gets a real spreadsheet file, not text in a .csv.
+            self._est_write_detailed_csv(path)
+            QMessageBox.information(self, 'Estimator', f'Saved as a CSV spreadsheet: {path}')
+            return
+        if not path.lower().endswith('.txt'):
             path += '.txt'
         self._est_write_owner_list(path)
         QMessageBox.information(self, 'Estimator', f'Saved: {path}')
@@ -4874,7 +4950,18 @@ class MainWindow(QMainWindow):
         if not self._estimator_report:
             QMessageBox.information(self, 'Estimator', 'Run Calculate first.')
             return
-        QApplication.clipboard().setText(self._est_owner_list_text(apply_filter=False))
+        text = self._est_owner_list_text(apply_filter=False)
+        QApplication.clipboard().setText(text)
+        n = len([ln for ln in text.splitlines() if ln.strip()])
+        self.statusBar().showMessage(f'Material list copied to the clipboard ({n} lines).', 5000)
+
+    def _est_print_header(self) -> str:
+        """Project name and date at the top of a printed list (CP-UI-046)."""
+        import datetime
+        path = getattr(self._canvas, 'project_path', '') or ''
+        name = Path(path).stem if path else 'Untitled project'
+        when = datetime.date.today().strftime('%b %d, %Y').replace(' 0', ' ')
+        return f'{name}  -  Material list  -  printed {when}\n' + '=' * 60 + '\n'
 
     def _est_print_list(self):
         if not self._store_ok():
@@ -4893,7 +4980,8 @@ class MainWindow(QMainWindow):
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPointSize(9)
         doc.setDefaultFont(font)
-        doc.setPlainText(self._est_owner_list_text(apply_filter=False))
+        # QTextDocument.print numbers the pages at the foot of each page.
+        doc.setPlainText(self._est_print_header() + self._est_owner_list_text(apply_filter=False))
         doc.print(printer)
 
     # ── Building type toggle ──────────────────────────────────────────────────
@@ -8414,10 +8502,15 @@ class MainWindow(QMainWindow):
             report.warnings.append(msg)
         return msg
 
-    def _est_warnings_text(self) -> str:
+    def _est_warnings_text(self, missing_from: str | None = None) -> str:
         report = getattr(self, '_estimator_report', None)
         self._sync_port_notice()
         warns = list(getattr(report, 'warnings', []) or []) if report is not None else []
+        if missing_from is not None:
+            def norm(t):
+                return _plain_hyphens(str(t)).replace('\u00d7', 'x')
+            have = norm(missing_from)
+            warns = [w for w in warns if norm(w) not in have]
         if not warns:
             return ''
         return 'Warnings\n' + '\n'.join(f'- {w}' for w in warns) + '\n'
@@ -8794,6 +8887,7 @@ class MainWindow(QMainWindow):
 
         def new_project(*args, **kwargs):
             result = orig_new(*args, **kwargs)
+            self._est_reset_section_rows()
             self._est_reset_type_defaults()
             self._deck_opts = dict(_DECK_OPTS_DEFAULT)
             self._est_settings_dirty = False
@@ -11523,6 +11617,26 @@ class MainWindow(QMainWindow):
 
     # ── File actions ──────────────────────────────────────────────────────────
 
+    def _est_reset_section_rows(self):
+        """Back to the one 'Main' 20 x 30 size row a new window starts with,
+        so a new sheet does not keep the last project's sizes (W-009)."""
+        rows = getattr(self, '_est_sections_rows', None)
+        if rows is None:
+            return
+        was = getattr(self, '_est_rebuilding', False)
+        self._est_rebuilding = True
+        try:
+            for rd in list(rows):
+                rd['label'].blockSignals(True)
+                rd['widget'].setParent(None)
+                rd['widget'].deleteLater()
+            rows.clear()
+            self._est_add_section_row('Main', 20.0, 30.0)
+        finally:
+            self._est_rebuilding = was
+        self._estimator_report = None
+        self._est_refresh_room_summary()
+
     def _clear_estimate_results(self):
         """Drop cached takeoff and code-check results (File > New, FAIL 10)."""
         self._estimator_report = None
@@ -11618,10 +11732,21 @@ class MainWindow(QMainWindow):
 
     def _act_settings(self):
         from settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self, code=self._build_ky_settings())
+        report = getattr(self, '_estimator_report', None)
+        dlg = SettingsDialog(self, code=self._build_ky_settings(),
+                             lines=list(report.lines) if report is not None else None)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         self._sync_code_combos()
+        self._est_after_settings_saved()
+
+    def _est_after_settings_saved(self):
+        """New prices or code numbers retake a list that is already shown
+        (CP-UI-055); with no list yet there is nothing to refresh."""
+        if getattr(self, '_estimator_report', None) is None:
+            return
+        self._act_calculate_materials()
+        self.statusBar().showMessage('Settings saved. The materials list was recalculated.', 5000)
 
     def _act_open_manual(self):
         self._open_beside('DennCad-Manual.pdf', 'DennCad Manual')
