@@ -1167,7 +1167,6 @@ def render_material_list(report) -> str:
                 out.extend(_labelled(l for l in lines if l.subsection == s))
         else:
             out.extend(_labelled(lines))
-    out.extend(_priced_lines(report, bool(out)))
     out.extend(_owner_note_lines(report, bool(out)))
     out.extend(_warning_lines(report, bool(out)))
     # Notes are already ASCII; fold any leftover multiplication sign
@@ -1177,29 +1176,9 @@ def render_material_list(report) -> str:
 
 WARNINGS_HEADER = 'Drawing warnings (check the plan; not materials)'
 NOTES_HEADER = 'Code and engineering notes'
-PRICES_HEADER = 'Prices (from Settings: qty x unit price = extension)'
-
-
-def _priced_lines(report, gap: bool = True) -> list[str]:
-    """Owner list: every priced line as qty x price = extension, then the
-    Material, Labor and Total rows. Nothing when no line has a price."""
-    if not hasattr(report, 'money_totals'):
-        return []
-    tot = report.money_totals()
-    if not tot['priced']:
-        return []
-    out = ([''] if gap else []) + [PRICES_HEADER]
-    for ln in tot['lines']:
-        bits = []
-        if ln.price_cents():
-            bits.append(f'{ln.qty_str()} {ln.unit} x {money_str(ln.price_cents())}'
-                        f' = {money_str(ln.extension())}')
-        if ln.hours_shown():
-            bits.append(f'{ln.hours_shown():.2f} hr')
-        by = f' [price row "{ln.price_match}"]' if getattr(ln, 'price_match', '') else ''
-        out.append(f'{report.line_label(ln)}: ' + ', '.join(bits) + by)
-    out.extend(_total_rows(report, tot))
-    return out
+# The owner's material list is count-and-size lines only (his 11/27 format): no
+# prices, extensions or totals here. Pricing lives in the estimate table, the
+# plain-text view and the CSV (GC F9).
 
 
 def _total_rows(report, tot) -> list[str]:

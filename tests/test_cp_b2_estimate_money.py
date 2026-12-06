@@ -22,7 +22,7 @@ from app_defaults import (
 )
 from estimator import (
     MaterialEstimator, EstimatorSettings, MaterialReport, ReportLine,
-    render_material_list, WARNINGS_HEADER, NOTES_HEADER, PRICES_HEADER,
+    render_material_list, WARNINGS_HEADER, NOTES_HEADER,
 )
 
 KY = 'KY enforces the 2018 KRC (2015 IRC basis); confirm with the local building official.'
@@ -254,14 +254,18 @@ def test_cp_ui_010_unpriced_csv_has_no_money_columns():
 
 # -- CP-UI-011: owner list shows prices and totals when priced -------------
 
-def test_cp_ui_011_owner_list_priced_block():
+def test_cp_ui_011_owner_list_has_no_prices_block():
+    # GC F9 / owner 11/27 format: the owner list is count-and-size lines only.
     r = MaterialEstimator().run(_wrect(20, 16) + [_win()], EstimatorSettings(**_only('walls', 'doors_windows')))
-    assert PRICES_HEADER not in render_material_list(r)
+    plain = render_material_list(r)
     apply_prices(r, {'prices': [{'match': 'window', 'price': '$312'}], 'labor_rate': 55})
     text = render_material_list(r)
-    assert PRICES_HEADER in text and 'Grand total' in text
-    assert '1 each x $312.00 = $312.00' in text
+    assert text == plain                      # pricing changes nothing on the owner list
+    for bad in ('Prices', 'Grand total', 'Material total', '$', ' x $', 'Labor'):
+        assert bad not in text, bad
     assert text.isascii()
+    # the estimate views still carry the money
+    assert 'Grand total' in r.to_plain_text() and 'Grand total' in r.to_csv()
 
 
 # -- CP-UI-036: per-unit hours --------------------------------------------
