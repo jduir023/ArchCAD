@@ -5155,8 +5155,9 @@ class MainWindow(QMainWindow):
                 chk.setChecked(False)
                 chk.setEnabled(False)
 
-        # Structural roofing/roof-framing sensible for enclosed shells
-        if key in ('garage', 'shed'):
+        # Structural roofing/roof-framing sensible for enclosed shells; a
+        # house is drawn with a roof in 3D, so it is on its list too.
+        if key in ('building', 'garage', 'shed'):
             self._est_chk_roof.setChecked(True)
             self._est_chk_roofing.setChecked(True)
             self._est_chk_siding.setChecked(True)
