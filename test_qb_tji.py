@@ -121,7 +121,8 @@ def test_sawn_24x40_floor_unchanged():
     assert [(ln.description, int(ln.qty)) for ln in _lines(rep, '2x10 joist ×')] == [
         ("2x10 joist × 14'", 64)]  # B3 GC 11:32: 12 ft bay + lap fits 14 ft stock
     rim = _stock(rep, '2x10 rim joist')
-    assert rim == {8: 2, 10: 2, 12: 2, 16: 6}, rim
+    # B3 GC 12:00: least-LF cover (fill_run_best): 144 ft (was greedy {8: 2, 10: 2, 12: 2, 16: 6} = 156 ft)
+    assert rim == {12: 4, 16: 6}, rim
     # B3 GC-A13: blocks nested into stock boards (was one board per block: 66 / 30).
     assert int(_q(rep, '2x10 blocking ×')) == 6  # B3 GC 11:32: 66 blocks nest 11 per 14 ft board (was 11 x 8 ft)
     assert int(_q(rep, '2x10 blocking at cantilever')) == 3

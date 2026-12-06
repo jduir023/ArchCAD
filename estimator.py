@@ -85,8 +85,10 @@ class LumberSchedule:
         This packs to a minimum cover (30 ft exactly, e.g. 10+10+10 or
         12+10+8; 16+16 = 32 ft is better than greedy but not minimum LF).
         Off-cuts are the waste; callers must not add a separate waste
-        factor. Used for house metal-siding nailers; fill_run stays the
-        default for other continuous runs.
+        factor. B3 GC 12:00: every continuous run in the estimator uses this
+        (plates, bands/rims, girders, deck runs, fascia/barge, braces), so
+        adding a stock length can never raise the feet bought on a run.
+        fill_run (greedy) is kept for callers outside the takeoff.
         """
         counts: dict[int, int] = {}
         if length_ft <= 0:
@@ -2382,6 +2384,9 @@ class EstimatorSettings:
     pb_wainscot:            bool  = False
     pb_wainscot_height_ft:  float = 3.0      # clamped 3-6 ft
     pb_wainscot_color:      str   = '#535654'  # Charcoal; separate from wall
+    # B3 GC 12:00: 'Attached or heated' pole barn (R905.1.2 exception does
+    # not apply). Off by default; saved in the file only when on.
+    pb_attached_or_heated:  bool  = False
 
     # Per-structure wainscot for houses, sheds and other non-pole buildings
     # (owner t795u). Off by default: old .acad files and every takeoff stay
@@ -5049,12 +5054,15 @@ class MaterialEstimator:
         if house_floor and post_sp and bay_in / 12.0 > _stk[-1] + 1e-9:
             _on = [s for s in _stk if s + 1e-9 >= post_sp
                    and abs(s / post_sp - round(s / post_sp)) < 1e-6]
-            if _on and (LumberSchedule(_on).fill_run(bay_in / 12.0)
-                        != sched.fill_run(bay_in / 12.0)):
+            # B3 GC 12:00: least-LF cover (fill_run_best); keep it when every
+            # piece is a whole number of post spacings, else cut from _on.
+            _full = sched.fill_run_best(bay_in / 12.0)
+            if _on and any(abs(s / post_sp - round(s / post_sp)) > 1e-6
+                           for s in _full):
                 beam_sched = LumberSchedule(_on)
                 splice_on_posts = True
         for _ in range(plies * n_beams):
-            for stock, cnt in beam_sched.fill_run(bay_in / 12.0).items():
+            for stock, cnt in beam_sched.fill_run_best(bay_in / 12.0).items():  # B3 GC 12:00
                 counts[stock] = counts.get(stock, 0) + cnt
         if where:
             place = where
@@ -5755,7 +5763,7 @@ class MaterialEstimator:
             band_counts: dict = {}
             if lumber:
                 for run in band_lengths:
-                    for stock, cnt in sched.fill_run(run * (1 + waste / 100)).items():
+                    for stock, cnt in sched.fill_run_best(run * (1 + waste / 100)).items():  # B3 GC 12:00
                         band_counts[stock] = band_counts.get(stock, 0) + cnt
                 rname = f'{joist} rim joist'
                 rnote = f'{joist} rim joist on all four sides, matching the floor joists.'
@@ -5927,7 +5935,7 @@ class MaterialEstimator:
             # Rim/band boards are CONTINUOUS runs — cut efficiently from stock.
             band_counts: dict = {}
             for run in all_band_lengths:
-                for stock, cnt in sched.fill_run(run * (1 + waste / 100)).items():
+                for stock, cnt in sched.fill_run_best(run * (1 + waste / 100)).items():  # B3 GC 12:00
                     band_counts[stock] = band_counts.get(stock, 0) + cnt
             for stock_len, count in sorted(band_counts.items()):
                 report.add(self.CAT_SUB,
@@ -6110,7 +6118,7 @@ class MaterialEstimator:
             # ledger is one 12', not 10' + 8').
             if ft <= max(sched._stock):
                 return {sched.round_up(ft): 1}
-            return sched.fill_run(ft)
+            return sched.fill_run_best(ft)  # B3 GC 12:00
         label = str(room.get('label') or 'Deck').strip()
         pre = f'{label}: '
         # Framing and boards both from the deck room as drawn (CQ r6); the
@@ -6509,7 +6517,7 @@ class MaterialEstimator:
                                f'{runs["note"]}')
                 if runs['joints']:
                     jl = self._ft(j_span)
-                    for stock, cnt in sorted((sched.fill_run(jl) if jl > max(sched._stock)
+                    for stock, cnt in sorted((sched.fill_run_best(jl) if jl > max(sched._stock)
                                               else {sched.round_up(jl): 1}).items()):
                         report.add(self.CAT_DECK,
                                    f'{prefix}Butt-joint joist × {stock}\'',
@@ -7655,7 +7663,7 @@ class MaterialEstimator:
         for layer in range(plate_layers):
             lbl = ('bottom plate' if layer == 0
                    else 'top plate' if layer == 1 else 'cap plate')
-            for stock, count in sorted(sched.fill_run(plate_run_ft).items()):
+            for stock, count in sorted(sched.fill_run_best(plate_run_ft).items()):  # B3 GC 12:00
                 report.add(self.CAT_WALL, f'{sz} {lbl} × {stock}\'',
                            count, 'pcs',
                            f'{total_lf:.0f} lf run (+{waste:.0f}% waste)')
@@ -8093,10 +8101,53 @@ class MaterialEstimator:
     # exact fit stays exact: 3 x 32" or 12 x 8" fill an 8' board, where the
     # old 6-decimal feet overflowed onto a 10'.
     _NEST_UNIT = 4800
+    _NEST_CACHE: dict = {}   # B3 GC 12:00: nesting results by pool
+    _NEST_LEGACY_STOCK = (8, 10, 12, 16)   # B3 GC 12:00: the pre-14 ft list
 
     @classmethod
     def _nest_cuts(cls, sched: LumberSchedule, pieces_ft: list[float],
                    prefer: int | None = None) -> dict:
+        """_nest_cuts_one, never buying more feet than the 8/10/12/16 ft list
+        (B3 GC 12:00).
+
+        The exact path (up to _NEST_EXACT_MAX pieces) is least-feet for any
+        stock list, so adding a length can only help. Past it, first-fit +
+        regrouping is a heuristic, and 14 ft could buy more feet (e.g. 20 x
+        40 in headers: 5 x 14' = 70 ft vs 6 x 10' + 8' = 68 ft). The pool is
+        then also nested on the job's lengths that are in the old
+        8/10/12/16 list, and the least feet (then the fewest boards) is
+        kept: never more than the 8/10/12/16 result or the 0671be9 one. A
+        full search of every sub-list is too slow (40 s on h-concrete).
+        Results are cached by pool."""
+        stocks = tuple(sorted(getattr(sched, '_stock', None) or STOCK_LENGTHS_FT))
+        u = cls._NEST_UNIT
+        top = float(stocks[-1])
+        n_fit = sum(1 for x in pieces_ft if 0 < x <= top + 0.5 / u)
+        legacy = tuple(s for s in stocks if s in cls._NEST_LEGACY_STOCK)
+        if (n_fit <= cls._NEST_EXACT_MAX or legacy == stocks or not legacy
+                or legacy[-1] != stocks[-1]):
+            return cls._nest_cuts_one(sched, pieces_ft, prefer)
+        ck = (stocks, prefer, tuple(sorted(int(round(float(x) * u))
+                                           for x in pieces_ft if x > 0)))
+        hit = cls._NEST_CACHE.get(ck)
+        if hit is not None:
+            return dict(hit)
+        key = lambda r: (sum(s * b for s, (b, _k) in r.items()),   # noqa: E731
+                         sum(b for b, _k in r.values()))
+        best = cls._nest_cuts_one(sched, pieces_ft, prefer)
+        # Lower bound: the pieces' total, up to the next foot.
+        if key(best)[0] > math.ceil(sum(x for x in pieces_ft if x > 0) - 1e-9):
+            alt = cls._nest_cuts_one(LumberSchedule(list(legacy)), pieces_ft, prefer)
+            if key(alt) < key(best):
+                best = alt
+        if len(cls._NEST_CACHE) > 512:
+            cls._NEST_CACHE.clear()
+        cls._NEST_CACHE[ck] = dict(best)
+        return best
+
+    @classmethod
+    def _nest_cuts_one(cls, sched: LumberSchedule, pieces_ft: list[float],
+                       prefer: int | None = None) -> dict:
         """{stock ft: (boards, pieces)} for the cut pieces, minimizing the
         total length bought (port1h; first-fit decreasing alone bought 16'+8'
         where 10'+8' holds the same four sills).
@@ -9280,7 +9331,7 @@ class MaterialEstimator:
         net: dict[int, int] = {}
         top = max(brace._stock)
         for lf in lengths_ft:
-            part = brace.fill_run(lf) if lf > top else {brace.round_up(lf): 1}
+            part = brace.fill_run_best(lf) if lf > top else {brace.round_up(lf): 1}
             for stock, count in part.items():
                 net[stock] = net.get(stock, 0) + count
         for stock, count in sorted(net.items()):
@@ -9377,7 +9428,7 @@ class MaterialEstimator:
         def _add_nested_runs(runs, desc, note):
             net = {}
             for run in runs:
-                for stock, count in sched.fill_run(run).items():
+                for stock, count in sched.fill_run_best(run).items():  # B3 GC 12:00
                     net[stock] = net.get(stock, 0) + count
             for stock, count in sorted(net.items()):
                 report.add(self.CAT_ROOF, f'{desc} × {stock}\'',
@@ -11739,12 +11790,7 @@ class MaterialEstimator:
         # shed (and the other accessory types) never list it, toggle or not.
         if (bool(getattr(settings, 'include_ice_barrier', False))
                 and not _tr.ice_barrier_exempt(getattr(settings, 'building_type', ''))):
-            ice_courses = _tr.ice_barrier_courses(float(ov_ft or 0) * 12.0, pitch)
-            ice_sqft = eaves_lf * 3 * ice_courses
-            report.add(self.CAT_ROOFING, 'Ice & water shield (225 sqft roll)',
-                       max(1, math.ceil(ice_sqft / 225)), 'rolls',
-                       f'{ice_courses} x 36 in course(s) up from {eaves_lf:.0f} lf of eaves: '
-                       f'eave edge to 24 in inside the wall line ({_T.cite("ice_barrier")})')
+            self._add_ice_barrier(report, self.CAT_ROOFING, eaves_lf, ov_ft, pitch)
 
         # GC-A05: net free area 1/150 of the attic (2024 IRC R806.2; the
         # 1/300 exception is CZ 6-8 with a ceiling retarder only). Exhaust
@@ -11759,6 +11805,19 @@ class MaterialEstimator:
                    f'({_tr.ED} R806.2); half ({need / 2:.0f} sq in) as upper exhaust at '
                    f'{v_nfa:g} sq in per static vent (label value; a ridge vent at its '
                    f'label sq in per lf is the alternative), half as soffit intake')
+
+    def _add_ice_barrier(self, report, cat, eaves_lf, ov_ft, pitch) -> None:
+        """2024 IRC R905.1.2 ice barrier line: 36 in courses from the eave
+        edge to 24 in inside the exterior wall line, along the slope, eaves
+        only. One calc for houses and (B3 GC 12:00) attached or heated
+        shingled pole barns."""
+        import takeoff_rules as _tr
+        ice_courses = _tr.ice_barrier_courses(float(ov_ft or 0) * 12.0, pitch)
+        ice_sqft = eaves_lf * 3 * ice_courses
+        report.add(cat, 'Ice & water shield (225 sqft roll)',
+                   max(1, math.ceil(ice_sqft / 225)), 'rolls',
+                   f'{ice_courses} x 36 in course(s) up from {eaves_lf:.0f} lf of eaves: '
+                   f'eave edge to 24 in inside the wall line ({_T.cite("ice_barrier")})')
 
     # ── Phase 1.19 — Interior Trim ────────────────────────────────────────────
 
@@ -12460,7 +12519,7 @@ class MaterialEstimator:
                 '16" o.c. across the octagon')
         rim_counts: dict = {}
         for run in rim_runs:
-            for stock, cnt in sched.fill_run(run).items():
+            for stock, cnt in sched.fill_run_best(run).items():  # B3 GC 12:00
                 rim_counts[stock] = rim_counts.get(stock, 0) + cnt
         for stock_len, count in sorted(rim_counts.items()):
             report.add(CAT_FLOOR, f'2x8 octagon rim × {stock_len}\'',
@@ -12995,6 +13054,18 @@ class MaterialEstimator:
                        f'{total_roof_sf:.0f} sqft roof area + {waste:.0f}% waste')
             report.add(CAT_CLAD, 'Roofing felt / underlayment (4-square roll)',
                        int(math.ceil(roof_squares / 4)), 'rolls', '')
+            # B3 GC 12:00: R905.1.2 exempts only a detached, unconditioned
+            # pole barn. 'Attached or heated' on + the ice toggle on lists the
+            # house ice barrier line (eaves of each gable section, 2 x L).
+            # Off (the default and every old file): no line, as before.
+            import takeoff_rules as _tr
+            _ah = bool(getattr(settings, 'pb_attached_or_heated', False))
+            if (bool(getattr(settings, 'include_ice_barrier', False))
+                    and not _tr.ice_barrier_exempt('pole_barn', conditioned=_ah,
+                                                   attached=_ah)):
+                pb_eaves_lf = sum(2 * float(s.get('length_ft', settings.building_length_ft))
+                                  for s in sections)
+                self._add_ice_barrier(report, CAT_CLAD, pb_eaves_lf, overhang_ft, pitch)
 
         # ── Wall cladding ─────────────────────────────────────────────────────
         net_wall_sf = total_wall_sf * (1 + waste / 100)

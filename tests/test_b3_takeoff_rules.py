@@ -5,6 +5,7 @@ the code values sit in irc2024_tables.py (one edit for a future edition).
 """
 from __future__ import annotations
 
+import math
 import os
 import sys
 
@@ -354,3 +355,77 @@ def test_r507_5_all_360_cells_and_book_check_guard():
     assert C.max_deck_beam_span_2024('2x10', 2, 6, 'RW')[0] == 141 / 12
     assert C.max_deck_beam_span_2024('2x10', 1, 18, 'DF-L', cantilever_ft=3)[0] == 45 / 12
     assert len(C.DECK_BEAM_2024_BOOK_CHECK) == 3
+
+
+# -- B3 GC 12:00 ---------------------------------------------------------------
+
+def _lf(d):
+    return sum(k * v for k, v in d.items())
+
+
+def test_continuous_runs_buy_least_feet_and_more_stock_never_buys_more():
+    """Every continuous run uses fill_run_best: 8-16 ft never buys more than
+    8/10/12/16 ft, and neither buys more than the old greedy fill."""
+    from estimator import LumberSchedule
+    new, old = LumberSchedule([8, 10, 12, 14, 16]), LumberSchedule([8, 10, 12, 16])
+    for q in range(1, 481):
+        ft = q / 4.0
+        a, b, g = _lf(new.fill_run_best(ft)), _lf(old.fill_run_best(ft)), _lf(old.fill_run(ft))
+        assert a >= ft - 1e-9 and a <= b <= g, (ft, a, b, g)
+    assert _lf(new.fill_run_best(30)) == 30 and _lf(old.fill_run(30)) == 36
+
+
+def test_estimator_has_no_greedy_continuous_run_left():
+    import pathlib, re
+    src = (pathlib.Path(__file__).resolve().parents[1] / 'estimator.py').read_text(encoding='utf-8')
+    calls = [ln for ln in src.splitlines() if re.search(r'\.fill_run\(', ln)
+             and 'self.fill_run(' not in ln]
+    assert calls == [], calls
+
+
+def test_cut_pool_more_stock_never_buys_more_feet():
+    """20 x 40 in headers: the first-fit heuristic bought 5 x 14' (70 ft);
+    the pool is also nested without 14' and keeps 6 x 10' + 8' (68 ft)."""
+    from estimator import LumberSchedule, MaterialEstimator as M
+    pcs = [40 / 12.0] * 20
+    feet = lambda r: sum(s * b for s, (b, _k) in r.items())   # noqa: E731
+    a = feet(M._nest_cuts(LumberSchedule([8, 10, 12, 14, 16]), pcs))
+    b = feet(M._nest_cuts(LumberSchedule([8, 10, 12, 16]), pcs))
+    assert a <= b == 68 and a == 68
+
+
+def _pb_ice(**kw):
+    items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "Barn"}]
+    s = EstimatorSettings(building_type='pole_barn', pb_roof_cladding='shingles',
+                          include_roofing=True, **kw)
+    rep = MaterialEstimator().run(items, s)
+    return [ln for ln in rep.lines if ln.description.startswith('Ice & water shield')]
+
+
+def test_pole_barn_attached_or_heated_lists_the_ice_barrier():
+    s = EstimatorSettings(building_type='pole_barn')
+    assert s.pb_attached_or_heated is False
+    # Off (default, old files) and on with the ice toggle off: no line.
+    assert _pb_ice() == []
+    assert _pb_ice(pb_attached_or_heated=True) == []
+    settings = EstimatorSettings(building_type='pole_barn', pb_roof_cladding='shingles',
+                                 include_roofing=True, pb_attached_or_heated=True)
+    settings.include_ice_barrier = True
+    items = [{"type": "room", "x": 0, "y": 0, "w": 360, "h": 480, "label": "Barn"}]
+    rep = MaterialEstimator().run(items, settings)
+    ice = [ln for ln in rep.lines if ln.description.startswith('Ice & water shield')]
+    assert len(ice) == 1, [ln.description for ln in rep.lines if 'Ice' in ln.description]
+    L = settings.building_length_ft
+    eaves = 2 * L
+    courses = R.ice_barrier_courses(settings.rafter_overhang_ft * 12.0, settings.roof_pitch)
+    assert ice[0].qty == max(1, math.ceil(eaves * 3 * courses / 225))
+    assert f'{eaves:.0f} lf of eaves' in ice[0].notes
+    assert 'eave edge to 24 in inside the wall line (2024 IRC R905.1.2)' in ice[0].notes
+    # Same toggle on a detached barn, or a metal roof: no line.
+    settings.pb_attached_or_heated = False
+    assert not [ln for ln in MaterialEstimator().run(items, settings).lines
+                if ln.description.startswith('Ice & water shield')]
+    settings.pb_attached_or_heated = True
+    settings.pb_roof_cladding = 'metal'
+    assert not [ln for ln in MaterialEstimator().run(items, settings).lines
+                if ln.description.startswith('Ice & water shield')]

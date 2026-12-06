@@ -3474,6 +3474,13 @@ class MainWindow(QMainWindow):
         self._est_pb_wainscot_color.setToolTip(
             'Color of the lower wainscot metal panels. Independent of the wall color.')
         self._est_pb_wainscot.toggled.connect(self._est_sync_pb_wainscot_rows)
+        # B3 GC 12:00: R905.1.2 exempts only detached, unconditioned barns.
+        self._est_pb_attached_heated = _chk('Attached or heated', False)
+        self._est_pb_attached_heated.setToolTip(
+            'On when this pole barn is attached to a house or heated. With the '
+            'ice barrier on and a shingle roof, it lists the ice barrier from '
+            'the eave to 24 in inside the wall line (2024 IRC R905.1.2). Off by '
+            'default: a detached, unheated barn is exempt.')
         # Concrete apron / skirt board
         self._est_pb_skirt     = _combo(['Pressure-treated skirt board',
                                          'Concrete grade beam', 'None'],
@@ -3494,6 +3501,8 @@ class MainWindow(QMainWindow):
         self._est_pb_wall_color_row = _row('🎨  Wall color:',    self._est_pb_wall_color)
         self._est_pb_trim_color_row = _row('🎨  Trim color:',    self._est_pb_trim_color)
         self._est_pb_wainscot_row = _row('🎨  Wainscot:',       self._est_pb_wainscot)
+        self._est_pb_attached_heated_row = _row('🔥  Attached / heated:',
+                                                self._est_pb_attached_heated)
         self._est_pb_wainscot_ht_row = _row('📏  Wainscot height:', self._est_pb_wainscot_ht)
         self._est_pb_wainscot_color_row = _row('🎨  Wainscot color:', self._est_pb_wainscot_color)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
@@ -3523,6 +3532,7 @@ class MainWindow(QMainWindow):
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
                   self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
                   self._est_pb_wainscot_color_row,
+                  self._est_pb_attached_heated_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
@@ -4992,6 +5002,7 @@ class MainWindow(QMainWindow):
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
                   self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
                   self._est_pb_wainscot_color_row,
+                  self._est_pb_attached_heated_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
@@ -5368,6 +5379,7 @@ class MainWindow(QMainWindow):
             'pb_wall_color':     lambda v: self._est_set_pb_color('wall', v),
             'pb_trim_color':     lambda v: self._est_set_pb_color('trim', v),
             'pb_wainscot':       lambda v: self._est_set_pb_wainscot(v),
+            'pb_attached_or_heated': lambda v: self._est_set_pb_attached_heated(v),
             'pb_wainscot_height_ft': lambda v: self._est_set_pb_wainscot_ht(v),
             'pb_wainscot_color': lambda v: self._est_set_pb_color('wainscot', v),
             'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
@@ -7391,6 +7403,7 @@ class MainWindow(QMainWindow):
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
             self._est_cathedral,
             self._est_pb_wainscot, self._est_wain_on,
+            self._est_pb_attached_heated,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -8132,6 +8145,18 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.setEnabled(on)
 
+    def _est_set_pb_attached_heated(self, value) -> None:
+        cb = getattr(self, '_est_pb_attached_heated', None)
+        if cb is None:
+            return
+        if isinstance(value, str):
+            on = value.strip().lower() in ('1', 'true', 'yes', 'on')
+        else:
+            on = bool(value)
+        cb.blockSignals(True)
+        cb.setChecked(on)
+        cb.blockSignals(False)
+
     def _est_set_pb_wainscot(self, value) -> None:
         cb = getattr(self, '_est_pb_wainscot', None)
         if cb is None:
@@ -8341,6 +8366,8 @@ class MainWindow(QMainWindow):
             'pb_wainscot_height_ft': float(self._est_pb_wainscot_ht.value())
                 if hasattr(self, '_est_pb_wainscot_ht') else 3.0,
             'pb_wainscot_color': self._est_pb_color_hex('wainscot'),
+            'pb_attached_or_heated': bool(self._est_pb_attached_heated.isChecked())
+                if hasattr(self, '_est_pb_attached_heated') else False,
             'wainscot_on': self._est_wain_state()['on']
                 if hasattr(self, '_est_wain_on') else False,
             'wainscot_height_ft': self._est_wain_state()['height_ft']
@@ -8551,6 +8578,11 @@ class MainWindow(QMainWindow):
             bkey_w = _PROJECT_TYPE_KEY.get(
                 self._est_bldg_type.currentText(), 'building') if hasattr(
                     self, '_est_bldg_type') else 'building'
+            # B3 GC 12:00: 'Attached or heated' only when on (barns only).
+            if not (bkey_w == 'pole_barn'
+                    and getattr(self, '_est_pb_attached_heated', None) is not None
+                    and self._est_pb_attached_heated.isChecked()):
+                est.pop('pb_attached_or_heated', None)
             if bkey_w == 'pole_barn' and hasattr(self, '_est_pb_roof_color'):
                 est['pb_roof_color'] = self._est_pb_color_hex('roof')
                 est['pb_wall_color'] = self._est_pb_color_hex('wall')
@@ -8559,6 +8591,10 @@ class MainWindow(QMainWindow):
                     est['pb_wainscot'] = bool(self._est_pb_wainscot.isChecked())
                     est['pb_wainscot_height_ft'] = float(self._est_pb_wainscot_ht.value())
                     est['pb_wainscot_color'] = self._est_pb_color_hex('wainscot')
+                # Written only when on, so old bytes stay the same.
+                if (hasattr(self, '_est_pb_attached_heated')
+                        and self._est_pb_attached_heated.isChecked()):
+                    est['pb_attached_or_heated'] = True
             # Building wainscot: keys only when it is on and the project is
             # not a pole barn, so old and wainscot-free files stay byte-identical.
             for k in ('wainscot_on', 'wainscot_height_ft',
@@ -8602,6 +8638,7 @@ class MainWindow(QMainWindow):
         pb_col_ht = None
         pb_roof_c = pb_wall_c = pb_trim_c = None
         pb_wain = pb_wain_h = pb_wain_c = None
+        pb_ah = None
         wain_cfg = {}
         # Missing roof_framing (old files) maps to stick, the d7bd24f default.
         roof_framing = 'stick'
@@ -8692,6 +8729,8 @@ class MainWindow(QMainWindow):
                     pb_trim_c = est.get('pb_trim_color')
                 if 'pb_wainscot' in est:
                     pb_wain = est.get('pb_wainscot')
+                # Missing key (old files) = off.
+                pb_ah = est.get('pb_attached_or_heated', False)
                 if 'pb_wainscot_height_ft' in est:
                     pb_wain_h = est.get('pb_wainscot_height_ft')
                 if 'pb_wainscot_color' in est:
@@ -8741,6 +8780,8 @@ class MainWindow(QMainWindow):
             # Missing wainscot keys leave the option off (old files unchanged).
             if pb_wain is not None:
                 self._est_set_pb_wainscot(pb_wain)
+            # Missing key or no file = off (a detached, unheated barn).
+            self._est_set_pb_attached_heated(False if pb_ah is None else pb_ah)
             if pb_wain_h is not None:
                 self._est_set_pb_wainscot_ht(pb_wain_h)
             if pb_wain_c is not None:
