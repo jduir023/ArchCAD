@@ -9500,9 +9500,14 @@ class MaterialEstimator:
             if msg not in report.warnings:
                 report.warnings.append(msg)
         if not cathedral:
+            # TODO-B3: cite the 2024 IRC ceiling-joist span table from Batch 3's
+            # code-edition module (irc2024_tables.IRC_EDITION) once it is in
+            # the repo; the 2021 number R802.5 must not be printed (GC F8).
             msg = (
-                'Ceiling joist span is a supplier/PE check (2021 IRC Table '
-                'R802.5 is not in this app; no span value was invented).')
+                'Ceiling joist span is a supplier/PE check (2024 IRC ceiling '
+                'joist span table, section TODO-B3: confirm against the 2024 '
+                'book; the table is not in this app and no span value was '
+                'invented).')
             if msg not in report.warnings:
                 report.warnings.append(msg)
         else:

@@ -562,3 +562,13 @@ def test_gc_f3_f4_garage_and_shed_keep_them_as_before(win):
         has = any(d.startswith('Ice & water shield') for d in descs)
         assert has == (label != 'House - Single Story'), label
         assert has == any(d.startswith('Roof vent') for d in descs), label
+
+
+# F8: the roof-on ceiling-joist warning is 2024 IRC, never the 2021 number
+def test_gc_f8_ceiling_joist_warning_cites_2024_not_2021():
+    r = MaterialEstimator().run(_wrect(30, 20), EstimatorSettings(**_only('roof')))
+    msgs = [w for w in r.warnings if w.startswith('Ceiling joist span is a supplier/PE check')]
+    assert len(msgs) == 1
+    assert '2024 IRC' in msgs[0] and 'TODO-B3' in msgs[0]
+    assert '2021' not in msgs[0] and 'R802.5' not in msgs[0]
+    assert 'no span value was invented' in msgs[0]
