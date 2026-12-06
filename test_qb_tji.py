@@ -84,7 +84,7 @@ def test_tji_24x40_crawl_takeoff():
     cant_notes = ' '.join(ln.notes or '' for ln in _lines(rep, '3-ply 2x10 cantilever'))
     assert 'continuous members bear on the Cantilever' in cant_notes
     assert 'lap over the cantilever' not in cant_notes
-    assert int(_q(rep, '4x4 post ×')) == 6
+    assert int(_q(rep, '6x6 post ×')) == 6
 
 
 def test_floor_truss_24x40_crawl_takeoff():
@@ -122,9 +122,10 @@ def test_sawn_24x40_floor_unchanged():
         ("2x10 joist × 16'", 64)]
     rim = _stock(rep, '2x10 rim joist')
     assert rim == {8: 2, 10: 2, 12: 2, 16: 6}, rim
-    assert int(_q(rep, '2x10 blocking ×')) == 66
-    assert int(_q(rep, '2x10 blocking at cantilever')) == 30
-    assert int(_q(rep, '4x4 post ×')) == 6
+    # B3 GC-A13: blocks nested into stock boards (was one board per block: 66 / 30).
+    assert int(_q(rep, '2x10 blocking ×')) == 11
+    assert int(_q(rep, '2x10 blocking at cantilever')) == 3
+    assert int(_q(rep, '6x6 post ×')) == 6
     assert not _lines(rep, 'osb', 'band')
     assert not _lines(rep, 'squash block')
     sawn_cant = ' '.join(ln.notes or '' for ln in _lines(rep, '3-ply 2x10 cantilever'))

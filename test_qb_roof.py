@@ -394,7 +394,8 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     # kyle2_slab PINNED_DIGESTS value is unchanged from d7bd24f
     # (include_roof is False). Inlined so this test does not import the
     # rest of the pin suite.
-    assert digest == '63c1051f1933cf4dcfeb99146fd7e8ad2831057633af8a2512ffd8a40fd43278'
+    # B3 (cq-fix-b3): re-pinned with kyle2_slab (2024 IRC code accuracy; was 63c1051f1933cf4d...).
+    assert digest == '0c5f418da067f49c9ba403f12db7289f8b3aafe0081aa092d1cc3f5c3f68909c'
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()
@@ -746,7 +747,10 @@ def test_schema_overhang_keys_cross_check_takeoff_counts():
     look_lines = [ln for ln in stick.lines
                   if 'lookout' in ln.description.lower()
                   and 'outrigger' not in ln.description.lower()]
-    assert look_lines and int(sum(ln.qty for ln in look_lines)) == looks_want
+    # B3 GC-A13: lookouts are nested into stock boards; the note keeps the
+    # piece count that must match the 3D schema.
+    import re as _re
+    assert look_lines and int(_re.search(r'(\d+) lookouts', look_lines[0].notes).group(1)) == looks_want
     barge_lines = [ln for ln in stick.lines
                    if 'barge rafter' in ln.description.lower()]
     # Four barges, possibly nested into stock boards: total pieces cover 4 runs.
@@ -771,7 +775,7 @@ def test_schema_overhang_keys_cross_check_takeoff_counts():
                                  rafter_overhang_ft=1.5))
     tlook = [ln for ln in truss.lines
              if 'lookout' in ln.description.lower()]
-    assert tlook and int(sum(ln.qty for ln in tlook)) == looks_want
+    assert tlook and int(_re.search(r'(\d+) outriggers', tlook[0].notes).group(1)) == looks_want
     st_truss = truss_stations_in(480.0, 24.0)
     spec_t = roof_hardware_points(
         bb=bb, plate_z=0.0, pitch=4, eave_in=18.0, stations=st_truss,

@@ -75,7 +75,7 @@ def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
         assert 'anchor' not in (ln.notes or '').lower()
     # No leftover 2-ply BCS cap on this 3-ply beam.
     assert not [ln for ln in rep.lines if 'Deck' in (ln.category or '')
-                and 'BCS post-to-beam cap' in ln.description]
+                and 'BCS2-2/4 post-to-beam cap' in ln.description]  # B3 GC-A30
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
     assert ftg and '20"' in ftg[0].description and '64 sqft' in ftg[0].notes
@@ -100,7 +100,7 @@ def test_prefer_2ply_beams_picks_2ply_with_more_posts():
     bases = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
              and 'ABU44 post base' in ln.description]
     caps = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
-            and 'BCS post-to-beam cap' in ln.description]
+            and 'BCS2-2/4 post-to-beam cap' in ln.description]  # B3 GC-A30
     assert bases and caps and int(bases[0].qty) == 4
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]

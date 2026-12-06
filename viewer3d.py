@@ -4354,7 +4354,10 @@ def _deck_plan(bb, side, depth_in, foundation):
     rise = 0.0 - grade
     along = along1 - along0
     stairs = rise >= 7.5 and along >= 84.0
-    n_steps = max(2, min(8, int(round(rise / 7.0)))) if stairs else 0
+    # GC-A50 / CQ-13: one riser rule with the takeoff (2024 IRC R318.7.5.1,
+    # <= 7-3/4"), no 8-step cap (takeoff_rules.deck_stair_risers).
+    from takeoff_rules import deck_stair_risers
+    n_steps = deck_stair_risers(rise) if stairs else 0
     gap0 = gap1 = None
     if stairs:
         opening = min(46.0, along - 36.0)

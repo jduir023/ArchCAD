@@ -45,7 +45,8 @@ def _q(rep, *subs):
 def _plan(warnings):
     """Drop the jurisdiction note so plan-only warning lists still pin."""
     ky = MaterialEstimator._KY_JURISDICTION_NOTE
-    return [w for w in warnings if w != ky]
+    # B3 (GC-A32): the climate-zone insulation note is not a plan warning.
+    return [w for w in warnings if w != ky and not w.startswith('Climate zone not set')]
 
 
 def _house(walls, extra=(), **kw):
@@ -97,7 +98,8 @@ def test_warnings_in_list_text_plain_text_and_csv():
     assert msg not in one.render_list()
     one_rows = list(csv.reader(io.StringIO(one.to_csv())))
     assert ['Warning', ky, '', '', ''] in one_rows
-    assert not any(r and r[0] == 'Warning' and r[1] != ky for r in one_rows)
+    assert not any(r and r[0] == 'Warning' and r[1] != ky
+                   and not r[1].startswith('Climate zone not set') for r in one_rows)
 
 
 # -- item 5: trim waste, trusses ceil + 1 -------------------------------------
@@ -127,7 +129,10 @@ def test_trim_lines_carry_ten_pct_waste():
 def test_barn_trusses_ceil_plus_one():
     rep = _barn_default()                      # 30 ft long at 4 ft o.c.
     assert int(_q(rep, 'prefab roof truss')) == math.ceil(30 / 4) + 1 == 9   # was 8
-    assert int(_q(rep, 'truss-to-column bracket')) == 18                      # was 16
+    # B3 GC-A15: only trusses that land on a column take the column bracket
+    # (2 of 9 here); the other 7 bear on the carriers (2 connectors each).
+    assert int(_q(rep, 'truss-to-column bracket')) == 4                       # was 18
+    assert int(_q(rep, 'truss-to-carrier connector')) == 14
     s = EstimatorSettings(building_type='pole_barn', building_width_ft=30,
                           building_length_ft=42, pb_truss_spacing_ft=8.0)
     rep = MaterialEstimator().run([], s)
@@ -296,7 +301,7 @@ def test_barn_no_ridge_board_roof_metal_under_metal_gravel_not_concrete():
     assert int(_q(rep, 'ridge cap')) == 5                  # ridge cap stays
     lst = rep.render_list().split('\n')
     metal = lst[lst.index('Metal'):lst.index('Drip edge')]
-    assert metal[metal.index('Roof') + 1] == '33@210"', metal
+    assert metal[metal.index('Roof') + 1] == '33@211"', metal   # B3 GC-A43: cut length rounds up
     conc = lst[lst.index('Concrete'):lst.index('Metal')]
     assert not any('gravel' in x.lower() for x in conc), conc
     other = lst[lst.index('Other'):]

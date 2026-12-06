@@ -2323,7 +2323,9 @@ def s20_16_wall_vert_rebar():
 
 def s20_17_slab_vb_mesh():
     r = _E([_room(30, 40)], **_only('concrete', foundation_type='slab'))
-    assert _find(r, 'vapor barrier') and _find(r, 'wire mesh')
+    # B3 GC-A34: one reinforcement option (rebar grid default, mesh only when chosen).
+    assert _find(r, 'vapor barrier') and _find(r, 'rebar', 'slab grid')
+    assert not _find(r, 'wire mesh')
 
 def s20_18_slab_anchors():
     r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
@@ -3613,8 +3615,9 @@ def s23_concrete_slab_formula():
     rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()][0]
     assert int(rebar.qty) == 85, rebar.qty
     bolts = [ln for ln in report.lines if 'anchor bolt' in ln.description.lower()][0]
-    # Per plate, max(2, ceil((L-2)/6)+1): 20 ft plate 4, 30 ft plate 6 → 20.
-    assert int(bolts.qty) == 20, bolts.qty
+    # B3 GC-A20 (2024 IRC R403.1.6), per sill piece cut at 16 ft:
+    # takeoff_rules.anchor_bolts_for_run: 20 ft -> 6, 30 ft -> 8; 2 x (6 + 8) = 28 (was 20 per plate).
+    assert int(bolts.qty) == 28, bolts.qty
 
 
 def s23_plumbing_bath_allowance():

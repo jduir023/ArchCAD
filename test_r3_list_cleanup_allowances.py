@@ -115,8 +115,9 @@ def test_drawn_symbols_do_not_duplicate_the_bills_and_schedule():
     assert not _lines(rep, 'allowance', 'angle stop')
     assert _q(rep, 'angle stop') == 3
     assert len(_lines(rep, 'thermostat')) == 1
-    assert len(_lines(rep, 'vapor barrier')) == 1
-    assert _q(rep, 'vapor barrier') == 4
+    # B3 GC-A32: no default interior poly (Class I not allowed in CZ 4; zone
+    # not set), so no vapor barrier line at all (was 1 line of 4 rolls).
+    assert len(_lines(rep, 'vapor barrier')) == 0
 
 
 def test_bought_trusses_carry_no_truss_lumber():
@@ -141,7 +142,7 @@ def test_one_hurricane_line_and_checker_substrings_kept():
     assert trusses == 34, trusses
     anchors = [ln for ln in rep.lines if ln.category == 'Concrete & Footings'
                and 'anchor' in ln.description.lower() and '1/2"' in ln.description]
-    assert anchors and anchors[0].qty == 38
+    assert anchors and anchors[0].qty == 43   # B3 GC-A20: per sill piece
 
 
 # ── Sections and categories ──────────────────────────────────────────────────
@@ -242,7 +243,7 @@ def test_owner_style_wording():
     assert not [l for l in items if '(' in l], [l for l in items if '(' in l]
     assert 'Rear Deck' not in text and '—' not in text
     # Owner (r5): his count-size style under a material label line.
-    assert '\nSill\nAnchor bolts\n38-1/2"x10" with nut and washer\n' in text
+    assert '\nSill\nAnchor bolts\n43-1/2"x10" with nut and washer\n' in text
 
 
 def test_section_order_follows_the_sample():
@@ -309,7 +310,9 @@ def test_pole_barn_list_is_unchanged():
     # qb-gc3: owner default D (wall sheet = wall height, 156" -> 144" on
     # 12 ft) and fix 10 (purlin size per supplier/PE note).
     # was 5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d.
-    assert got == 'fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5'
+    # B3 GC-A15/A36/A19: column vs carrier connectors, skirt minus doors, size warning.
+    # was fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5.
+    assert got == 'ef9a0af5e9e2b18edbab19eff82c187a0b684257e6fd4b6b8d2e14bbe478b6fc'
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

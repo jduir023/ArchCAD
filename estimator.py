@@ -3231,13 +3231,15 @@ class MaterialEstimator:
         return []
 
     @staticmethod
-    def _anchor_bolt_count(w_ft: float, l_ft: float) -> int:
-        """Sill bolts on a rectangle: four plates, each counted with
-        anchor_bolts_for_plate (12 in from each plate end, 6 ft o.c. max)."""
+    def _anchor_bolt_count(w_ft: float, l_ft: float, max_piece_ft: float = 16.0) -> int:
+        """Sill bolts on a rectangle (GC-A20): each wall line is bought as
+        sill pieces no longer than the longest stock, and every piece gets
+        its own end bolts (2024 IRC R403.1.6; takeoff_rules.anchor_bolts_for_run)."""
+        from takeoff_rules import anchor_bolts_for_run
         if w_ft <= 0 or l_ft <= 0:
             return 0
-        return (anchor_bolts_for_plate(w_ft) * 2
-                + anchor_bolts_for_plate(l_ft) * 2)
+        return (anchor_bolts_for_run(w_ft, max_piece_ft) * 2
+                + anchor_bolts_for_run(l_ft, max_piece_ft) * 2)
 
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
@@ -3247,6 +3249,7 @@ class MaterialEstimator:
         # First-floor crawl girder posts, footed in _calc_concrete (CQ r9).
         self._girder_footing_posts = 0
         self._upper_girder_posts = 0
+        self._house_cant_plies = 0      # GC-A31: widest house cantilever
         # Freestanding deck posts under the beam lines only (qb-gc3 fix 9);
         # set by _calc_substructure, read by _count_posts.
         self._deck_beam_post_total = None
@@ -3577,6 +3580,7 @@ class MaterialEstimator:
                                   for m in _ms]
             self._calc_walls(report, sched, walls_m, framed_doors_m, framed_windows_m,
                              settings, band_sqft=band_sf, cased=cased_m)
+            self._tall_wall_checks(report, sched, walls_m, settings)
         floor_jf = house_jf if classify else joistfills
         if want_conc:
             post_count = (self._count_posts(floor_jf, house_posts, settings)
@@ -5006,6 +5010,9 @@ class MaterialEstimator:
                 if msg and msg not in report.warnings:
                     report.warnings.append(msg)
         plies, member = self._split_beam(spec)
+        if house_floor:
+            self._house_cant_plies = max(int(getattr(self, '_house_cant_plies', 0) or 0),
+                                         int(plies or 0))
         # qb-gc3 fix 9: a freestanding deck has no ledger, so the joists'
         # back end bears on one more beam line of the same spec.
         n_cant = n_beams
@@ -5084,20 +5091,25 @@ class MaterialEstimator:
         num_blocks = (num_interior + 1) * n_beams
         if sawn_blocking:
             block_len_ft = max(spacing - 1.5, 1.0) / 12.0
-            summary = sched.summarize([block_len_ft] * num_blocks)
+            # GC-A13: nest the cut blocks into stock (owner rule), + waste.
+            from takeoff_rules import nest_cut_pieces, with_waste
+            summary = nest_cut_pieces([block_len_ft] * num_blocks, sched._stock,
+                                      settings.waste_pct)
             for stock_len, count in sorted(summary.items()):
                 if house_floor:
                     report.add(
                         cat_l, f'{prefix}{joist_size} blocking at cantilever × {stock_len}\'',
                         count, 'pcs',
                         'Solid blocking at the cantilever so the joists cannot roll '
-                        f'(IRC R502.7). {num_blocks} blocks.', **sub)
+                        f'(IRC R502.7). {num_blocks} blocks nested into stock '
+                        f'+{settings.waste_pct:.0f}% waste.', **sub)
                 else:
                     report.add(
                         cat_l, f'{prefix}{joist_size} blocking over cantilever beam × {stock_len}\'',
                         count, 'pcs',
                         'Solid blocking at the beam so the joists cannot roll '
-                        f'(IRC R507.6.2). {num_blocks} blocks.')
+                        f'(IRC R507.6.2). {num_blocks} blocks nested into stock '
+                        f'+{settings.waste_pct:.0f}% waste.')
         interfaces = max(plies - 1, 0)
         nails = interfaces * 2 * math.ceil(bay_in / 16.0) * n_beams
         report.add(cat_h, f'10d hot-dip nails ({beam_name} plies)', nails, 'each',
@@ -5139,12 +5151,12 @@ class MaterialEstimator:
                       'or a PE for point loads, a 2nd floor bearing on it, or a '
                       'width over 36 ft.')
 
-    # KY 2015 has no deck footing table (qb-r16). Appended to deck/porch
-    # footing notes; 2021 R507.3.1 / AWC DCA 6 diameters stay as they are.
+    # Owner 2026-12-06 7:22: national code (2024 IRC), not a state code.
+    # Appended to deck/porch footing notes; the R507.3.1 / AWC DCA 6
+    # diameters stay as they are (cells not yet re-read against 2024 by GC).
     _KY_DECK_FOOTING_NOTE = (
-        '2015 IRC (KY) has no deck footing table; sized per '
-        '2021 R507.3.1 / AWC DCA 6; confirm with the local '
-        'building official.')
+        'Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; '
+        'confirm with the local building official.')
 
     # qb-gc3 owner default A (Nov 29 2026 7:24 PM CT, via GC): the house
     # cantilever is 3-ply 2x10 with posts every 8 ft. Smaller 2x8 / 2x10
@@ -5743,13 +5755,17 @@ class MaterialEstimator:
                            count, 'pcs', snote)
         if block_lengths:
             bname = f'{joist} blocking' if lumber else 'TJI blocking'
-            for stock_len, count in sorted(sched.summarize(block_lengths).items()):
-                adj = int(math.ceil(count * (1 + waste / 100)))
+            from takeoff_rules import nest_cut_pieces
+            for stock_len, count in sorted(nest_cut_pieces(block_lengths, sched._stock,
+                                                           waste).items()):
+                adj = count
                 report.add(self.CAT_SUB, f'{prefix}{bname} × {stock_len}\'',
-                           adj, 'pcs', 'Mid-span blocking rows')
+                           adj, 'pcs', f'Mid-span blocking rows ({len(block_lengths)} '
+                           f'blocks nested into stock, practice / owner default, '
+                           f'not R502.7.1)')
         if with_posts and total_posts > 0:
             post_stock = sched.round_up(settings.post_height_ft + 0.5)
-            report.add(self.CAT_SUB, f'{settings.post_size} post × {post_stock}\'',
+            report.add(self.CAT_SUB, f'PT {self._cant_post_size(settings)} post × {post_stock}\'',
                        total_posts, 'pcs',
                        f'{total_posts} posts × {post_stock} ft stock'
                        + ('  (under the cantilevers)' if crawl else ''))
@@ -5857,6 +5873,8 @@ class MaterialEstimator:
         if (settings.building_type in ('deck', 'porch')
                 and getattr(self, '_last_deck_beam_plies', 0) >= 3):
             post_size = '6x6'
+        elif crawl_house:
+            post_size = self._cant_post_size(settings)
 
         waste = settings.waste_pct
 
@@ -5884,16 +5902,19 @@ class MaterialEstimator:
                             f'Perimeter + headers (+{waste:.0f}% waste)')
 
         if all_block_lengths:
-            summary = sched.summarize(all_block_lengths)
+            from takeoff_rules import nest_cut_pieces
+            summary = nest_cut_pieces(all_block_lengths, sched._stock, waste)
             for stock_len, count in sorted(summary.items()):
-                adj = int(math.ceil(count * (1 + waste / 100)))
+                adj = count
                 report.add(self.CAT_SUB,
                             f'{joist_size} blocking × {stock_len}\'',
-                            adj, 'pcs', 'Mid-span blocking rows')
+                            adj, 'pcs', f'Mid-span blocking rows ({len(all_block_lengths)} '
+                            f'blocks nested into stock, practice / owner default, '
+                            f'not R502.7.1)')
 
         if total_post_count > 0:
             post_stock = sched.round_up(post_len_ft)
-            report.add(self.CAT_SUB, f'{post_size} post × {post_stock}\'',
+            report.add(self.CAT_SUB, f'{"PT " if crawl_house else ""}{post_size} post × {post_stock}\'',
                        total_post_count, 'pcs',
                        f'{total_post_count} posts × {post_stock} ft stock'
                        + ('  (under the cantilevers)' if crawl_house else ''))
@@ -5974,6 +5995,66 @@ class MaterialEstimator:
         return {'counts': counts, 'joints': sorted(set(ja) | set(jb)),
                 'per_row_joints': per_row, 'note': note}
 
+    def _add_deck_stair_lines(self, report: MaterialReport, sched: LumberSchedule,
+                              cat: str, pre: str, label: str, rise_in: float,
+                              along_in: float, settings: EstimatorSettings) -> None:
+        """Deck stair takeoff from takeoff_rules.deck_stair_plan (GC-A12).
+
+        Rise is the deck height the estimate uses (post height); the 3D
+        side deck reads grade from the foundation (CQ-05, Batch 4 picks the
+        side). Stringers 2x12 PT at 18" o.c. max, treads = risers - 1,
+        handrail at 4+ risers (2024 IRC R320), guards and closed risers over
+        30" (R321.1, R318.7.5.1), bottom landing pad (R318.7.6)."""
+        import takeoff_rules as _tr
+        plan = _tr.deck_stair_plan(rise_in, along_in)
+        if not plan:
+            return
+        ed = _tr.ED
+        n, tr, w = plan['risers'], plan['treads'], plan['width_in']
+        what = (f'{n} risers @ {plan["riser_in"]:.2f}" (max 7-3/4"), {tr} treads @ '
+                f'{plan["tread_in"]:g}", {w:.0f}" wide')
+        s_stock = sched.round_up(plan['stringer_len_in'] / 12.0)
+        report.add(cat, f"{pre}PT 2x12 deck stair stringer × {s_stock}'",
+                   plan['stringers'], 'pcs',
+                   f"{plan['stringers']} stringers at 18\" o.c. max; {what} "
+                   f'({ed} R318.7.5)')
+        tread_boards = _tr.nest_cut_pieces([w / 12.0] * (2 * tr), sched._stock)
+        for stock, cnt in sorted(tread_boards.items()):
+            report.add(cat, f"{pre}Deck stair tread board (to match decking) × {stock}'",
+                       cnt, 'pcs', f'2 boards per tread, {tr} treads × {w:.0f}" (nested)')
+        if plan['closed_risers']:
+            risers = _tr.nest_cut_pieces([w / 12.0] * n, sched._stock)
+            for stock, cnt in sorted(risers.items()):
+                report.add(cat, f"{pre}PT 1x8 deck stair riser board × {stock}'", cnt, 'pcs',
+                           f'{n} closed risers: stair rise over 30", a 4" sphere must not '
+                           f'pass the riser openings ({ed} R318.7.5.1)')
+        rail_stock = sched.round_up(plan['stringer_len_in'] / 12.0)
+        if plan['handrail']:
+            report.add(cat, f"{pre}Graspable deck stair handrail × {rail_stock}'", 2, 'pcs',
+                       f'Both sides, 34-38" above the tread nosings, graspable grip '
+                       f'({ed} R320)')
+            report.add(cat, f'{pre}Handrail bracket', 2 * 3, 'each', '3 per handrail')
+        if plan['guard']:
+            report.add(cat, f"{pre}PT 4x4 stair guard post × {sched.round_up(4.0)}'", 2, 'pcs',
+                       f'Bottom posts, guards on both open sides over 30" ({ed} R321.1)')
+            bal = 2 * int(math.ceil(plan['run_in'] / 5.0 - 1e-9))
+            report.add(cat, f"{pre}PT 2x2 stair baluster × 3'", bal, 'pcs',
+                       f'5" o.c. along both sides, opening under 4-3/8" on the stair '
+                       f'({ed} R321.1.3)')
+        pad_cuft = (w + 12.0) * _tr.DECK_STAIR_LANDING_DEPTH_IN * 4.0 / 1728.0
+        # One supply per job (ready-mix or bags, READY_MIX_MIN_CUYD rule).
+        self._add_concrete(report, f'{pre}Deck stair landing pad concrete (ready-mix)',
+                           pad_cuft, settings,
+                           f'{w + 12:.0f}" × {_tr.DECK_STAIR_LANDING_DEPTH_IN:.0f}" × 4" pad '
+                           f'at the bottom ({ed} R318.7.6)',
+                           bag_desc=f'{pre}Deck stair landing pad 80 lb concrete bags',
+                           category=cat)
+        report.add(cat, f'{pre}Simpson LSC stair stringer connector (ZMAX)',
+                   plan['stringers'], 'each', f'One per stringer at the rim ({ed} R507.2.3)')
+        report.add(cat, f'{pre}3" stair screws (treads, risers)',
+                   (2 * tr + (n if plan['closed_risers'] else 0)) * plan['stringers'] * 2,
+                   'each', '2 per board per stringer')
+
     def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
                          room: dict, fills: list[dict], house_rooms: list[dict],
                          settings: EstimatorSettings, framing: bool = True,
@@ -5985,7 +6066,7 @@ class MaterialEstimator:
         room. The side that meets the house is the ledger (IRC R507.9); the
         joists run away from it to a dropped beam on posts (R507.5, R507.4)
         over round footings (R507.3.1). Over 30" above grade the open sides
-        get a 36" guard (R312.1)."""
+        get a 36" guard (2024 IRC R321.1)."""
         from code_tables import (min_deck_joist, DECK_JOIST_SPANS,
                                  deck_footing_dia_in)
         cat = self.CAT_DECKS
@@ -6038,13 +6119,39 @@ class MaterialEstimator:
 
         if framing:
             if ledger_axis:
+                import takeoff_rules as _tr
+                # GC-A01: a ledger is never shallower than 2x8 (2024 IRC
+                # R507.9.1.1) nor than the joists.
+                ledger = _tr.deck_ledger_size(joist)
                 for stock, cnt in sorted(_run(L_ft).items()):
-                    report.add(cat, f'{pre}PT {joist} ledger × {stock}\'', cnt, 'pcs',
-                               'Bolted to the house rim (IRC R507.9)')
-                report.add(cat, f'{pre}1/2" × 4" ledger lag screw', math.ceil(L_ft * 12 / 15) + 1,
-                           'each', 'Staggered about 15" o.c. (IRC R507.9.1.3)')
+                    report.add(cat, f'{pre}PT {ledger} ledger × {stock}\'', cnt, 'pcs',
+                               f'Bolted to the house band joist; 2x8 minimum, No. 2 PT '
+                               f'({_tr.ED} R507.9.1.1)')
+                # GC-A02: spacing from Table R507.9.1.3(1) by joist span.
+                n_lag, lag_oc, lag_past = _tr.deck_ledger_fastener_count(ledger_in, span_ft)
+                report.add(cat, f'{pre}1/2" × 4" ledger lag screw', n_lag, 'each',
+                           f'Staggered {lag_oc:g}" o.c. for a {span_ft:.1f} ft joist span, '
+                           f'2" from the ends ({_tr.ED} Table R507.9.1.3(1)); full-body '
+                           f'lags, tip through the band joist, predrilled; hot-dip '
+                           f'galvanized or stainless ({_tr.ED} R507.2.3)')
+                if lag_past:
+                    _m = (f'{label}: joist span {span_ft:.1f} ft is past the 18 ft column of '
+                          f'{_tr.ED} Table R507.9.1.3(1); the ledger connection needs a design.')
+                    if _m not in report.warnings:
+                        report.warnings.append(_m)
                 report.add(cat, f'{pre}Ledger Z-flashing (10 ft)', math.ceil(L_ft / 10), 'pcs',
-                           'Over the ledger, under the siding')
+                           f'Over the ledger, under the siding: 2" up the wall, 4" out or '
+                           f'to the face and 1/4" down ({_tr.ED} R507.9.1.5)')
+                # GC-A29: lateral load connection, two hold-downs >= 1,500 lb,
+                # each within 24" of a deck end (R507.9.2 item 1).
+                report.add(cat, f'{pre}Deck lateral-load hold-down, '
+                           f'{_tr.T.DECK_LATERAL_HOLDDOWN_LB:,} lb min (e.g. Simpson DTT2Z)',
+                           _tr.T.DECK_LATERAL_HOLDDOWNS, 'each',
+                           f'One within 24" of each deck end, into the house floor framing '
+                           f'with blocking ({_tr.ED} R507.9.2)')
+                report.add(cat, f'{pre}2x blocking at lateral hold-down × 2\'',
+                           _tr.T.DECK_LATERAL_HOLDDOWNS, 'pcs',
+                           f'House-side blocking for each hold-down ({_tr.ED} R507.9.2)')
             jstock = sched.round_up(span_ft)
             report.add(cat, f'{pre}PT {joist} deck joist × {jstock}\'',
                        math.ceil(n_joists * (1 + waste / 100)), 'pcs',
@@ -6069,10 +6176,26 @@ class MaterialEstimator:
                     report.warnings.append(beam_note)
             else:
                 plies, member = self._split_beam(spec)
-                for stock, cnt in sorted(_run(L_ft).items()):
-                    report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
-                               cnt * plies * beams, 'pcs', beam_note)
                 per_beam = self._deck_posts_per_beam(L_ft, post_sp)
+                # GC-A16: plies are continuous between bearings; a splice
+                # lands over a post (2024 IRC R507.5), never mid-bay.
+                bay_ft = L_ft / max(1, per_beam - 1)
+                if L_ft <= max(sched._stock):
+                    beam_pieces = {sched.round_up(L_ft): 1}
+                else:
+                    beam_pieces = {}
+                    for _pc in self._run_pieces(L_ft, sched._stock, bay_ft):
+                        beam_pieces[_pc] = beam_pieces.get(_pc, 0) + 1
+                splice_note = ('' if sum(beam_pieces.values()) <= 1 else
+                               f'; splices over posts ({bay_ft:.1f} ft bays, R507.5)')
+                for stock, cnt in sorted(beam_pieces.items()):
+                    report.add(cat, f'{pre}PT {plies}-ply {member} beam × {stock}\'',
+                               cnt * plies * beams, 'pcs', beam_note + splice_note)
+                if plies == 1 and sum(beam_pieces.values()) > 1:
+                    _m = (f'{label}: a 1-ply beam is spliced over a post; each piece '
+                          f'must bear fully on the post (R507.5). Consider a 2-ply beam.')
+                    if _m not in report.warnings:
+                        report.warnings.append(_m)
                 if plies >= 3:
                     # 3-ply is 4-1/2" wide: 6x6 post and cap, full bearing
                     # for each ply (IRC R507.5.1). Independent of height.
@@ -6118,32 +6241,37 @@ class MaterialEstimator:
                                small_default=True, category=cat)
             base = 'ABU66' if post == '6x6' else 'ABU44'
             report.add(cat, f'{pre}Simpson {base} post base', n_posts, 'each')
-            if plies >= 3:
-                report.add(cat, f'{pre}Simpson post-to-beam cap (3-ply on 6x6)',
-                           n_posts, 'each',
-                           '3-ply beam (4-1/2"): 6x6 post and cap, full '
-                           'bearing for each ply (R507.5.1)')
-            else:
+            import takeoff_rules as _tr
+            if is_pe:
                 report.add(cat, f'{pre}Simpson BCS post-to-beam cap', n_posts, 'each')
+            else:
+                # GC-A30: cap sized to the beam's ply count.
+                _cap, _cap_note = _tr.deck_beam_post_cap(plies, post)
+                report.add(cat, f'{pre}{_cap}', n_posts, 'each', _cap_note)
             if ledger_axis:
-                report.add(cat, f'{pre}Simpson LUS{joist.split("x")[1]}0 joist hanger'
-                           if joist in ('2x6', '2x8') else
-                           f'{pre}Simpson LUS{joist.split("x")[1]} joist hanger',
-                           n_joists, 'each', 'At the ledger')
+                # GC-A28: real catalog part, G185 / HDG in treated wood.
+                report.add(cat, f'{pre}Simpson {_tr.deck_joist_hanger_model(joist)} '
+                           f'joist hanger (ZMAX/HDG)',
+                           n_joists, 'each',
+                           f'At the ledger; G185 (ZMAX) or hot-dip galvanized in treated '
+                           f'lumber ({_tr.ED} R507.2.3)')
             report.add(cat, f'{pre}H2.5A joist-to-beam tie', n_joists * beams, 'each',
                        'One per joist at the beam')
             hangers = n_joists if ledger_axis else 0
             report.add(cat, f'{pre}1-1/2" joist hanger nails (10d)',
                        max(1, math.ceil((hangers * 10 + n_joists * beams * 10) / 80)),
                        'lbs', '~80 per lb')
-            # Guard on the open sides when the deck is over 30" up (R312.1).
+            # Guard on the open sides when the deck is over 30" up (2024 IRC R321.1).
             if height_ft * 12 > 30:
                 sides = ([span_ft, span_ft, L_ft] if ledger_axis
                          else [span_ft, span_ft, L_ft, L_ft])
                 guard_lf = sum(sides)
                 gposts = sum(math.ceil(sd / 6.0) + 1 for sd in sides) - (len(sides) - 1)
-                report.add(cat, f"{pre}PT 4x4 guard post × {sched.round_up(4.0)}'", gposts, 'pcs',
-                           f'{guard_lf:.0f} lf of 36" guard, posts ≤ 6 ft (IRC R312.1)')
+                from takeoff_rules import nest_cut_pieces, ED as _ED
+                for _gs, _gc in sorted(nest_cut_pieces([4.0] * gposts, sched._stock).items()):
+                    report.add(cat, f"{pre}PT 4x4 guard post × {_gs}'", _gc, 'pcs',
+                               f'{gposts} posts × 4 ft nested into stock; {guard_lf:.0f} lf '
+                               f'of 36" guard, posts ≤ 6 ft ({_ED} R321.1)')
                 rails: dict[int, int] = {}
                 for sd in sides:
                     for stock, cnt in _run(sd).items():
@@ -6153,12 +6281,17 @@ class MaterialEstimator:
                                'Top and bottom rail')
                     report.add(cat, f'{pre}PT 2x6 rail cap × {stock}\'', cnt, 'pcs')
                 report.add(cat, f"{pre}PT 2x2 baluster × 3'", math.ceil(guard_lf * 12 / 5.0),
-                           'pcs', '5" o.c.: a 4" sphere does not pass (IRC R312.1.3)')
+                           'pcs', '5" o.c.: a 4" sphere does not pass (2024 IRC R321.1.3)')
                 report.add(cat, f'{pre}1/2" × 8" guard post carriage bolt', gposts * 2,
                            'each', '2 per guard post')
                 report.add(cat, f'{pre}2-1/2" deck screws (balusters, rails)',
                            math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4, 'each', '')
 
+        if framing and ledger_axis:
+            # GC-A12 / A50 / CQ-13: the stair the 3D side deck draws, listed
+            # from the same rule (takeoff_rules.deck_stair_plan).
+            self._add_deck_stair_lines(report, sched, cat, pre, label,
+                                       height_ft * 12.0, ledger_in, settings)
         if framing and ledger_axis and getattr(settings, 'deck_cover', 'none') != 'none':
             # Attached awning / pergola over the deck (owner t815u): same plan as 3D.
             import deck_cover as _dc
@@ -7357,8 +7490,9 @@ class MaterialEstimator:
     # Kentucky adopted the 2018 KRC, based on the 2015 IRC with Kentucky
     # amendments. The 2018 KRC Third Edition, August 2024 (eff. 12-3-2024)
     # still sits on the 2015 IRC.
+    # Owner 2026-12-06 7:22: always the national model code, 2024 IRC.
     _KY_JURISDICTION_NOTE = (
-        'KY enforces the 2018 KRC (2015 IRC basis); confirm with the local building official.')
+        'Code basis: 2024 IRC (national model code); confirm with the local building official.')
 
     def _maybe_wide_building_note(self, report, d, walls, settings) -> None:
         """One list note when an exterior bearing header sits on a roof
@@ -8489,9 +8623,11 @@ class MaterialEstimator:
                 disc = half * half - area_sqft
                 if disc >= 0:
                     w_ft, l_ft = half + math.sqrt(disc), half - math.sqrt(disc)
+                from takeoff_rules import anchor_bolts_for_run
                 bolts_outline = sum(
-                    anchor_bolts_for_plate(
-                        math.hypot(b[0] - a[0], b[1] - a[1]) / 12.0)
+                    anchor_bolts_for_run(
+                        math.hypot(b[0] - a[0], b[1] - a[1]) / 12.0,
+                        max(settings.stock_lengths_ft or [16]))
                     for a, b in u_edges)
                 plates = len(u_edges)
 
@@ -8538,22 +8674,52 @@ class MaterialEstimator:
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
                 anchor_bolts = (bolts_outline if bolts_outline is not None
-                                else self._anchor_bolt_count(w_ft, l_ft))
+                                else self._anchor_bolt_count(
+                                    w_ft, l_ft, max(settings.stock_lengths_ft or [16])))
                 report.add(self.CAT_CONC, '1/2"×10" J-bolt anchor',
                            anchor_bolts, 'each',
-                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
-                           f'({plates} plates, {perim_ft:.0f} lf)')
+                           f'Per sill piece (wall lines cut at '
+                           f'{max(settings.stock_lengths_ft or [16]):g} ft): 12" from each '
+                           f'end, 6 ft o.c. max, 2 per piece min  ({plates} wall lines, '
+                           f'{perim_ft:.0f} lf; 2024 IRC R403.1.6)')
 
                 # PT mudsill + sill gasket
                 self._add_mudsill(report, perim_ft, settings)
                 report.add(self.CAT_CONC, 'Sill gasket / foam seal (50 ft roll)',
                            math.ceil(perim_ft / 50), 'each')
 
-                # Foundation vents: IRC R408 — 1 sqft per 150 sqft crawl space
-                vents = max(2, math.ceil(area_sqft / 150))
+                # GC-A04: vents by net free area (2024 IRC R408.2): 1 sq ft
+                # per 150 sq ft, or 1/1,500 with a Class I ground cover
+                # (exception 1); one vent within 3 ft of each corner.
+                import takeoff_rules as _tr
+                nfa = float(getattr(settings, 'crawl_vent_nfa_sqin', 0)
+                            or _tr.CRAWL_VENT_NFA_SQIN_DEFAULT)
+                cover = bool(getattr(settings, 'crawl_vent_with_retarder', False))
+                vents, need_sqin = _tr.crawl_vent_count(area_sqft, nfa, cover)
                 report.add(self.CAT_CONC, 'Foundation crawl space vent',
                            vents, 'each',
-                           f'IRC R408: 1 per 150 sqft ({area_sqft:.0f} sqft crawl area)')
+                           f'{need_sqin:.0f} sq in net free area required '
+                           f'({area_sqft:.0f} sqft / {"1,500" if cover else "150"}) at '
+                           f'{nfa:g} sq in per vent (check the vent label), one within 3 ft '
+                           f'of each corner ({_tr.ED} R408.2). Option: 1/1,500 with a Class I '
+                           f'ground cover (R408.2 exc. 1) or unvented (R408.3).')
+                # GC-A27: ground vapor retarder, crawl access, grouted cores.
+                gv_sqft = area_sqft * 1.10
+                report.add(self.CAT_CONC, '6-mil poly crawl ground vapor retarder '
+                           '(1000 sqft roll)', max(1, math.ceil(gv_sqft / 1000)), 'rolls',
+                           f'{area_sqft:.0f} sqft crawl floor + 10% for 6" laps '
+                           f'(Class I; {_tr.ED} R408.2 exc. 1 / R408.3)')
+                report.add(self.CAT_CONC, 'Crawl space access door, 16" x 24" min '
+                           '(foundation wall)', 1, 'each',
+                           f'Access through the perimeter wall ({_tr.ED} R408.4)')
+                grout_cuft = (vert_bars * courses + anchor_bolts) * 0.13 * (
+                    1 + settings.waste_pct / 100.0)
+                report.add(self.CAT_CONC, 'CMU core grout / fill, 80 lb bags',
+                           max(1, math.ceil(grout_cuft / 0.60 - 1e-9)), 'bags',
+                           f'{vert_bars} reinforced cores full height + {anchor_bolts} '
+                           f'anchor-bolt cells (top course), 0.13 cu ft per cell per course '
+                           f'+{settings.waste_pct:.0f}% waste; grout cells with steel '
+                           f'(R606)')
 
                 # Dampproofing: exterior CMU face
                 damp_area = perim_ft * crawl_ht_ft
@@ -8579,20 +8745,27 @@ class MaterialEstimator:
                 # Vapor barrier under slab
                 vb_rolls = math.ceil(area_sqft / 1000)
                 report.add(self.CAT_CONC, '6-mil poly vapor barrier (1000 sqft roll)',
-                           max(1, vb_rolls), 'rolls', 'Under slab moisture retarder')
+                           max(1, vb_rolls), 'rolls',
+                           'Under slab moisture retarder (6 mil, 2024 IRC R506.3.3)')
 
-                # Rebar grid: #4 at 18" o.c. both ways (IRC R506.3)
-                lf_long  = (w_ft / 1.5 + 1) * l_ft
-                lf_short = (l_ft / 1.5 + 1) * w_ft
-                total_rebar_lf = lf_long + lf_short
-                report.add(self.CAT_CONC, '#4 rebar slab grid 18" o.c. (10 ft)',
-                           math.ceil(total_rebar_lf / 10), 'each',
-                           f'{total_rebar_lf:.0f} lf total grid  (IRC R506.3)')
-
-                # Wire mesh (alternative)
-                report.add(self.CAT_CONC, '6×6 W1.4 wire mesh (100 sqft roll)',
-                           math.ceil(area_sqft / 100), 'rolls',
-                           'Alternative to rebar grid')
+                # GC-A34: one reinforcement option (setting
+                # 'slab_reinforcement': 'rebar' default, or 'mesh'). The IRC
+                # does not require slab reinforcement; where used it is
+                # supported per 2024 IRC R506.3.4.
+                if str(getattr(settings, 'slab_reinforcement', 'rebar')) == 'mesh':
+                    report.add(self.CAT_CONC, '6×6 W1.4 wire mesh (100 sqft roll)',
+                               math.ceil(area_sqft / 100), 'rolls',
+                               'Slab reinforcement as specified (not required by the IRC; '
+                               'supported per 2024 IRC R506.3.4)')
+                else:
+                    lf_long  = (w_ft / 1.5 + 1) * l_ft
+                    lf_short = (l_ft / 1.5 + 1) * w_ft
+                    total_rebar_lf = lf_long + lf_short
+                    report.add(self.CAT_CONC, '#4 rebar slab grid 18" o.c. (10 ft)',
+                               math.ceil(total_rebar_lf / 10), 'each',
+                               f'{total_rebar_lf:.0f} lf total grid as specified (not required '
+                               f'by the IRC; supported per 2024 IRC R506.3.4). Wire mesh is '
+                               f'the other option, not both.')
 
                 # Form boards: 2×8 around perimeter
                 report.add(self.CAT_CONC, '2×8 form board (16 ft length)',
@@ -8606,11 +8779,14 @@ class MaterialEstimator:
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
                 anchor_bolts = (bolts_outline if bolts_outline is not None
-                                else self._anchor_bolt_count(w_ft, l_ft))
+                                else self._anchor_bolt_count(
+                                    w_ft, l_ft, max(settings.stock_lengths_ft or [16])))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in slab)',
                            anchor_bolts, 'each',
-                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
-                           f'({plates} plates, {perim_ft:.0f} lf)')
+                           f'Per sill piece (wall lines cut at '
+                           f'{max(settings.stock_lengths_ft or [16]):g} ft): 12" from each '
+                           f'end, 6 ft o.c. max, 2 per piece min  ({plates} wall lines, '
+                           f'{perim_ft:.0f} lf; 2024 IRC R403.1.6)')
 
                 # PT mudsill + sill gasket
                 self._add_mudsill(report, perim_ft, settings)
@@ -8678,11 +8854,14 @@ class MaterialEstimator:
 
                 # Anchor bolts: one at each corner, then at most 6 ft apart.
                 anchor_bolts = (bolts_outline if bolts_outline is not None
-                                else self._anchor_bolt_count(w_ft, l_ft))
+                                else self._anchor_bolt_count(
+                                    w_ft, l_ft, max(settings.stock_lengths_ft or [16])))
                 report.add(self.CAT_CONC, '1/2"×10" anchor bolt (embedded in wall)',
                            anchor_bolts, 'each',
-                           f'Per sill plate: 12" from each end, 6 ft o.c. max  '
-                           f'({plates} plates, {perim_ft:.0f} lf)')
+                           f'Per sill piece (wall lines cut at '
+                           f'{max(settings.stock_lengths_ft or [16]):g} ft): 12" from each '
+                           f'end, 6 ft o.c. max, 2 per piece min  ({plates} wall lines, '
+                           f'{perim_ft:.0f} lf; 2024 IRC R403.1.6)')
 
                 # PT mudsill + sill gasket
                 self._add_mudsill(report, perim_ft, settings)
@@ -8719,6 +8898,18 @@ class MaterialEstimator:
                 return
         report.add(category, description, qty, unit, notes)
 
+    def _cant_post_size(self, settings) -> str:
+        """GC-A31: a 3-ply (4-1/2") house cantilever does not fit a 4x4 cap;
+        its posts are 6x6 PT (full bearing, 2024 IRC R304.1 decay protection)."""
+        from takeoff_rules import cantilever_post_size
+        return cantilever_post_size(settings.post_size,
+                                    int(getattr(self, '_house_cant_plies', 0) or 0))
+
+    def _cant_cap_desc(self, settings) -> str:
+        if self._cant_post_size(settings) == '6x6' and settings.post_size != '6x6':
+            return 'Simpson 3-ply-on-6x6 post cap (cantilever-to-post)'
+        return 'Simpson BC post cap (cantilever-to-post)'
+
     def _add_upper_girder_posts(self, report: MaterialReport, sched=None,
                                 settings=None) -> None:
         """Upper-floor girder posts on every foundation (CQ r11).
@@ -8750,11 +8941,12 @@ class MaterialEstimator:
         if not found:
             post_stock = (sched.round_up(settings.post_height_ft + 0.5)
                           if sched is not None else 8)
-            report.add(self.CAT_SUB, f'{settings.post_size} cantilever post × {post_stock}\'',
+            report.add(self.CAT_SUB, f'PT {self._cant_post_size(settings)} cantilever post × {post_stock}\'',
                        up, 'pcs',
                        f'{up} posts × {post_stock} ft stock  (under the cantilevers: '
                        f'{up} upper floor, bear on the cantilever or blocking below)')
-        base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
+        base_model = ('Simpson ABA44' if self._cant_post_size(settings) == '4x4'
+                      else 'Simpson CB66')
         up_base_note = (f'{up} upper-floor cantilever posts, nailed or bolted to the floor '
                         f'framing; bear on the cantilever or blocking below')
         up_cap_note = (f'{up} upper-floor cantilever posts, cap at the cantilever; bear on the '
@@ -8766,7 +8958,7 @@ class MaterialEstimator:
                            f'nailed or bolted to the floor framing; bear on the '
                            f'cantilever or blocking below'))
         self._add_or_sum_line(
-            report, self.CAT_HW, 'Simpson BC post cap (cantilever-to-post)', up, 'each',
+            report, self.CAT_HW, self._cant_cap_desc(settings), up, 'each',
             up_cap_note,
             lambda first: (f'{first} first-floor + {up} upper-floor cantilever posts, '
                            f'cap at the cantilever; bear on the cantilever or blocking below'))
@@ -8805,7 +8997,8 @@ class MaterialEstimator:
                    math.ceil(rebar_lf / 10), 'each',
                    f'{rebar_lf:.0f} lf total, 2 per cantilever post footing',
                    section='Footings')
-        base_model = 'Simpson ABA44' if settings.post_size == '4x4' else 'Simpson CB66'
+        base_model = ('Simpson ABA44' if self._cant_post_size(settings) == '4x4'
+                      else 'Simpson CB66')
         self._add_or_sum_line(
             report, self.CAT_CONC, f'{base_model} cantilever post base', n, 'each',
             '',
@@ -8815,7 +9008,7 @@ class MaterialEstimator:
         report.add(self.CAT_CONC, 'Cantilever post 1/2" J-bolt (cast in the footing)',
                    n, 'each')
         self._add_or_sum_line(
-            report, self.CAT_HW, 'Simpson BC post cap (cantilever-to-post)', n, 'each',
+            report, self.CAT_HW, self._cant_cap_desc(settings), n, 'each',
             '',
             lambda first: (f'{n} first-floor + {first} upper-floor cantilever posts, '
                            f'cap at the cantilever; bear on the cantilever or blocking below'))
@@ -9142,9 +9335,12 @@ class MaterialEstimator:
             _add_nested_runs(barges, '2x6 barge rafter',
                              'Two barge rafters on each gable rake')
             looks = (math.floor(span_ft * 12 / 24) + 1) * 2
-            look_len = sched.round_up(max(6.0, ov_ft + 3.0))
-            report.add(self.CAT_ROOF, f'2x4 lookout × {look_len}\'',
-                       looks, 'pcs', 'Both gable overhangs @ 24" o.c.')
+            from takeoff_rules import nest_cut_pieces
+            look_cut = max(6.0, ov_ft + 3.0)
+            for look_len, cnt in sorted(nest_cut_pieces([look_cut] * looks, sched._stock).items()):
+                report.add(self.CAT_ROOF, f'2x4 lookout × {look_len}\'',
+                           cnt, 'pcs', f'Both gable overhangs @ 24" o.c.: {looks} lookouts '
+                           f'× {look_cut:g} ft nested into stock')
         report.add(self.CAT_ROOF, 'Hurricane tie (Simpson H2.5A)',
                    rafter_count, 'each', '1 per rafter')
         if rafter_count:
@@ -9242,7 +9438,12 @@ class MaterialEstimator:
         engineered ridge beam). Spacing is a multiple of the rafter spacing
         and never more than 48 in. o.c. Count skips the two gable-end rafters.
         """
-        if ridge_is_beam:
+        # GC-A07: an LVL picked because the plumb cut is deep is still a
+        # ridge board; ties stay unless cathedral or a PE structural ridge.
+        from takeoff_rules import collar_ties_required
+        if ridge_is_beam and not collar_ties_required(
+                bool(getattr(settings, 'cathedral_ceiling', False)),
+                bool(getattr(settings, 'structural_ridge_pe', False))):
             return
         r_sp = float(getattr(settings, 'rafter_spacing', 0) or 24.0)
         n, oc = collar_tie_count_and_oc(eave_ft, r_sp)
@@ -9594,8 +9795,11 @@ class MaterialEstimator:
         # A hip roof has no gable overhang to carry.
         if not hip:
             looks = (math.floor(bldg_w_ft * 12 / 24) + 1) * 2
-            report.add(self.CAT_ROOF, f'2x4 gable outrigger / lookout × {sched.round_up(6.0)}\'',
-                       looks, 'pcs', 'Both gable overhangs @ 24" o.c.')
+            from takeoff_rules import nest_cut_pieces
+            for look_len, cnt in sorted(nest_cut_pieces([6.0] * looks, sched._stock).items()):
+                report.add(self.CAT_ROOF, f'2x4 gable outrigger / lookout × {look_len}\'',
+                           cnt, 'pcs', f'Both gable overhangs @ 24" o.c.: {looks} '
+                           f'outriggers × 6 ft nested into stock')
 
     # ── Phase 1.11 — Finish & Paint ───────────────────────────────────────────
 
@@ -9987,6 +10191,44 @@ class MaterialEstimator:
 
     # ── Phase 1.14 — Insulation ───────────────────────────────────────────────
 
+    def _tall_wall_checks(self, report: MaterialReport, sched: LumberSchedule,
+                          walls: list[dict], settings: EstimatorSettings) -> None:
+        """GC-A08 / A33: walls over 10 ft.
+
+        A08: list warning past the Table R602.3(5) 10 ft height (2x4 and 2x6
+        alike); never auto-sizes (takeoff_rules.tall_stud_warning).
+        A33: one intermediate horizontal fireblock row per 10 ft of cavity
+        (2024 IRC R302.11), blocks between studs nested into stock."""
+        import takeoff_rules as _tr
+        if not walls:
+            return
+        size = str(getattr(settings, 'stud_size', '2x4') or '2x4')
+        sp = float(getattr(settings, 'stud_spacing', 16) or 16)
+        tallest = 0.0
+        pieces: list[float] = []
+        lf = 0.0
+        for w in walls:
+            h_ft = self._wall_height_in(w, settings) / 12.0
+            tallest = max(tallest, h_ft)
+            rows = _tr.fireblock_rows(h_ft)
+            if rows <= 0:
+                continue
+            L = self._wall_len_ft(w)
+            lf += L * rows
+            bays = max(1, math.ceil(L * 12.0 / sp - 1e-9))
+            pieces.extend([max(sp - 1.5, 1.0) / 12.0] * (bays * rows))
+        msg = _tr.tall_stud_warning(size, tallest)
+        if msg and msg not in report.warnings:
+            report.warnings.append(msg)
+        if pieces:
+            for stock, cnt in sorted(_tr.nest_cut_pieces(pieces, sched._stock,
+                                                          settings.waste_pct).items()):
+                report.add(self.CAT_WALL, f"{size} fireblocking (mid-height row) × {stock}'",
+                           cnt, 'pcs',
+                           f'{lf:.0f} lf of horizontal fireblock rows in stud cavities over '
+                           f'10 ft, {len(pieces)} blocks nested into stock '
+                           f'+{settings.waste_pct:.0f}% waste ({_tr.ED} R302.11)')
+
     def _calc_insulation(self, report: MaterialReport,
                          rooms: list[dict],
                          walls: list[dict],
@@ -10019,15 +10261,25 @@ class MaterialEstimator:
                        f'{batt_r} batts in a 2x4 cavity'
                        + (' (high-density).' if batt_r == 'R-15' else '.'))
 
-        # One vapor-retarder line for the walls and the attic floor.
-        vb_area = wall_area + max(0.0, ceiling_area)
-        vb_note = ' + '.join(
-            t for t in ((f'{wall_area:.0f} sqft walls' if wall_area > 0 else ''),
-                        (f'{ceiling_area:.0f} sqft attic floor' if ceiling_area > 0 else ''))
-            if t)
-        report.add(self.CAT_INSUL, 'Vapor barrier (6-mil poly, 1000 sqft roll)',
-                   max(1, math.ceil(vb_area / 1000)), 'rolls',
-                   f'{vb_note} vapor retarder')
+        # GC-A32: R-values vs 2024 IRC Table N1102.1.3 by climate zone, and
+        # the interior poly (Class I) only where R702.7 requires Class I/II.
+        import takeoff_rules as _tr
+        zone = getattr(settings, 'climate_zone', '')
+        for _m in _tr.insulation_warnings(zone, settings.ceiling_insul_r,
+                                          getattr(settings, 'wall_insul', 'R-13')):
+            if _m not in report.warnings:
+                report.warnings.append(_m)
+        if _tr.interior_poly_allowed(zone):
+            vb_area = wall_area + max(0.0, ceiling_area)
+            vb_note = ' + '.join(
+                t for t in ((f'{wall_area:.0f} sqft walls' if wall_area > 0 else ''),
+                            (f'{ceiling_area:.0f} sqft attic floor' if ceiling_area > 0 else ''))
+                if t)
+            report.add(self.CAT_INSUL, 'Vapor barrier (6-mil poly, 1000 sqft roll)',
+                       max(1, math.ceil(vb_area / 1000)), 'rolls',
+                       f'{vb_note} vapor retarder, Class I/II required in climate zone '
+                       f'{_tr.normalize_climate_zone(zone)} ({_tr.ED} R702.7; energy '
+                       f'chapter provisional)')
 
         if ceiling_area <= 0:
             return
@@ -11212,7 +11464,9 @@ class MaterialEstimator:
         if eave_ft <= 0:
             return 0, 0
         count = max(1, math.ceil(eave_ft / 3.0 - 1e-9))
-        length_in = int(round(slope_len_in + 1.5))
+        # GC-A43: order to the next full inch, never short.
+        from takeoff_rules import metal_sheet_cut_in
+        length_in = metal_sheet_cut_in(slope_len_in, 1.5)
         return count, length_in
 
     # Metal roof sheets get 10% waste, rounded up to whole sheets (owner,
@@ -11327,10 +11581,19 @@ class MaterialEstimator:
         report.add(self.CAT_ROOFING, 'Synthetic roof underlayment (400 sqft roll)',
                    max(1, math.ceil(roof_area / 400)), 'rolls',
                    f'{roof_area:.0f} sqft roof area')
+        drip_lf = perimeter_lf
+        if hip is None and getattr(settings, 'truss_type', '') != 'hip':
+            # GC-A26: rakes along the slope, as the subfascia line uses
+            # (2024 IRC R905.2.8.5: drip edge at eaves and rakes).
+            slope_f = math.sqrt(1 + (pitch / 12.0) ** 2)
+            plan_rakes = perimeter_lf - eaves_lf - 4 * ov_ft
+            if plan_rakes > 0:
+                drip_lf = (eaves_lf + 4 * ov_ft) + (plan_rakes + 4 * ov_ft) * slope_f
         report.add(self.CAT_ROOFING, 'Drip edge (10 ft section)',
-                   self._waste_pcs(perimeter_lf / 10, waste), 'each',
-                   f'{perimeter_lf:.0f} lf '
-                   + ('eaves (hip, no rakes)' if hip is not None else 'eaves + rakes')
+                   self._waste_pcs(drip_lf / 10, waste), 'each',
+                   f'{drip_lf:.0f} lf '
+                   + ('eaves (hip, no rakes)' if hip is not None else
+                      'eaves + rakes along the slope (2024 IRC R905.2.8.5)')
                    + f' + {waste:.0f}% waste')
 
         if rtype == 'shingles':
@@ -11406,10 +11669,19 @@ class MaterialEstimator:
                    max(1, math.ceil(ice_sqft / 225)), 'rolls',
                    'First 3 ft up from the eaves')
 
-        # Roof vents: 1 per 150 sqft attic floor
+        # GC-A05: net free area 1/150 of the attic (2024 IRC R806.2; the
+        # 1/300 exception is CZ 6-8 with a ceiling retarder only). Exhaust
+        # counted by the vent label; intake half in the vented soffit.
+        import takeoff_rules as _tr
+        need = _tr.attic_vent_nfa_sqin(attic_sqft)
+        v_nfa = float(getattr(settings, 'roof_vent_nfa_sqin', 0)
+                      or _tr.ROOF_STATIC_VENT_NFA_SQIN_DEFAULT)
         report.add(self.CAT_ROOFING, 'Roof vent (static or ridge vent)',
-                   max(1, math.ceil(attic_sqft / 150)), 'each',
-                   f'{attic_sqft:.0f} sqft attic, 1 per 150 sqft')
+                   max(1, math.ceil(need / 2.0 / v_nfa - 1e-9)), 'each',
+                   f'{attic_sqft:.0f} sqft attic: {need:.0f} sq in net free area at 1/150 '
+                   f'({_tr.ED} R806.2); half ({need / 2:.0f} sq in) as upper exhaust at '
+                   f'{v_nfa:g} sq in per static vent (label value; a ridge vent at its '
+                   f'label sq in per lf is the alternative), half as soffit intake')
 
     # ── Phase 1.19 — Interior Trim ────────────────────────────────────────────
 
@@ -11721,6 +11993,50 @@ class MaterialEstimator:
                     agg[key] = 0.0
                     order.append(key)
                 agg[key] += per * n
+
+        stair_n = counts.get('stairs_straight', 0)
+        if stair_n:
+            # GC-A35: straight stair from the floor-to-floor rise, risers per
+            # 2024 IRC R318.7.5.1, treads = risers - 1; opening framing R502.10.
+            from code_checks_irc import story_rise_in
+            from takeoff_rules import deck_stair_risers, ED
+            rise = story_rise_in(settings)
+            n_r = deck_stair_risers(rise)
+            fix = {'Stair tread (bullnose)': (n_r - 1,
+                    f'{n_r - 1} treads for {n_r} risers ({rise:.1f}" floor to floor, '
+                    f'{ED} R318.7.5)'),
+                   'Riser board (1x8)': (n_r, f'{n_r} risers @ {rise / n_r:.2f}"'),
+                   '2x12 stair stringer': (3, f'Cut {n_r} risers @ {rise / n_r:.2f}" '
+                                              f'(max 7-3/4", {ED} R318.7.5.1)')}
+            straight = {(c, d, u, nt): per for (c, d, per, u, nt)
+                        in FIXTURE_MATERIALS['stairs_straight']}
+            new_order, new_agg = [], {}
+            for key in order:
+                q = agg[key]
+                cat, desc, unit, note = key
+                if key in straight and desc in fix:
+                    per_new, note_new = fix[desc]
+                    rest = q - straight[key] * stair_n      # same key from other stairs
+                    if rest > 1e-9:
+                        new_order.append(key)
+                        new_agg[key] = rest
+                    key = (cat, desc, unit, note_new)
+                    q = per_new * stair_n
+                if key not in new_agg:
+                    new_order.append(key)
+                    new_agg[key] = 0
+                new_agg[key] += q
+            order, agg = new_order, new_agg
+            joist = str(getattr(settings, 'joist_size', '2x10') or '2x10')
+            order.append((_FX_STAIR, f'{joist} doubled trimmer joist at stair opening',
+                          'each', f'Both sides of the opening ({ED} R502.10)'))
+            agg[order[-1]] = 2 * stair_n
+            order.append((_FX_STAIR, f'{joist} doubled header joist at stair opening',
+                          'each', f'Header over 4 ft is doubled ({ED} R502.10)'))
+            agg[order[-1]] = 2 * stair_n
+            order.append((_FX_STAIR, 'Face-mount hanger, header and trimmer joists',
+                          'each', f'Header-to-trimmer and tail joists ({ED} R502.10)'))
+            agg[order[-1]] = 4 * stair_n
 
         for key in order:
             cat, desc, unit, note = key
@@ -12327,6 +12643,12 @@ class MaterialEstimator:
         CAT_BASE  = 'Pole Barn – Foundation & Floor'
         CAT_HW    = 'Pole Barn – Hardware'
 
+        # GC-A17 / A19: the takeoff reads the size rows; warn when the drawn
+        # walls describe a different building (no side picked: Batch 4).
+        from takeoff_rules import drawn_size_mismatch_warning
+        _m = drawn_size_mismatch_warning(sections, walls, rooms)
+        if _m and _m not in report.warnings:
+            report.warnings.append(_m)
         col_sp    = settings.pb_col_spacing_ft
         embed     = settings.pb_col_embed_ft
         col_ht    = settings.pb_col_height_ft
@@ -12343,6 +12665,7 @@ class MaterialEstimator:
 
         total_cols        = 0
         total_truss_count = 0
+        column_truss_count = 0      # GC-A15: trusses landing on a column
         total_truss_width = 0.0
         total_purlin_lf   = 0.0
         total_girt_lf     = 0.0
@@ -12396,6 +12719,8 @@ class MaterialEstimator:
             # as the posts; GC N3: 42 ft at 8 ft is 7 trusses, not 6).
             sec_trusses = math.ceil(L / truss_sp - 1e-9) + 1
             total_truss_count += sec_trusses
+            from takeoff_rules import trusses_on_columns
+            column_truss_count += trusses_on_columns(L, sec_trusses, cols_long)
             total_truss_width = max(total_truss_width, W)  # span of widest section
 
             # Purlins follow the sloped run, overhang included before the slope.
@@ -12686,10 +13011,15 @@ class MaterialEstimator:
             pass
         elif settings.pb_skirt_type == 'pt_skirt':
             # 2×8 PT skirt board at grade around perimeter
-            skirt_pcs = int(math.ceil(total_perim_ft / 8 * (1 + waste / 100)))
+            # GC-A36: no skirt across door openings (as base trim).
+            door_lf = (sum(self._opening_wh(d, default_h=80)[0] for d in (doors or [])) / 12.0
+                       if settings.include_doors_windows else 0.0)
+            skirt_lf = max(0.0, total_perim_ft - door_lf)
+            skirt_pcs = int(math.ceil(skirt_lf / 8 * (1 + waste / 100)))
             report.add(CAT_BASE, '2x8 PT skirt board × 8\'',
                        skirt_pcs, 'pcs',
-                       f'{total_perim_ft:.0f} lf perimeter (+{waste:.0f}% waste)')
+                       f'{total_perim_ft:.0f} lf perimeter - {door_lf:.0f} lf door openings '
+                       f'= {skirt_lf:.0f} lf (+{waste:.0f}% waste)')
         elif settings.pb_skirt_type == 'grade_beam':
             beam_lf  = total_perim_ft
             conc_cyd = beam_lf * (1 / 3) * (2 / 3) / 27   # 4"×8" grade beam (ft units)
@@ -12746,9 +13076,22 @@ class MaterialEstimator:
             report.add(CAT_HW, 'Column base bracket (Simpson AC-series)',
                        hole_cols, 'each',
                        'One per column — verify size for column type' + post_txt)
+            # GC-A15: only trusses at a column get the column bracket; the
+            # rest bear on the doubled carrier bands between columns.
+            carrier_trusses = max(0, total_truss_count - column_truss_count)
             report.add(CAT_HW, 'Truss-to-column bracket (Simpson H10 or equal)',
-                       total_truss_count * 2, 'each',
-                       'Two per truss (both bearing walls)')
+                       column_truss_count * 2, 'each',
+                       f'{column_truss_count} trusses that land on a column, both '
+                       f'bearing walls')
+            if carrier_trusses:
+                report.add(CAT_HW, 'Truss-to-carrier connector (per post-frame supplier)',
+                           carrier_trusses * 2, 'each',
+                           f'{carrier_trusses} trusses between columns bear on the '
+                           f'carrier bands, both bearing walls')
+            report.add(CAT_HW, 'Carrier / header through-bolt set, size per supplier/PE',
+                       sidewall_posts, 'sets',
+                       f'Bands through-bolted at each of the {sidewall_posts} eave-wall posts '
+                       f'(both faces); count and size per post-frame supplier or PE')
             report.add(CAT_HW, 'Lag bolt 1/2"×4" (girt-to-column)',
                        int(math.ceil(hole_cols * 3)), 'each',
                        '~3 per column for girt attachment')

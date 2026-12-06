@@ -1,0 +1,368 @@
+"""takeoff_rules.py - small construction rules shared by the takeoff and 3D.
+
+DennCad Batch 3 (Dec 6, 2026). Each function is one rule, pure (no Qt, no
+report), so the estimator and the 3D builders (Batch 4) call the same code.
+Code values come from irc2024_tables (2024 IRC, owner rule 7:22 AM CT);
+practice and catalog values (not code) are named here and say so.
+"""
+from __future__ import annotations
+
+import math
+
+import irc2024_tables as T
+from code_tables import (STAIR_MAX_RISER_IN, STAIR_MIN_TREAD_IN,
+                         STUD_MAX_HEIGHT_BEARING_FT,
+                         FIREBLOCK_MAX_HORIZONTAL_FT, ANCHOR_BOLT_END_MAX_IN,
+                         ANCHOR_BOLT_MAX_SPACING_FT, ANCHOR_BOLT_MIN_PER_PLATE,
+                         HANDRAIL_MIN_RISERS, GUARD_REQUIRED_ABOVE_IN)
+
+ED = T.IRC_EDITION
+
+
+def _depth(size: str) -> float:
+    try:
+        return float(str(size).lower().split('x', 1)[1].rstrip('+'))
+    except (IndexError, ValueError):
+        return 0.0
+
+
+# ── Decks ────────────────────────────────────────────────────────────────────
+
+def deck_ledger_size(joist_size: str) -> str:
+    """Ledger: the joist size, never less than a 2x8 (R507.9.1.1)."""
+    if _depth(joist_size) >= _depth(T.DECK_LEDGER_MIN_SIZE):
+        return str(joist_size)
+    return T.DECK_LEDGER_MIN_SIZE
+
+
+def deck_ledger_fastener_oc_in(joist_span_ft: float) -> tuple[float, bool]:
+    """(max o.c. in, past_table) for 1/2" lags, Table R507.9.1.3(1).
+
+    The next longer span column governs. Past 18 ft the table does not
+    apply: the 18 ft value is returned with past_table True (design)."""
+    span = float(joist_span_ft or 0)
+    for max_span, oc in T.DECK_LEDGER_LAG_OC_IN:
+        if span <= max_span + 1e-9:
+            return oc, False
+    return T.DECK_LEDGER_LAG_OC_IN[-1][1], True
+
+
+def deck_ledger_fastener_count(ledger_in: float, joist_span_ft: float) -> tuple[int, float, bool]:
+    """(count, o.c. in, past_table): ceil((L - 2 x end) / oc) + 1."""
+    oc, past = deck_ledger_fastener_oc_in(joist_span_ft)
+    run = max(0.0, float(ledger_in) - 2 * T.DECK_LEDGER_END_DIST_IN)
+    return int(math.ceil(run / oc - 1e-9)) + 1, oc, past
+
+
+# Simpson face-mount hanger for one 2x joist (catalog, not code). A 2x12
+# takes the LUS210 (hanger at least 60% of the joist depth).
+DECK_JOIST_HANGER_MODEL: dict[str, str] = {
+    '2x6': 'LUS26', '2x8': 'LUS28', '2x10': 'LUS210', '2x12': 'LUS210',
+}
+
+
+def deck_joist_hanger_model(joist_size: str) -> str:
+    return DECK_JOIST_HANGER_MODEL.get(str(joist_size), 'LUS210')
+
+
+def deck_beam_post_cap(plies: int, post: str) -> tuple[str, str]:
+    """(description, note) for the post-to-beam cap by beam plies and post.
+
+    Each ply needs full bearing (R507.5.1). Models are Simpson catalog
+    names (not code)."""
+    p = int(plies or 0)
+    if p >= 3:
+        return ('Simpson post-to-beam cap (3-ply on 6x6)',
+                '3-ply beam (4-1/2"): 6x6 post and cap, full bearing for each ply (R507.5.1)')
+    if p == 2:
+        if post == '6x6':
+            return ('Simpson post-to-beam cap (2-ply on 6x6)',
+                    '2-ply beam (3") on a 6x6: cap sized to the beam (R507.5.1)')
+        return ('Simpson BCS2-2/4 post-to-beam cap (2-ply on 4x4)',
+                '2-ply beam (3") on a 4x4 (R507.5.1)')
+    return ('Post-to-beam cap sized for a 1-ply beam (per Simpson)',
+            '1-ply beam (1-1/2"): no standard 4x4 cap fits; use a cap made for '
+            'a single 2x or a 2-ply beam (R507.5.1)')
+
+
+# AWC/DCA-6 style cut-stringer spacing (practice, not IRC text).
+DECK_STAIR_STRINGER_MAX_OC_IN: float = 18.0
+DECK_STAIR_TREAD_IN: float = 10.5       # same tread the 3D side deck draws
+DECK_STAIR_MIN_RISE_IN: float = 7.5     # 3D draws stairs from one riser up
+DECK_STAIR_MIN_ALONG_IN: float = 84.0
+DECK_STAIR_MAX_OPENING_IN: float = 46.0
+DECK_STAIR_MIN_OPENING_IN: float = 30.0
+DECK_STAIR_LANDING_DEPTH_IN: float = 36.0   # R318.7.6 bottom landing
+
+
+def deck_stair_risers(rise_in: float) -> int:
+    """Fewest risers with none over 7-3/4" (R318.7.5.1). No step cap."""
+    r = float(rise_in or 0)
+    if r <= 0:
+        return 0
+    return max(1, int(math.ceil(r / STAIR_MAX_RISER_IN - 1e-9)))
+
+
+def deck_stair_plan(rise_in: float, along_in: float) -> dict | None:
+    """One straight stair off the outer side of an attached deck.
+
+    Same placement rule as the 3D side deck (viewer3d._deck_plan): a stair
+    when the deck is at least 7.5" up and 84" long, opening min(46,
+    along - 36) and at least 30". Risers per R318.7.5.1, treads = risers - 1,
+    10-1/2" treads (>= 10", R318.7.5.2)."""
+    rise = float(rise_in or 0)
+    along = float(along_in or 0)
+    if rise < DECK_STAIR_MIN_RISE_IN or along < DECK_STAIR_MIN_ALONG_IN:
+        return None
+    width = min(DECK_STAIR_MAX_OPENING_IN, along - 36.0)
+    if width < DECK_STAIR_MIN_OPENING_IN:
+        return None
+    n = deck_stair_risers(rise)
+    treads = max(0, n - 1)
+    run = treads * DECK_STAIR_TREAD_IN
+    stringers = int(math.ceil(width / DECK_STAIR_STRINGER_MAX_OC_IN - 1e-9)) + 1
+    return {
+        'risers': n, 'treads': treads, 'riser_in': rise / n,
+        'tread_in': DECK_STAIR_TREAD_IN, 'run_in': run, 'width_in': width,
+        'stringers': stringers,
+        'stringer_len_in': math.hypot(rise, run + DECK_STAIR_TREAD_IN),
+        'handrail': n >= HANDRAIL_MIN_RISERS,
+        'guard': rise > GUARD_REQUIRED_ABOVE_IN,
+        'closed_risers': rise > GUARD_REQUIRED_ABOVE_IN,
+    }
+
+
+# ── Stock nesting (owner rule: nest cut pieces into 8/10/12/16 ft stock) ─────
+
+def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int]:
+    """Boards per stock length for short cut pieces (owner nesting rule).
+
+    Pieces of one length nest together, n per board = floor(stock / piece),
+    all from ONE stock length per piece size: the least purchased LF, then
+    the fewest boards. waste_pct is added to the piece count before nesting
+    (so 10% waste on 30 blocks is 33 blocks, not 10% more boards per
+    length). A piece longer than every stock is returned at its own
+    rounded-up length (caller's run rule applies)."""
+    stocks = tuple(sorted({int(s) for s in (stocks or (8, 10, 12, 16)) if int(s) > 0}))
+    groups: dict[float, int] = {}
+    out: dict[int, int] = {}
+    for L in lengths_ft or ():
+        L = float(L)
+        if L <= 0:
+            continue
+        if L > stocks[-1]:
+            s = int(math.ceil(L))
+            out[s] = out.get(s, 0) + 1
+            continue
+        key = round(L * 96.0) / 96.0      # 1/8 in
+        groups[key] = groups.get(key, 0) + 1
+    for L, n in sorted(groups.items()):
+        n = with_waste(n, waste_pct)
+        best = None
+        for s in stocks:
+            per = int((s + 1e-9) // L)
+            if per <= 0:
+                continue
+            boards = int(math.ceil(n / per - 1e-9))
+            cand = (boards * s, boards, s)
+            if best is None or cand < best:
+                best = cand
+        _lf, boards, s = best
+        out[s] = out.get(s, 0) + boards
+    return out
+
+
+def with_waste(count: int, waste_pct: float) -> int:
+    return int(math.ceil(count * (1 + float(waste_pct or 0) / 100.0) - 1e-9))
+
+
+# ── Crawl space and attic ventilation ────────────────────────────────────────
+
+# Typical stamped 8x16 foundation vent with screen (label value, not code).
+CRAWL_VENT_NFA_SQIN_DEFAULT: float = 45.0
+# Typical static roof vent (label value, not code).
+ROOF_STATIC_VENT_NFA_SQIN_DEFAULT: float = 50.0
+
+
+def crawl_vent_count(area_sqft: float, nfa_sqin: float = CRAWL_VENT_NFA_SQIN_DEFAULT,
+                     ground_retarder: bool = False) -> tuple[int, float]:
+    """(vents, required NFA sq in) per R408.2 (exception 1 with a Class I
+    ground retarder). Without the retarder, at least one per corner (4)."""
+    ratio = (T.CRAWL_VENT_SQFT_PER_NFA_WITH_RETARDER if ground_retarder
+             else T.CRAWL_VENT_SQFT_PER_NFA)
+    need = max(0.0, float(area_sqft)) / ratio * 144.0
+    n = int(math.ceil(need / max(1.0, float(nfa_sqin)) - 1e-9))
+    return max(4 if not ground_retarder else 2, n), need
+
+
+def attic_vent_nfa_sqin(attic_sqft: float) -> float:
+    """Required net free area, sq in, at 1/150 (R806.2)."""
+    return max(0.0, float(attic_sqft)) / T.ATTIC_VENT_SQFT_PER_NFA * 144.0
+
+
+# ── Walls ────────────────────────────────────────────────────────────────────
+
+def tall_stud_warning(stud_size: str, height_ft: float) -> str | None:
+    """List warning for bearing studs past the Table R602.3(5) height.
+
+    GC-IRC2024: 2x4 and 2x6 are both capped at 10 ft. 11-12 ft exterior
+    walls may follow R602.3.1 item 3 / Table R602.3(6) only within its
+    limits (Exposure B, roof live <= 20 psf, ground snow <= 30 psf, roof
+    span <= 24 ft, No. 2). Otherwise a design is required. Never auto-size."""
+    h = float(height_ft or 0)
+    cap = STUD_MAX_HEIGHT_BEARING_FT.get(str(stud_size), 10.0)
+    if h <= cap + 0.01:
+        return None
+    base = (f'{h:g} ft walls: {stud_size} bearing studs are past the {cap:g} ft '
+            f'laterally unsupported height in {ED} {T.TALL_STUD_SECTION}. ')
+    if h <= 12.0 + 0.01:
+        return base + ('Exterior bearing walls up to 12 ft may follow R602.3.1 / Table '
+                       'R602.3(6) only within its limits (Exposure B, roof live load <= 20 '
+                       'psf, ground snow <= 30 psf, roof span <= 24 ft, No. 2 studs); '
+                       'otherwise the walls need a design by a PE or supplier.')
+    return base + 'Walls this tall need a design by a PE or supplier (R602.3.1).'
+
+
+def fireblock_rows(height_ft: float) -> int:
+    """Intermediate horizontal fireblock rows per stud cavity (R302.11 1.2)."""
+    h = float(height_ft or 0)
+    if h <= FIREBLOCK_MAX_HORIZONTAL_FT + 0.01:
+        return 0
+    return int(math.ceil(h / FIREBLOCK_MAX_HORIZONTAL_FT - 1e-9)) - 1
+
+
+# ── Roof ─────────────────────────────────────────────────────────────────────
+
+def collar_ties_required(cathedral: bool, structural_ridge_pe: bool = False) -> bool:
+    """R802.4.6 collar ties (or ridge straps) stay on a stick gable unless
+    the ridge is a structural ridge beam: a cathedral ceiling (no ties) or a
+    PE-designed structural ridge. An LVL picked only because the plumb cut
+    is deep is still a ridge board with ceiling-joist ties (GC-A07)."""
+    return not (bool(cathedral) or bool(structural_ridge_pe))
+
+
+def metal_sheet_cut_in(slope_len_in: float, past_eave_in: float = 1.5) -> int:
+    """Metal panel order length: the next full inch, never short (GC-A43)."""
+    return int(math.ceil(float(slope_len_in) + past_eave_in - 1e-9))
+
+
+# ── Foundation ───────────────────────────────────────────────────────────────
+
+def anchor_bolts_for_run(run_ft: float, max_piece_ft: float = 16.0) -> int:
+    """R403.1.6 bolts on one wall line bought as sill pieces no longer than
+    max_piece_ft: each piece gets its own end bolts (12" from each end),
+    6 ft o.c. max, at least 2 per piece."""
+    run = float(run_ft or 0)
+    if run <= 0:
+        return 0
+    pieces = max(1, int(math.ceil(run / float(max_piece_ft or 16.0) - 1e-9)))
+    piece = run / pieces
+    between = max(0.0, piece - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
+    per = max(ANCHOR_BOLT_MIN_PER_PLATE,
+              int(math.ceil(between / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)) + 1)
+    return per * pieces
+
+
+# ── Energy ───────────────────────────────────────────────────────────────────
+
+def normalize_climate_zone(zone) -> str:
+    z = str(zone or '').strip().upper().replace('ZONE', '').replace('CZ', '').strip()
+    if not z:
+        return ''
+    if z.startswith('4') and z.endswith('C'):
+        return '4C'
+    return z[0] if z[0] in T.INSULATION_MIN_R else ''
+
+
+def insulation_warnings(zone, ceiling_r, wall_r) -> list[str]:
+    """List warnings: chosen R-values vs Table N1102.1.3 for the zone."""
+    z = normalize_climate_zone(zone)
+    prov = ' (2024 energy chapter marked not final by ICC; values provisional)'
+    if not z:
+        return [f'Climate zone not set: insulation R-values were not checked against '
+                f'{ED} {T.INSULATION_SECTION} (CZ 4-5: ceiling R-49, wood walls R-30, '
+                f'R-20+5ci or R-13+10ci){prov}. No interior poly is listed; '
+                f'{T.VAPOR_RETARDER_SECTION} sets the vapor retarder class by climate zone.']
+    ceil_min, wall_txt, wall_cav = T.INSULATION_MIN_R[z]
+    out = []
+    try:
+        cr = float(ceiling_r)
+    except (TypeError, ValueError):
+        cr = 0.0
+    if cr and cr < ceil_min:
+        out.append(f'Ceiling R-{cr:g} is below R-{ceil_min} for climate zone {z} '
+                   f'({ED} {T.INSULATION_SECTION}){prov}.')
+    try:
+        wr = float(str(wall_r).upper().replace('R-', '').split('+')[0])
+    except (TypeError, ValueError):
+        wr = 0.0
+    if wr and wr < wall_cav:
+        out.append(f'Wall R-{wr:g} cavity alone is below climate zone {z}: {wall_txt} '
+                   f'({ED} {T.INSULATION_SECTION}){prov}.')
+    return out
+
+
+def interior_poly_allowed(zone) -> bool:
+    """List the 6-mil poly (Class I) interior retarder only where R702.7
+    requires Class I/II (CZ 5-8, Marine 4). Elsewhere it is not default."""
+    return normalize_climate_zone(zone) in T.VAPOR_RETARDER_REQUIRED_ZONES
+
+
+# ── Pole barn ────────────────────────────────────────────────────────────────
+
+def trusses_on_columns(eave_len_ft: float, n_trusses: int, n_cols: int) -> int:
+    """Trusses (equal bays along the eave) that land on a column station
+    (equal bays too). The rest bear on the carrier bands (GC-A15)."""
+    L = float(eave_len_ft or 0)
+    if L <= 0 or n_trusses < 2 or n_cols < 2:
+        return max(0, min(int(n_trusses), int(n_cols)))
+    ts = [i * L / (n_trusses - 1) for i in range(n_trusses)]
+    cs = [j * L / (n_cols - 1) for j in range(n_cols)]
+    return sum(1 for t in ts if any(abs(t - c) <= 0.25 for c in cs))
+
+
+def cantilever_post_size(post_size: str, plies: int) -> str:
+    """Post under a house cantilever/girder: 6x6 under 3 or more plies
+    (a 4-1/2" beam needs full bearing; a 4x4 cap takes 3-1/2"), GC-A31."""
+    if int(plies or 0) >= 3 and str(post_size) == '4x4':
+        return '6x6'
+    return str(post_size or '4x4')
+
+
+# ── Takeoff vs drawing ───────────────────────────────────────────────────────
+
+def drawn_outline_ft(walls, rooms) -> tuple[float, float] | None:
+    """(width, length) ft of the box around the drawn walls (else rooms)."""
+    xs, ys = [], []
+    for w in walls or []:
+        for kx, ky in (('x1', 'y1'), ('x2', 'y2')):
+            if kx in w and ky in w:
+                xs.append(float(w[kx])); ys.append(float(w[ky]))
+    if not xs:
+        for r in rooms or []:
+            if all(k in r for k in ('x', 'y', 'w', 'h')):
+                xs += [float(r['x']), float(r['x']) + float(r['w'])]
+                ys += [float(r['y']), float(r['y']) + float(r['h'])]
+    if len(xs) < 2:
+        return None
+    a, b = (max(xs) - min(xs)) / 12.0, (max(ys) - min(ys)) / 12.0
+    if a <= 1 or b <= 1:
+        return None
+    return (min(a, b), max(a, b))
+
+
+def drawn_size_mismatch_warning(sections, walls, rooms, tol_ft: float = 0.5) -> str | None:
+    """Warning when the size rows (the takeoff) differ from the drawing (3D)."""
+    if not sections:
+        return None
+    drawn = drawn_outline_ft(walls, rooms)
+    if drawn is None:
+        return None
+    sw = max(float(s.get('width_ft', 0) or 0) for s in sections)
+    sl = sum(float(s.get('length_ft', 0) or 0) for s in sections)
+    rows = (min(sw, sl), max(sw, sl))
+    if abs(rows[0] - drawn[0]) <= tol_ft and abs(rows[1] - drawn[1]) <= tol_ft:
+        return None
+    return (f'The takeoff uses the size rows ({rows[0]:g} x {rows[1]:g} ft) but the drawing '
+            f'is {drawn[0]:.1f} x {drawn[1]:.1f} ft; the 3D view shows the drawing. Update '
+            f'the size rows or use the drawn size.')

@@ -13,9 +13,10 @@ from estimator import MaterialEstimator, EstimatorSettings
 import test_takeoff_accuracy as T
 import test_r15_items as R15
 
+# B3 (owner 2026-12-06 7:22): national code, 2024 IRC (was the KY 2015 note).
 KY_FOOTING = (
-    '2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / '
-    'AWC DCA 6; confirm with the local building official.')
+    'Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; '
+    'confirm with the local building official.')
 
 
 def _house_deck_footing_notes(rep):

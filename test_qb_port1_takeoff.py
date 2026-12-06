@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = '0a5837c9d561fd9706191ff83ba0b398bb3a6a3a63e3a21b34c269039ceac76a'  # qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
+ALL_KEYS_DIGEST = '6c955b0cb9c5a3c141a8e74db14465ee0a016653c9b543c1e3cdec164ac8b437'  # B3 2024 IRC code accuracy (was 0a5837c9d561fd97...); qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
 
 
 def _all_keys():

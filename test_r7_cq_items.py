@@ -326,7 +326,7 @@ def test_metal_roof_sheets_get_10_pct_waste_rounded_up():
     assert M._METAL_ROOF_SHEET_WASTE_PCT == 10
     ln = _lines(_barn(), 'metal roofing (')[0]
     # 43 ft eave (40 + 2 x 1.5 ft rake overhang, GC item 25): 15 per slope.
-    assert '(15-sheets @ 210")' in ln.description
+    assert '(15-sheets @ 211")' in ln.description
     assert int(ln.qty) == math.ceil(30 * 1.10) == 33
     assert '43 ft eave' in ln.notes
     assert '10% waste' in ln.notes

@@ -15,9 +15,10 @@ from estimator import (
 from tests._offscreen import app
 from tests.test_cq_r14 import _close, _window
 
+# B3 (owner 2026-12-06 7:22): national code, 2024 IRC (was the KY 2015 note).
 KY_FOOTING = (
-    "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
-    "AWC DCA 6; confirm with the local building official."
+    "Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; "
+    "confirm with the local building official."
 )
 MAX_POST_6_4 = "Max post spacing 6'-4\""
 

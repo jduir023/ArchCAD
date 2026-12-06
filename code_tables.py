@@ -917,10 +917,11 @@ def max_cantilever(joist_size: str) -> float:
 
 
 def blocking_rows_required(span_in: float) -> int:
-    """Return number of mid-span blocking rows required.
-    IRC R502.7: lateral restraint always at ends (0 extra rows for short spans).
-    IRC R502.7.1: bridging required for 2x12+ at 8-ft intervals.
-    Deck/floor practice: 1 mid-span row if span > 8 ft; 2 rows if span > 16 ft."""
+    """Return the number of mid-span blocking rows (practice / owner default).
+    This is NOT a code requirement (GC-A42): 2024 IRC R502.7 only requires
+    lateral restraint at the joist ends, and R502.7.1 bridging applies to
+    joists deeper than 2x12 only. Owner/practice default: 1 mid-span row
+    if span > 8 ft; 2 rows if span > 16 ft."""
     span_ft = span_in / 12.0
     if span_ft <= 8.0:
         return 0

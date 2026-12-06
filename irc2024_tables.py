@@ -1,0 +1,90 @@
+"""irc2024_tables.py - code tables used by the takeoff rules (DennCad Batch 3).
+
+Owner rule (Dec 6, 2026 7:22 AM CT): the takeoff follows the national model
+code, the International Residential Code, current edition 2024, not any state
+code. Every table below is one named constant, and each cites its 2024 IRC
+section, so a future edition change is one edit in this file.
+
+Values were read from 2024 IRC adoption copies (ICC chapter handouts and
+jurisdiction deck/energy guides that reprint the 2024 tables). Where the
+2024 value differs from the 2021 value that GC quoted, the constant says so.
+GC re-checks these against the book (assessment-2026-12-06, B3 diff).
+"""
+from __future__ import annotations
+
+IRC_EDITION: str = '2024 IRC'
+
+# ── Decks: ledger ────────────────────────────────────────────────────────────
+# R507.9.1.1 (and Table R507.9.1.3(1) footnote): a deck ledger is at least a
+# 2x8 PT. Same in 2021 and 2024.
+DECK_LEDGER_MIN_SIZE: str = '2x8'
+
+# Table R507.9.1.3(1): 1/2" lag screw, 15/32" max sheathing, 2x band joist,
+# 40 psf live + 10 psf dead. (max joist span ft, max o.c. in). Same in 2021
+# and 2024. Past 18 ft the table does not apply (R507.9.1.4: design).
+DECK_LEDGER_LAG_OC_IN: tuple[tuple[float, float], ...] = (
+    (6.0, 30.0), (8.0, 23.0), (10.0, 18.0), (12.0, 15.0),
+    (14.0, 13.0), (16.0, 11.0), (18.0, 10.0),
+)
+# Table R507.9.1.3(2): fasteners at least 2" from the ledger ends.
+DECK_LEDGER_END_DIST_IN: float = 2.0
+
+# R507.9.2 lateral load connection, item 1: two hold-down devices, each at
+# least 1,500 lb (ASD), within 24" of each end of the deck. (2024 also allows
+# item 2: four 750 lb devices.)
+DECK_LATERAL_HOLDDOWNS: int = 2
+DECK_LATERAL_HOLDDOWN_LB: int = 1500
+DECK_LATERAL_HOLDDOWN_END_IN: float = 24.0
+
+# ── Crawl space ventilation and access ───────────────────────────────────────
+# R408.1 / R408.2: 1 sq ft net free area per 150 sq ft of crawl space, one
+# opening within 3 ft of each corner. Where the ground is covered with a
+# Class I vapor retarder, 1 sq ft per 1,500 sq ft (R408.2 exception).
+CRAWL_VENT_SQFT_PER_NFA: float = 150.0
+CRAWL_VENT_SQFT_PER_NFA_WITH_RETARDER: float = 1500.0
+CRAWL_VENT_CORNER_MAX_FT: float = 3.0
+# R408.2: ground vapor retarder joints lapped 6".
+CRAWL_RETARDER_LAP_IN: float = 6.0
+# R408.4: access opening at least 18" x 24" through the floor, or 16" x 24" through the perimeter wall.
+CRAWL_ACCESS_WALL_IN: tuple[float, float] = (16.0, 24.0)
+
+# ── Attic ventilation ────────────────────────────────────────────────────────
+# R806.2: net free area at least 1/150 of the vented space (1/300 only under
+# the R806.2 exception: 40-50% of the area in the upper attic, plus a Class
+# I/II ceiling vapor retarder in CZ 6-8). The takeoff uses 1/150.
+ATTIC_VENT_SQFT_PER_NFA: float = 150.0
+
+# ── Tall stud walls ──────────────────────────────────────────────────────────
+# Table R602.3(5): laterally unsupported bearing stud height 10 ft for 2x4
+# and 2x6 (code_tables.STUD_MAX_HEIGHT_BEARING_FT holds the same values and
+# feeds the Code Check panel). Same in 2021 and 2024.
+TALL_STUD_SECTION: str = 'Table R602.3(5)'
+
+# ── Fireblocking ─────────────────────────────────────────────────────────────
+# R302.11 item 1.2: horizontal fireblocks at intervals no more than 10 ft
+# (code_tables.FIREBLOCK_MAX_HORIZONTAL_FT, same value).
+FIREBLOCK_SECTION: str = 'R302.11'
+
+# ── Energy: insulation by climate zone ───────────────────────────────────────
+# Table N1102.1.3 (2024 IRC). {zone: (ceiling R, wood-framed wall options)}.
+# 2024 differs from 2021: ceilings in CZ 2-3 are R-38 (2021: R-49) and in
+# CZ 4-8 R-49 (2021: R-60). Wood walls CZ 4-8: R-30, or 20+5ci, 13+10ci,
+# 0+20ci. Keys: '0'..'8' and '4C' (marine 4 uses the CZ 5 column).
+INSULATION_MIN_R: dict[str, tuple[int, str, int]] = {
+    # zone: (ceiling R, wall text, wall cavity R with no continuous insulation)
+    '0':  (30, 'R-13 or R-0+10ci', 13),
+    '1':  (30, 'R-13 or R-0+10ci', 13),
+    '2':  (38, 'R-13 or R-0+10ci', 13),
+    '3':  (38, 'R-20, R-13+5ci or R-0+15ci', 20),
+    '4':  (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+    '4C': (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+    '5':  (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+    '6':  (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+    '7':  (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+    '8':  (49, 'R-30, R-20+5ci, R-13+10ci or R-0+20ci', 30),
+}
+INSULATION_SECTION: str = 'Table N1102.1.3'
+# R702.7: a Class I or II interior vapor retarder is required on frame walls
+# in CZ 5-8 and Marine 4; elsewhere the class is limited by R702.7.
+VAPOR_RETARDER_REQUIRED_ZONES: tuple[str, ...] = ('4C', '5', '6', '7', '8')
+VAPOR_RETARDER_SECTION: str = 'R702.7'

@@ -98,7 +98,7 @@ def test_owner_default_girder_is_3ply_2x10_at_8ft_with_a_warning():
 def test_one_center_beam_up_to_40ft_warns_on_the_joist_table():
     rep = go(_h30x40())
     assert '1 dropped cantilever' in _lines(rep, '-ply', 'cantilever ×')[0].notes
-    assert int(_q(rep, '4x4 post ×')) == 6
+    assert int(_q(rep, '6x6 post ×')) == 6
     assert int(_q(rep, '2x10 joist ×')) == 64            # 2 x 15 ft bays, lapped
     assert any('15.0 ft bay each side of the center beam' in w
                and 'the table wants 2x12' in w for w in rep.warnings)
@@ -113,7 +113,7 @@ def test_prefer_2ply_picks_a_2ply_girder_and_tightens_posts():
     g = _lines(rep, '-ply', 'cantilever ×')
     assert g and all(ln.description.startswith('2-ply 2x12') for ln in g)
     assert 'Prefer 2-ply: the posts are tightened' in g[0].notes
-    assert int(_q(rep, '4x4 post ×')) == 8
+    assert int(_q(rep, '4x4 post ×')) == 8      # 2-ply girder keeps 4x4 (GC-A31 is 3-ply only)
 
 
 # -- 1: 2x12 and 12" o.c. floor options ---------------------------------------

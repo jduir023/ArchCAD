@@ -153,8 +153,9 @@ def test_header_source_is_irc_2021_table_and_ky_note():
                      and 'R602.7(1)' in (ln.notes or ''))
     assert 'IRC 2021 Table R602.7(1)' in notes
     assert MaterialEstimator._KY_JURISDICTION_NOTE in rep.warnings
+    # B3 (owner 2026-12-06 7:22): national model code, 2024 IRC, not a state code.
     assert MaterialEstimator._KY_JURISDICTION_NOTE == (
-        'KY enforces the 2018 KRC (2015 IRC basis); confirm with the local building official.')
+        'Code basis: 2024 IRC (national model code); confirm with the local building official.')
     # kyle2 keeps the LVL / PE over-36 note.
     import json, os
     here = os.path.dirname(os.path.abspath(T.__file__))

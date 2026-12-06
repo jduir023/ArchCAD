@@ -19,9 +19,10 @@ from tests._offscreen import app
 from tests.test_cq_r14 import _close, _window
 
 
+# B3 (owner 2026-12-06 7:22): national code, 2024 IRC (was the KY 2015 note).
 KY_FOOTING = (
-    "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
-    "AWC DCA 6; confirm with the local building official."
+    "Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; "
+    "confirm with the local building official."
 )
 MAX_POST_6_4 = "Max post spacing 6'-4\""
 
@@ -30,12 +31,12 @@ MAX_POST_6_4 = "Max post spacing 6'-4\""
 # only by folding the lag-bolt multiplication sign to 'x'.
 # Owner truss ties/bracing rule (75d28a9): Wren body/CSV pins move to the
 # post-bracing hashes. Pole-barn pins are unchanged.
-WREN_FIXTURE_BODY = "0f93b64ccc54d6ac5a3d7783ee9fcfbc4d6f47e0bdc33ae02475e1ed689cce26"  # owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
-WREN_ACAD_BODY = "876d1a922abf70d449c0981b0049d17adec08f40da33a7533fe5f57a151d42f2"  # owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-POLE_BARN_BODY_BEFORE_X = "9ee07c78d9ca1c3662e356fc8c9406fbdea522181910e263de6584519c5da3cb"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
-WREN_FIXTURE_CSV = "500acd380a91fcd192b644e370265c6ebb8f87bc95283a3fbf2587a40424b5d7"  # owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-WREN_ACAD_CSV = "415928a9f93a0366c66bfa248c173e2ef3c280a754e2823751f0ab7ceab2bcd1"  # owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-POLE_BARN_CSV = "bd596acfb7cfda85661410b86ab83b9c82b47ae8f35a46ea82723eabf2b5b801"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
+WREN_FIXTURE_BODY = "949a74c2b20f0b652fd206ea0d5657256e8f10d4db8296e69034ec4d7b9adee9"  # B3 2024 IRC code accuracy (was 0f93b64ccc54d6ac...); owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
+WREN_ACAD_BODY = "52341cc4ad12d1aeacf35fca067cd147a4874861f106e1708c46cb9fe844a3eb"  # B3 2024 IRC code accuracy (was 876d1a922abf70d4...); owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_BODY_BEFORE_X = "64fa3853904764167c0518dff8f60e57753bbb12bbabc366b753cf06ad20901a"  # B3 2024 IRC code accuracy (was 9ee07c78d9ca1c36...); qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
+WREN_FIXTURE_CSV = "911ad70b465284a98ca4248f6c83960df6ea5195dc99024e90a5ac44ab2b3f32"  # B3 2024 IRC code accuracy (was 500acd380a91fcd1...); owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+WREN_ACAD_CSV = "627ac745e29521b4c2b952b03e9025104a70dce57bda1688a0fe3ac158978ddc"  # B3 2024 IRC code accuracy (was 415928a9f93a0366...); owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_CSV = "191c6034ad79abe1bbeedd7f8d8eef5ef184d1a5a21adb3e047340be9cffa811"  # B3 2024 IRC code accuracy (was bd596acfb7cfda85...); qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
 
 
 def _sha(text: str) -> str:
@@ -58,7 +59,10 @@ def _body(text: str) -> str:
 def test_cq_r18_classifier_accepts_code_safety_and_engineering_notes():
     cases = {
         "code_citation": "Max post spacing 6'-4\" per IRC 2015 Table R507.6",
-        "ky_footing": KY_FOOTING,
+        # B3: the live note is now the 2024 IRC text (a code citation); the
+        # ky_footing rule still keeps the legacy KY note text.
+        "ky_footing": "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
+                      "AWC DCA 6; confirm with the local building official.",
         "snow_psf": "Ground snow load 70 psf is over 40 psf; beam size and post spacing per supplier/PE.",
         "span_over_18_ft": "Joist span 20.1 ft is past IRC 2015 Table R507.6 / 2021 Table R507.5(1) (18 ft); beam size and post spacing per supplier/PE.",
         "middle_beam": "beam carries joists from both sides: outside Table R507.5, supplier/PE to confirm",

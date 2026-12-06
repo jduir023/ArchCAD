@@ -390,10 +390,10 @@ def test_every_count_fraction_line_has_a_label_above_it():
 def test_owner_label_lines_and_wording():
     site = MaterialEstimator().run(_items(), _settings(truss_source='site_built'))
     text = site.render_list()
-    for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
+    for lab, ln in (('Anchor bolts', '43-1/2"x10" with nut and washer'),   # B3 GC-A20
                     ('Gusset plates', '26-1/2" plywood'),
                     ('Header spacer', '9-1/2" plywood'),    # r12 R602.7(1): was 11 (r10), 19
-                    ('Lag screws', '10-1/2"x4" ledger'),         # r6: 11x16 deck room
+                    ('Lag screws', '13-1/2"x4" ledger'),         # r6: 11x16 deck room; B3 GC-A02 2024 lag table
                     ('Carriage bolts', '18-1/2"x8" guard post'),
                     ('Angle stops', '3-1/2"'),
                     ('Supply lines', '2-3/8" braided'),
@@ -407,7 +407,7 @@ def test_owner_label_lines_and_wording():
     # Report descriptions are untouched: Prince's 'anchor' + '1/2"' match.
     anchors = [ln for ln in site.lines if ln.category == 'Concrete & Footings'
                and 'anchor' in ln.description.lower() and '1/2"' in ln.description]
-    assert anchors and int(anchors[0].qty) == 38
+    assert anchors and int(anchors[0].qty) == 43   # B3 GC-A20
 
 
 def test_checker_still_reads_the_anchor_bolts():

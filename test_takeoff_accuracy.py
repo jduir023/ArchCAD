@@ -15,6 +15,8 @@ vinyl siding 27-30 squares (complete envelope).
 Added from Wren's int-r1 walk: roof trusses ~34 (Main 28' span x 40' = 21,
 Garage 24' x 24' = 13); concrete footing + walls ~25.0 cy on 184 lf;
 sill anchor bolts 38 (R403.1.6 strict, per plate, on 184 lf).
+B3 (GC-A20, 2024 IRC R403.1.6): bolts per sill PIECE (<= 16 ft pieces, 2 end
+bolts each, equal pieces): runs 40+28+40+4+24+24+24 -> 9+6+9+2+6+6+6 = 44.
 Added from Wren's int-r2 walk (round 3): wall sheathing ~89 sheets and wall
 insulation ~2,100 sf, from the walls of the rooms (exterior outline plus the
 house-to-garage wall, times 8 ft per story), not from the few drawn walls.
@@ -96,7 +98,7 @@ HAND = {
     'siding_squares': (27, 30),
     'roof_trusses': 34,
     'concrete_cy': 25.0,
-    'anchor_bolts': 38,
+    'anchor_bolts': 44,          # B3 GC-A20 per sill piece (was 38 per plate)
     'wall_sheathing_sheets': 89,
     'wall_insulation_sf': 2100,
 }
@@ -396,7 +398,8 @@ def test_kyle2_anchor_bolts_are_prince_strict_66():
     for fd in ('concrete_wall', 'footer_block', 'slab'):
         rep = MaterialEstimator().run([dict(i) for i in items],
                                       EstimatorSettings(foundation_type=fd))
-        assert key_lines_bolts(rep) == 66, (fd, key_lines_bolts(rep))
+        # B3 GC-A20: per sill piece (<= 16 ft), was 66 per wall plate.
+        assert key_lines_bolts(rep) == 90, (fd, key_lines_bolts(rep))
 
 
 def key_lines_bolts(rep):
