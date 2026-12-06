@@ -2120,8 +2120,13 @@ class CADCanvas(QGraphicsView):
         idx = getattr(item, '_layer_idx', 0)
         return bool(0 <= idx < len(layers) and layers[idx].get('locked'))
 
-    def _apply_layer_state(self, state):
-        """Restore a _layer_state snapshot (undo/redo of a layer change)."""
+    def _restore_layer_state(self, state):
+        """Restore a _layer_state snapshot (undo/redo of a layer change).
+
+        cq-fix-integ: was _apply_layer_state (B1), renamed so it no longer shadows
+        B6's per-item _apply_layer_state; items whose layer lock flips take B6's
+        rule, so a hand lock (CP-UI-032) survives an undone/redone layer unlock.
+        """
         layers, active, items = state
         scene_items = [it for it in self.scene().items() if hasattr(it, 'to_dict')]
         was_locked = {id(it): self._item_layer_locked(it) for it in scene_items}
@@ -2134,15 +2139,14 @@ class CADCanvas(QGraphicsView):
             self._sync_item_visible(it)
             locked = self._item_layer_locked(it)
             if locked != was_locked[id(it)]:
-                it.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
-                it.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, not locked)
+                self._apply_layer_state(it)
         self.layers_changed.emit()
 
     def _push_layer_change(self, label, before, after):
         """One undo step for a layer edit that is already applied."""
         self._undo_stack.push(_PropCmd(
-            label, lambda: self._apply_layer_state(after),
-            lambda: self._apply_layer_state(before)))
+            label, lambda: self._restore_layer_state(after),
+            lambda: self._restore_layer_state(before)))
 
     def add_layer(self, name: str = '') -> int:
         before = self._layer_state()
