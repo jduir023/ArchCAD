@@ -138,6 +138,12 @@ class Eave:
     gable: bool = False
     z0: float = 0.0
     z1: float = 0.0
+    # QB-5b drop rule: where along a->b (inches from a) a roof's low edge runs over this face
+    # (eave_spans) and where a gable triangle stands on it (gable_spans), read from the roof and
+    # gable meshes.  eave_spans is None when the scene carried no roof triangles (constructed
+    # Sites): callers then fall back to the whole-face ``gable`` flag.
+    eave_spans: tuple | None = None
+    gable_spans: tuple = ()
 
     @property
     def length(self):
@@ -162,9 +168,93 @@ def _thin_on_wall(r, a, b, n, pad=24.0, min_overlap=18.0, max_span=48.0):
     return (hi - lo) >= min_overlap
 
 
+EAVE_EDGE_OUT = (-12.0, 48.0)   # a roof's low edge sits this far outside the wall face (overhang)
+EAVE_EDGE_FLAT = 1.0             # horizontal-edge tolerance (in) for a roof triangle's low edge
+
+
+def roof_low_edges(meshes):
+    """Plan segments (p, q, z, up) where a roof plane meets its eave: the horizontal edge of a
+    roof triangle whose third vertex is higher, with ``up`` the plan direction the roof rises
+    toward.  Read from the roof meshes' own triangles (Quick frame x, y-up, -plan y), so it
+    follows the real ridge direction on any plan.  Meshes without vertex data add nothing."""
+    out = []
+    for m in meshes or ():
+        if str(getattr(m, 'part', '') or '').lower() != 'roof':
+            continue
+        vs, ix = getattr(m, 'verts', None), getattr(m, 'index', None)
+        if vs is None or ix is None:
+            continue
+        V = np.asarray(vs, 'f8')
+        I = np.asarray(ix).reshape(-1, 3)
+        if V.ndim != 2 or V.shape[1] < 3 or not len(I):
+            continue
+        P = np.column_stack((V[:, 0], -V[:, 2], V[:, 1]))     # plan x, plan y, plan z
+        for tri in I:
+            t = P[tri]
+            for k in range(3):
+                a, b, c = t[k], t[(k + 1) % 3], t[(k + 2) % 3]
+                if abs(a[2] - b[2]) > EAVE_EDGE_FLAT or c[2] < max(a[2], b[2]) + EAVE_EDGE_FLAT:
+                    continue
+                ab = b[:2] - a[:2]
+                L = float(np.linalg.norm(ab))
+                if L < 1.0:
+                    continue
+                u = ab / L
+                rel = c[:2] - a[:2]
+                up = rel - u * float(rel @ u)
+                nu = float(np.linalg.norm(up))
+                if nu < 1e-6:
+                    continue
+                out.append((a[:2].copy(), b[:2].copy(), 0.5 * float(a[2] + b[2]), up / nu))
+    return out
+
+
+def _merge_spans(spans, gap=2.0):
+    spans = sorted((float(a), float(b)) for a, b in spans if b - a > 0.5)
+    out = []
+    for a, b in spans:
+        if out and a <= out[-1][1] + gap:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return tuple(out)
+
+
+def _eave_spans_on(edges, a, b, n, eave_z):
+    """Intervals along wall a->b (inches from a) covered by a roof low edge that runs along this
+    face, just outside it, at about this face's eave height, rising inward."""
+    a, b, n = np.asarray(a, 'f8')[:2], np.asarray(b, 'f8')[:2], np.asarray(n, 'f8')[:2]
+    L = float(np.linalg.norm(b - a)) or 1.0
+    u = (b - a) / L
+    spans = []
+    for p, q, z, up in edges:
+        if float(up @ n) > -0.7:                     # roof must rise away from this face
+            continue
+        if eave_z is not None and abs(z - eave_z) > 36.0:
+            continue
+        op, oq = float((p - a) @ n), float((q - a) @ n)
+        if not (EAVE_EDGE_OUT[0] <= op <= EAVE_EDGE_OUT[1] and EAVE_EDGE_OUT[0] <= oq <= EAVE_EDGE_OUT[1]):
+            continue
+        s0, s1 = sorted((float((p - a) @ u), float((q - a) @ u)))
+        s0, s1 = max(0.0, s0), min(L, s1)
+        if s1 - s0 > 0.5:
+            spans.append((s0, s1))
+    return _merge_spans(spans)
+
+
+def _along_span(r, a, b):
+    a, b = np.asarray(a, 'f8')[:2], np.asarray(b, 'f8')[:2]
+    L = float(np.linalg.norm(b - a)) or 1.0
+    u = (b - a) / L
+    corners = np.array(((r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])), 'f8')
+    al = (corners - a) @ u
+    return max(0.0, float(al.min())), min(L, float(al.max()))
+
+
 def collect_eaves(meshes, walls, gz):
     """One Eave per exterior wall, z from that face's wall top and any soffit /
-    fascia on the building (never a fixture constant).  Gable ends are marked."""
+    fascia on the building (never a fixture constant).  Gable ends are marked, and each
+    face carries the spans where a roof edge (eave) or a gable triangle actually sits on it."""
     if not walls:
         return []
     soffit_zs, items = [], []
@@ -176,9 +266,13 @@ def collect_eaves(meshes, walls, gz):
         if part in ('wall', 'gable', 'trim'):
             items.append((part, r, float(z0), float(z1)))
     soffit = float(np.median(soffit_zs)) if soffit_zs else None
+    edges = roof_low_edges(meshes)
+    # roof triangles present (even a flat roof with no low edge): spans are authoritative
+    has_roof = any(str(getattr(m, 'part', '') or '').lower() == 'roof' and getattr(m, 'verts', None) is not None
+                   for m in meshes or ())
     out = []
     for w in walls:
-        wall_top, gable = None, False
+        wall_top, gable, gspans = None, False, []
         if w.z1 is not None and w.z1 < 1e8 and w.z1 > gz + 12.0:
             wall_top = float(w.z1)
         for part, r, z0, z1 in items:
@@ -186,6 +280,7 @@ def collect_eaves(meshes, walls, gz):
                 continue
             if part == 'gable' and z1 - z0 >= 12.0:
                 gable = True
+                gspans.append(_along_span(r, w.a, w.b))
             if part == 'wall' and z1 - z0 >= 24.0:
                 wall_top = max(wall_top or z1, z1)
         if soffit is not None and (wall_top is None or abs(soffit - wall_top) <= 24.0
@@ -196,8 +291,10 @@ def collect_eaves(meshes, walls, gz):
         else:
             # last resort: this face's own top, never a fixture constant
             eave_z = float(w.z1) if (w.z1 is not None and w.z1 < 1e8) else float(gz)
+        espans = _eave_spans_on(edges, w.a, w.b, w.n, eave_z) if has_roof else None
         out.append(Eave(a=w.a, b=w.b, n=w.n, z=float(eave_z), gable=gable,
-                        z0=float(w.z0), z1=float(wall_top if wall_top is not None else w.z1)))
+                        z0=float(w.z0), z1=float(wall_top if wall_top is not None else w.z1),
+                        eave_spans=espans, gable_spans=_merge_spans(gspans)))
     return out
 
 
@@ -223,6 +320,7 @@ class Site:
     eaves: list = field(default_factory=list)       # Eave faces (real eave z, gable flag)
     access: list = field(default_factory=list)      # rects of each door's stairs / deck / porch / awning
     plants: list = field(default_factory=list)      # plan-drawn trees / shrubs (scene3d.Scene.plants)
+    region: str | None = None           # QB-5b A23 planting region (veg_lib.region; None = default)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -397,7 +495,14 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                 layout=layout or None, eaves=collect_eaves(meshes, walls, gz),
                 access=[tuple(r) for r in ((layout or {}).get('access') if layout and 'access' in layout
                                             else yard.access_rects(meshes)) or []],
-                plants=list(getattr(scene, 'plants', None) or []))
+                plants=list(getattr(scene, 'plants', None) or []),
+                region=_region_of(scene))
+
+
+def _region_of(scene):
+    """QB-5b A23: planting region from the scene's read-only site hints (None = default)."""
+    from .region import region_from_hints
+    return region_from_hints(getattr(scene, 'site_hints', None))
 
 
 def lawn_bounds(site):

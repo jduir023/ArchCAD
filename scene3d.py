@@ -1485,6 +1485,9 @@ class Scene:
     # plan-drawn trees / shrubs that DennGL draws with the real veg assets (build_scene(plants=True));
     # their fallback meshes stay in `meshes` as pick-only proxies.  Each: viewer3d._fixtures 'plant' record.
     plants: list = field(default_factory=list)
+    # QB-5b A23: read-only site hints for the yard's planting region (veg_lib.region), e.g. the
+    # estimator's ground snow / frost depth.  Runtime only, never saved.
+    site_hints: dict = field(default_factory=dict)
 
     @property
     def triangles(self):

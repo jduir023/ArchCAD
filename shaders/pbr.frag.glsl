@@ -70,6 +70,9 @@ uniform float u_ground_fill;       // r8: dusk sky fill on near-horizontal groun
 #ifndef GROUND_FILL_SHADE
 #define GROUND_FILL_SHADE 2.0      // r9: dusk ground fill x this in the sun's shadow (lawn in the house's shadow read near-black)
 #endif
+#ifndef GROUND_FILL_SHADE_CAP
+#define GROUND_FILL_SHADE_CAP 0.8  // QB-5b A06: the extra shadow fill <= this x the sun it replaces
+#endif
 uniform float u_hue_neutral;       // t818u: decking: share of the sky ambient's hue taken out on any facing (0 = off)
 uniform float u_wall_neutral;      // r9: daylight walls: share of the sky ambient's hue taken out (look.wall_neutral; 0 = off)
 #ifndef WALL_NEUTRAL_TINT
@@ -185,7 +188,8 @@ void main() {
         cp_wet_pool_m(s.albedo, s.rough, s.N, s.spec, s.metal, Ng, v_world, u_wet, wet_k, u_wet_pool, puddle, film);
     vec3 L = normalize(u_sun_dir);
     float sh = csm_shadow(v_world, Ng, L, v_view_dist);
-    vec3 col = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color * sh;
+    vec3 sun_direct = brdf_direct(s.N, V, L, s.albedo, s.metal, s.rough, s.spec) * u_sun_color;
+    vec3 col = sun_direct * sh;
     for (int i = 0; i < 8; ++i) {
         if (i >= u_pl_count) break;
         vec3 d = u_pl_pos[i].xyz - v_world;
@@ -226,8 +230,12 @@ void main() {
     if (u_ground_fill > 0.0 && !bad_f(u_ground_fill)) {   // r8: dusk sky fill on the lawn / ground / paving
         float flat_up = smoothstep(0.75, 0.95, Ng.y);
         vec3 sky_up = hdr_safe(irradiance(WORLD_UP));
-        col += sky_up * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
-             * min(u_ground_fill, 8.0) * flat_up * mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0));
+        vec3 gfill = sky_up * s.albedo * (1.0 - s.metal) * s.ao * ssao * max(u_ibl_intensity, 0.0)
+                   * min(u_ground_fill, 8.0) * flat_up;
+        // r9: more fill in the sun's shadow; QB-5b A06: the extra never exceeds GROUND_FILL_SHADE_CAP x
+        // the sun the shadow took away (no shadow brighter than the sunlit ground beside it)
+        col += gfill + min(gfill * (mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0)) - 1.0),
+                           max(sun_direct, vec3(0.0)) * GROUND_FILL_SHADE_CAP * (1.0 - unit_safe(sh, 1.0)));
     }
     if (u_ssgi_gain > 0.0) {            // one-bounce GI (soffits, porch ceilings, wall feet)
         vec3 gi = hdr_safe(texture(u_ssgi, gl_FragCoord.xy / u_screen).rgb) * s.albedo * (1.0 - s.metal) * s.ao * u_ssgi_gain;

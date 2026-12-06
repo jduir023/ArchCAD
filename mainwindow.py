@@ -7020,8 +7020,29 @@ class MainWindow(QMainWindow):
         self._canvas._undo_stack.redo()
         self._refresh_3d_from_plan(throttle=False)
 
+    def _veg_site_hints(self) -> dict:
+        """QB-5b A23: read-only climate hints for the 3D yard's planting region: the
+        estimator's ground snow load and frost depth (never written back)."""
+        out = {}
+        try:
+            out['ground_snow_psf'] = float(self._est_ground_snow_value())
+        except Exception:
+            pass
+        try:
+            txt = self._est_ky_frost.currentText()
+            out['frost_depth_in'] = float(txt.split('"')[0])
+        except Exception:
+            pass
+        return out
+
     def _bind_3d_signals(self, dlg):
         view = getattr(dlg, '_view', None)
+        hints = getattr(view, 'set_site_hints', None)
+        if hints is not None:
+            try:
+                hints(self._veg_site_hints())
+            except Exception:
+                pass
         picked = getattr(view, 'picked', None)
         if picked is not None and not getattr(view, '_denncad_picked_bound', False):
             try:

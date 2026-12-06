@@ -33,6 +33,9 @@ uniform float u_wet;               // r6: rain wetness 0..1 (look option 'wet'):
 #ifndef GROUND_FILL_SHADE
 #define GROUND_FILL_SHADE 2.0      // r9: dusk ground fill x this in the sun's shadow (lawn in the house's shadow read near-black)
 #endif
+#ifndef GROUND_FILL_SHADE_CAP
+#define GROUND_FILL_SHADE_CAP 0.8  // QB-5b A06: the extra shadow fill <= this x the sun it replaces
+#endif
 uniform float u_ground_fill;       // r8: dusk sky fill on the blades (look.ground_fill; 0 = off)
 uniform float u_fog_density;
 uniform vec3 u_fog_color;
@@ -74,11 +77,17 @@ void main() {
     float sh = csm_shadow(v_world, WORLD_UP, L, v_view_dist);
     float wrap = saturate((dot(N, L) + 0.4) / 1.4);
     float back = pow(saturate(dot(-V, L)), 4.0) * u_translucency * (0.3 + v_uv.y);
-    vec3 col = albedo * INV_PI * (wrap + back) * u_sun_color * sh;
+    vec3 sun_direct = albedo * INV_PI * (wrap + back) * u_sun_color;
+    vec3 col = sun_direct * sh;
     col += irradiance(N) * albedo * ao * u_ibl_intensity;
-    if (u_ground_fill > 0.0 && !bad_f(u_ground_fill))   // r8: dusk: lawn reads dark green, not black
-        col += hdr_safe(irradiance(WORLD_UP)) * albedo * ao * max(u_ibl_intensity, 0.0) * min(u_ground_fill, 8.0)
-             * mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0));   // r9: more in the house's shadow
+    if (u_ground_fill > 0.0 && !bad_f(u_ground_fill)) {   // r8: dusk: lawn reads dark green, not black
+        vec3 gfill = hdr_safe(irradiance(WORLD_UP)) * albedo * ao * max(u_ibl_intensity, 0.0) * min(u_ground_fill, 8.0);
+        // r9: more fill in the sun's shadow (a house shadow read near-black).  QB-5b A06: that extra
+        // never exceeds GROUND_FILL_SHADE_CAP x the sun the shadow took away, so at a low dusk sun the
+        // house shadow is never brighter than the sunlit lawn beside it (the bright wedge behind the house)
+        col += gfill + min(gfill * (mix(GROUND_FILL_SHADE, 1.0, unit_safe(sh, 1.0)) - 1.0),
+                           max(sun_direct, vec3(0.0)) * GROUND_FILL_SHADE_CAP * (1.0 - unit_safe(sh, 1.0)));
+    }
     if (wet > 0.0) {
         float fr = 0.02 + 0.98 * pow(1.0 - saturate(abs(dot(N, V))), 5.0);
         col += env_prefilter(reflect(-V, N), 0.3) * fr * GRASS_WET_SHEEN * wet * ao * u_ibl_intensity;
