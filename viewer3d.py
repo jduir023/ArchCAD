@@ -350,6 +350,8 @@ _EST_SETTINGS = None
 # Walls drawn taller under a raised short-side eave (the takeoff's raised-wall
 # data, MaterialEstimator.raised_wall_rises): one dict per wall, x1 y1 x2 y2 rise.
 _RAISED_EAVE_WALLS: list = []
+# Ceiling ledgers already drawn under a raised wall (one per wall run).
+_CEILING_LEDGERS: set = set()
 # Members drawn by the last build, by kind (framing_layout counts); tests and
 # the member-count gate compare it with the takeoff.
 _FRAMING_TALLY: dict = {}
@@ -1204,6 +1206,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     items = list(items) + _implied_basement_walls(items)
     rises = _raised_wall_rises(items)
     _RAISED_EAVE_WALLS.clear()
+    _CEILING_LEDGERS.clear()
     walls = []
     for d in items:
         if d.get('type') != 'wall':
@@ -1226,7 +1229,10 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         if rise > 0.5:
             walls[-1]['raise_in'] = rise
             _RAISED_EAVE_WALLS.append({'x1': d['x1'], 'y1': d['y1'],
-                                       'x2': d['x2'], 'y2': d['y2'], 'rise': rise})
+                                       'x2': d['x2'], 'y2': d['y2'], 'rise': rise,
+                                       'z0': walls[-1]['z0'],
+                                       'top': walls[-1]['z0'] + walls[-1]['height'],
+                                       'story': story, 't': walls[-1]['t']})
         if _RICH:
             _rich_wall(walls[-1], d, wt)
     if not walls:
@@ -1548,7 +1554,7 @@ def _add_three_stud_corner(faces, wall, end_s, wall_h, extra=True):
     stud_z1 = zbase + wall.get('height', wall_h) - _top_plates_in()
     inward = 1.0 if end_s < length * 0.5 else -1.0
     stations = [end_s + inward * 0.75, end_s + inward * 2.25]
-    if extra:
+    if extra or wall.get('raise_in'):     # a raised wall: always the list's 3
         stations.append(end_s + inward * 3.75)
     for s in stations:
         if s < 0.3 or s > length - 0.3:
@@ -2039,6 +2045,11 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                     'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
                     'seg': seg, 't': 3.5, 'ext': True, 'story': story, 'ops': [],
                 })
+    raised_corner_ends = set()
+    for _wa, _sa, _wb, _sb in _corner_meets(walls):
+        for _w, _s in ((_wa, _sa), (_wb, _sb)):
+            if _w.get('raise_in'):
+                raised_corner_ends.add((id(_w), _s))
     for wall in walls:
         length, ux, uy, nx, ny = wall['seg']
         story = wall['story']
@@ -2077,6 +2088,10 @@ def _build_studs(faces, walls, wall_h, bb, n_stories):
                 at(s, stud_z0, stud_z1, 'stud')
             s += spacing
         for end in (3.5, length - 3.5):
+            # A raised wall's corner is the list's 3-stud corner (below), so
+            # the loose end stud is not drawn on top of it.
+            if wall.get('raise_in') and (id(wall), 0.0 if end < length / 2.0 else length) in raised_corner_ends:
+                continue
             if not blocked(end):
                 at(end, stud_z0, stud_z1, 'stud')
         for op in ops:
@@ -2691,6 +2706,24 @@ def _wall_carries_eave(axis, s_edge, a0, a1):
                 min(hi, a1) - max(lo, a0) >= 0.9 * span:
             return True
     return False
+
+
+def _raised_wall_at(x, y, z):
+    """The raised wall (takeoff's raised_wall_rises) whose line holds (x, y)
+    and whose un-raised plate is z: roof bearing there is its taller top
+    plate. None when no raised wall carries that point."""
+    for w in _RAISED_EAVE_WALLS:
+        lo_x, hi_x = sorted((w['x1'], w['x2']))
+        lo_y, hi_y = sorted((w['y1'], w['y2']))
+        if not (lo_x - 6.0 <= x <= hi_x + 6.0 and lo_y - 6.0 <= y <= hi_y + 6.0):
+            continue
+        horiz = abs(w['y2'] - w['y1']) <= abs(w['x2'] - w['x1'])
+        pos = (w['y1'] + w['y2']) / 2.0 if horiz else (w['x1'] + w['x2']) / 2.0
+        if abs((y if horiz else x) - pos) > 6.0:
+            continue
+        if w['top'] - w['rise'] - 1.0 <= z <= w['top'] - 0.5:
+            return w
+    return None
 
 
 def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z,
@@ -6033,6 +6066,10 @@ def _draw_hurricane_tie(faces, x, y, z, along_y, bb):
     thick, wide, tall = 0.125, 3.0, 6.0
     flange = 2.5
     start = len(faces)
+    # A rafter that bears on a raised wall sits on that wall's taller plate.
+    _rw = _raised_wall_at(x, y, z)
+    if _rw is not None:
+        z = _rw['top']
     if along_y:
         mid = (minx + maxx) / 2.0
         outward = -1.0 if x <= mid else 1.0
@@ -6393,11 +6430,48 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
     return len(faces) - start
 
 
+def _raised_ceiling_ledgers(faces, ln, plate_z):
+    """Where a ceiling joist ends on a wall drawn taller for a raised eave
+    (raised_wall_rises), that wall's top plate is above the ceiling, so the
+    joist ends bear on a ceiling-level ledger in the wall, drawn once per
+    wall run from the same raised-wall data."""
+    if not _RAISED_EAVE_WALLS:
+        return
+    x0, y0, x1, y1 = ln['box']
+    along_y = bool(ln.get('along_y'))
+    for i, w in enumerate(_RAISED_EAVE_WALLS):
+        if not (w['z0'] < plate_z - 1.5 and w['top'] > plate_z + 0.5):
+            continue
+        horiz = abs(w['y2'] - w['y1']) <= abs(w['x2'] - w['x1'])
+        if horiz == along_y:        # joists run along x when along_y: their
+            continue                # ends meet walls that run along y
+        pos = (w['y1'] + w['y2']) / 2.0 if horiz else (w['x1'] + w['x2']) / 2.0
+        edges = (x0, x1) if along_y else (y0, y1)
+        if not any(abs(pos - e) <= 6.0 for e in edges):
+            continue
+        lo, hi = sorted((w['x1'], w['x2']) if horiz else (w['y1'], w['y2']))
+        a0, a1 = (x0, x1) if horiz else (y0, y1)
+        lo, hi = max(lo, a0), min(hi, a1)
+        if hi - lo < 1.0:
+            continue
+        key = (i, round(plate_z, 1), round(lo), round(hi))
+        if key in _CEILING_LEDGERS:
+            continue
+        _CEILING_LEDGERS.add(key)
+        h = float(w.get('t') or 3.5) / 2.0
+        if horiz:
+            pts = [(lo, pos - h), (hi, pos - h), (hi, pos + h), (lo, pos + h)]
+        else:
+            pts = [(pos - h, lo), (pos + h, lo), (pos + h, hi), (pos - h, hi)]
+        _prism(faces, pts, plate_z - 1.5, plate_z, 'plate', w.get('story') or 1)
+
+
 def _draw_ceiling_joists(faces, lines, plate_z):
     """2x6 ceiling joists as the takeoff lists them: per line two boards from
     the walls, lapped side by side past the center (R802.3.2). Tally 2/line."""
     for ln in lines or ():
         x0, y0, x1, y1 = ln['box']
+        _raised_ceiling_ledgers(faces, ln, plate_z)
         lap = float(ln.get('lap', 3.0))
         if ln.get('single'):
             # The span fits one stock board: one board wall to wall, no lap.
