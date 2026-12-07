@@ -267,3 +267,19 @@ def test_centred_ridge_3d_wall_stays_story_height():
         foundation='footer_block')
     zs = [max(v[2] for v in f['v']) for f in faces if f['m'] == 'wall_ext']
     assert zs and max(zs) == pytest.approx(108.0)
+
+
+def test_ridge_drawn_past_the_piece_has_no_raised_eave():
+    """The indent preset's 56x9 front piece has its ridge past the piece
+    (ridge_at 300/108): one slope into the taller wall, as 3D draws it. Only
+    the Upper roof's short-side eave is a taller wall (36 in.)."""
+    items = _kyle2_items()
+    front = next(d for d in items if d.get('type') == 'roof'
+                 and abs(float(d['y'])) < 1 and abs(float(d['h']) - 108) < 1
+                 and abs(float(d['x']) - 360) < 1)
+    front.update({'ridge': 'x', 'ridge_at': 300 / 108.0, 'pitch': 4})
+    s = T._settings(T._sections(False), **STICK_B)
+    bands = MaterialEstimator()._raised_eave_bands(items, s)
+    assert [(b['label'], round(b['height_in'], 1)) for b in bands] == [('Upper roof', 36.0)]
+    rises = MaterialEstimator().raised_wall_rises(items, s)
+    assert sorted(round(v, 1) for v in rises.values()) == [36.0]

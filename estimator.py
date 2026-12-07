@@ -13341,6 +13341,14 @@ class MaterialEstimator:
             if (self._stick_roof_is_hip(sp, [rf])
                     and getattr(sp, 'roof_framing', 'stick') != 'truss'):
                 continue
+            # A ridge drawn past the piece (ridge_at > 1, in plan inches) is one
+            # slope that dies into the taller wall behind it: no raised eave
+            # (3D draws it the same way, _span_gable).
+            try:
+                if float(rf.get('ridge_at')) > 1.0:
+                    continue
+            except (TypeError, ValueError):
+                pass
             w = (g['x1'] - g['x0']) / 12.0
             h = (g['y1'] - g['y0']) / 12.0
             rdg = str(rf.get('ridge') or '').lower()
