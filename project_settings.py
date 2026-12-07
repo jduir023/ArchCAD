@@ -13,11 +13,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
 
+from irc2024_tables import DEFAULT_FROST_DEPTH_IN   # the one 24 in floor (2024 IRC R403.1.4.1)
+
 ROOF_PITCHES = (3, 4, 5, 6, 8, 12)
 FLOOR_SYSTEMS = ('2x10', '2x10_12', '2x12', '2x12_12', 'tji', 'floor_truss')
 JOIST_SIZES = ('2x6', '2x8', '2x10', '2x12')
 PLATE_COUNTS = (1, 2)
 CRAWL_MIN_IN, CRAWL_MAX_IN = 18.0, 72.0
+# Frost depth below grade (in). Owner 2026-12-06: 24 in is the floor
+# (irc2024_tables.DEFAULT_FROST_DEPTH_IN). 2024 IRC R403.1.4 / R403.1.4.1:
+# footings go below the local frost depth (Table R301.2). B3 10:29.
+# B3 GC 14:27: a saved frost depth counts only if > 0 and <= 120 in.
+# A value under 24 but > 0 stays saved and is used as 24 at takeoff (b3).
+FROST_MIN_IN, FROST_MAX_IN = 0.0, 120.0   # exclusive min, inclusive max
 
 # estimator-block key for each field (the EstimatorSettings names).
 FILE_KEYS = {
@@ -26,6 +34,7 @@ FILE_KEYS = {
     'crawl_space_ht_in': 'crawl_space_ht_in',
     'plate_count': 'plate_count',
     'joist_size': 'joist_size',
+    'frost_depth_in': 'frost_depth_in',   # B3 10:29, 2024 IRC R403.1.4.1
 }
 
 
@@ -36,6 +45,9 @@ class ProjectSettings:
     crawl_space_ht_in: float = 30.0   # Crawl space height (in)
     plate_count: int = 2              # Top plates: Double (2)
     joist_size: str = '2x10'          # Deck joist size
+    # Frost depth (in). Default = the owner floor (2026-12-06), one constant
+    # shared with the estimator and code tables (irc2024_tables).
+    frost_depth_in: float = float(DEFAULT_FROST_DEPTH_IN)
 
     # ── file block ──────────────────────────────────────────────────────────
     @classmethod
@@ -101,9 +113,24 @@ def _parse(field, v):
         if field == 'plate_count':
             n = int(v)
             return (n in PLATE_COUNTS and not isinstance(v, bool)), n
+        if field == 'frost_depth_in':
+            x = float(v)
+            return (FROST_MIN_IN < x <= FROST_MAX_IN and x == x
+                    and not isinstance(v, bool)), x
         if field == 'crawl_space_ht_in':
             x = float(v)
             return (CRAWL_MIN_IN <= x <= CRAWL_MAX_IN), x
     except (TypeError, ValueError):
         pass
     return False, None
+
+
+def frost_depth_saved(est) -> bool:
+    """B3 GC 14:27: True only when the estimator block has a usable frost
+    depth (a number > 0 and <= 120 in). Missing, zero, negative, too deep or
+    non-numeric values are ignored, so the takeoff keeps the 'frost depth not
+    set' warning."""
+    if not isinstance(est, dict) or 'frost_depth_in' not in est:
+        return False
+    ok, _ = _parse('frost_depth_in', est.get('frost_depth_in'))
+    return bool(ok)

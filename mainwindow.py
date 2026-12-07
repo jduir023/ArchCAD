@@ -68,7 +68,7 @@ import re
 _log = logging.getLogger(__name__)
 
 import project_io
-from project_settings import ProjectSettings
+from project_settings import ProjectSettings, frost_depth_saved
 
 # Estimator-block keys this build writes itself. On save they are rebuilt from
 # the widgets; any other key in the opened file's block is kept (CQ-07).
@@ -9304,6 +9304,7 @@ class MainWindow(QMainWindow):
         fdn_label = None         # B4-6: absent = old default (Posts), set by the caller
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
+        proj_frost_saved = False
         if path:
             try:
                 with open(path, 'r', encoding='utf-8') as f:
@@ -9409,6 +9410,7 @@ class MainWindow(QMainWindow):
                 if isinstance(est.get('foundation_label'), str):
                     fdn_label = est.get('foundation_label')
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
+                proj_frost_saved = frost_depth_saved(est)
                 warnings.extend(ps_warn)
             except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
                 _log.warning('estimator settings not read from %s: %s', path, exc)
@@ -9472,6 +9474,7 @@ class MainWindow(QMainWindow):
             self._est_fdn_in_file = fdn_label is not None
             self._est_apply_project_settings(proj_set)
             self._est_ps_in_file = set(proj_present)
+            self._est_frost_saved = proj_frost_saved  # B3 GC 14:27
         finally:
             self._est_loading = was
         self._est_emit_load_warnings(warnings)
@@ -9684,6 +9687,9 @@ class MainWindow(QMainWindow):
             plate_count={'Single (1)': 1, 'Double (2)': 2}.get(
                 self._est_plates.currentText(), 2),
             joist_size=self._est_joist_sz.currentText(),
+            # No Materials widget yet (B1/B6): kept from the file. B3 10:29.
+            frost_depth_in=float(getattr(self, '_est_frost_depth_in',
+                                         ProjectSettings.frost_depth_in)),
         )
 
     def _est_apply_project_settings(self, ps: ProjectSettings) -> None:
@@ -9695,6 +9701,7 @@ class MainWindow(QMainWindow):
         self._est_plates.setCurrentText(ps.plates_text)
         if self._est_joist_sz.findText(ps.joist_size) >= 0:
             self._est_joist_sz.setCurrentText(ps.joist_size)
+        self._est_frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
 
     def _est_decking_value(self) -> str:
         data = self._est_deck_type.currentData()
@@ -9868,6 +9875,12 @@ class MainWindow(QMainWindow):
             stock_lengths_ft   = stock_map.get(self._est_stock.currentText(),
                                            [8, 10, 12, 14, 16]),  # B3 GC 11:32
         )
+        # Frost depth for footing depth / block courses (2024 IRC R403.1.4.1).
+        settings.frost_depth_in = float(ps.frost_depth_in)  # B3 10:29
+        # B3 GC 12:54: the takeoff warns on every job with footings until a
+        # frost depth is set for the job (frost_depth_in saved in the file).
+        # B3 GC 14:27: only a usable saved value (> 0, <= 120 in) counts.
+        settings.frost_depth_set = bool(getattr(self, '_est_frost_saved', False))
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)
         return settings
