@@ -13310,7 +13310,11 @@ class MaterialEstimator:
         for g in self._roof_piece_geoms(self._drawn_roof_pieces(rooms, roofs), []):
             rf = g['rf']
             sp = self._piece_settings(settings, rf)
-            if self._stick_roof_is_hip(sp, [rf]):
+            # Trusses honor the drawn ridge_at even with the Hip truss setting
+            # (the truss branch of _frame_roof_piece), so presets A and C both
+            # carry the raised eave 3D draws; only stick hips have none.
+            if (self._stick_roof_is_hip(sp, [rf])
+                    and getattr(sp, 'roof_framing', 'stick') != 'truss'):
                 continue
             w = (g['x1'] - g['x0']) / 12.0
             h = (g['y1'] - g['y0']) / 12.0
@@ -13347,6 +13351,23 @@ class MaterialEstimator:
                     band['story'] = max(hits)
                 out.append(band)
         return out
+
+    def raised_wall_rises(self, items, settings) -> dict:
+        """{id(wall item): inches} the wall carrying a raised short-side eave is
+        taller by. One source for the takeoff and 3D (a wall drawn at its full
+        height has studs cut to it); empty without a raised eave."""
+        saved = getattr(self, '_knee_eave_bands', None)
+        try:
+            self._knee_eave_bands = self._raised_eave_bands(items, settings)
+            out = {}
+            for d in (items or []):
+                if isinstance(d, dict) and d.get('type') == 'wall':
+                    rise = self._knee_rise_in_on_wall(d)
+                    if rise > 0.5:
+                        out[id(d)] = rise
+            return out
+        finally:
+            self._knee_eave_bands = saved
 
     def _band_hits_wall(self, b: dict, w: dict) -> bool:
         """True when wall w runs along the raised eave edge of band b, inside

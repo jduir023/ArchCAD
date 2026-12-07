@@ -347,6 +347,9 @@ _FLOOR_SYSTEM = ''
 # reads its counts, sizes and heights through framing_layout (CQ-21 Batch 4).
 # None reads the estimator defaults. build_model sets and restores it.
 _EST_SETTINGS = None
+# Walls drawn taller under a raised short-side eave (the takeoff's raised-wall
+# data, MaterialEstimator.raised_wall_rises): one dict per wall, x1 y1 x2 y2 rise.
+_RAISED_EAVE_WALLS: list = []
 # Members drawn by the last build, by kind (framing_layout counts); tests and
 # the member-count gate compare it with the takeoff.
 _FRAMING_TALLY: dict = {}
@@ -1180,8 +1183,20 @@ def _implied_basement_walls(items):
     return extra
 
 
+def _raised_wall_rises(items):
+    """{id(wall item): inches} from the takeoff's raised-wall data, so 3D
+    draws the wall as tall as the list frames it (studs cut to the full wall)."""
+    try:
+        return framing_layout._est().raised_wall_rises(items, _fl_settings())
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._raised_wall_rises')
+        return {}
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     items = list(items) + _implied_basement_walls(items)
+    rises = _raised_wall_rises(items)
+    _RAISED_EAVE_WALLS.clear()
     walls = []
     for d in items:
         if d.get('type') != 'wall':
@@ -1191,15 +1206,20 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             continue
         wt = d.get('wall_type', 'interior')
         story = _item_story(d)
+        rise = float(rises.get(id(d), 0.0))
         walls.append({
             'x1': d['x1'], 'y1': d['y1'], 'x2': d['x2'], 'y2': d['y2'],
             'seg': seg, 't': _WALL_T.get(wt, 4.0),
             'ext': wt.startswith('exterior') or wt == 'structural',
             'story': story,
             'z0': _item_z0(d, wall_h),
-            'height': _item_height(d, wall_h),
+            'height': _item_height(d, wall_h) + rise,
             'ops': [],
         })
+        if rise > 0.5:
+            walls[-1]['raise_in'] = rise
+            _RAISED_EAVE_WALLS.append({'x1': d['x1'], 'y1': d['y1'],
+                                       'x2': d['x2'], 'y2': d['y2'], 'rise': rise})
         if _RICH:
             _rich_wall(walls[-1], d, wt)
     if not walls:
@@ -2647,6 +2667,25 @@ def _ridge_fraction(ridge_at):
     return min(0.92, max(0.08, t))
 
 
+def _wall_carries_eave(axis, s_edge, a0, a1):
+    """A drawn wall taller by its raised-eave band runs along this edge."""
+    span = max(float(a1) - float(a0), 1.0)
+    for w in _RAISED_EAVE_WALLS:
+        if axis == 'x':
+            pos, lo, hi = (w['y1'] + w['y2']) / 2.0, w['x1'], w['x2']
+            if abs(w['y2'] - w['y1']) > abs(w['x2'] - w['x1']):
+                continue
+        else:
+            pos, lo, hi = (w['x1'] + w['x2']) / 2.0, w['y1'], w['y2']
+            if abs(w['x2'] - w['x1']) > abs(w['y2'] - w['y1']):
+                continue
+        lo, hi = min(lo, hi), max(lo, hi)
+        if abs(pos - float(s_edge)) <= 6.0 and \
+                min(hi, a1) - max(lo, a0) >= 0.9 * span:
+            return True
+    return False
+
+
 def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z,
                 cap0=True, cap1=True, rake0=True, rake1=True):
     """One gable. axis 'y' spans the width. axis 'x' spans the depth.
@@ -2734,8 +2773,9 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
         _add(faces, verts, 'gable', lift)
 
     def eave_wall(s_edge, z_top):
-        # Wall under a raised eave, plate up to the heel.
-        if z_top <= plate + 0.5:
+        # Wall under a raised eave, plate up to the heel. A drawn wall that
+        # carries the raised eave is already that tall (framed and skinned).
+        if z_top <= plate + 0.5 or _wall_carries_eave(axis, s_edge, a0, a1):
             return
         if axis == 'x':
             vs = [(a0, s_edge, plate), (a1, s_edge, plate),
@@ -7788,6 +7828,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     _EST_SETTINGS = est_settings
     _FRAMING_TALLY.clear()
     _PIECE_FRAMING_TALLY.clear()
+    _RAISED_EAVE_WALLS.clear()
     wall_clad = str((pole or {}).get('wall_cladding')
                     or (pole or {}).get('pb_wall_cladding')
                     or 'metal').lower().replace('&', ' ').replace('_', ' ')

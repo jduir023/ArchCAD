@@ -285,7 +285,7 @@ def test_kyle2_low_slope_planes_and_exact_warning_counts():
     # Dec 6 2026, 9:17 PM CT), so only the 3:12 strip is left. B and C: the
     # Upper wall under the raised short eave is 12 ft (GC 10:40 PM Dec 6 2026),
     # so the R602.3(5) stud-height warning is new (+1 each).
-    assert got == {'A': 11, 'B': 31, 'C': 8}, got
+    assert got == {'A': 12, 'B': 31, 'C': 8}, got
     rep, _s = G.run(items, **STICK_B)
     w = _slope_warns(rep)
     assert not any('2.56' in x or 'far face' in x for x in w)

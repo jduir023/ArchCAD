@@ -191,3 +191,79 @@ def test_centred_ridge_has_no_taller_wall():
     assert bands == []
     rep, _s = G.run(items, **STICK_B)
     assert not any('taller wall' in (l.notes or '') for l in rep.lines)
+
+
+def _kyle2_items():
+    import json
+    return [dict(i) for i in json.load(open(B.KYLE2, encoding='utf-8'))['items']]
+
+
+def _tops_on_wall_y108(faces):
+    """{stud top z: count} for the studs drawn on the story-2 wall line y = 108."""
+    tops = {}
+    for f in faces:
+        if f['m'] != 'stud':
+            continue
+        zs = [v[2] for v in f['v']]
+        if max(zs) - min(zs) > 0.01:
+            continue
+        xs = [v[0] for v in f['v']]
+        ys = [v[1] for v in f['v']]
+        if 100 <= min(ys) <= 116 and 100 <= max(ys) <= 116 \
+                and 355 <= min(xs) and max(xs) <= 1040:
+            tops.setdefault(round(zs[0], 1), set()).add(
+                tuple(round(c, 1) for c in (min(xs), min(ys), max(xs), max(ys))))
+    return {z: len(v) for z, v in tops.items()}
+
+
+@pytest.mark.parametrize('preset', ['A', 'B', 'C'])
+def test_kyle2_taller_wall_3d_and_list_share_one_raised_wall(preset):
+    """Wren gate 4 (b7d8849): the list framed 12 ft studs (139.5 in.) on the 56 lf
+    wall under the raised eave on B and C, but 3D drew story-height studs and left
+    36 in. unframed, and preset A (hip trusses) had the eave in 3D with no taller-wall
+    list line. Both now read MaterialEstimator.raised_wall_rises."""
+    from estimator import CodeChecker
+    items = _kyle2_items()
+    kw = G.PRESETS[preset]
+    rep, s = G.run([dict(i) for i in items], **kw)
+    # list: 41 field + 6 corner studs (+10% waste = 52) at 12 ft, cut 139.5 in.
+    s12 = next(l for l in rep.lines if l.description == "2x4 stud \u00d7 12'")
+    assert s12.qty == 52 and '41 field + 6 at exterior corners' in s12.notes
+    assert "studs cut 139.5 in. from 12' stock" in s12.notes
+    assert any('past the 10 ft laterally unsupported height' in w and 'R602.3(5)' in w
+               for w in rep.warnings)
+    assert [l.description for l in rep.lines if '168 sqft of taller wall' in (l.notes or '')]
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    row = [i for i in cr.issues if i.element == 'Stud height R602.3(5)'
+           and 'raised short-side eave' in i.location]
+    assert len(row) == 1 and row[0].severity == 'WARN'
+    # 3D: the same wall, drawn 144 in. tall with 139.5 in. studs (z 109.5 to 249);
+    # the 8 shorter studs are the two story-2 side walls' 108 in. corner studs
+    faces = viewer3d.build_model(
+        [dict(i) for i in items], est_settings=s, floor_system=s.floor_system,
+        roof_framing=s.roof_framing, include_roof=True,
+        roof_style='hip' if kw.get('roof_framing') == 'stick' else 'gable',
+        foundation='footer_block')
+    tops = _tops_on_wall_y108(faces)
+    assert tops.get(249.0) == 47            # 41 field + 6 corner = the list's 47 before waste
+    assert tops.get(213.0) == 8             # side-wall corner studs, 108 in. walls
+    assert 249.0 - 109.5 == 139.5           # the list's cut length
+    # the wall skin reaches the heel and no separate flat eave panel is drawn
+    wall_top = max(max(v[2] for v in f['v']) for f in faces
+                   if f['m'] == 'wall_ext' and all(abs(v[1] - 108) < 4 for v in f['v']))
+    assert wall_top == pytest.approx(252.0)
+    assert not [f for f in faces if f['m'] == 'gable'
+                and all(abs(v[1] - 108) < 1 for v in f['v'])
+                and max(v[2] for v in f['v']) > 200]
+
+
+def test_centred_ridge_3d_wall_stays_story_height():
+    items = G.plan_gable_house(40, 28, 0.5, pitch=4)
+    s = T._settings(T._sections(False), **STICK_B)
+    assert MaterialEstimator().raised_wall_rises(items, s) == {}
+    faces = viewer3d.build_model(
+        [dict(i) for i in items], est_settings=s, floor_system=s.floor_system,
+        roof_framing=s.roof_framing, include_roof=True, roof_style='hip',
+        foundation='footer_block')
+    zs = [max(v[2] for v in f['v']) for f in faces if f['m'] == 'wall_ext']
+    assert zs and max(zs) == pytest.approx(108.0)
