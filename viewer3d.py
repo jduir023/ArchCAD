@@ -7783,6 +7783,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         roofing = 'metal' if structure == 'pole' else 'shingles'
     if shutters is None:
         shutters = 'none' if structure == 'pole' else 'louver'
+    item_dicts = _with_typed_sections(item_dicts, est_settings)
     try:
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
@@ -7791,6 +7792,37 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     finally:
         (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT,
          _EST_SETTINGS) = prev
+
+
+def _with_typed_sections(item_dicts, est_settings):
+    """A file with walls and no rooms (kyles) plus the sections typed in
+    Sections (Rear Deck, Porch): the takeoff's own rooms for it, the wall box
+    as the house and the open sections attached to it, so the 3D deck is the
+    takeoff's deck (GC-check-INTEG follow-up to 0e4b883). The house box goes
+    in with them, so the roof and framing paths see the same rooms the takeoff
+    does. Anything else is returned unchanged."""
+    if est_settings is None or not item_dicts:
+        return item_dicts
+    items = [d for d in item_dicts if isinstance(d, dict)]
+    if any(d.get('type') == 'room' for d in items):
+        return item_dicts
+    walls = [d for d in items if d.get('type') == 'wall']
+    if not walls:
+        return item_dicts
+    from estimator import MaterialEstimator
+    est = MaterialEstimator()
+    sections = list(getattr(est_settings, 'building_sections', None) or []) or [
+        {'label': 'Main',
+         'width_ft': getattr(est_settings, 'building_width_ft', 28) or 28,
+         'length_ft': getattr(est_settings, 'building_length_ft', 40) or 40}]
+    classify = str(getattr(est_settings, 'building_type', 'building')) == 'building'
+    rooms = est._rooms_from_walls_and_sections(
+        walls, sections, classify, est._stories_count(est_settings))
+    if not any(r.get('_typed_section') for r in rooms):
+        return item_dicts
+    return list(item_dicts) + [
+        {'type': 'room', 'x': r['x'], 'y': r['y'], 'w': r['w'], 'h': r['h'],
+         'label': r['label']} for r in rooms]
 
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
@@ -7837,6 +7869,18 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
             _hr = [d for d in (primary or {}).get('items', ())
                    if d.get('type') == 'room' and _item_story(d) == 1]
+            _pw = [d for d in (primary or {}).get('items', ()) if d.get('type') == 'wall']
+            if _pw and not any(
+                    not any(k in str(d.get('label', '')).lower()
+                            for k in ('porch', 'deck', 'patio', 'balcony'))
+                    for d in _hr):
+                # Walls and no house room (kyles): the wall box is the house,
+                # the same box the takeoff gives its deck to attach to.
+                _wb = _bbox_of(_pw)
+                if _wb:
+                    _hr = list(_hr) + [{
+                        'type': 'room', 'x': _wb[0], 'y': _wb[1],
+                        'w': _wb[2] - _wb[0], 'h': _wb[3] - _wb[1]}]
             _sp = next((d.get('spacing') for d in g['items']
                         if d.get('type') == 'joist_fill' and d.get('spacing')), None)
             # The deck's drawn posts, as the takeoff assigns them (_post_at_room, CQ r9).

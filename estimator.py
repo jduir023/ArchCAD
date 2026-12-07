@@ -3588,6 +3588,15 @@ class MaterialEstimator:
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
         report = self._run(scene_items, settings)
+        # B4g: a roof plane under 4:12 (shingles) or 3:12 (lapped metal).
+        if not bool(getattr(settings, 'drawn_only', False)):
+            try:
+                for w in self.low_slope_warnings(scene_items, settings):
+                    if w not in report.warnings:
+                        report.warnings.append(w)
+            except Exception:       # a warning must never break the takeoff
+                import logging
+                logging.getLogger(__name__).exception('low-slope warnings failed')
         # B3 GC 14:53: 24 in frost floor; confirm-local warning until a
         # frost depth is set. A saved value under 24 but > 0 is used as 24
         # with a raise note. settings.frost_depth_set comes from the project
@@ -3727,7 +3736,8 @@ class MaterialEstimator:
         # A selection-only run counts what is selected and stops there.
         if not drawn_only and not rooms:
             if walls:
-                rooms.extend(self._rooms_from_walls(walls))
+                rooms.extend(self._rooms_from_walls_and_sections(
+                    walls, sections, classify, n_stories, report.warnings))
             if not rooms:
                 rooms.extend(self._rooms_from_sections(sections, classify, n_stories))
 
@@ -4656,6 +4666,75 @@ class MaterialEstimator:
         return [{'type': 'room', '_synth': True, '_from_walls': True,
                  'x': x0, 'y': y0, 'w': w, 'h': h, 'label': 'building'}]
 
+    # A typed section that has nothing to attach to is said, never skipped.
+    TYPED_SECTION_NO_ROOM = (
+        '{name} typed in Sections but no room to attach it - not counted')
+    _ATTACH_TOL_IN = 6.0
+
+    def _rooms_from_walls_and_sections(self, walls: list, sections: list,
+                                       classify: bool, n_stories: int,
+                                       warnings: list | None = None) -> list[dict]:
+        """The wall box as the house (kyles), plus the typed open sections
+        attached to it (GC-check-INTEG-9ccf620 follow-up, Rear Deck).
+
+        0e4b883 replaced the entered-sections plan with the wall box, so a
+        typed Rear Deck fell out of the takeoff and the 3D view. Now a typed
+        deck is attached to the rear of the wall box (the y-max wall, the
+        side a deck goes on in _rooms_from_sections), a porch to its front,
+        as long as it is no wider than the box. Every other typed row (the
+        enclosed Main, a Garage, an upper floor: the walls already are the
+        building) and a deck wider than the box has no room to attach to:
+        warnings gets one plain line per row, never a silent skip.
+        Returns [] when the file has no usable wall box.
+        """
+        rooms = list(self._rooms_from_walls(walls))
+        if not rooms:
+            return []
+        box = rooms[0]
+        bx0, by0 = box['x'], box['y']
+        bw, bh = box['w'], box['h']
+        y_rear, y_front = by0 + bh, by0
+        typed = []
+        for sec in sections or []:
+            if not isinstance(sec, dict):
+                continue
+            try:
+                w_in = float(sec.get('width_ft', 0) or 0) * 12.0
+                h_in = float(sec.get('length_ft', 0) or 0) * 12.0
+            except (TypeError, ValueError):
+                continue
+            if w_in <= 0 or h_in <= 0:
+                continue
+            typed.append({'type': 'room', '_synth': True, '_typed_section': True,
+                          'w': w_in, 'h': h_in,
+                          'label': str(sec.get('label') or 'Section')})
+        # One result whatever order the rows were typed in: porches, then
+        # decks, then the rest; by name and size.
+        def _rank(d):
+            lab = d['label'].lower()
+            k = self._room_kind(d, classify)
+            return ((0 if 'porch' in lab else 1) if k == 'open' else 2,
+                    lab, d['w'], d['h'])
+        for d in sorted(typed, key=_rank):
+            name = d['label']
+            lab = name.lower()
+            kind = self._room_kind(d, classify)
+            fits = d['w'] <= bw + self._ATTACH_TOL_IN
+            if kind != 'open' or not fits:
+                if warnings is not None:
+                    msg = self.TYPED_SECTION_NO_ROOM.format(name=name)
+                    if msg not in warnings:
+                        warnings.append(msg)
+                continue
+            if 'deck' in lab:
+                d['x'], d['y'] = bx0, y_rear
+                y_rear += d['h']
+            else:
+                y_front -= d['h']
+                d['x'], d['y'] = bx0, y_front
+            rooms.append(d)
+        return rooms
+
     def _rooms_from_sections(self, sections: list[dict], classify: bool,
                              n_stories: int) -> list[dict]:
         """Entered sizes as a plan.
@@ -5248,16 +5327,69 @@ class MaterialEstimator:
         classify = str(getattr(settings, 'building_type', 'building')) == 'building'
         n_stories = self._stories_count(settings)
         if not rooms:
+            sections = list(getattr(settings, 'building_sections', None) or []) or [
+                {'label': 'Main',
+                 'width_ft': getattr(settings, 'building_width_ft', 28) or 28,
+                 'length_ft': getattr(settings, 'building_length_ft', 40) or 40}]
             if walls:
-                rooms = list(self._rooms_from_walls(walls))
+                rooms = list(self._rooms_from_walls_and_sections(
+                    walls, sections, classify, n_stories))
             if not rooms:
-                sections = list(getattr(settings, 'building_sections', None) or []) or [
-                    {'label': 'Main',
-                     'width_ft': getattr(settings, 'building_width_ft', 28) or 28,
-                     'length_ft': getattr(settings, 'building_length_ft', 40) or 40}]
                 rooms = list(self._rooms_from_sections(sections, classify, n_stories))
         return (self._building_model(rooms, walls, classify, n_stories).get('foot_rooms')
                 or rooms)
+
+    # Types with no roof covering to check.
+    _NO_ROOF_TYPES = ('deck', 'pergola')
+
+    def roof_plane_pitches(self, items, settings) -> list:
+        """(plane name, pitch in rise per 12) for every roof plane the takeoff
+        roofs: both faces of each drawn gable piece (with the ridge off-centre
+        the far face is not the drawn pitch: gable_roof_geometry), every hip
+        piece at its own pitch, and one 'Roof' plane at the project pitch
+        where no piece is drawn. Used by the takeoff warnings and the Code
+        Check low-slope rows (B4g), so the two always agree."""
+        btype = str(getattr(settings, 'building_type', 'building') or 'building')
+        if btype in self._NO_ROOF_TYPES:
+            return []
+        planes: list = []
+        if btype in ('building', 'garage', 'shed'):
+            roofs = [d for d in (items or [])
+                     if isinstance(d, dict) and d.get('type') == 'roof']
+            rooms = self._foot_rooms_for_items(items, settings)
+            if not rooms:
+                return []
+            for g in self._roof_piece_geoms(self._drawn_roof_pieces(rooms, roofs), []):
+                rf = g['rf']
+                sp = self._piece_settings(settings, rf)
+                _area, geo, _sides = self._piece_slope_area(g, sp)
+                lab = g['label']
+                if geo is None:                      # hip: one pitch all round
+                    planes.append((lab, float(sp.roof_pitch or 0)))
+                elif geo['offset']:
+                    planes.append((f'{lab}, low-edge face', geo['pitch1']))
+                    planes.append((f'{lab}, far face', geo['pitch2']))
+                else:
+                    planes.append((lab, geo['pitch1']))
+            if planes:
+                return planes
+        pitch = float(getattr(settings, 'roof_pitch', 0) or 0)
+        if btype == 'gazebo':
+            pitch = max(pitch, 6.0)
+        return [('Roof', pitch)]
+
+    def low_slope_warnings(self, items, settings) -> list:
+        """Plain low-slope warnings, one per roof plane and rule, from the
+        baked-in 2024 IRC tables (irc2024_tables.low_slope_message)."""
+        if not bool(getattr(settings, 'include_roofing', True)):
+            return []
+        mat = roof_material_of(settings)
+        out: list = []
+        for plane, pitch in self.roof_plane_pitches(items, settings):
+            msg = _T.low_slope_message(plane, mat, pitch)
+            if msg and msg not in out:
+                out.append(msg)
+        return out
 
     def piece_ceiling_joist_lines(self, items, settings=None):
         """Ceiling joists of the per-drawn-piece roof, as the takeoff lists

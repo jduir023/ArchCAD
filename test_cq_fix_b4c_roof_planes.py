@@ -393,5 +393,8 @@ def test_gc27c3_kyle2_b_warning_count():
     # B3 merge (2024 IRC): the KY / 2015 IRC note becomes the 'Code basis: 2024 IRC'
     # note and the ceiling-joist cite is reworded (both 1 for 1); two lines are new:
     # 'Climate zone not set' (N1102.1.3) and the 24 in minimum-frost note = 27 + 2 = 29.
-    assert len(rep.warnings) == 29, len(rep.warnings)
+    # B4g low-slope (2024 IRC R905.2.2 / R905.1.1): the Upper roof's far face
+    # (ridge_at 0.39, 4:12 drawn = 2.56:12) and the 3:12 strip, both under
+    # shingles' 4:12 double-underlayment line = 29 + 2 = 31.
+    assert len(rep.warnings) == 31, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

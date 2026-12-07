@@ -192,3 +192,65 @@ CITES: dict = {
 def cite(topic: str) -> str:
     """'2024 IRC R806.2' for a CITES topic (KeyError on a typo, on purpose)."""
     return CITES[topic]
+
+# ── Low-slope roofs (B4g, owner request Dec 6, 2026 7:10 PM CT) ─────────────
+# Baked in on purpose: nothing here is looked up at run time. 2024 IRC, pitch
+# in inches of rise per 12 in of run.
+# R905.2.2: asphalt shingles only on 2:12 or steeper; from 2:12 up to (not
+# including) 4:12, double underlayment per R905.1.1.
+SHINGLE_MIN_PITCH: float = 2.0
+SHINGLE_DOUBLE_UNDERLAY_BELOW_PITCH: float = 4.0
+SHINGLE_SLOPE_SECTION: str = 'R905.2.2'
+UNDERLAYMENT_SECTION: str = 'R905.1.1'
+# R905.10.2 item 1: lapped, nonsoldered-seam metal roof panels without applied
+# lap sealant need 3:12 or steeper (with applied lap sealant item 2 allows
+# 1/2:12, standing seam item 3 allows 1/4:12). The takeoff lists no lap
+# sealant on a metal roof, so its lapped panels are the no-sealant case.
+METAL_LAPPED_NO_SEALANT_MIN_PITCH: float = 3.0
+METAL_SLOPE_SECTION: str = 'R905.10.2'
+
+
+def _pitch_text(pitch: float) -> str:
+    return f'{float(pitch):.2f}'.rstrip('0').rstrip('.')
+
+
+def low_slope_finding(material: str, pitch: float) -> str | None:
+    """None when this pitch is fine for the covering, else which rule it
+    breaks: 'shingle_not_allowed', 'shingle_double_underlay' or
+    'metal_lapped_no_sealant'. A small tolerance keeps 4:12 drawn as 3.999
+    from warning."""
+    p = float(pitch or 0.0)
+    eps = 0.005
+    if str(material or '').lower() == 'metal':
+        if p < METAL_LAPPED_NO_SEALANT_MIN_PITCH - eps:
+            return 'metal_lapped_no_sealant'
+        return None
+    if p < SHINGLE_MIN_PITCH - eps:
+        return 'shingle_not_allowed'
+    if p < SHINGLE_DOUBLE_UNDERLAY_BELOW_PITCH - eps:
+        return 'shingle_double_underlay'
+    return None
+
+
+def low_slope_message(plane: str, material: str, pitch: float) -> str | None:
+    """The plain warning for one roof plane, or None when it is fine."""
+    kind = low_slope_finding(material, pitch)
+    if kind is None:
+        return None
+    pt = _pitch_text(pitch)
+    if kind == 'shingle_not_allowed':
+        return (f'Roof plane "{plane}" is {pt}:12. Asphalt shingles are not '
+                f'allowed below {SHINGLE_MIN_PITCH:g}:12 ({IRC_EDITION} '
+                f'{SHINGLE_SLOPE_SECTION}). Use a low-slope roof covering or '
+                f'raise the pitch.')
+    if kind == 'shingle_double_underlay':
+        return (f'Roof plane "{plane}" is {pt}:12. Shingles below '
+                f'{SHINGLE_DOUBLE_UNDERLAY_BELOW_PITCH:g}:12 need double '
+                f'underlayment ({IRC_EDITION} {SHINGLE_SLOPE_SECTION} / '
+                f'{UNDERLAYMENT_SECTION}); the takeoff lists a single layer, '
+                f'so order the second one.')
+    return (f'Roof plane "{plane}" is {pt}:12. Lapped metal panels with no '
+            f'lap sealant need {METAL_LAPPED_NO_SEALANT_MIN_PITCH:g}:12 or '
+            f'steeper ({IRC_EDITION} {METAL_SLOPE_SECTION}). The takeoff '
+            f'lists no lap sealant: add applied lap sealant, use standing-seam '
+            f'panels, or raise the pitch.')

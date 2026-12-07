@@ -180,7 +180,44 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_uplift(report, items, settings, lazy, ky)
     check_girders(report, items, settings, lazy)
     check_stick_roof_framing(report, items, settings)
+    check_low_slope(report, items, settings)
 
+
+
+def check_low_slope(report, items: list[dict], settings) -> None:
+    """Low-slope roof rows (2024 IRC R905.2.2 / R905.1.1 / R905.10.2), one per
+    roof plane and rule, including both faces of an off-centre ridge. Same
+    planes and same text as the takeoff warning (estimator.roof_plane_pitches
+    and irc2024_tables.low_slope_message); the numbers are baked into
+    irc2024_tables, nothing is looked up."""
+    if not bool(getattr(settings, 'include_roofing', True)):
+        return
+    import irc2024_tables as T
+    from estimator import MaterialEstimator, roof_material_of
+    est = MaterialEstimator()
+    mat = roof_material_of(settings)
+    seen = set()
+    for plane, pitch in est.roof_plane_pitches(items, settings):
+        kind = T.low_slope_finding(mat, pitch)
+        if kind is None:
+            continue
+        msg = T.low_slope_message(plane, mat, pitch)
+        if msg in seen:
+            continue
+        seen.add(msg)
+        pt = T._pitch_text(pitch)
+        if kind == 'shingle_not_allowed':
+            sec, req = T.SHINGLE_SLOPE_SECTION, (
+                f'shingles only on {T.SHINGLE_MIN_PITCH:g}:12 or steeper')
+        elif kind == 'shingle_double_underlay':
+            sec = f'{T.SHINGLE_SLOPE_SECTION} / {T.UNDERLAYMENT_SECTION}'
+            req = (f'double underlayment below '
+                   f'{T.SHINGLE_DOUBLE_UNDERLAY_BELOW_PITCH:g}:12')
+        else:
+            sec, req = T.METAL_SLOPE_SECTION, (
+                f'lapped metal panels with no lap sealant: '
+                f'{T.METAL_LAPPED_NO_SEALANT_MIN_PITCH:g}:12 or steeper')
+        report.add(f'Roof slope {sec}', 'roof', f'{plane}: {pt}:12', req, msg, 'WARN')
 
 
 def check_stick_roof_framing(report, items: list[dict], settings) -> None:
