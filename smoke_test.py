@@ -2655,13 +2655,17 @@ def s21_insulation_r15_and_blowin():
         ceiling_insul_r=30, attic_insul='blow_cellulose'))
     batt = _find(r, 'batt', 'r-15')
     assert batt and int(batt.qty) == 33, getattr(batt, 'qty', None)
-    cell = _find(r, 'blow-in cellulose')
-    assert cell and int(cell.qty) == 45, getattr(cell, 'qty', None)
+    # OWNER5 (GC-17 P0-H7): a ceiling R below code_tables.INSUL_CEILING_R
+    # is raised (R-30 -> R-60). There is no bag chart at that R, so the
+    # list is the attic area (batts or blown-in per the product chart).
+    import code_tables as _ct
+    attic = _find(r, 'attic insulation', f'r-{int(_ct.INSUL_CEILING_R)}')
+    assert attic and attic.unit == 'sqft' and int(attic.qty) == 1200, getattr(attic, 'qty', None)
     r2 = _E(items, **_only(
         'insulation', waste_pct=0, wall_insul='R-13',
         ceiling_insul_r=30, attic_insul='blow_fiberglass'))
-    fg = _find(r2, 'blow-in fiberglass')
-    assert fg and int(fg.qty) == 18, getattr(fg, 'qty', None)
+    attic2 = _find(r2, 'attic insulation', f'r-{int(_ct.INSUL_CEILING_R)}')
+    assert attic2 and attic2.unit == 'sqft' and int(attic2.qty) == 1200, getattr(attic2, 'qty', None)
 
 def s21_vinyl_board_and_batten():
     items = _wrect(20, 16) + [_room(20, 16)]
@@ -3738,7 +3742,12 @@ def s23_style_apply_undo():
 
 
 def s23_drawn_roof_hips():
-    """A dragged roof piece hips in 3D. Rooms stay the fallback."""
+    """A dragged roof piece has a 3D roof. Rooms stay the fallback.
+
+    OWNER5 (GC-17 A1): a new piece always saves ridge 'y', and a saved
+    ridge is a gable in the takeoff and in 3D. Old files with no ridge
+    key still hip. build_model(..., roof_style='hip') still checks hips.
+    """
     import os
     import tempfile
     from PySide6.QtCore import QEvent, Qt
@@ -3832,7 +3841,8 @@ def s23_drawn_roof_hips():
     app.processEvents()
     dlg = w._viewer3d_dialog
     assert isinstance(dlg, Viewer3DDialog)
-    assert dlg._roof.currentText() == 'hip'
+    # OWNER5 (GC-17 A1): a new drawn piece saves ridge 'y' and opens as gable.
+    assert dlg._roof.currentText() == 'gable'
     assert any(f.get('m') == 'roof' for f in dlg._view._faces)
     dlg.close()
     w._canvas._undo_stack.setClean()
