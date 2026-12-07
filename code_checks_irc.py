@@ -1905,7 +1905,8 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         table_w = 2.0 * g['bay_ft']
         basis = (f"{g['bay_ft']:.1f} ft tributary = {table_w:.1f} ft table width, "
                  f"{spec}")
-        check = (f"Dropped floor girder ({g['place']}), {spec}, {g['n']} line(s), "
+        check = (f"Dropped floor {'Cantilever' if word == 'cantilever' else 'girder'} "
+                 f"({g['place']}), {spec}, {g['n']} line(s), "
                  f"posts every {g['post_ft']:g} ft; top braced by lapped joists "
                  '(Table R602.7 note); No. 2 DF-L/HF/SP/SPF')
         prov = f"{g['post_ft']:g} ft between posts"
@@ -1915,7 +1916,7 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
             why = (f'{table_w:.1f} ft table width is outside 12-36 ft' if known
                    else f'{spec} is not a Table R602.7(2) size')
             report.add(title, loc, check,
-                       f'no Table R602.7(2) value: {why}; engineer the girder',
+                       f'no Table R602.7(2) value: {why}; engineer the {word}',
                        prov, 'WARN')
             continue
         if post_in > max1 + 1e-6:

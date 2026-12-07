@@ -5706,7 +5706,7 @@ def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None):
             pts = [(x, y + g_off - gw), (x + w, y + g_off - gw),
                    (x + w, y + g_off + gw), (x, y + g_off + gw)]
         _prism(faces, pts, gz0, gz1, 'beam', story)
-        _tally('girder')
+        _tally('cantilever')
         if upper:
             continue
         gz = _grade_z(kind or 'crawl') if lay['girder_posts'] else None
@@ -5718,7 +5718,7 @@ def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None):
             if gz is not None and gz0 - gz > 1.0:
                 # Sawn framing (beam material), not a finished porch post.
                 _axis_box(faces, px, py, ps, ps, gz, gz0, 'beam', story)
-                _tally('girder_post')
+                _tally('cantilever_post')
     return lay
 
 
