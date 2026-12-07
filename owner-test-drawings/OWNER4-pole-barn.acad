@@ -14,7 +14,7 @@
   "items": [
     {
       "type": "room",
-      "id": "fefaeaae-73ed-494e-8661-e9998a708538",
+      "id": "252fc89d-449a-4312-9dae-364a8e439450",
       "x": 0.0,
       "y": 0.0,
       "w": 360.0,
@@ -24,19 +24,20 @@
     },
     {
       "type": "roof",
-      "id": "b7b7737e-c8e7-47fa-a7a3-25ce2d7ac9fa",
+      "id": "df72f740-7c29-4058-91f2-b82e244371c0",
       "x": 0.0,
       "y": 0.0,
       "w": 360.0,
       "h": 480.0,
       "label": "",
       "pitch": 4,
+      "ridge": "y",
       "ridge_at": 0.5,
       "layer_idx": 0
     },
     {
       "type": "wall",
-      "id": "5be62c17-86b7-49d0-ad97-4e18ad0f3135",
+      "id": "459ca56b-5d14-47eb-8859-01cf2d567530",
       "x1": 0.0,
       "y1": 0.0,
       "x2": 360.0,
@@ -46,7 +47,7 @@
     },
     {
       "type": "wall",
-      "id": "7946a78c-d29b-4569-be95-fe2c29f37d31",
+      "id": "f10b666d-1a40-4dd2-a7ab-346f38658128",
       "x1": 360.0,
       "y1": 0.0,
       "x2": 360.0,
@@ -56,7 +57,7 @@
     },
     {
       "type": "wall",
-      "id": "25ff0dda-2584-4574-9dfd-15382bb5a9a9",
+      "id": "b73f3de8-a69f-4332-9aa0-242df6b24f1e",
       "x1": 360.0,
       "y1": 480.0,
       "x2": 0.0,
@@ -66,7 +67,7 @@
     },
     {
       "type": "wall",
-      "id": "62af075a-0477-4f4c-9504-12c0043cd92a",
+      "id": "304a7ecd-7964-495c-81ed-d074c67eeaac",
       "x1": 0.0,
       "y1": 480.0,
       "x2": 0.0,
@@ -76,39 +77,39 @@
     },
     {
       "type": "door",
-      "id": "3c506a62-fca1-43bd-90eb-87b30974dd76",
+      "id": "e9f3cb9e-78db-4d16-8a7b-4b0eeb0c4225",
       "x": 120.0,
       "y": 0.0,
       "width": 120.0,
       "height": 96.0,
       "rotation": 0.0,
       "door_style": "overhead",
-      "wall_id": "5be62c17-86b7-49d0-ad97-4e18ad0f3135",
+      "wall_id": "459ca56b-5d14-47eb-8859-01cf2d567530",
       "offset_in": 120.0,
       "layer_idx": 0
     },
     {
       "type": "door",
-      "id": "a8de3da8-79da-41a4-9f21-4430363f0627",
+      "id": "e3a9ce89-aaa8-4c6c-9df9-bb1211b8c938",
       "x": 0.0,
       "y": 114.0,
       "width": 36.0,
       "height": 80.0,
       "rotation": -90.0,
       "door_style": "entry",
-      "wall_id": "62af075a-0477-4f4c-9504-12c0043cd92a",
+      "wall_id": "304a7ecd-7964-495c-81ed-d074c67eeaac",
       "offset_in": 366.0,
       "layer_idx": 0
     },
     {
       "type": "window",
-      "id": "52a53c83-f2bd-4cc7-b2a9-f1b362d73736",
+      "id": "c9b59ca6-e229-4731-a077-b39cc195c3b7",
       "x1": 360.0,
       "y1": 222.0,
       "x2": 360.0,
       "y2": 258.0,
       "height": 36.0,
-      "wall_id": "7946a78c-d29b-4569-be95-fe2c29f37d31",
+      "wall_id": "f10b666d-1a40-4dd2-a7ab-346f38658128",
       "offset_in": 222.0,
       "layer_idx": 0
     }
@@ -125,6 +126,7 @@
     "stick_roof_style": "gable",
     "rafter_overhang_ft": 1.5,
     "include_roof": true,
+    "include_siding": true,
     "pb_band_size": "",
     "pb_hole_dia_in": 0.0,
     "pb_bags_per_hole": 0.0,

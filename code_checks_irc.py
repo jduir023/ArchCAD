@@ -437,8 +437,14 @@ def check_stairs(report, items: list[dict], settings) -> None:
         return
     rails = _fixtures(items, HANDRAIL_FIXTURES + GUARD_FIXTURES)
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
-    rise = deck_height_in(settings) if deckish else story_rise_in(settings)
-    rise_note = 'deck height' if deckish else 'one story'
+    rise0 = deck_height_in(settings) if deckish else story_rise_in(settings)
+    rise_note0 = 'deck height' if deckish else 'one story'
+    # OWNER5 (GC-17 P2-D2): a stair at a deck room with an entered Deck
+    # height rises that height; it is an outside stair (no drywall), and the
+    # deck takeoff orders its handrail (estimator _deck_stair_lines).
+    deck_surfs = _deck_surfaces(items, settings)
+    taken_off = str(getattr(settings, 'building_type', '')) in ('building', 'deck')
+    any_inside = False
 
     try:
         from estimator import FIXTURE_MATERIALS as _fx_mat
@@ -449,6 +455,13 @@ def check_stairs(report, items: list[dict], settings) -> None:
     for idx, st in enumerate(canonical_order(stairs)):
         loc = f'stair {idx + 1}'
         kind = STAIR_FIXTURE_KINDS[st['fixture_type']]
+        deck_s = next((s for s in deck_surfs if s.get('entered')
+                       and _rects_touch(_rect(st), s['rect'], _NEAR_TOL_IN)), None)
+        if deck_s is not None:
+            rise, rise_note = deck_s['entered'], f"entered height of {deck_s['label']}"
+        else:
+            rise, rise_note = rise0, rise_note0
+            any_inside = True
         w, h = _f(st.get('w')), _f(st.get('h'))
         if w <= 0 or h <= 0:
             report.add('Stair R311.7', loc,
@@ -475,6 +488,12 @@ def check_stairs(report, items: list[dict], settings) -> None:
                        f'>= {_fmt_in(SPIRAL_MIN_WIDTH_IN)} clear',
                        f'{_fmt_in(radius)} radius drawn',
                        'ERROR' if radius < SPIRAL_MIN_WIDTH_IN else 'WARN')
+        elif deck_s is not None:
+            report.add('Stair width R311.7.1', loc,
+                       'Outside deck stair, drawn width is the clear width (no drywall)',
+                       f'>= {_fmt_in(STAIR_MIN_WIDTH_IN)} clear',
+                       f'{_fmt_in(width)} drawn',
+                       'ERROR' if width + 0.05 < STAIR_MIN_WIDTH_IN else 'OK')
         else:
             # Drawn width is to the framing; 1/2" drywall per side takes 1" off.
             if width + 0.05 < STAIR_MIN_WIDTH_IN:
@@ -521,6 +540,8 @@ def check_stairs(report, items: list[dict], settings) -> None:
             near = [r for r in rails if _rects_touch(st_rect, _rect(r), _NEAR_TOL_IN)]
             in_takeoff = any('handrail' in str(t[1]).lower()
                              for t in _fx_mat.get(st['fixture_type'], []))
+            if deck_s is not None and kind == 'straight' and taken_off:
+                in_takeoff = True      # deck stair takeoff orders the handrail
             lo, hi = HANDRAIL_HEIGHT_IN
             req = f'1 side, {lo:g}-{hi:g}" high ({n} risers)'
             # Height is never in the drawing, so this row cannot be OK.
@@ -536,10 +557,11 @@ def check_stairs(report, items: list[dict], settings) -> None:
             report.add('Handrail R311.7.8', loc,
                        'Handrail on a flight with 4 or more risers', req, prov, sev)
 
-    report.add('Fireblocking R302.11', 'stair stringers',
-               'Fireblock concealed space between stringers at top and bottom '
-               '(R302.11 item 3)',
-               'top and bottom of each run', 'not modeled', 'WARN')
+    if any_inside:      # an open outside deck stair has no concealed space
+        report.add('Fireblocking R302.11', 'stair stringers',
+                   'Fireblock concealed space between stringers at top and bottom '
+                   '(R302.11 item 3)',
+                   'top and bottom of each run', 'not modeled', 'WARN')
 
 
 # ── R312 Guards ──────────────────────────────────────────────────────────────
@@ -602,6 +624,13 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
         return any(_near_rect(_f(p.get('x')), _f(p.get('y')), r, _DECK_POST_TOL_IN)
                    for p in posts)
 
+    def _post_hts(r):
+        # OWNER5: post heights the takeoff worked out (CodeChecker passes
+        # them on the post dicts); none on a plain drawing.
+        return [_f(p.get('post_height_ft')) for p in posts
+                if p.get('post_height_ft') is not None
+                and _near_rect(_f(p.get('x')), _f(p.get('y')), r, _DECK_POST_TOL_IN)]
+
     out = []
     for rm in items:
         if rm.get('type') != 'room':
@@ -612,6 +641,7 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
         r = _rect(rm)
         out.append({'label': label, 'rect': r, 'story': _story_of(rm),
                     'posts': _has_posts(r),
+                    'post_hts': _post_hts(r),
                     'entered': entered_deck_height_in(rm)})
     n_fill = 0
     for jf in canonical_order(items):
@@ -635,6 +665,15 @@ def _derived_height_in(surf: dict, settings) -> float | None:
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
     if surf['posts'] or deckish:
         above = max(0, surf['story'] - 1) * story_rise_in(settings)
+        hts = surf.get('post_hts') or []
+        if surf['posts'] and hts:
+            import copy as _copy
+            s2 = _copy.copy(settings)
+            try:
+                s2.post_height_ft = max(hts)
+                return deck_height_in(s2) + above
+            except (AttributeError, TypeError, ValueError):
+                pass
         return deck_height_in(settings) + above
     return None
 
@@ -675,6 +714,8 @@ def check_guards(report, items: list[dict], settings) -> None:
         # The entered height always wins. Say so when the drawn posts or the
         # project settings give a different height.
         disagree = ''
+        # OWNER5 (GC-17 P2-D3): the derived height reads the takeoff's post
+        # height when the Code Check passes it on the drawn posts.
         if entered:
             derived = _derived_height_in(surf, settings)
             if derived is not None and abs(derived - entered) > 1.0:
@@ -1214,6 +1255,12 @@ def check_studs(report, items: list[dict], settings) -> None:
     if not walls:
         return
     size = str(getattr(settings, 'stud_size', '2x4') or '2x4')
+    # OWNER5: the drawn wall type sets the exterior stud size (a 6 in / 8 in
+    # exterior wall is framed 2x6), the same rule the takeoff uses.
+    _ext = [str(w.get('wall_type') or '') for w in walls
+            if str(w.get('wall_type') or '').startswith('exterior')]
+    if _ext and all(t in ('exterior_6', 'exterior_8') for t in _ext):
+        size = '2x6'
     spacing = _f(getattr(settings, 'stud_spacing', 16), 16)
     height_ft = _f(getattr(settings, 'ceiling_ht_ft', 8.0), 8.0)
     _low, top = _story_span(items, settings)

@@ -14,7 +14,7 @@
   "items": [
     {
       "type": "room",
-      "id": "641aa24a-700d-4b9f-abb6-3a6eab167ef2",
+      "id": "4273ff93-456b-4547-9a57-ec9ffc8d78a3",
       "x": 0.0,
       "y": -288.0,
       "w": 288.0,
@@ -24,7 +24,7 @@
     },
     {
       "type": "room",
-      "id": "d7b93e95-b104-490b-8cf3-2b30607c5e71",
+      "id": "43c23038-983b-47d7-a6d3-d9e508108d1f",
       "x": 48.0,
       "y": 0.0,
       "w": 192.0,
@@ -35,7 +35,7 @@
     },
     {
       "type": "wall",
-      "id": "987cb857-922f-4264-9601-2243f4ff9981",
+      "id": "768c8fd4-8b63-4766-b672-1444330b5dea",
       "x1": 0.0,
       "y1": -288.0,
       "x2": 288.0,
@@ -45,7 +45,7 @@
     },
     {
       "type": "wall",
-      "id": "499cd442-337f-4c10-a3cc-3af7927a525c",
+      "id": "aab64fe8-b908-4427-a5b6-110707f76e83",
       "x1": 288.0,
       "y1": -288.0,
       "x2": 288.0,
@@ -55,7 +55,7 @@
     },
     {
       "type": "wall",
-      "id": "246a9f25-5065-4772-b67f-538e0ab00892",
+      "id": "c21ad20c-07a4-4892-8997-d27dcb9e3584",
       "x1": 288.0,
       "y1": 0.0,
       "x2": 0.0,
@@ -65,7 +65,7 @@
     },
     {
       "type": "wall",
-      "id": "3dbbb473-517f-4379-8cdf-23f4e8285dfb",
+      "id": "240649b8-30ad-4fc9-ae4f-9982cfd0222d",
       "x1": 0.0,
       "y1": 0.0,
       "x2": 0.0,
@@ -75,20 +75,20 @@
     },
     {
       "type": "door",
-      "id": "bdcf79db-1054-4d0d-85be-ca6012de7d74",
+      "id": "6940619a-7ab8-40c6-a350-d85f94bd0546",
       "x": 180.0,
       "y": 0.0,
       "width": 72.0,
       "height": 80.0,
       "rotation": 180.0,
       "door_style": "glass",
-      "wall_id": "246a9f25-5065-4772-b67f-538e0ab00892",
+      "wall_id": "c21ad20c-07a4-4892-8997-d27dcb9e3584",
       "offset_in": 108.0,
       "layer_idx": 0
     },
     {
       "type": "joist_fill",
-      "id": "0ef60c1a-134f-4a65-87f9-06ddb8a3f9a8",
+      "id": "3d5d88eb-ef05-4281-abad-b266a66167ca",
       "x": 48.0,
       "y": 0.0,
       "w": 192.0,
@@ -102,7 +102,7 @@
     },
     {
       "type": "post",
-      "id": "c8c20422-f155-4e6c-94b0-34e0348d33fa",
+      "id": "ba2b69df-d190-47b2-a33d-d1af5f7b9474",
       "x": 48.0,
       "y": 132.0,
       "size": 5.5,
@@ -110,7 +110,7 @@
     },
     {
       "type": "post",
-      "id": "e5573209-d81f-46ad-b6dc-73926cbbefd0",
+      "id": "14363a61-16eb-4f50-b9e4-89c845e74156",
       "x": 144.0,
       "y": 132.0,
       "size": 5.5,
@@ -118,7 +118,7 @@
     },
     {
       "type": "post",
-      "id": "e0b402fe-4978-4cf9-9e8a-db2214aa1e97",
+      "id": "bc339fd6-c639-4dba-8081-60e6d3c25225",
       "x": 240.0,
       "y": 132.0,
       "size": 5.5,
@@ -126,12 +126,23 @@
     },
     {
       "type": "fixture",
-      "id": "6e152f8a-da89-499a-8c38-280217e9182f",
+      "id": "f459c5de-54d3-40ce-b65c-78b53213f197",
       "fixture_type": "st_straight",
       "x": 120.0,
       "y": 144.0,
       "w": 36.0,
       "h": 36.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "b5b8b845-9584-4d39-8d37-cd4e1bf3eab8",
+      "fixture_type": "st_guardrail",
+      "x": 204.0,
+      "y": 144.0,
+      "w": 96.0,
+      "h": 3.0,
       "rotation": 0.0,
       "layer_idx": 0
     }
@@ -147,12 +158,13 @@
     "roof_framing": "truss",
     "stick_roof_style": "gable",
     "rafter_overhang_ft": 1.5,
+    "include_siding": false,
     "foundation_label": "Posts (6x6)",
     "pb_band_size": "",
     "pb_hole_dia_in": 0.0,
     "pb_bags_per_hole": 0.0,
-    "building_type": "building",
-    "building_type_label": "House - Single Story",
+    "building_type": "deck",
+    "building_type_label": "Deck",
     "ceiling_ht_ft": 8.0,
     "pb_col_height_ft": 12.0
   }

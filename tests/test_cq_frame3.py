@@ -1001,8 +1001,10 @@ def test_cq_frame3_pole_wainscot_off_takeoff_identical_to_missing():
     assert not any('wainscot' in ln.description.lower() for ln in off.lines)
     # Sheet lengths are full wall height (12 ft / 144 in eave).
     text = a
-    assert '30@144"' in text
-    assert '4@204"' in text
+    # OWNER5 (GC-17 P2-B2): 28 eave sheets; the 2 spares are full length to
+    # the highest gable point (204"), next to the 4 gable sheets at 204".
+    assert '28@144"' in text
+    assert '6@204"' in text
     assert 'Wainscot trim' not in text
 
 
@@ -1016,8 +1018,7 @@ def test_cq_frame3_pole_wainscot_takeoff_3ft_splits_sheets_and_lists_z_trim():
         pb_wainscot_color='#535654', pb_wall_color='#c5bda0',
         pb_trim_color='#292d2d'))
     off_txt, on_txt = render_material_list(off), render_material_list(on)
-    assert '30@144"' in off_txt
-    assert '4@204"' in off_txt
+    assert '28@144"' in off_txt and '6@204"' in off_txt
     # Upper sheets: 12 ft - 3 ft = 9 ft = 108"; gables lose 36".
     assert '30@108"' in on_txt
     assert '30@144"' not in on_txt
@@ -1069,10 +1070,10 @@ def test_cq_frame3_pole_wainscot_takeoff_6ft_and_opening_cutouts():
     t6 = render_material_list(on6)
     t3 = render_material_list(on3)
     t0 = render_material_list(off)
-    assert '30@144"' in t0
+    assert '28@144"' in t0 and '6@204"' in t0
     assert '30@108"' in t3
     assert '30@72"' in t6
-    assert '4@204"' in t0
+    assert '6@204"' in t0       # 4 gable sheets + 2 spares at the high point
     assert '4@168"' in t3
     assert '4@132"' in t6   # 204-72
     w3 = next(ln for ln in on3.lines if 'wainscot panel' in ln.description.lower())

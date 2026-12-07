@@ -82,6 +82,7 @@ _EST_MANAGED_KEYS = frozenset((
     'pb_wainscot_color', 'wainscot_on', 'wainscot_height_ft', 'wainscot_material',
     'wainscot_color', 'deck_surface', 'deck_cover',
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
+    'include_siding',
 ))
 
 WIND_SPEED_MIN = 85
@@ -5342,6 +5343,11 @@ class MainWindow(QMainWindow):
             self._est_chk_roof_extras.setChecked(key in ('garage', 'shed'))
             self._est_chk_siding.setChecked(True)
             self._est_chk_siding.setEnabled(True)
+            # OWNER5 (GC-17 P1-S1): a shed is unheated: no drywall, insulation
+            # or flooring by default (the user can still tick them).
+            for _chk in (self._est_chk_drywall, self._est_chk_insulation,
+                         self._est_chk_flooring):
+                _chk.setChecked(key != 'shed')
         elif key == 'deck':
             # A deck has no roof: switching House -> Deck must not carry the
             # house's roof boxes over (GC F5; B4-13 deck has no roof framing).
@@ -5481,6 +5487,14 @@ class MainWindow(QMainWindow):
             else:
                 chk.setChecked(False)
                 chk.setEnabled(False)
+        if is_pb:
+            # OWNER5 (GC-17 P1-B0): a pole barn's wall cladding (metal panels,
+            # trims, wall screws) is its siding, so the box stays usable and is
+            # on for a new barn. While a file opens it stays as before; the
+            # file's saved include_siding then wins.
+            self._est_chk_siding.setEnabled(True)
+            if not getattr(self, '_est_loading', False):
+                self._est_chk_siding.setChecked(True)
 
         # cq-fix-integ (ruling 2026-12-06 11:44, b4b wins): B2's house/deck roof
         # rule runs only on File > New, Start a house / a preset, or the user's
@@ -6834,7 +6848,7 @@ class MainWindow(QMainWindow):
             return None
         set_roof = any(
             d.get('type') == 'roof' and (
-                d.get('ridge') == 'x'
+                d.get('ridge') in ('x', 'y')
                 or d.get('plate_in') not in (None, '', 0, 0.0)
                 or d.get('peak_in') not in (None, '', 0, 0.0)
                 or d.get('ridge_at') not in (None, ''))
@@ -9205,6 +9219,10 @@ class MainWindow(QMainWindow):
                 est['include_roof'] = bool(self._est_chk_roof.isChecked())
         elif getattr(self, '_est_roof_in_file', False) or self._est_chk_roof.isChecked():
             est['include_roof'] = bool(self._est_chk_roof.isChecked())
+        # OWNER5 (GC-17 P1-B0): Include: Siding is always saved, so a pole
+        # barn's wall metal is on the list when the file reopens. Old files
+        # with no key open as before.
+        est['include_siding'] = bool(self._est_chk_siding.isChecked())
         # B4-6: same rule for the Materials foundation. Old files stay field-free
         # while the combo shows the old default; new projects save it.
         _fdn_txt = self._est_foundation.currentText()
@@ -9296,6 +9314,7 @@ class MainWindow(QMainWindow):
         overhang_ft = RAFTER_OVERHANG_LEGACY_FT
         overhang_in_file = False
         roof_inc = None          # B4-13: absent = old default (off), set by the caller
+        siding_inc = None        # OWNER5: absent = as before (the type rule)
         fdn_label = None         # B4-6: absent = old default (Posts), set by the caller
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
@@ -9399,6 +9418,8 @@ class MainWindow(QMainWindow):
                 overhang_in_file = 'rafter_overhang_ft' in est
                 if 'include_roof' in est:
                     roof_inc = bool(est.get('include_roof'))
+                if 'include_siding' in est:
+                    siding_inc = bool(est.get('include_siding'))
                 if isinstance(est.get('foundation_label'), str):
                     fdn_label = est.get('foundation_label')
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
@@ -9456,6 +9477,10 @@ class MainWindow(QMainWindow):
             if roof_inc is not None:
                 self._est_chk_roof.setChecked(roof_inc)      # a saved value wins
             self._est_roof_in_file = roof_inc is not None
+            if siding_inc is not None:                         # a saved value wins
+                if siding_inc:
+                    self._est_chk_siding.setEnabled(True)
+                self._est_chk_siding.setChecked(siding_inc)
             if fdn_label is not None and self._est_foundation.findText(fdn_label) >= 0:
                 self._est_foundation.blockSignals(True)       # keep the file's 3D key
                 self._est_foundation.setCurrentText(fdn_label)
@@ -11140,6 +11165,7 @@ class MainWindow(QMainWindow):
                 it.peak_in = peak
             if hasattr(it, 'ridge'):
                 it.ridge = rd or 'y'
+                it._ridge_saved = True     # set in the panel: saved, 'y' too
             if hasattr(it, 'ridge_at'):
                 it.ridge_at = at
             if hasattr(it, 'overhang_in'):

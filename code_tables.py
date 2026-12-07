@@ -1571,3 +1571,27 @@ def header_span_r602_7_1(size: str, plies: int, building_width_ft: float,
                 return float(s1), int(n1)
             return s0 + (s1 - s0) * f, max(int(n0), int(n1))
     return float(cells[-1][0]), int(cells[-1][1])
+
+
+# ── OWNER5 (GC-17 P0-H6): crawl space ventilation, 2024 IRC R408.2 ───────────
+# 1 sq ft of net free vent area per 150 sq ft of crawl, or per 1,500 sq ft
+# with a Class I vapor retarder ground cover (exception), and one vent within
+# 3 ft of each corner. The vent's own net free area is the product label's;
+# CRAWL_VENT_NET_SF_EACH is the app's assumed 8x16 vent (check the label).
+CRAWL_VENT_SF_PER_NET_SF = 150.0
+CRAWL_VENT_SF_PER_NET_SF_COVERED = 1500.0
+CRAWL_VENT_CORNER_FT = 3.0
+CRAWL_VENT_NET_SF_EACH = 0.33
+CRAWL_GROUND_COVER_UP_WALL_FT = 0.5     # turned up the foundation wall
+CRAWL_GROUND_COVER_ROLL_SF = 1000.0     # 6-mil poly roll
+
+# ── OWNER5 (GC-17 P0-H7): insulation R-values, PROVISIONAL ────────────────────
+# GC-17 values for climate zone 4A. HOLD: to be checked against the 2024 IRC
+# Table N1102.1.3 before they are final; the takeoff reads them from here.
+INSUL_PROVISIONAL = True
+INSUL_CLIMATE_ZONE = '4A'
+INSUL_WALL_2X6_R = 21         # 2x6 cavity batt (the R-20 wall row)
+INSUL_CEILING_R = 60          # ceiling / attic minimum
+INSUL_FLOOR_R = 19            # floor over a vented crawl or piers
+INSUL_PROVISIONAL_NOTE = ('provisional R-value, to be checked against 2024 IRC '
+                          'Table N1102.1.3')
