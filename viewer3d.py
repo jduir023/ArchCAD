@@ -351,6 +351,7 @@ _EST_SETTINGS = None
 # the member-count gate compare it with the takeoff.
 _FRAMING_TALLY: dict = {}
 _PIECE_FRAMING_TALLY: list = []
+_CRAWL_CANT_COUNTS: dict = {}
 
 
 def _tally(kind, n=1):
@@ -360,6 +361,12 @@ def _tally(kind, n=1):
 def last_framing_counts() -> dict:
     """Members the last build_model drew, by kind (floor_joist, girder, ...)."""
     return dict(_FRAMING_TALLY)
+
+
+def last_crawl_cantilever_counts() -> dict:
+    """Whole-house crawl Cantilever lines and posts the last build_model drew
+    (the same counts the list uses; empty when that path was not used)."""
+    return dict(_CRAWL_CANT_COUNTS)
 
 
 def last_piece_framing_counts() -> list:
@@ -4190,7 +4197,7 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
         bare = [r for r in model['ground_cond']
                 if not any(est._rects_overlap(r, jf) for jf in house_jf)]
         for reg in est._regions_for_rooms(bare):
-            house_jf.append(dict(reg, type='joist_fill', direction='h'))
+            house_jf.append(dict(reg, type='joist_fill', direction='h', _auto=True))
         return house_jf, deck_jf
 
 
@@ -4446,6 +4453,15 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
             'blocks': blocks, 'girder_blocks': girder_blocks,
             'blocks_per_row': num_interior + 1,
         }
+
+
+    @staticmethod
+    def whole_house_crawl_layout(items, s=None):
+        """The takeoff's whole-house crawl Cantilever lines and interior
+        posts (pads stay takeoff-only). None when the list uses the
+        room-by-room path."""
+        s = framing_layout.settings_or_default(s)
+        return framing_layout._est().whole_house_crawl_members(items, s)
 
 
     # ── Drawn deck (CQ-09 group: GC-A10/A11 deck half, CQ-05) ─────────────────
@@ -5606,10 +5622,63 @@ def _region_box(jf):
     return x, y, float(jf.get('w', 0)), float(jf.get('h', 0))
 
 
-def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None):
+def _draw_shared_cantilevers(faces, lay, z_top, kind, story):
+    """Whole-house crawl Cantilever lines and interior posts (no pads)."""
+    global _CRAWL_CANT_COUNTS
+    _fl = framing_layout
+    s = _fl_settings(kind)
+    system = _fl.floor_system(s) or '2x10'
+    joist = lay.get('joist') or ('2x12' if system == '2x12' else '2x10')
+    z1 = float(z_top)
+    z0 = z1 - float(_fl.floor_depth_in(system, s) or _fl.joist_depth_in(joist, 9.25))
+    post_sp = float(lay.get('post_sp') or getattr(s, 'post_spacing_x_ft', 8) or 8)
+    plans = lay.get('plans') or []
+    bay_ft = (plans[0]['bay'] / 12.0) if plans else 16.0
+    got = _fl._est()._house_girder(
+        round(max(1.0, bay_ft), 1), post_sp,
+        bool(getattr(s, 'prefer_2ply_beams', False)))
+    spec = (got[0] if got else '3-2x10')
+    try:
+        plies = int(spec.split('-', 1)[0]) if '-' in spec else 2
+    except ValueError:
+        plies = 2
+    member = spec.split('-', 1)[1].rstrip('+') if '-' in spec else '2x10'
+    gd = _fl.joist_depth_in(member, 9.25)
+    gw = 1.5 * max(1, plies) / 2.0
+    gz0, gz1 = z0 - gd, z0
+    gz = _grade_z(kind or 'crawl')
+    n_lines = 0
+    for ln in lay.get('lines') or ():
+        a, c, length, ori = ln['a'], ln['c'], ln['length'], ln['ori']
+        if ori == 'h':
+            pts = [(a, c - gw), (a + length, c - gw),
+                   (a + length, c + gw), (a, c + gw)]
+        else:
+            pts = [(c - gw, a), (c + gw, a),
+                   (c + gw, a + length), (c - gw, a + length)]
+        _prism(faces, pts, gz0, gz1, 'beam', story)
+        _tally('cantilever')
+        n_lines += 1
+    ps_name = str(getattr(s, 'post_size', '') or '')
+    if not ps_name:
+        ps_name = str(_fl._est()._cant_post_size(s) or '6x6')
+    ps = 5.5 if '6x6' in ps_name else 3.5
+    n_posts = 0
+    for px, py in lay.get('posts') or ():
+        if gz is not None and gz0 - gz > 1.0:
+            _axis_box(faces, px, py, ps, ps, gz, gz0, 'beam', story)
+            _tally('cantilever_post')
+            n_posts += 1
+    _CRAWL_CANT_COUNTS = {'cantilever': n_lines, 'cantilever_post': n_posts}
+
+
+def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None,
+                      shared_crawl=None):
     """One joist region framed as the takeoff lists it (framing_layout.floor_layout):
     joists the short way at the takeoff spacing and count, the takeoff depth, a rim on
-    all four sides, girder lines and the posts under them, and the blocking rows."""
+    all four sides, girder lines and the posts under them, and the blocking rows.
+    shared_crawl is the whole-house crawl layout: first-floor beams and posts
+    are drawn once from that plan, so this region skips its own girders."""
     _fl = framing_layout
     x, y, w, h = _region_box(jf)
     if w < 4 or h < 4:
@@ -5689,6 +5758,9 @@ def _draw_floor_region(faces, jf, z_top, story, upper=False, kind=None):
             _prism(faces, pts, z0 + 0.5, z1 - 0.5, 'joist', story)
             _tally('block')
     # Girder lines under the joists, along the bay; posts under them to grade.
+    # A whole-house crawl draws those members once from the shared plan.
+    if shared_crawl and not upper:
+        return lay
     spec = str(lay.get('girder_spec') or '2-2x10')
     try:
         plies = int(spec.split('-', 1)[0]) if '-' in spec else 2
@@ -7436,6 +7508,8 @@ def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
     _fl = framing_layout
     drawn = [d for d in items if d.get('type') == 'joist_fill']
     drawn_ids = {id(d) for d in drawn}
+    shared = None
+    first_z = None
     if kind in ('crawl', 'poured', 'piers'):
         house_jf, deck_jf = _fl.house_floor_regions(items, _fl_settings(kind))
         regions = house_jf + deck_jf
@@ -7443,6 +7517,8 @@ def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
             minx, miny, maxx, maxy = bb
             regions = [{'type': 'joist_fill', 'x': minx, 'y': miny,
                         'w': maxx - minx, 'h': maxy - miny, 'spacing': 16}]
+        if kind in ('crawl', 'poured'):
+            shared = _fl.whole_house_crawl_layout(items, _fl_settings(kind))
     else:
         regions = drawn
     for jf in regions:
@@ -7451,7 +7527,13 @@ def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
             z_top = _item_z0(jf, wall_h) + _item_height(jf, wall_h) - 1.0
         else:
             z_top = -SUBFLOOR_IN
-        _draw_floor_region(faces, jf, z_top, story, upper=story >= 2, kind=kind)
+        if first_z is None and story < 2:
+            first_z = z_top
+        _draw_floor_region(faces, jf, z_top, story, upper=story >= 2, kind=kind,
+                           shared_crawl=shared if story < 2 else None)
+    if shared:
+        _draw_shared_cantilevers(faces, shared, first_z if first_z is not None else -SUBFLOOR_IN,
+                                 kind, 1)
     if n_stories >= 2:
         upper = [r for r in rooms if _item_story(r) >= 2
                  and _num_or_none(r.get('elev_in')) is not None]
@@ -7759,6 +7841,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
     _EST_SETTINGS = est_settings
     _FRAMING_TALLY.clear()
     _PIECE_FRAMING_TALLY.clear()
+    _CRAWL_CANT_COUNTS.clear()
     wall_clad = str((pole or {}).get('wall_cladding')
                     or (pole or {}).get('pb_wall_cladding')
                     or 'metal').lower().replace('&', ' ').replace('_', ' ')

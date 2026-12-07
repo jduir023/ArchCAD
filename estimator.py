@@ -7733,29 +7733,15 @@ class MaterialEstimator:
             rects.append((xs[i0], ys[j0], xs[i1 + 1], ys[j1 + 1]))
         return rects, filled, xs, ys
 
-    def _whole_house_floor(self, report, sched, joistfills, settings, joist,
-                           spacing, posts_placed) -> bool:
-        """One crawl-space floor plan for the whole house (GC-check-OWNER5 #1).
-
-        The floor regions are joined into rectangles (largest first). Joists
-        run the short way of each rectangle. The main body takes the owner's
-        one center Cantilever (girder) line; a wing gets one only when the
-        joist cannot span it (2024 IRC Table R502.3.1(2)). Where a joist
-        bearing edge has floor on both sides (no foundation wall, e.g. where
-        an ell joins), that edge is a Cantilever line too. Each line is
-        continuous across rooms and ends in the foundation walls (posts are
-        the interior ones, at the post-spacing setting). Rim is the outline,
-        nested by wall run, + waste. Blocking is at the Cantilever lines
-        only: mid-span blocking is not required for 2x10/2x12 (R502.7.1).
-        Returns False when the plan cannot be made (the room-by-room path
-        then runs)."""
+    def _whole_house_floor_geom(self, joistfills, settings, joist, spacing):
+        """Plans and continuous Cantilever lines for the whole-house crawl
+        floor (the same geometry the list uses). Returns (plans, lines) or
+        None when the room-by-room path should run. lines are
+        (length_in, span_eq, ori, c, a)."""
         rects, filled, xs, ys = self._floor_union_rects(joistfills)
         if not rects:
-            return False
+            return None
         nx, ny = len(xs) - 1, len(ys) - 1
-        waste = settings.waste_pct
-        stock = sorted(getattr(sched, '_stock', None) or STOCK_LENGTHS_FT)
-        max_stock = stock[-1]
         depth = self._JOIST_DEPTH_IN
 
         def fill(i, j):
@@ -7821,7 +7807,111 @@ class MaterialEstimator:
                   [(p['S'], p['L'], p['n'], p['joists_y']) for p in plans],
                   'edge lines', lines, flush=True)
         if not any(p['n'] for p in plans) and not lines:
+            return None
+        return plans, lines
+
+    def crawl_cantilever_layout(self, joistfills, settings, joist, spacing,
+                                extra_posts=()) -> dict | None:
+        """Shared 3D / list members for the whole-house crawl: beam lines in
+        plan inches and the interior post points (plus optional ceiling-beam
+        bearing posts). Pads stay takeoff-only (below grade). None when the
+        room-by-room path should run."""
+        got = self._whole_house_floor_geom(joistfills, settings, joist, spacing)
+        if not got:
+            return None
+        plans, raw = got
+        post_sp = float(settings.post_spacing_x_ft or 8.0)
+        members = []
+        for p in plans:
+            if not p['n']:
+                continue
+            x0, y0, x1, y1 = p['box']
+            for i in range(1, p['n'] + 1):
+                off = p['S'] * i / (p['n'] + 1)
+                members.append(
+                    dict(ori='h', c=y0 + off, a=x0, length=p['L']) if p['joists_y'] else
+                    dict(ori='v', c=x0 + off, a=y0, length=p['L']))
+        for length_in, _span_eq, e_ori, e_c, e_a in raw:
+            members.append(dict(ori=e_ori, c=e_c, a=e_a, length=length_in))
+        posts = []
+        for ln in members:
+            grid = self._grid_positions(ln['length'], post_sp * 12.0)
+            for g in grid[1:-1]:
+                posts.append((ln['a'] + g, ln['c']) if ln['ori'] == 'h'
+                             else (ln['c'], ln['a'] + g))
+        posts.extend((float(x), float(y)) for x, y in (extra_posts or ()))
+        uniq = []
+        for px, py in posts:
+            if not any((px - qx) ** 2 + (py - qy) ** 2 <= 36.0 for qx, qy in uniq):
+                uniq.append((px, py))
+        return dict(plans=plans, lines=members, posts=uniq,
+                    post_sp=post_sp, joist=joist)
+
+    def house_auto_joistfills(self, items, settings):
+        """First-floor house joist regions exactly as calculate() builds them
+        for the substructure (drawn fills plus _auto regions for bare rooms)."""
+        rooms = [d for d in (items or []) if d.get('type') == 'room']
+        walls = [d for d in (items or []) if d.get('type') == 'wall']
+        fills = [d for d in (items or []) if d.get('type') == 'joist_fill']
+        classify = str(getattr(settings, 'building_type', 'building')) == 'building'
+        if not classify:
+            return list(fills)
+        model = self._building_model(rooms, walls, classify, self._stories_count(settings))
+        open_rooms = model['open_rooms']
+        deck_jf = [jf for jf in fills if self._center_inside(jf, open_rooms)]
+        deck_ids = {id(jf) for jf in deck_jf}
+        house_jf = [jf for jf in fills if id(jf) not in deck_ids]
+        bare = [r for r in model['ground_cond']
+                if not any(self._rects_overlap(r, jf) for jf in house_jf)]
+        for reg in self._regions_for_rooms(bare):
+            house_jf.append(dict(reg, type='joist_fill', direction='h', _auto=True))
+        return house_jf
+
+    def whole_house_crawl_members(self, items, settings, extra_posts=None) -> dict | None:
+        """Cantilever lines and interior post points the list uses for a
+        crawl house (OWNER4: two lines, eight posts including a dropped
+        ceiling-beam bearing). None when the takeoff stays on the
+        room-by-room path. Pads are not included."""
+        system = self._floor_system_key(settings)
+        lumber = system in ('2x10', '2x12')
+        crawl = str(getattr(settings, 'foundation_type', '')) in (
+            'footer_block', 'concrete_wall')
+        if not (crawl and lumber):
+            return None
+        house_jf = self.house_auto_joistfills(items, settings)
+        if not (len(house_jf) > 1 and all(jf.get('_auto') for jf in house_jf)):
+            return None
+        joist = '2x12' if system == '2x12' else '2x10'
+        spacing = float(self._floor_joist_oc(settings) or 16.0)
+        extra = list(extra_posts or ())
+        extra.extend(self.ceiling_beam_inner_posts(items, settings))
+        return self.crawl_cantilever_layout(
+            house_jf, settings, joist, spacing, extra_posts=extra)
+
+    def _whole_house_floor(self, report, sched, joistfills, settings, joist,
+                           spacing, posts_placed) -> bool:
+        """One crawl-space floor plan for the whole house (GC-check-OWNER5 #1).
+
+        The floor regions are joined into rectangles (largest first). Joists
+        run the short way of each rectangle. The main body takes the owner's
+        one center Cantilever (girder) line; a wing gets one only when the
+        joist cannot span it (2024 IRC Table R502.3.1(2)). Where a joist
+        bearing edge has floor on both sides (no foundation wall, e.g. where
+        an ell joins), that edge is a Cantilever line too. Each line is
+        continuous across rooms and ends in the foundation walls (posts are
+        the interior ones, at the post-spacing setting). Rim is the outline,
+        nested by wall run, + waste. Blocking is at the Cantilever lines
+        only: mid-span blocking is not required for 2x10/2x12 (R502.7.1).
+        Returns False when the plan cannot be made (the room-by-room path
+        then runs)."""
+        got = self._whole_house_floor_geom(joistfills, settings, joist, spacing)
+        if not got:
             return False
+        plans, lines = got
+        waste = settings.waste_pct
+        stock = sorted(getattr(sched, '_stock', None) or STOCK_LENGTHS_FT)
+        max_stock = stock[-1]
+        depth = self._JOIST_DEPTH_IN
 
         total_posts = 0
         loads = []
@@ -8105,20 +8195,16 @@ class MaterialEstimator:
                 and getattr(self, '_crawl_pads_ok', False)):
             self._girder_post_pads(report, settings, pads)
 
-    def _ceiling_beam_lines(self, report, bad_ends, scene_items, settings,
-                            label: str = '') -> set:
-        """Dropped LVL ceiling beam where ceiling-joist ends stop on one line
-        with no wall under them (an open Living/Dining, GC P0-H5). Ends are
-        grouped by their line; 3 or more on one line get a beam the full
-        width of the rooms they come from. A beam end that is not on an
-        exterior wall bears on a built-up post in the wall, carried down to
-        the floor Cantilever line (one more crawl post). Returns the ends
-        the beams carry. Size by the LVL supplier or a licensed PE."""
+    def _ceiling_beam_plan(self, bad_ends, scene_items) -> list:
+        """Geometry of dropped LVL ceiling beams (GC P0-H5): each record is
+        {ori, c, lo, hi, a_end, b_end, ends, inner, length_ft}. Inner ends
+        are the ones not on an exterior wall (a crawl post each, when a
+        whole-house floor plan is in play)."""
         groups: dict = {}
-        for (px, py, along_y, box) in bad_ends:
+        for rec in bad_ends or ():
+            px, py, along_y, box = rec[0], rec[1], rec[2], rec[3]
             key = ('v', round(px)) if along_y else ('h', round(py))
             groups.setdefault(key, []).append((px, py, box))
-        carried = set()
         walls = [w for w in (scene_items or []) if isinstance(w, dict)
                  and w.get('type') == 'wall']
 
@@ -8138,12 +8224,10 @@ class MaterialEstimator:
                     return True
             return False
 
+        out = []
         for (ori, c), ends in sorted(groups.items(), key=lambda kv: str(kv[0])):
             if len(ends) < 3:
                 continue
-            # The beam runs from the last bearing before the first loose end
-            # to the first bearing past the last one: a wall crossing the
-            # line, the end of a wall on the line, or the rooms' edge.
             k = 0 if ori == 'h' else 1
             e_lo = min((x, y)[k] for x, y, _b in ends)
             e_hi = max((x, y)[k] for x, y, _b in ends)
@@ -8156,7 +8240,6 @@ class MaterialEstimator:
                 except (TypeError, ValueError):
                     continue
                 p1, p2 = ((x1, y1), (x2, y2)) if k == 0 else ((y1, x1), (y2, x2))
-                # p = (along the beam, across it)
                 if abs(p1[1] - c) <= tol and abs(p2[1] - c) <= tol:
                     stops.update((p1[0], p2[0]))
                 elif abs(p1[0] - p2[0]) <= 1.0 and min(p1[1], p2[1]) - tol <= c <= max(p1[1], p2[1]) + tol:
@@ -8168,6 +8251,39 @@ class MaterialEstimator:
             if length_ft <= 0:
                 continue
             inner = [e for e in (a_end, b_end) if not on_wall(e[0], e[1], True)]
+            out.append(dict(ori=ori, c=c, lo=lo, hi=hi, a_end=a_end, b_end=b_end,
+                            ends=ends, inner=inner, length_ft=length_ft))
+        return out
+
+    def ceiling_beam_inner_posts(self, items, settings) -> list:
+        """Crawl-post points under dropped LVL ceiling-beam inner bearings,
+        using the same piece joist lines and end-support check as the list."""
+        lines = self.piece_ceiling_joist_lines(items, settings) or []
+        if not lines:
+            return []
+        from collections import defaultdict
+        by = defaultdict(list)
+        for ln in lines:
+            by[ln.get('plate_in')].append(ln)
+        bad = []
+        for plate, group in by.items():
+            chk = self.joist_end_support(group, items, plate, settings)
+            bad.extend(chk.get('all_bad') or [])
+        plan = self._ceiling_beam_plan(bad, items)
+        return [e for rec in plan for e in rec['inner']]
+
+    def _ceiling_beam_lines(self, report, bad_ends, scene_items, settings,
+                            label: str = '') -> set:
+        """Dropped LVL ceiling beam where ceiling-joist ends stop on one line
+        with no wall under them (an open Living/Dining, GC P0-H5). Ends are
+        grouped by their line; 3 or more on one line get a beam the full
+        width of the rooms they come from. A beam end that is not on an
+        exterior wall bears on a built-up post in the wall, carried down to
+        the floor Cantilever line (one more crawl post). Returns the ends
+        the beams carry. Size by the LVL supplier or a licensed PE."""
+        carried = set()
+        for rec in self._ceiling_beam_plan(bad_ends, scene_items):
+            ends, inner, length_ft = rec['ends'], rec['inner'], rec['length_ft']
             post_txt = ''
             if inner and getattr(self, '_crawl_posts', None):
                 self._ceiling_beam_posts += len(inner)
