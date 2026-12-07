@@ -140,6 +140,9 @@ def test_kyle2_truss_clips_are_not_a_false_error(preset):
     # End trusses at x=360 and x=1032 land on the wing walls, so those two
     # north bearings are not bare: 27 of 180, 153 clips (GC 11:30 PM CT).
     assert sum(int(l.qty) for l in clips) == 153
+    # one fraction for the whole merged line: 153 of 180, no per-piece "(31 of 58"
+    assert len(clips) == 1 and '(153 of 180; none at an unsupported bearing)' in clips[0].notes
+    assert '31 of 58' not in clips[0].notes and clips[0].notes.count(' of ') == 1
     assert any('no truss clips are counted there' in w for w in rep.warnings)
     cr = CodeChecker().run([dict(i) for i in items], s)
     row = [i for i in cr.issues if i.element == 'Roof uplift R802.11.1']
@@ -210,3 +213,46 @@ def test_drawn_four_posts_on_a_16ft_bay_each_take_an_18in_footing(acad):
     conc = next(l for l in rep.lines if l.description == 'Rear Deck: Deck footing concrete (ready-mix)')
     assert conc.qty == pytest.approx(1.01, abs=0.015)
     assert all('44 sqft' in (l.notes or '') for l in tubes)
+
+
+@pytest.mark.parametrize('acad', ['finishes-3d.acad', 'wren-test-house-20261127.acad'])
+@pytest.mark.parametrize('preset,trib,req', [('A', 48, '18"'), ('B', 48, '18"'),
+                                             ('C', 44, '18"')])
+# F-3: required is the even-inch tube the takeoff orders (17.2 / 16.6 -> 18 in).
+def test_drawn_post_code_check_reads_the_takeoffs_tributary_and_footing(acad, preset, trib, req):
+    """Wren, b7d8849 #2: the drawn-post Code Check said 12 in. provided vs 17.2
+    needed (ERROR) while the takeoff ordered 18 in. tubes, and on C it used 48 sf
+    against the takeoff's 44 sf."""
+    items = _acad_items(acad)
+    rep, s = G.run([dict(i) for i in items], **G.PRESETS[preset])
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    rows = [i for i in cr.issues if i.element == 'Footing'
+            and i.location.startswith('post ') and 'dia' in i.check.lower()]
+    assert len(rows) == 4, [(i.location, i.check) for i in rows]
+    for i in rows:
+        assert i.severity == 'OK', (i.severity, i.check, i.required, i.provided)
+        assert f'for {trib} sq ft (takeoff deck;' in i.check
+        assert i.required == req and i.provided == '18"'
+    tubes = [l for l in rep.lines if l.category == 'Deck' and 'footing tube' in l.description
+             and l.description.startswith('Rear Deck:')]
+    assert all('18"' in l.description and f'{trib} sqft' in (l.notes or '') for l in tubes)
+    assert not [i for i in cr.issues if i.element == 'Footing' and i.severity == 'ERROR']
+
+
+@pytest.mark.parametrize('acad', ['finishes-3d.acad', 'wren-test-house-20261127.acad'])
+def test_free_standing_drawn_deck_gets_the_ledger_and_lateral_rows(acad):
+    """Wren, b7d8849 #3: the Lateral row showed only on kyles C; a free-standing
+    deck drawn with the house (C, slab) carried the note alone."""
+    items = _acad_items(acad)
+    _rep, s = G.run([dict(i) for i in items], **G.PRESETS['C'])
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    lat = [i for i in cr.issues if i.element == 'Lateral']
+    led = [i for i in cr.issues if i.element == 'Ledger' and 'Free-standing' in i.check]
+    assert len(lat) == 1 and lat[0].location == 'Rear Deck' and lat[0].severity == 'WARN'
+    assert 'R507.1' in lat[0].check and 'R507.8' in lat[0].check
+    assert len(led) == 1 and 'R507.8' in led[0].check
+    # a ledgered deck (A, B) has neither row
+    for preset in 'AB':
+        _r, s2 = G.run([dict(i) for i in items], **G.PRESETS[preset])
+        cr2 = CodeChecker().run([dict(i) for i in items], s2)
+        assert not [i for i in cr2.issues if i.element == 'Lateral']

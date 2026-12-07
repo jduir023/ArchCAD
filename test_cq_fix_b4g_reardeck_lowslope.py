@@ -283,7 +283,9 @@ def test_kyle2_low_slope_planes_and_exact_warning_counts():
     # 9ccf620: 10 / 29 / 7. B4g: +1 / +2 / +1
     # OWNER6: whole-house girder lines drop 2 per-wing crawl table warnings on A and B (see b4c).
     # OWNER7: + the upper-posts-off-the-crawl-posts PE warning on the two-story presets.
-    assert got == {'A': 10, 'B': 30, 'C': 8}, got
+    # 5963e29: preset A (hip trusses) now also frames the 12 ft raised-eave wall,
+    # so it gains the R602.3(5) warning (set from the run below).
+    assert got == {'A': 11, 'B': 30, 'C': 8}, got
     rep, _s = G.run(items, **STICK_B)
     w = _slope_warns(rep)
     assert not any('2.56' in x or 'far face' in x for x in w)

@@ -3928,7 +3928,10 @@ def s23_indent_house_elevations():
         for f in faces)
     wz = [v[2] for f in faces if f.get('m') == 'wall_ext' and f.get('lift') == 2
           for v in f['v']]
-    assert wz and abs(max(wz) - 216) < 1.5 and abs(min(wz) - 108) < 1.5, (min(wz), max(wz))
+    # the wall under the raised short-side eave is the taller wall the list
+    # frames: 108 in. + 36 in. = 144 in., so its skin reaches the heel at 252
+    # (Wren gate 4 on b7d8849); every other story-2 wall tops out at 216
+    assert wz and abs(max(wz) - 252) < 1.5 and abs(min(wz) - 108) < 1.5, (min(wz), max(wz))
     assert not any(
         v[0] < 100 for f in faces if f.get('m') == 'wall_ext' and f.get('lift') == 2
         for v in f['v'])
