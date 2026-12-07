@@ -14316,8 +14316,9 @@ class MaterialEstimator:
         sp = float(getattr(settings, 'stud_spacing', 16) or 16)
         tallest = 0.0
         warn_size = size
-        pieces: list[float] = []
-        lf = 0.0
+        # F-2 (R302.11.1): fireblocks are the same nominal width as the studs
+        # (2x6 in a 2x6 wall), grouped so mixed walls stay on their own lines.
+        by_size: dict[str, dict] = {}
         for w in walls:
             h_ft = self._wall_full_height_in(w, settings) / 12.0
             sz = (self._wall_stud_override(w, settings, by_type=True) or size)
@@ -14330,9 +14331,10 @@ class MaterialEstimator:
             if rows <= 0:
                 continue
             L = self._wall_len_ft(w)
-            lf += L * rows
+            rec = by_size.setdefault(sz, {'pieces': [], 'lf': 0.0})
+            rec['lf'] += L * rows
             bays = max(1, ceil_qty(L * 12.0 / sp - 1e-9))
-            pieces.extend([max(sp - 1.5, 1.0) / 12.0] * (bays * rows))
+            rec['pieces'].extend([max(sp - 1.5, 1.0) / 12.0] * (bays * rows))
         spans = None
         try:
             from code_checks_irc import _roof_spans_past_24_ft
@@ -14343,14 +14345,15 @@ class MaterialEstimator:
         msg = _tr.tall_stud_warning(warn_size, tallest, spans)
         if msg and msg not in report.warnings:
             report.warnings.append(msg)
-        if pieces:
+        for sz, rec in sorted(by_size.items()):
+            pieces, lf = rec['pieces'], rec['lf']
             for stock, cnt in sorted(_tr.nest_cut_pieces(pieces, sched._stock,
                                                           settings.waste_pct).items()):
-                report.add(self.CAT_WALL, f"{size} fireblocking (mid-height row) × {stock}'",
+                report.add(self.CAT_WALL, f"{sz} fireblocking (mid-height row) × {stock}'",
                            cnt, 'pcs',
                            f'{lf:.0f} lf of horizontal fireblock rows in stud cavities over '
-                           f'10 ft, {len(pieces)} blocks nested into stock '
-                           f'+{settings.waste_pct:.0f}% waste ({_tr.ED} R302.11)')
+                           f'10 ft, {len(pieces)} blocks of {sz} stock nested into stock '
+                           f'+{settings.waste_pct:.0f}% waste ({_tr.ED} R302.11 / R302.11.1)')
 
     def _calc_insulation(self, report: MaterialReport,
                          rooms: list[dict],
