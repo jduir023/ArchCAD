@@ -401,6 +401,7 @@ def test_gc27c3_kyle2_b_warning_count():
     # (ridge_at 0.39, 4:12 drawn = 2.56:12) and the 3:12 strip, both under
     # shingles' 4:12 double-underlayment line = 29 + 2 = 31. The owner's
     # Dec 6 2026 9:17 PM CT ridge ruling keeps 4:12 on both faces, so the far
-    # face warning goes: 30.
-    assert len(rep.warnings) == 30, len(rep.warnings)
+    # face warning goes: 30. The Upper wall under the raised short eave is
+    # 12 ft (GC 10:40 PM Dec 6 2026): the R602.3(5) stud-height warning is new: 31.
+    assert len(rep.warnings) == 31, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

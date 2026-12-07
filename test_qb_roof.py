@@ -395,7 +395,7 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     digest = hashlib.sha256(blob.encode('utf-8')).hexdigest()
     # kyle2_slab PINNED_DIGESTS (include_roof is False). Inlined so this
     # test does not import the rest of the pin suite.
-    assert digest == '3e9e280cfd29f7376144e44090e3e42b02410d090b4d12fce44abbe1ad91c528'  # knee wall on raised short-side eave nested into stock; was 97ff2561a5c96644... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 63c1051f1933cf4d...
+    assert digest == 'f5ed5c70a1a1a32039b442512faedc39b6a4d431d247a44cf48d666cea16a440'  # step 4 taller wall; was 3e9e280cfd29f737... ; knee wall on raised short-side eave nested into stock; was 97ff2561a5c96644... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 63c1051f1933cf4d...
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()

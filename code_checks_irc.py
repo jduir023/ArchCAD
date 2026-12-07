@@ -1095,6 +1095,44 @@ def check_studs(report, items: list[dict], settings) -> None:
                       'engineering - not checked' if over else ''),
                    f'<= {max_h:g} ft (Table R602.3(5))', f'{height_ft:g} ft',
                    'WARN' if over else 'OK')
+        _raised_eave_stud_rows(report, items, settings, walls, size, max_h)
+
+
+def _raised_eave_stud_rows(report, items, settings, walls, size, max_h) -> None:
+    """The wall under a raised short-side eave is as tall as 3D draws it (its
+    own height plus the eave band). GC 10:40 PM Dec 6 2026: flag it against the
+    10 ft stud height of R602.3(5) instead of leaving the checker on the
+    ceiling height."""
+    from estimator import MaterialEstimator
+    est = MaterialEstimator()
+    try:
+        est._knee_eave_bands = est._raised_eave_bands(items, settings)
+    except Exception:
+        return
+    if not est._knee_eave_bands:
+        return
+    seen = set()
+    for w in walls:
+        rise = est._knee_rise_in_on_wall(w)
+        if rise <= 0.5:
+            continue
+        base = est._wall_height_in(w, settings)
+        full = base + rise
+        lf = est._wall_len_ft(w)
+        key = (round(full, 1), round(lf, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        over = full / 12.0 > max_h + 0.01
+        report.add('Stud height R602.3(5)',
+                   f'{lf:.0f} lf wall under the raised short-side eave',
+                   f'Wall is {full:.0f} in. tall ({base:.0f} in. + {rise:.0f} in. '
+                   f'eave band), {size} studs cut {full - 4.5:.1f} in.'
+                   + ('; taller studs need R602.3.1 / Table R602.3(6) or '
+                      'engineering - supplier or PE to confirm, not checked'
+                      if over else ''),
+                   f'<= {max_h:g} ft (Table R602.3(5))', f'{full / 12.0:g} ft',
+                   'WARN' if over else 'OK')
 
 
 # ── R302.11 / R602.8 Fireblocking ────────────────────────────────────────────
