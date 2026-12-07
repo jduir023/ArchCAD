@@ -251,21 +251,27 @@ def _tc_in(txt):
 def test_gable_geometry_is_one_peak(ridge_at, pitch):
     g = gable_roof_geometry(28.0, ridge_at=ridge_at, pitch=pitch, ov1_ft=1.0, ov2_ft=1.0)
     assert g['run1'] + g['run2'] == pytest.approx(28.0, abs=1e-6)
-    # one ridge: both slopes reach the same height
-    assert g['run1'] * g['pitch1'] == pytest.approx(g['rise'] * 12.0, abs=1e-6)
-    assert g['run2'] * g['pitch2'] == pytest.approx(g['rise'] * 12.0, abs=1e-6)
-    # the drawn pitch is the low-edge slope (the side the ridge sits nearer)
-    assert min(g['pitch1'], g['pitch2']) <= pitch + 1e-6 <= max(g['pitch1'], g['pitch2']) + 1e-6
+    # owner ruling Dec 6 2026, 9:17 PM CT: both slopes hold the drawn pitch,
+    # the peak is the longest run x pitch, and each face's eave is its own
+    # run below the peak (the short side's eave sits higher)
+    assert g['pitch1'] == pytest.approx(pitch) and g['pitch2'] == pytest.approx(pitch)
+    assert g['rise'] * 12.0 == pytest.approx(max(g['run1'], g['run2']) * pitch, abs=1e-6)
+    assert g['eave_rise1'] * 12.0 == pytest.approx(g['rise'] * 12.0 - g['run1'] * pitch, abs=1e-6)
+    assert g['eave_rise2'] * 12.0 == pytest.approx(g['rise'] * 12.0 - g['run2'] * pitch, abs=1e-6)
+    assert min(g['eave_rise1'], g['eave_rise2']) == pytest.approx(0.0, abs=1e-9)
 
 
 def test_four_over_twelve_both_sides_means_unequal_eaves():
-    # a centred ridge keeps both slopes at the drawn pitch; an offset ridge
-    # at the same pitch on both sides would need unequal eave heights, so the
-    # one-peak geometry gives the far slope the shallower pitch instead.
+    # a centred ridge has equal eaves; an offset ridge at the same pitch on
+    # both sides has unequal eave heights (the owner's ruling).
     g = gable_roof_geometry(28.0, ridge_at=0.5, pitch=4.0)
     assert g['pitch1'] == pytest.approx(4.0) and g['pitch2'] == pytest.approx(4.0)
+    assert g['eave_rise1'] == pytest.approx(0.0) and g['eave_rise2'] == pytest.approx(0.0)
     g = gable_roof_geometry(28.0, ridge_at=0.35, pitch=4.0)
-    assert g['pitch1'] != pytest.approx(g['pitch2'])
+    assert g['pitch1'] == pytest.approx(4.0) and g['pitch2'] == pytest.approx(4.0)
+    # (18.2 - 9.8) ft x 4/12 = 2.8 ft = 33.6 in. higher on the short side
+    assert g['eave_rise1'] * 12.0 == pytest.approx(33.6)
+    assert g['eave_rise2'] == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize('name', ['gable-ridge-35', 'gable-ridge-62', 'wide-gable',

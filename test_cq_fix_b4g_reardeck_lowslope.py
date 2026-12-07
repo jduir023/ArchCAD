@@ -232,23 +232,29 @@ def test_takeoff_warns_on_lapped_metal_below_three_twelve():
     assert len(w) == 1 and '2024 IRC R905.10.2' in w[0] and 'lap sealant' in w[0]
 
 
-def test_off_center_ridge_warns_on_the_far_face_only():
-    # 6:12 on the low side with the ridge at 0.3 -> far face 6*0.3/0.7 = 2.57:12
+def test_off_center_ridge_keeps_the_drawn_pitch_on_both_faces():
+    # Owner ruling Dec 6 2026, 9:17 PM CT: both faces hold the drawn pitch
+    # (the short side's eave sits higher), so no far-face 2.57:12 any more.
     rep, _s = G.run(_house(6, ridge_at=0.3), **STICK_B)
-    w = _slope_warns(rep)
-    assert len(w) == 1 and 'Main, far face' in w[0] and '2.57:12' in w[0], w
-    # and both faces warn when the drawn pitch is low as well
+    assert not _slope_warns(rep)
+    # a low drawn pitch warns once, for the one plane, at the drawn pitch
     rep, _s = G.run(_house(3, ridge_at=0.3), **STICK_B)
     w = _slope_warns(rep)
-    assert len(w) == 2
-    assert any('low-edge face' in x and '3:12' in x for x in w)
-    assert any('far face' in x and '1.29:12' in x and 'not allowed' in x for x in w)
+    assert len(w) == 1 and 'Main' in w[0] and '3:12' in w[0], w
+    assert 'face' not in w[0]
+    rep, _s = G.run(_house(1.5, ridge_at=0.3), **STICK_B)
+    w = _slope_warns(rep)
+    assert len(w) == 1 and '1.5:12' in w[0] and 'not allowed' in w[0], w
 
 
-def test_ridge_pitch_rule_is_unchanged():
+def test_ridge_geometry_holds_the_drawn_pitch_on_both_faces():
     from roof_hardware_data import gable_roof_geometry
     g = gable_roof_geometry(28.0, 0.3, 6.0)
-    assert g['pitch1'] == pytest.approx(6.0) and g['pitch2'] == pytest.approx(18 / 7)
+    assert g['pitch1'] == pytest.approx(6.0) and g['pitch2'] == pytest.approx(6.0)
+    # peak = long run (19.6 ft) x 6/12; the short side's eave is raised by
+    # (19.6 - 8.4) x 6/12 = 5.6 ft
+    assert g['rise'] == pytest.approx(9.8)
+    assert g['eave_rise1'] == pytest.approx(5.6) and g['eave_rise2'] == pytest.approx(0.0)
 
 
 def test_no_roofing_trade_means_no_low_slope_warning():
@@ -262,7 +268,7 @@ def test_code_check_has_the_same_planes_and_text():
     rep = MaterialEstimator().run([dict(i) for i in items], s)
     rows = [i for i in CodeChecker().run([dict(i) for i in items], s).issues
             if i.element.startswith('Roof slope')]
-    assert len(rows) == 2 and all(r.severity == 'WARN' for r in rows)
+    assert len(rows) == 1 and all(r.severity == 'WARN' for r in rows)
     assert sorted(r.provided for r in rows) == sorted(_slope_warns(rep))
     assert all('R905.2.2' in r.element for r in rows)
 
@@ -274,15 +280,17 @@ def test_kyle2_low_slope_planes_and_exact_warning_counts():
     for p, kw in G.PRESETS.items():
         rep, _s = G.run(items, **kw)
         got[p] = len(rep.warnings)
-    # 9ccf620: 10 / 29 / 7. B4g: +1 / +2 / +1
-    assert got == {'A': 11, 'B': 31, 'C': 8}, got
+    # 9ccf620: 10 / 29 / 7. B4g: +1 / +2 / +1 for the 3:12 strip and the Upper
+    # far face; the far face is gone now that both faces keep 4:12 (owner
+    # Dec 6 2026, 9:17 PM CT), so only the 3:12 strip is left.
+    assert got == {'A': 11, 'B': 30, 'C': 7}, got
     rep, _s = G.run(items, **STICK_B)
     w = _slope_warns(rep)
-    assert any('Upper roof, far face' in x and '2.56:12' in x for x in w)
+    assert not any('2.56' in x or 'far face' in x for x in w)
     assert any('unlabelled 56x9 ft roof piece' in x and '3:12' in x for x in w)
     repc, _s = G.run(items, **G.PRESETS['C'])
     wc = _slope_warns(repc)
-    assert len(wc) == 1 and 'Upper roof, far face' in wc[0] and 'R905.10.2' in wc[0]
+    assert not any('2.56' in x or 'far face' in x for x in wc)
 
 
 # ---- 4. B4g follow-up: slab deck, 3D deck height / depth / beam / posts ----

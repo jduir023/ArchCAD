@@ -151,11 +151,12 @@ def test_kyle2_ridge_cap_is_the_drawn_pieces_ridges():
     und = next(l for l in rep.lines if l.description.startswith('Synthetic roof underlayment'))
     sh = next(l for l in rep.lines if l.description.startswith('Architectural shingles'))
     osb = next(l for l in rep.lines if l.description.startswith('7/16" OSB roof sheathing'))
-    # One geometry for stick, trusses and 3D (GC-check-INTEG-28a4434 #2): the
-    # Upper's low edge holds the drawn 4/12 and the far side follows the shared
-    # peak, so the area is 6615 sqft (was 6662 with 4/12 on both slopes).
-    assert und.notes == '6615 sqft roof area'
-    assert '6615 sqft' in sh.notes and '6615 sqft' in osb.notes
+    # One geometry for stick, trusses and 3D: the Upper's ridge is off-centre
+    # and both faces hold the drawn 4/12 (owner Dec 6 2026, 9:17 PM CT; the
+    # short side's eave is higher), so the area is 6662 sqft (6615 with the
+    # far face at 2.56/12 between 28a4434 and this rule).
+    assert und.notes == '6662 sqft roof area'
+    assert '6662 sqft' in sh.notes and '6662 sqft' in osb.notes
 
 
 
@@ -218,8 +219,9 @@ def test_f101_3_kyle2_shared_edges_sheathed_once():
     # Upper rakes + south eave are 9 ft above the lower roofs, so they
     # keep an overhang: 6513 + ~149 sqft, 224 + 6 sheets (#3).
     # (GC-check-INTEG-28a4434 #2: one peak for the off-center Upper ridge,
-    # 6615 sqft and 228 sheets; was 6662 / 230 with 4/12 on both slopes.)
-    assert '6615 sqft' in notes and q == 228
+    # 6615 sqft and 228 sheets; owner Dec 6 2026 9:17 PM CT: 4/12 on both
+    # slopes again, 6662 sqft and 230 sheets.)
+    assert '6662 sqft' in notes and q == 230
 
 
 @pytest.mark.skipif(not os.path.exists(KYLES), reason='kyles not here')
@@ -378,7 +380,9 @@ def test_gc27c3_trusses_honor_ridge_at():
                          if l.category == 'Roof Framing'
                          and "41'" in l.description and 'truss' in l.description)
         assert 'ridge at 0.39' in notes, notes
-        assert 'TC 17' in notes and '26' in notes, notes
+        # both faces at the drawn 4/12: (16 + 1) x 1.054 = 17'11", (25 + 1) x 1.054 = 27'5"
+        assert 'TC 17' in notes and "27'" in notes, notes
+        assert 'short-side eave raised 36.0' in notes, notes
 
 
 @pytest.mark.skipif(not os.path.exists(KYLE2), reason='kyle2.acad not here')
@@ -395,6 +399,8 @@ def test_gc27c3_kyle2_b_warning_count():
     # 'Climate zone not set' (N1102.1.3) and the 24 in minimum-frost note = 27 + 2 = 29.
     # B4g low-slope (2024 IRC R905.2.2 / R905.1.1): the Upper roof's far face
     # (ridge_at 0.39, 4:12 drawn = 2.56:12) and the 3:12 strip, both under
-    # shingles' 4:12 double-underlayment line = 29 + 2 = 31.
-    assert len(rep.warnings) == 31, len(rep.warnings)
+    # shingles' 4:12 double-underlayment line = 29 + 2 = 31. The owner's
+    # Dec 6 2026 9:17 PM CT ridge ruling keeps 4:12 on both faces, so the far
+    # face warning goes: 30.
+    assert len(rep.warnings) == 30, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

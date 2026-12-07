@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""Owner ruling (Dec 6 2026, 9:17 PM CT) on the off-centre ridge: BOTH slopes
+keep the drawn pitch and the eave heights differ (the short side's eave sits
+higher). One shared geometry (roof_hardware_data.gable_roof_geometry) feeds
+the takeoff (rafters, sheets, trusses, low-slope check), Code Check and 3D."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+
+import viewer3d
+from estimator import MaterialEstimator
+from roof_hardware_data import gable_roof_geometry
+import test_takeoff_accuracy as T
+import test_cq_fix_b4f_all_drawings as G
+import test_cq_fix_b4g_reardeck_lowslope as B
+
+STICK_B = G.STICK_B
+rises = MaterialEstimator._gable_panel_rises_in
+
+
+def test_centred_gable_sheets_are_unchanged():
+    # 28 ft wall, 6/12, ridge in the middle: min(c, span - c) x pitch, the
+    # sheet [12, 15] holds the ridge (14 ft)
+    r = rises(28.0, 6.0, 3.0)
+    assert r[0] == 18 and r[4] == 84 and r[5] == 78 and r[-1] == 6
+    assert r == rises(28.0, 6.0, 3.0, 0.5)
+
+
+def test_off_centre_gable_sheets_follow_each_faces_own_run():
+    # ridge at 0.3 of 28 ft = 8.4 ft from the left, drawn 6/12 on both faces:
+    # peak 19.6 ft x 0.5 = 9.8 ft above the plate (117.6 in -> 118 in sheet),
+    # the left (short) face starts 5.6 ft up (67.2 in), the right is 0 at the end
+    r = rises(28.0, 6.0, 3.0, 0.3)
+    assert max(r) == 118
+    assert r[0] == 86           # sheet [0, 3] tops out at x = 3: 9.8 - 5.4 x .5 = 7.1 ft
+    assert r[-1] == 6           # sheet [27, 28] tops out at x = 27: 0.5 ft
+    # ridge at 0.7 (19.6 ft): the first sheet is on the long face
+    r7 = rises(28.0, 6.0, 3.0, 0.7)
+    assert max(r7) == 118 and r7[0] == 18
+
+
+def test_gable_geometry_peak_and_eave_rise():
+    g = gable_roof_geometry(41.0, ridge_at=16 / 41, pitch=4.0, ov1_ft=1.0, ov2_ft=1.0)
+    assert g['pitch1'] == pytest.approx(4.0) and g['pitch2'] == pytest.approx(4.0)
+    assert g['rise'] * 12 == pytest.approx(100.0)            # 25 ft x 4/12
+    assert g['eave_rise1'] * 12 == pytest.approx(36.0)       # (25 - 16) x 4/12
+    assert g['eave_rise2'] == pytest.approx(0.0)
+    assert g['len1'] == pytest.approx(17.0 * (1 + (4 / 12) ** 2) ** 0.5)
+    assert g['len2'] == pytest.approx(26.0 * (1 + (4 / 12) ** 2) ** 0.5)
+
+
+def _main_piece(ridge_at=0.3, pitch=4):
+    est = MaterialEstimator()
+    s = T._settings(T._sections(False), **STICK_B)
+    lay = est.piece_roof_frame_layout(G.plan_gable_house(40, 28, ridge_at, pitch=pitch), s)
+    return [x for x in lay if x['label'] == 'Main'][0], s
+
+
+def test_piece_layout_carries_each_faces_eave_rise():
+    p, _s = _main_piece()
+    assert p['pitch1'] == pytest.approx(4.0) and p['pitch2'] == pytest.approx(4.0)
+    assert p['rise_in'] == pytest.approx(19.6 * 4.0)               # 19.6 ft x 4/12 = 78.4 in
+    assert p['eave_in1'] == pytest.approx((19.6 - 8.4) * 4.0, abs=0.01)   # 44.8 in
+    assert p['eave_in2'] == pytest.approx(0.0)
+
+
+def test_takeoff_rafters_are_cut_to_each_faces_run_at_the_drawn_pitch():
+    rep, _s = G.run(G.plan_gable_house(40, 28, 0.3, pitch=4), **STICK_B)
+    ov = float(_main_piece()[0]['ov_in']) / 12.0     # the drawn piece's own overhang
+    fac = (1 + (4 / 12.0) ** 2) ** 0.5
+    want = sorted([(8.4 + ov) * fac, (19.6 + ov) * fac])
+    stock = sorted({int(l.description.split('\u00d7')[1].strip().rstrip("'"))
+                    for l in rep.lines
+                    if l.category == 'Roof Framing' and ' rafter \u00d7' in l.description
+                    and 'barge' not in l.description
+                    and 'drawn roof piece "Main"' in (l.notes or '')})
+    assert len(stock) == 2, stock
+    for st, w in zip(stock, want):
+        assert w - 1e-6 <= st < w + 2.01, (stock, want)
+
+
+def test_three_d_roof_holds_the_drawn_pitch_with_unequal_eaves():
+    items = G.plan_gable_house(40, 28, 0.3, pitch=4)
+    s = T._settings(T._sections(False), **STICK_B)
+    faces = viewer3d.build_model([dict(i) for i in items], est_settings=s,
+                                 floor_system=s.floor_system,
+                                 roof_framing=s.roof_framing, include_roof=True,
+                                 roof_style='gable', foundation='footer_block')
+    roof = [f for f in faces if f['m'] == 'roof' and max(v[0] for v in f['v']) < 520]
+    assert len(roof) == 2
+    for f in roof:
+        ys = [v[1] for v in f['v']]
+        zs = [v[2] for v in f['v']]
+        assert (max(zs) - min(zs)) / (max(ys) - min(ys)) == pytest.approx(4 / 12.0, abs=1e-3)
+    peak = max(v[2] for f in roof for v in f['v'])
+    mins = sorted(min(v[2] for v in f['v']) for f in roof)
+    assert peak - 108.0 == pytest.approx(19.6 * 4.0, abs=0.5)
+    # the short (low-edge) face's eave is 11.2 ft x 4/12 = 44.8 in. higher
+    assert mins[1] - mins[0] == pytest.approx(44.8, abs=0.5)
+    # the gable ends close the raised eave: plate, heel (plate + 44.8), peak
+    caps = [f for f in faces if f['m'] == 'gable' and max(v[0] for v in f['v']) < 520]
+    assert caps
+    assert any(abs(v[2] - (108.0 + 44.8)) < 0.5 for f in caps for v in f['v'])
+
+
+def test_roof_item_peak_and_info_follow_the_long_run():
+    from items import RoofItem
+    r = RoofItem(672, 492, 4)
+    r.plate_in = 216
+    r.ridge = 'x'
+    r.ridge_at = 192 / 492
+    # peak = plate + the longer run (300 in.) x 4/12 = 316 in. (not the 192 in. low edge)
+    assert abs(r.peak_inches() - 316) < 0.6
+    info = r.info_str()
+    assert 'Short-side eave' in info and 'Far slope' not in info
+    r.ridge_at = 0.5
+    assert abs(r.peak_inches() - (216 + 246 * 4 / 12.0)) < 0.6
+    assert 'Short-side eave' not in r.info_str()

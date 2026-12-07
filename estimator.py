@@ -5364,8 +5364,8 @@ class MaterialEstimator:
 
     def roof_plane_pitches(self, items, settings) -> list:
         """(plane name, pitch in rise per 12) for every roof plane the takeoff
-        roofs: both faces of each drawn gable piece (with the ridge off-centre
-        the far face is not the drawn pitch: gable_roof_geometry), every hip
+        roofs: each drawn gable piece (both faces keep the drawn pitch, even with
+        the ridge off-centre: gable_roof_geometry), every hip
         piece at its own pitch, and one 'Roof' plane at the project pitch
         where no piece is drawn. Used by the takeoff warnings and the Code
         Check low-slope rows (B4g), so the two always agree."""
@@ -5386,9 +5386,6 @@ class MaterialEstimator:
                 lab = g['label']
                 if geo is None:                      # hip: one pitch all round
                     planes.append((lab, float(sp.roof_pitch or 0)))
-                elif geo['offset']:
-                    planes.append((f'{lab}, low-edge face', geo['pitch1']))
-                    planes.append((f'{lab}, far face', geo['pitch2']))
                 else:
                     planes.append((lab, geo['pitch1']))
             if planes:
@@ -5701,6 +5698,8 @@ class MaterialEstimator:
         entry.update({
             'rise_in': geo['rise'] * 12.0, 'pitch1': geo['pitch1'],
             'pitch2': geo['pitch2'],
+            'eave_in1': geo['eave_rise1'] * 12.0,
+            'eave_in2': geo['eave_rise2'] * 12.0,
             'stations': stations, 'run1_in': run1 * 12.0, 'run2_in': run2 * 12.0,
             'eave1': bool(e1), 'eave2': bool(e2), 'rake1': bool(k1), 'rake2': bool(k2),
             'ridge_ft': ridge_ft, 'ridge_pcs': pcs, 'supports': list(sup),
@@ -5964,9 +5963,9 @@ class MaterialEstimator:
         '''Sloped roof area of one clipped piece and its gable geometry.
 
         One geometry for the sheathing, the roofing and the framing
-        (gable_roof_geometry): with the ridge off-centre the two slopes
-        have different pitches, so each side is its own plan area times
-        its own slope factor. Hip pieces keep one pitch. Returns
+        (gable_roof_geometry): both slopes keep the drawn pitch (with the
+        ridge off-centre the eave heights differ instead), each side its
+        own plan area times its slope factor. Hip pieces keep one pitch. Returns
         (area_sqft, geo or None, sides) where sides lists
         (plan_sqft, slope_factor, across_ft, slope_len_in) per gable slope
         (the metal panel count across the eave and its cut length).'''
@@ -6103,8 +6102,8 @@ class MaterialEstimator:
         size = min_rafter(r_run, r_sp, species)
         member = stick_listed_rafter_size(size)
         over_table = size not in ('2x4', '2x6', '2x8')
-        # One geometry: the low-edge slope holds the drawn pitch and the far
-        # slope follows the shared peak (A, C and 3D read the same numbers).
+        # One geometry: both faces hold the drawn pitch, each face's eave
+        # follows its own run (A, C and 3D read the same numbers).
         geo = gable_roof_geometry(span, t, pitch, ov * int(bool(e1)),
                                   ov * int(bool(e2)))
         s1, s2 = geo['len1'], geo['len2']
@@ -6129,10 +6128,7 @@ class MaterialEstimator:
             line = g['x0'] + t * (g['x1'] - g['x0'])
             a, b = g['y0'] - ov * 12 * k1, g['y1'] + ov * 12 * k2
         sup = self._ridge_supports(scene_items, ridge_x, line, a, b)
-        sp_ridge = sp
-        if geo['offset'] and max(geo['pitch1'], geo['pitch2']) > pitch + 1e-9:
-            # The steeper short side sets the plumb cut at the ridge.
-            sp_ridge = replace(sp, roof_pitch=max(geo['pitch1'], geo['pitch2']))
+        sp_ridge = sp          # both faces hold the drawn pitch
         # Ceiling joists that run parallel to the ridge are not rafter ties:
         # the ridge has to be structural (LVL), not a board.
         ties_parallel = (not joist_cath) and self._ceiling_joists_parallel(
@@ -11782,9 +11778,8 @@ class MaterialEstimator:
                 t = max(0.08, min(0.92, float(ridge_at)))
         except (TypeError, ValueError):
             t = 0.5
-        # The same gable geometry the stick takeoff and the 3D view use: the
-        # low-edge slope holds the drawn pitch, the far slope follows the
-        # shared peak (GC-check-INTEG-28a4434 B).
+        # The same gable geometry the stick takeoff and the 3D view use: both
+        # faces hold the drawn pitch, the short side's eave sits higher.
         geo = gable_roof_geometry(span, t, pitch, oh_ft, oh_ft)
         run1, run2 = geo['run1'], geo['run2']
         offset = geo['offset']
@@ -11823,7 +11818,9 @@ class MaterialEstimator:
         if offset:
             geom = (f'{_fi(overall_ft)} overall ht · {heel_in:.1f}" heel · '
                     f'{oh_in}" overhang · TC {_fi(tc_len_ft)} / {_fi(tc_len_ft2)} '
-                    f'(ridge at {t:.2f}) · BC {_fi(bc_len_ft)}')
+                    f'(ridge at {t:.2f}, short-side eave raised '
+                    f'{abs(geo["eave_rise1"] - geo["eave_rise2"]) * 12:.1f}") '
+                    f'· BC {_fi(bc_len_ft)}')
         else:
             geom = (f'{_fi(overall_ft)} overall ht · {heel_in:.1f}" heel · '
                     f'{oh_in}" overhang · TC {_fi(tc_len_ft)} · BC {_fi(bc_len_ft)}')
@@ -13001,26 +12998,68 @@ class MaterialEstimator:
                    max(1, hw_tape_rolls), 'rolls')
 
     @staticmethod
-    def _gable_panel_rises_in(span_ft, pitch, panel_width_ft: float = 3.0) -> list:
-        """Rise (inches) of each 3 ft sheet on one gable wall of length span_ft.
+    def _gable_panel_rises_in(span_ft, pitch, panel_width_ft: float = 3.0,
+                              ridge_at: float = 0.5) -> list:
+        """Rise (inches above the wall plate) of each 3 ft sheet on one gable
+        wall of length span_ft.
 
         The sheet at plan position [a, b] is taken at the high point in that
-        interval (the point closest to mid-span, the ridge). Same math as the
-        pole-barn wall metal (owner Nov 28 2026 3:32 AM CT).
+        interval (the point closest to the ridge). Same math as the pole-barn
+        wall metal (owner Nov 28 2026 3:32 AM CT). With the ridge off-centre
+        (ridge_at, fraction of the span from the left end) both faces keep
+        the drawn pitch and the short side's eave sits higher (owner
+        Dec 6 2026, 9:17 PM CT): the roof line is H - |x - ridge| x pitch/12
+        with H = longest run x pitch/12 (gable_roof_geometry).
         """
         if span_ft <= 0 or panel_width_ft <= 0:
             return []
         rises = []
-        n = int(ceil_qty(float(span_ft) / panel_width_ft - 1e-9))
-        mid = float(span_ft) / 2.0
+        span = float(span_ft)
+        n = int(ceil_qty(span / panel_width_ft - 1e-9))
+        t = max(0.0, min(1.0, float(ridge_at)))
+        ridge = span * t
+        slope = float(pitch) / 12.0
+        peak = max(ridge, span - ridge) * slope
         for k in range(n):
             a = k * panel_width_ft
-            b = min(float(span_ft), a + panel_width_ft)
-            c = min(max(mid, a), b)
-            rise_in = int(ceil_qty(
-                min(c, float(span_ft) - c) * float(pitch) / 12.0 * 12.0 - 1e-9))
-            rises.append(rise_in)
+            b = min(span, a + panel_width_ft)
+            c = min(max(ridge, a), b)
+            h_ft = peak - abs(c - ridge) * slope
+            rises.append(int(ceil_qty(h_ft * 12.0 - 1e-9)))
         return rises
+
+    def _gable_wall_ridge(self, w: dict, rooms: list, roofs, settings):
+        """(ridge_at, pitch) of the drawn roof piece over a gable-end wall:
+        ridge_at is the ridge as a fraction of the wall length from its left
+        end. (0.5, None) when no drawn piece with a Y ridge covers it."""
+        try:
+            (ax, ay), (bx, by) = self._wall_pts(w)
+            lo, hi = min(ax, bx), max(ax, bx)
+            y = (ay + by) / 2.0
+            if hi - lo <= 1e-6 or not roofs:
+                return 0.5, None
+            pieces = self._roof_piece_geoms(
+                self._drawn_roof_pieces(rooms, roofs), [])
+            for g in pieces:
+                rf = g['rf']
+                pw, ph = g['x1'] - g['x0'], g['y1'] - g['y0']
+                rdg = str(rf.get('ridge') or '').lower()
+                if rdg not in ('x', 'y'):
+                    rdg = 'y' if self.ridge_along_y(pw, ph) else 'x'
+                if rdg != 'y':
+                    continue
+                if not (g['x0'] - 6.0 <= (lo + hi) / 2.0 <= g['x1'] + 6.0):
+                    continue
+                if not (g['y0'] - 6.0 <= y <= g['y1'] + 6.0):
+                    continue
+                t = self._piece_ridge_at(rf)
+                ridge_x = g['x0'] + t * pw
+                t_wall = (ridge_x - lo) / (hi - lo)
+                pitch = float(self._piece_settings(settings, rf).roof_pitch or 0)
+                return max(0.0, min(1.0, t_wall)), (pitch or None)
+        except Exception:
+            return 0.5, None
+        return 0.5, None
 
     def _is_gable_end_wall(self, w: dict, rooms: list[dict],
                            settings, roofs=None) -> bool:
@@ -13495,8 +13534,10 @@ class MaterialEstimator:
                         if (rooms is not None
                                 and self._is_gable_end_wall(
                                     w, rooms, settings, roofs)):
+                            g_t, g_pitch = self._gable_wall_ridge(
+                                w, rooms, roofs, settings)
                             for rise in self._gable_panel_rises_in(
-                                    lf, pitch, cover):
+                                    lf, g_pitch or pitch, cover, g_t):
                                 high = eave_in + rise
                                 key = (color, eave_in, high)
                                 row = gable_clad.setdefault(key, [0, 0.0])
