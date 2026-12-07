@@ -518,7 +518,7 @@ def crawl_stem_wall_in(crawl_in: float,
                        sill_in: float = SILL_IN) -> float:
     """CMU stem wall height W (in) for a crawl height C.
 
-    C is grade to the BOTTOM of the floor joists (2024 IRC R304.1 clearance).
+    C is grade to the BOTTOM of the floor joists (2024 IRC R317.1 clearance).
     The wall runs from the footing top (F - T below grade) up to the sill:
     W = C + (F - T) - sill. F defaults to the 24 in frost floor (owner
     2026-12-06; a deeper job frost raises F and W).
@@ -552,7 +552,7 @@ def crawl_floor_above_grade_in(crawl_in: float, joist_depth_in: float,
 
 
 def crawl_clearance_warning(crawl_in: float) -> str | None:
-    """2024 IRC R304.1: wood joists under 18 in above exposed ground in a
+    """2024 IRC R317.1: wood joists under 18 in above exposed ground in a
     crawl space need naturally durable or treated lumber."""
     c = float(crawl_in or 0)
     if c + 1e-9 >= T.CRAWL_CLEARANCE_MIN_IN:

@@ -129,7 +129,7 @@ RAFTER_TABLE: str = 'Table R802.4.1(1)'
 RAFTER_TABLES: str = 'Tables R802.4.1(1) through R802.4.1(9)'
 UPLIFT_TABLE: str = 'Table R802.11'            # rafter/truss uplift
 CLIMATE_SECTION: str = 'R301.2'                # wind / snow / design criteria
-CRAWL_CLEARANCE_SECTION: str = 'R304.1'        # 18" grade to joist bottom
+CRAWL_CLEARANCE_SECTION: str = 'R317.1'        # 18" wood clearance (R304.1 is room area)
 CRAWL_CLEARANCE_MIN_IN: float = 18.0
 CRAWL_ACCESS_SECTION: str = 'R408.4'
 FOOTING_MIN_DEPTH_SECTION: str = 'R403.1.4'    # 12" below undisturbed grade
@@ -167,7 +167,7 @@ CITES: dict = {
     'guards': f'{IRC_EDITION} R321.1',
     'stairs': f'{IRC_EDITION} R318.7',
     'handrails': f'{IRC_EDITION} R320',
-    'decay_protection': f'{IRC_EDITION} R304.1',
+    'decay_protection': f'{IRC_EDITION} R317.1',
     'deck_connectors': f'{IRC_EDITION} R507.2.3',
     'fireblocking': f'{IRC_EDITION} R302.11',
     'headers_ext': f'{IRC_EDITION} {HEADER_EXT_TABLE}',
