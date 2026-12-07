@@ -7771,10 +7771,22 @@ class MaterialEstimator:
                            _tr.T.DECK_LATERAL_HOLDDOWNS, 'pcs',
                            f'House-side blocking for each hold-down ({_tr.ED} R507.9.2)')
             jstock = sched.round_up(span_ft)
+            # GC recheck: this size is read for Southern pine No. 2. Code Check
+            # reads the most conservative column unless a species is set, so say
+            # so on the line instead of letting the two disagree silently.
+            _cons = min_deck_joist(span_ft, sp, None)
+            _nomd = lambda s: int(s.split('x')[1]) if 'x' in s else 0
+            _sp_note = ''
+            if _cons == '2x12+' or _nomd(_cons) > _nomd(joist):
+                _sp_note = (f'; sized for SP No. 2 only: other species (DF-L, HF, SPF) '
+                            + ('are past Table R507.6 at this span and spacing'
+                               if _cons == '2x12+' else f'need {_cons}')
+                            + ', so confirm the species with the supplier')
             report.add(cat, f'{pre}PT {joist} deck joist × {jstock}\'',
                        ceil_qty(n_joists * (1 + waste / 100)), 'pcs',
                        f'{n_joists} joists @ {sp:.0f}" o.c. spanning {span_ft:.1f} ft '
-                       f'(IRC R507.6, max {DECK_JOIST_SPANS.get(joist, {}).get(int(sp), 0)} ft)')
+                       f'(IRC R507.6, max {DECK_JOIST_SPANS.get(joist, {}).get(int(sp), 0)} ft)'
+                       + _sp_note)
             # One outer rim against a ledger; a free-standing deck is rimmed
             # on both ends (the 3D deck draws both).
             for stock, cnt in sorted(_run(L_ft).items()):

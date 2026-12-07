@@ -73,3 +73,25 @@ def test_short_of_posts_also_says_the_beam_bay_is_past_the_table():
     hits = [w for w in rep.warnings if 'drawn deck posts' in w and 'beam table wants' in w]
     assert hits and 'beam bay is 20.0 ft' in hits[0] and 'Table R507.5(1)' in hits[0]
     assert 'supplier or PE' in hits[0]
+
+# ---- 3. species: SP-only joist says so --------------------------------------
+def _joist_line(w, l):
+    rep, _s = B._run(_walls_only(), [B._sec('Rear Deck', w, l)], **STICK_B)
+    ln = [x for x in rep.lines if x.category == 'Deck' and x.description.startswith('Rear Deck: PT')
+          and 'deck joist' in x.description]
+    assert ln
+    return ln[0]
+
+
+def test_joist_sized_for_sp_only_says_so_on_the_list_line():
+    ln = _joist_line(20.0, 16.0)       # 16 ft @ 16" is 2x12 on SP, past the table on others
+    assert '2x12' in ln.description
+    assert 'SP No. 2 only' in ln.notes and 'supplier' in ln.notes
+    cr = CodeChecker().run([dict(i) for i in _walls_only()],
+                           B._run(_walls_only(), [B._sec('Rear Deck', 20.0, 16.0)], **STICK_B)[1])
+    assert any(i.element == 'Joist Fill' and i.required == '2x12+' for i in cr.issues)
+
+
+def test_joist_that_every_species_passes_has_no_species_note():
+    ln = _joist_line(20.0, 10.0)
+    assert 'SP No. 2 only' not in ln.notes
