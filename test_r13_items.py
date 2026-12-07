@@ -40,15 +40,18 @@ def test_entered_wren_studs_within_10pct_of_r3():
     # treated as exterior (28 ft, NJ applied): 660 studs, 62 king, 96 jack
     # (+11.7%). qb-r13 splits by entered wall length.
     qty, kings, jacks = _kings_jacks(T.entered_report(True))
-    assert kings == 62
-    assert jacks == 80
-    assert qty == 681   # OWNER6 (GC-OWNER4 P0-H3): jacks are full studs again (cripples from the field count)
+    # OWNER7 (GC re-check): GC's rule gives about 600 studs. The entered path no
+    # longer double counts kings/jacks (62/80 -> 58/58) or wall-T studs (96 -> 51).
+    assert kings == 58
+    assert jacks == 58
+    assert qty == 603
+    assert qty <= 660, qty                 # the band, never 681
     assert abs(T.off_pct(qty, 591)) <= 10, (qty, T.off_pct(qty, 591))
 
 
 def test_drawn_wren_studs_unchanged():
     qty, kings, jacks = _kings_jacks(T.drawing_report())
-    assert (qty, kings, jacks) == (600, 38, 46)   # OWNER6 (GC P0-H3): the 46 jacks are back in the stud line
+    assert (qty, kings, jacks) == (598, 36, 46)   # OWNER7: 1 king a side at the 48 in. window (GC re-check)
 
 
 def test_opening_wall_type_is_used_when_known():
@@ -221,7 +224,7 @@ def test_unframed_openings_keep_unit_hardware_casing_and_warning():
     rep = T.drawing_report()
     assert sum(1 for m in rep.warnings if m.endswith('not framed.')) == 8
     qty, kings, jacks = _kings_jacks(rep)
-    assert (qty, kings, jacks) == (600, 38, 46)   # framing still skips the 8; OWNER6 GC P0-H3 jacks in the stud line
+    assert (qty, kings, jacks) == (598, 36, 46)   # framing still skips the 8; OWNER7 1 king a side at 48 in.
     assert int(T._q(rep, 'pre-hung door unit')) == 10
     assert int(T._q(rep, 'window unit')) == 9
     assert int(T._q(rep, 'window lock')) == 9

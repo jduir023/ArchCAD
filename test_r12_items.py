@@ -271,7 +271,7 @@ def test_cased_opening_in_a_bearing_wall_uses_ro_and_the_table():
 
 
 def test_cased_opening_jacks_follow_the_rough_opening():
-    # 36" cased: 37" RO -> (2,2); 42" cased: 43" RO = 3.58 ft -> (4,2).
+    # 36" cased: 37" RO -> (2,2); 42" cased: 43" RO = 3.58 ft -> (2,2) (OWNER7).
     import re
 
     def kj(extra):
@@ -281,7 +281,7 @@ def test_cased_opening_jacks_follow_the_rough_opening():
         return int(m.group(1)), int(m.group(2)) + cut
     base = kj([])
     rep, y = _house(24, [])
-    for unit, want in ((36, (2, 2)), (42, (4, 2)), (96, (4, 6))):
+    for unit, want in ((36, (2, 2)), (42, (2, 2)), (96, (4, 6))):   # OWNER7: 1 king a side to 5 ft
         rep, y = _house(24, [_cased(unit, y)])
         got = kj([_cased(unit, y)])
         assert (got[0] - base[0], got[1] - base[1]) == want, (unit, got, base)

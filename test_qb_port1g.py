@@ -535,13 +535,15 @@ def test_jack_note_shows_the_jack_length_with_its_head_height():
     assert '2\u00d7 80.5" jack (82" head)' in _trim_lines(rep)[0].notes
 
 
-@_GC_STUD_RULE
 def test_stud_line_uses_the_waste_helper_at_exact_multiples_of_ten():
     assert MaterialEstimator._waste_pcs(90, 10) == 99
     assert MaterialEstimator._waste_pcs(91, 10) == 101
     rep = room_house(21, 29, ceiling_ht_ft=8.0)
-    # 66 field + 12 corner + 12 king = 90 studs: 90 x 1.1 is 99, not 100
-    assert int(lines(rep, 'stud ×')[0].qty) == 99
+    # OWNER7 (GC re-check): jacks are full studs in the stud line again:
+    # 72 field + 12 corner + 12 king + 12 jack = 108 studs, 108 x 1.1 = 118.8 -> 119
+    # (was 90 x 1.1 = 99 exact, before the jacks joined the line).
+    assert MaterialEstimator._waste_pcs(108, 10) == 119
+    assert int(lines(rep, 'stud ×')[0].qty) == 119
 
 
 def test_nesting_runtime_is_capped_and_deterministic_at_200_pieces():
@@ -560,19 +562,21 @@ def test_nesting_runtime_is_capped_and_deterministic_at_200_pieces():
     assert sum(k * v[0] for k, v in a.items()) >= sum(ps) - 1e-6
 
 
-@_GC_STUD_RULE
-def test_a_deep_header_on_a_short_wall_seats_on_the_plate_with_a_note():
-    # an 8' door on an 8' wall takes a doubled 2x12 (11-1/4"): 91-1/2 - 80-1/2
-    # leaves 11", 1/4" short of the header, so the jack is 80-1/4" and the
-    # header runs to the top plate (no cripple over it)
+def test_a_deep_header_on_a_short_wall_warns_it_does_not_fit():
+    # OWNER7 (GC re-check): an 8' door (96") on an 8' wall takes a doubled 2x12
+    # (11-1/4"): 91-1/2 - 80-1/2 leaves 11", 1/4" short of the header. The cut
+    # jacks are gone (jacks are full studs), but the warning is back.
     rep = _run([dict(type='door', x=60, y=0, width=96, height=80)])
-    jk = [c for c in rep.cut_lines if 'jack stud' in c.description]
-    assert jk and '80.25" jack (81.75" head)' in jk[0].notes
-    seat = [c for c in rep.cut_lines if 'seated on the top plate' in c.description]
-    assert seat and 'header against the top plate' in seat[0].notes
-    assert not [c for c in rep.cut_lines if 'cripple' in c.description]
-    vis = _trim_lines(rep)
-    assert 'header against the top plate' in vis[0].notes
+    w = [m for m in rep.warnings if 'header does not fit' in m]
+    assert w and 'wall needs 0.25" more height or a shallower header' in w[0], rep.warnings
+    assert '80" tall door under a 11.25" deep header in a 96" wall' in w[0]
+    seat = [c for c in rep.cut_lines if c.qty == 0]
+    assert [c.description for c in seat] == ['2x4 header too deep for the wall height']
+    assert 'header does not fit: wall needs 0.25" more height' in seat[0].notes
+    # the stud note and the header line agree on the jacks: 3 a side = 6 jacks
+    stud = lines(rep, 'stud ×')[0]
+    hdr = [l for l in rep.lines if '2x12 header' in l.description][0]
+    assert '4 king + 6 jack' in stud.notes and '3 jacks a side' in hdr.notes, (stud.notes, hdr.notes)
 
 
 def test_no_jack_piece_is_cut_under_three_inches():
@@ -665,14 +669,20 @@ def test_a_header_that_does_not_fit_warns():
     jk = [c for c in rep.cut_lines if 'jack stud' in c.description]
     assert jk and '75.5" jack (77" head)' in jk[0].notes
     assert 'header does not fit: wall needs 8"' in jk[0].notes
-    # an 80" door under a doubled 2x12 on an 8' wall still clears its 81" RO
+    # OWNER7 (GC re-check): an 80" door under a doubled 2x12 (11-1/4") on an 8' wall
+    # is 1/4" short of its 81" RO, so it warns (this test used to say it cleared).
     rep2 = MaterialReport()
     est._cut_pool = None
     est._pool_trim(rep2, '2x4', {}, 'door', 80.0, 96.0, 3, 11.25, 2, 0, 0)
-    assert not [m for m in rep2.warnings if 'does not fit' in m]
+    w2 = [m for m in rep2.warnings if 'does not fit' in m]
+    assert len(w2) == 1 and 'wall needs 0.25" more height' in w2[0]
+    # a doubled 2x10 (9-1/4") over the same door clears with room to spare
+    rep3 = MaterialReport()
+    est._cut_pool = None
+    est._pool_trim(rep3, '2x4', {}, 'door', 80.0, 96.0, 3, 9.25, 2, 0, 0)
+    assert not [m for m in rep3.warnings if 'does not fit' in m]
 
 
-@_GC_STUD_RULE
 def test_sample_garages_warn_where_the_header_does_not_fit():
     import json
     def run(p):
@@ -685,20 +695,23 @@ def test_sample_garages_warn_where_the_header_does_not_fit():
     g2 = run('Garage_30x40.acad')
     w2 = [m for m in g2.warnings if 'header does not fit' in m]
     assert any('wall needs 1.25" more height' in m for m in w2)
-    trim = [l for l in g2.lines if 'cripple and jack' in l.description]
-    assert 'where the header does not fit' in trim[0].notes
+    # OWNER7: the cut-jack trim line is gone; the zero-quantity lines carry the fit note
+    seats = [c for c in g2.cut_lines if c.qty == 0]
+    assert seats and all('header does not fit' in c.notes for c in seats)
+    assert {c.description for c in seats} == {'2x4 opening taller than the wall',
+                                              '2x4 header too deep for the wall height'}
 
 
-@_GC_STUD_RULE
 def test_the_plate_seat_line_is_not_read_as_a_header():
-    # F4: the zero-quantity seat line has no '<size> header' in it
+    # F4: the zero-quantity line is not a header to the code-check / LVL parsers.
+    # OWNER7 (GC re-check): the line now reads '2x4 header too deep for the wall
+    # height' (no seat on the plate), still not an LVL / dimensional header line.
     from estimator import _HEADER_LVL_RE
     rep = _run([dict(type='door', x=60, y=0, width=96, height=80)])
     seat = [c for c in rep.cut_lines if c.qty == 0]
-    assert seat
+    assert [c.description for c in seat] == ['2x4 header too deep for the wall height']
     for c in seat:
-        assert not re.search(r'(\d+x\d+)\s+header', c.description, re.I)
-        assert 'header' not in c.description.lower()
         assert not _HEADER_LVL_RE.search(c.description)
+        assert not re.search(r'(\d+x\d+)\s+header\s*×', c.description, re.I)   # no stock-length cut line
         for word in ('cripple', 'king', 'rough sill', 'stud'):
             assert word not in c.description

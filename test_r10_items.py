@@ -129,7 +129,8 @@ def test_wren_kings_and_jacks_drop_by_the_unframed_openings():
     # ten more jacks (46) on the openings whose table NJ is above the r10 row
     # (the 60" window at 27 ft is 3 jacks a side, and several 2-2x / LVL
     # headers pick up a second jack a side).
-    assert _kj(F.wren_report()) == (38, 46), _kj(F.wren_report())
+    # OWNER7 (GC re-check): 1 king a side at the 48 in. window, so 36 kings.
+    assert _kj(F.wren_report()) == (36, 46), _kj(F.wren_report())
     w = F.wren_report().warnings
     assert sum(1 for m in w if m.endswith('not framed.')) == 8
 
@@ -144,8 +145,8 @@ def test_trimmer_rows_and_header_by_rough_opening():
     # 2-2x12 97" (code_tables.header_span_r602_7_1). Was the _header_spec
     # rows, which still size interior bearing walls (test_r12_items).
     for unit, size, kj in ((36, '2x6', (2, 2)),          # 37" RO <= 55"
-                           (42, '2x6', (4, 2)),          # 43" <= 55"
-                           (48, '2x6', (4, 2)),          # 49" <= 55"
+                           (42, '2x6', (2, 2)),          # 43" <= 55" (OWNER7: 1 king a side to 5 ft)
+                           (48, '2x6', (2, 2)),          # 49" <= 55"
                            (60, '2x8', (4, 4)),          # 61" > 55", <= 69"
                            (72, '2x10', (4, 4)),         # 73" > 69", <= 82"
                            (96, '2x12', (4, 6))):        # 97" > 82", <= 97"
@@ -176,7 +177,7 @@ def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     assert 'preliminary, verify with the building department or a PE' in g.notes
     assert ('Posts about every 8 ft (6 under each cantilever). Owner default '
             '3-ply 2x10 with posts every 8 ft: past Table R602.7(2)') in g.notes
-    assert g.notes.endswith('Tighter posts or Prefer 2-ply fit the table. Sizing is '
+    assert g.notes.endswith('Tighter posts or Prefer 2-ply fit the table. Ply joints land on posts. Sizing is '
                             'preliminary, verify with the building department or a PE '
                             'for point loads, a 2nd floor bearing on it, or a width '
                             'over 36 ft.'), g.notes
@@ -296,7 +297,7 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             post = _lines(rep, 'post ×')
             if fs == '2x10':
                 # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
-                assert len(post) == 1 and int(post[0].qty) == 25, (fd, fs, post)
+                assert len(post) == 1 and int(post[0].qty) == 26, (fd, fs, post)
                 assert '+ 16 upper-floor posts' in post[0].notes
                 continue
             assert len(post) == 1 and int(post[0].qty) == 48, (fd, fs, post)

@@ -106,7 +106,7 @@ def test_wren_sheathing_and_insulation_within_10pct_on_both_paths():
                       ('entered', T.entered_report(True)),
                       ('entered untagged', T.entered_report(False))):
         k = T.key_lines(rep)
-        assert abs(T.off_pct(k['wall_sheathing_sheets'], 89)) <= 10, (path, k)
+        assert abs(T.off_pct(k['wall_sheathing_sheets'], 100)) <= 10, (path, k)
         assert abs(T.off_pct(k['wall_insulation_sf'], 2100)) <= 10, (path, k)
 
 
@@ -120,7 +120,9 @@ def test_drawing_and_entered_wall_framing_agree():
     # path splits unplaced openings by entered wall length and applies NJ
     # only to the exterior share: 643 - 575 = 68 (was 85 when every opening
     # was treated as exterior).
-    gap = {'studs': 68}
+    # OWNER7 (GC re-check): kings/jacks and wall-T studs are counted as drawn, so
+    # the entered path (603) is within 5 studs of the drawing (598).
+    gap = {'studs': 5}
     for key in d:
         assert abs(d[key] - (e[key] - gap.get(key, 0))) <= 0.05 * d[key], (key, d[key], e[key])
 

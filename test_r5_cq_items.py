@@ -294,11 +294,12 @@ def test_cased_opening_framing_and_casing_not_a_door():
     assert '2024 IRC Table R602.7(2)' in hdr[0].notes  # B3 9:26
     assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
     # Kings and jacks by the door rule (_opening_trimmers): 2 + 2 up to
-    # 3'-6"; a 48" opening gets 4 kings + 2 jacks, like a 48" door.
-    assert E._opening_trimmers(36) == (2, 2) and E._opening_trimmers(48) == (4, 2)
+    # 3'-6"; a 48" opening gets 2 kings + 2 jacks (1 king a side; 4 only at 140 mph).
+    assert E._opening_trimmers(36) == (2, 2) and E._opening_trimmers(48) == (2, 2)   # OWNER7: 1 king a side to 5 ft (2 only at 140 mph)
     stud = lambda r: int(_lines(r, "stud × ")[0].qty)  # noqa: E731
     narrow = MaterialEstimator().run(_items() + [_cased(36)], _settings())
-    assert stud(narrow) > stud(plain) and stud(cased) > stud(narrow)
+    # a 48 in. opening kings like a 36 in. one (1 a side to 5 ft): the same studs
+    assert stud(narrow) > stud(plain) and stud(cased) >= stud(narrow)
     crip = lambda r: sum(int(c.qty) for c in _cuts(r, 'cripple'))  # noqa: E731
     assert crip(cased) == crip(plain) == 0                # OWNER6 (GC P0-H3): cripples come from the field studs, no cut lines
     casing = _lines(cased, 'cased opening casing')

@@ -195,8 +195,8 @@ def test_wall_sheathing_includes_the_siding_band():
         sd = _lines(rep, 'vinyl siding')[0]
         assert _band(sh) > 0 and _band(sh) == _band(sd), (name, sh.notes, sd.notes)
         k = T.key_lines(rep)
-        assert abs(T.off_pct(k['wall_sheathing_sheets'], 89)) <= 10, (name, k)
-    assert T.key_lines(T.drawing_report())['wall_sheathing_sheets'] == 95
+        assert abs(T.off_pct(k['wall_sheathing_sheets'], 100)) <= 10, (name, k)
+    assert T.key_lines(T.drawing_report())['wall_sheathing_sheets'] == 100   # OWNER7: OSB 100 (GC re-check)
 
 
 def test_single_story_slab_has_no_band():

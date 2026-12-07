@@ -176,7 +176,8 @@ def test_stud_packages():
     # OWNER6 (GC-OWNER4 P0-H3): jacks are full studs in the stud line again and
     # cripples come from the field count (the field is not reduced at openings,
     # 346 -> 369): no cut-jack lines.
-    assert jacks == 0 and int(stud.qty) == 600, stud
+    # OWNER7 (GC re-check): 1 king a side at the 48 in. window (36 kings): 598.
+    assert jacks == 0 and int(stud.qty) == 598, stud
     assert stud.notes.startswith('369 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes
@@ -243,7 +244,9 @@ def test_pole_barn_posts_round_up_and_girts_follow_the_bay():
     rep = _barn()
     # 2x6 + 2x5 - 4 = 18 grid posts, less the one at 270" inside the 144"
     # overhead door (180" to 324"): qb-gc3 fix 3.
-    assert int(_q(rep, 'column ×')) == 17
+    # OWNER7 (GC re-check): the 8 ft grid (2 x 6 + 2 x 5 - 4 = 18) loses the two
+    # posts inside the 144 in. overhead door: 16 columns.
+    assert int(_q(rep, 'column ×')) == 16
     girts = _lines(rep, '2x4 ×', 'lumber')
     assert [ln.description for ln in girts] == ["2x4 × 8' lumber"]
     assert 'one per bay' in girts[0].notes
@@ -270,25 +273,32 @@ def test_pole_barn_wall_metal_gables_and_extra_sheets():
     full = _lines(rep, 'metal wall panel (3')
     assert int(full[0].qty) == 28 and '28 full-height sheets' in full[0].notes
     ends = {ln.description: int(ln.qty) for ln in _lines(rep, 'gable end')}
-    assert ends == {f'Metal wall panel, gable end × {192 + n}"': 4
-                    for n in (60, 48, 36, 24, 12)}
+    # OWNER7 (GC re-check): the sheet deducts the overhead door: 3 each at
+    # 252/240/228/216, 4 at 204, plus 4 over-door sheets (121/109/97/85).
+    want = {f'Metal wall panel, gable end × {192 + n}"': 3 for n in (60, 48, 36, 24)}
+    want['Metal wall panel, gable end × 204"'] = 4
+    want.update({f'Metal wall panel, gable end × {n}" (over the overhead door)': 1
+                 for n in (121, 109, 97, 85)})
+    assert ends == want, ends
     assert not _lines(rep, 'gable cut')
     spare = _lines(rep, 'wall panel, spare')
     assert int(spare[0].qty) == 2 and 'spares' in spare[0].notes.lower()
     text = rep.render_list()
-    assert '\n30@192"\n4@252"\n4@240"\n4@228"\n4@216"\n4@204"\n' in text
+    # the 2 spares ride at the longest gable sheet (252"): 3 + 2 = 5 (owner ruling
+    # via GC, Dec 6 2026 10:42 PM CT)
+    assert '\n28@192"\n5@252"\n3@240"\n3@228"\n3@216"\n4@204"\n1@121"\n1@109"\n1@97"\n1@85"\n' in text
 
 
 def test_pole_barn_post_holes_and_knee_braces():
     rep = _barn()
     holes = _lines(rep, 'post hole concrete')
-    # qb-gc3 fix 3: 17 wall posts + 2 overhead door jamb posts.
-    assert int(holes[0].qty) == 19 and 'supplier/PE' in holes[0].notes
+    # OWNER7 (GC re-check): 16 wall posts + 2 overhead door jamb posts.
+    assert int(holes[0].qty) == 18 and 'supplier/PE' in holes[0].notes
     knee = _lines(rep, 'knee brace')
     assert int(knee[0].qty) == 12 and knee[0].section == 'Bracing'
     bags = _barn(pb_hole_dia_in=24, pb_bags_per_hole=6)
     text = bags.render_list()
-    assert '6-80lb bags per 24" hole x19' in text and '114-80lb bags total' in text
+    assert '6-80lb bags per 24" hole x18' in text and '108-80lb bags total' in text
     low = _barn(pb_col_height_ft=10)
     assert not _lines(low, 'knee brace')
 

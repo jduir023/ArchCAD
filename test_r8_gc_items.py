@@ -126,9 +126,11 @@ def test_trim_lines_carry_ten_pct_waste():
         [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'C'}],
         EstimatorSettings(building_type='carport'))
     assert int(_q(car, 'rake + eave trim')) == math.ceil(66 / 10 * 1.1) == 8   # was 7
-    # Barn corner trim: was 6; 7 with the waste (item 5); 9 by item 26's rule
-    # (4 corners x ceil(12 / 10) = 8, + 10%).
-    assert int(_q(_barn_default(), 'corner trim (metal')) == 9
+    # Barn corner trim: was 6; 7 with the waste (item 5); 9 by item 26's rule.
+    # OWNER7 (GC re-check): 4 corners, one full-height piece each (12 ft = 144\")
+    # + 1 spare = 5 x 144\".
+    ct = [ln for ln in _barn_default().lines if ln.description.startswith('Corner trim (metal)')]
+    assert len(ct) == 1 and int(ct[0].qty) == 5 and ct[0].description.endswith('144"'), ct
 
 
 def test_barn_trusses_ceil_plus_one():
@@ -279,8 +281,9 @@ def _barn_30x40():
 
 def test_barn_corner_trim_and_trim_pieces():
     rep = _barn_30x40()
-    # GC: 4 x ceil(16 / 10) = 8, + 10% = 9 (was 7).
-    assert int(_q(rep, 'corner trim (metal')) == 9
+    # OWNER7 (GC re-check): 4 corners x one 16 ft piece (192\") + 1 spare = 5.
+    ct = [ln for ln in rep.lines if ln.description.startswith('Corner trim (metal)')]
+    assert len(ct) == 1 and int(ct[0].qty) == 5 and ct[0].description.endswith('192"'), ct
     got = {ln.description: int(ln.qty) for ln in rep.lines
            if 'Profile per supplier' in ln.notes and 'Corner' not in ln.description}
     # Eaves 2 x 43 = 86 lf; rakes 4 x 16.5 x 1.054 = 70 lf; base 140 - 12 - 3
@@ -293,7 +296,7 @@ def test_barn_corner_trim_and_trim_pieces():
     lst = rep.render_list().split('\n')
     for head, line in (('Drip edge', '10@10\''), ('Rake', '8@10\''), ('Fascia', '10@10\''),
                        ('Base trim', '14@10\''), ('Jmold', '4@10\''),
-                       ('OH door trim', '4@10\''), ('Corners', '9-corner 10\''),
+                       ('OH door trim', '4@10\''), ('Corners', '5-192" corner'),
                        ('Closures', '32-inside closures (eave)')):
         assert lst[lst.index(head) + 1] == line, (head, lst[lst.index(head) + 1])
 

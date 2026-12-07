@@ -150,10 +150,14 @@ def test_baths_are_drawn_or_named_only():
 
 def test_overhead_door_jamb_posts_get_holes_and_grid_posts_leave_the_opening():
     rep = _barn(OH2)
-    assert int(_q(rep, 'column ×')) == 16                 # 18 grid - 2 in the doors
+    # OWNER7 (GC re-check): 12 columns (6 grid posts left out in the doors) + 4
+    # jambs = 16 holes; the column base bracket line is gone on purpose (the
+    # uplift anchor / footing pad is one per embedded column).
+    assert int(_q(rep, 'column ×')) == 12
     holes = _lines(rep, 'post hole concrete')[0]
-    assert int(holes.qty) == 20 and '16 wall posts + 4 overhead door jamb posts' in holes.notes
-    assert int(_q(rep, 'column base bracket')) == 20
+    assert int(holes.qty) == 16 and '12 wall posts + 4 overhead door jamb posts' in holes.notes
+    assert not _lines(rep, 'column base bracket')
+    assert int(_q(rep, 'column uplift anchor')) == 16
     assert int(_q(rep, 'garage door jamb post')) == 4
     plain = _barn([])
     assert int(_q(plain, 'column ×')) == int(_q(plain, 'post hole concrete')) == 18

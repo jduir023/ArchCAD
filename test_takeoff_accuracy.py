@@ -99,7 +99,7 @@ HAND = {
     'roof_trusses': 34,
     'concrete_cy': 25.0,
     'anchor_bolts': 44,          # B3 GC-A20 per sill piece (was 38 per plate)
-    'wall_sheathing_sheets': 89,
+    'wall_sheathing_sheets': 100,   # OWNER7 (GC re-check): OSB 100 is right (hand was 89, missed the siding band)
     'wall_insulation_sf': 2100,
 }
 

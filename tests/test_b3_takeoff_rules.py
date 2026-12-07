@@ -210,7 +210,7 @@ def test_crawl_courses_from_grade_to_joist_bottom():
     assert R.crawl_stem_wall_in(30, 12) == 32.5
     assert R.crawl_floor_above_grade_in(30, 9.25, 0.75) == 40.0
     assert R.crawl_clearance_warning(18) is None
-    assert '2024 IRC R304.1' in R.crawl_clearance_warning(16)
+    assert '2024 IRC R317.1' in R.crawl_clearance_warning(16)   # OWNER7: wood clearance is R317.1
 
 
 def test_ice_barrier_off_by_default_on_house_garage_shed():
@@ -273,7 +273,7 @@ def test_no_older_edition_cite_in_takeoff_output():
     assert T.cite('rafter_ties') == '2024 IRC R802.5.2.2'
     assert T.CEILING_JOIST_TABLES == 'Tables R802.5.1(1) and R802.5.1(2)'
     assert T.RAFTER_TABLES == 'Tables R802.4.1(1) through R802.4.1(9)'
-    assert T.cite('crawl_clearance') == '2024 IRC R304.1'
+    assert T.cite('crawl_clearance') == '2024 IRC R317.1'   # OWNER7 (GC re-check): wood-to-ground clearance
     assert T.cite('crawl_access') == '2024 IRC R408.4'
 
 

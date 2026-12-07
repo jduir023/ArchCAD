@@ -184,12 +184,15 @@ def _framing(rep):
 
 
 def test_exterior_6_walls_use_the_stud_setting():
-    for sz, other in (('2x4', '2x6'), ('2x6', '2x4')):
+    # OWNER7 (GC re-check): the drawn value rules. kyle2's walls are all drawn
+    # 'exterior_6', so they frame as 2x6 whatever the Walls page stud setting
+    # says (the setting only frames walls that do not carry a drawn size).
+    for sz in ('2x4', '2x6'):
         rows = _framing(_kyle2(foundation_type='concrete_wall', stud_size=sz))
-        assert any(r.startswith(f'{sz} stud') for r in rows), rows
-        assert any(r.startswith(f'{sz} bottom plate') for r in rows), rows
-        assert any(r.startswith(f'{sz} top plate') for r in rows), rows
-        assert not any(r.startswith(other) for r in rows), rows
+        assert any(r.startswith('2x6 stud') for r in rows), rows
+        assert any(r.startswith('2x6 bottom plate') for r in rows), rows
+        assert any(r.startswith('2x6 top plate') for r in rows), rows
+        assert not any(r.startswith('2x4') for r in rows), (sz, rows)
     est = MaterialEstimator()
     ext6 = {'wall_type': 'exterior_6'}
     assert est._wall_thick_in(ext6, 3.5) == 4.5
@@ -238,12 +241,17 @@ def test_gable_end_sheets_are_ordered_full_length():
 def test_two_spare_full_height_wall_sheets():
     rep = _barn16()
     spare = _lines(rep, 'wall panel, spare')
+    # Owner ruling (GC, Dec 6 2026 10:42 PM CT): the spares are the LONGEST gable
+    # sheet (eave height + the full gable rise): 192" + 60" = 252", not the eave
+    # wall sheet length.
     assert [(ln.description, int(ln.qty)) for ln in spare] == [
-        ("Metal wall panel, spare (3' wide × 16' tall)", 2)]
+        ('Metal wall panel, spare × 252"', 2)]
     assert "doesn't break where intended" in spare[0].notes
+    assert 'longest gable sheet' in spare[0].notes
     assert MaterialEstimator._PB_EXTRA_WALL_SHEETS == 2
     text = rep.render_list()
-    assert '\n30@192"\n4@252"\n4@240"\n4@228"\n4@216"\n4@204"\n' in text
+    # 28 eave-wall sheets at 192"; the 4 gable sheets + 2 spares read 6 at 252"
+    assert '\n28@192"\n6@252"\n4@240"\n4@228"\n4@216"\n4@204"\n' in text
 
 
 def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
@@ -255,8 +263,9 @@ def test_whole_perimeter_option_reads_49_at_204(monkeypatch):
     monkeypatch.setattr(MaterialEstimator, '_PB_GABLE_WALLS_IN_FULL', True)
     rep = _barn16()
     assert int(_q(rep, "metal wall panel (3' wide")) == 47
-    # qb-gc3 owner default D: 192" on the 16 ft wall (was 204").
-    assert '\n49@192"\n4@252"\n' in rep.render_list()
+    # qb-gc3 owner default D: 192" on the 16 ft wall (was 204"); the 2 spares
+    # are the longest gable sheet (252"), listed with the gable sheets.
+    assert '\n47@192"\n6@252"\n' in rep.render_list()
 
 
 # -- E) house floor girders sized by IRC R502.5 / Table R602.7(2) ------------

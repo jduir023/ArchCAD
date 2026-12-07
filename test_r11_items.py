@@ -58,7 +58,7 @@ def test_upper_girder_posts_on_every_foundation():
             if fd in ('footer_block', 'concrete_wall') and fs == '2x10':
                 # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
-                assert len(post) == 1 and int(post[0].qty) == 25, (fd, fs, post)
+                assert len(post) == 1 and int(post[0].qty) == 26, (fd, fs, post)   # OWNER7: cut posts carry the 10% waste
                 assert '+ 16 upper-floor posts' in post[0].notes
                 bases = _lines(rep, 'cantilever post base')
                 caps = _lines(rep, 'post cap (cantilever-to-post)')

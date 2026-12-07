@@ -124,7 +124,7 @@ def test_floor_members_match_takeoff(fdn, system, w, h):
     assert d3.get('block', 0) == tk.get('block', 0), (d3, tk)
     if fdn != 'posts' and system:
         # Crawl: the posts under the girders are the takeoff's post line.
-        assert d3.get('girder_post', 0) == tk.get('sub_post', 0), (d3, tk)
+        assert d3.get('cantilever_post', 0) == tk.get('sub_post', 0), (d3, tk)
 
 
 def test_floor_depth_and_spacing_follow_the_system():

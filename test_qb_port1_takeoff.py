@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = 'bb30eb335eedef437b544255e4c35b0f1b2df70070d1ab6caf553ab65782e56e'  # OWNER6 GC-check-OWNER5 fixes (studs, OSB over plates, anchors, rebar, waste) (was e56dc704cee7c145...); cq-fix-integ pin: B2 2edc24d (was 'db83c7ac...', door/window per size, RO note, house CSV names) + cq-fix-b4b b2dfa31 (was 'afd339fa...', ceil station counts + ridge on the long side, B4-takeoff-diff.md). Checked: integ rows minus pre-b4b integ rows == b2dfa31 rows minus b9d4d18 rows exactly (+7/-8 Roof Framing lines). Older history: was 0a5837c9d561fd97... ; qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
+ALL_KEYS_DIGEST = 'd571ad12cb9df45ea611c9e9059eb623a1193c3f83c62d5974284bf3a256404b'  # OWNER7 GC-check-MERGE-ALLACC fixes (was bb30eb335eedef43...); OWNER6 GC-check-OWNER5 fixes (studs, OSB over plates, anchors, rebar, waste) (was e56dc704cee7c145...); cq-fix-integ pin: B2 2edc24d (was 'db83c7ac...', door/window per size, RO note, house CSV names) + cq-fix-b4b b2dfa31 (was 'afd339fa...', ceil station counts + ridge on the long side, B4-takeoff-diff.md). Checked: integ rows minus pre-b4b integ rows == b2dfa31 rows minus b9d4d18 rows exactly (+7/-8 Roof Framing lines). Older history: was 0a5837c9d561fd97... ; qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
 
 
 def _all_keys():
@@ -515,7 +515,7 @@ def test_tall_wall_uses_its_own_height_for_vinyl_sheathing_and_housewrap():
     s0, sq0 = note(base, 'wall sheathing')
     s1, sq1 = note(tall, 'wall sheathing')
     assert sf(s1) - sf(s0) == 48, (s0, s1)
-    assert sq1 > sq0             # OWNER6: 36 -> 38 sheets with the plates (was 35 -> 36)
+    assert sq1 in (sq0 + 1, sq0 + 2)   # 48 sqft + 10% = 1.65 sheets; OWNER7: 36 -> 38 (OSB over the plates)
     w0, wq0 = note(base, 'housewrap')
     w1, wq1 = note(tall, 'housewrap')
     assert sf(w1) - sf(w0) == 48, (w0, w1)
