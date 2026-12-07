@@ -300,7 +300,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     narrow = MaterialEstimator().run(_items() + [_cased(36)], _settings())
     assert stud(narrow) > stud(plain) and stud(cased) > stud(narrow)
     crip = lambda r: sum(int(c.qty) for c in _cuts(r, 'cripple'))  # noqa: E731
-    assert crip(cased) - crip(plain) == 3                 # ceil(48 / 16)
+    assert crip(cased) == crip(plain) == 0                # OWNER6 (GC P0-H3): cripples come from the field studs, no cut lines
     casing = _lines(cased, 'cased opening casing')
     assert casing and '2 legs + head' in casing[0].notes
     # 2 faces x (2 x (80 + 2.5) + (48 + 5)) / 12 = 36.3 lf → 3 x 16'

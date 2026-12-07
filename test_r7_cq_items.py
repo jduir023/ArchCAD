@@ -173,8 +173,11 @@ def test_stud_packages():
     # the stud line keeps the rest: 575 - ceil(46 x 1.1) = 524.
     import math
     jacks = sum(int(c.qty) for c in wren().cut_lines if 'jack stud' in c.description)
-    assert jacks == 46 and int(stud.qty) == 575 - math.ceil(jacks * 1.1), stud
-    assert stud.notes.startswith('346 field + 27 at exterior corners (3 studs each) + '
+    # OWNER6 (GC-OWNER4 P0-H3): jacks are full studs in the stud line again and
+    # cripples come from the field count (the field is not reduced at openings,
+    # 346 -> 369): no cut-jack lines.
+    assert jacks == 0 and int(stud.qty) == 600, stud
+    assert stud.notes.startswith('369 field + 27 at exterior corners (3 studs each) + '
                                  '15 at interior corners (3 studs each)'), stud.notes
     assert '8 at ends (1 stud each)' in stud.notes
 

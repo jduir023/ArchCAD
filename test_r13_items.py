@@ -42,13 +42,13 @@ def test_entered_wren_studs_within_10pct_of_r3():
     qty, kings, jacks = _kings_jacks(T.entered_report(True))
     assert kings == 62
     assert jacks == 80
-    assert qty == 643
+    assert qty == 681   # OWNER6 (GC-OWNER4 P0-H3): jacks are full studs again (cripples from the field count)
     assert abs(T.off_pct(qty, 591)) <= 10, (qty, T.off_pct(qty, 591))
 
 
 def test_drawn_wren_studs_unchanged():
     qty, kings, jacks = _kings_jacks(T.drawing_report())
-    assert (qty, kings, jacks) == (575, 38, 46)
+    assert (qty, kings, jacks) == (600, 38, 46)   # OWNER6 (GC P0-H3): the 46 jacks are back in the stud line
 
 
 def test_opening_wall_type_is_used_when_known():
@@ -221,7 +221,7 @@ def test_unframed_openings_keep_unit_hardware_casing_and_warning():
     rep = T.drawing_report()
     assert sum(1 for m in rep.warnings if m.endswith('not framed.')) == 8
     qty, kings, jacks = _kings_jacks(rep)
-    assert (qty, kings, jacks) == (575, 38, 46)   # framing still skips the 8
+    assert (qty, kings, jacks) == (600, 38, 46)   # framing still skips the 8; OWNER6 GC P0-H3 jacks in the stud line
     assert int(T._q(rep, 'pre-hung door unit')) == 10
     assert int(T._q(rep, 'window unit')) == 9
     assert int(T._q(rep, 'window lock')) == 9
@@ -270,4 +270,4 @@ def test_n5_rounding_note_shows_the_net():
     assert 'net 9, rounded up to 10 with 10% waste' in out.notes
     hw = next(ln for ln in rep.lines if 'Housewrap / Tyvek' in ln.description)
     assert int(hw.qty) == 4
-    assert 'net 3.13 rolls, rounded up to 4 with 10% waste' in hw.notes  # qb-port1d: 2560 sqft (was 3.09 at 2528)
+    assert 'net 3.27 rolls, rounded up to 4 with 10% waste' in hw.notes  # OWNER6: wrap covers the plates (2678 sqft); qb-port1d: 2560 sqft (was 3.09 at 2528)

@@ -409,7 +409,7 @@ def test_new_lines_keep_build_order_and_the_owner_format():
 
 # -- one scenario with every key: pinned and independent of scene order ----------
 
-ALL_KEYS_DIGEST = 'e56dc704cee7c1452de12cafb3e3dd08be550891c56d61b405c114c96214f756'  # cq-fix-integ pin: B2 2edc24d (was 'db83c7ac...', door/window per size, RO note, house CSV names) + cq-fix-b4b b2dfa31 (was 'afd339fa...', ceil station counts + ridge on the long side, B4-takeoff-diff.md). Checked: integ rows minus pre-b4b integ rows == b2dfa31 rows minus b9d4d18 rows exactly (+7/-8 Roof Framing lines). Older history: was 0a5837c9d561fd97... ; qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
+ALL_KEYS_DIGEST = 'bb30eb335eedef437b544255e4c35b0f1b2df70070d1ab6caf553ab65782e56e'  # OWNER6 GC-check-OWNER5 fixes (studs, OSB over plates, anchors, rebar, waste) (was e56dc704cee7c145...); cq-fix-integ pin: B2 2edc24d (was 'db83c7ac...', door/window per size, RO note, house CSV names) + cq-fix-b4b b2dfa31 (was 'afd339fa...', ceil station counts + ridge on the long side, B4-takeoff-diff.md). Checked: integ rows minus pre-b4b integ rows == b2dfa31 rows minus b9d4d18 rows exactly (+7/-8 Roof Framing lines). Older history: was 0a5837c9d561fd97... ; qb-roof: truss bracing 10/12/16 ft + 10% waste (was 4a183cd119532ee3..., qb-gc3: fix 5 metal trim on the metal wall (vinyl starter/J cut to the other walls), owner default E (no stringers with OSB sheathing), fix 2 (1 bath allowance when none drawn or named), fix 6 (10% on footing concrete and mudsill) (was f93e546832a27a94..., port1h c4: last-pass stud-length preference, whole-unit nesting (was: port1h c3: stud-length ties, jack head note, waste helper, plate seat)
 
 
 def _all_keys():
@@ -505,15 +505,20 @@ def test_tall_wall_uses_its_own_height_for_vinyl_sheathing_and_housewrap():
         return named(rep, *subs)[0].notes, named(rep, *subs)[0].qty
     v0, q0 = note(base, 'vinyl siding')
     v1, q1 = note(tall, 'vinyl siding')
-    assert '960 sqft' in v0 and '1008 sqft' in v1
-    assert q1 == q0 + 1          # 11 squares -> 12
+    # OWNER6 (GC): siding, OSB and wrap now cover the plates too, so the
+    # absolute areas grow (was 960 / 1008, 989 / 1037, 896 / 944); the tall
+    # wall still adds its 48 sqft to each.
+    import re as _re
+    sf = lambda s: int(_re.search(r'(\d+) sqft', s).group(1))  # noqa: E731
+    assert sf(v1) - sf(v0) == 48, (v0, v1)
+    assert q1 >= q0              # OWNER6: 1016 -> 1064 sqft, 12 squares both (was 11 -> 12)
     s0, sq0 = note(base, 'wall sheathing')
     s1, sq1 = note(tall, 'wall sheathing')
-    assert '989 sqft' in s0 and '1037 sqft' in s1
+    assert sf(s1) - sf(s0) == 48, (s0, s1)
     assert sq1 == sq0 + 1        # 35 sheets -> 36
     w0, wq0 = note(base, 'housewrap')
     w1, wq1 = note(tall, 'housewrap')
-    assert '896 sqft' in w0 and '944 sqft' in w1
+    assert sf(w1) - sf(w0) == 48, (w0, w1)
     assert wq0 == wq1            # still 2 rolls; only the note grows
 
 

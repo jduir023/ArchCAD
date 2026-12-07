@@ -212,7 +212,7 @@ def test_nails_and_screws_by_weight():
                 assert re.match(r'^\d+lb ', d), (sec, d)
     # qb-r10 item 11: 74 -> 70 lb (kings/jacks 60/56 -> 36/34, 559 studs).
     # qb-r12: 10 more jacks (575 studs) -> 71 lb.
-    assert '71lb 16d sinkers' in _section(rep, 'Fasteners')
+    assert '74lb 16d sinkers' in _section(rep, 'Fasteners')
     # r8 Wren E: the girder is 3-ply 2x12 (Table R602.7(2)), 2 ply joints: 3 lb.
     assert '3lb 10d HDG' in _section(rep, 'Fasteners')
 
@@ -312,7 +312,7 @@ def test_pole_barn_list_is_unchanged():
     # was 5213e11dce6884deea53518ba8e8386ff39f7c819cb9d134739e3a6832f6ea2d.
     # B3 GC-A15/A36/A19: column vs carrier connectors, skirt minus doors, size warning.
     # was fee7370cbe67206529a12c02ac4996170be06f646062a61de13c6bf82f1eeec5.
-    assert got == '88ce0a435375ec6fc3d27d6cfd84c28b5e5d20fc15eab749acbafa819a2215b3'  # B3 GC 12:54 frost-depth-not-set warning on jobs with footings (was ef9a0af5e9e2b18e...)  # B3 GC 14:53 24 in frost floor (was b9abb3c18d01447c...)
+    assert got == '52513ec8b0913dc8de8943f8e054b9561b50b1f70a74a3c3316a110e55282e30'  # OWNER6 merge: 97b6f8d GC-17 pole-barn rows + barn girt PE note (was 88ce0a435375ec6f...)  # B3 GC 12:54 frost-depth-not-set warning on jobs with footings (was ef9a0af5e9e2b18e...)  # B3 GC 14:53 24 in frost floor (was b9abb3c18d01447c...)
     assert not _lines(rep, 'allowance —', 'gutter')
 
 

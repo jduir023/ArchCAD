@@ -56,6 +56,13 @@ def test_kyle2_crawl_girder_posts_each_get_one_footing():
     for fd in ('footer_block', 'concrete_wall'):
         for fs in ('', '2x10'):
             rep = _kyle2(foundation_type=fd, floor_system=fs)
+            if fs == '2x10':
+                # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
+                assert int(_q(rep, 'post ×')) == 25, (fd, fs)
+                assert '34 posts' in _lines(rep, 'post ×')[0].notes
+                assert not _lines(rep, 'cantilever post 12" dia. sonotube')
+                assert _lines(rep, 'cantilever post footing pad concrete')
+                continue
             # qb-r10 f: + 16 second-floor cantilever posts in the line (no footing).
             assert int(_q(rep, 'post ×')) == 32 + 16, (fd, fs)
             assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 32

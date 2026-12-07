@@ -255,7 +255,8 @@ def test_kyle2_low_slope_planes_and_exact_warning_counts():
         rep, _s = G.run(items, **kw)
         got[p] = len(rep.warnings)
     # 9ccf620: 10 / 29 / 7. B4g: +1 / +2 / +1
-    assert got == {'A': 11, 'B': 31, 'C': 8}, got
+    # OWNER6: whole-house girder lines drop 2 per-wing crawl table warnings on A and B (see b4c).
+    assert got == {'A': 9, 'B': 29, 'C': 8}, got
     rep, _s = G.run(items, **STICK_B)
     w = _slope_warns(rep)
     assert any('Upper roof, far face' in x and '2.56:12' in x for x in w)

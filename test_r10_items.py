@@ -294,6 +294,11 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
         for fs in ('', '2x10'):
             rep = G._kyle2(foundation_type=fd, floor_system=fs)
             post = _lines(rep, 'post ×')
+            if fs == '2x10':
+                # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
+                assert len(post) == 1 and int(post[0].qty) == 25, (fd, fs, post)
+                assert '+ 16 upper-floor posts' in post[0].notes
+                continue
             assert len(post) == 1 and int(post[0].qty) == 48, (fd, fs, post)
             assert post[0].notes == ('48 posts × 8 ft stock  (under the cantilevers: 32 '
                                      'first floor on footings + 16 upper floor, '

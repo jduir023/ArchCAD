@@ -55,6 +55,17 @@ def test_upper_girder_posts_on_every_foundation():
         for fs in ('', '2x10'):
             rep = G._kyle2(foundation_type=fd, floor_system=fs)
             # 16 upper posts, 16 caps, 16 bases; note names the bearing.
+            if fd in ('footer_block', 'concrete_wall') and fs == '2x10':
+                # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
+                post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
+                assert len(post) == 1 and int(post[0].qty) == 25, (fd, fs, post)
+                assert '+ 16 upper-floor posts' in post[0].notes
+                bases = _lines(rep, 'cantilever post base')
+                caps = _lines(rep, 'post cap (cantilever-to-post)')
+                assert [int(b.qty) for b in bases] == [50] and [int(c.qty) for c in caps] == [50]
+                assert '34 first-floor' in bases[0].notes and '16 upper-floor' in caps[0].notes
+                assert not _lines(rep, 'cantilever post 12" dia. sonotube')
+                continue
             if fd in ('footer_block', 'concrete_wall'):
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
                 # qb-gc3 owner default B: 32 first-floor girder posts (was 48).

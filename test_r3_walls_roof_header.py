@@ -72,7 +72,7 @@ def test_one_drawn_stub_still_gets_the_whole_room_outline():
     # Two 20x20 rooms side by side and a single 10' wall drawn: the walls are
     # the 40x20 outline (120 lf) plus the shared 20' partition, not the stub.
     rep = MaterialEstimator().run([dict(i) for i in TWO_ROOMS + STUB], _walls_only())
-    assert _sf(rep, 'osb wall sheathing') == 120 * 8
+    assert _sf(rep, 'osb wall sheathing') == 1005   # OWNER6 (GC): OSB covers the plates too (was 120 * 8)
     assert _sf(rep, 'batt insulation', 'r-13') == 120 * 8
 
 
@@ -88,14 +88,14 @@ def test_walls_only_plan_keeps_its_drawn_walls():
              {'type': 'wall', 'x1': 480, 'y1': 360, 'x2': 0, 'y2': 360},
              {'type': 'wall', 'x1': 0, 'y1': 360, 'x2': 0, 'y2': 0}]
     rep = MaterialEstimator().run(walls, _walls_only())
-    assert _sf(rep, 'osb wall sheathing') == 140 * 8
+    assert _sf(rep, 'osb wall sheathing') == 1173   # OWNER6 (GC): OSB covers the plates too (was 140 * 8)
 
 
 def test_entered_rows_add_a_partition_allowance_to_drywall_only():
     s = _walls_only(building_sections=[{'label': 'Main', 'width_ft': 40,
                                         'length_ft': 20}])
     rep = MaterialEstimator().run([], s)
-    assert _sf(rep, 'osb wall sheathing') == 120 * 8
+    assert _sf(rep, 'osb wall sheathing') == 1005   # OWNER6 (GC): OSB covers the plates too (was 120 * 8)
     assert _sf(rep, 'batt insulation', 'r-13') == 120 * 8
     # 0.10 lf of partition per sf of floor: 80 lf x 8 ft x 2 faces
     assert _sf(rep, 'drywall walls') == 120 * 8 + 80 * 8 * 2

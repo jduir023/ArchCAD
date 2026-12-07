@@ -73,7 +73,7 @@ def test_wall_drawn_twice_matches_single_draw_for_every_trade():
     two = _house(RECT + [W(384, 0, 0, 0)])      # front wall again, reversed
     assert _rows(two) == _rows(one)
     # Before: plates 16' 7 -> 9, OSB 35 -> 43, drywall 29 -> 38, R-13 25 -> 32.
-    assert int(_q(two, 'osb wall sheathing')) == 35
+    assert int(_q(two, 'osb wall sheathing')) == 36   # OWNER6 (GC): OSB covers the plates
     assert int(_q(two, 'drywall walls')) == 29
     assert int(_q(two, 'batt insulation (r-13)')) == 25
     assert _plan(two.warnings) == ['Wall (0, 0)-(384, 0) is drawn 2 times; counted once.']

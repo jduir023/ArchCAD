@@ -60,7 +60,7 @@ def test_kyle2_common_rafters_follow_the_drawn_pieces():
     want = 2 * (station_count(672, 16) + 2 * station_count(360, 16))
     assert want == 182
     assert _qty(rep, ' rafter ×') - _qty(rep, 'barge') - _qty(rep, 'hip rafter') \
-        - _qty(rep, 'jack rafter') - _qty(rep, '2x6 rafter') == want
+        - _qty(rep, 'jack rafter') - _qty(rep, '2x6 rafter') == want + 20   # OWNER6 GC: +10% waste on the Upper roof commons (43 -> 48, 139 -> 154)
     # The ridgeless strip (56 x 9 ft) is a hip, as the 3D view draws it.
     assert _qty(rep, 'hip rafter') == 4
     assert _qty(rep, 'jack rafter') > 0
@@ -396,5 +396,9 @@ def test_gc27c3_kyle2_b_warning_count():
     # B4g low-slope (2024 IRC R905.2.2 / R905.1.1): the Upper roof's far face
     # (ridge_at 0.39, 4:12 drawn = 2.56:12) and the 3:12 strip, both under
     # shingles' 4:12 double-underlayment line = 29 + 2 = 31.
-    assert len(rep.warnings) == 31, len(rep.warnings)
+    # OWNER6 (GC-check-OWNER5 home girder): whole-house girder lines across the rooms drop the
+    # per-wing 30 ft cantilever-table and 15 ft joist-bay warnings (the wings now span 22.7 ft,
+    # 11.3 ft bays) = 31 - 2 = 29. The two ceiling-joist-end warnings now say the LVL ceiling
+    # beam is listed (1 for 1).
+    assert len(rep.warnings) == 29, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings
