@@ -8983,17 +8983,11 @@ class MaterialEstimator:
                 except (TypeError, ValueError):
                     s = 0.0
                 size = '6x6' if s >= 5.5 else '4x4' if s > 0 else str(settings.post_size)
-                facts = {'post_size': size,
-                         'post_height_ft': round(g['post_in'] / 12.0, 2),
-                         'footing_dia_in': g['dia']}
-                if one_row:
-                    from code_tables import deck_footing_order_dia_in
-                    trib = round(g['span_ft'] / 2.0 * (left + right) / 12.0, 1)
-                    facts['trib_area_ft2'] = trib
-                    facts['footing_dia_in'] = (
-                        deck_footing_order_dia_in(trib, settings.footing_dia_in)
-                        or g['dia'])
-                out[id(p)] = facts
+                # Size and height only. Footing diameter and tributary area
+                # come from the takeoff plan (deck_plans / _with_takeoff_footings),
+                # the same source house-drawn decks use (4851e2c).
+                out[id(p)] = {'post_size': size,
+                              'post_height_ft': round(g['post_in'] / 12.0, 2)}
         return out
 
     def _calc_attached_deck(self, report, sched, plan: dict, joistfills,
@@ -18445,11 +18439,20 @@ class CodeChecker:
         typed_posts = self._typed_deck_posts(typed_plans)
         if typed_posts:
             posts = typed_posts
-        # Decks drawn with the house: the takeoff's members. Their posts carry
-        # the takeoff's tributary area and footing size (drawn bay, half the
-        # joist span, Table R507.3.1 note e), so the check and the order agree
-        # (Wren, b7d8849 #2); a free-standing one gets its Ledger and Lateral
-        # rows like a typed deck (#3).
+        # OWNER5 (GC-17 P1-D3): drawn deck posts read the takeoff's size and
+        # height above grade, not the settings.
+        try:
+            _facts = MaterialEstimator()._deck_post_facts(scene_items, settings)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('deck post facts failed')
+            _facts = {}
+        if _facts:
+            posts = [dict(p, **_facts[id(p)]) if id(p) in _facts else p for p in posts]
+        # F-3 / 4851e2c: footing diameter and tributary come from the takeoff
+        # plan (even-inch tubes on deck_plans), so Code Check and the list
+        # agree. Applies to a deck drawn with the house and to a standalone
+        # deck (OWNER4). A post that already stores its own size is left alone.
         drawn_plans = []
         if not typed_plans and any(MaterialEstimator._is_deck_like(r) for r in rooms):
             drawn_plans = self._takeoff_deck_plans(scene_items, settings)
@@ -18459,16 +18462,6 @@ class CodeChecker:
         self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)
         self._check_cantilevers(report, joistfills, settings, species, sp_txt)
-        # OWNER5 (GC-17 P1-D3): drawn deck posts read the takeoff's size,
-        # height above grade and footing diameter, not the settings.
-        try:
-            _facts = MaterialEstimator()._deck_post_facts(scene_items, settings)
-        except Exception:
-            import logging
-            logging.getLogger(__name__).exception('deck post facts failed')
-            _facts = {}
-        if _facts:
-            posts = [dict(p, **_facts[id(p)]) if id(p) in _facts else p for p in posts]
         self._check_footings(report, joistfills, posts, settings, ky, scene_items)
         self._check_posts(report, joistfills, posts, settings)
         self._check_beams(report, joistfills, settings, species)
@@ -18849,8 +18842,14 @@ class CodeChecker:
                             settings.post_spacing_y_ft)
                 basis = 'settings post spacing'
 
-            act_dia_in = post.get('footing_dia_in',
-                                   settings.footing_dia_in)
+            act_dia_in = post.get('footing_dia_in')
+            if not act_dia_in:
+                # No takeoff-plan size on this post: order the same even-inch
+                # tube the list would (deck_footing_order_dia_in).
+                if load_blk is not None:
+                    act_dia_in = deck_footing_order_dia_in(
+                        trib_ft2, settings.footing_dia_in, load_blk, tab_soil)
+                act_dia_in = act_dia_in or settings.footing_dia_in
             act_depth_in = post.get('footing_depth_in',
                                      settings.footing_depth_in)
 
