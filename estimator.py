@@ -8770,8 +8770,12 @@ class MaterialEstimator:
                        f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1) '
                        + self._KY_DECK_FOOTING_NOTE)
             cuft = math.pi * (dia / 24.0) ** 2 * depth_ft * n_posts
+            # OWNER6 (GC-check-MERGE-ALLACC): the owner's 10% waste on the pour.
+            cuft_net = cuft
+            cuft *= 1 + float(settings.waste_pct) / 100.0
             self._add_concrete(report, f'{pre}Deck footing concrete (ready-mix)', cuft,
-                               settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft',
+                               settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft '
+                               f'= {cuft_net:.1f} cu ft + {float(settings.waste_pct):.0f}% waste',
                                bag_desc=f'{pre}Deck footing 80 lb concrete bags',
                                small_default=True, category=cat)
             base = 'ABU66' if post == '6x6' else 'ABU44'
@@ -8834,14 +8838,26 @@ class MaterialEstimator:
                                f'{guard_lf:.0f} lf of 36" guard, {gposts} posts ≤ 6 ft o.c. '
                                f'(IRC R312.1), about 4 ft each, cut '
                                f'{max(1, int(_gs // 4))} per {_gs} ft stick')
+                # OWNER6 (GC-check-MERGE-ALLACC): the guard runs on one row are
+                # cut from shared boards (two short runs beside the stair come
+                # from one 14 ft board), nested job-wide; a run longer than the
+                # longest stock is spliced as before.
                 rails: dict[int, int] = {}
-                for sd in sides:
-                    for stock, cnt in _run(sd).items():
+                _top = max(sched._stock)
+                _short = [sd for sd in sides if sd <= _top + 1e-9]
+                if _short:
+                    for stock, (cnt, _k) in self._nest_cuts(sched, _short).items():
                         rails[stock] = rails.get(stock, 0) + cnt
+                for sd in sides:
+                    if sd > _top + 1e-9:
+                        for stock, cnt in _run(sd).items():
+                            rails[stock] = rails.get(stock, 0) + cnt
+                _cuts_note = ', '.join(f'{sd:.1f}' for sd in sorted(sides, reverse=True))
                 for stock, cnt in sorted(rails.items()):
                     report.add(cat, f'{pre}PT 2x4 guard rail × {stock}\'', cnt * 2, 'pcs',
-                               'Top and bottom rail')
-                    report.add(cat, f'{pre}PT 2x6 rail cap × {stock}\'', cnt, 'pcs')
+                               f'Top and bottom rail; runs of {_cuts_note} ft nested into boards')
+                    report.add(cat, f'{pre}PT 2x6 rail cap × {stock}\'', cnt, 'pcs',
+                               f'One row; runs of {_cuts_note} ft nested into boards')
                 report.add(cat, f"{pre}PT 2x2 baluster × 3'",
                            math.ceil(math.ceil(guard_lf * 12 / 5.0) * (1 + waste / 100)),
                            'pcs', f'{guard_lf:g} lf at 5" o.c. (+{waste:.0f}% waste): '
