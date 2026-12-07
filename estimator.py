@@ -7889,9 +7889,23 @@ class MaterialEstimator:
                if extra else '')
         for stock_len, count in sorted(nest_short_pieces(
                 [cp['post_len']] * n, cp['stock']).items()):
+            note = (f"{n} posts about {cp['post_len']:g} ft long, cut from "
+                    f'stock (under the cantilevers){why}')
+            # One post line per stock: the upper-floor cantilever posts (added
+            # before the roof) join this line, as on the per-room path.
+            up_ln = next((ln for ln in report.lines
+                          if ln.category == self.CAT_SUB
+                          and ln.description == f"PT {cp['size']} cantilever post × {stock_len}'"
+                          and 'upper floor' in (ln.notes or '')), None)
+            if up_ln is not None:
+                up = int(up_ln.qty)
+                up_ln.qty = up + count
+                up_ln.notes = (f'{up + count} pcs: {note}; + {up} upper-floor posts '
+                               f'(bear on the cantilever or blocking below)')
+                up_ln.refresh_list_fields(report._style_for(up_ln.category))
+                continue
             report.add(self.CAT_SUB, f"PT {cp['size']} post × {stock_len}'", count, 'pcs',
-                       f"{n} posts about {cp['post_len']:g} ft long, cut from "
-                       f'stock (under the cantilevers){why}')
+                       note)
         pads = int(getattr(self, '_girder_footing_posts', 0) or 0) + extra
         if (pads > 0 and getattr(self, '_crawl_pad', None)
                 and getattr(self, '_crawl_pads_ok', False)):
@@ -7976,8 +7990,13 @@ class MaterialEstimator:
                        f'joists stay continuous ({_T.cite("ceiling_joist_lap")}). '
                        f'Built-up studs at each wall bearing.{post_txt} '
                        f'Size by the LVL supplier or a licensed PE.')
-            msg = ('Dropped LVL ceiling beam listed where ceiling joists stop with no '
-                   'wall under them: size by the LVL supplier or a licensed PE.')
+            # OWNER6: the end is still flagged (a missing wall is not hidden);
+            # the list carries it on the dropped beam until a wall is drawn.
+            where = f' on roof piece "{label}"' if label else ''
+            msg = (f'{len(ends)} ceiling joist ends{where} have no drawn wall or beam '
+                   f'under it: a dropped LVL ceiling beam is listed to carry them. '
+                   f'Draw the wall if one is meant; size the beam by the LVL '
+                   f'supplier or a licensed PE.')
             if msg not in report.warnings:
                 report.warnings.append(msg)
             for px, py, _b in ends:
