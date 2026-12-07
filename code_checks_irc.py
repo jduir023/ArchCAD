@@ -1362,17 +1362,8 @@ def _roof_spans_past_24_ft(items, settings) -> list[float]:
 
 def _r60231_exception_note(items, settings) -> str:
     """Why R602.3.1 / Table R602.3(6) does or does not apply, plus supplier/PE."""
-    spans = _roof_spans_past_24_ft(items, settings)
-    if not spans:
-        return ('; taller studs need R602.3.1 / Table R602.3(6) or '
-                'engineering - supplier or PE to confirm, not checked')
-    lo, hi = min(spans), max(spans)
-    span_txt = (f'{lo:.0f} ft' if abs(hi - lo) < 0.51
-                else f'{lo:.0f}-{hi:.0f} ft')
-    return ('; Table R602.3(5) limits laterally unsupported bearing studs to '
-            '10 ft for 2x4 and 2x6. The R602.3.1 / Table R602.3(6) exception '
-            'does not apply: the roof span is ' + span_txt +
-            ", past the table's 24 ft column; supplier or PE to confirm, not checked")
+    import takeoff_rules as _tr
+    return _tr.r60231_exception_note(_roof_spans_past_24_ft(items, settings))
 
 
 def _raised_eave_stud_rows(report, items, settings, walls, size, max_h) -> None:

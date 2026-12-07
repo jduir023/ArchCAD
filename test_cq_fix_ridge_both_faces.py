@@ -175,7 +175,11 @@ def test_kyle2_raised_eave_is_a_taller_wall_nested_into_stock():
                    for l in rep.lines if l.category in ('Wall / Rail Framing', 'Exterior Finish'))
     # R602.3 stud-height flag: takeoff warning and a Code Check row on that wall
     assert any('past the 10 ft laterally unsupported height' in w and 'R602.3(5)' in w
+               and '2x6 bearing studs' in w and 'does not apply' in w
+               and '41-50 ft' in w
                for w in rep.warnings)
+    assert not any('2x4 bearing studs' in w and 'R602.3(5)' in w for w in rep.warnings)
+    assert not any('may follow R602.3.1' in w for w in rep.warnings)
     cr = CodeChecker().run([dict(i) for i in items], s)
     row = [i for i in cr.issues if i.element == 'Stud height R602.3(5)'
            and 'raised short-side eave' in i.location]

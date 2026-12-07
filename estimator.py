@@ -14315,11 +14315,17 @@ class MaterialEstimator:
         size = str(getattr(settings, 'stud_size', '2x4') or '2x4')
         sp = float(getattr(settings, 'stud_spacing', 16) or 16)
         tallest = 0.0
+        warn_size = size
         pieces: list[float] = []
         lf = 0.0
         for w in walls:
             h_ft = self._wall_full_height_in(w, settings) / 12.0
-            tallest = max(tallest, h_ft)
+            sz = (self._wall_stud_override(w, settings, by_type=True) or size)
+            if h_ft > tallest + 1e-9:
+                tallest = h_ft
+                warn_size = sz
+            elif abs(h_ft - tallest) <= 1e-9:
+                tallest = max(tallest, h_ft)
             rows = _tr.fireblock_rows(h_ft)
             if rows <= 0:
                 continue
@@ -14327,7 +14333,14 @@ class MaterialEstimator:
             lf += L * rows
             bays = max(1, ceil_qty(L * 12.0 / sp - 1e-9))
             pieces.extend([max(sp - 1.5, 1.0) / 12.0] * (bays * rows))
-        msg = _tr.tall_stud_warning(size, tallest)
+        spans = None
+        try:
+            from code_checks_irc import _roof_spans_past_24_ft
+            spans = _roof_spans_past_24_ft(list(getattr(self, '_run_items', None) or []),
+                                           settings)
+        except Exception:
+            spans = None
+        msg = _tr.tall_stud_warning(warn_size, tallest, spans)
         if msg and msg not in report.warnings:
             report.warnings.append(msg)
         if pieces:

@@ -253,25 +253,42 @@ def attic_vent_nfa_sqin(attic_sqft: float) -> float:
 
 # ── Walls ────────────────────────────────────────────────────────────────────
 
-def tall_stud_warning(stud_size: str, height_ft: float) -> str | None:
+def r60231_exception_note(spans_past_24_ft) -> str:
+    """Why R602.3.1 / Table R602.3(6) does or does not apply (Code Check and list)."""
+    spans = [float(x) for x in (spans_past_24_ft or [])]
+    if not spans:
+        return ('; taller studs need R602.3.1 / Table R602.3(6) or '
+                'engineering - supplier or PE to confirm, not checked')
+    lo, hi = min(spans), max(spans)
+    span_txt = (f'{lo:.0f} ft' if abs(hi - lo) < 0.51
+                else f'{lo:.0f}-{hi:.0f} ft')
+    return ('; Table R602.3(5) limits laterally unsupported bearing studs to '
+            '10 ft for 2x4 and 2x6. The R602.3.1 / Table R602.3(6) exception '
+            'does not apply: the roof span is ' + span_txt +
+            ", past the table's 24 ft column; supplier or PE to confirm, not checked")
+
+
+def tall_stud_warning(stud_size: str, height_ft: float,
+                      spans_past_24_ft=None) -> str | None:
     """List warning for bearing studs past the Table R602.3(5) height.
 
-    GC-IRC2024: 2x4 and 2x6 are both capped at 10 ft. 11-12 ft exterior
-    walls may follow R602.3.1 item 3 / Table R602.3(6) only within its
-    limits (Exposure B, roof live <= 20 psf, ground snow <= 30 psf, roof
-    span <= 24 ft, No. 2). Otherwise a design is required. Never auto-size."""
+    GC-IRC2024 / MERGE-FINAL F-1: 2x4 and 2x6 are both capped at 10 ft.
+    When roof spans are known, the wording matches Code Check: Table
+    R602.3(6) only where it applies; otherwise it does not. Never auto-size."""
     h = float(height_ft or 0)
     cap = STUD_MAX_HEIGHT_BEARING_FT.get(str(stud_size), 10.0)
     if h <= cap + 0.01:
         return None
     base = (f'{h:g} ft walls: {stud_size} bearing studs are past the {cap:g} ft '
-            f'laterally unsupported height in {ED} {T.TALL_STUD_SECTION}. ')
+            f'laterally unsupported height in {ED} {T.TALL_STUD_SECTION}.')
+    if spans_past_24_ft is not None:
+        return base + r60231_exception_note(spans_past_24_ft)
     if h <= 12.0 + 0.01:
-        return base + ('Exterior bearing walls up to 12 ft may follow R602.3.1 / Table '
+        return base + (' Exterior bearing walls up to 12 ft may follow R602.3.1 / Table '
                        'R602.3(6) only within its limits (Exposure B, roof live load <= 20 '
                        'psf, ground snow <= 30 psf, roof span <= 24 ft, No. 2 studs); '
                        'otherwise the walls need a design by a PE or supplier.')
-    return base + 'Walls this tall need a design by a PE or supplier (R602.3.1).'
+    return base + ' Walls this tall need a design by a PE or supplier (R602.3.1).'
 
 
 def fireblock_rows(height_ft: float) -> int:
