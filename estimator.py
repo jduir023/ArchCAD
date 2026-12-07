@@ -3628,6 +3628,7 @@ class MaterialEstimator:
         self._house_cant_plies = 0      # GC-A31: widest house cantilever
         # Typed / drawn decks as sized for the takeoff, read by Code Check.
         self.deck_plans = []
+        self._knee_eave_bands = []
         # Freestanding deck posts under the beam lines only (qb-gc3 fix 9);
         # set by _calc_substructure, read by _count_posts.
         self._deck_beam_post_total = None
@@ -3950,6 +3951,8 @@ class MaterialEstimator:
                         report, sched, regions, settings,
                         prefix=prefix, force_advantech=True)
             self._add_upper_girder_posts(report, sched, settings)
+        self._knee_eave_bands = (
+            self._raised_eave_bands(scene_items, settings) if enclosed else [])
         if want_walls:
             band_sf = 0.0
             if enclosed and not drawn_only:
@@ -9285,14 +9288,22 @@ class MaterialEstimator:
         # ── Wall framing mode ─────────────────────────────────────────────────
         # Plates are CONTINUOUS runs cut from stock (bottom + top/cap layers).
         plate_layers = 1 + max(1, pc)      # 1 bottom + (1 or 2) top plates
-        plate_run_ft = total_lf * (1 + waste / 100)
+        knee_lf, _knee_area, _knee_bands = self._knee_eave_summary()
+        if _ctx is not None:
+            knee_lf = 0.0
+        plate_run_ft = (total_lf + knee_lf) * (1 + waste / 100)
+        plate_note = f"{total_lf:.0f} lf run"
+        if knee_lf:
+            plate_note += (f" + {knee_lf:.0f} lf framed knee wall on the top plate "
+                           f"(raised short-side eave)")
+        plate_note += f" (+{waste:.0f}% waste)"
         for layer in range(plate_layers):
             lbl = ('bottom plate' if layer == 0
                    else 'top plate' if layer == 1 else 'cap plate')
             for stock, count in sorted(sched.fill_run_best(plate_run_ft).items()):  # B3 GC 12:00
                 report.add(self.CAT_WALL, f'{sz} {lbl} × {stock}\'',
                            count, 'pcs',
-                           f'{total_lf:.0f} lf run (+{waste:.0f}% waste)')
+                           plate_note)
 
         # Stud cut: each wall's own height_in, else the building ceiling,
         # minus bottom plate + top plate(s). The next stock length in
@@ -9473,6 +9484,26 @@ class MaterialEstimator:
             g['kings'] += king
             g['jacks'] += jack
 
+        knee_note = ""
+        if _ctx is None:
+            _klf, _karea, kbands = self._knee_eave_summary()
+            if kbands:
+                ss_k = float(settings.stud_spacing or 16)
+                n_pl = 1 + max(1, int(settings.plate_count or 1))
+                k_bits = []
+                for b in kbands:
+                    st = self._stud_stock_for_height(
+                        b["height_in"] / 12.0, sched, n_pl)
+                    fld = max(0, ceil_qty(b["length_ft"] * 12.0 / ss_k) - 1)
+                    _grp(st)["field"] += fld
+                    _grp(st)["end_studs"] += 2
+                    field += fld
+                    end_studs += 2
+                    k_bits.append(
+                        f"{b['height_in']:.0f} in. x {b['length_ft']:.0f} lf")
+                knee_note = (
+                    " Includes a framed knee wall on the top plate under the "
+                    "raised short-side eave (" + "; ".join(k_bits) + ").")
         total_studs = (field + corner_studs + int_corner_studs + tee_studs
                        + end_studs + kings + jacks)
         live_groups = {st: g for st, g in stud_groups.items()
@@ -9490,7 +9521,8 @@ class MaterialEstimator:
                            adj_line, 'pcs',
                            self._stud_count_note(
                                field, corner_studs, int_corner_studs, tee_studs,
-                               end_studs, kings, jacks, waste, cut_jacks_all))
+                               end_studs, kings, jacks, waste, cut_jacks_all)
+                            + knee_note)
         else:
             adj_studs = 0
             for stud_stock in sorted(live_groups):
@@ -9506,7 +9538,8 @@ class MaterialEstimator:
                                g['field'], g['corner_studs'],
                                g['int_corner_studs'], g['tee_studs'],
                                g['end_studs'], g['kings'], g['jacks'], waste,
-                               g['cut_jacks']))
+                               g['cut_jacks'])
+                            + knee_note)
 
         if windows:
             n_sill = self._SILLS_PER_WINDOW
@@ -9627,14 +9660,15 @@ class MaterialEstimator:
         # The rim band at each framed floor line is sheathed too: the same
         # band the siding covers (_shell_outline), none under a slab floor.
         # Each wall's own height_in (qb-port1b); no key keeps the ceiling.
+        _klf, knee_area, _kb = self._knee_eave_summary()
         wall_area_sqft = (self._walls_area_sqft(sheath, settings)
-                          + max(0.0, float(band_sqft or 0)))
+                          + max(0.0, float(band_sqft or 0))
+                          + max(0.0, knee_area))
         sheathing_sheets = ceil_qty(self._waste(wall_area_sqft, waste) / 32)
         report.add(self.CAT_WALL, '7/16" OSB wall sheathing (4×8 sheet)',
                    sheathing_sheets, 'sheets',
                    f'{wall_area_sqft:.0f} sqft wall area + {waste:.0f}% waste'
-                   + (f' (includes {band_sqft:.0f} sqft rim band at the floor lines)'
-                      if band_sqft and band_sqft > 0 else ''))
+                   + self._knee_eave_area_note(band_sqft, knee_area))
         # Sheathing fasteners: ~60 nails per 4×8 sheet (6" edge / 12" field).
         report.add(self.CAT_WALL, '8d ring-shank sheathing nails (per lb)',
                    max(1, ceil_qty(sheathing_sheets * 60 / 100)), 'lbs',
@@ -10212,6 +10246,7 @@ class MaterialEstimator:
                 [d for d in windows if osz[id(d)] == size],
                 replace(settings, stud_size=size), 0.0,
                 [d for d in cased if osz[id(d)] == size], _ctx=ctx)
+        self._emit_knee_eave_framing(report, sched, settings)
         self._emit_cut_pool(report, sched)
         self._emit_wall_sheathing(report, walls, band_sqft, settings)
         report.add(self.CAT_WALL, '3" framing screws / 16d sinkers',
@@ -12368,6 +12403,8 @@ class MaterialEstimator:
         wall_area    = sum(self._wall_len_ft(w)
                            * self._wall_height_in(w, settings) / 12.0
                            for w in ext_walls)
+        _klf, knee_area, _kb = self._knee_eave_summary()
+        wall_area += max(0.0, knee_area)
         waste        = settings.waste_pct
 
         if ceiling_area <= 0 and wall_area <= 0:
@@ -12380,8 +12417,11 @@ class MaterialEstimator:
             insul_bags = ceil_qty(self._waste(wall_area, waste) / per_bag)
             report.add(self.CAT_INSUL, f'Batt insulation ({batt_r})',
                        insul_bags, 'bags',
-                       f'{wall_area:.0f} sqft exterior walls. '
-                       f'{batt_r} batts in a 2x4 cavity'
+                       f'{wall_area:.0f} sqft exterior walls'
+                       + (f' (includes {knee_area:.0f} sqft framed knee wall '
+                          f'under the raised short-side eave)'
+                          if knee_area else '')
+                       + f'. {batt_r} batts in a 2x4 cavity'
                        + (' (high-density).' if batt_r == 'R-15' else '.'))
 
         # GC-A32: R-values vs 2024 IRC Table N1102.1.3 by climate zone, and
@@ -12638,6 +12678,9 @@ class MaterialEstimator:
         wrap_area = self._walls_area_sqft(area_walls, settings)
         wall_area += height_extra
         wrap_area += height_extra
+        _klf, knee_area, _kb = self._knee_eave_summary()
+        wall_area += max(0.0, knee_area)
+        wrap_area += max(0.0, knee_area)
 
         # Only openings that sit on the shell come out of the siding.
         # A bedroom door does not reduce the siding order.
@@ -12781,7 +12824,9 @@ class MaterialEstimator:
                        squares, 'squares',
                        f'{wall_area:.0f} sqft net wall area + {waste:.0f}% waste'
                        + (f' (includes {band:.0f} sqft rim band at the floor lines)'
-                          if band > 0 else '') + fl_note)
+                          if band > 0 else '') + (f' (includes {knee_area:.0f} sqft framed knee wall '
+                           f'under the raised short-side eave)' if knee_area else '')
+                        + fl_note)
             # J-channel: around every window/door + top of wall. A metal-clad
             # wall (and its openings) has metal trim instead (qb-gc3 fix 5).
             metal_lf = sum(self._wall_len_ft(w) for w in walls
@@ -12856,7 +12901,9 @@ class MaterialEstimator:
                 label = 'Fiber cement (Hardie) siding (sqft)'
             report.add(self.CAT_EXT, label,
                        ceil_qty(adj), 'sqft',
-                       f'{wall_area:.0f} sqft + {waste:.0f}% waste')
+                       f'{wall_area:.0f} sqft + {waste:.0f}% waste'
+                       + (f' (includes {knee_area:.0f} sqft framed knee wall '
+                          f'under the raised short-side eave)' if knee_area else ''))
             nails_lbs = ceil_qty(adj / 150)
             report.add(self.CAT_EXT, 'Siding nails (1 lb box)',
                        max(1, nails_lbs), 'lbs')
@@ -12867,14 +12914,18 @@ class MaterialEstimator:
                 label = 'Wood lap siding (sqft)'
             report.add(self.CAT_EXT, label,
                        ceil_qty(adj), 'sqft',
-                       f'{wall_area:.0f} sqft + {waste:.0f}% waste')
+                       f'{wall_area:.0f} sqft + {waste:.0f}% waste'
+                       + (f' (includes {knee_area:.0f} sqft framed knee wall '
+                          f'under the raised short-side eave)' if knee_area else ''))
             nails_lbs = ceil_qty(adj / 150)
             report.add(self.CAT_EXT, 'Siding nails (1 lb box)',
                        max(1, nails_lbs), 'lbs')
         else:
             report.add(self.CAT_EXT, f'{choice["label"]} (sqft)',
                        ceil_qty(adj), 'sqft',
-                       f'{wall_area:.0f} sqft + {waste:.0f}% waste')
+                       f'{wall_area:.0f} sqft + {waste:.0f}% waste'
+                       + (f' (includes {knee_area:.0f} sqft framed knee wall '
+                          f'under the raised short-side eave)' if knee_area else ''))
 
         self._siding_housewrap(report, wrap_area, waste)
 
@@ -12991,6 +13042,10 @@ class MaterialEstimator:
                    f'rolls, rounded up to {hw_rolls} with {waste:.0f}% waste'
                    if hw_rolls > hw_with_waste + 1e-9
                    else f'{gross_area:.0f} sqft gross wall area + {waste:.0f}% waste')
+        _karea = self._knee_eave_summary()[1]
+        if _karea:
+            hw_note += (f' (includes {_karea:.0f} sqft framed knee wall under the '
+                        f'raised short-side eave)')
         report.add(self.CAT_EXT, 'Housewrap / Tyvek (900 sqft roll)',
                    hw_rolls, 'rolls', hw_note)
         hw_tape_rolls = self._waste_pcs(gross_area / 500, waste)
@@ -13060,6 +13115,135 @@ class MaterialEstimator:
         except Exception:
             return 0.5, None
         return 0.5, None
+
+    def _raised_eave_bands(self, items, settings) -> list:
+        """Wall bands 3D draws under a raised short-side eave (off-centre ridge).
+
+        Each dict: label, length_ft, height_in. A framed knee wall sits on the
+        top plate, the same rectangle 3D draws (owner Dec 6 2026, 10:12 PM CT).
+        Hip pieces have no such band.
+        """
+        rooms = self._foot_rooms_for_items(items, settings)
+        roofs = [d for d in (items or [])
+                 if isinstance(d, dict) and d.get('type') == 'roof']
+        if not rooms or not roofs:
+            return []
+        out = []
+        for g in self._roof_piece_geoms(self._drawn_roof_pieces(rooms, roofs), []):
+            rf = g['rf']
+            sp = self._piece_settings(settings, rf)
+            if self._stick_roof_is_hip(sp, [rf]):
+                continue
+            w = (g['x1'] - g['x0']) / 12.0
+            h = (g['y1'] - g['y0']) / 12.0
+            rdg = str(rf.get('ridge') or '').lower()
+            if rdg not in ('x', 'y'):
+                rdg = 'y' if self.ridge_along_y(w, h) else 'x'
+            ridge_x = rdg == 'x'
+            span, length = (h, w) if ridge_x else (w, h)
+            t = self._piece_ridge_at(rf)
+            pitch = float(sp.roof_pitch or 0)
+            geo = gable_roof_geometry(span, t, pitch)
+            lab = g.get('label') or str(rf.get('label') or '') or 'roof'
+            for rise, side in ((geo['eave_rise1'], '1'), (geo['eave_rise2'], '2')):
+                ht = float(rise) * 12.0
+                if ht <= 0.5 or length <= 0:
+                    continue
+                # Side 1 is the low edge of the span (x0 / y0); side 2 the far edge.
+                if ridge_x:
+                    edge, along = (g['y0'] if side == '1' else g['y1']), 'x'
+                else:
+                    edge, along = (g['x0'] if side == '1' else g['x1']), 'y'
+                out.append({'label': lab, 'length_ft': length,
+                            'height_in': ht, 'side': side,
+                            'edge': edge, 'along': along})
+        return out
+
+    def _knee_eave_summary(self):
+        """(total lf, total sqft, bands) of raised-eave knee walls this run."""
+        bands = list(getattr(self, '_knee_eave_bands', None) or [])
+        lf = sum(float(b['length_ft']) for b in bands)
+        area = sum(float(b['length_ft']) * float(b['height_in']) / 12.0
+                   for b in bands)
+        return lf, area, bands
+
+    def _knee_rise_in_on_wall(self, w) -> float:
+        """Raised-eave knee-wall height (inches) on this wall top plate."""
+        bands = list(getattr(self, '_knee_eave_bands', None) or [])
+        if not bands:
+            return 0.0
+        try:
+            (ax, ay), (bx, by) = self._wall_pts(w)
+        except Exception:
+            return 0.0
+        total = 0.0
+        for b in bands:
+            ht = float(b.get('height_in') or 0)
+            if ht <= 0.5:
+                continue
+            along, edge = b.get('along'), b.get('edge')
+            if along is None or edge is None:
+                continue
+            if along == 'x':
+                if abs(bx - ax) < abs(by - ay):
+                    continue
+                mid = (ay + by) / 2.0
+            else:
+                if abs(by - ay) < abs(bx - ax):
+                    continue
+                mid = (ax + bx) / 2.0
+            if abs(mid - float(edge)) <= 6.0:
+                total += ht
+        return total
+
+    @staticmethod
+    def _knee_eave_area_note(band_sqft, knee_area) -> str:
+        extras = []
+        if band_sqft and band_sqft > 0:
+            extras.append(f'{band_sqft:.0f} sqft rim band at the floor lines')
+        if knee_area and knee_area > 0:
+            extras.append(f'{knee_area:.0f} sqft framed knee wall under the '
+                          f'raised short-side eave')
+        return (' (includes ' + '; '.join(extras) + ')') if extras else ''
+
+    def _emit_knee_eave_framing(self, report, sched, settings):
+        """Plates and studs for a framed knee wall on the top plate (mixed-size path)."""
+        knee_lf, _area, bands = self._knee_eave_summary()
+        if not bands:
+            return
+        waste = settings.waste_pct
+        sz = settings.stud_size
+        pc = settings.plate_count
+        plate_layers = 1 + max(1, pc)
+        plate_run_ft = knee_lf * (1 + waste / 100)
+        plate_note = (f'{knee_lf:.0f} lf framed knee wall on the top plate '
+                      f'(raised short-side eave) (+{waste:.0f}% waste)')
+        times = '×'
+        for layer in range(plate_layers):
+            lbl = ('bottom plate' if layer == 0
+                   else 'top plate' if layer == 1 else 'cap plate')
+            for stock, count in sorted(sched.fill_run_best(plate_run_ft).items()):
+                report.add(self.CAT_WALL, f'{sz} {lbl} {times} {stock}\'',
+                           count, 'pcs', plate_note)
+        ss = float(settings.stud_spacing or 16)
+        n_pl = plate_layers
+        by_stock = {}
+        bits = []
+        for b in bands:
+            st = self._stud_stock_for_height(b['height_in'] / 12.0, sched, n_pl)
+            fld = max(0, ceil_qty(b['length_ft'] * 12.0 / ss) - 1)
+            ends = 2
+            by_stock.setdefault(st, [0, 0])
+            by_stock[st][0] += fld
+            by_stock[st][1] += ends
+            bits.append(f"{b['height_in']:.0f} in. x {b['length_ft']:.0f} lf")
+        note = ('Framed knee wall on the top plate under the raised short-side eave ('
+                + '; '.join(bits) + f'). (+{waste:.0f}% waste)')
+        for st, (fld, ends) in sorted(by_stock.items()):
+            tot = fld + ends
+            report.add(self.CAT_WALL, f'{sz} stud {times} {st}\'',
+                       self._waste_pcs(tot, waste), 'pcs',
+                       f'{fld} field + {ends} at ends. ' + note)
 
     def _is_gable_end_wall(self, w: dict, rooms: list[dict],
                            settings, roofs=None) -> bool:
@@ -13403,7 +13587,8 @@ class MaterialEstimator:
             if fin is not None and fin.cladding == 'metal' and id(w) in ext_ids:
                 metal.add(id(w))
                 area += (self._wall_len_ft(w)
-                         * self._wall_height_in(w, settings) / 12.0)
+                         * (self._wall_height_in(w, settings)
+                            + self._knee_rise_in_on_wall(w)) / 12.0)
         if not metal:
             return 0.0
         for o, dh in [(d, 80) for d in doors] + [(x, 36) for x in windows]:
@@ -13524,7 +13709,8 @@ class MaterialEstimator:
                 continue
             if fin.cladding == 'metal':
                 if id(w) in ext_ids:
-                    h_in = self._wall_height_in(w, settings)
+                    h_in = (self._wall_height_in(w, settings)
+                            + self._knee_rise_in_on_wall(w))
                     wain_in = 0.0
                     if fin.wainscot in ('metal', 'stone'):
                         wain_in = float(fin.wainscot_height_in or 0)

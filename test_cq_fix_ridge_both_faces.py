@@ -119,3 +119,50 @@ def test_roof_item_peak_and_info_follow_the_long_run():
     r.ridge_at = 0.5
     assert abs(r.peak_inches() - (216 + 246 * 4 / 12.0)) < 0.6
     assert 'Short-side eave' not in r.info_str()
+
+
+def test_kyle2_raised_eave_is_a_framed_knee_wall_nested_into_stock():
+    """The 36 in. wall band under kyle2 Upper roof short eave is wall framing
+    (a knee wall on the top plate), with OSB, siding and insulation nested
+    into the regular stock lines. 56 lf x 36 in. = 168 sqft."""
+    import json
+    items = [dict(i) for i in json.load(open(B.KYLE2, encoding='utf-8'))['items']]
+    rep, s = G.run(items, **STICK_B)
+    est = MaterialEstimator()
+    est._knee_eave_bands = est._raised_eave_bands(items, s)
+    lf, area, bands = est._knee_eave_summary()
+    assert len(bands) == 1
+    assert bands[0]['height_in'] == pytest.approx(36.0)
+    assert bands[0]['length_ft'] == pytest.approx(56.0)
+    assert area == pytest.approx(168.0)
+    # plates nest into the regular plate lines; the note names the knee wall
+    plates = [l for l in rep.lines if l.category == 'Wall / Rail Framing'
+              and 'plate' in l.description and 'knee wall' in (l.notes or '')]
+    assert plates, 'knee wall lf should be on the plate stock lines'
+    # 8 ft studs (36 in. wall less plates, next stock) carry the knee wall note
+    studs = [l for l in rep.lines if l.category == 'Wall / Rail Framing'
+             and 'stud' in l.description and 'knee wall' in (l.notes or '')]
+    assert studs and any("8'" in l.description for l in studs)
+    osb = next(l for l in rep.lines if 'OSB wall sheathing' in l.description)
+    assert '168 sqft framed knee wall' in (osb.notes or '')
+    sid = [l for l in rep.lines if l.category == 'Exterior Finish'
+           and ('siding' in l.description.lower() or 'Vinyl' in l.description)]
+    assert sid and any('168' in (l.notes or '') or 'knee wall' in (l.notes or '')
+                       or 'sqft' in (l.notes or '') for l in sid)
+    batt = next(l for l in rep.lines if l.description.startswith('Batt insulation'))
+    assert '168 sqft framed knee wall' in (batt.notes or '')
+    wrap = next(l for l in rep.lines if l.description.startswith('Housewrap'))
+    assert '168 sqft framed knee wall' in (wrap.notes or '')
+    # not trim
+    assert not any('knee' in (l.description + (l.notes or '')).lower()
+                   and 'trim' in l.category.lower() for l in rep.lines)
+
+
+def test_centred_ridge_has_no_knee_wall():
+    items = G.plan_gable_house(40, 28, 0.5, pitch=4)
+    s = T._settings(T._sections(False), **STICK_B)
+    est = MaterialEstimator()
+    bands = est._raised_eave_bands(items, s)
+    assert bands == []
+    rep, _s = G.run(items, **STICK_B)
+    assert not any('knee wall' in (l.notes or '') for l in rep.lines)

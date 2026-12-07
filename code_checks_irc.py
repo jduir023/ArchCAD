@@ -1646,18 +1646,17 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
     seen: dict[str, int] = {}
     for g, note in pairs:
         seen[g['place']] = seen.get(g['place'], 0) + 1
-        # Houses now name the member Cantilever on the list; keep Girder
-        # when the takeoff still uses that word (and on non-house uses).
-        word = 'cantilever' if g.get('kind') == 'cantilever' else 'girder'
-        title = ('Cantilever R502.5 (Table R602.7(2))' if word == 'cantilever'
-                 else 'Girder R502.5 (Table R602.7(2))')
+        # Owner rule: house center beam labels say Cantilever, never girder,
+        # even when an older takeoff note still used that word.
+        word = 'cantilever'
+        title = 'Cantilever R502.5 (Table R602.7(2))'
         loc = f"{g['place']} {word} {seen[g['place']]}"
         spec = f"{g['plies']}-ply {g['size']}"
         post_in = g['post_ft'] * 12.0
         table_w = 2.0 * g['bay_ft']
         basis = (f"{g['bay_ft']:.1f} ft tributary = {table_w:.1f} ft table width, "
                  f"{spec}")
-        check = (f"Dropped floor girder ({g['place']}), {spec}, {g['n']} line(s), "
+        check = (f"Dropped floor cantilever ({g['place']}), {spec}, {g['n']} line(s), "
                  f"posts every {g['post_ft']:g} ft; top braced by lapped joists "
                  '(Table R602.7 note); No. 2 DF-L/HF/SP/SPF')
         prov = f"{g['post_ft']:g} ft between posts"
@@ -1667,7 +1666,7 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
             why = (f'{table_w:.1f} ft table width is outside 12-36 ft' if known
                    else f'{spec} is not a Table R602.7(2) size')
             report.add(title, loc, check,
-                       f'no Table R602.7(2) value: {why}; engineer the girder',
+                       f'no Table R602.7(2) value: {why}; engineer the cantilever',
                        prov, 'WARN')
             continue
         if post_in > max1 + 1e-6:
