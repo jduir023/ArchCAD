@@ -282,7 +282,10 @@ def tall_stud_warning(stud_size: str, height_ft: float,
     base = (f'{h:g} ft walls: {stud_size} bearing studs are past the {cap:g} ft '
             f'laterally unsupported height in {ED} {T.TALL_STUD_SECTION}.')
     if spans_past_24_ft is not None:
-        return base + r60231_exception_note(spans_past_24_ft)
+        # The note leads with '; ' for Code Check's message; here it follows a
+        # sentence, so it starts its own (no '.;').
+        note = r60231_exception_note(spans_past_24_ft).lstrip('; ')
+        return base + ' ' + note[:1].upper() + note[1:]
     if h <= 12.0 + 0.01:
         return base + (' Exterior bearing walls up to 12 ft may follow R602.3.1 / Table '
                        'R602.3(6) only within its limits (Exposure B, roof live load <= 20 '

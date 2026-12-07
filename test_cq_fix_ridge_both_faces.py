@@ -180,6 +180,7 @@ def test_kyle2_raised_eave_is_a_taller_wall_nested_into_stock():
                for w in rep.warnings)
     assert not any('2x4 bearing studs' in w and 'R602.3(5)' in w for w in rep.warnings)
     assert not any('may follow R602.3.1' in w for w in rep.warnings)
+    assert not any('.;' in w for w in rep.warnings)          # one sentence, then the next
     fb = [l for l in rep.lines if 'fireblocking' in l.description]
     assert len(fb) == 1 and fb[0].description == "2x6 fireblocking (mid-height row) × 10'"
     assert int(fb[0].qty) == 6
