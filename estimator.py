@@ -8858,7 +8858,7 @@ class MaterialEstimator:
                         fills: list[dict], settings, n_drawn: int = 0) -> dict:
         """Deck geometry the takeoff and Code Check share: ledger side, joist,
         beam, posts per beam, post height above grade and footing diameter."""
-        from code_tables import min_deck_joist, deck_footing_dia_in
+        from code_tables import min_deck_joist, deck_footing_order_dia_in
         rx0, ry0, rx1, ry1 = self._box(room)
         W, H = rx1 - rx0, ry1 - ry0
         tol = 24.0
@@ -8900,8 +8900,8 @@ class MaterialEstimator:
         else:
             post_in = float(settings.post_height_ft or 0) * 12.0
         trib = (span_ft / 2.0) * (L_ft / max(1, per_beam - 1))
-        dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
-        dia = max(float(settings.footing_dia_in), 2 * math.ceil(dia / 2))
+        dia = (deck_footing_order_dia_in(trib, settings.footing_dia_in)
+               or float(settings.footing_dia_in))
         return {'ledger_axis': ledger_axis, 'ledger_side': ledger_side,
                 'W_ft': W / 12.0, 'H_ft': H / 12.0, 'ledger_in': ledger_in,
                 'span_in': span_in, 'L_ft': L_ft, 'span_ft': span_ft, 'sp': sp,
@@ -8962,12 +8962,17 @@ class MaterialEstimator:
                 except (TypeError, ValueError):
                     s = 0.0
                 size = '6x6' if s >= 5.5 else '4x4' if s > 0 else str(settings.post_size)
-                out[id(p)] = {'post_size': size,
-                              'post_height_ft': round(g['post_in'] / 12.0, 2),
-                              'footing_dia_in': g['dia']}
+                facts = {'post_size': size,
+                         'post_height_ft': round(g['post_in'] / 12.0, 2),
+                         'footing_dia_in': g['dia']}
                 if one_row:
-                    out[id(p)]['trib_area_ft2'] = round(g['span_ft'] / 2.0
-                                                        * (left + right) / 12.0, 1)
+                    from code_tables import deck_footing_order_dia_in
+                    trib = round(g['span_ft'] / 2.0 * (left + right) / 12.0, 1)
+                    facts['trib_area_ft2'] = trib
+                    facts['footing_dia_in'] = (
+                        deck_footing_order_dia_in(trib, settings.footing_dia_in)
+                        or g['dia'])
+                out[id(p)] = facts
         return out
 
     def _calc_attached_deck(self, report, sched, plan: dict, joistfills,
@@ -9062,7 +9067,8 @@ class MaterialEstimator:
         over round footings (R507.3.1). Over 30" above grade the open sides
         get a 36" guard (2024 IRC R321.1)."""
         from code_tables import (min_deck_joist, DECK_JOIST_SPANS,
-                                 deck_footing_dia_in, DECK_FOOTING_MAX_TRIB_FT2)
+                                 deck_footing_dia_in, deck_footing_order_dia_in,
+                                 DECK_FOOTING_MAX_TRIB_FT2)
         cat = self.CAT_DECKS
 
         def _run(ft):
@@ -9306,11 +9312,11 @@ class MaterialEstimator:
             _dw = float(settings.waste_pct) / 100.0
             dias, past = [], []
             for _t in tribs:
-                _d = deck_footing_dia_in(_t)
+                _d = deck_footing_order_dia_in(_t, settings.footing_dia_in)
                 if _d is None:
                     past.append(_t)
                     _d = float(settings.footing_dia_in)
-                dias.append(max(float(settings.footing_dia_in), 2 * ceil_qty(_d / 2)))
+                dias.append(_d)
             if past:
                 _m = (f'{label}: a post carries {max(past):.0f} sq ft, past the '
                       f'{DECK_FOOTING_MAX_TRIB_FT2:.0f} sq ft of 2024 IRC Table R507.3.1; '
@@ -18651,7 +18657,8 @@ class CodeChecker:
                         ky: dict,
                         scene_items: list[dict] | None = None):
         """Footing diameter (2024 IRC Table R507.3.1) and frost depth (R507.3.2)."""
-        from code_tables import (deck_footing_dia_in, deck_footing_load_block,
+        from code_tables import (deck_footing_dia_in, deck_footing_order_dia_in,
+                                 deck_footing_load_block,
                                  deck_footing_soil_block, DECK_FOOTING_MAX_TRIB_FT2)
         # B3 GC 14:53: one default / floor (DEFAULT_FROST_DEPTH_IN = 24)
         # for the checker and the takeoff. A job frost depth that is set
@@ -18730,7 +18737,8 @@ class CodeChecker:
 
             req = None
             if load_blk is not None:
-                req = deck_footing_dia_in(trib_ft2, load_blk, tab_soil)
+                req = deck_footing_order_dia_in(
+                    trib_ft2, settings.footing_dia_in, load_blk, tab_soil)
             if req is None:
                 report.add(
                     'Footing', loc,
@@ -18740,19 +18748,23 @@ class CodeChecker:
                     'Outside IRC R507.3.1 (load or soil not tabulated)',
                     'engineered footing', f'{trib_ft2:.0f} sq ft', 'WARN')
             else:
-                req_txt = f'{req:.1f}"' if abs(req - round(req)) > 1e-6 else f'{req:.0f}"'
+                def _dia_txt(d):
+                    return (f'{d:.1f}"' if abs(float(d) - round(float(d))) > 1e-6
+                            else f'{float(d):.0f}"')
+                req_txt = _dia_txt(req)
+                got_txt = _dia_txt(act_dia_in)
                 tab = f'{load_blk} psf load, {tab_soil} psf soil'
                 if act_dia_in < req - 1e-6:
                     report.add('Footing', loc,
                                f'Min dia for {trib_ft2:.0f} sq ft trib. area ({basis}; '
                                f'IRC R507.3.1, {tab})',
-                               req_txt, f'{act_dia_in}"',
+                               req_txt, got_txt,
                                'ERROR', auto_fixable=False)
                 else:
                     report.add('Footing', loc,
                                f'Footing diameter for {trib_ft2:.0f} sq ft ({basis}; '
                                f'IRC R507.3.1, {tab})',
-                               req_txt, f'{act_dia_in}"', 'OK')
+                               req_txt, got_txt, 'OK')
 
             if act_depth_in < min_depth:
                 report.add('Footing', loc,

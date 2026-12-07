@@ -70,3 +70,29 @@ def test_kyle2_ply_joint_note_names_the_post_grid():
     assert notes, 'expected the post-grid ply-joint note on a kyle2 cantilever line'
     assert all('last bay may be shorter' in n for n in notes)
     assert not any(re.search(r'Ply joints land on posts\.', n) for n in notes)
+
+
+@pytest.mark.skipif(not DECK, reason='OWNER4-deck.acad not here')
+def test_deck_code_check_end_posts_match_takeoff_14_in():
+    from estimator import CodeChecker
+    from code_tables import deck_footing_order_dia_in, deck_footing_dia_in
+    # Shared sizing: 24 sqft interpolates to 12.8 in, ordered as 14 in; 48 sqft to 18 in.
+    assert abs(deck_footing_dia_in(24) - 12.8) < 1e-6
+    assert deck_footing_order_dia_in(24, 12) == 14
+    assert deck_footing_order_dia_in(48, 12) == 18
+    s = T._settings(T._sections(False), building_type='deck', waste_pct=10)
+    items = _items(DECK)
+    rep = MaterialEstimator().run(items, s)
+    tubes = {l.description: int(l.qty) for l in rep.lines if 'footing tube form' in l.description}
+    assert tubes.get('Deck: 14" dia. footing tube form (4 ft)') == 2
+    assert tubes.get('Deck: 18" dia. footing tube form (4 ft)') == 1
+    cr = CodeChecker().run(items, s)
+    dia = [i for i in cr.issues if i.element == 'Footing' and 'diameter' in (i.check or '').lower()]
+    ends = [i for i in dia if '24 sq ft' in (i.check or '')]
+    inner = [i for i in dia if '48 sq ft' in (i.check or '')]
+    assert len(ends) == 2 and len(inner) == 1, [(i.location, i.required, i.provided, i.check) for i in dia]
+    for i in ends:
+        assert i.provided == '14"' and i.required == '14"' and i.severity == 'OK', (i.provided, i.required, i.severity)
+    for i in inner:
+        assert i.provided == '18"' and i.required == '18"' and i.severity == 'OK', (i.provided, i.required, i.severity)
+    assert not any(i.provided == '18"' and '24 sq ft' in (i.check or '') for i in dia)

@@ -1511,6 +1511,22 @@ def deck_footing_dia_in(trib_ft2: float, load_psf: float = 40,
     return float(row[-1])
 
 
+def deck_footing_order_dia_in(trib_ft2, min_dia_in=12, load_psf=40,
+                              soil_psf=1500):
+    """Even-inch tube the takeoff and Code Check share (Table R507.3.1).
+
+    The interpolated table diameter, rounded up to the next even inch, not
+    smaller than min_dia_in (the job's footing_dia_in floor). None when the
+    area, load or soil is outside the table (do not extrapolate).
+    """
+    import math
+    d = deck_footing_dia_in(trib_ft2, load_psf, soil_psf)
+    if d is None:
+        return None
+    even = 2 * int(math.ceil(round(d / 2.0, 6)))
+    return int(max(float(min_dia_in or 0), float(even)))
+
+
 # -- IRC 2021 R502.5 floor girders: Table R602.7(2) (r9) ----------------------
 # 2021 R502.5 "Allowable Girder and Header Spans" sends dimension-lumber
 # girders to Tables R602.7(1), R602.7(2) and R602.7(3). The old R502.5(1) and

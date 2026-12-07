@@ -718,8 +718,9 @@ def test_footing_trib_from_drawn_posts():
         # OWNER5 (GC-17 P1-D3): the row reads the footing the takeoff buys
         # for this deck (sized up from the 12 in setting), so it passes.
         assert row.severity == 'OK'
-        assert row.provided.startswith('18')
-        assert row.required == '17.2"' and '48 sq ft' in row.check
+        assert row.provided == '18"'
+        # F-3: required is the even-inch size the takeoff orders (table 17.2 -> 18).
+        assert row.required == '18"' and '48 sq ft' in row.check
         assert 'from drawn posts' in row.check
 
 
@@ -762,7 +763,8 @@ def test_footing_uses_snow_when_above_live():
               'footing_depth_in': 42}]
     report = CodeChecker().run(items, EstimatorSettings(), ky)
     row = [i for i in _rows(report, 'Footing') if 'R507.3.1' in i.check][0]
-    assert row.required == '19"' and row.severity == 'ERROR' and '60 psf' in row.check
+    # F-3: table 19 in orders as a 20 in tube; 16 in provided is still short.
+    assert row.required == '20"' and row.severity == 'ERROR' and '60 psf' in row.check
 
 
 # ── Wren int-r1 M: guards for raised decks and porches (R312.1.1) ───────────
