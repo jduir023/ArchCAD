@@ -383,26 +383,28 @@ def _footing_lines(rep):
 
 
 def test_footings_sized_per_post_tributary_area():
-    # 11 ft ledger x 16 ft joist span, 3 posts a beam: the inner post carries
-    # 16 ft x 5.5 ft = 88 sq ft (23.2 in, ordered as a 24 in form); the end
-    # posts carry 44 sq ft (16.6 in, the 18 in form).
+    # 11 ft ledger x 16 ft joist span, 3 posts a beam. A beam carries HALF the
+    # joist span (Table R507.3.1 note e; GC 10:40 PM CT): the inner post
+    # carries 8 ft x 5.5 ft = 44 sq ft (16.6 in, the 18 in form); the end posts
+    # carry 22 sq ft (12.4 in, the 14 in form).
     tribs = MaterialEstimator.deck_post_tribs(16.0, 11.0, 3, 1)
-    assert [round(t) for t in tribs] == [44, 88, 44]
+    assert [round(t) for t in tribs] == [22, 44, 22]   # half the 16 ft joist span (R507.3.1 note e)
     from code_tables import deck_footing_dia_in
-    assert deck_footing_dia_in(88.0) == pytest.approx(23.2, abs=0.05)
+    assert deck_footing_dia_in(44.0) == pytest.approx(16.6, abs=0.05)
+    assert deck_footing_dia_in(22.0) == pytest.approx(12.4, abs=0.05)
     rep, _s = _run(_walls_only(), [_sec('Rear Deck', 11.0, 16.0)], **STICK_B)
     f = _footing_lines(rep)
-    assert set(f) == {'Rear Deck: 18" dia. footing tube form (4 ft)',
-                      'Rear Deck: 24" dia. footing tube form (4 ft)'}, set(f)
-    assert f['Rear Deck: 18" dia. footing tube form (4 ft)'].qty == 2
-    assert f['Rear Deck: 24" dia. footing tube form (4 ft)'].qty == 1
+    assert set(f) == {'Rear Deck: 14" dia. footing tube form (4 ft)',
+                      'Rear Deck: 18" dia. footing tube form (4 ft)'}, set(f)
+    assert f['Rear Deck: 14" dia. footing tube form (4 ft)'].qty == 2
+    assert f['Rear Deck: 18" dia. footing tube form (4 ft)'].qty == 1
 
 
 def test_deck_footing_concrete_has_ten_percent_waste():
     import math
     rep, s = _run(_walls_only(), [_sec('Rear Deck', 11.0, 16.0)], **STICK_B)
     depth_ft = MaterialEstimator()._footing_depth_ft(s)
-    net = sum(math.pi * (d / 24.0) ** 2 * depth_ft for d in (18, 24, 18))
+    net = sum(math.pi * (d / 24.0) ** 2 * depth_ft for d in (14, 18, 14))
     line = next(l for l in _deck_lines(rep) if 'footing concrete' in l.description
                 or 'footing 80 lb concrete bags' in l.description)
     assert '+10% waste' in line.notes
@@ -414,7 +416,7 @@ def test_deck_footing_concrete_has_ten_percent_waste():
 
 def test_past_the_footing_table_warns():
     # an inner post carrying more than the table's 160 sq ft: engineer, never silent
-    rep, _s = _run(_walls_only(40, 40), [_sec('Rear Deck', 30.0, 26.0)], **STICK_B)
+    rep, _s = _run(_walls_only(60, 60), [_sec('Rear Deck', 60.0, 60.0)], **STICK_B)
     assert any('Table R507.3.1' in w and 'engineer' in w for w in rep.warnings)
 
 
@@ -451,9 +453,9 @@ def test_code_check_has_r507_rows_for_a_typed_deck():
     kinds = {i.element for i in rows}
     assert {'Joist Fill', 'Beam', 'Ledger', 'Post', 'Footing'} <= kinds, kinds
     ft = [i for i in rows if i.element == 'Footing' and 'Footing diameter' in i.check]
-    assert len(ft) == 3 and sorted(i.provided for i in ft) == ['18"', '18"', '24"']
-    mid = [i for i in ft if i.provided == '24"'][0]
-    assert '88 sq ft' in mid.check and mid.severity == 'OK'
+    assert len(ft) == 3 and sorted(i.provided for i in ft) == ['14"', '14"', '18"']
+    mid = [i for i in ft if i.provided == '18"'][0]
+    assert '44 sq ft' in mid.check and mid.severity == 'OK'
     assert any('R507.9' in i.check for i in rows if i.element == 'Ledger')
     assert any('R507.6' in i.check for i in rows if i.element == 'Joist Fill')
     assert any('R507.5' in i.check for i in rows if i.element == 'Beam')

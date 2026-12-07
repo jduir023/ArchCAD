@@ -6747,16 +6747,21 @@ class MaterialEstimator:
     @staticmethod
     def deck_post_tribs(span_ft: float, L_ft: float, per_beam: int,
                         beams: int) -> list:
-        """Deck area each post carries (sq ft), the way the footing table
-        reads it: the full joist span times the share of the beam the post
-        holds (half a bay at an end post, a full bay at an inner post)."""
+        """Deck area each post carries (sq ft), the way Table R507.3.1
+        (footnote e) reads it: a beam carries HALF the joist span (the other
+        half goes to the ledger, or to the second beam of a free-standing
+        deck), times the share of the beam the post holds (half a bay at an
+        end post, a full bay at an inner post). GC 10:40 PM CT Dec 6 2026:
+        the earlier full-span read doubled the area (AWC DCA 6 App. B:
+        inner post = JL/2 x post spacing)."""
         per_beam = max(1, int(per_beam))
+        half = span_ft / 2.0
         if per_beam == 1:
-            one = [span_ft * L_ft]
+            one = [half * L_ft]
         else:
             bay = L_ft / (per_beam - 1)
-            one = ([span_ft * bay / 2.0] + [span_ft * bay] * (per_beam - 2)
-                   + [span_ft * bay / 2.0])
+            one = ([half * bay / 2.0] + [half * bay] * (per_beam - 2)
+                   + [half * bay / 2.0])
         return one * max(1, int(beams))
 
     _KY_DECK_FOOTING_NOTE = (
@@ -7840,8 +7845,8 @@ class MaterialEstimator:
                            + (self._DECK_POST_CAP_NOTE if self._deck_post_capped(
                                L_ft, None if is_pe else post_sp) else ''))
             # Footings: each post's diameter from the area it carries (IRC
-            # R507.3.1): an end post half a bay, an inner post a full bay, over
-            # the full joist span. The set footing size is the floor.
+            # R507.3.1 note e): an end post half a bay, an inner post a full
+            # bay, over half the joist span. The set footing size is the floor.
             tribs = self.deck_post_tribs(span_ft, L_ft, per_beam, beams)
             if len(tribs) != n_posts:
                 # drawn posts: the largest areas first (the conservative read)
