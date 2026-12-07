@@ -49,7 +49,8 @@ def test_freestanding_deck_footing_note_pins_full_ky_text():
     notes = _house_deck_footing_notes(rep)
     assert notes, 'expected a deck footing line'
     assert notes == [
-        '4 footings, 27 sqft each (IRC R507.3.1) ' + KY_FOOTING,
+        '4 footings, 27 sqft each (IRC R507.3.1) ' + KY_FOOTING
+        + ' If the yard has no 14 in. form, use 16 in. (1.80 cy).',
         '4 footings, 53 sqft each (IRC R507.3.1) ' + KY_FOOTING]
 
 

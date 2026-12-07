@@ -179,6 +179,8 @@ def test_kyle2_raised_eave_is_a_taller_wall_nested_into_stock():
     assert len(row) == 1 and row[0].severity == 'WARN'
     assert '144 in. tall' in row[0].check and '139.5 in.' in row[0].check
     assert 'supplier or PE' in row[0].check
+    assert '10 ft for 2x4 and 2x6' in row[0].check
+    assert 'does not apply' in row[0].check and '41-50 ft' in row[0].check
 
 
 def test_centred_ridge_has_no_taller_wall():

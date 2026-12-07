@@ -31,6 +31,9 @@ def test_kyles_rear_deck_and_porch_footings_and_concrete():
         ('14', 2), ('18', 1)]
     conc = next(l for d, l in deck.items() if d == 'Rear Deck: Deck footing concrete (ready-mix)')
     assert conc.qty == pytest.approx(0.56, abs=0.006)
+    fourteen = next(l for d, l in deck.items() if d.startswith('Rear Deck: 14"'))
+    assert 'If the yard has no 14 in. form, use 16 in.' in fourteen.notes
+    assert '0.65 cy' in fourteen.notes
     fp = next(l for d, l in deck.items() if d == 'Front Porch: Deck footing concrete (ready-mix)')
     assert fp.qty == pytest.approx(0.42, abs=0.006)
 
@@ -44,10 +47,12 @@ def test_free_standing_row_cites_r507_1_and_flags_lateral_bracing():
     rep, s = B._run(_walls_only(), [B._sec('Rear Deck', 11.0, 16.0)], **SLAB_C)
     cr = CodeChecker().run([dict(i) for i in _walls_only()], s)
     led = [i for i in cr.issues if i.element == 'Ledger' and 'Free-standing' in i.check]
-    assert led and all('R507.1' in i.check and 'R507.2)' not in i.check for i in led)
+    assert led and all('R507.1' in i.check and 'R507.8' in i.check
+                       and 'R507.2)' not in i.check for i in led)
     lat = [i for i in cr.issues if i.element == 'Lateral']
     assert lat and lat[0].severity == 'WARN'
     assert 'supplier or PE' in lat[0].required
+    assert 'R507.1' in lat[0].check and 'R507.8' in lat[0].check
     # the takeoff post line says the same
     post = [l for l in rep.lines if l.category == 'Deck' and ' post' in l.description
             and l.description.startswith('Rear Deck: PT')]
@@ -132,15 +137,17 @@ def test_kyle2_truss_clips_are_not_a_false_error(preset):
     items = _kyle2_items()
     rep, s = G.run([dict(i) for i in items], **G.PRESETS[preset])
     clips = [l for l in rep.lines if l.description.startswith('Hurricane tie / truss clip')]
-    assert sum(int(l.qty) for l in clips) == 151
+    # End trusses at x=360 and x=1032 land on the wing walls, so those two
+    # north bearings are not bare: 27 of 180, 153 clips (GC 11:30 PM CT).
+    assert sum(int(l.qty) for l in clips) == 153
     assert any('no truss clips are counted there' in w for w in rep.warnings)
     cr = CodeChecker().run([dict(i) for i in items], s)
     row = [i for i in cr.issues if i.element == 'Roof uplift R802.11.1']
     assert len(row) == 1
     assert row[0].severity == 'WARN'
-    assert '29 of 180 truss bearings have no wall or beam drawn under them' in row[0].check
-    assert row[0].required.startswith('>= 151 connectors')
-    assert 'takeoff 151 ties for 90 trusses' in row[0].provided
+    assert '27 of 180 truss bearings have no wall or beam drawn under them' in row[0].check
+    assert row[0].required.startswith('>= 153 connectors')
+    assert 'takeoff 153 ties for 90 trusses' in row[0].provided
 
 def test_truss_clip_check_discounts_only_the_bearings_the_takeoff_says_are_bare():
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests'))
@@ -179,3 +186,27 @@ def test_house_projects_never_say_girder_for_the_floor_beam(src, preset):
             for t in texts]
     assert not [t for t in left if re.search('girder', t, re.I)]
     assert any('antilever' in t for t in texts)
+
+
+# ---- 6. drawn posts: footings follow the drawn bay --------------------------
+def _acad_items(name):
+    import json
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_data', name)
+    if not os.path.exists(path):
+        pytest.skip(name + ' not here')
+    return [dict(i) for i in json.load(open(path, encoding='utf-8'))['items']]
+
+
+@pytest.mark.parametrize('acad', ['finishes-3d.acad', 'wren-test-house-20261127.acad'])
+def test_drawn_four_posts_on_a_16ft_bay_each_take_an_18in_footing(acad):
+    items = _acad_items(acad)
+    rep, _s = G.run(items, **G.PRESETS['C'])
+    tubes = [l for l in rep.lines if l.category == 'Deck' and 'footing tube' in l.description
+             and l.description.startswith('Rear Deck:')]
+    assert tubes, 'expected Rear Deck footing tubes'
+    assert all('18"' in l.description for l in tubes), tubes
+    assert sum(int(l.qty) for l in tubes) == 4
+    assert not any('14"' in l.description for l in tubes)
+    conc = next(l for l in rep.lines if l.description == 'Rear Deck: Deck footing concrete (ready-mix)')
+    assert conc.qty == pytest.approx(1.01, abs=0.015)
+    assert all('44 sqft' in (l.notes or '') for l in tubes)

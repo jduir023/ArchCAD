@@ -1091,11 +1091,49 @@ def check_studs(report, items: list[dict], settings) -> None:
         over = height_ft > max_h + 0.01
         report.add('Stud height R602.3(5)', loc,
                    'Laterally unsupported bearing stud height'
-                   + ('; taller studs need R602.3.1 / Table R602.3(6) or '
-                      'engineering - not checked' if over else ''),
+                   + (_r60231_exception_note(items, settings) if over else ''),
                    f'<= {max_h:g} ft (Table R602.3(5))', f'{height_ft:g} ft',
                    'WARN' if over else 'OK')
         _raised_eave_stud_rows(report, items, settings, walls, size, max_h)
+
+
+
+def _roof_spans_past_24_ft(items, settings) -> list[float]:
+    """Roof-piece spans (ft) that are past the 24 ft column of Table R602.3(6)."""
+    from estimator import MaterialEstimator
+    est = MaterialEstimator()
+    out = []
+    try:
+        rooms = est._foot_rooms_for_items(items, settings)
+        roofs = [d for d in (items or [])
+                 if isinstance(d, dict) and d.get('type') == 'roof']
+        for g in est._roof_piece_geoms(est._drawn_roof_pieces(rooms, roofs), []):
+            w = (g['x1'] - g['x0']) / 12.0
+            h = (g['y1'] - g['y0']) / 12.0
+            rdg = str(g['rf'].get('ridge') or '').lower()
+            if rdg not in ('x', 'y'):
+                rdg = 'y' if est.ridge_along_y(w, h) else 'x'
+            span = h if rdg == 'x' else w
+            if span > 24.0 + 0.01:
+                out.append(span)
+    except Exception:
+        return []
+    return out
+
+
+def _r60231_exception_note(items, settings) -> str:
+    """Why R602.3.1 / Table R602.3(6) does or does not apply, plus supplier/PE."""
+    spans = _roof_spans_past_24_ft(items, settings)
+    if not spans:
+        return ('; taller studs need R602.3.1 / Table R602.3(6) or '
+                'engineering - supplier or PE to confirm, not checked')
+    lo, hi = min(spans), max(spans)
+    span_txt = (f'{lo:.0f} ft' if abs(hi - lo) < 0.51
+                else f'{lo:.0f}-{hi:.0f} ft')
+    return ('; Table R602.3(5) limits laterally unsupported bearing studs to '
+            '10 ft for 2x4 and 2x6. The R602.3.1 / Table R602.3(6) exception '
+            'does not apply: the roof span is ' + span_txt +
+            ", past the table's 24 ft column; supplier or PE to confirm, not checked")
 
 
 def _raised_eave_stud_rows(report, items, settings, walls, size, max_h) -> None:
@@ -1128,9 +1166,7 @@ def _raised_eave_stud_rows(report, items, settings, walls, size, max_h) -> None:
                    f'{lf:.0f} lf wall under the raised short-side eave',
                    f'Wall is {full:.0f} in. tall ({base:.0f} in. + {rise:.0f} in. '
                    f'eave band), {size} studs cut {full - 4.5:.1f} in.'
-                   + ('; taller studs need R602.3.1 / Table R602.3(6) or '
-                      'engineering - supplier or PE to confirm, not checked'
-                      if over else ''),
+                   + (_r60231_exception_note(items, settings) if over else ''),
                    f'<= {max_h:g} ft (Table R602.3(5))', f'{full / 12.0:g} ft',
                    'WARN' if over else 'OK')
 

@@ -5551,6 +5551,52 @@ class MaterialEstimator:
             out[sd] = cov >= need - 1e-6 and need > 0
         return out
 
+    @staticmethod
+    def _dist_point_to_seg(px, py, x1, y1, x2, y2) -> float:
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        if L2 < 1e-12:
+            return math.hypot(px - x1, py - y1)
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+        return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+    def _point_on_bearing(self, x, y, scene_items, tol: float = 6.0) -> bool:
+        """True when a wall, post or beam is drawn under (x, y) (plan inches).
+
+        Used so an end truss that lands on a wing wall is clipped even when
+        the rest of that eave has no plate (GC 11:30 PM CT Dec 6 2026).
+        """
+        for d in scene_items or []:
+            if not isinstance(d, dict):
+                continue
+            t = d.get('type')
+            if t == 'wall':
+                if d.get('bearing') is False:
+                    continue
+                try:
+                    x1, y1 = float(d.get('x1')), float(d.get('y1'))
+                    x2, y2 = float(d.get('x2')), float(d.get('y2'))
+                except (TypeError, ValueError):
+                    continue
+                if self._dist_point_to_seg(x, y, x1, y1, x2, y2) <= tol:
+                    return True
+            elif t == 'post':
+                try:
+                    px, py = float(d.get('x')), float(d.get('y'))
+                except (TypeError, ValueError):
+                    continue
+                if math.hypot(px - x, py - y) <= tol:
+                    return True
+            elif t == 'beam':
+                try:
+                    x1, y1 = float(d.get('x1', d.get('x'))), float(d.get('y1', d.get('y')))
+                    x2, y2 = float(d.get('x2', x1)), float(d.get('y2', y1))
+                except (TypeError, ValueError):
+                    continue
+                if self._dist_point_to_seg(x, y, x1, y1, x2, y2) <= tol:
+                    return True
+        return False
+
     def _piece_tie_points(self, entry: dict) -> list:
         """Hurricane-tie points of a framed piece, one per rafter at its
         plate bearing: [(x, y, wall_at_x, sides)], the takeoff's own rafter
@@ -6049,10 +6095,27 @@ class MaterialEstimator:
             e_sides = ('y0', 'y1') if ridge_x else ('x0', 'x1')
             names = {'x0': 'west', 'x1': 'east', 'y0': 'north', 'y1': 'south'}
             n_bear = sum(1 for sd in e_sides if bear.get(sd))
+            from roof_hardware_data import truss_stations_in
+            sp_in = float(getattr(sp, 'truss_spacing_in', 24.0) or 24.0)
+            stations = truss_stations_in(length * 12.0, sp_in)
+            clips = 0
+            bare_on = {sd: 0 for sd in e_sides}
+            for off in stations:
+                if ridge_x:
+                    pts = (('y0', g['x0'] + off, g['y0']),
+                           ('y1', g['x0'] + off, g['y1']))
+                else:
+                    pts = (('x0', g['x0'], g['y0'] + off),
+                           ('x1', g['x1'], g['y0'] + off))
+                for sd, px, py in pts:
+                    if bear.get(sd) or self._point_on_bearing(px, py, scene_items):
+                        clips += 1
+                    else:
+                        bare_on[sd] += 1
             self._calc_trusses(report, sched, span, length, sp, ridge_at=t_drawn,
-                               clip_sides=n_bear)
+                               clip_sides=n_bear, n_clips=clips)
             for sd in e_sides:
-                if bear.get(sd):
+                if bare_on[sd] <= 0:
                     continue
                 msg = (f'Roof piece "{lab}": the {names[sd]} edge has no drawn '
                        f'bearing wall or beam under its trusses, so no truss '
@@ -6763,6 +6826,61 @@ class MaterialEstimator:
             one = ([half * bay / 2.0] + [half * bay] * (per_beam - 2)
                    + [half * bay / 2.0])
         return one * max(1, int(beams))
+
+    def _tribs_from_drawn_posts(self, span_ft, L_ft, beams, posts, beam_along):
+        """Tributary of each drawn post from its bay (R507.3.1 note e).
+
+        Posts are clustered onto beam lines (the axis across the joist span).
+        An end post carries half a bay times half the joist span; an inner
+        post a full bay. GC 11:30 PM CT Dec 6 2026: do not reuse the table's
+        3-post layout when fewer (or more) posts are drawn.
+        """
+        if not posts:
+            return None
+        half = float(span_ft) / 2.0
+        along_x = (beam_along == 'x')
+        # cluster by the coordinate across the beam (perpendicular to it)
+        def _along(p):
+            try:
+                return float(p.get('x') if along_x else p.get('y'))
+            except (TypeError, ValueError):
+                return None
+        def _across(p):
+            try:
+                return float(p.get('y') if along_x else p.get('x'))
+            except (TypeError, ValueError):
+                return None
+        pts = []
+        for p in posts:
+            a, c = _along(p), _across(p)
+            if a is None or c is None:
+                return None
+            pts.append((c, a))
+        pts.sort()
+        # group posts within 18" into beam lines
+        lines = []
+        for c, a in pts:
+            if not lines or abs(c - lines[-1][0]) > 18.0:
+                lines.append([c, [a]])
+            else:
+                lines[-1][1].append(a)
+        tribs = []
+        for _c, xs in lines:
+            xs = sorted(xs)
+            if len(xs) == 1:
+                tribs.append(half * float(L_ft))
+                continue
+            bays = [(xs[i + 1] - xs[i]) / 12.0 for i in range(len(xs) - 1)]
+            for i in range(len(xs)):
+                if i == 0:
+                    tribs.append(half * bays[0] / 2.0)
+                elif i == len(xs) - 1:
+                    tribs.append(half * bays[-1] / 2.0)
+                else:
+                    tribs.append(half * (bays[i - 1] + bays[i]) / 2.0)
+        if len(tribs) != len(posts):
+            return None
+        return tribs
 
     _KY_DECK_FOOTING_NOTE = (
         'Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; '
@@ -7843,8 +7961,7 @@ class MaterialEstimator:
                         'not in the IRC tables; supplier or PE to design, not counted.')
             if drawn_posts:
                 # Drawn posts are the deck's posts (CQ r9); each gets a
-                # footing. Footing size stays on the R507.5 layout's
-                # tributary area below (the larger area per post).
+                # footing sized from the drawn bay, not the table layout.
                 n_posts = len(drawn_posts)
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{n_posts} drawn posts ({per_beam} per beam by the beam '
@@ -7874,11 +7991,26 @@ class MaterialEstimator:
             # Footings: each post's diameter from the area it carries (IRC
             # R507.3.1 note e): an end post half a bay, an inner post a full
             # bay, over half the joist span. The set footing size is the floor.
-            tribs = self.deck_post_tribs(span_ft, L_ft, per_beam, beams)
-            if len(tribs) != n_posts:
-                # drawn posts: the largest areas first (the conservative read)
-                tribs = (sorted(tribs, reverse=True)[:n_posts] if n_posts < len(tribs)
-                         else tribs + [min(tribs)] * (n_posts - len(tribs)))
+            # Drawn posts: use the drawn count and bay, not the table's
+            # 3-post layout (GC 11:30 PM CT Dec 6 2026; finishes-3d / wren C).
+            tribs = None
+            if drawn_posts:
+                if ledger_axis == 'x':
+                    beam_along = 'x'
+                elif ledger_axis == 'y':
+                    beam_along = 'y'
+                else:
+                    beam_along = 'y' if H >= W else 'x'
+                tribs = self._tribs_from_drawn_posts(
+                    span_ft, L_ft, beams, drawn_posts, beam_along)
+            if not tribs:
+                trib_pb = (max(1, n_posts // max(1, beams)) if drawn_posts
+                           else per_beam)
+                tribs = self.deck_post_tribs(span_ft, L_ft, trib_pb, beams)
+                if len(tribs) != n_posts:
+                    tribs = (sorted(tribs, reverse=True)[:n_posts]
+                             if n_posts < len(tribs)
+                             else tribs + [min(tribs)] * (n_posts - len(tribs)))
             depth_ft = self._footing_depth_ft(settings)
             dias, past = [], []
             for _t in tribs:
@@ -7900,10 +8032,20 @@ class MaterialEstimator:
                 _lo, _hi = round(min(ts)), round(max(ts))
                 _area = (f'{_lo} sqft each' if _lo == _hi
                          else f'{_lo}-{_hi} sqft carried')
+                _form_note = (f'{len(ts)} footing{"s" if len(ts) != 1 else ""}, {_area} '
+                              f'(IRC R507.3.1) ' + self._KY_DECK_FOOTING_NOTE)
+                # 14 in. is a valid even-inch tube (Table R507.3.1, rounded up)
+                # but the least common shelf size; 16 in. is the usual fallback
+                # (GC 11:30 PM CT Dec 6 2026).
+                if abs(dia - 14.0) < 1e-6:
+                    _alt = sum(math.pi * ((16.0 if abs(d - 14.0) < 1e-6 else d) / 24.0) ** 2
+                               * depth_ft for d in dias)
+                    _alt_cy = _alt * (1 + self._DECK_FOOTING_WASTE) / 27.0
+                    _form_note += (f' If the yard has no 14 in. form, use 16 in. '
+                                   f'({_alt_cy:.2f} cy).')
                 report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
                            ceil_qty(depth_ft / 4) * len(ts), 'pcs',
-                           f'{len(ts)} footing{"s" if len(ts) != 1 else ""}, {_area} '
-                           f'(IRC R507.3.1) ' + self._KY_DECK_FOOTING_NOTE)
+                           _form_note)
             cuft_net = sum(math.pi * (d / 24.0) ** 2 * depth_ft for d in dias)
             cuft = cuft_net * (1 + self._DECK_FOOTING_WASTE)
             _mix = ' + '.join(f'{len(ts)} × {d:.0f}"' for d, ts in sorted(groups.items()))
@@ -11825,7 +11967,8 @@ class MaterialEstimator:
                       bldg_l_ft: float,
                       settings: EstimatorSettings,
                       ridge_at: float | None = None,
-                      clip_sides: int | None = None):
+                      clip_sides: int | None = None,
+                      n_clips: int | None = None):
         """Engineered roof-truss take-off — count, geometry, chord/web board-feet,
         connectors and bracing.  Overhang comes from the eave-overhang setting.
         Piece mode may pass ridge_at so the peak is offset (GC-check-INTEG-27c34f1 #5)."""
@@ -11962,10 +12105,10 @@ class MaterialEstimator:
         # nothing drawn under it gets no clip (same rule as the stick ties,
         # GC-check-INTEG-28a4434 D). None = both ends bear.
         sides_n = 2 if clip_sides is None else max(0, min(2, int(clip_sides)))
-        ties = total * sides_n
+        ties = total * sides_n if n_clips is None else max(0, int(n_clips))
         report.add(self.CAT_ROOF, 'Hurricane tie / truss clip (Simpson H2.5A)',
                    ties, 'each',
-                   '2 per truss (one at each bearing)' if sides_n == 2 else
+                   '2 per truss (one at each bearing)' if ties == total * 2 else
                    f'1 per truss at each bearing that sits on a wall or beam '
                    f'({ties} of {total * 2}; none at an unsupported bearing)')
         report.add(self.CAT_ROOF, 'Teco / connector nails 1-1/2" (per lb)',
@@ -16319,10 +16462,12 @@ class CodeChecker:
             else:
                 report.add('Ledger', loc,
                            'Free-standing deck: no house ledger; a beam and posts '
-                           'at each end (IRC R507.1)', 'own beams', 'two beams', 'OK')
+                           'at each end (IRC R507.1, R507.8)', 'own beams', 'two beams', 'OK')
                 report.add('Lateral', loc,
                            'Free-standing deck lateral bracing: no prescriptive text in '
-                           'IRC R507 (R507.1 sends it to R301)',
+                           'IRC R507 (R507.1 sends it to R301; R507.8: decks shall be '
+                            'self-supporting where a positive connection to the primary '
+                            'structure cannot be verified)',
                            'supplier or PE bracing design', 'not designed', 'WARN')
 
     # ── Individual checks ─────────────────────────────────────────────────────
