@@ -140,6 +140,9 @@ def test_kyle2_truss_clips_are_not_a_false_error(preset):
     # End trusses at x=360 and x=1032 land on the wing walls, so those two
     # north bearings are not bare: 27 of 180, 153 clips (GC 11:30 PM CT).
     assert sum(int(l.qty) for l in clips) == 153
+    # one fraction for the whole merged line: 153 of 180, no per-piece "(31 of 58"
+    assert len(clips) == 1 and '(153 of 180; none at an unsupported bearing)' in clips[0].notes
+    assert '31 of 58' not in clips[0].notes and clips[0].notes.count(' of ') == 1
     assert any('no truss clips are counted there' in w for w in rep.warnings)
     cr = CodeChecker().run([dict(i) for i in items], s)
     row = [i for i in cr.issues if i.element == 'Roof uplift R802.11.1']

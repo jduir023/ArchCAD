@@ -6305,17 +6305,31 @@ class MaterialEstimator:
         geoms = self._roof_piece_geoms(pieces, report.warnings)
         total_area = 0.0
         notes = []
+        clip_n = bearing_n = 0
         for g in geoms:
             under = self._piece_under_rooms(g, rooms, scene_items)
             part = MaterialReport()
             a = self._frame_roof_piece(part, sched, g, settings, under, scene_items)
             total_area += a
             notes.append(f'{g["label"]} {a:.0f}')
+            bearing_n += getattr(part, '_truss_bearings', 0)
+            clip_n += sum(int(l.qty) for l in part.lines
+                          if l.description.startswith('Hurricane tie / truss clip'))
             self._merge_lines(report, part)
             # GC-check-INTEG-f101ca4 #1: the piece's warnings come too.
             for wmsg in part.warnings:
                 if wmsg not in report.warnings:
                     report.warnings.append(wmsg)
+        # The merged clip line speaks for every piece: one "(N of M)" for the
+        # whole roof, not the first piece's own fraction (Wren, b7d8849 #1).
+        if bearing_n and clip_n < bearing_n:
+            clip_ln = next((l for l in report.lines
+                            if l.description.startswith('Hurricane tie / truss clip')
+                            and int(l.qty) == clip_n), None)
+            if clip_ln is not None:
+                clip_ln.notes = (
+                    f'1 per truss at each bearing that sits on a wall or beam '
+                    f'({clip_n} of {bearing_n}; none at an unsupported bearing)')
         waste = settings.waste_pct
         sheets = math.ceil(self._waste(total_area, waste) / 32)
         report.add(self.CAT_ROOF, '7/16" OSB roof sheathing (4×8 sheet)',
@@ -12106,6 +12120,7 @@ class MaterialEstimator:
         # GC-check-INTEG-28a4434 D). None = both ends bear.
         sides_n = 2 if clip_sides is None else max(0, min(2, int(clip_sides)))
         ties = total * sides_n if n_clips is None else max(0, int(n_clips))
+        report._truss_bearings = getattr(report, '_truss_bearings', 0) + total * 2
         report.add(self.CAT_ROOF, 'Hurricane tie / truss clip (Simpson H2.5A)',
                    ties, 'each',
                    '2 per truss (one at each bearing)' if ties == total * 2 else
