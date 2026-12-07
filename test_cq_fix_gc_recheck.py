@@ -95,3 +95,87 @@ def test_joist_sized_for_sp_only_says_so_on_the_list_line():
 def test_joist_that_every_species_passes_has_no_species_note():
     ln = _joist_line(20.0, 10.0)
     assert 'SP No. 2 only' not in ln.notes
+
+# ---- 5. kyle2 25 ft run keeps its engineered / truss / PE flags -------------
+def _kyle2_items():
+    import json
+    return [dict(i) for i in json.load(open(B.KYLE2, encoding='utf-8'))['items']]
+
+
+@pytest.mark.skipif(not os.path.exists(B.KYLE2), reason='kyle2 not here')
+def test_kyle2_25ft_run_keeps_engineered_truss_and_pe_flags():
+    items = _kyle2_items()
+    rep, s = G.run([dict(i) for i in items], **G.PRESETS['B'])
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    raf = [i for i in cr.issues if i.element == 'Rafter' and '25.0 ft run' in i.check]
+    assert raf and all(i.severity == 'ERROR' and i.required == '2x12+' for i in raf)
+    assert any(i.element == 'Rafter span R802.4.1' and i.severity == 'WARN'
+               and 'supplier/PE' in i.provided for i in cr.issues)
+    assert any(i.element == 'Ridge R802.3' and 'engineered ridge beam (LVL)' in i.provided
+               for i in cr.issues)
+    assert any('is past 2024 IRC R802.4. Have the rafters checked by a supplier or PE' in w
+               for w in rep.warnings)
+    long_rafters = [l for l in rep.lines if l.description.startswith('2x8 rafter')]
+    assert long_rafters and all('Have the rafters checked' in (l.notes or '')
+                                for l in long_rafters)
+    # the trussed presets show the engineered-truss row instead
+    rep_c, s_c = G.run([dict(i) for i in items], **G.PRESETS['C'])
+    cr_c = CodeChecker().run([dict(i) for i in items], s_c)
+    assert any(i.element == 'Roof trusses R802.10.1' and 'Engineered' in i.check
+               for i in cr_c.issues)
+
+
+# ---- 6. truss clips: the count check follows the takeoff's own rule --------
+@pytest.mark.skipif(not os.path.exists(B.KYLE2), reason='kyle2 not here')
+@pytest.mark.parametrize('preset', ['A', 'C'])
+def test_kyle2_truss_clips_are_not_a_false_error(preset):
+    items = _kyle2_items()
+    rep, s = G.run([dict(i) for i in items], **G.PRESETS[preset])
+    clips = [l for l in rep.lines if l.description.startswith('Hurricane tie / truss clip')]
+    assert sum(int(l.qty) for l in clips) == 151
+    assert any('no truss clips are counted there' in w for w in rep.warnings)
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    row = [i for i in cr.issues if i.element == 'Roof uplift R802.11.1']
+    assert len(row) == 1
+    assert row[0].severity == 'WARN'
+    assert '29 of 180 truss bearings have no wall or beam drawn under them' in row[0].check
+    assert row[0].required.startswith('>= 151 connectors')
+    assert 'takeoff 151 ties for 90 trusses' in row[0].provided
+
+def test_truss_clip_check_discounts_only_the_bearings_the_takeoff_says_are_bare():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests'))
+    import test_code_checks_irc as TC
+
+    def _row(ties):
+        take = TC._roof_takeoff(
+            ("28' Fink (common W) roof truss (6/12, 2x4 chords)", 19, 'each', ''),
+            ("28' gable-end truss (6/12, 2x4 vertical web)", 2, 'each', ''),
+            ('Hurricane tie / truss clip (Simpson H2.5A)', ties, 'each',
+             '1 per truss at each bearing that sits on a wall or beam (40 of 42; '
+             'none at an unsupported bearing)'))
+        return TC._uplift(TC._HOUSE, take, roof_framing='truss', truss_source='bought')[0]
+    ok = _row(40)           # 42 bearings, 2 bare: 40 needed
+    assert ok.severity == 'WARN' and ok.required.startswith('>= 40 ')
+    assert '2 of 42 truss bearings have no wall or beam' in ok.check
+    short = _row(39)
+    assert short.severity == 'ERROR'
+
+# ---- 7. house center beam says Cantilever, never girder ---------------------
+@pytest.mark.skipif(not (os.path.exists(B.KYLES) and os.path.exists(B.KYLE2)),
+                    reason='kyles not here')
+@pytest.mark.parametrize('src', ['KYLES', 'KYLE2'])
+@pytest.mark.parametrize('preset', ['A', 'B', 'C'])
+def test_house_projects_never_say_girder_for_the_floor_beam(src, preset):
+    import re
+    items = B._items(B.KYLES) if src == 'KYLES' else _kyle2_items()
+    rep, s = G.run([dict(i) for i in items], **G.PRESETS[preset])
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    texts = [l.description for l in rep.lines] + [l.notes or '' for l in rep.lines]
+    texts += list(rep.warnings)
+    texts += [' | '.join([i.element, i.location, i.check, i.required, i.provided])
+              for i in cr.issues]
+    # a hip girder TRUSS (truss-plant term) is a roof member, not the floor beam
+    left = [re.sub(r'hip girder (roof )?truss|with the girder', '', t, flags=re.I)
+            for t in texts]
+    assert not [t for t in left if re.search('girder', t, re.I)]
+    assert any('antilever' in t for t in texts)

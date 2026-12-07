@@ -1504,6 +1504,9 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
             req_text(show), show['ptxt'], sev)
 
 
+_TIE_BEARING_NOTE_RE = re.compile(r'\((\d+) of (\d+)[;)]')
+
+
 def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
                  ky: dict | None = None) -> None:
     if not getattr(settings, 'include_roof', False):
@@ -1552,16 +1555,39 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
                        f'no truss lines; takeoff {ties} ties', 'WARN')
             return
         need = members * 2
+        # The takeoff clips only the bearings that sit on a drawn wall or beam
+        # ("N of M; none at an unsupported bearing", GC-check-INTEG-28a4434 D).
+        # Count those out of the need and say so, so 151 ties for 90 trusses
+        # is not a false ERROR (GC 10:40 PM Dec 6 2026).
+        bare = 0
+        for ln in roof:
+            if _has(ln, 'hurricane', 'truss clip', 'rafter tie'):
+                m = _TIE_BEARING_NOTE_RE.search(str(ln.notes or ''))
+                if m:
+                    bare += max(0, int(m.group(2)) - int(m.group(1)))
+        need -= bare
         provided = f'takeoff {ties} ties for {members} trusses'
         if source:
             provided = f'{provided} ({source})'
         # The count is verified here. Capacity vs demand is the next row.
-        report.add('Roof uplift R802.11.1', 'roof',
-                   'Truss-to-plate connector count at each bearing; capacity vs '
-                   'Table R802.11 is the Roof uplift capacity row',
-                   f'>= {need} connectors (2 per truss)',
-                   provided,
-                   'ERROR' if ties < need else 'OK')
+        if bare:
+            report.add('Roof uplift R802.11.1', 'roof',
+                       f'Truss-to-plate connector count at each bearing: {bare} of '
+                       f'{members * 2} truss bearings have no wall or beam drawn under '
+                       f'them, so the takeoff orders no clip there; add the support '
+                       f'(and its clips) or confirm those ends with the truss supplier. '
+                       f'Capacity vs Table R802.11 is the Roof uplift capacity row',
+                       f'>= {need} connectors (2 per truss, less {bare} unsupported '
+                       f'bearings)',
+                       provided,
+                       'ERROR' if ties < need else 'WARN')
+        else:
+            report.add('Roof uplift R802.11.1', 'roof',
+                       'Truss-to-plate connector count at each bearing; capacity vs '
+                       'Table R802.11 is the Roof uplift capacity row',
+                       f'>= {need} connectors (2 per truss)',
+                       provided,
+                       'ERROR' if ties < need else 'OK')
         if cap_row is not None:
             report.add(cap_elem, 'roof', *cap_row)
         return
