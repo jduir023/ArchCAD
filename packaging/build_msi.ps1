@@ -31,7 +31,7 @@ $MsiOut = Join-Path $Dist "$AppSlug-setup.msi"
 
 $AppFiles = @(
     "main.py", "qt_compat.py", "mainwindow.py", "canvas.py", "items.py", "rulers.py",
-    "fixture_panel.py", "estimator.py", "code_tables.py", "irc2024_tables.py", "takeoff_rules.py", "floorplan.py",
+    "fixture_panel.py", "estimator.py", "code_tables.py", "irc2024_tables.py", "takeoff_rules.py", "floorplan.py", "drawing_library.py",
     "fixtures.py", "fixtures_catalog.py", "fixtures_render.py", "fixture3d.py",
     "viewer3d.py", "viewer3d_gl.py", "auto_draw.py",
     "viewer3d_quick.py", "edit3d.py", "viewer3d_quick.qml", "viewer3d_units.py", "d3d_shader_cache.py", "q3dshadercache.qsbc", "denncad-dxbc.bin", "qtpipelinecache-d3d11.bin", "qtpipelinecache-vulkan.bin",
