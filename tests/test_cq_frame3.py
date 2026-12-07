@@ -1023,9 +1023,11 @@ def test_cq_frame3_pole_wainscot_takeoff_3ft_splits_sheets_and_lists_z_trim():
     off_txt, on_txt = render_material_list(off), render_material_list(on)
     assert '28@144"' in off_txt and '6@204"' in off_txt
     # Upper sheets: 12 ft - 3 ft = 9 ft = 108"; gables lose 36".
-    assert '30@108"' in on_txt
+    # OWNER7 (owner ruling via GC, 10:42 PM CT): the 2 spares ride at the longest gable
+    # sheet (108 + 60 = 168), so the eave line reads 28 and the 168 line 6 (4 gable + 2 spares).
+    assert '28@108"' in on_txt
     assert '30@144"' not in on_txt
-    assert '4@168"' in on_txt   # 204-36
+    assert '6@168"' in on_txt   # 204-36: 4 gable sheets + 2 spares (OWNER7)
     assert '4@204"' not in on_txt
     assert '4@156"' in on_txt   # 192-36
     assert '4@144"' in on_txt   # 180-36
@@ -1074,11 +1076,11 @@ def test_cq_frame3_pole_wainscot_takeoff_6ft_and_opening_cutouts():
     t3 = render_material_list(on3)
     t0 = render_material_list(off)
     assert '28@144"' in t0 and '6@204"' in t0
-    assert '30@108"' in t3
-    assert '30@72"' in t6
+    assert '28@108"' in t3     # OWNER7: spares at the longest gable sheet
+    assert '28@72"' in t6
     assert '6@204"' in t0       # 4 gable sheets + 2 spares at the high point
-    assert '4@168"' in t3
-    assert '4@132"' in t6   # 204-72
+    assert '6@168"' in t3      # 4 gable sheets + 2 spares at the longest gable sheet
+    assert '6@132"' in t6   # 204-72 (+ 2 spares)
     w3 = next(ln for ln in on3.lines if 'wainscot panel' in ln.description.lower())
     w6 = next(ln for ln in on6.lines if 'wainscot panel' in ln.description.lower())
     # 3 ft: only the two doors (12+3=15 lf) come off 140 lf; 48 gross -> 43?
@@ -1099,6 +1101,6 @@ def test_cq_frame3_pole_wainscot_takeoff_6ft_and_opening_cutouts():
     hi = MaterialEstimator().run(
         _pole_takeoff_items(),
         _pole_takeoff_settings(pb_wainscot=True, pb_wainscot_height_ft=9.0))
-    assert '30@72"' in render_material_list(hi)
+    assert '28@72"' in render_material_list(hi)
     assert any('72"' in ln.description and 'wainscot panel' in ln.description.lower()
                for ln in hi.lines)
