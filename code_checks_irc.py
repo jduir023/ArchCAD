@@ -184,7 +184,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
     check_girders(report, items, settings, lazy)
-    check_stick_roof_framing(report, items, settings)
+    check_stick_roof_framing(report, items, settings, lazy)
     check_low_slope(report, items, settings)
 
 
@@ -225,7 +225,8 @@ def check_low_slope(report, items: list[dict], settings) -> None:
         report.add(f'Roof slope {sec}', 'roof', f'{plane}: {pt}:12', req, msg, 'WARN')
 
 
-def check_stick_roof_framing(report, items: list[dict], settings) -> None:
+def check_stick_roof_framing(report, items: list[dict], settings,
+                             lazy=None) -> None:
     """Stick-built ridge and span flags (R802.3 / R802.4 / R802.5).
 
     Truss roofs are unchanged. Tables R802.5.1(1)/(2) are not in the repo, so that
@@ -251,7 +252,13 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
     cathedral = bool(getattr(settings, 'cathedral_ceiling', False) or room_cath)
     # Horizontal run from the plan width when rooms are present.
     run_ft = 0.0
-    if rooms:
+    drawn = [r for r in rafter_runs(items or [])] if any(
+        d.get('type') == 'roof' for d in (items or [])) else []
+    if drawn:
+        # Drawn roof pieces: the longest real run, not the envelope of
+        # every room (GC-check-OWNER5 P2-H3: 24.0 ft vs a 16 ft run).
+        run_ft = max(r[1] for r in drawn)
+    elif rooms:
         try:
             from estimator import MaterialEstimator
             span_ft = MaterialEstimator._plan_span(rooms)[0]
@@ -288,12 +295,23 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
                    'WARN')
     if not cathedral:
         from estimator import IRC_EDITION, CEILING_JOIST_CITE
-        report.add('Ceiling joists R802.5', 'roof',
-                   'Ceiling joist span Tables R802.5.1(1) and R802.5.1(2) are not in this app',
-                   'supplier/PE check (no span value invented)',
-                   '2x6 ceiling joists listed; PE/supplier to confirm span',
-                   'WARN')
-        if rooms and not ceiling_joists_have_center_bearing(rooms, items, settings):
+        if not any(getattr(i, 'element', '') == 'Ceiling joists R802.5'
+                   for i in getattr(report, 'issues', []) or []):
+            report.add('Ceiling joists R802.5', 'roof',
+                       'Ceiling joist span Tables R802.5.1(1) and R802.5.1(2) are not in this app',
+                       'supplier/PE check (no span value invented)',
+                       '2x6 ceiling joists listed; PE/supplier to confirm span',
+                       'WARN')
+        lap_bad = None
+        tk = lazy.lines() if lazy is not None else None
+        if tk is not None:
+            # The takeoff decides line by line (one board needs no lap; a
+            # dropped ceiling beam carries a lap): warn when it flagged one.
+            lap_bad = any(CEILING_JOIST_CENTER_BEARING_NOTE in (ln.notes or '')
+                          for ln in tk)
+        elif rooms:
+            lap_bad = not ceiling_joists_have_center_bearing(rooms, items, settings)
+        if lap_bad:
             report.add('Ceiling joists R802.5.2.1', 'roof',
                        CEILING_JOIST_CENTER_BEARING_NOTE,
                        'lap at a center bearing wall or beam (2024 IRC R802.5.2.1)',
@@ -1623,6 +1641,15 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
         # Past Table R802.11 (wind, span, spacing, overhang, height): the table
         # gives no force, so a prescriptive tie cannot be shown to work. That is
         # an ERROR; with the wind speed or exposure assumed it stays a WARN.
+        if truss:
+            # OWNER6 (GC P2-S3): trusses carry their own uplift reactions on
+            # the truss design drawings (R802.10.1); the tie is sized to that
+            # reaction, so past the table this is a WARN, not an ERROR.
+            return (f'Tie capacity vs truss uplift ({where}): Table R802.11 does not cover '
+                    f'this roof ({bad["why"]}). Size each truss tie to the uplift reaction '
+                    f'on the truss design drawings (R802.10.1 / R802.11.1.1){ass_txt}',
+                    f'uplift per the truss design drawings ({bad["why"]})',
+                    f'{ties} ties in takeoff', 'WARN')
         return (f'Tie capacity vs Table R802.11 uplift ({where}): the table does not cover '
                 f'this roof ({bad["why"]}). Needs an engineered uplift connection (truss '
                 f'design drawings or accepted engineering practice){ass_txt}',

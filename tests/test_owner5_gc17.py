@@ -32,7 +32,7 @@ def _lines(rep, text):
 
 # ── 1. save: the ridge direction is always written ───────────────────────────
 
-def test_roof_ridge_y_round_trips_and_old_files_stay_unset():
+def test_roof_ridge_y_round_trips_and_old_files_upgrade_to_y():
     from PySide6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from items import RoofItem
@@ -40,7 +40,7 @@ def test_roof_ridge_y_round_trips_and_old_files_stay_unset():
                               'pitch': 6, 'ridge': 'y'})
     assert new.to_dict().get('ridge') == 'y'
     old = RoofItem.from_dict({'id': 'r2', 'x': 0, 'y': 0, 'w': 120, 'h': 144, 'pitch': 6})
-    assert 'ridge' not in old.to_dict()          # loads (and saves) as before
+    assert old.to_dict().get('ridge') == 'y'     # OWNER6: old file upgraded on open
     fresh = RoofItem(120, 144, 6)
     assert fresh.to_dict().get('ridge') in ('x', 'y')
 
@@ -121,5 +121,7 @@ def test_crawl_vents_from_r408_table_and_ground_cover():
     assert len(vent) == 1
     need = 48 * 32 / ct.CRAWL_VENT_SF_PER_NET_SF_COVERED
     assert vent[0].qty == max(4, math.ceil(need / ct.CRAWL_VENT_NET_SF_EACH - 1e-9))
-    assert _lines(rep, 'crawl space ground cover')
+    # OWNER6: one poly line only (the b3 crawl ground vapor retarder when present)
+    poly = _lines(rep, '6-mil poly crawl')
+    assert len(poly) == 1
     assert _lines(rep, f'Floor batt insulation (R-{ct.INSUL_FLOOR_R})')

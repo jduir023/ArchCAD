@@ -79,8 +79,9 @@ def test_a07_collar_ties():
 
 
 def test_a20_anchor_bolts_per_piece():
-    assert R.anchor_bolts_for_run(30) == 8
-    assert R.anchor_bolts_for_run(40) == 9
+    # OWNER6 (GC home 49): bolts per plate piece, 16 ft + 14 ft = 4 + 3
+    assert R.anchor_bolts_for_run(30) == 7
+    assert R.anchor_bolts_for_run(40) == 10       # 16 + 16 + 8 ft = 4 + 4 + 2
 
 
 def test_a32_insulation():
@@ -539,7 +540,8 @@ def test_slab_edge_corners_forms_and_laps_on_128_lf():
     crawl = EstimatorSettings(foundation_type='footer_block', building_type='building')
     crep = MaterialEstimator().run(items, crawl)
     cbars = [ln for ln in crep.lines if ln.description.startswith('#4 rebar for footing')]
-    assert cbars and int(cbars[0].qty) == 32
+    # OWNER6 (GC home rebar 60): continuous bars plus corner bars, +10% waste
+    assert cbars and int(cbars[0].qty) == 40
     assert '20 in lap' in (cbars[0].notes or '')
 
 

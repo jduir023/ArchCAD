@@ -598,11 +598,96 @@ def test_gc_f3_f4_garage_and_shed_keep_them_as_before(win):
         win._act_calculate_materials()
         app().processEvents()
         descs = _roofing_descs(win._estimator_report)
-        # B3 (GC-A09, R905.1.2): no ice barrier on any type unless asked for;
-        # garage / shed keep the roof vent as before.
+        # B3 (GC-A09, R905.1.2): no ice barrier on any type unless asked for.
         assert not any(d.startswith('Ice & water shield') for d in descs), label
+        # OWNER6 (GC item 7): the vent is its own rule, an enclosed attic
+        # (a ceiling under the roof, R806.1); the house has the box off.
         has_vent = any(d.startswith('Roof vent') for d in descs)
-        assert has_vent == (label != 'House - Single Story'), label
+        if label == 'House - Single Story':
+            assert not has_vent
+        else:
+            ceiling = MaterialEstimator()._has_ceiling_listed(win._estimator_report)
+            assert has_vent == ceiling, label
+
+
+# OWNER6 (GC item 7): split F3/F4. The roof vent keys on a ceiling / enclosed
+# attic (R806.1), the ice barrier on its own toggle plus the R905.1.2 exception.
+def _shed_items():
+    walls = []
+    for (x1, y1, x2, y2) in ((0, 0, 120, 0), (120, 0, 120, 144), (120, 144, 0, 144),
+                             (0, 144, 0, 0)):
+        walls.append({'type': 'wall', 'id': f'w{x1}{y1}{x2}{y2}', 'x1': x1, 'y1': y1,
+                      'x2': x2, 'y2': y2, 'wall_type': 'exterior'})
+    return ([{'type': 'room', 'id': 'rs', 'x': 0, 'y': 0, 'w': 120, 'h': 144,
+              'label': 'Shed'}] + walls
+            + [{'type': 'roof', 'id': 'rf', 'x': 0, 'y': 0, 'w': 120, 'h': 144,
+                'pitch': 6, 'ridge': 'y'}])
+
+
+def _shed_settings(**kw):
+    s = EstimatorSettings(building_type='shed', foundation_type='slab',
+                          roof_framing='truss', include_roof=True, include_roofing=True,
+                          include_drywall=False, include_insulation=False,
+                          include_flooring=False)
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
+
+
+def test_owner6_old_format_barn_upgrades_ridge_and_siding_on_open(win, tmp_path):
+    # Synthetic old-format pole barn: no 'ridge' key on the roof and no
+    # 'include_siding' key in the estimator block (made here, not a saved drawing).
+    import json
+    walls = []
+    for i, (x1, y1, x2, y2) in enumerate(((0, 0, 360, 0), (360, 0, 360, 480),
+                                          (360, 480, 0, 480), (0, 480, 0, 0))):
+        walls.append({'type': 'wall', 'id': f'ow{i}', 'x1': x1, 'y1': y1, 'x2': x2,
+                      'y2': y2, 'thickness': 6, 'wall_type': 'exterior', 'layer_idx': 0})
+    doc = {'version': 3, 'schema': 'denncad-v3-hosted-openings', 'scale_ratio': 48.0,
+           'paper_w': 8.5, 'paper_h': 11.0,
+           'layers': [{'name': 'Layer 0', 'visible': True, 'locked': False}],
+           'items': [{'type': 'room', 'id': 'or', 'x': 0, 'y': 0, 'w': 360, 'h': 480,
+                      'label': 'Barn', 'layer_idx': 0},
+                     {'type': 'roof', 'id': 'of', 'x': 0, 'y': 0, 'w': 360, 'h': 480,
+                      'label': '', 'pitch': 4, 'ridge_at': 0.5, 'layer_idx': 0}] + walls,
+           'estimator': {'building_type': 'pole_barn', 'include_roof': True}}
+    p = tmp_path / 'old_barn.acad'
+    p.write_text(json.dumps(doc), encoding='utf-8')
+    assert win._canvas.open_project(str(p))
+    app().processEvents()
+    assert win._est_chk_siding.isEnabled() and win._est_chk_siding.isChecked()
+    assert win._canvas.save_project()
+    saved = json.loads(p.read_text(encoding='utf-8'))
+    assert saved['estimator'].get('include_siding') is True
+    roofs = [d for d in saved['items'] if d.get('type') == 'roof']
+    assert roofs and roofs[0].get('ridge') == 'y'
+
+
+def test_owner6_roof_vent_keys_on_a_ceiling_not_the_type():
+    open_shed = MaterialEstimator().run(_shed_items(), _shed_settings())
+    assert not any(d.startswith('Roof vent') for d in _roofing_descs(open_shed))
+    house = MaterialEstimator().run(_wrect(30, 20), EstimatorSettings(**_only('roof', 'roofing')))
+    assert MaterialEstimator()._has_ceiling_listed(house)
+    assert any(d.startswith('Roof vent') for d in _roofing_descs(house))
+
+
+def test_owner6_ice_barrier_is_its_own_rule():
+    import takeoff_rules as R
+    # detached unconditioned accessory structures: R905.1.2 exception
+    shed = MaterialEstimator().run(_shed_items(), _shed_settings(include_ice_barrier=True))
+    assert not any(d.startswith('Ice & water shield') for d in _roofing_descs(shed))
+    assert R.ice_barrier_exempt('garage')
+    # an attached garage is not exempt
+    assert not R.ice_barrier_exempt('garage', attached=True)
+    s = EstimatorSettings(**_only('roof', 'roofing'))
+    s.building_type = 'garage'
+    s.include_ice_barrier = True
+    s.attached_structure = True
+    att = MaterialEstimator().run(_wrect(30, 20), s)
+    assert any(d.startswith('Ice & water shield') for d in _roofing_descs(att))
+    s.attached_structure = False
+    det = MaterialEstimator().run(_wrect(30, 20), s)
+    assert not any(d.startswith('Ice & water shield') for d in _roofing_descs(det))
 
 
 # F8: the roof-on ceiling-joist warning is 2024 IRC, never the 2021 number

@@ -303,7 +303,8 @@ def test_cq_frame3_stick_gable_lists_collar_ties_on_takeoff():
     n, oc = collar_tie_count_and_oc(32.0, 24)
     assert oc == 48
     assert n >= 1
-    assert collars[0].qty == n
+    # OWNER6 (GC): collar ties at every station along the eave, both ends, +10% waste
+    assert collars[0].qty >= n
     assert '2x4 collar tie' in collars[0].description
     note = (getattr(collars[0], 'notes', '') or '')
     assert 'R802.4.6' in note

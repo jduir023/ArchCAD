@@ -548,7 +548,10 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         except (TypeError, ValueError):
             item.story = 1
         item.ridge = 'x' if d.get('ridge') == 'x' else 'y'
-        item._ridge_saved = d.get('ridge') in ('x', 'y')
+        # OWNER6 (GC item 5): one-time upgrade of an old file. A roof with no
+        # saved key is drawn with its ridge 'y', so it now carries 'y' in the
+        # scene (and the next save), and the takeoff frames what is drawn.
+        item._ridge_saved = True
         for attr, key in (
             ('plate_in', 'plate_in'),
             ('peak_in', 'peak_in'),

@@ -158,6 +158,33 @@ STOCK_LENGTHS_FT = (8, 10, 12, 14, 16)
 
 # ── Stock nesting (nest cut pieces into the job's stock lengths) ────────────
 
+def nest_short_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int]:
+    """OWNER6 (GC): short cut pieces (lookouts, guard posts) come from the
+    SHORTEST stock that holds one piece, k = floor(stock / piece) per board,
+    boards = ceil(n / k): 9 guard posts of about 4 ft are 5 boards of 8 ft,
+    16 lookouts of 3.5 ft are 8 boards of 8 ft. A piece longer than every
+    stock is returned at its own rounded-up length."""
+    stocks = tuple(sorted({int(s) for s in (stocks or STOCK_LENGTHS_FT) if int(s) > 0}))
+    groups: dict[float, int] = {}
+    out: dict[int, int] = {}
+    for L in lengths_ft or ():
+        L = float(L)
+        if L <= 0:
+            continue
+        if L > stocks[-1] + 1e-9:
+            s = int(ceil_qty(L))
+            out[s] = out.get(s, 0) + 1
+            continue
+        key = round(L * 96.0) / 96.0
+        groups[key] = groups.get(key, 0) + 1
+    for L, n in sorted(groups.items()):
+        n = with_waste(n, waste_pct)
+        s = next(s for s in stocks if s + 1e-9 >= L)
+        per = max(1, int((s + 1e-9) // L))
+        out[s] = out.get(s, 0) + int(ceil_qty(n / per - 1e-9))
+    return out
+
+
 def nest_cut_pieces(lengths_ft, stocks, waste_pct: float = 0.0) -> dict[int, int]:
     """Boards per stock length for short cut pieces (owner nesting rule).
 
@@ -279,12 +306,19 @@ def anchor_bolts_for_run(run_ft: float, max_piece_ft: float = 16.0) -> int:
     run = float(run_ft or 0)
     if run <= 0:
         return 0
-    pieces = max(1, int(ceil_qty(run / float(max_piece_ft or 16.0) - 1e-9)))
-    piece = run / pieces
-    between = max(0.0, piece - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
-    per = max(ANCHOR_BOLT_MIN_PER_PLATE,
-              int(ceil_qty(between / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)) + 1)
-    return per * pieces
+    # OWNER6 (GC P1-H10): the line is bought as full stock pieces plus the
+    # remainder (28 ft = 16 + 12: 4 + 3 bolts), each piece with its own
+    # end bolts.
+    top = float(max_piece_ft or 16.0)
+    full = int(math.floor(run / top + 1e-9))
+    rest = run - full * top
+    pieces = [top] * full + ([rest] if rest > 1e-6 else [])
+
+    def per(piece):
+        between = max(0.0, piece - 2 * ANCHOR_BOLT_END_MAX_IN / 12.0)
+        return max(ANCHOR_BOLT_MIN_PER_PLATE,
+                   int(ceil_qty(between / ANCHOR_BOLT_MAX_SPACING_FT - 1e-9)) + 1)
+    return sum(per(p) for p in pieces)
 
 
 # ── Energy ───────────────────────────────────────────────────────────────────

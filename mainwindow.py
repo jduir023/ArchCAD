@@ -9357,6 +9357,7 @@ class MainWindow(QMainWindow):
         overhang_in_file = False
         roof_inc = None          # B4-13: absent = old default (off), set by the caller
         siding_inc = None        # OWNER5: absent = as before (the type rule)
+        old_pb_siding = False    # OWNER6: old pole barn file with no siding key
         fdn_label = None         # B4-6: absent = old default (Posts), set by the caller
         # Missing keys (old files) = the fresh-window widget defaults.
         proj_set, proj_present = ProjectSettings(), set()
@@ -9465,6 +9466,11 @@ class MainWindow(QMainWindow):
                     roof_inc = bool(est.get('include_roof'))
                 if 'include_siding' in est:
                     siding_inc = bool(est.get('include_siding'))
+                elif str(est.get('building_type') or '').lower() == 'pole_barn':
+                    # OWNER6 (GC item 5): a barn saved before the key existed
+                    # lists its wall metal (its siding), as a new barn does;
+                    # it must never re-save as include_siding false.
+                    old_pb_siding = True
                 if isinstance(est.get('foundation_label'), str):
                     fdn_label = est.get('foundation_label')
                 proj_set, proj_present, ps_warn = ProjectSettings.from_estimator_block(est)
@@ -9529,6 +9535,9 @@ class MainWindow(QMainWindow):
                 if siding_inc:
                     self._est_chk_siding.setEnabled(True)
                 self._est_chk_siding.setChecked(siding_inc)
+            elif old_pb_siding:
+                self._est_chk_siding.setEnabled(True)
+                self._est_chk_siding.setChecked(True)
             if fdn_label is not None and self._est_foundation.findText(fdn_label) >= 0:
                 self._est_foundation.blockSignals(True)       # keep the file's 3D key
                 self._est_foundation.setCurrentText(fdn_label)
@@ -9881,6 +9890,8 @@ class MainWindow(QMainWindow):
             post_size          = fdn_map.get(self._est_foundation.currentText(), ('posts','4x4'))[1],
             crawl_space_ht_in  = ps.crawl_space_ht_in,
             building_type      = btype_key,
+            attached_structure = (hasattr(self, '_est_bldg_type') and
+                                  self._est_bldg_type.currentText() == 'Garage - Attached'),
             num_stories        = num_stories,
             include_fixtures   = self._est_chk_fixtures.isChecked(),
             os_post_size       = self._est_os_post_size.currentText(),
