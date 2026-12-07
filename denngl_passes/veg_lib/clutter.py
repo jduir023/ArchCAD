@@ -21,6 +21,7 @@ MAT = (30.0, 20.0, 0.6)          # coir doormat (in), sits outside the door
 POT_R = (6.0, 8.0, 14.0)         # terracotta pot: base radius, rim radius, height
 POT_SIDE = 14.0                  # pot centre past the door leaf edge
 RAISED_SILL = 10.0               # a door sill higher than this above grade needs a porch / stoop
+PORCH_MAX_SQIN = 120.0 * 144.0   # a raised platform bigger than this is a deck, not a porch / stoop
 SPLASH = (24.0, 11.0, 2.2)       # precast splash block: length (out from the wall), width, height
 HOSE_OFF = 8.0                   # reel drum centre out from the wall face
 HOSE_Z = 30.0                    # reel drum centre above grade
@@ -80,7 +81,8 @@ def entry(site):
     garage door that the walk serves (else the widest, most central one); a plan without door
     items uses the front walk's start.  The mat needs a footing at the sill: a porch / stoop
     under it, or a door at grade (on the walk / ground).  Pots stand beside the mat on the same
-    porch, else at grade beside the walk start (a raised door's steps are not modelled)."""
+    porch, else at grade beside the walk start (a raised door's steps are not modelled).  A
+    platform bigger than PORCH_MAX_SQIN is a deck and a building footprint: nothing stands on it."""
     from .hardscape import front_doors, _face, _span, GARAGE_DOOR_W, WALK_GAP
     from .yard import in_layout
     lay = getattr(site, 'layout', None) or {}
@@ -128,6 +130,10 @@ def entry(site):
     out = {'door': d, 'mat': None, 'pots': [], 'porch': None}
     mc = P(face + 2.0 + MAT[1] / 2, sc)
     porch = _porch_at(lay, *mc)
+    if porch is not None and (porch[2] - porch[0]) * (porch[3] - porch[1]) > PORCH_MAX_SQIN:
+        # A deck is a building footprint, not a doorstep: the mat and pots stay off it (a
+        # raised door with no porch gets no mat; grade pots still skip every blocker below).
+        porch = None
     out['porch'] = porch
     if d is not None:
         zt = None
