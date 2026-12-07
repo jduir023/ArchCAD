@@ -2297,7 +2297,8 @@ def s20_10_window_sill():
 def s20_11_wall_sheathing():
     r = _E(_wrect(40, 30), **_only('walls', ceiling_ht_ft=8, waste_pct=10))
     sh = _qsum(r, 'osb wall sheathing')
-    assert 34 <= sh <= 44, f'40x30x8ft wall sheathing {sh} (expect ~39)'
+    # OWNER6 (GC-check-OWNER5): wall OSB covers the plates and the sill band too (~45).
+    assert 34 <= sh <= 47, f'40x30x8ft wall sheathing {sh} (expect ~45)'
 
 def s20_12_sheathing_nails():
     r = _E(_wrect(40, 30), **_only('walls'))
@@ -2307,7 +2308,8 @@ def s20_12_sheathing_nails():
 def s20_13_slab_volume():
     r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
     cy = _qsum(r, 'concrete slab', 'ready-mix')
-    assert 14.0 <= cy <= 16.0, f'1200sf 4" slab {cy} cy (expect ~14.8)'
+    # OWNER6 (GC-check-OWNER5): slab concrete +10% waste (14.8 -> 16.3).
+    assert 15.4 <= cy <= 17.6, f'1200sf 4" slab {cy} cy (expect ~16.3)'
 
 def s20_14_post_footing_bags():
     r = _E([_joist(8, 8)], **_only('concrete', foundation_type='posts',
@@ -2639,11 +2641,11 @@ def s21_window_rough_opening():
     assert stud and 'king' in stud.notes and 'jack' in stud.notes
     assert _find_cut(r, 'header', 'window')
     assert _find(r, 'rough sill')
-    # port1h: cripples are nested boards; the per-piece records are cut_lines.
-    crip = [c for c in r.cut_lines if 'cripple' in c.description.lower()]
-    assert crip and all('stud' not in c.description.lower() for c in crip)
-    assert sum(int(c.qty) for c in crip) == math.ceil(36 / 16) * 2
-    assert _find(r, 'cripple and jack')
+    # OWNER6 (GC-OWNER4 P0-H3): jacks are full studs in the stud line and the
+    # cripples come from the field studs, so no cripple cut lines or
+    # 'cripple and jack' boards (was port1h nested cripples).
+    assert not [c for c in r.cut_lines if 'cripple' in c.description.lower()]
+    assert not _find(r, 'cripple and jack')
     assert _find(r, 'plywood header spacer')
 
 def s21_insulation_r15_and_blowin():
@@ -3622,13 +3624,19 @@ def s23_concrete_slab_formula():
     settings = EstimatorSettings(foundation_type='slab', footing_depth_in=24)
     MaterialEstimator()._calc_concrete(report, 0, room, settings)
     mix = [ln for ln in report.lines if 'ready-mix' in ln.description.lower()][0]
-    assert abs(float(mix.qty) - (200 / 27)) < 0.02, mix.qty
-    rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()][0]
-    assert int(rebar.qty) == 85, rebar.qty
+    assert abs(float(mix.qty) - (200 / 27) * 1.1) < 0.02, mix.qty   # OWNER6 (GC): +10% slab waste
+    # OWNER6 (GC P1-S5): grid bars by stock length (10 / 20 ft lines, e.g. the
+    # shed's 9 x 10' + 8 x 20'); was 85 x 10'. Bar feet cover the 18 in grid
+    # (15 x 30 ft + 21 x 20 ft = 870 lf).
+    import re as _re
+    rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()]
+    ft = sum(int(ln.qty) * int(_re.search(r'\((\d+) ft\)', ln.description).group(1)) for ln in rebar)
+    assert rebar and ft >= 870, [(ln.description, ln.qty) for ln in rebar]
     bolts = [ln for ln in report.lines if 'anchor bolt' in ln.description.lower()][0]
     # B3 GC-A20 (2024 IRC R403.1.6), per sill piece cut at 16 ft:
     # takeoff_rules.anchor_bolts_for_run: 20 ft -> 6, 30 ft -> 8; 2 x (6 + 8) = 28 (was 20 per plate).
-    assert int(bolts.qty) == 28, bolts.qty
+    # OWNER6 (GC-check-OWNER5): per stock piece as bought (the shared nesting), 26.
+    assert int(bolts.qty) == 26, bolts.qty
 
 
 def s23_plumbing_bath_allowance():
