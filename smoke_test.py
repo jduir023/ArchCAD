@@ -2325,7 +2325,9 @@ def s20_16_wall_vert_rebar():
 
 def s20_17_slab_vb_mesh():
     r = _E([_room(30, 40)], **_only('concrete', foundation_type='slab'))
-    assert _find(r, 'vapor barrier') and _find(r, 'wire mesh')
+    # B3 GC-A34: one reinforcement option (rebar grid default, mesh only when chosen).
+    assert _find(r, 'vapor barrier') and _find(r, 'rebar', 'slab grid')
+    assert not _find(r, 'wire mesh')
 
 def s20_18_slab_anchors():
     r = _E([_room(40, 30)], **_only('concrete', foundation_type='slab'))
@@ -3624,8 +3626,9 @@ def s23_concrete_slab_formula():
     rebar = [ln for ln in report.lines if 'slab grid' in ln.description.lower()][0]
     assert int(rebar.qty) == 85, rebar.qty
     bolts = [ln for ln in report.lines if 'anchor bolt' in ln.description.lower()][0]
-    # Per plate, max(2, ceil((L-2)/6)+1): 20 ft plate 4, 30 ft plate 6 → 20.
-    assert int(bolts.qty) == 20, bolts.qty
+    # B3 GC-A20 (2024 IRC R403.1.6), per sill piece cut at 16 ft:
+    # takeoff_rules.anchor_bolts_for_run: 20 ft -> 6, 30 ft -> 8; 2 x (6 + 8) = 28 (was 20 per plate).
+    assert int(bolts.qty) == 28, bolts.qty
 
 
 def s23_plumbing_bath_allowance():
@@ -4546,7 +4549,7 @@ def s26_defaults_roundtrip_and_price():
     folder = tempfile.mkdtemp()
     path = os.path.join(folder, 'defaults.json')
     data = builtin_defaults()
-    assert data['code']['frost_depth_in'] == 24
+    assert data['code']['frost_depth_in'] == 24  # B3 GC 14:53: DEFAULT_FROST_DEPTH_IN (24 in floor)
     assert data['prices'] == []
     data['code']['frost_depth_in'] = 36
     data['labor_rate'] = 45
@@ -4649,12 +4652,14 @@ def s26_settings_frost_reaches_the_checker():
     w = None
     try:
         dlg = SettingsDialog(path=path)
-        dlg._frost.setValue(42)
+        # B3 GC 14:53: 42" is now a built-in dropdown value, so use 48"
+        # to still cover the custom '(saved)' item.
+        dlg._frost.setValue(48)
         dlg.save_to_disk()
-        assert load_defaults(path)['code']['frost_depth_in'] == 42
+        assert load_defaults(path)['code']['frost_depth_in'] == 48
         w = MainWindow()
         ky = w._build_ky_settings()
-        assert ky['frost_depth_in'] == 42, ky
+        assert ky['frost_depth_in'] == 48, ky
         assert ky['floor_live_psf'] == 40
         assert ky['dead_load_psf'] == 10
         assert 'saved' in w._est_ky_frost.currentText()

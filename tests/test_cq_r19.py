@@ -33,7 +33,7 @@ TIE_NOTES = (
     (
         "pole_barn",
         "Truss-to-column bracket (Simpson H10 or equal)",
-        "Two per truss (both bearing walls)",
+        "2 trusses that land on a column, both bearing walls",  # B3 GC-A15 (was "Two per truss")
     ),
     (
         "deck",

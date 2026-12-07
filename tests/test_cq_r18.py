@@ -19,23 +19,24 @@ from tests._offscreen import app
 from tests.test_cq_r14 import _close, _window
 
 
+# B3 (owner 2026-12-06 7:22): national code, 2024 IRC (was the KY 2015 note).
 KY_FOOTING = (
-    "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
-    "AWC DCA 6; confirm with the local building official."
+    "Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; "
+    "confirm with the local building official."
 )
-MAX_POST_6_4 = "Max post spacing 6'-4\""
+MAX_POST_6_4 = "Max post spacing 6'-5\""  # B3 GC 11:32: 2024 R507.5(1) SP c6 16&0, 2-ply first: Wren deck 2-2x8 (was 6'-4" 2-2x10, 5'-10" 1-2x12)
 
 # Item-line (pre-Notes) bodies and detailed CSVs pinned before the cq-r18
 # rendering change. Wren bodies are byte-identical. Pole-barn body changes
 # only by folding the lag-bolt multiplication sign to 'x'.
 # Owner truss ties/bracing rule (75d28a9): Wren body/CSV pins move to the
 # post-bracing hashes. Pole-barn pins are unchanged.
-WREN_FIXTURE_BODY = "b871676197a90a6f21b787f363d725f68a9b31dbbeeb1bfa063f8997e8b346ed"  # B2 GC F1b: owner list cu yd rounds UP to 0.1 (0.9->1, 0.6->0.7, 25.6->25.7, 7.1->7.2); was 0f93b64ccc54d6ac... ; owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
-WREN_ACAD_BODY = "39fa2bdcb8117313297c3cf2489bbc0a25469533d3bc0326765cbd79572188c0"  # B2 GC F1b: owner list cu yd rounds UP to 0.1 (same 4 lines as the fixture body); was 876d1a922abf70d4... ; owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-POLE_BARN_BODY_BEFORE_X = "9ee07c78d9ca1c3662e356fc8c9406fbdea522181910e263de6584519c5da3cb"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
-WREN_FIXTURE_CSV = "d4652cc7261d615e42cf194efea40da5091714fdc8f5b341b8c695e3dacb2349"  # B2 GC F1: concrete cu yd rounds UP to 0.1 (4 lines: 0.9->1.0, 0.6->0.7, 25.6->25.7, 7.1->7.2); was a958ad8a9ba7155b... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 500acd380a91fcd1... ; owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-WREN_ACAD_CSV = "ac183b208e994e30bcc0218921517e29d913f2ddd5f54d090e7417fc6d7aa421"  # B2 GC F1: concrete cu yd rounds UP to 0.1 (same 4 lines as the fixture pin); was 448e2a2bb30ca1a9... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 415928a9f93a0366... ; owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
-POLE_BARN_CSV = "bd596acfb7cfda85661410b86ab83b9c82b47ae8f35a46ea82723eabf2b5b801"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
+WREN_FIXTURE_BODY = "4e06ff76c22358736709c3a2b27a37b99a6f5409dfc63c296fc4a9b30e29d88b"  # B2 GC F1b: owner list cu yd rounds UP to 0.1 (0.9->1, 0.6->0.7, 25.6->25.7, 7.1->7.2); was 0f93b64ccc54d6ac... ; owner truss ties/bracing rule (75d28a9); was 0d9bf2af... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste; cq-gc1: house girder lines renamed Cantilever)
+WREN_ACAD_BODY = "0bbe5e5af0f467b852cb4e02c902e1c3248b5fc5c3c2d5657250bf53a6666023"  # B2 GC F1b: owner list cu yd rounds UP to 0.1 (same 4 lines as the fixture body); was 876d1a922abf70d4... ; owner truss ties/bracing rule (75d28a9); was abae8cae... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_BODY_BEFORE_X = "64fa3853904764167c0518dff8f60e57753bbb12bbabc366b753cf06ad20901a"  # qb-gc3: owner default D (wall sheet = wall height) and fix 10 purlin note (was 6a70228da5324d7e...)
+WREN_FIXTURE_CSV = "599a158eb0c27e97efb62d0980a6f2c6c092f30fee17ecf727580e806f95f9ff"  # B2 GC F1: concrete cu yd rounds UP to 0.1 (4 lines: 0.9->1.0, 0.6->0.7, 25.6->25.7, 7.1->7.2); was a958ad8a9ba7155b... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 500acd380a91fcd1... ; owner truss ties/bracing rule (75d28a9); was c521e962... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+WREN_ACAD_CSV = "2265acc28e7db41e6c470f9f6051e5a8985108476426424fca9dd76b8a73f0de"  # B2 GC F1: concrete cu yd rounds UP to 0.1 (same 4 lines as the fixture pin); was 448e2a2bb30ca1a9... ; B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 415928a9f93a0366... ; owner truss ties/bracing rule (75d28a9); was df46f562... (qb-gc3: owner default A girder 3-2x10 + code warning, fix 6 footing/mudsill waste)
+POLE_BARN_CSV = "713a2c08f43a977a151cba1b8c43ac532338e7c25a0fd8192ea455aeff47189b"  # qb-gc3: owner default D and fix 10 (was 40ba4b3244ca21a3...)
 
 
 def _sha(text: str) -> str:
@@ -58,7 +59,10 @@ def _body(text: str) -> str:
 def test_cq_r18_classifier_accepts_code_safety_and_engineering_notes():
     cases = {
         "code_citation": "Max post spacing 6'-4\" per IRC 2015 Table R507.6",
-        "ky_footing": KY_FOOTING,
+        # B3: the live note is now the 2024 IRC text (a code citation); the
+        # ky_footing rule still keeps the legacy KY note text.
+        "ky_footing": "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
+                      "AWC DCA 6; confirm with the local building official.",
         "snow_psf": "Ground snow load 70 psf is over 40 psf; beam size and post spacing per supplier/PE.",
         "span_over_18_ft": "Joist span 20.1 ft is past IRC 2015 Table R507.6 / 2021 Table R507.5(1) (18 ft); beam size and post spacing per supplier/PE.",
         "middle_beam": "beam carries joists from both sides: outside Table R507.5, supplier/PE to confirm",
@@ -90,8 +94,11 @@ def test_cq_r18_classifier_rejects_routine_notes():
 
 
 # Exact pole-barn strings Wren called out (cq-r18 follow-up).
+# B3 GC 14:53: frost depth in the note comes from DEFAULT_FROST_DEPTH_IN.
+from irc2024_tables import DEFAULT_FROST_DEPTH_IN
 POLE_BARN_EMBED = (
-    '10 columns: 4.0 ft embed + 12 ft above grade (KY min embed 4 ft, frost 24")'
+    f'10 columns: 4.0 ft embed + 12 ft above grade (KY min embed 4 ft, '
+    f'frost {DEFAULT_FROST_DEPTH_IN}")'
 )
 POLE_BARN_TRUSS = (
     'Trusses @ 4 ft o.c. - order from local truss plant '

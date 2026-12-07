@@ -67,8 +67,9 @@ def test_upper_girder_posts_on_every_foundation():
                                        '16 upper floor, bear on the cantilever or blocking below)')
             bases = _lines(rep, 'cantilever post base')
             caps = _lines(rep, 'post cap (cantilever-to-post)')
-            assert all(ln.description == 'Simpson ABA44 cantilever post base' for ln in bases)
-            assert all(ln.description == 'Simpson BC post cap (cantilever-to-post)' for ln in caps)
+            # B3 GC-A31: kyle2's 3-ply cantilever sits on 6x6 posts (CB66 base, 3-ply cap).
+            assert all(ln.description == 'Simpson CB66 cantilever post base' for ln in bases)
+            assert all(ln.description == 'Simpson 3-ply-on-6x6 post cap (cantilever-to-post)' for ln in caps)
             if fd in ('footer_block', 'concrete_wall'):
                 # qb-r12: the 32 first-floor (qb-gc3 default B, was 48) and
                 # 16 upper-floor caps (and bases) are one line of 48.
@@ -109,7 +110,7 @@ def test_one_story_house_adds_no_upper_girder_posts():
     w = F.wren_report()
     house = [ln for ln in _lines(w, 'post ×') if ln.category == 'Substructure']
     assert [(ln.qty, ln.notes) for ln in house] == [
-        (6, '6 posts × 8 ft stock  (under the cantilevers)')]
+        (6, '6 posts × 8 ft stock  (under the cantilevers)')]   # B3: PT 6x6 (GC-A31)
     assert int(_q(w, 'cantilever post base')) == 6
     assert int(_q(w, 'post cap (cantilever-to-post)')) == 6
     assert not [ln for ln in w.lines if 'upper-floor' in (ln.notes or '')]

@@ -92,7 +92,7 @@ def test_wren_deck_posts_leave_the_house_girder_line():
         items = json.load(fh)['items']
     assert len([i for i in items if i.get('type') == 'post']) == 4
     rep = MaterialEstimator().run(items, R3.T._settings(R3.T._sections(False)))
-    house = [ln for ln in _lines(rep, "4x4 post ×") if ':' not in ln.description]
+    house = [ln for ln in _lines(rep, "6x6 post ×") if ':' not in ln.description]
     assert [(ln.qty, 'under the cantilevers' in ln.notes) for ln in house] == [(6, True)]
     assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 6
     deck = _lines(rep, 'rear deck: pt 4x4 post ×')

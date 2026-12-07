@@ -119,7 +119,7 @@ def test_the_same_house_every_way_it_is_entered_gives_the_same_beam():
                                    'length_ft': 45}])
     d = go(house(rotate=True))
     for rep in (b, c, d):
-        for words in (('cantilever ×',), ('blocking at cantilever',), ('4x4 post',),
+        for words in (('cantilever ×',), ('blocking at cantilever',), ('6x6 post ×',),
                       ('nails (cantilever plies)',)):
             pick = beam if words == ('cantilever ×',) else (lambda r: lines(r, *words))
             assert [(l.description, l.qty) for l in pick(rep)] == \
@@ -129,8 +129,9 @@ def test_the_same_house_every_way_it_is_entered_gives_the_same_beam():
 def test_27x45_beam_blocking_and_posts_are_not_per_room():
     rep = go(house())
     # Before (037ff84): five girder groups (one per room), 244+ LF, 18 posts.
-    assert qty(rep, 'blocking at cantilever') == 34
-    assert qty(rep, '4x4 post') == 7
+    # B3 GC-A13 nests the blocks into stock boards; GC-A31: 6x6 under 3-ply.
+    assert qty(rep, 'blocking at cantilever') == 3
+    assert qty(rep, '6x6 post ×') == 7
     assert qty(rep, 'cantilever post footing concrete') > 0
 
 

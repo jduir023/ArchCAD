@@ -175,7 +175,7 @@ def test_lvl_when_the_table_has_no_value():
     # Past 36 ft wide, past 70 psf: no value in R602.7(1), so an LVL
     # and the note says why.
     wide = _window_header(36, 40)
-    assert 'LVL' in wide.description and 'past IRC 2021 Table R602.7(1)' in wide.notes
+    assert 'LVL' in wide.description and 'past 2024 IRC Table R602.7(1)' in wide.notes  # B3 9:26
     snow = _window_header(36, 24, ground_snow_psf=75)
     assert 'LVL' in snow.description and '70 psf' in snow.notes, snow.notes
 
@@ -310,11 +310,11 @@ def test_pole_barn_headers_stay_as_built():
     # 2x10 sandwich on 6'-10' doors, 2x12 over 10', doubled 2x6 on walk
     # doors and windows (owner, 3:30 AM).
     assert "2x10 header × 8' (garage door, sandwich)" in hdr
-    assert "2x12 header × 16' (garage door, sandwich)" in hdr
+    assert "2x12 header × 14' (garage door, sandwich)" in hdr  # B3 GC 11:32: 14 ft is stock (was 16)
     # qb-gc3 fix 8: the walk door and window 2x6 header plies (4 x 3.5 ft)
-    # nest into one 16 ft board.
-    assert "2x6 header × 16' (door & window)" in hdr
-    assert int(hdr["2x6 header × 16' (door & window)"].qty) == 1
+    # nest into one board (B3 GC 11:32: 14 ft, was 16 ft).
+    assert "2x6 header × 14' (door & window)" in hdr
+    assert int(hdr["2x6 header × 14' (door & window)"].qty) == 1
 
 
 # -- _plan_span of nothing --------------------------------------------------------
@@ -337,9 +337,9 @@ def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
         if not name.startswith('kyle2_'):
             continue
         caps = [ln for ln in rep.lines
-                if ln.description == 'Simpson BC post cap (cantilever-to-post)']
+                if ln.description == 'Simpson 3-ply-on-6x6 post cap (cantilever-to-post)']   # B3 GC-A31
         bases = [ln for ln in rep.lines
-                 if ln.description == 'Simpson ABA44 cantilever post base']
+                 if ln.description == 'Simpson CB66 cantilever post base']
         want = 16 if name.endswith('_slab') else 48
         assert len(caps) == 1 and int(caps[0].qty) == want, (name, caps)
         assert len(bases) == 1 and int(bases[0].qty) == want, (name, bases)

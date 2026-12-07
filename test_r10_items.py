@@ -83,7 +83,10 @@ def test_overlapping_and_off_wall_openings_are_not_framed():
                          if ln.category == 'Wall / Rail Framing']
     assert framing(two) == framing(one)
     ky = MaterialEstimator._KY_JURISDICTION_NOTE
-    assert [w for w in two.warnings if w != ky] == [
+    assert [w for w in two.warnings
+            if w != ky and not w.startswith('Climate zone not set')
+            and 'confirm local frost depth' not in w.lower()
+            and not w.startswith('Frost depth ')] == [  # B3 GC-A32 / GC 14:53
         'Window 36" at (60, 120)-(96, 120) is not along a wall (no wall on floor 1 '
         'within 18"); not framed.',
         'Door 36" and Door 36" overlap 26" on wall (0, 0)-(384, 0); Door 36" not framed.']
@@ -261,9 +264,9 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
         assert [(r.qty, r.notes) for r in rb] == [
             (29, '288 lf total, 2 per cantilever post footing')], rb
         # qb-r11: + 16 upper-floor bases and caps (no extra J-bolts).
-        assert int(_q(rep, 'simpson aba44 cantilever post base')) == 32 + 16
+        assert int(_q(rep, 'simpson cb66 cantilever post base')) == 32 + 16   # B3 GC-A31
         assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 32
-        assert int(_q(rep, 'simpson bc post cap (cantilever-to-post)')) == 32 + 16
+        assert int(_q(rep, 'simpson 3-ply-on-6x6 post cap (cantilever-to-post)')) == 32 + 16   # B3 GC-A31
         # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
         # the J-bolt up.
         assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
@@ -294,7 +297,7 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             assert post[0].notes == ('48 posts × 8 ft stock  (under the cantilevers: 32 '
                                      'first floor on footings + 16 upper floor, '
                                      'bear on the cantilever or blocking below)')
-            assert post[0].display == '48-4x4x8 post'
+            assert post[0].display == '48-6x6x8 treated post'   # B3 GC-A31
             assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 32
     # One-story Wren: no upper girder, line unchanged.
     w = _lines(F.wren_report(), 'post ×')

@@ -44,20 +44,26 @@ def test_joist_span_uses_next_column_not_interpolation():
     tabulated = max_deck_beam_span_ft('2x10', 2, col, 'SP')
     assert tabulated == 6 + 4 / 12
     assert interpolated != tabulated
+    # B3 10:29 (GC-check-B3): 2024 R507.5(1) joist-span & cantilever columns.
+    # 15.1 ft rounds up to 16&0 (c6; B3 GC 11:32 all 360 cells loaded):
+    # SP 2-2x8 at 6'-5" on 3 posts (12 ft / 2 = 6 ft).
     spec, post_sp, used, note, pe = MaterialEstimator()._deck_beam_from_table(
         15.1, 12.0, 'SP', 0)
-    assert not pe and used == 16 and abs(post_sp - (6 + 4 / 12)) < 1e-9
-    assert 'Max post spacing 6\'-4" per IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both), SP No.2, 40 psf, joist span 16 ft' in note
+    assert not pe and used == 16 and abs(post_sp - 77 / 12) < 1e-9 and spec == '2-2x8'
+    assert 'Max post spacing 6\'-5" per 2024 IRC Table R507.5(1), SP No.2, 40 psf, joist span 16 ft' in note
 
 
 def test_wren_rear_deck_2x10_spacing_and_four_drawn_posts_pass():
     # Wren Rear Deck is 11 x 16 ft, attached: 16 ft joist span, 11 ft beam
     # (12' stock). 2-2x10 SP at column 16 is 6'-4"; 3 posts (min) on 11 ft
     # are 5'-6" spans, under the table. 4 drawn posts pass; no warning.
+    # B3 10:29 (GC-check-B3): 2024 R507.5(1) joist-span & cantilever columns.
+    # 16&0 is SP c6 (GC 11:32 cells). GC 11:15: at a post tie 2-ply ranks
+    # ahead of 1-ply, so 2-2x8 at 6'-5" on 3 posts (5'-6" spans), BCS cap.
     rep = T.drawing_report()
     beams = _beam_lines(rep)
-    assert beams and '2x10' in beams[0].description and int(beams[0].qty) == 2
-    note = 'Max post spacing 6\'-4" per IRC 2015 Table R507.6 / 2021 Table R507.5(1) (both), SP No.2, 40 psf, joist span 16 ft'
+    assert beams and '2-ply 2x8' in beams[0].description and int(beams[0].qty) == 2
+    note = 'Max post spacing 6\'-5" per 2024 IRC Table R507.5(1), SP No.2, 40 psf, joist span 16 ft'
     assert beams[0].notes == note
     posts = _deck_posts(rep)
     assert posts and int(posts[0].qty) == 4
@@ -93,7 +99,7 @@ def test_beyond_the_table_is_supplier_pe_and_none():
         19.0, 12.0, 'SP', 0)
     assert pe and post_sp is None and col is None
     assert 'per supplier/PE' in note
-    assert 'past IRC 2015 Table R507.6 / 2021 Table R507.5(1)' in note
+    assert 'past 2024 IRC Table R507.5(1)' in note  # B3 9:26: 2024 only
     # A 20 ft joist span on a real attached deck emits the same note.
     house = {'type': 'room', 'x': 0, 'y': 0, 'w': 144, 'h': 192, 'label': 'Main'}
     deck = {'type': 'room', 'x': 0, 'y': 192, 'w': 144, 'h': 240, 'label': 'Rear Deck'}
@@ -125,9 +131,9 @@ def test_snow_over_40_psf_is_supplier_pe():
     assert 'over 40 psf' in beams[0].notes and 'per supplier/PE' in beams[0].notes
     # 40 psf and unset still use the 40 psf table.
     _, _, _, note, pe = MaterialEstimator()._deck_beam_from_table(16, 11, 'SP', 40)
-    assert not pe and "6'-4\"" in note
+    assert not pe and "6'-5\"" in note  # B3 GC 11:32: SP c6 2-2x8 (2-ply first)
     _, _, _, note0, pe0 = MaterialEstimator()._deck_beam_from_table(16, 11, 'SP', 0)
-    assert not pe0 and "6'-4\"" in note0
+    assert not pe0 and "6'-5\"" in note0
 
 
 def test_beam_cantilever_limit_is_quarter_of_adjacent_span():

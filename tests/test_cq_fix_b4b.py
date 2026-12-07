@@ -99,7 +99,7 @@ def test_hip_frame_tops_sit_on_the_roof_plane():
 
     tops = [f for f in faces if f.get('m') == 'roof_frame'][0::6]   # top face first
     # B4b: hip boards and the ridge board are drawn once, by the plane frame.
-    assert len(tops) == 2 * 8 + 2 + 8 * 7              # commons, kings, jacks
+    assert len(tops) == 2 * 9 + 2 + 8 * 7              # commons (B3 stations ceil(L/s)+1: 9 a side), kings, jacks
     for f in tops:
         c = [sum(p[i] for p in f['v']) / len(f['v']) for i in range(3)]
         assert -eave - 1 <= c[0] <= 240 + eave + 1 and -eave - 1 <= c[1] <= 360 + eave + 1

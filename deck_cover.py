@@ -6,6 +6,7 @@ drawings without a cover keep identical take-offs."""
 from __future__ import annotations
 
 import math
+from takeoff_rules import ceil_qty
 
 STYLES = ('none', 'awning', 'pergola')
 ROOFINGS = ('metal', 'shingles', 'polycarbonate')
@@ -50,7 +51,7 @@ def _stock(ft: float) -> int:
     for s in (8, 10, 12, 14, 16, 20):
         if ft <= s + 1e-6:
             return s
-    return int(math.ceil(ft / 2.0) * 2)
+    return int(ceil_qty(ft / 2.0) * 2)
 
 
 def _even(a: float, b: float, n: int) -> list:
@@ -82,7 +83,7 @@ def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: floa
     else:
         z_beam = max(MIN_BEAM_TOP_IN, min(top_wall, PERGOLA_TOP_MAX_IN))
         z_ledger = z_beam
-    n_posts = int(math.ceil(L_in / POST_SP_IN)) + 1
+    n_posts = int(ceil_qty(L_in / POST_SP_IN)) + 1
     posts = _even(POST_IN / 2.0, L_in - POST_IN / 2.0, n_posts)
     oc = 24.0 if awning else 16.0
     # Rafter size by the run from the ledger to the beam (light roof, 20 psf): up to 10 ft
@@ -94,18 +95,18 @@ def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: floa
     else:
         rsize = '2x10'
     rdepth = {'2x6': 5.5, '2x8': 7.25, '2x10': 9.25}[rsize]
-    n_raf = int(math.ceil(L_in / oc)) + 1
+    n_raf = int(ceil_qty(L_in / oc)) + 1
     rafters = _even(0.75, L_in - 0.75, n_raf)
     slope = math.sqrt(1.0 + (pitch / 12.0) ** 2)
     raf_len_in = (D_in + OVERHANG_IN) * slope
     roof_area = L_in * (D_in + OVERHANG_IN) * slope / 144.0 if awning else 0.0
     slats = []
     if not awning:
-        n_s = int(math.ceil((D_in + OVERHANG_IN) / SLAT_SP_IN)) + 1
+        n_s = int(ceil_qty((D_in + OVERHANG_IN) / SLAT_SP_IN)) + 1
         slats = _even(1.0, D_in + OVERHANG_IN - 1.0, n_s)
     purlins = []
     if awning and c['roofing'] in ('metal', 'polycarbonate'):
-        n_p = int(math.ceil((D_in + OVERHANG_IN) / 24.0)) + 1
+        n_p = int(ceil_qty((D_in + OVERHANG_IN) / 24.0)) + 1
         purlins = _even(2.0, D_in + OVERHANG_IN - 2.0, n_p)
     # Post from its footing at grade to the beam (deck height + clear height under the beam).
     post_len_in = float(deck_h_in) + z_beam - BEAM_DEPTH_IN
@@ -120,7 +121,7 @@ def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: floa
 def _runs(ft: float, max_stock: int = 20) -> dict:
     if ft <= max_stock:
         return {_stock(ft): 1}
-    n = int(math.ceil(ft / max_stock))
+    n = int(ceil_qty(ft / max_stock))
     return {_stock(ft / n): n}
 
 
@@ -142,13 +143,13 @@ def lines(p, waste_pct: float = 10.0) -> list:
     cuft = math.pi * (FOOTING_DIA_IN / 24.0) ** 2 * (FOOTING_DEPTH_IN / 12.0)
     out.append(('Cover: 12" dia. footing tube form (4 ft)', n_posts, 'pcs', 'One per cover post'))
     out.append(('Cover: 80 lb concrete bag (post footings)',
-                n_posts * int(math.ceil(cuft / BAG_CUFT)), 'bags', f'{cuft:.1f} cu ft per footing'))
+                n_posts * int(ceil_qty(cuft / BAG_CUFT)), 'bags', f'{cuft:.1f} cu ft per footing'))
     out.append(('Cover: Simpson ABU66 post base', n_posts, 'each', ''))
     out.append(('Cover: Simpson BCS post-to-beam cap', n_posts, 'each', ''))
     for s, c in sorted(_runs(L_ft).items()):
         out.append((f"Cover: PT 2x10 beam (2-ply) × {s}'", c * 2, 'pcs', 'Doubled beam on the posts'))
         out.append((f"Cover: PT 2x8 ledger × {s}'", c, 'pcs', 'On the house rim / wall framing'))
-    out.append(('Cover: 1/2" × 4" ledger lag screw', int(math.ceil(p['L'] / 16.0)) + 1, 'each',
+    out.append(('Cover: 1/2" × 4" ledger lag screw', int(ceil_qty(p['L'] / 16.0)) + 1, 'each',
                 'Staggered about 16 in o.c.'))
     n_r = len(p['rafters'])
     out.append((f"Cover: PT {p['rsize']} {'rafter' if awn else 'pergola rafter'} × "
@@ -160,7 +161,7 @@ def lines(p, waste_pct: float = 10.0) -> list:
     out.append(('Cover: H2.5A rafter-to-beam tie', n_r, 'each', 'At the beam'))
     if awn:
         area = p['roof_area']
-        out.append(('Cover: Ledger / wall flashing (10 ft)', int(math.ceil(p['L'] / 120.0 - 1e-9)),
+        out.append(('Cover: Ledger / wall flashing (10 ft)', int(ceil_qty(p['L'] / 120.0 - 1e-9)),
                     'pcs', 'Over the ledger, under the siding'))
         if p['purlins']:
             for s, c in sorted(_runs(L_ft).items()):
@@ -170,26 +171,26 @@ def lines(p, waste_pct: float = 10.0) -> list:
             note += '; shingles need 2/12 or more, use metal or polycarbonate here'
         if p['roofing'] == 'metal':
             out.append(('Cover: Metal roof panel 29 ga (sqft)', round(area * W, 1), 'sqft', note))
-            out.append(('Cover: Metal roof screws w/ washer (250 ct)', int(math.ceil(area / 100.0)),
+            out.append(('Cover: Metal roof screws w/ washer (250 ct)', int(ceil_qty(area / 100.0)),
                         'pcs', ''))
         elif p['roofing'] == 'polycarbonate':
-            sheets = int(math.ceil(p['L'] / 24.0)) * int(math.ceil(p['raf_len_in'] / 144.0))
+            sheets = int(ceil_qty(p['L'] / 24.0)) * int(ceil_qty(p['raf_len_in'] / 144.0))
             out.append(("Cover: Polycarbonate corrugated panel 26\" × 12'", sheets, 'pcs',
                         '24 in coverage per panel'))
-            out.append(('Cover: Polycarbonate closure strip (pair)', int(math.ceil(p['L'] / 24.0)),
+            out.append(('Cover: Polycarbonate closure strip (pair)', int(ceil_qty(p['L'] / 24.0)),
                         'pair', 'Top and bottom of each panel run'))
             out.append(('Cover: Polycarbonate panel screws w/ washer (100 ct)',
-                        int(math.ceil(area / 50.0)), 'pcs', ''))
+                        int(ceil_qty(area / 50.0)), 'pcs', ''))
         else:
-            out.append(('Cover: 1/2" CDX roof sheathing 4x8', int(math.ceil(area * W / 32.0)),
+            out.append(('Cover: 1/2" CDX roof sheathing 4x8', int(ceil_qty(area * W / 32.0)),
                         'sheets', f'{area:.0f} sqft'))
             out.append(('Cover: Architectural shingles (squares)', round(area * 1.15 / 100.0, 2),
                         'squares', note))
             out.append(('Cover: Synthetic roof underlayment (400 sqft roll)',
-                        int(math.ceil(area * 1.1 / 400.0)), 'rolls', ''))
+                        int(ceil_qty(area * 1.1 / 400.0)), 'rolls', ''))
             out.append(('Cover: Roofing nails 1-3/4" (5 lb box)', 1, 'box', ''))
         edge = L_ft + 2.0 * p['raf_len_in'] / 12.0
-        out.append(('Cover: Drip edge (10 ft section)', int(math.ceil(edge * W / 10.0)), 'pcs', ''))
+        out.append(('Cover: Drip edge (10 ft section)', int(ceil_qty(edge * W / 10.0)), 'pcs', ''))
     else:
         for s, c in sorted(_runs(L_ft + 2.0).items()):
             out.append((f"Cover: 2x2 pergola shade slat × {s}'", c * len(p['slats']), 'pcs',
@@ -214,21 +215,21 @@ def composite_lines(area_sqft: float, fascia_lf: float, screws_wood: int, style:
     col = color or 'color per maker'
     if style == 'grooved':
         out.append((f'Composite hidden-fastener clips, {col} (90 ct box)',
-                    int(math.ceil(area_sqft * (1 + waste_pct / 100.0) / CLIP_BOX_SQFT)), 'box',
+                    int(ceil_qty(area_sqft * (1 + waste_pct / 100.0) / CLIP_BOX_SQFT)), 'box',
                     f'{area_sqft:.0f} sqft; about 50 sqft per box at 16 in o.c.'))
-        out.append(('Composite starter clips (bag of 20)', int(math.ceil(fascia_lf / 40.0)) or 1, 'bag',
+        out.append(('Composite starter clips (bag of 20)', int(ceil_qty(fascia_lf / 40.0)) or 1, 'bag',
                     'First board at the ledger and at each picture-frame edge'))
         out.append((f'Color-matched composite face screws 2-1/2", {col} (350 ct)', 1, 'box',
                     'Picture-frame / end boards that clips cannot hold'))
     else:
         out.append((f'Color-matched composite deck screws 2-1/2", {col}',
-                    int(math.ceil(screws_wood / 50.0)) * 50, 'each',
+                    int(ceil_qty(screws_wood / 50.0)) * 50, 'each',
                     '2 per joist per board, rounded to nearest 50'))
     if fascia_lf > 0:
         out.append((f"Composite fascia board 1/2\" × 11-1/4\" × 12', {col}",
-                    int(math.ceil(fascia_lf * (1 + waste_pct / 100.0) / 12.0)), 'pcs',
+                    int(ceil_qty(fascia_lf * (1 + waste_pct / 100.0) / 12.0)), 'pcs',
                     f'{fascia_lf:.0f} lf of rim fascia'))
         out.append((f'Color-matched fascia screws, {col} (100 ct)',
-                    int(math.ceil(fascia_lf * 12.0 / 16.0 * 2 / 100.0)), 'box',
+                    int(ceil_qty(fascia_lf * 12.0 / 16.0 * 2 / 100.0)), 'box',
                     '2 per joist / 16 in along the rim'))
     return out

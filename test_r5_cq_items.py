@@ -262,7 +262,8 @@ def test_hip_commons_from_the_drawn_roof_outline():
     rep = MaterialEstimator().run([dict(i) for i in T.WREN_HOUSE], s)
     notes = ' '.join(ln.notes for ln in _lines(rep, 'rafter ×')
                      if 'hip' not in ln.description and 'jack' not in ln.description)
-    assert '20 commons' in notes and 'along the 11.0 ft ridge' in notes, notes
+    # B3 (GC B4-7): ceil(132/16)+1 = 10 a side + 2 kings (was floor+1 = 9).
+    assert '22 commons' in notes and 'along the 11.0 ft ridge' in notes, notes
 
 
 # ── 11: cased opening ────────────────────────────────────────────────────────
@@ -290,7 +291,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     # (Wren ~28 ft wide, one floor). 49" RO: doubled 2x8, preliminary.
     hdr = _cuts(cased, 'header', '(cased opening)')
     assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')
-    assert 'IRC 2021 Table R602.7(2)' in hdr[0].notes
+    assert '2024 IRC Table R602.7(2)' in hdr[0].notes  # B3 9:26
     assert 'preliminary, verify with the building department or a PE' in hdr[0].notes
     # Kings and jacks by the door rule (_opening_trimmers): 2 + 2 up to
     # 3'-6"; a 48" opening gets 4 kings + 2 jacks, like a 48" door.
@@ -390,10 +391,10 @@ def test_every_count_fraction_line_has_a_label_above_it():
 def test_owner_label_lines_and_wording():
     site = MaterialEstimator().run(_items(), _settings(truss_source='site_built'))
     text = site.render_list()
-    for lab, ln in (('Anchor bolts', '38-1/2"x10" with nut and washer'),
+    for lab, ln in (('Anchor bolts', '43-1/2"x10" with nut and washer'),   # B3 GC-A20
                     ('Gusset plates', '26-1/2" plywood'),
                     ('Header spacer', '9-1/2" plywood'),    # r12 R602.7(1): was 11 (r10), 19
-                    ('Lag screws', '10-1/2"x4" ledger'),         # r6: 11x16 deck room
+                    ('Lag screws', '13-1/2"x4" ledger'),         # r6: 11x16 deck room; B3 GC-A02 2024 lag table
                     ('Carriage bolts', '18-1/2"x8" guard post'),
                     ('Angle stops', '3-1/2"'),
                     ('Supply lines', '2-3/8" braided'),
@@ -407,7 +408,7 @@ def test_owner_label_lines_and_wording():
     # Report descriptions are untouched: Prince's 'anchor' + '1/2"' match.
     anchors = [ln for ln in site.lines if ln.category == 'Concrete & Footings'
                and 'anchor' in ln.description.lower() and '1/2"' in ln.description]
-    assert anchors and int(anchors[0].qty) == 38
+    assert anchors and int(anchors[0].qty) == 43   # B3 GC-A20
 
 
 def test_checker_still_reads_the_anchor_bolts():

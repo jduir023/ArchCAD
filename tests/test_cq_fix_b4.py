@@ -57,7 +57,14 @@ def _takeoff(items, s):
     for l in r.lines:
         k = _kind(l.category, l.description)
         if k:
-            out[k] = out.get(k, 0) + int(round(float(l.qty)))
+            n = int(round(float(l.qty)))
+            if k == 'block':
+                # B3 lists stock boards; the note says how many blocks were nested.
+                import re as _re
+                m = _re.search(r'(\d+) blocks nested', l.notes or '')
+                if m:
+                    n = int(m.group(1))
+            out[k] = out.get(k, 0) + n
     return out
 
 

@@ -1,20 +1,26 @@
 """
-code_tables.py - Kentucky / IRC 2021 structural lookup tables and helpers.
+code_tables.py - 2024 IRC structural lookup tables and helpers.
 
-Kentucky Building Code (KBC) adopts IRC 2021.
-Regional defaults for most of central Kentucky (Louisville / Lexington area):
+Code basis: the national model code, 2024 IRC (owner 2026-12-06; edition
+and section names live in irc2024_tables). Where a table here was
+transcribed from an earlier printing, the 2024 table number is the one used
+in every cite; GC confirms the cell values against the 2024 print.
+Regional load defaults (central Kentucky, Louisville / Lexington area):
   Ground snow load : 20 psf
-  Frost depth      : 24 in
+  Frost depth      : 24 in default and floor (irc2024_tables.DEFAULT_FROST_DEPTH_IN,
+                     owner 2026-12-06; confirm local, may require deeper, R403.1.4.1)
   Wind speed       : 90 mph, Exposure B
   Seismic category : A / B
 """
 from __future__ import annotations
 
+from irc2024_tables import DEFAULT_FROST_DEPTH_IN, FOOTING_MIN_DEPTH_IN
+
 # ── Regional defaults ─────────────────────────────────────────────────────────
 
 KY_DEFAULTS: dict = {
     "ground_snow_psf":  20,
-    "frost_depth_in":   24,
+    "frost_depth_in":   DEFAULT_FROST_DEPTH_IN,   # B3 GC 14:53: 24 in floor (was 12 at 14:27)
     "floor_live_psf":   40,   # living areas, IRC R502.3.2
     "deck_live_psf":    40,   # IRC R507
     "dead_load_psf":    10,
@@ -607,7 +613,7 @@ def _deck_beam_species_group(species) -> str | None:
 
 def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None,
                           round=None) -> float | None:
-    """2021 IRC Table R507.5(1): maximum deck beam span in feet, or None.
+    """2024 IRC Table R507.5(1): maximum deck beam span in feet, or None.
 
     40 psf live load, No. 2 grade, wet service. Example, two 2x10s of
     Southern pine at a 16 ft effective joist span (table value 6-4):
@@ -639,9 +645,8 @@ def max_deck_beam_span_ft(size, plies, joist_span_ft, species=None,
 
     None also means the size or ply count is not in the table.
 
-    This is the 2021 table only. Kentucky enforces the 2015 IRC; for the
-    lesser of 2015 R507.6 and 2021 R507.5(1) call
-    max_deck_beam_span_governing.
+    The takeoff calls max_deck_beam_span_2024 (B3), which reads this table
+    and clamps a joist span under 6 ft to the 6 ft column.
     """
     import math
     if round not in (None, 'up'):
@@ -788,7 +793,8 @@ def _deck_beam_column_up(j):
 
 def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
                                round=None) -> float | None:
-    """2015 IRC Table R507.6 deck beam span in feet, or None.
+    """Legacy older-edition beam table (r12), not used by the takeoff since
+    B3 (national code, 2024 IRC). Deck beam span in feet, or None.
 
     Step table: the joist span reads the first column that is >= the span
     (6, 8, 10, 12, 14, 16, 18 ft; 6 for anything shorter), no interpolation.
@@ -826,9 +832,197 @@ def max_deck_beam_span_2015_ft(size, plies, joist_span_ft, species=None,
     return spans[col] / 12.0
 
 
+# -- 2024 IRC Table R507.5(1): ten joist-span & cantilever columns (B3, GC 10:27)
+# 2024 heads each column with (joist span ft, joist cantilever ft) pairs that
+# share one beam span. The seven columns transcribed above
+# (DECK_BEAM_R507_5_SPANS_IN, labelled 6...18) are 2024 columns c2, c4, c5,
+# c7, c8, c9, c10 (GC 252/252). c1, c3 and c6 are not transcribed yet,
+# except the DF-L/HF/SPF c6 cells GC read from the 2024 print. A missing cell
+# reads the next column to the right, which is always a shorter beam span
+# (the conservative side). Footnote a: interpolation only at zero
+# cantilever; the takeoff never interpolates (joist span rounds up to the
+# next tabulated span, cantilever to the next tabulated cantilever).
+DECK_BEAM_2024_COLUMNS = (
+    ((6, 0.0),),
+    ((6, 1.5), (8, 0.0)),
+    ((8, 1.0), (10, 0.0)),
+    ((8, 2.0), (10, 1.0), (12, 0.0)),
+    ((10, 2.5), (12, 1.0), (14, 0.0)),
+    ((12, 2.0), (14, 1.0), (16, 0.0)),
+    ((12, 3.0), (14, 2.0), (16, 1.0), (18, 0.0)),
+    ((14, 3.5), (16, 2.5), (18, 1.5)),
+    ((18, 3.0),),
+    ((18, 4.5),),
+)
+_DECK_BEAM_2024_KNOWN_COLS = (1, 3, 4, 6, 7, 8, 9)   # where the 7 transcribed columns sit
+# 2024 c6 (12&2 / 14&1 / 16&0) cells read by GC (GC-check-B3, 2026-12-06).
+DECK_BEAM_2024_C6_CELLS_IN = {
+    'DF-L/HF/SPF': {(2, '2x8'): 72, (2, '2x10'): 88, (3, '2x8'): 91, (1, '2x12'): 69},
+}
+
+
+# 2024 IRC Table R507.5(1) MAXIMUM DECK BEAM SPAN, 40 PSF LIVE LOAD: all 360
+# cells (in), 3 species groups x 12 beams x 10 joist-span & cantilever columns
+# (c1..c10 = DECK_BEAM_2024_COLUMNS). Source: GC, fixes/GC-R507.5-1-2024-cells.csv
+# (ICC IRC2024P1, B3 GC 11:32). Printed as is; see DECK_BEAM_2024_BOOK_CHECK.
+DECK_BEAM_2024_CELLS_IN = {
+    'SP': {
+        (1, '2x6'): (58, 55, 51, 48, 43, 41, 39, 36, 34, 32),  # 4-10 4-7 4-3 4-0 3-7 3-5 3-3 3-0 2-10 2-8
+        (1, '2x8'): (76, 71, 66, 61, 55, 52, 50, 46, 43, 41),  # 6-4 5-11 5-6 5-1 4-7 4-4 4-2 3-10 3-7 3-5
+        (1, '2x10'): (90, 84, 78, 72, 65, 62, 59, 55, 51, 48),  # 7-6 7-0 6-6 6-0 5-5 5-2 4-11 4-7 4-3 4-0
+        (1, '2x12'): (104, 99, 92, 85, 76, 73, 70, 65, 60, 57),  # 8-8 8-3 7-8 7-1 6-4 6-1 5-10 5-5 5-0 4-9
+        (2, '2x6'): (88, 83, 77, 71, 64, 61, 58, 54, 51, 48),  # 7-4 6-11 6-5 5-11 5-4 5-1 4-10 4-6 4-3 4-0
+        (2, '2x8'): (112, 105, 98, 91, 81, 77, 74, 69, 64, 60),  # 9-4 8-9 8-2 7-7 6-9 6-5 6-2 5-9 5-4 5-0
+        (2, '2x10'): (132, 124, 116, 108, 96, 92, 88, 81, 76, 72),  # 11-0 10-4 9-8 9-0 8-0 7-8 7-4 6-9 6-4 6-0
+        (2, '2x12'): (156, 146, 136, 127, 113, 108, 103, 96, 89, 84),  # 13-0 12-2 11-4 10-7 9-5 9-0 8-7 8-0 7-5 7-0
+        (3, '2x6'): (108, 102, 95, 89, 80, 76, 73, 68, 63, 59),  # 9-0 8-6 7-11 7-5 6-8 6-4 6-1 5-8 5-3 4-11
+        (3, '2x8'): (139, 131, 123, 114, 102, 97, 93, 86, 80, 76),  # 11-7 10-11 10-3 9-6 8-6 8-1 7-9 7-2 6-8 6-4
+        (3, '2x10'): (167, 156, 145, 134, 120, 115, 110, 102, 95, 90),  # 13-11 13-0 12-1 11-2 10-0 9-7 9-2 8-6 7-11 7-6
+        (3, '2x12'): (195, 183, 171, 159, 142, 135, 129, 120, 112, 106),  # 16-3 15-3 14-3 13-3 11-10 11-3 10-9 10-0 9-4 8-10
+    },
+    'DF-L/HF/SPF': {
+        (1, '2x6'): (53, 49, 45, 42, 36, 34, 32, 29, 27, 25),  # 4-5 4-1 3-9 3-6 3-0 2-10 2-8 2-5 2-3 2-1
+        (1, '2x8'): (71, 66, 61, 56, 48, 45, 42, 38, 35, 33),  # 5-11 5-6 5-1 4-8 4-0 3-9 3-6 3-2 2-11 2-9
+        (1, '2x10'): (85, 80, 75, 70, 61, 57, 54, 49, 45, 42),  # 7-1 6-8 6-3 5-10 5-1 4-9 4-6 4-1 3-9 3-6
+        (1, '2x12'): (99, 93, 87, 81, 72, 69, 66, 60, 45, 42),  # 8-3 7-9 7-3 6-9 6-0 5-9 5-6 5-0 3-9 3-6
+        (2, '2x6'): (78, 73, 68, 63, 57, 54, 52, 47, 43, 39),  # 6-6 6-1 5-8 5-3 4-9 4-6 4-4 3-11 3-7 3-3
+        (2, '2x8'): (104, 98, 91, 85, 76, 72, 69, 62, 56, 52),  # 8-8 8-2 7-7 7-1 6-4 6-0 5-9 5-2 4-8 4-4
+        (2, '2x10'): (128, 120, 111, 103, 93, 88, 84, 78, 72, 66),  # 10-8 10-0 9-3 8-7 7-9 7-4 7-0 6-6 6-0 5-6
+        (2, '2x12'): (148, 139, 129, 120, 107, 102, 98, 91, 85, 80),  # 12-4 11-7 10-9 10-0 8-11 8-6 8-2 7-7 7-1 6-8
+        (3, '2x6'): (98, 92, 86, 80, 72, 69, 66, 61, 57, 54),  # 8-2 7-8 7-2 6-8 6-0 5-9 5-6 5-1 4-9 4-6
+        (3, '2x8'): (131, 123, 114, 106, 95, 91, 87, 80, 75, 71),  # 10-11 10-3 9-6 8-10 7-11 7-7 7-3 6-8 6-3 5-11
+        (3, '2x10'): (160, 150, 140, 130, 116, 111, 106, 98, 92, 86),  # 13-4 12-6 11-8 10-10 9-8 9-3 8-10 8-2 7-8 7-2
+        (3, '2x12'): (186, 174, 162, 151, 135, 129, 123, 114, 107, 101),  # 15-6 14-6 13-6 12-7 11-3 10-9 10-3 9-6 8-11 8-5
+    },
+    'RW': {
+        (1, '2x6'): (53, 50, 46, 43, 37, 35, 33, 30, 27, 26),  # 4-5 4-2 3-10 3-7 3-1 2-11 2-9 2-6 2-3 2-2
+        (1, '2x8'): (68, 64, 59, 55, 49, 46, 43, 39, 36, 34),  # 5-8 5-4 4-11 4-7 4-1 3-10 3-7 3-3 3-0 2-10
+        (1, '2x10'): (83, 78, 72, 67, 60, 57, 55, 50, 46, 43),  # 6-11 6-6 6-0 5-7 5-0 4-9 4-7 4-2 3-10 3-7
+        (1, '2x12'): (96, 90, 84, 78, 70, 67, 64, 59, 55, 52),  # 8-0 7-6 7-0 6-6 5-10 5-7 5-4 4-11 4-7 4-4
+        (2, '2x6'): (79, 74, 69, 64, 58, 55, 53, 48, 44, 40),  # 6-7 6-2 5-9 5-4 4-10 4-7 4-5 4-0 3-8 3-4
+        (2, '2x8'): (100, 94, 88, 82, 73, 70, 67, 62, 58, 53),  # 8-4 7-10 7-4 6-10 6-1 5-10 5-7 5-2 4-10 4-5
+        (2, '2x10'): (146, 115, 107, 100, 89, 85, 81, 75, 70, 66),  # 12-2 9-7 8-11 8-4 7-5 7-1 6-9 6-3 5-10 5-6
+        (2, '2x12'): (141, 133, 124, 116, 103, 98, 94, 87, 82, 77),  # 11-9 11-1 10-4 9-8 8-7 8-2 7-10 7-3 6-10 6-5
+        (3, '2x6'): (97, 92, 86, 81, 72, 69, 66, 61, 57, 54),  # 8-1 7-8 7-2 6-9 6-0 5-9 5-6 5-1 4-9 4-6
+        (3, '2x8'): (126, 118, 110, 102, 91, 87, 83, 77, 72, 68),  # 10-6 9-10 9-2 8-6 7-7 7-3 6-11 6-5 6-0 5-8
+        (3, '2x10'): (153, 144, 134, 125, 112, 107, 102, 94, 88, 83),  # 12-9 12-0 11-2 10-5 9-4 8-11 8-6 7-10 7-4 6-11
+        (3, '2x12'): (178, 167, 156, 145, 129, 123, 118, 109, 102, 97),  # 14-10 13-11 13-0 12-1 10-9 10-3 9-10 9-1 8-6 8-1
+    },
+}
+# Two printed cells GC flagged for a book check (B3 GC 11:32). Used as
+# printed; the reader takes min(beam, next-deeper beam of the same plies) in
+# a column, so neither can make a smaller beam span farther than a bigger one.
+DECK_BEAM_2024_BOOK_CHECK = (
+    ('RW', (2, '2x10'), 0, "Redwood 2-2x10 c1 (6&0) 12-2 is above 2-2x12 c1 11-9"),
+    ('DF-L/HF/SPF', (1, '2x10'), 8, "DF-L 1-2x10 equals 1-2x12 at c9 (3-9)"),
+    ('DF-L/HF/SPF', (1, '2x10'), 9, "DF-L 1-2x10 equals 1-2x12 at c10 (3-6)"),
+)
+_DECK_BEAM_SIZES = ('2x6', '2x8', '2x10', '2x12')
+
+
+def deck_beam_2024_column(joist_span_ft, cantilever_ft=0.0):
+    """0-based 2024 Table R507.5(1) column for a joist span and cantilever.
+
+    The joist span rounds up to the next tabulated span (6 ... 18 ft; under 6
+    reads 6) and the cantilever to the smallest tabulated cantilever at or
+    above it for that span. None past 18 ft or past the span's largest
+    cantilever (supplier/PE).
+    """
+    import math
+    try:
+        j = float(joist_span_ft)
+        c = max(0.0, float(cantilever_ft or 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(j) and math.isfinite(c)) or j > 18 + 1e-9:
+        return None
+    jr = 6 if j <= 6 else int(math.ceil(j / 2.0 - 1e-9)) * 2
+    best = None
+    for i, col in enumerate(DECK_BEAM_2024_COLUMNS):
+        for jj, cc in col:
+            if jj == jr and cc + 1e-9 >= c and (best is None or cc < best[1]):
+                best = (i, cc)
+    return None if best is None else best[0]
+
+
+def deck_beam_2024_cells(group, key):
+    """Ten 2024 cells (in) for one species group and (plies, size).
+
+    B3 GC 11:32: all 360 cells are in DECK_BEAM_2024_CELLS_IN. The older
+    7-column + c6 assembly below is kept only as a guard (None = missing)."""
+    full = DECK_BEAM_2024_CELLS_IN.get(group, {}).get(key)
+    if full is not None:
+        return tuple(full)
+    row = DECK_BEAM_R507_5_SPANS_IN.get(group, {}).get(key)
+    if row is None:
+        return None
+    cells = [None] * len(DECK_BEAM_2024_COLUMNS)
+    for i, v in zip(_DECK_BEAM_2024_KNOWN_COLS, row):
+        cells[i] = v
+    c6 = DECK_BEAM_2024_C6_CELLS_IN.get(group, {}).get(key)
+    if c6 is not None:
+        cells[5] = c6
+    return tuple(cells)
+
+
+def _deck_beam_2024_read(cells, col):
+    # Guard only (GC 11:32): with all 360 cells loaded the cell at ``col`` is
+    # always present; a missing one would read the next column right.
+    for k in range(col, len(cells)):
+        if cells[k] is not None:
+            return cells[k]
+    return None
+
+
+def max_deck_beam_span_2024(size, plies, joist_span_ft, species=None,
+                            round=None, cantilever_ft=0.0):
+    """2024 IRC Table R507.5(1) deck beam span: (span_ft, '2024') or (None, None).
+
+    B3 (owner 7:22 "National building code always"; GC 10:27): reads the
+    2024 column for (joist span, joist cantilever), default no cantilever.
+    DF-L 16 ft joists, no cantilever: 2-2x8 is 6-0. ``round`` is kept for
+    callers; the read is always the conservative column (no interpolation).
+    """
+    try:
+        plies_i = int(plies)
+        sz = str(size).strip().lower()
+        if '-' in sz:
+            left, right = sz.split('-', 1)
+            sz = right
+            if left.isdigit() and int(left) != plies_i:
+                return None, None
+    except (TypeError, ValueError):
+        return None, None
+    col = deck_beam_2024_column(joist_span_ft, cantilever_ft)
+    if col is None:
+        return None, None
+    key = (plies_i, sz)
+    group = _deck_beam_species_group(species)
+    groups = list(DECK_BEAM_R507_5_SPANS_IN) if group is None else [group]
+    vals = []
+    for g in groups:
+        cells = deck_beam_2024_cells(g, key)
+        if cells is None:
+            return None, None
+        v = _deck_beam_2024_read(cells, col)
+        if v is None:
+            return None, None
+        # B3 GC 11:32: never more than the next-deeper beam of the same
+        # plies in this column (covers DECK_BEAM_2024_BOOK_CHECK cells).
+        if sz in _DECK_BEAM_SIZES and sz != _DECK_BEAM_SIZES[-1]:
+            nxt = deck_beam_2024_cells(
+                g, (plies_i, _DECK_BEAM_SIZES[_DECK_BEAM_SIZES.index(sz) + 1]))
+            vn = _deck_beam_2024_read(nxt, col) if nxt is not None else None
+            if vn is not None:
+                v = min(v, vn)
+        vals.append(v)
+    return min(vals) / 12.0, '2024'
+
+
 def max_deck_beam_span_governing(size, plies, joist_span_ft, species=None,
                                  round=None):
-    """Lesser of 2015 R507.6 and 2021 R507.5(1): (span_ft, edition).
+    """Legacy lesser-of helper (r12), not used by the takeoff since B3;
+    the takeoff calls max_deck_beam_span_2024. (span_ft, edition).
 
     Edition is '2015' when the 2015 value is the smaller, '2021' when the 2021
     value is the smaller, 'both' when they are equal. Returns (None, None) when
@@ -917,10 +1111,11 @@ def max_cantilever(joist_size: str) -> float:
 
 
 def blocking_rows_required(span_in: float) -> int:
-    """Return number of mid-span blocking rows required.
-    IRC R502.7: lateral restraint always at ends (0 extra rows for short spans).
-    IRC R502.7.1: bridging required for 2x12+ at 8-ft intervals.
-    Deck/floor practice: 1 mid-span row if span > 8 ft; 2 rows if span > 16 ft."""
+    """Return the number of mid-span blocking rows (practice / owner default).
+    This is NOT a code requirement (GC-A42): 2024 IRC R502.7 only requires
+    lateral restraint at the joist ends, and R502.7.1 bridging applies to
+    joists deeper than 2x12 only. Owner/practice default: 1 mid-span row
+    if span > 8 ft; 2 rows if span > 16 ft."""
     span_ft = span_in / 12.0
     if span_ft <= 8.0:
         return 0
@@ -957,10 +1152,15 @@ def rafter_length(half_span_ft: float, pitch: int, overhang_in: float) -> float:
     return run_ft * slope_factor
 
 
-def footing_depth_required(frost_depth_in: int = 24) -> int:
-    """IRC R507.3.2: footings shall extend below frost line.
-    Returns required footing depth in inches."""
-    return max(frost_depth_in, 12)   # min 12" even in warm climates
+def footing_depth_required(frost_depth_in: int = DEFAULT_FROST_DEPTH_IN) -> int:
+    """2024 IRC R507.3.2 / R403.1.4.1: footings extend below the frost line,
+    and at least DEFAULT_FROST_DEPTH_IN (24 in floor, owner 2026-12-06).
+    The IRC R403.1.4 12 in minimum stays in FOOTING_MIN_DEPTH_IN. Returns inches."""
+    try:
+        f = int(round(float(frost_depth_in)))
+    except (TypeError, ValueError):
+        f = int(DEFAULT_FROST_DEPTH_IN)
+    return max(f, int(DEFAULT_FROST_DEPTH_IN))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1079,7 +1279,7 @@ UPLIFT_TOENAIL_MAX_LB: float = 200.0
 # (NOT taken here); e) x0.70 permitted on 5:12+ hips (NOT taken); f) wall
 # connections; g) linear interpolation between tabulated spans and wind speeds
 # is permitted; h) 12 in o.c. values may be read as plf.
-UPLIFT_TABLE_SOURCE: str = "2021 IRC Table R802.11"
+UPLIFT_TABLE_SOURCE: str = "2024 IRC Table R802.11"
 UPLIFT_WIND_SPEEDS_MPH: tuple = (110, 115, 120, 130, 140)
 UPLIFT_SPANS_FT: tuple = (12, 18, 24, 28, 32, 36, 42, 48)
 UPLIFT_SPACINGS_IN: tuple = (12, 16, 24)
@@ -1270,7 +1470,7 @@ def deck_footing_soil_block(soil_psf: float):
 
 def deck_footing_dia_in(trib_ft2: float, load_psf: float = 40,
                         soil_psf: float = 1500):
-    """Min round footing diameter (in) from IRC 2021 Table R507.3.1.
+    """Min round footing diameter (in) from 2024 IRC Table R507.3.1.
 
     Interpolates between area rows; returns None when the area, load or soil
     is outside the table (do not extrapolate).
@@ -1500,7 +1700,7 @@ HEADER_R602_7_1 = {
 def header_span_r602_7_1(size: str, plies: int, building_width_ft: float,
                          ground_snow_psf: float = 30.0,
                          supporting: str = 'roof_ceiling'):
-    """2021 IRC Table R602.7(1): (max span in inches, NJ) or None.
+    """2024 IRC Table R602.7(1): (max span in inches, NJ) or None.
 
     Headers and girders in an EXTERIOR bearing wall, No. 2 grade DF-L, HF, SP
     or SPF (one value for all four). Example, two 2x8s under roof and ceiling,

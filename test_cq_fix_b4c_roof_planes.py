@@ -230,7 +230,7 @@ def test_f101_3_kyles_nested_roof_framed_once():
         q, notes = _osb(rep)
         assert '6831 sqft' in notes and q == 235, notes
     rep = _run(_items(KYLES), **STICK_B)
-    assert _qty(rep, '2x8 rafter') == 113                # once, not 2 x 113
+    assert _qty(rep, '2x8 rafter') == 115                # once, not 2 x 115 (B3 stations ceil(L/s)+1; was 113)
     rep = _run(_items(KYLES))
     assert sum(l.qty for l in rep.lines if 'Hip roof truss' in l.description) == 57
 
@@ -390,5 +390,8 @@ def test_gc27c3_kyle2_b_warning_count():
     # (GC-check-INTEG-28a4434 #4 / Wren 5:29 PM) the parallel-joist LVL
     # reason for the two wings gets its own line (+1) and each wing warns
     # that its east joist ends have no wall under them (+2) = 27.
-    assert len(rep.warnings) == 27, len(rep.warnings)
+    # B3 merge (2024 IRC): the KY / 2015 IRC note becomes the 'Code basis: 2024 IRC'
+    # note and the ceiling-joist cite is reworded (both 1 for 1); two lines are new:
+    # 'Climate zone not set' (N1102.1.3) and the 24 in minimum-frost note = 27 + 2 = 29.
+    assert len(rep.warnings) == 29, len(rep.warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

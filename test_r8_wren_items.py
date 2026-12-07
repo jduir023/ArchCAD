@@ -100,10 +100,10 @@ def test_plain_30x40_barn_matches_the_hand_count():
     assert ends == {f'Metal wall panel, gable end × {144 + n}"': 4
                     for n in (60, 48, 36, 24, 12)}, ends
     # Roof metal: eave 40 + 2 x 1.5 = 43 ft / 3 = 15 per slope x 2 = 30,
-    # +10% = 33; length (15 + 1.5) x 1.054 = 17.39 ft = 208.7" + 1.5" = 210".
+    # +10% = 33; length (15 + 1.5) x 1.054 = 17.39 ft = 208.7" + 1.5" = 210.2", cut 211" (B3 GC-A43: round up).
     roof = _lines(rep, 'metal roofing (')
     assert [(ln.description, int(ln.qty)) for ln in roof] == [
-        ('Metal roofing (15-sheets @ 210")', 33)]
+        ('Metal roofing (15-sheets @ 211")', 33)]
 
 
 def test_preset_rooms_are_one_shell_counted_once():

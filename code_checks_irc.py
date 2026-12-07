@@ -1,5 +1,5 @@
 """
-code_checks_irc.py - IRC 2021 life-safety and framing rows for Code Check.
+code_checks_irc.py - 2024 IRC life-safety and framing rows for Code Check.
 
 CodeChecker.run (estimator.py) calls run_irc_checks() after its own span,
 footing and header checks. Every row names its IRC section in the element
@@ -186,7 +186,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
 def check_stick_roof_framing(report, items: list[dict], settings) -> None:
     """Stick-built ridge and span flags (R802.3 / R802.4 / R802.5).
 
-    Truss roofs are unchanged. Table R802.5 is not in the repo, so that
+    Truss roofs are unchanged. Tables R802.5.1(1)/(2) are not in the repo, so that
     row is a supplier/PE note rather than an invented span.
     """
     if str(getattr(settings, 'roof_framing', 'stick')) == 'truss':
@@ -247,15 +247,14 @@ def check_stick_roof_framing(report, items: list[dict], settings) -> None:
     if not cathedral:
         from estimator import IRC_EDITION, CEILING_JOIST_CITE
         report.add('Ceiling joists R802.5', 'roof',
-                   f'Ceiling joist span ({IRC_EDITION} {CEILING_JOIST_CITE}) '
-                   f'is not in this app',
+                   'Ceiling joist span Tables R802.5.1(1) and R802.5.1(2) are not in this app',
                    'supplier/PE check (no span value invented)',
                    '2x6 ceiling joists listed; PE/supplier to confirm span',
                    'WARN')
         if rooms and not ceiling_joists_have_center_bearing(rooms, items, settings):
-            report.add('Ceiling joists R802.3.2', 'roof',
+            report.add('Ceiling joists R802.5.2.1', 'roof',
                        CEILING_JOIST_CENTER_BEARING_NOTE,
-                       'lap at a center bearing wall or beam (IRC R802.3.2)',
+                       'lap at a center bearing wall or beam (2024 IRC R802.5.2.1)',
                        'no center bearing wall or Cantilever/beam under the lap',
                        'WARN')
 
@@ -1173,11 +1172,12 @@ def _roof_masses_ft(items: list[dict], settings) -> list[tuple[float, float]]:
 
 
 def _site_built_truss_count_from_geometry(items: list[dict], settings) -> int:
-    """floor(eave_ft * 12 / spacing) + 1 per roof mass (_calc_trusses)."""
+    """ceil(eave_ft * 12 / spacing) + 1 per roof mass (_calc_trusses, B4-7)."""
     sp = _f(getattr(settings, 'truss_spacing_in', 24.0), 24.0)
     if sp <= 0:
         sp = 24.0
-    return sum(int(math.floor(eave * 12.0 / sp)) + 1
+    from takeoff_rules import station_count as _sc
+    return sum(_sc(eave * 12.0, sp)
                for _span, eave in _roof_masses_ft(items, settings) if eave > 0)
 
 
@@ -1198,7 +1198,7 @@ def uplift_demand_lb(exposure: str, wind_mph: float, span_ft: float,
                      spacing_in: float, pitch_in12: float):
     """(demand_lb, reason, interpolated). Demand is None when the table does not cover it.
 
-    2021 IRC Table R802.11, pounds per connection (ASD). Footnote g allows
+    2024 IRC Table R802.11, pounds per connection (ASD). Footnote g allows
     linear interpolation between tabulated spans and wind speeds only; roof
     pitch and spacing are columns and groups, never interpolated. The 0.75
     (away from corners) and 0.70 (hip) reductions are permitted but not taken.
@@ -1587,7 +1587,7 @@ def _takeoff_girder_groups_notes(lines) -> list[tuple]:
 
 
 def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> None:
-    """IRC 2021 R502.5: dropped floor girders against Table R602.7(2).
+    """2024 IRC R502.5: dropped floor girders against Table R602.7(2).
 
     R502.5 sends dimension-lumber girders to Tables R602.7(1), (2) and (3); an
     interior floor girder is the interior-bearing-wall case, R602.7(2). The

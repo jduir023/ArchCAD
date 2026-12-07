@@ -32,6 +32,9 @@ POLE = {'col_in': 96, 'girt_in': 36, 'truss_in': 48, 'face': 5.5}
 # Face digests from the merge base 41114d8 (cq-3d5 2c1f226 + qb-roof
 # 9d83782), before this change. A spec without the optional keys must
 # draw exactly these faces.
+# B3 merge (e77f5c1): only the 'foundation' / 'pole' / 'footing' faces changed against the
+# pre-merge integ pins (b3: slab pad at grade, pole footings not drawn below grade, -108 pole
+# barn faces); fascia, soffit and roof_frame faces are byte-identical to the pre-merge pins.
 BASE_DIGESTS = {
     # cq-fix-integ pin: two passed rows meet here. CQ-21 B4 (b9d4d18) moves only roof_frame
     # (truss chords/stations like the takeoff); QB-A01 (27e7779) moves only non-roof faces
@@ -39,24 +42,24 @@ BASE_DIGESTS = {
     # integ non-roof == B5 non-roof, byte for byte, on all three gables. e0 has no eave so
     # QB-A01 adds nothing there and it equals the B4 pin. Was B4 (2582,'f9e02333')/(2052,
     # '3b6b76ba')/(2318,'47ad94cf'); B5 (2590,'baf69bb4')/(2060,'13b5dcf5')/(2318,'6086b9e0').
-    'gable_30x40_e18': (2590, 'e3ce8c2627847f41e38e74b17b1f22ba4fe1931c71ecbbd2e26b64058ccbdb84'),
-    'gable_24x30_e24': (2060, 'fd1d9de722b882281b27c938149b9e7ba3fb169d45c30bf7531de41b5384d4c7'),
-    'gable_30x40_e0': (2318, '47ad94cf62e78f7a6618da69a8aaff23932e066daba3b33bde03628501b9a5db'),
-    'hip_30x40_e18': (1392, 'bc6e94c1c521c06a9c90f30b0f50f96bfb512f8591948d4c6b6c6da165859ba2'),
-    'pole_30x40_e18': (1917, 'd2357208131995cd0b99f819315272388cff5e39f7eb7fd04188bfad3fd8ca5e'),  # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
+    'gable_30x40_e18': (2590, 'b13c11dd96a1f58946bd4856ad6a5510d5d9f0ee01a39ed0a623885e7c03ccd1'),
+    'gable_24x30_e24': (2060, '703e448b9e7c9de1f4e20a21dee503a6bb14278cf4a46e99ebd1f2a99a7e0deb'),
+    'gable_30x40_e0': (2318, '8eef30479409fb6225d7bbf019a9753c044ca562e73805d23769b0de79e688b7'),
+    'hip_30x40_e18': (1392, 'c686113c11cc7bb9e55e73ef8f5764be7286428a59dd0c06271a52b6e347d9c3'),
+    'pole_30x40_e18': (1809, 'b2dbddea60d147c13e1fabf103ca38d90acfc7f15ba0223fd70be0685912fcf1'),  # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
 }
 # Everything except roof_frame on the truss gables: identical to the pre-B4 base plus
 # QB-A01's rake soffit + eave-end returns (cq-fix-integ pin: equals cq-fix-b5 27e7779's
 # non-roof faces exactly; was e18 (1406,'85b7b398'), e24 (1146,'73563b41')). e0 unchanged.
 BASE_NONROOF = {
-    'gable_30x40_e18': (1414, '8822388c5e4a692b33f75afb6212e40ccb94e2cea062a865e844c378de6170be'),
-    'gable_24x30_e24': (1154, 'db104033fba366f8cc62bfa11c4998b7f32184bc800f491832b0dae9b82ff755'),
-    'gable_30x40_e0': (1394, '694a910158967e43c01e5463eef15e7f58ba97f6914ebaa9e37b87133ca9ff42'),
+    'gable_30x40_e18': (1414, 'cec584b3bc5c280968d3b02b53488d4c2d563947b614cf84dd3d54900153ef5f'),
+    'gable_24x30_e24': (1154, '653ca6fe9bf8b20568cd404945d0131a95bee7a079e39cf7623165795fac7756'),
+    'gable_30x40_e0': (1394, 'eaeb865c566275061437c7e0cab872fa4c7987eb51e680a4136b1c004b5bee43'),
 }
 # CQ rend-frame (df4269c): hip roofs now draw their rafters (viewer3d._build_plane_frame).
 # Everything that is not roof_frame stays byte-identical to the base above; the full hip
 # model including the rafters is pinned here.
-HIP_FRAMED_DIGEST = (1992, 'fab708d232b9dbfd0beba4fb044078fc4033ce966150f3c0c73ad2310aba8b3d')
+HIP_FRAMED_DIGEST = (1992, '9063d135acbabe56affeb7f09f23782d728dffbe4ff55eaa601f4465b2715561')  # B3 16:06 clip at grade; -24 edge faces
 
 
 def _base_view(name, faces):

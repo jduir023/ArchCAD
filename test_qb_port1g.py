@@ -15,6 +15,10 @@ sys.path.insert(0, HERE)
 from estimator import EstimatorSettings, MaterialEstimator
 import test_takeoff_accuracy as T
 from test_qb_port1f import go, house, lines, R, W
+from takeoff_rules import STOCK_LENGTHS_FT
+# B3 GC 11:32: the app default now has 14 ft; these nesting-algorithm
+# tests keep the 4-length list they were written against.
+STOCK_8_16 = [8, 10, 12, 16]
 
 DW = MaterialEstimator._dw_wall_sheets
 
@@ -117,7 +121,7 @@ def _boards(rep, word):
 
 
 def test_nest_cuts_is_first_fit_decreasing_then_shrinks_each_board():
-    sched = LumberSchedule()
+    sched = LumberSchedule(STOCK_8_16)
     # port1h: least total length bought. 5+5 fits a 10, 5+3 an 8 (18 ft);
     # first-fit decreasing put 5+5+5 on a 16 and 3 on an 8 (24 ft).
     assert NEST(sched, [3.0, 5.0, 5.0, 5.0]) == {8: (1, 2), 10: (1, 2)}
@@ -136,7 +140,7 @@ def test_nest_cuts_never_invents_a_stock_length():
 
 
 def test_nest_cuts_boards_never_overfull_and_pieces_all_kept():
-    sched = LumberSchedule()
+    sched = LumberSchedule(STOCK_8_16)
     import random
     rnd = random.Random(5)
     for _ in range(40):
@@ -196,7 +200,7 @@ def test_board_lines_use_only_the_job_stock_lengths():
     for kw in ({}, {'ceiling_ht_ft': 9.0}):
         rep = go(house(), **kw)
         for l in _boards(rep, 'header') + _boards(rep, 'rough sill'):
-            assert int(re.search(r"× (\d+)'", l.description).group(1)) in (8, 10, 12, 16)
+            assert int(re.search(r"× (\d+)'", l.description).group(1)) in STOCK_LENGTHS_FT
 
 
 def test_descriptions_keep_the_words_code_check_orders_by():
@@ -264,7 +268,7 @@ def _brute_best(sched, ps):
 
 def test_wren_sills_buy_less_than_the_16_plus_8_first_fit_picked():
     import test_material_list_format as F
-    sched = LumberSchedule()
+    sched = LumberSchedule(STOCK_8_16)
     sills = [(w + 1) / 12.0 for w in (24, 36, 60, 72)]      # Wren's 4 windows
     got = NEST(sched, sills)
     assert _bought(got) < _ffd_bought(sched, sills) == 24
@@ -279,7 +283,7 @@ def test_wren_sills_buy_less_than_the_16_plus_8_first_fit_picked():
 
 def test_nesting_matches_a_brute_force_optimum_on_small_sets():
     import random
-    sched = LumberSchedule()
+    sched = LumberSchedule(STOCK_8_16)
     rnd = random.Random(11)
     for _ in range(25):
         ps = [round(rnd.uniform(1.5, 9.5), 2) for _ in range(rnd.randint(1, 7))]
@@ -290,7 +294,7 @@ def test_nesting_matches_a_brute_force_optimum_on_small_sets():
 
 def test_nesting_is_order_independent_and_never_worse_than_first_fit():
     import random
-    sched = LumberSchedule()
+    sched = LumberSchedule(STOCK_8_16)
     rnd = random.Random(3)
     for n in (6, 11, 14, 23, 40):
         ps = [round(rnd.uniform(1.5, 8.5), 2) for _ in range(n)]
@@ -411,7 +415,7 @@ def test_visible_trim_lines_say_pieces_boards_and_openings():
     assert f'from {n} board' in vis[0].notes and 'nested job-wide' in vis[0].notes
     for l in vis:
         stock = int(re.search(r"× (\d+)'", l.description).group(1))
-        assert stock in (8, 10, 12, 16)
+        assert stock in STOCK_LENGTHS_FT  # B3 GC 11:32
     # boards bought cover the cut length and never exceed the piece count
     feet = sum(int(l.qty) * int(re.search(r"× (\d+)'", l.description).group(1))
                for l in vis)
@@ -486,7 +490,7 @@ def test_trim_description_words_for_code_check_ordering():
 # -- port1h commit 3: stud-length ties, head note, waste, runtime, 3" jack ----
 
 def test_trim_pool_breaks_cost_ties_toward_the_stud_length_board():
-    s = LumberSchedule()
+    s = LumberSchedule(STOCK_8_16)
     ps = [4.0] * 4                    # 16 ft of pieces either way
     assert NEST(s, ps) == {16: (1, 4)}           # headers/sills: fewest boards
     assert NEST(s, ps, 8) == {8: (2, 4)}         # trim pool: stud boards
@@ -526,7 +530,7 @@ def test_nesting_runtime_is_capped_and_deterministic_at_200_pieces():
     import time
     r = random.Random(7)
     ps = [round(r.uniform(1.5, 9.0), 2) for _ in range(200)]
-    s = LumberSchedule()
+    s = LumberSchedule(STOCK_8_16)
     t0 = time.time()
     a = NEST(s, ps)
     assert time.time() - t0 < 5.0
@@ -571,7 +575,7 @@ def _feet(got):
 def test_exact_fits_stay_exact_in_whole_units():
     # F2: 3 x 32" and 12 x 8" fill an 8' exactly (6-decimal feet overflowed
     # onto a 10')
-    s = LumberSchedule()
+    s = LumberSchedule(STOCK_8_16)
     assert NEST(s, [32 / 12.0] * 3) == {8: (1, 3)}
     assert NEST(s, [8 / 12.0] * 12) == {8: (1, 12)}
     assert NEST(s, [32 / 12.0] * 3, 8) == {8: (1, 3)}
@@ -584,7 +588,7 @@ def test_stud_length_preference_never_buys_more_feet():
     # F1: the preference is a last pass that costs nothing: never more feet
     # than plain nesting or first-fit decreasing, same answer in any order
     import random
-    s = LumberSchedule()
+    s = LumberSchedule(STOCK_8_16)
     lens = [80.5, 80.25, 77.0, 5.5, 3.25, 11.0, 40.5, 50.0, 26.5]
     for seed in range(40):
         r = random.Random(seed)
@@ -607,7 +611,7 @@ def test_stud_length_preference_never_buys_more_feet():
 
 
 def test_two_jacks_on_a_sixteen_become_two_eights_at_the_same_feet():
-    s = LumberSchedule()
+    s = LumberSchedule(STOCK_8_16)
     ps = [80.5 / 12.0] * 12
     assert NEST(s, ps, 8) == {8: (12, 12)}
     assert _feet(NEST(s, ps, 8)) == _feet(NEST(s, ps))

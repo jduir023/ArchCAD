@@ -51,6 +51,7 @@ from code_tables import (
     min_floor_joist, min_deck_joist, min_footing_dia, KY_DEFAULTS,
     deck_footing_dia_in,
 )
+from irc2024_tables import DEFAULT_FROST_DEPTH_IN  # B3 GC 14:27: one frost default
 from floorplan import (
     build_floorplan as _build_floorplan,
     build_floorplan_2story as _build_floorplan_2s,
@@ -91,14 +92,14 @@ WIND_EXPOSURES = ('B', 'C', 'D')
 WIND_EXPOSURE_DEFAULT = 'B'
 LUMBER_SPECIES = ('SP', 'DF-L', 'HF', 'SPF')
 LUMBER_SPECIES_DEFAULT = 'SP'
-WIND_TIP = 'Per 2021 IRC Fig. R301.2(2); confirm with local building dept.'
+WIND_TIP = 'Per 2024 IRC Figure R301.2(2) (R301.2.1); confirm with local building dept.'
 
 GROUND_SNOW_MIN = 0
 GROUND_SNOW_MAX = 300
 GROUND_SNOW_DEFAULT = 30
 GROUND_SNOW_TIP = (
     'Ground snow load for your area, from your building department '
-    '(2021 IRC Table R301.2(1)/Figure R301.2(6)). '
+    '(2024 IRC Figure R301.2(3), ASD ground snow, R301.2.3; or IBC 1608). '
     'Headers over 70 psf are sized as LVL.'
 )
 
@@ -514,14 +515,14 @@ def _truss_spacing_in(text: str) -> float:
         return 24.0
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Estimator presets — KY / IRC 2021 code-accurate
+# Estimator presets — 2024 IRC code-accurate
 # ═════════════════════════════════════════════════════════════════════════════
 # Structural member sizes are derived from code_tables span tables so every
-# preset satisfies the Kentucky Building Code (IRC 2021) for its geometry.
+# preset satisfies the 2024 IRC (national model code) for its geometry.
 # Each preset is a dict of EstimatorSettings-style overrides consumed by
 # MainWindow._est_apply_preset().  'includes' is a short-name->bool trade map.
 
-_KY_FROST_IN = int(KY_DEFAULTS.get('frost_depth_in', 24))
+_KY_FROST_IN = int(KY_DEFAULTS.get('frost_depth_in', DEFAULT_FROST_DEPTH_IN))  # B3 GC 14:27
 
 
 def _clip_joist(sz: str) -> str:
@@ -710,7 +711,7 @@ def _P_garage(w, l, wins):
 
 
 def _P_pole_barn(w, l, ht):
-    # KBC post-frame: 6x6 min column; embed below the 24" frost line.
+    # KBC post-frame: 6x6 min column; embed below the frost line (code default).
     embed = round(max(_KY_FROST_IN / 12.0 + 1.0, ht / 5.0 + 2.0), 1)
     col = '6x6' if w <= 40 else '6x8'
     truss_sp = 4 if w <= 40 else 8
@@ -3618,7 +3619,7 @@ class MainWindow(QMainWindow):
                                         '6x6')
         # Column spacing: 8, 10, 12 ft typical; KBC allows up to 12 ft
         self._est_pb_col_sp    = _dsb(10.0, 6, 20, 2, 0, ' ft')
-        # Column embedment depth (KY frost 24"; rule-of-thumb = building ht/5 + 2 ft)
+        # Column embedment depth (DEFAULT_FROST_DEPTH_IN floor; rule-of-thumb = building ht/5 + 2 ft)
         self._est_pb_col_embed = _dsb(4.0, 2, 8, 0.5, 1, ' ft')
         # Column height above grade
         self._est_pb_col_ht    = _dsb(12.0, 8, 30, 1, 0, ' ft')
@@ -3658,6 +3659,13 @@ class MainWindow(QMainWindow):
         self._est_pb_wainscot_color.setToolTip(
             'Color of the lower wainscot metal panels. Independent of the wall color.')
         self._est_pb_wainscot.toggled.connect(self._est_sync_pb_wainscot_rows)
+        # B3 GC 12:00: R905.1.2 exempts only detached, unconditioned barns.
+        self._est_pb_attached_heated = _chk('Attached or heated', False)
+        self._est_pb_attached_heated.setToolTip(
+            'On when this pole barn is attached to a house or heated. With the '
+            'ice barrier on and a shingle roof, it lists the ice barrier from '
+            'the eave to 24 in inside the wall line (2024 IRC R905.1.2). Off by '
+            'default: a detached, unheated barn is exempt.')
         # Concrete apron / skirt board
         self._est_pb_skirt     = _combo(['Pressure-treated skirt board',
                                          'Concrete grade beam', 'None'],
@@ -3678,6 +3686,8 @@ class MainWindow(QMainWindow):
         self._est_pb_wall_color_row = _row('🎨  Wall color:',    self._est_pb_wall_color)
         self._est_pb_trim_color_row = _row('🎨  Trim color:',    self._est_pb_trim_color)
         self._est_pb_wainscot_row = _row('🎨  Wainscot:',       self._est_pb_wainscot)
+        self._est_pb_attached_heated_row = _row('🔥  Attached / heated:',
+                                                self._est_pb_attached_heated)
         self._est_pb_wainscot_ht_row = _row('📏  Wainscot height:', self._est_pb_wainscot_ht)
         self._est_pb_wainscot_color_row = _row('🎨  Wainscot color:', self._est_pb_wainscot_color)
         self._est_pb_skirt_row     = _row('🔲  Perimeter:',      self._est_pb_skirt)
@@ -3709,6 +3719,7 @@ class MainWindow(QMainWindow):
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
                   self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
                   self._est_pb_wainscot_color_row,
+                  self._est_pb_attached_heated_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
@@ -3861,13 +3872,15 @@ class MainWindow(QMainWindow):
         self._est_sec_roof.add_widget(self._est_cathedral_row)
         self._est_on_roof_system_changed(self._est_roof_system.currentText())
 
-        self._est_sec_ky = _section('📘  Kentucky / IRC 2021')
+        self._est_sec_ky = _section('📘  Code: 2024 IRC')
         self._est_ky_snow  = _combo(['20 psf (central KY)','25 psf','30 psf'],
                                     '20 psf (central KY)')
         self._est_ky_soil  = _combo(['1500 psf (default)','2000 psf','3000 psf'],
                                     '1500 psf (default)')
-        self._est_ky_frost = _combo(['24" (most of KY)','18"','30"'],
-                                    '24" (most of KY)')
+        # B3 GC 14:53: 24 in minimum / default (owner); drop 12/18.
+        self._est_ky_frost = _combo(['24" (minimum, default)', '30"',
+                                     '36"', '42"'],
+                                    '24" (minimum, default)')
         self._est_sec_ky.add_widget(_row('❄️  Ground snow:', self._est_ky_snow))
         self._est_sec_ky.add_widget(_row('🌍  Soil bearing:', self._est_ky_soil))
         self._est_sec_ky.add_widget(_row('❄️  Frost depth:',  self._est_ky_frost))
@@ -3877,7 +3890,7 @@ class MainWindow(QMainWindow):
         self._est_waste     = _dsb(10, 0, 50, 5, 0, '%')
         self._est_stock     = _combo(['8,10,12,16 ft','8,10,12,14,16 ft',
                                       '8,10,12,14,16,18,20 ft'],
-                                     '8,10,12,16 ft')
+                                     '8,10,12,14,16 ft')  # B3 GC 11:32 default
         self._est_sec_general.add_widget(_row('♻️  Waste factor:',  self._est_waste))
         self._est_sec_general.add_widget(_row('📦  Stock lengths:', self._est_stock))
         self._est_prefer_2ply_beams = _chk(
@@ -4159,7 +4172,7 @@ class MainWindow(QMainWindow):
         # CP-UI-063: one label ("Preset:") on the checkbox, not two.
         self._est_preset_lbl.setVisible(False)
         self._est_presets_on.setText('Preset:')
-        code_lbl = QLabel('KY / IRC 2021')
+        code_lbl = QLabel('2024 IRC')
         code_lbl.setObjectName('est_code_line')
         self._est_preset_cat.setMinimumWidth(108)
         self._est_preset_sel.setSizePolicy(
@@ -4207,7 +4220,7 @@ class MainWindow(QMainWindow):
             ('roof', 'Roof', 'roof',
              'Pitch, overhang, rafters, or trusses.'),
             ('code', 'Code', 'code',
-             'Kentucky defaults used by the code check.'),
+             '2024 IRC defaults used by the code check.'),
             ('options', 'Options', 'options',
              'Waste, stock lengths, trades, and finishes.'),
             ('results', 'Results', 'results',
@@ -4499,7 +4512,7 @@ class MainWindow(QMainWindow):
         code_btn = QPushButton('Code Check')
         code_btn.setObjectName('est_footer_btn')
         code_btn.setIcon(_est_icon('code', '#d5d5dc', 16))
-        code_btn.setToolTip('Check this plan against the Kentucky / IRC 2021 defaults.')
+        code_btn.setToolTip('Check this plan against the 2024 IRC defaults.')
         code_btn.clicked.connect(self._est_click_code)
         view3d_btn = QPushButton('View 3D')
         view3d_btn.setObjectName('est_footer_btn')
@@ -5398,6 +5411,7 @@ class MainWindow(QMainWindow):
                   self._est_pb_wall_color_row,self._est_pb_trim_color_row,
                   self._est_pb_wainscot_row,  self._est_pb_wainscot_ht_row,
                   self._est_pb_wainscot_color_row,
+                  self._est_pb_attached_heated_row,
                   self._est_pb_skirt_row,
                   self._est_pb_slab_row,      self._est_pb_band_row,
                   self._est_pb_hole_row,      self._est_pb_bags_row):
@@ -5813,6 +5827,7 @@ class MainWindow(QMainWindow):
             'pb_wall_color':     lambda v: self._est_set_pb_color('wall', v),
             'pb_trim_color':     lambda v: self._est_set_pb_color('trim', v),
             'pb_wainscot':       lambda v: self._est_set_pb_wainscot(v),
+            'pb_attached_or_heated': lambda v: self._est_set_pb_attached_heated(v),
             'pb_wainscot_height_ft': lambda v: self._est_set_pb_wainscot_ht(v),
             'pb_wainscot_color': lambda v: self._est_set_pb_color('wainscot', v),
             'drywall_wall_in':   lambda v: self._est_set_drywall_in(self._est_drywall_wall, v),
@@ -7982,6 +7997,7 @@ class MainWindow(QMainWindow):
             self._est_chk_fixtures, self._est_prefer_2ply_beams,
             self._est_cathedral,
             self._est_pb_wainscot, self._est_wain_on,
+            self._est_pb_attached_heated,
         )
         for spin in spins:
             spin.valueChanged.connect(poke)
@@ -8499,14 +8515,16 @@ class MainWindow(QMainWindow):
             {1500: '1500 psf (default)', 2000: '2000 psf', 3000: '3000 psf'}, 'psf')
         self._pick_code_combo(
             self._est_ky_frost, code['frost_depth_in'],
-            {24: '24" (most of KY)', 18: '18"', 30: '30"'}, 'in')
+            {24: '24" (minimum, default)', 30: '30"', 36: '36"',
+             42: '42"'}, 'in')
 
     def _build_ky_settings(self) -> dict:
         """Saved code numbers, with the dock lists winning for a known label."""
         from app_defaults import load_defaults
         snow_map  = {'20 psf (central KY)': 20, '25 psf': 25, '30 psf': 30}
         soil_map  = {'1500 psf (default)': 1500, '2000 psf': 2000, '3000 psf': 3000}
-        frost_map = {'24" (most of KY)': 24, '18"': 18, '30"': 30}
+        frost_map = {'24" (minimum, default)': 24, '30"': 30,
+                     '36"': 36, '42"': 42}
         ky = dict(load_defaults()['code'])
         snow_label = self._est_ky_snow.currentText()
         soil_label = self._est_ky_soil.currentText()
@@ -8735,6 +8753,18 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.setEnabled(on)
 
+    def _est_set_pb_attached_heated(self, value) -> None:
+        cb = getattr(self, '_est_pb_attached_heated', None)
+        if cb is None:
+            return
+        if isinstance(value, str):
+            on = value.strip().lower() in ('1', 'true', 'yes', 'on')
+        else:
+            on = bool(value)
+        cb.blockSignals(True)
+        cb.setChecked(on)
+        cb.blockSignals(False)
+
     def _est_set_pb_wainscot(self, value) -> None:
         cb = getattr(self, '_est_pb_wainscot', None)
         if cb is None:
@@ -8944,6 +8974,8 @@ class MainWindow(QMainWindow):
             'pb_wainscot_height_ft': float(self._est_pb_wainscot_ht.value())
                 if hasattr(self, '_est_pb_wainscot_ht') else 3.0,
             'pb_wainscot_color': self._est_pb_color_hex('wainscot'),
+            'pb_attached_or_heated': bool(self._est_pb_attached_heated.isChecked())
+                if hasattr(self, '_est_pb_attached_heated') else False,
             'wainscot_on': self._est_wain_state()['on']
                 if hasattr(self, '_est_wain_on') else False,
             'wainscot_height_ft': self._est_wain_state()['height_ft']
@@ -9200,6 +9232,11 @@ class MainWindow(QMainWindow):
         bkey_w = _PROJECT_TYPE_KEY.get(
             self._est_bldg_type.currentText(), 'building') if hasattr(
                 self, '_est_bldg_type') else 'building'
+        # B3 GC 12:00: 'Attached or heated' only when on (barns only).
+        if not (bkey_w == 'pole_barn'
+                and getattr(self, '_est_pb_attached_heated', None) is not None
+                and self._est_pb_attached_heated.isChecked()):
+            est.pop('pb_attached_or_heated', None)
         if bkey_w == 'pole_barn' and hasattr(self, '_est_pb_roof_color'):
             est['pb_roof_color'] = self._est_pb_color_hex('roof')
             est['pb_wall_color'] = self._est_pb_color_hex('wall')
@@ -9208,6 +9245,10 @@ class MainWindow(QMainWindow):
                 est['pb_wainscot'] = bool(self._est_pb_wainscot.isChecked())
                 est['pb_wainscot_height_ft'] = float(self._est_pb_wainscot_ht.value())
                 est['pb_wainscot_color'] = self._est_pb_color_hex('wainscot')
+            # Written only when on, so old bytes stay the same.
+            if (hasattr(self, '_est_pb_attached_heated')
+                    and self._est_pb_attached_heated.isChecked()):
+                est['pb_attached_or_heated'] = True
         # Building wainscot: keys only when it is on and the project is
         # not a pole barn, so old and wainscot-free files stay byte-identical.
         for k in ('wainscot_on', 'wainscot_height_ft',
@@ -9251,6 +9292,7 @@ class MainWindow(QMainWindow):
         pb_col_ht = None
         pb_roof_c = pb_wall_c = pb_trim_c = None
         pb_wain = pb_wain_h = pb_wain_c = None
+        pb_ah = None
         wain_cfg = {}
         # Missing roof_framing (old files) maps to stick, the d7bd24f default.
         roof_framing = 'stick'
@@ -9345,6 +9387,8 @@ class MainWindow(QMainWindow):
                     pb_trim_c = est.get('pb_trim_color')
                 if 'pb_wainscot' in est:
                     pb_wain = est.get('pb_wainscot')
+                # Missing key (old files) = off.
+                pb_ah = est.get('pb_attached_or_heated', False)
                 if 'pb_wainscot_height_ft' in est:
                     pb_wain_h = est.get('pb_wainscot_height_ft')
                 if 'pb_wainscot_color' in est:
@@ -9400,6 +9444,8 @@ class MainWindow(QMainWindow):
             # Missing wainscot keys leave the option off (old files unchanged).
             if pb_wain is not None:
                 self._est_set_pb_wainscot(pb_wain)
+            # Missing key or no file = off (a detached, unheated barn).
+            self._est_set_pb_attached_heated(False if pb_ah is None else pb_ah)
             if pb_wain_h is not None:
                 self._est_set_pb_wainscot_ht(pb_wain_h)
             if pb_wain_c is not None:
@@ -9819,7 +9865,8 @@ class MainWindow(QMainWindow):
             ceiling_insul_r    = self._est_insul_fields()[0],
             attic_insul        = self._est_insul_fields()[1],
             wall_insul         = self._est_insul_fields()[2],
-            stock_lengths_ft   = stock_map.get(self._est_stock.currentText(), [8, 10, 12, 16]),
+            stock_lengths_ft   = stock_map.get(self._est_stock.currentText(),
+                                           [8, 10, 12, 14, 16]),  # B3 GC 11:32
         )
         setattr(settings, 'ground_snow_psf', float(self._est_ground_snow_value()))
         self._est_apply_prefer_2ply_beams(settings)
@@ -9880,7 +9927,7 @@ class MainWindow(QMainWindow):
             grade = lumber_species_grade(ky.get('lumber_species'))
             report.add(
                 'Span tables', 'loads', note,
-                f'{IRC_EDITION} {RAFTER_CITE}, 20 psf roof live load, {grade}',
+                f'2024 IRC R802.4.1(1), 20 psf roof live load, {grade}',
                 (f"snow {ky.get('ground_snow_psf')} psf, "
                  f"floor {ky.get('floor_live_psf')} psf, "
                  f"deck {ky.get('deck_live_psf')} psf, "
@@ -9902,7 +9949,7 @@ class MainWindow(QMainWindow):
             ok_count = len(report.ok_items())
             from app_defaults import DISCLAIMER
             QMessageBox.information(
-                self, 'Code Check Complete (KY / IRC 2021)',
+                self, 'Code Check Complete (2024 IRC)',
                 f'{errors} ERROR(s)   {warnings} WARNING(s)   {ok_count} PASSING\n\n'
                 f'Results are on the Results page, under Code check.\n'
                 f'Auto-draw missing fixes the items that can be drawn.\n\n'
@@ -9941,7 +9988,7 @@ class MainWindow(QMainWindow):
                 self, 'Auto-Draw Missing Elements',
                 'Nothing to auto-draw right now.\n\n'
                 'This tool adds missing deck/floor BLOCKING and BEAMS that the '
-                'KY / IRC code check flags. It needs Joist-Fill areas on the '
+                '2024 IRC code check flags. It needs Joist-Fill areas on the '
                 'drawing (use the Joist tool), and only fills in blocking and '
                 'beams - other items (headers, footings, joist sizes) are '
                 'upgraded manually.')

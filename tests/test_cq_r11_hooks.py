@@ -49,7 +49,7 @@ def test_cq_r11_span_table_note_uses_selected_lumber_species():
     notes = [i for i in report.issues if i.element == 'Span tables']
     assert notes and notes[0].severity == 'WARN'
     assert notes[0].required == (
-        '2024 IRC R802.4, 20 psf roof live load, SPF #2'
+        '2024 IRC R802.4.1(1), 20 psf roof live load, SPF #2'  # B3 9:26
     ), notes[0].required
     assert 'SPF #2' in notes[0].check
     assert 'SP#2' not in notes[0].check

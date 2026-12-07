@@ -25,7 +25,8 @@ from estimator import (
     render_material_list, WARNINGS_HEADER, NOTES_HEADER,
 )
 
-KY = 'KY enforces the 2018 KRC (2015 IRC basis); confirm with the local building official.'
+# B3 (2024 IRC): the one-line code-basis note replaces the old KY / 2015 IRC note
+KY = 'Code basis: 2024 IRC (national model code); confirm with the local building official.'
 
 
 def _wrect(w_ft, l_ft):
@@ -335,17 +336,17 @@ def test_cp_ui_049_house_labels_deck_keeps_its_own():
 def test_cp_ui_052_ky_note_once_in_every_list(win, tmp_path):
     _open_house(win)
     assert KY in win._estimator_report.warnings
-    assert win._est_owner_list_text(apply_filter=False).count('KY enforces') == 1
+    assert win._est_owner_list_text(apply_filter=False).count('Code basis: 2024 IRC') == 1
     rep = win._estimator_report
     style = rep.list_style
     rep.list_style = ''          # the priced plain-text list path
     try:
-        assert win._est_owner_list_text(apply_filter=False).count('KY enforces') == 1
+        assert win._est_owner_list_text(apply_filter=False).count('Code basis: 2024 IRC') == 1
     finally:
         rep.list_style = style
     out = tmp_path / 'd.csv'
     win._est_write_detailed_csv(str(out))
-    assert out.read_text(encoding='utf-8-sig').count('KY enforces') == 1
+    assert out.read_text(encoding='utf-8-sig').count('Code basis: 2024 IRC') == 1
 
 
 # -- MainWindow: CP-UI-012 roof, 044/045 export, 046, 055, W-009 ------------
@@ -400,7 +401,7 @@ def test_cp_ui_044_detailed_csv_header_first_bom(win, tmp_path):
     assert raw.startswith(b'\xef\xbb\xbf')
     rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'))))
     assert rows[0][:2] == ['Category', 'Description']
-    assert sum('KY enforces' in ' '.join(r) for r in rows) == 1
+    assert sum('Code basis: 2024 IRC' in ' '.join(r) for r in rows) == 1
 
 
 def test_cp_ui_045_export_list_csv_name_writes_csv(win, tmp_path, monkeypatch):
@@ -559,8 +560,18 @@ def test_gc_f3_f4_estimator_flag_drops_vent_and_ice_barrier():
     off = MaterialEstimator().run(
         items, EstimatorSettings(**_only('roof', 'roofing'), include_roof_extras=False))
     d_on, d_off = _roofing_descs(on), _roofing_descs(off)
-    assert any(d.startswith('Ice & water shield') for d in d_on)
+    # B3 GC-A09 (merged): the ice barrier is its own owner toggle, default off
+    # on every type, so the extras flag alone brings only the vent.
+    assert not any(d.startswith('Ice & water shield') for d in d_on)
     assert any(d.startswith('Roof vent') for d in d_on)
+    s_ice = EstimatorSettings(**_only('roof', 'roofing'))
+    s_ice.include_ice_barrier = True       # B3: a plain attribute the estimator reads
+    ice = MaterialEstimator().run(items, s_ice)
+    assert any(d.startswith('Ice & water shield') for d in _roofing_descs(ice))
+    s_off = EstimatorSettings(**_only('roof', 'roofing'), include_roof_extras=False)
+    s_off.include_ice_barrier = True
+    off_ice = MaterialEstimator().run(items, s_off)
+    assert not any(d.startswith('Ice & water shield') for d in _roofing_descs(off_ice))
     assert not any(d.startswith(('Ice & water shield', 'Roof vent')) for d in d_off)
     # everything else on the roofing list is untouched
     assert [d for d in d_on if not d.startswith(('Ice & water shield', 'Roof vent'))] == d_off
@@ -575,7 +586,7 @@ def test_gc_f3_f4_house_default_has_no_vent_or_ice_barrier(win):
     win._act_calculate_materials()
     app().processEvents()
     descs = _roofing_descs(win._estimator_report)
-    assert any(d.startswith('Ice & water shield') for d in descs)
+    assert not any(d.startswith('Ice & water shield') for d in descs)   # B3: own toggle, default off
     assert any(d.startswith('Roof vent') for d in descs)
 
 
@@ -587,9 +598,11 @@ def test_gc_f3_f4_garage_and_shed_keep_them_as_before(win):
         win._act_calculate_materials()
         app().processEvents()
         descs = _roofing_descs(win._estimator_report)
-        has = any(d.startswith('Ice & water shield') for d in descs)
-        assert has == (label != 'House - Single Story'), label
-        assert has == any(d.startswith('Roof vent') for d in descs), label
+        # B3 (GC-A09, R905.1.2): no ice barrier on any type unless asked for;
+        # garage / shed keep the roof vent as before.
+        assert not any(d.startswith('Ice & water shield') for d in descs), label
+        has_vent = any(d.startswith('Roof vent') for d in descs)
+        assert has_vent == (label != 'House - Single Story'), label
 
 
 # F8: the roof-on ceiling-joist warning is 2024 IRC, never the 2021 number

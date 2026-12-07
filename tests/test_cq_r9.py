@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from tests._offscreen import app
 from items import RoomItem
 
-SPAN_REQ = "2024 IRC R802.4, 20 psf roof live load, SP #2"
+SPAN_REQ = "2024 IRC R802.4.1(1), 20 psf roof live load, SP #2"  # B3 9:26
 GUARD_REQ = 'guard ≥ 36" (deck 55.5" above grade), openings < 4"'
 
 

@@ -85,7 +85,7 @@ def test_house_girder_is_one_group_named_girder():
     assert 'Floor (' not in text
     floor = _block(text, 'Cantilever')
     assert floor[1:5] == ['3-2x10x8 3-ply cantilever', '6-2x10x16 3-ply cantilever',
-                          '30-2x10x8 blocking at cantilever', '6-4x4x8 post'], floor  # qb-r9: deck posts off
+                          '3-2x10x14 blocking at cantilever', '6-6x6x8 treated post'], floor  # B3 GC 11:32: 14 ft stock  # qb-r9: deck posts off; B3 GC-A13 nesting, GC-A31 6x6 PT
     assert '\n\nJoists and subfloor\n' in text
     assert _lines(rep, 'blocking at cantilever') and _lines(rep, 'nails (cantilever plies)')
 
@@ -124,7 +124,9 @@ def test_stick_hip_roof_has_hips_jacks_and_a_short_ridge():
     commons = [ln for ln in _lines(rep, 'rafter ×')
                if 'hip' not in ln.description and 'jack' not in ln.description]
     notes = ' '.join(ln.notes for ln in commons)
-    assert '20 commons' in notes and '4 commons' in notes, notes
+    # B3 (GC B4-7): stations ceil(L/s)+1: 10 a side + 2 kings = 22; the
+    # garage's 1 ft ridge is 2 a side + 2 kings = 6.
+    assert '22 commons' in notes and '6 commons' in notes, notes
     assert 'L 38 - W 27' in ' '.join(ln.notes for ln in ridge)
     assert not _lines(rep, 'outrigger')
 

@@ -4313,7 +4313,8 @@ class framing_layout:  # noqa: N801  (a namespace, used as a module)
         L_ft = max(x1 - x0, y1 - y0) / 12.0
         run = float(run_ft) if run_ft else W_ft / 2.0
         ridge_ft = max(0.0, L_ft - W_ft)
-        per_side = (math.floor(ridge_ft * 12 / r_sp) + 1) if ridge_ft > 0 else 0
+        from takeoff_rules import station_count as _sc
+        per_side = _sc(ridge_ft * 12, r_sp) if ridge_ft > 0 else 0   # ceil(L/s)+1 (B4-7), as the takeoff
         jacks = []
         i = 1
         while i * r_sp / 12.0 < run - 1e-6:
@@ -4630,6 +4631,18 @@ def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
             _prism(faces, pts, gz, 0, 'foundation', 0)
         return
     if kind == 'crawl':
+        # Owner 4:06 PM CT (pt874u): the 24 in footer is in the ground and
+        # is not drawn. Stem height still uses crawl_stem_wall_in /
+        # footing_bottom_in so the above-grade exposed block is right
+        # (grade to the sill). Floor is at z=0; grade is crawl height below.
+        import takeoff_rules as _tr
+        crawl_in = 30.0   # EstimatorSettings.crawl_space_ht_in default
+        frost_in = float(_tr.footing_bottom_in(None))
+        stem_in = float(_tr.crawl_stem_wall_in(crawl_in, frost_in))
+        thick = float(_tr.STEM_FOOTING_THICK_IN)
+        grade = -crawl_in
+        wall_bot = grade - (frost_in - thick)   # footing top (below grade)
+        wall_top = wall_bot + stem_in           # sill, just under the joists
         t = 8.0
         bands = (
             [(minx - t, miny - t), (maxx + t, miny - t), (maxx + t, miny), (minx - t, miny)],
@@ -4639,7 +4652,7 @@ def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
         )
         gz = _grade_z('crawl')
         for pts in bands:
-            _prism(faces, pts, gz, 2, 'foundation', 0)
+            _prism(faces, pts, gz, wall_top, 'foundation', 0)
         # A pair of crawl vents on the long sides, 14 in over grade.
         vz0, vz1 = gz + 14.0, min(gz + 22.0, -2.0)
         if (maxx - minx) > 80 and vz1 - vz0 > 2.0:
@@ -4651,7 +4664,9 @@ def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
     if kind == 'poured':
         # Poured concrete wall without a basement: a spread footing below
         # frost and a full-height frost / crawl wall up to the sill.
-        frost_in = 24.0
+        # B3 GC 14:53: same 24 in floor as the takeoff (DEFAULT_FROST_DEPTH_IN).
+        import takeoff_rules as _tr
+        frost_in = float(_tr.footing_bottom_in(None))
         footing_h = 10.0
         footing_depth = 42.0          # typical estimator footing_depth_in
         wall_t = 8.0
@@ -4668,10 +4683,11 @@ def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
                 [(minx - t, miny), (minx, miny), (minx, maxy), (minx - t, maxy)],
                 [(maxx, miny), (maxx + t, miny), (maxx + t, maxy), (maxx, maxy)],
             )
-        for pts in _bands(foot_t):
-            _prism(faces, pts, foot_bot, foot_top, 'foundation', 0)
+        # Owner 4:06 PM CT: do not draw the spread footing below grade.
+        # The wall is clipped at finished grade (foot_top / _grade_z).
+        grade = float(foot_top)
         for pts in _bands(wall_t):
-            _prism(faces, pts, wall_bot, sill, 'foundation', 0)
+            _prism(faces, pts, max(wall_bot, grade), sill, 'foundation', 0)
         return
     if kind == 'basement':
         h = float(DEFAULT_BASEMENT_H)
@@ -4688,9 +4704,13 @@ def _foundation(faces, bb, kind, perimeter=False, points=None, inset=False):
         for pts in bands:
             _prism(faces, pts, -h, 0.0, 'wall', 0)
         return
-    # Slab, slightly larger than the footprint, top left open for the floor.
+    # Slab-on-grade: the 4 in pad at grade. Owner 4:06 PM CT: the
+    # turned-down edge / perimeter footing is in the ground and is not
+    # drawn (the takeoff still lists full frost depth).
+    import takeoff_rules as _tr
+    slab_t = float(_tr.SLAB_THICK_IN)
     x0, y0, x1, y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
-    z0, z1 = -6.0, 0.0
+    z0, z1 = -slab_t, 0.0
     _add(faces, [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], 'foundation', 0)
     for quad in (
             [(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)],
@@ -5047,7 +5067,10 @@ def _deck_plan(bb, side, depth_in, foundation):
     rise = 0.0 - grade
     along = along1 - along0
     stairs = rise >= 7.5 and along >= 84.0
-    n_steps = max(2, min(8, int(round(rise / 7.0)))) if stairs else 0
+    # GC-A50 / CQ-13: one riser rule with the takeoff (2024 IRC R318.7.5.1,
+    # <= 7-3/4"), no 8-step cap (takeoff_rules.deck_stair_risers).
+    from takeoff_rules import deck_stair_risers
+    n_steps = deck_stair_risers(rise) if stairs else 0
     gap0 = gap1 = None
     if stairs:
         opening = min(46.0, along - 36.0)
@@ -6714,15 +6737,13 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
             if key in placed_posts:
                 return
             placed_posts.add(key)
-            _stick(faces, px, py, ux, uy, nx, ny, -embed, wall_h, 'pole', 1, face, face)
-            # Buried footing pad under the post, fully below grade.
-            pad = max(16.0, face + 10.0)
-            thick = 8.0
-            zpad = -embed
+            # Owner 4:06 PM CT: do not draw the embed or the buried
+            # footing pad; the post starts at finished grade. The takeoff
+            # still lists full embed depth.
+            _stick(faces, px, py, ux, uy, nx, ny, 0.0, wall_h, 'pole', 1, face, face)
             start_ft = len(faces)
-            _axis_box(faces, px, py, pad, pad, zpad - thick, zpad, 'footing', 1)
-            # A small concrete collar at grade (flush to ~3 in above).
-            _axis_box(faces, px, py, face + 4.0, face + 4.0, -2.0, 3.0, 'footing', 1)
+            # Visible grade collar / rat guard only (no below-grade pad).
+            _axis_box(faces, px, py, face + 4.0, face + 4.0, 0.0, 3.0, 'footing', 1)
             _mark_part(faces, start_ft, 'footing')
 
         for s_pos in stations:

@@ -63,12 +63,12 @@ def test_kyle2_3d_members_match_takeoff_notes():
     rep = B._run(items, **B.STICK_B)
     want = _note_counts(rep)
     # 43+43 Upper, 48+48 wings, 74 strip commons; 4 hips, 24 jacks
-    assert want['rafter'] == 256, want
+    assert want['rafter'] == 258, want   # B3 stations: ceil(L/s)+1 (+2 vs floor+1)
     assert want['hip_rafter'] == 4 and want['jack_rafter'] == 24, want
     cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
     assert cj == 242
     _faces, d3, per, s = _build(items, **B.STICK_B)
-    assert d3.get('rafter') == 256, d3
+    assert d3.get('rafter') == 258, d3
     assert d3.get('hip_rafter') == 4, d3
     assert d3.get('jack_rafter') == 24, d3
     assert d3.get('ceiling_joist') == 242, d3
@@ -78,7 +78,7 @@ def test_kyle2_3d_members_match_takeoff_notes():
     assert 'Upper roof' in labels and any('56x9' in x or 'unlabelled' in x for x in labels)
     by = {p['label']: p['counts'] for p in lay}
     # wings + upper + strip
-    assert sum(c['rafter'] for c in by.values()) == 256
+    assert sum(c['rafter'] for c in by.values()) == 258
     assert sum(c['hip_rafter'] for c in by.values()) == 4
     for row in per:
         for k, v in row['counts'].items():
@@ -94,14 +94,14 @@ def test_kyles_3d_drops_the_nested_roof_and_matches():
     lay = MaterialEstimator().piece_roof_frame_layout(items, s)
     assert lay and len(lay) == 1 and lay[0]['kind'] == 'hip'
     c = lay[0]['counts']
-    assert c['rafter'] == 102 and c['hip_rafter'] == 4 and c['jack_rafter'] == 144, c
-    assert d3.get('rafter') == 102, d3
+    assert c['rafter'] == 104 and c['hip_rafter'] == 4 and c['jack_rafter'] == 144, c
+    assert d3.get('rafter') == 104, d3   # B3 stations (+2); was 102
     assert d3.get('hip_rafter') == 4 and d3.get('jack_rafter') == 144, d3
     assert d3.get('plane_rafter', 0) == 0
     rep = B._run(items, **B.STICK_B)
     cj = sum(l.qty for l in rep.lines if 'ceiling joist' in l.description)
-    assert cj == 168
-    assert d3.get('ceiling_joist') == 168, d3
+    assert cj == 176                      # the real 50 ft span box (fix4f item 1), was 168
+    assert d3.get('ceiling_joist') == 176, d3
     assert d3.get('plane_rafter', 0) == 0
     assert len(lay) == 1  # nested 41x56 dropped
     assert all(row['drawn'].get('rafter', 0) == row['counts']['rafter'] for row in per)
@@ -160,7 +160,7 @@ def test_kyle2_hurricane_ties_sit_on_the_piece_plates():
     # Same number as the list: 182 on the gables + 60 of the strip's 102.
     rep = B._run(items, **B.STICK_B)
     n_list = sum(l.qty for l in rep.lines if l.description.startswith('Hurricane tie (Simpson H2.5A)'))
-    assert d3.get('hurricane') == n_list == 242, (d3.get('hurricane'), n_list)
+    assert d3.get('hurricane') == n_list == 243, (d3.get('hurricane'), n_list)   # B3 stations: one more rafter
     assert any('north edge has no drawn bearing wall or beam' in w for w in rep.warnings)
 
 
@@ -170,5 +170,5 @@ def test_kyles_ties_3d_equal_list():
     faces, d3, per, s = _build(items, **B.STICK_B)
     rep = B._run(items, **B.STICK_B)
     n_list = sum(l.qty for l in rep.lines if l.description.startswith('Hurricane tie (Simpson H2.5A)'))
-    assert d3.get('hurricane') == n_list == 250
+    assert d3.get('hurricane') == n_list == 252   # B3 stations: +2 rafters, one tie each
     assert not [w for w in rep.warnings if 'no drawn bearing wall or beam under' in w]

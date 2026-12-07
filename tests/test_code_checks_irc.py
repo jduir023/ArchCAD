@@ -328,7 +328,7 @@ def test_anchor_bolts_poured_wall_ok():
     # orders the same per-plate count, so the check is OK.
     assert row[0].required.startswith('>= 28 ')
     assert row[0].severity == 'OK'
-    assert 'takeoff 28' in row[0].provided
+    assert 'takeoff 30' in row[0].provided   # B3 GC-A20: per sill piece
 
 
 def _bolt_report(ordered, items=None, **kw):
@@ -965,7 +965,7 @@ def test_test_house_bolts_agree_with_takeoff_38_ok():
     row = _rows(report, 'Anchor bolts R403.1.6')[0]
     assert row.severity == 'OK'
     assert row.required.startswith('>= 38 ')
-    assert 'takeoff 38' in row.provided
+    assert 'takeoff 43' in row.provided   # B3 GC-A20: per sill piece
     assert '184 lf' in row.check
 
 
@@ -976,7 +976,7 @@ def test_kyle2_bolts_agree_with_takeoff_66_ok():
     row = _rows(report, 'Anchor bolts R403.1.6')[0]
     assert row.severity == 'OK'
     assert row.required.startswith('>= 66 ')
-    assert 'takeoff 66' in row.provided
+    assert 'takeoff 90' in row.provided   # B3 GC-A20: per sill piece
     assert '350 lf' in row.check
 
 

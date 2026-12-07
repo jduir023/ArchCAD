@@ -34,10 +34,15 @@ def test_cq_r7_3d_follows_estimator_poured_wall():
     cz = _fdn_z(crawl)
     pz = _fdn_z(poured)
     assert cz is not None and pz is not None, (cz, pz)
-    assert pz[0] < cz[0], (pz, cz)          # footing below the crawl stem
-    assert pz[0] <= -40, pz                 # typical 42" footing depth
+    # Owner 4:06 PM CT: 3D draws nothing below finished grade. Crawl
+    # shows the above-grade stem only: grade (crawl height + floor depth,
+    # B4b row 9, -40 with the 9.25 in floor + 30 in crawl default) up to the
+    # sill at -1.5. Poured shows the wall from grade (-32) up to the sill; the
+    # 42 in spread footing is not drawn.
+    assert cz[0] == -40.0 and cz[1] == -1.5, cz
+    assert pz[0] == -32.0, pz
     assert pz[1] >= 6, pz                   # wall reaches the sill above grade
-    assert pz[0] > -80, pz                  # not a full 8 ft basement
+    assert pz[1] > cz[1], (pz, cz)          # poured wall is above the crawl sill
 
     w = MainWindow()
     qapp.processEvents()

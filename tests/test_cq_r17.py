@@ -15,11 +15,12 @@ from estimator import (
 from tests._offscreen import app
 from tests.test_cq_r14 import _close, _window
 
+# B3 (owner 2026-12-06 7:22): national code, 2024 IRC (was the KY 2015 note).
 KY_FOOTING = (
-    "2015 IRC (KY) has no deck footing table; sized per 2021 R507.3.1 / "
-    "AWC DCA 6; confirm with the local building official."
+    "Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; "
+    "confirm with the local building official."
 )
-MAX_POST_6_4 = "Max post spacing 6'-4\""
+MAX_POST_6_4 = "Max post spacing 6'-5\""  # B3 GC 11:32: 2024 R507.5(1) SP c6 16&0, 2-ply first: Wren deck 2-2x8 (was 6'-4" 2-2x10, 5'-10" 1-2x12)
 
 
 def _notes_block(text: str) -> str:
@@ -37,7 +38,7 @@ def test_cq_r17_rear_deck_shows_max_post_spacing_note():
     body, _, notes = text.partition("\n" + NOTES_HEADER + "\n")
     assert NOTES_HEADER in text.splitlines()
     assert MAX_POST_6_4 in notes
-    assert "per IRC" in notes
+    assert "per 2024 IRC" in notes  # B3 9:26: 2024 only
     # Item lines before Notes stay free of the room name (owner style).
     assert "Rear Deck" not in body
     # Prefixed by the Deck section / beam item, not a bullet or dash glyph.

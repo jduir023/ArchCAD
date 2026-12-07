@@ -98,7 +98,7 @@ def test_owner_default_girder_is_3ply_2x10_at_8ft_with_a_warning():
 def test_one_center_beam_up_to_40ft_warns_on_the_joist_table():
     rep = go(_h30x40())
     assert '1 dropped cantilever' in _lines(rep, '-ply', 'cantilever ×')[0].notes
-    assert int(_q(rep, '4x4 post ×')) == 6
+    assert int(_q(rep, '6x6 post ×')) == 6
     assert int(_q(rep, '2x10 joist ×')) == 64            # 2 x 15 ft bays, lapped
     assert any('15.0 ft bay each side of the center beam' in w
                and 'the table wants 2x12' in w for w in rep.warnings)
@@ -113,7 +113,7 @@ def test_prefer_2ply_picks_a_2ply_girder_and_tightens_posts():
     g = _lines(rep, '-ply', 'cantilever ×')
     assert g and all(ln.description.startswith('2-ply 2x12') for ln in g)
     assert 'Prefer 2-ply: the posts are tightened' in g[0].notes
-    assert int(_q(rep, '4x4 post ×')) == 8
+    assert int(_q(rep, '4x4 post ×')) == 8      # 2-ply girder keeps 4x4 (GC-A31 is 3-ply only)
 
 
 # -- 1: 2x12 and 12" o.c. floor options ---------------------------------------
@@ -163,7 +163,7 @@ def test_barn_headers_and_sills_nest_into_stock_boards():
     win = [dict(type='window', x1=0, y1=y, x2=0, y2=y + 36, height=36) for y in (126, 222, 318)]
     rep = _barn(win + [dict(type='door', x=0, y=24, width=36, height=80)])
     hdr = {ln.description: int(ln.qty) for ln in _lines(rep, '2x6 header ×')}
-    assert hdr == {"2x6 header × 16' (door & window)": 2}, hdr    # 8 x 3.5 ft
+    assert hdr == {"2x6 header × 14' (door & window)": 2}, hdr    # 8 x 3.5 ft = 28 lf (B3 GC 11:32: 14 ft is stock, was 16 ft)
     sill = {ln.description: int(ln.qty) for ln in _lines(rep, 'window sill ×')}
     assert sill == {"2x4 window sill × 10'": 1}, sill            # 3 x 3 ft
 
@@ -221,7 +221,7 @@ def test_footing_cmu_and_mudsill_take_10pct():
     ftg = _lines(rep, 'footing concrete (ready-mix)')
     assert any('+ 10% waste' in ln.notes for ln in ftg if not ln.description.lower().startswith('cantilever'))
     cmu = _lines(rep, 'cmu concrete block')[0]
-    assert int(cmu.qty) == 462 and '+ 10% waste' in cmu.notes
+    assert int(cmu.qty) == 693 and '+ 10% waste' in cmu.notes  # B3 GC 14:53: 6 courses at 24 in floor (was 462)
     sill = _lines(rep, 'mudsill')
     assert all('140 lf perimeter + 10% waste = 154 lf in stock boards' in ln.notes for ln in sill)
     assert sum(int(ln.qty) * int(ln.description.split('(')[1].split(' ft')[0]) for ln in sill) >= 154

@@ -270,7 +270,7 @@ def test_stick_30x40_and_24x24_takeoffs():
     jb = _lines(b, '2x6 ceiling joist')
     assert len(ja) == 1 and ja[0].qty == 62 and '16' in ja[0].description
     assert 'two boards lapped over the center bearing' in ja[0].notes
-    assert len(jb) == 1 and jb[0].qty == 38 and '16' in jb[0].description
+    assert len(jb) == 1 and jb[0].qty == 38 and '14' in jb[0].description  # B3 GC 11:32: 12.25 ft -> 14 ft stock
     # 24x24 (2x6 rafters) still uses fewest purchased feet of 2x8 ridge:
     # 27 lf -> 1-16 + 1-12.
     rb = list(_lines(b, '2x8 ridge board'))
@@ -396,7 +396,7 @@ def test_old_acad_without_roof_framing_maps_to_stick_and_matches_d7bd24f():
     # kyle2_slab PINNED_DIGESTS value is unchanged from d7bd24f
     # (include_roof is False). Inlined so this test does not import the
     # rest of the pin suite.
-    assert digest == '709fe749ff4919abdea6ad36cbe51fae5e8f36e010bc3e1b972d81c77b22d2ec'  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 63c1051f1933cf4d...
+    assert digest == '97ff2561a5c96644c3d54904f13281b8e9d85bbfe3c9de5d4f802f40cd862725'  # B2 cq-fix-b2: one door/window line per size, unit-size + RO note, house category names in the CSV (CP-UI-048/049/050); was 63c1051f1933cf4d...
     assert digest == hashlib.sha256(
         _takeoff_blob(MaterialEstimator().run(items, s_default)).encode('utf-8')
     ).hexdigest()
@@ -489,7 +489,8 @@ def test_stick_roof_style_defaults_to_gable_and_round_trips():
 
 def test_ceiling_joist_stock_past_16_is_a_note_not_a_size():
     assert ceiling_joist_stock_ft(30) == 16
-    assert ceiling_joist_stock_ft(24) == 16
+    assert ceiling_joist_stock_ft(24) == 14  # B3 GC 11:32: 14 ft is stock
+    assert ceiling_joist_stock_ft(24, [8, 10, 12, 16]) == 16
     assert ceiling_joist_stock_ft(32) is None  # 16 + 0.25 lap
     # A 36 ft span would have been invented as 18+18 or 16+12+8; it is not.
     # B4b row 8: the ridge runs the long side, so a 36 ft span is 36 x 48;
@@ -750,7 +751,10 @@ def test_schema_overhang_keys_cross_check_takeoff_counts():
     look_lines = [ln for ln in stick.lines
                   if 'lookout' in ln.description.lower()
                   and 'outrigger' not in ln.description.lower()]
-    assert look_lines and int(sum(ln.qty for ln in look_lines)) == looks_want
+    # B3 GC-A13: lookouts are nested into stock boards; the note keeps the
+    # piece count that must match the 3D schema.
+    import re as _re
+    assert look_lines and int(_re.search(r'(\d+) lookouts', look_lines[0].notes).group(1)) == looks_want
     barge_lines = [ln for ln in stick.lines
                    if 'barge rafter' in ln.description.lower()]
     # Four barges, possibly nested into stock boards: total pieces cover 4 runs.
@@ -775,7 +779,7 @@ def test_schema_overhang_keys_cross_check_takeoff_counts():
                                  rafter_overhang_ft=1.5))
     tlook = [ln for ln in truss.lines
              if 'lookout' in ln.description.lower()]
-    assert tlook and int(sum(ln.qty for ln in tlook)) == looks_want
+    assert tlook and int(_re.search(r'(\d+) outriggers', tlook[0].notes).group(1)) == looks_want
     st_truss = truss_stations_in(480.0, 24.0)
     spec_t = roof_hardware_points(
         bb=bb, plate_z=0.0, pitch=4, eave_in=18.0, stations=st_truss,
