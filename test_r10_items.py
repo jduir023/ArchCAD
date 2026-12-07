@@ -177,7 +177,7 @@ def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     assert 'preliminary, verify with the building department or a PE' in g.notes
     assert ('Posts about every 8 ft (6 under each cantilever). Owner default '
             '3-ply 2x10 with posts every 8 ft: past Table R602.7(2)') in g.notes
-    assert g.notes.endswith('Tighter posts or Prefer 2-ply fit the table. Ply joints land on posts. Sizing is '
+    assert g.notes.endswith('Tighter posts or Prefer 2-ply fit the table. Ply joints land on the post grid (about every 8 ft, last bay may be shorter). Sizing is '
                             'preliminary, verify with the building department or a PE '
                             'for point loads, a 2nd floor bearing on it, or a width '
                             'over 36 ft.'), g.notes

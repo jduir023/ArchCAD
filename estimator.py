@@ -6923,7 +6923,8 @@ class MaterialEstimator:
                'continuous members bear on the Cantilever. ')
             + f'Posts about every {post_sp:g} ft '
             f'({n_posts} under each cantilever).{girder_extra}'
-            + (' Ply joints land on posts.' if splice_on_posts else '')
+            + (' Ply joints land on the post grid (about every '
+               f'{post_sp:g} ft, last bay may be shorter).' if splice_on_posts else '')
             + f' {self._GIRDER_PRELIM}') if house_floor else ''
         cat_l = cat_lumber or self.CAT_SUB
         cat_h = cat_hw or self.CAT_HW
@@ -9175,8 +9176,20 @@ class MaterialEstimator:
                            'a 4" sphere does not pass (2024 IRC R321.1.3)')
                 report.add(cat, f'{pre}1/2" × 8" guard post carriage bolt', gposts * 2,
                            'each', '2 per guard post')
+                _gsc = math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4
+                _gsc_buy = int(ceil_qty(_gsc * (1 + waste / 100.0)))
                 report.add(cat, f'{pre}2-1/2" deck screws (balusters, rails)',
-                           math.ceil(guard_lf * 12 / 5.0) * 4 + gposts * 4, 'each', '')
+                           _gsc_buy, 'each',
+                           f'{_gsc} net (+{waste:.0f}% waste)' if waste else '')
+                # OWNER8 (GC 0315a04): fasteners for the 2x6 rail cap.
+                _n_cap = sum(rails.values()) if rails else 0
+                if _n_cap:
+                    _csc = int(ceil_qty(guard_lf * 12 / 16.0) + 2 * _n_cap)
+                    _csc_buy = int(ceil_qty(_csc * (1 + waste / 100.0))) if waste else _csc
+                    report.add(cat, f'{pre}3" deck screws (rail cap)',
+                               _csc_buy, 'each',
+                               '2x6 cap to the top rail, 16 in o.c. and two at each end'
+                               + (f' (+{waste:.0f}% waste)' if waste else ''))
             if stairs:
                 self._deck_stair_lines(report, sched, cat, pre, room, stairs,
                                        deck_h_in, settings, waste)
@@ -10052,10 +10065,34 @@ class MaterialEstimator:
                         out['int_corners'] += 1
                         out['detail'].append(('int', 1, hit))
             else:
-                out['tees'] += k - 2
-                out['detail'].append(('tee', k - 2, hit))
-                if k >= 4:
+                # OWNER8 (GC-check-MERGE-ALLACC 0315a04): at a node where
+                # four walls meet and the two exteriors turn (the L
+                # reentrant, OWNER4 home at (20,32)), book those as
+                # corners, not only 2 wall-Ts. The two interiors still
+                # T into the exterior package.
+                ext_arms = [a for a in arms if is_ext[a[0]]]
+                int_arms = [a for a in arms if not is_ext[a[0]]]
+
+                def _turning(pair):
+                    if len(pair) != 2:
+                        return False
+                    u, v = arm_dir(pair[0]), arm_dir(pair[1])
+                    return u[0] * v[0] + u[1] * v[1] > -0.95
+
+                if (k >= 4 and len(ext_arms) == 2 and len(int_arms) == 2
+                        and _turning(ext_arms) and _turning(int_arms)):
+                    out['ext_corners'] += 1
+                    out['detail'].append(('ext', 1, [unique[a[0]] for a in ext_arms]))
+                    out['int_corners'] += 1
+                    out['detail'].append(('int', 1, [unique[a[0]] for a in int_arms]))
+                    out['tees'] += 2
+                    out['detail'].append(('tee', 2, hit))
                     out['crossings'] += 1
+                else:
+                    out['tees'] += k - 2
+                    out['detail'].append(('tee', k - 2, hit))
+                    if k >= 4:
+                        out['crossings'] += 1
         if allow_ends:
             # OWNER7 (GC-check-MERGE-ALLACC Q1): an entered partition piece has
             # no drawn junctions; two pieces share a junction, so its two ends
