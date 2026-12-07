@@ -18458,6 +18458,12 @@ class CodeChecker:
             drawn_plans = self._takeoff_deck_plans(scene_items, settings)
             if posts and drawn_plans:
                 posts = self._with_takeoff_footings(posts, drawn_plans)
+            elif drawn_plans:
+                # No post items in the scene: the takeoff still sized the
+                # implied posts (deck_plans). Check those members, not a
+                # settings grid at footing_dia_in (the 12 in ERRORs on the
+                # deck-* samples, which list 2x12 in + 2x16 in).
+                posts = self._typed_deck_posts(drawn_plans)
 
         self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)

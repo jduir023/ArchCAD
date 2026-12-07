@@ -239,6 +239,44 @@ def test_drawn_post_code_check_reads_the_takeoffs_tributary_and_footing(acad, pr
     assert not [i for i in cr.issues if i.element == 'Footing' and i.severity == 'ERROR']
 
 
+# House-drawn deck with a joist fill and no post items (the six deck-* samples):
+# Code Check must use the takeoff plan, not _implied_posts at settings 8x8 / 12 in.
+_DECK_SAMPLES = [
+    'deck_samples/deck-wood.acad',
+    'deck_samples/deck-wood-pergola.acad',
+    'deck_samples/deck-wood-awning-poly.acad',
+    'deck_samples/deck-wood-awning-shingles.acad',
+    'deck_samples/deck-comp-solid.acad',
+    'deck_samples/deck-comp-grooved-awning-metal.acad',
+]
+
+
+@pytest.mark.parametrize('acad', _DECK_SAMPLES)
+def test_house_drawn_deck_without_posts_code_check_reads_takeoff_footings(acad):
+    """The 12 in footing ERRORs were a Code Check / takeoff mismatch: nothing
+    in the file sets 12 in, and the list already orders 2x12 in (20 sf ends)
+    plus 2x16 in (40 sf inner)."""
+    items = _acad_items(acad)
+    assert not [i for i in items if i.get('type') == 'post']
+    rep, s = G.run(items)
+    cr = CodeChecker().run([dict(i) for i in items], s)
+    rows = [i for i in cr.issues if i.element == 'Footing'
+            and 'dia' in i.check.lower()]
+    rear = [i for i in rows if str(i.location).startswith('Rear Deck post ')]
+    assert len(rear) == 4, [(i.location, i.provided, i.severity, i.check) for i in rear]
+    got = sorted((i.provided, int(i.check.split('for ')[1].split(' sq')[0])) for i in rear)
+    assert got == [('12"', 20), ('12"', 20), ('16"', 40), ('16"', 40)]
+    assert all(i.severity == 'OK' for i in rear)
+    assert all('takeoff deck' in i.check for i in rear)
+    # Cover posts, when the takeoff lists them, must also follow the plan
+    # (no leftover settings-grid 12 in / 64 sf ERRORs).
+    assert not [i for i in rows if i.severity == 'ERROR']
+    tubes = [l for l in rep.lines if l.category == 'Deck' and 'footing tube' in l.description
+             and l.description.startswith('Rear Deck:') and 'Cover:' not in l.description]
+    assert sorted((d.split(': ')[1].split('"')[0], int(l.qty)) for l, d in
+                  ((l, l.description) for l in tubes)) == [('12', 2), ('16', 2)]
+
+
 @pytest.mark.parametrize('acad', ['finishes-3d.acad', 'wren-test-house-20261127.acad'])
 def test_free_standing_drawn_deck_gets_the_ledger_and_lateral_rows(acad):
     """Wren, b7d8849 #3: the Lateral row showed only on kyles C; a free-standing
