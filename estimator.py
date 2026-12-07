@@ -9182,13 +9182,15 @@ class MaterialEstimator:
                            _gsc_buy, 'each',
                            f'{_gsc} net (+{waste:.0f}% waste)' if waste else '')
                 # OWNER8 (GC 0315a04): fasteners for the 2x6 rail cap.
-                _n_cap = sum(rails.values()) if rails else 0
-                if _n_cap:
-                    _csc = int(ceil_qty(guard_lf * 12 / 16.0) + 2 * _n_cap)
-                    _csc_buy = int(ceil_qty(_csc * (1 + waste / 100.0))) if waste else _csc
+                # OWNER9 (GC a2f046d): per cap run, one screw at each 16 in
+                # station with both ends included (ceil(L / 16) + 1).
+                if rails and sides:
+                    _csc = int(sum(ceil_qty(sd * 12.0 / 16.0 - 1e-9) + 1 for sd in sides))
+                    _csc_buy = int(ceil_qty(_csc * (1 + waste / 100.0) - 1e-9)) if waste else _csc
                     report.add(cat, f'{pre}3" deck screws (rail cap)',
                                _csc_buy, 'each',
-                               '2x6 cap to the top rail, 16 in o.c. and two at each end'
+                               f'{_csc} net: 2x6 cap to the top rail, one at every 16 in '
+                               f'station along each run, ends included'
                                + (f' (+{waste:.0f}% waste)' if waste else ''))
             if stairs:
                 self._deck_stair_lines(report, sched, cat, pre, room, stairs,
@@ -10081,10 +10083,11 @@ class MaterialEstimator:
 
                 if (k >= 4 and len(ext_arms) == 2 and len(int_arms) == 2
                         and _turning(ext_arms) and _turning(int_arms)):
+                    # OWNER9 (GC a2f046d): the two exteriors are the corner;
+                    # the two interiors stay the 2 existing wall-Ts (no
+                    # separate interior corner, which double-counted).
                     out['ext_corners'] += 1
                     out['detail'].append(('ext', 1, [unique[a[0]] for a in ext_arms]))
-                    out['int_corners'] += 1
-                    out['detail'].append(('int', 1, [unique[a[0]] for a in int_arms]))
                     out['tees'] += 2
                     out['detail'].append(('tee', 2, hit))
                     out['crossings'] += 1

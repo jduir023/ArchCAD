@@ -37,6 +37,10 @@ def test_home_books_six_corners_not_two_tees_at_the_ell():
     stud = next(l for l in rep.lines if l.description.startswith('2x6 stud'))
     assert '18 at exterior corners (3 studs each)' in (stud.notes or ''), stud.notes
     assert int(stud.qty) == 245, (stud.qty, stud.notes)
+    s4 = next(l for l in rep.lines if l.description.startswith('2x4 stud'))
+    assert int(s4.qty) == 164, (s4.qty, s4.notes)
+    assert '3 at interior corners (3 studs each)' in (s4.notes or ''), s4.notes
+    assert '21 at wall-T (3 studs each)' in (s4.notes or ''), s4.notes
 
 
 @pytest.mark.skipif(not DECK, reason='OWNER4-deck.acad not here')
@@ -48,7 +52,8 @@ def test_deck_guard_screws_carry_waste_and_cap_gets_fasteners():
     assert int(gsc.qty) == 432, (gsc.qty, gsc.notes)
     assert '392 net' in (gsc.notes or '') and '10%' in (gsc.notes or '')
     cap = next((l for l in rep.lines if 'screws (rail cap)' in l.description), None)
-    assert cap is not None and int(cap.qty) > 0, 'missing 2x6 rail cap fasteners'
+    assert cap is not None and int(cap.qty) == 37, cap
+    assert '33 net' in (cap.notes or ''), cap.notes
     bags = next(l for l in rep.lines if 'Deck footing 80 lb concrete bags' in l.description)
     assert int(bags.qty) == 35, bags.qty
 
