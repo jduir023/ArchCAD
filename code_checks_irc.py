@@ -45,6 +45,10 @@ from code_tables import (
     EGRESS_MIN_AREA_SF, EGRESS_MIN_AREA_GRADE_SF, EGRESS_MIN_HEIGHT_IN,
     EGRESS_MIN_WIDTH_IN, EGRESS_MAX_SILL_IN, GRADE_FLOOR_MAX_SILL_IN,
     BASEMENT_STORY, BASEMENT_EERO_EXEMPT_SF,
+    EGRESS_DOOR_MIN_CLEAR_W_IN, EGRESS_DOOR_MIN_CLEAR_H_IN,
+    DOOR_CLEAR_W_DEDUCT_IN, DOOR_CLEAR_H_DEDUCT_IN, EGRESS_DOOR_SIDE_HINGED_STYLES,
+    HALLWAY_MIN_WIDTH_IN, EGRESS_WELL_MIN_AREA_SF, EGRESS_WELL_MIN_PROJECTION_IN,
+    EGRESS_WELL_LADDER_DEPTH_IN, WINDOW_HEAD_HEIGHT_IN, DH_NET_FRAME_W_IN, DH_NET_FRAME_H_IN,
     ANCHOR_BOLT_MAX_SPACING_FT, ANCHOR_BOLT_END_MAX_IN, ANCHOR_BOLT_EMBED_IN,
     STUD_MAX_HEIGHT_BEARING_FT,
     FIREBLOCK_MAX_HORIZONTAL_FT,
@@ -174,6 +178,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_stairs(report, items, settings)
     check_guards(report, items, settings)
     check_egress(report, items, settings)
+    check_means_of_egress(report, items, settings)
     check_anchor_bolts(report, items, settings, lazy)
     check_studs(report, items, settings)
     check_fireblocking(report, items, settings)
@@ -468,8 +473,14 @@ def check_stairs(report, items: list[dict], settings) -> None:
         return
     rails = _fixtures(items, HANDRAIL_FIXTURES + GUARD_FIXTURES)
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
-    rise = deck_height_in(settings) if deckish else story_rise_in(settings)
-    rise_note = 'deck height' if deckish else 'one story'
+    rise0 = deck_height_in(settings) if deckish else story_rise_in(settings)
+    rise_note0 = 'deck height' if deckish else 'one story'
+    # OWNER5 (GC-17 P2-D2): a stair at a deck room with an entered Deck
+    # height rises that height; it is an outside stair (no drywall), and the
+    # deck takeoff orders its handrail (estimator _deck_stair_lines).
+    deck_surfs = _deck_surfaces(items, settings)
+    taken_off = str(getattr(settings, 'building_type', '')) in ('building', 'deck')
+    any_inside = False
 
     try:
         from estimator import FIXTURE_MATERIALS as _fx_mat
@@ -480,6 +491,13 @@ def check_stairs(report, items: list[dict], settings) -> None:
     for idx, st in enumerate(canonical_order(stairs)):
         loc = f'stair {idx + 1}'
         kind = STAIR_FIXTURE_KINDS[st['fixture_type']]
+        deck_s = next((s for s in deck_surfs if s.get('entered')
+                       and _rects_touch(_rect(st), s['rect'], _NEAR_TOL_IN)), None)
+        if deck_s is not None:
+            rise, rise_note = deck_s['entered'], f"entered height of {deck_s['label']}"
+        else:
+            rise, rise_note = rise0, rise_note0
+            any_inside = True
         w, h = _f(st.get('w')), _f(st.get('h'))
         if w <= 0 or h <= 0:
             report.add('Stair R311.7', loc,
@@ -506,6 +524,12 @@ def check_stairs(report, items: list[dict], settings) -> None:
                        f'>= {_fmt_in(SPIRAL_MIN_WIDTH_IN)} clear',
                        f'{_fmt_in(radius)} radius drawn',
                        'ERROR' if radius < SPIRAL_MIN_WIDTH_IN else 'WARN')
+        elif deck_s is not None:
+            report.add('Stair width R311.7.1', loc,
+                       'Outside deck stair, drawn width is the clear width (no drywall)',
+                       f'>= {_fmt_in(STAIR_MIN_WIDTH_IN)} clear',
+                       f'{_fmt_in(width)} drawn',
+                       'ERROR' if width + 0.05 < STAIR_MIN_WIDTH_IN else 'OK')
         else:
             # Drawn width is to the framing; 1/2" drywall per side takes 1" off.
             if width + 0.05 < STAIR_MIN_WIDTH_IN:
@@ -552,6 +576,8 @@ def check_stairs(report, items: list[dict], settings) -> None:
             near = [r for r in rails if _rects_touch(st_rect, _rect(r), _NEAR_TOL_IN)]
             in_takeoff = any('handrail' in str(t[1]).lower()
                              for t in _fx_mat.get(st['fixture_type'], []))
+            if deck_s is not None and kind == 'straight' and taken_off:
+                in_takeoff = True      # deck stair takeoff orders the handrail
             lo, hi = HANDRAIL_HEIGHT_IN
             req = f'1 side, {lo:g}-{hi:g}" high ({n} risers)'
             # Height is never in the drawing, so this row cannot be OK.
@@ -567,10 +593,11 @@ def check_stairs(report, items: list[dict], settings) -> None:
             report.add('Handrail R311.7.8', loc,
                        'Handrail on a flight with 4 or more risers', req, prov, sev)
 
-    report.add('Fireblocking R302.11', 'stair stringers',
-               'Fireblock concealed space between stringers at top and bottom '
-               '(R302.11 item 3)',
-               'top and bottom of each run', 'not modeled', 'WARN')
+    if any_inside:      # an open outside deck stair has no concealed space
+        report.add('Fireblocking R302.11', 'stair stringers',
+                   'Fireblock concealed space between stringers at top and bottom '
+                   '(R302.11 item 3)',
+                   'top and bottom of each run', 'not modeled', 'WARN')
 
 
 # ── R312 Guards ──────────────────────────────────────────────────────────────
@@ -633,6 +660,13 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
         return any(_near_rect(_f(p.get('x')), _f(p.get('y')), r, _DECK_POST_TOL_IN)
                    for p in posts)
 
+    def _post_hts(r):
+        # OWNER5: post heights the takeoff worked out (CodeChecker passes
+        # them on the post dicts); none on a plain drawing.
+        return [_f(p.get('post_height_ft')) for p in posts
+                if p.get('post_height_ft') is not None
+                and _near_rect(_f(p.get('x')), _f(p.get('y')), r, _DECK_POST_TOL_IN)]
+
     out = []
     for rm in items:
         if rm.get('type') != 'room':
@@ -643,6 +677,7 @@ def _deck_surfaces(items: list[dict], settings) -> list[dict]:
         r = _rect(rm)
         out.append({'label': label, 'rect': r, 'story': _story_of(rm),
                     'posts': _has_posts(r),
+                    'post_hts': _post_hts(r),
                     'entered': entered_deck_height_in(rm)})
     n_fill = 0
     for jf in canonical_order(items):
@@ -666,6 +701,15 @@ def _derived_height_in(surf: dict, settings) -> float | None:
     deckish = str(getattr(settings, 'building_type', '')) in _DECKISH
     if surf['posts'] or deckish:
         above = max(0, surf['story'] - 1) * story_rise_in(settings)
+        hts = surf.get('post_hts') or []
+        if surf['posts'] and hts:
+            import copy as _copy
+            s2 = _copy.copy(settings)
+            try:
+                s2.post_height_ft = max(hts)
+                return deck_height_in(s2) + above
+            except (AttributeError, TypeError, ValueError):
+                pass
         return deck_height_in(settings) + above
     return None
 
@@ -706,6 +750,8 @@ def check_guards(report, items: list[dict], settings) -> None:
         # The entered height always wins. Say so when the drawn posts or the
         # project settings give a different height.
         disagree = ''
+        # OWNER5 (GC-17 P2-D3): the derived height reads the takeoff's post
+        # height when the Code Check passes it on the drawn posts.
         if entered:
             derived = _derived_height_in(surf, settings)
             if derived is not None and abs(derived - entered) > 1.0:
@@ -841,6 +887,24 @@ def _egress_row(report, element: str, loc: str, rects: list, story: int,
                and o[2] >= min_sf]
     if passing:
         wid, hgt, area = max(passing, key=lambda o: o[2])
+        # Owner t883u: say pass/fail per drawing. The drawing has no sash or
+        # sill, so take the worst common sash (double-hung, one sash open) and
+        # a 6'-8" head: if even that meets R310.2, the room passes.
+        for w2, h2, _a2 in sorted(passing, key=lambda o: -o[2]):
+            nw = w2 - DH_NET_FRAME_W_IN
+            nh = (h2 - DH_NET_FRAME_H_IN) / 2.0
+            na = nw * nh / 144.0
+            sill = WINDOW_HEAD_HEIGHT_IN - h2
+            if (nw >= EGRESS_MIN_WIDTH_IN and nh >= EGRESS_MIN_HEIGHT_IN
+                    and na >= min_sf and sill <= EGRESS_MAX_SILL_IN):
+                report.add(f'{element} R310.2', loc,
+                           'Meets the minimums even as a double-hung window '
+                           f'(head at {WINDOW_HEAD_HEIGHT_IN:g}")',
+                           req,
+                           f'RO {w2:.0f}"x{h2:.0f}": net clear about {nw:.0f}"x{nh:.0f}" '
+                           f'= {na:.1f} sf, sill {sill:.0f}"',
+                           'OK')
+                return
         extra = ''
         if area < EGRESS_MIN_AREA_SF and story >= 1:
             extra = '; meets 5.0 sf only as a grade-floor opening'
@@ -884,6 +948,157 @@ def check_egress(report, items: list[dict], settings) -> None:
                     [_rect(r) for r in basement], BASEMENT_STORY, windows, doors,
                     settings,
                     'ERROR' if area_sf > BASEMENT_EERO_EXEMPT_SF else 'WARN')
+
+
+# ── R311 means of egress, R310.4 wells, exits from accessory buildings ────────
+# Owner t883u (2026-12-06): every drawing with rooms is checked for its exit
+# door, hallway widths, a stair between floors, basement wells and the man
+# door of a garage, shed or pole barn. Rows are named without the 'Egress'
+# prefix so the R310 escape-opening rows keep their own names.
+
+_HALL_RE = re.compile(r'\bhall', re.IGNORECASE)
+_GARAGE_RE = re.compile(r'garage', re.IGNORECASE)
+_OUTSIDE_RE = re.compile(r'garage|porch|deck|patio|balcony|carport', re.IGNORECASE)
+
+
+def _door_center(d: dict) -> tuple[float, float]:
+    w = _f(d.get('width'), 36.0)
+    r = math.radians(_f(d.get('rotation')))
+    return (_f(d.get('x')) + w / 2.0 * math.cos(r), _f(d.get('y')) + w / 2.0 * math.sin(r))
+
+
+def _door_style(d: dict) -> str:
+    return str(d.get('door_style') or 'interior')
+
+
+def _door_clear(d: dict) -> tuple[float, float]:
+    return (_f(d.get('width'), 36.0) - DOOR_CLEAR_W_DEDUCT_IN,
+            _f(d.get('height'), 80.0) - DOOR_CLEAR_H_DEDUCT_IN)
+
+
+def _union_edges(rects: list) -> list[tuple]:
+    """Boundary segments of a union of (x0, y0, x1, y1) rectangles."""
+    xs = sorted({r[0] for r in rects} | {r[2] for r in rects})
+    ys = sorted({r[1] for r in rects} | {r[3] for r in rects})
+
+    def inside(cx, cy):
+        return any(r[0] < cx < r[2] and r[1] < cy < r[3] for r in rects)
+
+    segs = []
+    for i in range(len(xs) - 1):
+        cx = (xs[i] + xs[i + 1]) / 2.0
+        for y in ys:
+            if inside(cx, y - 0.5) != inside(cx, y + 0.5):
+                segs.append((xs[i], y, xs[i + 1], y))
+    for j in range(len(ys) - 1):
+        cy = (ys[j] + ys[j + 1]) / 2.0
+        for x in xs:
+            if inside(x - 0.5, cy) != inside(x + 0.5, cy):
+                segs.append((x, ys[j], x, ys[j + 1]))
+    return segs
+
+
+def _on_segs(px: float, py: float, segs: list, tol: float) -> bool:
+    for x1, y1, x2, y2 in segs:
+        if (min(x1, x2) - tol <= px <= max(x1, x2) + tol
+                and min(y1, y2) - tol <= py <= max(y1, y2) + tol):
+            return True
+    return False
+
+
+def check_means_of_egress(report, items: list[dict], settings) -> None:
+    rooms = [d for d in items if d.get('type') == 'room']
+    if not rooms:
+        return
+    doors = [d for d in items if d.get('type') == 'door']
+    btype = str(getattr(settings, 'building_type', 'building') or 'building')
+    first = [r for r in rooms if _story_of(r) == 1]
+    living = [r for r in first if not _OUTSIDE_RE.search(str(r.get('label') or ''))]
+
+    # R311.2: one side-hinged exit door to the outside, 32" x 78" clear.
+    if btype == 'building' and living:
+        segs = _union_edges([(x, y, x + w, y + h) for x, y, w, h in map(_rect, living)])
+        req = (f'side-hinged, >= {EGRESS_DOOR_MIN_CLEAR_W_IN:g}" clear wide, '
+               f'>= {EGRESS_DOOR_MIN_CLEAR_H_IN:g}" clear high, to the outside')
+        garages = [_rect(r) for r in first if _GARAGE_RE.search(str(r.get('label') or ''))]
+        outside = []
+        for d in doors:
+            if _story_of(d) != 1:
+                continue
+            cx, cy = _door_center(d)
+            if not _on_segs(cx, cy, segs, _EDGE_TOL_IN):
+                continue
+            if any(_on_edge(cx, cy, g, _EDGE_TOL_IN) for g in garages):
+                continue    # into the garage, not to the outside
+            outside.append(d)
+        ok = [d for d in outside
+              if _door_style(d) in EGRESS_DOOR_SIDE_HINGED_STYLES
+              and _door_clear(d)[0] >= EGRESS_DOOR_MIN_CLEAR_W_IN
+              and _door_clear(d)[1] >= EGRESS_DOOR_MIN_CLEAR_H_IN]
+        if ok:
+            cw, ch = _door_clear(ok[0])
+            report.add('Exit door R311.2', 'dwelling', 'Egress door to the outside', req,
+                       f'{_f(ok[0].get("width")):.0f}"x{_f(ok[0].get("height")):.0f}" door, '
+                       f'about {cw:.1f}"x{ch:.0f}" clear', 'OK')
+        else:
+            prov = ('no door on an outside wall' if not outside else
+                    'outside door(s) too small or not side-hinged')
+            report.add('Exit door R311.2', 'dwelling', 'Egress door to the outside', req,
+                       prov, 'ERROR')
+
+    # R311.6: hallways 36" wide.
+    for r in rooms:
+        lab = str(r.get('label') or '')
+        if not _HALL_RE.search(lab):
+            continue
+        w = min(_f(r.get('w')), _f(r.get('h')))
+        report.add('Hallway R311.6', lab, 'Hallway width',
+                   f'>= {HALLWAY_MIN_WIDTH_IN:g}"', f'{w:.0f}" drawn',
+                   'OK' if w + 0.05 >= HALLWAY_MIN_WIDTH_IN else 'ERROR')
+
+    # R311.7: a stair between floors when rooms are drawn on two floors.
+    stories = {_story_of(r) for r in rooms}
+    if len(stories) > 1 or int(getattr(settings, 'num_stories', 1) or 1) >= 2 and any(
+            _story_of(r) >= 2 for r in rooms):
+        has_stair = any(d.get('type') == 'fixture'
+                        and d.get('fixture_type') in STAIR_FIXTURE_KINDS for d in items)
+        report.add('Stair between floors R311.7', 'stories', 'A stairway serves each floor',
+                   f'stair >= {STAIR_MIN_WIDTH_IN:g}" wide, risers <= {STAIR_MAX_RISER_IN:g}", '
+                   f'treads >= {STAIR_MIN_TREAD_IN:g}", headroom >= {STAIR_MIN_HEADROOM_IN:g}"',
+                   'stair drawn' if has_stair else 'no stair drawn', 'OK' if has_stair else 'ERROR')
+
+    # R310.4: a below-grade escape window needs an area well; wells are not
+    # drawable yet, so the row lists what the well needs.
+    if any(_story_of(r) <= BASEMENT_STORY for r in rooms):
+        report.add('Window well R310.4', 'basement',
+                   'Area well at each below-grade escape window (not drawable in the plan)',
+                   f'>= {EGRESS_WELL_MIN_AREA_SF:g} sf, >= {EGRESS_WELL_MIN_PROJECTION_IN:g}" '
+                   f'projection, ladder or steps if deeper than {EGRESS_WELL_LADDER_DEPTH_IN:g}"',
+                   'not in the drawing', 'WARN')
+
+    # Accessory buildings: one side-hinged man door; an attached garage has a
+    # door into the house.
+    man_req = 'one side-hinged man door (overhead doors do not count)'
+    if btype in ('garage', 'shed', 'pole_barn'):
+        man = [d for d in doors if _door_style(d) in EGRESS_DOOR_SIDE_HINGED_STYLES]
+        report.add('Exit door R311', btype.replace('_', ' '), 'Man door', man_req,
+                   f'{len(man)} drawn', 'OK' if man else 'ERROR')
+    if btype == 'building':
+        for g in [r for r in first if _GARAGE_RE.search(str(r.get('label') or ''))]:
+            gr = _rect(g)
+            house = [_rect(r) for r in living]
+            if not any(_rects_touch(gr, h, 1.0) for h in house):
+                continue
+            between = [d for d in doors if _door_style(d) in EGRESS_DOOR_SIDE_HINGED_STYLES
+                       and _on_edge(*_door_center(d), gr, _EDGE_TOL_IN)
+                       and any(_on_edge(*_door_center(d), h, _EDGE_TOL_IN) for h in house)]
+            man = [d for d in doors if _door_style(d) in EGRESS_DOOR_SIDE_HINGED_STYLES
+                   and _on_edge(*_door_center(d), gr, _EDGE_TOL_IN)]
+            report.add('Garage door to house R311', str(g.get('label') or 'garage'),
+                       'Attached garage: a door into the house and a man door',
+                       'side-hinged door on the garage/house wall',
+                       f'{len(between)} into the house, {len(man)} side-hinged in all',
+                       'OK' if between else 'ERROR')
 
 
 # ── R403.1.6 Anchor bolts ────────────────────────────────────────────────────
@@ -1076,6 +1291,12 @@ def check_studs(report, items: list[dict], settings) -> None:
     if not walls:
         return
     size = str(getattr(settings, 'stud_size', '2x4') or '2x4')
+    # OWNER5: the drawn wall type sets the exterior stud size (a 6 in / 8 in
+    # exterior wall is framed 2x6), the same rule the takeoff uses.
+    _ext = [str(w.get('wall_type') or '') for w in walls
+            if str(w.get('wall_type') or '').startswith('exterior')]
+    if _ext and all(t in ('exterior_6', 'exterior_8') for t in _ext):
+        size = '2x6'
     spacing = _f(getattr(settings, 'stud_spacing', 16), 16)
     height_ft = _f(getattr(settings, 'ceiling_ht_ft', 8.0), 8.0)
     _low, top = _story_span(items, settings)

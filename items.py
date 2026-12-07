@@ -500,6 +500,10 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         self.plate_in = None          # eave height; None follows the walls
         self.peak_in = None           # ridge height; None follows the pitch
         self.ridge = 'y'              # 'y' spans the width, 'x' spans the depth
+        # OWNER5 (GC-17 A1): a new piece always saves its ridge, 'y' too, so the
+        # takeoff and 3D read it as a gable. A piece from an old file with no
+        # 'ridge' key keeps saving none (old files load and re-save as before).
+        self._ridge_saved = True
         self.ridge_at = None          # 0–1 from the low edge; None is the center
         self.overhang_in = None       # None uses the building overhang
         pen = QPen(QColor('#e8a040'), ROOM_BW)
@@ -526,8 +530,8 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             d['plate_in'] = float(self.plate_in)
         if self.peak_in:
             d['peak_in'] = float(self.peak_in)
-        if self.ridge == 'x':
-            d['ridge'] = 'x'
+        if self.ridge == 'x' or getattr(self, '_ridge_saved', True):
+            d['ridge'] = 'x' if self.ridge == 'x' else 'y'
         if self.ridge_at not in (None, ''):
             d['ridge_at'] = float(self.ridge_at)
         if self.overhang_in:
@@ -544,6 +548,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         except (TypeError, ValueError):
             item.story = 1
         item.ridge = 'x' if d.get('ridge') == 'x' else 'y'
+        item._ridge_saved = d.get('ridge') in ('x', 'y')
         for attr, key in (
             ('plate_in', 'plate_in'),
             ('peak_in', 'peak_in'),

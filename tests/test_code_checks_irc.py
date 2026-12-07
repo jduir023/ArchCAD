@@ -291,8 +291,22 @@ def test_small_mechanical_basement_only_warns():
     assert _rows(report, 'Basement egress R310.1')[0].severity == 'WARN'
 
 
+def _legacy_walls(x, y, w, h):
+    # OWNER5: a drawn 6 in exterior wall now frames 2x6 (the wall thickness
+    # drives the stud size); the legacy untyped 'exterior' wall keeps the
+    # Walls page stud setting these table checks exercise.
+    return [dict(wl, wall_type='exterior') for wl in _box_walls(x, y, w, h)]
+
+
+def test_six_inch_walls_check_as_2x6_like_the_takeoff():
+    report = _run(_box_walls(0, 0, 240, 240), stud_size='2x4', stud_spacing=24,
+                  num_stories=2)
+    row = _rows(report, 'Studs R602.3(5)')[0]
+    assert row.provided.startswith('2x6') and row.severity == 'OK'
+
+
 def test_basement_walls_raise_story_count_and_warn_if_wood():
-    walls = _box_walls(0, 0, 240, 240)
+    walls = _legacy_walls(0, 0, 240, 240)
     base = [dict(w, _story=0, id=w['id'] + 'b') for w in walls]
     report = _run(walls + base, stud_size='2x4', stud_spacing=16, num_stories=2)
     rows = _rows(report, 'Studs R602.3(5)')
@@ -395,7 +409,7 @@ def test_post_foundation_has_no_anchor_bolt_row():
 # ── R602.3 studs, fireblocking ───────────────────────────────────────────────
 
 def test_2x4_at_24_under_a_floor_is_error():
-    items = _box_walls(0, 0, 240, 240)
+    items = _legacy_walls(0, 0, 240, 240)
     report = _run(items, stud_size='2x4', stud_spacing=24, num_stories=2)
     assert _rows(report, 'Studs R602.3(5)')[0].severity == 'ERROR'
 
@@ -701,7 +715,10 @@ def test_footing_trib_from_drawn_posts():
            and i.location.startswith('post')]
     assert len(dia) == 4
     for row in dia:
-        assert row.severity == 'ERROR'
+        # OWNER5 (GC-17 P1-D3): the row reads the footing the takeoff buys
+        # for this deck (sized up from the 12 in setting), so it passes.
+        assert row.severity == 'OK'
+        assert row.provided.startswith('18')
         assert row.required == '17.2"' and '48 sq ft' in row.check
         assert 'from drawn posts' in row.check
 

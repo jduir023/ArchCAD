@@ -2623,7 +2623,7 @@ def _roof_is_explicit(d):
     """A roof with its own plate, peak, or ridge direction."""
     if d.get('type') != 'roof':
         return False
-    if str(d.get('ridge', 'y')) == 'x':
+    if str(d.get('ridge', '')) in ('x', 'y'):    # OWNER5: a saved 'y' counts
         return True
     if _num_or_none(d.get('plate_in')) is not None:
         return True
@@ -6647,6 +6647,7 @@ def _build_trusses(faces, bb, plate_z, pitch, spacing_in, eave_in=0.0,
                           1.5, 5.5, plate_z, 'roof_frame')
             _rafter_tails(faces, miny, maxy, x, z_heel, pitch, eave_in, False)
             _fink_webs(faces, miny, maxy, x, z_heel, rise, False)
+    _tally('pb_truss', len(stations))     # OWNER5: 3D-vs-list tally
     _add_roof_hardware(faces, bb, plate_z, pitch, eave_in, stations, along_y,
                        spacing_in=spacing_in)
 
@@ -6741,6 +6742,7 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
             # footing pad; the post starts at finished grade. The takeoff
             # still lists full embed depth.
             _stick(faces, px, py, ux, uy, nx, ny, 0.0, wall_h, 'pole', 1, face, face)
+            _tally('pb_post')
             start_ft = len(faces)
             # Visible grade collar / rat guard only (no below-grade pad).
             _axis_box(faces, px, py, face + 4.0, face + 4.0, 0.0, 3.0, 'footing', 1)
@@ -6767,6 +6769,7 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                    wall['y1'] + uy * mid + ny * off,
                    ux, uy, nx, ny, zc - 2.75, zc + 2.75,
                    'girt', 1, s_b - s_a - 0.4, 1.5)
+            _tally('pb_girt')
 
         z = girt_in
         rows = []
@@ -6790,6 +6793,7 @@ def _build_pole_frame(faces, walls, bb, wall_h, col_in, girt_in, truss_in,
                        wall['x1'] + ux * mid + nx * off,
                        wall['y1'] + uy * mid + ny * off,
                        ux, uy, nx, ny, bot, top, 'header', 1, span, 1.5)
+                _tally('pb_header')
     # Skirt / splash board at grade (PT 2x8) on every shell wall.
     if skirt and skirt != 'none':
         start = len(faces)
