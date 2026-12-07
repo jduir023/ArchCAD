@@ -7823,6 +7823,12 @@ class MaterialEstimator:
                     post = '6x6'
             n_posts = per_beam * beams
             pstock = sched.round_up(height_ft + 0.5)
+            # A free-standing deck has nothing to brace it sideways, and the IRC
+            # gives no prescriptive free-standing bracing (R507.1 sends it to
+            # R301): a supplier / PE note, not an invented count (GC 10:40 PM CT).
+            lat_note = ('' if ledger_axis else
+                        ' Free-standing: lateral bracing (knee or diagonal braces) is '
+                        'not in the IRC tables; supplier or PE to design, not counted.')
             if drawn_posts:
                 # Drawn posts are the deck's posts (CQ r9); each gets a
                 # footing. Footing size stays on the R507.5 layout's
@@ -7830,12 +7836,20 @@ class MaterialEstimator:
                 n_posts = len(drawn_posts)
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{n_posts} drawn posts ({per_beam} per beam by the beam '
-                           f'table), {height_ft:.1f} ft above grade (IRC R507.4)')
+                           f'table), {height_ft:.1f} ft above grade (IRC R507.4)'
+                           + lat_note)
                 need = per_beam * beams
                 if n_posts < need:
                     msg = (f'{n_posts} drawn deck posts; the beam table wants {need} '
                            f'({per_beam} per beam × {beams} beams). '
                            f'Count is the {n_posts} drawn posts.')
+                    # With fewer posts the beam bay is longer than the table allows.
+                    _drawn_pb = max(1, n_posts // max(1, beams))
+                    _bay = L_ft / (_drawn_pb - 1) if _drawn_pb > 1 else L_ft
+                    if post_sp is not None and _bay > post_sp + 1e-6:
+                        msg += (f' The beam bay is {_bay:.1f} ft, past the '
+                                f'{post_sp:.1f} ft Table R507.5(1) allows for {spec}; '
+                                f'supplier or PE to confirm.')
                     if msg not in report.warnings:
                         report.warnings.append(msg)
 
@@ -7843,7 +7857,8 @@ class MaterialEstimator:
                 report.add(cat, f'{pre}PT {post} post × {pstock}\'', n_posts, 'pcs',
                            f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)'
                            + (self._DECK_POST_CAP_NOTE if self._deck_post_capped(
-                               L_ft, None if is_pe else post_sp) else ''))
+                               L_ft, None if is_pe else post_sp) else '')
+                           + lat_note)
             # Footings: each post's diameter from the area it carries (IRC
             # R507.3.1 note e): an end post half a bay, an inner post a full
             # bay, over half the joist span. The set footing size is the floor.
@@ -16304,7 +16319,11 @@ class CodeChecker:
             else:
                 report.add('Ledger', loc,
                            'Free-standing deck: no house ledger; a beam and posts '
-                           'at each end (IRC R507.2)', 'own beams', 'two beams', 'OK')
+                           'at each end (IRC R507.1)', 'own beams', 'two beams', 'OK')
+                report.add('Lateral', loc,
+                           'Free-standing deck lateral bracing: no prescriptive text in '
+                           'IRC R507 (R507.1 sends it to R301)',
+                           'supplier or PE bracing design', 'not designed', 'WARN')
 
     # ── Individual checks ─────────────────────────────────────────────────────
 
