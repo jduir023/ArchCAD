@@ -6841,7 +6841,8 @@ class MaterialEstimator:
                    + [half * bay / 2.0])
         return one * max(1, int(beams))
 
-    def _tribs_from_drawn_posts(self, span_ft, L_ft, beams, posts, beam_along):
+    def _tribs_from_drawn_posts(self, span_ft, L_ft, beams, posts, beam_along,
+                                order=None):
         """Tributary of each drawn post from its bay (R507.3.1 note e).
 
         Posts are clustered onto beam lines (the axis across the joist span).
@@ -6894,6 +6895,12 @@ class MaterialEstimator:
                     tribs.append(half * (bays[i - 1] + bays[i]) / 2.0)
         if len(tribs) != len(posts):
             return None
+        if order is not None:
+            # (x, y) of each trib, in the order the tribs come back
+            order[:] = []
+            for _c, xs in lines:
+                for a in sorted(xs):
+                    order.append((a, _c) if along_x else (_c, a))
         return tribs
 
     _KY_DECK_FOOTING_NOTE = (
@@ -8008,6 +8015,7 @@ class MaterialEstimator:
             # Drawn posts: use the drawn count and bay, not the table's
             # 3-post layout (GC 11:30 PM CT Dec 6 2026; finishes-3d / wren C).
             tribs = None
+            post_pts = None
             if drawn_posts:
                 if ledger_axis == 'x':
                     beam_along = 'x'
@@ -8015,9 +8023,11 @@ class MaterialEstimator:
                     beam_along = 'y'
                 else:
                     beam_along = 'y' if H >= W else 'x'
+                post_pts = []
                 tribs = self._tribs_from_drawn_posts(
-                    span_ft, L_ft, beams, drawn_posts, beam_along)
+                    span_ft, L_ft, beams, drawn_posts, beam_along, order=post_pts)
             if not tribs:
+                post_pts = None
                 trib_pb = (max(1, n_posts // max(1, beams)) if drawn_posts
                            else per_beam)
                 tribs = self.deck_post_tribs(span_ft, L_ft, trib_pb, beams)
@@ -8075,7 +8085,7 @@ class MaterialEstimator:
                 'beam_note': beam_note, 'per_beam': per_beam, 'posts': n_posts,
                 'post_size': post, 'height_ft': height_ft, 'tribs': list(tribs),
                 'footing_dias': list(dias), 'footing_depth_in': depth_ft * 12.0,
-                'ledger_in': ledger_in})
+                'ledger_in': ledger_in, 'post_pts': post_pts})
             base = 'ABU66' if post == '6x6' else 'ABU44'
             report.add(cat, f'{pre}Simpson {base} post base', n_posts, 'each')
             import takeoff_rules as _tr
@@ -16385,6 +16395,16 @@ class CodeChecker:
         typed_posts = self._typed_deck_posts(typed_plans)
         if typed_posts:
             posts = typed_posts
+        # Decks drawn with the house: the takeoff's members. Their posts carry
+        # the takeoff's tributary area and footing size (drawn bay, half the
+        # joist span, Table R507.3.1 note e), so the check and the order agree
+        # (Wren, b7d8849 #2); a free-standing one gets its Ledger and Lateral
+        # rows like a typed deck (#3).
+        drawn_plans = []
+        if not typed_plans and any(MaterialEstimator._is_deck_like(r) for r in rooms):
+            drawn_plans = self._takeoff_deck_plans(scene_items, settings)
+            if posts and drawn_plans:
+                posts = self._with_takeoff_footings(posts, drawn_plans)
 
         self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)
@@ -16396,6 +16416,9 @@ class CodeChecker:
                             species, sp_txt)
         self._check_headers(report, walls, doors, windows, settings)
         self._check_typed_decks(report, typed_plans, species, sp_txt)
+        for pl in drawn_plans:
+            if not pl.get('ledger_axis'):
+                self._free_standing_deck_rows(report, pl['label'])
 
         # IRC stairs, egress, guards, anchor bolts, studs, fireblocking,
         # roof uplift (Wren FAIL 8). The rows live in code_checks_irc.py.
@@ -16496,15 +16519,20 @@ class CodeChecker:
                                f'span (IRC Table R507.9.1.3(1))',
                                f'{lag_oc:g}" o.c.', f'{lag_oc:g}" o.c.', 'OK')
             else:
-                report.add('Ledger', loc,
-                           'Free-standing deck: no house ledger; a beam and posts '
-                           'at each end (IRC R507.1, R507.8)', 'own beams', 'two beams', 'OK')
-                report.add('Lateral', loc,
-                           'Free-standing deck lateral bracing: no prescriptive text in '
-                           'IRC R507 (R507.1 sends it to R301; R507.8: decks shall be '
-                            'self-supporting where a positive connection to the primary '
-                            'structure cannot be verified)',
-                           'supplier or PE bracing design', 'not designed', 'WARN')
+                self._free_standing_deck_rows(report, loc)
+
+    @staticmethod
+    def _free_standing_deck_rows(report: CodeReport, loc: str) -> None:
+        """The Ledger and Lateral rows of every free-standing deck."""
+        report.add('Ledger', loc,
+                   'Free-standing deck: no house ledger; a beam and posts '
+                   'at each end (IRC R507.1, R507.8)', 'own beams', 'two beams', 'OK')
+        report.add('Lateral', loc,
+                   'Free-standing deck lateral bracing: no prescriptive text in '
+                   'IRC R507 (R507.1 sends it to R301; R507.8: decks shall be '
+                   'self-supporting where a positive connection to the primary '
+                   'structure cannot be verified)',
+                   'supplier or PE bracing design', 'not designed', 'WARN')
 
     # ── Individual checks ─────────────────────────────────────────────────────
 
@@ -16631,6 +16659,52 @@ class CodeChecker:
                            f'{max_cant_in:.2f}"', f'{cantilever_in:.2f}"',
                            'ERROR')
 
+    @staticmethod
+    def _takeoff_deck_plans(scene_items, settings: EstimatorSettings) -> list[dict]:
+        """The deck members the takeoff sizes for decks drawn with the house."""
+        import copy
+        try:
+            est = MaterialEstimator()
+            est.run(copy.deepcopy(scene_items), copy.deepcopy(settings))
+            return list(getattr(est, 'deck_plans', None) or [])
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('deck plans for code check')
+            return []
+
+    @staticmethod
+    def _with_takeoff_footings(posts: list[dict],
+                               plans: list[dict]) -> list[dict]:
+        """Drawn posts that the takeoff sizes as a deck's posts carry the
+        takeoff's tributary area and footing diameter. Others are unchanged."""
+        sized = {}
+        for pl in plans:
+            pts = pl.get('post_pts')
+            if not pts:
+                continue
+            for (x, y), trib, dia in zip(pts, pl['tribs'], pl['footing_dias']):
+                sized[(round(float(x), 1), round(float(y), 1))] = (
+                    float(trib), dia, pl.get('footing_depth_in'))
+        if not sized:
+            return posts
+        out = []
+        for p in posts:
+            try:
+                key = (round(float(p.get('x')), 1), round(float(p.get('y')), 1))
+            except (TypeError, ValueError):
+                out.append(p)
+                continue
+            hit = sized.get(key)
+            if hit is None or p.get('trib_area_ft2') or p.get('footing_dia_in'):
+                out.append(p)
+                continue
+            q = dict(p)
+            q['trib_area_ft2'] = hit[0]
+            q['footing_dia_in'] = hit[1]
+            q['_takeoff_footing'] = True
+            out.append(q)
+        return out
+
     def _check_footings(self, report: CodeReport,
                         joistfills: list[dict],
                         posts: list[dict],
@@ -16701,7 +16775,8 @@ class CodeChecker:
         for idx, post in enumerate(all_posts):
             loc = post.get('_loc') or f'post {idx + 1}'
             trib_ft2 = post.get('trib_area_ft2', 0) or 0
-            basis = 'takeoff deck' if post.get('_loc') else 'stored on post'
+            basis = ('takeoff deck' if post.get('_loc') or post.get('_takeoff_footing')
+                     else 'stored on post')
             if trib_ft2 <= 0 and drawn_trib[idx]:
                 trib_ft2 = drawn_trib[idx]
                 basis = 'from drawn posts'
