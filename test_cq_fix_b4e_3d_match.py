@@ -140,7 +140,11 @@ def test_kyle2_hurricane_ties_sit_on_the_piece_plates():
     zs = _hurricane_zs(faces)
     assert zs, 'no hurricane ties drawn'
     # Strap boxes run plate to plate+6; flange is at plate+3.5. No plan-box 192.
-    assert all((107.5 <= z <= 114.5) or (215.5 <= z <= 222.5) for z in zs), set(round(z,1) for z in zs)
+    # Raised short-side eave plate is 250.5 in (strap 252-258), not the
+    # un-raised 216 in plate (Wren FAIL on 5951d9d).
+    assert all((107.5 <= z <= 114.5) or (215.5 <= z <= 222.5)
+               or (249.5 <= z <= 258.5) for z in zs), set(round(z, 1) for z in zs)
+    assert any(249.5 <= z <= 258.5 for z in zs)
     assert not any(abs(z - 192.0) < 1.0 for z in zs)
     # Porch strip: ties only where its rafters bear (the house wall at
     # y=108 and the wing walls), none along its beamless north edge y=0.
