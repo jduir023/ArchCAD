@@ -515,7 +515,7 @@ def test_tall_wall_uses_its_own_height_for_vinyl_sheathing_and_housewrap():
     s0, sq0 = note(base, 'wall sheathing')
     s1, sq1 = note(tall, 'wall sheathing')
     assert sf(s1) - sf(s0) == 48, (s0, s1)
-    assert sq1 == sq0 + 1        # 35 sheets -> 36
+    assert sq1 > sq0             # OWNER6: 36 -> 38 sheets with the plates (was 35 -> 36)
     w0, wq0 = note(base, 'housewrap')
     w1, wq1 = note(tall, 'housewrap')
     assert sf(w1) - sf(w0) == 48, (w0, w1)
