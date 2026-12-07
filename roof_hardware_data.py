@@ -103,15 +103,18 @@ def gable_roof_geometry(span_ft, ridge_at=0.5, pitch=4.0, ov1_ft=0.0, ov2_ft=0.0
     and the 3D view (GC-check-INTEG-28a4434 B).
 
     span_ft is the plate-to-plate span, ridge_at the ridge as a fraction of
-    it from the low edge. One plate height and one ridge means one peak:
-    the low-edge slope holds the drawn pitch and the far slope follows the
-    shared peak, so with the ridge off-centre the two pitches differ (with
-    a drawn pitch on both sides the eave heights would differ instead).
+    it from the low edge. Owner ruling (Dec 6 2026, 9:17 PM CT): with the ridge off-centre BOTH
+    slopes keep the drawn pitch and the eave heights differ. The peak sits
+    the longest run times the pitch above the plate; each face's eave
+    (heel) sits its own run below that, so the short side's eave is raised
+    by (long run - short run) x pitch / 12.
     ov1_ft / ov2_ft are the eave overhangs on the low / far side (plan ft).
 
-    Returns run1, run2 (ft), rise (ft, plate to peak), slope1, slope2
-    (rise per run), pitch1, pitch2 (rise per 12), fac1, fac2 (slope
-    factors) and len1, len2 (sloped rafter length incl. overhang, ft).
+    Returns run1, run2 (ft), rise (ft, plate to peak = the long side's
+    eave plate), eave_rise1, eave_rise2 (ft, each face's heel above the
+    plate, 0 on the long side), slope1, slope2 (both pitch / 12), pitch1,
+    pitch2 (both the drawn pitch), fac1, fac2 (slope factors) and len1,
+    len2 (sloped rafter length incl. overhang, ft).
     """
     try:
         t = float(ridge_at)
@@ -121,13 +124,15 @@ def gable_roof_geometry(span_ft, ridge_at=0.5, pitch=4.0, ov1_ft=0.0, ov2_ft=0.0
     span = max(0.0, float(span_ft or 0.0))
     p = max(0.0, float(pitch or 0.0))
     run1, run2 = span * t, span * (1.0 - t)
-    slope1 = p / 12.0
-    rise = run1 * slope1
-    slope2 = (rise / run2) if run2 > 1e-9 else slope1
+    slope1 = slope2 = p / 12.0
+    rise = max(run1, run2) * slope1
+    eave1 = rise - run1 * slope1
+    eave2 = rise - run2 * slope2
     fac1 = math.sqrt(1.0 + slope1 ** 2)
     fac2 = math.sqrt(1.0 + slope2 ** 2)
     return {
         't': t, 'run1': run1, 'run2': run2, 'rise': rise,
+        'eave_rise1': eave1, 'eave_rise2': eave2,
         'slope1': slope1, 'slope2': slope2,
         'pitch1': slope1 * 12.0, 'pitch2': slope2 * 12.0,
         'fac1': fac1, 'fac2': fac2,

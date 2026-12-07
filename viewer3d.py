@@ -2661,8 +2661,11 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     ridge_at is the ridge as a fraction of this piece, from the low edge.
     Past 1, the ridge is beyond the piece and only the near slope is drawn,
     stopping on the far edge so it can die into a taller wall.
-    The near slope uses pitch. A locked peak, or an off-center ridge, sets
-    the far slope. cap0 and cap1 close the gable ends. A shared end leaves
+    Both slopes use the drawn pitch; with the ridge off-center the peak sits
+    the longest run x pitch above the plate and the short side's eave is
+    raised by the difference (owner Dec 6 2026, 9:17 PM CT; gable_roof_geometry).
+    A locked peak (peak_in) sets both slopes from that peak instead.
+    cap0 and cap1 close the gable ends. A shared end leaves
     both the cap and the rake off so the next piece can meet flush.
     """
     faces = []
@@ -2679,13 +2682,21 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     t = _ridge_fraction(ridge_at)
     ridge = s0 + span * t
     run_lo = max(ridge - s0, 1.0)
+    run_hi = max(s1 - ridge, 1.0)
+    heel_lo = heel_hi = plate
     if peak_z is None:
-        peak_z = plate + run_lo * (pitch / 12.0)
+        s_ft = pitch / 12.0
+        if ridge >= s1 - 0.5:
+            peak_z = plate + run_lo * s_ft
+        else:
+            peak_z = plate + max(run_lo, run_hi) * s_ft
+            heel_lo = peak_z - run_lo * s_ft
+            heel_hi = peak_z - run_hi * s_ft
     else:
         peak_z = float(peak_z)
     rise = peak_z - plate
-    pitch_lo = max(0.0, rise / run_lo * 12.0)
-    ze_lo = plate - e * (pitch_lo / 12.0)
+    pitch_lo = max(0.0, (peak_z - heel_lo) / run_lo * 12.0)
+    ze_lo = heel_lo - e * (pitch_lo / 12.0)
 
     def slope(s_eave, ze, s_high, z_high, toward_hi):
         if axis == 'x':
@@ -2710,17 +2721,36 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
             _add(faces, [(s_edge, a0, ze - 8), (s_edge, a1, ze - 8),
                          (s_edge, a1, ze), (s_edge, a0, ze)], 'fascia', lift)
 
-    def cap_end(a, s_peak, z_peak, at_start):
+    def cap_end(a, s_peak, z_peak, at_start, h0=None, h1=None):
+        # h0 / h1: the raised eave heel on each side (plate when not raised).
+        h0 = plate if h0 is None else h0
+        h1 = plate if h1 is None else h1
+        prof = [(s0, plate)]
+        if h0 > plate + 0.5:
+            prof.append((s0, h0))
+        prof.append((s_peak, z_peak))
+        if h1 > plate + 0.5:
+            prof.append((s1, h1))
+        prof.append((s1, plate))
+        if not at_start:
+            prof = prof[::-1]
         if axis == 'x':
-            if at_start:
-                verts = [(a, s0, plate), (a, s_peak, z_peak), (a, s1, plate)]
-            else:
-                verts = [(a, s0, plate), (a, s1, plate), (a, s_peak, z_peak)]
-        elif at_start:
-            verts = [(s0, a, plate), (s_peak, a, z_peak), (s1, a, plate)]
+            verts = [(a, s, z) for s, z in prof]
         else:
-            verts = [(s0, a, plate), (s1, a, plate), (s_peak, a, z_peak)]
+            verts = [(s, a, z) for s, z in prof]
         _add(faces, verts, 'gable', lift)
+
+    def eave_wall(s_edge, z_top):
+        # Wall under a raised eave, plate up to the heel.
+        if z_top <= plate + 0.5:
+            return
+        if axis == 'x':
+            vs = [(a0, s_edge, plate), (a1, s_edge, plate),
+                  (a1, s_edge, z_top), (a0, s_edge, z_top)]
+        else:
+            vs = [(s_edge, a0, plate), (s_edge, a1, plate),
+                  (s_edge, a1, z_top), (s_edge, a0, z_top)]
+        _add(faces, vs, 'gable', lift)
 
     # The ridge is past this piece: one slope, cut off on the far edge.
     if ridge >= s1 - 0.5:
@@ -2735,9 +2765,8 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
             cap_end(a1, s1, z_high, False)
         return faces
 
-    run_hi = max(s1 - ridge, 1.0)
-    pitch_hi = max(0.0, rise / run_hi * 12.0)
-    ze_hi = plate - e * (pitch_hi / 12.0)
+    pitch_hi = max(0.0, (peak_z - heel_hi) / run_hi * 12.0)
+    ze_hi = heel_hi - e * (pitch_hi / 12.0)
     _add(faces, slope(s0 - e, ze_lo, ridge, peak_z, False), 'roof', lift)
     if faces:
         faces[-1]['pitch'] = pitch_lo
@@ -2745,9 +2774,11 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     if faces:
         faces[-1]['pitch'] = pitch_hi
     if cap0:
-        cap_end(a0, ridge, peak_z, True)
+        cap_end(a0, ridge, peak_z, True, heel_lo, heel_hi)
     if cap1:
-        cap_end(a1, ridge, peak_z, False)
+        cap_end(a1, ridge, peak_z, False, heel_lo, heel_hi)
+    eave_wall(s0, heel_lo)
+    eave_wall(s1, heel_hi)
     _ridge_cap(faces, axis, a0 - rk0, a1 + rk1, ridge, peak_z, pitch_lo, pitch_hi, lift)
     fascia_at(s0 - e, ze_lo)
     fascia_at(s1 + e, ze_hi)
@@ -5504,6 +5535,10 @@ def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None,
     _fl = framing_layout
     grade = _grade_z(foundation)
     top = 0.0
+    if _EST_SETTINGS is not None:
+        # The deck stands as high above grade as the deck settings say (the
+        # takeoff's post height), not at the house floor level.
+        top = grade + float(_fl.deck_height_in(_EST_SETTINGS))
     bot = max(grade + 0.35, top - 1.0)
     _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], bot, top, 'deck', 1)
     lay = _fl.deck_layout((x0, y0, x1, y1), house_rooms, _fl_settings(foundation), spacing)
@@ -6434,11 +6469,13 @@ def _build_gable_piece_frame(faces, p):
     def Z(d):
         return plate + PLANE_TOP + d * pitch
 
-    # One peak from the takeoff's gable geometry (gable_roof_geometry): the
-    # low-edge slope holds the drawn pitch, the far slope follows the peak.
+    # One peak from the takeoff's gable geometry (gable_roof_geometry): both
+    # faces hold the drawn pitch; the short side's heel sits higher
+    # (eave_in1 / eave_in2 above the plate).
     peak = (plate + PLANE_TOP + float(p['rise_in'])
-            if p.get('rise_in') is not None else Z(run1))
-    # Heel at the wall is plate + PLANE_TOP.
+            if p.get('rise_in') is not None else Z(max(run1, run2)))
+    heel1 = plate + PLANE_TOP + float(p.get('eave_in1') or 0.0)
+    heel2 = plate + PLANE_TOP + float(p.get('eave_in2') or 0.0)
 
     def board(p0, p1, w, dep):
         _sloped_board(faces, p0, p1, w, dep, min(p0[2], p1[2]) - dep - 1.0, 'roof_frame')
@@ -6448,10 +6485,8 @@ def _build_gable_piece_frame(faces, p):
         ry = y0 + t * (y1 - y0)
         for off in p['stations']:
             x = x0 + off
-            board((x, y0 - ov1, Z(-ov1)), (x, ry, peak), rw, rd)
-            board((x, y1 + ov2, Z(-ov2) if abs(run2) < 1e-6 else
-                   (plate + PLANE_TOP - ov2 * (peak - plate - PLANE_TOP) / max(run2, 1.0))),
-                  (x, ry, peak), rw, rd)
+            board((x, y0 - ov1, heel1 - ov1 * pitch), (x, ry, peak), rw, rd)
+            board((x, y1 + ov2, heel2 - ov2 * pitch), (x, ry, peak), rw, rd)
             n += 2
         a0, a1 = x0 - rk1, x1 + rk2
         pcs = [float(v) * 12.0 for v in (p.get('ridge_pcs') or [])] or [a1 - a0]
@@ -6466,10 +6501,8 @@ def _build_gable_piece_frame(faces, p):
         rx = x0 + t * (x1 - x0)
         for off in p['stations']:
             y = y0 + off
-            board((x0 - ov1, y, Z(-ov1)), (rx, y, peak), rw, rd)
-            board((x1 + ov2, y, Z(-ov2) if abs(run2) < 1e-6 else
-                   (plate + PLANE_TOP - ov2 * (peak - plate - PLANE_TOP) / max(run2, 1.0))),
-                  (rx, y, peak), rw, rd)
+            board((x0 - ov1, y, heel1 - ov1 * pitch), (rx, y, peak), rw, rd)
+            board((x1 + ov2, y, heel2 - ov2 * pitch), (rx, y, peak), rw, rd)
             n += 2
         a0, a1 = y0 - rk1, y1 + rk2
         pcs = [float(v) * 12.0 for v in (p.get('ridge_pcs') or [])] or [a1 - a0]
@@ -7968,6 +8001,9 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _hr = list(_hr) + [{
                         'type': 'room', 'x': _wb[0], 'y': _wb[1],
                         'w': _wb[2] - _wb[0], 'h': _wb[3] - _wb[1]}]
+            if _EST_SETTINGS is not None and not framing_layout._est().deck_has_band(
+                    _EST_SETTINGS):
+                _hr = []            # slab: no floor band to bolt a ledger to
             _sp = next((d.get('spacing') for d in g['items']
                         if d.get('type') == 'joist_fill' and d.get('spacing')), None)
             # The deck's drawn posts, as the takeoff assigns them (_post_at_room, CQ r9).

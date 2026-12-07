@@ -46,7 +46,8 @@ def test_home_books_six_corners_not_two_tees_at_the_ell():
 @pytest.mark.skipif(not DECK, reason='OWNER4-deck.acad not here')
 def test_deck_guard_screws_carry_waste_and_cap_gets_fasteners():
     s = T._settings(T._sections(False), building_type='deck', waste_pct=10)
-    # keep other home-like deck settings from the default helper; footing bags stay 35
+    # footing bags: 35 on cq-merge-allacc; 26 after merging cq-fix-integ's half-span
+    # tributary footings (2 x 14 in + 1 x 18 in, +10%)
     rep = MaterialEstimator().run(_items(DECK), s)
     gsc = next(l for l in rep.lines if '2-1/2" deck screws (balusters, rails)' in l.description)
     assert int(gsc.qty) == 432, (gsc.qty, gsc.notes)
@@ -55,7 +56,7 @@ def test_deck_guard_screws_carry_waste_and_cap_gets_fasteners():
     assert cap is not None and int(cap.qty) == 37, cap
     assert '33 net' in (cap.notes or ''), cap.notes
     bags = next(l for l in rep.lines if 'Deck footing 80 lb concrete bags' in l.description)
-    assert int(bags.qty) == 35, bags.qty
+    assert int(bags.qty) == 26, bags.qty
 
 
 @pytest.mark.skipif(not KYLE2, reason='kyle2.acad not here')

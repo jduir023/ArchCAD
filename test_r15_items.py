@@ -82,7 +82,9 @@ def test_three_ply_beam_gets_6x6_abu66_and_3ply_cap():
                 and 'BCS2-2/4 post-to-beam cap' in ln.description]  # B3 GC-A30
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
-    assert ftg and '22"' in ftg[0].description and '72 sqft' in ftg[0].notes  # B3 GC 11:32: 18 ft joists
+    # B3 GC 11:32: 18 ft joists; a beam carries half the span (R507.3.1 note e,
+    # GC 10:40 PM): the inner post 9 x 8 = 72 sf (22"), the end posts 36 sf.
+    assert any('22"' in ln.description and '72 sqft' in ln.notes for ln in ftg), ftg
 
 
 def test_prefer_2ply_beams_picks_2ply_with_more_posts():
@@ -109,13 +111,13 @@ def test_prefer_2ply_beams_picks_2ply_with_more_posts():
     assert bases and caps and int(bases[0].qty) == 4
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
-    assert ftg and '16"' in ftg[0].description and '40 sqft' in ftg[0].notes
+    assert any('16"' in ln.description and '40 sqft' in ln.notes for ln in ftg), ftg
 
 
 def test_freestanding_20x16_footings_are_18_in():
     # Joists 16 ft, beam run 20 ft, two edge beams, 2-2x12 at 7'-5"
-    # (4 posts/beam). Tributary is (16/2)*(20/(4-1)) = 53 sf -> 18",
-    # not the old (16/(2*2))*... = 27 sf -> 14".
+    # (4 posts/beam). Inner posts carry (16/2)*(20/(4-1)) = 53 sf -> 18"; the
+    # end posts half of that, 27 sf -> 14" (half the span, R507.3.1 note e).
     house = {'type': 'room', 'x': 0, 'y': 2000, 'w': 240, 'h': 192, 'label': 'Main'}
     deck = {'type': 'room', 'x': 0, 'y': 0, 'w': 240, 'h': 192, 'label': 'Deck'}
     s = T._settings([], post_height_ft=3.0, num_stories=1)
@@ -123,9 +125,9 @@ def test_freestanding_20x16_footings_are_18_in():
     ftg = [ln for ln in rep.lines if 'Deck' in (ln.category or '')
            and 'footing tube form' in ln.description]
     assert ftg, 'expected deck footing line'
-    assert '18"' in ftg[0].description, ftg[0].description
-    assert '14"' not in ftg[0].description
-    assert '53 sqft' in ftg[0].notes
+    by = {ln.description.split(': ')[-1].split('"')[0]: ln for ln in ftg}
+    assert set(by) == {'14', '18'}, list(by)
+    assert '53 sqft' in by['18'].notes and '27 sqft' in by['14'].notes
     assert MaterialEstimator._posts_per_beam(20.0, 7 + 5 / 12) == 4
 
 

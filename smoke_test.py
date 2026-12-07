@@ -3856,7 +3856,10 @@ def s23_indent_house_elevations():
     assert back.story == 2 and back.ridge == 'x'
     assert abs(back.plate_in - 216) < 0.1
     assert abs(back.ridge_at - (192 / 492)) < 0.001
-    assert abs(back.peak_inches() - 280) < 0.6
+    # Both slopes keep the drawn 4/12 (owner Dec 6 2026, 9:17 PM CT): the peak
+    # is the longer run (300 in.) x 4/12 = 100 in. over the plate (was 280 on
+    # the 192 in. low-edge run).
+    assert abs(back.peak_inches() - 316) < 0.6
 
     w = MainWindow()
     w.show()
@@ -3883,7 +3886,7 @@ def s23_indent_house_elevations():
     up_roof = next(r for r in roofs if r.story == 2)
     assert up_roof.pitch == 4 and up_roof.ridge == 'x'
     assert abs(up_roof.plate_in - 216) < 0.1
-    assert abs(up_roof.peak_inches() - 280) < 0.6
+    assert abs(up_roof.peak_inches() - 316) < 0.6
     assert all(r.pitch == 4 and r.ridge == 'x' for r in roofs)
     assert sum(1 for r in walls if r.story == 2) == 4
     dicts = w._scene_dicts_for_3d()
@@ -3905,7 +3908,7 @@ def s23_indent_house_elevations():
     low = peak(0, 400)
     high = peak(500, 900)
     assert low is not None and abs(low - 208) < 1.0, low
-    assert high is not None and abs(high - 280) < 1.0, high
+    assert high is not None and abs(high - 316) < 1.0, high
 
     def _near(x, y, z, mat='roof'):
         for f in faces:

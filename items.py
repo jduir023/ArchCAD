@@ -571,7 +571,9 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         return item
 
     def peak_inches(self):
-        """Ridge height. A locked peak wins. Otherwise the near slope is the pitch."""
+        """Ridge height. A locked peak wins. Otherwise both slopes hold the
+        drawn pitch and the peak is the longest run x pitch above the plate
+        (the short side's eave sits higher; gable_roof_geometry)."""
         if self.peak_in:
             return float(self.peak_in)
         if not self.plate_in:
@@ -583,7 +585,8 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         t = 0.5 if self.ridge_at is None else float(self.ridge_at)
         if t <= 1.0:
             t = min(0.92, max(0.08, t))
-        return float(self.plate_in) + span * t * (float(self.pitch) / 12.0)
+        run = span * t if t > 1.0 else max(span * t, span * (1.0 - t))
+        return float(self.plate_in) + run * (float(self.pitch) / 12.0)
 
     def info_str(self) -> str:
         r = self.rect()
@@ -607,12 +610,17 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             run_lo = span * float(self.ridge_at)
             run_hi = span - run_lo
             if run_hi > 1 and run_lo > 1:
-                rise = run_lo * float(self.pitch) / 12.0
                 if self.peak_in and self.plate_in:
                     rise = float(self.peak_in) - float(self.plate_in)
-                far = rise / run_hi * 12.0
-                if abs(far - float(self.pitch)) > 0.15:
-                    lines.append(f"  Far slope {far:.1f}/12")
+                    far = rise / run_hi * 12.0
+                    if abs(far - float(self.pitch)) > 0.15:
+                        lines.append(f"  Far slope {far:.1f}/12")
+                else:
+                    # Both slopes keep the drawn pitch; the short side's
+                    # eave sits higher.
+                    diff = abs(run_lo - run_hi) * float(self.pitch) / 12.0
+                    if diff > 0.5:
+                        lines.append(f"  Short-side eave {_ft(diff / 12)} higher")
         return "\n".join(lines)
 
     def paint(self, painter, option, widget=None):

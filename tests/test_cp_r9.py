@@ -316,8 +316,8 @@ def test_girder_over_the_table_is_error_with_numbers():
     rows = _girder_rows(_girder_note(spec='2-2x8', bay=10.0, post=8))
     assert len(rows) == 1
     r = rows[0]
-    assert r.severity == 'ERROR' and r.element == 'Girder R502.5 (Table R602.7(2))'
-    assert r.location == 'crawl space girder 1'
+    assert r.severity == 'ERROR' and r.element == 'Cantilever R502.5 (Table R602.7(2))'
+    assert r.location == 'crawl space cantilever 1'
     assert r.required.startswith('max 6\'-2" (10.0 ft tributary = 20.0 ft table width, '
                                  '2-ply 2x8, one floor)')
     assert r.provided == '8 ft between posts'
@@ -362,8 +362,8 @@ def test_girder_one_floor_ok_but_second_floor_could_bear_is_warn():
 def test_girder_rows_are_numbered_per_place():
     rows = _girder_rows(_girder_note(), _girder_note(spec='2-2x10', bay=13.7, span=41.0),
                         _girder_note(place='second floor'))
-    assert [r.location for r in rows] == ['crawl space girder 1', 'crawl space girder 2',
-                                          'second floor girder 1']
+    assert [r.location for r in rows] == ['crawl space cantilever 1', 'crawl space cantilever 2',
+                                          'second floor cantilever 1']
 
 
 def test_no_girder_rows_without_a_house_floor_girder():

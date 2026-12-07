@@ -46,9 +46,13 @@ def test_house_code_check_row_says_cantilever_r502_5():
     assert groups and groups[0]['kind'] == 'cantilever'
 
 
-def test_girder_code_check_row_unchanged_when_takeoff_still_says_girder():
+def test_house_code_check_says_cantilever_even_when_takeoff_says_girder():
+    # Older notes may still say girder; the Code Check label is Cantilever.
     rows = _girder_rows(_girder_note(spec='2-2x8', bay=10.0, post=8))
-    assert rows[0].element == 'Girder R502.5 (Table R602.7(2))'
+    assert rows[0].element == 'Cantilever R502.5 (Table R602.7(2))'
+    assert 'girder' not in rows[0].element.lower()
+    assert 'girder' not in rows[0].location.lower()
+    assert 'girder' not in (rows[0].check or '').lower()
 
 
 def test_fill_run_best_30ft_is_30_not_greedy_36():

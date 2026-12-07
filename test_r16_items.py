@@ -27,26 +27,31 @@ def _house_deck_footing_notes(rep):
 
 def test_attached_deck_footing_note_pins_full_ky_text():
     # 20 ft beam, 12 ft joists, attached. qb-gc3 owner (posts no more than
-    # 8 ft apart): 2-2x10 on 4 posts at 6'-8", 40 sf (was 3-2x12 on 3 posts
-    # at 10 ft, 60 sf).
+    # 8 ft apart): 2-2x10 on 4 posts at 6'-8". B4h (GC): each footing is sized
+    # per post: a beam carries half the joist span (R507.3.1 note e), so the 2
+    # end posts carry 6 x 6.67 / 2 = 20 sf, the 2 inner posts 40 sf.
     s = T._settings([], post_height_ft=3.0, num_stories=1, post_size='4x4')
     rep = MaterialEstimator().run(R15._house_and_deck(240, 144), s)
     notes = _house_deck_footing_notes(rep)
     assert notes, 'expected a deck footing line'
-    assert notes[0] == (
-        '4 footings, 40 sqft each (IRC R507.3.1) ' + KY_FOOTING)
+    assert notes == [
+        '2 footings, 20 sqft each (IRC R507.3.1) ' + KY_FOOTING,
+        '2 footings, 40 sqft each (IRC R507.3.1) ' + KY_FOOTING]
 
 
 def test_freestanding_deck_footing_note_pins_full_ky_text():
-    # 20 x 16 freestanding: 8 posts, 53 sf, 18" (unchanged sizing).
+    # 20 x 16 freestanding: 8 posts. B4h (GC): sized per post, 4 end posts at
+    # 27 sf and 4 inner posts at 53 sf (half the joist span per beam; was 53 / 107).
     house = {'type': 'room', 'x': 0, 'y': 2000, 'w': 240, 'h': 192, 'label': 'Main'}
     deck = {'type': 'room', 'x': 0, 'y': 0, 'w': 240, 'h': 192, 'label': 'Deck'}
     s = T._settings([], post_height_ft=3.0, num_stories=1)
     rep = MaterialEstimator().run([house, deck], s)
     notes = _house_deck_footing_notes(rep)
     assert notes, 'expected a deck footing line'
-    assert notes[0] == (
-        '8 footings, 53 sqft each (IRC R507.3.1) ' + KY_FOOTING)
+    assert notes == [
+        '4 footings, 27 sqft each (IRC R507.3.1) ' + KY_FOOTING
+        + ' If the yard has no 14 in. form, use 16 in. (1.80 cy).',
+        '4 footings, 53 sqft each (IRC R507.3.1) ' + KY_FOOTING]
 
 
 def _scenario(bt):

@@ -1330,9 +1330,83 @@ def check_studs(report, items: list[dict], settings) -> None:
         over = height_ft > max_h + 0.01
         report.add('Stud height R602.3(5)', loc,
                    'Laterally unsupported bearing stud height'
-                   + ('; taller studs need R602.3.1 / Table R602.3(6) or '
-                      'engineering - not checked' if over else ''),
+                   + (_r60231_exception_note(items, settings) if over else ''),
                    f'<= {max_h:g} ft (Table R602.3(5))', f'{height_ft:g} ft',
+                   'WARN' if over else 'OK')
+        _raised_eave_stud_rows(report, items, settings, walls, size, max_h)
+
+
+
+def _roof_spans_past_24_ft(items, settings) -> list[float]:
+    """Roof-piece spans (ft) that are past the 24 ft column of Table R602.3(6)."""
+    from estimator import MaterialEstimator
+    est = MaterialEstimator()
+    out = []
+    try:
+        rooms = est._foot_rooms_for_items(items, settings)
+        roofs = [d for d in (items or [])
+                 if isinstance(d, dict) and d.get('type') == 'roof']
+        for g in est._roof_piece_geoms(est._drawn_roof_pieces(rooms, roofs), []):
+            w = (g['x1'] - g['x0']) / 12.0
+            h = (g['y1'] - g['y0']) / 12.0
+            rdg = str(g['rf'].get('ridge') or '').lower()
+            if rdg not in ('x', 'y'):
+                rdg = 'y' if est.ridge_along_y(w, h) else 'x'
+            span = h if rdg == 'x' else w
+            if span > 24.0 + 0.01:
+                out.append(span)
+    except Exception:
+        return []
+    return out
+
+
+def _r60231_exception_note(items, settings) -> str:
+    """Why R602.3.1 / Table R602.3(6) does or does not apply, plus supplier/PE."""
+    spans = _roof_spans_past_24_ft(items, settings)
+    if not spans:
+        return ('; taller studs need R602.3.1 / Table R602.3(6) or '
+                'engineering - supplier or PE to confirm, not checked')
+    lo, hi = min(spans), max(spans)
+    span_txt = (f'{lo:.0f} ft' if abs(hi - lo) < 0.51
+                else f'{lo:.0f}-{hi:.0f} ft')
+    return ('; Table R602.3(5) limits laterally unsupported bearing studs to '
+            '10 ft for 2x4 and 2x6. The R602.3.1 / Table R602.3(6) exception '
+            'does not apply: the roof span is ' + span_txt +
+            ", past the table's 24 ft column; supplier or PE to confirm, not checked")
+
+
+def _raised_eave_stud_rows(report, items, settings, walls, size, max_h) -> None:
+    """The wall under a raised short-side eave is as tall as 3D draws it (its
+    own height plus the eave band). GC 10:40 PM Dec 6 2026: flag it against the
+    10 ft stud height of R602.3(5) instead of leaving the checker on the
+    ceiling height."""
+    from estimator import MaterialEstimator
+    est = MaterialEstimator()
+    try:
+        est._knee_eave_bands = est._raised_eave_bands(items, settings)
+    except Exception:
+        return
+    if not est._knee_eave_bands:
+        return
+    seen = set()
+    for w in walls:
+        rise = est._knee_rise_in_on_wall(w)
+        if rise <= 0.5:
+            continue
+        base = est._wall_height_in(w, settings)
+        full = base + rise
+        lf = est._wall_len_ft(w)
+        key = (round(full, 1), round(lf, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        over = full / 12.0 > max_h + 0.01
+        report.add('Stud height R602.3(5)',
+                   f'{lf:.0f} lf wall under the raised short-side eave',
+                   f'Wall is {full:.0f} in. tall ({base:.0f} in. + {rise:.0f} in. '
+                   f'eave band), {size} studs cut {full - 4.5:.1f} in.'
+                   + (_r60231_exception_note(items, settings) if over else ''),
+                   f'<= {max_h:g} ft (Table R602.3(5))', f'{full / 12.0:g} ft',
                    'WARN' if over else 'OK')
 
 
@@ -1714,6 +1788,9 @@ def _uplift_capacity(items, settings, ky, roof: list, truss: bool, ties: int):
             req_text(show), show['ptxt'], sev)
 
 
+_TIE_BEARING_NOTE_RE = re.compile(r'\((\d+) of (\d+)[;)]')
+
+
 def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
                  ky: dict | None = None) -> None:
     if not getattr(settings, 'include_roof', False):
@@ -1762,16 +1839,39 @@ def check_uplift(report, items: list[dict], settings, takeoff: _Takeoff,
                        f'no truss lines; takeoff {ties} ties', 'WARN')
             return
         need = members * 2
+        # The takeoff clips only the bearings that sit on a drawn wall or beam
+        # ("N of M; none at an unsupported bearing", GC-check-INTEG-28a4434 D).
+        # Count those out of the need and say so, so 151 ties for 90 trusses
+        # is not a false ERROR (GC 10:40 PM Dec 6 2026).
+        bare = 0
+        for ln in roof:
+            if _has(ln, 'hurricane', 'truss clip', 'rafter tie'):
+                m = _TIE_BEARING_NOTE_RE.search(str(ln.notes or ''))
+                if m:
+                    bare += max(0, int(m.group(2)) - int(m.group(1)))
+        need -= bare
         provided = f'takeoff {ties} ties for {members} trusses'
         if source:
             provided = f'{provided} ({source})'
         # The count is verified here. Capacity vs demand is the next row.
-        report.add('Roof uplift R802.11.1', 'roof',
-                   'Truss-to-plate connector count at each bearing; capacity vs '
-                   'Table R802.11 is the Roof uplift capacity row',
-                   f'>= {need} connectors (2 per truss)',
-                   provided,
-                   'ERROR' if ties < need else 'OK')
+        if bare:
+            report.add('Roof uplift R802.11.1', 'roof',
+                       f'Truss-to-plate connector count at each bearing: {bare} of '
+                       f'{members * 2} truss bearings have no wall or beam drawn under '
+                       f'them, so the takeoff orders no clip there; add the support '
+                       f'(and its clips) or confirm those ends with the truss supplier. '
+                       f'Capacity vs Table R802.11 is the Roof uplift capacity row',
+                       f'>= {need} connectors (2 per truss, less {bare} unsupported '
+                       f'bearings)',
+                       provided,
+                       'ERROR' if ties < need else 'WARN')
+        else:
+            report.add('Roof uplift R802.11.1', 'roof',
+                       'Truss-to-plate connector count at each bearing; capacity vs '
+                       'Table R802.11 is the Roof uplift capacity row',
+                       f'>= {need} connectors (2 per truss)',
+                       provided,
+                       'ERROR' if ties < need else 'OK')
         if cap_row is not None:
             report.add(cap_elem, 'roof', *cap_row)
         return
@@ -1894,11 +1994,10 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
     seen: dict[str, int] = {}
     for g, note in pairs:
         seen[g['place']] = seen.get(g['place'], 0) + 1
-        # Houses now name the member Cantilever on the list; keep Girder
-        # when the takeoff still uses that word (and on non-house uses).
-        word = 'cantilever' if g.get('kind') == 'cantilever' else 'girder'
-        title = ('Cantilever R502.5 (Table R602.7(2))' if word == 'cantilever'
-                 else 'Girder R502.5 (Table R602.7(2))')
+        # Owner rule: house center beam labels say Cantilever, never girder,
+        # even when an older takeoff note still used that word.
+        word = 'cantilever'
+        title = 'Cantilever R502.5 (Table R602.7(2))'
         loc = f"{g['place']} {word} {seen[g['place']]}"
         spec = f"{g['plies']}-ply {g['size']}"
         post_in = g['post_ft'] * 12.0

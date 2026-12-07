@@ -59,7 +59,9 @@ def test_deck_footing_concrete_carries_the_ten_percent_waste():
     rep = _deck()
     bags = _lines(rep, 'footing 80 lb')
     assert len(bags) == 1
-    cuft = 3 * math.pi * 0.75 ** 2 * 3.5 * 1.1          # 3 x 18 in x 3.5 ft + 10%
+    # merge with cq-fix-integ: footings follow the half-span tributary rule
+    # (R507.3.1 note e): 2 x 14 in + 1 x 18 in on this deck, x 3.5 ft, + 10%.
+    cuft = (2 * math.pi * (14 / 24.0) ** 2 + math.pi * 0.75 ** 2) * 3.5 * 1.1
     assert int(bags[0].qty) == math.ceil(cuft / 0.60)
     assert '10% waste' in bags[0].notes
 
