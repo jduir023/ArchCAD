@@ -688,8 +688,8 @@ def test_schema_optional_keys_gable_and_hip_truss_and_stick():
     truss_st = truss_stations_in(480.0, 24.0)
     stick_st = truss_stations_in(480.0, 16.0)
     span = 360.0
-    want_looks = gable_lookout_count(span)
-    assert want_looks == 32
+    want_looks = gable_lookout_count(span, eave, 4)   # OWNER6 (GC P1-S7): 24" along each rake
+    assert want_looks == 36
 
     cases = [
         ('truss-gable', dict(stations=truss_st, spacing_in=24.0,
@@ -745,7 +745,7 @@ def test_schema_optional_keys_gable_and_hip_truss_and_stick():
 def test_schema_overhang_keys_cross_check_takeoff_counts():
     """Schema barge / lookout / eave-subfascia counts match the takeoff."""
     # 30x40, 1.5 ft overhang, pitch 4. Span is the short side (30 ft).
-    looks_want = gable_lookout_count(30 * 12)
+    looks_want = gable_lookout_count(30 * 12, 18.0, 4)   # OWNER6: rake rule, as the list
     # Stick gable takeoff.
     stick = _stick_rep(30, 40)
     look_lines = [ln for ln in stick.lines

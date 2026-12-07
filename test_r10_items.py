@@ -238,7 +238,8 @@ def test_eave_walls_get_one_girt_row_less_than_end_walls():
     # lf: (30 x 8 + 32 x 7.5) x 1.1 = 528.
     assert ln[0].notes == ('36" o.c. horizontal wall nailers, one per bay: 3 rows on the '
                            'eave walls (the band is the top row), 4 on the end walls  '
-                           '(528 lf + 10% waste)')
+                           '(528 lf + 10% waste). 2x4 girts laid flat: size and spacing for the '
+                           'wind load per the building supplier or a PE')  # OWNER6 GC P1-B9
     # 16 ft walls at 36": ceil(16 / 3) = 6 rows; eaves 5, ends 6.
     # 10 bays x 5 = 50 -> 55, 8 bays x 6 = 48 -> 53: 108 (was 66 + 53 = 119).
     rep = MaterialEstimator().run([], EstimatorSettings(

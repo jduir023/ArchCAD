@@ -142,7 +142,7 @@ def test_one_hurricane_line_and_checker_substrings_kept():
     assert trusses == 34, trusses
     anchors = [ln for ln in rep.lines if ln.category == 'Concrete & Footings'
                and 'anchor' in ln.description.lower() and '1/2"' in ln.description]
-    assert anchors and anchors[0].qty == 43   # B3 GC-A20: per sill piece
+    assert anchors and anchors[0].qty == 47  # OWNER6: anchors per 16 ft stock piece (GC home J-bolts 49)
 
 
 # ── Sections and categories ──────────────────────────────────────────────────
@@ -243,7 +243,7 @@ def test_owner_style_wording():
     assert not [l for l in items if '(' in l], [l for l in items if '(' in l]
     assert 'Rear Deck' not in text and '—' not in text
     # Owner (r5): his count-size style under a material label line.
-    assert '\nSill\nAnchor bolts\n43-1/2"x10" with nut and washer\n' in text
+    assert '\nSill\nAnchor bolts\n47-1/2"x10" with nut and washer\n' in text
 
 
 def test_section_order_follows_the_sample():

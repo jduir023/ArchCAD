@@ -207,7 +207,8 @@ def test_cq_frame_gable_frame_unchanged():
     # was 1200 / 2010.
     # B4b: ridge on the long side (Main 40x20: 31 stations, was 16) and the
     # takeoff's lapped ceiling joists (2 per line); was 822 / 1302.
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1368
+    # OWNER6: lookouts 24 in along each rake (GC P1-S7), +6 boards; was 1368.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1404
     faces = _model([MAIN, WING], 'gable')
     assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1500
 

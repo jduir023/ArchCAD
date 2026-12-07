@@ -399,7 +399,7 @@ def test_kyle2_anchor_bolts_are_prince_strict_66():
         rep = MaterialEstimator().run([dict(i) for i in items],
                                       EstimatorSettings(foundation_type=fd))
         # B3 GC-A20: per sill piece (<= 16 ft), was 66 per wall plate.
-        assert key_lines_bolts(rep) == 90, (fd, key_lines_bolts(rep))
+        assert key_lines_bolts(rep) == 92, (fd, key_lines_bolts(rep))  # OWNER6: anchors per 16 ft stock piece (GC home J-bolts 49)
 
 
 def key_lines_bolts(rep):

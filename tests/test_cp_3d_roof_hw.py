@@ -188,19 +188,20 @@ def test_30x40_gable_raw_keys_counts():
     assert len(spy.raw) == 1
     raw = spy.raw[0]
     assert len(raw['barge_lines']) == 4
-    assert len(raw['lookouts']) == 32
+    assert len(raw['lookouts']) == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     assert len(raw['subfascia_runs']) == 2
     # 40 ft at 24 in: 21 truss lines, a plumb-cut tail on each eave.
     assert len(raw['tail_ends']) == 2 * 21
     assert raw['gable_mode'] == 'dropped'
     assert raw['laterals'] and raw['diagonals'] and raw['gable_braces']
-    assert rhd.gable_lookout_count(360.0) == 32
+    assert rhd.gable_lookout_count(360.0) == 32   # legacy call (no eave/pitch)
+    assert rhd.gable_lookout_count(360.0, EAVE, PITCH) == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
 
 
 def test_30x40_gable_draws_4_barges_32_lookouts_2_subfascia_4_returns():
     faces = _faces()
     assert _boards(faces, 'barge') == 4
-    assert _boards(faces, 'lookout') == 32
+    assert _boards(faces, 'lookout') == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     # Part 'eave' = 2 subfascia runs + 4 corner returns.
     assert _boards(faces, 'eave') == 2 + 4
     spec = hw.resolve_roof_hardware(
@@ -208,7 +209,7 @@ def test_30x40_gable_draws_4_barges_32_lookouts_2_subfascia_4_returns():
         [i * 24.0 for i in range(21)], along_y=True, roof_framing='truss')
     m = hw.overhang_members(spec, PLATE, PITCH, (0.0, 0.0, 360.0, 480.0))
     assert (len(m['barge']), len(m['lookout']), len(m['subfascia']),
-            len(m['return'])) == (4, 32, 2, 4)
+            len(m['return'])) == (4, 40, 2, 4)
     # Ties and bracing are still drawn (required schema).
     assert any(f.get('part') == 'tie' for f in faces)
     assert any(f.get('part') == 'brace' for f in faces)
@@ -279,7 +280,9 @@ def test_lookouts_24_oc_flat_on_the_roof_plane():
     _spec, m = _members_30x40()
     z_heel = PLATE + 3.5
     xs = sorted({round(b['p0'][0], 6) for b in m['lookout']})
-    assert xs == [i * 24.0 for i in range(16)]
+    # OWNER6: 10 per rake (ceil(221.4 / 24)), spread evenly from each end
+    # wall line to the ridge (18 in plan, 20.1 in on the slope).
+    assert xs == sorted([i * 18.0 for i in range(10)] + [360.0 - i * 18.0 for i in range(10)])
     for b in m['lookout']:
         (x0, y0, z0), (x1, y1, z1) = b['p0'], b['p1']
         assert (b['w'], b['d']) == (3.5, 1.5)
@@ -312,7 +315,7 @@ def test_outlooker_mode_keeps_the_end_truss_full_height():
     with _Provider(outlooker):
         faces = _faces()
     assert _end_chord_top(faces) == pytest.approx(peak)
-    assert _boards(faces, 'lookout') == 32
+    assert _boards(faces, 'lookout') == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
 
 
 def test_new_parts_stream_after_the_shell():
@@ -414,7 +417,7 @@ def test_new_model_only_adds_faces_after_the_base_frame():
         old = _faces()
     new = _faces()
     added = [f for f in new if f.get('part') in NEW_PARTS]
-    assert len(added) == (4 + 32 + 2 + 4) * FACES_PER_BOARD
+    assert len(added) == (4 + 40 + 2 + 4) * FACES_PER_BOARD  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     kept = [f for f in new if f.get('part') not in NEW_PARTS]
     assert len(kept) == len(old)
     moved = sum(1 for a, b in zip(old, kept) if a != b)
@@ -461,7 +464,7 @@ def test_30x40_stick_gable_counts():
     raw = spy.raw[0]
     assert raw['gable_mode'] is None
     assert len(raw['barge_lines']) == 4
-    assert len(raw['lookouts']) == 32
+    assert len(raw['lookouts']) == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     assert len(raw['subfascia_runs']) == 2
     # CQ-21 B4: rafters at the takeoff's rafter spacing (16 in): 40 ft -> 31 lines.
     assert len(raw['tail_ends']) == 2 * 31
@@ -469,7 +472,7 @@ def test_30x40_stick_gable_counts():
     # Stick-built: no truss laterals, diagonals or gable braces (schema).
     assert raw['laterals'] == [] and raw['diagonals'] == [] and raw['gable_braces'] == []
     assert _boards(faces, 'barge') == 4
-    assert _boards(faces, 'lookout') == 32
+    assert _boards(faces, 'lookout') == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     assert _boards(faces, 'eave') == 2 + 4
     assert any(f.get('part') == 'tie' for f in faces)
     assert not any(f.get('part') == 'brace' for f in faces)
@@ -492,7 +495,7 @@ def test_stick_lookouts_sit_over_the_gable_end_wall_and_rafter():
                                     along_y=True, roof_framing='stick')
     assert spec['gable_mode'] is None
     m = hw.overhang_members(spec, PLATE, PITCH, bb)
-    assert len(m['lookout']) == 32
+    assert len(m['lookout']) == 40  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge
     z_heel = PLATE + 3.5
     for b in m['lookout']:
         (x0, y0, z0), (x1, y1, z1) = b['p0'], b['p1']
@@ -582,7 +585,7 @@ def test_mainwindow_3d_build_passes_document_roof_framing(tmp_path, estimator,
             for rich in (False, True):
                 faces = win._build_3d_faces('gable', rich=rich)[0]
                 assert _boards(faces, 'barge') == 4
-                assert _boards(faces, 'lookout') == 32
+                assert _boards(faces, 'lookout') == 36  # OWNER6 (GC P1-S7): 24 in along each rake, eave edge to ridge (pitch 4)
         assert calls and all(c == (framing, mode) for c in calls), calls
     finally:
         try:

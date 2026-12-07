@@ -149,13 +149,21 @@ def hardware_run_length_in(rec: dict) -> float:
     return math.hypot(dx, dy)
 
 
-def gable_lookout_count(span_in: float) -> int:
-    """Lookouts at 24 in o.c. across the span, both gable ends.
+def gable_lookout_count(span_in: float, eave_in: float | None = None,
+                        pitch: float | None = None) -> int:
+    """Lookouts on both gable ends.
 
-    Same count the estimator uses: (floor(span_in / 24) + 1) * 2.
+    With the eave overhang and pitch (OWNER6, GC P1-S7, the count the
+    estimator lists): 24 in o.c. along each rake on the slope, eave edge to
+    ridge, 4 rakes = 4 x ceil(rake / 24). Without them (legacy callers):
+    (floor(span_in / 24) + 1) * 2.
     """
     if span_in <= 0:
         return 0
+    if eave_in is not None and pitch is not None:
+        rake = ((float(span_in) / 2.0 + float(eave_in))
+                * math.sqrt(1.0 + (float(pitch) / 12.0) ** 2))
+        return 4 * int(math.ceil(rake / 24.0 - 1e-9))
     return (int(math.floor(float(span_in) / 24.0)) + 1) * 2
 
 
@@ -224,8 +232,14 @@ def _overhang_draw_keys(*, bb, plate_z, pitch, eave, stations, along_y,
             t = 0.0 if abs(den) < 1e-9 else (span_pos - mid_s) / den
             return z_ridge + t * (z_plate - z_ridge)
 
-        n_across = gable_lookout_count(abs(s1 - s0)) // 2
-        xs = [s0 + i * 24.0 for i in range(n_across)]
+        # OWNER6: 24 in along each rake on the slope, from the eave edge
+        # up both rakes (same count as the list, gable_lookout_count).
+        n_side = gable_lookout_count(abs(s1 - s0), eave, pitch) // 4
+        # Spread evenly from each gable wall line up to the ridge, so every
+        # lookout sits over the end wall and the first rafter.
+        step = half / n_side if n_side else 0.0
+        xs = ([s0 + i * step for i in range(n_side)]
+              + [s1 - i * step for i in range(n_side)])
         if len(stations) >= 2:
             inner_lo, inner_hi = stations[1], stations[-2]
             for s in xs:
