@@ -5488,6 +5488,10 @@ def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None,
     _fl = framing_layout
     grade = _grade_z(foundation)
     top = 0.0
+    if _EST_SETTINGS is not None:
+        # The deck stands as high above grade as the deck settings say (the
+        # takeoff's post height), not at the house floor level.
+        top = grade + float(_fl.deck_height_in(_EST_SETTINGS))
     bot = max(grade + 0.35, top - 1.0)
     _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], bot, top, 'deck', 1)
     lay = _fl.deck_layout((x0, y0, x1, y1), house_rooms, _fl_settings(foundation), spacing)
@@ -7881,6 +7885,9 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _hr = list(_hr) + [{
                         'type': 'room', 'x': _wb[0], 'y': _wb[1],
                         'w': _wb[2] - _wb[0], 'h': _wb[3] - _wb[1]}]
+            if _EST_SETTINGS is not None and not framing_layout._est().deck_has_band(
+                    _EST_SETTINGS):
+                _hr = []            # slab: no floor band to bolt a ledger to
             _sp = next((d.get('spacing') for d in g['items']
                         if d.get('type') == 'joist_fill' and d.get('spacing')), None)
             # The deck's drawn posts, as the takeoff assigns them (_post_at_room, CQ r9).

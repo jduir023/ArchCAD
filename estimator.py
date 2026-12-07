@@ -3626,6 +3626,8 @@ class MaterialEstimator:
         self._girder_footing_posts = 0
         self._upper_girder_posts = 0
         self._house_cant_plies = 0      # GC-A31: widest house cantilever
+        # Typed / drawn decks as sized for the takeoff, read by Code Check.
+        self.deck_plans = []
         # Freestanding deck posts under the beam lines only (qb-gc3 fix 9);
         # set by _calc_substructure, read by _count_posts.
         self._deck_beam_post_total = None
@@ -3885,7 +3887,11 @@ class MaterialEstimator:
         # (its own line and footings), not the house's (CQ r9, Wren house).
         house_posts = posts_placed
         deck_posts: dict = {}
-        if classify and not drawn_only and want_sub:
+        # A typed or drawn deck is counted on a slab too (GC B4g ruling): the
+        # slab turns off the house floor, not the deck (deck_has_band).
+        deck_sub = settings.include_substructure
+        deck_boards = settings.include_decking
+        if classify and not drawn_only and deck_sub:
             for room in model['open_rooms']:
                 if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
                     continue
@@ -3912,15 +3918,16 @@ class MaterialEstimator:
                             report, sched, mine,
                             replace(settings, decking_type='deck_board'),
                             prefix=f'{label}: ')
-        if classify and not drawn_only and (want_sub or want_decking):
+        if classify and not drawn_only and (deck_sub or deck_boards):
             for room in model['open_rooms']:
-                if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
+                if not self._is_deck_like(room):
                     continue
                 mine = [jf for jf in deck_jf if self._center_inside(jf, [room])]
-                self._calc_house_deck(report, sched, room, mine,
-                                      model['ground_enc'], settings,
-                                      framing=want_sub, boards=want_decking,
-                                      drawn_posts=deck_posts.get(id(room), []))
+                self._calc_house_deck(
+                    report, sched, room, mine,
+                    model['ground_enc'] if self.deck_has_band(settings) else [],
+                    settings, framing=deck_sub, boards=deck_boards,
+                    drawn_posts=deck_posts.get(id(room), []))
         # Upper floors get their own joists, rim, and Advantech even on a slab.
         # The first floor stays empty when the foundation is a slab. Each
         # upper floor is the rooms drawn on it, else the 1st-floor house.
@@ -4668,8 +4675,19 @@ class MaterialEstimator:
 
     # A typed section that has nothing to attach to is said, never skipped.
     TYPED_SECTION_NO_ROOM = (
-        '{name} typed in Sections but no room to attach it - not counted')
+        '{name} typed in Sections is not drawn as a room - not counted')
+    # A typed house-body row this close to the wall box (each side, inches)
+    # is the box itself: nothing to warn about.
+    _HOUSE_BODY_TOL_IN = 24.0
     _ATTACH_TOL_IN = 6.0
+
+    @classmethod
+    def _is_house_body(cls, d: dict, bw: float, bh: float) -> bool:
+        """A typed row sized to the wall box (either way round)."""
+        tol = cls._HOUSE_BODY_TOL_IN
+        w, h = d['w'], d['h']
+        return ((abs(w - bw) <= tol and abs(h - bh) <= tol)
+                or (abs(w - bh) <= tol and abs(h - bw) <= tol))
 
     def _rooms_from_walls_and_sections(self, walls: list, sections: list,
                                        classify: bool, n_stories: int,
@@ -4720,6 +4738,8 @@ class MaterialEstimator:
             lab = name.lower()
             kind = self._room_kind(d, classify)
             fits = d['w'] <= bw + self._ATTACH_TOL_IN
+            if kind == 'conditioned' and self._is_house_body(d, bw, bh):
+                continue            # the wall box is this row (kyles Main)
             if kind != 'open' or not fits:
                 if warnings is not None:
                     msg = self.TYPED_SECTION_NO_ROOM.format(name=name)
@@ -6712,6 +6732,34 @@ class MaterialEstimator:
     # Owner 2026-12-06 7:22: national code (2024 IRC), not a state code.
     # Appended to deck/porch footing notes; the R507.3.1 / AWC DCA 6
     # diameters stay as they are (cells not yet re-read against 2024 by GC).
+    # Deck footing concrete is ordered with 10% over (GC, Dec 6 2026).
+    _DECK_FOOTING_WASTE = 0.10
+
+    @classmethod
+    def _is_deck_like(cls, room: dict) -> bool:
+        """A deck or balcony row, or a porch typed in Sections (a typed porch
+        is a framed, ledgered floor like a deck; a drawn porch room keeps its
+        own handling)."""
+        label = room.get('label', '')
+        if cls._has_word(label, ('deck', 'balcony')):
+            return True
+        return bool(room.get('_typed_section')) and cls._has_word(label, ('porch',))
+
+    @staticmethod
+    def deck_post_tribs(span_ft: float, L_ft: float, per_beam: int,
+                        beams: int) -> list:
+        """Deck area each post carries (sq ft), the way the footing table
+        reads it: the full joist span times the share of the beam the post
+        holds (half a bay at an end post, a full bay at an inner post)."""
+        per_beam = max(1, int(per_beam))
+        if per_beam == 1:
+            one = [span_ft * L_ft]
+        else:
+            bay = L_ft / (per_beam - 1)
+            one = ([span_ft * bay / 2.0] + [span_ft * bay] * (per_beam - 2)
+                   + [span_ft * bay / 2.0])
+        return one * max(1, int(beams))
+
     _KY_DECK_FOOTING_NOTE = (
         'Deck footings sized per 2024 IRC Table R507.3.1 / AWC DCA 6; '
         'confirm with the local building official.')
@@ -7613,6 +7661,14 @@ class MaterialEstimator:
                    (2 * tr + (n if plan['closed_risers'] else 0)) * plan['stringers'] * 2,
                    'each', '2 per board per stringer')
 
+    @staticmethod
+    def deck_has_band(settings) -> bool:
+        """True when the house has a floor rim / band board a deck ledger can
+        bolt to (2024 IRC R507.9). A slab house has none at the first floor,
+        so its deck stands free on its own beams. One rule for the takeoff and
+        the 3D view."""
+        return str(getattr(settings, 'foundation_type', '') or '') != 'slab'
+
     def _calc_house_deck(self, report: MaterialReport, sched: LumberSchedule,
                          room: dict, fills: list[dict], house_rooms: list[dict],
                          settings: EstimatorSettings, framing: bool = True,
@@ -7626,7 +7682,7 @@ class MaterialEstimator:
         over round footings (R507.3.1). Over 30" above grade the open sides
         get a 36" guard (2024 IRC R321.1)."""
         from code_tables import (min_deck_joist, DECK_JOIST_SPANS,
-                                 deck_footing_dia_in)
+                                 deck_footing_dia_in, DECK_FOOTING_MAX_TRIB_FT2)
         cat = self.CAT_DECKS
 
         def _run(ft):
@@ -7715,9 +7771,12 @@ class MaterialEstimator:
                        ceil_qty(n_joists * (1 + waste / 100)), 'pcs',
                        f'{n_joists} joists @ {sp:.0f}" o.c. spanning {span_ft:.1f} ft '
                        f'(IRC R507.6, max {DECK_JOIST_SPANS.get(joist, {}).get(int(sp), 0)} ft)')
+            # One outer rim against a ledger; a free-standing deck is rimmed
+            # on both ends (the 3D deck draws both).
             for stock, cnt in sorted(_run(L_ft).items()):
-                report.add(cat, f'{pre}PT {joist} rim joist × {stock}\'', cnt, 'pcs',
-                           'Outer rim')
+                report.add(cat, f'{pre}PT {joist} rim joist × {stock}\'',
+                           cnt * (1 if ledger_axis else 2), 'pcs',
+                           'Outer rim' if ledger_axis else 'Rim on both ends (free-standing)')
             # Beam on posts: Table R507.5(1) at the next joist-span column.
             snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
             species = self._lumber_species(settings)
@@ -7781,22 +7840,55 @@ class MaterialEstimator:
                            f'{per_beam} per beam, {height_ft:.1f} ft above grade (IRC R507.4)'
                            + (self._DECK_POST_CAP_NOTE if self._deck_post_capped(
                                L_ft, None if is_pe else post_sp) else ''))
-            # Footings: diameter from the tributary area (IRC R507.3.1).
-            # Each beam carries joists from one side over the full joist
-            # span, so do not divide by the beam count again.
-            trib = (span_ft / 2.0) * (L_ft / max(1, per_beam - 1))
-            dia = deck_footing_dia_in(trib) or float(settings.footing_dia_in)
-            dia = max(float(settings.footing_dia_in), 2 * ceil_qty(dia / 2))
+            # Footings: each post's diameter from the area it carries (IRC
+            # R507.3.1): an end post half a bay, an inner post a full bay, over
+            # the full joist span. The set footing size is the floor.
+            tribs = self.deck_post_tribs(span_ft, L_ft, per_beam, beams)
+            if len(tribs) != n_posts:
+                # drawn posts: the largest areas first (the conservative read)
+                tribs = (sorted(tribs, reverse=True)[:n_posts] if n_posts < len(tribs)
+                         else tribs + [min(tribs)] * (n_posts - len(tribs)))
             depth_ft = self._footing_depth_ft(settings)
-            report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
-                       ceil_qty(depth_ft / 4) * n_posts, 'pcs',
-                       f'{n_posts} footings, {trib:.0f} sqft each (IRC R507.3.1) '
-                       + self._KY_DECK_FOOTING_NOTE)
-            cuft = math.pi * (dia / 24.0) ** 2 * depth_ft * n_posts
+            dias, past = [], []
+            for _t in tribs:
+                _d = deck_footing_dia_in(_t)
+                if _d is None:
+                    past.append(_t)
+                    _d = float(settings.footing_dia_in)
+                dias.append(max(float(settings.footing_dia_in), 2 * ceil_qty(_d / 2)))
+            if past:
+                _m = (f'{label}: a post carries {max(past):.0f} sq ft, past the '
+                      f'{DECK_FOOTING_MAX_TRIB_FT2:.0f} sq ft of 2024 IRC Table R507.3.1; '
+                      f'that footing needs an engineer.')
+                if _m not in report.warnings:
+                    report.warnings.append(_m)
+            groups: dict = {}
+            for _t, _d in zip(tribs, dias):
+                groups.setdefault(_d, []).append(_t)
+            for dia, ts in sorted(groups.items()):
+                _lo, _hi = round(min(ts)), round(max(ts))
+                _area = (f'{_lo} sqft each' if _lo == _hi
+                         else f'{_lo}-{_hi} sqft carried')
+                report.add(cat, f'{pre}{dia:.0f}" dia. footing tube form (4 ft)',
+                           ceil_qty(depth_ft / 4) * len(ts), 'pcs',
+                           f'{len(ts)} footing{"s" if len(ts) != 1 else ""}, {_area} '
+                           f'(IRC R507.3.1) ' + self._KY_DECK_FOOTING_NOTE)
+            cuft_net = sum(math.pi * (d / 24.0) ** 2 * depth_ft for d in dias)
+            cuft = cuft_net * (1 + self._DECK_FOOTING_WASTE)
+            _mix = ' + '.join(f'{len(ts)} × {d:.0f}"' for d, ts in sorted(groups.items()))
             self._add_concrete(report, f'{pre}Deck footing concrete (ready-mix)', cuft,
-                               settings, f'{n_posts} footings {dia:.0f}" × {depth_ft:.1f} ft',
+                               settings, f'{_mix} footings × {depth_ft:.1f} ft, '
+                               f'+{self._DECK_FOOTING_WASTE * 100:.0f}% waste',
                                bag_desc=f'{pre}Deck footing 80 lb concrete bags',
                                small_default=True, category=cat)
+            self.deck_plans.append({
+                'label': label, 'ledger_axis': ledger_axis, 'span_ft': span_ft,
+                'L_ft': L_ft, 'spacing': sp, 'joist': joist, 'beams': beams,
+                'beam_spec': spec, 'plies': plies, 'beam_pe': bool(is_pe),
+                'beam_note': beam_note, 'per_beam': per_beam, 'posts': n_posts,
+                'post_size': post, 'height_ft': height_ft, 'tribs': list(tribs),
+                'footing_dias': list(dias), 'footing_depth_in': depth_ft * 12.0,
+                'ledger_in': ledger_in})
             base = 'ABU66' if post == '6x6' else 'ABU44'
             report.add(cat, f'{pre}Simpson {base} post base', n_posts, 'each')
             import takeoff_rules as _tr
@@ -15858,6 +15950,16 @@ class CodeChecker:
         windows    = [d for d in scene_items if d.get('type') == 'window']
         rooms      = [d for d in scene_items if d.get('type') == 'room']
 
+        # A deck typed in Sections on a walls-only file has no joist bay or
+        # post in the scene: its members are the takeoff's, so its R507 rows
+        # read them (joist, beam, ledger, posts, footings).
+        typed_plans = []
+        if walls and not rooms and not joistfills and not posts:
+            typed_plans = self._typed_deck_plans(report, scene_items, settings)
+        typed_posts = self._typed_deck_posts(typed_plans)
+        if typed_posts:
+            posts = typed_posts
+
         self._check_joists(report, joistfills, settings, species, sp_txt)
         self._check_blocking(report, joistfills, settings)
         self._check_cantilevers(report, joistfills, settings, species, sp_txt)
@@ -15867,6 +15969,7 @@ class CodeChecker:
         self._check_rafters(report, rooms, walls, settings, ky, scene_items,
                             species, sp_txt)
         self._check_headers(report, walls, doors, windows, settings)
+        self._check_typed_decks(report, typed_plans, species, sp_txt)
 
         # IRC stairs, egress, guards, anchor bolts, studs, fireblocking,
         # roof uplift (Wren FAIL 8). The rows live in code_checks_irc.py.
@@ -15880,6 +15983,96 @@ class CodeChecker:
                        'run', f'error: {type(exc).__name__}: {exc}', 'WARN')
 
         return report
+
+    # ── Typed decks (walls-only files) ────────────────────────────────────────
+
+    @staticmethod
+    def _typed_deck_plans(report: CodeReport, scene_items: list[dict],
+                          settings: EstimatorSettings) -> list[dict]:
+        """The deck / porch members the takeoff sizes for sections typed in
+        Sections. Empty when the file has none."""
+        import copy
+        if not [s for s in (getattr(settings, 'building_sections', None) or [])
+                if MaterialEstimator._has_word(
+                    s.get('label', ''), ('deck', 'balcony', 'porch'))]:
+            return []
+        try:
+            est = MaterialEstimator()
+            est.run(copy.deepcopy(scene_items), copy.deepcopy(settings))
+            return list(getattr(est, 'deck_plans', None) or [])
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception('typed deck code check failed')
+            report.add('Deck R507', 'typed deck',
+                       'Typed deck rows did not run (see log)', 'run',
+                       f'error: {type(exc).__name__}: {exc}', 'WARN')
+            return []
+
+    @staticmethod
+    def _typed_deck_posts(plans: list[dict]) -> list[dict]:
+        out = []
+        for pl in plans:
+            for i, (trib, dia) in enumerate(zip(pl['tribs'], pl['footing_dias'])):
+                out.append({'_loc': f"{pl['label']} post {i + 1}",
+                            'trib_area_ft2': float(trib),
+                            'footing_dia_in': dia,
+                            'footing_depth_in': pl['footing_depth_in'],
+                            'post_size': pl['post_size'],
+                            'post_height_ft': pl['height_ft']})
+        return out
+
+    def _check_typed_decks(self, report: CodeReport, plans: list[dict],
+                           species: str | None, sp_txt: str):
+        """IRC R507 rows for decks typed in Sections: joists (R507.6), beam
+        (R507.5), ledger (R507.9) and the free-standing note. Posts (R507.4)
+        and footings (R507.3) are read from the same members in _check_posts and
+        _check_footings."""
+        import takeoff_rules as _tr
+        for pl in plans:
+            loc = pl['label']
+            span_ft, L_ft, sp = pl['span_ft'], pl['L_ft'], pl['spacing']
+            required = min_deck_joist(span_ft, sp, species)
+            provided = pl['joist']
+
+            def _nom(sz):
+                return int(sz.split('x')[1]) if 'x' in sz else 0
+            bad = required == '2x12+' or _nom(required) > _nom(provided)
+            report.add('Joist Fill', loc,
+                       f'Joist size for {span_ft:.1f} ft span @ {sp:g}" o.c. '
+                       f'(IRC R507.6' + (f', {sp_txt})' if sp_txt else ')'),
+                       required, provided, 'ERROR' if bad else 'OK')
+            if pl['beam_pe']:
+                report.add('Beam', loc,
+                           f'Deck beam for a {span_ft:.1f} ft joist span, {L_ft:.1f} ft '
+                           f'beam is past IRC Table R507.5(1)',
+                           'engineered beam', 'PE sized', 'WARN')
+            else:
+                report.add('Beam', loc,
+                           f'Deck beam for a {span_ft:.1f} ft joist span, '
+                           f'{L_ft:.1f} ft beam, {pl["per_beam"]} posts per beam '
+                           f'(IRC R507.5(1))',
+                           pl['beam_spec'], pl['beam_spec'], 'OK')
+            if pl['ledger_axis']:
+                ledger = _tr.deck_ledger_size(pl['joist'])
+                report.add('Ledger', loc,
+                           'Ledger size (IRC R507.9.1.1: 2x8 minimum, not shallower '
+                           'than the joists)', ledger, ledger, 'OK')
+                _n, lag_oc, lag_past = _tr.deck_ledger_fastener_count(
+                    pl['ledger_in'], span_ft)
+                if lag_past:
+                    report.add('Ledger', loc,
+                               'Ledger lag spacing: joist span past the 18 ft column '
+                               'of IRC Table R507.9.1.3(1)',
+                               'engineered connection', 'not designed', 'WARN')
+                else:
+                    report.add('Ledger', loc,
+                               f'Ledger 1/2" lag spacing for a {span_ft:.1f} ft joist '
+                               f'span (IRC Table R507.9.1.3(1))',
+                               f'{lag_oc:g}" o.c.', f'{lag_oc:g}" o.c.', 'OK')
+            else:
+                report.add('Ledger', loc,
+                           'Free-standing deck: no house ledger; a beam and posts '
+                           'at each end (IRC R507.2)', 'own beams', 'two beams', 'OK')
 
     # ── Individual checks ─────────────────────────────────────────────────────
 
@@ -16074,9 +16267,9 @@ class CodeChecker:
 
         tab_soil = soil_blk or 1500
         for idx, post in enumerate(all_posts):
-            loc = f'post {idx + 1}'
+            loc = post.get('_loc') or f'post {idx + 1}'
             trib_ft2 = post.get('trib_area_ft2', 0) or 0
-            basis = 'stored on post'
+            basis = 'takeoff deck' if post.get('_loc') else 'stored on post'
             if trib_ft2 <= 0 and drawn_trib[idx]:
                 trib_ft2 = drawn_trib[idx]
                 basis = 'from drawn posts'
@@ -16134,7 +16327,7 @@ class CodeChecker:
         all_posts = posts if posts else self._implied_posts(joistfills, settings)
 
         for idx, post in enumerate(all_posts):
-            loc  = f'post {idx + 1}'
+            loc  = post.get('_loc') or f'post {idx + 1}'
             ht   = post.get('post_height_ft', settings.post_height_ft)
             size = post.get('post_size', '4x4')
             max_ht = POST_MAX_HEIGHTS.get(size, 8.0)
