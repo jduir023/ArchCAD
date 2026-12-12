@@ -7302,6 +7302,12 @@ class MainWindow(QMainWindow):
         faces, kw, key = payload
         self._3d_stale = False                   # UX2-1: opening the 3D view builds from the plan
         dlg = self._reusable_3d_dialog()
+        if dlg is not None:
+            # UX2-1c: an estimator / foundation change is a plan change. Opening the
+            # kept (stealth or hidden) dialog re-reads the plan into its combos and
+            # story items first; the geometry swap follows in the paths below.
+            self._viewer3d_dialog = dlg
+            self._sync_open_3d(reset=False, force=True, even_hidden=True)
         if dlg is not None and self._3d_house_ready(dlg, key):
             self._viewer3d_dialog = dlg
             try:
@@ -7312,8 +7318,6 @@ class MainWindow(QMainWindow):
             self._hide_lightweight_3d_loading()
             self._reveal_3d_dialog(dlg)
             self._bind_3d_signals(dlg)
-            # UX2-1: showing the 3D view rebuilds it from the plan once.
-            self._sync_open_3d(reset=False, force=True, even_hidden=True)
             self._3d_stale = False
             self._update_3d_stale_ui()
             return
