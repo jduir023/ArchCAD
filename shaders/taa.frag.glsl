@@ -19,8 +19,13 @@ vec3 ycocg2rgb(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z
 // task 8.6: every input is sanitised (NaN / Inf -> 0, negatives -> 0, <= HDR_MAX) and a
 // non-finite history pixel is dropped (that pixel restarts from the current frame), so one
 // bad pixel can never live on in the running mean or spread through the 3x3 clamp.
-vec3 tm(vec3 c) { c = hdr_safe(c); return c / (1.0 + luminance(c)); }
-vec3 itm(vec3 c) { c = max(c, 0.0); return hdr_safe(c / max(1.0 - luminance(c), 1e-4)); }
+// UX1 (owner: glow while panning): the old pair was c / (1 + luma) and c / (1 - luma).  A tm() colour can have a
+// channel above 1 (saturated blue), and the YCoCg clamp + mix in the moving-pixel path can leave a colour whose
+// luma reaches 1, so itm() divided by ~1e-4 and wrote HDR_MAX; bloom then spread it into a glow that only showed
+// while the camera moved.  Max-channel (Karis) pair: every tm() channel is < 1 and itm() is bounded.
+float max3(vec3 c) { return max(c.r, max(c.g, c.b)); }
+vec3 tm(vec3 c) { c = hdr_safe(c); return c / (1.0 + max3(c)); }
+vec3 itm(vec3 c) { c = clamp(c, 0.0, 0.995); return hdr_safe(c / max(1.0 - max3(c), 5e-3)); }
 void main() {
     vec2 ts = 1.0 / vec2(textureSize(u_current, 0));
     vec3 cur = tm(texture(u_current, v_uv).rgb);
