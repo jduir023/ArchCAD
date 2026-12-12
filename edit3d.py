@@ -162,6 +162,41 @@ def room_edge_moves(wall, old_line, mx, my, eps=JOIN_EPS_IN):
     return out
 
 
+def rooms_follow_moved_walls(moved):
+    """BUG-6f760a3-1: a plain 2D drag of a wall (the canvas moves the items itself and pushes one
+    _MoveCmd) must carry the rooms whose edge lies on it, like the 3D wall move and the structure resize
+    do.  moved is the canvas list [(item, old_pos, new_pos)] after the drag has been applied.
+    Rooms that were dragged themselves (a rubber-band selection) are left alone; a room that has
+    edges on several dragged walls follows all of them.  Returns {room: (old_rect, new_rect)}."""
+    moved_ids = {id(it) for it, _o, _n in moved}
+    acc = {}
+    for it, old, new in moved:
+        if getattr(it, 'item_type', None) != 'wall' or not hasattr(it, 'line'):
+            continue
+        dx, dy = new.x() - old.x(), new.y() - old.y()
+        x1, y1, x2, y2 = scene_line(it)
+        old_line = (x1 - dx, y1 - dy, x2 - dx, y2 - dy)
+        for room, (orect, nrect) in room_edge_moves(it, old_line, dx, dy).items():
+            if id(room) in moved_ids:
+                continue
+            cur = acc.setdefault(room, [orect, list(_rect_edges(orect))])
+            o_e, n_e = _rect_edges(orect), _rect_edges(nrect)
+            for k in range(4):
+                if abs(n_e[k] - o_e[k]) > 1e-9:
+                    cur[1][k] = n_e[k]
+    out = {}
+    for room, (orect, e) in acc.items():
+        new = (min(e[0], e[2]), min(e[1], e[3]), abs(e[2] - e[0]), abs(e[3] - e[1]))
+        if new != orect and new[2] >= 12.0 and new[3] >= 12.0:
+            out[room] = (orect, new)
+    return out
+
+
+def _rect_edges(r):
+    x, y, w, h = r
+    return (x, y, x + w, y + h)
+
+
 def _line_len(line):
     return math.hypot(line[2] - line[0], line[3] - line[1])
 

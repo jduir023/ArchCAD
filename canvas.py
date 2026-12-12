@@ -1682,8 +1682,38 @@ class CADCanvas(QGraphicsView):
                     if abs(item.pos().x()-old.x()) + abs(item.pos().y()-old.y()) > 0.01
                 ]
                 if moved:
-                    self._undo_stack.push(_MoveCmd(moved))
+                    self._push_move(moved)
                 self._move_origins = {}
+
+    def _push_move(self, moved):
+        """One undo step for a finished select-mode drag.  BUG-6f760a3-1: a dragged wall carries the
+        rooms whose edge lies on it (same rule as the 3D wall move), in the same undo step."""
+        follow = {}
+        if any(getattr(it, 'item_type', None) == 'wall' for it, _o, _n in moved):
+            try:
+                import edit3d
+                follow = edit3d.rooms_follow_moved_walls(moved)
+            except Exception:
+                _crash_log.note_swallowed('canvas._push_move')
+                follow = {}
+        if not follow:
+            self._undo_stack.push(_MoveCmd(moved))
+            return
+        import edit3d
+        edit3d.apply_wall_lines(follow)
+
+        def _a(m=dict(follow)):
+            edit3d.apply_wall_lines(m)
+
+        def _r(m=dict(follow)):
+            edit3d.revert_wall_lines(m)
+        st = self._undo_stack
+        st.beginMacro(f'Move {len(moved)} item(s)')
+        try:
+            st.push(_MoveCmd(moved))
+            st.push(_PropCmd('Rooms follow the wall', _a, _r))
+        finally:
+            st.endMacro()
 
     def scrollContentsBy(self, dx: int, dy: int):
         super().scrollContentsBy(dx, dy)
