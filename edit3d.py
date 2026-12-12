@@ -599,6 +599,7 @@ class DragGhost:
 
 
 MARKER_HIT_PX = 14.0
+HANDLE_HIT_PX = 10.0        # a press this close to a drawn room handle grabs it
 
 
 def structure_marker_points(host, z=48.0, story=1):
@@ -609,6 +610,26 @@ def structure_marker_points(host, z=48.0, story=1):
         return []
     x0, y0, x1, y1 = ext
     return [('x', (x1, (y0 + y1) / 2.0, z)), ('y', ((x0 + x1) / 2.0, y1, z))]
+
+
+def selected_room_handle_hits(host, view):
+    """[(room, handle index, (screen x, y), (plan x, y))] for the handles of the selected room(s) that
+    are in front of the camera (Edit in 3D on).  A room resizes only after it is selected."""
+    if host is None or not edit_enabled(host):
+        return []
+    import resize_handles
+    out = []
+    for it in host._canvas.scene().selectedItems():
+        if _is_room(it):
+            a = resize_handles.adapter_for(it)
+            if a is None:
+                continue
+            for i, hp in enumerate(a.handles()):
+                sp = it.mapToScene(hp)
+                p = screen_point(view, sp.x(), sp.y(), 0.0)
+                if p is not None:
+                    out.append((it, i, p, (sp.x(), sp.y())))
+    return out
 
 
 class EdgeMarkers:
@@ -640,24 +661,12 @@ class EdgeMarkers:
         """[(axis, (sx, sy))] for the markers that are in front of the camera."""
         return self.ctl.marker_screen_points()
 
+    def selected_handle_hits(self):
+        return selected_room_handle_hits(self.ctl.host, self.view)
+
     def selected_handles(self):
         """Screen points of the handles of the selected room (resizes after it is selected)."""
-        host = self.ctl.host
-        if host is None or not edit_enabled(host):
-            return []
-        import resize_handles
-        pts = []
-        for it in host._canvas.scene().selectedItems():
-            if _is_room(it):
-                a = resize_handles.adapter_for(it)
-                if a is None:
-                    continue
-                for hp in a.handles():
-                    sp = it.mapToScene(hp)
-                    p = screen_point(self.view, sp.x(), sp.y(), 0.0)
-                    if p is not None:
-                        pts.append(p)
-        return pts
+        return [h[2] for h in self.selected_handle_hits()]
 
     def _signature(self):
         host = self.ctl.host
@@ -838,6 +847,19 @@ class Drag3DController:
                 out.append((axis, p))
         return out
 
+    def room_handle_at(self, x, y):
+        """BUG-6f760a3-2: (room, handle index, plan point) of a selected room's drawn handle within
+        HANDLE_HIT_PX of widget point (x, y), else None.  The handles sit on the floor at the room's
+        edge, where a 3D pick returns the wall / foundation / ground, not the room."""
+        if self.host is None or not edit_enabled(self.host) or 'resize' not in edit_kinds(self.host):
+            return None
+        best = None
+        for room, idx, (sx, sy), plan in selected_room_handle_hits(self.host, self.view):
+            d = math.hypot(sx - x, sy - y)
+            if d <= HANDLE_HIT_PX and (best is None or d < best[0]):
+                best = (d, room, idx, plan)
+        return best[1:] if best else None
+
     def marker_at(self, x, y):
         """The structure edge marker within MARKER_HIT_PX of widget point (x, y), else None."""
         best = None
@@ -862,6 +884,18 @@ class Drag3DController:
         pick = getattr(self.view, 'pick_at', None)
         if pick is None:
             return False
+        hh = self.room_handle_at(pos.x(), pos.y())
+        if hh is not None:
+            # A drag that starts on a drawn handle of the selected room resizes that room (one
+            # ResizeCmd, outline ghost); start_plan is the handle itself so the nearest-handle pick
+            # in resize_from_plan_delta is exactly this one.
+            import resize_handles
+            room, _idx, hplan = hh
+            self._st = {'item': room, 'kind': 'resize', 'press': (float(pos.x()), float(pos.y())),
+                        'z': 0.0, 'editing': False, 'preview': None, 'before': None,
+                        'rstate': resize_handles.adapter_for(room).state(), 'hosted_press': None,
+                        'start_plan': (float(hplan[0]), float(hplan[1])), 'fine': False}
+            return True
         axis = self.marker_at(pos.x(), pos.y()) if 'resize' in edit_kinds(self.host) else None
         if axis is not None:
             ext = structure_extent(self.host._canvas)
