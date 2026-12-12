@@ -260,6 +260,16 @@ void proc_framing(vec2 uv, vec3 T, vec3 B, vec3 Nn, mat3 tbn, inout Surface s) {
                 r += 0.9 * kr * exp(-dk * dk * 0.25);
             }
         }
+        if (has_map(0)) {
+            // UX1: CC0 Wood049 grain (the pre-r12 lumber look) along the member: 48 in along u, stretched across
+            // (the old lumber uv_scale 1 x 0.25).  It carries the grain at framing-view distances, where the
+            // procedural rings below fade out; end grain keeps the rings only.
+            if (!endf) {
+                vec3 gt = srgb_to_linear(tex_tiled(u_albedo_map, vec2(u, uv.y) * vec2(1.0 / 48.0, 0.25 / 48.0)).rgb);
+                float g = luminance(gt) / max(u_tint_ref, 1e-3);
+                col *= mix(1.0, clamp(g, 0.45, 1.6), 0.9);
+            }
+        }
         float ring = fract(r * rpi);
         float lw = smoothstep(0.55, 0.80, ring) * (1.0 - smoothstep(0.88, 1.0, ring));   // latewood band
         float ring_k = endf ? 0.30 : 0.22;

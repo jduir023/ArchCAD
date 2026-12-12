@@ -405,6 +405,15 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
             from denngl_passes import framing_mat
             out['frame'] = framing_mat.frame_uniform(key)
             out['tint_mode'] = 0
+            # UX1: sawn / PT lumber keeps the CC0 Wood049 grain it had before r12 (the procedural rings are
+            # sub-pixel past ~3 ft and faded to a flat colour in the framing view).  Albedo only: proc_framing
+            # reads it as a luminance grain along the member (u = inches along the piece).
+            if int(out['frame'][0] + 0.5) in (1, 4):
+                g = manifest().get('Wood049') or {}
+                alb = (g.get('maps') or {}).get('albedo')
+                if alb:
+                    out['maps'] = {'albedo': os.path.join(PBR_DIR, 'Wood049', alb)}
+                    out['tint_ref'] = float(g.get('tint_ref', 1.0) or 1.0)
             out['roughness'] = min(max(out['roughness'], 0.45), 0.97)
         return out
     entry = manifest().get(sid)

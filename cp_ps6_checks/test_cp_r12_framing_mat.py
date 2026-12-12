@@ -82,7 +82,12 @@ def test_r12_pbr_materials_resolves_framing_to_proc3():
     for t in FM.TAGS:
         k = FM.material_key(t)
         m = PM.resolve({'key': k, 'base': FM.LOOK[t][0], 'roughness': FM.LOOK[t][1], 'tile': FM.TILE})
-        assert m['set'] == 'proc:framing' and m['proc'] == 3 and m['maps'] == {}
+        assert m['set'] == 'proc:framing' and m['proc'] == 3
+        # UX1: sawn / PT lumber also binds the CC0 Wood049 albedo as its grain (owner: framing lost its wood grain)
+        if int(m['frame'][0] + 0.5) in (1, 4):
+            assert set(m['maps']) == {'albedo'} and m['maps']['albedo'].endswith('Wood049_2K-JPG_Color.jpg')
+        else:
+            assert m['maps'] == {}
         assert m['uv_scale'] == (1.0, 1.0) and m['stochastic'] is False and m['tint_mode'] == 0
         assert m['frame'] == FM.frame_uniform(k) and 0.45 <= m['roughness'] <= 0.97
     # the old sticks keep their CC0 lumber set (CQ's hook decides which members move to the new look)
