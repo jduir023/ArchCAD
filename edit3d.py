@@ -103,17 +103,78 @@ def connected_wall_moves(wall, mx, my, walls, eps=JOIN_EPS_IN):
             q2 = n2
         if q1 != o1 or q2 != o2:
             out[other] = (scene_line(other), (q1[0], q1[1], q2[0], q2[1]))
+    out.update(room_edge_moves(wall, old, mx, my, eps))
+    return out
+
+
+def _is_room(item):
+    return getattr(item, 'item_type', None) == 'room'
+
+
+def room_rect(room):
+    """(x, y, w, h) of a room in scene inches."""
+    p, r = room.pos(), room.rect()
+    return (p.x() + r.x(), p.y() + r.y(), r.width(), r.height())
+
+
+def set_room_rect(room, x, y, w, h):
+    room.setPos(x, y)
+    room.setRect(0.0, 0.0, max(1.0, w), max(1.0, h))
+
+
+def room_edge_moves(wall, old_line, mx, my, eps=JOIN_EPS_IN):
+    """UX1 (owner: 'dragged the structure longer and the front wall disappeared'): a room whose
+    edge lies on the moved wall follows it, so the floor, the room's roof footprint and the takeoff
+    areas match the new walls instead of staying at the old size.  Axis-aligned rooms only.
+    Returns {room: (old_rect, new_rect)}."""
+    sc = wall.scene() if hasattr(wall, 'scene') else None
+    if sc is None:
+        return {}
+    x1, y1, x2, y2 = old_line
+    tol = max(eps, 0.5 * float(getattr(wall, 'thickness', 0) or 0), 4.0)
+    story = getattr(wall, 'story', 1)
+    out = {}
+    for it in sc.items():
+        if not _is_room(it) or not _is_top_level(it) or getattr(it, 'story', 1) != story:
+            continue
+        rx, ry, rw, rh = room_rect(it)
+        nx0, ny0, nx1, ny1 = rx, ry, rx + rw, ry + rh
+        if abs(x1 - x2) < 1e-6 and abs(mx) > MOVE_EPS_IN:          # vertical wall: x edge
+            lo, hi = min(y1, y2), max(y1, y2)
+            if ry + rh < lo - tol or ry > hi + tol:
+                continue
+            if abs(rx - x1) <= tol:
+                nx0 = rx + mx
+            elif abs(rx + rw - x1) <= tol:
+                nx1 = rx + rw + mx
+        elif abs(y1 - y2) < 1e-6 and abs(my) > MOVE_EPS_IN:        # horizontal wall: y edge
+            lo, hi = min(x1, x2), max(x1, x2)
+            if rx + rw < lo - tol or rx > hi + tol:
+                continue
+            if abs(ry - y1) <= tol:
+                ny0 = ry + my
+            elif abs(ry + rh - y1) <= tol:
+                ny1 = ry + rh + my
+        new = (min(nx0, nx1), min(ny0, ny1), abs(nx1 - nx0), abs(ny1 - ny0))
+        if new != (rx, ry, rw, rh) and new[2] >= 12.0 and new[3] >= 12.0:
+            out[it] = ((rx, ry, rw, rh), new)
     return out
 
 
 def apply_wall_lines(moves):
     for wall, (_old, new) in moves.items():
-        set_scene_line(wall, *new)
+        if _is_room(wall):
+            set_room_rect(wall, *new)
+        else:
+            set_scene_line(wall, *new)
 
 
 def revert_wall_lines(moves):
     for wall, (old, _new) in moves.items():
-        set_scene_line(wall, *old)
+        if _is_room(wall):
+            set_room_rect(wall, *old)
+        else:
+            set_scene_line(wall, *old)
 
 
 def hosted_on_walls(walls):
@@ -186,7 +247,7 @@ def commit_wall_move(canvas, wall, plan_dx, plan_dy, walls, fine=False):
     moves = connected_wall_moves(wall, mx, my, walls)
     if not moves:
         return None
-    hosted = hosted_on_walls(moves.keys())
+    hosted = hosted_on_walls([w for w in moves if not _is_room(w)])
     before = [op.host_state() for op in hosted]
     apply_wall_lines(moves)
     after = [op.host_state() for op in hosted]
@@ -548,3 +609,63 @@ class Drag3DController:
         # Eat Esc whenever a drag is armed, even before the 4 px deadzone,
         # so a pending edit does not tuck the 3D window.
         return True
+
+
+# -- UX1: whole-structure resize (length / width), the 3D edit "Structure" controls --------------
+
+def structure_walls(canvas, story=1):
+    from items import WallItem
+    sc = canvas.scene()
+    return [it for it in sc.items() if isinstance(it, WallItem) and getattr(it, 'story', 1) == story]
+
+
+def structure_extent(canvas, story=1):
+    """(x0, y0, x1, y1) of the drawn walls on one storey, or None."""
+    ws = structure_walls(canvas, story)
+    if not ws:
+        return None
+    xs = [v for w in ws for v in scene_line(w)[0::2]]
+    ys = [v for w in ws for v in scene_line(w)[1::2]]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def resize_structure(canvas, new_length=None, new_width=None, story=1, eps=1.0):
+    """Stretch the drawn structure to a new overall length (plan x) and / or width (plan y): every
+    wall on the far edge moves out (or in) together, connected walls and rooms follow, hosted openings
+    stay on their walls.  One undo command per axis.  Returns the commands pushed."""
+    ext = structure_extent(canvas, story)
+    if ext is None:
+        return []
+    cmds = []
+    for axis, want in (('x', new_length), ('y', new_width)):
+        if want is None:
+            continue
+        x0, y0, x1, y1 = structure_extent(canvas, story)
+        cur = (x1 - x0) if axis == 'x' else (y1 - y0)
+        d = float(want) - cur
+        if abs(d) < MOVE_EPS_IN or float(want) < 24.0:
+            continue
+        edge = x1 if axis == 'x' else y1
+        walls = structure_walls(canvas, story)
+        far = []
+        for w in walls:
+            a, b, c, e = scene_line(w)
+            if axis == 'x' and abs(a - c) < eps and abs(a - edge) < eps:
+                far.append(w)
+            if axis == 'y' and abs(b - e) < eps and abs(b - edge) < eps:
+                far.append(w)
+        if not far:
+            continue
+        canvas._undo_stack.beginMacro('Resize structure')
+        try:
+            for w in far:
+                mx, my = (d, 0.0) if axis == 'x' else (0.0, d)
+                nx, ny = wall_normal(w)
+                # commit_wall_move projects on the wall normal and snaps: pass the exact delta with
+                # fine snapping so a typed size lands to the inch.
+                c = commit_wall_move(canvas, w, mx, my, structure_walls(canvas, story), fine=True)
+                if c is not None:
+                    cmds.append(c)
+        finally:
+            canvas._undo_stack.endMacro()
+    return cmds
