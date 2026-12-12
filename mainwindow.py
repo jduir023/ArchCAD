@@ -8527,6 +8527,9 @@ class MainWindow(QMainWindow):
         from items import DoorItem
         x, y = self._est_opening_anchor('door', width)
         door = DoorItem(width, height)
+        from door_styles import inferred_style
+        if inferred_style({'width': width}) == 'overhead':
+            door.set_style('overhead')          # UX1: the estimator's garage opening is an overhead door
         door.setPos(x, y)
         return door
 

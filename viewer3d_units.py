@@ -256,7 +256,11 @@ def door_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
     if style == 'open':
         return
     if style == 'overhead':
-        _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift)
+        try:
+            frac = min(max(float(op.get('open_frac') or 0.0), 0.0), 1.0)
+        except (TypeError, ValueError):
+            frac = 0.0
+        _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift, open_frac=frac)
         return
     hinge, side = hinge_and_side(P, s0, s1, op)
     t = min(LEAF_T.get(style, 1.75), max(0.8, thick - 0.5))
@@ -287,8 +291,10 @@ def door_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
     _hardware(faces, P, latch, toward_latch, za, y0, y1, lift, style)
 
 
-def _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift):
-    """Sectional garage door set behind the opening, raised panels outside."""
+def _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift, open_frac=0.0):
+    """Sectional garage door set behind the opening, raised panels outside.  No hinges, knob or
+    lockset (UX1).  open_frac (0 closed .. 1 open) rolls the curtain up: the bottom edge rises
+    and the rolled-up part is a coil / hood above the head, inside the wall."""
     Y = _depth(ext, half)
     thick = 2.0 * half
     d0 = max(0.75, thick - 1.75)
@@ -299,10 +305,20 @@ def _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift):
     w = s1 - s0
     cols = max(2, int(round(w / 21.0)))
     a0, a1 = s0 - 1.0, s1 + 1.0
+    rise = h * open_frac
+    if open_frac > 0.0:
+        cz = oz1 + 1.0
+        box(faces, P, a0, a1, Y(d1), Y(d1 + 6.0 + 4.0 * open_frac), cz, cz + 6.0 + 4.0 * open_frac,
+            'door', lift, 'garage', GARAGE_WHITE)                     # rolled coil / hood
     for i in range(n):
-        za = oz0 + i * sec_h + (0.2 if i else 0.0)
-        zb = oz0 + (i + 1) * sec_h - 0.2
+        za = oz0 + i * sec_h + (0.2 if i else 0.0) + rise
+        zb = oz0 + (i + 1) * sec_h - 0.2 + rise
+        if za >= oz1 - 0.5:
+            continue                                                   # rolled into the coil
+        zb = min(zb, oz1 - 0.2)
         box(faces, P, a0, a1, Y(d0), Y(d1), za, zb, 'door', lift, 'garage', GARAGE_WHITE)
+        if zb - za < 6.0:
+            continue
         pw = (a1 - a0 - 4.0) / cols
         for c in range(cols):
             sa = a0 + 2.0 + c * pw + 1.0
@@ -310,8 +326,9 @@ def _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift):
             box(faces, P, sa, sb, Y(d0 - 0.35), Y(d0), za + 2.5, zb - 2.5,
                 'door', lift, 'garage_panel', GARAGE_WHITE)
     mid = (s0 + s1) / 2.0
-    box(faces, P, mid - 3.0, mid + 3.0, Y(d0 - 1.2), Y(d0), oz0 + 4.0, oz0 + 5.0,
-        'trim', lift, 'hardware', HARDWARE_DARK)
+    if rise + 5.0 < oz1 - oz0:
+        box(faces, P, mid - 3.0, mid + 3.0, Y(d0 - 1.2), Y(d0), oz0 + 4.0 + rise, oz0 + 5.0 + rise,
+            'trim', lift, 'hardware', HARDWARE_DARK)                   # lift bar, not a knob
 
 
 def cased_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):

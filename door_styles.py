@@ -98,8 +98,27 @@ class DoorStyle:
         return DOOR_STYLES.get(self.style, DOOR_STYLES[DEFAULT_STYLE])
 
 
+# UX1 (owner: garage doors open up and down, no hinges or knob): a door saved with no style
+# (old files, the sample garage, doors the estimator pushes to the plan) that is named garage /
+# overhead or is at least GARAGE_MIN_W_IN wide is an overhead door.  Catalog garage doors start
+# at 8 ft; 7 ft (84 in) is the narrowest overhead size sold, and wider than any swing door leaf.
+GARAGE_MIN_W_IN = 84.0
+
+
+def inferred_style(d: dict) -> str:
+    """The style a door with no explicit door_style is drawn, framed and listed as."""
+    label = str((d or {}).get("label", "") or (d or {}).get("name", "")).lower()
+    if "garage" in label or "overhead" in label:
+        return "overhead"
+    try:
+        w = float((d or {}).get("width", 0) or 0)
+    except (TypeError, ValueError):
+        w = 0.0
+    return "overhead" if w >= GARAGE_MIN_W_IN else DEFAULT_STYLE
+
+
 def validate_door_style(d: dict) -> DoorStyle:
-    style = d.get("door_style") or d.get("doorStyle") or DEFAULT_STYLE
+    style = d.get("door_style") or d.get("doorStyle") or inferred_style(d)
     if style not in DOOR_STYLES:
         style = DEFAULT_STYLE
     swing = d.get("swing") or DEFAULT_SWING

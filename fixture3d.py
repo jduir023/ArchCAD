@@ -814,7 +814,8 @@ def _garage(k, w, h, z, wall_h, blob, kw):
         z0 = z + 4 + i * (height - 8) / rows
         z1 = z0 + (height - 8) / rows - 1.2
         k.box(1.2, -0.35, w - 1.2, h * 0.55, z0, z1, 'furniture', '#e7e2d8')
-    k.box(w * 0.42, -0.7, w * 0.58, 0.15, z + height * 0.45, z + height * 0.48, 'furniture', HANDLE)
+    # UX1: an overhead door has no knob or lockset: a low lift bar on the bottom section only.
+    k.box(w * 0.45, -0.7, w * 0.55, 0.15, z + 8.0, z + 9.0, 'furniture', '#5b6066')
 
 
 def _window(k, w, h, z, wall_h, blob, kw):

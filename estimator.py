@@ -10152,9 +10152,11 @@ class MaterialEstimator:
     def _door_style(d: dict) -> str:
         """The door's port1 style, or '' when the item carries none."""
         s = d.get('door_style')
+        from door_styles import validate_door_style, inferred_style
         if not s:
-            return ''
-        from door_styles import validate_door_style
+            # UX1: an unstyled 7 ft+ / garage-named door is an overhead door (no lever set,
+            # no pre-hung unit); every other unstyled door keeps the old '' (walk door).
+            return 'overhead' if inferred_style(d) == 'overhead' else ''
         return validate_door_style(d).style
 
     def _door_hardware(self, d: dict) -> bool:

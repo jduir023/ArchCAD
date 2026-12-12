@@ -1355,6 +1355,8 @@ def _rich_opening(op, d, p0, p1):
     from door_styles import validate_door_style
     ds = validate_door_style(d)
     op['style'] = ds.style
+    if ds.style == 'overhead' and d.get('open_frac') is not None:
+        op['open_frac'] = d.get('open_frac')      # UX1: overhead doors roll up (0 closed .. 1 open)
     op['swing'] = ds.swing
     op['direction'] = ds.direction
     rot = math.radians(float(d.get('rotation', 0)))
