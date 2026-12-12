@@ -68,14 +68,14 @@ def test_home_crawl_layout_matches_list_eight_posts():
     s = T._settings(T._sections(False), **_home_kw())
     rep = MaterialEstimator().run(items, s)
     n_lines, n_posts = _list_first_floor(rep)
-    assert (n_lines, n_posts) == (2, 8), (n_lines, n_posts)
+    assert (n_lines, n_posts) == (2, 9), (n_lines, n_posts)     # UX2-4a: 7.58 ft table spacing
     lay = MaterialEstimator().whole_house_crawl_members(items, s)
     assert lay is not None
     assert len(lay['lines']) == n_lines
     assert len(lay['posts']) == n_posts
     # List quantities stay as OWNER7: 8 posts, 2.03 cy of pads, 9 / 3 / 3 stock.
     pad = next(l for l in rep.lines if 'pad concrete' in l.description.lower())
-    assert abs(float(pad.qty) - 2.03) < 0.01
+    assert abs(float(pad.qty) - 2.31) < 0.01
     stock = {}
     for l in rep.lines:
         if l.description.lower().startswith('second'):
@@ -87,7 +87,7 @@ def test_home_crawl_layout_matches_list_eight_posts():
             m = re.search(r"3-ply 2x10 cantilever . (\d+)'", l.description)
         if m:
             stock[int(m.group(1))] = l.qty
-    assert stock == {16: 9, 8: 3, 12: 3}, stock
+    assert stock == {16: 6, 14: 3, 8: 3}, stock
 
 
 @pytest.mark.skipif(not KYLE2, reason='kyle2.acad not here')
@@ -96,7 +96,7 @@ def test_kyle2_crawl_layout_matches_list_posts():
     s = T._settings(T._sections(False), **_kyle_kw())
     rep = MaterialEstimator().run(items, s)
     n_lines, n_posts = _list_first_floor(rep)
-    assert n_posts == 34, n_posts
+    assert n_posts == 36, n_posts      # UX2-4a: 7.58 / 7.33 ft table spacing
     assert n_lines == 4, n_lines
     lay = MaterialEstimator().whole_house_crawl_members(items, s)
     assert lay is not None

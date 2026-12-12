@@ -407,5 +407,5 @@ def test_gc27c3_kyle2_b_warning_count():
     # OWNER7 (GC-check-MERGE-ALLACC): + the plain 'upper posts sit off the crawl
     # posts, beams and pads need a licensed PE' warning (the girder-table warnings
     # carry the PE sentence in the same line, 1 for 1) = 29 + 1 = 30.
-    assert len(rep.warnings) == 30, len(rep.warnings)
+    assert len(rep.warnings) == 28, len(rep.warnings)     # UX2-4a: 2 fewer (no past-table girder warnings)
     assert E.CEILING_JOIST_LAP_NEEDS_BEARING in rep.warnings

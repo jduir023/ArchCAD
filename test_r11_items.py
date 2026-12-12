@@ -58,24 +58,24 @@ def test_upper_girder_posts_on_every_foundation():
             if fd in ('footer_block', 'concrete_wall') and fs == '2x10':
                 # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
-                assert len(post) == 1 and int(post[0].qty) == 26, (fd, fs, post)   # OWNER7: cut posts carry the 10% waste
-                assert '+ 16 upper-floor posts' in post[0].notes
+                assert len(post) == 1 and int(post[0].qty) == 28, (fd, fs, post)   # OWNER7: cut posts carry the 10% waste
+                assert '+ 18 upper-floor posts' in post[0].notes
                 bases = _lines(rep, 'cantilever post base')
                 caps = _lines(rep, 'post cap (cantilever-to-post)')
-                assert [int(b.qty) for b in bases] == [50] and [int(c.qty) for c in caps] == [50]
-                assert '34 first-floor' in bases[0].notes and '16 upper-floor' in caps[0].notes
+                assert [int(b.qty) for b in bases] == [54] and [int(c.qty) for c in caps] == [54]
+                assert '36 first-floor' in bases[0].notes and '18 upper-floor' in caps[0].notes
                 assert not _lines(rep, 'cantilever post 12" dia. sonotube')
                 continue
             if fd in ('footer_block', 'concrete_wall'):
                 post = [ln for ln in _lines(rep, 'post ×') if ln.category == 'Substructure']
                 # qb-gc3 owner default B: 32 first-floor girder posts (was 48).
-                assert len(post) == 1 and int(post[0].qty) == 32 + 16, (fd, fs, post)
-                assert '32 first floor on footings + 16 upper floor, bear on the cantilever or blocking below' in post[0].notes
+                assert len(post) == 1 and int(post[0].qty) == 34 + 18, (fd, fs, post)     # UX2-4a
+                assert '34 first floor on footings + 18 upper floor, bear on the cantilever or blocking below' in post[0].notes
             else:
                 gp = _lines(rep, 'cantilever post ×')
-                assert len(gp) == 1 and int(gp[0].qty) == 16, (fd, fs, gp)
-                assert gp[0].notes == ('16 posts × 8 ft stock  (under the cantilevers: '
-                                       '16 upper floor, bear on the cantilever or blocking below)')
+                assert len(gp) == 1 and int(gp[0].qty) == 18, (fd, fs, gp)     # UX2-4a
+                assert gp[0].notes == ('18 posts × 8 ft stock  (under the cantilevers: '
+                                       '18 upper floor, bear on the cantilever or blocking below)')
             bases = _lines(rep, 'cantilever post base')
             caps = _lines(rep, 'post cap (cantilever-to-post)')
             # B3 GC-A31: kyle2's 3-ply cantilever sits on 6x6 posts (CB66 base, 3-ply cap).
@@ -84,17 +84,17 @@ def test_upper_girder_posts_on_every_foundation():
             if fd in ('footer_block', 'concrete_wall'):
                 # qb-r12: the 32 first-floor (qb-gc3 default B, was 48) and
                 # 16 upper-floor caps (and bases) are one line of 48.
-                assert len(bases) == 1 and int(bases[0].qty) == 48, (fd, fs, bases)
-                assert len(caps) == 1 and int(caps[0].qty) == 48, (fd, fs, caps)
-                assert '32 first-floor' in (bases[0].notes or '') and '16 upper-floor' in (bases[0].notes or '')
-                assert '32 first-floor' in (caps[0].notes or '') and '16 upper-floor' in (caps[0].notes or '')
+                assert len(bases) == 1 and int(bases[0].qty) == 52, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 52, (fd, fs, caps)
+                assert '34 first-floor' in (bases[0].notes or '') and '18 upper-floor' in (bases[0].notes or '')
+                assert '34 first-floor' in (caps[0].notes or '') and '18 upper-floor' in (caps[0].notes or '')
                 assert 'nailed or bolted to the floor framing' in bases[0].notes
                 assert 'bear on the cantilever or blocking below' in bases[0].notes
                 up_bases, up_caps = bases, caps
             else:
                 # Slab and posts: the 16 upper-floor caps and bases only.
-                assert len(bases) == 1 and int(bases[0].qty) == 16, (fd, fs, bases)
-                assert len(caps) == 1 and int(caps[0].qty) == 16, (fd, fs, caps)
+                assert len(bases) == 1 and int(bases[0].qty) == 18, (fd, fs, bases)
+                assert len(caps) == 1 and int(caps[0].qty) == 18, (fd, fs, caps)
                 assert 'upper-floor' in (bases[0].notes or '')
                 assert 'nailed or bolted to the floor framing' in bases[0].notes
                 assert 'bear on the cantilever or blocking below' in bases[0].notes
@@ -104,10 +104,10 @@ def test_upper_girder_posts_on_every_foundation():
             assert 'anchor' not in up_caps[0].description.lower()
             # No extra J-bolts, tubes, rebar or footing concrete for the 16.
             if fd in ('footer_block', 'concrete_wall'):
-                assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 32
-                assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 32
-                assert int(_q(rep, 'cantilever post #4 rebar')) == 29
-                assert _q(rep, 'cantilever post footing concrete (ready-mix)') == 3.26
+                assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 34
+                assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 34
+                assert int(_q(rep, 'cantilever post #4 rebar')) == 31
+                assert _q(rep, 'cantilever post footing concrete (ready-mix)') == 3.46
             else:
                 assert _footing_bits(rep) == []
             if fd == 'posts':
@@ -121,9 +121,9 @@ def test_one_story_house_adds_no_upper_girder_posts():
     w = F.wren_report()
     house = [ln for ln in _lines(w, 'post ×') if ln.category == 'Substructure']
     assert [(ln.qty, ln.notes) for ln in house] == [
-        (6, '6 posts × 8 ft stock  (under the cantilevers)')]   # B3: PT 6x6 (GC-A31)
-    assert int(_q(w, 'cantilever post base')) == 6
-    assert int(_q(w, 'post cap (cantilever-to-post)')) == 6
+        (7, '7 posts × 8 ft stock  (under the cantilevers)')]   # B3: PT 6x6 (GC-A31); UX2-4a: 7.58 ft
+    assert int(_q(w, 'cantilever post base')) == 7
+    assert int(_q(w, 'post cap (cantilever-to-post)')) == 7
     assert not [ln for ln in w.lines if 'upper-floor' in (ln.notes or '')]
 
 

@@ -51,16 +51,16 @@ def test_kyle2_posts_foundation_posts_equal_footings():
     # qb-r11: 16 upper-floor cantilever posts are a separate line (with their
     # own base and cap, no footing). The first-floor grid is still 134.
     assert int(_q(rep, '4x4 post ×')) == 134
-    assert int(_q(rep, 'cantilever post ×')) == 16
+    assert int(_q(rep, 'cantilever post ×')) == 18       # UX2-4a: 7.58 ft upper posts
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
     assert int(sum(ln.qty for ln in _lines(rep, 'post base')
                    if 'cantilever' not in ln.description.lower())) == 134
-    assert int(_q(rep, 'cantilever post base')) == 16
+    assert int(_q(rep, 'cantilever post base')) == 18
     assert '(134 footings)' in _lines(rep, 'post footing concrete')[0].notes
     # The 2x10 floor package counts the same distinct grid, plus the 16.
     rep2 = _kyle2(foundation_type='posts', floor_system='2x10')
     assert int(_q(rep2, '4x4 post ×')) == 134
-    assert int(_q(rep2, 'cantilever post ×')) == 16
+    assert int(_q(rep2, 'cantilever post ×')) == 18
 
 
 def test_one_region_grid_is_unchanged():
@@ -93,11 +93,11 @@ def test_wren_deck_posts_leave_the_house_girder_line():
     assert len([i for i in items if i.get('type') == 'post']) == 4
     rep = MaterialEstimator().run(items, R3.T._settings(R3.T._sections(False)))
     house = [ln for ln in _lines(rep, "6x6 post ×") if ':' not in ln.description]
-    assert [(ln.qty, 'under the cantilevers' in ln.notes) for ln in house] == [(6, True)]
-    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 6
+    assert [(ln.qty, 'under the cantilevers' in ln.notes) for ln in house] == [(7, True)]     # UX2-4a: 7.58 ft table spacing
+    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 7
     deck = _lines(rep, 'rear deck: pt 4x4 post ×')
     assert [int(ln.qty) for ln in deck] == [4] and '4 drawn posts' in deck[0].notes
     assert int(_q(rep, 'rear deck:', 'footing tube form')) == 4
     assert int(_q(rep, 'rear deck:', 'post base')) == 4
     assert int(_q(rep, 'rear deck:', 'post-to-beam cap')) == 4
-    assert int(house[0].qty) + int(deck[0].qty) == 10
+    assert int(house[0].qty) + int(deck[0].qty) == 11     # UX2-4a: 7 house + 4 deck

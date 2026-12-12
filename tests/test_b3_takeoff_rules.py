@@ -345,7 +345,7 @@ def test_house_cantilever_ply_joints_land_on_posts():
     import test_r3_list_cleanup_allowances as W
     g = sorted((ln.description, int(ln.qty)) for ln in W.wren().lines
                if '3-ply 2x10 cantilever' in ln.description)
-    assert g == [("3-ply 2x10 cantilever × 16'", 6), ("3-ply 2x10 cantilever × 8'", 3)], g
+    assert g == [("3-ply 2x10 cantilever × 10'", 3), ("3-ply 2x10 cantilever × 16'", 6)], g   # UX2-4a: 7.58 ft posts
 
 
 def test_frost_confirm_warning_text_is_ready():
