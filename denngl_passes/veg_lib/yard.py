@@ -641,6 +641,15 @@ def plan_layout(scene, ground_z):
         if _r4(r) in dl:
             dz[_r4(r)] = min(dz.get(_r4(r), z0), z0)
     base_z = min([z0 for _r, z0, _p in body.values()]) if body else fl
+    # BL-1: plan rects of what stands at grade (first-storey walls, piers, foundation
+    # walls / slabs): a splash block goes only under a downspout foot near one of these.
+    grade = set()
+    for m in meshes:
+        part = str(getattr(m, 'part', '') or '').lower()
+        r, z0, z1 = plan_rect(m)
+        if part in ('pier', 'foundation', 'foundation_wall') or (
+                part == 'wall' and z0 <= 24.0 and z1 - z0 >= 24.0):
+            grade.add(_r4(r))
     return {'door_z': [round(float(dz[d]), 2) for d in dl], 'wall_base': round(float(base_z), 2),
             'floor_z': round(float(fl), 2), 'spouts': [list(p) for p in _spout_feet(gutters, ground_z)],
             'walls': [list(r) for r in wl], 'rooms': [list(r) for r in rooms],
@@ -648,7 +657,8 @@ def plan_layout(scene, ground_z):
             'doors': [list(r) for r in dl], 'solids': [list(r) for r in solids],
             'access': [list(r) for r in access_rects(meshes)],
             'wall_polys': [[list(p) for p in P] for P in wpolys],
-            'stems': [list(sg) for sg in stems]}
+            'stems': [list(sg) for sg in stems],
+            'grade': [list(r) for r in sorted(grade)]}
 
 
 SPOUT_FOOT = 2.0       # downspout verts within this of grade are its foot
@@ -663,7 +673,9 @@ def _spout_feet(meshes, ground_z):
         if not v.size or v.size % 14:
             continue
         v = v.reshape(-1, 14)
-        low = v[v[:, 1] <= ground_z + SPOUT_FOOT]
+        # b9c3ab1 (owner t792u): downspouts stop at grade z=0, not at the lawn mesh
+        # which sits below it (ground_z -36..-40), so the foot level is max(ground_z, 0).
+        low = v[v[:, 1] <= max(float(ground_z), 0.0) + SPOUT_FOOT]
         pts.extend(zip(low[:, 0].tolist(), (-low[:, 2]).tolist()))
     feet = []
     for x, y in sorted(pts):

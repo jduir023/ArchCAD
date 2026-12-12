@@ -23,6 +23,7 @@ POT_SIDE = 14.0                  # pot centre past the door leaf edge
 RAISED_SILL = 10.0               # a door sill higher than this above grade needs a porch / stoop
 PORCH_MAX_SQIN = 120.0 * 144.0   # a raised platform bigger than this is a deck, not a porch / stoop
 SPLASH = (24.0, 11.0, 2.2)       # precast splash block: length (out from the wall), width, height
+SPLASH_WALL_MAX = 30.0           # the downspout foot is at most this far from a wall / pier at grade
 HOSE_OFF = 8.0                   # reel drum centre out from the wall face
 HOSE_Z = 30.0                    # reel drum centre above grade
 HOSE_CART_OFF = 16.0             # reel cart centre out from a raised wall line
@@ -183,12 +184,17 @@ def splash_blocks(site):
     """[((x, y, nx, ny), plan quad)] - one precast splash block under each downspout foot that
     stands at a real outside corner of the building (yard.outside_corner), pointing away from
     the wall; none on paving, porches or off the lawn."""
-    from .yard import outside_normal, outside_corner, in_layout
+    from .yard import outside_normal, outside_corner, in_layout, rect_dist
     lay = getattr(site, 'layout', None) or {}
     out = []
     ac = _ac(site)
     for fx, fy in lay.get('spouts', []) or []:
         if not outside_corner(lay, fx, fy):
+            continue
+        # BL-1: an outside corner of a raised floor / roof edge with no wall or pier at
+        # grade under it (upper-storey walls on posts) gets no splash block.
+        grade = lay.get('grade')
+        if grade is not None and min((rect_dist(fx, fy, r) for r in grade), default=0.0) > SPLASH_WALL_MAX:
             continue
         n = outside_normal(lay, fx, fy)
         if n is None:
