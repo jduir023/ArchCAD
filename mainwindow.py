@@ -2958,6 +2958,16 @@ class MainWindow(QMainWindow):
         dsf.addRow('Style:', self._prop_dstyle)
         dsf.addRow(self._prop_dswing_lbl, self._prop_dswing)
         dsf.addRow(self._prop_ddir_lbl, self._prop_ddir)
+        # BUG-6f760a3-3: overhead doors can be shown rolled up in 3D (saved in the drawing)
+        self._prop_dopen = QSpinBox()
+        self._prop_dopen.setRange(0, 100)
+        self._prop_dopen.setSuffix(' %')
+        self._prop_dopen.setFixedWidth(170)
+        self._prop_dopen.setKeyboardTracking(False)
+        self._prop_dopen.setToolTip('Overhead doors only: how far the door is rolled up in 3D. '
+                                    '0 % closed, 100 % fully open.')
+        self._prop_dopen_lbl = QLabel('Open:')
+        dsf.addRow(self._prop_dopen_lbl, self._prop_dopen)
         dsl.addLayout(dsf)
         pvl.addWidget(self._prop_dstyle_frame)
         self._port_prop_frames.append(self._prop_dstyle_frame)
@@ -3255,6 +3265,7 @@ class MainWindow(QMainWindow):
         self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_dopen.valueChanged.connect(self._prop_commit_door_open)
         self._prop_dacc_panel.changed.connect(self._prop_commit_door_access)
         self._prop_dacc_panel.action.connect(self._prop_door_access_button)
         self._canvas.door_access_requested.connect(self._door_access_action)
@@ -10820,6 +10831,16 @@ class MainWindow(QMainWindow):
         # Overhead has a track side (in/out) but no hinge hand.
         for w in (self._prop_ddir, self._prop_ddir_lbl):
             w.setVisible(item.door_style != 'open')
+        overhead = item.door_style == 'overhead'
+        for w in (self._prop_dopen, self._prop_dopen_lbl):
+            w.setVisible(overhead)
+        if overhead:
+            prev = self._props_updating
+            self._props_updating = True
+            try:
+                self._prop_dopen.setValue(int(round(float(item.open_frac) * 100.0)))
+            finally:
+                self._props_updating = prev
         self._prop_dstyle_frame.setVisible(True)
         self._fill_prop_door_access(item)
 
@@ -10952,6 +10973,32 @@ class MainWindow(QMainWindow):
         _a()
         self._canvas._undo_stack.push(_PropCmd('Door style', _a, _r))
         self._fill_prop_door_style(item)
+
+    def _prop_commit_door_open(self, *_):
+        """Overhead door position (0-100 % open), one undo step per change; 3D shows it on the next
+        Save / Refresh 3D like every other plan edit."""
+        if self._props_updating:
+            return
+        from items import DoorItem as _D
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _D):
+            return
+        item = items[0]
+        new = min(max(self._prop_dopen.value() / 100.0, 0.0), 1.0)
+        old = float(item.open_frac)
+        if abs(new - old) < 1e-9:
+            return
+
+        def _a(it=item, v=new):
+            it.set_open_frac(v)
+            self._mark_3d_stale()
+
+        def _r(it=item, v=old):
+            it.set_open_frac(v)
+            self._mark_3d_stale()
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Door open', _a, _r, merge_key=('door_open', id(item))))
 
     def _fill_prop_host(self, item):
         from items import DoorItem as _D, WindowItem as _W, _ft as _ft_fn

@@ -1292,6 +1292,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         self.door_style = DEFAULT_STYLE
         self.swing      = DEFAULT_SWING
         self.direction  = DEFAULT_DIRECTION
+        # Overhead doors: how far the door is rolled up in 3D, 0 closed .. 1 open (omitted from the file at 0)
+        self.open_frac  = 0.0
         # Exterior access in the 3D view (t798u / t799u). Defaults are not saved.
         self.access     = dict(DOOR_ACCESS_DEFAULT)
 
@@ -1327,6 +1329,17 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
 
     def style_state(self):
         return (self.door_style, self.swing, self.direction)
+
+    def set_open_frac(self, frac) -> None:
+        """Overhead door position, 0 (closed) .. 1 (fully open); anything else is clamped."""
+        try:
+            f = float(frac)
+        except (TypeError, ValueError):
+            f = 0.0
+        if f != f:                                   # NaN
+            f = 0.0
+        self.open_frac = min(max(f, 0.0), 1.0)
+        self.update()
 
     def restore_style_state(self, st) -> None:
         self.set_style(*st)
@@ -1576,6 +1589,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             'rotation': self.rotation(),
         }
         d.update(self.style_obj().to_dict())   # omits defaults
+        if self.open_frac > 0.0:               # BUG-6f760a3-3: saved so the 3D overhead door stays open
+            d['open_frac'] = round(float(self.open_frac), 4)
         for k, v in self.access.items():       # omits defaults, so old files stay as they were
             if v != DOOR_ACCESS_DEFAULT[k]:
                 d[k] = v
@@ -1589,6 +1604,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         item.setRotation(d.get('rotation', 0))
         s = validate_door_style(d)
         item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
+        if d.get('open_frac') is not None:
+            item.set_open_frac(d.get('open_frac'))
         for k, dv in DOOR_ACCESS_DEFAULT.items():
             if k in d:
                 try:

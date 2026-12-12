@@ -275,3 +275,93 @@ def test_wct2_room_handle_needs_selection_edit_on_and_a_press_on_the_handle(tmp_
         _dispose(w)
 
 
+# -- BUG-3: overhead door open_frac is saved, loaded, drawn and editable ---------------------------
+
+def _garage_door(w):
+    from items import DoorItem
+    doors = [i for i in w._canvas.scene().items() if isinstance(i, DoorItem)]
+    return max(doors, key=lambda d: d.door_width)
+
+
+def test_wct3_open_frac_round_trips_through_the_item_dict_and_the_file(tmp_path):
+    from items import DoorItem
+    w = _win(tmp_path)
+    try:
+        d = _garage_door(w)
+        assert d.door_width == 192 and d.door_style == 'overhead' and d.open_frac == 0.0
+        assert 'open_frac' not in d.to_dict()                        # default: files stay as they were
+        d.set_open_frac(0.6)
+        assert d.to_dict()['open_frac'] == 0.6
+        again = DoorItem.from_dict(d.to_dict())
+        assert again.open_frac == 0.6
+        d.set_open_frac(7)
+        assert d.open_frac == 1.0
+        d.set_open_frac(-1)
+        assert d.open_frac == 0.0
+        d.set_open_frac('nope')
+        assert d.open_frac == 0.0
+        d.set_open_frac(0.6)
+        saved = w._canvas.project_path
+        assert w._canvas.save_project()                              # in place, no dialog
+    finally:
+        _dispose(w)
+    w2 = _win(tmp_path / 'again', 'samples/garage.acad')     # a second window, opened on the saved copy
+    try:
+        assert w2._canvas.open_project(saved)
+        assert _garage_door(w2).open_frac == 0.6
+    finally:
+        _dispose(w2)
+
+
+def test_wct3_open_frac_added_to_the_file_by_hand_loads_and_shows_in_3d(tmp_path):
+    import json
+    import viewer3d
+    src = os.path.join(HERE, 'samples', 'garage.acad')
+    with open(src, encoding='utf-8') as fh:
+        data = json.load(fh)
+    items = data['items'] if isinstance(data, dict) and 'items' in data else data
+    doors = [d for d in items if d.get('type') == 'door' and float(d.get('width', 0)) >= 190]
+    assert doors
+    doors[0]['open_frac'] = 0.6
+    p = tmp_path / 'g.acad'
+    p.write_text(json.dumps(data), encoding='utf-8')
+    w = _win(tmp_path, 'samples/garage.acad')
+    try:
+        assert w._canvas.open_project(str(p))
+        assert _garage_door(w).open_frac == 0.6
+        dicts = w._collect_item_dicts()
+        assert [d.get('open_frac') for d in dicts if d.get('type') == 'door' and d.get('width') == 192] == [0.6]
+        open_faces = viewer3d.build_model(dicts, rich=True)
+        _garage_door(w).set_open_frac(0.0)
+        closed_faces = viewer3d.build_model(w._collect_item_dicts(), rich=True)
+        assert len(open_faces) != len(closed_faces) or open_faces != closed_faces   # the curtain is drawn rolled up
+    finally:
+        _dispose(w)
+
+
+def test_wct3_door_properties_have_an_open_percent_control_with_one_undo(tmp_path):
+    w = _win(tmp_path)
+    try:
+        cv = w._canvas
+        d = _garage_door(w)
+        cv.scene().clearSelection()
+        d.setSelected(True)
+        w._fill_prop_door_style(d)
+        assert w._prop_dopen.minimum() == 0 and w._prop_dopen.maximum() == 100
+        assert not w._prop_dopen.isHidden() and w._prop_dopen.value() == 0
+        n0 = cv._undo_stack.count()
+        w._prop_dopen.setValue(60)
+        assert d.open_frac == 0.6 and cv._undo_stack.count() == n0 + 1
+        cv._undo_stack.undo()
+        assert d.open_frac == 0.0
+        cv._undo_stack.redo()
+        assert d.open_frac == 0.6
+        w._fill_prop_door_style(d)
+        assert w._prop_dopen.value() == 60
+        # a hinged interior door has no overhead position
+        from items import DoorItem
+        d2 = DoorItem(36, 80)
+        w._fill_prop_door_style(d2)
+        assert w._prop_dopen.isHidden()
+    finally:
+        _dispose(w)
