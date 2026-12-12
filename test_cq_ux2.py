@@ -363,3 +363,122 @@ def test_ux2_2_3d_resize_of_a_picked_item_is_one_undo_with_a_ghost(tmp_path, mon
         assert (round(f._w), round(f._h)) == (30, 20)
     finally:
         w.close()
+
+
+# -- UX2b: edge markers, room select-first, UX2-4c -------------------------------------------------
+
+class _FakeView2(_FakeView):
+    def __init__(self, cam, w=800, h=500):
+        super().__init__(cam, w, h)
+        self.pick_res = {'hit': True, 'pos': (0.0, 0.0, 0.0)}
+
+    def pick_at(self, x, y, emit=False):
+        return self.pick_res
+
+
+def _ctl(w, monkeypatch):
+    import edit3d
+    monkeypatch.setattr(w, '_refresh_3d_from_plan', lambda throttle=False, force=False: None)
+    cam = {'az': 0.85, 'el': 0.58, 'center': np.array((144.0, 144.0, 40.0)), 'dist': 1200.0}
+    view = _FakeView2(cam)
+    ctl = edit3d.Drag3DController(view)
+    ctl.host = w
+    w._edit3d_on = True
+    shown = []
+
+    class _G:
+        def show(self, boxes):
+            shown.append(len(boxes))
+
+        def hide(self):
+            shown.append('hide')
+    ctl._ghost_w = _G()
+    return view, ctl, shown
+
+
+def test_ux2b_edge_marker_drag_resizes_structure_through_resize_structure(tmp_path, monkeypatch):
+    import edit3d
+    w = _win(tmp_path)
+    try:
+        view, ctl, shown = _ctl(w, monkeypatch)
+        x0, y0, x1, y1 = edit3d.structure_extent(w._canvas)
+        pts = dict(edit3d.structure_marker_points(w, ctl._wall_h() / 2.0))
+        assert set(pts) == {'x', 'y'}                               # a length and a width marker
+        mx, my, mz = pts['x']
+        sp = edit3d.screen_point(view, mx, my, mz)
+        assert ctl.marker_at(sp[0] + 3, sp[1] - 2) == 'x'
+        assert ctl.marker_at(sp[0] + 200, sp[1]) is None
+        n0 = w._canvas._undo_stack.count()
+        assert ctl.on_press(_Ev(sp, True))
+        tgt = edit3d.screen_point(view, mx + 48.0, my, mz)
+        assert ctl.on_move(_Ev(tgt, True))
+        assert shown and all(n == 4 for n in shown)                  # outline of the new footprint only
+        assert ctl.on_release(_Ev(tgt, True))
+        nx0, ny0, nx1, ny1 = edit3d.structure_extent(w._canvas)
+        assert abs((nx1 - nx0) - ((x1 - x0) + 48.0)) < 1.0 and abs((ny1 - ny0) - (y1 - y0)) < 1.0
+        assert w._canvas._undo_stack.count() == n0 + 1               # one undo step
+        w._canvas._undo_stack.undo()
+        assert abs(edit3d.structure_extent(w._canvas)[2] - x1) < 0.5
+    finally:
+        w.close()
+
+
+def test_ux2b_edge_markers_overlay_follows_the_edit_switch(tmp_path, monkeypatch):
+    import edit3d
+    from PySide6.QtWidgets import QWidget
+    w = _win(tmp_path)
+    try:
+        parent = QWidget()
+        parent.resize(800, 500)
+        cam = {'az': 0.85, 'el': 0.58, 'center': np.array((144.0, 144.0, 40.0)), 'dist': 1200.0}
+        view = _FakeView2(cam)
+        view._canvas = parent
+        ctl = edit3d.Drag3DController(view)
+        ctl.host = w
+        w._edit3d_on = False
+        ctl.sync_markers()
+        assert not ctl.markers().w.isVisibleTo(parent)
+        w._edit3d_on = True
+        ctl.sync_markers()
+        assert ctl.markers().w.isVisibleTo(parent) and len(ctl.markers().screen_markers()) == 2
+        img = ctl.markers().w.grab().toImage()
+        assert any(img.pixelColor(x, y).alpha() > 0 for x in range(0, 800, 4) for y in range(0, 500, 4))
+        w._edit3d_on = False
+        ctl.sync_markers()
+        assert not ctl.markers().w.isVisibleTo(parent)
+        parent.close()
+    finally:
+        w.close()
+
+
+def test_ux2b_plain_drag_on_a_room_orbits_until_it_is_selected(tmp_path, monkeypatch):
+    import edit3d
+    import resize_handles as RH
+    from items import RoomItem
+    w = _win(tmp_path)
+    try:
+        view, ctl, shown = _ctl(w, monkeypatch)
+        room = RoomItem(96, 96)
+        room.setPos(400.0, 400.0)
+        w._canvas.scene().addItem(room)
+        w._canvas.scene().clearSelection()
+        monkeypatch.setattr(w, '_3d_item_for_pick', lambda res: room)
+        p = edit3d.screen_point(view, 496.0, 496.0, 0.0)           # near the far corner
+        q = edit3d.screen_point(view, 540.0, 540.0, 0.0)
+        # unselected: a plain drag does not edit (the view orbits), nothing changes
+        assert ctl.on_press(_Ev(p, False)) is False
+        assert ctl.on_move(_Ev(q, False)) is False
+        assert ctl.on_release(_Ev(q, False)) is False
+        assert (room.rect().width(), room.rect().height()) == (96, 96) and not room.isSelected()
+        # a click selects it
+        assert ctl.on_press(_Ev(p, False)) is False
+        assert ctl.on_release(_Ev(p, False)) is False
+        assert room.isSelected()
+        # now a drag resizes it, one undo step
+        n0 = w._canvas._undo_stack.count()
+        assert ctl.on_press(_Ev(p, True))
+        assert ctl.on_move(_Ev(q, True))
+        assert ctl.on_release(_Ev(q, True))
+        assert room.rect().width() > 96 and w._canvas._undo_stack.count() == n0 + 1
+    finally:
+        w.close()

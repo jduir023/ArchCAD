@@ -563,6 +563,147 @@ class DragGhost:
         self.w.hide()
 
 
+MARKER_HIT_PX = 14.0
+
+
+def structure_marker_points(host, z=48.0, story=1):
+    """UX2 edge markers: [(axis, plan (x, y, z))] at the middle of the structure's far length edge (x1)
+    and far width edge (y1).  Dragging one resizes the structure through resize_structure."""
+    ext = structure_extent(host._canvas, story)
+    if ext is None:
+        return []
+    x0, y0, x1, y1 = ext
+    return [('x', (x1, (y0 + y1) / 2.0, z)), ('y', ((x0 + x1) / 2.0, y1, z))]
+
+
+class EdgeMarkers:
+    """Visible edge-handle markers on the structure while Edit in 3D is on: a transparent overlay (no
+    GPU work) repainted only when the camera, the plan or the selection changed (150 ms poll)."""
+
+    def __init__(self, view, ctl):
+        from PySide6.QtWidgets import QWidget
+        from PySide6.QtCore import Qt, QTimer
+        host = getattr(view, '_canvas', None) or view
+        self.view, self.ctl = view, ctl
+        self._sig = None
+        outer = self
+
+        class _W(QWidget):
+            def paintEvent(self, _e):
+                outer._paint(self)
+
+        self.w = _W(host)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.w.hide()
+        self.timer = QTimer(self.w)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self._tick)
+
+    def screen_markers(self):
+        """[(axis, (sx, sy))] for the markers that are in front of the camera."""
+        return self.ctl.marker_screen_points()
+
+    def selected_handles(self):
+        """Screen points of the handles of the selected room (resizes after it is selected)."""
+        host = self.ctl.host
+        if host is None or not edit_enabled(host):
+            return []
+        import resize_handles
+        pts = []
+        for it in host._canvas.scene().selectedItems():
+            if _is_room(it):
+                a = resize_handles.adapter_for(it)
+                if a is None:
+                    continue
+                for hp in a.handles():
+                    sp = it.mapToScene(hp)
+                    p = screen_point(self.view, sp.x(), sp.y(), 0.0)
+                    if p is not None:
+                        pts.append(p)
+        return pts
+
+    def _signature(self):
+        host = self.ctl.host
+        cam = getattr(self.view, '_cam', None) or {}
+        cs = tuple(sorted((k, round(float(v), 3)) for k, v in cam.items()
+                          if isinstance(v, (int, float))))
+        try:
+            cs += tuple(round(float(x), 2) for x in np_flat(cam.get('center')))
+        except Exception:
+            __import__('crash_log').note_swallowed('edit3d.EdgeMarkers._signature')
+        idx = host._canvas._undo_stack.index() if host is not None else -1
+        sel = tuple(id(i) for i in host._canvas.scene().selectedItems()) if host is not None else ()
+        return (cs, idx, sel, bool(host is not None and edit_enabled(host)), self.w.size().width())
+
+    def _tick(self):
+        try:
+            host = self.ctl.host
+            if host is None or not edit_enabled(host):
+                self.hide()
+                return
+            sig = self._signature()
+            if sig != self._sig:
+                self._sig = sig
+                self.w.update()
+        except RuntimeError:
+            self.timer.stop()
+
+    def sync(self):
+        host = self.ctl.host
+        if host is not None and edit_enabled(host):
+            parent = self.w.parentWidget()
+            if parent is not None:
+                self.w.setGeometry(0, 0, parent.width(), parent.height())
+            self.w.show()
+            self.w.raise_()
+            self.w.update()
+            self.timer.start()
+        else:
+            self.hide()
+
+    def hide(self):
+        self.timer.stop()
+        self.w.hide()
+
+    def _paint(self, w):
+        from PySide6.QtGui import QPainter, QPen, QColor, QBrush
+        from PySide6.QtCore import QPointF, QRectF
+        p = QPainter(w)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            for sx, sy in self.selected_handles():
+                p.setPen(QPen(QColor(255, 255, 255, 230), 1.0))
+                p.setBrush(QBrush(QColor(40, 140, 255, 230)))
+                p.drawRect(QRectF(sx - 4, sy - 4, 8, 8))
+            for axis, (sx, sy) in self.screen_markers():
+                p.setPen(QPen(QColor(255, 255, 255, 240), 1.5))
+                p.setBrush(QBrush(QColor(255, 150, 0, 240)))
+                p.drawEllipse(QPointF(sx, sy), 8.0, 8.0)
+                p.setPen(QPen(QColor(30, 30, 30, 255), 1.5))
+                p.drawText(QRectF(sx - 8, sy - 8, 16, 16), 0x84, 'L' if axis == 'x' else 'W')
+        finally:
+            p.end()
+
+
+def np_flat(v):
+    import numpy as np
+    return np.asarray(v, float).ravel().tolist() if v is not None else []
+
+
+def structure_marker_ghost(host, axis, new_len_in, z1):
+    """Outline boxes of the structure's footprint with one far edge moved (marker drag preview)."""
+    x0, y0, x1, y1 = structure_extent(host._canvas)
+    if axis == 'x':
+        x1 = x0 + new_len_in
+    else:
+        y1 = y0 + new_len_in
+    ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return [(ring[i][0], ring[i][1], ring[(i + 1) % 4][0], ring[(i + 1) % 4][1], 0.0, z1)
+            for i in range(4)]
+
+
 def _ray_hit_z(origin, direction, z):
     """origin + t * direction with z-component = z, t > 0 -> (x, y) or None."""
     dz = float(direction[2])
@@ -635,6 +776,42 @@ class Drag3DController:
     def is_editing(self):
         return bool(self._st and self._st.get('editing'))
 
+    def markers(self):
+        m = getattr(self, '_markers', None)
+        if m is None:
+            try:
+                m = self._markers = EdgeMarkers(self.view, self)
+            except Exception:
+                __import__('crash_log').note_swallowed('edit3d.Drag3DController.markers')
+                return None
+        return m
+
+    def sync_markers(self):
+        """Show / hide the edge markers to match Edit in 3D (called when the switch changes)."""
+        m = self.markers()
+        if m is not None:
+            m.sync()
+
+    def marker_screen_points(self):
+        """[(axis, (sx, sy))] of the structure edge markers in front of the camera (Edit in 3D on)."""
+        if self.host is None or not edit_enabled(self.host) or 'resize' not in edit_kinds(self.host):
+            return []
+        out = []
+        for axis, (x, y, z) in structure_marker_points(self.host, self._wall_h() / 2.0):
+            p = screen_point(self.view, x, y, z)
+            if p is not None:
+                out.append((axis, p))
+        return out
+
+    def marker_at(self, x, y):
+        """The structure edge marker within MARKER_HIT_PX of widget point (x, y), else None."""
+        best = None
+        for axis, (sx, sy) in self.marker_screen_points():
+            d = math.hypot(sx - x, sy - y)
+            if d <= MARKER_HIT_PX and (best is None or d < best[0]):
+                best = (d, axis)
+        return best[1] if best else None
+
     def on_press(self, e):
         self._st = None
         if self.host is None:
@@ -650,9 +827,27 @@ class Drag3DController:
         pick = getattr(self.view, 'pick_at', None)
         if pick is None:
             return False
+        axis = self.marker_at(pos.x(), pos.y()) if 'resize' in edit_kinds(self.host) else None
+        if axis is not None:
+            ext = structure_extent(self.host._canvas)
+            if ext is not None:
+                self._st = {'item': None, 'kind': 'structure', 'axis': axis,
+                            'press': (float(pos.x()), float(pos.y())),
+                            'z': self._wall_h() / 2.0, 'editing': False, 'preview': None,
+                            'before': None, 'rstate': None, 'hosted_press': None,
+                            'start_plan': plan_point_on_z(self.view, float(pos.x()), float(pos.y()),
+                                                          self._wall_h() / 2.0),
+                            'fine': False,
+                            'len0': (ext[2] - ext[0]) if axis == 'x' else (ext[3] - ext[1])}
+                return True
         res = pick(pos.x(), pos.y(), emit=False)
         item = self.host._3d_item_for_pick(res)
         kind = editable_kind(item)
+        if kind == 'resize' and _is_room(item) and not item.isSelected():
+            # A plain drag on the floor orbits; the room is selected by a click and only then resizes
+            self._st = {'item': item, 'kind': 'room_select', 'press': (float(pos.x()), float(pos.y())),
+                        'editing': False}
+            return False
         # UX2-2: Ctrl-drag resizes a wall (length) or an opening (width) instead of moving it
         try:
             ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
@@ -709,6 +904,8 @@ class Drag3DController:
         st = self._st
         if not st:
             return False
+        if st.get('kind') == 'room_select':
+            return False                          # the view orbits
         pos = e.position()
         moved = math.hypot(pos.x() - st['press'][0], pos.y() - st['press'][1])
         if not st['editing']:
@@ -720,7 +917,8 @@ class Drag3DController:
                 self._st = None
                 return False
             st['editing'] = True
-            st['start_plan'] = plan0
+            if st.get('start_plan') is None:
+                st['start_plan'] = plan0           # a marker press already fixed its own start
             st['fine'] = self._fine(e)
             if st['kind'] == 'opening':
                 st['before'] = st['item'].host_state()
@@ -753,11 +951,26 @@ class Drag3DController:
             except RuntimeError:
                 pass
 
+    def _structure_len(self, e, st):
+        plan = self._plan(e, st)
+        if plan is None or st.get('start_plan') is None:
+            return None
+        i = 0 if st['axis'] == 'x' else 1
+        d = snap_dist(plan[i] - st['start_plan'][i], self.host._canvas, st['fine'])
+        return max(24.0, st['len0'] + d)
+
     def _preview(self, e, st):
         plan = self._plan(e, st)
         if plan is None or st.get('start_plan') is None:
             return
         canvas = self.host._canvas
+        if st['kind'] == 'structure':
+            n = self._structure_len(e, st)
+            st['ghost_n'] = st.get('ghost_n', 0) + 1
+            g = self._ghost()
+            if g is not None and n is not None:
+                g.show(structure_marker_ghost(self.host, st['axis'], n, self._wall_h()))
+            return
         if st['kind'] == 'resize':
             import resize_handles
             a = resize_handles.adapter_for(st['item'])
@@ -793,6 +1006,14 @@ class Drag3DController:
     def on_release(self, e):
         st, self._st = self._st, None
         self._hide_ghost()
+        if st and st.get('kind') == 'room_select':
+            pos = e.position()
+            if math.hypot(pos.x() - st['press'][0], pos.y() - st['press'][1]) < 4.0:
+                sc = st['item'].scene()
+                if sc is not None:
+                    sc.clearSelection()
+                    st['item'].setSelected(True)       # click selects; the next drag resizes it
+            return False
         if not st or not st.get('editing'):
             return False
         self._commit(e, st)
@@ -800,6 +1021,12 @@ class Drag3DController:
 
     def _commit(self, e, st):
         canvas = self.host._canvas
+        if st['kind'] == 'structure':
+            n = self._structure_len(e, st)
+            if n is not None:
+                resize_structure(canvas, new_length=n if st['axis'] == 'x' else None,
+                                 new_width=n if st['axis'] == 'y' else None)
+            return
         if st['kind'] == 'resize':
             import resize_handles
             a = resize_handles.adapter_for(st['item'])

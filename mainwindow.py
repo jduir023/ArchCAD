@@ -2029,7 +2029,7 @@ class MainWindow(QMainWindow):
         self._edit3d_on = False                 # Edit in 3D switch (session only; default OFF)
         self._deck_opts = dict(_DECK_OPTS_DEFAULT)  # deck surface + cover (saved with the file)
         self._edit3d_fine = False               # 3D drags snap to 1 in instead of the grid step
-        self._edit3d_kinds = {'wall', 'opening'}   # what a 3D drag may move
+        self._edit3d_kinds = {'wall', 'opening', 'resize'}   # what a 3D drag may move / resize
         self._canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._canvas.customContextMenuRequested.connect(self._show_canvas_context_menu)
 

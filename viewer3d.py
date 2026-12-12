@@ -10910,6 +10910,9 @@ class Viewer3DDialog(QDialog):
                 if hasattr(host, '_3d_apply_sel_tint'):
                     host._3d_apply_sel_tint()
         self._sync_edit_ui()
+        ed = getattr(self._view, '_editor', None)       # UX2: edge markers follow the switch
+        if ed is not None and hasattr(ed, 'sync_markers'):
+            ed.sync_markers()
         self._view.setCursor(Qt.CursorShape.SizeAllCursor if on else Qt.CursorShape.ArrowCursor)
         hint = getattr(self, '_hint', None)
         if hint is not None:
@@ -11024,8 +11027,9 @@ class Viewer3DDialog(QDialog):
             a.setEnabled(host is not None)
             a.triggered.connect(lambda _v=False, f=is_fine: setattr(host, '_edit3d_fine', f))
         sub.addSeparator()
-        kinds = set(getattr(host, '_edit3d_kinds', {'wall', 'opening'}))
-        for label, k in (('Walls are editable', 'wall'), ('Doors and windows are editable', 'opening')):
+        kinds = set(getattr(host, '_edit3d_kinds', {'wall', 'opening', 'resize'}))
+        for label, k in (('Walls are editable', 'wall'), ('Doors and windows are editable', 'opening'),
+                         ('Edge markers, rooms and items resize', 'resize')):
             a = sub.addAction(label)
             a.setCheckable(True)
             a.setChecked(k in kinds)
