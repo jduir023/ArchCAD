@@ -219,3 +219,26 @@ def test_pole_barn_spare_sheets_are_the_longest_gable_sheet():
     assert [(l.description, int(l.qty)) for l in spare] == [
         ('Metal wall panel, spare × 252"', 2)]
     assert 'longest gable sheet' in spare[0].notes
+
+
+def test_ux2_4c_pole_barn_spares_stay_at_the_full_peak_with_centered_overhead_doors():
+    """UX2-4c (owner + GC 2, Dec 12 2026): 2 spare full-height sheets, always cut at the full gable
+    peak, even when overhead doors are centered on both gable ends (they trim the peak sheets)."""
+    def _run(doors):
+        items = [{'type': 'room', 'x': 0, 'y': 0, 'w': 360, 'h': 480, 'label': 'Barn'}] + doors
+        s = EstimatorSettings(building_type='pole_barn', pb_col_height_ft=12,
+                              building_sections=[dict(label='Main', width_ft=30, length_ft=40)])
+        return MaterialEstimator().run(items, s)
+
+    def _door(y):
+        return {'type': 'door', 'id': 'oh%d' % y, 'x': 120, 'y': y, 'width': 120, 'height': 96,
+                'rotation': 0, 'door_style': 'overhead'}
+    plain = _lines(_run([]), 'wall panel, spare')
+    both = _run([_door(0), _door(480)])
+    spare = _lines(both, 'wall panel, spare')
+    assert [(l.description, int(l.qty)) for l in plain] == [('Metal wall panel, spare × 204"', 2)]
+    assert [(l.description, int(l.qty)) for l in spare] == [('Metal wall panel, spare × 204"', 2)]
+    # the doors really did trim the peak gable sheets (over-door cuts exist), so the spares are
+    # the only 204 in sheets left
+    assert _lines(both, 'over the overhead door')
+    assert not [l for l in _lines(both, 'gable end × 204"') if 'over the overhead' not in l.description]
