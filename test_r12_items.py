@@ -340,7 +340,7 @@ def test_kyle2_caps_and_bases_are_one_line_of_64_on_crawl():
                 if ln.description == 'Simpson 3-ply-on-6x6 post cap (cantilever-to-post)']   # B3 GC-A31
         bases = [ln for ln in rep.lines
                  if ln.description == 'Simpson CB66 cantilever post base']
-        want = 16 if name.endswith('_slab') else 48
+        want = 18 if name.endswith('_slab') else 52     # UX2-4a: posts at the table spacing
         assert len(caps) == 1 and int(caps[0].qty) == want, (name, caps)
         assert len(bases) == 1 and int(bases[0].qty) == want, (name, bases)
         assert note in rep.warnings and rep.warnings.count(note) == 1

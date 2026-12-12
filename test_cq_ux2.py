@@ -482,3 +482,60 @@ def test_ux2b_plain_drag_on_a_room_orbits_until_it_is_selected(tmp_path, monkeyp
         assert room.rect().width() > 96 and w._canvas._undo_stack.count() == n0 + 1
     finally:
         w.close()
+
+
+# -- UX2-4a: house center-beam posts stay within IRC 2024 Table R602.7(2) ---------------------------
+
+def test_ux2_4a_posts_tighten_to_the_table_rounded_down_and_code_check_flags_the_drawn_spacing():
+    from code_tables import max_girder_span_in
+    from code_checks_irc import takeoff_girder_groups
+    from estimator import CodeChecker, EstimatorSettings, MaterialEstimator
+    from code_tables import KY_DEFAULTS
+    m = MaterialEstimator()
+    # 3-ply 2x10, 32 ft table width: interpolated 7'-1" (85 in), posts at 7'-1" max, not 8 ft
+    assert abs(max_girder_span_in(3, '2x10', 32.0) - 85.0) < 1e-6
+    spec, sp, tw, note = m._house_girder(16.0, 8.0)
+    assert (spec, sp, tw) == ('3-2x10', 7.08, 32.0) and 'Posts tightened from 8 ft to 7.08 ft' in note
+    assert m._house_girder(16.0, 7.0)[1] == 7.0                 # already within the table: kept
+    # no extrapolation: past 36 ft there is no table value (engineer it), spacing unchanged
+    assert max_girder_span_in(3, '2x10', 40.0) is None
+    assert m._house_girder(20.0, 8.0)[1] == 8.0 and 'no Table R602.7(2) value' in m._house_girder(20.0, 8.0)[3]
+    # end to end: 32 x 60 ft crawl, posts = bays of at most 7.08 ft along the 60 ft beam
+    room = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 384, 'h': 720, 'label': 'Main'}]
+    kw = dict(foundation_type='footer_block', building_type='building', num_stories=1,
+              post_spacing_x_ft=8, post_spacing_y_ft=8)
+    rep = MaterialEstimator().run([dict(i) for i in room], EstimatorSettings(**kw))
+    g = takeoff_girder_groups(rep.lines)
+    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x10', 7.08)]
+    posts = MaterialEstimator._grid_positions(720.0, 7.08 * 12.0, True)
+    assert len(posts) == math.ceil(720.0 / (7.08 * 12.0)) + 1 == 10
+    assert max(b - a for a, b in zip(posts, posts[1:])) <= 7.08 * 12.0 + 1e-6
+    assert int(sum(ln.qty for ln in rep.lines if ln.description.startswith('PT 6x6 post'))) == 10
+    rows = [i for i in CodeChecker().run([dict(i) for i in room], EstimatorSettings(**kw),
+                                         KY_DEFAULTS.copy()).issues
+            if i.element.startswith('Cantilever')]
+    assert [(r.severity, r.provided) for r in rows] == [('ERROR', '8 ft between posts (drawn)')]
+    assert 'use 7.08 ft' in rows[0].required and 'max 7\'-1"' in rows[0].required
+    assert 'unbraced 2x8, 2x10 or 2x12 uses x0.70' in rows[0].check          # note only
+    assert 'girder' not in (rows[0].check + rows[0].required).lower()
+    # drawn spacing inside the table: no flag, an OK row
+    ok = MaterialEstimator().run([dict(i) for i in room], EstimatorSettings(**dict(kw, post_spacing_x_ft=7, post_spacing_y_ft=7)))
+    rows7 = [i for i in CodeChecker().run([dict(i) for i in room], EstimatorSettings(**dict(kw, post_spacing_x_ft=7, post_spacing_y_ft=7)),
+                                          KY_DEFAULTS.copy()).issues if i.element.startswith('Cantilever')]
+    assert [r.severity for r in rows7] == ['OK']
+
+
+def test_ux2_4a_kyle2_is_flagged_and_its_posts_are_at_the_table_spacing(tmp_path):
+    import json
+    from code_checks_irc import takeoff_girder_groups
+    from code_tables import KY_DEFAULTS
+    from estimator import CodeChecker, EstimatorSettings, MaterialEstimator
+    with open(os.path.join(HERE, 'kyle2.acad'), encoding='utf-8') as fh:
+        items = json.load(fh)['items']
+    kw = dict(foundation_type='footer_block', building_type='building', num_stories=2, include_roof=True)
+    rep = MaterialEstimator().run([dict(i) for i in items], EstimatorSettings(**kw))
+    g = takeoff_girder_groups(rep.lines)
+    assert [x['post_ft'] for x in g] == [7.58, 7.33, 7.33, 7.58]       # 27.4 ft: 7'-7"; 30 ft: 7'-4"
+    rows = [i for i in CodeChecker().run([dict(i) for i in items], EstimatorSettings(**kw),
+                                         KY_DEFAULTS.copy()).issues if i.element.startswith('Cantilever')]
+    assert rows and all(r.severity == 'ERROR' for r in rows)

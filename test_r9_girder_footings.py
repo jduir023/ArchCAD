@@ -58,31 +58,33 @@ def test_kyle2_crawl_girder_posts_each_get_one_footing():
             rep = _kyle2(foundation_type=fd, floor_system=fs)
             if fs == '2x10':
                 # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
-                assert int(_q(rep, 'post ×')) == 26, (fd, fs)   # OWNER7: cut posts carry the 10% waste
-                assert '34 posts' in _lines(rep, 'post ×')[0].notes
+                assert int(_q(rep, 'post ×')) == 28, (fd, fs)   # OWNER7: cut posts carry the 10% waste
+                assert '36 posts' in _lines(rep, 'post ×')[0].notes
                 assert not _lines(rep, 'cantilever post 12" dia. sonotube')
                 assert _lines(rep, 'cantilever post footing pad concrete')
                 continue
             # qb-r10 f: + 16 second-floor cantilever posts in the line (no footing).
-            assert int(_q(rep, 'post ×')) == 32 + 16, (fd, fs)
-            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 32
+            # UX2-4a: posts tightened to Table R602.7(2): center 2 girders at 7.58 ft (27.4 ft
+            # table width), wings at 7.33 ft (30 ft): 34 first floor + 18 second floor.
+            assert int(_q(rep, 'post ×')) == 34 + 18, (fd, fs)
+            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 34
             conc = _lines(rep, 'cantilever post footing concrete')
             assert [(c.description, c.qty, c.unit) for c in conc] == [
-                ('Cantilever post footing concrete (ready-mix)', 3.26, 'cu yd')], conc
-            assert '2.75 cu ft each, 88.0 cu ft total' in conc[0].notes
+                ('Cantilever post footing concrete (ready-mix)', 3.46, 'cu yd')], conc
+            assert '2.75 cu ft each, 93.5 cu ft total' in conc[0].notes
             assert not _lines(rep, 'footing (added posts)')
 
 
 def test_kyle2_crawl_bagged_is_bags_per_hole_plus_a_total():
     rep = _kyle2(foundation_type='footer_block', concrete_supply='bags')
-    per = _lines(rep, '80lb bags per 12" cantilever post hole x32')
+    per = _lines(rep, '80lb bags per 12" cantilever post hole x34')
     assert [int(p.qty) for p in per] == [5]
     total = _lines(rep, 'cantilever post footing concrete 80 lb bags')
-    assert [int(t.qty) for t in total] == [160]
+    assert [int(t.qty) for t in total] == [170]
     # Ready-mix forced: one cu yd line, no per-hole line.
     rm = _kyle2(foundation_type='footer_block', concrete_supply='ready_mix')
     assert not _lines(rm, 'cantilever post hole')
-    assert _q(rm, 'cantilever post footing concrete (ready-mix)') == 3.26
+    assert _q(rm, 'cantilever post footing concrete (ready-mix)') == 3.46
 
 
 def test_kyle2_posts_and_slab_keep_their_own_footings():
@@ -94,12 +96,12 @@ def test_kyle2_posts_and_slab_keep_their_own_footings():
     # cap, no footing (see test_r11_items.py). The first-floor grid is still
     # 134 posts on 134 footings; no cantilever post footing.
     assert int(_q(rep, '4x4 post ×')) == 134
-    assert int(_q(rep, 'cantilever post ×')) == 16
+    assert int(_q(rep, 'cantilever post ×')) == 18          # UX2-4a: 7.58 ft upper posts
     assert int(_q(rep, '12" dia. sonotube tube form')) == 134
     assert not _lines(rep, 'cantilever post 12"') and not _lines(rep, 'cantilever post footing')
     slab = _kyle2(foundation_type='slab')
     # qb-r11: slab first floor has no posts; the 16 upper cantilever posts remain.
-    assert int(_q(slab, 'cantilever post ×')) == 16
+    assert int(_q(slab, 'cantilever post ×')) == 18
     assert not _lines(slab, 'cantilever post footing') and not _lines(slab, '4x4 post ×')
 
 
@@ -121,10 +123,9 @@ def _tight(sp, **kw):
 
 
 def test_tightened_posts_are_footed_once():
-    # qb-gc3 owner default A: 3-ply 2x10 at the drawn post spacing, never
-    # tightened (a code warning instead): 8 ft is 9 x 2 = 18, 10 ft is
-    # 7 x 2 = 14 (38.5 cu ft = 1.43 cu yd).
-    for sp, n, cuyd in ((8, 18, 1.83), (10, 14, 1.43)):
+    # UX2-4a: 3-ply 2x10 posts are tightened to Table R602.7(2): 8 ft and 10 ft both read
+    # 7.58 ft, 9 x 2 = 18 (49.5 cu ft = 1.83 cu yd).
+    for sp, n, cuyd in ((8, 18, 1.83), (10, 18, 1.83)):
         rep = _tight(sp)
         assert int(_q(rep, 'post ×')) == n, sp
         assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == n, sp
@@ -132,7 +133,7 @@ def test_tightened_posts_are_footed_once():
         assert len(_lines(rep, 'cantilever post', 'concrete')) == 1
         assert not _lines(rep, 'footing (added posts)')
     note = _lines(_tight(10), '3-ply 2x10 cantilever')[0].notes
-    assert 'Owner default 3-ply 2x10 with posts every 10 ft' in note
+    assert 'Posts tightened from 10 ft to 7.58 ft' in note
     # Prefer 2-ply tightens the posts (2-2x12 at 7'-2"): 10 per girder x 2 =
     # 20 posts, each footed once (55.0 cu ft = 2.04 cu yd).
     two = _tight(10, prefer_2ply_beams=True)

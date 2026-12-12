@@ -287,7 +287,7 @@ def test_cased_opening_framing_and_casing_not_a_door():
     cased = MaterialEstimator().run(_items() + [_cased(48)], _settings())
     # Not a door anywhere: schedule, locksets, hinges, door casing, totals.
     assert _door_bits(cased) == _door_bits(plain)
-    # qb-r13: interior bearing cased openings use IRC 2021 Table R602.7(2)
+    # qb-r13: interior bearing cased openings use IRC 2024 Table R602.7(2)
     # (Wren ~28 ft wide, one floor). 49" RO: doubled 2x8, preliminary.
     hdr = _cuts(cased, 'header', '(cased opening)')
     assert len(hdr) == 1 and int(hdr[0].qty) == 2 and hdr[0].description.startswith('2x8 header')

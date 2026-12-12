@@ -293,10 +293,11 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         rep = MaterialEstimator().run([dict(i) for i in items], EstimatorSettings(**kw))
         groups = takeoff_girder_groups(rep.lines)
         # qb-gc3 owner defaults A/B: 3-ply 2x10, posts every 8 ft, one
-        # girder per wing (15 ft bays), 2 on the 41 ft center.
+        # girder per wing (15 ft bays), 2 on the 41 ft center. UX2-4a: posts are tightened to
+        # the Table R602.7(2) maximum (7'-7" at kyle2's 27.4 ft width), never past it.
         assert [(g['place'], g['plies'], g['size'], g['post_ft']) for g in groups] == [
-            ('crawl space', 3, '2x10', 8.0), ('crawl space', 3, '2x10', 8.0),
-            ('crawl space', 3, '2x10', 8.0), ('second floor', 3, '2x10', 8.0)]
+            ('crawl space', 3, '2x10', 7.58), ('crawl space', 3, '2x10', 7.33),
+            ('crawl space', 3, '2x10', 7.33), ('second floor', 3, '2x10', 7.58)]
         for ln in rep.lines:
             if 'girder' in ln.description and 'joist span' in (ln.notes or ''):
                 assert 'IRC R502.5, Table R602.7(2)' in ln.notes
@@ -308,9 +309,11 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         # Check still reads the note and reports each as past Table
         # R602.7(2) (the takeoff warns too). Was 4 OK rows on 3-2x12/2-2x12.
         # qb-gc3 follow-up (owner/CQ): default A past the table is a WARN.
-        assert len(rows) == 4 and all(r.severity == 'WARN' for r in rows), rows
-        assert all(r.provided == '8 ft between posts' for r in rows), rows
-        assert any('past IRC Table R602.7(2)' in w for w in rep.warnings)
+        # UX2-4a: the drawn 8 ft is an ERROR on every row (no owner-default WARN); the takeoff
+        # already uses the table spacing, so it no longer warns.
+        assert len(rows) == 4 and all(r.severity == 'ERROR' for r in rows), rows
+        assert all(r.provided == '8 ft between posts (drawn)' for r in rows), rows
+        assert not any('past IRC Table R602.7(2)' in w for w in rep.warnings)
         for g, r in zip(groups, rows):
             assert f"{g['plies']}-ply {g['size']}" in r.required
         assert not _lines(rep, 'footing (added posts)')
@@ -321,8 +324,8 @@ def test_house_girder_picks_the_smallest_that_spans():
     # qb-gc3 owner default A: from 2-2x8, 2-2x10, 3-2x8, 3-2x10 the smallest
     # that spans; none does -> 3-2x10 at the drawn spacing (code warning).
     assert m._house_girder(10.0, 8.0)[:2] == ('3-2x10', 8.0)   # 20 ft: fits
-    assert m._house_girder(13.7, 8.0)[:2] == ('3-2x10', 8.0)   # 27.4 ft: past, kept
-    assert 'Code warning; not changed' in m._house_girder(13.7, 8.0)[3]
+    assert m._house_girder(13.7, 8.0)[:2] == ('3-2x10', 7.58)  # 27.4 ft: past, tightened to 7'-7"
+    assert 'Posts tightened from 8 ft to 7.58 ft' in m._house_girder(13.7, 8.0)[3]
     assert m._house_girder(13.7, 8.0, True)[:2] == ('2-2x12', 7.16)   # Prefer 2-ply
     assert m._house_girder(6.0, 6.0)[:2] == ('2-2x8', 6.0)     # 12 ft: 7'-9"
     assert m._house_girder(4.0, 6.0)[:2] == ('2-2x8', 6.0)     # under 12 ft: read at 12
@@ -349,16 +352,16 @@ def _tight(sp):
 
 
 def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
-    # qb-gc3 owner default A: the 3-ply 2x10 stays at the drawn 10 ft (7
-    # posts x 2 girders = 14), a code warning, not tightened.
+    # UX2-4a: no beam spans the drawn 10 ft, so the 3-ply 2x10 posts tighten to its Table
+    # R602.7(2) maximum (7.58 ft; 9 posts x 2 girders = 18) and Code Check errors on the drawn 10 ft.
     rep, rows = _tight(10)
     g = takeoff_girder_groups(rep.lines)
-    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x10', 10.0)]
+    assert [(x['plies'], x['size'], x['post_ft']) for x in g] == [(3, '2x10', 7.58)]
     note = _lines(rep, '3-ply 2x10 cantilever')[0].notes
-    assert 'Owner default 3-ply 2x10 with posts every 10 ft' in note, note
-    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 14
-    assert int(_q(rep, 'post ×')) == 14
-    assert [(r.severity, r.provided) for r in rows] == [('ERROR', '10 ft between posts')]
+    assert 'Posts tightened from 10 ft to 7.58 ft' in note, note
+    assert int(_q(rep, 'cantilever post 12" dia. sonotube')) == 18
+    assert int(_q(rep, 'post ×')) == 18
+    assert [(r.severity, r.provided) for r in rows] == [('ERROR', '10 ft between posts (drawn)')]
     # Prefer 2-ply tightens: 2-2x12 at 7'-2" (7.16 ft), 10 posts x 2 = 20,
     # each on one footing, and the Code Check reads it OK.
     kw = dict(foundation_type='footer_block', building_type='building', num_stories=1,
@@ -373,9 +376,9 @@ def test_posts_tighten_when_no_girder_spans_the_drawn_spacing():
     assert [(i.severity, i.provided) for i in chk.issues
             if i.element.startswith(('Girder', 'Cantilever'))] == [
         ('OK', '7.16 ft between posts')]
-    # At 8 ft: 3-2x10 kept, 9 posts x 2 = 18, the same code warning.
-    # qb-gc3 follow-up: owner default A (3-2x10 at 8 ft) is a WARN; the
-    # drawn 10 ft above is not default A and stays an ERROR.
+    # At 8 ft: also past the table (7'-7"), so the same 7.58 ft posts, 9 x 2 = 18, and an ERROR on
+    # the drawn 8 ft (UX2-4a: no owner-default WARN).
     rep8, rows8 = _tight(8)
     assert not _lines(rep8, 'footing (added posts)')
-    assert [r.severity for r in rows8] == ['WARN']
+    assert [r.severity for r in rows8] == ['ERROR']
+    assert int(_q(rep8, 'post ×')) == 18

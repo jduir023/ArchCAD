@@ -1,5 +1,5 @@
 """cp-r9 (Code Prince): entered Deck height, ASCII-only Code Check output, and
-the IRC 2021 R502.5 / Table R602.7(2) floor girder row.
+the IRC 2024 R502.5 / Table R602.7(2) floor girder row.
 
 Run from the repo root:  python -m pytest tests/test_cp_r9.py -q
 """
@@ -235,7 +235,7 @@ def test_truss_count_note_still_parses_the_times_sign_and_ascii_x():
 
 # -- (3) R502.5 / Table R602.7(2) floor girders ---------------------------------
 
-# Independent transcription of 2021 IRC Table R602.7(2) (ft-in) from
+# Independent transcription of 2024 IRC Table R602.7(2) (ft-in) from
 # joistspan.com/headers; code_tables was parsed from the UpCodes text.
 _T = {
     1: {(2, '2x4'): ('4-1', '2-10', '2-4'), (2, '2x6'): ('6-1', '4-4', '3-6'),
@@ -258,7 +258,7 @@ def _in(text):
     return int(ft) * 12 + int(inch)
 
 
-def test_girder_table_matches_the_published_2021_r602_7_2_values():
+def test_girder_table_matches_the_published_2024_r602_7_2_values():
     n = 0
     for floors, rows in _T.items():
         assert set(ct.GIRDER_R602_7_2_SPANS_IN[floors]) == set(rows)
@@ -388,14 +388,16 @@ def test_kyle2_girders_fail_table_r602_7_2():
                   num_stories=2, include_roof=True)
     rows = _rows(report, 'Cantilever')
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space cantilever 1', 'WARN'), ('crawl space cantilever 2', 'WARN'),
-        ('crawl space cantilever 3', 'WARN'), ('second floor cantilever 1', 'WARN')]
+        ('crawl space cantilever 1', 'ERROR'), ('crawl space cantilever 2', 'ERROR'),
+        ('crawl space cantilever 3', 'ERROR'), ('second floor cantilever 1', 'ERROR')]   # UX2-4a
     by = {r.location: r for r in rows}
     assert '3-ply 2x10' in by['crawl space cantilever 1'].required
     assert by['crawl space cantilever 1'].required.startswith('max 7\'-7"')
     assert '3-ply 2x10' in by['crawl space cantilever 2'].required
     assert by['crawl space cantilever 2'].required.startswith('max 7\'-4"')
-    assert all(r.provided == '8 ft between posts' for r in rows)
+    # UX2-4a (owner + GC 2, Dec 12 2026): the drawn 8 ft is past the table, an ERROR; the takeoff
+    # and plan use the table spacing (7.58 ft center, 7.33 ft wings).
+    assert all(r.provided == '8 ft between posts (drawn)' for r in rows)
 
 
 def test_kyle2_girder_rows_do_not_depend_on_the_species_column():

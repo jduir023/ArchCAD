@@ -137,22 +137,25 @@ def test_beam_plies_break_on_posts():
 def test_home_cantilever_stock_posts_and_pads():
     rep = _home()
     # 3 plies: B1 48 ft = 3 x 16', B2 20 ft = 8' + 12', joints on posts
-    assert _stock(rep, '3-ply 2x10 cantilever ×') == {16: 9, 12: 3, 8: 3}
+    # UX2-4a: posts at the 7.58 ft table spacing, so the ply joints land on a different grid
+    assert _stock(rep, '3-ply 2x10 cantilever ×') == {16: 6, 14: 6, 8: 6}
     # one LVL ceiling beam (kitchen joists run across the ridge), 8 posts
     assert len(_lines(rep, 'LVL dropped ceiling beam')) == 1
     assert _stock(rep, 'PT 6x6 post') == {8: 3}
     posts = _lines(rep, 'PT 6x6 post')[0]
-    assert '8 posts' in posts.notes and '9 cut pieces' in posts.notes
+    assert '9 posts' in posts.notes and '10 cut pieces' in posts.notes   # UX2-4a: was 8 / 9
     pad = _lines(rep, 'footing pad')[0]
-    assert abs(float(pad.qty) - 2.03) < 0.01, pad.qty
-    for part in ('3 at 26" x 26" x 11"', '3 at 30" x 30" x 13"', '2 at 32" x 32" x 14"',
+    assert abs(float(pad.qty) - 2.31) < 0.01, pad.qty
+    for part in ('3 at 26" x 26" x 11"', '4 at 30" x 30" x 13"', '2 at 32" x 32" x 14"',
                  'R403.1.1', 'R401.4.1(1)', 'licensed PE'):
         assert part in pad.notes, (part, pad.notes)
     assert 'R507.3.1' not in pad.notes
     # a pad is at least as thick as it projects past the 5-1/2" post
     for side, thick in ((26, 11), (30, 13), (32, 14)):
         assert thick >= (side - 5.5) / 2.0
-    assert any('licensed PE' in w and 'R602.7(2)' in w for w in rep.warnings)
+    # UX2-4a: the posts are at the table spacing, so no past-table estimate warning (the pad note
+    # above still says a licensed PE sizes the beams and pads)
+    assert not any('R602.7(2)' in w for w in rep.warnings)
 
 
 def test_home_labels_say_cantilever_not_girder():

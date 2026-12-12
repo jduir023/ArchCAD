@@ -1527,8 +1527,8 @@ def deck_footing_order_dia_in(trib_ft2, min_dia_in=12, load_psf=40,
     return int(max(float(min_dia_in or 0), float(even)))
 
 
-# -- IRC 2021 R502.5 floor girders: Table R602.7(2) (r9) ----------------------
-# 2021 R502.5 "Allowable Girder and Header Spans" sends dimension-lumber
+# -- IRC 2024 R502.5 floor girders: Table R602.7(2) (r9) ----------------------
+# 2024 R502.5 "Allowable Girder and Header Spans" sends dimension-lumber
 # girders to Tables R602.7(1), R602.7(2) and R602.7(3). The old R502.5(1) and
 # R502.5(2) girder tables were in the 2015 and earlier editions. An interior
 # floor girder (crawl space or basement beam under the joists) is the
@@ -1536,10 +1536,10 @@ def deck_footing_order_dia_in(trib_ft2, min_dia_in=12, load_psf=40,
 # R602.7(1) is for exterior bearing walls (roof snow columns); R602.7(3) is
 # for open porches.
 #
-# Source: 2021 IRC chapter 6, Table R602.7(2), as published at
+# Source: 2024 IRC chapter 6, Table R602.7(2), as published at
 #   https://up.codes/viewer/virginia/irc-2021/chapter/6/wall-construction
 # (read 2026-11-28; every value below was parsed from that text, 22 rows x 3
-# widths) and cross-read against joistspan.com/headers (2021 IRC R602.7(2))
+# widths) and cross-read against joistspan.com/headers (2024 IRC R602.7(2))
 # and the LADBS bulletin P/BC 2023-004 Table 10 (one floor only). Values are
 # maximum clear spans in inches (ft-in x 12 + in), No. 2 grade Douglas
 # fir-larch, hem-fir, southern pine and spruce-pine-fir (all four species of

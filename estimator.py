@@ -6916,7 +6916,7 @@ class MaterialEstimator:
                     report.warnings.append(msg)
             if post_sp < drawn_sp - 1e-9:
                 extra_posts = n_beams * (
-                    len(self._grid_positions(bay_in, post_sp * 12.0))
+                    len(self._grid_positions(bay_in, post_sp * 12.0, True))
                     - len(self._grid_positions(bay_in, drawn_sp * 12.0)))
         else:
             snow = float(getattr(settings, 'ground_snow_psf', 0) or 0)
@@ -6962,7 +6962,7 @@ class MaterialEstimator:
             # 20 ft = 8' + 12' with the joint at the first post).
             _cover = self._beam_cover_on_posts(
                 bay_in / 12.0, [p / 12.0 for p in
-                                self._grid_positions(bay_in, post_sp * 12.0)], _stk)
+                                self._grid_positions(bay_in, post_sp * 12.0, True)], _stk)
             if _cover:
                 splice_on_posts = True
         for _ in range(plies * n_beams):
@@ -6982,7 +6982,7 @@ class MaterialEstimator:
             place = 'crawl space'
         cap_note = ''
         if house_floor:
-            n_posts = len(self._grid_positions(bay_in, post_sp * 12.0))
+            n_posts = len(self._grid_positions(bay_in, post_sp * 12.0, True))
             if end_walls:
                 # OWNER6: a whole-house girder line ends in the foundation
                 # wall at both ends (beam pocket); posts are the interior ones.
@@ -7306,11 +7306,16 @@ class MaterialEstimator:
                     f' Over the 36 ft table width ({table_w:.1f} ft): no Table '
                     f'R602.7(2) value; engineer the cantilever.')
         inch = int(math.floor(mx + 1e-6))
-        return (f'{plies}-{size}', drawn_sp_ft, table_w,
-                f' Owner default {plies}-ply {size} with posts every '
-                f'{drawn_sp_ft:g} ft: past Table R602.7(2) at a {table_w:.1f} ft '
-                f'table width (max {inch // 12}\'-{inch % 12}"). Code warning; '
-                f'not changed. Tighter posts or Prefer 2-ply fit the table.')
+        # UX2-4a (owner + GC 2, Dec 12 2026; table = IRC 2024 R602.7(2), GC confirmed): the
+        # posts stay within the table for the beam used. Past it they tighten to the table
+        # maximum, rounded DOWN (3-2x10 at a 32 ft table width: 7'-1", not 8 ft); Code Check
+        # flags the drawn spacing as an error.
+        sp = math.floor(inch / 12.0 * 100.0) / 100.0
+        return (f'{plies}-{size}', sp, table_w,
+                f' Posts tightened from {drawn_sp_ft:g} ft to {sp:g} ft: '
+                f'{plies}-ply {size} max {inch // 12}\'-{inch % 12}" on Table '
+                f'R602.7(2) at a {table_w:.1f} ft table width. Every cantilever '
+                f'post gets a footing.')
 
     def _girder_warning(self, spec: str, post_sp: float, table_w: float,
                         prefix: str = '') -> str:
@@ -7494,8 +7499,23 @@ class MaterialEstimator:
         ox, oy = jf.get('x', 0), jf.get('y', 0)
         return {(round(ox + x), round(oy + y)) for x in xs for y in ys}
 
+    def _house_cant_post_sp(self, span_in, joist, spacing, settings, drawn_sp_ft):
+        """Post spacing (ft) _add_cantilever uses for a house floor cantilever of this span: the drawn
+        spacing, or the Table R602.7(2) maximum when the drawn one is past it (UX2-4a)."""
+        try:
+            n = self._floor_beam_lines(span_in, joist, spacing, settings, False)
+            if n <= 0:
+                return float(drawn_sp_ft)
+            design = round(max(1.0, (span_in / 12.0) / (n + 1)), 1)
+            return float(self._house_girder(
+                design, float(drawn_sp_ft),
+                bool(getattr(settings, 'prefer_2ply_beams', False)))[1])
+        except Exception:
+            _crash_log.note_swallowed('estimator.MaterialEstimator._house_cant_post_sp')
+            return float(drawn_sp_ft)
+
     @staticmethod
-    def _grid_positions(span: float, spacing: float) -> list[float]:
+    def _grid_positions(span: float, spacing: float, strict: bool = False) -> list[float]:
         """
         Grid lines at 0, spacing, 2×spacing … capped at span.
         The final value is always exactly span so corners are guaranteed.
@@ -7510,7 +7530,7 @@ class MaterialEstimator:
         if not positions or abs(positions[-1] - span) > 0.1:
             gap = span - positions[-1]
             # A leftover under 6 in is not another post. Stretch the last bay.
-            if positions and 0 < gap < 6.0:
+            if positions and 0 < gap < 6.0 and not strict:
                 positions[-1] = span
             else:
                 positions.append(span)
@@ -8018,16 +8038,19 @@ class MaterialEstimator:
             if not p['n']:
                 continue
             x0, y0, x1, y1 = p['box']
+            sp_p = self._house_cant_post_sp(p['S'], joist, spacing, settings, post_sp)
             for i in range(1, p['n'] + 1):
                 off = p['S'] * i / (p['n'] + 1)
                 members.append(
-                    dict(ori='h', c=y0 + off, a=x0, length=p['L']) if p['joists_y'] else
-                    dict(ori='v', c=x0 + off, a=y0, length=p['L']))
+                    dict(ori='h', c=y0 + off, a=x0, length=p['L'], sp=sp_p) if p['joists_y'] else
+                    dict(ori='v', c=x0 + off, a=y0, length=p['L'], sp=sp_p))
         for length_in, _span_eq, e_ori, e_c, e_a in raw:
-            members.append(dict(ori=e_ori, c=e_c, a=e_a, length=length_in))
+            eq_e = min(max(_span_eq, 96.5), self._OWNER_ONE_BEAM_MAX_FT * 12.0)
+            members.append(dict(ori=e_ori, c=e_c, a=e_a, length=length_in,
+                                sp=self._house_cant_post_sp(eq_e, joist, spacing, settings, post_sp)))
         posts = []
         for ln in members:
-            grid = self._grid_positions(ln['length'], post_sp * 12.0)
+            grid = self._grid_positions(ln['length'], ln.get('sp', post_sp) * 12.0, True)
             for g in grid[1:-1]:
                 posts.append((ln['a'] + g, ln['c']) if ln['ori'] == 'h'
                              else (ln['c'], ln['a'] + g))
@@ -8119,11 +8142,12 @@ class MaterialEstimator:
                 x0, y0, x1, y1 = p['box']
                 for i in range(1, p['n'] + 1):
                     off = p['S'] * i / (p['n'] + 1)
+                    sp_p = self._house_cant_post_sp(p['S'], joist, spacing, settings, post_sp)
                     self._crawl_lines.append(
                         dict(ori='h', c=y0 + off, a=x0, length=p['L'],
-                             floor_lb=loads[-1]) if p['joists_y'] else
+                             floor_lb=loads[-1], sp=sp_p) if p['joists_y'] else
                         dict(ori='v', c=x0 + off, a=y0, length=p['L'],
-                             floor_lb=loads[-1]))
+                             floor_lb=loads[-1], sp=sp_p))
         for length_in, span_eq, e_ori, e_c, e_a in lines:
             # The edge line carries half a joist bay from each side: size it
             # as the center line of a floor that is both bays wide.
@@ -8134,7 +8158,9 @@ class MaterialEstimator:
                 end_walls=True) or 0
             loads.append(span_eq / 2.0 / 12.0 * post_sp * live)
             self._crawl_lines.append(dict(ori=e_ori, c=e_c, a=e_a, length=length_in,
-                                          floor_lb=loads[-1]))
+                                          floor_lb=loads[-1],
+                                          sp=self._house_cant_post_sp(eq, joist, spacing,
+                                                                      settings, post_sp)))
 
         joist_ft: list[float] = []
         iw = list(getattr(self, '_floor_int_walls', None) or [])
@@ -8278,7 +8304,7 @@ class MaterialEstimator:
         post_sp = float(pad['post_sp'])
         pts = []        # (ori, perp, along, floor_lb)
         for ln in lines:
-            for g in self._grid_positions(ln['length'], post_sp * 12.0)[1:-1]:
+            for g in self._grid_positions(ln['length'], ln.get('sp', post_sp) * 12.0, True)[1:-1]:
                 pts.append((ln['ori'], ln['c'], ln['a'] + g, ln['floor_lb']))
         for (px, py) in getattr(self, '_ceiling_beam_post_pts', None) or ():
             best = None

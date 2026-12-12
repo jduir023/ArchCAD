@@ -85,20 +85,22 @@ OH2 = [dict(type='door', x=96, y=0, width=168, height=168, door_style='overhead'
 
 # -- A / B / 7: house girder and one center beam -----------------------------
 
-def test_owner_default_girder_is_3ply_2x10_at_8ft_with_a_warning():
+def test_house_girder_is_3ply_2x10_with_posts_tightened_to_the_table():
     rep = go(_h30x40())
     g = _lines(rep, '-ply', 'cantilever ×')
     assert {ln.description.split(' cantilever')[0] for ln in g} == {'3-ply 2x10'}
-    assert "max 7'-4\"" in g[0].notes and 'Code warning; not changed' in g[0].notes
-    assert 'Posts about every 8 ft (6 under each cantilever)' in g[0].notes
-    assert any(w.startswith('Cantilever 3-ply 2x10 with posts every 8 ft is past IRC '
-                            'Table R602.7(2)') for w in rep.warnings)
+    # UX2-4a (owner + GC 2, Dec 12 2026): posts never past Table R602.7(2); 30 ft table width
+    # reads 7'-4" (7.33 ft), so the 8 ft setting is tightened, not kept.
+    assert "max 7'-4\"" in g[0].notes and 'Posts tightened from 8 ft to 7.33 ft' in g[0].notes
+    assert 'Posts about every 7.33 ft (7 under each cantilever)' in g[0].notes
+    assert 'Code warning; not changed' not in g[0].notes
+    assert not any('is past IRC Table R602.7(2)' in w for w in rep.warnings)
 
 
 def test_one_center_beam_up_to_40ft_warns_on_the_joist_table():
     rep = go(_h30x40())
     assert '1 dropped cantilever' in _lines(rep, '-ply', 'cantilever ×')[0].notes
-    assert int(_q(rep, '6x6 post ×')) == 6
+    assert int(_q(rep, '6x6 post ×')) == 7            # 40 ft / 7.33 ft table spacing: 6 bays
     assert int(_q(rep, '2x10 joist ×')) == 64            # 2 x 15 ft bays, lapped
     assert any('15.0 ft bay each side of the center beam' in w
                and 'the table wants 2x12' in w for w in rep.warnings)
@@ -246,11 +248,9 @@ def test_freestanding_deck_has_no_ledger_and_posts_only_under_beams():
     assert int(_q(rep, 'bc post cap')) == 6
 
 
-def test_default_a_code_check_is_a_warn_with_the_same_text():
-    # qb-gc3 follow-up (owner/CQ): the Code Check row for owner default A
-    # (3-ply 2x10, posts every 8 ft, past Table R602.7(2)) is a WARN with the
-    # same text; the beam is not changed. Other past-table girders (a drawn
-    # 10 ft spacing) stay ERROR.
+def test_past_table_post_spacing_is_an_error_and_the_takeoff_uses_the_table_spacing():
+    # UX2-4a (owner + GC 2, Dec 12 2026): a drawn post spacing past Table R602.7(2) is an ERROR
+    # (no owner-default WARN); the takeoff and plan use the table maximum instead.
     from code_tables import KY_DEFAULTS
     from estimator import CodeChecker
     room = [{'type': 'room', 'id': 'm', 'x': 0, 'y': 0, 'w': 492, 'h': 720,
@@ -266,12 +266,14 @@ def test_default_a_code_check_is_a_warn_with_the_same_text():
                      if i.element.startswith(('Girder', 'Cantilever'))]
 
     rep8, r8 = rows(8)
-    assert [(r.severity, r.provided) for r in r8] == [('WARN', '8 ft between posts')]
+    assert [(r.severity, r.provided) for r in r8] == [('ERROR', '8 ft between posts (drawn)')]
     assert r8[0].required.startswith('max 7\'-7" (13.7 ft tributary'), r8[0].required
-    assert r8[0].required.endswith('3-ply 2x10, one floor)'), r8[0].required
+    assert r8[0].required.endswith('3-ply 2x10, one floor); the drawn 8 ft post spacing is past '
+                                   'the table, so the takeoff and plan use 7.58 ft'), r8[0].required
+    assert 'unbraced 2x8, 2x10 or 2x12 uses x0.70' in r8[0].check
     assert any('3-ply 2x10 cantilever' in ln.description for ln in rep8.lines)
     _rep10, r10 = rows(10)
-    assert [(r.severity, r.provided) for r in r10] == [('ERROR', '10 ft between posts')]
+    assert [(r.severity, r.provided) for r in r10] == [('ERROR', '10 ft between posts (drawn)')]
 
 
 def test_every_deck_beam_has_posts_no_more_than_8ft_apart():

@@ -175,9 +175,9 @@ def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     # qb-gc3 owner default A: 3-ply 2x10, posts every 8 ft, a code warning.
     g = [ln for ln in rep.lines if ln.description.startswith('3-ply 2x10 cantilever')][0]
     assert 'preliminary, verify with the building department or a PE' in g.notes
-    assert ('Posts about every 8 ft (6 under each cantilever). Owner default '
-            '3-ply 2x10 with posts every 8 ft: past Table R602.7(2)') in g.notes
-    assert g.notes.endswith('Tighter posts or Prefer 2-ply fit the table. Ply joints land on the post grid (about every 8 ft, last bay may be shorter). Sizing is '
+    # UX2-4a: posts are tightened to the table maximum (28 ft table width: 7'-7", 7.58 ft).
+    assert 'Posts tightened from 8 ft to 7.58 ft: 3-ply 2x10 max 7\'-7"' in g.notes
+    assert g.notes.endswith('Ply joints land on the post grid (about every 7.58 ft, last bay may be shorter). Sizing is '
                             'preliminary, verify with the building department or a PE '
                             'for point loads, a 2nd floor bearing on it, or a width '
                             'over 36 ft.'), g.notes
@@ -185,7 +185,7 @@ def test_girder_note_is_preliminary_and_code_check_still_reads_it():
     # posts 8 ft - unchanged by the added sentences.
     assert C.takeoff_girder_groups(rep.lines) == [
         {'place': 'crawl space', 'story': 1, 'joist_span_ft': 28.0, 'n': 1,
-         'plies': 3, 'size': '2x10', 'bay_ft': 14.0, 'post_ft': 8.0,
+         'plies': 3, 'size': '2x10', 'bay_ft': 14.0, 'post_ft': 7.58,
          'kind': 'cantilever'}]
 
 
@@ -264,22 +264,22 @@ def test_girder_post_footings_get_posts_foundation_hardware_and_rebar():
         rep = G._kyle2(foundation_type=fd)
         rb = _lines(rep, 'cantilever post #4 rebar')
         assert [(r.qty, r.notes) for r in rb] == [
-            (29, '288 lf total, 2 per cantilever post footing')], rb
+            (31, '306 lf total, 2 per cantilever post footing')], rb       # UX2-4a: 34 footings
         # qb-r11: + 16 upper-floor bases and caps (no extra J-bolts).
-        assert int(_q(rep, 'simpson cb66 cantilever post base')) == 32 + 16   # B3 GC-A31
-        assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 32
-        assert int(_q(rep, 'simpson 3-ply-on-6x6 post cap (cantilever-to-post)')) == 32 + 16   # B3 GC-A31
+        assert int(_q(rep, 'simpson cb66 cantilever post base')) == 34 + 18   # B3 GC-A31; UX2-4a
+        assert int(_q(rep, 'cantilever post 1/2" j-bolt')) == 34
+        assert int(_q(rep, 'simpson 3-ply-on-6x6 post cap (cantilever-to-post)')) == 34 + 18   # B3 GC-A31
         # Prince's anchor-bolt substrings ('anchor' + '1/2"') do not pick
         # the J-bolt up.
         assert not [ln for ln in rep.lines if 'girder' in ln.description.lower()
                     and 'anchor' in ln.description.lower()]
     # Wren: 6 cantilever posts: 6 x 9 = 54 lf -> 6 bars; 6 bases, 6 caps.
     w = F.wren_report()
-    assert int(_q(w, 'cantilever post #4 rebar')) == 6
-    assert int(_q(w, 'cantilever post base')) == 6 == int(_q(w, 'post cap (cantilever-to-post)'))
+    assert int(_q(w, 'cantilever post #4 rebar')) == 7
+    assert int(_q(w, 'cantilever post base')) == 7 == int(_q(w, 'post cap (cantilever-to-post)'))
     # A 6x6 post takes the CB66 base, as on a posts foundation.
     six = G._kyle2(foundation_type='footer_block', post_size='6x6')
-    assert int(_q(six, 'simpson cb66 cantilever post base')) == 32 + 16  # r11: +16 upper
+    assert int(_q(six, 'simpson cb66 cantilever post base')) == 34 + 18  # r11: upper posts; UX2-4a: 34 first floor
 
 
 # -- f) second-floor cantilever posts in the cantilever post line ---------------------
@@ -297,16 +297,16 @@ def test_second_floor_girder_posts_are_counted_in_the_post_line():
             post = _lines(rep, 'post ×')
             if fs == '2x10':
                 # OWNER6 (GC-check-OWNER5 home girder): auto floor framing (floor_system set) uses whole-house girder lines across the rooms: 34 crawl posts about 2 ft, cut 4 per 8 ft stick, + 16 upper = 25 sticks, on pads (no tube forms).
-                assert len(post) == 1 and int(post[0].qty) == 26, (fd, fs, post)
-                assert '+ 16 upper-floor posts' in post[0].notes
+                assert len(post) == 1 and int(post[0].qty) == 28, (fd, fs, post)    # UX2-4a: 36 crawl posts
+                assert '+ 18 upper-floor posts' in post[0].notes
                 continue
-            assert len(post) == 1 and int(post[0].qty) == 48, (fd, fs, post)
-            assert post[0].notes == ('48 posts × 8 ft stock  (under the cantilevers: 32 '
-                                     'first floor on footings + 16 upper floor, '
+            assert len(post) == 1 and int(post[0].qty) == 52, (fd, fs, post)    # UX2-4a: 34 + 18
+            assert post[0].notes == ('52 posts × 8 ft stock  (under the cantilevers: 34 '
+                                     'first floor on footings + 18 upper floor, '
                                      'bear on the cantilever or blocking below)')
-            assert post[0].display == '48-6x6x8 treated post'   # B3 GC-A31
-            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 32
+            assert post[0].display == '52-6x6x8 treated post'   # B3 GC-A31
+            assert int(_q(rep, 'cantilever post 12" dia. sonotube tube form')) == 34
     # One-story Wren: no upper girder, line unchanged.
     w = _lines(F.wren_report(), 'post ×')
     assert [(ln.qty, ln.notes) for ln in w if ln.category == 'Substructure'] == [
-        (6, '6 posts × 8 ft stock  (under the cantilevers)')]
+        (7, '7 posts × 8 ft stock  (under the cantilevers)')]     # UX2-4a: 7.58 ft table spacing

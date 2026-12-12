@@ -1927,6 +1927,9 @@ _OWNER_DEFAULT_A_RE = re.compile(
     r'Owner default 3-ply 2x10 with posts every 8 ft', re.IGNORECASE)
 
 
+_TIGHTENED_RE = re.compile(r'Posts tightened from ([\d.]+) ft', re.IGNORECASE)
+
+
 def _is_owner_default_a(g: dict, note: str) -> bool:
     return (g['plies'] == 3 and g['size'] == '2x10'
             and abs(g['post_ft'] - 8.0) < 1e-6
@@ -1998,7 +2001,8 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         check = (f"Dropped floor {'Cantilever' if word == 'cantilever' else 'girder'} "
                  f"({g['place']}), {spec}, {g['n']} line(s), "
                  f"posts every {g['post_ft']:g} ft; top braced by lapped joists "
-                 '(Table R602.7 note); No. 2 DF-L/HF/SP/SPF')
+                 '(Table R602.7 note: the spans assume the beam top is braced by lapped '
+                 'joists; an unbraced 2x8, 2x10 or 2x12 uses x0.70); No. 2 DF-L/HF/SP/SPF')
         prov = f"{g['post_ft']:g} ft between posts"
         max1 = max_girder_span_in(g['plies'], g['size'], table_w, 1)
         if max1 is None:
@@ -2010,9 +2014,19 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
                        prov, 'WARN')
             continue
         if post_in > max1 + 1e-6:
+            # UX2-4a: no owner-default pass; spacing past the table is an ERROR.
             report.add(title, loc, check,
                        f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
-                       prov, 'WARN' if _is_owner_default_a(g, note) else 'ERROR')
+                       prov, 'ERROR')
+            continue
+        mt = _TIGHTENED_RE.search(note or '')
+        if mt and float(mt.group(1)) * 12.0 > max1 + 1e-6:
+            # the drawn post spacing is past the table; the takeoff and plan use the table maximum
+            report.add(title, loc, check,
+                       f'max {_fmt_ftin_down(max1)} ({basis}, one floor); the drawn '
+                       f'{float(mt.group(1)):g} ft post spacing is past the table, so the '
+                       f'takeoff and plan use {g["post_ft"]:g} ft',
+                       f'{float(mt.group(1)):g} ft between posts (drawn)', 'ERROR')
             continue
         floors_above = max(0, stories - g['story'])
         max2 = (max_girder_span_in(g['plies'], g['size'], table_w, 2)
