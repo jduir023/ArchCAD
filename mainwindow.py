@@ -6316,7 +6316,7 @@ class MainWindow(QMainWindow):
             plate_count=ps.plate_count, est_settings=est_settings)
         return faces, int(stories), foundation, wall_h, pitch
 
-    def _sync_open_3d(self, reset=False, force=False):
+    def _sync_open_3d(self, reset=False, force=False, even_hidden=False):
         """If the 3D window is open, rebuild it from the current drawing (force), else mark it
         out of date: UX2-1 rebuilds only on Save / Refresh 3D / open."""
         dlg = getattr(self, '_viewer3d_dialog', None)
@@ -6326,7 +6326,7 @@ class MainWindow(QMainWindow):
             self._mark_3d_stale()
             return
         try:
-            if not dlg.isVisible():
+            if not dlg.isVisible() and not even_hidden:
                 return
         except RuntimeError:
             return
@@ -7312,6 +7312,10 @@ class MainWindow(QMainWindow):
             self._hide_lightweight_3d_loading()
             self._reveal_3d_dialog(dlg)
             self._bind_3d_signals(dlg)
+            # UX2-1: showing the 3D view rebuilds it from the plan once.
+            self._sync_open_3d(reset=False, force=True, even_hidden=True)
+            self._3d_stale = False
+            self._update_3d_stale_ui()
             return
         # Any open before warm_done and the first house frame: show a
         # lightweight loader and keep the real dialog unrevealed.
