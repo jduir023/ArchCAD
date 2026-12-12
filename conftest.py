@@ -11,7 +11,13 @@ import tempfile
 # pytest-qt / Qt binding pin. Offscreen unless a caller already set a platform.
 os.environ.setdefault('QT_API', 'pyside6')
 os.environ.setdefault('PYTEST_QT_API', 'pyside6')
-os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# Always offscreen for the suite: a QT_QPA_PLATFORM left over in the shell (windows, a GUI-driver run)
+# would make every MainWindow a real native window and create GL / D3D contexts on the GPU, which is
+# where the Windows pytest crashed (BUG-6f760a3-4).  DENNCAD_PYTEST_REAL_GUI=1 opts out on purpose.
+if os.environ.get('DENNCAD_PYTEST_REAL_GUI', '').strip() != '1':
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+else:
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 # QSettings -> INI under the redirected APPDATA, never HKCU (test-only).
 from tests._iso_settings import install as _iso_settings_install  # noqa: E402

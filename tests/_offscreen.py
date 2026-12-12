@@ -53,3 +53,9 @@ def dispose_window(w):
             inst.processEvents()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             inst.processEvents()
+        # Finalise the dropped wrappers here, at a known point, not inside the next MainWindow()
+        # constructor where a cyclic collection would otherwise run their C++ teardown.
+        import gc
+        gc.collect()
+        if inst is not None:
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

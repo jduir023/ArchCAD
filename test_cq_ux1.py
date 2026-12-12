@@ -53,6 +53,13 @@ def test_overhead_takeoff_has_no_lever_set_and_3d_has_no_hinges():
         assert 'garage' in tags
 
 
+def _dispose(w):
+    """Close a window the way the app's event loop would (BUG-6f760a3-4): hide, stop the dxbc worker,
+    close, deleteLater and flush DeferredDelete before the next test builds another MainWindow."""
+    from tests._offscreen import dispose_window
+    dispose_window(w)
+
+
 def _win(path):
     from tests._offscreen import app as _make_app
     from mainwindow import MainWindow
@@ -84,4 +91,4 @@ def test_structure_resize_moves_walls_and_room_with_undo(tmp_path):
         assert edit3d.structure_extent(cv) == (0.0, 0.0, 288.0, 288.0)
         assert math.isclose(edit3d.room_rect(rooms[0])[2], 288.0)
     finally:
-        w.close()
+        _dispose(w)

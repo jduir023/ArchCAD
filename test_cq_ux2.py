@@ -20,6 +20,13 @@ def _app():
     return _make_app()
 
 
+def _dispose(w):
+    """Close a window the way the app's event loop would (BUG-6f760a3-4): hide, stop the dxbc worker,
+    close, deleteLater and flush DeferredDelete before the next test builds another MainWindow."""
+    from tests._offscreen import dispose_window
+    dispose_window(w)
+
+
 def _win(tmp_path, rel='samples/garage.acad'):
     from mainwindow import MainWindow
     app = _app()
@@ -76,7 +83,7 @@ def test_ux2_1_plan_edit_marks_3d_stale_and_never_rebuilds(tmp_path, monkeypatch
         assert builds == [1]
     finally:
         w._viewer3d_dialog = None
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_1_save_rebuilds_a_stale_3d(tmp_path, monkeypatch):
@@ -98,7 +105,7 @@ def test_ux2_1_save_rebuilds_a_stale_3d(tmp_path, monkeypatch):
         assert calls == ['refresh']
     finally:
         w._viewer3d_dialog = None
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_1_3d_drag_ticks_show_a_ghost_not_a_rebuild(tmp_path, monkeypatch):
@@ -150,7 +157,7 @@ def test_ux2_1_3d_drag_ticks_show_a_ghost_not_a_rebuild(tmp_path, monkeypatch):
         assert all(f is False for f in rebuilds)                          # release: stale only
         assert edit3d.structure_extent(w._canvas)[2] > 288.0              # the plan got the edit
     finally:
-        w.close()
+        _dispose(w)
 
 
 # -- UX2-3: wall guard + structure controls ------------------------------------------------------
@@ -182,7 +189,7 @@ def test_ux2_3_no_drag_or_resize_deletes_shortens_or_hides_a_wall(tmp_path, rel)
         assert sorted(str(x.item_id) for x in walls()) == ids0
         assert all(edit3d._line_len(edit3d.scene_line(x)) > 0 for x in walls())
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_3_dimensions_panel_values_and_one_undo_per_change(tmp_path):
@@ -202,7 +209,7 @@ def test_ux2_3_dimensions_panel_values_and_one_undo_per_change(tmp_path):
         w._canvas._undo_stack.undo()
         assert edit3d.structure_dims_ft(w)[:2] == (L, W)
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_3_3d_dialog_gets_refresh_and_dims_panel(tmp_path):
@@ -222,7 +229,7 @@ def test_ux2_3_3d_dialog_gets_refresh_and_dims_panel(tmp_path):
         assert w._3d_is_stale()                                        # plan changed, 3D waits
     finally:
         w._viewer3d_dialog = None
-        w.close()
+        _dispose(w)
 
 
 # -- UX2-2: generic resize handles (2D and 3D) ----------------------------------------------------
@@ -285,7 +292,6 @@ def test_ux2_2_2d_fixture_corner_resize_keeps_opposite_corner_and_undoes(tmp_pat
     import resize_handles as RH
     w = _win(tmp_path)
     try:
-        w.show()
         f = _place_fixture(w)
         w._canvas.scene().clearSelection()
         f.setSelected(True)
@@ -299,7 +305,7 @@ def test_ux2_2_2d_fixture_corner_resize_keeps_opposite_corner_and_undoes(tmp_pat
         w._canvas._undo_stack.undo()
         assert (round(f._w), round(f._h)) == (30, 20)
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_2_min_size_and_door_width_and_wall_length(tmp_path):
@@ -324,7 +330,7 @@ def test_ux2_2_min_size_and_door_width_and_wall_length(tmp_path):
         la.resize(1, wall.mapFromScene(QPointF(x1, y1)))  # end dragged onto the start
         assert edit3d._line_len(edit3d.scene_line(wall)) >= edit3d.MIN_WALL_IN
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2_2_3d_resize_of_a_picked_item_is_one_undo_with_a_ghost(tmp_path, monkeypatch):
@@ -362,7 +368,7 @@ def test_ux2_2_3d_resize_of_a_picked_item_is_one_undo_with_a_ghost(tmp_path, mon
         w._canvas._undo_stack.undo()
         assert (round(f._w), round(f._h)) == (30, 20)
     finally:
-        w.close()
+        _dispose(w)
 
 
 # -- UX2b: edge markers, room select-first, UX2-4c -------------------------------------------------
@@ -420,7 +426,7 @@ def test_ux2b_edge_marker_drag_resizes_structure_through_resize_structure(tmp_pa
         w._canvas._undo_stack.undo()
         assert abs(edit3d.structure_extent(w._canvas)[2] - x1) < 0.5
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2b_edge_markers_overlay_follows_the_edit_switch(tmp_path, monkeypatch):
@@ -446,9 +452,9 @@ def test_ux2b_edge_markers_overlay_follows_the_edit_switch(tmp_path, monkeypatch
         w._edit3d_on = False
         ctl.sync_markers()
         assert not ctl.markers().w.isVisibleTo(parent)
-        parent.close()
+        _dispose(parent)
     finally:
-        w.close()
+        _dispose(w)
 
 
 def test_ux2b_plain_drag_on_a_room_orbits_until_it_is_selected(tmp_path, monkeypatch):
@@ -481,7 +487,7 @@ def test_ux2b_plain_drag_on_a_room_orbits_until_it_is_selected(tmp_path, monkeyp
         assert ctl.on_release(_Ev(q, True))
         assert room.rect().width() > 96 and w._canvas._undo_stack.count() == n0 + 1
     finally:
-        w.close()
+        _dispose(w)
 
 
 # -- UX2-4a: house center-beam posts stay within IRC 2024 Table R602.7(2) ---------------------------
