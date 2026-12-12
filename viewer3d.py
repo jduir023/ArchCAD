@@ -815,6 +815,8 @@ def _prepare(item_dicts, stories):
         raw_story = d.get('_story', None)
         if raw_story in (None, ''):
             d['_story'] = 1
+            if d.get('type') == 'roof':
+                d['_story_unset'] = True     # BL-3: roof gave no storey of its own
         else:
             try:
                 d['_story'] = int(raw_story)
@@ -2860,7 +2862,63 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     return faces
 
 
-def _elev_roof_faces(items, wall_h, roof_pitch, eave_default):
+def _story_missing(d):
+    if not isinstance(d, dict):
+        return False
+    if d.get('_story_unset'):
+        return True
+    return d.get('_story', None) in (None, '')
+
+
+def _roof_rect(d):
+    try:
+        x = float(d.get('x', 0)); y = float(d.get('y', 0))
+        return x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _upper_storey_default(d, items, wall_h, n_stories):
+    """BL-3: story for a roof that gives no height of its own (no plate_in,
+    no _story). Since 59e7183 every roof carries a ridge, so old-format roofs
+    (no ridge key on disk) are 'explicit' and sat on the 1st-storey plate.
+    Such a roof goes on the top storey of a multi-storey building unless it
+    is a lower roof beside a roof drawn for an upper storey (kyle2 porch)."""
+    n = int(n_stories or 1)
+    if n <= 1 or not items:
+        return 1
+    uppers = []
+    others_upper = False
+    for o in items:
+        if not isinstance(o, dict):
+            continue
+        st = _item_story(o)
+        if o.get('type') == 'roof':
+            if o is d:
+                continue
+            pl = _num_or_none(o.get('plate_in'))
+            if st >= 2 or (pl is not None and pl >= 1.5 * float(wall_h)):
+                others_upper = True
+            continue
+        if st >= 2 and o.get('type') in ('room', 'wall'):
+            uppers.append(o)
+    r = _roof_rect(d)
+    covers = False
+    if r is not None:
+        for o in uppers:
+            q = _roof_rect(o)
+            if q is None:
+                continue
+            cx, cy = (q[0] + q[2]) / 2.0, (q[1] + q[3]) / 2.0
+            if r[0] <= cx <= r[2] and r[1] <= cy <= r[3]:
+                covers = True
+                break
+    if covers or not others_upper:
+        return n
+    return 1
+
+
+def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):
     """Each explicit roof piece at its own plate and ridge.
 
     Two pieces that share a gable end on the same slope lose that cap and
@@ -2883,6 +2941,8 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default):
         plate = _num_or_none(d.get('plate_in'))
         if plate is None:
             # Basement plate is the first-floor deck at z = 0.
+            if story == 1 and _story_missing(d):
+                story = _upper_storey_default(d, items, wall_h, n_stories)
             plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
         pitch = _num_or_none(d.get('pitch', d.get('roof_pitch')))
         if pitch is None or pitch < 0.01:
@@ -6664,11 +6724,13 @@ def _build_piece_stick_frame(faces, pieces):
         })
 
 
-def _roof_piece_plate_z(d, wall_h):
+def _roof_piece_plate_z(d, wall_h, items=None, n_stories=1):
     """Plate of one drawn roof piece, as _elev_roof_faces sets it."""
     plate = _num_or_none(d.get('plate_in'))
     if plate is None:
         story = _item_story(d)
+        if story == 1 and _story_missing(d):
+            story = _upper_storey_default(d, items, wall_h, n_stories)
         plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
     return float(plate)
 
@@ -7817,7 +7879,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if piece_lay:
             raw = _piece_roof_faces(piece_lay, wall_h, roof_pitch, eave_in)
         elif explicit:
-            raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in)
+            raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in, n_stories)
         else:
             raw = None
             if roof_style == 'hip':
@@ -7849,7 +7911,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 _build_piece_stick_frame(faces, piece_lay)
                 for _ln in (_piece_ceiling_lines_for_3d(items, kind) or ()):
                     _draw_ceiling_joists(faces, [_ln],
-                                         _roof_piece_plate_z(_ln['rf'], wall_h))
+                                         _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
                 for f in faces[n0:]:
                     f['nofit'] = True
             elif style == 'gable' and not explicit:
@@ -7883,7 +7945,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                    chords=piece_cj is None)
                 for _ln in piece_cj or ():
                     _draw_ceiling_joists(faces, [_ln],
-                                         _roof_piece_plate_z(_ln['rf'], wall_h))
+                                         _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
                 if hip_groups:
                     _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
                                            eave_in, kind)

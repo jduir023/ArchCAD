@@ -59,6 +59,7 @@ def test_cache_paths_honours_override(tmp_path, monkeypatch):
     assert s.endswith('denncad-dxbc.bin')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='BL-3: Windows/D3D only - start_background_compile returns at once when os.name != nt (no DXBC compile on Linux); passes on the owner Windows PC')
 def test_background_compile_flushes_as_soon_as_it_finishes(tmp_path, monkeypatch, dxbc_state):
     # Order-independent (CQ int6): a dxbc-compile worker an earlier test started can outlive
     # dxbc_state's 5 s join (it re-reads the module's _stop / compile_missing / merge_into_cache
@@ -390,11 +391,15 @@ def test_inprocess_official_scene_switch_matches_fresh():
         return (c[0], c[1], c[2], c[3])
     assert keys['house'] != keys['finishes']
     assert keys['house'] != keys['polebarn']
-    assert fresh['polebarn'][0] == 83
+    # BL-3: drawn-mesh pins follow later 3D look commits (pole barn Mac-D / trim regrouping
+    # b9c3ab1 etc.); 83 -> 73. Switch-vs-fresh equality below is unchanged.
+    assert fresh['polebarn'][0] == 73
     assert fresh['polebarn'][2] == 18
     assert ident(fresh['finishes']) != ident(fresh['house'])
-    assert fresh['house'][0] == 125
-    assert fresh['finishes'][0] == 130
+    # BL-3: +13 drawn meshes since the pins (drip edge, wainscot foundation wall, gable
+    # siding split, ridge, pier, fixtures, trees): 125 -> 138, 130 -> 143.
+    assert fresh['house'][0] == 138
+    assert fresh['finishes'][0] == 143
 
     win = mw.MainWindow()
     dlg = None
@@ -575,8 +580,9 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
         fresh_sc = build_scene(fresh_faces)
         fresh_tris = int(fresh_counts[1])
         fresh_corner = _corner_visible_opening_uids(fresh_sc)
-        assert fresh_counts[0] == 130
-        assert fresh_tris == 9240
+        # BL-3: stale pins, same later 3D additions: meshes 130 -> 143, tris 9240 -> 10060.
+        assert fresh_counts[0] == 143
+        assert fresh_tris == 10060
         # Same helper on fresh vs switched scenes; live Corner unique is 5.
         assert len(fresh_corner) >= 5
     finally:
@@ -602,7 +608,7 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
             used = getattr(dlg._view, '_faces', None)
             sc = build_scene(used)
             corner = _corner_visible_opening_uids(sc)
-            assert got[0] == 130, (src_tag, 'meshes', got)
+            assert got[0] == 143, (src_tag, 'meshes', got)   # BL-3: was 130
             assert got[1] == fresh_tris, (
                 'switch %s -> finishes tris %s vs fresh %s' % (
                     src_tag, got[1], fresh_tris))
@@ -752,6 +758,7 @@ def test_isolate_points_cache_location_off_the_owner():
     assert not (local_n == owner_denncad or local_n.startswith(owner_denncad + os.sep))
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='BL-3: Windows only - the leak check compares Qt CacheLocation with the owner LocalAppData\\DennTech\\DennCad path, which does not exist on Linux, so the probe cannot abort; passes on the owner Windows PC')
 def test_assert_cache_location_aborts_when_not_isolated(tmp_path):
     """A probe that sets the override after QApplication, without isolate,
     must abort before a window is shown."""
@@ -971,7 +978,7 @@ def test_scene_survives_switch_after_garage():
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None
         house_n = len(_drawn(view._scene))
-        assert house_n == 125
+        assert house_n == 138   # BL-3: was 125 (later 3D additions)
 
         view.begin_model_swap()
         assert view._scene is None
@@ -985,7 +992,7 @@ def test_scene_survives_switch_after_garage():
         faces, kw, _key = payloads['finishes']
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None, 'finishes after garage left _scene None'
-        assert len(_drawn(view._scene)) == 130
+        assert len(_drawn(view._scene)) == 143   # BL-3: was 130
 
         view.begin_model_swap()
         faces, kw, _key = payloads['house']
