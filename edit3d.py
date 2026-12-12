@@ -606,6 +606,7 @@ def ghost_boxes_for_adapter(a, z0=0.0, z1=36.0):
     try:
         pts = [a.item.mapToScene(p) for p in a.handles()]
     except Exception:
+        __import__('crash_log').note_swallowed('edit3d.ghost_boxes_for_adapter')
         return []
     if a.family == 'rect':
         ring = [pts[0], pts[2], pts[4], pts[6]]
@@ -656,6 +657,7 @@ class Drag3DController:
         try:
             ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
         except Exception:
+            __import__('crash_log').note_swallowed('edit3d.Drag3DController.on_press')
             ctrl = False
         if ctrl and kind in ('wall', 'opening'):
             import resize_handles
@@ -740,6 +742,7 @@ class Drag3DController:
         try:
             return float(self.host._est_ceil_ht.value()) * 12.0
         except Exception:
+            __import__('crash_log').note_swallowed('edit3d.Drag3DController._wall_h')
             return 96.0
 
     def _hide_ghost(self):
@@ -930,6 +933,7 @@ def set_wall_height(host, height_ft):
         from mainwindow import _PROJECT_TYPE_KEY
         bkey = _PROJECT_TYPE_KEY.get(host._est_bldg_type.currentText(), 'building')
     except Exception:
+        __import__('crash_log').note_swallowed('edit3d.set_wall_height')
         bkey = 'building'
     spin = getattr(host, '_est_pb_col_ht' if bkey == 'pole_barn' else '_est_ceil_ht', None)
     if spin is None:
@@ -962,6 +966,7 @@ def structure_dims_ft(host, story=1):
         spin = host._est_pb_col_ht if bkey == 'pole_barn' else host._est_ceil_ht
         h = float(spin.value())
     except Exception:
+        __import__('crash_log').note_swallowed('edit3d.structure_dims_ft')
         h = 8.0
     return ((ext[2] - ext[0]) / 12.0, (ext[3] - ext[1]) / 12.0, h)
 

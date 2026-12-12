@@ -1130,7 +1130,7 @@ class CADCanvas(QGraphicsView):
         try:
             self._rh().paint(painter)          # UX2-2 resize handles
         except Exception:
-            pass
+            __import__('crash_log').note_swallowed('canvas.CADCanvas.drawForeground')
         super().drawForeground(painter, rect)
         mk = getattr(self, '_snap_marker', None)
         if mk is not None and self._tool == TOOL_WALL:
