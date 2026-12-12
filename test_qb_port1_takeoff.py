@@ -456,9 +456,9 @@ def test_house_gable_metal_uses_the_barn_high_point_rule():
         assert len(got) == 1 and got[0].qty == n, (high, n, got)
         assert 'high point' in got[0].notes
         assert '10% waste' not in got[0].notes
-    spare = named(r, 'Metal wall panel, spare (96" cut)')
-    assert len(spare) == 1 and spare[0].qty == 2
-    assert 'Spares at the eave wall sheet length' in spare[0].notes
+    # UX2-4b (owner + GC 2, Dec 12 2026): house metal gables, no spares.
+    spare = [ln for ln in r.lines if 'spare' in ln.description.lower()]
+    assert spare == [], spare
     # No 10%-rounded 96" eave line for this gable wall.
     eave = [ln for ln in named(r, 'Metal wall panel, Light Stone (96" cut)')
             if 'spare' not in ln.description.lower()]

@@ -9869,6 +9869,8 @@ class MaterialEstimator:
     # intended (owner ruling via GC, Dec 6 2026 10:42 PM CT; was the eave-wall
     # length, Nov 28 3:32 AM).
     _PB_EXTRA_WALL_SHEETS = 2
+    # House metal-clad gable spares: none (owner + GC 2, Dec 12 2026).
+    _HOUSE_EXTRA_GABLE_SHEETS = 0
     _PB_16D_PER_LB = 48      # 16d galvanized common nails per lb (OWNER5)
     # Full-height wall sheet count. False: the eave walls only, since each
     # gable-end sheet is ordered full length to its high point and covers
@@ -15847,7 +15849,9 @@ class MaterialEstimator:
                 f'the rake on site.',
                 display='{q}@' + f'{high_in}" {color} metal panel')
         if gable_eave_ins:
-            extra = self._PB_EXTRA_WALL_SHEETS
+            # UX2-4b (owner + GC 2, Dec 12 2026): house metal-clad gables get
+            # no spare gable sheets (the pole barn spares stay).
+            extra = self._HOUSE_EXTRA_GABLE_SHEETS
             spare_in = max(gable_eave_ins)
             if extra:
                 report.add(
@@ -17676,6 +17680,8 @@ class MaterialEstimator:
             for span in gable_spans:
                 for rise_in in self._gable_panel_rises_in(span, pitch, panel_width_ft):
                     gable[rise_in] = gable.get(rise_in, 0) + 2    # both ends
+            # UX2-4c: the full peak, before overhead doors trim gable sheets.
+            peak_rises = list(gable)
             # OWNER5 (GC-17 B2): a gable sheet wholly over an overhead door
             # stops at the header: high point minus the door head.
             over_door: dict = {}
@@ -17717,7 +17723,10 @@ class MaterialEstimator:
             if extra:
                 # Owner rule (via GC-17 P2-B2): spares full length to the
                 # highest point, so any sheet can be replaced.
-                top_in = max([panel_in + r for r in gable] + [panel_in])
+                # UX2-4c (owner + GC 2, Dec 12 2026): always cut at the full
+                # gable peak, even when overhead doors are centered on both
+                # gable ends and their peak sheets became over-door cuts.
+                top_in = max([panel_in + r for r in peak_rises] + [panel_in])
                 if top_in > panel_in:
                     # Owner ruling (GC, Dec 6 2026 10:42 PM CT): spares are the
                     # longest gable sheet (eave height + the full gable rise).
