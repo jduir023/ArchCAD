@@ -399,6 +399,134 @@ def plan_point_on_z(view, sx, sy, z):
     return _ray_hit_z(origin, direction, z)
 
 
+def screen_point(view, x, y, z):
+    """UX2-1: plan point (x, y, z inches) -> widget (sx, sy), or None behind the camera.  The exact
+    inverse of plan_point_on_z / DennGL ray_at (same camera_params basis)."""
+    import numpy as np
+    try:
+        from scene3d import camera_params
+    except ImportError:  # pragma: no cover
+        from viewer3d_quick import camera_params
+    cam = getattr(view, '_cam', None)
+    if cam is None:
+        return None
+    wh = getattr(view, '_wh', None)
+    if callable(wh):
+        w, h = wh()
+    else:
+        q = getattr(view, '_quick', None) or view
+        w, h = max(1, int(q.width())), max(1, int(q.height()))
+    cp = camera_params(cam, w, h)
+    eye = np.asarray(cp['eye'], float)
+    fw = np.asarray(cp['target'], float) - eye
+    fw /= (np.linalg.norm(fw) or 1.0)
+    rt = np.cross(fw, np.asarray(cp['up'], float))
+    rt /= (np.linalg.norm(rt) or 1.0)
+    uu = np.cross(rt, fw)
+    v = np.array((float(x), float(z), -float(y))) - eye          # plan -> Quick (x, z, -y)
+    if cp.get('ortho'):
+        mag = max(1e-6, float(cp.get('mag', 1.0)))
+        return (w / 2.0 + mag * float(v @ rt), h / 2.0 - mag * float(v @ uu))
+    d = float(v @ fw)
+    if d <= 1e-3:
+        return None
+    ph = (h / 2.0) / math.tan(math.radians(max(1.0, float(cp['fov']))) / 2.0)
+    return (w / 2.0 + ph * float(v @ rt) / d, h / 2.0 - ph * float(v @ uu) / d)
+
+
+def ghost_boxes_for_wall_moves(moves, z0=0.0, z1=96.0):
+    """Plan boxes [(x1, y1, x2, y2, z0, z1)] of the walls a drag moves (rooms skipped)."""
+    out = []
+    for w, (_old, new) in (moves or {}).items():
+        if _is_room(w):
+            continue
+        out.append((new[0], new[1], new[2], new[3], z0, z1))
+    return out
+
+
+def ghost_box_for_opening(opening, wall, z0=0.0, z1=80.0):
+    """Plan box of a hosted opening at its current (preview) offset."""
+    try:
+        x1, y1, x2, y2 = scene_line(wall)
+        L = math.hypot(x2 - x1, y2 - y1) or 1.0
+        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+        off = float(getattr(opening, 'offset_in', 0.0) or 0.0)
+        wd = float(opening._host_width())
+        return (x1 + ux * off, y1 + uy * off, x1 + ux * (off + wd), y1 + uy * (off + wd), z0, z1)
+    except Exception:
+        _crash_log.note_swallowed('edit3d.ghost_box_for_opening')
+        return None
+
+
+class DragGhost:
+    """UX2-1: cheap 3D drag preview, an outline of only the dragged piece painted over the view
+    (a transparent child widget; no scene rebuild, no GPU upload)."""
+
+    def __init__(self, view):
+        from PySide6.QtWidgets import QWidget
+        from PySide6.QtCore import Qt
+        host = getattr(view, '_canvas', None) or view
+        self.view = view
+        self.boxes = []
+        outer = self
+
+        class _W(QWidget):
+            def paintEvent(self, _e):
+                outer._paint(self)
+
+        self.w = _W(host)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.w.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.w.hide()
+
+    def segments(self):
+        """Screen segments [((x, y), (x, y))] of every ghost box's 12 edges."""
+        segs = []
+        for (x1, y1, x2, y2, z0, z1) in self.boxes:
+            nx, ny = -(y2 - y1), (x2 - x1)
+            L = math.hypot(nx, ny) or 1.0
+            t = 3.0
+            nx, ny = nx / L * t, ny / L * t
+            base = [(x1 - nx, y1 - ny), (x2 - nx, y2 - ny), (x2 + nx, y2 + ny), (x1 + nx, y1 + ny)]
+            lo = [screen_point(self.view, px, py, z0) for px, py in base]
+            hi = [screen_point(self.view, px, py, z1) for px, py in base]
+            for ring in (lo, hi):
+                for i in range(4):
+                    a, b = ring[i], ring[(i + 1) % 4]
+                    if a is not None and b is not None:
+                        segs.append((a, b))
+            for a, b in zip(lo, hi):
+                if a is not None and b is not None:
+                    segs.append((a, b))
+        return segs
+
+    def _paint(self, w):
+        from PySide6.QtGui import QPainter, QPen, QColor
+        from PySide6.QtCore import QPointF
+        p = QPainter(w)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(QColor(255, 170, 0, 230), 2.0))
+            for a, b in self.segments():
+                p.drawLine(QPointF(*a), QPointF(*b))
+        finally:
+            p.end()
+
+    def show(self, boxes):
+        self.boxes = [b for b in boxes if b is not None]
+        host = self.w.parentWidget()
+        if host is not None:
+            self.w.setGeometry(0, 0, host.width(), host.height())
+        self.w.show()
+        self.w.raise_()
+        self.w.update()
+
+    def hide(self):
+        self.boxes = []
+        self.w.hide()
+
+
 def _ray_hit_z(origin, direction, z):
     """origin + t * direction with z-component = z, t > 0 -> (x, y) or None."""
     dz = float(direction[2])
@@ -535,6 +663,30 @@ class Drag3DController:
         self._preview(e, st)
         return True
 
+    def _ghost(self):
+        g = getattr(self, '_ghost_w', None)
+        if g is None:
+            try:
+                g = self._ghost_w = DragGhost(self.view)
+            except Exception:
+                _crash_log.note_swallowed('edit3d.Drag3DController._ghost')
+                return None
+        return g
+
+    def _wall_h(self):
+        try:
+            return float(self.host._est_ceil_ht.value()) * 12.0
+        except Exception:
+            return 96.0
+
+    def _hide_ghost(self):
+        g = getattr(self, '_ghost_w', None)
+        if g is not None:
+            try:
+                g.hide()
+            except RuntimeError:
+                pass
+
     def _preview(self, e, st):
         plan = self._plan(e, st)
         if plan is None or st.get('start_plan') is None:
@@ -546,17 +698,25 @@ class Drag3DController:
             st['preview'] = preview_wall_move(
                 st['item'], dx, dy, self._walls(), canvas,
                 fine=st['fine'], previous=st.get('preview'))
+            boxes = ghost_boxes_for_wall_moves({st['item']: st['preview'][st['item']]}
+                                               if st['preview'] and st['item'] in st['preview'] else {},
+                                               0.0, self._wall_h())
         else:
             wall = st['item'].host_wall()
             if wall is None:
                 return
             preview_opening_slide(st['item'], wall, plan[0], plan[1], st['before'])
-        refresh = getattr(self.host, '_refresh_3d_from_plan', None)
-        if refresh is not None:
-            refresh(throttle=True)
+            boxes = [ghost_box_for_opening(st['item'], wall)]
+        # UX2-1: the 2D plan updates live (cheap); 3D shows only an outline of the dragged piece.
+        # No 3D rebuild per drag tick: release writes the plan, Save / Refresh 3D rebuilds.
+        st['ghost_n'] = st.get('ghost_n', 0) + 1
+        g = self._ghost()
+        if g is not None:
+            g.show(boxes)
 
     def on_release(self, e):
         st, self._st = self._st, None
+        self._hide_ghost()
         if not st or not st.get('editing'):
             return False
         self._commit(e, st)
@@ -595,6 +755,7 @@ class Drag3DController:
     def cancel(self):
         """Esc during a drag: restore press state, no command. True if eaten."""
         st, self._st = self._st, None
+        self._hide_ghost()
         if not st:
             return False
         if st.get('editing'):

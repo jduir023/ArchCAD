@@ -6316,10 +6316,14 @@ class MainWindow(QMainWindow):
             plate_count=ps.plate_count, est_settings=est_settings)
         return faces, int(stories), foundation, wall_h, pitch
 
-    def _sync_open_3d(self, reset=False):
-        """If the 3D window is open, rebuild it from the current drawing."""
+    def _sync_open_3d(self, reset=False, force=False):
+        """If the 3D window is open, rebuild it from the current drawing (force), else mark it
+        out of date: UX2-1 rebuilds only on Save / Refresh 3D / open."""
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None:
+            return
+        if not force:
+            self._mark_3d_stale()
             return
         try:
             if not dlg.isVisible():
@@ -7067,20 +7071,88 @@ class MainWindow(QMainWindow):
         dlg._on_user_close = self._on_3d_user_close
         if key is not None:
             dlg._denncad_primed_key = key
+        self._3d_stale = False                   # UX2-1: the view now shows the plan
+        self._update_3d_stale_ui()
         if getattr(dlg, '_denncad_prewarm', False):
             self._tuck_3d_stealth(dlg, first=False)
 
-    def _refresh_3d_from_plan(self, throttle=False):
-        """Rebuild the open 3D model from the drawing after a plan edit."""
+    # ── UX2-1: 3D rebuilds only on Save / Refresh 3D / open (owner 2026-12-12) ──────────────
+    # The 2D plan is the single source of truth and the 3D view renders it.  An edit (2D or a 3D
+    # drag release) only marks the open 3D view out of date; the full rebuild runs on Save, on
+    # Refresh 3D (F5 or the button) and once when the 3D view is opened.
+
+    def _3d_is_stale(self) -> bool:
+        return bool(getattr(self, '_3d_stale', False))
+
+    def _mark_3d_stale(self, *_):
+        self._3d_stale = True
+        self._update_3d_stale_ui()
+
+    def _update_3d_stale_ui(self):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        lab = getattr(dlg, '_denncad_stale_label', None) if dlg is not None else None
+        if lab is None:
+            return
+        try:
+            lab.setVisible(self._3d_is_stale())
+        except RuntimeError:
+            pass
+
+    def _refresh_3d_now(self):
+        """Refresh 3D: rebuild the open 3D view from the plan now (Save / F5 / button)."""
+        self._refresh_3d_from_plan(throttle=False, force=True)
+
+    def _install_3d_refresh_ui(self, dlg):
+        """Refresh 3D button + F5 and an 'out of date' badge on the 3D dialog (once per dialog)."""
+        if getattr(dlg, '_denncad_stale_label', None) is not None:
+            return
+        try:
+            from PySide6.QtWidgets import QWidget as _QW, QHBoxLayout as _QH, QPushButton as _QB
+            from PySide6.QtGui import QKeySequence, QShortcut
+            row = _QW(dlg)
+            h = _QH(row)
+            h.setContentsMargins(6, 2, 6, 2)
+            lab = QLabel('3D is out of date: Save or Refresh 3D (F5) to rebuild from the plan', row)
+            lab.setStyleSheet('QLabel{background:#fff3cd;color:#7a5a00;border:1px solid #e0c060;'
+                              'border-radius:3px;padding:1px 6px;}')
+            btn = _QB('Refresh 3D', row)
+            btn.setToolTip('Rebuild the 3D view from the 2D plan (F5)')
+            btn.clicked.connect(self._refresh_3d_now)
+            h.addWidget(lab)
+            h.addStretch(1)
+            h.addWidget(btn)
+            lay = dlg.layout()
+            if lay is not None and hasattr(lay, 'insertWidget'):
+                lay.insertWidget(0, row)
+            sc = QShortcut(QKeySequence('F5'), dlg)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(self._refresh_3d_now)
+            dlg._denncad_stale_label = lab
+            dlg._denncad_refresh_btn = btn
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._install_3d_refresh_ui')
+        if not getattr(self, '_3d_stale_bound', False):
+            try:
+                self._canvas._undo_stack.indexChanged.connect(self._mark_3d_stale)
+                self._3d_stale_bound = True
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._install_3d_refresh_ui')
+        self._update_3d_stale_ui()
+
+    def _refresh_3d_from_plan(self, throttle=False, force=False):
+        """Rebuild the open 3D model from the drawing (force), else mark it out of date (UX2-1)."""
         from PySide6.QtCore import QTimer
         import time as _time
+        if not force:
+            self._mark_3d_stale()
+            return
         if throttle:
             now = _time.perf_counter()
             last = getattr(self, '_3d_edit_refresh_at', 0.0)
             if now - last < 0.03:
                 if not getattr(self, '_3d_edit_refresh_pending', False):
                     self._3d_edit_refresh_pending = True
-                    QTimer.singleShot(30, lambda: self._refresh_3d_from_plan(False))
+                    QTimer.singleShot(30, lambda: self._refresh_3d_from_plan(False, force=True))
                 return
         self._3d_edit_refresh_pending = False
         self._3d_edit_refresh_at = _time.perf_counter()
@@ -7139,6 +7211,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals')
                 pass
+        self._install_3d_refresh_ui(dlg)          # UX2-1
         bind = getattr(view, 'bind_edit_host', None)
         if bind is not None:
             try:
@@ -7176,6 +7249,7 @@ class MainWindow(QMainWindow):
                 'then open the 3D view.')
             return
         faces, kw, key = payload
+        self._3d_stale = False                   # UX2-1: opening the 3D view builds from the plan
         dlg = self._reusable_3d_dialog()
         if dlg is not None and self._3d_house_ready(dlg, key):
             self._viewer3d_dialog = dlg
@@ -12704,10 +12778,23 @@ class MainWindow(QMainWindow):
     def _act_save(self):
         if self._canvas.save_project():
             self._sync_title()
+            self._refresh_3d_after_save()
 
     def _act_save_as(self):
         if self._canvas.save_project(force_dialog=True):
             self._sync_title()
+            self._refresh_3d_after_save()
+
+    def _refresh_3d_after_save(self):
+        """UX2-1: Save rebuilds an open, out-of-date 3D view from the saved plan."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is None or not self._3d_is_stale():
+            return
+        try:
+            if dlg.isVisible():
+                self._refresh_3d_now()
+        except RuntimeError:
+            pass
 
     def _page_source_rect(self) -> QRectF:
         """Scene rectangle that maps 1:1 onto the chosen paper size."""
