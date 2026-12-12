@@ -210,7 +210,11 @@ def test_cq_frame_gable_frame_unchanged():
     # OWNER6: lookouts 24 in along each rake (GC P1-S7), +6 boards; was 1368.
     assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1404
     faces = _model([MAIN, WING], 'gable')
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1500
+    # BL-2: 9faddf4 (owner 5:05 PM, no lap when one stock board fits) draws the Wing's
+    # 16 ft ceiling joists as one board per line instead of 2 lapped boards: -16 boards
+    # = -96 faces (1500 -> 1404); 5ea07cf lookouts 24 in o.c. added +6 boards = +36
+    # faces (1404 -> 1440) and re-pinned only the Main case. Was 1500.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1440
 
 
 def test_cq_frame_house_fixture_hip_roof_has_rafters():
