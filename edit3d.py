@@ -14,6 +14,7 @@ from PySide6.QtCore import QPointF
 
 JOIN_EPS_IN = 0.5
 MOVE_EPS_IN = 0.01
+MIN_WALL_IN = 12.0      # UX2-3 wall guard: no 3D drag / resize leaves a wall shorter than this
 
 
 def snap_dist(dist, canvas, fine=False):
@@ -161,6 +162,39 @@ def room_edge_moves(wall, old_line, mx, my, eps=JOIN_EPS_IN):
     return out
 
 
+def _line_len(line):
+    return math.hypot(line[2] - line[0], line[3] - line[1])
+
+
+def guard_delta(wall, mx, my, walls, min_len=MIN_WALL_IN):
+    """UX2-3 wall guard: scale a wall move back so no wall it drags (the wall itself and every
+    connected wall) ends shorter than min_len or flips through zero; walls and their ids are never
+    removed.  Returns the (mx, my) to use (possibly (0, 0))."""
+    def ok(t):
+        mv = connected_wall_moves(wall, mx * t, my * t, walls)
+        for w, (old, new) in mv.items():
+            if _is_room(w):
+                continue
+            ln_new = _line_len(new)
+            if ln_new < min(min_len, _line_len(old)) - 1e-6:
+                return False
+            ox, oy = old[2] - old[0], old[3] - old[1]
+            nx, ny = new[2] - new[0], new[3] - new[1]
+            if ox * nx + oy * ny <= 0.0:          # flipped through zero length
+                return False
+        return True
+    if abs(mx) + abs(my) < MOVE_EPS_IN or ok(1.0):
+        return mx, my
+    lo, hi = 0.0, 1.0
+    for _ in range(30):
+        mid = (lo + hi) / 2.0
+        if ok(mid):
+            lo = mid
+        else:
+            hi = mid
+    return mx * lo, my * lo
+
+
 def apply_wall_lines(moves):
     for wall, (_old, new) in moves.items():
         if _is_room(wall):
@@ -244,6 +278,7 @@ def commit_wall_move(canvas, wall, plan_dx, plan_dy, walls, fine=False):
     """
     from canvas import _PropCmd
     mx, my, _dist = perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=fine)
+    mx, my = guard_delta(wall, mx, my, walls)
     moves = connected_wall_moves(wall, mx, my, walls)
     if not moves:
         return None
@@ -273,6 +308,7 @@ def preview_wall_move(wall, plan_dx, plan_dy, walls, canvas, fine=False, previou
     if previous:
         revert_wall_lines(previous)
     mx, my, _d = perpendicular_delta(wall, plan_dx, plan_dy, canvas, fine=fine)
+    mx, my = guard_delta(wall, mx, my, walls)
     moves = connected_wall_moves(wall, mx, my, walls)
     if moves:
         apply_wall_lines(moves)
@@ -805,7 +841,7 @@ def resize_structure(canvas, new_length=None, new_width=None, story=1, eps=1.0):
         cur = (x1 - x0) if axis == 'x' else (y1 - y0)
         d = float(want) - cur
         if abs(d) < MOVE_EPS_IN or float(want) < 24.0:
-            continue
+            continue                       # wall guard: never collapse the structure
         edge = x1 if axis == 'x' else y1
         walls = structure_walls(canvas, story)
         far = []
@@ -829,4 +865,66 @@ def resize_structure(canvas, new_length=None, new_width=None, story=1, eps=1.0):
                     cmds.append(c)
         finally:
             canvas._undo_stack.endMacro()
+    return cmds
+
+
+def set_wall_height(host, height_ft):
+    """UX2-3 taller / lower: the structure's wall height (ft) on the estimator's own control (the
+    plan's source for 3D wall height), as one undo step.  Pole barns use the column height."""
+    from canvas import _PropCmd
+    spin = None
+    try:
+        from mainwindow import _PROJECT_TYPE_KEY
+        bkey = _PROJECT_TYPE_KEY.get(host._est_bldg_type.currentText(), 'building')
+    except Exception:
+        bkey = 'building'
+    spin = getattr(host, '_est_pb_col_ht' if bkey == 'pole_barn' else '_est_ceil_ht', None)
+    if spin is None:
+        return None
+    lo, hi = float(spin.minimum()), float(spin.maximum())
+    new = min(max(float(height_ft), lo), hi)
+    old = float(spin.value())
+    if abs(new - old) < 1e-6:
+        return None
+
+    def _a(v=new):
+        spin.setValue(v)
+
+    def _r(v=old):
+        spin.setValue(v)
+    _a()
+    cmd = _PropCmd('Wall height', _a, _r)
+    host._canvas._undo_stack.push(cmd)
+    return cmd
+
+
+def structure_dims_ft(host, story=1):
+    """(length, width, wall height) in ft of the drawn structure, or None."""
+    ext = structure_extent(host._canvas, story)
+    if ext is None:
+        return None
+    try:
+        from mainwindow import _PROJECT_TYPE_KEY
+        bkey = _PROJECT_TYPE_KEY.get(host._est_bldg_type.currentText(), 'building')
+        spin = host._est_pb_col_ht if bkey == 'pole_barn' else host._est_ceil_ht
+        h = float(spin.value())
+    except Exception:
+        h = 8.0
+    return ((ext[2] - ext[0]) / 12.0, (ext[3] - ext[1]) / 12.0, h)
+
+
+def apply_structure_dims(host, length_ft=None, width_ft=None, height_ft=None, story=1):
+    """Typed dimensions panel: one undo step per changed value."""
+    cmds = []
+    cur = structure_dims_ft(host, story)
+    if cur is None:
+        return cmds
+    if length_ft is not None and abs(length_ft - cur[0]) > 1e-3:
+        cmds += resize_structure(host._canvas, new_length=float(length_ft) * 12.0, story=story)
+    if width_ft is not None and abs(width_ft - cur[1]) > 1e-3:
+        cmds += resize_structure(host._canvas, new_width=float(width_ft) * 12.0, story=story)
+    if height_ft is not None and abs(height_ft - cur[2]) > 1e-3:
+        c = set_wall_height(host, height_ft)
+        if c is not None:
+            cmds.append(c)
     return cmds

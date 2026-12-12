@@ -7088,7 +7088,38 @@ class MainWindow(QMainWindow):
         self._3d_stale = True
         self._update_3d_stale_ui()
 
+    def _fill_3d_structure_dims(self):
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        dims = getattr(dlg, '_denncad_dims', None) if dlg is not None else None
+        if not dims:
+            return
+        import edit3d as _e3
+        cur = _e3.structure_dims_ft(self)
+        if cur is None:
+            return
+        for k, v in zip('LWH', cur):
+            sp = dims[k]
+            if sp.hasFocus():
+                continue
+            sp.blockSignals(True)
+            sp.setValue(round(v, 2))
+            sp.blockSignals(False)
+
+    def _apply_3d_structure_dims(self):
+        """UX2-3: typed L / W / H from the 3D dimensions panel (the plan changes; 3D goes stale)."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        dims = getattr(dlg, '_denncad_dims', None) if dlg is not None else None
+        if not dims:
+            return
+        import edit3d as _e3
+        _e3.apply_structure_dims(self, dims['L'].value(), dims['W'].value(), dims['H'].value())
+        self._fill_3d_structure_dims()
+
     def _update_3d_stale_ui(self):
+        try:
+            self._fill_3d_structure_dims()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._fill_3d_structure_dims')
         dlg = getattr(self, '_viewer3d_dialog', None)
         lab = getattr(dlg, '_denncad_stale_label', None) if dlg is not None else None
         if lab is None:
@@ -7120,6 +7151,24 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(self._refresh_3d_now)
             h.addWidget(lab)
             h.addStretch(1)
+            # UX2-3 dimensions panel: length / width / wall height (ft), typed, one undo per change
+            from PySide6.QtWidgets import QDoubleSpinBox as _QD
+            dims = {}
+            for key, tip in (('L', 'Structure length (ft): moves the far end wall(s)'),
+                             ('W', 'Structure width (ft): moves the far side wall(s)'),
+                             ('H', 'Wall height (ft): taller / lower')):
+                h.addWidget(QLabel(key, row))
+                sp = _QD(row)
+                sp.setDecimals(2)
+                sp.setRange(2.0, 400.0)
+                sp.setSingleStep(1.0)
+                sp.setSuffix(' ft')
+                sp.setKeyboardTracking(False)
+                sp.setToolTip(tip)
+                sp.editingFinished.connect(self._apply_3d_structure_dims)
+                h.addWidget(sp)
+                dims[key] = sp
+            dlg._denncad_dims = dims
             h.addWidget(btn)
             lay = dlg.layout()
             if lay is not None and hasattr(lay, 'insertWidget'):
