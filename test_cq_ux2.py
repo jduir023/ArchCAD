@@ -223,3 +223,143 @@ def test_ux2_3_3d_dialog_gets_refresh_and_dims_panel(tmp_path):
     finally:
         w._viewer3d_dialog = None
         w.close()
+
+
+# -- UX2-2: generic resize handles (2D and 3D) ----------------------------------------------------
+
+class _Ev:
+    def __init__(self, view_pt, shift=False):
+        from PySide6.QtCore import QPointF
+        self._p = QPointF(*view_pt)
+        self._shift = shift
+
+    def position(self):
+        return self._p
+
+    def button(self):
+        from PySide6.QtCore import Qt
+        return Qt.MouseButton.LeftButton
+
+    def modifiers(self):
+        from PySide6.QtCore import Qt
+        return Qt.KeyboardModifier.ShiftModifier if self._shift else Qt.KeyboardModifier.NoModifier
+
+    def accept(self):
+        pass
+
+
+def _place_fixture(w, ftype=None):
+    from fixtures import FixtureItem, FIXTURE_SPECS
+    ftype = ftype or next(iter(FIXTURE_SPECS))
+    f = FixtureItem(ftype, 30.0, 20.0)
+    f.setPos(500.0, 500.0)
+    w._canvas.scene().addItem(f)
+    return f
+
+
+def test_ux2_2_every_placeable_family_has_handles_or_its_own(tmp_path):
+    import resize_handles as RH
+    from items import RoomItem, RoofItem, WallItem, DoorItem, WindowItem, ShapeItem, PostItem, JoistFillItem, LineItem
+    from fixtures import FixtureItem, FIXTURE_SPECS
+    fams = {RoomItem(48, 48): 'rect', RoofItem(48, 48): 'rect', ShapeItem(10, 10): 'rect',
+            FixtureItem(next(iter(FIXTURE_SPECS))): 'rect', WallItem(0, 0, 100, 0): 'line',
+            DoorItem(36, 80): 'width', WindowItem(36, 0, 36): 'width'}
+    for it, fam in fams.items():
+        assert RH.adapter_for(it).family == fam, type(it).__name__
+    for it in (PostItem(), JoistFillItem(48, 48), LineItem(0, 0, 10, 0)):
+        assert RH.adapter_for(it) is None and (hasattr(it, '_handle_points') or it.item_type == 'line')
+
+
+def _drag_handle(w, a, idx, to_scene, shift=True):
+    cv = w._canvas
+    rh = cv._rh()
+    hp = rh.handle_scene_points(a)[idx]
+    vp = cv.mapFromScene(hp)
+    assert rh.press(_Ev((vp.x(), vp.y()), shift))
+    tp = cv.mapFromScene(*to_scene)
+    rh.move(_Ev((tp.x(), tp.y()), shift))
+    rh.release(_Ev((tp.x(), tp.y()), shift))
+
+
+def test_ux2_2_2d_fixture_corner_resize_keeps_opposite_corner_and_undoes(tmp_path):
+    import resize_handles as RH
+    w = _win(tmp_path)
+    try:
+        w.show()
+        f = _place_fixture(w)
+        w._canvas.scene().clearSelection()
+        f.setSelected(True)
+        a = RH.adapter_for(f)
+        tl = f.mapToScene(f.mapFromScene(f.mapToScene(0, 0)))
+        n0 = w._canvas._undo_stack.count()
+        _drag_handle(w, a, 4, (f.mapToScene(30, 20).x() + 12, f.mapToScene(30, 20).y() + 10))
+        assert (round(f._w), round(f._h)) == (42, 30)
+        assert (round(f.mapToScene(0, 0).x()), round(f.mapToScene(0, 0).y())) == (round(tl.x()), round(tl.y()))
+        assert w._canvas._undo_stack.count() == n0 + 1
+        w._canvas._undo_stack.undo()
+        assert (round(f._w), round(f._h)) == (30, 20)
+    finally:
+        w.close()
+
+
+def test_ux2_2_min_size_and_door_width_and_wall_length(tmp_path):
+    import resize_handles as RH
+    from items import WallItem, DoorItem
+    import edit3d
+    w = _win(tmp_path)
+    try:
+        f = _place_fixture(w)
+        a = RH.adapter_for(f)
+        from PySide6.QtCore import QPointF
+        a.resize(4, QPointF(-500, -500))                 # dragged past the far side
+        assert f._w >= RH.MIN_IN['fixture'] and f._h >= RH.MIN_IN['fixture']
+        doors = [it for it in w._canvas.scene().items() if isinstance(it, DoorItem)]
+        walk = min(doors, key=lambda d: d.door_width)
+        da = RH.adapter_for(walk)
+        da.set_width(32.0)
+        assert walk.door_width == 32.0 and walk.host_wall() is not None
+        wall = [it for it in w._canvas.scene().items() if isinstance(it, WallItem)][0]
+        la = RH.adapter_for(wall)
+        x1, y1, x2, y2 = edit3d.scene_line(wall)
+        la.resize(1, wall.mapFromScene(QPointF(x1, y1)))  # end dragged onto the start
+        assert edit3d._line_len(edit3d.scene_line(wall)) >= edit3d.MIN_WALL_IN
+    finally:
+        w.close()
+
+
+def test_ux2_2_3d_resize_of_a_picked_item_is_one_undo_with_a_ghost(tmp_path, monkeypatch):
+    import edit3d
+    import resize_handles as RH
+    w = _win(tmp_path)
+    try:
+        f = _place_fixture(w)
+        monkeypatch.setattr(w, '_refresh_3d_from_plan', lambda throttle=False, force=False: None)
+        cam = {'az': 0.85, 'el': 0.58, 'center': np.array((500.0, 500.0, 0.0)), 'dist': 900.0}
+        view = _FakeView(cam)
+        ctl = edit3d.Drag3DController(view)
+        ctl.host = w
+        shown = []
+
+        class _G:
+            def show(self, boxes):
+                shown.append(len(boxes))
+
+            def hide(self):
+                pass
+        ctl._ghost_w = _G()
+        assert edit3d.editable_kind(f) == 'resize'
+        corner = f.mapToScene(30, 20)
+        st = {'item': f, 'kind': 'resize', 'press': (0, 0), 'z': 0.0, 'editing': True, 'preview': None,
+              'before': None, 'rstate': RH.adapter_for(f).state(), 'hosted_press': None,
+              'start_plan': (corner.x(), corner.y()), 'fine': True}
+        tgt = edit3d.screen_point(view, corner.x() + 24.0, corner.y() + 6.0, 0.0)
+        ctl._preview(_Ev(tgt, True), st)
+        assert shown == [4]
+        n0 = w._canvas._undo_stack.count()
+        ctl._commit(_Ev(tgt, True), st)
+        assert (round(f._w), round(f._h)) == (54, 26)
+        assert w._canvas._undo_stack.count() == n0 + 1
+        w._canvas._undo_stack.undo()
+        assert (round(f._w), round(f._h)) == (30, 20)
+    finally:
+        w.close()

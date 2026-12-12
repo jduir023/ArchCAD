@@ -583,7 +583,7 @@ def edit_enabled(host):
 def edit_kinds(host):
     """What a 3D drag may move: 'wall' and/or 'opening' (right-click menu choice)."""
     k = getattr(host, '_edit3d_kinds', None)
-    return set(k) if k is not None else {'wall', 'opening'}
+    return set(k) if k is not None else {'wall', 'opening', 'resize'}
 
 
 def editable_kind(item):
@@ -595,7 +595,23 @@ def editable_kind(item):
         return 'wall'
     if name in ('DoorItem', 'WindowItem') and getattr(item, 'wall_id', None):
         return 'opening'
+    import resize_handles
+    if resize_handles.adapter_for(item) is not None:
+        return 'resize'                    # UX2-2: rooms / decks, roofs, fixtures, furniture, plants
     return None
+
+
+def ghost_boxes_for_adapter(a, z0=0.0, z1=36.0):
+    """Outline boxes of an item's current plan footprint (resize preview)."""
+    try:
+        pts = [a.item.mapToScene(p) for p in a.handles()]
+    except Exception:
+        return []
+    if a.family == 'rect':
+        ring = [pts[0], pts[2], pts[4], pts[6]]
+        return [(ring[i].x(), ring[i].y(), ring[(i + 1) % 4].x(), ring[(i + 1) % 4].y(), z0, z1)
+                for i in range(4)]
+    return [(pts[0].x(), pts[0].y(), pts[-1].x(), pts[-1].y(), z0, z1)]
 
 
 class Drag3DController:
@@ -636,6 +652,15 @@ class Drag3DController:
         res = pick(pos.x(), pos.y(), emit=False)
         item = self.host._3d_item_for_pick(res)
         kind = editable_kind(item)
+        # UX2-2: Ctrl-drag resizes a wall (length) or an opening (width) instead of moving it
+        try:
+            ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        except Exception:
+            ctrl = False
+        if ctrl and kind in ('wall', 'opening'):
+            import resize_handles
+            if resize_handles.adapter_for(item) is not None:
+                kind = 'resize'
         if kind is None or kind not in edit_kinds(self.host):
             return False
         z = 48.0
@@ -652,6 +677,8 @@ class Drag3DController:
             'editing': False,
             'preview': None,
             'before': item.host_state() if kind == 'opening' else None,
+            'rstate': (__import__('resize_handles').adapter_for(item).state()
+                       if kind == 'resize' else None),
             # A wall preview re-seats openings on the moved and the
             # connected walls (setLine -> sync_hosted_openings). Keep their
             # press poses so commit / Esc can put them back exactly.
@@ -728,6 +755,16 @@ class Drag3DController:
         if plan is None or st.get('start_plan') is None:
             return
         canvas = self.host._canvas
+        if st['kind'] == 'resize':
+            import resize_handles
+            a = resize_handles.adapter_for(st['item'])
+            a.apply(st['rstate'])
+            resize_handles.resize_from_plan_delta(st['item'], st['start_plan'], plan, canvas, st['fine'])
+            st['ghost_n'] = st.get('ghost_n', 0) + 1
+            g = self._ghost()
+            if g is not None:
+                g.show(ghost_boxes_for_adapter(a))
+            return
         if st['kind'] == 'wall':
             dx = plan[0] - st['start_plan'][0]
             dy = plan[1] - st['start_plan'][1]
@@ -760,6 +797,20 @@ class Drag3DController:
 
     def _commit(self, e, st):
         canvas = self.host._canvas
+        if st['kind'] == 'resize':
+            import resize_handles
+            a = resize_handles.adapter_for(st['item'])
+            a.apply(st['rstate'])
+            plan = self._plan(e, st) or st.get('start_plan')
+            resize_handles.resize_from_plan_delta(st['item'], st['start_plan'], plan, canvas,
+                                                  self._fine(e) or st['fine'])
+            new = a.state()
+            if new != st['rstate']:
+                canvas._undo_stack.push(resize_handles.ResizeCmd(a, st['rstate'], new))
+            refresh = getattr(self.host, '_refresh_3d_from_plan', None)
+            if refresh is not None:
+                refresh(throttle=False)
+            return
         # Revert the preview, then push one command that re-applies it
         # (so _PropCmd's first redo is a no-op on already-applied state...
         # no: we revert first, then commit applies and pushes).
@@ -800,6 +851,8 @@ class Drag3DController:
                 _restore_hosted(st.get('hosted_press') or ())
             elif st['kind'] == 'opening' and st.get('before') is not None:
                 st['item'].restore_host_state(st['before'])
+            elif st['kind'] == 'resize' and st.get('rstate') is not None:
+                __import__('resize_handles').adapter_for(st['item']).apply(st['rstate'])
             refresh = getattr(self.host, '_refresh_3d_from_plan', None)
             if refresh is not None:
                 refresh(throttle=False)

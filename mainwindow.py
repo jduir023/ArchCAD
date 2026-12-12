@@ -6770,7 +6770,7 @@ class MainWindow(QMainWindow):
         if not res or not res.get('hit'):
             return None
         part = res.get('part') or ''
-        if part in ('ground', 'tree', 'shrub', 'trunk', 'vehicle', 'sky'):
+        if part in ('ground', 'sky'):
             return None
         try:
             uid = int(res.get('uid', -1))
@@ -6779,6 +6779,8 @@ class MainWindow(QMainWindow):
         item = getattr(self, '_3d_uid_items', {}).get(uid)
         if item is None:
             return None
+        if part in ('tree', 'shrub', 'trunk', 'vehicle') and getattr(item, 'item_type', '') != 'fixture':
+            return None                          # UX2-2: a placed plant / car fixture is pickable
         from items import WallItem, DoorItem, WindowItem
         if part == 'opening':
             return item if isinstance(item, (DoorItem, WindowItem)) else None

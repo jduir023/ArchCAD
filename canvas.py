@@ -1127,6 +1127,10 @@ class CADCanvas(QGraphicsView):
         return plan
 
     def drawForeground(self, painter, rect):
+        try:
+            self._rh().paint(painter)          # UX2-2 resize handles
+        except Exception:
+            pass
         super().drawForeground(painter, rect)
         mk = getattr(self, '_snap_marker', None)
         if mk is not None and self._tool == TOOL_WALL:
@@ -1222,7 +1226,17 @@ class CADCanvas(QGraphicsView):
             item.peak_in = peak if peak > 1.0 else None
             item.ridge = getattr(self, '_roof_ridge', 'y') or 'y'
 
+    def _rh(self):
+        rh = getattr(self, '_resize_handles', None)
+        if rh is None:
+            import resize_handles
+            rh = self._resize_handles = resize_handles.CanvasHandles(self)
+        return rh
+
     def mousePressEvent(self, event):
+        # UX2-2: a press on a resize handle of the selected item starts a resize (one undo step)
+        if self._tool == TOOL_SELECT and self._rh().press(event):
+            return
         # middle-mouse pan
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last = event.position()
@@ -1388,6 +1402,8 @@ class CADCanvas(QGraphicsView):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        if getattr(self, '_resize_handles', None) is not None and self._resize_handles.move(event):
+            return
         # select-mode left-drag pan (empty space)
         if (hasattr(self, '_sel_pan_last')
                 and event.buttons() & Qt.MouseButton.LeftButton):
@@ -1569,6 +1585,8 @@ class CADCanvas(QGraphicsView):
             pass
 
     def mouseReleaseEvent(self, event):
+        if getattr(self, '_resize_handles', None) is not None and self._resize_handles.release(event):
+            return
         self._restore_stack_raise()
         # end select-mode left-drag pan
         if (event.button() == Qt.MouseButton.LeftButton
