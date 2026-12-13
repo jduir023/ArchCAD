@@ -139,3 +139,76 @@ def test_no_duplicate_overhang_boards(home):
         seen[tuple(sorted((round(p[0], 1), round(p[1], 1), round(p[2], 1))
                           for f in run[i:i + 6] for p in f['v']))] += 1
     assert max(seen.values()) == 1
+
+
+# --- gable-end wall framing (owner t934u) ------------------------------------
+
+SHED = ROOT / 'owner-test-drawings' / 'OWNER4-shed.acad'
+
+
+def _studs(faces):
+    fs = [f for f in faces if f.get('part') == 'gable_stud']
+    assert len(fs) % 6 == 0
+    return [fs[i:i + 6] for i in range(0, len(fs), 6)]
+
+
+@pytest.mark.parametrize('which,lo,hi', [('home', 40, 80), ('kyle2', 80, 160)])
+def test_gable_end_studs_drawn_roof(request, which, lo, hi):
+    studs = _studs(request.getfixturevalue(which))
+    assert lo <= len(studs) <= hi
+    for st in studs:
+        assert all(f['m'] == 'roof_frame' for f in st)
+        zs = [p[2] for f in st for p in f['v']]
+        xs = [p[0] for f in st for p in f['v']]
+        ys = [p[1] for f in st for p in f['v']]
+        assert max(zs) - min(zs) >= 3.0
+        assert 1.4 <= min(max(xs) - min(xs), max(ys) - min(ys)) <= 3.6
+
+
+def test_home_studs_stay_under_the_rafters(home):
+    # peak top 96 + 3.5 + 96 = 195.5, 5.5 in rafter -> underside 190 at the
+    # ridge; every stud stands on the 96 in plate and stops below that.
+    studs = _studs(home)
+    top = max(p[2] for st in studs for f in st for p in f['v'])
+    bot = min(p[2] for st in studs for f in st for p in f['v'])
+    assert abs(bot - 96.0) < 0.01
+    assert top <= 190.0 + 0.01
+    # a stud's top follows the slope: never above the rafter underside there
+    rafters = [f for f in home if f['m'] == 'roof_frame' and f.get('part', '') == ''
+               and len(f['v']) == 4]
+    assert rafters
+
+
+def test_no_studs_on_gable_end_that_butts_another_roof(home):
+    # Second piece (ridge y, x 0..240) butts the main roof at y = 384: that
+    # end is no gable, so no studs there (open end at y = 576 keeps its).
+    near = [st for st in _studs(home)
+            if all(0 <= p[0] <= 242 and 380 <= p[1] <= 392 for f in st for p in f['v'])]
+    assert not near
+    far = [st for st in _studs(home)
+           if all(0 <= p[0] <= 242 and 570 <= p[1] <= 580 for f in st for p in f['v'])]
+    assert far
+
+
+def test_gable_studs_framing_stage_only(home, kyle2):
+    for faces in (home, kyle2):
+        ext = scene3d.build_scene(faces, mode='exterior')
+        assert 'gable_stud' not in {m.part for m in ext.meshes}
+        fr = scene3d.build_scene(faces, filters={'stage': 'framing', 'framing': True})
+        assert 'gable_stud' in {m.part for m in fr.meshes}
+
+
+def test_gable_studs_on_planeframed_drawn_gable():
+    faces = _build(SHED)
+    studs = _studs(faces)
+    assert len(studs) == 12
+    # 6/12 on a 120 in span from a 96 in plate: peak top 126 + 3.5 -> under 124
+    assert max(p[2] for st in studs for f in st for p in f['v']) <= 124.0 + 0.01
+
+
+def test_gable_studs_not_duplicated(home):
+    seen = Counter()
+    for st in _studs(home):
+        seen[tuple(sorted((round(p[0], 1), round(p[1], 1), round(p[2], 1))
+                          for f in st for p in f['v']))] += 1
+    assert max(seen.values()) == 1

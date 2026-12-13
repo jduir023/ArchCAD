@@ -208,13 +208,15 @@ def test_cq_frame_gable_frame_unchanged():
     # B4b: ridge on the long side (Main 40x20: 31 stations, was 16) and the
     # takeoff's lapped ceiling joists (2 per line); was 822 / 1302.
     # OWNER6: lookouts 24 in along each rake (GC P1-S7), +6 boards; was 1368.
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1404
+    # t934u: gable-end wall studs under the two end rafters (28 studs, +168 faces); was 1404.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1572
     faces = _model([MAIN, WING], 'gable')
     # BL-2: 9faddf4 (owner 5:05 PM, no lap when one stock board fits) draws the Wing's
     # 16 ft ceiling joists as one board per line instead of 2 lapped boards: -16 boards
     # = -96 faces (1500 -> 1404); 5ea07cf lookouts 24 in o.c. added +6 boards = +36
     # faces (1404 -> 1440) and re-pinned only the Main case. Was 1500.
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1440
+    # t934u: gable-end studs on the open ends (+348 faces); was 1440.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1788
 
 
 def test_cq_frame_house_fixture_hip_roof_has_rafters():

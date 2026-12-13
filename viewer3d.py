@@ -2952,7 +2952,8 @@ def _raised_wall_at(x, y, z):
 
 
 def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z,
-                cap0=True, cap1=True, rake0=True, rake1=True, kit0=True, kit1=True):
+                cap0=True, cap1=True, rake0=True, rake1=True, kit0=True, kit1=True,
+                rec=None):
     """One gable. axis 'y' spans the width. axis 'x' spans the depth.
 
     ridge_at is the ridge as a fraction of this piece, from the low edge.
@@ -3130,6 +3131,12 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
 
     pitch_hi = max(0.0, (peak_z - heel_hi) / run_hi * 12.0)
     ze_hi = heel_hi - e * (pitch_hi / 12.0)
+    if rec is not None:
+        rec.append({'axis': axis, 'a0': a0, 'a1': a1, 's0': s0, 's1': s1,
+                    'ridge': ridge, 'peak': peak_z, 'plate': plate,
+                    'k_lo': (peak_z - heel_lo) / run_lo,
+                    'k_hi': (peak_z - heel_hi) / run_hi,
+                    'open0': bool(cap0 and kit0), 'open1': bool(cap1 and kit1)})
     _add(faces, slope(s0 - e, ze_lo, ridge, peak_z, False), 'roof', lift)
     if faces:
         faces[-1]['pitch'] = pitch_lo
@@ -3241,7 +3248,7 @@ def _upper_storey_default(d, items, wall_h, n_stories):
     return st
 
 
-def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):
+def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=None):
     """Each explicit roof piece at its own plate and ridge.
 
     Two pieces that share a gable end on the same slope lose that cap and
@@ -3329,7 +3336,7 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):
             spec['x0'], spec['y0'], spec['x1'], spec['y1'],
             spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
             spec['axis'], spec['ridge_at'], spec['peak'],
-            cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1']))
+            cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec))
     return faces
 
 
@@ -6642,6 +6649,18 @@ def _build_roof_frame(faces, bb, plate_z, pitch, eave_in=0.0, roof_framing=None,
         or _roof_hw.normalize_roof_framing(roof_framing) == 'stick')
     if drop:
         _drop_faces(faces, end_chords, _roof_hw.LOOKOUT_D)
+    if stick and len(stations) >= 2:
+        # Gable-end wall framing under the two end rafters (trusses bring
+        # their own gable-end truss, as the takeoff).
+        half = max(span / 2.0, 1.0)
+        lo_s, hi_s = (minx, maxx) if along_y else (miny, maxy)
+        z_drop = _roof_hw.LOOKOUT_D if drop else 0.0
+
+        def zline(sv):
+            return z_heel + rise * min(sv - lo_s, hi_s - sv) / half - chord - z_drop
+        _gable_end_studs(faces, not along_y, [(stations[0], 1.0), (stations[-1], -1.0)],
+                         lo_s, hi_s, plate_z, zline,
+                         _fl.stud_spacing_in(_EST_SETTINGS))
 
 
 # Rafter framing for every roof that is not the plain gable: hip, shed, flat,
@@ -6952,6 +6971,76 @@ def _piece_roof_faces(pieces, wall_h, roof_pitch, eave_default):
     return faces
 
 
+def _gable_end_studs(faces, ridge_x, ends, s_lo, s_hi, z_plate, zline, spacing):
+    """Gable-end wall framing (owner t934u): vertical 2x4 studs (3.5 in deep
+    through the wall, 1.5 in wide) from the top plate up to the underside of
+    the end rafter, the top cut to that slope so nothing reaches the rafter or
+    the shingles. ends: (rafter centre on the ridge axis, +1 / -1 inward) per
+    open gable end. zline(s): rafter underside at s across the span. Stud
+    outer face is flush with the end rafter's outer face. End studs 3.5 in
+    off each plate end, the rest at the stud spacing. Part gable_stud.
+    Returns the number of studs."""
+    spacing = float(spacing or 16.0)
+    sw, dw = 1.5, 3.5
+    cs = [s_lo + 3.5, s_hi - 3.5]
+    k = 1
+    while s_lo + k * spacing < s_hi - 3.5 - 4.0:
+        v = s_lo + k * spacing
+        if v > cs[0] + 4.0:
+            cs.insert(len(cs) - 1, v)
+        k += 1
+    cs = sorted(cs)
+
+    def xy(a, s):
+        return (a, s) if ridge_x else (s, a)
+
+    n = 0
+    start = len(faces)
+    for a_r, inward in ends:
+        a_out = a_r - inward * 0.75
+        a_lo, a_hi = sorted((a_out, a_out + inward * dw))
+        for c in cs:
+            sa, sb = c - sw / 2.0, c + sw / 2.0
+            za, zb = zline(sa), zline(sb)
+            if min(za, zb) - z_plate < 3.0:
+                continue
+            if zline(c) > max(za, zb) + 0.01:       # straddles the ridge
+                za = zb = min(za, zb)
+            bot = [xy(a_lo, sa), xy(a_hi, sa), xy(a_hi, sb), xy(a_lo, sb)]
+            top = [(*bot[0], za), (*bot[1], za), (*bot[2], zb), (*bot[3], zb)]
+            low = [(q[0], q[1], z_plate) for q in bot]
+            _add(faces, top, 'roof_frame', 1)
+            _add(faces, list(reversed(low)), 'roof_frame', 1)
+            for i in range(4):
+                j = (i + 1) % 4
+                _add(faces, [low[i], low[j], top[j], top[i]], 'roof_frame', 1)
+            n += 1
+    _stamp_frame(faces, start, 'roof_frame')
+    _mark_part(faces, start, 'gable_stud')
+    return n
+
+
+def _explicit_gable_studs(faces, recs):
+    """Gable-end studs for drawn gable roofs framed from their planes (no
+    takeoff piece layout): the open ends of each span_gable record."""
+    sp = framing_layout.stud_spacing_in(_EST_SETTINGS)
+    rw, rd = PLANE_RAFTER
+    for r in recs:
+        peak, ridge = r['peak'], r['ridge']
+
+        def zline(sv, r=r, peak=peak, ridge=ridge):
+            k = r['k_lo'] if sv <= ridge else r['k_hi']
+            return peak - abs(ridge - sv) * k + PLANE_TOP - rd
+        ends = []
+        if r['open0']:
+            ends.append((r['a0'] + 0.75, 1.0))
+        if r['open1']:
+            ends.append((r['a1'] - 0.75, -1.0))
+        if ends:
+            _gable_end_studs(faces, r['axis'] == 'x', ends, r['s0'], r['s1'],
+                             r['plate'], zline, sp)
+
+
 def _build_gable_piece_frame(faces, p, others=None):
     """Gable commons and ridge of one clipped piece, at the takeoff stations."""
     x0, y0, x1, y1 = p['box']
@@ -7020,6 +7109,28 @@ def _build_gable_piece_frame(faces, p, others=None):
         _tally('ridge_beam', n_ridge)
     _piece_overhang_members(faces, p, plate, pitch, ov1, ov2, rk1, rk2,
                             heel1, heel2, peak, board, others)
+    # Gable-end wall framing on every open gable end (the takeoff's rake flags;
+    # an end that butts another roof is not a gable).
+    st = [float(v) for v in (p.get('stations') or ())]
+    if st and (p.get('rake1') or p.get('rake2')):
+        lo_a, hi_a = (x0, x1) if ridge_x else (y0, y1)
+        lo_s, hi_s = (y0, y1) if ridge_x else (x0, x1)
+        sr = lo_s + t * (hi_s - lo_s)
+        ends = []
+        if p.get('rake1'):
+            ends.append((lo_a + st[0], 1.0))
+        if p.get('rake2'):
+            ends.append((lo_a + st[-1], -1.0))
+        # Rafter tops, as boards above: eave tail line to the peak.
+        l1 = (lo_s - ov1, heel1 - ov1 * pitch)
+        l2 = (hi_s + ov2, heel2 - ov2 * pitch)
+
+        def zline(sv):
+            za = l1[1] + (peak - l1[1]) * (sv - l1[0]) / max(sr - l1[0], 1.0)
+            zb = l2[1] + (peak - l2[1]) * (l2[0] - sv) / max(l2[0] - sr, 1.0)
+            return min(za, zb) - rd
+        _gable_end_studs(faces, ridge_x, ends, lo_s, hi_s, plate, zline,
+                         framing_layout.stud_spacing_in(_EST_SETTINGS))
     tp = p.get('tie_points') or ()
     if tp:
         _ties_at_rafter_plates(faces, [(t[0], t[1]) for t in tp], plate,
@@ -8319,7 +8430,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if piece_lay:
             raw = _piece_roof_faces(piece_lay, wall_h, roof_pitch, eave_in)
         elif explicit:
-            raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in, n_stories)
+            _gable_rec = []
+            raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in, n_stories,
+                                   _gable_rec)
         else:
             raw = None
             if roof_style == 'hip':
@@ -8391,6 +8504,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 for _ln in piece_cj or ():
                     _draw_ceiling_joists(faces, [_ln],
                                          _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
+                if explicit and _gable_rec:
+                    _explicit_gable_studs(faces, _gable_rec)
                 if hip_groups:
                     _build_hip_stick_frame(faces, hip_groups, plate_z, roof_pitch,
                                            eave_in, kind)

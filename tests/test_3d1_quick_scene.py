@@ -75,7 +75,7 @@ def test_classic_faces_have_no_rich_keys_and_ignore_uids():
     # members) carry a 'part' tag in both renderers by design; nothing
     # else rich may leak into classic faces.
     # Framing members also carry a part tag in both renderers (cq-rend-frame3).
-    roof_hw = {'tie', 'brace', 'eave', 'barge', 'lookout',
+    roof_hw = {'tie', 'brace', 'eave', 'barge', 'lookout', 'gable_stud',
                'sill_plate', 'top_plate_lo', 'top_plate_hi', 'top_plate_lap',
                'ridge_board', 'collar', 'osb_rim', 'tji_flange', 'tji_web',
                'floor_truss', 'footing', 'skirt', 'carrier', 'knee', 'purlin'}
