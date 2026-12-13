@@ -387,17 +387,23 @@ def test_kyle2_girders_fail_table_r602_7_2():
     report = _run(_load(_KYLE2), foundation_type='footer_block', building_type='building',
                   num_stories=2, include_roof=True)
     rows = _rows(report, 'Cantilever')
+    # UX1-fix (GC ruling): each crawl cantilever's tightened-spacing ERROR is followed by a
+    # floors-above WARN (the two-floor limit); the second floor has nothing above it.
     assert [(r.location, r.severity) for r in rows] == [
-        ('crawl space cantilever 1', 'ERROR'), ('crawl space cantilever 2', 'ERROR'),
-        ('crawl space cantilever 3', 'ERROR'), ('second floor cantilever 1', 'ERROR')]   # UX2-4a
-    by = {r.location: r for r in rows}
+        ('crawl space cantilever 1', 'ERROR'), ('crawl space cantilever 1', 'WARN'),
+        ('crawl space cantilever 2', 'ERROR'), ('crawl space cantilever 2', 'WARN'),
+        ('crawl space cantilever 3', 'ERROR'), ('crawl space cantilever 3', 'WARN'),
+        ('second floor cantilever 1', 'ERROR')]   # UX2-4a
+    errs = [r for r in rows if r.severity == 'ERROR']
+    by = {r.location: r for r in errs}
     assert '3-ply 2x10' in by['crawl space cantilever 1'].required
     assert by['crawl space cantilever 1'].required.startswith('max 7\'-7"')
     assert '3-ply 2x10' in by['crawl space cantilever 2'].required
     assert by['crawl space cantilever 2'].required.startswith('max 7\'-4"')
     # UX2-4a (owner + GC 2, Dec 12 2026): the drawn 8 ft is past the table, an ERROR; the takeoff
     # and plan use the table spacing (7.58 ft center, 7.33 ft wings).
-    assert all(r.provided == '8 ft between posts (drawn)' for r in rows)
+    assert all(r.provided == '8 ft between posts (drawn)' for r in errs)
+    assert all('two floors' in r.required for r in rows if r.severity == 'WARN')
 
 
 def test_kyle2_girder_rows_do_not_depend_on_the_species_column():

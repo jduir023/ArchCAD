@@ -126,3 +126,77 @@ def test_old_roof_over_both_takes_the_highest_plate_and_warns():
     st, warn = old_roof_storey(roof, _two_story() + [roof], 96.0, 2)
     assert st == 2 and warn and 'storey 2' in warn
     assert _upper_storey_default(roof, _two_story() + [roof], 96.0, 2) == 2
+
+
+# -- doors on disk have no wall_id: host them geometrically (the exact bind_in_place the canvas runs) ----
+
+def _garage_variant(tmp_path, wall_type=None, building_type=None, name='g.acad'):
+    import json
+    with open(os.path.join(os.path.dirname(HERE), 'Garage_30x40.acad'), encoding='utf-8') as fh:
+        data = json.load(fh)
+    for it in data['items']:
+        if it.get('type') == 'door':
+            it.pop('wall_id', None)           # as on disk
+            it.pop('door_style', None)
+        if wall_type and it.get('type') == 'wall':
+            it['wall_type'] = wall_type
+    if building_type:
+        data.setdefault('estimator', {})['building_type'] = building_type
+    p = tmp_path / name
+    p.write_text(json.dumps(data), encoding='utf-8')
+    return str(p)
+
+
+def _open_doors(path):
+    from tests._offscreen import app as _make_app, dispose_window
+    from mainwindow import MainWindow
+    from items import DoorItem
+    app = _make_app()
+    w = MainWindow()
+    try:
+        assert w._canvas.open_project(path)
+        app.processEvents()
+        out = [(it.door_width, it.door_style, it.wall_id, it.to_dict())
+               for it in w._canvas.scene().items() if isinstance(it, DoorItem)]
+    finally:
+        dispose_window(w)
+    return sorted(out, key=lambda t: -t[0])
+
+
+def test_all_interior_garage_copy_loads_and_saves_wide_doors_as_interior(tmp_path):
+    doors = _open_doors(_garage_variant(tmp_path, wall_type='interior'))
+    wide = [d for d in doors if d[0] >= 84.0]
+    assert [d[0] for d in wide] == [108.0, 108.0, 84.0]
+    for w_in, style, wid, saved in wide:
+        assert wid, 'door should be hosted on open'
+        assert style == 'interior' and saved['door_style'] == 'interior', (w_in, style, saved)
+
+
+def test_all_interior_pole_barn_copy_84in_door_is_interior(tmp_path):
+    doors = _open_doors(_garage_variant(tmp_path, wall_type='interior', building_type='pole_barn'))
+    d84 = [d for d in doors if d[0] == 84.0]
+    assert d84 and all(d[1] == 'interior' and d[3]['door_style'] == 'interior' for d in doors if d[0] >= 84.0)
+
+
+def test_exterior_and_unlinked_doors_still_infer_as_before(tmp_path):
+    res = {}
+    for tag, bt in (('res', 'building'), ('barn', 'pole_barn')):
+        res[tag] = _open_doors(_garage_variant(tmp_path, wall_type='exterior_6', building_type=bt, name=tag + '.acad'))
+    for tag in res:
+        assert [d[1] for d in res[tag] if d[0] == 108.0] == ['overhead', 'overhead']
+    assert [d[1] for d in res['res'] if d[0] == 84.0] == ['interior']   # 7 ft residential: swing
+    assert [d[1] for d in res['barn'] if d[0] == 84.0] == ['overhead']  # 7 ft pole barn
+    assert [d[1] for d in res['res'] if d[0] < 84.0] == ['interior']
+    # the shipped file as is (walls 'exterior', no building type): 108 in stays overhead
+    shipped = _open_doors(_garage_variant(tmp_path, name='asis.acad'))
+    assert [d[1] for d in shipped if d[0] == 108.0] == ['overhead', 'overhead']
+
+
+def test_with_door_context_geometric_host_matches_canvas_hosting(tmp_path):
+    import json
+    from door_styles import with_door_context
+    path = _garage_variant(tmp_path, wall_type='interior')
+    items = json.load(open(path, encoding='utf-8'))['items']
+    tagged = [o for o in with_door_context(items, 'building') if o.get('type') == 'door']
+    canvas_doors = _open_doors(path)
+    assert sum(1 for o in tagged if o.get('_host_wall_type') == 'interior') == sum(1 for d in canvas_doors if d[2])

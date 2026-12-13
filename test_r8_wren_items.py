@@ -311,8 +311,14 @@ def test_kyle2_takeoff_and_code_check_agree_no_girder_errors():
         # qb-gc3 follow-up (owner/CQ): default A past the table is a WARN.
         # UX2-4a: the drawn 8 ft is an ERROR on every row (no owner-default WARN); the takeoff
         # already uses the table spacing, so it no longer warns.
-        assert len(rows) == 4 and all(r.severity == 'ERROR' for r in rows), rows
-        assert all(r.provided == '8 ft between posts (drawn)' for r in rows), rows
+        # UX1-fix (GC ruling): the tightened-spacing ERROR no longer skips the floors-above check,
+        # so each of the 3 crawl cantilevers also gets a WARN (two-floor limit): 4 ERROR + 3 WARN.
+        errs = [r for r in rows if r.severity == 'ERROR']
+        warns = [r for r in rows if r.severity == 'WARN']
+        assert len(rows) == 7 and len(errs) == 4 and len(warns) == 3, rows
+        assert all(r.provided == '8 ft between posts (drawn)' for r in errs), errs
+        assert all(r.location.startswith('crawl space') and 'two floors' in r.required
+                   and 'bearing wall above' in r.check for r in warns), warns
         assert not any('past IRC Table R602.7(2)' in w for w in rep.warnings)
         for g, r in zip(groups, rows):
             assert f"{g['plies']}-ply {g['size']}" in r.required

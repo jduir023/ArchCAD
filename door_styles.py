@@ -147,17 +147,31 @@ def with_door_context(items, building_type=None) -> list:
     wall their wall_id names) and '_building_type', for inferred_style(). Inputs are not
     changed; walls and styled doors are passed through as-is."""
     walls = {}
+    geoms = []
 
-    def scan(seq):
+    def scan(seq, top=False):
         for o in seq or []:
             if not isinstance(o, dict):
                 continue
-            if o.get("type") == "wall" and o.get("id") is not None and o.get("wall_type"):
-                walls[str(o["id"])] = o.get("wall_type")
+            if o.get("type") == "wall" and o.get("id") is not None:
+                # WallItem.from_dict defaults a missing wall_type to 'interior'.
+                walls[str(o["id"])] = o.get("wall_type") or "interior"
             if o.get("type") == "group":
                 scan(o.get("children"))
 
-    def fix(o):
+    def host_by_geometry(o):
+        """Doors on disk carry no wall_id; Canvas.bind_openings_in_place hosts them on open
+        with wall_hosting.bind_in_place over the top-level walls. Same call, on the dicts."""
+        if not geoms:
+            return None
+        try:
+            from wall_hosting import OpeningHost, bind_in_place
+            res = bind_in_place(OpeningHost.from_item_dict(o), geoms)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return res[0].wall_id if res else None
+
+    def fix(o, top_level=False):
         if not isinstance(o, dict):
             return o
         t = o.get("type")
@@ -170,7 +184,9 @@ def with_door_context(items, building_type=None) -> list:
         if t != "door" or o.get("door_style") or o.get("doorStyle"):
             return o
         ctx = {}
-        wid = o.get("wall_id")
+        wid = o.get("wall_id") or o.get("wallId")
+        if not wid and top_level:
+            wid = host_by_geometry(o)
         if wid is not None and str(wid) in walls:
             ctx["_host_wall_type"] = walls[str(wid)]
         if building_type:
@@ -184,7 +200,13 @@ def with_door_context(items, building_type=None) -> list:
     if not isinstance(items, list):
         return items
     scan(items)
-    return [fix(o) for o in items]
+    try:
+        from wall_hosting import walls_from_acad_items
+        geoms.extend(walls_from_acad_items(
+            [o for o in items if isinstance(o, dict) and o.get("type") == "wall"]))
+    except (KeyError, TypeError, ValueError):
+        geoms.clear()
+    return [fix(o, True) for o in items]
 
 
 def validate_door_style(d: dict) -> DoorStyle:
