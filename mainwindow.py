@@ -6408,8 +6408,8 @@ class MainWindow(QMainWindow):
 
     def _roof_style_from_3d(self, style) -> bool:
         """A 3D Roof pick on a drawing with drawn roofs (Roof tool pieces) sets the
-        Materials stick roof Gable / Hip, which the drawn pieces, the takeoff and
-        the 3D view all read. Without it the pick was ignored on those drawings.
+        Materials stick roof Gable / Hip (and, when framed with trusses, the truss
+        type Hip / Fink), which the drawn pieces, the takeoff and the 3D view all read. Without it the pick was ignored on those drawings.
         Shed, flat, gambrel and mansard only apply to plans without drawn roofs;
         say so instead of doing nothing."""
         try:
@@ -6426,10 +6426,23 @@ class MainWindow(QMainWindow):
             if cmb is None:
                 return False
             want = 'Hip' if key == 'hip' else 'Gable'
-            if cmb.currentText() == want:
-                return False
-            self._est_set_stick_roof_style(key)
-            return True
+            changed = False
+            if cmb.currentText() != want:
+                self._est_set_stick_roof_style(key)
+                changed = True
+            # cq-walk10: truss-framed drawn roofs follow the pick too (truss type Hip, or
+            # back from Hip to the common Fink); other gable truss types are kept.
+            sysc = getattr(self, '_est_roof_system', None)
+            tt = getattr(self, '_est_truss_type', None)
+            if sysc is not None and tt is not None and sysc.currentText().startswith('Truss'):
+                cur = tt.currentText()
+                if key == 'hip' and cur != 'Hip':
+                    tt.setCurrentText('Hip')
+                    changed = True
+                elif key == 'gable' and cur == 'Hip':
+                    tt.setCurrentText('Fink (common)')
+                    changed = True
+            return changed
         try:
             self.statusBar().showMessage(
                 'This drawing has drawn roofs (Roof tool). In 3D they can be Gable or Hip; '

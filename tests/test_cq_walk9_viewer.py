@@ -46,3 +46,36 @@ def test_3d_roof_pick_reaches_drawn_roofs(qapp=None):
     finally:
         win.close()
         app.processEvents()
+
+
+def _win_with_drawn_roof():
+    from PySide6.QtWidgets import QApplication
+    import mainwindow as mw
+    app = QApplication.instance() or QApplication([])
+    win = mw.MainWindow()
+    assert win._canvas.open_project(str(ROOT / 'owner-test-drawings' / 'OWNER4-home.acad'))
+    app.processEvents()
+    return app, win
+
+
+def test_3d_roof_pick_drives_truss_type_on_truss_framed_drawn_roofs():
+    """cq-walk10 (lead call): with Truss framing a 3D Hip pick sets truss type Hip and the
+    takeoff hip rule follows; Gable returns to Fink (common). A non-hip gable truss is kept."""
+    import estimator
+    app, win = _win_with_drawn_roof()
+    try:
+        rs = win._est_roof_system
+        rs.setCurrentText(next(rs.itemText(i) for i in range(rs.count()) if rs.itemText(i).startswith('Truss')))
+        win._est_truss_type.setCurrentText('Scissor (vaulted)')
+        assert win._roof_style_from_3d('gable') is False        # gable truss kept
+        assert win._est_truss_type.currentText() == 'Scissor (vaulted)'
+        assert win._roof_style_from_3d('hip') is True
+        assert win._est_truss_type.currentText() == 'Hip'
+        st = win._build_est_settings()
+        if st is not None:
+            assert estimator.MaterialEstimator._stick_roof_is_hip(st, []) is True
+        assert win._roof_style_from_3d('gable') is True
+        assert win._est_truss_type.currentText() == 'Fink (common)'
+    finally:
+        win.close()
+        app.processEvents()
