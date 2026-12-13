@@ -2878,44 +2878,79 @@ def _roof_rect(d):
         return None
 
 
-def _upper_storey_default(d, items, wall_h, n_stories):
-    """BL-3: story for a roof that gives no height of its own (no plate_in,
-    no _story). Since 59e7183 every roof carries a ridge, so old-format roofs
-    (no ridge key on disk) are 'explicit' and sat on the 1st-storey plate.
-    Such a roof goes on the top storey of a multi-storey building unless it
-    is a lower roof beside a roof drawn for an upper storey (kyle2 porch)."""
+_OLD_ROOF_EAVE_IN = 24.0   # an old roof's rect includes its eaves; shrink it before the overlap test
+
+
+def _rect_overlap_area(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _story_footprint_rects(items, story):
+    """Rects of a storey's rooms; with no rooms, the bounding box of its walls."""
+    rooms, xs, ys = [], [], []
+    for o in items or []:
+        if not isinstance(o, dict) or _item_story(o) != story:
+            continue
+        if o.get('type') == 'room':
+            q = _roof_rect(o)
+            if q is not None and q[2] > q[0] and q[3] > q[1]:
+                rooms.append(q)
+        elif o.get('type') == 'wall':
+            try:
+                xs += [float(o.get('x1', 0)), float(o.get('x2', 0))]
+                ys += [float(o.get('y1', 0)), float(o.get('y2', 0))]
+            except (TypeError, ValueError):
+                pass
+    if rooms:
+        return rooms
+    if xs and max(xs) > min(xs) and max(ys) > min(ys):
+        return [(min(xs), min(ys), max(xs), max(ys))]
+    return []
+
+
+def old_roof_storey(d, items, wall_h, n_stories):
+    """(story, warn) for an old-format roof (no plate_in, no _story) by footprint overlap
+    (UX1-fix, owner 2026-12-13): over upper-storey walls only -> that storey's plate; over
+    1st-storey walls only -> the 1st-storey plate; over both -> the highest storey it
+    covers, with a WARN. No upper-storey walls or rooms drawn: the top storey (BL-3)."""
     n = int(n_stories or 1)
     if n <= 1 or not items:
-        return 1
-    uppers = []
-    others_upper = False
-    for o in items:
-        if not isinstance(o, dict):
-            continue
-        st = _item_story(o)
-        if o.get('type') == 'roof':
-            if o is d:
-                continue
-            pl = _num_or_none(o.get('plate_in'))
-            if st >= 2 or (pl is not None and pl >= 1.5 * float(wall_h)):
-                others_upper = True
-            continue
-        if st >= 2 and o.get('type') in ('room', 'wall'):
-            uppers.append(o)
+        return 1, None
     r = _roof_rect(d)
-    covers = False
-    if r is not None:
-        for o in uppers:
-            q = _roof_rect(o)
-            if q is None:
-                continue
-            cx, cy = (q[0] + q[2]) / 2.0, (q[1] + q[3]) / 2.0
-            if r[0] <= cx <= r[2] and r[1] <= cy <= r[3]:
-                covers = True
-                break
-    if covers or not others_upper:
-        return n
-    return 1
+    if r is None or r[2] <= r[0] or r[3] <= r[1]:
+        return n, None
+    e = _OLD_ROOF_EAVE_IN
+    if r[2] - r[0] > 2 * e and r[3] - r[1] > 2 * e:
+        r = (r[0] + e, r[1] + e, r[2] - e, r[3] - e)
+    area = (r[2] - r[0]) * (r[3] - r[1])
+    fracs = {}
+    for st in range(2, n + 1):
+        rects = _story_footprint_rects(items, st)
+        if rects:
+            fracs[st] = min(1.0, sum(_rect_overlap_area(r, q) for q in rects) / area)
+    if not fracs:
+        return n, None
+    within = [st for st, f in fracs.items() if f >= 0.9]
+    if within:
+        return max(within), None
+    partial = [st for st, f in fracs.items() if f > 0.1]
+    if partial:
+        st = max(partial)
+        return st, (f"Roof {d.get('id', '')}: spans storey {st} and lower-storey walls; set on the "
+                    f"storey {st} plate. Redraw it as one roof per storey (old-format roof, no plate saved).")
+    return 1, None
+
+
+def _upper_storey_default(d, items, wall_h, n_stories):
+    """Story for a roof that gives no height of its own (no plate_in, no _story);
+    old_roof_storey() decides by footprint overlap and logs its WARN."""
+    st, warn = old_roof_storey(d, items, wall_h, n_stories)
+    if warn:
+        import logging
+        logging.getLogger(__name__).warning('%s', warn)
+    return st
 
 
 def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):

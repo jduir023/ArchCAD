@@ -544,4 +544,7 @@ def test_ux2_4a_kyle2_is_flagged_and_its_posts_are_at_the_table_spacing(tmp_path
     assert [x['post_ft'] for x in g] == [7.58, 7.33, 7.33, 7.58]       # 27.4 ft: 7'-7"; 30 ft: 7'-4"
     rows = [i for i in CodeChecker().run([dict(i) for i in items], EstimatorSettings(**kw),
                                          KY_DEFAULTS.copy()).issues if i.element.startswith('Cantilever')]
-    assert rows and all(r.severity == 'ERROR' for r in rows)
+    # UX1-fix: the tightened-spacing ERROR no longer skips the floors-above check (2-story kyle2).
+    assert rows and all(r.severity in ('ERROR', 'WARN') for r in rows)
+    assert any(r.severity == 'ERROR' for r in rows)
+    assert any(r.severity == 'WARN' and 'second floor' in r.required for r in rows)

@@ -2573,9 +2573,11 @@ class CADCanvas(QGraphicsView):
             FixtureItem.item_type:   FixtureItem,
         }
 
-    def _build_loaded_items(self, item_dicts, name='file'):
+    def _build_loaded_items(self, item_dicts, name='file', building_type=None):
         """Build every item off-scene first. Raises ProjectOpenError naming the
         first bad item, so a damaged file never touches the open drawing."""
+        from door_styles import with_door_context
+        item_dicts = with_door_context(item_dicts, building_type)   # UX1-fix: host wall + building type
         loaders = self._loader_classes()
         built, unknown = [], []
         for n, d in enumerate(item_dicts, 1):
@@ -2643,7 +2645,9 @@ class CADCanvas(QGraphicsView):
                 if not self._confirm_open_newer(path, mig.from_version):
                     return False
                 read_only = True
-            built, unknown = self._build_loaded_items(data.get('items', []), name)
+            _est = data.get('estimator') if isinstance(data.get('estimator'), dict) else {}
+            built, unknown = self._build_loaded_items(
+                data.get('items', []), name, building_type=_est.get('building_type'))
         except project_io.ProjectOpenError as exc:
             _log.warning('open failed: %s', exc)
             QMessageBox.critical(self, 'Open Failed', f'Could not open project:\n{exc}{keep}')

@@ -5958,7 +5958,10 @@ class MainWindow(QMainWindow):
         import uuid as _uuid
         loaders = self._canvas._loader_classes()
         items = []
-        for d in dicts or []:
+        from door_styles import with_door_context
+        bt = (_PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+              if hasattr(self, '_est_bldg_type') else None)
+        for d in with_door_context(list(dicts or []), bt):
             cls = loaders.get(d.get('type'))
             if cls is None:
                 continue
@@ -8672,7 +8675,9 @@ class MainWindow(QMainWindow):
         x, y = self._est_opening_anchor('door', width)
         door = DoorItem(width, height)
         from door_styles import inferred_style
-        if inferred_style({'width': width}) == 'overhead':
+        bt = (_PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
+              if hasattr(self, '_est_bldg_type') else None)
+        if inferred_style({'width': width}, building_type=bt) == 'overhead':
             door.set_style('overhead')          # UX1: the estimator's garage opening is an overhead door
         door.setPos(x, y)
         return door

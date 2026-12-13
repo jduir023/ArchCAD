@@ -1583,6 +1583,18 @@ GIRDER_R602_7_2_SPANS_IN = {
 }
 
 
+def girder_table_width_ft(left_ft: float, right_ft: float | None = None) -> float:
+    """Table R602.7(2) building width W_eq for an interior floor girder: the joist
+    span on its left plus the joist span on its right (L_left + L_right), not
+    2 x one bay. right_ft None: equal bays each side."""
+    try:
+        lf = float(left_ft or 0.0)
+        rt = lf if right_ft is None else float(right_ft or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return lf + rt
+
+
 def max_girder_span_in(plies: int, size: str, width_ft: float,
                        floors: int = 1) -> float | None:
     """Table R602.7(2) maximum girder span in inches, or None.

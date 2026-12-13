@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QGraphicsRectItem, QGraphicsLineItem, QGraphicsIt
 from PySide6.QtCore    import Qt, QRectF, QLineF, QPointF
 from PySide6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
                               QPolygonF, QFont, QFontMetricsF, QUndoCommand)
+from door_styles import GARAGE_MIN_W_BARN_IN as _GARAGE_MIN_W_BARN_IN
 from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
                          validate_door_style, preset_for)
@@ -1290,6 +1291,7 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         self._host_init()
         # Port item 6: style / swing hand / in-out (defaults paint as before).
         self.door_style = DEFAULT_STYLE
+        self._style_explicit = False   # UX1-fix: set by set_style()/from_dict; code-made doors stay inferred
         self.swing      = DEFAULT_SWING
         self.direction  = DEFAULT_DIRECTION
         # Overhead doors: how far the door is rolled up in 3D, 0 closed .. 1 open (omitted from the file at 0)
@@ -1325,6 +1327,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         })
         self.prepareGeometryChange()
         self.door_style, self.swing, self.direction = s.style, s.swing, s.direction
+        if style is not None:
+            self._style_explicit = True
         self.update()
 
     def style_state(self):
@@ -1589,6 +1593,13 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             'rotation': self.rotation(),
         }
         d.update(self.style_obj().to_dict())   # omits defaults
+        if 'door_style' not in d and getattr(self, '_style_explicit', False):
+            try:
+                wide = float(self.door_width or 0) >= _GARAGE_MIN_W_BARN_IN
+            except (TypeError, ValueError):
+                wide = False
+            if wide:   # UX1-fix: a wide door keeps its style on re-open (no re-inference)
+                d['door_style'] = self.door_style or DEFAULT_STYLE
         if self.open_frac > 0.0:               # BUG-6f760a3-3: saved so the 3D overhead door stays open
             d['open_frac'] = round(float(self.open_frac), 4)
         for k, v in self.access.items():       # omits defaults, so old files stay as they were
@@ -1604,6 +1615,7 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         item.setRotation(d.get('rotation', 0))
         s = validate_door_style(d)
         item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
+        item._style_explicit = True   # resolved once at load (saved, or inferred for an old file)
         if d.get('open_frac') is not None:
             item.set_open_frac(d.get('open_frac'))
         for k, dv in DOOR_ACCESS_DEFAULT.items():

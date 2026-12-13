@@ -3678,6 +3678,10 @@ class MaterialEstimator:
 
     def _run(self, scene_items: list[dict],
              settings: EstimatorSettings) -> MaterialReport:
+        from door_styles import with_door_context
+        # UX1-fix: unstyled doors infer overhead from their host wall and the building type.
+        scene_items = with_door_context(list(scene_items or []),
+                                        getattr(settings, 'building_type', None))
         report  = MaterialReport()
         report.list_style = ('pole_barn' if settings.building_type == 'pole_barn'
                              else 'house')
@@ -7252,7 +7256,7 @@ class MaterialEstimator:
     _GIRDER_2PLY = ((2, '2x8'), (2, '2x10'), (2, '2x12'))
 
     def _house_girder(self, bay_ft: float, drawn_sp_ft: float,
-                      prefer_2ply: bool = False):
+                      prefer_2ply: bool = False, bay_right_ft: float | None = None):
         """(spec, post_sp_ft, table_width_ft, note) for a house floor girder.
 
         qb-gc3: owner default A. The smallest of 2-2x8, 2-2x10, 3-2x8 and
@@ -7264,8 +7268,9 @@ class MaterialEstimator:
         spacing is past it. No 2-ply in the table (width over 36 ft): the
         default above.
         """
-        from code_tables import max_girder_span_in
-        table_w = 2.0 * bay_ft
+        from code_tables import max_girder_span_in, girder_table_width_ft
+        # UX1-fix: R602.7(2) W_eq = L_left + L_right (equal bays: 2 x bay).
+        table_w = girder_table_width_ft(bay_ft, bay_right_ft)
         read_w = max(table_w, 12.0)     # narrower than 12 ft: 12 ft (conservative)
         drawn_in = drawn_sp_ft * 12.0
         if prefer_2ply:

@@ -102,19 +102,89 @@ class DoorStyle:
 # (old files, the sample garage, doors the estimator pushes to the plan) that is named garage /
 # overhead or is at least GARAGE_MIN_W_IN wide is an overhead door.  Catalog garage doors start
 # at 8 ft; 7 ft (84 in) is the narrowest overhead size sold, and wider than any swing door leaf.
-GARAGE_MIN_W_IN = 84.0
+# UX1-fix (owner 2026-12-13): residential buildings infer overhead only at 96 in (8 ft) and wider;
+# pole barns / shops keep 84 in (7 ft). A door hosted in an interior (non-exterior) wall is
+# never inferred overhead. Only legacy doors with no saved door_style are inferred.
+GARAGE_MIN_W_IN = 96.0
+GARAGE_MIN_W_BARN_IN = 84.0
+BARN_BUILDING_TYPES = frozenset({"pole_barn", "shop"})
 
 
-def inferred_style(d: dict) -> str:
-    """The style a door with no explicit door_style is drawn, framed and listed as."""
-    label = str((d or {}).get("label", "") or (d or {}).get("name", "")).lower()
+def _is_exterior_wall_type(wall_type) -> bool:
+    return str(wall_type or "").strip().lower().startswith("exterior")
+
+
+def garage_min_width_in(building_type=None) -> float:
+    bt = str(building_type or "").strip().lower()
+    return GARAGE_MIN_W_BARN_IN if bt in BARN_BUILDING_TYPES else GARAGE_MIN_W_IN
+
+
+def inferred_style(d: dict, building_type=None, wall_type=None) -> str:
+    """The style a door with no explicit door_style is drawn, framed and listed as.
+
+    building_type / wall_type default to the '_building_type' / '_host_wall_type'
+    context keys with_door_context() adds. An unknown host wall counts as exterior.
+    """
+    d = d or {}
+    if wall_type is None:
+        wall_type = d.get("_host_wall_type")
+    if building_type is None:
+        building_type = d.get("_building_type")
+    if wall_type is not None and str(wall_type).strip() and not _is_exterior_wall_type(wall_type):
+        return DEFAULT_STYLE
+    label = str(d.get("label", "") or d.get("name", "")).lower()
     if "garage" in label or "overhead" in label:
         return "overhead"
     try:
-        w = float((d or {}).get("width", 0) or 0)
+        w = float(d.get("width", 0) or 0)
     except (TypeError, ValueError):
         w = 0.0
-    return "overhead" if w >= GARAGE_MIN_W_IN else DEFAULT_STYLE
+    return "overhead" if w >= garage_min_width_in(building_type) else DEFAULT_STYLE
+
+
+def with_door_context(items, building_type=None) -> list:
+    """Item dicts with unstyled doors copied and tagged with '_host_wall_type' (from the
+    wall their wall_id names) and '_building_type', for inferred_style(). Inputs are not
+    changed; walls and styled doors are passed through as-is."""
+    walls = {}
+
+    def scan(seq):
+        for o in seq or []:
+            if not isinstance(o, dict):
+                continue
+            if o.get("type") == "wall" and o.get("id") is not None and o.get("wall_type"):
+                walls[str(o["id"])] = o.get("wall_type")
+            if o.get("type") == "group":
+                scan(o.get("children"))
+
+    def fix(o):
+        if not isinstance(o, dict):
+            return o
+        t = o.get("type")
+        if t == "group" and isinstance(o.get("children"), list):
+            kids = [fix(c) for c in o["children"]]
+            if any(a is not b for a, b in zip(kids, o["children"])):
+                o = dict(o)
+                o["children"] = kids
+            return o
+        if t != "door" or o.get("door_style") or o.get("doorStyle"):
+            return o
+        ctx = {}
+        wid = o.get("wall_id")
+        if wid is not None and str(wid) in walls:
+            ctx["_host_wall_type"] = walls[str(wid)]
+        if building_type:
+            ctx["_building_type"] = str(building_type)
+        if not ctx:
+            return o
+        o = dict(o)
+        o.update(ctx)
+        return o
+
+    if not isinstance(items, list):
+        return items
+    scan(items)
+    return [fix(o) for o in items]
 
 
 def validate_door_style(d: dict) -> DoorStyle:

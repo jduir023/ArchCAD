@@ -32,7 +32,7 @@ import logging
 import math
 import re
 
-from code_tables import max_girder_span_in
+from code_tables import max_girder_span_in, girder_table_width_ft
 from code_tables import (
     NOMINAL_TO_ACTUAL,
     STAIR_MIN_WIDTH_IN, STAIR_MIN_DRAWN_WIDTH_IN, STAIR_MIN_HEADROOM_IN, STAIR_MAX_FLIGHT_RISE_IN,
@@ -1995,9 +1995,14 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
         loc = f"{g['place']} {word} {seen[g['place']]}"
         spec = f"{g['plies']}-ply {g['size']}"
         post_in = g['post_ft'] * 12.0
-        table_w = 2.0 * g['bay_ft']
-        basis = (f"{g['bay_ft']:.1f} ft tributary = {table_w:.1f} ft table width, "
-                 f"{spec}")
+        # UX1-fix: W_eq = L_left + L_right (code_tables.girder_table_width_ft).
+        table_w = girder_table_width_ft(g['bay_ft'], g.get('bay_right_ft'))
+        if g.get('bay_right_ft') is not None:
+            basis = (f"{g['bay_ft']:.1f} + {float(g['bay_right_ft']):.1f} ft joist spans = "
+                     f"{table_w:.1f} ft table width, {spec}")
+        else:
+            basis = (f"{g['bay_ft']:.1f} ft tributary = {table_w:.1f} ft table width, "
+                     f"{spec}")
         check = (f"Dropped floor {'Cantilever' if word == 'cantilever' else 'girder'} "
                  f"({g['place']}), {spec}, {g['n']} line(s), "
                  f"posts every {g['post_ft']:g} ft; top braced by lapped joists "
@@ -2020,14 +2025,15 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
                        prov, 'ERROR')
             continue
         mt = _TIGHTENED_RE.search(note or '')
-        if mt and float(mt.group(1)) * 12.0 > max1 + 1e-6:
+        tightened = bool(mt and float(mt.group(1)) * 12.0 > max1 + 1e-6)
+        if tightened:
             # the drawn post spacing is past the table; the takeoff and plan use the table maximum
             report.add(title, loc, check,
                        f'max {_fmt_ftin_down(max1)} ({basis}, one floor); the drawn '
                        f'{float(mt.group(1)):g} ft post spacing is past the table, so the '
                        f'takeoff and plan use {g["post_ft"]:g} ft',
                        f'{float(mt.group(1)):g} ft between posts (drawn)', 'ERROR')
-            continue
+            # UX1-fix: no continue; the floors-above check below still runs.
         floors_above = max(0, stories - g['story'])
         max2 = (max_girder_span_in(g['plies'], g['size'], table_w, 2)
                 if floors_above else None)
@@ -2039,6 +2045,8 @@ def check_girders(report, items: list[dict], settings, takeoff: _Takeoff) -> Non
                        f'max {_fmt_ftin_down(max1)} one floor ({basis}); '
                        f'{lim} if a bearing wall above carries a second floor',
                        prov, 'WARN')
+            continue
+        if tightened:
             continue
         report.add(title, loc, check,
                    f'max {_fmt_ftin_down(max1)} ({basis}, one floor)',
