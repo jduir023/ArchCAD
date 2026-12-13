@@ -2609,6 +2609,54 @@ def _house_trim_wall(wall):
     return clad not in _NO_SIDING_TRIM and prof not in ('mac_d', 'macd')
 
 
+def _snap_soffits_to_walls(faces, shift):
+    """Drawn-roof soffits are built from the plate (box) line; move their
+    inner edge (and the rake cheeks) out to the outside wall face so the
+    soffit, frieze and downspouts start at the siding, as on the plain gable
+    whose box is already the outside of the walls."""
+    if shift <= 0.01:
+        for f in faces:
+            f.pop('_snap', None)
+        return
+    for f in faces:
+        snap = f.pop('_snap', None)
+        if not snap:
+            continue
+        k, val, sgn = snap
+        vs = []
+        for p in f['v']:
+            p = list(p)
+            if abs(p[k] - val) < 0.01:
+                p[k] += sgn * shift
+            vs.append(tuple(p))
+        f['v'] = vs
+
+
+def _flat_soffits(faces):
+    """(z, minx, miny, maxx, maxy) of every flat eave soffit already built."""
+    out = []
+    for f in faces:
+        if f.get('m') != 'soffit' or len(f.get('v', ())) < 3:
+            continue
+        zs = [float(p[2]) for p in f['v']]
+        if max(zs) - min(zs) > 0.05:
+            continue
+        xs = [float(p[0]) for p in f['v']]
+        ys = [float(p[1]) for p in f['v']]
+        out.append((zs[0], min(xs), min(ys), max(xs), max(ys)))
+    return out
+
+
+def _soffit_z_over(soffits, xy, z_top):
+    """Lowest flat soffit over plan point xy below z_top (else z_top)."""
+    x, y = xy[0], xy[1]
+    best = z_top
+    for z, x0, y0, x1, y1 in soffits:
+        if x0 - 0.5 <= x <= x1 + 0.5 and y0 - 0.5 <= y <= y1 + 0.5 and z < best:
+            best = z
+    return best
+
+
 def _add_house_siding_trim(faces, walls, bb, reveal=HOUSE_CORNER_REVEAL_IN):
     """Owner t929u: siding trim in the trim colour (3D only; takeoff untouched).
 
@@ -2633,6 +2681,7 @@ def _add_house_siding_trim(faces, walls, bb, reveal=HOUSE_CORNER_REVEAL_IN):
         z0 = float(w.get('z0', 0.0) or 0.0)
         return z0, z0 + float(w.get('height') or w.get('_h') or 0.0)
 
+    soffits = _flat_soffits(faces)
     start = len(faces)
     for (wid, s_end), other in _outside_corner_ends(sided, cx, cy).items():
         w = next(x for x in sided if id(x) == wid)
@@ -2690,7 +2739,12 @@ def _add_house_siding_trim(faces, walls, bb, reveal=HOUSE_CORNER_REVEAL_IN):
         # Under the soffit: dropped 1 in under the top plate so it never
         # pokes above the roof / porch shingles at the eave (owner t930u).
         if int(w.get('story') or 1) == top_story:
-            _wall_strip(faces, w, -half, length + half, nb, nf, z1 - jr - 1.0, z1 - 1.0, 'trim')
+            z_sof = _soffit_z_over(soffits, _wall_xy(w, length / 2.0, ext * (half + 1.0)), z1)
+            # A gable-end wall (soffits elsewhere, none over it) has its siding
+            # run on up into the gable: no J-mold line across it.
+            if not soffits or z_sof < z1:
+                zt = min(z1 - 1.0, z_sof)
+                _wall_strip(faces, w, -half, length + half, nb, nf, zt - jr, zt, 'trim')
         # Bottom of the siding: the siding runs down to a true 1 in J-mold at
         # the foundation (no 7.25 in water-table band above it), broken at doors.
         if z0 <= 6.0:
@@ -2898,7 +2952,7 @@ def _raised_wall_at(x, y, z):
 
 
 def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z,
-                cap0=True, cap1=True, rake0=True, rake1=True):
+                cap0=True, cap1=True, rake0=True, rake1=True, kit0=True, kit1=True):
     """One gable. axis 'y' spans the width. axis 'x' spans the depth.
 
     ridge_at is the ridge as a fraction of this piece, from the low edge.
@@ -2954,15 +3008,79 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
         return [(s_eave, a0 - rk0, ze), (s_eave, a1 + rk1, ze),
                 (s_high, a1 + rk1, z_high), (s_high, a0 - rk0, z_high)]
 
-    def fascia_at(s_edge, ze):
+    def P(a, s, z):
+        return (a, s, z) if axis == 'x' else (s, a, z)
+
+    # Plan coordinate index of a (along the ridge) and s (across it).
+    ia, is_ = (0, 1) if axis == 'x' else (1, 0)
+
+    def fascia_at(s_edge, ze, s_wall=None):
+        # Eave fascia runs on across the rake overhang so it meets the rake
+        # fascia square at the corner; a flat soffit closes the eave back to
+        # the wall line at the fascia top (as _eave_kit).
         if e < 1:
             return
-        if axis == 'x':
-            _add(faces, [(a0, s_edge, ze - 8), (a1, s_edge, ze - 8),
-                         (a1, s_edge, ze), (a0, s_edge, ze)], 'fascia', lift)
-        else:
-            _add(faces, [(s_edge, a0, ze - 8), (s_edge, a1, ze - 8),
-                         (s_edge, a1, ze), (s_edge, a0, ze)], 'fascia', lift)
+        _add(faces, [P(a0, s_edge, ze - FASCIA_H), P(a1, s_edge, ze - FASCIA_H),
+                     P(a1, s_edge, ze), P(a0, s_edge, ze)], 'fascia', lift)
+        # Corner returns across the rake overhang (not gutter fascia, so the
+        # gutter and downspouts keep their runs).
+        for on, b0, b1 in ((cap0 and kit0 and rk0 >= 0.5, a0 - rk0, a0),
+                           (cap1 and kit1 and rk1 >= 0.5, a1, a1 + rk1)):
+            if on:
+                _add(faces, [P(b0, s_edge, ze - FASCIA_H), P(b1, s_edge, ze - FASCIA_H),
+                             P(b1, s_edge, ze), P(b0, s_edge, ze)], 'fascia', lift)
+                faces[-1]['part'] = 'rake_fascia'
+        if s_wall is not None:
+            _add(faces, [P(a0, s_wall, ze), P(a1, s_wall, ze),
+                         P(a1, s_edge, ze), P(a0, s_edge, ze)], 'soffit', lift)
+            faces[-1]['part'] = 'eave_soffit'
+            # Inner edge sits on the plate line; build_model moves it out to
+            # the siding face (_snap_soffits_to_walls).
+            faces[-1]['_snap'] = (is_, s_wall, 1.0 if s_edge > s_wall else -1.0)
+
+    def rake_at(a_wall, a_out, segs):
+        # Gable rake (owner t932u): fly-rafter fascia on the rake line in the
+        # trim colour, its top on the shingle plane so nothing pokes through,
+        # and a sloped soffit back to the gable wall under it. segs are
+        # (s_eave, z_eave, s_top, z_top, s_wall, heel) per slope.
+        if e < 1 or abs(a_out - a_wall) < 0.5:
+            return
+        for sa, za, sb, zb, sw, heel in segs:
+            if abs(sb - sa) < 0.5:
+                continue
+            _add(faces, [P(a_out, sa, za - FASCIA_H), P(a_out, sb, zb - FASCIA_H),
+                         P(a_out, sb, zb), P(a_out, sa, za)], 'fascia', lift)
+            faces[-1]['part'] = 'rake_fascia'
+            _add(faces, [P(a_wall, sa, za - FASCIA_H), P(a_out, sa, za - FASCIA_H),
+                         P(a_out, sb, zb - FASCIA_H), P(a_wall, sb, zb - FASCIA_H)],
+                 'soffit', lift)
+            faces[-1]['part'] = 'rake_soffit'
+            faces[-1]['_snap'] = (ia, a_wall, 1.0 if a_out > a_wall else -1.0)
+            # Cheek on the wall line between the sloped rake soffit and the
+            # flat eave soffit, so the corner box is closed.
+            run = abs(sw - sa)
+            if run < 0.5:
+                continue
+            k = (zb - za) / max(abs(sb - sa), 1e-6)
+            z_w = za + k * run - FASCIA_H
+            if z_w <= za:
+                cheek = [P(a_wall, sa, za - FASCIA_H), P(a_wall, sw, z_w),
+                         P(a_wall, sw, za), P(a_wall, sa, za)]
+            else:
+                sc = sa + (sw - sa) * (FASCIA_H / max(k * run, 1e-6))
+                cheek = [P(a_wall, sa, za - FASCIA_H), P(a_wall, sc, za),
+                         P(a_wall, sa, za)]
+            _add(faces, cheek, 'fascia', lift)
+            faces[-1]['part'] = 'rake_fascia'
+            faces[-1]['_snap'] = (ia, a_wall, 1.0 if a_out > a_wall else -1.0)
+
+    def rakes(segs):
+        # kit0 / kit1 off: that end butts another drawn piece (takeoff rake
+        # flag false), so no fly-rafter fascia runs up into the other roof.
+        if cap0 and kit0 and rk0 >= 0.5:
+            rake_at(a0, a0 - rk0, segs)
+        if cap1 and kit1 and rk1 >= 0.5:
+            rake_at(a1, a1 + rk1, segs)
 
     def cap_end(a, s_peak, z_peak, at_start, h0=None, h1=None):
         # h0 / h1: the raised eave heel on each side (plate when not raised).
@@ -3002,7 +3120,8 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
         _add(faces, slope(s0 - e, ze_lo, s1, z_high, False), 'roof', lift)
         if faces:
             faces[-1]['pitch'] = pitch_lo
-        fascia_at(s0 - e, ze_lo)
+        fascia_at(s0 - e, ze_lo, s0)
+        rakes([(s0 - e, ze_lo, s1, z_high, s0, heel_lo)])
         if cap0:
             cap_end(a0, s1, z_high, True)
         if cap1:
@@ -3024,8 +3143,10 @@ def _span_gable(x0, y0, x1, y1, plate, pitch, eave, lift, axis, ridge_at, peak_z
     eave_wall(s0, heel_lo)
     eave_wall(s1, heel_hi)
     _ridge_cap(faces, axis, a0 - rk0, a1 + rk1, ridge, peak_z, pitch_lo, pitch_hi, lift)
-    fascia_at(s0 - e, ze_lo)
-    fascia_at(s1 + e, ze_hi)
+    fascia_at(s0 - e, ze_lo, s0)
+    fascia_at(s1 + e, ze_hi, s1)
+    rakes([(s0 - e, ze_lo, ridge, peak_z, s0, heel_lo),
+           (s1 + e, ze_hi, ridge, peak_z, s1, heel_hi)])
     return faces
 
 
@@ -3173,6 +3294,8 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):
             'ridge_at': _num_or_none(d.get('ridge_at')),
             'peak': peak, 's0': s0, 's1': s1, 'a0': a0, 'a1': a1,
             'ridge_s': ridge_s, 'slope': slope,
+            'kit0': d.get('_rake1', True) is not False,
+            'kit1': d.get('_rake2', True) is not False,
         })
 
     def _shares(spec, end_at):
@@ -3206,7 +3329,7 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1):
             spec['x0'], spec['y0'], spec['x1'], spec['y1'],
             spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
             spec['axis'], spec['ridge_at'], spec['peak'],
-            cap0, cap1, cap0, cap1))
+            cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1']))
     return faces
 
 
@@ -6822,13 +6945,14 @@ def _piece_roof_faces(pieces, wall_h, roof_pitch, eave_default):
                 'ridge': p['ridge'], 'ridge_at': p['ridge_at'],
                 'pitch': p['pitch'], 'plate_in': p['plate_in'],
                 'overhang_in': p['ov_in'], 'label': p.get('label') or '',
+                '_rake1': bool(p.get('rake1', True)), '_rake2': bool(p.get('rake2', True)),
             })
     if gables:
         faces.extend(_elev_roof_faces(gables, wall_h, roof_pitch, eave_default))
     return faces
 
 
-def _build_gable_piece_frame(faces, p):
+def _build_gable_piece_frame(faces, p, others=None):
     """Gable commons and ridge of one clipped piece, at the takeoff stations."""
     x0, y0, x1, y1 = p['box']
     plate = float(p['plate_in'])
@@ -6894,17 +7018,124 @@ def _build_gable_piece_frame(faces, p):
     _tally('rafter', n)
     if n_ridge:
         _tally('ridge_beam', n_ridge)
+    _piece_overhang_members(faces, p, plate, pitch, ov1, ov2, rk1, rk2,
+                            heel1, heel2, peak, board, others)
     tp = p.get('tie_points') or ()
     if tp:
         _ties_at_rafter_plates(faces, [(t[0], t[1]) for t in tp], plate,
                                [t[2] for t in tp], (x0, y0, x1, y1))
 
 
+def _piece_overhang_members(faces, p, plate, pitch, ov1, ov2, rk1, rk2,
+                            heel1, heel2, peak, board, others=None):
+    """Overhang framing of one drawn gable piece (owner t932u): a 2x6
+    sub-fascia (gutter board) on each eave's tail ends, a 2x6 fly (barge)
+    rafter on each rake and 2x4 lookouts 24 in o.c. from the gable wall out
+    to it. Parts eave / barge / lookout, m roof_frame, like the plain gable
+    (_add_overhang_members). The eave stops where another piece at this
+    plate covers it, so an L / T valley gets no board through the other roof.
+    """
+    x0, y0, x1, y1 = p['box']
+    ridge_x = p['ridge'] == 'x'
+    t = float(p['ridge_at'] or 0.5)
+    sw, sd = _roof_hw.SUBFASCIA_W, _roof_hw.SUBFASCIA_D
+    bw, bd = _roof_hw.BARGE_W, _roof_hw.BARGE_D
+    lw, ld = _roof_hw.LOOKOUT_W, _roof_hw.LOOKOUT_D
+    if ridge_x:
+        s0, s1, a0, a1 = y0, y1, x0, x1
+    else:
+        s0, s1, a0, a1 = x0, x1, y0, y1
+    sr = s0 + t * (s1 - s0)
+
+    def P(a, s, z):
+        return (a, s, z) if ridge_x else (s, a, z)
+
+    pieces, others = others, []
+    for q in pieces or ():
+        if abs(float(q['plate_in']) - plate) > 24.0:
+            continue
+        qx0, qy0, qx1, qy1 = q['box']
+        qo = float(q.get('ov_in') or 0)
+        others.append((qx0 - qo, qy0 - qo, qx1 + qo, qy1 + qo))
+
+    def free_runs(s_line, b0, b1):
+        cuts = []
+        for qx0, qy0, qx1, qy1 in others:
+            if ridge_x:
+                if qy0 + 0.5 < s_line < qy1 - 0.5:
+                    cuts.append((qx0, qx1))
+            elif qx0 + 0.5 < s_line < qx1 - 0.5:
+                cuts.append((qy0, qy1))
+        return [(a, b) for a, b in _segments_minus_abs(b0, b1, cuts) if b - a > 6.0]
+
+    b0, b1 = a0 - rk1, a1 + rk2
+    start = len(faces)
+    for ov, s_wall, sgn, heel in ((ov1, s0, -1.0, heel1), (ov2, s1, 1.0, heel2)):
+        if ov < 1.0 or abs(sr - s_wall) < 1.0:
+            continue
+        s_line = s_wall + sgn * (ov - sw / 2.0)
+        z = heel - ov * pitch
+        for a, b in free_runs(s_wall + sgn * ov, b0, b1):
+            board(P(a, s_line, z), P(b, s_line, z), sw, sd)
+    _mark_part(faces, start, 'eave')
+    start = len(faces)
+    rakes = [(rk1, a0, -1.0), (rk2, a1, 1.0)]
+    for rk, a_wall, sgn in rakes:
+        if rk < 1.0:
+            continue
+        a_line = a_wall + sgn * (rk - bw / 2.0)
+        for ov, s_wall, heel, ssgn in ((ov1, s0, heel1, -1.0), (ov2, s1, heel2, 1.0)):
+            if abs(sr - s_wall) < 1.0:
+                continue
+            board(P(a_line, s_wall + ssgn * ov, heel - ov * pitch),
+                  P(a_line, sr, peak), bw, bd)
+    _mark_part(faces, start, 'barge')
+    start = len(faces)
+    n_lk = 0
+    for rk, a_wall, sgn in rakes:
+        if rk < 1.0:
+            continue
+        a_in = a_wall - sgn * 3.5          # over the gable-end top plate
+        a_out = a_wall + sgn * (rk - bw)   # to the fly rafter's inside face
+        for s_wall, heel, ssgn in ((s0, heel1, 1.0), (s1, heel2, -1.0)):
+            run = abs(sr - s_wall)
+            if run < 12.0:
+                continue
+            k = (peak - heel) / run
+            d = lw / 2.0 + 12.0
+            while d < run - 6.0:
+                s = s_wall + ssgn * d
+                z = heel + k * d
+                board(P(a_in, s, z), P(a_out, s, z), lw, ld)
+                n_lk += 1
+                d += 24.0
+    _mark_part(faces, start, 'lookout')
+    return n_lk
+
+
+def _segments_minus_abs(b0, b1, cuts):
+    """[b0, b1] less the (a, b) intervals in cuts."""
+    runs = [(b0, b1)]
+    for c0, c1 in cuts:
+        nxt = []
+        for a, b in runs:
+            if c1 <= a or c0 >= b:
+                nxt.append((a, b))
+                continue
+            if c0 > a:
+                nxt.append((a, c0))
+            if c1 < b:
+                nxt.append((c1, b))
+        runs = nxt
+    return runs
+
+
 def _build_piece_stick_frame(faces, pieces):
     """Draw every clipped piece from the takeoff layout; tally per piece."""
     global _PIECE_FRAMING_TALLY
     _PIECE_FRAMING_TALLY = []
-    for p in pieces or ():
+    pieces = list(pieces or ())
+    for p in pieces:
         before = dict(_FRAMING_TALLY)
         if p['kind'] == 'hip':
             g = {'box': p['box'], 'run_ft': p['run_ft'], 'hip': True, 'pitch': p['pitch']}
@@ -6914,7 +7145,7 @@ def _build_piece_stick_frame(faces, pieces):
                                    ridge_pcs=p.get('ridge_pcs'),
                                    layout=p.get('hip_layout'))
         else:
-            _build_gable_piece_frame(faces, p)
+            _build_gable_piece_frame(faces, p, [q for q in pieces if q is not p])
         drawn = {}
         for k, v in _FRAMING_TALLY.items():
             d = v - before.get(k, 0)
@@ -8104,6 +8335,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     _ext_t = [w['t'] for w in framed if w.get('ext')]
                     raw = _house_gable_dress(
                         raw, bb, (max(_ext_t) / 2.0) if _ext_t else 0.0)
+        if structure != 'pole':
+            _ext_t2 = [float(w['t']) for w in framed if w.get('ext') and w.get('t')]
+            _snap_soffits_to_walls(raw, (max(_ext_t2) / 2.0) if _ext_t2 else 0.0)
+        else:
+            _snap_soffits_to_walls(raw, 0.0)
         for f in raw:
             f['detail'] = detail
             if mac_rgb and f.get('m') in ('roof', 'ridge') and not f.get('rgb'):
@@ -9882,6 +10118,7 @@ class Viewer3DWidget(QWidget):
             c['wall_ext'] = self._wall_hex
         if getattr(self, '_trim_hex', None):
             c['trim'] = self._trim_hex
+            c['fascia'] = self._trim_hex   # eave + rake fascia follow the trim
         c['gable'] = c.get('wall_ext', c.get('gable', '#e4e0d6'))
         if self._shutter_hex:
             c['shutter'] = self._shutter_hex

@@ -2009,7 +2009,14 @@ def gable_roof_clips(faces, moves=None, reach=3.0, eps=0.02):
         dx, dy, dz = moves.get(id(f), (0.0, 0.0, 0.0))
         vs = [(float(p[0]) + dx, float(p[1]) + dy, float(p[2]) + dz) for p in f['v']]
         cut = []
+        peak = max(vs, key=lambda p: p[2])
         for n, d, x0, x1, y0, y1 in roofs:
+            # Only the roof over this gable's peak trims it: a lower roof that
+            # just touches one eave corner (an L porch against the house
+            # gable) would cut the whole triangle away and leave the shingle
+            # underside showing as a black gable (owner t932u).
+            if not (x0 - 0.5 <= peak[0] <= x1 + 0.5 and y0 - 0.5 <= peak[1] <= y1 + 0.5):
+                continue
             def h(p, n=n, d=d):
                 return (n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d) / n[2]
             for p in vs:
@@ -2165,7 +2172,9 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             zs = [p[2] for p in vs]
             if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
                 fascias.append((vs, n))
-        elif mat == 'soffit' and abs(n[2]) > 0.9:
+        elif mat == 'soffit' and abs(n[2]) > 0.9 and fc.get('part') != 'eave_soffit':
+            # Drawn-roof soffits (t933u) keep the gutter / downspout layout
+            # those roofs already had; only plain-gable soffits move it.
             soffits.append(vs)
         elif mat == 'door':
             det = fc.get('detail') or ''
