@@ -12,6 +12,7 @@ uniform float u_ortho;
 uniform float u_strength;        // 0 = off
 uniform float u_width;           // px
 uniform vec3 u_edge_color;       // sRGB
+uniform float u_flat;            // 1 = Hidden lines: white faces (faint facing shade) instead of the lit image
 out vec4 o_color;
 float lin_depth(vec2 uv) {
     float d = texture(u_depth, uv).r;
@@ -41,6 +42,13 @@ void main() {
     float sky = step(0.9999, texture(u_depth, v_uv).r);
     float fade = 1.0 - smoothstep(0.35, 1.0, zc / max(u_near_far.y * 0.25, 1.0));   // thin out far away
     float e = max(ed, en) * (1.0 - sky * (1.0 - ed)) * fade * u_strength;
-    vec3 col = mix(src.rgb, u_edge_color, saturate(e));
+    vec3 base = src.rgb;
+    if (u_flat > 0.5) {
+        // faces: near white, a hair darker as they turn away so planes still read; sky + ground white
+        float facing = saturate(abs(nc.z));
+        base = vec3(mix(0.90, 1.0, facing));
+        if (sky > 0.5) base = vec3(1.0);
+    }
+    vec3 col = mix(base, u_edge_color, saturate(e));
     o_color = vec4(col, dot(col, vec3(0.299, 0.587, 0.114)));
 }

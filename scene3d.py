@@ -225,7 +225,7 @@ class MaterialResolver:
         if self.style == 'lines':
             return 'glass' if m == 'glass' else ('lines_ground' if m == 'ground' else 'lines')
         if self.style == 'clay' and m != 'glass':
-            return 'clay'
+            return 'clay_ground' if m == 'ground' else 'clay'
         if m == 'glass':
             return 'glass'
         if m == 'ground':
@@ -441,7 +441,9 @@ class MaterialResolver:
                                 albedo='grass', normal='grass', roughness_map='grass',
                                 normal_strength=0.85, tile=(180.0, 180.0), specular=0.18)
         if kind == 'clay':
-            return MaterialSpec(key, '#d9d3c7', roughness=0.9, specular=0.3)
+            return MaterialSpec(key, '#d6d0c4', roughness=1.0, specular=0.0)   # uniform matte clay
+        if kind == 'clay_ground':
+            return MaterialSpec(key, '#c8c2b5', roughness=1.0, specular=0.0)
         if kind == 'lines':
             return MaterialSpec(key, '#f4f1ea', roughness=1.0, specular=0.0)
         if kind == 'lines_ground':
@@ -2261,10 +2263,20 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
     _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits)
+    if res.style in ('clay', 'lines'):
+        # Clay / Hidden lines are one look: trim, gutters, fascia and fixtures built from their own
+        # paint keys fall back to it too (glass stays glass).
+        one = res.style
+        for m in meshes:
+            if (m.material != 'glass' and not m.material.endswith(SEL_SUFFIX)
+                    and m.material not in ('clay', 'clay_ground', 'lines', 'lines_ground')):
+                m.material = one
+        if ground is not None and ground.get('key') not in ('clay_ground', 'lines_ground'):
+            ground = dict(ground, key=one + '_ground')
     keys = {m.material for m in meshes}
     if ground is not None:
         keys.add(ground['key'])
-    mats = {k: res.specs[k] for k in keys}
+    mats = {k: res.spec(k) if k not in res.specs else res.specs[k] for k in keys}
     return Scene(meshes, mats, c, r, len(faces), drawn, ground, plants=list(plant_recs.values()))
 
 

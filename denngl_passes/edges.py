@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from .base import Pass, set_all, bind_tex
 
-STRENGTH_ON = 0.7
+STRENGTH_ON = 0.85
+PROFILE_WIDTH = 1.5        # px: Profile edges / Hidden lines read at a glance
+LINES_STRENGTH = 1.0
 EDGE_COLOR = (0.08, 0.08, 0.09)
 
 
@@ -41,7 +43,9 @@ class EdgesPass(Pass):
         self.fbo = self.ctx.framebuffer([self.out])
 
     def _run(self, frame):
-        s = edge_strength(frame.edges)
+        display = getattr(frame, 'display', None) or frame.targets.get('display') or 'shaded'
+        lines = display == 'lines'              # Hidden lines: white faces + visible edges, always on
+        s = LINES_STRENGTH if lines else edge_strength(frame.edges)
         T = frame.targets
         if s <= 0.0 or 'ldr' not in T or 'depth' not in T:
             return
@@ -51,7 +55,8 @@ class EdgesPass(Pass):
         bind_tex(p, 'u_depth', T['depth'], 1)
         bind_tex(p, 'u_normal', T['vnormal'], 2)
         set_all(p, {'u_near_far': (float(frame.near), float(frame.far)), 'u_ortho': 1.0 if frame.ortho else 0.0,
-                    'u_strength': s, 'u_width': float(frame.tier.edges_width), 'u_edge_color': EDGE_COLOR})
+                    'u_strength': s, 'u_width': max(float(frame.tier.edges_width), PROFILE_WIDTH),
+                    'u_edge_color': EDGE_COLOR, 'u_flat': 1.0 if lines else 0.0})
         self.res.fullscreen(p)
         T['ldr'] = self.out
         T['output'] = self.fbo

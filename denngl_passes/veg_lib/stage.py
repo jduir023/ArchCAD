@@ -71,12 +71,31 @@ def stage_at_least(min_key, frame_or_stage=None, gpu=None) -> bool:
     return stage_rank(frame_or_stage, gpu) >= int(lo)
 
 
+def display_key(frame_or_stage=None, gpu=None) -> str:
+    """Display mode: 'shaded' | 'clay' | 'lines' (Hidden lines).  Read from the widget / headless
+    view (_style), else FrameView.display / targets['display']; missing -> shaded."""
+    ok = ('shaded', 'clay', 'lines')
+    view = getattr(gpu, 'view', None) if gpu is not None else None
+    s = getattr(view, '_style', None)
+    if s in ok:
+        return s
+    s = getattr(frame_or_stage, 'display', None)
+    if s in ok:
+        return s
+    t = getattr(frame_or_stage, 'targets', None)
+    if isinstance(t, dict) and t.get('display') in ok:
+        return t['display']
+    return 'shaded'
+
+
 def stage_shows_yard(frame_or_stage=None, gpu=None) -> bool:
     """Trees, shrubs, yard props, pole, drop, AC, meter, wall extras.
 
     Same rule as viewer3d._stage_allows('tree', rank): fixtures, furnished only.
     """
     import viewer3d as v3
+    if display_key(frame_or_stage, gpu) != 'shaded':     # Clay / Hidden lines: the building only
+        return False
     return bool(v3._stage_allows('tree', stage_rank(frame_or_stage, gpu)))
 
 
@@ -88,6 +107,8 @@ def stage_shows_ground(frame_or_stage=None, gpu=None) -> bool:
 
 def stage_shows_decals(frame_or_stage=None, gpu=None) -> bool:
     """Drive stains / lot decals: hidden in framing and sheathing; on from exterior onward."""
+    if display_key(frame_or_stage, gpu) != 'shaded':
+        return False
     return stage_at_least('exterior', frame_or_stage, gpu)
 
 

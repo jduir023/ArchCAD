@@ -26,11 +26,11 @@ def _phase1():
 
 
 class HeadlessRenderer:
-    def __init__(self, ctx, width, height, tier='high', edges=None):
+    def __init__(self, ctx, width, height, tier='high', edges=None, style='shaded'):
         self.ctx = ctx
         self.tier = tiers.tier(tier)
         self.edges = edges
-        self.view = NS(_ctx=ctx, _gpu_scene=None, _tier=self.tier.name, _edges=edges)
+        self.view = NS(_ctx=ctx, _gpu_scene=None, _tier=self.tier.name, _edges=edges, _style=style)
         self.gpu = _phase1().GpuHandle(self.view)
         self.passes = create_passes()
         for p in self.passes:
@@ -42,6 +42,11 @@ class HeadlessRenderer:
         self.scene = None
         self.pass_ms = {}
         self.center = (0.0, 0.0, 0.0)
+
+    def set_style(self, style):
+        """'shaded' | 'clay' | 'lines' (Hidden lines); the scene's materials come from
+        build_scene(filters={'style': ...}), this switches the passes (no yard, no grass, edges)."""
+        self.view._style = style if style in ('shaded', 'clay', 'lines') else 'shaded'
 
     def set_tier(self, name):
         self.tier = tiers.tier(name)

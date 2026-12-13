@@ -898,6 +898,9 @@ def adapt(frame, state, gpu=None):
     if edges is None and gpu is not None:
         edges = getattr(getattr(gpu, 'view', None), '_edges', None)
     fv.edges = edges
+    from .veg_lib.stage import display_key
+    fv.display = display_key(frame, gpu)            # 'shaded' | 'clay' | 'lines'
+    fv.targets['display'] = fv.display
     specs = [s for s in (frame.scatter or getattr(sc, 'scatter', None) or []) if getattr(s, 'kind', 'grass') == 'grass']
     if not specs and gscene is not None:
         lk = gen_of(gscene)
@@ -906,6 +909,8 @@ def adapt(frame, state, gpu=None):
             state.lawn_key = lk
         if state.lawn is not None:
             specs = [state.lawn]
+    if fv.display != 'shaded':                       # Clay / Hidden lines: no blades, cards or dirt mask
+        specs = []
     fv.lawn = specs[0] if specs else None
     ctx = gpu.ctx if gpu is not None else None
     if specs and ctx is not None and tier.grass_blades:

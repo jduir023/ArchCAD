@@ -658,7 +658,7 @@ class DennGLWidget(v3.Viewer3DWidget):
         self._pass_fail = str(reason)[:500]
 
     def _active_passes(self):
-        if self._forward_only or self._style == 'lines':     # 'lines' style stays forward (flat)
+        if self._forward_only:        # passes failed: the forward pass draws (Hidden lines stays flat there)
             return []
         return self._load_passes()
 
