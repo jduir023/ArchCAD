@@ -1427,6 +1427,7 @@ def _rich_tag_wall(faces, start, wall, z0, cx, cy):
             f['finish'] = fin          # end caps follow the cladding too
         if abs(off - ext * half) < 0.35:
             f['side'] = 'ext'
+            f['wid'] = id(wall)
             f['out'] = (ext * nx, ext * ny)
             oc0, oc1 = _corner_end_flags(wall)
             wraps = []
@@ -2670,13 +2671,38 @@ def _add_house_siding_trim(faces, walls, bb, reveal=HOUSE_CORNER_REVEAL_IN):
             _wall_strip(faces, w, s0 - horn - jr, s1 + horn + jr, nb, nf, zb - jr, zb, 'trim')
             _wall_strip(faces, w, s0 - cw - jr, s0 - cw, nb, nf, zb, zt, 'trim')
             _wall_strip(faces, w, s1 + cw, s1 + cw + jr, nb, nf, zb, zt, 'trim')
+        # Owner t930u: 1 in J-mold around exterior doors (both jambs and the
+        # head, no threshold strip) just outside the casing.
+        door_gaps = []
+        for op in w.get('ops') or []:
+            if op.get('kind') != 'door':
+                continue
+            s0, s1 = float(op['s0']), float(op['s1'])
+            oz0, oz1 = float(op['z0']), float(op['z1'])
+            if s1 - s0 < 2.0 or oz1 - oz0 < 2.0:
+                continue
+            cw = 4.5 if op.get('style') == 'overhead' else 3.5   # = viewer3d_units._casings
+            zt = oz1 + cw + 1.0                                  # top of the head casing
+            _wall_strip(faces, w, s0 - cw - jr, s0 - cw, nb, nf, oz0, zt, 'trim')
+            _wall_strip(faces, w, s1 + cw, s1 + cw + jr, nb, nf, oz0, zt, 'trim')
+            _wall_strip(faces, w, s0 - cw - jr, s1 + cw + jr, nb, nf, zt, zt + jr, 'trim')
+            door_gaps.append((s0 - cw - jr, s1 + cw + jr))
+        # Under the soffit: dropped 1 in under the top plate so it never
+        # pokes above the roof / porch shingles at the eave (owner t930u).
         if int(w.get('story') or 1) == top_story:
-            _wall_strip(faces, w, -half, length + half, nb, nf, z1 - jr, z1, 'trim')
+            _wall_strip(faces, w, -half, length + half, nb, nf, z1 - jr - 1.0, z1 - 1.0, 'trim')
+        # Bottom of the siding: the siding runs down to a true 1 in J-mold at
+        # the foundation (no 7.25 in water-table band above it), broken at doors.
         if z0 <= 6.0:
-            zb = z0 + _SIDING_BASE_BAND_IN
-            _wall_strip(faces, w, -half, length + half, nb, nf, zb, zb + jr, 'trim')
+            for a, b in _segments_minus(length + 2 * half, [(g0 + half, g1 + half) for g0, g1 in door_gaps]):
+                _wall_strip(faces, w, a - half, b - half, nb, nf, z0, z0 + jr, 'trim')
     for f in faces[start:]:
         f['part'] = 'house_j_mold'
+    # The siding now ends in the J-mold: no stepped water-table band on these walls.
+    wids = {id(w) for w in sided}
+    for f in faces:
+        if f.get('wid') in wids and f.get('side') == 'ext' and f.get('m') == 'wall_ext':
+            f['no_base'] = True
 
 
 def _add_pole_corner_trim(faces, bb, wall_h, face=5.5, color=None,
@@ -8137,12 +8163,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 # camera fit and the size label so every other view stays as before.
                 for f in faces[n0:]:
                     f['nofit'] = True
+    if structure != 'pole' and _RICH:
+        # Before the tuck, so trim tops drop under the roof slopes like the siding.
+        _add_house_siding_trim(faces, framed, bb)
     _tuck_shell_under_roof(faces)
     wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
-    if structure != 'pole' and _RICH:
-        _add_house_siding_trim(faces, framed, bb)
     if access_plans:
         for _plan in access_plans:
             _da.build_access(sys.modules[__name__], faces, _plan, roofing)

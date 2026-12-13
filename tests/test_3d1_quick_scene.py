@@ -165,8 +165,8 @@ def test_wainscot_and_base_band():
     right = [m for m in sc.meshes if m.uid == 2 and m.part == 'wainscot']
     assert right and right[0].material == 'metalwall:#292d2d'
     assert abs(max(m.bmax[1] for m in right) - 36.0) < 0.01   # default 3 ft base
-    band = [m for m in sc.meshes if m.uid == 3 and m.part == 'base']
-    assert band and abs(max(m.bmax[1] for m in band) - vq.BASE_BAND_IN) < 0.01
+    # t930u: siding walls end in a 1 in J-mold at the foundation, not the 7.25 in band
+    assert not [m for m in sc.meshes if m.uid == 3 and m.part == 'base']
 
 
 def test_thickness_override_moves_the_skins():

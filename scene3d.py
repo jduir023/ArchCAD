@@ -2206,7 +2206,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             band(uid, res.key_for(fc, wainscot=True), 'wainscot', vs, n, fc, cut,
                  proud, mat)
             continue
-        if skin and fc.get('ext_wall') and fin.get('cladding') != 'stone':
+        if (skin and fc.get('ext_wall') and fin.get('cladding') != 'stone'
+                and not fc.get('no_base')):
             # Pole-barn Mac-D walls use modeled rat guard (viewer3d) instead
             # of the 7.25 in house water-table band (owner t792u).
             det = fc.get('detail') or ''

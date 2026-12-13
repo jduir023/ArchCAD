@@ -111,9 +111,9 @@ def test_j_mold_around_windows_under_soffit_and_at_siding_bottom(rich_home):
     walls_top = max(f.get('wz0', 0.0) for f in rich_home if f.get('side') == 'ext')
     ztops = {round(z1, 2) for _dx, _dy, _z0, z1 in j}
     zbots = {round(z0, 2) for _dx, _dy, z0, _z1 in j}
-    # bottom of siding: top of the 7.25 in water-table band on the ground floor
-    assert round(0.0 + v3._SIDING_BASE_BAND_IN, 2) in zbots or any(
-        abs(z - (f.get('wz0', 0.0) + 7.25)) < 0.01 for z in zbots for f in rich_home if f.get('side') == 'ext')
+    # bottom of siding (owner t930u): a true 1 in J-mold at the foundation,
+    # z 0..1 on the ground-floor walls (no 7.25 in band above it)
+    assert 0.0 in zbots and 1.0 in ztops
     # under the soffit: a run that ends at the wall top
     wall_tops = {round(f['v'][0][2], 2) for f in rich_home if f.get('m') == 'trim'
                  and f.get('part') == 'wall'}
@@ -139,21 +139,59 @@ def test_trim_colour_is_separate_from_siding_colour(rich_home):
     assert skins and not any(m.material == 'trimpaint:#123456' for m in skins)
 
 
-def test_base_band_closes_outside_corners(rich_home):
+def test_bottom_of_siding_is_a_1_in_reveal_not_a_7_in_band(rich_home):
     import scene3d
     sc = scene3d.build_scene(rich_home)
-    base = [m for m in sc.meshes if m.part == 'base']
-    assert base
-    import numpy as np
-    pts = np.concatenate([m.verts[:, 0:3] for m in base])
-    # Quick frame: model (x, y, z) -> (x, z, -y)
-    xs, ys = pts[:, 0], -pts[:, 2]
-    wraps = [(f, q) for f in rich_home for q in f.get('wrap') or ()]
-    assert len(wraps) >= 8
-    for f, (qx, qy, dx, dy) in wraps:
-        ox, oy = f['out']
-        cx, cy = qx + (dx + ox) * 0.75, qy + (dy + oy) * 0.75   # the square outer corner
-        assert np.any((np.abs(xs - cx) < 0.02) & (np.abs(ys - cy) < 0.02)), (cx, cy)
+    assert not [m for m in sc.meshes if m.part == 'base'], '7.25 in water-table band still drawn'
+    bottoms = [b for b in _boards(rich_home, 'house_j_mold') if b[2] == 0.0]
+    assert any(round(b[3], 3) == 1.0 for b in bottoms)
+    # only 1 in runs or full-height door jambs start at the foundation: no 7.25 in band
+    assert all(round(b[3], 3) == 1.0 or b[3] > 80.0 for b in bottoms)
+    ext = [f for f in rich_home if f.get('side') == 'ext' and f.get('m') == 'wall_ext']
+    assert ext and all(f.get('no_base') for f in ext if f.get('wid') is not None)
+
+
+def _strips(faces, part):
+    fs = [f for f in faces if f.get('part') == part]
+    out = []
+    for i in range(0, len(fs), 6):
+        vs = [p for f in fs[i:i + 6] for p in f['v']]
+        xs, zs = [p[0] for p in vs], [p[2] for p in vs]
+        out.append((round(min(xs), 2), round(max(xs), 2), round(min(zs), 2), round(max(zs), 2)))
+    return out
+
+
+def _door_wall(style):
+    return {'x1': 0.0, 'y1': 0.0, 'x2': 240.0, 'y2': 0.0, 'seg': (240.0, 1.0, 0.0, 0.0, 1.0),
+            't': 4.0, 'ext': True, 'story': 1, 'z0': 0.0, 'height': 96.0, '_trim_z': (0.0, 96.0),
+            'ops': [{'kind': 'door', 's0': 100.0, 's1': 136.0, 'z0': 0.0, 'z1': 80.0, 'style': style}]}
+
+
+def test_exterior_doors_get_1_in_j_mold_jambs_and_head_but_no_threshold():
+    faces = []
+    v3._add_house_siding_trim(faces, [_door_wall('entry')], (0.0, 0.0, 240.0, 200.0))
+    s = _strips(faces, 'house_j_mold')
+    assert (95.5, 96.5, 0.0, 84.5) in s            # left jamb: 1 in wide, outside the 3.5 in casing
+    assert (139.5, 140.5, 0.0, 84.5) in s          # right jamb
+    assert (95.5, 140.5, 84.5, 85.5) in s          # head, 1 in tall
+    # nothing across the door at the floor (no threshold strip, siding J-mold broken)
+    assert not [t for t in s if t[2] == 0.0 and t[0] < 136.0 and t[1] > 100.0 and t[1] - t[0] > 2.0]
+    assert [t for t in s if t[2] == 0.0 and t[1] - t[0] > 50.0]   # runs on either side
+
+
+def test_overhead_door_j_mold_clears_its_wider_casing():
+    faces = []
+    v3._add_house_siding_trim(faces, [_door_wall('overhead')], (0.0, 0.0, 240.0, 200.0))
+    s = _strips(faces, 'house_j_mold')
+    assert (94.5, 95.5, 0.0, 85.5) in s and (140.5, 141.5, 0.0, 85.5) in s   # 4.5 in casing
+    assert (94.5, 141.5, 85.5, 86.5) in s
+
+
+def test_top_j_mold_is_dropped_under_the_plate():
+    faces = []
+    v3._add_house_siding_trim(faces, [_door_wall('entry')], (0.0, 0.0, 240.0, 200.0))
+    top = [t for t in _strips(faces, 'house_j_mold') if t[1] - t[0] > 200.0]
+    assert top and all(t[3] <= 95.0 for t in top)
 
 
 def test_house_colours_read_old_and_new_files(tmp_path):
