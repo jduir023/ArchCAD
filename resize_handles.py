@@ -190,16 +190,48 @@ class WidthAdapter(_Adapter):
 
 
 class LineAdapter(_Adapter):
-    """Walls: drag an end along the wall (length)."""
+    """Walls: drag an end along the wall (length).
+
+    cq-walk9 (owner pt942u item 5): the corner stays joined. A wall joined at
+    the dragged end at an angle moves with that end (its other joined walls
+    and room edges follow, as in a 3D wall move); a collinear joined wall's end
+    follows. state() / apply() cover every wall and room the drag can touch,
+    so one undo puts the whole corner back.
+    """
     family = 'line'
+
+    def _scene_items(self):
+        sc = self.item.scene()
+        if sc is None:
+            return [self.item], []
+        walls, rooms = [], []
+        for it in sc.items():
+            t = getattr(it, 'item_type', None)
+            if t == 'wall':
+                walls.append(it)
+            elif t == 'room':
+                rooms.append(it)
+        if self.item not in walls:
+            walls.append(self.item)
+        return walls, rooms
 
     def state(self):
         import edit3d
-        return edit3d.scene_line(self.item)
+        walls, rooms = self._scene_items()
+        return (tuple((w, edit3d.scene_line(w)) for w in walls),
+                tuple((r, tuple(edit3d.room_rect(r))) for r in rooms))
 
     def apply(self, st):
         import edit3d
-        edit3d.set_scene_line(self.item, *st)
+        if (isinstance(st, tuple) and len(st) == 4
+                and all(isinstance(v, (int, float)) for v in st)):
+            edit3d.set_scene_line(self.item, *st)           # an old single-line state
+            return
+        walls, rooms = st
+        for w, ln in walls:
+            edit3d.set_scene_line(w, *ln)
+        for r, rect in rooms:
+            edit3d.set_room_rect(r, *rect)
 
     def handles(self):
         ln = self.item.line()
@@ -213,10 +245,38 @@ class LineAdapter(_Adapter):
         sp = self.item.mapToScene(local_pt)
         if idx == 1:
             new = _clamp(_snap((sp.x() - x1) * ux + (sp.y() - y1) * uy, canvas, fine), self.lo, self.hi)
-            edit3d.set_scene_line(self.item, x1, y1, x1 + ux * new, y1 + uy * new)
+            old_end, new_end = (x2, y2), (x1 + ux * new, y1 + uy * new)
+            new_line = (x1, y1, new_end[0], new_end[1])
         else:
             new = _clamp(_snap((x2 - sp.x()) * ux + (y2 - sp.y()) * uy, canvas, fine), self.lo, self.hi)
-            edit3d.set_scene_line(self.item, x2 - ux * new, y2 - uy * new, x2, y2)
+            old_end, new_end = (x1, y1), (x2 - ux * new, y2 - uy * new)
+            new_line = (new_end[0], new_end[1], x2, y2)
+        mx, my = new_end[0] - old_end[0], new_end[1] - old_end[1]
+        walls, _rooms = self._scene_items()
+        story = getattr(self.item, 'story', 1)
+        joined_cross, joined_line = [], []
+        for w in walls:
+            if w is self.item or getattr(w, 'story', 1) != story:
+                continue
+            p, q = edit3d.wall_endpoints(w)
+            if not (edit3d._near(p, old_end) or edit3d._near(q, old_end)):
+                continue
+            wx, wy = q[0] - p[0], q[1] - p[1]
+            wl = math.hypot(wx, wy) or 1.0
+            if abs((wx * uy - wy * ux) / wl) < 0.05:
+                joined_line.append(w)
+            else:
+                joined_cross.append(w)
+        if joined_cross and math.hypot(mx, my) >= edit3d.MOVE_EPS_IN:
+            moves = edit3d.connected_wall_moves(joined_cross[0], mx, my, walls)
+            edit3d.apply_wall_lines(moves)
+        edit3d.set_scene_line(self.item, *new_line)
+        for w in joined_line:
+            p, q = edit3d.wall_endpoints(w)
+            if edit3d._near(p, old_end):
+                edit3d.set_scene_line(w, new_end[0], new_end[1], q[0], q[1])
+            else:
+                edit3d.set_scene_line(w, p[0], p[1], new_end[0], new_end[1])
 
 
 def _clamp(v, lo, hi):

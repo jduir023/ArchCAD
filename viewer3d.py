@@ -195,7 +195,7 @@ WALL_COLORS = (
 )
 
 SHUTTER_STYLES = (
-    ('None', 'none'),
+    ('No shutters', 'none'),
     ('Louvered', 'louver'),
     ('Raised panel', 'panel'),
     ('Board', 'board'),
@@ -264,7 +264,7 @@ FLOOR_VIEWS = (
 ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
 FOUNDATIONS = (
     ('Slab', 'slab'),
-    ('Crawlspace', 'crawl'),
+    ('Block (CMU) crawlspace', 'crawl'),    # cq-walk9: Footer & CMU Block on the Materials page
     ('Poured wall', 'poured'),
     ('Piers', 'piers'),
     ('On grade', 'grade'),

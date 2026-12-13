@@ -6406,6 +6406,38 @@ class MainWindow(QMainWindow):
         if reset:
             dlg._view.reset_view()
 
+    def _roof_style_from_3d(self, style) -> bool:
+        """A 3D Roof pick on a drawing with drawn roofs (Roof tool pieces) sets the
+        Materials stick roof Gable / Hip, which the drawn pieces, the takeoff and
+        the 3D view all read. Without it the pick was ignored on those drawings.
+        Shed, flat, gambrel and mansard only apply to plans without drawn roofs;
+        say so instead of doing nothing."""
+        try:
+            has_drawn = any(getattr(it, 'item_type', None) == 'roof'
+                            for it in self._canvas.scene().items())
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._roof_style_from_3d')
+            return False
+        if not has_drawn:
+            return False
+        key = str(style or '').lower()
+        if key in ('gable', 'hip'):
+            cmb = getattr(self, '_est_stick_style', None)
+            if cmb is None:
+                return False
+            want = 'Hip' if key == 'hip' else 'Gable'
+            if cmb.currentText() == want:
+                return False
+            self._est_set_stick_roof_style(key)
+            return True
+        try:
+            self.statusBar().showMessage(
+                'This drawing has drawn roofs (Roof tool). In 3D they can be Gable or Hip; '
+                'redraw them in 2D for a %s roof.' % key, 8000)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._roof_style_from_3d.status')
+        return False
+
     def _remember_3d_foundation(self, *_):
         dlg = getattr(self, '_viewer3d_dialog', None)
         if dlg is None:
@@ -6950,8 +6982,14 @@ class MainWindow(QMainWindow):
         faces, story_levels, foundation, wall_h, pitch = self._build_3d_faces(
             open_style, deck=deck_side, deck_depth_in=deck_depth, rich=rich)
 
+        _roof_seen = {'style': open_style}
+
         def rebuild(style, foundation=None, stories=None, shutters=None,
                     deck='none', deck_depth_in=144):
+            if style != _roof_seen['style']:
+                # cq-walk9 (owner pt942u item 6): a Roof pick in 3D reaches drawn roofs too.
+                _roof_seen['style'] = style
+                self._roof_style_from_3d(style)
             built, _stories, _fdn, _h, _p = self._build_3d_faces(
                 style, foundation=foundation, stories=stories, shutters=shutters,
                 deck=deck, deck_depth_in=deck_depth_in)
