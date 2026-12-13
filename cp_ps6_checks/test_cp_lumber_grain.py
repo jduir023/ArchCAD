@@ -95,7 +95,9 @@ def test_non_framing_keeps_world_planar_axes():
     a = scene3d._Bucket()
     scene3d._emit(a, q, n, (48.0, 48.0), 'wall_ext')
     al, up = scene3d._axes(n, 'wall_ext')
-    assert np.allclose(np.asarray(a.rows)[0, 8:11], _quick(al))
+    # the tangent lies on the u axis; since the bump fix it points -u (the reflected plan -> world
+    # map keeps the binormal along +v and flips the tangent to stay right-handed)
+    assert np.allclose(np.asarray(a.rows)[0, 8:11], -_quick(al))
     tall = [(0, 0, 0), (12, 0, 0), (12, 0, 96), (0, 0, 96)]    # tall and narrow: walls still u = horizontal
     b = scene3d._Bucket()
     scene3d._emit(b, tall, scene3d._normal(tall), (48.0, 48.0), 'wall_ext')

@@ -236,9 +236,10 @@ def face_rows(vs, n, axis=None, member_id=None, origin=None):
         U, V, tan, bnr = ap, w, ap, w
     s = 1.0 + seed
     import quick_frame as _qf
-    if _qf.FLIP_WINDING:                            # plan -> world is a reflection: keep the
-        s = -s                                      # TBN right-handed in the world (as scene3d._emit)
     qn, qt, qb = _q(n), _q(tan), _q((bnr[0] * s, bnr[1] * s, bnr[2] * s))
+    if _qf.FLIP_WINDING:                            # plan -> world is a reflection: keep b along +v
+        qt = (-qt[0], -qt[1], -qt[2])               # (normal-map v axis) and flip the tangent, so
+                                                    # b = n x t stays right-handed (as scene3d._emit)
     rows = []
     for p in vs:
         r = _sub(p, o)

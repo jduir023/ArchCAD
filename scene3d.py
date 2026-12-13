@@ -1608,8 +1608,9 @@ def _emit(bucket, vs, n, tile, mat):
     qn0, qn1, qn2 = _qf.to_quick(n)
     qt0, qt1, qt2 = _qf.to_quick(along)
     qb0, qb1, qb2 = _qf.to_quick(up)
-    if _qf.FLIP_WINDING:         # a reflection flips handedness: keep b = n x t in the world
-        qb0, qb1, qb2 = -qb0, -qb1, -qb2   # so normal maps (TBN) read the same as before
+    if _qf.FLIP_WINDING:         # a reflection flips handedness. Keep b along +v (the binormal is the
+        qt0, qt1, qt2 = -qt0, -qt1, -qt2   # normal map's / parallax's v axis) and flip the tangent
+                                           # instead, so b = n x t stays right-handed (cq bump fix)
     a0, a1, a2 = along
     u0, u1, u2 = up
     front = []
