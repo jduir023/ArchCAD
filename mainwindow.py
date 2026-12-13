@@ -83,8 +83,29 @@ _EST_MANAGED_KEYS = frozenset((
     'pb_wainscot_color', 'wainscot_on', 'wainscot_height_ft', 'wainscot_material',
     'wainscot_color', 'deck_surface', 'deck_cover',
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
-    'include_siding',
+    'include_siding', 'siding_color', 'trim_color',
 ))
+
+def _valid_hex(v):
+    import re as _re
+    return isinstance(v, str) and bool(_re.fullmatch(r'#[0-9a-fA-F]{6}', v))
+
+
+def _read_house_colors(path):
+    """{'siding_color', 'trim_color'} from a .acad estimator block; a missing or
+    bad key (old drawings) is None = follow the 3D colour preset."""
+    out = {'siding_color': None, 'trim_color': None}
+    try:
+        import json
+        with open(path, encoding='utf-8') as fh:
+            est = (json.load(fh) or {}).get('estimator') or {}
+        for k in out:
+            if _valid_hex(est.get(k)):
+                out[k] = est[k].lower()
+    except Exception:
+        pass
+    return out
+
 
 WIND_SPEED_MIN = 85
 WIND_SPEED_MAX = 200
@@ -3348,6 +3369,7 @@ class MainWindow(QMainWindow):
         self._est_loading = False   # True while a preset is being applied
         self._est_syncing = False   # True while drawing and panel copy each other
         self._est_settings_dirty = False  # Materials options changed since last save
+        self._house_colors = {'siding_color': None, 'trim_color': None}  # t929u
         self._est_rebuilding = False  # True while section rows are being replaced
         self._est_pending_section = None
         self._est_section_timer = QTimer(self)
@@ -7260,6 +7282,31 @@ class MainWindow(QMainWindow):
             pass
         return out
 
+    def _apply_house_colors_3d(self, dlg):
+        """Owner t929u: the project's siding / trim colours into the 3D window,
+        and picks in the window back into the project (saved in the .acad)."""
+        setter = getattr(dlg, 'set_house_colors', None)
+        if setter is None:
+            return
+        hc = getattr(self, '_house_colors', None) or {}
+        try:
+            setter(hc.get('siding_color'), hc.get('trim_color'))
+            dlg.on_colors_changed = self._on_3d_house_colors
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._apply_house_colors_3d')
+
+    def _on_3d_house_colors(self, colors):
+        new = {k: (colors or {}).get(k) if _valid_hex((colors or {}).get(k)) else None
+               for k in ('siding_color', 'trim_color')}
+        if new == (getattr(self, '_house_colors', None) or {'siding_color': None, 'trim_color': None}):
+            return
+        self._house_colors = new
+        self._est_settings_dirty = True     # saved with the .acad: Save prompt
+        try:
+            self._sync_title()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_house_colors')
+
     def _bind_3d_signals(self, dlg):
         view = getattr(dlg, '_view', None)
         hints = getattr(view, 'set_site_hints', None)
@@ -7462,6 +7509,7 @@ class MainWindow(QMainWindow):
         self._viewer3d_dialog = dlg
         self._apply_deck_look(dlg)
         self._bind_3d_signals(dlg)
+        self._apply_house_colors_3d(dlg)
         ready = self._3d_house_ready(dlg, key) if key is not None else True
         if reveal is None:
             reveal = ready
@@ -9478,6 +9526,13 @@ class MainWindow(QMainWindow):
             est['deck_cover'] = {'style': self._deck_opt('cover'),
                                  'roofing': self._deck_opt('cover_roofing'),
                                  'pitch': float(self._deck_opt('cover_pitch'))}
+        # Owner t929u: 3D siding / trim colours. Written only when picked, so
+        # old files (no key = follow the colour preset) stay byte-identical.
+        for k in ('siding_color', 'trim_color'):
+            est.pop(k, None)
+            v = (getattr(self, '_house_colors', None) or {}).get(k)
+            if _valid_hex(v):
+                est[k] = v
         # Pitch, floor system, crawl height, plates, joist size (CQ-02).
         # Defaults stay out of old files unless the file already had them.
         self._project_settings().to_estimator_block(
@@ -9486,6 +9541,7 @@ class MainWindow(QMainWindow):
 
     def _est_read_settings_from_file(self, path: str) -> None:
         import json
+        self._house_colors = _read_house_colors(path)
         supply, source = 'auto', 'bought'
         warnings: list[str] = []
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT

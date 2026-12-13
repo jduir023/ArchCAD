@@ -2098,6 +2098,12 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         if not lower:
             return
         ox, oy = fc.get('out') or (n[0], n[1])
+        # Owner t928u: at an outside corner the stepped-out band runs on by its
+        # own projection so the two bands meet in a square corner (no notch).
+        for qx, qy, dx, dy in fc.get('wrap') or ():
+            lower = [(p[0] + dx * off, p[1] + dy * off, p[2])
+                     if abs((p[0] - qx) * dx + (p[1] - qy) * dy) < 0.05 else p
+                     for p in lower]
         moved = [(p[0] + ox * off, p[1] + oy * off, p[2]) for p in lower]
         put(uid, part, key, moved, n, mat)
         top = [p for p in lower if abs(p[2] - cut) < 1e-6]
@@ -2178,6 +2184,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         wk = fin.get('wainscot')
         skin = (fc.get('side') == 'ext' and mat in ('wall_ext', 'wall_int')
                 and res.style == 'shaded' and res.stage not in v3.WALL_BARE_STAGES)
+        if mat == 'trim' and fc.get('part') in v3.HOUSE_TRIM_PARTS and not fc.get('rgb'):
+            # Owner t929u: house corner trim and J-mold wear the trim colour.
+            put(uid, fc['part'], base_key, vs, n, mat)
+            continue
         if fin.get('foundation_solid'):
             # House perimeter foundation (viewer3d): CMU block, every view.
             put(uid, 'foundation_wall', res.key_for(fc, wainscot=True), vs, n, mat)

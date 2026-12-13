@@ -46,7 +46,7 @@ BASE_DIGESTS = {
     'gable_24x30_e24': (2060, '703e448b9e7c9de1f4e20a21dee503a6bb14278cf4a46e99ebd1f2a99a7e0deb'),
     'gable_30x40_e0': (2318, '8eef30479409fb6225d7bbf019a9753c044ca562e73805d23769b0de79e688b7'),
     'hip_30x40_e18': (1392, 'c686113c11cc7bb9e55e73ef8f5764be7286428a59dd0c06271a52b6e347d9c3'),
-    'pole_30x40_e18': (1809, 'b2dbddea60d147c13e1fabf103ca38d90acfc7f15ba0223fd70be0685912fcf1'),  # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
+    'pole_30x40_e18': (1809, '4d47735b30daa77adedceec2845261db0086c5161d591c11c0ccefbf4c7d8a52'),  # t929u pole corner trim 6 in reveal (was 'b2dbddea'); # QB-A01 rake soffit + eave-end returns (+8); was (1909, '51bd10a4'), + rat guard (CQ t792u)
 }
 # Everything except roof_frame on the truss gables: identical to the pre-B4 base plus
 # QB-A01's rake soffit + eave-end returns (cq-fix-integ pin: equals cq-fix-b5 27e7779's

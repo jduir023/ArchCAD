@@ -904,6 +904,31 @@ def _opening_on_wall(p0, p1, wall):
     return max(0.0, s0), min(length, s1)
 
 
+def _outside_corner_ends(walls, cx, cy, tol=6.0):
+    """Outside (convex) corners between exterior walls: {(id(wall), end_s): other}.
+
+    Owner t928u: outside corners must read as a crisp 90 deg. An end is an
+    outside corner when the meeting wall's outside face looks the way this
+    wall runs past that end."""
+    ext_walls = [w for w in walls if w.get('ext')]
+    out = {}
+    for wa, sa, wb, sb in _corner_meets(ext_walls, tol):
+        for w, s, o in ((wa, sa, wb), (wb, sb, wa)):
+            length, ux, uy, _nx, _ny = w['seg']
+            d = 1.0 if s > length / 2.0 else -1.0
+            _l2, _ux2, _uy2, onx, ony = o['seg']
+            e = _wall_ext_sign(o, cx, cy)
+            if (d * ux) * (e * onx) + (d * uy) * (e * ony) > 0.5:
+                out[(id(w), float(s))] = o
+    return out
+
+
+def _corner_end_flags(wall):
+    """(start_is_outside_corner, end_is_outside_corner) set by _build_walls (rich)."""
+    oc = wall.get('_oc') or ()
+    return (0 in oc), (1 in oc)
+
+
 def _cut_wall(faces, wall, openings, z0, z1, cx, cy, lift, shutters='none'):
     x1, y1 = wall['x1'], wall['y1']
     length, ux, uy, nx, ny = wall['seg']
@@ -992,8 +1017,13 @@ def _cut_wall(faces, wall, openings, z0, z1, cx, cy, lift, shutters='none'):
         cursor = max(cursor, s1)
     if end - cursor > 0.8:
         skin(cursor, end, z0, z1)
-    # End caps so a free end isn't hollow.
+    # End caps so a free end isn't hollow. At an outside corner the cap would
+    # lie in the meeting wall's outside skin plane and z-fight into a soft
+    # vertical strip (owner t928u "rounded corner"), so it is left off there.
+    oc0, oc1 = _corner_end_flags(wall)
     for s, flip in ((-half, False), (length + half, True)):
+        if (oc1 if flip else oc0):
+            continue
         if flip:
             _add(faces, [P(s, half, z0), P(s, -half, z0),
                          P(s, -half, z1), P(s, half, z1)],
@@ -1290,10 +1320,16 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         })
         if _RICH:
             _rich_opening(walls[best_i]['ops'][-1], d, p0, p1)
+    if _RICH:
+        for (wid, s_end), _o in _outside_corner_ends(walls, cx, cy).items():
+            for wall in walls:
+                if id(wall) == wid:
+                    wall.setdefault('_oc', set()).add(0 if s_end < 1e-6 else 1)
     for wall in walls:
         story = wall['story']
         z0 = wall.get('z0', _story_z0(story, wall_h))
         z1 = z0 + wall.get('height', wall_h)
+        wall['_trim_z'] = (float(z0), float(z1))
         start = len(faces)
         _cut_wall(faces, wall, wall['ops'], z0, z1, cx, cy, story,
                   shutters)
@@ -1392,6 +1428,17 @@ def _rich_tag_wall(faces, start, wall, z0, cx, cy):
         if abs(off - ext * half) < 0.35:
             f['side'] = 'ext'
             f['out'] = (ext * nx, ext * ny)
+            oc0, oc1 = _corner_end_flags(wall)
+            wraps = []
+            for flag, s_c, d in ((oc0, -half, -1.0), (oc1, length + half, 1.0)):
+                if not flag:
+                    continue
+                qx = x1 + ux * s_c + nx * ext * half
+                qy = y1 + uy * s_c + ny * ext * half
+                if any(abs((v[0] - qx) * ux + (v[1] - qy) * uy) < 0.05 for v in vs):
+                    wraps.append((qx, qy, d * ux, d * uy))
+            if wraps:
+                f['wrap'] = wraps
             f['wz0'] = float(z0)
             f['ext_wall'] = bool(wall.get('ext'))
             if fin:
@@ -2541,7 +2588,99 @@ def _add_metal_ridge_cap(faces, bb, plate_z, pitch, eave_in, color=None):
             f['detail'] = 'mac_d'
 
 
-def _add_pole_corner_trim(faces, bb, wall_h, face=5.5, color=None):
+POLE_CORNER_REVEAL_IN = 6.0     # owner t929u: pole-barn corners up to 6 in
+HOUSE_CORNER_REVEAL_IN = 4.0    # owner t929u: house / shed corners 4 in
+J_MOLD_REVEAL_IN = 1.0          # owner t929u: J-mold 1 in reveal
+HOUSE_TRIM_PARTS = frozenset(('house_corner_trim', 'house_j_mold'))
+
+
+_SIDING_BASE_BAND_IN = 7.25     # = scene3d.BASE_BAND_IN (water-table band)
+_NO_SIDING_TRIM = frozenset(('stone', 'brick', 'stucco', 'concrete', 'metal', 'plain'))
+
+
+def _house_trim_wall(wall):
+    """Exterior wall that wears lap / vinyl siding (gets corner trim and J-mold)."""
+    if not wall.get('ext'):
+        return False
+    fin = wall.get('finish') or {}
+    clad = str(fin.get('cladding') or '').lower()
+    prof = str(fin.get('profile') or '').lower()
+    return clad not in _NO_SIDING_TRIM and prof not in ('mac_d', 'macd')
+
+
+def _add_house_siding_trim(faces, walls, bb, reveal=HOUSE_CORNER_REVEAL_IN):
+    """Owner t929u: siding trim in the trim colour (3D only; takeoff untouched).
+
+    * Outside corner posts: 4 in reveal on each face, 1 in proud, crisp 90 deg.
+    * 1 in J-mold around every window (outside the casing / sill horns),
+      under the soffit (top of the top-storey siding) and at the bottom of
+      the siding (top of the water-table band on ground-floor walls).
+    Faces are m 'trim' with part house_corner_trim / house_j_mold and no
+    rgb stamp, so scene3d paints them with the trim colour (pal['trim']).
+    """
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    sided = [w for w in walls if _house_trim_wall(w)]
+    if not sided:
+        return
+    top_story = max(int(w.get('story') or 1) for w in sided)
+    T = 1.0                      # corner board thickness (proud of the siding)
+    jt = 0.5                     # J-mold projection
+    jr = J_MOLD_REVEAL_IN
+    rv = max(1.0, float(reveal or HOUSE_CORNER_REVEAL_IN))
+
+    def zrange(w):
+        z0 = float(w.get('z0', 0.0) or 0.0)
+        return z0, z0 + float(w.get('height') or w.get('_h') or 0.0)
+
+    start = len(faces)
+    for (wid, s_end), other in _outside_corner_ends(sided, cx, cy).items():
+        w = next(x for x in sided if id(x) == wid)
+        if not _house_trim_wall(other):
+            continue
+        length = float(w['seg'][0])
+        half = float(w.get('t') or 4.0) / 2.0
+        ext = _wall_ext_sign(w, cx, cy)
+        d = 1.0 if s_end > length / 2.0 else -1.0
+        s_c = s_end + d * half
+        z0, z1 = w['_trim_z']
+        # Each board shows exactly rv on its own face: it starts rv back from
+        # the corner and runs on over the meeting board's thickness.
+        sa, sb = sorted((s_c - d * (rv - T), s_c + d * T))
+        _wall_strip(faces, w, sa, sb,
+                    ext * half, ext * (half + T), z0, z1, material='trim')
+    for f in faces[start:]:
+        f['part'] = 'house_corner_trim'
+    start = len(faces)
+    for w in sided:
+        length = float(w['seg'][0])
+        half = float(w.get('t') or 4.0) / 2.0
+        ext = _wall_ext_sign(w, cx, cy)
+        nb, nf = ext * (half - 0.05), ext * (half + jt)
+        z0, z1 = w['_trim_z']
+        for op in w.get('ops') or []:
+            if op.get('kind') != 'window':
+                continue
+            s0, s1 = float(op['s0']), float(op['s1'])
+            oz0, oz1 = float(op['z0']), float(op['z1'])
+            if s1 - s0 < 2.0 or oz1 - oz0 < 2.0:
+                continue
+            cw, horn = 3.5, 4.5             # rich casing width / sill horns
+            zb, zt = oz0 - 1.25, oz1 + 5.25  # sill bottom, head-cap top
+            _wall_strip(faces, w, s0 - horn - jr, s1 + horn + jr, nb, nf, zt, zt + jr, 'trim')
+            _wall_strip(faces, w, s0 - horn - jr, s1 + horn + jr, nb, nf, zb - jr, zb, 'trim')
+            _wall_strip(faces, w, s0 - cw - jr, s0 - cw, nb, nf, zb, zt, 'trim')
+            _wall_strip(faces, w, s1 + cw, s1 + cw + jr, nb, nf, zb, zt, 'trim')
+        if int(w.get('story') or 1) == top_story:
+            _wall_strip(faces, w, -half, length + half, nb, nf, z1 - jr, z1, 'trim')
+        if z0 <= 6.0:
+            zb = z0 + _SIDING_BASE_BAND_IN
+            _wall_strip(faces, w, -half, length + half, nb, nf, zb, zb + jr, 'trim')
+    for f in faces[start:]:
+        f['part'] = 'house_j_mold'
+
+
+def _add_pole_corner_trim(faces, bb, wall_h, face=5.5, color=None,
+                          reveal=POLE_CORNER_REVEAL_IN):
     """L-shaped metal corner trim at all four exterior corners (owner t791u).
 
     ~4 in legs, full height from grade to the plate, same material/colour
@@ -2551,7 +2690,9 @@ def _add_pole_corner_trim(faces, bb, wall_h, face=5.5, color=None):
     minx, miny, maxx, maxy = bb
     wall_h = float(wall_h)
     out = max(2.0, float(face or 5.5) / 2.0)   # cover the post (face/2)
-    thick, leg = 0.6, 4.0
+    thick = 0.6
+    reveal = max(1.0, min(POLE_CORNER_REVEAL_IN, float(reveal or POLE_CORNER_REVEAL_IN)))
+    leg = reveal - thick          # visible face = leg + the other leg's thickness
     z0, z1 = 0.0, wall_h
     start = len(faces)
     # (corner x, corner y, +x dir along first wall, +y dir along second wall)
@@ -7601,12 +7742,19 @@ def _add_house_foundation(faces, walls, bb, grade_z):
     cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
     ground = [w for w in walls if w.get('ext') and w.get('story') == 1
               and float(w.get('z0', 0.0) or 0.0) <= 6.0]
+    # Owner t928u: the proud block face runs on past each outside corner by
+    # its own projection, so the two faces meet in a crisp 90 deg corner
+    # instead of leaving a notched / soft vertical strip at the corner.
+    oc = _outside_corner_ends(ground, cx, cy)
     for wall in ground:
         ext = _wall_ext_sign(wall, cx, cy)
         half = float(wall.get('t') or 4.0) / 2.0
         top = float(wall.get('z0', 0.0) or 0.0)
         start = len(faces)
-        _wall_strip(faces, wall, -half, float(wall['seg'][0]) + half,
+        _len = float(wall['seg'][0])
+        e0 = _FDN_PROUD if (id(wall), 0.0) in oc else 0.0
+        e1 = _FDN_PROUD if (id(wall), _len) in oc else 0.0
+        _wall_strip(faces, wall, -half - e0, _len + half + e1,
                     ext * (half - _FDN_T), ext * (half + _FDN_PROUD),
                     grade_z, top, material='foundation')
         for f in faces[start:]:
@@ -7993,6 +8141,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
+    if structure != 'pole' and _RICH:
+        _add_house_siding_trim(faces, framed, bb)
     if access_plans:
         for _plan in access_plans:
             _da.build_access(sys.modules[__name__], faces, _plan, roofing)
@@ -9677,6 +9827,12 @@ class Viewer3DWidget(QWidget):
         self._wall_label = label or ''
         self.update()
 
+    def set_trim_color(self, hex_or_none):
+        """Owner t929u: trim colour (corner trim, J-mold, base band), separate
+        from the siding colour. None follows the colour preset."""
+        self._trim_hex = hex_or_none or None
+        self.update()
+
     def set_shutter_style(self, style):
         self._shutter_style = style if style in SHUTTER_LABEL or style == 'none' else 'none'
         self.update()
@@ -9697,6 +9853,8 @@ class Viewer3DWidget(QWidget):
         c = dict(self._colors)
         if self._wall_hex:
             c['wall_ext'] = self._wall_hex
+        if getattr(self, '_trim_hex', None):
+            c['trim'] = self._trim_hex
         c['gable'] = c.get('wall_ext', c.get('gable', '#e4e0d6'))
         if self._shutter_hex:
             c['shutter'] = self._shutter_hex
@@ -10794,6 +10952,15 @@ class Viewer3DDialog(QDialog):
             'Siding color. Preset follows the Colors menu. '
             'A picked color changes the walls and the gable only.')
         self._wall_btn.clicked.connect(self._popup_wall_colors)
+        # Owner t929u: trim colour separate from the siding colour.
+        self._trim_hex = None
+        self._trim_name = ''
+        self._trim_btn = QPushButton('Preset')
+        self._trim_btn.setToolTip(
+            'Trim color: corner trim, J-mold around windows, under the soffit '
+            'and at the bottom of the siding. Saved with the drawing.')
+        self._trim_btn.clicked.connect(self._popup_trim_colors)
+        self.on_colors_changed = None
         bar3.addWidget(QLabel('Shutters'))
         self._shutters = QComboBox()
         for label, key in SHUTTER_STYLES:
@@ -10838,6 +11005,8 @@ class Viewer3DDialog(QDialog):
         shown.addWidget(self._siding)
         shown.addWidget(QLabel('Wall'))
         shown.addWidget(self._wall_btn)
+        shown.addWidget(QLabel('Trim'))
+        shown.addWidget(self._trim_btn)
         shown.addStretch()
         shown.addWidget(save)
         shown.addWidget(reset)
@@ -10902,6 +11071,8 @@ class Viewer3DDialog(QDialog):
             self._deck.currentData() or 'none',
             int(self._deck_depth.currentData() or 144) / 12.0)
         self._restyle_swatch(self._wall_btn, self._current_wall_hex(), 'Preset')
+        if not getattr(self, '_trim_hex', None) and hasattr(self, '_trim_btn'):
+            self._restyle_swatch(self._trim_btn, self._current_trim_hex(), 'Preset')
         self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
         self._stage.currentIndexChanged.connect(self._on_stage)
         self._siding.currentIndexChanged.connect(self._on_siding)
@@ -11781,6 +11952,8 @@ class Viewer3DDialog(QDialog):
         self._wall_name = ''
         self._view.set_wall_color(None, '')
         self._restyle_swatch(self._wall_btn, self._current_wall_hex(), 'Preset')
+        if not getattr(self, '_trim_hex', None) and hasattr(self, '_trim_btn'):
+            self._restyle_swatch(self._trim_btn, self._current_trim_hex(), 'Preset')
         if not self._shutter_hex:
             self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
 
@@ -11879,7 +12052,7 @@ class Viewer3DDialog(QDialog):
             self._pick_custom_shutter)
         menu.exec(self._shutter_btn.mapToGlobal(QPoint(0, self._shutter_btn.height())))
 
-    def _apply_wall_color(self, hexv, name):
+    def _apply_wall_color(self, hexv, name, notify=True):
         if name == 'Match preset' or not hexv:
             self._wall_hex = None
             self._wall_name = ''
@@ -11892,6 +12065,63 @@ class Viewer3DDialog(QDialog):
             self._restyle_swatch(self._wall_btn, hexv, name)
         if not self._shutter_hex:
             self._restyle_swatch(self._shutter_btn, self._current_shutter_hex(), 'Auto')
+        if notify:
+            self._notify_colors()
+
+    def _current_trim_hex(self):
+        if self._trim_hex:
+            return self._trim_hex
+        name = self._preset.currentText()
+        preset = COLOR_PRESETS.get(name, COLOR_PRESETS[DEFAULT_PRESET])
+        return preset.get('trim', '#f4f1ea')
+
+    def _popup_trim_colors(self):
+        menu = QMenu(self)
+        self._style_menu(menu)
+        self._fill_color_menu(
+            menu, (('Match preset', None),) + WALL_COLORS,
+            self._trim_name or 'Match preset', self._apply_trim_color,
+            self._pick_custom_trim)
+        menu.exec(self._trim_btn.mapToGlobal(QPoint(0, self._trim_btn.height())))
+
+    def _apply_trim_color(self, hexv, name, notify=True):
+        if name == 'Match preset' or not hexv:
+            self._trim_hex = None
+            self._trim_name = ''
+            self._view.set_trim_color(None)
+            self._restyle_swatch(self._trim_btn, self._current_trim_hex(), 'Preset')
+        else:
+            self._trim_hex = hexv
+            self._trim_name = name
+            self._view.set_trim_color(hexv)
+            self._restyle_swatch(self._trim_btn, hexv, name)
+        if notify:
+            self._notify_colors()
+
+    def _pick_custom_trim(self):
+        picked = QColorDialog.getColor(QColor(self._current_trim_hex()), self, 'Trim color')
+        if picked.isValid():
+            self._apply_trim_color(picked.name(), 'Custom')
+
+    def house_colors(self):
+        """{'siding_color', 'trim_color'}: picked hex or None (= follow preset)."""
+        return {'siding_color': self._wall_hex or None,
+                'trim_color': getattr(self, '_trim_hex', None) or None}
+
+    def set_house_colors(self, siding_hex=None, trim_hex=None):
+        """Apply the project's saved siding / trim colours (no change callback)."""
+        self._apply_wall_color(siding_hex, 'Custom' if siding_hex else 'Match preset',
+                               notify=False)
+        self._apply_trim_color(trim_hex, 'Custom' if trim_hex else 'Match preset',
+                               notify=False)
+
+    def _notify_colors(self):
+        cb = getattr(self, 'on_colors_changed', None)
+        if cb is not None:
+            try:
+                cb(self.house_colors())
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._notify_colors')
 
     def _apply_shutter_color(self, hexv, name):
         if name == 'Auto' or not hexv:
