@@ -78,9 +78,11 @@ def test_lawn_covers_every_building_with_margin(name):
     for m in sc.meshes:
         if m.material.partition(':')[0] in fv.SITE_SKIP_KINDS:
             continue
-        # plan (x, -z): every structure box at least 30 ft inside the lawn edge
+        # plan (x, quick_frame.plan_y(z)): every structure box at least 30 ft inside the lawn edge
+        import quick_frame
+        py0, py1 = sorted((quick_frame.plan_y(m.bmin[2]), quick_frame.plan_y(m.bmax[2])))
         assert x0 + 360 <= m.bmin[0] and m.bmax[0] <= x1 - 360 + 1e-6, name
-        assert y0 + 360 <= -m.bmax[2] and -m.bmin[2] <= y1 - 360 + 1e-6, name
+        assert y0 + 360 <= py0 and py1 <= y1 - 360 + 1e-6, name
     area_ft2 = (x1 - x0) * (y1 - y0) / 144.0
     assert area_ft2 <= (2 * (s['hx'] + 720) / 12.0) * (2 * (s['hz'] + 720) / 12.0) + 1.0
     p = lawn.params

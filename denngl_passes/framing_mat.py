@@ -235,6 +235,9 @@ def face_rows(vs, n, axis=None, member_id=None, origin=None):
         w = _unit(_cross(n, ap)) or b1
         U, V, tan, bnr = ap, w, ap, w
     s = 1.0 + seed
+    import quick_frame as _qf
+    if _qf.FLIP_WINDING:                            # plan -> world is a reflection: keep the
+        s = -s                                      # TBN right-handed in the world (as scene3d._emit)
     qn, qt, qb = _q(n), _q(tan), _q((bnr[0] * s, bnr[1] * s, bnr[2] * s))
     rows = []
     for p in vs:

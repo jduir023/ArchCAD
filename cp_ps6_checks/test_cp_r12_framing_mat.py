@@ -141,8 +141,9 @@ MEMBERS = {
 }
 
 
-def _quick_inv(q):                                            # Quick (x, y, z) -> model (x, -z, y)
-    return np.array([q[0], -q[2], q[1]])
+def _quick_inv(q):                                            # Quick -> model: the one shared map (quick_frame)
+    import quick_frame
+    return np.array(quick_frame.from_quick(q))
 
 
 @pytest.mark.parametrize('name', sorted(MEMBERS))

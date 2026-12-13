@@ -201,7 +201,10 @@ def test_r8_lap_courses_run_along_world_up_on_every_wall(name, mat):
     up = rows[:, 1]                                     # Quick frame: y = model z = up
     for r in rows:
         assert abs(r[9]) < 1e-9                         # tangent (u) has no up component
-        assert r[12] > 0.999                            # binormal (v) is world up on a vertical face
+        # binormal (v) is vertical on a vertical face; since cq-walk10 the plan -> world map is a
+        # reflection, so it points world down and keeps b = n x t (right-handed TBN, normal maps)
+        assert r[12] < -0.999
+        assert np.dot(np.cross(r[3:6], r[8:11]), r[11:14]) > 0.999
     # v is an affine function of height alone: dv/dup = 1 / tile[1]
     A = np.c_[up, np.ones_like(up)]
     coef, res, *_ = np.linalg.lstsq(A, rows[:, 7], rcond=None)
