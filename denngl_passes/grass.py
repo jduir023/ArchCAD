@@ -159,8 +159,9 @@ class GrassField:
             # plan (x, y, z) box -> Quick-frame box (x, z, -y); top from the final heights
             # (breakup / edge_band may have grown the border blades)
             top = pmin[2] + float(inst[start:start + n, 4].max()) * 1.05 if n else pmax[2]
-            bmin = (pmin[0], pmin[2], -pmax[1])
-            bmax = (pmax[0], max(pmax[2], top), -pmin[1])
+            _za, _zb = sorted((__import__('quick_frame').world_z(pmin[1]), __import__('quick_frame').world_z(pmax[1])))
+            bmin = (pmin[0], pmin[2], _za)
+            bmax = (pmax[0], max(pmax[2], top), _zb)
             buf = ctx.buffer(np.ascontiguousarray(inst[start:start + n]).tobytes())
             self.chunks.append({'bmin': bmin, 'bmax': bmax, 'n': n, 'buf': buf})
         self._vaos = {}
@@ -264,8 +265,9 @@ class CardField(GrassField):
         self.blade = ctx.buffer(CARD.tobytes())
         self.chunks = []
         for pmin, pmax, start, n in chunks:
-            bmin = (pmin[0] - 12.0, pmin[2], -pmax[1] - 12.0)
-            bmax = (pmax[0] + 12.0, pmax[2] + 12.0, -pmin[1] + 12.0)
+            _za, _zb = sorted((__import__('quick_frame').world_z(pmin[1]), __import__('quick_frame').world_z(pmax[1])))
+            bmin = (pmin[0] - 12.0, pmin[2], _za - 12.0)
+            bmax = (pmax[0] + 12.0, pmax[2] + 12.0, _zb + 12.0)
             buf = ctx.buffer(np.ascontiguousarray(inst[start:start + n]).tobytes())
             self.chunks.append({'bmin': bmin, 'bmax': bmax, 'n': n, 'buf': buf})
         self._vaos = {}

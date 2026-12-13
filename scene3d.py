@@ -19,6 +19,8 @@ import os
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 
+import quick_frame as _qf
+from quick_frame import QZ as _QZ
 import numpy as np
 
 from PySide6.QtCore import Qt
@@ -69,10 +71,14 @@ STONE_COLORS = {
 
 # ── coordinates ─────────────────────────────────────────────────────────────
 # Model: plan X, plan Y, Z up (inches). Quick 3D: Y up, right-handed.
-# (x, y, z) -> (x, z, -y) keeps the handedness, so nothing is mirrored.
+# Plan Y runs down the sheet (left-handed plan), so world Z = +plan Y: see quick_frame.
 
 def to_quick(p):
-    return (float(p[0]), float(p[2]), -float(p[1]))
+    return _qf.to_quick(p)
+
+
+def from_quick(q):
+    return _qf.from_quick(q)
 
 
 # ── materials ───────────────────────────────────────────────────────────────
@@ -1597,15 +1603,17 @@ def _emit(bucket, vs, n, tile, mat):
     tu, tv = tile
     rows = bucket.rows
     base = len(rows)
-    qn0, qn1, qn2 = float(n[0]), float(n[2]), -float(n[1])     # to_quick(n)
-    qt0, qt1, qt2 = float(along[0]), float(along[2]), -float(along[1])
-    qb0, qb1, qb2 = float(up[0]), float(up[2]), -float(up[1])
+    qn0, qn1, qn2 = _qf.to_quick(n)
+    qt0, qt1, qt2 = _qf.to_quick(along)
+    qb0, qb1, qb2 = _qf.to_quick(up)
+    if _qf.FLIP_WINDING:         # a reflection flips handedness: keep b = n x t in the world
+        qb0, qb1, qb2 = -qb0, -qb1, -qb2   # so normal maps (TBN) read the same as before
     a0, a1, a2 = along
     u0, u1, u2 = up
     front = []
     for p in vs:
         p0, p1, p2 = p[0], p[1], p[2]
-        front.append((float(p0), float(p2), -float(p1), qn0, qn1, qn2,
+        front.append((float(p0), float(p2), _QZ * float(p1), qn0, qn1, qn2,
                       (p0 * a0 + p1 * a1 + p2 * a2) / tu,
                       (p0 * u0 + p1 * u1 + p2 * u2) / tv,
                       qt0, qt1, qt2, qb0, qb1, qb2))
@@ -1617,7 +1625,10 @@ def _emit(bucket, vs, n, tile, mat):
                   -r[8], -r[9], -r[10], r[11], r[12], r[13]) for r in front])
     idx = bucket.idx
     for i in range(1, cnt - 1):
-        idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
+        if _qf.FLIP_WINDING:     # plan -> world is a reflection (quick_frame)
+            idx.extend((base, base + i + 1, base + i, back, back + i, back + i + 1))
+        else:
+            idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
     bucket.faces += 1
 
 
@@ -1701,7 +1712,7 @@ def _add_opening_pick_proxies(meshes, inset=0.0, proud=0.35):
         else:
             q = [(alo[0], alo[1], edge), (ahi[0], alo[1], edge),
                  (ahi[0], ahi[1], edge), (alo[0], ahi[1], edge)]
-        vs = [(pt[0], -pt[2], pt[1]) for pt in q]
+        vs = [_qf.from_quick(pt) for pt in q]
         n = _normal(vs)
         if n is None:
             return
@@ -2496,8 +2507,7 @@ def cpu_pick(scene, cam, width, height, x, y):
         if best_t is None or tj < best_t:
             best_t = tj
             pos_q = eye + dvec * tj
-            # Quick (x, z, -y) -> model (x, y, z)
-            pos = (float(pos_q[0]), -float(pos_q[2]), float(pos_q[1]))
+            pos = _qf.from_quick(pos_q)
             best = {'hit': True, 'uid': int(m.uid), 'part': m.part,
                     'material': m.material, 'pos': pos}
     if best is not None:
@@ -2528,7 +2538,9 @@ def camera_params(cam, w, h):
     dist = float(cam.get('dist', 1000.0)) * fovm
     scale = max(1e-6, float(cam.get('scale', 1.0)))
     focal = scale * dist
-    shift = -right * (float(cam.get('panx', 0.0)) / scale) + up * (float(cam.get('pany', 0.0)) / scale)
+    # cq-walk9: the world is no longer mirrored, so screen right is -right here;
+    # panx keeps meaning 'content follows the mouse' (drag pan, zoom to cursor).
+    shift = -_qf.QZ * -right * (float(cam.get('panx', 0.0)) / scale) + up * (float(cam.get('pany', 0.0)) / scale)
     target = center + shift
     eye = target - fwd * dist
     vfov = math.degrees(2.0 * math.atan((max(2.0, h) / 2.0) / max(1e-6, focal)))

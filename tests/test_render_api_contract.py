@@ -61,8 +61,10 @@ def test_cpu_pick_and_frame_live_in_scene3d():
     import viewer3d_quick as vq
     assert vq.cpu_pick is scene3d.cpu_pick and vq.camera_params is scene3d.camera_params
     assert scene3d.cpu_pick.__module__ == 'scene3d'
-    # Quick (QML Y-up) frame: model (x, y, z) -> (x, z, -y).
-    assert scene3d.to_quick((1.0, 2.0, 3.0)) == (1.0, 3.0, -2.0)
+    # Quick (QML Y-up, right-handed) frame: model (x, y, z) -> (x, z, +y) since cq-walk10
+    # (the old (x, z, -y) drew plans mirrored north-south); one helper, quick_frame.
+    assert scene3d.to_quick((1.0, 2.0, 3.0)) == (1.0, 3.0, 2.0)
+    assert scene3d.from_quick(scene3d.to_quick((1.0, 2.0, 3.0))) == (1.0, 2.0, 3.0)
 
 
 def test_plan_point_prefers_ray_at_and_matches_camera_params():

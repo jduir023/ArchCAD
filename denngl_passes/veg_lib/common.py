@@ -106,8 +106,9 @@ def _get(o, k, d=None):
 
 def plan_rect(m):
     """Mesh bounds (Quick frame x, y-up, -plan y) -> plan rect (x0, y0, x1, y1), z0, z1."""
+    import quick_frame as _qf
     lo, hi = m.bmin, m.bmax
-    return (float(lo[0]), -float(hi[2]), float(hi[0]), -float(lo[2])), float(lo[1]), float(hi[1])
+    return _qf.plan_rect(lo, hi), float(lo[1]), float(hi[1])
 
 
 _FLAT_GROUND = ('grass', 'ground', 'lawn')
@@ -188,7 +189,7 @@ def roof_low_edges(meshes):
         I = np.asarray(ix).reshape(-1, 3)
         if V.ndim != 2 or V.shape[1] < 3 or not len(I):
             continue
-        P = np.column_stack((V[:, 0], -V[:, 2], V[:, 1]))     # plan x, plan y, plan z
+        P = __import__('quick_frame').world_to_plan_np(V[:, :3])     # plan x, plan y, plan z
         for tri in I:
             t = P[tri]
             for k in range(3):
@@ -544,13 +545,11 @@ def spheres_visible(planes, centers, radii):
 
 
 def plan_to_world(p):
-    p = np.asarray(p, 'f8')
-    return np.stack([p[..., 0], p[..., 2], -p[..., 1]], axis=-1)
+    return __import__('quick_frame').plan_to_world_np(p)
 
 
 def world_to_plan(q):
-    q = np.asarray(q, 'f8')
-    return np.stack([q[..., 0], -q[..., 2], q[..., 1]], axis=-1)
+    return __import__('quick_frame').world_to_plan_np(q)
 
 
 def asset_path(*parts):

@@ -38,7 +38,8 @@ def sun_from_hour(hour: float, azimuth_deg: float = 135.0, latitude_deg: float =
     az = math.radians(azimuth_deg + h)
     d = np.array([math.cos(elev) * math.cos(az), math.cos(elev) * math.sin(az), math.sin(elev)], 'f4')
     d = d / np.linalg.norm(d)
-    w = np.array([d[0], d[2], -d[1]], 'f4')          # plan -> Quick frame
+    import quick_frame as _qf
+    w = np.array(_qf.to_quick(d), 'f4')          # plan -> world frame
     return w, sun_color(w[1])
 
 

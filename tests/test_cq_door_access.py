@@ -5,6 +5,7 @@ import copy
 import math
 
 import pytest
+import quick_frame as _qf  # noqa: E402
 
 import door_access3d as da
 import viewer3d
@@ -261,11 +262,12 @@ def test_access_rects_come_from_the_access_meshes_and_are_not_walls():
     from types import SimpleNamespace
     import numpy as np
     from denngl_passes.veg_lib import yard
-    def mesh(part, x0, x1, z0, z1):
-        v = np.array([[x0, 0, z0], [x1, 0, z0], [x1, 40, z1], [x0, 40, z1]], 'f4')
+    def mesh(part, x0, x1, y0, y1):
+        # plan y0..y1 -> Quick frame through the one shared helper (quick_frame)
+        v = np.array([_qf.to_quick((x0, y0, 0)), _qf.to_quick((x1, y0, 0)), _qf.to_quick((x1, y1, 40)), _qf.to_quick((x0, y1, 40))], 'f4')
         return SimpleNamespace(part=part, verts=v, pick_only=False, index=np.array([0, 1, 2, 0, 2, 3]))
-    ms = [mesh('door_access', 40, 90, -120, 0), mesh('door_awning', 50, 80, -60, -10),
-          mesh('door_access', 400, 450, -120, 0), mesh('wall', 0, 288, -2, 0)]
+    ms = [mesh('door_access', 40, 90, 120, 0), mesh('door_awning', 50, 80, 60, 10),
+          mesh('door_access', 400, 450, 120, 0), mesh('wall', 0, 288, 2, 0)]
     r = yard.access_rects(ms)
     assert len(r) == 2 and r[0][0] == 40 and r[0][3] == 120 and r[1][0] == 400
 

@@ -47,7 +47,7 @@ layout(location = 3) out vec4 o_spec_weight;
 void main() {
     vec3 N = normalize(v_nrm);
     vec3 V = normalize(u_cam_pos - v_world);
-    if (!gl_FrontFacing) N = normalize(vec3(-N.x, N.y, -N.z));   // mirror the horizontal part (Y up)
+    if (!ZUP_FRONT_FACING) N = normalize(vec3(-N.x, N.y, -N.z));   // mirror the horizontal part (Y up)
     vec3 L = normalize(u_sun_dir);
     vec3 albedo = mix(u_grass_root, u_grass_tip, smoothstep(0.0, 1.0, v_t)) * v_tint;
     float ao = mix(0.35, 1.0, smoothstep(0.0, 0.7, v_t));          // root self-occlusion

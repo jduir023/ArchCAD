@@ -413,7 +413,12 @@ def test_ux2b_edge_marker_drag_resizes_structure_through_resize_structure(tmp_pa
         mx, my, mz = pts['x']
         sp = edit3d.screen_point(view, mx, my, mz)
         assert ctl.marker_at(sp[0] + 3, sp[1] - 2) == 'x'
-        assert ctl.marker_at(sp[0] + 200, sp[1]) is None
+        # 200 px off the length marker, on the side away from the width marker (since cq-walk10
+        # the unmirrored world puts the south/width marker ~190 px right of it from this camera)
+        sy = edit3d.screen_point(view, *pts['y'])
+        away = -200 if sy[0] > sp[0] else 200
+        assert ctl.marker_at(sp[0] + away, sp[1]) is None
+        assert ctl.marker_at(sy[0], sy[1]) == 'y'
         n0 = w._canvas._undo_stack.count()
         assert ctl.on_press(_Ev(sp, True))
         tgt = edit3d.screen_point(view, mx + 48.0, my, mz)

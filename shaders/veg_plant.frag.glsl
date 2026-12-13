@@ -44,7 +44,7 @@ void main() {
     vec3 col;
     float sh;
     if (v_mat < 0.5) {
-        if (!gl_FrontFacing) N = -N;
+        if (!ZUP_FRONT_FACING) N = -N;
         albedo = srgb_to_linear(texture(u_bark, v_uv).rgb) * u_bark_tints[int(u_sp_leaf[v_sp].w + 0.5)];
         rough = 0.9;
         sh = csm_shadow(v_world, N, L, v_view_dist);
@@ -61,7 +61,7 @@ void main() {
         // blooms on leaf cards (atlas leaf regions are 0.5 wide -> uv * 2 = cells per card)
         float bl = v_mat < 1.5 ? veg_bloom(v_uv * 2.0, v_sp, v_seed, saturate(v_ao * 1.6 - 0.4)) : 0.0;
         if (bl > 0.5) albedo = u_sp_bloom[v_sp] * (0.85 + 0.3 * veg_hash(floor(v_uv * 97.0)));
-        if (v_mat > 1.5 && !gl_FrontFacing) N = -N;              // fronds are real strips
+        if (v_mat > 1.5 && !ZUP_FRONT_FACING) N = -N;              // fronds are real strips
         rough = 0.7;
         sh = csm_shadow(v_world, N, L, v_view_dist);
         float wrap = saturate((dot(N, L) + 0.5) / 1.5);

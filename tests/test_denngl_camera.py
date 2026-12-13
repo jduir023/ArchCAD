@@ -41,5 +41,7 @@ def test_denngl_uses_the_same_qml_y_up_camera_params_frame():
     assert p["up"][0] == 0.0 and p["up"][2] == 0.0
     assert abs(p["up"][1] - 1.0) < 1e-9
     import scene3d
-    # Same transform the contract test pins: model (x, y, z) -> (x, z, -y).
-    assert scene3d.to_quick((1.0, 2.0, 3.0)) == (1.0, 3.0, -2.0)
+    # Quick (QML Y-up, right-handed) frame: model (x, y, z) -> (x, z, +y) since cq-walk10
+    # (the old (x, z, -y) drew plans mirrored north-south); one helper, quick_frame.
+    assert scene3d.to_quick((1.0, 2.0, 3.0)) == (1.0, 3.0, 2.0)
+    assert scene3d.from_quick(scene3d.to_quick((1.0, 2.0, 3.0))) == (1.0, 2.0, 3.0)

@@ -480,11 +480,12 @@ class SceneBridge(QObject):
     @Slot(int, str, str, float, float, float, bool)
     def reportPick(self, uid, part, material, x, y, z, hit):
         self.last_pick = {'hit': bool(hit), 'uid': int(uid), 'part': part,
-                          'material': material, 'pos': (x, -z, y)}
+                          'material': material, 'pos': __import__('quick_frame').from_quick((x, y, z))}
 
 
 class QuickViewer3DWidget(v3.Viewer3DWidget):
     """Viewer3DWidget drawn by Qt Quick 3D. Same state, menus and camera."""
+    ORBIT_SIGN = -1.0       # cq-walk9: see DennGLWidget
 
     failed = Signal(str)
     picked = Signal('QVariantMap')

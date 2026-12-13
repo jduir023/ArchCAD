@@ -127,7 +127,7 @@ if hard.get('sidewalk'):
 def _mat(fv, tgt):
     """The view-projection orientation that puts the camera target at the screen centre."""
     vp = np.asarray(fv.view_proj, 'f8')
-    w = np.array((tgt[0], tgt[2], -tgt[1], 1.0))
+    w = np.array(__import__('quick_frame').to_quick(tgt) + (1.0,))
     best = None
     for M in (vp, vp.T):
         cl = M @ w

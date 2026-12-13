@@ -13,17 +13,18 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
+import quick_frame as _qf  # noqa: E402
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FT = 12.0
 
 
-# -- synthetic lot (Quick frame meshes: world = (x, z, -y) of plan) -------------------
+# -- synthetic lot (Quick frame meshes: world = quick_frame.to_quick(plan)) -------------------
 
 def _mesh(part, material, x0, y0, x1, y1, z0, z1):
     return NS(part=part, material=material, pick_only=False,
-              bmin=(x0, z0, -y1), bmax=(x1, z1, -y0))
+              bmin=_qf.to_quick((x0, min(y0, y1), z0)), bmax=_qf.to_quick((x1, max(y0, y1), z1)))
 
 
 def _scene(dx=0.0, garage=True):
@@ -203,7 +204,7 @@ def test_qb_veg_spec_site_beds_match_scene_site():
 
 
 def _floor_mesh(x0, y0, x1, y1, z, tile=48.0):
-    """scene3d-like floor bucket: 48 in quads, Quick-frame verts (x, y-up, -plan y), 14 floats."""
+    """scene3d-like floor bucket: 48 in quads, Quick-frame verts (quick_frame.to_quick), 14 floats."""
     vs, ix = [], []
     xs = np.arange(x0, x1, tile)
     ys = np.arange(y0, y1, tile)
@@ -212,8 +213,8 @@ def _floor_mesh(x0, y0, x1, y1, z, tile=48.0):
             bx, by = min(ax + tile, x1), min(ay + tile, y1)
             k = len(vs)
             for px, py in ((ax, ay), (bx, ay), (bx, by), (ax, by)):
-                vs.append([px, z, -py] + [0.0] * 11)
-            ix += [k, k + 1, k + 2, k, k + 2, k + 3]
+                vs.append(list(_qf.to_quick((px, py, z))) + [0.0] * 11)
+            ix += [*_qf.tri_order(k, k + 1, k + 2), *_qf.tri_order(k, k + 2, k + 3)]
     v = np.asarray(vs, 'f4')
     lo, hi = v[:, :3].min(0), v[:, :3].max(0)
     return NS(part='floor', material='floorwood:#b9926a', pick_only=False, uid=-1,
@@ -243,12 +244,12 @@ def _plan_scene(walls=True):
         m.append(sh)
     for x in m:
         x.uid = getattr(x, 'uid', -1)
-    return NS(meshes=m, scatter=[], ground={'z': gz}, radius=300.0, materials={}, center=(W / 2, gz, -D / 2)), gz
+    return NS(meshes=m, scatter=[], ground={'z': gz}, radius=300.0, materials={}, center=_qf.to_quick((W / 2, D / 2, gz))), gz
 
 
 def _plan_lawn(sc, gz):
     from denngl_passes import frame_view as fv
-    return fv._lawn(sc, {'cx': 144.0, 'y': gz, 'cz': -240.0, 'size': 8000.0}, None)
+    return fv._lawn(sc, {'cx': 144.0, 'y': gz, 'cz': _qf.world_z(240.0), 'size': 8000.0}, None)
 
 
 @pytest.mark.parametrize('walls', [True, False])

@@ -209,7 +209,8 @@ def _longest_edge(vs):
 
 
 def _q(v):
-    return (float(v[0]), float(v[2]), -float(v[1]))
+    import quick_frame as _qf
+    return _qf.to_quick(v)
 
 
 def face_rows(vs, n, axis=None, member_id=None, origin=None):
@@ -258,8 +259,12 @@ def emit_face(bucket, vs, n, key=None, axis=None, member_id=None, origin=None, t
         back = len(rows)
         rows.extend([(r[0], r[1], r[2], -r[3], -r[4], -r[5], -r[6], r[7], -r[8], -r[9], -r[10], r[11], r[12], r[13])
                      for r in front])
+        import quick_frame as _qf
         for i in range(1, cnt - 1):
-            idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
+            if _qf.FLIP_WINDING:
+                idx.extend((base, base + i + 1, base + i, back, back + i, back + i + 1))
+            else:
+                idx.extend((base, base + i, base + i + 1, back, back + i + 1, back + i))
     else:
         for i in range(1, cnt - 1):
             idx.extend((base, base + i, base + i + 1))

@@ -382,6 +382,9 @@ class DennGLCanvas(QOpenGLWidget):
 
 class DennGLWidget(v3.Viewer3DWidget):
     """Viewer3DWidget drawn by DennGL. Same state, menus and camera as Quick."""
+    # cq-walk9: the 3D is no longer a mirror of the plan, so a drag right turns the
+    # house the same way on screen as before (quick_frame).
+    ORBIT_SIGN = -1.0
 
     failed = Signal(str)
     picked = Signal('QVariantMap')

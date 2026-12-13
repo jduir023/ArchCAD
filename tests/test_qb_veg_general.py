@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace as NS
 
 import numpy as np
+import quick_frame as _qf  # noqa: E402
 import pytest
 
 
@@ -27,7 +28,7 @@ GZ, FZ = -36.0, 0.0
 
 def _mesh(part, material, x0, y0, x1, y1, z0, z1, uid=-1):
     return NS(part=part, material=material, pick_only=False, uid=uid,
-              bmin=(min(x0, x1), z0, -max(y0, y1)), bmax=(max(x0, x1), z1, -min(y0, y1)))
+              bmin=_qf.to_quick((min(x0, x1), min(y0, y1), z0)), bmax=_qf.to_quick((max(x0, x1), max(y0, y1), z1)))
 
 
 def _walls(poly, uid0, z0=FZ, h=96.0, t=3.0):
@@ -236,7 +237,7 @@ def test_qb_veg_general_raised_floor_cuts_the_lawn():
     gz = -48.0
     sc, _gi = _scene([_mesh('floor', 'floorwood:#a0784a', 0, 0, 360, 288, gz + 40.0, gz + 41.0)]
                 + _walls(_rect(0, 0, 360, 288), 1, z0=gz + 41.0))
-    spec = fv._lawn(sc, {'cx': 180.0, 'y': gz, 'cz': -144.0, 'size': 8000.0}, None)
+    spec = fv._lawn(sc, {'cx': 180.0, 'y': gz, 'cz': _qf.world_z(144.0), 'size': 8000.0}, None)
     ex = np.asarray(spec.params['exclude_rects']).reshape(-1, 4)
     assert any(r[0] <= 2 and r[1] <= 2 and r[2] >= 358 and r[3] >= 286 for r in ex)
 
@@ -267,7 +268,7 @@ def test_qb_veg_general_angled_wall_is_not_a_room():
 # -- QB-15w2: oriented foundation beds along angled walls ---------------------------------
 
 def _vwall(a, b, uid, z0=FZ, h=96.0, t=6.0, mat='siding:lap4:#ece8de'):
-    """A wall item mesh with real verts (Quick frame (x, y-up, -plan y), 14 floats): a thin
+    """A wall item mesh with real verts (Quick frame via quick_frame.to_quick, 14 floats): a thin
     prism from plan a to b, like scene3d's, so plan_layout sees its true polygon."""
     ax, ay = a
     bx, by = b
@@ -277,8 +278,9 @@ def _vwall(a, b, uid, z0=FZ, h=96.0, t=6.0, mat='siding:lap4:#ece8de'):
     verts = []
     for z in (z0, z0 + h):
         for x, y in P:
-            verts.append([x, z, -y] + [0.0] * 11)
+            verts.append(list(_qf.to_quick((x, y, z))) + [0.0] * 11)
     idx = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]
+    idx = [k for i in range(0, len(idx), 3) for k in _qf.tri_order(*idx[i:i + 3])]
     xs, ys = [p[0] for p in P], [p[1] for p in P]
     m = _mesh('wall', mat, min(xs), min(ys), max(xs), max(ys), z0, z0 + h, uid)
     m.verts = np.asarray(verts, 'f4').reshape(-1)

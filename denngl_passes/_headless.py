@@ -101,7 +101,7 @@ class HeadlessRenderer:
             view, proj, cp = v.camera_matrices(cam, self.w, self.h)
             eye_q, ortho = cp['eye'], bool(cp['ortho'])
         else:
-            q = lambda p: (float(p[0]), float(p[2]), -float(p[1]))
+            from quick_frame import to_quick as q
             eye_q, ortho = q(eye), False
             view = v.look_at(eye_q, q(target), (0.0, 1.0, 0.0))
             proj = v.perspective(fov, self.w / float(self.h), 6.0, 2.0e4)

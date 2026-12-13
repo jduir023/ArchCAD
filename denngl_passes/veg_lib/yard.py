@@ -107,7 +107,7 @@ def access_rects(meshes):
         v = np.asarray(m.verts, 'f8')[:, :3]
         if not len(v):
             continue
-        p2 = np.column_stack((v[:, 0], -v[:, 2]))
+        p2 = np.column_stack((v[:, 0], __import__('quick_frame').plan_y_np(v[:, 2])))
         pts.append(p2)
         idx = np.asarray(getattr(m, 'index', None) if getattr(m, 'index', None) is not None else [], 'i8')
         idx = idx[:len(idx) // 3 * 3].reshape(-1, 3) if len(idx) else np.zeros((0, 3), 'i8')
@@ -194,7 +194,7 @@ def footprint_rects(spec=None, meshes=None, ground_z=0.0):
         if (float(hi[1]) - float(lo[1]) < 24.0 and float(hi[0]) - float(lo[0]) > GROUND_SLAB
                 and float(hi[2]) - float(lo[2]) > GROUND_SLAB):
             continue                                  # a ground slab / terrain quad, not a footprint
-        out.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
+        out.append(__import__('quick_frame').plan_rect(lo, hi, 2.0))
     return out
 
 
@@ -501,7 +501,7 @@ def _floor_tiles(m):
     i = np.asarray(getattr(m, 'index', np.zeros(0)), 'i8').reshape(-1, 3)
     if not len(v) or not len(i):
         return []
-    xs, ys = v[:, 0], -v[:, 2]
+    xs, ys = v[:, 0], __import__('quick_frame').plan_y_np(v[:, 2])
     tri = np.stack([np.minimum.reduce([xs[i[:, k]] for k in range(3)]),
                     np.minimum.reduce([ys[i[:, k]] for k in range(3)]),
                     np.maximum.reduce([xs[i[:, k]] for k in range(3)]),
@@ -676,7 +676,7 @@ def _spout_feet(meshes, ground_z):
         # b9c3ab1 (owner t792u): downspouts stop at grade z=0, not at the lawn mesh
         # which sits below it (ground_z -36..-40), so the foot level is max(ground_z, 0).
         low = v[v[:, 1] <= max(float(ground_z), 0.0) + SPOUT_FOOT]
-        pts.extend(zip(low[:, 0].tolist(), (-low[:, 2]).tolist()))
+        pts.extend(zip(low[:, 0].tolist(), __import__('quick_frame').plan_y_np(low[:, 2]).tolist()))
     feet = []
     for x, y in sorted(pts):
         for c in feet:
@@ -709,7 +709,7 @@ def _stem_segments(meshes):
                     segs.add(P)
             continue
         v, i = v.reshape(-1, 14), i.reshape(-1, 3)
-        x, h, y = v[:, 0][i], v[:, 1][i], -v[:, 2][i]
+        x, h, y = v[:, 0][i], v[:, 1][i], __import__('quick_frame').plan_y_np(v[:, 2])[i]
         tall = (h.max(1) - h.min(1)) >= STEM_MIN_H
         for k in np.nonzero(tall)[0]:
             P = np.stack([x[k], y[k]], 1).astype('f8')
@@ -742,7 +742,7 @@ def _body_poly(r, meshes):
         v = np.asarray(getattr(m, 'verts', np.zeros((0, 14))), 'f4')
         if v.size and v.size % 14 == 0:
             v = v.reshape(-1, 14)
-            pts.extend(zip(v[:, 0].tolist(), (-v[:, 2]).tolist()))
+            pts.extend(zip(v[:, 0].tolist(), __import__('quick_frame').plan_y_np(v[:, 2]).tolist()))
     P = _hull(pts) if len(pts) >= 3 else []
     if len(P) < 3 or _area(P) < 1.0:
         return [tuple(p) for p in _rect_poly(r)]

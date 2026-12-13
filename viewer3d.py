@@ -10718,7 +10718,7 @@ class Viewer3DWidget(QWidget):
         self._last = e.position()
         self._dragged = True
         if self._btn == Qt.MouseButton.LeftButton:
-            self._cam['az'] += dx * 0.01
+            self._cam['az'] += dx * 0.01 * getattr(self, 'ORBIT_SIGN', 1.0)
             self._cam['el'] = max(self._min_elev(), min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
         else:
             self._cam['panx'] += dx

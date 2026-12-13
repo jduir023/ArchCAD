@@ -7,8 +7,11 @@
 const float PI = 3.14159265358979;
 const float INV_PI = 0.31830988618;
 const vec3 WORLD_UP = vec3(0.0, 1.0, 0.0);
-vec3 world_to_zup(vec3 q) { return vec3(q.x, -q.z, q.y); }
-vec3 zup_to_world(vec3 m) { return vec3(m.x, m.z, -m.y); }
+// cq-walk9: plan Y runs down the sheet, so world Z = +plan Y (quick_frame.py). The map is a
+// reflection: plan-built meshes face the other way, read ZUP_FRONT_FACING not gl_FrontFacing.
+vec3 world_to_zup(vec3 q) { return vec3(q.x, q.z, q.y); }
+vec3 zup_to_world(vec3 m) { return vec3(m.x, m.z, m.y); }
+#define ZUP_FRONT_FACING (!gl_FrontFacing)
 float saturate(float x) { return clamp(x, 0.0, 1.0); }
 vec3 saturate(vec3 x) { return clamp(x, 0.0, 1.0); }
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }

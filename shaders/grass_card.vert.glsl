@@ -45,7 +45,7 @@ void main() {
     float big = u_gust2.x > 0.0 ? value_noise(in_ipos.xy / u_gust2.x - u_wind_dir * u_time * u_gust2.y) : 0.0;
     float sway = sin(u_time * 1.7 + dot(in_ipos.xy, u_wind_dir) * 0.045) * u_wind_strength * 0.15 * h;
     sway += u_wind_strength * 0.6 * big * h;   // same big term as grass.vert; zero when u_gust2 is unset
-    vec3 wind = vec3(u_wind_dir.x, 0.0, -u_wind_dir.y) * sway * in_corner.y * in_corner.y;
+    vec3 wind = zup_to_world(vec3(u_wind_dir, 0.0)) * sway * in_corner.y * in_corner.y;
     vec3 p = rootw + right * in_corner.x * 0.5 * w + WORLD_UP * in_corner.y * h + wind;
     v_world = p;
     v_uv = vec2(in_corner.x * 0.5 + 0.5, in_corner.y);

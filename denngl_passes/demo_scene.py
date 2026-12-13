@@ -67,7 +67,7 @@ def to_quick_verts(v):
     v = v.copy()
     for a in (0, 3, 8, 11):
         x, y, z = v[:, a].copy(), v[:, a + 1].copy(), v[:, a + 2].copy()
-        v[:, a], v[:, a + 1], v[:, a + 2] = x, z, -y
+        v[:, a], v[:, a + 1], v[:, a + 2] = x, z, __import__('quick_frame').QZ * y
     return v
 
 

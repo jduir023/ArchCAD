@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import quick_frame as _qf  # noqa: E402
 import pytest
 
 from denngl_passes.veg_lib.common import FT, Site, Wall, veg_tier
@@ -282,14 +283,14 @@ from denngl_passes.veg_lib.common import collect_eaves  # noqa: E402
 
 
 def _roof_mesh(polys):
-    """A MeshSpec-shaped roof from plan polygons [(x, y, z), ...] (Quick frame x, y-up, -plan y)."""
+    """A MeshSpec-shaped roof from plan polygons [(x, y, z), ...] (Quick frame via quick_frame.to_quick)."""
     V, I = [], []
     for poly in polys:
         base = len(V)
         for x, y, z in poly:
-            V.append((x, z, -y))
+            V.append(_qf.to_quick((x, y, z)))
         for k in range(1, len(poly) - 1):
-            I.extend((base, base + k, base + k + 1))
+            I.extend(_qf.tri_order(base, base + k, base + k + 1))
     V = np.asarray(V, 'f4')
     return SimpleNamespace(part='roof', material='shingles', verts=V, index=np.asarray(I, 'u4'),
                            bmin=tuple(V.min(0)), bmax=tuple(V.max(0)), pick_only=False)
@@ -297,8 +298,8 @@ def _roof_mesh(polys):
 
 def _gable_mesh(p, q, z0, z1):
     """A vertical gable triangle on plan segment p-q (bounds only matter)."""
-    V = np.asarray(((p[0], z0, -p[1]), (q[0], z0, -q[1]),
-                    (0.5 * (p[0] + q[0]), z1, -0.5 * (p[1] + q[1]))), 'f4')
+    V = np.asarray((_qf.to_quick((p[0], p[1], z0)), _qf.to_quick((q[0], q[1], z0)),
+                    _qf.to_quick((0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), z1))), 'f4')
     return SimpleNamespace(part='gable', material='siding', verts=V, index=np.asarray((0, 1, 2), 'u4'),
                            bmin=tuple(V.min(0)), bmax=tuple(V.max(0)), pick_only=False)
 

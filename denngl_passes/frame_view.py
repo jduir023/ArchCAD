@@ -755,7 +755,7 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
         r_ft = float(getattr(sc, 'radius', 600.0)) / 12.0
         lx, lz = cx, cz
         hx = hz = min(min(max(r_ft * 1.5 + 15.0, half_ft[0]), half_ft[1]) * 12.0, gsize)
-    px, py = lx, -lz                       # Quick (x, y, z) -> plan (x, -z)
+    px, py = lx, __import__('quick_frame').plan_y(lz)   # world (x, y, z) -> plan
     card = min(max(card_ft * 12.0, max(hx, hz) + 360.0), gsize)
     rects = []
     for m in getattr(sc, 'meshes', []) or []:
@@ -764,7 +764,7 @@ def _lawn(sc, gi, spec, half_ft=(35.0, 70.0), card_ft=160.0):
         lo, hi = m.bmin, m.bmax
         if float(lo[1]) > gy + 30.0 and not (str(getattr(m, 'part', '')) == 'floor' and float(lo[1]) <= gy + 60.0):
             continue                          # above the lawn (roof, eaves); a raised floor still shades it (QB-15v)
-        rects.append((float(lo[0]) - 2.0, -float(hi[2]) - 2.0, float(hi[0]) + 2.0, -float(lo[2]) + 2.0))
+        rects.append(__import__('quick_frame').plan_rect(lo, hi, 2.0))
     sq = lambda h: [(px - h, py - h), (px + h, py - h), (px + h, py + h), (px - h, py + h)]
     lawn_poly = [(px - hx, py - hz), (px + hx, py - hz), (px + hx, py + hz), (px - hx, py + hz)]
     plan_z = gy + 0.05                       # ground quad sits at z - 0.05

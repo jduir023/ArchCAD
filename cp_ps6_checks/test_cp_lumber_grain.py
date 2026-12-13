@@ -40,8 +40,9 @@ def _emit_box(mat, c, half, **rot):
     return np.asarray(b.rows, 'f8'), long_axis
 
 
-def _quick(v):                                               # model (x, y, z) -> Quick (x, z, -y)
-    return np.array([v[0], v[2], -v[1]])
+def _quick(v):                                               # model -> Quick: the one shared map
+    import quick_frame
+    return np.array(quick_frame.to_quick(v))
 
 
 MEMBERS = {

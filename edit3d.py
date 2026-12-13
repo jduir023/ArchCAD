@@ -416,7 +416,8 @@ def preview_opening_slide(opening, wall, plan_x, plan_y, before):
 
 
 def from_quick(p):
-    return (float(p[0]), -float(p[2]), float(p[1]))
+    import quick_frame as _qf
+    return _qf.from_quick(p)
 
 
 def plan_point_on_z(view, sx, sy, z):
@@ -445,15 +446,13 @@ def plan_point_on_z(view, sx, sy, z):
     if cam is None:
         return None
     cp = camera_params(cam, w, h)
-    eye = np.asarray(from_quick(cp['eye']), float)
-    tgt = np.asarray(from_quick(cp['target']), float)
-    upq = np.asarray(from_quick(cp['up']), float)
-    fw = tgt - eye
-    fn = float(np.linalg.norm(fw)) or 1.0
-    fw = fw / fn
-    rt = np.cross(fw, upq)
-    rn = float(np.linalg.norm(rt)) or 1.0
-    rt = rt / rn
+    # cq-walk9: build the ray in the (right-handed) world frame, then map it back;
+    # a cross product in the left-handed plan frame points screen-left.
+    eye = np.asarray(cp['eye'], float)
+    fw = np.asarray(cp['target'], float) - eye
+    fw = fw / (float(np.linalg.norm(fw)) or 1.0)
+    rt = np.cross(fw, np.asarray(cp['up'], float))
+    rt = rt / (float(np.linalg.norm(rt)) or 1.0)
     uu = np.cross(rt, fw)
     if cp.get('ortho'):
         # Ortho: a ray parallel to fw through the pixel.
@@ -464,9 +463,10 @@ def plan_point_on_z(view, sx, sy, z):
     else:
         ph = (h / 2.0) / math.tan(math.radians(max(1.0, float(cp['fov']))) / 2.0)
         direction = fw * ph + rt * (sx - w / 2.0) + uu * (h / 2.0 - sy)
-        dn = float(np.linalg.norm(direction)) or 1.0
-        direction = direction / dn
+        direction = direction / (float(np.linalg.norm(direction)) or 1.0)
         origin = eye
+    origin = np.asarray(from_quick(origin), float)
+    direction = np.asarray(from_quick(direction), float)
     return _ray_hit_z(origin, direction, z)
 
 
@@ -494,7 +494,8 @@ def screen_point(view, x, y, z):
     rt = np.cross(fw, np.asarray(cp['up'], float))
     rt /= (np.linalg.norm(rt) or 1.0)
     uu = np.cross(rt, fw)
-    v = np.array((float(x), float(z), -float(y))) - eye          # plan -> Quick (x, z, -y)
+    import quick_frame as _qf
+    v = np.array(_qf.to_quick((x, y, z))) - eye          # plan -> world (quick_frame)
     if cp.get('ortho'):
         mag = max(1e-6, float(cp.get('mag', 1.0)))
         return (w / 2.0 + mag * float(v @ rt), h / 2.0 - mag * float(v @ uu))

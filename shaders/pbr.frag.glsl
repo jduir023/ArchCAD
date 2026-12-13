@@ -38,7 +38,7 @@ uniform float u_ground_y;          // world Y of the ground quad (weathering: sp
 uniform float u_dirt_on;
 uniform sampler2D u_dirt_mask;     // R: 1 bare dirt .. 0 lawn
 uniform sampler2D u_dirt_albedo;   // Ground037 colour (sRGB)
-uniform vec4 u_dirt_rect;          // plan x0, y0, 1/width, 1/height (plan = world x, -z)
+uniform vec4 u_dirt_rect;          // plan x0, y0, 1/width, 1/height (plan = world_to_zup)
 uniform vec2 u_dirt_uv;            // dirt albedo repeats per inch
 // task 9.3: practical (porch / wall) lights beside the exterior doors; count 0 in daylight
 uniform int u_pl_count;
@@ -98,9 +98,9 @@ void main() {
     if (!gl_FrontFacing) Ng = -Ng;      // CAD faces can be single-sided
     Surface s = sample_surface(v_uv, Ng, v_tan, v_bin, V);
     if (u_veg_mask_on > 0.5)            // QB grass-breakup mask (ground item only)
-        s.albedo = cp_veg_ground_tint(s.albedo, cp_veg_mask(vec2(v_world.x, -v_world.z)));
+        s.albedo = cp_veg_ground_tint(s.albedo, cp_veg_mask(world_to_zup(v_world).xy));
     if (u_lawn_on > 0.5) {
-        vec2 pl = vec2(v_world.x, -v_world.z);
+        vec2 pl = world_to_zup(v_world).xy;
         // anti-tiling (task 6.1): a second, rotated 3.3x larger sample of the lawn photo modulates
         // brightness only, and the far lawn eases to the photo's mean colour, so the 5 ft repeat
         // never lines up into a visible grid
@@ -145,7 +145,7 @@ void main() {
     }
     float dirt_m = 0.0;                 // r6: bare soil amount (wets like soil)
     if (u_dirt_on > 0.5) {
-        vec2 pl = vec2(v_world.x, -v_world.z);
+        vec2 pl = world_to_zup(v_world).xy;
         vec2 muv = (pl - u_dirt_rect.xy) * u_dirt_rect.zw;
         float m = 0.0;
         if (all(greaterThan(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0))))
