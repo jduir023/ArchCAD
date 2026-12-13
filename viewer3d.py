@@ -1267,8 +1267,10 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
                                        'story': story, 't': walls[-1]['t']})
         if _RICH:
             _rich_wall(walls[-1], d, wt)
-    if not walls:
-        walls.extend(_implied_walls_from_rooms(items, wall_h))
+    # cq-walk8 (owner pt942u): room-tool rooms keep their walls when a
+    # wall-tool wall is added; only edges no drawn wall covers are implied,
+    # and edges two rooms share are one wall (no double wall).
+    walls.extend(_implied_walls_from_rooms(items, wall_h, walls))
     claimed = set()
     for d in items:
         story = _item_story(d)
@@ -1656,33 +1658,125 @@ def _add_cap_laps(faces, walls, wall_h):
         _plate_run(faces, wb, plate_bot + 1.5, plate_top, 'plate', s0, s1, 'top_plate_lap')
 
 
-def _implied_walls_from_rooms(items, wall_h):
-    """When a plan has rooms but no wall items, use room edges so openings can bind."""
-    rooms = [d for d in (items or []) if d.get('type') == 'room']
-    walls = []
-    for d in rooms:
+def _implied_walls_from_rooms(items, wall_h, drawn=None):
+    """Room edges as walls, so room-tool plans stand up and openings bind.
+
+    With no drawn walls every room edge is used (the old room-only path).
+    With drawn walls (a wall-tool wall added to a room-tool plan, owner
+    pt942u) only rooms the drawn walls mostly miss are used, and only the
+    parts of their edges no parallel drawn wall covers. Open-air rooms
+    (porch, deck, patio, ...) get no implied walls once walls are drawn.
+    Collinear edges of neighbouring rooms are merged into one wall; an edge
+    with room on both sides is an interior wall.
+    """
+    drawn = [w for w in (drawn or ()) if w.get('seg')]
+    rooms = []
+    for d in (items or []):
+        if d.get('type') != 'room':
+            continue
         try:
             x, y, w, h = float(d['x']), float(d['y']), float(d['w']), float(d['h'])
         except (KeyError, TypeError, ValueError):
             continue
-        story = _item_story(d)
-        z0 = _item_z0(d, wall_h)
-        height = _item_height(d, wall_h)
-        rect = (
-            (x, y, x + w, y),
-            (x + w, y, x + w, y + h),
-            (x + w, y + h, x, y + h),
-            (x, y + h, x, y),
-        )
-        for x1, y1, x2, y2 in rect:
-            seg = _seg(x1, y1, x2, y2)
-            if not seg:
+        if w < 1.0 or h < 1.0:
+            continue
+        rooms.append((d, x, y, w, h))
+    tol = 9.0
+
+    def _cover(axis, c, lo, hi, story):
+        """Intervals of [lo, hi] on line axis=c covered by drawn walls."""
+        out = []
+        for wl in drawn:
+            if wl.get('story', 1) != story:
                 continue
-            walls.append({
-                'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
-                'seg': seg, 't': 3.5, 'ext': True, 'story': story,
-                'z0': z0, 'height': height, 'ops': [],
-            })
+            x1, y1, x2, y2 = float(wl['x1']), float(wl['y1']), float(wl['x2']), float(wl['y2'])
+            if axis == 'h':
+                if abs(y1 - y2) > 1.0 or abs((y1 + y2) / 2 - c) > tol:
+                    continue
+                a, b = sorted((x1, x2))
+            else:
+                if abs(x1 - x2) > 1.0 or abs((x1 + x2) / 2 - c) > tol:
+                    continue
+                a, b = sorted((y1, y2))
+            a, b = max(a - tol, lo), min(b + tol, hi)
+            if b > a:
+                out.append((a, b))
+        return out
+
+    def _subtract(lo, hi, cov):
+        pieces, cur = [], lo
+        for a, b in sorted(cov):
+            if a > cur:
+                pieces.append((cur, min(a, hi)))
+            cur = max(cur, b)
+            if cur >= hi:
+                break
+        if cur < hi:
+            pieces.append((cur, hi))
+        return [(a, b) for a, b in pieces if b - a > 6.0]
+
+    open_air = ('porch', 'deck', 'patio', 'balcony', 'carport', 'pergola')
+    rooms_used = []
+    for d, x, y, w, h in rooms:
+        story = _item_story(d)
+        key0 = (story, round(_item_z0(d, wall_h), 2), round(_item_height(d, wall_h), 2))
+        edges = (('h', y, x, x + w), ('v', x + w, y, y + h),
+                 ('h', y + h, x, x + w), ('v', x, y, y + h))
+        if drawn:
+            if any(k in str(d.get('label', '')).lower() for k in open_air):
+                continue
+            per = 2.0 * (w + h)
+            got = 0.0
+            for axis, c, lo, hi in edges:
+                cov = _cover(axis, c, lo, hi, story)
+                got += (hi - lo) - sum(b - a for a, b in _subtract(lo, hi, cov))
+            if got > 0.5 * per:
+                continue        # a room inside drawn walls: the walls are the walls
+        rooms_used.append((d, story, key0, edges))
+    walls = []
+    claimed = {}
+
+    def _inside(px, py, story):
+        return any(rx < px < rx + rw and ry < py < ry + rh
+                   and _item_story(rd) == story
+                   for rd, rx, ry, rw, rh in rooms)
+
+    # Room order and edge direction as before (old files keep their faces);
+    # an edge part another room already gave, or a drawn wall covers, is skipped.
+    for d, story, key0, edges in rooms_used:
+        x, y = float(d['x']), float(d['y'])
+        w, h = float(d['w']), float(d['h'])
+        rect = ((x, y, x + w, y), (x + w, y, x + w, y + h),
+                (x + w, y + h, x, y + h), (x, y + h, x, y))
+        for (axis, c, lo, hi), (x1, y1, x2, y2) in zip(edges, rect):
+            key = key0 + (axis,)
+            # A room set just inside another (a bedroom 12 in in from the
+            # main box) shares that wall: a parallel edge within 12.5 in counts.
+            cov = [(a_, b_) for c_, a_, b_ in claimed.get(key, ()) if abs(c_ - c) <= 12.5]
+            if drawn:
+                cov += _cover(axis, c, lo, hi, story)
+            pieces = _subtract(lo, hi, cov) if cov else [(lo, hi)]
+            claimed.setdefault(key, []).append((c, lo, hi))
+            fwd = (x2 - x1) + (y2 - y1) > 0
+            if not fwd:
+                pieces = [(b_, a_) for a_, b_ in reversed(pieces)]
+            for a_, b_ in pieces:
+                if axis == 'h':
+                    px1, py1, px2, py2 = a_, c, b_, c
+                    mx, my, nx, ny = (a_ + b_) / 2, c, 0.0, 6.0
+                else:
+                    px1, py1, px2, py2 = c, a_, c, b_
+                    mx, my, nx, ny = c, (a_ + b_) / 2, 6.0, 0.0
+                seg = _seg(px1, py1, px2, py2)
+                if not seg:
+                    continue
+                interior = (_inside(mx + nx, my + ny, story)
+                            and _inside(mx - nx, my - ny, story))
+                walls.append({
+                    'x1': px1, 'y1': py1, 'x2': px2, 'y2': py2,
+                    'seg': seg, 't': 3.5, 'ext': not interior, 'story': story,
+                    'z0': key0[1], 'height': key0[2], 'ops': [],
+                })
     return walls
 
 

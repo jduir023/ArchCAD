@@ -398,8 +398,8 @@ def test_inprocess_official_scene_switch_matches_fresh():
     assert ident(fresh['finishes']) != ident(fresh['house'])
     # BL-3: +13 drawn meshes since the pins (drip edge, wainscot foundation wall, gable
     # siding split, ridge, pier, fixtures, trees): 125 -> 138, 130 -> 143.
-    assert fresh['house'][0] == 134   # t933u roof overhang dress; t930u: siding trim meshes added, water-table base band meshes removed
-    assert fresh['finishes'][0] == 142   # t933u roof overhang dress; t930u: see house
+    assert fresh['house'][0] == 156   # cq-walk8 room-edge walls (wren house rooms get their walls); t933u roof overhang dress; t930u: siding trim meshes added, water-table base band meshes removed
+    assert fresh['finishes'][0] == 164   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u: see house
 
     win = mw.MainWindow()
     dlg = None
@@ -581,8 +581,8 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
         fresh_tris = int(fresh_counts[1])
         fresh_corner = _corner_visible_opening_uids(fresh_sc)
         # BL-3: stale pins, same later 3D additions: meshes 130 -> 143, tris 9240 -> 10060.
-        assert fresh_counts[0] == 142   # t933u roof overhang dress; t930u: see house
-        assert fresh_tris == 10148   # t933u roof overhang dress; t930u
+        assert fresh_counts[0] == 164   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u: see house
+        assert fresh_tris == 20388   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u
         # Same helper on fresh vs switched scenes; live Corner unique is 5.
         assert len(fresh_corner) >= 5
     finally:
@@ -608,7 +608,7 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
             used = getattr(dlg._view, '_faces', None)
             sc = build_scene(used)
             corner = _corner_visible_opening_uids(sc)
-            assert got[0] == 142, (src_tag, 'meshes', got)   # t930u: siding trim, no base band; BL-3: was 130
+            assert got[0] == 164, (src_tag, 'meshes', got)   # cq-walk8 room-edge walls; t930u: siding trim, no base band; BL-3: was 130
             assert got[1] == fresh_tris, (
                 'switch %s -> finishes tris %s vs fresh %s' % (
                     src_tag, got[1], fresh_tris))
@@ -978,7 +978,7 @@ def test_scene_survives_switch_after_garage():
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None
         house_n = len(_drawn(view._scene))
-        assert house_n == 134   # t933u roof overhang dress; t930u: siding trim, no base band; BL-3: was 125 (later 3D additions)
+        assert house_n == 156   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u: siding trim, no base band; BL-3: was 125 (later 3D additions)
 
         view.begin_model_swap()
         assert view._scene is None
@@ -992,7 +992,7 @@ def test_scene_survives_switch_after_garage():
         faces, kw, _key = payloads['finishes']
         view.set_model(faces, reset=True, items=kw.get('items'))
         assert view._scene is not None, 'finishes after garage left _scene None'
-        assert len(_drawn(view._scene)) == 142   # t933u roof overhang dress; t930u: siding trim, no base band; BL-3: was 130
+        assert len(_drawn(view._scene)) == 164   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u: siding trim, no base band; BL-3: was 130
 
         view.begin_model_swap()
         faces, kw, _key = payloads['house']
