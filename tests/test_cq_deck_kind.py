@@ -213,3 +213,27 @@ def test_diagonal_decking_is_drawn_at_45_degrees(app):
     xs = [p[0] for f in diag for p in f['v']]
     ys = [p[1] for f in diag for p in f['v']]
     assert min(xs) >= -0.01 and max(xs) <= 192.01 and min(ys) >= 239.99 and max(ys) <= 384.01
+
+
+def test_stairs_go_on_the_free_side_away_from_the_house():
+    import viewer3d
+    # attached on the south wall: ledger y0 (house side), stairs on the far side
+    d = deck()
+    g = dd.design_deck(d, [HOUSE])
+    assert (g.get('ledger') or {}).get('edge') == 'y0'
+    assert viewer3d._deck_stair_side(g, [HOUSE]) == 'y1'
+    # freestanding deck 10 in off the west wall: never the side facing the house
+    d = deck(x=-202, y=40, w=192, h=144, attachment='freestanding')
+    g = dd.design_deck(d, [HOUSE])
+    assert not (g.get('ledger') or {}).get('edge')
+    assert viewer3d._deck_stair_side(g, [HOUSE]) == 'x0'
+    # deck in an L corner: ledger on one wall, the other house wall on the opposite
+    # side is not free either
+    wing = {'type': 'room', 'id': 'w', 'x': 0, 'y': 384, 'w': 360, 'h': 120, 'label': 'Wing'}
+    d = deck(x=0, y=240, w=192, h=144, attachment='attached')
+    g = dd.design_deck(d, [HOUSE, wing])
+    side = viewer3d._deck_stair_side(g, [HOUSE, wing])
+    assert side not in ('y0', 'y1')
+    assert side == 'x0'                 # the open end, away from the house
+    # no house given: old rule (opposite the ledger)
+    assert viewer3d._deck_stair_side(dd.design_deck(deck(), [HOUSE])) == 'y1'

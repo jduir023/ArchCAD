@@ -6500,7 +6500,7 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
         edges = [(x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)]
         names = ['y0', 'y1', 'x0', 'x1']
         stair = lay['stairs']
-        stair_side = _deck_stair_side(lay)
+        stair_side = _deck_stair_side(lay, house_items)
         for (a0, b0, a1, b1), nm in zip(edges, names):
             if nm == led:
                 continue
@@ -6522,7 +6522,7 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
     # stairs on the open side opposite the ledger (or the far side)
     st = lay['stairs']
     if st['risers'] >= 1:
-        side = _deck_stair_side(lay)
+        side = _deck_stair_side(lay, house_items)
         rise = st['riser_in']
         tr = st['tread_in']
         w = st['width_in']
@@ -6557,11 +6557,68 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
         _prism(faces, pts, grade, grade + 3.5, 'foundation', 1)
 
 
-def _deck_stair_side(lay):
+_STAIR_HOUSE_TOL_IN = 12.5      # an edge this close to the house is not a free side
+
+
+def _house_rects(house_items):
+    out = []
+    for d in house_items or ():
+        try:
+            if d.get('type') == 'room':
+                x, y = float(d.get('x', 0)), float(d.get('y', 0))
+                w, h = float(d.get('w', 0)), float(d.get('h', 0))
+                out.append((min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h)))
+            elif d.get('type') == 'wall':
+                xa, ya = float(d.get('x1', 0)), float(d.get('y1', 0))
+                xb, yb = float(d.get('x2', 0)), float(d.get('y2', 0))
+                out.append((min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _deck_stair_side(lay, house_items=None):
+    """Edge of the deck the stairs go on: a free side (not the ledger, not
+    against the house), the one farthest from the house; with no house
+    nearby, the side opposite the ledger as before."""
     led = (lay.get('ledger') or {}).get('edge')
-    if led:
-        return {'y0': 'y1', 'y1': 'y0', 'x0': 'x1', 'x1': 'x0'}[led]
-    return 'y1' if lay['joist_axis'] == 'x' else 'x1'
+    opp = {'y0': 'y1', 'y1': 'y0', 'x0': 'x1', 'x1': 'x0'}
+    default = opp[led] if led else ('y1' if lay['joist_axis'] == 'x' else 'x1')
+    rects = _house_rects(house_items)
+    if not rects:
+        return default
+    x0, y0, x1, y1 = lay['bb']
+    tol = _STAIR_HOUSE_TOL_IN
+    segs = {'y0': (x0, y0, x1, y0), 'y1': (x0, y1, x1, y1),
+            'x0': (x0, y0, x0, y1), 'x1': (x1, y0, x1, y1)}
+
+    def touches(seg):
+        sx0, sy0, sx1, sy1 = seg
+        for rx0, ry0, rx1, ry1 in rects:
+            dx = max(rx0 - sx1, sx0 - rx1, 0.0)
+            dy = max(ry0 - sy1, sy0 - ry1, 0.0)
+            if dx <= tol and dy <= tol:
+                # a corner touch on a perpendicular edge is not "against" it
+                along = (min(sx1, rx1) - max(sx0, rx0)) if sy0 == sy1 else (min(sy1, ry1) - max(sy0, ry0))
+                if along > 1.0:
+                    return True
+        return False
+
+    hx0 = min(r[0] for r in rects)
+    hy0 = min(r[1] for r in rects)
+    hx1 = max(r[2] for r in rects)
+    hy1 = max(r[3] for r in rects)
+    hcx, hcy = (hx0 + hx1) / 2.0, (hy0 + hy1) / 2.0
+    free = [k for k, s in segs.items() if k != led and not touches(s)]
+    if not free:
+        return default
+
+    def away(k):
+        sx0, sy0, sx1, sy1 = segs[k]
+        mx, my = (sx0 + sx1) / 2.0, (sy0 + sy1) / 2.0
+        return (math.hypot(mx - hcx, my - hcy), k == default)
+
+    return max(free, key=away)
 
 
 def _ground(faces, bb, kind):
