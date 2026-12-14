@@ -1234,6 +1234,71 @@ def _raised_wall_rises(items):
         return {}
 
 
+# Library window / door symbols (w_sh_30, d_single_32, ...) that sit on a wall
+# are real openings in 3D: the same cut, casing, glass, shutters and door leaf
+# the Window and Door tool items get. Anything else stays a fixture.
+_SYM_SKIP = ('round', 'octagon', 'garden', 'corner', 'skylight', 'bay', 'bow',
+             'pet', 'access', 'revolv', 'gate', 'garage', 'overhead', 'rollup',
+             'roll up', 'coiling', 'gar ')
+_SYM_WIN_H = 36.0      # Window tool default rough-opening height (in)
+
+
+def _symbol_openings(items):
+    """[(fixture dict, tool-style window/door dict)] for wall-capable symbols.
+
+    Windows: the symbol's centre line is the wall line, width = symbol width.
+    Swing doors (drawn with the door-swing symbol) have the wall line on the
+    symbol's bottom edge and swing toward its top; other door symbols use the
+    centre line. The caller decides which ones actually lie on a wall."""
+    out = []
+    try:
+        from fixture3d import classify_fixture, _meta, _xform
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._symbol_openings')
+        return out
+    specs = _specs()
+    for d in items:
+        if d.get('type') != 'fixture':
+            continue
+        ft = str(d.get('fixture_type', ''))
+        if not (ft.startswith('w_') or ft.startswith('d_') or ft.startswith('o_')):
+            continue
+        spec = specs.get(ft)
+        label = spec[0] if spec else ft
+        cat = spec[1] if spec else ''
+        draw = spec[4] if spec and len(spec) > 4 else None
+        blob = ('%s %s' % (ft, label)).lower()
+        if any(k in blob for k in _SYM_SKIP) or ft.startswith('o_'):
+            continue
+        try:
+            fam = classify_fixture(ft, label, cat, draw)
+            w, h = float(d.get('w', 0)), float(d.get('h', 0))
+            rot = float(d.get('rotation', 0))
+            px, py = float(d.get('x', 0)), float(d.get('y', 0))
+        except (TypeError, ValueError):
+            continue
+        if fam not in ('window', 'door') or w < 6 or h < 1:
+            continue
+        keep = {k: v for k, v in d.items() if k.startswith('_')}
+        keep['id'] = d.get('id')
+        if fam == 'window':
+            a = _xform(0.0, h / 2.0, w, h, rot, px, py)
+            b = _xform(w, h / 2.0, w, h, rot, px, py)
+            wh = 18.0 if any(k in blob for k in ('transom', 'clerestory')) else _SYM_WIN_H
+            keep.update({'type': 'window', 'x1': a[0], 'y1': a[1], 'x2': b[0], 'y2': b[1],
+                         'height': wh})
+        else:
+            name = _meta(draw)[0]
+            ly = h if name == '_r_door' else h / 2.0     # swing symbols: wall line at the bottom edge
+            a = _xform(0.0, ly, w, h, rot, px, py)
+            keep.update({'type': 'door', 'x': a[0], 'y': a[1], 'width': w, 'height': 80.0,
+                         'rotation': rot, 'swing': 'left', 'direction': 'in'})
+            if any(k in blob for k in ('patio', 'french')):
+                keep['door_style'] = 'glass'
+        out.append((d, keep))
+    return out
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     items = list(items) + _implied_basement_walls(items)
     rises = _raised_wall_rises(items)
@@ -1272,7 +1337,9 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     # and edges two rooms share are one wall (no double wall).
     walls.extend(_implied_walls_from_rooms(items, wall_h, walls))
     claimed = set()
-    for d in items:
+    sym = _symbol_openings(items)
+    sym_of = {id(v): f for f, v in sym}
+    for d in list(items) + [v for _f, v in sym]:
         story = _item_story(d)
         if d.get('type') in ('door', 'cased_opening'):
             if d.get('type') == 'cased_opening':
@@ -1312,6 +1379,8 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         if best_i is None:
             continue
         claimed.add(id(d))
+        if id(d) in sym_of:
+            sym_of[id(d)]['_hosted_sym'] = True     # drawn as the opening, not as a fixture
         host = walls[best_i]
         zbase = host.get('z0', _story_z0(story, wall_h))
         wh = host.get('height', wall_h)
@@ -5516,7 +5585,7 @@ def _fixtures(faces, items, wall_h, grade=None):
                 decks.append((float(r.get('x', 0)), float(r.get('y', 0)),
                               float(r.get('x', 0)) + float(r.get('w', 24)), float(r.get('y', 0)) + float(r.get('h', 24))))
     for d in items:
-        if d.get('type') != 'fixture':
+        if d.get('type') != 'fixture' or d.get('_hosted_sym'):
             continue
         if _RICH:
             marks.append((len(faces), d.get('_uid3d')))

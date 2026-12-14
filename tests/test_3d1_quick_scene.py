@@ -379,3 +379,91 @@ def test_bridge_builds_gpu_objects_without_a_window():
     assert tex is br.texture('metalrib', 'normal')
     br.set_scene(sc)        # rebuild replaces geometry without error
     assert br.meshCount() == len(sc.meshes)
+
+
+# --- Wall-hosted window / door library symbols are real openings (Dec 13, owner) ---
+import collections as _sym_col
+
+
+def _sym_room_items():
+    return [{'type': 'room', 'id': 'r1', 'x': 0, 'y': 0, 'w': 240, 'h': 144, 'label': 'A'},
+            {'type': 'room', 'id': 'r2', 'x': 240, 'y': 0, 'w': 144, 'h': 144, 'label': 'B'}]
+
+
+def _sym_fx(ftype, x, y, w, h, rot=0.0, uid=None):
+    d = {'type': 'fixture', 'id': 'f' + ftype + str(x), 'fixture_type': ftype,
+         'x': x, 'y': y, 'w': w, 'h': h, 'rotation': rot}
+    if uid:
+        d['_uid3d'] = uid
+    return d
+
+
+def _sym_mats(items, rich):
+    faces = v3.build_model([dict(i) for i in items], include_roof=False, rich=rich)
+    return _sym_col.Counter(f['m'] for f in faces)
+
+
+def test_sym_window_on_wall_matches_the_window_tool():
+    for rich in (False, True):
+        sym = _sym_room_items() + [_sym_fx('w_sh_30', 60, -12, 30, 24)]
+        tool = _sym_room_items() + [{'type': 'window', 'id': 'w', 'x1': 60, 'y1': 0,
+                                     'x2': 90, 'y2': 0, 'height': 36}]
+        a, b = _sym_mats(sym, rich), _sym_mats(tool, rich)
+        assert a == b, (rich, a, b)
+        assert a['glass'] >= 1 and a['frame'] >= 1 and a['furniture'] == 0
+
+
+def test_sym_door_on_wall_matches_the_door_tool():
+    sym = _sym_room_items() + [_sym_fx('d_single_32', 20, -32, 32, 32)]   # wall line = bottom edge y=0
+    tool = _sym_room_items() + [{'type': 'door', 'id': 'd', 'x': 20, 'y': 0, 'width': 32,
+                                 'height': 80, 'rotation': 0, 'swing': 'left', 'direction': 'in'}]
+    for rich in (False, True):
+        a, b = _sym_mats(sym, rich), _sym_mats(tool, rich)
+        assert a == b, (rich, a, b)
+        assert a['door'] >= 1 and a['furniture'] == 0
+
+
+def test_sym_window_symbol_cuts_the_wall():
+    plain = _sym_mats(_sym_room_items(), False)
+    cut = _sym_mats(_sym_room_items() + [_sym_fx('w_dh_30', 60, -12, 30, 24)], False)
+    assert cut['wall_ext'] != plain['wall_ext']          # skin is re-sliced around the opening
+    assert cut['glass'] == 1 and cut['frame'] > plain['frame']
+    assert cut['shutter'] > 0                            # drawing shutter setting (louver) reaches it
+
+
+def test_sym_off_wall_symbol_is_unchanged():
+    items = _sym_room_items() + [_sym_fx('w_sh_30', 60, 60, 30, 24), _sym_fx('d_single_32', 150, 60, 32, 32)]
+    m = _sym_mats(items, False)
+    assert m['furniture'] > 0 and m['glass'] == 0 and m['shutter'] == 0
+    assert m['wall_ext'] == _sym_mats(_sym_room_items(), False)['wall_ext']
+
+
+def test_sym_closet_door_on_interior_wall_has_no_shutters():
+    # x = 240 is the interior wall between the two rooms
+    items = _sym_room_items() + [_sym_fx('d_bifold_48', 216, 40, 48, 12, 90.0)]
+    m = _sym_mats(items, False)
+    assert m['furniture'] == 0 and m['shutter'] == 0 and m['door'] > 0
+
+
+def test_sym_uid_follows_the_symbol_for_picking():
+    items = _sym_room_items() + [_sym_fx('w_sh_30', 60, -12, 30, 24, uid=77)]
+    faces = v3.build_model([dict(i) for i in items], include_roof=False, rich=True)
+    assert any(f.get('uid') == 77 and f.get('part') == 'opening' for f in faces)
+
+
+def test_sym_plan_without_symbols_is_unchanged():
+    items = [{'type': 'wall', 'id': 'w%d' % i, 'x1': a, 'y1': b, 'x2': c, 'y2': d,
+              'wall_type': 'exterior_6'} for i, (a, b, c, d) in enumerate(
+                  [(0, 0, 240, 0), (240, 0, 240, 144), (240, 144, 0, 144), (0, 144, 0, 0)])]
+    items += [{'type': 'window', 'id': 'x', 'x1': 60, 'y1': 0, 'x2': 96, 'y2': 0, 'height': 36},
+              {'type': 'door', 'id': 'y', 'x': 150, 'y': 144, 'width': 36, 'height': 80, 'rotation': 0}]
+    # integ face output carries run-to-run ids, so compare against the no-symbol path directly
+    assert v3._symbol_openings([dict(i) for i in items]) == []
+    faces = v3.build_model([dict(i) for i in items], include_roof=False, rich=True)
+    real = v3._symbol_openings
+    v3._symbol_openings = lambda _items: []
+    try:
+        base = v3.build_model([dict(i) for i in items], include_roof=False, rich=True)
+    finally:
+        v3._symbol_openings = real
+    assert len(faces) == len(base)
