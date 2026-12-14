@@ -81,3 +81,84 @@ def test_rotation_field_still_rotates_a_free_door(win):
     assert abs(d.rotation() - 90.0) < 1e-6
 
 
+# -- S2 / S3 / S4 --------------------------------------------------------------------------------
+
+def _wall(win, **kw):
+    from items import WallItem
+    w = WallItem(0, 0, 240, 0, 'exterior_6')
+    for k, v in kw.items():
+        setattr(w, k, v)
+    win._canvas.scene().addItem(w)
+    _select(win, w)
+    return w
+
+
+@pytest.mark.parametrize('txt', ['-5', '99999'])
+def test_wall_height_refuses_bad_values_and_shows_the_stored_one(win, txt):
+    w = _wall(win, height_in=108.0)
+    shown = win._prop_elev_h.text()
+    _type(win, win._prop_elev_h, txt)
+    assert w.height_in == 108.0
+    assert win._prop_elev_h.text() == shown          # back to the stored value, not -5 / 99999
+    assert win._status.currentMessage()
+
+
+def test_wall_height_zero_and_blank_mean_auto_and_show_it(win):
+    w = _wall(win, height_in=108.0)
+    for txt in ('0', ''):
+        w.height_in = 108.0
+        _select(win, w)
+        _type(win, win._prop_elev_h, txt)
+        assert w.height_in is None
+        assert win._prop_elev_h.value() == 0.0
+
+
+def test_wall_height_accepts_a_normal_edit_and_the_limit(win):
+    w = _wall(win, height_in=108.0)
+    _type(win, win._prop_elev_h, "10'")
+    assert abs(w.height_in - 120.0) < 1e-6
+    _type(win, win._prop_elev_h, "30'")
+    assert abs(w.height_in - 360.0) < 1e-6
+    _type(win, win._prop_elev_h, "31'")
+    assert abs(w.height_in - 360.0) < 1e-6
+
+
+def _roof(win, **kw):
+    from items import RoofItem
+    r = RoofItem(240, 120, 6)
+    for k, v in kw.items():
+        setattr(r, k, v)
+    win._canvas.scene().addItem(r)
+    _select(win, r)
+    return r
+
+
+@pytest.mark.parametrize('field', ['_prop_elev_h', '_prop_overhang', '_prop_ridge_at'])
+@pytest.mark.parametrize('txt', ['-5', '99999'])
+def test_roof_fields_refuse_bad_values_and_show_the_stored_one(win, field, txt):
+    r = _roof(win, peak_in=96.0, overhang_in=12.0, ridge_at=0.25)
+    before = (r.peak_in, r.overhang_in, r.ridge_at)
+    box = getattr(win, field)
+    shown = box.text()
+    _type(win, box, txt)
+    assert (r.peak_in, r.overhang_in, r.ridge_at) == before
+    assert box.text() == shown
+
+
+def test_ridge_at_is_never_stored_as_a_huge_fraction(win):
+    r = _roof(win)
+    _type(win, win._prop_ridge_at, '99999')
+    assert r.ridge_at is None or r.ridge_at <= 2.0
+    _type(win, win._prop_ridge_at, "20'")           # 240 in from the front eave on a 240 in span
+    assert r.ridge_at is not None and 0.0 < r.ridge_at <= 2.0
+
+
+def test_wall_length_has_a_limit(win):
+    w = _wall(win)
+    _type(win, win._prop_line_length, '99999')
+    assert abs(w.line().length() - 240.0) < 1e-6
+    assert win._prop_line_length.text() == "20'"
+    _type(win, win._prop_line_length, "30'")
+    assert abs(w.line().length() - 360.0) < 1e-6
+
+

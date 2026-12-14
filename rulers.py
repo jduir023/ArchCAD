@@ -245,7 +245,7 @@ def fmt_ft_in(inches: float) -> str:
 _BAD_STYLE = 'border: 1px solid #d04040; background: #2a1414;'
 
 
-def mark_length_field(widget, ok: bool, text: str = '') -> None:
+def mark_length_field(widget, ok: bool, text: str = '', reason: str = '') -> None:
     """Red border and a tooltip on a rejected length; put them back when fixed."""
     if widget is None:
         return
@@ -259,6 +259,9 @@ def mark_length_field(widget, ok: bool, text: str = '') -> None:
         return
     widget.setProperty('_cp_bad', True)
     widget.setStyleSheet(_BAD_STYLE)
+    if reason:
+        widget.setToolTip(f'{reason}\nThe old value was kept.')
+        return
     widget.setToolTip(
         f'Could not read "{text}" as a length, so the old value was kept.\n'
         "Type feet and inches like 12'-6\", 12' 6 1/2\", 12 6, 6 in, or 72 (inches).")

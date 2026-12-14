@@ -335,6 +335,15 @@ def parse_drywall_in(raw, default: float = _DRYWALL_IN_AUTO):
 
 _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
+# Properties limits (inches). Typing past one is refused and the stored value comes back.
+PROP_MAX_WALL_HEIGHT_IN = 360.0    # 30 ft wall
+PROP_MAX_PEAK_IN = 480.0           # 40 ft roof peak
+PROP_MAX_OVERHANG_IN = 72.0        # 6 ft eave overhang
+PROP_MAX_ELEV_IN = 600.0           # base / floor / plate
+PROP_MAX_SIZE_IN = 12000.0         # 1000 ft
+PROP_MAX_POS_IN = 60000.0          # 5000 ft from the origin
+PROP_MAX_LINE_LENGTH_IN = 6000.0   # 500 ft wall / line
+PROP_MAX_RIDGE_SPAN_FACTOR = 2.0   # ridge at most 2 spans back from the front eave
 DECK_HEIGHT_RANGE_ERR = (
     'Porch height "{0}" is over 20 ft; enter feet-inches like 4\'6"'
 )
@@ -1831,13 +1840,41 @@ class _FeetBox(QLineEdit):
         parsed = parse_length_in(body, allow_zero=True)
         return None if parsed is None else sign * parsed
 
+    def set_limits(self, min_in=None, max_in=None, what=''):
+        """Allowed range in inches (None = open). An entry outside it is refused
+        with a message and the field goes back to the stored value."""
+        self._min_in = min_in
+        self._max_in = max_in
+        self._what = str(what or 'This value')
+
+    def _range_problem(self, parsed):
+        from items import _ft
+        lo = getattr(self, '_min_in', None)
+        hi = getattr(self, '_max_in', None)
+        if parsed is None:
+            return ''
+        if lo is not None and parsed < lo - 1e-9:
+            return f'{self._what} cannot be below {_ft(lo / 12.0)}.'
+        if hi is not None and parsed > hi + 1e-9:
+            return f'{self._what} cannot be more than {_ft(hi / 12.0)}.'
+        return ''
+
     def _check_entry(self):
         from rulers import mark_length_field
         text = self.text().strip()
-        ok = self._parse(text) is not None
+        parsed = self._parse(text)
+        problem = self._range_problem(parsed)
+        ok = parsed is not None and not problem
         if not ok:
             self.setValue(self._last)
-        mark_length_field(self, ok, text)
+        mark_length_field(self, ok, text, problem)
+        if problem:
+            st = getattr(self.window(), '_status', None)
+            if st is not None:
+                try:
+                    st.showMessage(problem + ' The old value was kept.', 8000)
+                except Exception:
+                    pass
 
     def value(self) -> float:
         parsed = self._parse(self.text())
@@ -3194,6 +3231,15 @@ class MainWindow(QMainWindow):
         self._prop_elev_h.set_zero_text('Auto')
         self._prop_ridge_at.set_zero_text('Centered')
         self._prop_overhang.set_zero_text('Auto')
+        # S3: sane limits; an entry outside them is refused and the stored value comes back.
+        self._prop_overhang.set_limits(0.0, PROP_MAX_OVERHANG_IN, 'Roof overhang')
+        self._prop_elev.set_limits(0.0, PROP_MAX_ELEV_IN, 'Base / floor / plate height')
+        self._prop_elev_h.set_limits(0.0, PROP_MAX_WALL_HEIGHT_IN, 'Height')
+        self._prop_ridge_at.set_limits(0.0, None, 'Ridge position')
+        self._prop_w.set_limits(0.0, PROP_MAX_SIZE_IN, 'Size')
+        self._prop_h.set_limits(0.0, PROP_MAX_SIZE_IN, 'Size')
+        self._prop_x.set_limits(-PROP_MAX_POS_IN, PROP_MAX_POS_IN, 'Position')
+        self._prop_y.set_limits(-PROP_MAX_POS_IN, PROP_MAX_POS_IN, 'Position')
         rform.addRow('Ridge:', self._prop_ridge)
         rform.addRow('Ridge at:', self._prop_ridge_at)
         rform.addRow('Overhang:', self._prop_overhang)
@@ -11371,6 +11417,7 @@ class MainWindow(QMainWindow):
             self._prop_elev_lbl.setText('Base:')
             self._prop_elev.setValue(float(item.elev_in or 0))
             self._prop_elev_h_lbl.setText('Height:')
+            self._prop_elev_h.set_limits(0.0, PROP_MAX_WALL_HEIGHT_IN, 'Wall height')
             self._prop_elev_h.setValue(float(item.height_in or 0))
             self._prop_h_row.setVisible(True)
             self._prop_ridge_row.setVisible(False)
@@ -11379,10 +11426,13 @@ class MainWindow(QMainWindow):
             self._prop_elev_lbl.setText('Plate:')
             self._prop_elev.setValue(float(item.plate_in or 0))
             self._prop_elev_h_lbl.setText('Peak:')
+            self._prop_elev_h.set_limits(0.0, PROP_MAX_PEAK_IN, 'Roof peak')
             self._prop_elev_h.setValue(float(item.peak_in or 0))
             self._prop_ridge.setCurrentIndex(1 if item.ridge == 'x' else 0)
             span = item.rect().height() if item.ridge == 'x' else item.rect().width()
             at = 0.0 if item.ridge_at is None else float(item.ridge_at) * span
+            self._prop_ridge_at.set_limits(
+                0.0, max(1.0, span) * PROP_MAX_RIDGE_SPAN_FACTOR, 'Ridge position')
             self._prop_ridge_at.setValue(at)
             self._prop_overhang.setValue(float(item.overhang_in or 0))
             self._prop_h_row.setVisible(True)
@@ -11964,9 +12014,16 @@ class MainWindow(QMainWindow):
         text  = self._prop_line_length.text().strip()
         new_inches = self._parse_length_to_inches(text)
         from rulers import mark_length_field
+        too_long = new_inches is not None and new_inches > PROP_MAX_LINE_LENGTH_IN
         mark_length_field(self._prop_line_length,
-                          new_inches is not None and new_inches > 0, text)
-        if new_inches is None or new_inches <= 0:
+                          new_inches is not None and 0 < new_inches <= PROP_MAX_LINE_LENGTH_IN, text,
+                          'Length cannot be more than %s.' % _ft_fn(PROP_MAX_LINE_LENGTH_IN / 12.0)
+                          if too_long else '')
+        if too_long:
+            self._status.showMessage(
+                'Length cannot be more than %s. The old value was kept.'
+                % _ft_fn(PROP_MAX_LINE_LENGTH_IN / 12.0), 8000)
+        if new_inches is None or new_inches <= 0 or too_long:
             if isinstance(item, _DimItem):
                 L = math.hypot(item.dx, item.dy)
             else:
