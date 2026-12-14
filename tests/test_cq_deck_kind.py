@@ -248,7 +248,7 @@ def test_porch_roof_follows_house_roof_style_and_pitch(app):
         faces = viewer3d.build_model([HOUSE, porch, roof], include_roof=True,
                                      roof_style=style, roof_pitch=pitch)
         return [f for f in faces if f['m'] == 'roof'
-                and min(p[1] for p in f['v']) >= 200 and len(f['v']) >= 3]
+                and min(p[1] for p in f['v']) >= 140 and len(f['v']) >= 3]   # the porch ridge now runs out from the house and ties into it (starts at y~144)
 
     for style in ('gable', 'hip'):
         for pitch in (4.0, 8.0):
