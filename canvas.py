@@ -1288,6 +1288,9 @@ class CADCanvas(QGraphicsView):
                 if self._tool == TOOL_DECK:
                     self._preview.kind = 'Deck'
                     self._preview.label = ''
+                    # Start with the design height so Properties never shows a blank field.
+                    from takeoff_rules import DECK_DEFAULT_HEIGHT_IN
+                    self._preview.deck_height_in = DECK_DEFAULT_HEIGHT_IN
                     for _k, _v in (getattr(self, '_deck_tool_opts', None) or {}).items():
                         setattr(self._preview, _k, _v)
                 self._apply_draw_elev(self._preview)

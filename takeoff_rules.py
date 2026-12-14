@@ -1062,6 +1062,10 @@ def guard_required(height_in: float) -> bool:
 
 # ── the design ───────────────────────────────────────────────────────────────
 
+# Walking-surface height a Deck / Porch is designed at when none is entered.
+DECK_DEFAULT_HEIGHT_IN = 36.0
+
+
 def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> dict:
     """Full framing design for one Deck / Porch / Patio room dict."""
     kind = effective_kind(deck)
@@ -1072,7 +1076,8 @@ def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> d
     notes: list[str] = []
     warnings: list[str] = []          # visible Code Check WARN rows (a setting was overridden)
     height = deck.get('deck_height_in')
-    height = _f(height, 36.0) if height not in (None, '') else 36.0
+    height = (_f(height, DECK_DEFAULT_HEIGHT_IN) if height not in (None, '')
+              else DECK_DEFAULT_HEIGHT_IN)
     out = {'kind': kind, 'bb': bb, 'height_in': height, 'flags': flags, 'notes': notes, 'warnings': warnings,
            'preliminary': PRELIM, 'label': str(deck.get('label') or kind)}
     if kind == 'Patio':

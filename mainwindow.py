@@ -11481,7 +11481,11 @@ class MainWindow(QMainWindow):
         self._set_deck_height_field_error(None)
         inches = getattr(item, 'deck_height_in', None)
         self._prop_deck_height.blockSignals(True)
-        if inches is None:
+        if inches is None and kind in ('Deck', 'Porch'):
+            # Kind decks are designed at the default height; show it, not a blank.
+            from takeoff_rules import DECK_DEFAULT_HEIGHT_IN
+            self._prop_deck_height.setText(_ft(DECK_DEFAULT_HEIGHT_IN / 12.0))
+        elif inches is None:
             self._prop_deck_height.clear()
         else:
             self._prop_deck_height.setText(_ft(float(inches) / 12.0))
@@ -11506,6 +11510,10 @@ class MainWindow(QMainWindow):
             # red border so the operator can fix it; do not push undo.
             return
         old = getattr(item, 'deck_height_in', None)
+        if old is None and new is not None and getattr(item, 'kind', None) in ('Deck', 'Porch'):
+            from takeoff_rules import DECK_DEFAULT_HEIGHT_IN
+            if abs(float(new) - DECK_DEFAULT_HEIGHT_IN) < 0.01:
+                new = None              # the shown default, not an edit: no undo step
         if old == new or (old is None and new is None):
             if not err:
                 self._props_updating = True

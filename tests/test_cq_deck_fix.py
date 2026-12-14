@@ -176,3 +176,24 @@ def test_code_check_shows_pe_flags_for_a_kind_deck():
     cr = CodeChecker().run(copy.deepcopy([HOUSE, deck()]), st)
     rows = [i for i in cr.issues if i.element == 'Deck PE (Kind)']
     assert rows and rows[0].severity == 'WARN' and 'snow' in rows[0].provided
+
+
+def test_deck_height_field_shows_design_height_not_blank(win):
+    import takeoff_rules as dd
+    d = deck()
+    d.pop('deck_height_in', None)
+    r = _add(win, d)
+    assert r.deck_height_in is None
+    _select(win, r)
+    txt = win._prop_deck_height.text()
+    assert txt.strip() != ''
+    from mainwindow import parse_deck_height_in
+    assert abs(parse_deck_height_in(txt)[0] - dd.DECK_DEFAULT_HEIGHT_IN) < 0.01
+    n = win._canvas._undo_stack.count()
+    win._prop_commit_deck_height()            # the shown default is not an edit
+    assert r.deck_height_in is None
+    assert win._canvas._undo_stack.count() == n
+    win._prop_deck_height.setText('4\'')
+    win._prop_commit_deck_height()
+    assert abs(r.deck_height_in - 48.0) < 0.01
+
