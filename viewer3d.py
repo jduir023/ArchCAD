@@ -9274,13 +9274,16 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _add_kind_deck(faces, g, kind, _house,
                                    _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx))
                 # A porch roof that is drawn (a roof item over the porch) is kept.
+                # It follows the house roof: the 3D Gable/Hip pick and the house
+                # pitch, with the house eave, not a flat slab.
                 for _rf in [d for d in g['items'] if d.get('type') == 'roof']:
                     _rb = _footprint(_rf)
                     if _rb and _dd.stored_kind(_kr[0]) == 'Porch':
                         _gz = _grade_z(kind) + float(_kr[0].get('deck_height_in') or 36.0)
                         _rz = _gz + float(wall_h)
-                        _prism(faces, [(_rb[0], _rb[1]), (_rb[2], _rb[1]), (_rb[2], _rb[3]),
-                                       (_rb[0], _rb[3])], _rz, _rz + 6.0, 'roof', 1)
+                        _pst = roof_style if roof_style in ROOF_STYLES else 'gable'
+                        for _f in _roof_faces(_rb, _rz, roof_pitch, _pst, eave_in, 1):
+                            faces.append(_f)
                 continue
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
             _hr = [d for d in (primary or {}).get('items', ())

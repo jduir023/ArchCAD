@@ -237,3 +237,36 @@ def test_stairs_go_on_the_free_side_away_from_the_house():
     assert side == 'x0'                 # the open end, away from the house
     # no house given: old rule (opposite the ledger)
     assert viewer3d._deck_stair_side(dd.design_deck(deck(), [HOUSE])) == 'y1'
+
+
+def test_porch_roof_follows_house_roof_style_and_pitch(app):
+    import viewer3d
+    porch = deck(kind='Porch', deck_height_in=18)
+    roof = {'type': 'roof', 'id': 'pr', 'x': 0, 'y': 240, 'w': 192, 'h': 144, 'pitch': 6}
+
+    def porch_roof(style, pitch):
+        faces = viewer3d.build_model([HOUSE, porch, roof], include_roof=True,
+                                     roof_style=style, roof_pitch=pitch)
+        return [f for f in faces if f['m'] == 'roof'
+                and min(p[1] for p in f['v']) >= 200 and len(f['v']) >= 3]
+
+    for style in ('gable', 'hip'):
+        for pitch in (4.0, 8.0):
+            pr = porch_roof(style, pitch)
+            assert pr, (style, pitch)
+            zs = [p[2] for f in pr for p in f['v']]
+            assert max(zs) - min(zs) > 12.0          # pitched, not a flat slab
+            # slope of a roof plane = house pitch
+            slopes = set()
+            for f in pr:
+                v = f['v']
+                nx = ny = nz = 0.0
+                for i in range(len(v)):
+                    a, b = v[i], v[(i + 1) % len(v)]
+                    nx += (a[1] - b[1]) * (a[2] + b[2])
+                    ny += (a[2] - b[2]) * (a[0] + b[0])
+                    nz += (a[0] - b[0]) * (a[1] + b[1])
+                if abs(nz) > 1e-6:
+                    slopes.add(round(12.0 * (nx * nx + ny * ny) ** 0.5 / abs(nz), 2))
+            assert pitch in slopes, (style, pitch, slopes)
+    assert len(porch_roof('hip', 6.0)) != len(porch_roof('gable', 6.0))
