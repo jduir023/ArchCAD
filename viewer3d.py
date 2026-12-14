@@ -4431,6 +4431,8 @@ def _hip_room_rects(items, pitch):
             continue
         if 'deck' in str(d.get('label', '')).lower():
             continue
+        if __import__("takeoff_rules").stored_kind(d) in ('Deck', 'Porch', 'Patio'):
+            continue
         try:
             x = float(d.get('x', 0))
             y = float(d.get('y', 0))
@@ -6202,6 +6204,161 @@ def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None,
            rail_z0, rail_z1, 'rail', 1)
 
 
+
+def _add_kind_deck(faces, g, foundation, house_items, design=None):
+    """Deck feature: a Deck / Porch room with a saved Kind. Framing comes from
+    takeoff_rules.design_deck (the same design the estimator and Code Check read)."""
+    import takeoff_rules as dd
+    lay = design
+    if lay is None:
+        return
+    x0, y0, x1, y1 = lay['bb']
+    grade = _grade_z(foundation)
+    top = grade + float(lay['height_in'])
+    if lay.get('patio'):
+        _prism(faces, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], grade, grade + 4.0, 'foundation', 1)
+        return
+    t = 1.5
+    board = 1.0 if lay['decking'] == '5/4 wood' else 1.5
+    # decking boards, perpendicular to the joists (diagonal: drawn as strips too, marked)
+    bw, gap = 5.5, lay['decking_gap_in']
+    along_x = lay['joist_axis'] == 'y'      # joists run along y -> boards run along x
+    lo, hi = (y0, y1) if along_x else (x0, x1)
+    p = lo
+    while p < hi - 0.01:
+        q = min(p + bw, hi)
+        pts = ([(x0, p), (x1, p), (x1, q), (x0, q)] if along_x
+               else [(p, y0), (q, y0), (q, y1), (p, y1)])
+        _prism(faces, pts, top - board, top, 'deck', 1)
+        p = q + gap
+    frame_top = top - board - 0.05
+    depth = framing_layout.joist_depth_in(lay['joist_size'], 7.25)
+    frame_bot = max(grade + 0.35, frame_top - depth)
+    lx = along_x                           # ledger / beams run along x
+    # rim / ledger on the two edges across the joists
+    if lx:
+        sides = {'y0': [(x0, y0), (x1, y0), (x1, y0 + t), (x0, y0 + t)],
+                 'y1': [(x0, y1 - t), (x1, y1 - t), (x1, y1), (x0, y1)]}
+        ends = {'x0': [(x0, y0 + t), (x0 + t, y0 + t), (x0 + t, y1 - t), (x0, y1 - t)],
+                'x1': [(x1 - t, y0 + t), (x1, y0 + t), (x1, y1 - t), (x1 - t, y1 - t)]}
+    else:
+        sides = {'x0': [(x0, y0), (x0 + t, y0), (x0 + t, y1), (x0, y1)],
+                 'x1': [(x1 - t, y0), (x1, y0), (x1, y1), (x1 - t, y1)]}
+        ends = {'y0': [(x0 + t, y0), (x1 - t, y0), (x1 - t, y0 + t), (x0 + t, y0 + t)],
+                'y1': [(x0 + t, y1 - t), (x1 - t, y1 - t), (x1 - t, y1), (x0 + t, y1)]}
+    led = (lay.get('ledger') or {}).get('edge')
+    for k, pts in sides.items():
+        _prism(faces, pts, frame_bot, frame_top, 'deck_frame', 1)
+        _tally('deck_ledger' if k == led else 'deck_rim')
+    for pts in ends.values():
+        _prism(faces, pts, frame_bot, frame_top, 'deck_frame', 1)
+        _tally('deck_rim')
+    n = lay['n_joists']
+    for i in range(n):
+        off = min(max(lay['ledger_in'] * i / max(1, n - 1), 0.75), lay['ledger_in'] - 0.75)
+        if lx:
+            pts = [(x0 + off - 0.75, y0 + t), (x0 + off + 0.75, y0 + t),
+                   (x0 + off + 0.75, y1 - t), (x0 + off - 0.75, y1 - t)]
+        else:
+            pts = [(x0 + t, y0 + off - 0.75), (x1 - t, y0 + off - 0.75),
+                   (x1 - t, y0 + off + 0.75), (x0 + t, y0 + off + 0.75)]
+        _prism(faces, pts, frame_bot, frame_top, 'deck_frame', 1)
+        _tally('deck_joist')
+    bw2 = 1.5 * max(1, lay['beam_plies'])
+    bd = framing_layout.joist_depth_in(lay['beam_member'], 9.25)
+    bz0 = frame_bot - bd
+    ps = 5.5 if lay['post_size'] == '6x6' else 3.5
+    for s_ in lay['beams']:
+        if lx:
+            pts = [(x0, y0 + s_ - bw2 / 2), (x1, y0 + s_ - bw2 / 2),
+                   (x1, y0 + s_ + bw2 / 2), (x0, y0 + s_ + bw2 / 2)]
+        else:
+            pts = [(x0 + s_ - bw2 / 2, y0), (x0 + s_ + bw2 / 2, y0),
+                   (x0 + s_ + bw2 / 2, y1), (x0 + s_ - bw2 / 2, y1)]
+        _prism(faces, pts, bz0, frame_bot, 'deck_frame', 1)
+        _tally('deck_beam')
+        for a in lay['posts']:
+            a = min(max(a, ps / 2.0), lay['ledger_in'] - ps / 2.0)
+            px, py = (x0 + a, y0 + s_) if lx else (x0 + s_, y0 + a)
+            fd = float(lay.get('footing_dia_in') or 12)
+            _axis_box(faces, px, py, fd, fd, grade, grade + 2.0, 'foundation', 1)
+            if bz0 - (grade + 2.0) > 0.5:
+                s0 = len(faces)
+                _axis_box(faces, px, py, ps, ps, grade + 2.0, bz0, 'porch', 1)
+                _tag_faces(faces, s0, 'woodpost')
+                _tally('deck_post')
+    # guards on the open sides when the surface is more than 30 in above grade
+    if lay['guard']:
+        gh = lay['guard_height_in']
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            _axis_box(faces, x, y, 3.5, 3.5, top, top + gh, 'rail', 1)
+        edges = [(x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)]
+        names = ['y0', 'y1', 'x0', 'x1']
+        stair = lay['stairs']
+        stair_side = _deck_stair_side(lay)
+        for (a0, b0, a1, b1), nm in zip(edges, names):
+            if nm == led:
+                continue
+            horiz = b0 == b1
+            L = (a1 - a0) if horiz else (b1 - b0)
+            rp = ([(a0, b0 - 0.75), (a1, b0 - 0.75), (a1, b0 + 0.75), (a0, b0 + 0.75)] if horiz
+                  else [(a0 - 0.75, b0), (a0 + 0.75, b0), (a0 + 0.75, b1), (a0 - 0.75, b1)])
+            _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
+            _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
+            gap_c = stair['width_in'] if nm == stair_side else 0.0
+            k = 4.0
+            while k < L - 2.0:
+                if gap_c and abs(k - L / 2.0) < gap_c / 2.0 + 1.0:
+                    k += lay['baluster_gap_in'] + 1.5
+                    continue
+                cx, cy = (a0 + k, b0) if horiz else (a0, b0 + k)
+                _axis_box(faces, cx, cy, 1.5, 1.5, top + 3.5, top + gh - 2.0, 'rail', 1)
+                k += lay['baluster_gap_in'] + 1.5
+    # stairs on the open side opposite the ledger (or the far side)
+    st = lay['stairs']
+    if st['risers'] >= 1:
+        side = _deck_stair_side(lay)
+        rise = st['riser_in']
+        tr = st['tread_in']
+        w = st['width_in']
+        for i in range(st['treads']):
+            z1 = top - rise * (i + 1)
+            d0 = tr * i
+            if side == 'y1':
+                pts = [(x0 + (x1 - x0) / 2 - w / 2, y1 + d0), (x0 + (x1 - x0) / 2 + w / 2, y1 + d0),
+                       (x0 + (x1 - x0) / 2 + w / 2, y1 + d0 + tr), (x0 + (x1 - x0) / 2 - w / 2, y1 + d0 + tr)]
+            elif side == 'y0':
+                pts = [(x0 + (x1 - x0) / 2 - w / 2, y0 - d0 - tr), (x0 + (x1 - x0) / 2 + w / 2, y0 - d0 - tr),
+                       (x0 + (x1 - x0) / 2 + w / 2, y0 - d0), (x0 + (x1 - x0) / 2 - w / 2, y0 - d0)]
+            elif side == 'x1':
+                pts = [(x1 + d0, y0 + (y1 - y0) / 2 - w / 2), (x1 + d0 + tr, y0 + (y1 - y0) / 2 - w / 2),
+                       (x1 + d0 + tr, y0 + (y1 - y0) / 2 + w / 2), (x1 + d0, y0 + (y1 - y0) / 2 + w / 2)]
+            else:
+                pts = [(x0 - d0 - tr, y0 + (y1 - y0) / 2 - w / 2), (x0 - d0, y0 + (y1 - y0) / 2 - w / 2),
+                       (x0 - d0, y0 + (y1 - y0) / 2 + w / 2), (x0 - d0 - tr, y0 + (y1 - y0) / 2 + w / 2)]
+            _prism(faces, pts, max(grade, z1 - board), z1, 'deck', 1)
+        # bottom landing, 36 in
+        run = st['run_in']
+        ld = st['landing_in']
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if side == 'y1':
+            pts = [(cx - w / 2, y1 + run), (cx + w / 2, y1 + run), (cx + w / 2, y1 + run + ld), (cx - w / 2, y1 + run + ld)]
+        elif side == 'y0':
+            pts = [(cx - w / 2, y0 - run - ld), (cx + w / 2, y0 - run - ld), (cx + w / 2, y0 - run), (cx - w / 2, y0 - run)]
+        elif side == 'x1':
+            pts = [(x1 + run, cy - w / 2), (x1 + run + ld, cy - w / 2), (x1 + run + ld, cy + w / 2), (x1 + run, cy + w / 2)]
+        else:
+            pts = [(x0 - run - ld, cy - w / 2), (x0 - run, cy - w / 2), (x0 - run, cy + w / 2), (x0 - run - ld, cy + w / 2)]
+        _prism(faces, pts, grade, grade + 3.5, 'foundation', 1)
+
+
+def _deck_stair_side(lay):
+    led = (lay.get('ledger') or {}).get('edge')
+    if led:
+        return {'y0': 'y1', 'y1': 'y0', 'x0': 'x1', 'x1': 'x0'}[led]
+    return 'y1' if lay['joist_axis'] == 'x' else 'x1'
+
+
 def _ground(faces, bb, kind):
     if not bb:
         return
@@ -7871,6 +8028,9 @@ def _cluster_items(items, gap=36.0):
     return result
 
 
+_PATIO_BOXES: list = []
+
+
 def _plan_groups(items, gap=36.0):
     """Split the plan into buildings and drawn decks, each at its own box.
 
@@ -7881,13 +8041,18 @@ def _plan_groups(items, gap=36.0):
     """
     deck_boxes = []
     room_boxes = []
+    _PATIO_BOXES.clear()
     for d in items:
         if d.get('type') != 'room':
             continue
         box = _footprint(d)
         if not box:
             continue
-        if 'deck' in str(d.get('label', '')).lower():
+        import takeoff_rules as _dd
+        _k = _dd.effective_kind(d)
+        if _k == 'Patio':
+            _PATIO_BOXES.append(box)
+        elif _k in ('Deck', 'Porch'):
             deck_boxes.append(box)
         else:
             room_boxes.append(box)
@@ -7898,6 +8063,7 @@ def _plan_groups(items, gap=36.0):
         d.get('type') in ('wall', 'post', 'door', 'cased_opening', 'window', 'roof', 'shape')
         for d in items)
     deck_items, rest = [], []
+    patio_items = []
     for d in items:
         box = _footprint(d)
         if box is None:
@@ -7908,6 +8074,13 @@ def _plan_groups(items, gap=36.0):
         # join the deck group, which widened the deck and dropped that wall from 3D.
         on_deck = (bool(deck_boxes) and _point_near_boxes(center, deck_boxes, 8.0)
                    and d.get('type') not in ('wall', 'door', 'window', 'cased_opening'))
+        if (d.get('type') == 'room' and _PATIO_BOXES
+                and __import__("takeoff_rules").is_patio(d)) or (
+                _PATIO_BOXES and d.get('type') not in ('room', 'wall', 'door', 'window', 'cased_opening')
+                and _point_near_boxes(center, _PATIO_BOXES, 8.0)
+                and not _point_near_boxes(center, room_boxes, 4.0)):
+            patio_items.append(d)
+            continue
         outside = (d.get('type') == 'joist_fill'
                    and room_boxes
                    and not _point_near_boxes(center, room_boxes, 4.0)
@@ -7921,7 +8094,7 @@ def _plan_groups(items, gap=36.0):
         else:
             rest.append(d)
     groups = []
-    for chunk, kind in ((rest, 'building'), (deck_items, 'deck')):
+    for chunk, kind in ((rest, 'building'), (deck_items, 'deck'), (patio_items, 'patio')):
         if not chunk:
             continue
         for cluster in _cluster_items(chunk, gap):
@@ -8821,7 +8994,31 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     _dcov = (pole or {}).get('deck_cover') if structure != 'pole' else None
     _dsurf = (pole or {}).get('deck_surface') if structure != 'pole' else None
     for g in groups:
+        if g['kind'] == 'patio':
+            import takeoff_rules as _dd
+            for _pr in g['items']:
+                if _pr.get('type') == 'room':
+                    _add_kind_deck(faces, g, kind, [], _dd.design_deck(_pr))
+            continue
         if g['kind'] == 'deck':
+            import takeoff_rules as _dd
+            _kr = [d for d in g['items'] if d.get('type') == 'room'
+                   and _dd.stored_kind(d) in ('Deck', 'Porch')]
+            if _kr:
+                _house = [d for d in items if d.get('type') in ('room', 'wall') and d not in g['items']]
+                _fx = [d for d in items if d.get('type') == 'fixture']
+                for _dr in _kr:
+                    _add_kind_deck(faces, g, kind, _house,
+                                   _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx))
+                # A porch roof that is drawn (a roof item over the porch) is kept.
+                for _rf in [d for d in g['items'] if d.get('type') == 'roof']:
+                    _rb = _footprint(_rf)
+                    if _rb and _dd.stored_kind(_kr[0]) == 'Porch':
+                        _gz = _grade_z(kind) + float(_kr[0].get('deck_height_in') or 36.0)
+                        _rz = _gz + float(wall_h)
+                        _prism(faces, [(_rb[0], _rb[1]), (_rb[2], _rb[1]), (_rb[2], _rb[3]),
+                                       (_rb[0], _rb[3])], _rz, _rz + 6.0, 'roof', 1)
+                continue
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
             _hr = [d for d in (primary or {}).get('items', ())
                    if d.get('type') == 'room' and _item_story(d) == 1]

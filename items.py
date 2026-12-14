@@ -351,6 +351,10 @@ def write_ceiling_type(d: dict, value) -> None:
         d.pop('ceiling_type', None)
 
 
+DECK_OPTION_KEYS = ('joist_dir', 'joist_spacing', 'decking', 'decking_dir',
+                    'attachment', 'footing_depth_in', 'post_size')
+
+
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
     item_type = 'room'
 
@@ -364,6 +368,13 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.elev_in = None           # floor elevation; None is story × ceiling
         self.deck_height_in = None    # walking-surface height; None/blank = unknown
         self.ceiling_type = CEILING_TYPE_DEFAULT  # 'flat' | 'cathedral'
+        # Deck feature: Kind Room/Deck/Porch/Patio (None = not saved, old files)
+        self.kind = None
+        self.joist_dir = None          # 'x' | 'y' | None (auto)
+        self.joist_spacing = None      # in o.c.
+        self.decking = None            # '5/4 wood' | '2x' | 'composite'
+        self.decking_dir = None        # 'perp' | 'diagonal'
+        self.attachment = None         # 'auto' | 'attached' | 'freestanding'
         pen = QPen(ROOM_BORDER, ROOM_BW)
         pen.setCosmetic(True)
         self.setPen(pen)
@@ -391,6 +402,12 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         if self.deck_height_in is not None:
             d['deck_height_in'] = float(self.deck_height_in)
         write_ceiling_type(d, getattr(self, 'ceiling_type', CEILING_TYPE_DEFAULT))
+        if getattr(self, 'kind', None):
+            d['kind'] = str(self.kind)
+        for k in DECK_OPTION_KEYS:
+            v = getattr(self, k, None)
+            if v not in (None, ''):
+                d[k] = v
         return d
 
     @classmethod
@@ -421,6 +438,9 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             except (TypeError, ValueError):
                 item.deck_height_in = None
         item.ceiling_type = ceiling_type_from_dict(d)
+        item.kind = d.get('kind') or None
+        for k in DECK_OPTION_KEYS:
+            setattr(item, k, d.get(k) if d.get(k) not in ('',) else None)
         item.setPos(d['x'], d['y'])
         return item
 
@@ -473,6 +493,11 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             painter.drawText(
                 QRectF(4, 4, rw - 8, rh - 8),
                 Qt.AlignmentFlag.AlignCenter, self.label)
+        elif getattr(self, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+            # Deck feature: an unnamed Deck / Porch / Patio shows its Kind.
+            painter.drawText(
+                QRectF(4, 4, rw - 8, rh - 8),
+                Qt.AlignmentFlag.AlignCenter, str(self.kind).upper())
         _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
 
 

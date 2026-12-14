@@ -26,7 +26,7 @@ from PySide6.QtGui  import (
 from canvas import (
     CADCanvas, _MoveCmd, _PropCmd, _AddCmd, _DeleteCmd,
     choose_file_path,
-    TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_ROOF, TOOL_WALL,
+    TOOL_SELECT, TOOL_PAN, TOOL_ROOM, TOOL_ROOF, TOOL_WALL, TOOL_DECK,
     TOOL_DOOR, TOOL_WINDOW, TOOL_DIMENSION,
     TOOL_POST, TOOL_JOIST, TOOL_SHAPE, TOOL_LINE, TOOL_TEXT,
     TOOL_FIXTURE,
@@ -1071,6 +1071,7 @@ _PAPER_SIZES = [
 _TOOLS = [
     (TOOL_SELECT,    '🖱️ Select', 'S'),
     (TOOL_ROOM,      '🏠 Room',   'M'),
+    (TOOL_DECK,      '🪵 Deck',   ''),
     (TOOL_ROOF,      '🔺 Roof',   'O'),
     (TOOL_WALL,      '🧱 Wall',   'W'),
     (TOOL_DOOR,      '🚪 Door',   'D'),
@@ -1129,6 +1130,7 @@ _TOOL_HINTS = {
     TOOL_SELECT:    'Select: click an item, or drag on empty space to box-select. '
                     'Middle-drag or Space+drag pans. Esc cancels.',
     TOOL_PAN:       'Pan: drag the sheet. Scroll zooms.',
+    TOOL_DECK:      'Deck: drag a rectangle. Kind Deck; set height, joists, decking and attachment in Properties.',
     TOOL_ROOM:      'Room: drag a rectangle. Elevation sets the floor. Esc cancels.',
     TOOL_ROOF:      'Roof: drag each piece. Set the plate, peak, and ridge on Elevation. Esc cancels.',
     TOOL_WALL:      'Wall: drag a line. Ends snap to other wall ends; hold Shift to keep it '
@@ -3147,6 +3149,25 @@ class MainWindow(QMainWindow):
             + _DECK_HEIGHT_HINT + '. Leave blank if unknown.')
         self._prop_deck_height_lbl = QLabel('Deck height:')
         evf.addRow(self._prop_deck_height_lbl, self._prop_deck_height)
+        # Deck feature: Kind and deck options
+        self._prop_kind = QComboBox()
+        self._prop_kind.addItems(['Room', 'Deck', 'Porch', 'Patio'])
+        self._prop_kind_lbl = QLabel('Kind:')
+        evf.addRow(self._prop_kind_lbl, self._prop_kind)
+        self._prop_deck_opts = {}
+        for _key, _lbl, _vals in (
+                ('joist_dir', 'Joist dir:', ['auto', 'x', 'y']),
+                ('joist_spacing', 'Joist spacing:', ['16', '12', '24']),
+                ('decking', 'Decking:', ['5/4 wood', '2x', 'composite']),
+                ('decking_dir', 'Decking dir:', ['perp', 'diagonal']),
+                ('attachment', 'Attachment:', ['auto', 'attached', 'freestanding'])):
+            _c = QComboBox()
+            _c.addItems(_vals)
+            _l = QLabel(_lbl)
+            evf.addRow(_l, _c)
+            self._prop_deck_opts[_key] = (_l, _c)
+            _c.activated.connect(lambda _i, k=_key: self._prop_commit_deck_opt(k))
+        self._prop_kind.activated.connect(lambda _i: self._prop_commit_kind())
         evl.addLayout(evf)
         self._prop_h_row = QWidget()
         hform = QFormLayout(self._prop_h_row)
@@ -11371,6 +11392,69 @@ class MainWindow(QMainWindow):
                     or cur.startswith('over 20 ft')
                     or cur.startswith('Porch height "')):
                 status.clearMessage()
+
+
+    def _fill_prop_kind(self, item):
+        from items import RoomItem
+        if not hasattr(self, '_prop_kind'):
+            return
+        import takeoff_rules as dd
+        show = isinstance(item, RoomItem)
+        self._prop_kind_lbl.setVisible(show)
+        self._prop_kind.setVisible(show)
+        k = dd.effective_kind(item.to_dict()) if show else 'Room'
+        self._prop_kind.blockSignals(True)
+        self._prop_kind.setCurrentText(k)
+        self._prop_kind.blockSignals(False)
+        deckish = show and k in ('Deck', 'Porch')
+        for key, (lbl, c) in self._prop_deck_opts.items():
+            lbl.setVisible(deckish)
+            c.setVisible(deckish)
+            v = getattr(item, key, None) if show else None
+            c.blockSignals(True)
+            c.setCurrentText(str(int(v)) if key == 'joist_spacing' and v else (str(v) if v else c.itemText(0)))
+            c.blockSignals(False)
+
+    def _prop_selected_room(self):
+        from items import RoomItem
+        items = self._canvas.scene().selectedItems()
+        if len(items) == 1 and isinstance(items[0], RoomItem):
+            return items[0]
+        return None
+
+    def _prop_set_room_attr(self, item, key, new, name):
+        old = getattr(item, key, None)
+        if old == new:
+            return
+
+        def _a(it=item, v=new):
+            setattr(it, key, v)
+            it.update()
+
+        def _r(it=item, v=old):
+            setattr(it, key, v)
+            it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd(name, _a, _r))
+        self._fill_prop_deck_height(item)
+
+    def _prop_commit_kind(self):
+        item = self._prop_selected_room()
+        if item is None or getattr(self, '_props_updating', False):
+            return
+        self._prop_set_room_attr(item, 'kind', self._prop_kind.currentText(), 'Kind')
+
+    def _prop_commit_deck_opt(self, key):
+        item = self._prop_selected_room()
+        if item is None:
+            return
+        v = self._prop_deck_opts[key][1].currentText()
+        if key == 'joist_spacing':
+            v = float(v)
+        self._prop_set_room_attr(item, key, v, key)
+        if key in ('decking', 'joist_spacing', 'joist_dir', 'decking_dir', 'attachment'):
+            self._canvas._deck_tool_opts = dict(getattr(self._canvas, '_deck_tool_opts', None) or {},
+                                                **{key: v})
 
     def _fill_prop_deck_height(self, item):
         from items import RoomItem, is_deck_or_porch_label, _ft

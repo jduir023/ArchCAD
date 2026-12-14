@@ -183,6 +183,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_studs(report, items, settings)
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
+    check_kind_decks(report, items, settings)
     check_girders(report, items, settings, lazy)
     check_stick_roof_framing(report, items, settings, lazy)
     check_low_slope(report, items, settings)
@@ -2192,3 +2193,36 @@ def rafter_runs(items: list[dict]) -> list[tuple]:
         out.append((label or 'room', short / 24.0,
                     f'{short / 12.0:.1f} ft room span, no roof drawn'))
     return out
+
+
+def check_kind_decks(report, items, settings) -> None:
+    """Deck feature: PE flags and guard requirement for rooms with a saved Kind."""
+    try:
+        import takeoff_rules as dd
+    except Exception:
+        return
+    if not dd.has_kind_deck(items):
+        return
+    for d, g in dd.designs_for(items, settings):
+        lab = str(d.get('label') or '').strip() or g['kind']
+        if g.get('patio'):
+            continue
+        add = getattr(report, 'add', None)
+        if g['guard']:
+            msg = (f"{lab}: deck {g['height_in']:.0f} in above grade (over 30 in): guard "
+                   f"{g['guard_height_in']:g} in high, {g['baluster_gap_in']:g} in balusters "
+                   f"({dd.PRELIM})")
+        else:
+            msg = f"{lab}: deck {g['height_in']:.0f} in above grade: no guard required ({dd.PRELIM})"
+        try:
+            add('Deck guard (Kind)', 'Decks', lab, 'R312.1', msg, 'INFO')
+        except Exception:
+            pass
+        for f in g['flags']:
+            w = f"{lab}: {f} ({dd.PRELIM})"
+            if hasattr(report, 'warnings') and w not in report.warnings:
+                report.warnings.append(w)
+            try:
+                add('Deck PE (Kind)', 'Decks', lab, 'design', w, 'WARN')
+            except Exception:
+                pass

@@ -846,3 +846,420 @@ def ice_barrier_exempt(building_type: str, conditioned: bool = False,
         return False
     return str(building_type or '').strip().lower() in ICE_BARRIER_EXEMPT_TYPES
 
+
+
+# -- Deck feature (GC deck ruling, Dec 13 2026) -------------------------------
+# In takeoff_rules so no new runtime module needs a packaging allow-list entry.
+import code_tables as _DDT
+import irc2024_tables as _DDI
+
+KINDS = ('Room', 'Deck', 'Porch', 'Patio')
+DECKING = ('5/4 wood', '2x', 'composite')
+PRELIM = 'preliminary, not engineered'
+JOIST_ORDER = ('2x6', '2x8', '2x10', '2x12')
+BEAM_MEMBERS = ('2x8', '2x10', '2x12')
+TOUCH_IN = 6.0
+STAIR_LANDING_IN = 36.0
+MIN_FOOTING_DEPTH_IN = 24.0
+
+
+def normalize_kind(v) -> str:
+    t = str(v or '').strip().lower()
+    for k in KINDS:
+        if t == k.lower():
+            return k
+    return 'Room'
+
+
+def stored_kind(d) -> str | None:
+    """The Kind saved in the file, or None when the file has none (old files)."""
+    if not isinstance(d, dict) or d.get('kind') in (None, ''):
+        return None
+    return normalize_kind(d.get('kind'))
+
+
+def effective_kind(d) -> str:
+    """Kind first; with no Kind saved, the old name-contains-"deck" rule."""
+    k = stored_kind(d)
+    if k is not None:
+        return k
+    return 'Deck' if 'deck' in str((d or {}).get('label', '')).lower() else 'Room'
+
+
+def is_deck_like(d) -> bool:
+    """Deck or Porch: deck framing, no walls or roof."""
+    return effective_kind(d) in ('Deck', 'Porch')
+
+
+def is_patio(d) -> bool:
+    return effective_kind(d) == 'Patio'
+
+
+def has_kind_deck(items) -> bool:
+    return any(d.get('type') == 'room' and stored_kind(d) in ('Deck', 'Porch', 'Patio')
+               for d in items or [])
+
+
+def _f(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _box(d):
+    x, y = _f(d.get('x')), _f(d.get('y'))
+    return x, y, x + _f(d.get('w')), y + _f(d.get('h'))
+
+
+def _depth(size) -> int:
+    try:
+        return int(str(size).split('x', 1)[1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def _overlap(a0, a1, b0, b1) -> float:
+    return max(0.0, min(a1, b1) - max(a0, b0))
+
+
+# ── attachment ───────────────────────────────────────────────────────────────
+
+def touching_edges(bb, house_items) -> list[str]:
+    """Deck edges ('x0','x1','y0','y1') that touch a house room or wall."""
+    x0, y0, x1, y1 = bb
+    hits = set()
+    for h in house_items or []:
+        if h.get('type') not in ('room', 'wall'):
+            continue
+        if h.get('type') == 'room' and (is_deck_like(h) or is_patio(h)):
+            continue
+        hx0, hy0, hx1, hy1 = _box(h)
+        if h.get('type') == 'wall' and (hx1 - hx0) < 1.0 and (hy1 - hy0) < 1.0:
+            continue
+        if _overlap(y0, y1, hy0, hy1) >= 12.0:
+            if abs(x0 - hx1) <= TOUCH_IN or hx0 - TOUCH_IN <= x0 <= hx1:
+                hits.add('x0')
+            if abs(x1 - hx0) <= TOUCH_IN or hx0 <= x1 <= hx1 + TOUCH_IN:
+                hits.add('x1')
+        if _overlap(x0, x1, hx0, hx1) >= 12.0:
+            if abs(y0 - hy1) <= TOUCH_IN or hy0 - TOUCH_IN <= y0 <= hy1:
+                hits.add('y0')
+            if abs(y1 - hy0) <= TOUCH_IN or hy0 <= y1 <= hy1 + TOUCH_IN:
+                hits.add('y1')
+    return [e for e in ('x0', 'x1', 'y0', 'y1') if e in hits]
+
+
+def ledger_allowed(settings, house_items=None) -> tuple[bool, str]:
+    """A ledger needs a floor band (not a slab), no veneer and no cantilevered floor."""
+    if settings is not None and str(getattr(settings, 'foundation_type', '') or '') == 'slab':
+        return False, 'slab house: no floor band for a ledger'
+    sid = str(getattr(settings, 'siding_type', '') or '').lower() if settings is not None else ''
+    if 'masonry' in sid or 'brick' in sid or 'veneer' in sid:
+        return False, 'veneer wall: no ledger (R507.9.1.1)'
+    for h in house_items or []:
+        if h.get('floor_cantilever') or h.get('cantilevered_floor'):
+            return False, 'cantilevered floor: no ledger'
+        if 'veneer' in str(h.get('label', '')).lower() and h.get('type') == 'wall':
+            return False, 'veneer wall: no ledger (R507.9.1.1)'
+    return True, ''
+
+
+def auto_attachment(bb, house_items, settings=None) -> tuple[str, str | None, str]:
+    ok, why = ledger_allowed(settings, house_items)
+    edges = touching_edges(bb, house_items)
+    if edges and ok:
+        return 'attached', edges[0], ''
+    if edges and not ok:
+        return 'freestanding', None, why
+    return 'freestanding', None, 'no edge touches a house wall'
+
+
+# ── member picks ─────────────────────────────────────────────────────────────
+
+def max_joist_spacing(decking: str, diagonal: bool) -> float:
+    """Decking limits on joist spacing: 5/4 wood 16, 2x 24; diagonal 12 / 16."""
+    two_by = str(decking) == '2x'
+    if diagonal:
+        return 16.0 if two_by else 12.0
+    return 24.0 if two_by else 16.0
+
+
+def pick_joist(span_ft: float, spacing_in: float, species='SP') -> tuple[str | None, float]:
+    """Smallest R507.6 joist (No. 2) whose table span covers span_ft."""
+    book = _DDT.span_table_for(_DDT.DECK_JOIST_SPANS_BY_SPECIES, species) \
+        if hasattr(_DDT, 'span_table_for') else _DDT.DECK_JOIST_SPANS_BY_SPECIES.get(species, {})
+    sp = int(spacing_in) if int(spacing_in) in (12, 16, 24) else 16
+    for size in JOIST_ORDER:
+        mx = (book.get(size) or {}).get(sp)
+        if mx is not None and span_ft <= float(mx) + 0.005:
+            return size, float(mx)
+    return None, 0.0
+
+
+def pick_beam(joist_span_ft: float, beam_len_ft: float, species=None):
+    """Beam and post spacing from 2024 R507.5(1). Default 2-ply 2x10; a longer
+    joist span reads the next column up (the table read is conservative).
+    Post spacing = table max rounded down to whole feet, at least 2 bays."""
+    order = [(2, '2x10'), (2, '2x12'), (3, '2x10'), (3, '2x12')]
+    for plies, size in order:
+        mx, _ed = _DDT.max_deck_beam_span_2024(size, plies, joist_span_ft, species)
+        if mx is None or mx <= 0:
+            continue
+        sp = float(math.floor(float(mx) + 1e-9))
+        if sp < 1.0:
+            continue
+        bays = max(2, int(math.ceil(beam_len_ft / sp - 1e-9)))
+        return {'plies': plies, 'member': size, 'table_max_ft': float(mx),
+                'post_spacing_ft': beam_len_ft / bays, 'bays': bays, 'pe': False}
+    return {'plies': 3, 'member': '2x12', 'table_max_ft': None,
+            'post_spacing_ft': beam_len_ft / 2.0, 'bays': 2, 'pe': True}
+
+
+def pick_post(height_ft: float, plies: int, want: str | None = None) -> tuple[str, bool]:
+    """6x6 default. 4x4 only when asked and R507.4 allows it at this height with a
+    2-ply beam. Past the 6x6 table height: PE."""
+    h4 = float(_DDT.POST_MAX_HEIGHTS.get('4x4', 8.0))
+    h6 = float(_DDT.POST_MAX_HEIGHTS.get('6x6', 14.0))
+    if want == '4x4' and plies <= 2 and height_ft <= h4 + 1e-9:
+        return '4x4', False
+    return '6x6', height_ft > h6 + 1e-9
+
+
+def stair_design(height_in: float) -> dict:
+    h = max(0.0, float(height_in or 0))
+    risers = int(math.ceil(h / _DDT.STAIR_MAX_RISER_IN - 1e-9)) if h > 0.5 else 0
+    riser = h / risers if risers else 0.0
+    treads = max(0, risers - 1)
+    return {'risers': risers, 'riser_in': riser, 'treads': treads,
+            'tread_in': _DDT.STAIR_MIN_TREAD_IN, 'width_in': _DDT.STAIR_MIN_WIDTH_IN,
+            'run_in': treads * _DDT.STAIR_MIN_TREAD_IN,
+            'handrail': risers >= _DDT.HANDRAIL_MIN_RISERS,
+            'handrail_height_in': _DDT.HANDRAIL_HEIGHT_IN,
+            'landing_in': STAIR_LANDING_IN}
+
+
+def guard_required(height_in: float) -> bool:
+    return float(height_in or 0) > _DDT.GUARD_REQUIRED_ABOVE_IN + 1e-9
+
+
+# ── the design ───────────────────────────────────────────────────────────────
+
+def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> dict:
+    """Full framing design for one Deck / Porch / Patio room dict."""
+    kind = effective_kind(deck)
+    bb = _box(deck)
+    x0, y0, x1, y1 = bb
+    W, H = x1 - x0, y1 - y0
+    flags: list[str] = []
+    notes: list[str] = []
+    height = deck.get('deck_height_in')
+    height = _f(height, 36.0) if height not in (None, '') else 36.0
+    out = {'kind': kind, 'bb': bb, 'height_in': height, 'flags': flags, 'notes': notes,
+           'preliminary': PRELIM, 'label': str(deck.get('label') or kind)}
+    if kind == 'Patio':
+        out.update({'patio': True, 'attachment': 'slab', 'beams': []})
+        return out
+
+    snow = _f(getattr(settings, 'ground_snow_psf', 0)) if settings is not None else 0.0
+    species = 'SP'
+    decking = str(deck.get('decking') or '5/4 wood')
+    if decking not in DECKING:
+        decking = '5/4 wood'
+    diag = str(deck.get('decking_dir') or 'perp').lower().startswith('diag')
+    spacing = _f(deck.get('joist_spacing'), 16.0) or 16.0
+    lim = max_joist_spacing(decking, diag)
+    if spacing > lim + 1e-9:
+        notes.append(f'Joist spacing {spacing:g}" reduced to {lim:g}" for {decking}'
+                     + (' laid diagonal' if diag else ''))
+        spacing = lim
+
+    want = str(deck.get('attachment') or 'auto').lower()
+    auto, edge, why = auto_attachment(bb, house_items, settings)
+    if want == 'attached':
+        ok, lwhy = ledger_allowed(settings, house_items)
+        edges = touching_edges(bb, house_items)
+        if ok and edges:
+            attach, edge = 'attached', edges[0]
+        else:
+            attach, edge = 'freestanding', None
+            notes.append('Attached requested but ' + (lwhy or 'no edge touches a house wall')
+                         + ': freestanding')
+    elif want == 'freestanding':
+        attach, edge = 'freestanding', None
+    else:
+        attach = auto
+        if why and touching_edges(bb, house_items):
+            notes.append(why + ': freestanding')
+
+    jd = str(deck.get('joist_dir') or 'auto').lower()
+    if attach == 'attached':
+        # joists run perpendicular to the ledger
+        jaxis = 'y' if edge in ('y0', 'y1') else 'x'
+    elif jd in ('x', 'y'):
+        jaxis = jd
+    else:
+        jaxis = 'x' if W <= H else 'y'      # joists span the shorter side
+    # ledger_in: length along the ledger / beam line; span_in: along the joists
+    if jaxis == 'y':
+        ledger_in, span_in = W, H
+    else:
+        ledger_in, span_in = H, W
+    L_ft, span_ft = ledger_in / 12.0, span_in / 12.0
+
+    joist, jmax = pick_joist(span_ft, spacing, species)
+    beams_n = 1 if attach == 'attached' else 2
+    joist_span_ft = span_ft
+    if joist is None:
+        # past the table: add an intermediate beam, splitting the span
+        joist_span_ft = span_ft / 2.0
+        beams_n += 1
+        joist, jmax = pick_joist(joist_span_ft, spacing, species)
+        if joist is None:
+            joist = '2x12'
+            flags.append(f'Joist span {span_ft:.1f} ft is past R507.6 even with an added beam: PE')
+        else:
+            notes.append(f'Joist span {span_ft:.1f} ft is past R507.6: intermediate beam added')
+    n_joists = int(math.ceil(ledger_in / spacing - 1e-9)) + 1
+
+    beam = pick_beam(joist_span_ft, L_ft, None)
+    if beam['pe']:
+        flags.append('Beam past R507.5(1): PE')
+    post, post_pe = pick_post(height / 12.0, beam['plies'], deck.get('post_size'))
+    if post_pe:
+        flags.append(f'Post height {height / 12.0:.1f} ft is past R507.4: PE')
+    if snow > 40.0 + 1e-9:
+        flags.append(f'Ground snow {snow:.0f} psf is over 40 psf: PE')
+    for fx in fixtures or []:
+        if 'hottub' in str(fx.get('kind', '')).lower() or 'hot tub' in str(fx.get('label', '')).lower():
+            fx0, fy0, fx1, fy1 = _box(fx)
+            if _overlap(x0, x1, fx0, fx1) > 0 and _overlap(y0, y1, fy0, fy1) > 0:
+                flags.append('Hot tub on deck: PE')
+                break
+
+    # beam positions along the joist axis (distance from the low edge), cantilever <= L/4
+    cant = min(24.0, span_in / 4.0) if beams_n >= 1 else 0.0
+    if attach == 'attached':
+        far = span_in if edge in ('y0', 'x0') else 0.0
+        beam_s = [far - cant if far else cant]
+        if beams_n > 1:
+            beam_s.append(span_in / 2.0)
+    else:
+        beam_s = [cant, span_in - cant]
+        if beams_n > 2:
+            beam_s.append(span_in / 2.0)
+    per_beam = beam['bays'] + 1
+    posts = [ledger_in * i / beam['bays'] for i in range(per_beam)]
+
+    # footings: R507.3.1 by tributary area (inner post governs)
+    trib = (joist_span_ft / 2.0) * beam['post_spacing_ft']
+    if attach == 'freestanding' and beams_n == 2:
+        trib = (span_ft / 2.0) * beam['post_spacing_ft']
+    dia = _DDT.deck_footing_order_dia_in(trib, 12, max(40.0, snow))
+    if dia is None:
+        flags.append(f'Footing tributary {trib:.0f} sq ft is past R507.3.1: PE')
+    drawn_depth = _f(deck.get('footing_depth_in'), 0.0)
+    depth = max(MIN_FOOTING_DEPTH_IN, drawn_depth)
+
+    ledger = None
+    if attach == 'attached':
+        import takeoff_rules as tr
+        lsize = tr.deck_ledger_size(joist)
+        n_lag, lag_oc, lag_past = tr.deck_ledger_fastener_count(ledger_in, joist_span_ft)
+        if lag_past:
+            flags.append('Ledger joist span past R507.9.1.3(1): PE')
+        ledger = {'edge': edge, 'size': lsize, 'lags': n_lag, 'lag_oc_in': lag_oc,
+                  'lag_end_in': _DDI.DECK_LEDGER_END_DIST_IN, 'flashing': 'Z-flashing',
+                  'hold_downs': _DDI.DECK_LATERAL_HOLDDOWNS,
+                  'hold_down_lb': _DDI.DECK_LATERAL_HOLDDOWN_LB}
+    else:
+        notes.append('Freestanding: beams at both ends, no ledger; add lateral bracing '
+                     '(knee braces or diagonal bracing) per R507.9.2 / design')
+
+    out.update({
+        'patio': False, 'attachment': attach, 'edge': edge, 'joist_axis': jaxis,
+        'ledger_in': ledger_in, 'span_in': span_in, 'spacing': spacing,
+        'decking': decking, 'decking_diagonal': diag, 'decking_gap_in': 0.125,
+        'joist_size': joist, 'joist_max_ft': jmax, 'n_joists': n_joists,
+        'joist_span_ft': joist_span_ft, 'cantilever_in': cant,
+        'beams': beam_s, 'beam_plies': beam['plies'], 'beam_member': beam['member'],
+        'beam_table_max_ft': beam['table_max_ft'], 'post_spacing_ft': beam['post_spacing_ft'],
+        'bays': beam['bays'], 'posts': posts, 'posts_per_beam': per_beam,
+        'post_size': post, 'footing_trib_ft2': trib, 'footing_dia_in': dia,
+        'footing_depth_in': depth,
+        'footing_note': 'Footings at least 24 in deep and below local frost depth',
+        'ledger': ledger, 'guard': guard_required(height),
+        'guard_height_in': _DDT.GUARD_MIN_HEIGHT_IN, 'baluster_gap_in': _DDT.GUARD_MAX_OPENING_IN,
+        'stairs': stair_design(height),
+    })
+    return out
+
+
+def kind_decks(items):
+    return [d for d in items or [] if d.get('type') == 'room'
+            and stored_kind(d) in ('Deck', 'Porch', 'Patio')]
+
+
+def designs_for(items, settings=None):
+    house = [d for d in items or [] if d.get('type') in ('room', 'wall')]
+    fx = [d for d in items or [] if d.get('type') == 'fixture']
+    return [(d, design_deck(d, house, settings, fx)) for d in kind_decks(items)]
+
+
+def add_estimator_lines(est, report, items, settings) -> None:
+    """Estimator deck lines for Kind decks, from design_deck."""
+    cat = getattr(est, 'CAT_DECKS', 'Decks')
+    for d, g in designs_for(items, settings):
+        lab = str(d.get('label') or '').strip() or g['kind']
+        pre = f'{lab}: '
+        tag = f' ({PRELIM})'
+        if g.get('patio'):
+            x0, y0, x1, y1 = g['bb']
+            report.add(cat, pre + 'concrete patio slab 4"', round((x1 - x0) * (y1 - y0) / 144.0, 1),
+                       'sqft', 'Patio: slab, no framing' + tag)
+            continue
+        L_ft = g['ledger_in'] / 12.0
+        span_ft = g['span_in'] / 12.0
+        report.add(cat, f"{pre}PT {g['joist_size']} deck joists @ {g['spacing']:g}\" o.c.",
+                   g['n_joists'], 'pcs', f"R507.6 SP No. 2; span {g['joist_span_ft']:.1f} ft" + tag)
+        nb = len(g['beams'])
+        report.add(cat, f"{pre}PT ({g['beam_plies']}) {g['beam_member']} beam x {L_ft:.1f} ft",
+                   nb, 'pcs', 'R507.5(1); post spacing '
+                   f"{g['post_spacing_ft']:.1f} ft, {g['bays']} bays" + tag)
+        nposts = g['posts_per_beam'] * nb
+        report.add(cat, f"{pre}{g['post_size']} posts", nposts, 'pcs', 'R507.4' + tag)
+        if g.get('footing_dia_in'):
+            report.add(cat, f"{pre}{g['footing_dia_in']}\" round footings, "
+                       f"{g['footing_depth_in']:.0f}\" min depth", nposts, 'each',
+                       f"R507.3.1 tributary {g['footing_trib_ft2']:.0f} sq ft; " + g['footing_note'] + tag)
+        led = g.get('ledger')
+        if led:
+            report.add(cat, f"{pre}PT {led['size']} ledger x {L_ft:.1f} ft", 1, 'pcs',
+                       '2x8 minimum, never smaller than the joist (R507.9.1.1)' + tag)
+            report.add(cat, f'{pre}1/2" ledger lag screws', led['lags'], 'each',
+                       f"{led['lag_oc_in']:g}\" o.c., {led['lag_end_in']:g}\" from the ends "
+                       '(R507.9.1.3(1))' + tag)
+            report.add(cat, pre + led['flashing'], 1, 'pcs', 'ledger flashing' + tag)
+            report.add(cat, f"{pre}lateral hold-down {led['hold_down_lb']} lb",
+                       led['hold_downs'], 'each', 'within 24" of each end (R507.9.2)' + tag)
+        else:
+            report.add(cat, pre + 'lateral bracing (freestanding)', 1, 'note',
+                       'beams at both ends, no ledger' + tag)
+        area = L_ft * span_ft
+        report.add(cat, f"{pre}{g['decking']} decking" + (' (diagonal)' if g['decking_diagonal'] else ''),
+                   round(area * 1.1, 1), 'sqft', '1/8" gap; perpendicular to the joists' + tag)
+        if g['guard']:
+            per = 2 * (L_ft + span_ft) - (L_ft if led else 0)
+            report.add(cat, f'{pre}guard {g["guard_height_in"]:g}" high, '
+                       f'{g["baluster_gap_in"]:g}" balusters', round(per, 1), 'lf',
+                       'more than 30" above grade (R312.1)' + tag)
+        st = g['stairs']
+        if st['risers']:
+            report.add(cat, f"{pre}stairs {st['width_in']:g}\" wide: {st['risers']} risers",
+                       1, 'flight', f"riser {st['riser_in']:.2f}\", tread {st['tread_in']:g}\""
+                       + ('; handrail 34-38"' if st['handrail'] else '')
+                       + f"; {st['landing_in']:g}\" landing" + tag)
+        for f in g['flags']:
+            w = f'{pre}{f} ({PRELIM})'
+            if hasattr(report, 'warnings') and w not in report.warnings:
+                report.warnings.append(w)

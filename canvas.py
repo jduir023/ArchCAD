@@ -215,6 +215,7 @@ TOOL_SELECT    = 'select'
 TOOL_PAN       = 'pan'
 TOOL_ROOM      = 'room'
 TOOL_ROOF      = 'roof'
+TOOL_DECK      = 'deck'      # Deck feature: draws a Deck-kind room
 TOOL_WALL      = 'wall'
 TOOL_DOOR      = 'door'
 TOOL_WINDOW    = 'window'
@@ -1282,8 +1283,13 @@ class CADCanvas(QGraphicsView):
             self._drawing    = True
             self._draw_start = pt
 
-            if self._tool == TOOL_ROOM:
+            if self._tool in (TOOL_ROOM, TOOL_DECK):
                 self._preview = RoomItem(0, 0)
+                if self._tool == TOOL_DECK:
+                    self._preview.kind = 'Deck'
+                    self._preview.label = ''
+                    for _k, _v in (getattr(self, '_deck_tool_opts', None) or {}).items():
+                        setattr(self._preview, _k, _v)
                 self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
@@ -1448,7 +1454,7 @@ class CADCanvas(QGraphicsView):
 
         if self._drawing and self._preview:
             s = self._draw_start
-            if self._tool in (TOOL_ROOM, TOOL_ROOF):
+            if self._tool in (TOOL_ROOM, TOOL_ROOF, TOOL_DECK):
                 x = min(s.x(), pt.x())
                 y = min(s.y(), pt.y())
                 w = abs(pt.x() - s.x())
@@ -1617,7 +1623,7 @@ class CADCanvas(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
             keep = False
             if self._preview:
-                if self._tool in (TOOL_ROOM, TOOL_ROOF):
+                if self._tool in (TOOL_ROOM, TOOL_ROOF, TOOL_DECK):
                     r    = self._preview.rect()
                     keep = r.width() >= self._snap and r.height() >= self._snap
                 elif self._tool == TOOL_WALL:

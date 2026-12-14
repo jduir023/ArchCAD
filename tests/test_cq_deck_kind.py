@@ -1,0 +1,171 @@
+"""Deck feature: Kind save/load, old files, member picks, guards, stairs, 3D."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest
+
+import takeoff_rules as dd
+
+
+@pytest.fixture(scope='module')
+def app():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+HOUSE = {'type': 'room', 'id': 'h', 'x': 0, 'y': 0, 'w': 360, 'h': 240, 'label': 'Living'}
+
+
+def deck(**kw):
+    d = {'type': 'room', 'id': 'd', 'x': 0, 'y': 240, 'w': 192, 'h': 144,
+         'label': '', 'kind': 'Deck', 'deck_height_in': 40}
+    d.update(kw)
+    return d
+
+
+def test_kind_round_trip(app):
+    from items import RoomItem
+    for k in ('Room', 'Deck', 'Porch', 'Patio'):
+        r = RoomItem(120, 100)
+        r.item_id = 'r1'
+        r.kind = k
+        r.decking = 'composite'
+        r.attachment = 'freestanding'
+        d = r.to_dict()
+        assert d['kind'] == k
+        back = RoomItem.from_dict(d)
+        assert back.kind == k
+        assert back.decking == 'composite'
+        assert back.attachment == 'freestanding'
+        assert back.to_dict() == d
+
+
+def test_old_file_unchanged(app):
+    from items import RoomItem
+    old = {'type': 'room', 'id': 'a', 'x': 0, 'y': 0, 'w': 120, 'h': 96, 'label': 'Deck'}
+    r = RoomItem.from_dict(dict(old))
+    assert r.kind is None
+    assert r.to_dict() == old
+    assert dd.effective_kind(old) == 'Deck'          # name fallback still works
+    assert dd.effective_kind(dict(old, label='Bedroom')) == 'Room'
+    # Kind wins over the name
+    assert dd.effective_kind(dict(old, kind='Room')) == 'Room'
+    assert dd.effective_kind({'label': '', 'kind': 'Deck'}) == 'Deck'
+
+
+def test_joist_picks():
+    assert dd.pick_joist(11 + 10 / 12, 16)[0] == '2x8'
+    assert dd.pick_joist(12.0, 16)[0] == '2x10'
+    assert dd.pick_joist(14.0, 16)[0] == '2x10'
+    assert dd.pick_joist(14.5, 16)[0] == '2x12'
+    assert dd.pick_joist(16.5, 16)[0] == '2x12'
+    assert dd.pick_joist(17.0, 16)[0] is None
+    g = dd.design_deck(deck(h=144), [HOUSE])
+    assert g['joist_size'] == '2x10'
+    g = dd.design_deck(deck(h=200), [HOUSE])          # 16'-8" past table: beam added
+    assert len(g['beams']) == 2 and g['joist_size'] in ('2x6', '2x8', '2x10', '2x12')
+
+
+def test_beam_and_post_picks():
+    b = dd.pick_beam(12.0, 16.0)
+    assert (b['plies'], b['member']) == (2, '2x10')
+    assert b['bays'] >= 2
+    assert b['post_spacing_ft'] <= b['table_max_ft'] + 1e-9
+    assert dd.pick_post(3.0, 2)[0] == '6x6'            # default
+    assert dd.pick_post(3.0, 2, '4x4')[0] == '4x4'     # R507.4 allows 4x4 to 8 ft
+    assert dd.pick_post(9.0, 2, '4x4')[0] == '6x6'
+    assert dd.pick_post(3.0, 3, '4x4')[0] == '6x6'     # 3-ply: 6x6
+    assert dd.pick_post(15.0, 2)[1] is True            # past table: PE
+
+
+def test_attachment_rules():
+    g = dd.design_deck(deck(), [HOUSE])
+    assert g['attachment'] == 'attached' and g['ledger']['edge'] == 'y0'
+    assert g['joist_axis'] == 'y'
+    assert g['ledger']['size'] in ('2x8', '2x10', '2x12')
+    assert g['ledger']['hold_downs'] == 2 and g['ledger']['hold_down_lb'] == 1500
+    away = dd.design_deck(deck(y=600), [HOUSE])
+    assert away['attachment'] == 'freestanding' and away['ledger'] is None
+    assert len(away['beams']) == 2
+    class S:
+        foundation_type = 'slab'
+        siding_type = 'vinyl'
+        ground_snow_psf = 0
+    assert dd.design_deck(deck(), [HOUSE], S())['attachment'] == 'freestanding'
+    class V:
+        foundation_type = 'crawl'
+        siding_type = 'masonry'
+        ground_snow_psf = 0
+    assert dd.design_deck(deck(), [HOUSE], V())['attachment'] == 'freestanding'
+
+
+def test_guard_threshold():
+    assert not dd.guard_required(30.0)
+    assert dd.guard_required(30.5)
+    assert not dd.design_deck(deck(deck_height_in=24), [HOUSE])['guard']
+    assert dd.design_deck(deck(deck_height_in=36), [HOUSE])['guard']
+
+
+def test_stair_count():
+    assert dd.stair_design(40)['risers'] == 6          # ceil(40 / 7.75)
+    assert dd.stair_design(31)['risers'] == 4
+    assert dd.stair_design(31)['handrail']
+    assert not dd.stair_design(20)['handrail']
+    assert dd.stair_design(96)['risers'] == 13
+
+
+def test_decking_spacing_limits():
+    assert dd.design_deck(deck(joist_spacing=24), [HOUSE])['spacing'] == 16
+    assert dd.design_deck(deck(joist_spacing=24, decking='2x'), [HOUSE])['spacing'] == 24
+    assert dd.design_deck(deck(decking_dir='diagonal'), [HOUSE])['spacing'] == 12
+
+
+def test_pe_flags():
+    class S:
+        foundation_type = 'crawl'
+        siding_type = 'vinyl'
+        ground_snow_psf = 50
+    g = dd.design_deck(deck(), [HOUSE], S())
+    assert any('snow' in f for f in g['flags'])
+    tub = {'type': 'fixture', 'kind': 'rec_hottub', 'x': 20, 'y': 260, 'w': 84, 'h': 84}
+    g = dd.design_deck(deck(), [HOUSE], None, [tub])
+    assert any('Hot tub' in f for f in g['flags'])
+
+
+def _groups(items):
+    import viewer3d
+    prepared, _n = viewer3d._prepare([dict(d) for d in items], 1)
+    return viewer3d._plan_groups(prepared)
+
+
+def test_unnamed_deck_kind_is_a_deck_not_an_addition():
+    gs = _groups([HOUSE, deck()])
+    kinds = sorted(g['kind'] for g in gs)
+    assert kinds == ['building', 'deck']
+    b = next(g for g in gs if g['kind'] == 'building')
+    assert all(d.get('id') != 'd' for d in b['items'])
+
+
+def test_patio_is_its_own_group():
+    gs = _groups([HOUSE, deck(kind='Patio')])
+    assert 'patio' in [g['kind'] for g in gs]
+
+
+def test_kind_deck_builds_framing(app):
+    import viewer3d
+    faces = viewer3d.build_model([HOUSE, deck()])
+    mats = [f.get('m') for f in faces]
+    assert 'deck' in mats and 'deck_frame' in mats
+    # unnamed room with no kind stays a building (old behavior)
+    gs = _groups([HOUSE, deck(kind=None)])
+    assert 'deck' not in [g['kind'] for g in gs]
+
+
+def test_estimator_and_code_check_kind_deck(app):
+    from estimator import MaterialEstimator, EstimatorSettings
+    rep = MaterialEstimator().run([HOUSE, deck()], EstimatorSettings())
+    descs = ' | '.join(l.description + ' ' + (l.notes or '') for l in rep.lines)
+    assert 'deck joists' in descs and 'preliminary, not engineered' in descs
+    from estimator import CodeChecker
+    cr = CodeChecker().run([HOUSE, deck()], EstimatorSettings())
+    assert any(i.element == 'Deck guard (Kind)' for i in cr.issues)

@@ -3648,6 +3648,15 @@ class MaterialEstimator:
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
         report = self._run(scene_items, settings)
+        # Deck feature: rooms with a saved Kind Deck / Porch / Patio get their
+        # lines from deck_design (the same framing the 3D view draws).
+        try:
+            import takeoff_rules as _dd
+            if _dd.has_kind_deck(scene_items):
+                _dd.add_estimator_lines(self, report, scene_items, settings)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('deck kind lines failed')
         # B4g: a roof plane under 4:12 (shingles) or 3:12 (lapped metal).
         if not bool(getattr(settings, 'drawn_only', False)):
             try:
