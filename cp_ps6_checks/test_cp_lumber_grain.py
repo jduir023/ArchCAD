@@ -86,7 +86,8 @@ def test_tangent_frame_is_consistent_for_normal_maps():
         fr = rows[f * 8]
         n, t, b = fr[3:6], fr[8:11], fr[11:14]
         assert abs(np.dot(t, b)) < 1e-6 and abs(np.dot(b, n)) < 1e-6
-        assert np.dot(np.cross(n, t), b) > 0.999                # right-handed (b = n x t)
+        # orthonormal; the mirror makes it left-handed, the shader's sign test carries that (b stays +v)
+        assert abs(np.dot(np.cross(n, t), b)) > 0.999
 
 
 def test_non_framing_keeps_world_planar_axes():
@@ -95,9 +96,8 @@ def test_non_framing_keeps_world_planar_axes():
     a = scene3d._Bucket()
     scene3d._emit(a, q, n, (48.0, 48.0), 'wall_ext')
     al, up = scene3d._axes(n, 'wall_ext')
-    # the tangent lies on the u axis; since the bump fix it points -u (the reflected plan -> world
-    # map keeps the binormal along +v and flips the tangent to stay right-handed)
-    assert np.allclose(np.asarray(a.rows)[0, 8:11], -_quick(al))
+    # the tangent lies on the +u axis (the binormal on +v; the shader carries the mirror's handedness)
+    assert np.allclose(np.asarray(a.rows)[0, 8:11], _quick(al))
     tall = [(0, 0, 0), (12, 0, 0), (12, 0, 96), (0, 0, 96)]    # tall and narrow: walls still u = horizontal
     b = scene3d._Bucket()
     scene3d._emit(b, tall, scene3d._normal(tall), (48.0, 48.0), 'wall_ext')

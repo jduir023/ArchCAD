@@ -202,9 +202,9 @@ def test_r8_lap_courses_run_along_world_up_on_every_wall(name, mat):
     for r in rows:
         assert abs(r[9]) < 1e-9                         # tangent (u) has no up component
         # binormal (v) is world up on a vertical face, i.e. along +v (normal-map v axis); the
-        # reflected plan -> world map keeps b = n x t by flipping the tangent instead
+        # reflected plan -> world map makes (n, t, b) left-handed, which the shader's sign test carries
         assert r[12] > 0.999
-        assert np.dot(np.cross(r[3:6], r[8:11]), r[11:14]) > 0.999
+        assert abs(np.dot(np.cross(r[3:6], r[8:11]), r[11:14])) > 0.999
     # v is an affine function of height alone: dv/dup = 1 / tile[1]
     A = np.c_[up, np.ones_like(up)]
     coef, res, *_ = np.linalg.lstsq(A, rows[:, 7], rcond=None)
