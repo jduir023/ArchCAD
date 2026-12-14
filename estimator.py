@@ -3647,7 +3647,12 @@ class MaterialEstimator:
 
     def run(self, scene_items: list[dict],
             settings: EstimatorSettings) -> MaterialReport:
-        report = self._run(scene_items, settings)
+        # Deck feature (GC deck ruling): Deck / Porch / Patio Kind rooms are not house rooms.
+        # The house takeoff never sees them (no subfloor, footings, drywall, siding, and no
+        # legacy label-based deck lines for a room labelled "deck"); their lines come from
+        # takeoff_rules.add_estimator_lines. Files without a saved Kind pass through untouched.
+        import takeoff_rules as _dk
+        report = self._run(_dk.house_items(scene_items), settings)
         # Deck feature: rooms with a saved Kind Deck / Porch / Patio get their
         # lines from deck_design (the same framing the 3D view draws).
         try:
@@ -18472,6 +18477,9 @@ class CodeChecker:
         # ky['lumber_species']; missing reads the most conservative column.
         from code_checks_irc import canonical_order, species_basis
         scene_items = canonical_order(scene_items)
+        import takeoff_rules as _dk
+        all_scene_items = scene_items                    # Kind decks are checked by check_kind_decks
+        scene_items = _dk.house_items(scene_items)       # and are not house rooms for the other rows
         species, sp_txt = species_basis(ky)
 
         joistfills = [d for d in scene_items if d.get('type') == 'joist_fill']
@@ -18536,7 +18544,7 @@ class CodeChecker:
             from code_checks_irc import run_irc_checks
             # OWNER5: deck posts carry the takeoff's facts (height, size).
             irc_items = ([dict(d, **_facts[id(d)]) if id(d) in _facts else d
-                          for d in scene_items] if _facts else scene_items)
+                          for d in all_scene_items] if _facts else all_scene_items)
             run_irc_checks(report, irc_items, settings, ky)
         except Exception as exc:   # keep the older rows; log the traceback
             import logging

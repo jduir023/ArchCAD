@@ -858,7 +858,7 @@ DECKING = ('5/4 wood', '2x', 'composite')
 PRELIM = 'preliminary, not engineered'
 JOIST_ORDER = ('2x6', '2x8', '2x10', '2x12')
 BEAM_MEMBERS = ('2x8', '2x10', '2x12')
-TOUCH_IN = 6.0
+TOUCH_IN = 12.5          # a deck edge within this of a house wall / room edge is attached
 STAIR_LANDING_IN = 36.0
 MIN_FOOTING_DEPTH_IN = 24.0
 
@@ -925,27 +925,44 @@ def _overlap(a0, a1, b0, b1) -> float:
 
 # ── attachment ───────────────────────────────────────────────────────────────
 
-def touching_edges(bb, house_items) -> list[str]:
-    """Deck edges ('x0','x1','y0','y1') that touch a house room or wall."""
+def _house_box(h):
+    """Plan box of a house room or wall (a wall is its segment's box), else None."""
+    t = h.get('type')
+    if t == 'room':
+        if is_deck_like(h) or is_patio(h):
+            return None
+        return _box(h)
+    if t == 'wall':
+        if str(h.get('wall_type') or '').lower() == 'interior':
+            return None
+        try:
+            xa, ya, xb, yb = (float(h['x1']), float(h['y1']), float(h['x2']), float(h['y2']))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)
+    return None
+
+
+def touching_edges(bb, house_items, tol=None) -> list[str]:
+    """Deck edges ('x0','x1','y0','y1') within tol (default TOUCH_IN) of a house room or
+    exterior wall, with at least 12 in of overlap along the edge."""
+    tol = TOUCH_IN if tol is None else float(tol)
     x0, y0, x1, y1 = bb
     hits = set()
     for h in house_items or []:
-        if h.get('type') not in ('room', 'wall'):
+        hb = _house_box(h)
+        if hb is None:
             continue
-        if h.get('type') == 'room' and (is_deck_like(h) or is_patio(h)):
-            continue
-        hx0, hy0, hx1, hy1 = _box(h)
-        if h.get('type') == 'wall' and (hx1 - hx0) < 1.0 and (hy1 - hy0) < 1.0:
-            continue
+        hx0, hy0, hx1, hy1 = hb
         if _overlap(y0, y1, hy0, hy1) >= 12.0:
-            if abs(x0 - hx1) <= TOUCH_IN or hx0 - TOUCH_IN <= x0 <= hx1:
+            if abs(x0 - hx1) <= tol or hx0 - tol <= x0 <= hx1:
                 hits.add('x0')
-            if abs(x1 - hx0) <= TOUCH_IN or hx0 <= x1 <= hx1 + TOUCH_IN:
+            if abs(x1 - hx0) <= tol or hx0 <= x1 <= hx1 + tol:
                 hits.add('x1')
         if _overlap(x0, x1, hx0, hx1) >= 12.0:
-            if abs(y0 - hy1) <= TOUCH_IN or hy0 - TOUCH_IN <= y0 <= hy1:
+            if abs(y0 - hy1) <= tol or hy0 - tol <= y0 <= hy1:
                 hits.add('y0')
-            if abs(y1 - hy0) <= TOUCH_IN or hy0 <= y1 <= hy1 + TOUCH_IN:
+            if abs(y1 - hy0) <= tol or hy0 <= y1 <= hy1 + tol:
                 hits.add('y1')
     return [e for e in ('x0', 'x1', 'y0', 'y1') if e in hits]
 
@@ -1053,9 +1070,10 @@ def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> d
     W, H = x1 - x0, y1 - y0
     flags: list[str] = []
     notes: list[str] = []
+    warnings: list[str] = []          # visible Code Check WARN rows (a setting was overridden)
     height = deck.get('deck_height_in')
     height = _f(height, 36.0) if height not in (None, '') else 36.0
-    out = {'kind': kind, 'bb': bb, 'height_in': height, 'flags': flags, 'notes': notes,
+    out = {'kind': kind, 'bb': bb, 'height_in': height, 'flags': flags, 'notes': notes, 'warnings': warnings,
            'preliminary': PRELIM, 'label': str(deck.get('label') or kind)}
     if kind == 'Patio':
         out.update({'patio': True, 'attachment': 'slab', 'beams': []})
@@ -1083,8 +1101,10 @@ def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> d
             attach, edge = 'attached', edges[0]
         else:
             attach, edge = 'freestanding', None
-            notes.append('Attached requested but ' + (lwhy or 'no edge touches a house wall')
-                         + ': freestanding')
+            why2 = lwhy or (f'no house wall or room edge within {TOUCH_IN:g} in of the deck')
+            msg = f'Attachment set to attached, but {why2}: designed as freestanding'
+            notes.append(msg)
+            warnings.append(msg)
     elif want == 'freestanding':
         attach, edge = 'freestanding', None
     else:
@@ -1259,7 +1279,14 @@ def add_estimator_lines(est, report, items, settings) -> None:
                        1, 'flight', f"riser {st['riser_in']:.2f}\", tread {st['tread_in']:g}\""
                        + ('; handrail 34-38"' if st['handrail'] else '')
                        + f"; {st['landing_in']:g}\" landing" + tag)
-        for f in g['flags']:
+        for f in list(g.get('warnings') or []) + list(g['flags']):
             w = f'{pre}{f} ({PRELIM})'
             if hasattr(report, 'warnings') and w not in report.warnings:
                 report.warnings.append(w)
+
+
+def house_items(items):
+    """Scene items without the Deck / Porch / Patio Kind rooms: the house takeoff and the
+    legacy Code Check must not count them as rooms (their lines come from design_deck)."""
+    return [d for d in items or []
+            if not (d.get('type') == 'room' and stored_kind(d) in ('Deck', 'Porch', 'Patio'))]

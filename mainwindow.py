@@ -11406,7 +11406,8 @@ class MainWindow(QMainWindow):
         self._prop_kind.blockSignals(True)
         self._prop_kind.setCurrentText(k)
         self._prop_kind.blockSignals(False)
-        deckish = show and k in ('Deck', 'Porch')
+        # option rows only for a saved Deck / Porch Kind (a name-only legacy deck has no options)
+        deckish = show and getattr(item, 'kind', None) in ('Deck', 'Porch')
         for key, (lbl, c) in self._prop_deck_opts.items():
             lbl.setVisible(deckish)
             c.setVisible(deckish)
@@ -11458,10 +11459,13 @@ class MainWindow(QMainWindow):
 
     def _fill_prop_deck_height(self, item):
         from items import RoomItem, is_deck_or_porch_label, _ft
+        self._fill_prop_kind(item)          # Kind combo and the Deck / Porch option rows
+        kind = getattr(item, 'kind', None)
         show = isinstance(item, RoomItem) and (
-            is_deck_or_porch_label(getattr(item, 'label', ''))
-            or getattr(item, 'deck_height_in', None) is not None
-        )
+            kind in ('Deck', 'Porch')
+            or (kind is None and (
+                is_deck_or_porch_label(getattr(item, 'label', ''))
+                or getattr(item, 'deck_height_in', None) is not None)))
         self._prop_deck_height_lbl.setVisible(show)
         self._prop_deck_height.setVisible(show)
         if not show:

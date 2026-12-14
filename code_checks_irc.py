@@ -172,7 +172,9 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     to read what the estimator orders (anchor bolts, roof ties), the
     estimator is run once on copies of the items and settings.
     """
-    items = canonical_order(scene_items)
+    all_items = canonical_order(scene_items)
+    import takeoff_rules as _dk
+    items = _dk.house_items(all_items)      # Deck / Porch / Patio Kind rooms are not house rooms
     lazy = _Takeoff(items, settings, takeoff)
 
     check_stairs(report, items, settings)
@@ -183,7 +185,7 @@ def run_irc_checks(report, scene_items: list[dict], settings,
     check_studs(report, items, settings)
     check_fireblocking(report, items, settings)
     check_uplift(report, items, settings, lazy, ky)
-    check_kind_decks(report, items, settings)
+    check_kind_decks(report, all_items, settings)
     check_girders(report, items, settings, lazy)
     check_stick_roof_framing(report, items, settings, lazy)
     check_low_slope(report, items, settings)
@@ -2207,22 +2209,16 @@ def check_kind_decks(report, items, settings) -> None:
         lab = str(d.get('label') or '').strip() or g['kind']
         if g.get('patio'):
             continue
-        add = getattr(report, 'add', None)
+        add = report.add
         if g['guard']:
             msg = (f"{lab}: deck {g['height_in']:.0f} in above grade (over 30 in): guard "
                    f"{g['guard_height_in']:g} in high, {g['baluster_gap_in']:g} in balusters "
                    f"({dd.PRELIM})")
         else:
             msg = f"{lab}: deck {g['height_in']:.0f} in above grade: no guard required ({dd.PRELIM})"
-        try:
-            add('Deck guard (Kind)', 'Decks', lab, 'R312.1', msg, 'INFO')
-        except Exception:
-            pass
-        for f in g['flags']:
-            w = f"{lab}: {f} ({dd.PRELIM})"
-            if hasattr(report, 'warnings') and w not in report.warnings:
-                report.warnings.append(w)
-            try:
-                add('Deck PE (Kind)', 'Decks', lab, 'design', w, 'WARN')
-            except Exception:
-                pass
+        add('Deck guard (Kind)', 'Decks', lab, 'R312.1', msg, 'INFO')
+        for kind_el, seq in (('Deck attachment (Kind)', g.get('warnings') or []),
+                             ('Deck PE (Kind)', g['flags'])):
+            for f in seq:
+                w = f"{lab}: {f} ({dd.PRELIM})"
+                add(kind_el, 'Decks', lab, 'design', w, 'WARN')
