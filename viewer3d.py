@@ -1299,6 +1299,103 @@ def _symbol_openings(items):
     return out
 
 
+def _vface_normal(vs):
+    """Unit horizontal normal of a vertical face, or None."""
+    nx = ny = 0.0
+    for i in range(len(vs)):
+        a, b = vs[i], vs[(i + 1) % len(vs)]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (b[0] - a[0]) * (a[2] + b[2])
+    L = math.hypot(nx, ny)
+    if L < 1e-6:
+        return None
+    return nx / L, ny / L
+
+
+def _clad_partition_ends_on_outside(faces):
+    """Interior partition ends that reach an exterior wall's outside face.
+
+    Room-tool partitions stop at the room edge line, so their end caps sit in
+    the outside skin plane between the two exterior segments. Drawn as
+    wall_int they read as a pale vertical stripe mid-wall. Give those caps the
+    exterior cladding; partition faces inside the building are untouched.
+    Works on Classic and Quick faces (Quick also tags the outside skin).
+    """
+    planes = []          # vertical exterior-material faces, grouped by plane later
+    for f in faces:
+        if f.get('m') != 'wall_ext' or len(f['v']) < 3:
+            continue
+        if f.get('part') not in (None, 'wall'):
+            continue
+        if 'side' in f and f.get('side') != 'ext':
+            continue
+        n = _vface_normal(f['v'])
+        if n is None:
+            continue
+        tx, ty = -n[1], n[0]
+        ts = [tx * q[0] + ty * q[1] for q in f['v']]
+        if 'side' not in f and max(ts) - min(ts) <= 8.0:
+            continue        # Classic: a wall end cap, not an outside skin
+        planes.append((n, f))
+    for f in faces:
+        if (f.get('m') != 'wall_int' or f.get('side')
+                or f.get('part') not in (None, 'wall') or f.get('finish')
+                or len(f['v']) < 3):
+            continue
+        vs = f['v']
+        n = _vface_normal(vs)
+        if n is None:
+            continue
+        nx, ny = n
+        tx, ty = -ny, nx
+        b0 = min(tx * p[0] + ty * p[1] for p in vs)
+        b1 = max(tx * p[0] + ty * p[1] for p in vs)
+        if b1 - b0 > 8.0:
+            continue        # a partition side, not its end cap
+        z0, z1 = min(p[2] for p in vs), max(p[2] for p in vs)
+        for (snx, sny), sf in planes:
+            if sf.get('lift') != f.get('lift'):
+                continue
+            if abs(snx * nx + sny * ny) < 0.999:
+                continue
+            sv = sf['v']
+            if abs(snx * (vs[0][0] - sv[0][0]) + sny * (vs[0][1] - sv[0][1])) > 0.15:
+                continue
+            if min(z1, max(p[2] for p in sv)) - max(z0, min(p[2] for p in sv)) < 0.5:
+                continue
+            # Must overlap the cap along the wall (a partition side is coplanar
+            # with the exterior end cap beside it but lies further in).
+            if (min(b1, max(tx * p[0] + ty * p[1] for p in sv))
+                    - max(b0, min(tx * p[0] + ty * p[1] for p in sv))) < 0.5:
+                continue
+            # The outside skin runs on past the cap along the wall; a bare
+            # wall end cap is only as wide as the wall is thick.
+            run0, run1 = b0, b1
+            for (rnx, rny), rf in planes:
+                if rf.get('lift') != f.get('lift'):
+                    continue
+                if abs(rnx * snx + rny * sny) < 0.999:
+                    continue
+                rv = rf['v']
+                if abs(snx * (rv[0][0] - sv[0][0]) + sny * (rv[0][1] - sv[0][1])) > 0.15:
+                    continue
+                if min(z1, max(p[2] for p in rv)) - max(z0, min(p[2] for p in rv)) < 0.5:
+                    continue
+                run0 = min(run0, min(tx * p[0] + ty * p[1] for p in rv))
+                run1 = max(run1, max(tx * p[0] + ty * p[1] for p in rv))
+            if run1 - run0 < (b1 - b0) + 8.0:
+                continue
+            f['m'] = 'wall_ext'
+            if 'side' in sf:
+                f['side'] = 'ext'
+                f['out'] = sf.get('out', (snx, sny))
+                f['wz0'] = sf.get('wz0', z0)
+                f['ext_wall'] = True
+                if sf.get('finish'):
+                    f['finish'] = sf['finish']
+            break
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     items = list(items) + _implied_basement_walls(items)
     rises = _raised_wall_rises(items)
@@ -8716,6 +8813,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
                          (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
     framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
+    _clad_partition_ends_on_outside(faces)
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
     access_plans = []

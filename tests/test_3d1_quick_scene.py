@@ -467,3 +467,43 @@ def test_sym_plan_without_symbols_is_unchanged():
     finally:
         v3._symbol_openings = real
     assert len(faces) == len(base)
+
+
+
+# --- Partition ends on an exterior wall's outside face wear the siding (Dec 13) ---
+
+def _trim_rooms():
+    # Two rooms side by side plus a third behind: partitions meet the outside walls.
+    return [{'type': 'room', 'id': 'a', 'x': 0, 'y': 0, 'w': 192, 'h': 168},
+            {'type': 'room', 'id': 'b', 'x': 192, 'y': 0, 'w': 240, 'h': 168},
+            {'type': 'room', 'id': 'c', 'x': 0, 'y': 168, 'w': 432, 'h': 120}]
+
+
+def _trim_caps_on_front(faces):
+    """Wall faces on the front outside plane (y = -1.75) across the x = 192 joint."""
+    return [f for f in faces if f['m'] in ('wall_ext', 'wall_int')
+            and all(abs(p[1] + 1.75) < 0.05 for p in f['v'])
+            and 188 < min(p[0] for p in f['v']) and max(p[0] for p in f['v']) < 196]
+
+
+@pytest.mark.parametrize('rich', [False, True])
+def test_trim_partition_ends_on_outside_face_get_siding(rich):
+    faces = v3.build_model([dict(i) for i in _trim_rooms()], include_roof=False, rich=rich)
+    caps = _trim_caps_on_front(faces)
+    assert len(caps) >= 2
+    assert all(f['m'] == 'wall_ext' for f in caps)
+
+
+def test_trim_inside_partition_faces_stay_interior():
+    faces = v3.build_model([dict(i) for i in _trim_rooms()], include_roof=False, rich=True)
+    sides = [f for f in faces if f.get('part') == 'wall' and f['m'] in ('wall_int', 'wall_ext')
+             and all(abs(abs(p[0] - 192) - 1.75) < 0.05 for p in f['v'])
+             and min(p[1] for p in f['v']) > 4 and max(p[1] for p in f['v']) < 164]
+    assert sides and all(f['m'] == 'wall_int' for f in sides)
+
+
+def test_trim_single_room_unchanged():
+    items = [{'type': 'room', 'id': 'r', 'x': 0, 'y': 0, 'w': 240, 'h': 144}]
+    faces = v3.build_model(items, include_roof=False, rich=True)
+    assert not any(f['m'] == 'wall_int' and f.get('side') == 'ext' for f in faces)
+    assert sum(1 for f in faces if f['m'] == 'wall_ext' and f.get('side') == 'ext') > 0
