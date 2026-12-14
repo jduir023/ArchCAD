@@ -182,3 +182,34 @@ def test_one_deck_label_rule_everywhere():
         assert (ME._room_kind(d, True) == 'open') is want, lab
     # A saved Kind still wins over the name.
     assert dd.effective_kind({'label': 'Sundeck', 'kind': 'Room'}) == 'Room'
+
+
+def test_diagonal_decking_is_drawn_at_45_degrees(app):
+    import math
+    import viewer3d
+
+    def boards(**kw):
+        faces = viewer3d.build_model([HOUSE, deck(**kw)])
+        dk = [f for f in faces if f['m'] == 'deck']
+        ztop = max(p[2] for f in dk for p in f['v'])
+        return [f for f in dk if all(abs(p[2] - ztop) < 0.01 for p in f['v'])]
+
+    def angles(tops):
+        out = set()
+        for f in tops:
+            v = f['v']
+            for i in range(len(v)):
+                a, b = v[i], v[(i + 1) % len(v)]
+                L = math.hypot(b[0] - a[0], b[1] - a[1])
+                if L > 20:
+                    out.add(round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180))
+        return out
+
+    straight = angles(boards())
+    diag = boards(decking_dir='diagonal')
+    assert straight <= {0, 90}
+    assert 45 in angles(diag)
+    # every board stays inside the deck rectangle
+    xs = [p[0] for f in diag for p in f['v']]
+    ys = [p[1] for f in diag for p in f['v']]
+    assert min(xs) >= -0.01 and max(xs) <= 192.01 and min(ys) >= 239.99 and max(ys) <= 384.01

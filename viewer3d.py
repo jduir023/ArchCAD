@@ -6371,6 +6371,42 @@ def _add_drawn_deck(faces, bb, foundation, surface=None, frame=None,
 
 
 
+def _clip_halfplane(poly, nx, ny, c, keep_above):
+    """Polygon cut to n.p >= c (keep_above) or n.p <= c (Sutherland-Hodgman)."""
+    out = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da = nx * a[0] + ny * a[1] - c
+        db = nx * b[0] + ny * b[1] - c
+        if not keep_above:
+            da, db = -da, -db
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            t = da / (da - db)
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return out
+
+
+def _diagonal_boards(faces, bb, bw, gap, z0, z1):
+    """Deck boards at 45 deg across the deck rectangle, each clipped to the edge."""
+    x0, y0, x1, y1 = bb
+    ux = uy = math.sqrt(0.5)                 # board run
+    nx, ny = -uy, ux                         # across the boards
+    rect = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    cs = [nx * p[0] + ny * p[1] for p in rect]
+    p, hi = min(cs), max(cs)
+    while p < hi - 0.01:
+        q = min(p + bw, hi)
+        poly = _clip_halfplane(_clip_halfplane(rect, nx, ny, p, True), nx, ny, q, False)
+        if len(poly) >= 3:
+            s0 = len(faces)
+            _prism(faces, poly, z0, z1, 'deck', 1)
+            _stamp_frame(faces, s0, 'deck', axis=(ux, uy, 0.0))
+        p = q + gap
+
+
 def _add_kind_deck(faces, g, foundation, house_items, design=None):
     """Deck feature: a Deck / Porch room with a saved Kind. Framing comes from
     takeoff_rules.design_deck (the same design the estimator and Code Check read)."""
@@ -6386,17 +6422,20 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
         return
     t = 1.5
     board = 1.0 if lay['decking'] == '5/4 wood' else 1.5
-    # decking boards, perpendicular to the joists (diagonal: drawn as strips too, marked)
+    # decking boards, perpendicular to the joists, or at 45 deg when laid diagonal
     bw, gap = 5.5, lay['decking_gap_in']
     along_x = lay['joist_axis'] == 'y'      # joists run along y -> boards run along x
-    lo, hi = (y0, y1) if along_x else (x0, x1)
-    p = lo
-    while p < hi - 0.01:
-        q = min(p + bw, hi)
-        pts = ([(x0, p), (x1, p), (x1, q), (x0, q)] if along_x
-               else [(p, y0), (q, y0), (q, y1), (p, y1)])
-        _prism(faces, pts, top - board, top, 'deck', 1)
-        p = q + gap
+    if lay.get('decking_diagonal'):
+        _diagonal_boards(faces, (x0, y0, x1, y1), bw, gap, top - board, top)
+    else:
+        lo, hi = (y0, y1) if along_x else (x0, x1)
+        p = lo
+        while p < hi - 0.01:
+            q = min(p + bw, hi)
+            pts = ([(x0, p), (x1, p), (x1, q), (x0, q)] if along_x
+                   else [(p, y0), (q, y0), (q, y1), (p, y1)])
+            _prism(faces, pts, top - board, top, 'deck', 1)
+            p = q + gap
     frame_top = top - board - 0.05
     depth = framing_layout.joist_depth_in(lay['joist_size'], 7.25)
     frame_bot = max(grade + 0.35, frame_top - depth)
