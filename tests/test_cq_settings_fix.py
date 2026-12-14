@@ -182,3 +182,13 @@ def test_deck_height_zero_is_explained(win):
     assert 'at grade' not in win._status.currentMessage()
 
 
+# -- O1 ------------------------------------------------------------------------------------------
+
+def test_3d_dims_panel_on_a_rooms_only_drawing_shows_the_real_size(win):
+    import edit3d
+    from items import RoomItem
+    r = RoomItem.from_dict({'type': 'room', 'id': 'h', 'x': 0, 'y': 0, 'w': 360, 'h': 240,
+                            'label': 'Living'})
+    win._canvas.scene().addItem(r)
+    L, W, H = edit3d.structure_dims_ft(win)
+    assert abs(L - 30.0) < 1e-6 and abs(W - 20.0) < 1e-6 and H > 2.0

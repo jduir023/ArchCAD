@@ -1252,9 +1252,28 @@ def set_wall_height(host, height_ft):
     return cmd
 
 
+def _rooms_extent(canvas, story=1):
+    """(x0, y0, x1, y1) of the house rooms on one storey, or None. A drawing of rooms
+    only has no walls to measure, so the dimensions panel reads the rooms instead."""
+    from items import RoomItem, parse_story
+    xs0, ys0, xs1, ys1 = [], [], [], []
+    for it in canvas.scene().items():
+        if not isinstance(it, RoomItem) or getattr(it, 'kind', None) not in (None, '', 'Room'):
+            continue
+        if parse_story(getattr(it, 'story', 1), 1) != story:
+            continue
+        r = it.mapRectToScene(it.rect())
+        xs0.append(r.left()); ys0.append(r.top()); xs1.append(r.right()); ys1.append(r.bottom())
+    if not xs0:
+        return None
+    return (min(xs0), min(ys0), max(xs1), max(ys1))
+
+
 def structure_dims_ft(host, story=1):
     """(length, width, wall height) in ft of the drawn structure, or None."""
     ext = structure_extent(host._canvas, story)
+    if ext is None:
+        ext = _rooms_extent(host._canvas, story)      # rooms-only drawing: show its real size
     if ext is None:
         return None
     try:

@@ -7263,8 +7263,12 @@ class MainWindow(QMainWindow):
         cur = _e3.structure_dims_ft(self)
         if cur is None:
             return
+        has_walls = _e3.structure_extent(self._canvas) is not None
         for k, v in zip('LWH', cur):
             sp = dims[k]
+            if k in 'LW':
+                # Length / width stretch walls; a rooms-only drawing has none (shows its size).
+                sp.setEnabled(has_walls)
             if sp.hasFocus():
                 continue
             sp.blockSignals(True)
