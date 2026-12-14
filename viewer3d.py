@@ -6637,15 +6637,71 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
         run = st['run_in']
         ld = st['landing_in']
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        pw = w + 12.0                   # the takeoff's pad: (width + 12 in) x 36 in x 4 in
         if side == 'y1':
-            pts = [(cx - w / 2, y1 + run), (cx + w / 2, y1 + run), (cx + w / 2, y1 + run + ld), (cx - w / 2, y1 + run + ld)]
+            pts = [(cx - pw / 2, y1 + run), (cx + pw / 2, y1 + run), (cx + pw / 2, y1 + run + ld), (cx - pw / 2, y1 + run + ld)]
         elif side == 'y0':
-            pts = [(cx - w / 2, y0 - run - ld), (cx + w / 2, y0 - run - ld), (cx + w / 2, y0 - run), (cx - w / 2, y0 - run)]
+            pts = [(cx - pw / 2, y0 - run - ld), (cx + pw / 2, y0 - run - ld), (cx + pw / 2, y0 - run), (cx - pw / 2, y0 - run)]
         elif side == 'x1':
-            pts = [(x1 + run, cy - w / 2), (x1 + run + ld, cy - w / 2), (x1 + run + ld, cy + w / 2), (x1 + run, cy + w / 2)]
+            pts = [(x1 + run, cy - pw / 2), (x1 + run + ld, cy - pw / 2), (x1 + run + ld, cy + pw / 2), (x1 + run, cy + pw / 2)]
         else:
-            pts = [(x0 - run - ld, cy - w / 2), (x0 - run, cy - w / 2), (x0 - run, cy + w / 2), (x0 - run - ld, cy + w / 2)]
-        _prism(faces, pts, grade, grade + 3.5, 'foundation', 1)
+            pts = [(x0 - run - ld, cy - pw / 2), (x0 - run, cy - pw / 2), (x0 - run, cy + pw / 2), (x0 - run - ld, cy + pw / 2)]
+        _prism(faces, pts, grade, grade + 4.0, 'foundation', 1)
+        _add_kind_deck_stair_rails(faces, lay, side, top, grade)
+
+
+def _add_kind_deck_stair_rails(faces, lay, side, top, grade):
+    """Handrails (4+ risers, R311.7.8) and guards (surface over 30 in, R312) on
+    both sides of a Kind deck's stair flight, plus the posts, so 3D shows what
+    the takeoff lists (handrail, stair guard posts and balusters)."""
+    st = lay['stairs']
+    treads = int(st['treads'])
+    if st['risers'] < 1 or treads < 1:
+        return
+    x0, y0, x1, y1 = lay['bb']
+    w, tr, rise = float(st['width_in']), float(st['tread_in']), float(st['riser_in'])
+    run = tr * treads
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    # origin on the deck edge, unit outward (o) and across (a) vectors
+    if side == 'y1':
+        org, o, a = (cx, y1), (0.0, 1.0), (1.0, 0.0)
+    elif side == 'y0':
+        org, o, a = (cx, y0), (0.0, -1.0), (1.0, 0.0)
+    elif side == 'x1':
+        org, o, a = (x1, cy), (1.0, 0.0), (0.0, 1.0)
+    else:
+        org, o, a = (x0, cy), (-1.0, 0.0), (0.0, 1.0)
+
+    def pt(d, off):
+        return (org[0] + o[0] * d + a[0] * off, org[1] + o[1] * d + a[1] * off)
+
+    def line_z(d):                     # the nosing line of the flight
+        return top - rise * d / tr
+
+    hold = 36.0                         # R311.7.8.1: 34-38 in above the nosings
+    for sgn in (-1.0, 1.0):
+        off = sgn * (w / 2.0 + 1.25)
+        p0, p1 = pt(0.0, off), pt(run, off)
+        if st.get('handrail', st['risers'] >= 4):
+            _sloped_board(faces, (p0[0], p0[1], line_z(0.0) + hold),
+                          (p1[0], p1[1], line_z(run) + hold), 2.0, 2.0, grade, 'rail')
+        if lay.get('guard'):
+            _sloped_board(faces, (p0[0], p0[1], line_z(0.0) + 4.0),
+                          (p1[0], p1[1], line_z(run) + 4.0), 1.5, 3.5, grade, 'rail')
+            gap = float(lay['baluster_gap_in']) + 1.5
+            d = gap
+            while d < run - 2.0:
+                bx, by = pt(d, off)
+                tread_top = top - rise * (int(d // tr) + 1)
+                _axis_box(faces, bx, by, 1.5, 1.5, max(grade, tread_top),
+                          line_z(d) + hold - 2.0, 'rail', 1)
+                d += gap
+        # newel posts at the deck edge and at the bottom of the flight
+        if not (st.get('handrail', st['risers'] >= 4) or lay.get('guard')):
+            continue
+        for d, z_hi in ((0.0, top + hold + 2.0), (run, line_z(run) + hold + 2.0)):
+            px, py = pt(d, off)
+            _axis_box(faces, px, py, 3.5, 3.5, grade, z_hi, 'rail', 1)
 
 
 _STAIR_HOUSE_TOL_IN = 12.5      # an edge this close to the house is not a free side

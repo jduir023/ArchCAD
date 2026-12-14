@@ -283,3 +283,53 @@ def test_diagonal_board_texture_follows_the_board():
     # straight boards keep the old quarter-turn rule
     assert scene3d._deck_axes([(0, 0, 0), (100, 0, 0), (100, 5, 0), (0, 5, 0)],
                               (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)) == ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0))
+
+
+def _stair_faces(height_in):
+    import viewer3d
+    d = deck(deck_height_in=height_in)
+    fs = viewer3d.build_model([HOUSE, d], include_roof=False, rich=True)
+    return fs, dd.design_deck(d, [HOUSE])
+
+
+def _in_flight(f, y_lo, y_hi):
+    ys = [p[1] for p in f['v']]
+    return min(ys) >= y_lo - 0.01 and max(ys) <= y_hi + 0.01
+
+
+def test_3d_stairs_have_handrails_guards_and_a_landing_like_the_takeoff():
+    # 60 in deck: 8 risers (handrail at 4+, guard over 30 in), stairs on y1
+    fs, lay = _stair_faces(60)
+    st = lay['stairs']
+    assert st['risers'] == 8 and st['handrail'] and lay['guard']
+    y_deck = 384.0
+    run = st['run_in']
+    flight = [f for f in fs if f.get('m') == 'rail' and _in_flight(f, y_deck - 0.1, y_deck + run + 3)]
+    assert flight, 'no rail faces along the stair flight'
+    # a sloped handrail on both sides: faces whose z changes along the run
+    sloped = [f for f in flight
+              if max(p[2] for p in f['v']) - min(p[2] for p in f['v']) > 20
+              and max(p[1] for p in f['v']) - min(p[1] for p in f['v']) > 30]
+    xs = {round((min(p[0] for p in f['v']) + max(p[0] for p in f['v'])) / 2) for f in sloped}
+    assert any(x < 96 for x in xs) and any(x > 96 for x in xs)
+    # handrail height 34-38 in over the nosings at the top of the flight
+    top = max(p[2] for f in fs if f.get('m') == 'deck' and _in_flight(f, 240, 384) for p in f['v'])
+    zmax = max(p[2] for f in flight for p in f['v'])
+    assert top + 34 <= zmax <= top + 42
+    # landing pad lined up with the bottom step: (width+12) x 36 in, starts at the run end
+    pad = [f for f in fs if f.get('m') == 'foundation'
+           and min(p[1] for p in f['v']) >= y_deck + run - 0.01
+           and max(p[1] for p in f['v']) <= y_deck + run + st['landing_in'] + 0.01
+           and f['v'] and abs(max(p[2] for p in f['v']) - min(p[2] for p in f['v'])) > 3.9]
+    assert pad
+    xs = [p[0] for f in pad for p in f['v']]
+    assert abs((max(xs) - min(xs)) - (st['width_in'] + 12.0)) < 0.01
+    assert abs((max(xs) + min(xs)) / 2 - 96.0) < 0.01
+
+
+def test_3d_stairs_without_4_risers_have_no_handrail_and_a_low_deck_no_guards():
+    fs, lay = _stair_faces(20)            # 3 risers, under 30 in
+    assert lay['stairs']['risers'] < 4 and not lay['stairs']['handrail'] and not lay['guard']
+    run = lay['stairs']['run_in']
+    flight = [f for f in fs if f.get('m') == 'rail' and _in_flight(f, 383.9, 384 + run + 3)]
+    assert not flight
