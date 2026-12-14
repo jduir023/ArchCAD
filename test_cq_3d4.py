@@ -582,7 +582,7 @@ def test_inprocess_finishes_after_switch_matches_fresh_tris_and_corner():
         fresh_corner = _corner_visible_opening_uids(fresh_sc)
         # BL-3: stale pins, same later 3D additions: meshes 130 -> 143, tris 9240 -> 10060.
         assert fresh_counts[0] == 165   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u: see house
-        assert fresh_tris == 20420   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u; partition caps clad (port 8c4012f)
+        assert fresh_tris == 20436   # cq-walk8 room-edge walls; t933u roof overhang dress; t930u; partition caps clad (port 8c4012f); exposed wall stretch clad
         # Same helper on fresh vs switched scenes; live Corner unique is 5.
         assert len(fresh_corner) >= 5
     finally:
