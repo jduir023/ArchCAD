@@ -437,6 +437,25 @@ def _same_file(a, b) -> bool:
         return str(a) == str(b)
 
 
+def _auto_posts_clean(raw):
+    """The saved Auto-fill Posts settings ({'spacing_x_ft', 'spacing_y_ft', 'post_size_in',
+    'skip_existing'}), only the parts that are valid, or None."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k, lo, hi in (('spacing_x_ft', 1.0, 9999.0), ('spacing_y_ft', 1.0, 9999.0),
+                      ('post_size_in', 1.0, 24.0)):
+        try:
+            v = float(raw.get(k))
+        except (TypeError, ValueError):
+            continue
+        if lo <= v <= hi:
+            out[k] = v
+    if isinstance(raw.get('skip_existing'), bool):
+        out['skip_existing'] = raw['skip_existing']
+    return out or None
+
+
 def _foundation_from_project(data) -> str | None:
     """Saved 3D foundation, or Basement when the file has basement items."""
     saved = (data or {}).get('foundation')
@@ -624,6 +643,7 @@ class CADCanvas(QGraphicsView):
         self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
         self._project_foundation = None   # 3D foundation key saved in the .acad
+        self._auto_posts = None           # Tools > Auto-fill Posts settings saved in the .acad
         self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
         self._elev_wall_in    = 0.0       # 0 uses the building ceiling
         self._elev_plate_in   = 0.0       # 0 follows the walls
@@ -2452,6 +2472,7 @@ class CADCanvas(QGraphicsView):
         self.layers_changed.emit()
         self.project_path = None
         self._project_foundation = None
+        self._auto_posts = None
         self._reset_file_state()
 
     def _reset_file_state(self):
@@ -2485,6 +2506,9 @@ class CADCanvas(QGraphicsView):
         }
         if getattr(self, '_project_foundation', None) in FOUNDATION_KEYS:
             project['foundation'] = self._project_foundation
+        ap = _auto_posts_clean(getattr(self, '_auto_posts', None))
+        if ap:
+            project['auto_posts'] = ap
         # Top-level blocks from the opened file (estimator, newer-build keys).
         for k, v in (getattr(self, '_file_extra', None) or {}).items():
             if k not in project:
@@ -2692,6 +2716,7 @@ class CADCanvas(QGraphicsView):
             _log.info('open: %s upgraded %s', name, ', '.join(mig.steps))
 
         self._project_foundation = _foundation_from_project(data)
+        self._auto_posts = _auto_posts_clean((data or {}).get('auto_posts'))
         self.project_path = path
         remember_file_dir(path)
         return True

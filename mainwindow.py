@@ -13548,14 +13548,16 @@ class MainWindow(QMainWindow):
         x0, y0, w0, h0 = region or (0.0, 0.0, 20.0, 20.0)
         ox = _dsb(x0, dec=2);  oy = _dsb(y0, dec=2)
         rw = _dsb(w0, 1, dec=2); rh = _dsb(h0, 1, dec=2)
-        sx = _dsb(8, 1);  sy = _dsb(8, 1)
+        saved = getattr(self._canvas, '_auto_posts', None) or {}   # saved with the drawing
+        sx = _dsb(saved.get('spacing_x_ft', 8), 1);  sy = _dsb(saved.get('spacing_y_ft', 8), 1)
         size = QComboBox()
         for inches, label in ((3.5, '4x4'), (5.5, '6x6'), (7.5, '8x8')):
             size.addItem(label, inches)
-        cur = float(getattr(self._canvas, '_post_size', 3.5) or 3.5)
+        cur = float(saved.get('post_size_in')
+                    or getattr(self._canvas, '_post_size', 3.5) or 3.5)
         size.setCurrentIndex(max(0, size.findData(cur)))
         skip = QCheckBox('Skip spots that already have a post')
-        skip.setChecked(True)
+        skip.setChecked(bool(saved.get('skip_existing', True)))
         src = QLabel('Area from the selected room.' if region else
                      'Tip: select a room or deck first to fill just that area.')
         src.setWordWrap(True)
@@ -13581,6 +13583,10 @@ class MainWindow(QMainWindow):
             QWidget.setTabOrder(a, b)
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._canvas._auto_posts = {
+                'spacing_x_ft': float(sx.value()), 'spacing_y_ft': float(sy.value()),
+                'post_size_in': float(size.currentData() or cur),
+                'skip_existing': bool(skip.isChecked())}
             self._canvas.place_post_grid(
                 ox.value() * 12, oy.value() * 12,
                 rw.value() * 12, rh.value() * 12,
