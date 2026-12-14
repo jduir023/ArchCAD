@@ -1537,6 +1537,23 @@ def _deck_axes(vs, along, up):
     """QB-A08: deck boards run the long way of the deck (the joists span the short way,
     viewer3d._add_drawn_deck), i.e. across the joists. The board maps run their boards
     along v, so a deck that is longer in x turns its texture a quarter turn."""
+    # Diagonal decking (boards laid at an angle): the boards follow the board's own
+    # long edge, not the bounding box, or the texture planks cross the real boards.
+    best, e = 0.0, None
+    k = len(vs)
+    for i in range(k):
+        a, b = vs[i], vs[(i + 1) % k]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        l2 = dx * dx + dy * dy
+        if l2 > best:
+            best, e = l2, (dx, dy)
+    if e is not None and best > 1e-6:
+        L = math.sqrt(best)
+        ex, ey = e[0] / L, e[1] / L
+        if abs(ex) > 0.05 and abs(ey) > 0.05:
+            if ex < 0:
+                ex, ey = -ex, -ey
+            return (ey, -ex, 0.0), (ex, ey, 0.0)
     xs = [p[0] for p in vs]
     ys = [p[1] for p in vs]
     if (max(xs) - min(xs)) > (max(ys) - min(ys)):

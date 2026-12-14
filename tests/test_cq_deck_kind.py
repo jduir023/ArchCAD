@@ -270,3 +270,16 @@ def test_porch_roof_follows_house_roof_style_and_pitch(app):
                     slopes.add(round(12.0 * (nx * nx + ny * ny) ** 0.5 / abs(nz), 2))
             assert pitch in slopes, (style, pitch, slopes)
     assert len(porch_roof('hip', 6.0)) != len(porch_roof('gable', 6.0))
+
+
+def test_diagonal_board_texture_follows_the_board():
+    import math
+    import scene3d
+    s = math.sqrt(0.5)
+    board = [(0, 0, 40), (100, 100, 40), (104, 96, 40), (4, -4, 40)]   # 45 deg board
+    along, up = scene3d._deck_axes(board, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    assert abs(up[0] - s) < 1e-6 and abs(up[1] - s) < 1e-6        # planks run along v
+    assert abs(along[0] * up[0] + along[1] * up[1]) < 1e-9
+    # straight boards keep the old quarter-turn rule
+    assert scene3d._deck_axes([(0, 0, 0), (100, 0, 0), (100, 5, 0), (0, 5, 0)],
+                              (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)) == ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0))
