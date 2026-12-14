@@ -11606,6 +11606,11 @@ class MainWindow(QMainWindow):
             self._fill_prop_deck_height(item)
         finally:
             self._props_updating = False
+        if new is not None and float(new) < 0.5:
+            # S5: 0 is allowed (at grade) but says what it does.
+            self._status.showMessage(
+                'Deck height 0: the surface is at grade, so no raised framing, stairs or '
+                'guard are built. Enter a height above 0 for a raised deck.', 10000)
 
     def _refresh_properties_after_edit(self, *_):
         """Refresh the Properties panel after an undoable edit (handle drag)."""

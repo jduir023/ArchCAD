@@ -162,3 +162,23 @@ def test_wall_length_has_a_limit(win):
     assert abs(w.line().length() - 360.0) < 1e-6
 
 
+# -- S5 ------------------------------------------------------------------------------------------
+
+def test_deck_height_zero_is_explained(win):
+    from items import RoomItem
+    r = RoomItem.from_dict({'type': 'room', 'id': 'd', 'x': 0, 'y': 240, 'w': 192, 'h': 144,
+                            'label': '', 'kind': 'Deck', 'deck_height_in': 40})
+    win._canvas.scene().addItem(r)
+    _select(win, r)
+    win._status.clearMessage()
+    win._prop_deck_height.setText('0')
+    win._prop_commit_deck_height()
+    assert r.deck_height_in == 0.0
+    assert 'at grade' in win._status.currentMessage()
+    win._status.clearMessage()
+    win._prop_deck_height.setText("4'")
+    win._prop_commit_deck_height()
+    assert abs(r.deck_height_in - 48.0) < 0.01
+    assert 'at grade' not in win._status.currentMessage()
+
+
