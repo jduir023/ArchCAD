@@ -169,3 +169,16 @@ def test_estimator_and_code_check_kind_deck(app):
     from estimator import CodeChecker
     cr = CodeChecker().run([HOUSE, deck()], EstimatorSettings())
     assert any(i.element == 'Deck guard (Kind)' for i in cr.issues)
+
+
+def test_one_deck_label_rule_everywhere():
+    from estimator import MaterialEstimator as ME
+    for lab, want in (('Back Deck', True), ('Sundeck', True), ('DECK 2', True),
+                      ('back-deck', True), ('Decking', True), ('Bedroom', False),
+                      ('Docks', False), ('', False), (None, False)):
+        assert dd.label_is_deck(lab) is want, lab
+        d = {'type': 'room', 'label': lab or ''}
+        assert (dd.effective_kind(d) == 'Deck') is want, lab
+        assert (ME._room_kind(d, True) == 'open') is want, lab
+    # A saved Kind still wins over the name.
+    assert dd.effective_kind({'label': 'Sundeck', 'kind': 'Room'}) == 'Room'

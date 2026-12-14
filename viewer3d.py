@@ -4595,7 +4595,7 @@ def _hip_room_rects(items, pitch):
     for d in items or []:
         if d.get('type') != 'room' or _item_story(d) != 1:
             continue
-        if 'deck' in str(d.get('label', '')).lower():
+        if __import__("takeoff_rules").label_is_deck(d.get('label', '')):
             continue
         if __import__("takeoff_rules").stored_kind(d) in ('Deck', 'Porch', 'Patio'):
             continue

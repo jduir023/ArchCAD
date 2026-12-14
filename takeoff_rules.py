@@ -878,12 +878,23 @@ def stored_kind(d) -> str | None:
     return normalize_kind(d.get('kind'))
 
 
+def label_is_deck(label) -> bool:
+    """One deck-name rule for the takeoff, Code Check and 3D: a word that
+    starts with "deck" (Deck, Decks, Deck2, Back-Deck) or ends with it
+    (Sundeck, Backdeck). Substring tests disagreed with the estimator's
+    word test, so a "Sundeck" drew as a deck but was priced as a room."""
+    for t in re.findall(r'[a-z]+', str(label or '').lower()):
+        if t.startswith('deck') or t.endswith('deck'):
+            return True
+    return False
+
+
 def effective_kind(d) -> str:
-    """Kind first; with no Kind saved, the old name-contains-"deck" rule."""
+    """Kind first; with no Kind saved, the old name-says-"deck" rule."""
     k = stored_kind(d)
     if k is not None:
         return k
-    return 'Deck' if 'deck' in str((d or {}).get('label', '')).lower() else 'Room'
+    return 'Deck' if label_is_deck((d or {}).get('label', '')) else 'Room'
 
 
 def is_deck_like(d) -> bool:

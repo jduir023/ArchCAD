@@ -22,6 +22,7 @@ import irc2024_tables as _T  # B3: one code-edition module (2024 IRC)
 from takeoff_rules import station_count as _tr_station_count  # B3 (GC B4-7)
 from takeoff_rules import STOCK_LENGTHS_FT  # B3 GC 11:32: 8/10/12/14/16 ft
 from takeoff_rules import ceil_qty  # B3 GC 15:30: ceil(round(x, 6))
+from takeoff_rules import label_is_deck as _tr_label_is_deck  # one deck-name rule
 # Code cites in one block, read from the code-edition module (B2's
 # cq-fix-b2 2edc24d block has the same names; on merge keep these).
 IRC_EDITION = _T.IRC_EDITION                    # '2024 IRC'
@@ -4004,7 +4005,8 @@ class MaterialEstimator:
         deck_boards = settings.include_decking
         if classify and not drawn_only and deck_sub:
             for room in model['open_rooms']:
-                if not self._has_word(room.get('label', ''), ('deck', 'balcony')):
+                if not (_tr_label_is_deck(room.get('label', ''))
+                        or self._has_word(room.get('label', ''), ('balcony',))):
                     continue
                 mine = [p for p in house_posts if self._post_at_room(p, room)]
                 if mine:
@@ -4684,7 +4686,7 @@ class MaterialEstimator:
         if kind in ('conditioned', 'garage', 'open'):
             return kind
         label = d.get('label', '')
-        if cls._has_word(label, cls._OPEN_WORDS):
+        if cls._has_word(label, cls._OPEN_WORDS) or _tr_label_is_deck(label):
             return 'open'
         if cls._has_word(label, ('garage',)):
             return 'garage'
@@ -4906,7 +4908,7 @@ class MaterialEstimator:
                     if msg not in warnings:
                         warnings.append(msg)
                 continue
-            if 'deck' in lab:
+            if _tr_label_is_deck(lab):
                 d['x'], d['y'] = bx0, y_rear
                 y_rear += d['h']
             else:
@@ -4971,7 +4973,7 @@ class MaterialEstimator:
         rear: list[dict] = []
         for d in rows:
             if self._room_kind(d, classify) == 'open':
-                if 'deck' in str(d.get('label', '') or '').lower():
+                if _tr_label_is_deck(d.get('label', '')):
                     rear.append(d)
                     continue
                 y_open -= d['h']
@@ -7170,7 +7172,7 @@ class MaterialEstimator:
         is a framed, ledgered floor like a deck; a drawn porch room keeps its
         own handling)."""
         label = room.get('label', '')
-        if cls._has_word(label, ('deck', 'balcony')):
+        if _tr_label_is_deck(label) or cls._has_word(label, ('balcony',)):
             return True
         return bool(room.get('_typed_section')) and cls._has_word(label, ('porch',))
 
@@ -8860,7 +8862,8 @@ class MaterialEstimator:
 
     def _deck_rooms_of(self, rooms: list[dict]) -> list[dict]:
         return [r for r in rooms or []
-                if self._has_word(r.get('label', ''), ('deck', 'balcony'))]
+                if _tr_label_is_deck(r.get('label', ''))
+                or self._has_word(r.get('label', ''), ('balcony',))]
 
     def _attached_deck_plan(self, rooms: list[dict], walls: list[dict],
                             settings) -> dict | None:
