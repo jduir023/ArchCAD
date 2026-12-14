@@ -6508,8 +6508,9 @@ class MainWindow(QMainWindow):
 
     # ── 3D renderer choice (QSettings, not the drawing) ───────────────
     def _3d_renderer_pref(self):
-        # DENNCAD_RENDERER (denngl | quick | classic) forces one; DennGL is
-        # opt-in this way only until CQ-14 Phase 5.
+        # DENNCAD_RENDERER (denngl | quick | classic) forces one. CQ-14
+        # Phase 5 (owner pt975u): DennGL is the default whenever moderngl is
+        # importable on a real GL platform; Quick 3D stays the fallback.
         from viewer3d import renderer_override
         forced = renderer_override()
         if forced:
@@ -6517,6 +6518,12 @@ class MainWindow(QMainWindow):
         act = getattr(self, '_act_classic_3d', None)
         if act is not None and act.isChecked():
             return 'classic'
+        try:
+            from viewer3d_denngl import denngl_available
+            if denngl_available()[0]:
+                return 'denngl'
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._3d_renderer_pref')
         return 'quick'
 
     def _on_classic_3d_toggled(self, on):
