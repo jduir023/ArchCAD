@@ -1396,6 +1396,97 @@ def _clad_partition_ends_on_outside(faces):
             break
 
 
+def _clad_exposed_interior_faces(faces, items, wall_h):
+    """Siding on every wall face that looks out of the house.
+
+    A drawn wall is interior or exterior as a whole, so a wall that is only
+    partly bordered by another room (a room that stops short, a porch room in
+    front of part of the wall) came out with interior paint on the stretch
+    that faces the yard: siding on only part of the wall. A face whose
+    outside is not over any room of its storey now wears the cladding of the
+    house's outside skin. Faces inside rooms are untouched.
+    """
+    import takeoff_rules as _tr
+    rooms = {}
+    for d in items:
+        if d.get('type') != 'room' or _tr.effective_kind(d) != 'Room':
+            continue
+        try:
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        rooms.setdefault(_item_story(d), []).append(
+            (min(x, x + w) - 6.0, min(y, y + h) - 6.0, max(x, x + w) + 6.0, max(y, y + h) + 6.0))
+    if not rooms:
+        return
+    skins = [f for f in faces if f.get('m') == 'wall_ext' and f.get('side') == 'ext'
+             and f.get('part') in (None, 'wall')]
+    if not skins:
+        return
+
+    def story_of(zm):
+        best, bd = None, None
+        for s in rooms:
+            z0 = _story_z0(s, wall_h)
+            if z0 - 0.5 <= zm <= z0 + wall_h + 0.5:
+                d = abs(zm - (z0 + wall_h / 2.0))
+                if bd is None or d < bd:
+                    best, bd = s, d
+        return best
+
+    for f in faces:
+        if (f.get('m') != 'wall_int' or f.get('part') not in (None, 'wall')
+                or len(f.get('v') or ()) < 3 or f.get('finish_int')):
+            continue
+        vs = f['v']
+        n = _vface_normal(vs)
+        if n is None:
+            continue
+        nx, ny = n
+        tx, ty = -ny, nx
+        ts = [tx * p[0] + ty * p[1] for p in vs]
+        if max(ts) - min(ts) <= 8.0 and f.get('side') != 'ext':
+            continue                      # an end cap, not a wall face
+        z0, z1 = min(p[2] for p in vs), max(p[2] for p in vs)
+        s = story_of((z0 + z1) / 2.0)
+        if s is None:
+            continue
+        cx = sum(p[0] for p in vs) / len(vs)
+        cy = sum(p[1] for p in vs) / len(vs)
+        qx, qy = cx + nx * 12.0, cy + ny * 12.0
+        bx, by = cx - nx * 12.0, cy - ny * 12.0
+        rs = rooms.get(s, ())
+        # Rooms of the storeys below count too: an upper wall over the house
+        # below looks into the house (an attic or open-to-below), not the yard.
+        below = [r for k, lst in rooms.items() if 1 <= k < s for r in lst]
+        if any(a <= qx <= c and b <= qy <= e for a, b, c, e in list(rs) + below):
+            continue                      # looks into a room: stays interior
+        if not any(a <= bx <= c and b <= by <= e for a, b, c, e in rs):
+            continue                      # not a wall of this house's rooms
+        ref, rd = None, None              # the nearest outside skin at this height
+        for sf in skins:
+            if sf.get('lift') != f.get('lift'):
+                continue
+            sz = [p[2] for p in sf['v']]
+            if min(z1, max(sz)) - max(z0, min(sz)) <= 0.5:
+                continue
+            sx = sum(p[0] for p in sf['v']) / len(sf['v'])
+            sy = sum(p[1] for p in sf['v']) / len(sf['v'])
+            dd = (sx - cx) ** 2 + (sy - cy) ** 2
+            if rd is None or dd < rd:
+                ref, rd = sf, dd
+        if ref is None:
+            continue
+        f['m'] = 'wall_ext'
+        f['side'] = 'ext'
+        f['out'] = (nx, ny)
+        f['ext_wall'] = True
+        f['wz0'] = f.get('wz0', ref.get('wz0', z0))
+        if ref.get('finish'):
+            f['finish'] = ref['finish']
+
+
 def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     items = list(items) + _implied_basement_walls(items)
     rises = _raised_wall_rises(items)
@@ -8910,6 +9001,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                          (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
     framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
     _clad_partition_ends_on_outside(faces)
+    _clad_exposed_interior_faces(faces, items, wall_h)
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
     access_plans = []

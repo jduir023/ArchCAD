@@ -507,3 +507,20 @@ def test_trim_single_room_unchanged():
     faces = v3.build_model(items, include_roof=False, rich=True)
     assert not any(f['m'] == 'wall_int' and f.get('side') == 'ext' for f in faces)
     assert sum(1 for f in faces if f['m'] == 'wall_ext' and f.get('side') == 'ext') > 0
+
+
+# --- Siding on the whole outside of a wall a room only partly borders (Dec 14) ---
+
+def test_siding_covers_the_exposed_part_of_a_partly_bordered_wall():
+    items = [{'type': 'room', 'id': 'm', 'label': 'Main', 'x': -180, 'y': -144, 'w': 336, 'h': 480},
+             {'type': 'room', 'id': 'p', 'label': 'Front Porch', 'x': -168, 'y': -264, 'w': 180, 'h': 120}]
+    faces = v3.build_model([dict(i) for i in items], include_roof=False, rich=True)
+    front = [f for f in faces if f['m'] in ('wall_int', 'wall_ext') and f.get('part') == 'wall'
+             and all(abs(p[1] + 145.75) < 0.6 for p in f['v'])]
+    beyond = [f for f in front if min(p[0] for p in f['v']) > 14]       # past the porch
+    behind = [f for f in front if max(p[0] for p in f['v']) < 10
+              and min(p[0] for p in f['v']) > -166]                        # inside the porch room
+    assert beyond and all(f['m'] == 'wall_ext' for f in beyond)
+    assert behind and all(f['m'] == 'wall_int' for f in behind)
+    wide = [f for f in beyond if max(p[0] for p in f['v']) - min(p[0] for p in f['v']) > 8]
+    assert wide and all(f.get('side') == 'ext' and f.get('ext_wall') for f in wide)
