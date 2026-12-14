@@ -10624,6 +10624,12 @@ class MainWindow(QMainWindow):
                     self._prop_rotation_frame.setVisible(True)
                 else:
                     self._prop_rotation_frame.setVisible(False)
+                # A door or window on a wall takes its angle from that wall.
+                _hosted = bool(getattr(item, 'wall_id', None))
+                self._prop_rotation.setEnabled(not _hosted)
+                self._prop_rotation.setToolTip(
+                    'This opening sits on a wall and follows its angle. Move it off the '
+                    'wall first to rotate it freely.' if _hosted else '')
 
                 # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
@@ -11839,6 +11845,18 @@ class MainWindow(QMainWindow):
         if self._locked_edit_blocked(item):
             return
         angle = self._prop_rotation.value()
+        if getattr(item, 'wall_id', None):
+            # Hosted on a wall: its angle is the wall's. Typing one (even 0) used to
+            # detach it, so keep it on its wall and show the real angle again.
+            self._props_updating = True
+            try:
+                if isinstance(item, _WinItem):
+                    self._prop_rotation.setValue(round(_math.degrees(_math.atan2(item.dy, item.dx)), 1))
+                else:
+                    self._prop_rotation.setValue(item.rotation())
+            finally:
+                self._props_updating = False
+            return
         if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
             if old != angle:
