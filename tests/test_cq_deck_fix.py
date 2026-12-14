@@ -197,3 +197,58 @@ def test_deck_height_field_shows_design_height_not_blank(win):
     win._prop_commit_deck_height()
     assert abs(r.deck_height_in - 48.0) < 0.01
 
+
+
+def test_kind_change_rebuilds_the_3d(win):
+    """The kept 3D view is only rebuilt when the drawing key changes; a Kind
+    change (garage room -> Deck) must change it."""
+    r = _add(win, dict(deck(), kind='Room', label='Garage'))
+    d0 = win._scene_dicts_for_3d()
+    k0 = win._3d_drawing_key(d0, 'gable', 'none', 144, 'denngl', 'vinyl')
+    _select(win, r)
+    win._prop_kind.setCurrentText('Deck')
+    win._prop_commit_kind()
+    assert r.kind == 'Deck'
+    d1 = win._scene_dicts_for_3d()
+    k1 = win._3d_drawing_key(d1, 'gable', 'none', 144, 'denngl', 'vinyl')
+    assert k1 != k0
+    # same drawing, same key (no needless rebuilds)
+    assert win._3d_drawing_key(win._scene_dicts_for_3d(), 'gable', 'none', 144,
+                               'denngl', 'vinyl') == k1
+
+
+def _outside_interior_faces(items):
+    import takeoff_rules as dd
+    import viewer3d
+    rects = [(float(i['x']) - 6, float(i['y']) - 6, float(i['x']) + float(i['w']) + 6,
+              float(i['y']) + float(i['h']) + 6)
+             for i in items if i.get('type') == 'room' and dd.effective_kind(i) == 'Room']
+    bad = []
+    for f in viewer3d.build_model([dict(i) for i in items], include_roof=False, rich=True):
+        if f.get('m') != 'wall_int':
+            continue
+        n = viewer3d._vface_normal(f['v'])
+        if n is None:
+            continue
+        xs = [p[0] for p in f['v']]
+        ys = [p[1] for p in f['v']]
+        if max(xs) - min(xs) + max(ys) - min(ys) <= 8.0:
+            continue
+        cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+        qx, qy = cx + n[0] * 12, cy + n[1] * 12
+        bx, by = cx - n[0] * 12, cy - n[1] * 12
+        if (not any(a <= qx <= c and b <= qy <= e for a, b, c, e in rects)
+                and any(a <= bx <= c and b <= by <= e for a, b, c, e in rects)):
+            bad.append(f)
+    return bad
+
+
+def test_kind_flip_garage_to_deck_leaves_no_interior_skin_outside():
+    house = dict(HOUSE)
+    side = {'type': 'room', 'id': 'g', 'x': 360, 'y': 0, 'w': 288, 'h': 240,
+            'label': 'Garage', 'kind': 'Room'}
+    part = {'type': 'wall', 'id': 'pw', 'x1': 360, 'y1': 0, 'x2': 360, 'y2': 240,
+            'wall_type': 'interior'}
+    assert _outside_interior_faces([house, side, part]) == []
+    for k in ('Deck', 'Porch', 'Patio'):
+        assert _outside_interior_faces([house, dict(side, kind=k), part]) == [], k

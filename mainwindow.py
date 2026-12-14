@@ -7056,10 +7056,13 @@ class MainWindow(QMainWindow):
         path = getattr(self._canvas, 'project_path', None) or ''
         chunks = [path, str(open_style), str(deck_side), str(int(deck_depth or 0)),
                   str(kind), str(siding), str(len(item_dicts))]
+        import json as _json
         for d in item_dicts:
-            chunks.append('|'.join(str(d.get(k, '')) for k in
-                                   ('type', 'uid', 'id', 'x', 'y', 'x1', 'y1',
-                                    'w', 'width', 'h', 'height')))
+            # Every saved field, not just the geometry: a Kind change (garage
+            # room -> Deck), label, wall type, deck options or finish must
+            # rebuild the 3D, or the kept view shows the old walls and skins.
+            dd = {k: v for k, v in d.items() if k != '_uid3d'}
+            chunks.append(_json.dumps(dd, sort_keys=True, default=str))
         digest = hashlib.sha256('\n'.join(chunks).encode('utf-8', 'replace')).hexdigest()
         return (path, len(item_dicts), open_style, deck_side,
                 int(deck_depth or 0), kind, siding, digest)
