@@ -3683,12 +3683,184 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
     for spec in specs:
         cap0 = not _shares(spec, spec['a0'])
         cap1 = not _shares(spec, spec['a1'])
+        tie = _cross_gable_tie(spec, specs)
+        if tie is not None:
+            # Cross gable: the ridge runs on up the other roof's slope until it meets
+            # it, and the two slopes meet in valleys that run down to the eaves.
+            # The takeoff still sees the piece as drawn (rec); it models the valleys.
+            _span_gable(spec['x0'], spec['y0'], spec['x1'], spec['y1'],
+                        spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
+                        spec['axis'], spec['ridge_at'], spec['peak'],
+                        cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec)
+            ex = _tied_rect(spec, tie)
+            fs = _span_gable(
+                ex[0], ex[1], ex[2], ex[3],
+                spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
+                spec['axis'], spec['ridge_at'], spec['peak'],
+                cap0 and tie['end'] != 'a0', cap1 and tie['end'] != 'a1',
+                cap0 and tie['end'] != 'a0', cap1 and tie['end'] != 'a1',
+                spec['kit0'], spec['kit1'], None)
+            faces.extend(_clip_faces_above_plane(fs, tie['plane']))
+            continue
         faces.extend(_span_gable(
             spec['x0'], spec['y0'], spec['x1'], spec['y1'],
             spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
             spec['axis'], spec['ridge_at'], spec['peak'],
             cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec))
     return faces
+
+
+def _gable_spec(rect, plate, pitch, eave, axis, lift=1):
+    """A drawn-gable spec (as _elev_roof_faces builds them) for one rectangle."""
+    x0, y0, x1, y1 = rect
+    if axis == 'x':
+        s0, s1, a0, a1 = y0, y1, x0, x1
+    else:
+        s0, s1, a0, a1 = x0, x1, y0, y1
+    return {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1, 'plate': float(plate),
+            'pitch': float(pitch), 'eave': float(eave), 'lift': lift, 'axis': axis,
+            'ridge_at': None, 'peak': None, 's0': s0, 's1': s1, 'a0': a0, 'a1': a1,
+            'ridge_s': (s0 + s1) / 2.0, 'slope': float(pitch), 'kit0': True, 'kit1': True}
+
+
+def _porch_roof_faces(rb, rz, pitch, style, eave, house_bb, house_plate, house_gable):
+    """A gable porch roof. Its ridge runs out from the house (perpendicular to the wall it
+    attaches to), gable end facing out; against the eave side of a gable house it
+    ties into the house roof with valleys down to the eaves (the cross gable of
+    _elev_roof_faces). Other styles, or a porch off any house, stay as _roof_faces."""
+    side = None
+    if style == 'gable' and house_bb:
+        side, _d = _side_and_depth(house_bb, rb)
+    if not side:
+        return _roof_faces(rb, rz, pitch, style, eave, 1)
+    axis = 'y' if side in ('front', 'rear') else 'x'
+    rect = tuple(float(v) for v in rb)
+    plate = float(rz)
+    a = _gable_spec(rect, plate, pitch, eave, axis)
+    if house_gable:
+        hx0, hy0, hx1, hy1 = [float(v) for v in house_bb]
+        h_axis = 'y' if framing_layout.ridge_along_y(max(hx1 - hx0, 1.0), max(hy1 - hy0, 1.0)) else 'x'
+        b = _gable_spec((hx0, hy0, hx1, hy1), house_plate, pitch, eave, h_axis)
+        plate = min(plate, float(house_plate))       # the porch eave is never above the house's
+        a = _gable_spec(rect, plate, pitch, eave, axis)
+        tie = _cross_gable_tie(a, [a, b], tol=14.0, same_plate=False)
+        if tie is not None:
+            # meet the house wall line exactly, whatever gap the drawn roof leaves
+            snapped = list(rect)
+            edge = b['s1'] if tie['end'] == 'a0' else b['s0']
+            idx = (1 if axis == 'y' else 0) + (0 if tie['end'] == 'a0' else 2)
+            snapped[idx] = edge
+            a = _gable_spec(tuple(snapped), plate, pitch, eave, axis)
+            tie = _cross_gable_tie(a, [a, b], tol=1.5, same_plate=False)
+            if tie is not None:
+                ex = _tied_rect(a, tie)
+                fs = _span_gable(
+                    ex[0], ex[1], ex[2], ex[3], plate, pitch, eave, 1, axis, None, None,
+                    tie['end'] != 'a0', tie['end'] != 'a1',
+                    tie['end'] != 'a0', tie['end'] != 'a1', True, True, None)
+                return _clip_faces_above_plane(fs, tie['plane'])
+    return _span_gable(a['x0'], a['y0'], a['x1'], a['y1'], plate, pitch, eave, 1, axis,
+                       None, None, True, True, True, True, True, True, None)
+
+
+def _gable_profile(spec):
+    """(peak_z, heel_lo, heel_hi, run_lo, run_hi) of a drawn gable piece, as _span_gable
+    builds it."""
+    s0, s1, plate = spec['s0'], spec['s1'], spec['plate']
+    ridge = spec['ridge_s']
+    run_lo = max(ridge - s0, 1.0)
+    run_hi = max(s1 - ridge, 1.0)
+    heel_lo = heel_hi = plate
+    peak = spec['peak']
+    if peak is None:
+        s_ft = max(0.0, spec['pitch']) / 12.0
+        if ridge >= s1 - 0.5:
+            peak = plate + run_lo * s_ft
+        else:
+            peak = plate + max(run_lo, run_hi) * s_ft
+            heel_lo = peak - run_lo * s_ft
+            heel_hi = peak - run_hi * s_ft
+    return float(peak), heel_lo, heel_hi, run_lo, run_hi
+
+
+def _cross_gable_tie(a, specs, tol=1.5, same_plate=True):
+    """How gable piece a ties into a taller roof whose eave side it butts, or None.
+
+    a's ridge end sits on the other piece b's eave edge (b's ridge runs across a's), a's
+    span is inside b's length, both stand on the same plate, and a's ridge peak is lower
+    than b's. Returns {'end': 'a0'|'a1', 'reach': plan distance to carry the ridge in,
+    'plane': b's slope plane for _clip_faces_above_plane}."""
+    pa = _gable_profile(a)[0]
+    for b in specs:
+        if b is a or b['axis'] == a['axis']:
+            continue
+        if same_plate and abs(b['plate'] - a['plate']) > 1.5:
+            continue
+        if abs(a['a0'] - b['s1']) <= tol:
+            end, side = 'a0', 'hi'
+        elif abs(a['a1'] - b['s0']) <= tol:
+            end, side = 'a1', 'lo'
+        else:
+            continue
+        if a['s0'] < b['a0'] - 1.5 or a['s1'] > b['a1'] + 1.5:
+            continue
+        if not (b['s0'] + 0.5 < b['ridge_s'] < b['s1'] - 0.5):
+            continue
+        pb, hlo, hhi, rlo, rhi = _gable_profile(b)
+        if side == 'hi':
+            k, heel, edge = (pb - hhi) / rhi, hhi, b['s1']
+        else:
+            k, heel, edge = (pb - hlo) / rlo, hlo, b['s0']
+        if k <= 1e-6 or pa >= pb - 2.0:
+            continue
+        reach = (pa - heel) / k + 6.0      # plan distance from b's eave edge to a's ridge peak
+        plane = (1 if a['axis'] == 'y' else 0, edge, heel, k, 1.0 if side == 'hi' else -1.0)
+        return {'end': end, 'reach': reach, 'plane': plane}
+    return None
+
+
+def _tied_rect(spec, tie):
+    x0, y0, x1, y1 = spec['x0'], spec['y0'], spec['x1'], spec['y1']
+    r = float(tie['reach'])
+    if spec['axis'] == 'y':          # ridge runs along y: the tied end is a y edge
+        return (x0, y0 - r, x1, y1) if tie['end'] == 'a0' else (x0, y0, x1, y1 + r)
+    return (x0 - r, y0, x1, y1) if tie['end'] == 'a0' else (x0, y0, x1 + r, y1)
+
+
+def _clip_faces_above_plane(faces, plane):
+    """Keep the part of each face on or above b's slope plane. The cut edge is the valley.
+    plane = (coord index, eave edge, eave z, rise per inch, +1 when b lies on the low side)."""
+    ci, edge, heel, k, sg = plane
+
+    def height(p):
+        return p[2] - (heel + k * sg * (edge - p[ci]))
+
+    out = []
+    for f in faces:
+        vs = f.get('v') or ()
+        if len(vs) < 3:
+            out.append(f)
+            continue
+        h = [height(p) for p in vs]
+        if min(h) >= -1e-6:
+            out.append(f)
+            continue
+        if max(h) <= 1e-6:
+            continue
+        new = []
+        for i in range(len(vs)):
+            p, q = vs[i], vs[(i + 1) % len(vs)]
+            hp, hq = h[i], h[(i + 1) % len(vs)]
+            if hp >= 0:
+                new.append(p)
+            if (hp >= 0) != (hq >= 0):
+                t = hp / (hp - hq)
+                new.append(tuple(p[n] + (q[n] - p[n]) * t for n in range(3)))
+        if len(new) >= 3:
+            g = dict(f)
+            g['v'] = new
+            out.append(g)
+    return out
 
 
 # -- hip roofs: one plane per eave, valleys where the plan turns in --
@@ -9430,7 +9602,12 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                         _gz = _grade_z(kind) + float(_kr[0].get('deck_height_in') or 36.0)
                         _rz = _gz + float(wall_h)
                         _pst = roof_style if roof_style in ROOF_STYLES else 'gable'
-                        for _f in _roof_faces(_rb, _rz, roof_pitch, _pst, eave_in, 1):
+                        _hg = (roof_style == 'gable' and primary is not None
+                               and not any(_roof_is_explicit(d) for d in items))
+                        for _f in _porch_roof_faces(
+                                _rb, _rz, roof_pitch, _pst, eave_in,
+                                (primary or {}).get('bb'),
+                                wall_h * max(1, int(_n_stories)), _hg):
                             faces.append(_f)
                 continue
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
