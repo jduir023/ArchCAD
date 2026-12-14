@@ -3710,6 +3710,39 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
     return faces
 
 
+_SHAPE_ROOF_STYLES = ('shed', 'flat', 'gambrel', 'mansard')
+
+
+def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_stories=1):
+    """Each drawn roof piece built as a shed, flat, gambrel or mansard roof at its own
+    plate, pitch and overhang. [] / None when the drawing has no drawn roof pieces."""
+    out = []
+    for d in items or ():
+        if d.get('type') != 'roof':
+            continue
+        try:
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        if w < 1.0 or h < 1.0:
+            continue
+        story = _item_story(d)
+        plate = _num_or_none(d.get('plate_in'))
+        if plate is None:
+            if story == 1 and _story_missing(d):
+                story = _upper_storey_default(d, items, wall_h, n_stories)
+            plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
+        pitch = _num_or_none(d.get('pitch', d.get('roof_pitch')))
+        if pitch is None or pitch < 0.01:
+            pitch = float(roof_pitch or 4)
+        eave = _num_or_none(d.get('overhang_in'))
+        if eave is None:
+            eave = eave_default
+        out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, style, eave, story + 1))
+    return out
+
+
 def _gable_spec(rect, plate, pitch, eave, axis, lift=1):
     """A drawn-gable spec (as _elev_roof_faces builds them) for one rectangle."""
     x0, y0, x1, y1 = rect
@@ -9277,7 +9310,17 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         explicit = [d for d in items if _roof_is_explicit(d)]
         piece_lay = (_piece_frame_layout_for_3d(items, kind)
                      if structure != 'pole' else None)
-        if piece_lay:
+        # A 3D Roof pick of shed / flat / gambrel / mansard shapes each drawn roof piece
+        # (it used to fall back to the gable or hip the takeoff frames).
+        shape_raw = (_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
+                                             n_stories)
+                     if structure != 'pole' and roof_style in _SHAPE_ROOF_STYLES else None)
+        if shape_raw:
+            piece_lay = None
+            explicit = []
+        if shape_raw:
+            raw = shape_raw
+        elif piece_lay:
             raw = _piece_roof_faces(piece_lay, wall_h, roof_pitch, eave_in)
         elif explicit:
             _gable_rec = []

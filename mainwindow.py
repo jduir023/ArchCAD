@@ -6512,8 +6512,8 @@ class MainWindow(QMainWindow):
             return changed
         try:
             self.statusBar().showMessage(
-                'This drawing has drawn roofs (Roof tool). In 3D they can be Gable or Hip; '
-                'redraw them in 2D for a %s roof.' % key, 8000)
+                '3D shows the drawn roofs as a %s roof. The takeoff still prices them as '
+                'Gable or Hip (Materials > roof style).' % key, 8000)
         except Exception:
             _crash_log.note_swallowed('mainwindow._roof_style_from_3d.status')
         return False
