@@ -5134,13 +5134,52 @@ class MaterialEstimator:
         with no position give no partitions upstairs."""
         out: list[dict] = []
 
+        def _room_h(r):
+            try:
+                h = float(r.get('height_in') or 0)
+            except (TypeError, ValueError, AttributeError):
+                return 0.0
+            return h if h > 1.0 else 0.0
+
+        def story_rooms(story):
+            if story == 1:
+                src = list(model['foot_rooms']) + list(model['ground_enc'])
+            else:
+                src = list(model['upper_rooms'].get(story) or ())
+            return [r for r in src if _room_h(r)]
+
+        def piece_h(piece, rooms):
+            """Room wall height (owner walk Dec 16): the tallest room whose edge the
+            piece lies on; 0 = the building ceiling."""
+            o, c, p, q = piece
+            m = (p + q) / 2.0
+            best = 0.0
+            for r in rooms:
+                x0, y0, x1, y1 = self._box(r)
+                if o == 'h':
+                    on = (abs(c - y0) < 0.6 or abs(c - y1) < 0.6) and x0 - 0.6 <= m <= x1 + 0.6
+                else:
+                    on = (abs(c - x0) < 0.6 or abs(c - x1) < 0.6) and y0 - 0.6 <= m <= y1 + 0.6
+                if on:
+                    best = max(best, _room_h(r))
+            return best
+
         def emit(pieces, story, kind):
-            for a, b in self._merge_pieces(pieces):
-                w = {'type': 'wall', 'x1': a[0], 'y1': a[1],
-                     'x2': b[0], 'y2': b[1], '_wkind': kind, '_derived': True}
-                if story != 1:
-                    w['_story'] = story
-                out.append(w)
+            rooms_h = story_rooms(story)
+            groups = {0.0: pieces}
+            if rooms_h:
+                groups = {}
+                for pc in pieces:
+                    groups.setdefault(piece_h(pc, rooms_h), set()).add(pc)
+            for h_in, group in sorted(groups.items()):
+                for a, b in self._merge_pieces(group):
+                    w = {'type': 'wall', 'x1': a[0], 'y1': a[1],
+                         'x2': b[0], 'y2': b[1], '_wkind': kind, '_derived': True}
+                    if story != 1:
+                        w['_story'] = story
+                    if h_in:
+                        w['height_in'] = h_in
+                    out.append(w)
 
         def grid(boxes):
             xs = sorted({round(v, 2) for b in boxes for v in (b[0], b[2])})

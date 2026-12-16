@@ -375,6 +375,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.decking = None            # '5/4 wood' | '2x' | 'composite'
         self.decking_dir = None        # 'perp' | 'diagonal'
         self.attachment = None         # 'auto' | 'attached' | 'freestanding'
+        self.height_in = None          # wall height of this room; None = building walls
         self.fill_color = None         # '#rrggbb' from Style...; None = default room fill
         self.border_color = None       # '#rrggbb' from Style...; None = default border
         self.apply_style()
@@ -421,6 +422,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             v = getattr(self, k, None)
             if v not in (None, ''):
                 d[k] = v
+        if getattr(self, 'height_in', None):
+            d['height_in'] = float(self.height_in)
         if getattr(self, 'fill_color', None):
             d['fill'] = str(self.fill_color)
         if getattr(self, 'border_color', None):
@@ -458,6 +461,11 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         item.kind = d.get('kind') or None
         for k in DECK_OPTION_KEYS:
             setattr(item, k, d.get(k) if d.get(k) not in ('',) else None)
+        try:
+            hv = d.get('height_in')
+            item.height_in = float(hv) if hv not in (None, '', 0, 0.0) and float(hv) > 1.0 else None
+        except (TypeError, ValueError):
+            item.height_in = None
         for key, attr in (('fill', 'fill_color'), ('border', 'border_color')):
             v = d.get(key)
             setattr(item, attr, str(v) if v and QColor(str(v)).isValid() else None)
@@ -479,6 +487,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             text += f"\n  Floor {_ft(float(self.elev_in) / 12)}"
         if self.deck_height_in is not None:
             text += f"\n  Deck height {_ft(float(self.deck_height_in) / 12)}"
+        if getattr(self, 'height_in', None):
+            text += f"\n  Walls {_ft(float(self.height_in) / 12)}"
         if self.roof_pitch:
             text += f"\n  Roof {int(round(float(self.roof_pitch)))}/12"
         if getattr(self, 'ceiling_type', CEILING_TYPE_DEFAULT) == 'cathedral':

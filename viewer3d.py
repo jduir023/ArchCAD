@@ -3237,6 +3237,23 @@ def _item_height(d, wall_h, basement_h=DEFAULT_BASEMENT_H):
     return wall_h
 
 
+def _group_wall_h(items, wall_h):
+    """A building whose 1st-floor rooms all carry the same wall height (a detached
+    garage set to 10 ft on Room Properties) stands its walls and roof at that height.
+    Mixed or unset heights keep the building wall height."""
+    hs = set()
+    n = 0
+    for d in items or ():
+        if d.get('type') != 'room' or _item_story(d) != 1:
+            continue
+        n += 1
+        h = _num_or_none(d.get('height_in'))
+        hs.add(round(float(h), 2) if h is not None and h > 1.0 else None)
+    if n and len(hs) == 1 and None not in hs:
+        return float(next(iter(hs)))
+    return wall_h
+
+
 def _roof_is_explicit(d):
     """A roof with its own plate, peak, or ridge direction."""
     if d.get('type') != 'roof':
@@ -9698,7 +9715,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
         levels = max((_item_story(d) for d in g['items']), default=1)
         levels = max(1, levels)
         faces.extend(_build_one(
-            g['items'], g['bb'], wall_h, roof_pitch, include_roof, roof_style,
+            g['items'], g['bb'], _group_wall_h(g['items'], wall_h), roof_pitch,
+            include_roof, roof_style,
             eave_in, kind, levels, roofing, shutters, structure, pole))
     if primary and synthetic:
         _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)

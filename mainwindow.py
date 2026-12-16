@@ -337,6 +337,9 @@ _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
 # Properties limits (inches). Typing past one is refused and the stored value comes back.
 PROP_MAX_WALL_HEIGHT_IN = 360.0    # 30 ft wall
+# Garage preset on Room Properties (owner walk Dec 16): 9-15 ft walls, 10 ft default
+GARAGE_HEIGHTS_FT = (9, 10, 11, 12, 13, 14, 15)
+GARAGE_DEFAULT_FT = 10
 PROP_MAX_PEAK_IN = 480.0           # 40 ft roof peak
 PROP_MAX_OVERHANG_IN = 72.0        # 6 ft eave overhang
 PROP_MAX_ELEV_IN = 600.0           # base / floor / plate
@@ -3217,6 +3220,20 @@ class MainWindow(QMainWindow):
         evf.addRow(self._prop_deck_cover_lbl, self._prop_deck_cover)
         self._prop_deck_cover.activated.connect(
             lambda i: self._set_deck_opts(**_dcv.choice_kw(i)))
+        # Room wall height preset (the Height field below holds the number)
+        self._prop_room_preset = QComboBox()
+        self._prop_room_preset.addItem('Custom / as typed', None)
+        self._prop_room_preset.addItem('House walls (Auto)', 0.0)
+        for _ft_ in GARAGE_HEIGHTS_FT:
+            self._prop_room_preset.addItem(
+                f'Garage {_ft_} ft' + ('  (default)' if _ft_ == GARAGE_DEFAULT_FT else ''),
+                float(_ft_ * 12))
+        self._prop_room_preset.setToolTip(
+            'Wall height for this room. Garage sets 9-15 ft walls (10 ft default); the '
+            '3D walls and the take-off follow the room, no Wall tool needed.')
+        self._prop_room_preset_lbl = QLabel('Walls:')
+        evf.addRow(self._prop_room_preset_lbl, self._prop_room_preset)
+        self._prop_room_preset.activated.connect(lambda _i: self._prop_commit_room_preset())
         evl.addLayout(evf)
         self._prop_h_row = QWidget()
         hform = QFormLayout(self._prop_h_row)
@@ -11431,10 +11448,20 @@ class MainWindow(QMainWindow):
         from items import parse_story, story_to_index
         story = parse_story(getattr(item, 'story', 1), 1)
         self._prop_story.setCurrentIndex(story_to_index(story))
+        self._prop_room_preset_lbl.setVisible(False)
+        self._prop_room_preset.setVisible(False)
         if isinstance(item, RoomItem):
             self._prop_elev_lbl.setText('Floor:')
             self._prop_elev.setValue(float(item.elev_in or 0))
-            self._prop_h_row.setVisible(False)
+            # Room wall height (owner walk Dec 16): walls follow the room, Auto = building
+            open_air = getattr(item, 'kind', None) in ('Deck', 'Porch', 'Patio')
+            self._prop_elev_h_lbl.setText('Height:')
+            self._prop_elev_h.set_limits(0.0, PROP_MAX_WALL_HEIGHT_IN, 'Room wall height')
+            self._prop_elev_h.setValue(float(getattr(item, 'height_in', None) or 0))
+            self._prop_h_row.setVisible(not open_air)
+            self._prop_room_preset_lbl.setVisible(not open_air)
+            self._prop_room_preset.setVisible(not open_air)
+            self._fill_prop_room_preset(item)
             self._prop_ridge_row.setVisible(False)
             self._fill_prop_deck_height(item)
         elif isinstance(item, WallItem):
@@ -11685,6 +11712,51 @@ class MainWindow(QMainWindow):
         if items:
             self._on_selection_changed(items)
 
+    def _fill_prop_room_preset(self, item):
+        c = self._prop_room_preset
+        h = getattr(item, 'height_in', None)
+        idx = 0
+        if not h:
+            idx = 1
+        else:
+            j = c.findData(float(h))
+            idx = j if j >= 2 else 0
+        c.blockSignals(True)
+        c.setCurrentIndex(idx)
+        c.blockSignals(False)
+
+    def _prop_commit_room_preset(self):
+        """Walls preset on a Room: Garage 9-15 ft (10 ft default) or the building walls.
+        One undo step; a room with no name is named Garage."""
+        item = self._prop_selected_room()
+        data = self._prop_room_preset.currentData()
+        if item is None or data is None:
+            return
+        new_h = float(data) if data else None
+        old = (getattr(item, 'height_in', None), item.label)
+        new_label = item.label
+        if new_h and not (item.label or '').strip():
+            new_label = 'Garage'
+        new = (new_h, new_label)
+        if new == old:
+            return
+
+        def _w(it, st):
+            it.height_in, it.label = st
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) == 1 and sel[0] is it:
+                self._on_selection_changed(sel)
+
+        def _a(it=item, st=new):
+            _w(it, st)
+
+        def _r(it=item, st=old):
+            _w(it, st)
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Room walls', _a, _r))
+        self._sync_open_3d(reset=False)
+
     def _prop_commit_elev(self, *_):
         # WallItem is a line, not a rect. Calling item.rect() here raised
         # AttributeError inside the combo's currentIndexChanged slot;
@@ -11743,7 +11815,8 @@ class MainWindow(QMainWindow):
             new = (
                 story,
                 elev if elev > 0.5 or story != 1 else None,
-                None, None, None, 'y', None, None,
+                height if height > 1.0 else None,      # room wall height (None = building)
+                None, None, 'y', None, None,
             )
         if new == old:
             return

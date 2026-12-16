@@ -267,3 +267,70 @@ def test_room_right_click_offers_style(win, monkeypatch):
     room.setSelected(True)
     got = _capture_menu(win, monkeypatch, win._canvas.mapFromScene(QPointF(70, 60)))
     assert any(t.startswith('St&yle') for t in got['titles'])
+
+# 6. Room Properties wall height + Garage preset (9-15 ft, 10 ft default)
+def test_room_height_field_and_garage_preset(win):
+    from items import RoomItem
+    cv = win._canvas
+    g = RoomItem(288, 288)
+    cv.scene().addItem(g)
+    cv.scene().clearSelection()
+    g.setSelected(True)
+    app().processEvents()
+    pre = win._prop_room_preset
+    assert pre.isVisibleTo(win) and win._prop_h_row.isVisibleTo(win)
+    assert pre.currentText() == 'House walls (Auto)'
+    labels = [pre.itemText(i) for i in range(pre.count())]
+    garage = [t for t in labels if t.startswith('Garage')]
+    assert garage[0].startswith('Garage 9 ft') and garage[-1].startswith('Garage 15 ft')
+    assert [t for t in garage if 'default' in t] == ['Garage 10 ft  (default)']
+    i = labels.index('Garage 10 ft  (default)')
+    pre.setCurrentIndex(i)
+    pre.activated.emit(i)
+    assert g.height_in == 120.0 and g.label == 'Garage'
+    assert g.to_dict()['height_in'] == 120.0
+    assert RoomItem.from_dict(g.to_dict()).height_in == 120.0
+    assert abs(win._prop_elev_h.value() - 120.0) < 0.01
+    cv._undo_stack.undo()
+    assert g.height_in is None and g.label == ''
+    # typed height in the Height field
+    win._prop_elev_h.setValue(132.0)
+    win._prop_commit_elev()
+    for _ in range(3):
+        app().processEvents()
+    assert g.height_in == 132.0
+    # a deck has no wall height row
+    d = RoomItem(120, 96); d.kind = 'Deck'; d.setPos(400, 0)
+    cv.scene().addItem(d)
+    cv.scene().clearSelection()
+    d.setSelected(True)
+    app().processEvents()
+    assert not pre.isVisibleTo(win) and not win._prop_h_row.isVisibleTo(win)
+
+
+def test_garage_walls_follow_the_room_height_in_3d_and_takeoff():
+    app()
+    import viewer3d
+    from estimator import MaterialEstimator
+    garage = {'type': 'room', 'id': 'g', 'x': 0, 'y': 0, 'w': 288, 'h': 288,
+              'label': 'Garage', 'height_in': 120.0}
+    faces = viewer3d.build_model([garage], include_roof=True, wall_height_in=96)
+    zs = [p[2] for f in faces if f.get('m') == 'roof' for p in f['v']]
+    assert min(zs) >= 120.0 - 24.0          # the roof sits on 10 ft walls, not 8 ft
+    base = viewer3d.build_model([dict(garage, height_in=None)], include_roof=True,
+                                wall_height_in=96)
+    zb = [p[2] for f in base if f.get('m') == 'roof' for p in f['v']]
+    assert abs((min(zs) - min(zb)) - 24.0) < 1.0
+    # take-off: walls built from the room carry its height
+    house = {'type': 'room', 'id': 'h', 'x': 288, 'y': 0, 'w': 360, 'h': 288, 'label': 'Living'}
+    est = MaterialEstimator()
+    model = est._building_model([house, garage], [], True, 1)
+    walls = est._walls_from_rooms(model)
+    tall = [w for w in walls if w.get('height_in') == 120.0]
+    short = [w for w in walls if not w.get('height_in')]
+    assert tall and short
+    # the garage's own outer walls (x = 0 edge) are 10 ft; the house's far wall is not
+    assert any(abs(w['x1']) < 0.1 and abs(w['x2']) < 0.1 for w in tall)
+    assert not any(abs(w['x1'] - 648) < 0.1 and abs(w['x2'] - 648) < 0.1 for w in tall)
+    plain = est._walls_from_rooms(est._building_model([house, dict(garage, height_in=None)], [], True, 1))
+    assert not any(w.get('height_in') for w in plain)
