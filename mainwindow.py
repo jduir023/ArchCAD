@@ -2273,6 +2273,10 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self._act_auto_posts); tm.addAction(a)
         a = QAction('&Starter house…', self)
         a.triggered.connect(self._act_starter_house); tm.addAction(a)
+        a = QAction('Add &floor…', self)
+        a.setToolTip('Add a Basement or upper floor and switch to it (hillside walk).')
+        a.triggered.connect(lambda _c=False: self._act_add_floor()); tm.addAction(a)
+        self._act_add_floor_action = a
         tm.addSeparator()
         a = QAction('Estimate &Materials…', self)
         a.setShortcut('Ctrl+E')
@@ -12745,6 +12749,7 @@ class MainWindow(QMainWindow):
         else:
             want = int(want)
         self._canvas.set_plan_floor(want)
+        self._ensure_tb_floor(want)
         tb = getattr(self, '_tb_floor', None)
         if tb is not None:
             j = tb.findData(want if want is not None else 'all')
@@ -12752,6 +12757,45 @@ class MainWindow(QMainWindow):
                 tb.blockSignals(True)
                 tb.setCurrentIndex(j)
                 tb.blockSignals(False)
+
+    ADD_FLOOR_CHOICES = (('Basement (below the 1st floor)', 0), ('2nd floor (upper)', 2))
+
+    def _ensure_tb_floor(self, story):
+        # Floor switcher entry for a floor (Basement shows once it is added or drawn).
+        tb = getattr(self, '_tb_floor', None)
+        if tb is None or story in (None, 'all') or tb.findData(story) >= 0:
+            return
+        from items import STORY_LABELS, story_to_index
+        lab = STORY_LABELS[story_to_index(story)]
+        tb.insertItem(1 if story == 0 else tb.count(), lab, story)
+
+    def _act_add_floor(self, story=None):
+        # Hillside walk want 4: Add floor (toolbar, Tools menu, floor menu). Picks
+        # Basement or the upper floor, adds it to the floor switcher and switches to it
+        # so new rooms go on it (the floor below shows faded underneath).
+        if story is None:
+            labels = [l for l, _s in self.ADD_FLOOR_CHOICES]
+            pick, ok = QInputDialog.getItem(
+                self, 'Add floor', 'Floor to add (DennCad draws Basement, 1st and 2nd '
+                'floors):', labels, 0, False)
+            if not ok:
+                return None
+            story = dict(self.ADD_FLOOR_CHOICES)[pick]
+        story = int(story)
+        if story not in (0, 2):
+            return None
+        self._ensure_tb_floor(story)
+        self._set_work_floor(story)
+        self._status.showMessage(
+            f'{self._cmb_plan_floor.currentText()} added: new rooms go on it'
+            + (' (the 1st floor shows faded underneath).' if story == 2 else '.'), 8000)
+        return story
+
+    def _fill_add_floor_menu(self, sub):
+        sub.clear()
+        for label, st in self.ADD_FLOOR_CHOICES:
+            sub.addAction(label).triggered.connect(
+                lambda _v=False, st=st: self._act_add_floor(st))
 
     def _set_work_floor(self, story):
         """House toolbar floor switch (owner walk Dec 16): show that floor with the floor
@@ -12761,6 +12805,7 @@ class MainWindow(QMainWindow):
             self._cmb_plan_floor.setCurrentIndex(0)
             return
         story = int(story)
+        self._ensure_tb_floor(story)
         j = self._cmb_plan_floor.findData(story)
         if j >= 0:
             self._cmb_plan_floor.setCurrentIndex(j)
@@ -12936,11 +12981,18 @@ class MainWindow(QMainWindow):
     def _fill_floor_menu(self, sub):
         sub.clear()
         cur = self._canvas._plan_floor
-        for label, data in (('All floors', 'all'), ('1st floor', 1), ('2nd floor', 2)):
+        floors = [('All floors', 'all'), ('1st floor', 1), ('2nd floor', 2)]
+        tb = getattr(self, '_tb_floor', None)
+        if tb is not None and tb.findData(0) >= 0:
+            floors.insert(1, ('Basement', 0))
+        for label, data in floors:
             a = sub.addAction(label)
             a.setCheckable(True)
             a.setChecked((cur is None and data == 'all') or cur == data)
             a.triggered.connect(lambda _v=False, d=data: self._set_work_floor(d))
+        sub.addSeparator()
+        af = sub.addMenu('Add floor')
+        self._fill_add_floor_menu(af)
 
     def _fill_garage_door_menu(self, sub):
         sub.clear()
@@ -13131,6 +13183,9 @@ class MainWindow(QMainWindow):
             lambda i: self._set_work_floor(self._tb_floor.itemData(i)))
         tb.addWidget(QLabel(' Floor '))
         tb.addWidget(self._tb_floor)
+        self._tb_btn_add_floor = self._tool_btn(
+            tb, 'Add floor', 'Add a Basement or upper floor and switch to it; new rooms '
+            'go on it.', filler=self._fill_add_floor_menu)
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
         tb.topLevelChanged.connect(self._on_house_toolbar_floated)
