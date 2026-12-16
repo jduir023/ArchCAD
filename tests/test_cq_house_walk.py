@@ -195,3 +195,65 @@ def test_tab_and_alt_click_cycle_overlapping_decks(win, monkeypatch):
     sel = cv.scene().selectedItems()
     assert len(sel) == 1 and sel[0] is not cur and sel[0] in (low, up)
     assert low.pos() == QPointF(0, 0) and up.pos() == QPointF(0, 0)    # a pick, not a move
+
+# 5. Deck cover / awning in plan Properties and the plan right-click menu (same data as 3D)
+def _menu_titles(menu):
+    out = []
+    for a in menu.actions():
+        out.append(a.text())
+        if a.menu() is not None:
+            out.extend('>' + t for t in _menu_titles(a.menu()))
+    return out
+
+
+def _capture_menu(win, monkeypatch, pos, during=None):
+    import mainwindow
+    from PySide6.QtWidgets import QMenu
+    got = {}
+
+    class _Menu(QMenu):                 # PySide's QMenu.exec cannot be patched on the class
+        def exec(self, *a, **k):
+            got['menu'] = self
+            got['titles'] = _menu_titles(self)
+            if during is not None:
+                during(self, got)
+            return None
+    monkeypatch.setattr(mainwindow, 'QMenu', _Menu)
+    win._show_canvas_context_menu(pos)
+    return got
+
+
+def test_deck_cover_in_plan_properties_and_right_click(win, monkeypatch):
+    import deck_cover
+    h, d = _scene_house_and_deck(win)
+    cv = win._canvas
+    cv.scene().clearSelection()
+    d.setSelected(True)
+    app().processEvents()
+    cov = win._prop_deck_cover
+    assert cov.isVisibleTo(win) and cov.currentIndex() == 0
+    i = [c[0] for c in deck_cover.CHOICES].index('Awning, shingle roof')
+    cov.setCurrentIndex(i)
+    cov.activated.emit(i)
+    assert win._deck_opt('cover') == 'awning' and win._deck_opt('cover_roofing') == 'shingles'
+    # the plan menu on the deck shows the same pick, and changing it there updates Properties
+    def during(menu, got):
+        sub = next(a.menu() for a in menu.actions() if a.text().startswith('Deck cover'))
+        acts = {a.text(): a for a in sub.actions()}
+        got['checked'] = [t for t, a in acts.items() if a.isChecked()]
+        acts['Pergola (open slats)'].trigger()
+    got = _capture_menu(win, monkeypatch, cv.mapFromScene(QPointF(150, 300)), during)
+    assert 'Deck cover (awning / pergola)' in got['titles']
+    assert got['checked'] == ['Awning, shingle roof']
+    assert win._deck_opt('cover') == 'pergola'
+    assert cov.currentText() == 'Pergola (open slats)'
+    # 3D builds from the same data
+    faces, *_ = win._build_3d_faces('gable')
+    assert [f for f in faces if f.get('detail') == 'coverpost']
+    # a plain room shows no cover row and no cover menu
+    cv.scene().clearSelection()
+    h.setSelected(True)
+    app().processEvents()
+    assert not cov.isVisibleTo(win)
+    got = _capture_menu(win, monkeypatch, cv.mapFromScene(QPointF(30, 30)))
+    assert 'Deck cover (awning / pergola)' not in got['titles']

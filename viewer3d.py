@@ -12723,11 +12723,8 @@ class Viewer3DDialog(QDialog):
         o = dict(getattr(h, '_deck_opts', None) or {})
         sub = menu.addMenu('Deck cover (awning / pergola)')
         cur_s, cur_r = o.get('cover', 'none'), o.get('cover_roofing', 'metal')
-        for label, st, rf in (('No cover', 'none', None),
-                              ('Awning, metal roof', 'awning', 'metal'),
-                              ('Awning, shingle roof', 'awning', 'shingles'),
-                              ('Awning, clear polycarbonate', 'awning', 'polycarbonate'),
-                              ('Pergola (open slats)', 'pergola', None)):
+        import deck_cover as _dcv
+        for label, st, rf in _dcv.CHOICES:      # the same list as the plan menu / Properties
             a = sub.addAction(label)
             a.setCheckable(True)
             a.setChecked(cur_s == st and (rf is None or cur_r == rf))

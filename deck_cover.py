@@ -12,6 +12,30 @@ STYLES = ('none', 'awning', 'pergola')
 ROOFINGS = ('metal', 'shingles', 'polycarbonate')
 PITCHES = (1.0, 2.0, 3.0, 4.0)
 DEFAULT = {'style': 'none', 'roofing': 'metal', 'pitch': 2.0}
+# One list for every cover picker (3D right-click, plan right-click, plan Properties):
+# (label, style, roofing or None)
+CHOICES = (('No cover', 'none', None),
+           ('Awning, metal roof', 'awning', 'metal'),
+           ('Awning, shingle roof', 'awning', 'shingles'),
+           ('Awning, clear polycarbonate', 'awning', 'polycarbonate'),
+           ('Pergola (open slats)', 'pergola', None))
+
+
+def choice_index(style, roofing) -> int:
+    """Index into CHOICES for a saved style / roofing (0 = no cover)."""
+    for i, (_l, st, rf) in enumerate(CHOICES):
+        if st == style and (rf is None or rf == roofing):
+            return i
+    return 0
+
+
+def choice_kw(i) -> dict:
+    """The MainWindow._set_deck_opts keywords for CHOICES[i]."""
+    _l, st, rf = CHOICES[int(i)]
+    kw = {'cover': st}
+    if rf:
+        kw['cover_roofing'] = rf
+    return kw
 
 POST_SP_IN = 96.0          # cover posts at 8 ft max along the outer beam
 OVERHANG_IN = 12.0         # rafters run 12 in past the beam

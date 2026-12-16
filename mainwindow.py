@@ -3205,6 +3205,18 @@ class MainWindow(QMainWindow):
             self._prop_deck_opts[_key] = (_l, _c)
             _c.activated.connect(lambda _i, k=_key: self._prop_commit_deck_opt(k))
         self._prop_kind.activated.connect(lambda _i: self._prop_commit_kind())
+        # Deck cover (awning / pergola): the same setting as the 3D right-click menu.
+        import deck_cover as _dcv
+        self._prop_deck_cover = QComboBox()
+        for _lab, _st, _rf in _dcv.CHOICES:
+            self._prop_deck_cover.addItem(_lab)
+        self._prop_deck_cover.setToolTip(
+            'Awning or pergola over decks drawn against the house. Same setting as the '
+            '3D right-click Deck cover menu; listed in the estimate.')
+        self._prop_deck_cover_lbl = QLabel('Cover:')
+        evf.addRow(self._prop_deck_cover_lbl, self._prop_deck_cover)
+        self._prop_deck_cover.activated.connect(
+            lambda i: self._set_deck_opts(**_dcv.choice_kw(i)))
         evl.addLayout(evf)
         self._prop_h_row = QWidget()
         hform = QFormLayout(self._prop_h_row)
@@ -8301,6 +8313,7 @@ class MainWindow(QMainWindow):
         if 'cover' in kw or 'cover_roofing' in kw or 'cover_pitch' in kw:
             # A cover picked in the 3D menu shows at once (rebuild now, banner clears).
             self._refresh_3d_from_plan(throttle=False, force=True)
+            self._fill_prop_deck_cover()
 
     def _apply_deck_look(self, dlg):
         """A composite deck shows its composite look in 3D; wood keeps the session look."""
@@ -11485,6 +11498,11 @@ class MainWindow(QMainWindow):
         self._prop_kind.blockSignals(False)
         # option rows only for a saved Deck / Porch Kind (a name-only legacy deck has no options)
         deckish = show and getattr(item, 'kind', None) in ('Deck', 'Porch')
+        cov = getattr(self, '_prop_deck_cover', None)
+        if cov is not None:
+            self._prop_deck_cover_lbl.setVisible(deckish)
+            cov.setVisible(deckish)
+            self._fill_prop_deck_cover()
         for key, (lbl, c) in self._prop_deck_opts.items():
             lbl.setVisible(deckish)
             c.setVisible(deckish)
@@ -11492,6 +11510,40 @@ class MainWindow(QMainWindow):
             c.blockSignals(True)
             c.setCurrentText(str(int(v)) if key == 'joist_spacing' and v else (str(v) if v else c.itemText(0)))
             c.blockSignals(False)
+
+    def _fill_prop_deck_cover(self):
+        cov = getattr(self, '_prop_deck_cover', None)
+        if cov is None:
+            return
+        import deck_cover as _dcv
+        cov.blockSignals(True)
+        cov.setCurrentIndex(_dcv.choice_index(self._deck_opt('cover'),
+                                              self._deck_opt('cover_roofing')))
+        cov.blockSignals(False)
+
+    def _add_deck_cover_menu(self, menu):
+        """Plan right-click: Deck cover submenu (same choices and data as the 3D menu)."""
+        import deck_cover as _dcv
+        # Parented QMenu objects, kept on the menu: PySide can drop a bare addMenu(str) wrapper.
+        sub = QMenu('Deck cover (awning / pergola)', menu)
+        menu.addMenu(sub)
+        menu._deck_cover_sub = sub
+        cur = _dcv.choice_index(self._deck_opt('cover'), self._deck_opt('cover_roofing'))
+        for i, (label, _st, _rf) in enumerate(_dcv.CHOICES):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(i == cur)
+            a.triggered.connect(lambda _v=False, k=_dcv.choice_kw(i): self._set_deck_opts(**k))
+        pm = QMenu('Awning pitch', sub)
+        sub.addMenu(pm)
+        sub._pitch_sub = pm
+        for pv in _dcv.PITCHES:
+            a = pm.addAction(f'{pv:g} in 12')
+            a.setCheckable(True)
+            a.setChecked(abs(float(self._deck_opt('cover_pitch')) - pv) < 1e-6)
+            a.triggered.connect(lambda _v=False, p=pv: self._set_deck_opts(cover_pitch=p))
+        pm.setEnabled(self._deck_opt('cover') == 'awning')
+        return sub
 
     def _prop_selected_room(self):
         from items import RoomItem
@@ -12963,6 +13015,12 @@ class MainWindow(QMainWindow):
                 menu.addSeparator()
 
             self._add_wainscot_menu(menu, selected)
+
+            from items import RoomItem as _RoomM
+            if any(isinstance(i, _RoomM) and getattr(i, 'kind', None) in ('Deck', 'Porch')
+                   for i in selected):
+                self._add_deck_cover_menu(menu)
+                menu.addSeparator()
 
             # Move to Layer submenu
             lm = menu.addMenu('Move to &Layer')
