@@ -1171,7 +1171,10 @@ _PRESETS = {
 }
 
 _SNAP_IN     = [3, 6, 12, 24]
-_DOOR_W_IN   = [24, 30, 32, 36, 42, 72, 120]
+_DOOR_W_IN   = [24, 30, 32, 36, 42, 72, 120, 108, 192]   # + 9 / 16 ft garage (hillside walk)
+# Hillside walk want 2: Garage overhead door presets (label, width, height in inches).
+GARAGE_DOOR_PRESETS = (("16'-0\" \u00d7 7'-0\"  (2-car)", 192, 84),
+                       ("9'-0\" \u00d7 7'-0\"  (1-car)", 108, 84))
 _CASED_W_IN  = [24, 30, 32, 36, 48, 60, 72, 96]
 _WIN_W_IN    = [24, 30, 36, 48, 60, 72]
 _JOIST_SP_IN = [12, 16, 19.2, 24]
@@ -2483,7 +2486,7 @@ class MainWindow(QMainWindow):
         self._cmb_door = QComboBox()
         self._cmb_door.addItems(["2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")",
                                   "3'-0\"  (36\")", "3'-6\"  (42\")", "6'-0\"  Dbl",
-                                  "10'-0\"  OHD"])
+                                  "10'-0\"  OHD", "9'-0\"  OHD", "16'-0\"  OHD"])
         self._cmb_door.setCurrentIndex(2)   # 2'-8" (32"), Interior default
         self._cmb_door.setFixedWidth(130)
         self._cmb_door.currentIndexChanged.connect(self._on_door_width_changed)
@@ -12939,6 +12942,31 @@ class MainWindow(QMainWindow):
             a.setChecked((cur is None and data == 'all') or cur == data)
             a.triggered.connect(lambda _v=False, d=data: self._set_work_floor(d))
 
+    def _fill_garage_door_menu(self, sub):
+        sub.clear()
+        for label, w, h in GARAGE_DOOR_PRESETS:
+            sub.addAction(label).triggered.connect(
+                lambda _v=False, w=w, h=h: self._act_garage_door(w, h))
+
+    def _act_garage_door(self, width_in=192, height_in=84):
+        """Hillside walk want 2: the Door tool set to an overhead garage door of this
+        size. A garage with its own door gets no automatic 3D door on top of it."""
+        if self._cmb_opening_kind.currentIndex() != 0:
+            self._cmb_opening_kind.setCurrentIndex(0)
+        j = self._cmb_door_style.findData('overhead')
+        if j >= 0:
+            self._cmb_door_style.setCurrentIndex(j)
+            self._on_door_style_changed(j)
+        w = int(width_in)
+        if w in _DOOR_W_IN:
+            self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(w))
+        self._canvas._door_width = w
+        self._canvas._door_height = int(height_in)
+        self._set_tool(TOOL_DOOR)
+        self._status.showMessage(
+            f'Garage door {w // 12} x {int(height_in) // 12} ft: click a garage wall or '
+            'room edge to place it.', 8000)
+
     def _add_house_tools_menu(self, menu, view_pos=None):
         """Plan right-click: the House toolbar tools (Refresh 3D, next overlap, deck cover,
         room walls, floor, starter house)."""
@@ -12954,6 +12982,9 @@ class MainWindow(QMainWindow):
         menu.addMenu(rw)
         menu._room_walls_sub = rw
         self._fill_room_walls_menu(rw)
+        gd = QMenu('Garage overhead door', menu)
+        menu.addMenu(gd)
+        self._fill_garage_door_menu(gd)
         fl = QMenu('Floor', menu)
         menu.addMenu(fl)
         menu._floor_sub = fl
@@ -13081,6 +13112,10 @@ class MainWindow(QMainWindow):
         self._tb_btn_walls = self._tool_btn(
             tb, 'Room walls', 'Wall height for the selected room(s): house walls or a '
             'Garage 9-15 ft (10 ft default).', filler=self._fill_room_walls_menu)
+        self._tb_btn_garage = self._tool_btn(
+            tb, 'Garage door', 'Garage overhead door: 16 x 7 or 9 x 7. Click a garage wall '
+            'or room edge to place it; resize it in Properties.',
+            filler=self._fill_garage_door_menu)
         self._tb_btn_starter = self._tool_btn(
             tb, 'Starter house', 'Beds, baths, stories and garage -> editable rooms.',
             slot=self._act_starter_house)
