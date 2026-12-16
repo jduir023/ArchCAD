@@ -137,3 +137,34 @@ def test_item2_starter_wizard_opens_centered_over_the_app(win, monkeypatch):
     assert win._act_starter_house() == []
     c, wc = seen['center'], win.frameGeometry().center()
     assert abs(c.x() - wc.x()) <= 2 and abs(c.y() - wc.y()) <= 2, (c, wc)
+
+
+def test_item3_garage_wall_height_is_one_number(win, monkeypatch):
+    import floorplan
+    import mainwindow
+    from PySide6.QtWidgets import QComboBox, QLabel
+    assert mainwindow.GARAGE_DEFAULT_FT is floorplan.GARAGE_DEFAULT_FT
+    assert floorplan.GARAGE_WALL_IN == floorplan.GARAGE_DEFAULT_FT * 12
+    g = [d for d in floorplan.layout(3, 2, 1, '2') if d['label'] == 'Garage'][0]
+    assert g['height_in'] == floorplan.GARAGE_WALL_IN
+    # the Properties preset marks the same default
+    pre = win._prop_room_preset
+    i = pre.findData(float(floorplan.GARAGE_DEFAULT_FT * 12))
+    assert i >= 0 and '(default)' in pre.itemText(i)
+    seen = {}
+
+    def on_exec(dlg):
+        note = dlg.findChild(QLabel, 'starter_note').text()
+        gw = dlg.findChild(QComboBox, 'starter_garage_walls')
+        seen['default_note'] = note
+        gw.setCurrentIndex(gw.findData(144.0))
+        seen['note12'] = dlg.findChild(QLabel, 'starter_note').text()
+        return 1
+
+    _capture_dialog(monkeypatch, on_exec)
+    made = win._act_starter_house()
+    ft = floorplan.GARAGE_DEFAULT_FT
+    assert f'gets {ft} ft walls' in seen['default_note'], seen
+    assert '12 ft walls' in seen['note12']
+    garage = [r for r in made if r.label == 'Garage'][0]
+    assert garage.height_in == 144.0                  # what the note said

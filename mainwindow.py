@@ -337,9 +337,9 @@ _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
 # Properties limits (inches). Typing past one is refused and the stored value comes back.
 PROP_MAX_WALL_HEIGHT_IN = 360.0    # 30 ft wall
-# Garage preset on Room Properties (owner walk Dec 16): 9-15 ft walls, 10 ft default
-GARAGE_HEIGHTS_FT = (9, 10, 11, 12, 13, 14, 15)
-GARAGE_DEFAULT_FT = 10
+# Garage preset on Room Properties (owner walk Dec 16): 9-15 ft walls, 10 ft default.
+# Shared with the starter wizard (floorplan), so the note and the preset agree.
+from floorplan import GARAGE_HEIGHTS_FT, GARAGE_DEFAULT_FT, garage_note as _garage_note
 PROP_MAX_PEAK_IN = 480.0           # 40 ft roof peak
 PROP_MAX_OVERHANG_IN = 72.0        # 6 ft eave overhang
 PROP_MAX_ELEV_IN = 600.0           # base / floor / plate
@@ -3232,7 +3232,8 @@ class MainWindow(QMainWindow):
                 f'Garage {_ft_} ft' + ('  (default)' if _ft_ == GARAGE_DEFAULT_FT else ''),
                 float(_ft_ * 12))
         self._prop_room_preset.setToolTip(
-            'Wall height for this room. Garage sets 9-15 ft walls (10 ft default); the '
+            f'Wall height for this room. Garage sets {GARAGE_HEIGHTS_FT[0]}-{GARAGE_HEIGHTS_FT[-1]} ft '
+            f'walls ({GARAGE_DEFAULT_FT} ft default); the '
             '3D walls and the take-off follow the room, no Wall tool needed.')
         self._prop_room_preset_lbl = QLabel('Walls:')
         evf.addRow(self._prop_room_preset_lbl, self._prop_room_preset)
@@ -12518,8 +12519,24 @@ class MainWindow(QMainWindow):
         form.addRow('Bathrooms:', baths)
         form.addRow('Stories:', stories)
         form.addRow('Garage:', garage)
-        note = QLabel('Makes ordinary rooms you can move, resize and rename.\n'
-                      'The garage gets 10 ft walls (Room walls / Garage).', dlg)
+        gwall = QComboBox(dlg)
+        gwall.setObjectName('starter_garage_walls')
+        for ft in GARAGE_HEIGHTS_FT:
+            gwall.addItem(f'{ft} ft' + ('  (default)' if ft == GARAGE_DEFAULT_FT else ''),
+                          float(ft * 12))
+        gwall.setCurrentIndex(GARAGE_HEIGHTS_FT.index(GARAGE_DEFAULT_FT))
+        form.addRow('Garage walls:', gwall)
+        note = QLabel('', dlg)
+        note.setObjectName('starter_note')
+
+        def _note(*_):
+            ft = int(round((gwall.currentData() or GARAGE_DEFAULT_FT * 12) / 12.0))
+            line = _garage_note(ft) if garage.currentData() != 'none' else 'No garage.'
+            note.setText('Makes ordinary rooms you can move, resize and rename.\n' + line)
+            gwall.setEnabled(garage.currentData() != 'none')
+        gwall.currentIndexChanged.connect(_note)
+        garage.currentIndexChanged.connect(_note)
+        _note()
         form.addRow(note)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                               | QDialogButtonBox.StandardButton.Cancel, dlg)
@@ -12531,13 +12548,14 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return []
         return self._add_starter_house(beds.value(), baths.value(),
-                                       stories.currentData(), garage.currentData())
+                                       stories.currentData(), garage.currentData(),
+                                       gwall.currentData())
 
-    def _add_starter_house(self, beds, baths, stories, garage):
+    def _add_starter_house(self, beds, baths, stories, garage, garage_wall_in=None):
         """Add the wizard's rooms (one undo step) to the right of what is drawn."""
         import floorplan as starter_house
         from items import RoomItem
-        plan = starter_house.layout(beds, baths, stories, garage)
+        plan = starter_house.layout(beds, baths, stories, garage, garage_wall_in)
         cv = self._canvas
         scene = cv.scene()
         drawn = [it.sceneBoundingRect() for it in scene.items() if hasattr(it, 'to_dict')]

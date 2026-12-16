@@ -636,7 +636,16 @@ bath."""
 FT = 12.0
 GARAGE_SIZES = {'none': None, '1': (12 * FT, 22 * FT), '2': (22 * FT, 22 * FT),
                 '3': (32 * FT, 22 * FT)}
-GARAGE_WALL_IN = 10 * FT      # Garage preset default (9-15 ft)
+# One garage wall height for the starter wizard, its note, and the Room Properties /
+# Room walls Garage preset (ranch walk: the wizard said 10 ft, the preset differed).
+GARAGE_HEIGHTS_FT = (9, 10, 11, 12, 13, 14, 15)
+GARAGE_DEFAULT_FT = 10
+GARAGE_WALL_IN = GARAGE_DEFAULT_FT * FT
+
+
+def garage_note(ft=GARAGE_DEFAULT_FT) -> str:
+    """The wizard's garage line, from the same number the garage gets."""
+    return f'The garage gets {int(ft)} ft walls (Room walls / Garage {int(ft)} ft).'
 BED_W, BAND_D, FRONT_D, BATH_W = 12 * FT, 12 * FT, 16 * FT, 8 * FT
 
 
@@ -657,7 +666,7 @@ def _baths(out, n, first, x, y, w, story):
         out.append(_room(label, x, y + i * bh, w, bh, story=story))
 
 
-def layout(beds=3, baths=2, stories=1, garage='2') -> list[dict]:
+def layout(beds=3, baths=2, stories=1, garage='2', garage_wall_in=None) -> list[dict]:
     beds = max(1, min(6, int(beds)))
     baths = max(1, min(4, int(baths)))
     stories = 2 if int(stories) >= 2 else 1
@@ -701,5 +710,6 @@ def layout(beds=3, baths=2, stories=1, garage='2') -> list[dict]:
     if g:
         gw, gd = g
         depth = FRONT_D + BAND_D
-        out.append(_room('Garage', width, depth - gd, gw, gd, height_in=GARAGE_WALL_IN))
+        gh = float(garage_wall_in) if garage_wall_in else GARAGE_WALL_IN
+        out.append(_room('Garage', width, depth - gd, gw, gd, height_in=gh))
     return out
