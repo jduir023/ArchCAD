@@ -4977,26 +4977,39 @@ def _roof_hip(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
 
 
 def _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    """One plane rising across the short side of the rectangle, low eave at the front
+    (min x or min y). Hillside walk (Dec 16): it used to rise along x on any rectangle
+    (a long wing went up the long way) and left the high wall and the two side
+    triangles open, so the roof floated over open rooms; those are now closed in."""
     faces = []
-    along_y = True  # shed rises across the width (the front wall)
+    along_y = (maxx - minx) <= (maxy - miny)  # the slope runs across the short side
+    s = pitch / 12.0
     if along_y:
-        rise = W * (pitch / 12.0)
-        drop = e * (pitch / 12.0)
-        ze, zh = h - drop, h + rise
-        _add(faces, [(minx - e, miny, ze), (maxx + e, miny, zh),
-                     (maxx + e, maxy, zh), (minx - e, maxy, ze)],
+        rise = (maxx - minx) * s
+        ze, zh = h - e * s, h + rise
+        zt = zh + e * s
+        _add(faces, [(minx - e, miny - e, ze), (maxx + e, miny - e, zt),
+                     (maxx + e, maxy + e, zt), (minx - e, maxy + e, ze)],
              'roof', lift)
-        _add(faces, [(minx - e, miny, ze - 8), (minx - e, maxy, ze - 8),
-                     (minx - e, maxy, ze), (minx - e, miny, ze)], 'fascia', lift)
+        _add(faces, [(minx - e, miny - e, ze - 8), (minx - e, maxy + e, ze - 8),
+                     (minx - e, maxy + e, ze), (minx - e, miny - e, ze)], 'fascia', lift)
+        _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, maxy, zh), (maxx, miny, zh)],
+             'gable', lift)
+        _add(faces, [(minx, miny, h), (maxx, miny, h), (maxx, miny, zh)], 'gable', lift)
+        _add(faces, [(minx, maxy, h), (maxx, maxy, zh), (maxx, maxy, h)], 'gable', lift)
     else:
-        rise = D * (pitch / 12.0)
-        drop = e * (pitch / 12.0)
-        ze, zh = h - drop, h + rise
-        _add(faces, [(minx, miny - e, ze), (maxx, miny - e, ze),
-                     (maxx, maxy + e, zh), (minx, maxy + e, zh)],
+        rise = (maxy - miny) * s
+        ze, zh = h - e * s, h + rise
+        zt = zh + e * s
+        _add(faces, [(minx - e, miny - e, ze), (maxx + e, miny - e, ze),
+                     (maxx + e, maxy + e, zt), (minx - e, maxy + e, zt)],
              'roof', lift)
-        _add(faces, [(minx, miny - e, ze - 8), (maxx, miny - e, ze - 8),
-                     (maxx, miny - e, ze), (minx, miny - e, ze)], 'fascia', lift)
+        _add(faces, [(minx - e, miny - e, ze - 8), (maxx + e, miny - e, ze - 8),
+                     (maxx + e, miny - e, ze), (minx - e, miny - e, ze)], 'fascia', lift)
+        _add(faces, [(minx, maxy, h), (minx, maxy, zh), (maxx, maxy, zh), (maxx, maxy, h)],
+             'gable', lift)
+        _add(faces, [(minx, miny, h), (minx, maxy, zh), (minx, maxy, h)], 'gable', lift)
+        _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, maxy, zh)], 'gable', lift)
     return faces
 
 
@@ -9857,6 +9870,19 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         shape_raw = (_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                              n_stories)
                      if structure != 'pole' and roof_style in _SHAPE_ROOF_STYLES else None)
+        # Hillside walk (Dec 16): a rooms-only plan on more than one level (a 1-story
+        # wing beside a 2-story mass, a bonus room over the garage) gets the picked
+        # hip / shed / flat / gambrel / mansard on each wing at that wing's own plate,
+        # the way gable already does, instead of one roof over the plan box at the
+        # top plate (it floated over the 1-story part and left upper rooms open).
+        wing_shape = False
+        if (not shape_raw and not piece_lay and not explicit and structure != 'pole'
+                and roof_style in _SHAPE_ROOF_STYLES + ('hip',)):
+            _wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
+            if len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1:
+                shape_raw = _drawn_shape_roof_faces(_wp, wall_h, roof_pitch, eave_in,
+                                                    roof_style, n_stories)
+                wing_shape = bool(shape_raw)
         if shape_raw:
             piece_lay = None
             explicit = []
@@ -9922,7 +9948,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                   eave_len=_takeoff_eave_in(items, kind))
             else:
                 rects = None
-                if style == 'hip' and not explicit:
+                if style == 'hip' and not explicit and not wing_shape:
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
@@ -9930,7 +9956,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 # commons, kings, hips and jacks (CQ-21 B4b); other roofs keep the
                 # plane frame.
                 hip_groups = None
-                if style == 'hip' and not explicit:
+                if style == 'hip' and not explicit and not wing_shape:
                     hip_groups = _hip_groups_for_3d(
                         items, _hip_drawn_rects(items, roof_pitch)
                         or _hip_room_rects(items, roof_pitch), kind)

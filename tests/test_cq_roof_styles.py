@@ -38,7 +38,13 @@ def test_shed_is_one_sloping_plane_per_piece():
     faces = _build('shed')
     roof = _roof(faces)
     assert len(roof) == 2 and not any(_is_flat(f) for f in roof)
-    assert not [f for f in faces if f.get('m') in ('ridge', 'gable')]
+    assert not [f for f in faces if f.get('m') == 'ridge']
+    # Hillside walk (Dec 16): the high wall and side triangles are closed in (plumb walls)
+    for f in faces:
+        if f.get('m') == 'gable':
+            xs = {round(p[0], 3) for p in f['v']}
+            ys = {round(p[1], 3) for p in f['v']}
+            assert len(xs) == 1 or len(ys) == 1
 
 
 def test_flat_roof_is_level_on_every_piece():
