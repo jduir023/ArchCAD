@@ -13055,7 +13055,8 @@ class MainWindow(QMainWindow):
                         if mode in ('dist_h', 'dist_v'):
                             act.setEnabled(len(selected) >= 3)
 
-            has_style = any(isinstance(i, (ShapeItem, LineItem, TextItem))
+            from items import RoomItem as _RoomS
+            has_style = any(isinstance(i, (ShapeItem, LineItem, TextItem, _RoomS))
                             for i in selected)
             if has_style:
                 menu.addSeparator()

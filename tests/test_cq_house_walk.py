@@ -257,3 +257,13 @@ def test_deck_cover_in_plan_properties_and_right_click(win, monkeypatch):
     assert not cov.isVisibleTo(win)
     got = _capture_menu(win, monkeypatch, cv.mapFromScene(QPointF(30, 30)))
     assert 'Deck cover (awning / pergola)' not in got['titles']
+
+
+def test_room_right_click_offers_style(win, monkeypatch):
+    from items import RoomItem
+    room = RoomItem(144, 120)
+    win._canvas.scene().addItem(room)
+    win._canvas.scene().clearSelection()
+    room.setSelected(True)
+    got = _capture_menu(win, monkeypatch, win._canvas.mapFromScene(QPointF(70, 60)))
+    assert any(t.startswith('St&yle') for t in got['titles'])
