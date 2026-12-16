@@ -87,3 +87,53 @@ def test_item1_garage_gets_a_front_overhead_door():
                and max(p[0] for p in f['v']) - min(p[0] for p in f['v']) > 150
                for f in faces if f.get('v'))
 
+
+
+# -- Qt window tests ---------------------------------------------------------------------
+
+import pytest
+
+
+@pytest.fixture
+def win():
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    import mainwindow
+    w = mainwindow.MainWindow()
+    w.resize(1100, 760)
+    w.move(300, 120)
+    w.show()
+    app.processEvents()
+    yield w
+    w._est_settings_dirty = False
+    try:
+        w._canvas._undo_stack.setClean()
+    except Exception:
+        pass
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+def _capture_dialog(monkeypatch, on_exec):
+    import mainwindow
+    from PySide6.QtWidgets import QDialog
+
+    class Dlg(QDialog):
+        def exec(self):
+            return on_exec(self)
+
+    monkeypatch.setattr(mainwindow, 'QDialog', Dlg)
+
+
+def test_item2_starter_wizard_opens_centered_over_the_app(win, monkeypatch):
+    seen = {}
+
+    def on_exec(dlg):
+        seen['center'] = dlg.frameGeometry().center()
+        return 0
+
+    _capture_dialog(monkeypatch, on_exec)
+    assert win._act_starter_house() == []
+    c, wc = seen['center'], win.frameGeometry().center()
+    assert abs(c.x() - wc.x()) <= 2 and abs(c.y() - wc.y()) <= 2, (c, wc)

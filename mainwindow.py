@@ -12527,7 +12527,7 @@ class MainWindow(QMainWindow):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         form.addRow(bb)
-        self._place_far_left(dlg)
+        self._center_over_window(dlg)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return []
         return self._add_starter_house(beds.value(), baths.value(),
@@ -12698,6 +12698,14 @@ class MainWindow(QMainWindow):
         if not scr:
             return None
         return min(scr, key=lambda s: (s.geometry().x(), s.geometry().y()))
+
+    def _center_over_window(self, w):
+        """Center a dialog over the main window (ranch walk: the starter wizard opened
+        on the far-left monitor, away from the app)."""
+        w.adjustSize()
+        geo = w.frameGeometry()
+        geo.moveCenter(self.frameGeometry().center())
+        w.move(geo.topLeft())
 
     def _place_far_left(self, w):
         scr = self._far_left_screen()
