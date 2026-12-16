@@ -1830,6 +1830,19 @@ class _ViewportResizeFilter(QObject):
         return False
 
 
+class _TabCommitFilter(QObject):
+    """Hillside walk want 5: Tab (and Shift+Tab) in a Properties text field commits
+    the typed value the way Enter does, then moves focus as usual."""
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and isinstance(obj, QLineEdit) and obj.isModified()):
+            obj.setModified(False)
+            obj.editingFinished.emit()
+        return False
+
+
 class _RoomFocusFilter(QObject):
     """Selects the drawn room when its size row is edited."""
 
@@ -3454,6 +3467,9 @@ class MainWindow(QMainWindow):
 
         scroll.setWidget(pw)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # CP-UI-021: Tab skips the frame
+        self._prop_tab_commit = _TabCommitFilter(self)
+        for _le in pw.findChildren(QLineEdit):
+            _le.installEventFilter(self._prop_tab_commit)
         tabs = QTabWidget()
         tabs.addTab(scroll, 'Properties')
         tabs.addTab(self._build_layers_page(), 'Layers')
