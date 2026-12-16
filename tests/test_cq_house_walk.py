@@ -374,3 +374,71 @@ def test_floor_switch_ghosts_the_floor_below(win):
     # the Design ribbon Show combo and the toolbar stay in step
     win._cmb_plan_floor.setCurrentIndex(win._cmb_plan_floor.findData(2))
     assert tb.currentData() == 2
+
+# 8. House toolbar + plan right-click carry items 3-7; toolbar floats and remembers
+def test_house_toolbar_and_right_click_have_items_3_to_7(win, monkeypatch):
+    import mainwindow
+    h, d = _scene_house_and_deck(win)
+    tb = win._house_toolbar
+    from PySide6.QtWidgets import QToolButton
+    labels = [b.text() for b in tb.findChildren(QToolButton)] + [a.text() for a in tb.actions()]
+    for want in ('Refresh 3D', 'Next overlap', 'Deck cover', 'Room walls'):
+        assert want in labels, labels
+    assert win._tb_floor.count() == 3
+    got = _capture_menu(win, monkeypatch, win._canvas.mapFromScene(QPointF(30, 30)))
+    for want in ('Refresh 3D  (F5)', 'Pick next overlapping item  (Tab / Alt-click)',
+                 'Deck cover (awning / pergola)', 'Room walls (Garage 9-15 ft)', 'Floor'):
+        assert want in got['titles'], (want, got['titles'])
+    # toolbar buttons act: deck cover from the toolbar button menu
+    m = win._tb_btn_cover.menu()
+    m.aboutToShow.emit()
+    next(a for a in m.actions() if a.text() == 'Awning, metal roof').trigger()
+    assert win._deck_opt('cover') == 'awning'
+    assert win._prop_deck_cover.currentText() == 'Awning, metal roof'
+    # room walls from the toolbar: Garage 10 ft on the selected room
+    win._canvas.scene().clearSelection()
+    h.setSelected(True)
+    m = win._tb_btn_walls.menu()
+    m.aboutToShow.emit()
+    assert m.isEnabled()
+    next(a for a in m.actions() if a.text().startswith('Garage 10 ft')).trigger()
+    assert h.height_in == 120.0
+
+
+def test_house_toolbar_floats_and_remembers_where_it_was_left(win, monkeypatch, tmp_path):
+    import mainwindow
+    from PySide6.QtCore import QSettings
+    from mainwindow import MainWindow
+    ini = str(tmp_path / 'tb.ini')
+    monkeypatch.setattr(mainwindow, 'QSettings',
+                        lambda *a, **k: QSettings(ini, QSettings.Format.IniFormat))
+    tb = win._house_toolbar
+    assert tb.isMovable() and tb.isFloatable() and not tb.isFloating()
+    win._float_house_toolbar()
+    app().processEvents()
+    assert tb.isFloating()
+    tb.move(140, 160)
+    app().processEvents()
+    left = tb.geometry().getRect()
+    win._save_house_toolbar_pos()
+    w2 = MainWindow()
+    w2.resize(1600, 900)
+    w2.show()
+    app().processEvents()
+    tb2 = w2._house_toolbar
+    assert tb2.isFloating() and tb2.geometry().getRect() == left
+    w2._dock_house_toolbar()
+    app().processEvents()
+    assert not tb2.isFloating()
+    w2._canvas._undo_stack.setClean()
+    w2._est_settings_dirty = False
+    w2.close()
+    w3 = MainWindow()
+    w3.show()
+    app().processEvents()
+    assert not w3._house_toolbar.isFloating()
+    w3._canvas._undo_stack.setClean()
+    w3._est_settings_dirty = False
+    w3.close()
+    w3.deleteLater()
+    w2.deleteLater()

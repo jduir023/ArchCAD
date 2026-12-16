@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import (
     Qt, QSize, QPointF, QMarginsF, QSizeF, QRect, QRectF, QLineF, QTimer, QEvent,
-    QObject,
+    QObject, QSettings,
 )
 from PySide6.QtGui  import (
     QAction, QFont, QKeySequence, QShortcut, QColor, QCursor,
@@ -11556,6 +11556,12 @@ class MainWindow(QMainWindow):
         sub = QMenu('Deck cover (awning / pergola)', menu)
         menu.addMenu(sub)
         menu._deck_cover_sub = sub
+        self._fill_deck_cover_menu(sub)
+        return sub
+
+    def _fill_deck_cover_menu(self, sub):
+        import deck_cover as _dcv
+        sub.clear()
         cur = _dcv.choice_index(self._deck_opt('cover'), self._deck_opt('cover_roofing'))
         for i, (label, _st, _rf) in enumerate(_dcv.CHOICES):
             a = sub.addAction(label)
@@ -12491,11 +12497,228 @@ class MainWindow(QMainWindow):
                 f'{self._cmb_plan_floor.currentText()}: the floor below shows faded '
                 'underneath to line rooms up. New rooms go on this floor.', 8000)
 
+    # ── House toolbar / right-click tools (owner walk Dec 16, items 3-7) ─────────────────
+
+    def _tb_refresh_3d(self):
+        """Refresh 3D (F5): rebuild an open 3D view now, else open it."""
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        try:
+            shown = dlg is not None and dlg.isVisible()
+        except RuntimeError:
+            shown = False
+        if shown:
+            self._refresh_3d_now()
+        else:
+            self._act_show_3d()
+
+    def _tb_cycle_pick(self, view_pos=None):
+        """Pick the next overlapping item (Tab) at view_pos or the last cursor spot."""
+        from canvas import TOOL_SELECT
+        cv = self._canvas
+        if cv._tool != TOOL_SELECT:
+            self._set_tool(TOOL_SELECT)
+        pos = view_pos if view_pos is not None else (
+            getattr(cv, '_last_view_pos', None) or cv._cursor_view_pos())
+        if pos is None or cv.cycle_pick(pos) is None:
+            self._status.showMessage('Point at overlapping items on the plan, then press Tab '
+                                     'or Alt-click to pick the next one.', 6000)
+
+    def _selected_wall_rooms(self):
+        from items import RoomItem
+        return [i for i in self._canvas.scene().selectedItems()
+                if isinstance(i, RoomItem) and getattr(i, 'kind', None) not in ('Deck', 'Porch', 'Patio')]
+
+    def _set_room_walls(self, rooms, height_in):
+        """Wall height for rooms (None = building walls), one undo step. A Garage height
+        names an unnamed room Garage."""
+        rooms = [r for r in rooms if r.scene() is not None]
+        if not rooms:
+            self._status.showMessage('Select a room first (Room walls / Garage).', 6000)
+            return
+        new_h = float(height_in) if height_in else None
+        stk = self._canvas._undo_stack
+        stk.beginMacro('Room walls')
+        for rm in rooms:
+            old = (getattr(rm, 'height_in', None), rm.label)
+            new = (new_h, 'Garage' if new_h and not (rm.label or '').strip() else rm.label)
+            if new == old:
+                continue
+
+            def _w(it, st):
+                it.height_in, it.label = st
+                it.update()
+
+            def _a(it=rm, st=new):
+                _w(it, st)
+
+            def _r(it=rm, st=old):
+                _w(it, st)
+            _a()
+            stk.push(_PropCmd('Room walls', _a, _r))
+        stk.endMacro()
+        self._on_selection_changed(self._canvas.scene().selectedItems())
+        self._sync_open_3d(reset=False)
+
+    def _fill_room_walls_menu(self, sub):
+        sub.clear()
+        rooms = self._selected_wall_rooms()
+        cur = {getattr(r, 'height_in', None) for r in rooms}
+        a = sub.addAction('House walls (Auto)')
+        a.setCheckable(True)
+        a.setChecked(cur == {None})
+        a.triggered.connect(lambda _v=False: self._set_room_walls(self._selected_wall_rooms(), None))
+        for ft in GARAGE_HEIGHTS_FT:
+            a = sub.addAction(f'Garage {ft} ft' + ('  (default)' if ft == GARAGE_DEFAULT_FT else ''))
+            a.setCheckable(True)
+            a.setChecked(cur == {float(ft * 12)})
+            a.triggered.connect(
+                lambda _v=False, h=ft * 12: self._set_room_walls(self._selected_wall_rooms(), h))
+        sub.setEnabled(bool(rooms))
+
+    def _fill_floor_menu(self, sub):
+        sub.clear()
+        cur = self._canvas._plan_floor
+        for label, data in (('All floors', 'all'), ('1st floor', 1), ('2nd floor', 2)):
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked((cur is None and data == 'all') or cur == data)
+            a.triggered.connect(lambda _v=False, d=data: self._set_work_floor(d))
+
+    def _add_house_tools_menu(self, menu, view_pos=None):
+        """Plan right-click: the House toolbar tools (Refresh 3D, next overlap, deck cover,
+        room walls, floor, starter house)."""
+        menu.addSeparator()
+        menu.addAction('Refresh 3D  (F5)', self._tb_refresh_3d)
+        menu.addAction('Pick next overlapping item  (Tab / Alt-click)',
+                       lambda: self._tb_cycle_pick(view_pos))
+        from items import RoomItem as _R
+        sel = self._canvas.scene().selectedItems()
+        if not any(isinstance(i, _R) and getattr(i, 'kind', None) in ('Deck', 'Porch') for i in sel):
+            self._add_deck_cover_menu(menu)   # decks already got it above
+        rw = QMenu('Room walls (Garage 9-15 ft)', menu)
+        menu.addMenu(rw)
+        menu._room_walls_sub = rw
+        self._fill_room_walls_menu(rw)
+        fl = QMenu('Floor', menu)
+        menu.addMenu(fl)
+        menu._floor_sub = fl
+        self._fill_floor_menu(fl)
+        if hasattr(self, '_act_starter_house'):
+            menu.addAction('Starter house…', self._act_starter_house)
+
+    def _tool_btn(self, tb, text, tip, slot=None, filler=None):
+        b = QToolButton(tb)
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        if filler is not None:
+            m = QMenu(b)
+            m.aboutToShow.connect(lambda mm=m, f=filler: f(mm))
+            b.setMenu(m)
+            b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            b._denncad_menu = m
+        if slot is not None:
+            b.clicked.connect(slot)
+        tb.addWidget(b)
+        return b
+
+    # Floating windows / toolbars open on the far-left monitor (owner rule).
+    @staticmethod
+    def _far_left_screen():
+        from PySide6.QtGui import QGuiApplication
+        scr = list(QGuiApplication.screens())
+        if not scr:
+            return None
+        return min(scr, key=lambda s: (s.geometry().x(), s.geometry().y()))
+
+    def _place_far_left(self, w):
+        scr = self._far_left_screen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        w.adjustSize()
+        w.move(g.x() + 60, g.y() + 80)
+
+    _HOUSE_TB_KEY = 'view/house_toolbar'
+
+    def _save_house_toolbar_pos(self, *_):
+        tb = getattr(self, '_house_toolbar', None)
+        if tb is None:
+            return
+        import json as _json
+        try:
+            st = {'floating': bool(tb.isFloating()),
+                  'area': int(self.toolBarArea(tb).value),
+                  'geom': list(tb.geometry().getRect())}
+            QSettings().setValue(self._HOUSE_TB_KEY, _json.dumps(st))
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._save_house_toolbar_pos')
+
+    def _float_house_toolbar(self, rect=None):
+        """Float the House toolbar at rect (x, y, w, h), else on the far-left monitor."""
+        from PySide6.QtCore import QRect, QPoint
+        from PySide6.QtGui import QGuiApplication
+        tb = self._house_toolbar
+        tb.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        r = QRect(*rect) if rect else None
+        if r is None or QGuiApplication.screenAt(r.center()) is None:
+            tb.show()
+            self._place_far_left(tb)
+        else:
+            tb.setGeometry(r)
+            tb.show()
+        self._save_house_toolbar_pos()
+
+    def _dock_house_toolbar(self, area=None):
+        tb = self._house_toolbar
+        area = area or Qt.ToolBarArea.TopToolBarArea
+        if area == Qt.ToolBarArea.TopToolBarArea:
+            self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.addToolBar(area, tb)
+        tb.show()
+        self._save_house_toolbar_pos()
+
+    def _restore_house_toolbar_pos(self):
+        import json as _json
+        raw = QSettings().value(self._HOUSE_TB_KEY, '')
+        try:
+            st = _json.loads(raw) if raw else None
+        except (TypeError, ValueError):
+            st = None
+        if not isinstance(st, dict):
+            return
+        try:
+            if st.get('floating'):
+                self._float_house_toolbar(st.get('geom'))
+            else:
+                area = Qt.ToolBarArea(int(st.get('area', 4)))
+                if area != Qt.ToolBarArea.TopToolBarArea:
+                    self.addToolBar(area, self._house_toolbar)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._restore_house_toolbar_pos')
+
     def _build_house_toolbar(self):
-        """House toolbar: floor switch (1st / 2nd, floor below ghosted)."""
+        """House toolbar (movable, floatable, remembered): Refresh 3D, next overlap,
+        deck cover, room walls / Garage, floor switch (1st / 2nd, floor below ghosted)."""
         tb = QToolBar('House tools', self)
         tb.setObjectName('house_toolbar')
+        tb.setMovable(True)
+        tb.setFloatable(True)
+        tb.setAllowedAreas(Qt.ToolBarArea.AllToolBarAreas)
         self._house_toolbar = tb
+        self._tb_btn_refresh = self._tool_btn(
+            tb, 'Refresh 3D', 'Rebuild the 3D view from the plan now (F5); opens 3D if closed.',
+            slot=self._tb_refresh_3d)
+        self._tb_btn_cycle = self._tool_btn(
+            tb, 'Next overlap', 'Pick the next item under the cursor (Tab or Alt-click on '
+            'the plan), e.g. the upper deck over the 1st-floor deck.', slot=lambda: self._tb_cycle_pick())
+        self._tb_btn_cover = self._tool_btn(
+            tb, 'Deck cover', 'Awning or pergola over decks drawn against the house '
+            '(same setting as Properties and the 3D menu).', filler=self._fill_deck_cover_menu)
+        self._tb_btn_walls = self._tool_btn(
+            tb, 'Room walls', 'Wall height for the selected room(s): house walls or a '
+            'Garage 9-15 ft (10 ft default).', filler=self._fill_room_walls_menu)
+        tb.addSeparator()
         self._tb_floor = QComboBox()
         self._tb_floor.addItem('All floors', 'all')
         self._tb_floor.addItem('1st floor', 1)
@@ -12509,7 +12732,39 @@ class MainWindow(QMainWindow):
         tb.addWidget(self._tb_floor)
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        tb.topLevelChanged.connect(self._on_house_toolbar_floated)
+        tb.orientationChanged.connect(self._save_house_toolbar_pos)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        tb.customContextMenuRequested.connect(
+            lambda p: self._house_toolbar_menu(tb.mapToGlobal(p)))
+        tb.installEventFilter(self)
+        self._restore_house_toolbar_pos()
         return tb
+
+    def eventFilter(self, obj, event):
+        # A moved floating House toolbar remembers where it was left.
+        if (obj is getattr(self, '_house_toolbar', None)
+                and event.type() in (QEvent.Type.Move, QEvent.Type.Hide)
+                and obj.isFloating()):
+            self._save_house_toolbar_pos()
+        return super().eventFilter(obj, event)
+
+    def _house_toolbar_menu(self, gpos):
+        tb = self._house_toolbar
+        menu = QMenu(self)
+        if tb.isFloating():
+            menu.addAction('Dock the House toolbar', lambda: self._dock_house_toolbar())
+        else:
+            menu.addAction('Float the House toolbar', lambda: self._float_house_toolbar())
+        menu.exec(gpos)
+        return menu
+
+    def _on_house_toolbar_floated(self, floating):
+        if floating:
+            from PySide6.QtCore import QTimer as _QT
+            _QT.singleShot(0, self._save_house_toolbar_pos)
+        else:
+            self._save_house_toolbar_pos()
 
     def _on_elev_story_changed(self, idx: int):
         if idx == 1 and self._elev_floor.value() < 1.0:
@@ -13208,6 +13463,8 @@ class MainWindow(QMainWindow):
                 'Toggle &Grid',
                 lambda: self._set_grid_visible(not self._canvas._show_grid))
 
+        self._add_house_tools_menu(menu, pos)
+
         # Pop the menu on the canvas's monitor, not wherever the cursor last sat
         # (W-001: with the window on the far-left the menu opened on the primary).
         global_pos = self._canvas.viewport().mapToGlobal(pos)
@@ -13578,6 +13835,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._denncad_exiting = True
+        self._save_house_toolbar_pos()
         self._drop_3d_on_exit()
         event.accept()
         # A posted QCloseEvent (Wren's window-X test) is not QWidget.close():
