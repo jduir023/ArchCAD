@@ -84,7 +84,39 @@ _EST_MANAGED_KEYS = frozenset((
     'wainscot_color', 'deck_surface', 'deck_cover',
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
     'include_siding', 'siding_color', 'trim_color',
+    'siding_pick', 'siding_3d', 'stone_accent', 'walkout',
 ))
+
+# Hillside walk (Dec 16): building-wide picks saved with the plan (.acad estimator
+# block). None = the default; keys are written only when set, so old files stay
+# byte-identical. siding_3d is a 3D-only siding look over an estimator siding choice.
+_PLAN_BLDG_DEFAULT = {'siding_pick': None, 'siding_3d': None, 'stone_accent': None,
+                      'walkout': None}
+STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
+                 ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
+
+
+def _read_plan_bldg(path):
+    out = dict(_PLAN_BLDG_DEFAULT)
+    try:
+        import json
+        with open(path, encoding='utf-8') as fh:
+            est = (json.load(fh) or {}).get('estimator') or {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return out
+    if not isinstance(est, dict):
+        return out
+    if est.get('siding_pick') in SIDING_BY_ID:
+        out['siding_pick'] = est['siding_pick']
+    sd = est.get('siding_3d')
+    if isinstance(sd, dict) and sd.get('viewer'):
+        out['siding_3d'] = {'viewer': str(sd['viewer']), 'over': str(sd.get('over') or '')}
+    if est.get('stone_accent') == 'lower':
+        out['stone_accent'] = 'lower'
+    from viewer3d import WALKOUT_CHOICES
+    if est.get('walkout') in {k for k, _l in WALKOUT_CHOICES} - {'auto'}:
+        out['walkout'] = est['walkout']
+    return out
 
 def _valid_hex(v):
     import re as _re
@@ -3339,6 +3371,45 @@ class MainWindow(QMainWindow):
         self._btn_lock.setToolTip('Lock selected items so they cannot be moved')
         self._btn_lock.clicked.connect(self._prop_commit_lock)
         pvl.addWidget(self._btn_lock)
+        # Hillside walk (want 3): Building picks with nothing selected - siding (same
+        # pick as the 3D window), stone accent and walkout lot; saved with the plan.
+        from viewer3d import SIDING_STYLES as _VSS, WALKOUT_CHOICES as _WOC
+        self._prop_bldg_frame = QFrame()
+        bfl = QVBoxLayout(self._prop_bldg_frame)
+        bfl.setContentsMargins(0, 0, 0, 0); bfl.setSpacing(3)
+        bfl.addWidget(_sec('Building'))
+        bfm = QFormLayout(); bfm.setSpacing(3)
+        self._prop_bldg_form = bfm
+        self._prop_bldg_siding = QComboBox()
+        for _st in _VSS:
+            self._prop_bldg_siding.addItem(_st['label'], _st['id'])
+        self._prop_bldg_siding.setToolTip(
+            'Outside wall siding for the whole building. Same pick as the 3D window '
+            'Siding list; an estimator siding with this look is used for the takeoff.')
+        self._prop_bldg_stone = QComboBox()
+        for _k, _l in STONE_ACCENTS:
+            self._prop_bldg_stone.addItem(_l, _k)
+        self._prop_bldg_stone.setToolTip(
+            'Stone wainscot is the Materials wainscot in stone veneer (priced). '
+            'Lower-level stone dresses exposed basement / walkout walls in 3D.')
+        self._prop_bldg_walkout = QComboBox()
+        for _k, _l in _WOC:
+            self._prop_bldg_walkout.addItem(_l, _k)
+        self._prop_bldg_walkout.setToolTip(
+            'Sloped lot for drawn basement rooms: the grade falls to the basement '
+            'floor on this side so the walkout walls show in 3D. None = level lot.')
+        bfm.addRow('Siding:', self._prop_bldg_siding)
+        bfm.addRow('Stone accent:', self._prop_bldg_stone)
+        bfm.addRow('Walkout:', self._prop_bldg_walkout)
+        bfl.addLayout(bfm)
+        pvl.addWidget(self._prop_bldg_frame)
+        self._prop_bldg_frame.setVisible(False)
+        self._prop_bldg_siding.activated.connect(
+            lambda i: self._siding_from_3d(self._prop_bldg_siding.itemData(i)))
+        self._prop_bldg_stone.activated.connect(
+            lambda i: self._set_plan_stone_accent(self._prop_bldg_stone.itemData(i)))
+        self._prop_bldg_walkout.activated.connect(
+            lambda i: self._set_plan_walkout(self._prop_bldg_walkout.itemData(i)))
         pvl.addStretch()
         # CP-UI-066: every Properties form uses one label column width, so
         # the fields line up from section to section.
@@ -3470,6 +3541,7 @@ class MainWindow(QMainWindow):
         self._est_syncing = False   # True while drawing and panel copy each other
         self._est_settings_dirty = False  # Materials options changed since last save
         self._house_colors = {'siding_color': None, 'trim_color': None}  # t929u
+        self._plan_bldg = dict(_PLAN_BLDG_DEFAULT)   # hillside walk: building picks
         self._est_rebuilding = False  # True while section rows are being replaced
         self._est_pending_section = None
         self._est_section_timer = QTimer(self)
@@ -6440,6 +6512,8 @@ class MainWindow(QMainWindow):
                                     'roofing': self._deck_opt('cover_roofing'),
                                     'pitch': float(self._deck_opt('cover_pitch'))},
                         deck_surface={'material': self._deck_opt('material')})
+        if structure != 'pole' and self._plan_bldg_get('stone_accent') == 'lower':
+            pole = dict(pole or {}, lower_stone=True)
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
@@ -6449,7 +6523,8 @@ class MainWindow(QMainWindow):
             structure=structure, pole=pole, rich=bool(rich),
             roof_framing=roof_framing,
             floor_system=self._est_floor_system_value(),
-            plate_count=ps.plate_count, est_settings=est_settings)
+            plate_count=ps.plate_count, est_settings=est_settings,
+            walkout=self._plan_bldg_get('walkout') or 'auto')
         return faces, int(stories), foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False, force=False, even_hidden=False):
@@ -7461,6 +7536,7 @@ class MainWindow(QMainWindow):
         try:
             setter(hc.get('siding_color'), hc.get('trim_color'))
             dlg.on_colors_changed = self._on_3d_house_colors
+            dlg.on_siding_changed = self._siding_from_3d
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._apply_house_colors_3d')
 
@@ -9706,6 +9782,17 @@ class MainWindow(QMainWindow):
             v = (getattr(self, '_house_colors', None) or {}).get(k)
             if _valid_hex(v):
                 est[k] = v
+        # Hillside walk: building picks (3D siding look, lower-level stone, walkout).
+        for k in _PLAN_BLDG_DEFAULT:
+            est.pop(k, None)
+            v = self._plan_bldg_get(k)
+            if v and k != 'siding_pick':
+                est[k] = dict(v) if isinstance(v, dict) else v
+        # Bug 3: the project's siding choice (Materials / 3D / Building), written
+        # when it is not the default or the file already had it.
+        cur = str(self._est_siding_type.currentData() or '')
+        if cur in SIDING_BY_ID and (cur != 'vinyl_lap4' or self._plan_bldg_get('siding_pick')):
+            est['siding_pick'] = cur
         # Pitch, floor system, crawl height, plates, joist size (CQ-02).
         # Defaults stay out of old files unless the file already had them.
         self._project_settings().to_estimator_block(
@@ -9715,6 +9802,7 @@ class MainWindow(QMainWindow):
     def _est_read_settings_from_file(self, path: str) -> None:
         import json
         self._house_colors = _read_house_colors(path)
+        self._plan_bldg = _read_plan_bldg(path)
         supply, source = 'auto', 'bought'
         warnings: list[str] = []
         wind_mph, expo = WIND_SPEED_DEFAULT, WIND_EXPOSURE_DEFAULT
@@ -9926,6 +10014,9 @@ class MainWindow(QMainWindow):
             self._est_fdn_in_file = fdn_label is not None
             self._est_apply_project_settings(proj_set)
             self._est_ps_in_file = set(proj_present)
+            sp = self._plan_bldg_get('siding_pick')       # hillside walk bug 3
+            if sp in SIDING_BY_ID:
+                self._est_pick_data(self._est_siding_type, sp)
             self._est_frost_saved = proj_frost_saved  # B3 GC 14:27
         finally:
             self._est_loading = was
@@ -10193,8 +10284,107 @@ class MainWindow(QMainWindow):
 
     def _est_viewer_siding(self) -> str:
         data = self._est_siding_type.currentData()
+        ov = self._plan_bldg_get('siding_3d')
+        # Hillside walk bug 3: a 3D-only look (Dutch lap, shake...) picked over this
+        # estimator siding is kept until the estimator siding itself changes.
+        if isinstance(ov, dict) and ov.get('over') == str(data or ''):
+            from viewer3d import SIDING_BY_ID as _VSID
+            if ov.get('viewer') in _VSID:
+                return ov['viewer']
         choice = SIDING_BY_ID.get(data) if data else None
         return choice['viewer'] if choice else 'lap4'
+
+    # ── Building picks (hillside walk 2026-12-16) ─────────────────────────────
+
+    def _plan_bldg_get(self, key):
+        return (getattr(self, '_plan_bldg', None) or {}).get(key)
+
+    def _plan_bldg_set(self, key, value):
+        cur = dict(getattr(self, '_plan_bldg', None) or _PLAN_BLDG_DEFAULT)
+        if cur.get(key) == value:
+            return False
+        cur[key] = value
+        self._plan_bldg = cur
+        self._est_settings_dirty = True      # saved with the .acad: Save prompt
+        try:
+            self._sync_title()
+        except RuntimeError:
+            pass
+        return True
+
+    def _siding_from_3d(self, sid):
+        """Hillside walk bug 3: a siding look picked in 3D (or in the Building
+        properties) is the project's siding. An estimator siding with that look is
+        selected (the takeoff follows); a 3D-only look is kept over the current
+        estimator siding. Both are saved with the plan."""
+        from viewer3d import SIDING_BY_ID as _VSID
+        if sid not in _VSID:
+            return False
+        if sid == self._est_viewer_siding():
+            return False
+        cur = str(self._est_siding_type.currentData() or '')
+        match = [c['id'] for c in SIDING_CHOICES if c.get('viewer') == sid]
+        if match:
+            if cur not in match:
+                self._est_pick_data(self._est_siding_type, match[0])
+            self._plan_bldg_set('siding_3d', None)
+            self._est_settings_dirty = True
+            self._sync_title()
+        else:
+            self._plan_bldg_set('siding_3d', {'viewer': sid, 'over': cur})
+        self._fill_prop_bldg()
+        return True
+
+    def _plan_stone_accent(self) -> str:
+        import wainscot_catalog as wc
+        wst = self._est_wain_state() if hasattr(self, '_est_wain_on') else {'on': False}
+        stone_wain = bool(wst.get('on')) and 'stone' in str(wc.material(wst.get('material'))['id'])
+        lower = self._plan_bldg_get('stone_accent') == 'lower'
+        if stone_wain and lower:
+            return 'both'
+        return 'lower' if lower else ('wainscot' if stone_wain else 'none')
+
+    def _set_plan_stone_accent(self, key):
+        """Want 3: stone accent. Wainscot = the Materials wainscot in stone veneer
+        (takeoff + 3D); lower level = stone on exposed basement walls (3D)."""
+        key = str(key or 'none')
+        if key not in {k for k, _l in STONE_ACCENTS}:
+            return
+        self._plan_bldg_set('stone_accent', 'lower' if key in ('lower', 'both') else None)
+        if hasattr(self, '_est_wain_on'):
+            wst = self._est_wain_state()
+            if key in ('wainscot', 'both'):
+                if not (wst['on'] and 'stone' in str(wst['material'])):
+                    self._est_set_wain(True, wst['height_ft'] or 3.0, 'stone_veneer')
+                    self._est_mark_settings_dirty()
+                    self._est_on_materials_changed()
+            elif wst['on'] and 'stone' in str(wst['material']):
+                self._est_set_wain(False, wst['height_ft'], wst['material'], wst['color'])
+                self._est_mark_settings_dirty()
+                self._est_on_materials_changed()
+        self._fill_prop_bldg()
+        self._sync_open_3d(reset=False)
+
+    def _set_plan_walkout(self, key):
+        from viewer3d import WALKOUT_CHOICES
+        key = str(key or 'auto')
+        if key not in {k for k, _l in WALKOUT_CHOICES}:
+            return
+        self._plan_bldg_set('walkout', None if key == 'auto' else key)
+        self._sync_open_3d(reset=False)
+
+    def _fill_prop_bldg(self):
+        fr = getattr(self, '_prop_bldg_frame', None)
+        if fr is None:
+            return
+        for cmb, val in ((self._prop_bldg_siding, self._est_viewer_siding()),
+                         (self._prop_bldg_stone, self._plan_stone_accent()),
+                         (self._prop_bldg_walkout, self._plan_bldg_get('walkout') or 'auto')):
+            j = cmb.findData(val)
+            if j >= 0 and j != cmb.currentIndex():
+                cmb.blockSignals(True)
+                cmb.setCurrentIndex(j)
+                cmb.blockSignals(False)
 
     def _build_est_settings(self) -> 'EstimatorSettings':
         """Build an EstimatorSettings from current dock values."""
@@ -10600,6 +10790,11 @@ class MainWindow(QMainWindow):
         from fixtures import FixtureItem as _FixItem
         self._props_updating = True
         try:
+            bf = getattr(self, '_prop_bldg_frame', None)
+            if bf is not None:
+                bf.setVisible(not items)
+                if not items:
+                    self._fill_prop_bldg()
             if not items:
                 self._prop_info.setText('No selection')
                 self._prop_pos_frame.setVisible(False)

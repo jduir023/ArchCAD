@@ -10232,7 +10232,22 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             eave_in, kind, levels, roofing, shutters, structure, pole))
     if primary and synthetic:
         _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)
+    if structure != 'pole' and (pole or {}).get('lower_stone'):
+        _lower_level_stone(faces)
     return _finish_trees(faces, items, wall_h)
+
+
+def _lower_level_stone(faces):
+    """Hillside walk want 3: stone on the outside of walls wholly below the first
+    floor (exposed basement / walkout walls)."""
+    n = 0
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side', 'ext') != 'ext' or not f.get('v'):
+            continue
+        if max(p[2] for p in f['v']) <= 1.0:
+            f['finish'] = dict(f.get('finish') or {}, cladding='stone')
+            n += 1
+    return n
 
 
 def _finish_trees(faces, items, wall_h):
@@ -12817,6 +12832,7 @@ class Viewer3DDialog(QDialog):
             'and at the bottom of the siding. Saved with the drawing.')
         self._trim_btn.clicked.connect(self._popup_trim_colors)
         self.on_colors_changed = None
+        self.on_siding_changed = None
         bar3.addWidget(QLabel('Shutters'))
         self._shutters = QComboBox()
         for label, key in SHUTTER_STYLES:
@@ -13829,6 +13845,13 @@ class Viewer3DDialog(QDialog):
         tip = SIDING_BY_ID.get(sid, {}).get('tip', '')
         self._siding.setToolTip(tip)
         self._view.set_siding(sid)
+        # Hillside walk bug 3: the pick is the project's siding (saved with the plan).
+        cb = getattr(self, 'on_siding_changed', None)
+        if cb is not None and not self._siding.signalsBlocked():
+            try:
+                cb(sid)
+            except (RuntimeError, AttributeError, TypeError, ValueError):
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._on_siding')
 
     def _on_shutters(self, _index):
         self._view.set_shutter_style(self._shutters.currentData() or 'none')
