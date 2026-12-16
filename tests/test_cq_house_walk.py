@@ -442,3 +442,54 @@ def test_house_toolbar_floats_and_remembers_where_it_was_left(win, monkeypatch, 
     w3.close()
     w3.deleteLater()
     w2.deleteLater()
+
+# 9. Starter-house wizard: beds, baths, stories, garage -> editable rooms
+def test_starter_house_wizard_makes_editable_rooms(win, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QSpinBox, QComboBox
+    import starter_house
+    from items import RoomItem
+    cv = win._canvas
+    plan = starter_house.layout(3, 2, 2, '2')
+    labels = [d['label'] for d in plan]
+    assert sum(1 for l in labels if l.startswith('Bedroom')) == 3
+    assert sum(1 for l in labels if l.startswith('Bath')) == 2
+    assert 'Garage' in labels
+    assert {d['story'] for d in plan if d['label'].startswith('Bedroom')} == {2}
+    assert [d for d in plan if d['label'] == 'Garage'][0]['height_in'] == 120.0
+    # rooms on one floor do not overlap
+    for st in (1, 2):
+        rs = [d for d in plan if d['story'] == st]
+        for i, a in enumerate(rs):
+            for b in rs[i + 1:]:
+                ox = min(a['x'] + a['w'], b['x'] + b['w']) - max(a['x'], b['x'])
+                oy = min(a['y'] + a['h'], b['y'] + b['h']) - max(a['y'], b['y'])
+                assert ox <= 0.01 or oy <= 0.01, (a, b)
+
+    def fake_exec(dlg):
+        spins = dlg.findChildren(QSpinBox)
+        spins[0].setValue(4)
+        spins[1].setValue(2)
+        for c in dlg.findChildren(QComboBox):
+            if c.findData(2) >= 0 and c.findText('2 stories') >= 0:
+                c.setCurrentIndex(c.findText('2 stories'))
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(QDialog, 'exec', fake_exec)
+    made = win._act_starter_house()
+    assert made and all(isinstance(r, RoomItem) for r in made)
+    assert sum(1 for r in made if r.label.startswith('Bedroom')) == 4
+    assert any(r.label == 'Garage' and r.height_in == 120.0 for r in made)
+    assert all(r.flags() & r.GraphicsItemFlag.ItemIsMovable for r in made)
+    n = len(made)
+    cv._undo_stack.undo()
+    assert not [it for it in cv.scene().items() if isinstance(it, RoomItem)]
+    cv._undo_stack.redo()
+    assert len([it for it in cv.scene().items() if isinstance(it, RoomItem)]) == n
+    # a second starter house lands beside the first, not on top of it
+    right = max(r.sceneBoundingRect().right() for r in made)
+    more = win._add_starter_house(2, 1, 1, 'none')
+    assert min(r.sceneBoundingRect().left() for r in more) >= right
+    # toolbar and right-click offer it
+    from PySide6.QtWidgets import QToolButton
+    assert 'Starter house' in [b.text() for b in win._house_toolbar.findChildren(QToolButton)]
+    got = _capture_menu(win, monkeypatch, cv.mapFromScene(QPointF(-500, -500)))
+    assert 'Starter house…' in got['titles']

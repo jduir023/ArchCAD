@@ -2228,6 +2228,8 @@ class MainWindow(QMainWindow):
         tm = mb.addMenu('&Tools')
         a = QAction('Auto-fill &Posts…', self)
         a.triggered.connect(self._act_auto_posts); tm.addAction(a)
+        a = QAction('&Starter house…', self)
+        a.triggered.connect(self._act_starter_house); tm.addAction(a)
         tm.addSeparator()
         a = QAction('Estimate &Materials…', self)
         a.setShortcut('Ctrl+E')
@@ -12499,6 +12501,72 @@ class MainWindow(QMainWindow):
 
     # ── House toolbar / right-click tools (owner walk Dec 16, items 3-7) ─────────────────
 
+    def _act_starter_house(self):
+        """Starter house wizard: beds, baths, stories, garage -> editable rooms."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Starter house')
+        form = QFormLayout(dlg)
+        beds = QSpinBox(dlg); beds.setRange(1, 6); beds.setValue(3)
+        baths = QSpinBox(dlg); baths.setRange(1, 4); baths.setValue(2)
+        stories = QComboBox(dlg); stories.addItem('1 story', 1); stories.addItem('2 stories', 2)
+        garage = QComboBox(dlg)
+        for lab, key in (('No garage', 'none'), ('1-car (12 x 22)', '1'),
+                         ('2-car (22 x 22)', '2'), ('3-car (32 x 22)', '3')):
+            garage.addItem(lab, key)
+        garage.setCurrentIndex(2)
+        form.addRow('Bedrooms:', beds)
+        form.addRow('Bathrooms:', baths)
+        form.addRow('Stories:', stories)
+        form.addRow('Garage:', garage)
+        note = QLabel('Makes ordinary rooms you can move, resize and rename.\n'
+                      'The garage gets 10 ft walls (Room walls / Garage).', dlg)
+        form.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                              | QDialogButtonBox.StandardButton.Cancel, dlg)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText('Create rooms')
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        self._place_far_left(dlg)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return []
+        return self._add_starter_house(beds.value(), baths.value(),
+                                       stories.currentData(), garage.currentData())
+
+    def _add_starter_house(self, beds, baths, stories, garage):
+        """Add the wizard's rooms (one undo step) to the right of what is drawn."""
+        import starter_house
+        from items import RoomItem
+        plan = starter_house.layout(beds, baths, stories, garage)
+        cv = self._canvas
+        scene = cv.scene()
+        drawn = [it.sceneBoundingRect() for it in scene.items() if hasattr(it, 'to_dict')]
+        ox = oy = 0.0
+        if drawn:
+            ox = max(r.right() for r in drawn) + 120.0
+            oy = min(r.top() for r in drawn)
+        stack = cv._undo_stack
+        stack.beginMacro('Starter house')
+        made = []
+        for d in plan:
+            it = RoomItem(d['w'], d['h'])
+            it.label = d['label']
+            it.story = int(d.get('story', 1))
+            if d.get('height_in'):
+                it.height_in = float(d['height_in'])
+            it.setPos(ox + d['x'], oy + d['y'])
+            it._layer_idx = getattr(cv, '_active_layer', 0)
+            scene.addItem(it)
+            stack.push(_AddCmd(scene, it))
+            made.append(it)
+        stack.endMacro()
+        for it in made:
+            cv._sync_item_visible(it)
+        cv.zoom_fit()
+        self._status.showMessage(
+            f'Starter house: {len(made)} rooms added. Move, resize or rename them as needed.', 8000)
+        return made
+
     def _tb_refresh_3d(self):
         """Refresh 3D (F5): rebuild an open 3D view now, else open it."""
         dlg = getattr(self, '_viewer3d_dialog', None)
@@ -12718,6 +12786,9 @@ class MainWindow(QMainWindow):
         self._tb_btn_walls = self._tool_btn(
             tb, 'Room walls', 'Wall height for the selected room(s): house walls or a '
             'Garage 9-15 ft (10 ft default).', filler=self._fill_room_walls_menu)
+        self._tb_btn_starter = self._tool_btn(
+            tb, 'Starter house', 'Beds, baths, stories and garage -> editable rooms.',
+            slot=self._act_starter_house)
         tb.addSeparator()
         self._tb_floor = QComboBox()
         self._tb_floor.addItem('All floors', 'all')
