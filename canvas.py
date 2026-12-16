@@ -88,6 +88,52 @@ def _looks_usable_dir(path) -> bool:
         return False
 
 
+def _file_dir_settings():
+    """Where the last-used folder lives: the active settings profile. The real app
+    keeps NativeFormat; an isolated profile (INI settings, a test or walk profile)
+    keeps it in its own INI and never reads or writes HKCU last_file_dir."""
+    return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
+                     _FILE_DIR_ORG, _FILE_DIR_APP)
+
+
+def _profile_root():
+    """Root folder of an isolated settings profile (INI settings), else None."""
+    try:
+        if QSettings.defaultFormat() != QSettings.Format.IniFormat:
+            return None
+        fn = _file_dir_settings().fileName()
+    except Exception:
+        _crash_log.note_swallowed('canvas._profile_root')
+        return None
+    if not fn:
+        return None
+    here = _Path(fn).expanduser().resolve().parent
+    for anc in (here,) + tuple(here.parents):
+        if anc.name.lower() == 'appdata':
+            return anc.parent
+    return here.parent.parent if len(here.parents) >= 2 else None
+
+
+SAVE_EXT = '.acad'
+# Names people type for a DennCad drawing that are not the file type DennCad saves.
+_SAVE_EXT_ALIASES = ('.dcad', '.denncad', '.dennc')
+
+
+def normalize_save_path(path: str):
+    """(path to write, status note). A name that already ends in .acad keeps it; a
+    DennCad-looking extension (.dcad) becomes .acad with a note for the status bar
+    instead of turning into name.dcad.acad; anything else gets .acad added."""
+    p = _Path(path)
+    ext = p.suffix.lower()
+    if ext == SAVE_EXT:
+        return path, ''
+    if ext in _SAVE_EXT_ALIASES:
+        new = str(p.with_suffix(SAVE_EXT))
+        return new, (f'DennCad drawings are {SAVE_EXT} files: saved as {_Path(new).name} '
+                     f'(not {p.name}).')
+    return path + SAVE_EXT, ''
+
+
 def remember_file_dir(path: str) -> None:
     """Remember the folder of a successfully opened or saved file."""
     global _LAST_FILE_DIR
@@ -102,14 +148,25 @@ def remember_file_dir(path: str) -> None:
         return
     _LAST_FILE_DIR = folder
     try:
-        QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).setValue(_FILE_DIR_KEY, folder)
+        _file_dir_settings().setValue(_FILE_DIR_KEY, folder)
     except Exception:
         _crash_log.note_swallowed('canvas.remember_file_dir')
         pass
 
 
 def default_projects_dir() -> str:
-    """Documents\\DennCad, created if missing. Never the app/worktree folder."""
+    """Documents\\DennCad, created if missing. Never the app/worktree folder.
+    An isolated settings profile uses its own Documents\\DennCad (ranch walk: Save As
+    opened the real OneDrive Documents from a walk profile)."""
+    root = _profile_root()
+    if root is not None:
+        dest = root / 'Documents' / 'DennCad'
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            _crash_log.note_swallowed('canvas.default_projects_dir.profile')
+        if dest.is_dir() and not _is_app_source_dir(dest):
+            return str(dest.resolve())
     docs = ''
     try:
         docs = QStandardPaths.writableLocation(
@@ -144,8 +201,7 @@ def default_file_dir() -> str:
     if _LAST_FILE_DIR:
         candidates.append(_LAST_FILE_DIR)
     try:
-        stored = QSettings(_FILE_DIR_ORG, _FILE_DIR_APP).value(
-            _FILE_DIR_KEY, '', type=str)
+        stored = _file_dir_settings().value(_FILE_DIR_KEY, '', type=str)
         if stored:
             candidates.append(stored)
     except Exception:
@@ -2642,8 +2698,9 @@ class CADCanvas(QGraphicsView):
                 'DennCad Files (*.acad);;All Files (*)', save=True)
             if not path:
                 return False
-            if not path.endswith('.acad'):
-                path += '.acad'
+            path, note = normalize_save_path(path)
+            if note:
+                self._save_note = note
         if read_only_src and _same_file(path, read_only_src):
             QMessageBox.critical(
                 self, 'Save Failed',
@@ -2675,6 +2732,15 @@ class CADCanvas(QGraphicsView):
         self._read_only = False
         remember_file_dir(path)
         self._undo_stack.setClean()
+        note = getattr(self, '_save_note', '')
+        self._save_note = ''
+        if note:
+            try:
+                win = self.window()
+                if hasattr(win, 'statusBar'):
+                    win.statusBar().showMessage(note, 10000)
+            except Exception:
+                _crash_log.note_swallowed('canvas.save_project.note')
         return True
 
     def _confirm_open_newer(self, path, version) -> bool:

@@ -79,6 +79,13 @@ def test_item1_garage_gets_a_front_overhead_door():
     items = _ranch() + [{'type': 'door', 'x': 200, 'y': -204, 'width': 108, 'height': 84,
                          'rotation': 0, 'door_style': 'overhead'}]
     assert v3._auto_garage_doors(items) == []
+    # any door drawn in the garage walls (a 6 ft service door) means no auto door
+    items = _ranch() + [{'type': 'door', 'x': 300, 'y': -204, 'width': 72, 'height': 80,
+                         'rotation': 0}]
+    assert v3._auto_garage_doors(items) == []
+    # a door inside another room does not count
+    items = _ranch() + [{'type': 'door', 'x': -300, 'y': 72, 'width': 36, 'rotation': 0}]
+    assert len(v3._auto_garage_doors(items)) == 1
     # small garage wall -> 9 ft door
     small = [_room('Garage', 0, 0, 150, 240)]
     assert v3._auto_garage_doors(small)[0]['width'] == 108.0
@@ -168,3 +175,52 @@ def test_item3_garage_wall_height_is_one_number(win, monkeypatch):
     assert '12 ft walls' in seen['note12']
     garage = [r for r in made if r.label == 'Garage'][0]
     assert garage.height_in == 144.0                  # what the note said
+
+
+def test_item4_save_as_keeps_a_typed_extension_and_maps_dcad():
+    import canvas
+    assert canvas.normalize_save_path('C:/a/house.acad') == ('C:/a/house.acad', '')
+    assert canvas.normalize_save_path('C:/a/house.ACAD')[0] == 'C:/a/house.ACAD'
+    p, note = canvas.normalize_save_path('C:/a/ranch-7bd5aa3.dcad')
+    assert p == str(canvas._Path('C:/a/ranch-7bd5aa3.acad')) and '.acad' in note
+    assert canvas.normalize_save_path('C:/a/house')[0] == 'C:/a/house.acad'
+
+
+def test_item4_save_as_dcad_writes_acad_and_says_so(win, monkeypatch, tmp_path):
+    import canvas
+    typed = tmp_path / 'ranch.dcad'
+    monkeypatch.setattr(canvas, 'choose_file_path', lambda *a, **k: str(typed))
+    monkeypatch.setattr(canvas, 'remember_file_dir', lambda p: None)
+    assert win._canvas.save_project(force_dialog=True)
+    assert (tmp_path / 'ranch.acad').is_file()
+    assert not (tmp_path / 'ranch.dcad.acad').exists() and not typed.exists()
+    assert win._canvas.project_path.endswith('ranch.acad')
+    assert '.acad' in win.statusBar().currentMessage()
+
+
+def test_item4_save_as_starts_in_the_active_profile(monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings
+    import canvas
+    fmt0 = QSettings.defaultFormat()
+    probe = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, 'p', 'q').fileName()
+    ini0 = str(canvas._Path(probe).parent.parent)
+    prof = tmp_path / 'profile'
+    iso = prof / 'AppData' / 'Roaming' / 'DennCad-test-settings'
+    monkeypatch.setattr(canvas, '_LAST_FILE_DIR', None)
+    try:
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(iso))
+        start = canvas._Path(canvas.default_file_dir())
+        assert start == (prof / 'Documents' / 'DennCad').resolve(), start
+        # the last-used folder is kept in the profile's INI, read back from there
+        work = tmp_path / 'jobs'
+        work.mkdir()
+        canvas.remember_file_dir(str(work / 'a.acad'))
+        monkeypatch.setattr(canvas, '_LAST_FILE_DIR', None)
+        assert canvas._Path(canvas.default_file_dir()) == work.resolve()
+        ini = canvas._file_dir_settings().fileName()
+        assert iso.resolve() in canvas._Path(ini).resolve().parents, ini
+        assert 'last_file_dir' in open(ini).read()
+    finally:
+        QSettings.setDefaultFormat(fmt0)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, ini0)
