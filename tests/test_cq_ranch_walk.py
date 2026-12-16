@@ -245,3 +245,42 @@ def test_item5_upper_floor_stands_on_the_room_below():
     items[2]['elev_in'] = 120.0
     v3._upper_floor_elevations(items, 96.0)
     assert items[2]['elev_in'] == 120.0
+
+
+def test_item6_orbit_drag_turns_at_a_normal_rate():
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent
+    QApplication.instance() or QApplication([])
+    w = v3.Viewer3DWidget()
+    w.resize(800, 500)
+    az0 = float(w._cam['az'])
+
+    def ev(t, x, y, btn=Qt.MouseButton.LeftButton):
+        return QMouseEvent(t, QPointF(x, y), QPointF(x, y), btn, btn, Qt.KeyboardModifier.NoModifier)
+
+    w.mousePressEvent(ev(QEvent.Type.MouseButtonPress, 100, 200))
+    for x in range(110, 310, 10):
+        w.mouseMoveEvent(ev(QEvent.Type.MouseMove, x, 200))
+    w.mouseReleaseEvent(ev(QEvent.Type.MouseButtonRelease, 300, 200))
+    turned = abs(float(w._cam['az']) - az0)
+    import math
+    assert math.degrees(turned) >= 150.0, math.degrees(turned)   # 200 px drag: about half a turn
+    assert w.ORBIT_RAD_PER_PX > 0.01
+    w.deleteLater()
+
+
+def test_item6_submenus_survive_a_diagonal_move():
+    from PySide6.QtWidgets import QApplication, QStyle
+    QApplication.instance() or QApplication([])
+    import qt_compat
+    st = qt_compat.menu_style('Fusion')
+    assert st.styleHint(QStyle.StyleHint.SH_Menu_SloppySubMenus)
+    assert st.styleHint(QStyle.StyleHint.SH_Menu_SubMenuSloppyCloseTimeout) >= 1500
+    assert st.styleHint(QStyle.StyleHint.SH_Menu_SubMenuPopupDelay) >= 250
+    assert st.styleHint(QStyle.StyleHint.SH_Menu_SubMenuUniDirectionFailCount) >= 3
+    assert st.baseStyle().name().lower() == 'fusion'        # same look, only the hints
+    import pathlib
+    src = (pathlib.Path(qt_compat.__file__).parent / 'main.py').read_text(encoding='utf-8')
+    assert "menu_style('Fusion')" in src

@@ -11953,12 +11953,24 @@ class Viewer3DWidget(QWidget):
         self._last = e.position()
         self._dragged = True
         if self._btn == Qt.MouseButton.LeftButton:
-            self._cam['az'] += dx * 0.01 * getattr(self, 'ORBIT_SIGN', 1.0)
-            self._cam['el'] = max(self._min_elev(), min(ELEV_LIMIT, self._cam['el'] + dy * 0.01))
+            k = self._orbit_rate()
+            self._cam['az'] += dx * k * getattr(self, 'ORBIT_SIGN', 1.0)
+            self._cam['el'] = max(self._min_elev(), min(ELEV_LIMIT, self._cam['el'] + dy * k))
         else:
             self._cam['panx'] += dx
             self._cam['pany'] += dy
         self.update()
+
+    # Orbit speed, radians per physical screen pixel (ranch walk: 0.01 per logical pixel
+    # barely turned the house on a scaled monitor). About 0.86 degrees per pixel.
+    ORBIT_RAD_PER_PX = 0.015
+
+    def _orbit_rate(self):
+        try:
+            dpr = float(self.devicePixelRatioF())
+        except (RuntimeError, TypeError, ValueError):
+            dpr = 1.0
+        return self.ORBIT_RAD_PER_PX * max(1.0, dpr)
 
     def mouseReleaseEvent(self, e):
         show_menu = (

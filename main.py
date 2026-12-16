@@ -280,7 +280,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName('DennCad')
     app.setOrganizationName('DennTech')
-    app.setStyle('Fusion')
+    import qt_compat as _qtc
+    app.setStyle(_qtc.menu_style('Fusion'))   # Fusion + forgiving submenus (ranch walk)
     app.setPalette(_dark_palette())
     app.setStyleSheet(_APP_QSS)
     app.setFont(QFont('Segoe UI', 9))

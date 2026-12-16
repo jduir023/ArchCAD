@@ -16,7 +16,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QGraphicsItem
 import shiboken6
 
-__all__ = ['install']
+__all__ = ['install', 'menu_style']
 
 _installed = False
 
@@ -58,3 +58,31 @@ def install() -> None:
 
 
 install()
+
+# Ranch walk 2026-12-16: submenus closed when the mouse cut across the parent menu
+# diagonally on its way to them. Hold the open submenu while the pointer heads for
+# it (sloppy submenus with a longer grace), and open the next one after a short delay.
+MENU_STYLE_HINTS = {
+    'SH_Menu_SloppySubMenus': 1,
+    'SH_Menu_SubMenuPopupDelay': 300,
+    'SH_Menu_SubMenuSloppyCloseTimeout': 1500,
+    'SH_Menu_SubMenuUniDirection': 0,
+    'SH_Menu_SubMenuUniDirectionFailCount': 4,
+    'SH_Menu_SubMenuResetWhenReenteringParent': 0,
+    'SH_Menu_SubMenuDontStartSloppyOnLeave': 0,
+}
+
+
+def menu_style(base='Fusion'):
+    """The app style (Fusion by default) with forgiving submenu hints."""
+    from PySide6.QtWidgets import QProxyStyle, QStyle
+
+    hints = {getattr(QStyle.StyleHint, k): v for k, v in MENU_STYLE_HINTS.items()}
+
+    class MenuProxyStyle(QProxyStyle):
+        def styleHint(self, hint, option=None, widget=None, returnData=None):
+            if hint in hints:
+                return hints[hint]
+            return super().styleHint(hint, option, widget, returnData)
+
+    return MenuProxyStyle(base)
