@@ -510,6 +510,11 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
                 painter.restore()
             else:
                 super().paint(painter, option, widget)
+        if getattr(self, '_plan_ghost', False):
+            # Hillside walk bug 4: a faded room from another floor (the floor below
+            # shown under the one being drawn) is an outline only. Its name, story
+            # stamp and size would read as rooms on this floor.
+            return
         r  = self.rect()
         rw, rh = r.width(), r.height()
         font = QFont('Arial'); font.setPixelSize(9)
