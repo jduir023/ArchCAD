@@ -2176,7 +2176,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         if (mat == 'roof' and shaded and unclipped
                 and res.key_for(fc).startswith('shingle:')):
             drip_roofs.append((vs, n if n[2] >= 0 else tuple(-float(c) for c in n)))
-        if mat == 'ground':
+        if mat == 'ground' and not fc.get('terrain'):
+            # Walkout-lot berm faces (fc['terrain']) are drawn as ordinary meshes.
             # The viewer draws one large ground plane that fades into the fog
             # instead of a lot-sized square with a hard edge.
             gz = max(p[2] for p in vs)

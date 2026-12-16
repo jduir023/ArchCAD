@@ -6993,15 +6993,140 @@ def _deck_stair_side(lay, house_items=None):
     return max(free, key=away)
 
 
-def _ground(faces, bb, kind):
+WALKOUT_SIDES = ('front', 'rear', 'left', 'right')
+WALKOUT_CHOICES = (('auto', 'Auto (rear when the plan has basement rooms)'),
+                   ('none', 'None (level lot)'), ('front', 'Front'), ('rear', 'Rear'),
+                   ('left', 'Left'), ('right', 'Right'))
+
+
+def walkout_plan(items, setting='auto', kind='basement', wall_h=96.0):
+    """Hillside walk (Dec 16): where the lot falls away so drawn basement rooms show.
+
+    Basement (story 0) Room-tool rooms on a sloped lot: the grade stays at the first
+    floor on the high side and falls to just under the basement floor on the walkout
+    side ('front' is the top of the plan, 'rear' the bottom). 'auto' is the rear;
+    'none' keeps a level lot (basement buried). None when there is nothing to expose."""
+    setting = str(setting or 'auto').lower()
+    if setting == 'none':
+        return None
+    base = [d for d in items or () if d.get('type') == 'room' and _item_story(d) == 0
+            and not _is_open_air_room(d)]
+    rects = [r for r in (_plan_rect(d) for d in base) if r is not None]
+    if not rects:
+        return None
+    x0 = min(r[0] for r in rects); y0 = min(r[1] for r in rects)
+    x1 = max(r[2] for r in rects); y1 = max(r[3] for r in rects)
+    side = setting if setting in WALKOUT_SIDES else 'rear'
+    z_lo = min(_item_z0(d, wall_h) for d in base) - 4.0
+    return {'side': side, 'bb': (x0, y0, x1, y1), 'z_hi': _grade_z(kind), 'z_lo': z_lo}
+
+
+def _is_open_air_room(d):
+    lab = str(d.get('label', '') or '').lower()
+    return (str(d.get('kind') or '') in ('Deck', 'Porch', 'Patio')
+            or any(k in lab for k in _OPEN_AIR_WORDS))
+
+
+def _ground(faces, bb, kind, walkout=None):
     if not bb:
         return
     minx, miny, maxx, maxy = bb
     pad = max(maxx - minx, maxy - miny) * 0.55 + 72
     z = _grade_z(kind)
-    _add(faces, [(minx - pad, miny - pad, z), (maxx + pad, miny - pad, z),
-                 (maxx + pad, maxy + pad, z), (minx - pad, maxy + pad, z)],
-         'ground', 0)
+    X0, Y0, X1, Y1 = minx - pad, miny - pad, maxx + pad, maxy + pad
+    if not walkout:
+        _add(faces, [(X0, Y0, z), (X1, Y0, z), (X1, Y1, z), (X0, Y1, z)], 'ground', 0)
+        return
+    # Walkout lot: the far yard is the low (walkout) grade; the house stands on a berm
+    # at the normal grade that is cut down to the walkout grade along the basement's
+    # walkout side, so the basement walls show there and nothing else floats.
+    _walkout_terrain(faces, bb, walkout)
+
+
+WALKOUT_PAD_IN = 120.0      # flat berm beyond the house on the sides
+WALKOUT_FRONT_IN = 300.0    # flat berm on the high (street) side: drive and walk
+WALKOUT_FALL_IN = 288.0     # berm edge falls to the walkout grade over 24 ft
+WALKOUT_CUT_SIDE_IN = 144.0  # the cut side slopes (12 ft)
+
+
+def _walkout_local(side):
+    """(to_local, to_plan): plan (x, y) <-> (u across, v toward the low side)."""
+    if side == 'rear':
+        return (lambda x, y: (x, y)), (lambda u, v: (u, v))
+    if side == 'front':
+        return (lambda x, y: (x, -y)), (lambda u, v: (u, -v))
+    if side == 'right':
+        return (lambda x, y: (y, x)), (lambda u, v: (v, u))
+    return (lambda x, y: (y, -x)), (lambda u, v: (-v, u))
+
+
+def walkout_terrain_z(wo, house_bb, x, y):
+    """Berm height at plan (x, y): normal grade around the house, the walkout grade in
+    the far yard and down the cut along the basement's walkout side."""
+    hi, lo = float(wo['z_hi']), float(wo['z_lo'])
+    to_l, _to_p = _walkout_local(wo['side'])
+    hx0, hy0, hx1, hy1 = house_bb
+    cs = [to_l(hx0, hy0), to_l(hx1, hy1)]
+    A0, A1 = min(c[0] for c in cs) - WALKOUT_PAD_IN, max(c[0] for c in cs) + WALKOUT_PAD_IN
+    B0, B1 = min(c[1] for c in cs) - WALKOUT_FRONT_IN, max(c[1] for c in cs) + 24.0
+    bx0, by0, bx1, by1 = wo['bb']
+    bs = [to_l(bx0, by0), to_l(bx1, by1)]
+    bu0, bu1 = min(c[0] for c in bs), max(c[0] for c in bs)
+    bv0, bv1 = min(c[1] for c in bs), max(c[1] for c in bs)
+    s0 = max(bv0, bv1 - 1.5 * (hi - lo))
+    u, v = to_l(x, y)
+    out = max(A0 - u, u - A1, B0 - v, v - B1, 0.0)
+    z = hi - (hi - lo) * min(1.0, out / WALKOUT_FALL_IN)
+    c = 0.0 if v <= s0 else min(1.0, (v - s0) / max(1.0, bv1 - s0))
+    if u < bu0:
+        lat = max(0.0, 1.0 - (bu0 - u) / WALKOUT_CUT_SIDE_IN)
+    elif u > bu1:
+        lat = max(0.0, 1.0 - (u - bu1) / WALKOUT_CUT_SIDE_IN)
+    else:
+        lat = 1.0
+    return max(lo, z - (hi - lo) * c * lat)
+
+
+def _walkout_terrain(faces, bb, wo):
+    hi, lo = float(wo['z_hi']), float(wo['z_lo'])
+    to_l, to_p = _walkout_local(wo['side'])
+    minx, miny, maxx, maxy = bb
+    pad = max(maxx - minx, maxy - miny) * 0.55 + 72
+    far = pad + WALKOUT_FRONT_IN + WALKOUT_FALL_IN + 240.0
+    X0, Y0, X1, Y1 = minx - far, miny - far, maxx + far, maxy + far
+    # The open yard at the walkout grade (the viewer's big ground plane).
+    _add(faces, [(X0, Y0, lo), (X1, Y0, lo), (X1, Y1, lo), (X0, Y1, lo)], 'ground', 0)
+    cs = [to_l(minx, miny), to_l(maxx, maxy)]
+    A0, A1 = min(c[0] for c in cs) - WALKOUT_PAD_IN, max(c[0] for c in cs) + WALKOUT_PAD_IN
+    B0, B1 = min(c[1] for c in cs) - WALKOUT_FRONT_IN, max(c[1] for c in cs) + 24.0
+    bx0, by0, bx1, by1 = wo['bb']
+    bs = [to_l(bx0, by0), to_l(bx1, by1)]
+    bu0, bu1 = min(c[0] for c in bs), max(c[0] for c in bs)
+    bv0, bv1 = min(c[1] for c in bs), max(c[1] for c in bs)
+    s0 = max(bv0, bv1 - 1.5 * (hi - lo))
+    F, C = WALKOUT_FALL_IN, WALKOUT_CUT_SIDE_IN
+    us = sorted({A0 - F, A0, bu0 - C, bu0, bu1, bu1 + C, A1, A1 + F})
+    vs = sorted({B0 - F, B0, s0, bv1, B1, B1 + F})
+    us = [u for u in us if A0 - F - 0.5 <= u <= A1 + F + 0.5]
+    vs = [v for v in vs if B0 - F - 0.5 <= v <= B1 + F + 0.5]
+    start = len(faces)
+
+    def P(u, v):
+        x, y = to_p(u, v)
+        return (x, y, walkout_terrain_z(wo, bb, x, y) + 0.25)
+    for i in range(len(us) - 1):
+        for j in range(len(vs) - 1):
+            q = [P(us[i], vs[j]), P(us[i + 1], vs[j]), P(us[i + 1], vs[j + 1]), P(us[i], vs[j + 1])]
+            if all(p[2] <= lo + 0.3 for p in q):
+                continue
+            for tri in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                ax, ay = tri[1][0] - tri[0][0], tri[1][1] - tri[0][1]
+                bx, by = tri[2][0] - tri[0][0], tri[2][1] - tri[0][1]
+                if ax * by - ay * bx < 0:
+                    tri = (tri[0], tri[2], tri[1])
+                _add(faces, list(tri), 'ground', 0)
+    for f in faces[start:]:
+        f['terrain'] = True
 
 
 def _region_box(jf):
@@ -9505,12 +9630,22 @@ def floor_elevation_below(d, items, wall_h):
 
 
 def _upper_floor_elevations(items, wall_h):
-    """Upper-story rooms and walls with no elev_in stand on the room below them."""
-    ups = [d for d in items if d.get('type') in ('room', 'wall') and _item_story(d) >= 2
-           and _num_or_none(d.get('elev_in')) is None]
+    """Upper-story rooms and walls with no elev_in stand on the room below them.
+
+    Hillside walk (Dec 16): an upper floor whose own elevation sits more than a foot
+    under the top of the room below it (a bare 10 typed in the Floor box is 10 in, not
+    10 ft) is raised onto that room, so it can never be buried inside the floor below."""
+    ups = [d for d in items if d.get('type') in ('room', 'wall') and _item_story(d) >= 2]
     for d in sorted(ups, key=_item_story):
+        own = _num_or_none(d.get('elev_in'))
         z = floor_elevation_below(d, items, wall_h)
-        if z is not None and abs(z - _story_z0(_item_story(d), wall_h)) > 0.5:
+        if own is None:
+            if z is not None and abs(z - _story_z0(_item_story(d), wall_h)) > 0.5:
+                d['elev_in'] = float(z)
+            continue
+        if z is None:
+            z = _story_z0(_item_story(d), wall_h)
+        if own < float(z) - 12.0:
             d['elev_in'] = float(z)
 
 
@@ -9862,7 +9997,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
                 structure: str = 'stick', pole: dict | None = None,
                 rich: bool = False, roof_framing: str | None = None,
                 floor_system: str | None = None, plate_count=None,
-                est_settings=None) -> list[dict]:
+                est_settings=None, walkout: str | None = 'auto') -> list[dict]:
     """Build shaded faces from serialised scene items.
 
     ``rich`` is for the Quick 3D view: faces also carry the runtime item id
@@ -9937,7 +10072,7 @@ def build_model(item_dicts: list[dict], wall_height_in: float = 96.0,
         return _build_model_body(
             item_dicts, wall_height_in, roof_pitch, include_roof, roof_style,
             ground, eave_in, foundation, stories, roofing, shutters, deck,
-            deck_depth_in, structure, pole)
+            deck_depth_in, structure, pole, walkout)
     finally:
         (_RICH, _STAMP, _ROOF_FRAMING, _FLOOR_SYSTEM, _POLE_SLIM_OPENINGS, _PLATE_COUNT,
          _EST_SETTINGS) = prev
@@ -9976,7 +10111,7 @@ def _with_typed_sections(item_dicts, est_settings):
 
 def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                       roof_style, ground, eave_in, foundation, stories, roofing,
-                      shutters, deck, deck_depth_in, structure, pole):
+                      shutters, deck, deck_depth_in, structure, pole, walkout='auto'):
     items, _n_stories = _prepare([dict(d) for d in item_dicts], int(stories))
     wall_h = max(72.0, float(wall_height_in))
     _upper_floor_elevations(items, wall_h)
@@ -10011,7 +10146,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
         ground_bb = _union_box(ground_bb, synthetic)
     faces: list[dict] = []
     if ground and ground_bb:
-        _ground(faces, ground_bb, kind)
+        _ground(faces, ground_bb, kind,
+                walkout_plan(items, walkout, kind, wall_h) if kind == 'basement' else None)
     _dcov = (pole or {}).get('deck_cover') if structure != 'pole' else None
     _dsurf = (pole or {}).get('deck_surface') if structure != 'pole' else None
     for g in groups:
