@@ -352,7 +352,10 @@ def write_ceiling_type(d: dict, value) -> None:
 
 
 DECK_OPTION_KEYS = ('joist_dir', 'joist_spacing', 'decking', 'decking_dir',
-                    'attachment', 'footing_depth_in', 'post_size')
+                    'attachment', 'footing_depth_in', 'post_size',
+                    # hillside walk want 1: railing material, stairs to grade on/off
+                    'rail_material', 'stairs_to_grade')
+DECK_RAIL_MATERIALS = ('vinyl', 'wood', 'composite', 'aluminum', 'cable')
 
 
 class RoomItem(_SelectableMixin, QGraphicsRectItem):

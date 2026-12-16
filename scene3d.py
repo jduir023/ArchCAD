@@ -307,6 +307,8 @@ class MaterialResolver:
             if look and look[0] in ('compg', 'comps'):
                 return f"deckcomps:{_hexn(look[1])}"      # composite fascia board: plain face
             return f"lumber:{_hexn(look[1] if look else (self.pal.get('deck') or '#8f8556'))}"
+        if m == 'rail' and det == 'wood':
+            return f"lumber:{_hexn(rgb or '#8d6239')}"     # hillside walk: wood railing
         if m in ('trim', 'frame', 'sill', 'fascia', 'soffit', 'rail', 'shutter', 'ridge', 'parapet'):
             base = rgb or self.pal.get(m) or self.pal.get('trim')
             if m in ('frame', 'sill') and not rgb:

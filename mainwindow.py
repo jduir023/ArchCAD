@@ -3243,7 +3243,10 @@ class MainWindow(QMainWindow):
                 ('joist_spacing', 'Joist spacing:', ['16', '12', '24']),
                 ('decking', 'Decking:', ['5/4 wood', '2x', 'composite']),
                 ('decking_dir', 'Decking dir:', ['perp', 'diagonal']),
-                ('attachment', 'Attachment:', ['auto', 'attached', 'freestanding'])):
+                ('attachment', 'Attachment:', ['auto', 'attached', 'freestanding']),
+                # Hillside walk want 1 (the stair side rule is unchanged).
+                ('rail_material', 'Railing:', ['vinyl', 'wood', 'composite', 'aluminum', 'cable']),
+                ('stairs_to_grade', 'Stairs to grade:', ['auto', 'none'])):
             _c = QComboBox()
             _c.addItems(_vals)
             _l = QLabel(_lbl)

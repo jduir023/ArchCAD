@@ -6723,7 +6723,26 @@ def _diagonal_boards(faces, bb, bw, gap, z0, z1):
         p = q + gap
 
 
+# Hillside walk want 1: railing looks per material (rail faces of a Kind deck).
+DECK_RAIL_LOOKS = {'vinyl': (None, None), 'wood': ('wood', '#8d6239'),
+                   'composite': (None, '#5e4b3c'), 'aluminum': (None, '#2b2b2b'),
+                   'cable': (None, '#3a3a3a')}
+
+
 def _add_kind_deck(faces, g, foundation, house_items, design=None):
+    start = len(faces)
+    _add_kind_deck_body(faces, g, foundation, house_items, design)
+    det, rgb = DECK_RAIL_LOOKS.get(str((design or {}).get('rail_material') or 'vinyl'),
+                                   (None, None))
+    if rgb:
+        for f in faces[start:]:
+            if f.get('m') == 'rail':
+                f['rgb'] = rgb
+                if det:
+                    f['detail'] = det
+
+
+def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
     """Deck feature: a Deck / Porch room with a saved Kind. Framing comes from
     takeoff_rules.design_deck (the same design the estimator and Code Check read)."""
     import takeoff_rules as dd

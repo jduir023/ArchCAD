@@ -1228,6 +1228,14 @@ def design_deck(deck: dict, house_items=None, settings=None, fixtures=None) -> d
         'guard_height_in': _DDT.GUARD_MIN_HEIGHT_IN, 'baluster_gap_in': _DDT.GUARD_MAX_OPENING_IN,
         'stairs': stair_design(height),
     })
+    # Hillside walk want 1: railing material and stairs to grade (on / off). The
+    # stair side placement rule is unchanged.
+    rail = str(deck.get('rail_material') or 'vinyl')
+    out['rail_material'] = rail if rail in ('vinyl', 'wood', 'composite', 'aluminum', 'cable') else 'vinyl'
+    if str(deck.get('stairs_to_grade') or 'auto') == 'none':
+        out['stairs'] = stair_design(0)
+        out['stairs_off'] = True
+        notes.append('No stairs to grade (set in Properties)')
     return out
 
 
@@ -1286,8 +1294,10 @@ def add_estimator_lines(est, report, items, settings) -> None:
                    round(area * 1.1, 1), 'sqft', '1/8" gap; perpendicular to the joists' + tag)
         if g['guard']:
             per = 2 * (L_ft + span_ft) - (L_ft if led else 0)
+            _rm = g.get('rail_material') or 'vinyl'
             report.add(cat, f'{pre}guard {g["guard_height_in"]:g}" high, '
-                       f'{g["baluster_gap_in"]:g}" balusters', round(per, 1), 'lf',
+                       f'{g["baluster_gap_in"]:g}" balusters'
+                       + ('' if _rm == 'vinyl' else f', {_rm} railing'), round(per, 1), 'lf',
                        'more than 30" above grade (R312.1)' + tag)
         st = g['stairs']
         if st['risers']:
