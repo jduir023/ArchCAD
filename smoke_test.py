@@ -3556,7 +3556,8 @@ def s23_roof_styles_have_a_mass():
         assert top > h, (style, top)
     shed = _roof_faces(bb, h, pitch, 'shed', 0, 1)
     high = max(v[2] for f in shed if f['m'] == 'roof' for v in f['v'])
-    assert abs(high - (h + 480 * pitch / 12.0)) < 0.5, high
+    # Hillside walk (Dec 16): the shed rises across the short side (360), not along x (480)
+    assert abs(high - (h + 360 * pitch / 12.0)) < 0.5, high
     mans = _roof_faces(bb, h, pitch, 'mansard', 0, 1)
     front = next(f for f in mans if f['m'] == 'roof')
     eave = [v for v in front['v'] if v[2] < h + 1]
