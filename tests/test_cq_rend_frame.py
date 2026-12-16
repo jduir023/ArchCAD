@@ -216,7 +216,9 @@ def test_cq_frame_gable_frame_unchanged():
     # = -96 faces (1500 -> 1404); 5ea07cf lookouts 24 in o.c. added +6 boards = +36
     # faces (1404 -> 1440) and re-pinned only the Main case. Was 1500.
     # t934u: gable-end studs on the open ends (+348 faces); was 1440.
-    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 1788
+    # Ranch walk 2026-12-16: an L of rooms gets a gable per wing meeting in valleys
+    # (framed from its own planes like drawn roofs), not one box gable; was 1788.
+    assert sum(1 for f in faces if f['m'] == 'roof_frame') == 870
 
 
 def test_cq_frame_house_fixture_hip_roof_has_rafters():

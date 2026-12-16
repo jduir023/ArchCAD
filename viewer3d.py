@@ -1524,6 +1524,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
     # wall-tool wall is added; only edges no drawn wall covers are implied,
     # and edges two rooms share are one wall (no double wall).
     walls.extend(_implied_walls_from_rooms(items, wall_h, walls))
+    items = list(items) + _auto_garage_doors(items)      # ranch walk: a garage gets its door
     claimed = set()
     sym = _symbol_openings(items)
     sym_of = {id(v): f for f, v in sym}
@@ -9216,6 +9217,320 @@ def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
                     _draw_floor_region(faces, jf, z1 - SUBFLOOR_IN, story, upper=True, kind=kind)
 
 
+
+# -- ranch walk 2026-12-16: roofs per wing / per footprint --
+
+_OPEN_AIR_WORDS = ('porch', 'deck', 'patio', 'balcony', 'carport', 'pergola')
+
+
+def _room_is_garage(d):
+    return 'garage' in str(d.get('label') or d.get('name') or '').lower()
+
+
+def _roofed_rooms(items):
+    """Enclosed rooms on story 1 and up (no porch, deck, patio ... rooms)."""
+    import takeoff_rules
+    out = []
+    for d in items or ():
+        if d.get('type') != 'room' or _item_story(d) < 1:
+            continue
+        if takeoff_rules.stored_kind(d) in ('Deck', 'Porch', 'Patio'):
+            continue
+        if any(k in str(d.get('label', '')).lower() for k in _OPEN_AIR_WORDS):
+            continue
+        try:
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            w, h = float(d.get('w', 0)), float(d.get('h', 0))
+        except (TypeError, ValueError):
+            continue
+        if w < 12.0 or h < 12.0:
+            continue
+        out.append((d, (x, y, x + w, y + h)))
+    return out
+
+
+def _wing_rects(rects, fill_min=0.88, min_side=48.0, max_cells=1600):
+    """Cover the union of plan rectangles with roof wings, widest span first.
+
+    Each wing is a rectangle on the rooms' grid lines that is at least fill_min
+    full of rooms (a small empty corner under a roof is fine) and does not overlap
+    a wing already taken. An L gives two wings, a T or U three. None when the plan
+    is too fine to grid."""
+    xs = sorted({round(v, 3) for r in rects for v in (r[0], r[2])})
+    ys = sorted({round(v, 3) for r in rects for v in (r[1], r[3])})
+    nx, ny = len(xs) - 1, len(ys) - 1
+    if nx < 1 or ny < 1 or nx * ny > max_cells:
+        return None
+    fill = [[0] * ny for _ in range(nx)]
+    for i in range(nx):
+        cx = (xs[i] + xs[i + 1]) / 2.0
+        for j in range(ny):
+            cy = (ys[j] + ys[j + 1]) / 2.0
+            if any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in rects):
+                fill[i][j] = 1
+    taken = [[0] * ny for _ in range(nx)]
+    total = sum((xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+                for i in range(nx) for j in range(ny) if fill[i][j])
+
+    def prefix(val):
+        P = [[0.0] * (ny + 1) for _ in range(nx + 1)]
+        for i in range(nx):
+            for j in range(ny):
+                P[i + 1][j + 1] = (val(i, j) + P[i][j + 1] + P[i + 1][j] - P[i][j])
+        return P
+
+    def area(P, i0, i1, j0, j1):
+        return P[i1][j1] - P[i0][j1] - P[i1][j0] + P[i0][j0]
+
+    wings = []
+    left = total
+    while left > 0.02 * total:
+        cell = lambda i, j: (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+        Pf = prefix(lambda i, j: cell(i, j) if fill[i][j] and not taken[i][j] else 0.0)
+        Pt = prefix(lambda i, j: 1.0 if taken[i][j] else 0.0)
+        best = None
+        for i0 in range(nx):
+            for i1 in range(i0 + 1, nx + 1):
+                w = xs[i1] - xs[i0]
+                if w < min_side:
+                    continue
+                for j0 in range(ny):
+                    for j1 in range(j0 + 1, ny + 1):
+                        h = ys[j1] - ys[j0]
+                        if h < min_side:
+                            continue
+                        if area(Pt, i0, i1, j0, j1) > 0.5:
+                            continue
+                        got = area(Pf, i0, i1, j0, j1)
+                        if got < fill_min * w * h:
+                            continue
+                        # Widest span first (the tallest roof, so the wings
+                        # tie in below its ridge), then the most rooms covered.
+                        key = (round(min(w, h) / 12.0), got)
+                        if best is None or key > best[0]:
+                            best = (key, got, i0, i1, j0, j1)
+        if best is None:
+            break
+        _key, got, i0, i1, j0, j1 = best
+        for i in range(i0, i1):
+            for j in range(j0, j1):
+                taken[i][j] = 1
+        left -= got
+        wings.append((xs[i0], ys[j0], xs[i1], ys[j1]))
+    return wings
+
+
+def _wing_axis(rect, earlier):
+    """Ridge of a wing: away from the wing it butts (a cross gable), else along the
+    long side."""
+    x0, y0, x1, y1 = rect
+    best = None
+    for (b, _ax) in earlier:
+        ov_y = min(y1, b[3]) - max(y0, b[1])
+        ov_x = min(x1, b[2]) - max(x0, b[0])
+        if ov_y > 6.0 and (abs(x0 - b[2]) <= 1.5 or abs(x1 - b[0]) <= 1.5):
+            cand = (ov_y, 'x')
+        elif ov_x > 6.0 and (abs(y0 - b[3]) <= 1.5 or abs(y1 - b[1]) <= 1.5):
+            cand = (ov_x, 'y')
+        else:
+            continue
+        if best is None or cand[0] > best[0]:
+            best = cand
+    if best is not None:
+        return best[1]
+    return 'y' if framing_layout.ridge_along_y(max(x1 - x0, 1.0), max(y1 - y0, 1.0)) else 'x'
+
+
+def _weighted_height(rooms, wall_h):
+    tally = {}
+    for d, r in rooms:
+        hgt = round(_item_height(d, wall_h), 2)
+        tally[hgt] = tally.get(hgt, 0.0) + (r[2] - r[0]) * (r[3] - r[1])
+    return max(tally.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+
+
+def _rect_overlap_area(a, b):
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
+    """Roof pieces (drawn-roof dicts for _elev_roof_faces) for a building drawn with
+    rooms only: one gable per wing so an L or T meets in valleys (the R1 cross-gable
+    tie), a garage roof at the garage's own wall height, and a roof on an upper
+    room at its own plate (a bonus room over the garage).
+
+    None when one plain gable over the plan box is already right (one rectangle,
+    one height, or an upper floor that covers the floor below)."""
+    if any(d.get('type') == 'roof' for d in items or ()):
+        return None
+    rooms = _roofed_rooms(items)
+    if not rooms:
+        return None
+    zones = {}
+    for d, r in rooms:
+        story = _item_story(d)
+        if story == 1:
+            key = (1, 0.0, 'garage' if _room_is_garage(d) else 'house')
+        else:
+            key = (story, round(_item_z0(d, wall_h), 1), 'upper')
+        zones.setdefault(key, []).append((d, r))
+    plans = []
+    for key, zr in sorted(zones.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
+        story = key[0]
+        z0 = 0.0 if story == 1 else float(key[1])
+        if story == 1 and key[2] == 'house':
+            hgt = _weighted_height(zr, wall_h)
+        elif story == 1:
+            hgt = max(_item_height(d, wall_h) for d, _r in zr)
+        else:
+            hgt = _weighted_height(zr, wall_h)
+        wings = _wing_rects([r for _d, r in zr])
+        if not wings:
+            return None
+        plans.append({'story': story, 'plate': z0 + hgt, 'wings': wings,
+                      'area': sum((r[2] - r[0]) * (r[3] - r[1]) for _d, r in zr)})
+    # A floor all but covered by the floor above it needs no roof of its own.
+    keep = []
+    for p in plans:
+        above = sum(_rect_overlap_area(a, b) for q in plans
+                    if q['story'] > p['story'] for a in q['wings'] for b in p['wings'])
+        if above >= 0.9 * p['area']:
+            continue
+        keep.append(p)
+    if not keep:
+        return None
+    if len(keep) == 1 and len(keep[0]['wings']) == 1:
+        return None
+    out = []
+    for p in keep:
+        done = []
+        for rect in p['wings']:
+            axis = _wing_axis(rect, done)
+            done.append((rect, axis))
+            out.append({'type': 'roof', 'x': rect[0], 'y': rect[1],
+                        'w': rect[2] - rect[0], 'h': rect[3] - rect[1],
+                        'plate_in': float(p['plate']), 'pitch': float(roof_pitch or 4),
+                        'overhang_in': float(eave_in), 'ridge': axis,
+                        '_story': p['story'], '_wing': True})
+    return out
+
+
+def _dress_wing_gables(raw, pieces, ht):
+    """_house_gable_dress for each wing roof: its gable ends move out to the wall
+    face with a frieze, like the one-box house gable."""
+    if ht <= 0:
+        return raw
+    done = set()
+    extra = []
+    for p in pieces:
+        rect = (float(p['x']), float(p['y']), float(p['x']) + float(p['w']),
+                float(p['y']) + float(p['h']))
+        mine = []
+        for f in raw:
+            if id(f) in done or f.get('m') != 'gable' or len(f.get('v', ())) != 3:
+                continue
+            if all(rect[0] - 0.5 <= v[0] <= rect[2] + 0.5 and rect[1] - 0.5 <= v[1] <= rect[3] + 0.5
+                   for v in f['v']):
+                mine.append(f)
+        if not mine:
+            continue
+        orig = {id(f): [tuple(v) for v in f['v']] for f in mine}
+        out = _house_gable_dress(list(mine), rect, ht)
+        others = [(float(q['x']) - ht - 1.0, float(q['y']) - ht - 1.0,
+                   float(q['x']) + float(q['w']) + ht + 1.0,
+                   float(q['y']) + float(q['h']) + ht + 1.0)
+                  for q in pieces if q is not p
+                  and abs(float(q.get('plate_in', 0)) - float(p.get('plate_in', 0))) < 1.5]
+        for f in mine:
+            done.add(id(f))
+            o = orig[id(f)]
+            vs = [list(v) for v in f['v']]
+            axis = 0 if all(abs(v[0] - o[0][0]) < 1e-6 for v in o) else 1
+            other = 1 - axis
+            base = min(v[2] for v in vs)
+            mid = sum(v[other] for v in o) / 3.0
+            for i, v in enumerate(vs):
+                if abs(v[2] - base) > 1e-6:
+                    continue
+                if any(r[0] < v[0] < r[2] and r[1] < v[1] < r[3] for r in others):
+                    # The wall runs on into the next wing: the corner stays on the
+                    # wall line and drops onto that wing's slope at the wall face.
+                    v[other] = o[i][other]
+                    v[2] = base - ht * float(p.get('pitch', 4.0)) / 12.0
+            f['v'] = [tuple(v) for v in vs]
+        extra.extend(out[len(mine):])
+    return raw + extra
+
+
+def _auto_garage_doors(items, walls=None):
+    """An overhead door on each garage room drawn with no door: 16x7 on a wall long
+    enough, else 9x7, on the front (street) wall when it is outside, else the
+    longest outside wall. Built as an ordinary overhead door item."""
+    rooms = [(d, r) for d, r in _roofed_rooms(items) if _item_story(d) == 1]
+    out = []
+    for d, (x0, y0, x1, y1) in rooms:
+        if not _room_is_garage(d):
+            continue
+        # Any door the plan already puts in the garage's walls wins: the garage
+        # keeps the doors it was drawn with (no second door over them).
+        has = False
+        for o in items or ():
+            if o.get('type') not in ('door', 'cased_opening') or _item_story(o) != 1:
+                continue
+            try:
+                wdt = float(o.get('width_in', o.get('width', 36)))
+                rot = math.radians(float(o.get('rotation', 0)))
+                mx = float(o.get('x', 0)) + wdt / 2.0 * math.cos(rot)
+                my = float(o.get('y', 0)) + wdt / 2.0 * math.sin(rot)
+            except (TypeError, ValueError):
+                continue
+            if not (x0 - 12 <= mx <= x1 + 12 and y0 - 12 <= my <= y1 + 12):
+                continue
+            if min(abs(mx - x0), abs(mx - x1), abs(my - y0), abs(my - y1)) <= 12.0:
+                has = True
+                break
+        if has:
+            continue
+        others = [r for o, r in rooms if o is not d]
+        edges = [('front', (x0, y0, x1, y0)), ('rear', (x0, y1, x1, y1)),
+                 ('left', (x0, y0, x0, y1)), ('right', (x1, y0, x1, y1))]
+
+        def outside(e):
+            ax, ay, bx, by = e
+            for r in others:
+                if ay == by:
+                    if (abs(r[1] - ay) <= 1.5 or abs(r[3] - ay) <= 1.5) and \
+                            min(bx, r[2]) - max(ax, r[0]) > 12.0:
+                        return False
+                else:
+                    if (abs(r[0] - ax) <= 1.5 or abs(r[2] - ax) <= 1.5) and \
+                            min(by, r[3]) - max(ay, r[1]) > 12.0:
+                        return False
+            return True
+
+        ext = [(n, e) for n, e in edges if outside(e)]
+        if not ext:
+            continue
+        front = [t for t in ext if t[0] == 'front']
+        name, (ax, ay, bx, by) = front[0] if front else max(
+            ext, key=lambda t: abs(t[1][2] - t[1][0]) + abs(t[1][3] - t[1][1]))
+        length = abs(bx - ax) + abs(by - ay)
+        if length >= 192.0 + 48.0:
+            wdt = 192.0
+        elif length >= 108.0 + 24.0:
+            wdt = 108.0
+        else:
+            continue
+        if ay == by:
+            sx, sy, rot = (ax + bx) / 2.0 - wdt / 2.0, ay, 0.0
+        else:
+            sx, sy, rot = ax, (ay + by) / 2.0 - wdt / 2.0, 90.0
+        out.append({'type': 'door', 'x': sx, 'y': sy, 'width': wdt, 'height': 84.0,
+                    'rotation': rot, 'door_style': 'overhead', '_story': 1,
+                    '_auto_garage_door': True, '_uid3d': d.get('_uid3d')})
+    return out
+
+
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                eave_in, kind, n_stories, roofing, shutters, structure, pole):
     """One building: its own walls, frame, and roof, at its drawn box."""
@@ -9337,6 +9652,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if shape_raw:
             piece_lay = None
             explicit = []
+        if (not shape_raw and not piece_lay and not explicit and structure != 'pole'
+                and roof_style == 'gable'):
+            # Rooms-only plan: a roof per wing / garage / upper room (ranch walk).
+            explicit = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
         if shape_raw:
             raw = shape_raw
         elif piece_lay:
@@ -9345,6 +9664,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             _gable_rec = []
             raw = _elev_roof_faces(explicit, wall_h, roof_pitch, eave_in, n_stories,
                                    _gable_rec)
+            if structure != 'pole' and all(d.get('_wing') for d in explicit):
+                _ext_t = [w['t'] for w in framed if w.get('ext')]
+                raw = _dress_wing_gables(raw, explicit,
+                                         (max(_ext_t) / 2.0) if _ext_t else 0.0)
         else:
             raw = None
             if roof_style == 'hip':
