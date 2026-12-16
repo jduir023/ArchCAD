@@ -720,6 +720,7 @@ class CADCanvas(QGraphicsView):
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
             self.setCursor(Qt.CursorShape.ArrowCursor)
         elif tool == TOOL_PAN:
+            # mousePressEvent scrolls the view itself (see _pan_last)
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
@@ -1258,8 +1259,11 @@ class CADCanvas(QGraphicsView):
         # UX2-2: a press on a resize handle of the selected item starts a resize (one undo step)
         if self._tool == TOOL_SELECT and self._rh().press(event):
             return
-        # middle-mouse pan
-        if event.button() == Qt.MouseButton.MiddleButton:
+        # middle-mouse pan, and a left drag with the Pan tool (the Pan tool used to
+        # fall through to the drawing code and never scrolled)
+        if (event.button() == Qt.MouseButton.MiddleButton
+                or (event.button() == Qt.MouseButton.LeftButton
+                    and self._tool == TOOL_PAN)):
             self._pan_last = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -1445,9 +1449,10 @@ class CADCanvas(QGraphicsView):
             event.accept()
             return
 
-        # middle-mouse pan
+        # middle-mouse pan / Pan tool left drag
         if (hasattr(self, '_pan_last')
-                and event.buttons() & Qt.MouseButton.MiddleButton):
+                and event.buttons() & (Qt.MouseButton.MiddleButton
+                                       | Qt.MouseButton.LeftButton)):
             delta = event.position() - self._pan_last
             self._pan_last = event.position()
             self.horizontalScrollBar().setValue(
@@ -1625,7 +1630,9 @@ class CADCanvas(QGraphicsView):
             event.accept()
             return
 
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if (event.button() == Qt.MouseButton.MiddleButton
+                or (event.button() == Qt.MouseButton.LeftButton
+                    and hasattr(self, '_pan_last'))):
             if self._tool == TOOL_SELECT:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
             elif self._tool == TOOL_PAN:
