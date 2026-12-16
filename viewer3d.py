@@ -9652,8 +9652,10 @@ def _upper_floor_elevations(items, wall_h):
     """Upper-story rooms and walls with no elev_in stand on the room below them.
 
     Hillside walk (Dec 16): an upper floor whose own elevation sits more than a foot
-    under the top of the room below it (a bare 10 typed in the Floor box is 10 in, not
-    10 ft) is raised onto that room, so it can never be buried inside the floor below."""
+    under the top of the room below it by more than half a story (a bare 10 typed in the
+    Floor box is 10 in, not 10 ft) is raised onto that room, so it can never be buried
+    inside the floor below. A smaller deliberate drop (a 120 in floor over a 144 in
+    garage) is kept as typed."""
     ups = [d for d in items if d.get('type') in ('room', 'wall') and _item_story(d) >= 2]
     for d in sorted(ups, key=_item_story):
         own = _num_or_none(d.get('elev_in'))
@@ -9664,7 +9666,7 @@ def _upper_floor_elevations(items, wall_h):
             continue
         if z is None:
             z = _story_z0(_item_story(d), wall_h)
-        if own < float(z) - 12.0:
+        if own < float(z) - max(12.0, float(wall_h or 96.0) / 2.0):
             d['elev_in'] = float(z)
 
 
