@@ -361,7 +361,9 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         # MaterialBinder can bind them (no CC0 set matches this profile).
         # QB-A08: decks had no CC0 set and no baked maps, so DennGL drew a flat tan slab;
         # they now bind the same procedural board maps Quick uses (5.5 in boards, 1/8 in gaps).
-        if kind in ('macdroof', 'wain') or kind in DECK_KINDS:
+        # Hillside walk (Dec 16): stone cladding (lower-level / walkout stone, stone
+        # walls) had no set and no baked maps either, so DennGL drew it flat white.
+        if kind in ('macdroof', 'wain', 'stone') or kind in DECK_KINDS:
             alb = str(_get(spec, 'albedo', '') or 'macdrib')
             try:
                 maps = _procedural_map_paths(alb, size=1024)
@@ -375,7 +377,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
             # Stone / brick / block carry the maker's color in the baked
             # albedo (tint mode 0 keeps it); rib, batten and shake are
             # luminance maps the spec's base color tints.
-            colored = alb.partition(':')[0] in ('wstone', 'wbrick', 'wblock')
+            colored = alb.partition(':')[0] in ('wstone', 'wbrick', 'wblock', 'stone')
             out.update({
                 'maps': maps,
                 'tint_mode': 0 if colored else 1,
