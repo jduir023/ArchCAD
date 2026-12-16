@@ -9462,6 +9462,58 @@ def _dress_wing_gables(raw, pieces, ht):
     return raw + extra
 
 
+def _plan_rect(d):
+    """(x0, y0, x1, y1) of a room, or the thin box of a wall, else None."""
+    try:
+        if d.get('type') == 'room':
+            x, y = float(d.get('x', 0)), float(d.get('y', 0))
+            return (x, y, x + float(d.get('w', 0)), y + float(d.get('h', 0)))
+        if d.get('type') == 'wall':
+            x1, y1, x2, y2 = (float(d[k]) for k in ('x1', 'y1', 'x2', 'y2'))
+            return (min(x1, x2) - 1.0, min(y1, y2) - 1.0, max(x1, x2) + 1.0, max(y1, y2) + 1.0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def floor_elevation_below(d, items, wall_h):
+    """Default floor elevation of an upper-story room or wall with no elevation of its
+    own: the top of the room under it on the story below (ranch walk: a bonus room
+    over a 12 ft garage sat at 8 ft). None when nothing is under it."""
+    story = _item_story(d)
+    r = _plan_rect(d)
+    if story < 2 or r is None:
+        return None
+    best = None
+    for o in items or ():
+        if o is d or o.get('type') != 'room' or _item_story(o) != story - 1:
+            continue
+        if any(k in str(o.get('label', '')).lower() for k in _OPEN_AIR_WORDS):
+            continue
+        q = _plan_rect(o)
+        if q is None:
+            continue
+        ov = _rect_overlap_area(r, q)
+        if ov <= 1.0:
+            continue
+        if best is None or ov > best[0]:
+            best = (ov, o)
+    if best is None:
+        return None
+    o = best[1]
+    return _item_z0(o, wall_h) + _item_height(o, wall_h)
+
+
+def _upper_floor_elevations(items, wall_h):
+    """Upper-story rooms and walls with no elev_in stand on the room below them."""
+    ups = [d for d in items if d.get('type') in ('room', 'wall') and _item_story(d) >= 2
+           and _num_or_none(d.get('elev_in')) is None]
+    for d in sorted(ups, key=_item_story):
+        z = floor_elevation_below(d, items, wall_h)
+        if z is not None and abs(z - _story_z0(_item_story(d), wall_h)) > 0.5:
+            d['elev_in'] = float(z)
+
+
 def _auto_garage_doors(items, walls=None):
     """An overhead door on each garage room drawn with no door: 16x7 on a wall long
     enough, else 9x7, on the front (street) wall when it is outside, else the
@@ -9927,6 +9979,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                       shutters, deck, deck_depth_in, structure, pole):
     items, _n_stories = _prepare([dict(d) for d in item_dicts], int(stories))
     wall_h = max(72.0, float(wall_height_in))
+    _upper_floor_elevations(items, wall_h)
     groups = _plan_groups(items)
     if not groups:
         bb = _bbox_of(items)

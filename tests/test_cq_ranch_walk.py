@@ -224,3 +224,24 @@ def test_item4_save_as_starts_in_the_active_profile(monkeypatch, tmp_path):
     finally:
         QSettings.setDefaultFormat(fmt0)
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, ini0)
+
+
+def test_item5_upper_floor_stands_on_the_room_below():
+    items = [_room('Garage', 0, 0, 288, 264, height_in=144.0),
+             _room('House', -360, 0, 360, 264),
+             _room('Bonus', 24, 12, 240, 240, _story=2),
+             _room('Upstairs', -360, 0, 360, 264, _story=2)]
+    assert v3.floor_elevation_below(items[2], items, 96.0) == 144.0
+    assert v3.floor_elevation_below(items[3], items, 96.0) == 96.0
+    faces = v3.build_model(items, include_roof=False)
+    # the bonus room's floor and walls start at 12 ft, the house's upstairs at 8 ft
+    floors = [f for f in faces if f.get('m') == 'floor' and f.get('v')
+              and all(30 <= p[0] <= 260 and 20 <= p[1] <= 240 for p in f['v'])]
+    assert floors and max(p[2] for f in floors for p in f['v']) >= 143.0
+    walls = [f for f in faces if f.get('m') == 'wall_ext' and f.get('v')
+             and all(20 <= p[0] <= 270 and 8 <= p[1] <= 256 for p in f['v'])]
+    assert walls and min(p[2] for f in walls for p in f['v'] if p[2] > 100) >= 143.0
+    # an elevation typed on the room still wins
+    items[2]['elev_in'] = 120.0
+    v3._upper_floor_elevations(items, 96.0)
+    assert items[2]['elev_in'] == 120.0
