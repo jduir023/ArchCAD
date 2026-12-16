@@ -13465,6 +13465,15 @@ class MainWindow(QMainWindow):
         a_zsel.triggered.connect(self._zoom_to_selection)
         menu.addSeparator()
 
+        # Hillside walk bug 1: right-click on a wall or a Room-tool room edge adds a
+        # window or door there (the Window / Door tool's current size and style).
+        if self._canvas._opening_hit(scene_pos, 24.0) is not None:
+            menu.addAction('Add &window here',
+                           lambda p=QPointF(scene_pos): self._canvas.add_opening_at(p, 'window'))
+            menu.addAction('Add d&oor here',
+                           lambda p=QPointF(scene_pos): self._canvas.add_opening_at(p, 'door'))
+            menu.addSeparator()
+
         if selected:
             menu.addAction('Cu&t',       self._cut_selected).setShortcut('Ctrl+X')
             menu.addAction('&Copy',      self._copy_selected).setShortcut('Ctrl+C')

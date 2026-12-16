@@ -824,6 +824,79 @@ class CADCanvas(QGraphicsView):
                 best = (qx, qy, dx / length, dy / length, length, x1, y1, item)
         return best
 
+    def _nearest_room_edge_hit(self, pt: QPointF, reach: float = 36.0):
+        """Closest point on a Room-tool room's edge within reach inches, or None.
+
+        Hillside walk bug 1: a plan drawn with the Room tool has no wall items, so
+        the Window and Door tools had nothing to land on. Same tuple as
+        _nearest_wall_hit with no wall (index 7 None) and the room at index 8.
+        Rooms hidden or faded on the shown floor, and Deck / Porch / Patio
+        rooms, are skipped."""
+        from items import RoomItem
+        best = None
+        best_d = float(reach)
+        for item in self.scene().items():
+            if not isinstance(item, RoomItem) or item is self._preview:
+                continue
+            if not item.isVisible() or getattr(item, '_plan_ghost', False):
+                continue
+            if getattr(item, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+                continue
+            r = item.rect()
+            pts = [item.mapToScene(r.topLeft()), item.mapToScene(r.topRight()),
+                   item.mapToScene(r.bottomRight()), item.mapToScene(r.bottomLeft())]
+            for i in range(4):
+                a, b = pts[i], pts[(i + 1) % 4]
+                x1, y1 = a.x(), a.y()
+                dx, dy = b.x() - x1, b.y() - y1
+                length = math.hypot(dx, dy)
+                if length < 6.0:
+                    continue
+                t = ((pt.x() - x1) * dx + (pt.y() - y1) * dy) / (length * length)
+                t = max(0.0, min(1.0, t))
+                qx, qy = x1 + t * dx, y1 + t * dy
+                dist = math.hypot(pt.x() - qx, pt.y() - qy)
+                if dist < best_d - 1e-9:
+                    best_d = dist
+                    best = (qx, qy, dx / length, dy / length, length, x1, y1, None, item)
+        return best
+
+    def _opening_hit(self, pt: QPointF, reach: float = 36.0):
+        """Where a door or window lands: a wall first, else a Room-tool room edge."""
+        hit = self._nearest_wall_hit(pt, reach)
+        if hit is not None:
+            return hit
+        return self._nearest_room_edge_hit(pt, reach)
+
+    def add_opening_at(self, pt: QPointF, what: str = 'window'):
+        """Right-click Add window / Add door on a wall or room edge: one undo step.
+        Uses the Window / Door tool's current size and style. None when no edge is near."""
+        hit = self._opening_hit(pt, 24.0)
+        if hit is None:
+            return None
+        if what == 'door':
+            if getattr(self, '_opening_kind', 'door') == 'cased':
+                item = CasedOpeningItem(self._door_width)
+                width = item.width_in
+            else:
+                item = DoorItem(self._door_width, getattr(self, '_door_height', 80))
+                item.set_style(getattr(self, '_door_style', 'interior'),
+                               getattr(self, '_door_swing', 'left'),
+                               getattr(self, '_door_direction', 'in'))
+                width = item.door_width
+        else:
+            item = WindowItem(self._window_width, 0)
+            width = float(self._window_width)
+        item.setPos(QPointF(hit[0], hit[1]))
+        self.scene().addItem(item)
+        self._place_opening_on_wall(item, hit, float(width))
+        item._layer_idx = self._active_layer
+        if isinstance(item, CasedOpeningItem):
+            item._refresh_host_walls()
+        self._apply_layer_state(item, notify=True)
+        self._undo_stack.push(_AddCmd(self.scene(), item))
+        return item
+
     def _place_opening_on_wall(self, item, hit, width: float):
         """Sit an opening on the wall, centered on the closest point."""
         _qx, _qy, ux, uy, length, x1, y1 = hit[:7]
@@ -851,6 +924,8 @@ class CADCanvas(QGraphicsView):
             item.prepareGeometryChange()
             item.update()
         wall = hit[7] if len(hit) > 7 else None
+        # On a Room-tool edge (no wall item): free, but counts as placed.
+        item._room_edge = wall is None and len(hit) > 8 and hit[8] is not None
         if hosted and wall is not None:
             # Wall-hosted (wall_hosting.py): the opening now follows this wall.
             item.bind_to_wall(wall, start, False)
@@ -929,8 +1004,10 @@ class CADCanvas(QGraphicsView):
         if item is None:
             return False
         if isinstance(item, (DoorItem, WindowItem)):
-            return bool(getattr(item, 'wall_id', None))
+            return bool(getattr(item, 'wall_id', None) or getattr(item, '_room_edge', False))
         hit = self._nearest_wall_hit(item.pos(), reach=1.0)
+        if hit is None and getattr(item, '_room_edge', False):
+            hit = self._nearest_room_edge_hit(item.pos(), reach=1.0)
         return hit is not None
 
     def _prompt_text_at(self, pt: QPointF):
@@ -1413,7 +1490,7 @@ class CADCanvas(QGraphicsView):
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
-                hit = self._nearest_wall_hit(pt)
+                hit = self._opening_hit(pt)
                 if hit:
                     width = (self._preview.width_in
                              if isinstance(self._preview, CasedOpeningItem)
@@ -1425,7 +1502,7 @@ class CADCanvas(QGraphicsView):
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
-                hit = self._nearest_wall_hit(pt)
+                hit = self._opening_hit(pt)
                 if hit:
                     self._place_opening_on_wall(
                         self._preview, hit, float(self._window_width))
@@ -1562,13 +1639,14 @@ class CADCanvas(QGraphicsView):
 
             elif (self._tool == TOOL_DOOR
                     or isinstance(self._preview, CasedOpeningItem)):
-                hit = self._nearest_wall_hit(pt)
+                hit = self._opening_hit(pt)
                 width = (self._preview.width_in
                          if isinstance(self._preview, CasedOpeningItem)
                          else self._preview.door_width)
                 if hit:
                     self._place_opening_on_wall(self._preview, hit, width)
                 else:
+                    self._preview._room_edge = False
                     if isinstance(self._preview, DoorItem):
                         self._preview.detach_from_wall()
                     dx = pt.x() - self._draw_start.x()
@@ -1578,11 +1656,12 @@ class CADCanvas(QGraphicsView):
                             math.degrees(math.atan2(dy, dx)))
 
             elif self._tool == TOOL_WINDOW:
-                hit = self._nearest_wall_hit(pt)
+                hit = self._opening_hit(pt)
                 if hit:
                     self._place_opening_on_wall(
                         self._preview, hit, float(self._window_width))
                 else:
+                    self._preview._room_edge = False
                     self._preview.detach_from_wall()
                     # Keep the preset width; drag only sets direction/angle
                     dx = pt.x() - self._draw_start.x()
@@ -1769,15 +1848,15 @@ class CADCanvas(QGraphicsView):
                     keep = self._opening_on_wall(self._preview)
                     if not keep:
                         self.status_notice.emit(
-                            'Click on a wall to place a door or opening '
-                            '(within 3 ft of the wall line). Nothing was added.')
+                            'Click on a wall or room edge to place a door or opening '
+                            '(within 3 ft of the line). Nothing was added.')
 
                 elif self._tool == TOOL_WINDOW:
                     keep = self._opening_on_wall(self._preview)
                     if not keep:
                         self.status_notice.emit(
-                            'Click on a wall to place a window '
-                            '(within 3 ft of the wall line). Nothing was added.')
+                            'Click on a wall or room edge to place a window '
+                            '(within 3 ft of the line). Nothing was added.')
 
                 elif self._tool == TOOL_DIMENSION:
                     keep = math.hypot(
