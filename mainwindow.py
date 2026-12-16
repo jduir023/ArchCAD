@@ -12535,7 +12535,7 @@ class MainWindow(QMainWindow):
 
     def _add_starter_house(self, beds, baths, stories, garage):
         """Add the wizard's rooms (one undo step) to the right of what is drawn."""
-        import starter_house
+        import floorplan as starter_house
         from items import RoomItem
         plan = starter_house.layout(beds, baths, stories, garage)
         cv = self._canvas

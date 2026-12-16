@@ -448,7 +448,7 @@ def test_house_toolbar_floats_and_remembers_where_it_was_left(win, monkeypatch, 
 # 9. Starter-house wizard: beds, baths, stories, garage -> editable rooms
 def test_starter_house_wizard_makes_editable_rooms(win, monkeypatch):
     from PySide6.QtWidgets import QDialog, QSpinBox, QComboBox
-    import starter_house
+    import floorplan as starter_house
     from items import RoomItem
     cv = win._canvas
     plan = starter_house.layout(3, 2, 2, '2')
