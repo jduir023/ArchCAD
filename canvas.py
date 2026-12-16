@@ -642,6 +642,7 @@ class CADCanvas(QGraphicsView):
         self._snap_marker     = None      # QPointF of the wall end being snapped to
         self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
+        self._ghost_below     = True      # one floor shown: the floor below shows faded
         self._project_foundation = None   # 3D foundation key saved in the .acad
         self._auto_posts = None           # Tools > Auto-fill Posts settings saved in the .acad
         self._elev_floor_in   = 0.0       # floor or wall base; 0 is the first floor
@@ -2466,8 +2467,40 @@ class CADCanvas(QGraphicsView):
             return True
         return parse_story(getattr(item, 'story', 1), 1) == int(want)
 
+    _GHOST_OPACITY = 0.28
+    _BELOW = {2: 1, 1: 0}
+
+    def _item_plan_ghost(self, item) -> bool:
+        """One floor shown (2nd): the floor below stays on the plan, faded and not
+        pickable, so upstairs rooms can be stacked over it."""
+        want = getattr(self, '_plan_floor', None)
+        if want is None or not getattr(self, '_ghost_below', True) or not hasattr(item, 'story'):
+            return False
+        below = self._BELOW.get(int(want))
+        return below is not None and parse_story(getattr(item, 'story', 1), 1) == below
+
+    def _set_item_ghost(self, item, on: bool):
+        F = QGraphicsItem.GraphicsItemFlag
+        if on and not getattr(item, '_plan_ghost', False):
+            item._plan_ghost = True
+            item._ghost_saved = (item.opacity(), bool(item.flags() & F.ItemIsSelectable),
+                                 bool(item.flags() & F.ItemIsMovable))
+            item.setSelected(False)
+            item.setOpacity(self._GHOST_OPACITY)
+            item.setFlag(F.ItemIsSelectable, False)
+            item.setFlag(F.ItemIsMovable, False)
+        elif not on and getattr(item, '_plan_ghost', False):
+            item._plan_ghost = False
+            op, sel, mov = getattr(item, '_ghost_saved', (1.0, True, True))
+            item.setOpacity(op)
+            item.setFlag(F.ItemIsSelectable, sel)
+            item.setFlag(F.ItemIsMovable, mov)
+
     def _sync_item_visible(self, item):
-        item.setVisible(self._item_layer_visible(item) and self._item_plan_visible(item))
+        ghost = self._item_plan_ghost(item)
+        self._set_item_ghost(item, ghost)
+        item.setVisible(self._item_layer_visible(item)
+                        and (ghost or self._item_plan_visible(item)))
 
     def set_plan_floor(self, story):
         """None shows all floors; 0/1/2 isolates that storey on the plan."""

@@ -334,3 +334,43 @@ def test_garage_walls_follow_the_room_height_in_3d_and_takeoff():
     assert not any(abs(w['x1'] - 648) < 0.1 and abs(w['x2'] - 648) < 0.1 for w in tall)
     plain = est._walls_from_rooms(est._building_model([house, dict(garage, height_in=None)], [], True, 1))
     assert not any(w.get('height_in') for w in plain)
+
+# 7. Floor switch on the toolbar ghosts the floor below
+def test_floor_switch_ghosts_the_floor_below(win):
+    from items import RoomItem
+    cv = win._canvas
+    down = RoomItem(240, 192); down.story = 1
+    up = RoomItem(144, 120); up.story = 2; up.setPos(24, 24)
+    for it in (down, up):
+        cv.scene().addItem(it)
+    app().processEvents()
+    tb = win._tb_floor
+    assert win._house_toolbar.isVisibleTo(win)
+    i2 = tb.findData(2)
+    tb.setCurrentIndex(i2)
+    tb.activated.emit(i2)
+    app().processEvents()
+    assert cv._plan_floor == 2
+    assert down.isVisible() and down.opacity() < 0.5
+    assert not (down.flags() & down.GraphicsItemFlag.ItemIsSelectable)
+    assert up.isVisible() and up.opacity() == 1.0
+    assert up.flags() & up.GraphicsItemFlag.ItemIsSelectable
+    assert cv._elev_story == 2                   # new rooms go on the 2nd floor
+    # a click over both picks the upstairs room, never the ghost
+    vp = cv.mapFromScene(QPointF(60, 60))
+    assert [it for it in cv._selectable_stack(vp) if it in (down, up)] == [up]
+    i1 = tb.findData(1)
+    tb.setCurrentIndex(i1)
+    tb.activated.emit(i1)
+    app().processEvents()
+    assert not up.isVisible() and down.isVisible() and down.opacity() == 1.0
+    assert down.flags() & down.GraphicsItemFlag.ItemIsSelectable
+    ia = tb.findData('all')
+    tb.setCurrentIndex(ia)
+    tb.activated.emit(ia)
+    app().processEvents()
+    assert cv._plan_floor is None and up.isVisible() and down.isVisible()
+    assert down.opacity() == 1.0 and up.opacity() == 1.0
+    # the Design ribbon Show combo and the toolbar stay in step
+    win._cmb_plan_floor.setCurrentIndex(win._cmb_plan_floor.findData(2))
+    assert tb.currentData() == 2

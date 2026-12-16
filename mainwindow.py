@@ -2063,6 +2063,7 @@ class MainWindow(QMainWindow):
         self._build_properties_dock()
         self._build_estimator_dock()
         self._build_status_bar()
+        self._build_house_toolbar()
 
         # Wire signals
         self._canvas.status_message.connect(self._on_canvas_status)
@@ -12463,6 +12464,52 @@ class MainWindow(QMainWindow):
         else:
             want = int(want)
         self._canvas.set_plan_floor(want)
+        tb = getattr(self, '_tb_floor', None)
+        if tb is not None:
+            j = tb.findData(want if want is not None else 'all')
+            if j >= 0 and j != tb.currentIndex():
+                tb.blockSignals(True)
+                tb.setCurrentIndex(j)
+                tb.blockSignals(False)
+
+    def _set_work_floor(self, story):
+        """House toolbar floor switch (owner walk Dec 16): show that floor with the floor
+        below faded under it, and draw new rooms on it. 'all' shows every floor."""
+        from items import story_to_index
+        if story in (None, '', 'all'):
+            self._cmb_plan_floor.setCurrentIndex(0)
+            return
+        story = int(story)
+        j = self._cmb_plan_floor.findData(story)
+        if j >= 0:
+            self._cmb_plan_floor.setCurrentIndex(j)
+        k = story_to_index(story)
+        if self._cmb_elev_story.currentIndex() != k:
+            self._cmb_elev_story.setCurrentIndex(k)
+        if story >= 2:
+            self._status.showMessage(
+                f'{self._cmb_plan_floor.currentText()}: the floor below shows faded '
+                'underneath to line rooms up. New rooms go on this floor.', 8000)
+
+    def _build_house_toolbar(self):
+        """House toolbar: floor switch (1st / 2nd, floor below ghosted)."""
+        tb = QToolBar('House tools', self)
+        tb.setObjectName('house_toolbar')
+        self._house_toolbar = tb
+        self._tb_floor = QComboBox()
+        self._tb_floor.addItem('All floors', 'all')
+        self._tb_floor.addItem('1st floor', 1)
+        self._tb_floor.addItem('2nd floor', 2)
+        self._tb_floor.setToolTip(
+            'Floor to work on. 2nd floor shows the 1st floor faded underneath for '
+            'stacking rooms; new rooms go on the floor picked here.')
+        self._tb_floor.activated.connect(
+            lambda i: self._set_work_floor(self._tb_floor.itemData(i)))
+        tb.addWidget(QLabel(' Floor '))
+        tb.addWidget(self._tb_floor)
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        return tb
 
     def _on_elev_story_changed(self, idx: int):
         if idx == 1 and self._elev_floor.value() < 1.0:
