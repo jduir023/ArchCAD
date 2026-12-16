@@ -2039,6 +2039,29 @@ class CADCanvas(QGraphicsView):
             return True
         return False
 
+    def rename_room(self, item) -> bool:
+        """Ask for a room name (double-click, or right-click Rename... - hillside walk
+        want 6). One undo step; True when the name changed."""
+        name, ok = QInputDialog.getText(
+            self, 'Room Label',
+            'Enter a name for this room/section:',
+            text=item.label)
+        if not ok:
+            return False
+        new = name.strip()
+        old = item.label
+        if new == old:
+            return False
+
+        def _a(it=item, v=new):
+            it.label = v; it.update()
+
+        def _r(it=item, v=old):
+            it.label = v; it.update()
+        _a()
+        self._undo_stack.push(_PropCmd('Rename room', _a, _r))
+        return True
+
     def mouseDoubleClickEvent(self, event):
         """Double-click a RoomItem or JoistFillItem to rename it."""
         if self._tool != TOOL_SELECT:
@@ -2049,20 +2072,7 @@ class CADCanvas(QGraphicsView):
             super().mouseDoubleClickEvent(event)
             return
         if isinstance(item, RoomItem):
-            name, ok = QInputDialog.getText(
-                self, 'Room Label',
-                'Enter a name for this room/section:',
-                text=item.label)
-            if ok:
-                new = name.strip()
-                old = item.label
-                if new != old:
-                    def _a(it=item, v=new):
-                        it.label = v; it.update()
-                    def _r(it=item, v=old):
-                        it.label = v; it.update()
-                    _a()
-                    self._undo_stack.push(_PropCmd('Rename room', _a, _r))
+            self.rename_room(item)
             event.accept()
             return
         if isinstance(item, JoistFillItem):

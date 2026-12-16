@@ -13010,6 +13010,10 @@ class MainWindow(QMainWindow):
         af = sub.addMenu('Add floor')
         self._fill_add_floor_menu(af)
 
+    def _rename_room_from_menu(self, item):
+        if self._canvas.rename_room(item):
+            self._on_selection_changed(self._canvas.scene().selectedItems())
+
     def _fill_garage_door_menu(self, sub):
         sub.clear()
         for label, w, h in GARAGE_DOOR_PRESETS:
@@ -13856,6 +13860,11 @@ class MainWindow(QMainWindow):
             pa.setShortcut('Ctrl+V')
             pa.setEnabled(bool(self._clipboard))
             menu.addAction('D&uplicate', self._duplicate_selected).setShortcut('Ctrl+D')
+            from items import RoomItem as _RoomR
+            if len(selected) == 1 and isinstance(selected[0], _RoomR):
+                # Hillside walk want 6: Rename... on the room right-click.
+                menu.addAction('Rename\u2026',
+                               lambda it=selected[0]: self._rename_room_from_menu(it))
             menu.addSeparator()
             menu.addAction('&Delete',    self._delete_selected).setShortcut('Del')
             menu.addSeparator()
