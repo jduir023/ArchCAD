@@ -256,7 +256,9 @@ def test_deck_cover_in_plan_properties_and_right_click(win, monkeypatch):
     app().processEvents()
     assert not cov.isVisibleTo(win)
     got = _capture_menu(win, monkeypatch, cv.mapFromScene(QPointF(30, 30)))
-    assert 'Deck cover (awning / pergola)' not in got['titles']
+    assert not cov.isVisibleTo(win)
+    # item 8 puts Deck cover in the plan right-click menu for every selection
+    assert 'Deck cover (awning / pergola)' in got['titles']
 
 
 def test_room_right_click_offers_style(win, monkeypatch):
