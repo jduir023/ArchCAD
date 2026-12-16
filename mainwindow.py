@@ -84,14 +84,20 @@ _EST_MANAGED_KEYS = frozenset((
     'wainscot_color', 'deck_surface', 'deck_cover',
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
     'include_siding', 'siding_color', 'trim_color',
-    'siding_pick', 'siding_3d', 'stone_accent', 'walkout',
+    'siding_pick', 'siding_3d', 'stone_accent', 'walkout', 'roof_style_3d',
 ))
 
 # Hillside walk (Dec 16): building-wide picks saved with the plan (.acad estimator
 # block). None = the default; keys are written only when set, so old files stay
 # byte-identical. siding_3d is a 3D-only siding look over an estimator siding choice.
 _PLAN_BLDG_DEFAULT = {'siding_pick': None, 'siding_3d': None, 'stone_accent': None,
-                      'walkout': None}
+                      'walkout': None, 'roof_style_3d': None}
+# Bug 5: roof style picker. Gable / Hip are the Materials stick (or truss) roof style;
+# the others are saved as roof_style_3d and drive the 3D roof.
+ROOF_STYLE_CHOICES = (('gable', 'Gable'), ('hip', 'Hip'), ('shed', 'Shed (low slope)'),
+                      ('flat', 'Flat (low slope)'), ('gambrel', 'Gambrel'),
+                      ('mansard', 'Mansard'))
+_SHAPE_ROOF_KEYS = ('shed', 'flat', 'gambrel', 'mansard')
 STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
                  ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
 
@@ -113,6 +119,8 @@ def _read_plan_bldg(path):
         out['siding_3d'] = {'viewer': str(sd['viewer']), 'over': str(sd.get('over') or '')}
     if est.get('stone_accent') == 'lower':
         out['stone_accent'] = 'lower'
+    if est.get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+        out['roof_style_3d'] = est['roof_style_3d']
     from viewer3d import WALKOUT_CHOICES
     if est.get('walkout') in {k for k, _l in WALKOUT_CHOICES} - {'auto'}:
         out['walkout'] = est['walkout']
@@ -3398,6 +3406,16 @@ class MainWindow(QMainWindow):
         self._prop_bldg_walkout.setToolTip(
             'Sloped lot for drawn basement rooms: the grade falls to the basement '
             'floor on this side so the walkout walls show in 3D. None = level lot.')
+        self._prop_bldg_roof = QComboBox()
+        for _k, _l in ROOF_STYLE_CHOICES:
+            self._prop_bldg_roof.addItem(_l, _k)
+        self._prop_bldg_roof.setToolTip(
+            'Roof style for the whole building, saved with the plan. Gable and Hip also '
+            'set the Materials roof style; Shed and Flat are low-slope roofs; L and T '
+            'plans get a roof per wing.')
+        self._prop_bldg_roof.activated.connect(
+            lambda i: self._set_plan_roof_style(self._prop_bldg_roof.itemData(i)))
+        bfm.addRow('Roof style:', self._prop_bldg_roof)
         bfm.addRow('Siding:', self._prop_bldg_siding)
         bfm.addRow('Stone accent:', self._prop_bldg_stone)
         bfm.addRow('Walkout:', self._prop_bldg_walkout)
@@ -7152,6 +7170,10 @@ class MainWindow(QMainWindow):
                 _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload')
                 open_style = ('hip' if any(d.get('type') == 'roof' for d in item_dicts)
                               else 'gable')
+            # Hillside walk bug 5: the saved building roof style (Shed / Flat /
+            # Gambrel / Mansard) opens the 3D on that roof.
+            if self._plan_bldg_get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+                open_style = self._plan_bldg_get('roof_style_3d')
         renderer = self._3d_renderer_pref()
         rich = False
         if renderer == 'denngl':
@@ -7184,7 +7206,10 @@ class MainWindow(QMainWindow):
             if style != _roof_seen['style']:
                 # cq-walk9 (owner pt942u item 6): a Roof pick in 3D reaches drawn roofs too.
                 _roof_seen['style'] = style
-                self._roof_style_from_3d(style)
+                if (not self._roof_style_from_3d(style)
+                        and not any(d.get('type') == 'roof' for d in item_dicts)):
+                    # Hillside walk bug 5: a 3D roof pick is the building's roof style.
+                    self._set_plan_roof_style(style, rebuild_3d=False)
             built, _stories, _fdn, _h, _p = self._build_3d_faces(
                 style, foundation=foundation, stories=stories, shutters=shutters,
                 deck=deck, deck_depth_in=deck_depth_in)
@@ -10365,6 +10390,51 @@ class MainWindow(QMainWindow):
         self._fill_prop_bldg()
         self._sync_open_3d(reset=False)
 
+    def _plan_roof_style(self) -> str:
+        rs = self._plan_bldg_get('roof_style_3d')
+        if rs in _SHAPE_ROOF_KEYS:
+            return rs
+        return 'hip' if self._est_stick_style.currentText().startswith('Hip') else 'gable'
+
+    def _takeoff_gable_hip(self, key) -> bool:
+        """Gable / Hip into the Materials roof: the stick style, and on a truss roof
+        the truss type (Hip, or back to the common Fink from Hip)."""
+        changed = False
+        want = 'Hip' if key == 'hip' else 'Gable'
+        if self._est_stick_style.currentText() != want:
+            self._est_set_stick_roof_style(key)
+            changed = True
+        sysc = getattr(self, '_est_roof_system', None)
+        tt = getattr(self, '_est_truss_type', None)
+        if sysc is not None and tt is not None and sysc.currentText().startswith('Truss'):
+            cur = tt.currentText()
+            if key == 'hip' and cur != 'Hip':
+                tt.setCurrentText('Hip')
+                changed = True
+            elif key == 'gable' and cur == 'Hip':
+                tt.setCurrentText('Fink (common)')
+                changed = True
+        return changed
+
+    def _set_plan_roof_style(self, key, rebuild_3d=True):
+        """Hillside walk bug 5: one roof style for the building, saved with the plan.
+        Gable / Hip also set the takeoff's roof style; Shed / Flat / Gambrel / Mansard
+        are 3D roof shapes (drawn Roof pieces keep their own Gable / Hip)."""
+        key = str(key or '').lower()
+        if key not in {k for k, _l in ROOF_STYLE_CHOICES}:
+            return False
+        if key in ('gable', 'hip'):
+            self._plan_bldg_set('roof_style_3d', None)
+            if self._takeoff_gable_hip(key):
+                self._est_mark_settings_dirty()
+                self._est_on_materials_changed()
+        else:
+            self._plan_bldg_set('roof_style_3d', key)
+        self._fill_prop_bldg()
+        if rebuild_3d:
+            self._sync_open_3d(reset=False)
+        return True
+
     def _set_plan_walkout(self, key):
         from viewer3d import WALKOUT_CHOICES
         key = str(key or 'auto')
@@ -10378,6 +10448,7 @@ class MainWindow(QMainWindow):
         if fr is None:
             return
         for cmb, val in ((self._prop_bldg_siding, self._est_viewer_siding()),
+                         (self._prop_bldg_roof, self._plan_roof_style()),
                          (self._prop_bldg_stone, self._plan_stone_accent()),
                          (self._prop_bldg_walkout, self._plan_bldg_get('walkout') or 'auto')):
             j = cmb.findData(val)
