@@ -6470,9 +6470,10 @@ def _drawn_deck_frame(house_bb, bb, tol=30.0):
     return fr
 
 
-def _add_deck_cover(faces, fr, cfg, wall_h, grade):
+def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
     """Attached awning / pergola over a drawn deck (owner t815u). The counts come from
-    deck_cover.plan, the same plan the take-off lists."""
+    deck_cover.plan, the same plan the take-off lists. A deck with its own Kind and
+    height (deck_h_in) stands its cover posts on the real grade."""
     import deck_cover as dc
     a0 = min(fr['along0'], fr['along1'])
     L = abs(fr['along1'] - fr['along0'])
@@ -6480,11 +6481,12 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade):
     # CQ-05: the takeoff plans the cover on the deck height it lists for the deck posts
     # (post_height_ft); the 3D cover uses the same number, so post lengths match.
     _fl = framing_layout
-    deck_h = _fl.deck_height_in(_EST_SETTINGS)
+    deck_h = _fl.deck_height_in(_EST_SETTINGS) if deck_h_in is None else float(deck_h_in)
     cp = dc.plan(L, D, cfg, wall_h, deck_h)
     if not cp:
         return None
-    grade = -deck_h
+    if deck_h_in is None:
+        grade = -deck_h
     sx, h, o = fr['side_x'], fr['house'], fr['outward']
 
     def P(s, a, z):
@@ -9633,9 +9635,17 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             if _kr:
                 _house = [d for d in items if d.get('type') in ('room', 'wall') and d not in g['items']]
                 _fx = [d for d in items if d.get('type') == 'fixture']
+                _has_roof = any(d.get('type') == 'roof' for d in g['items'])
                 for _dr in _kr:
-                    _add_kind_deck(faces, g, kind, _house,
-                                   _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx))
+                    _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
+                    _add_kind_deck(faces, g, kind, _house, _lay)
+                    # Deck cover (awning / pergola) on a Deck-tool deck against the house:
+                    # it was only drawn for old label decks, so a checked awning never showed.
+                    if _dcov and primary and _lay and not _lay.get('patio') and not _has_roof:
+                        _frk = _drawn_deck_frame(primary['bb'], _lay['bb'])
+                        if _frk:
+                            _add_deck_cover(faces, _frk, _dcov, wall_h, _grade_z(kind),
+                                            deck_h_in=float(_lay['height_in']))
                 # A porch roof that is drawn (a roof item over the porch) is kept.
                 # It follows the house roof: the 3D Gable/Hip pick and the house
                 # pitch, with the house eave, not a flat slab.

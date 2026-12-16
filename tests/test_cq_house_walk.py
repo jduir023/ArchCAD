@@ -20,6 +20,7 @@ def win(monkeypatch, tmp_path):
     qapp.processEvents()
     yield w
     w._canvas._undo_stack.setClean()
+    w._est_settings_dirty = False
     w.close()
     w.deleteLater()
     qapp.processEvents()
@@ -94,3 +95,63 @@ def test_style_dialog_colors_a_room_saves_and_undoes(win, monkeypatch):
     cv._undo_stack.undo()
     assert room.fill_color is None and room.border_color is None
     assert 'fill' not in room.to_dict()
+
+# 3. Refresh 3D / F5 clears the out-of-date banner; a checked awning renders
+HOUSE = {'type': 'room', 'id': 'h', 'x': 0, 'y': 0, 'w': 360, 'h': 240, 'label': 'Living'}
+DECK = {'type': 'room', 'id': 'd', 'x': 60, 'y': 240, 'w': 192, 'h': 144, 'label': '',
+        'kind': 'Deck', 'deck_height_in': 30}
+COVER = {'style': 'awning', 'roofing': 'metal', 'pitch': 2.0}
+
+
+def _cover_faces(faces):
+    return [f for f in faces if f.get('detail') in ('coverpost', 'coverrafter')]
+
+
+def test_awning_renders_over_a_deck_tool_deck():
+    app()
+    import viewer3d
+    bare = viewer3d.build_model([HOUSE, DECK], include_roof=True)
+    assert not _cover_faces(bare)
+    faces = viewer3d.build_model([HOUSE, DECK], include_roof=True,
+                                 pole={'deck_cover': dict(COVER)})
+    cov = _cover_faces(faces)
+    assert cov
+    ys = [p[1] for f in cov for p in f['v']]
+    assert min(ys) >= 240 - 1 and max(ys) <= 240 + 144 + 40      # over the deck, off the house
+    pg = viewer3d.build_model([HOUSE, DECK], include_roof=True,
+                              pole={'deck_cover': {'style': 'pergola'}})
+    assert [f for f in pg if f.get('detail') == 'coverpost']
+
+
+def _scene_house_and_deck(win):
+    from items import RoomItem
+    h = RoomItem(360, 240); h.label = 'Living'
+    d = RoomItem(192, 144); d.kind = 'Deck'; d.deck_height_in = 30; d.setPos(60, 240)
+    for it in (h, d):
+        win._canvas.scene().addItem(it)
+    app().processEvents()
+    return h, d
+
+
+def test_refresh_3d_clears_the_banner_and_a_cover_pick_rebuilds(win):
+    _scene_house_and_deck(win)
+    win._act_show_3d()
+    app().processEvents()
+    dlg = win._viewer3d_dialog
+    assert dlg is not None
+    lab = dlg._denncad_stale_label
+    win._mark_3d_stale()
+    assert win._3d_is_stale() and lab.isVisibleTo(dlg)
+    win._refresh_3d_now()                       # same plan: still rebuilds and clears
+    assert not win._3d_is_stale() and not lab.isVisibleTo(dlg)
+    assert not _cover_faces(dlg._view._faces)
+    win._set_deck_opts(cover='awning', cover_roofing='metal')   # 3D right-click pick
+    app().processEvents()
+    assert _cover_faces(dlg._view._faces)
+    assert not win._3d_is_stale() and not lab.isVisibleTo(dlg)
+    k1 = dlg._denncad_primed_key
+    win._set_deck_opts(cover='none')
+    app().processEvents()
+    assert not _cover_faces(dlg._view._faces) and dlg._denncad_primed_key != k1
+    dlg.close()
+    win._est_settings_dirty = False             # no Save prompt on close

@@ -7101,7 +7101,9 @@ class MainWindow(QMainWindow):
         import hashlib
         path = getattr(self._canvas, 'project_path', None) or ''
         chunks = [path, str(open_style), str(deck_side), str(int(deck_depth or 0)),
-                  str(kind), str(siding), str(len(item_dicts))]
+                  str(kind), str(siding), str(len(item_dicts)),
+                  # deck surface / cover (awning) change the model but no item field
+                  repr(sorted((getattr(self, '_deck_opts', None) or {}).items()))]
         import json as _json
         for d in item_dicts:
             # Every saved field, not just the geometry: a Kind change (garage
@@ -7384,8 +7386,10 @@ class MainWindow(QMainWindow):
         if payload is None:
             return
         faces, kw, key = payload
-        if getattr(dlg, '_denncad_primed_key', None) == key:
+        if getattr(dlg, '_denncad_primed_key', None) == key and not self._3d_is_stale():
             return
+        # Out of date (an option the key does not see, or an undo step): rebuild anyway, so
+        # Refresh 3D / F5 always clears the banner (owner walk Dec 16).
         try:
             self._apply_3d_drawing(dlg, faces, kw, key)
         except Exception:
@@ -8294,6 +8298,9 @@ class MainWindow(QMainWindow):
         self._deck_opts = o
         self._est_on_materials_option_edited()
         self._apply_deck_look(getattr(self, '_viewer3d_dialog', None))
+        if 'cover' in kw or 'cover_roofing' in kw or 'cover_pitch' in kw:
+            # A cover picked in the 3D menu shows at once (rebuild now, banner clears).
+            self._refresh_3d_from_plan(throttle=False, force=True)
 
     def _apply_deck_look(self, dlg):
         """A composite deck shows its composite look in 3D; wood keeps the session look."""
