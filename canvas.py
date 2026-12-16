@@ -1278,6 +1278,13 @@ class CADCanvas(QGraphicsView):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
+            if (event.button() == Qt.MouseButton.LeftButton
+                    and event.modifiers() & Qt.KeyboardModifier.AltModifier):
+                # Alt-click cycles through overlapping items under the cursor.
+                if self.cycle_pick(event.pos()) is not None:
+                    self._move_origins = {i: i.pos() for i in self.scene().selectedItems()}
+                    event.accept()
+                    return
             if event.button() == Qt.MouseButton.LeftButton:
                 mods = event.modifiers()
                 multi = bool(mods & (Qt.KeyboardModifier.ControlModifier
@@ -1435,6 +1442,7 @@ class CADCanvas(QGraphicsView):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        self._last_view_pos = event.position().toPoint()
         if getattr(self, '_resize_handles', None) is not None and self._resize_handles.move(event):
             return
         # select-mode left-drag pan (empty space)
@@ -1604,6 +1612,46 @@ class CADCanvas(QGraphicsView):
         if len(selected) == 1 and selected[0] in rooms:
             return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
         return None
+
+    def cycle_pick(self, view_pos, reverse=False):
+        """Tab / Alt-click: select the next selectable item under view_pos (topmost
+        first, wrapping), so an upper deck over a 1st-floor deck can be picked.
+        Returns the picked item or None."""
+        stack = [it for it in self._selectable_stack(view_pos)
+                 if it is not getattr(self, '_preview', None)]
+        if not stack:
+            return None
+        sel = [it for it in stack if it.isSelected()]
+        if len(sel) == 1:
+            i = stack.index(sel[0]) + (-1 if reverse else 1)
+            pick = stack[i % len(stack)]
+        else:
+            pick = stack[-1] if reverse and len(stack) > 1 else stack[0]
+        sc = self.scene()
+        sc.blockSignals(True)
+        sc.clearSelection()
+        sc.blockSignals(False)
+        pick.setSelected(True)
+        try:
+            what = pick.info_str().split('\n')[0] if hasattr(pick, 'info_str') else type(pick).__name__
+            if getattr(pick, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+                what = str(pick.kind)
+            st = getattr(pick, 'story', None)
+            if st not in (None, ''):
+                what += f' (floor {parse_story(st, 1)})'
+            self.status_notice.emit(
+                f'{what}: item {stack.index(pick) + 1} of {len(stack)} under the cursor. '
+                'Tab or Alt-click picks the next one.')
+        except Exception:
+            _crash_log.note_swallowed('canvas.CADCanvas.cycle_pick')
+        return pick
+
+    def _cursor_view_pos(self):
+        from PySide6.QtGui import QCursor
+        p = self.viewport().mapFromGlobal(QCursor.pos())
+        if self.viewport().rect().contains(p):
+            return p
+        return getattr(self, '_last_view_pos', None)
 
     def _restore_stack_raise(self):
         saved = getattr(self, '_stack_raise', None)
@@ -1982,7 +2030,18 @@ class CADCanvas(QGraphicsView):
         self.viewport_changed.emit()
 
     def event(self, event):
-        """Bare R rotates. It must not also fire a window tool shortcut."""
+        """Bare R rotates. It must not also fire a window tool shortcut.
+        Tab / Shift+Tab in Select cycles the items under the cursor (not focus)."""
+        if (event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and self._tool == TOOL_SELECT
+                and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
+            pos = self._cursor_view_pos()
+            if pos is not None:
+                self.cycle_pick(pos, reverse=event.key() == Qt.Key.Key_Backtab
+                                or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            event.accept()
+            return True
         if (event.type() == QEvent.Type.ShortcutOverride
                 and event.key() == Qt.Key.Key_R):
             mods = event.modifiers()

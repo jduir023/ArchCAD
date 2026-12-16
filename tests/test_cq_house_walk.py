@@ -155,3 +155,43 @@ def test_refresh_3d_clears_the_banner_and_a_cover_pick_rebuilds(win):
     assert not _cover_faces(dlg._view._faces) and dlg._denncad_primed_key != k1
     dlg.close()
     win._est_settings_dirty = False             # no Save prompt on close
+
+# 4. Tab / Alt-click cycles overlapping items (upper deck over the 1st-floor deck)
+def test_tab_and_alt_click_cycle_overlapping_decks(win, monkeypatch):
+    from PySide6.QtGui import QKeyEvent
+    from items import RoomItem
+    from canvas import TOOL_SELECT
+    cv = win._canvas
+    cv.set_tool(TOOL_SELECT)
+    low = RoomItem(192, 144); low.kind = 'Deck'; low.story = 1; low.setPos(0, 0)
+    up = RoomItem(192, 144); up.kind = 'Deck'; up.story = 2; up.setPos(0, 0)
+    for it in (low, up):
+        cv.scene().addItem(it)
+    app().processEvents()
+    vp = cv.mapFromScene(QPointF(96, 72))
+    stack = [it for it in cv._selectable_stack(vp) if it in (low, up)]
+    assert len(stack) == 2
+    cv.scene().clearSelection()
+    picks = [cv.cycle_pick(vp) for _ in range(3)]
+    assert picks[0] is not picks[1] and picks[2] is picks[0]
+    assert {picks[0], picks[1]} == {low, up}
+    assert cv.scene().selectedItems() == [picks[2]]
+    # Tab key at the cursor
+    monkeypatch.setattr(cv, '_cursor_view_pos', lambda: vp)
+    before = cv.scene().selectedItems()[0]
+    ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+    assert cv.event(ev) is True
+    after = cv.scene().selectedItems()
+    assert len(after) == 1 and after[0] is not before
+    # Alt-click
+    ALT = Qt.KeyboardModifier.AltModifier
+    L = Qt.MouseButton.LeftButton
+    g = QPointF(cv.viewport().mapToGlobal(vp))
+    cur = cv.scene().selectedItems()[0]
+    cv.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(vp), g, L, L, ALT))
+    cv.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(vp), g, L,
+                                     Qt.MouseButton.NoButton, ALT))
+    app().processEvents()
+    sel = cv.scene().selectedItems()
+    assert len(sel) == 1 and sel[0] is not cur and sel[0] in (low, up)
+    assert low.pos() == QPointF(0, 0) and up.pos() == QPointF(0, 0)    # a pick, not a move
