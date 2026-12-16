@@ -375,10 +375,23 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.decking = None            # '5/4 wood' | '2x' | 'composite'
         self.decking_dir = None        # 'perp' | 'diagonal'
         self.attachment = None         # 'auto' | 'attached' | 'freestanding'
-        pen = QPen(ROOM_BORDER, ROOM_BW)
+        self.fill_color = None         # '#rrggbb' from Style...; None = default room fill
+        self.border_color = None       # '#rrggbb' from Style...; None = default border
+        self.apply_style()
+
+    def apply_style(self):
+        """Pen and brush from the Style... colors (None keeps the default look).
+        A picked fill keeps the default see-through amount so the grid and walls show."""
+        pen = QPen(QColor(self.border_color) if self.border_color else ROOM_BORDER, ROOM_BW)
         pen.setCosmetic(True)
         self.setPen(pen)
-        self.setBrush(QBrush(ROOM_FILL))
+        if self.fill_color:
+            c = QColor(self.fill_color)
+            c.setAlpha(ROOM_FILL.alpha())
+            self.setBrush(QBrush(c))
+        else:
+            self.setBrush(QBrush(ROOM_FILL))
+        self.update()
 
     # ── serialisation ─────────────────────────────────────────────────────────
 
@@ -408,6 +421,10 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             v = getattr(self, k, None)
             if v not in (None, ''):
                 d[k] = v
+        if getattr(self, 'fill_color', None):
+            d['fill'] = str(self.fill_color)
+        if getattr(self, 'border_color', None):
+            d['border'] = str(self.border_color)
         return d
 
     @classmethod
@@ -441,6 +458,10 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         item.kind = d.get('kind') or None
         for k in DECK_OPTION_KEYS:
             setattr(item, k, d.get(k) if d.get(k) not in ('',) else None)
+        for key, attr in (('fill', 'fill_color'), ('border', 'border_color')):
+            v = d.get(key)
+            setattr(item, attr, str(v) if v and QColor(str(v)).isValid() else None)
+        item.apply_style()
         item.setPos(d['x'], d['y'])
         return item
 

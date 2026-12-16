@@ -12075,14 +12075,15 @@ class MainWindow(QMainWindow):
             self._props_updating = False
 
     def _act_style_dialog(self):
-        from items import ShapeItem, LineItem, TextItem
+        from items import ShapeItem, LineItem, TextItem, RoomItem, ROOM_FILL, ROOM_BORDER
         sel    = self._canvas.scene().selectedItems()
         shapes = [i for i in sel if isinstance(i, ShapeItem)]
         lines_ = [i for i in sel if isinstance(i, LineItem)]
         texts  = [i for i in sel if isinstance(i, TextItem)]
-        if not (shapes or lines_ or texts):
+        rooms  = [i for i in sel if isinstance(i, RoomItem)]
+        if not (shapes or lines_ or texts or rooms):
             QMessageBox.information(
-                self, 'Style', 'Select Shape, Line, or Text items first.')
+                self, 'Style', 'Select a Room, Deck, Shape, Line, or Text first.')
             return
 
         dlg = QDialog(self)
@@ -12106,6 +12107,16 @@ class MainWindow(QMainWindow):
             return btn
 
         fill_btn = border_btn = line_btn = text_btn = None
+        room_fill_btn = room_border_btn = room_reset = None
+        if rooms:
+            r0 = rooms[0]
+            room_fill_btn = _color_btn(r0.fill_color or QColor(ROOM_FILL.red(), ROOM_FILL.green(),
+                                                              ROOM_FILL.blue()).name())
+            room_border_btn = _color_btn(r0.border_color or ROOM_BORDER.name())
+            lay.addRow('Room fill:', room_fill_btn)
+            lay.addRow('Room border:', room_border_btn)
+            room_reset = QCheckBox('Use the default room colors')
+            lay.addRow('', room_reset)
         if shapes:
             fill_btn   = _color_btn(shapes[0].fill)
             border_btn = _color_btn(shapes[0].border)
@@ -12128,6 +12139,22 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             stk = self._canvas._undo_stack
             stk.beginMacro('Style change')
+            for rm in rooms:
+                old_fb = (rm.fill_color, rm.border_color)
+                if room_reset is not None and room_reset.isChecked():
+                    new_fb = (None, None)
+                else:
+                    f0 = room_fill_btn._hex
+                    b0 = room_border_btn._hex
+                    dflt_f = QColor(ROOM_FILL.red(), ROOM_FILL.green(), ROOM_FILL.blue()).name()
+                    new_fb = (None if (f0 == dflt_f and not rm.fill_color) else f0,
+                              None if (b0 == ROOM_BORDER.name() and not rm.border_color) else b0)
+                def _a(it=rm, v=new_fb):
+                    it.fill_color, it.border_color = v; it.apply_style()
+                def _r(it=rm, v=old_fb):
+                    it.fill_color, it.border_color = v; it.apply_style()
+                _a()
+                stk.push(_PropCmd('Style', _a, _r))
             for s in shapes:
                 old_fill   = s.fill
                 old_border = s.border

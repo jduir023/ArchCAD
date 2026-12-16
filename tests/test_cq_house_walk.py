@@ -59,3 +59,38 @@ def test_pan_tool_drag_moves_the_canvas(win):
     assert abs(h.value() - (h0 + 100)) <= 6 and abs(v.value() - (v0 + 80)) <= 6, (h0, v0, h.value(), v.value())
     assert cv._tool == TOOL_PAN
     assert not cv.scene().items() or not any(it.isSelected() for it in cv.scene().items())
+
+# 2. Style... works on a Room (and a Deck)
+def test_style_dialog_colors_a_room_saves_and_undoes(win, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QPushButton
+    from items import RoomItem
+    cv = win._canvas
+    room = RoomItem(144, 120)
+    room.label = 'Bed'
+    cv.scene().addItem(room)
+    cv.scene().clearSelection()
+    room.setSelected(True)
+    seen = {}
+
+    def fake_exec(dlg):
+        btns = [b for b in dlg.findChildren(QPushButton) if hasattr(b, '_hex')]
+        seen['n'] = len(btns)
+        btns[0]._hex = '#aa3311'      # Room fill
+        btns[1]._hex = '#22cc44'      # Room border
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(QDialog, 'exec', fake_exec)
+    infos = []
+    monkeypatch.setattr(QMessageBox, 'information',
+                        staticmethod(lambda *a, **k: infos.append(a)))
+    win._act_style_dialog()
+    assert not infos and seen['n'] == 2
+    assert room.fill_color == '#aa3311' and room.border_color == '#22cc44'
+    assert room.brush().color().red() == 0xaa and room.brush().color().alpha() < 255
+    assert room.pen().color().name() == '#22cc44'
+    d = room.to_dict()
+    assert d['fill'] == '#aa3311' and d['border'] == '#22cc44'
+    back = RoomItem.from_dict(d)
+    assert back.fill_color == '#aa3311' and back.pen().color().name() == '#22cc44'
+    cv._undo_stack.undo()
+    assert room.fill_color is None and room.border_color is None
+    assert 'fill' not in room.to_dict()
