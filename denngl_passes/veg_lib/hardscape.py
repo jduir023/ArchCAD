@@ -121,6 +121,83 @@ def front_doors(rects, doors, f):
     return sorted(out)
 
 
+def side_entry(rects, doors, blockers, f):
+    """A-frame walk bug 6 / carry-over B9: the entry door on a side face (perpendicular to
+    the street direction f) when the front face has none: (sgn, door rect, n) with n the
+    side's outward unit vector (sgn * s). The one nearest the street wins; garage-size
+    doors and doors onto a patio / deck (blockers) are not entries. None when none."""
+    s = (-f[1], f[0])
+    best = None
+    for sgn in (1.0, -1.0):
+        n = (sgn * s[0], sgn * s[1])
+        lat = (-n[1], n[0])
+        for d in doors:
+            s0, s1 = _span(d, lat)
+            f0, f1 = _span(d, n)
+            if s1 - s0 < 18.0 or s1 - s0 < (f1 - f0) * 2 or s1 - s0 >= GARAGE_DOOR_W:
+                continue
+            face = _face(rects, n, s0, s1, None)
+            if face is None or abs((f0 + f1) / 2 - face) > DOOR_ON_FACE:
+                continue
+            if any(_gap(d, b) <= DOOR_ON_FACE for b in blockers):
+                continue
+            c = sum(_span(d, f)) / 2.0
+            if best is None or c > best[0]:
+                best = (c, sgn, d, n)
+    return None if best is None else best[1:]
+
+
+def _reach(rects, n, f, lo, hi):
+    """How far the buildings reach along n over the f-range [lo, hi]."""
+    best = None
+    for r in rects:
+        a, b = _span(r, f)
+        if a < hi and lo < b:
+            v = _span(r, n)[1]
+            best = v if best is None else max(best, v)
+    return best
+
+
+def _side_walk(rects, f, s, sgn, d, n, drive, street):
+    """Walk legs from a side entry door: out from the door, then along the side of the
+    house toward the street, onto the drive (or over to it, or on to the street)."""
+    c = sum(_span(d, f)) / 2.0
+    lat = (-n[1], n[0])
+    face = _face(rects, n, *_span(d, lat), None)
+    hf1 = max(_span(r, f)[1] for r in rects)
+    o = _reach(rects, n, f, c - WALK_W / 2, hf1 + 1.0)
+    if face is None or o is None:
+        return []
+    lane0 = max(o, face) + WALK_GAP + 2 * FT
+    lane1 = lane0 + WALK_W
+
+    def leg(fa, fb, na, nb):
+        a, b = sorted((sgn * na, sgn * nb))
+        return _rect(f, s, fa, fb, a, b)
+
+    w0, w1 = c - WALK_W / 2, c + WALK_W / 2
+    legs = [leg(w0, w1, face + WALK_GAP, lane1)]              # out of the door
+    if drive is not None:
+        d0, d1 = _span(drive, s)
+        df0, df1 = _span(drive, f)
+        la, lb = sorted((sgn * lane0, sgn * lane1))
+        if la < d1 and d0 < lb:                                # the lane runs onto the drive
+            legs.append(leg(w0, df0 + 1 * FT, lane0, lane1))
+        else:
+            turn = min(max(hf1 + WALK_GAP + WALK_OUT, df0 + WALK_W), df1)
+            if turn - w0 < 2 * FT:
+                return []
+            legs.append(leg(w0, turn, lane0, lane1))
+            ta, tb = (lb, d0) if lb <= d0 else (d1, la)       # over to the drive
+            if tb - ta > 0:
+                legs.append(_rect(f, s, turn - WALK_W, turn, ta, tb))
+    elif street - w0 >= MIN_RUN:
+        legs.append(leg(w0, street, lane0, lane1))             # on to the street
+    else:
+        return []
+    return legs
+
+
 def _front(hb, blockers, rects=(), doors=()):
     """Toward the street (Colonial walk bug 9: the walk went to the rear patio): the face
     with the widest garage door; else the biggest blocker touching the house that no door
@@ -236,6 +313,12 @@ def plan(layout, lawn):
         sign = 1.0 if seed & 1 else -1.0
         for sg in (sign, -sign):
             tries.append((hs1 - 2 * FT - DRIVE_W, hs1 - 2 * FT) if sg > 0 else (hs0 + 2 * FT, hs0 + 2 * FT + DRIVE_W))
+        # A-frame walk bug 6: a drive laid at one end of the front never covers the entry
+        # door (the walk then had no door to start from and stubbed into a blank wall).
+        ent = [e for e in fd if e[2] < GARAGE_DOOR_W]
+        tries = tries[:1 if garage is not None else 0] + [
+            (sa, sb) for sa, sb in tries[1 if garage is not None else 0:]
+            if not any(e[0] < sb + 6.0 and sa - 6.0 < e[1] for e in ent)]
         for sa, sb in tries:
             fa = face(sa, sb) + WALK_GAP
             if street - fa < MIN_RUN:
@@ -257,14 +340,27 @@ def plan(layout, lawn):
     if entries:
         e = max(entries, key=lambda d: (d[2], -abs((d[0] + d[1]) / 2 - (hs0 + hs1) / 2)))
         sws.append((e[0] + e[1]) / 2)
+    elif doors and not any(d[2] < GARAGE_DOOR_W for d in fd):
+        # A-frame walk bug 6 / carry-over B9: no entry door on the front face. The walk
+        # goes to the real entry door on a side (out of the door, along the side of the
+        # house, onto or over to the drive) and never dead-ends at a blank front wall.
+        se = side_entry(rects, doors, blockers, f)
+        if se is not None and not out.get('skip'):
+            legs = _side_walk(rects, f, s, se[0], se[1], se[2], drive, street)
+            if legs and all(_clear(w, rects, blockers, allow) for w in legs):
+                out['walks'] = legs
+                out['walk_door'] = tuple(se[1])
+        sws = None                                   # no stub walk into a blank wall
+    elif any(d[2] < GARAGE_DOOR_W for d in fd):
+        sws = None          # the front entry opens beside the drive: no stub to a blank wall
     free = [(hs0 + 1 * FT, hs1 - 1 * FT)]
     if drive is not None:
         free = [(a, min(b, d0 - 1 * FT)) for a, b in free] + [(max(a, d1 + 1 * FT), b) for a, b in free]
     free = [(a, b) for a, b in free if b - a >= WALK_W + 2 * FT]
-    if free:
+    if free and sws is not None:
         a, b = max(free, key=lambda ab: (ab[1] - ab[0], ab))
         sws.append((a + b) / 2)
-    for sw in sws:
+    for sw in sws or ():
         w0, w1 = sw - WALK_W / 2, sw + WALK_W / 2
         f0 = face(w0, w1) + WALK_GAP
         walks = []
