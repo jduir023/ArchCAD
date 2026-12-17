@@ -28,6 +28,7 @@ from PySide6.QtOpenGL import (
     QOpenGLVertexArrayObject,
 )
 
+from viewer3d import FOLIAGE_MATS as _FOLIAGE_MATS  # Duplex walk bug 6
 from viewer3d import (
     _FILL, _FIXTURES, _FRAMING, _INSIDE, _LIGHT, _ROOF_LID, _ROOF_MATS,
     _STAGE_RANK, _camera_matrix, _lifted, _normal, _palette, _section_planes,
@@ -776,6 +777,8 @@ class _Gpu:
                 continue
             if filters.get('roof_off') and mat in _ROOF_LID:
                 continue
+            if filters.get('foliage') is False and mat in _FOLIAGE_MATS:
+                continue                    # Duplex walk bug 6: Foliage off hides plan trees
             lift = fc.get('lift', 1)
             if not _story_keeps(mat, lift, story, top_lift):
                 continue
@@ -1093,6 +1096,7 @@ class _Gpu:
             id(faces), len(faces), mode, filters.get('stage') or 'furnished',
             bool(filters.get('framing', True)), bool(filters.get('fixtures', True)),
             bool(filters.get('roof_off')), int(filters.get('story') or 0),
+            filters.get('foliage') is not False,
             round(float(cam.get('explode', 0) or 0), 2), style,
             round(ghost, 3), pal_key,
             (az, el) if mode == 'interior' else None,

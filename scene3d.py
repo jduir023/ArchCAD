@@ -1701,6 +1701,8 @@ def visible_faces(faces, cam, mode='exterior', filters=None):
             continue
         if filters.get('roof_off') and mat in v3._ROOF_LID:
             continue
+        if filters.get('foliage') is False and mat in v3.FOLIAGE_MATS:
+            continue                    # Duplex walk bug 6: Foliage off
         lift = fc.get('lift', 1)
         if not v3._story_keeps(mat, lift, story, top_lift):
             continue

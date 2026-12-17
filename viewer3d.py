@@ -215,6 +215,7 @@ CAMERA_VIEWS = {
     'Corner': (0.85, 0.58),
     'Front':  (0.0, 0.30),
     'Left':   (1.5708, 0.34),
+    'Right':  (-1.5708, 0.34),     # Duplex walk bug 1: the View list had no Right
     'Rear':   (3.1416, 0.34),
     'Aerial': (0.85, 1.02),
     # Barndo walk bug 3: Top looks down with the plan's top edge at the top of the
@@ -235,6 +236,9 @@ ELEVATION_VIEWS = {
     'Right elevation': ('ortho', -math.pi / 2.0, 0.0),
     'Plan': ('ortho', math.pi, ELEV_LIMIT),
 }
+# Duplex walk bug 1: the View list entry that matches each Elevation sheet
+ELEVATION_TO_VIEW = {'Front elevation': 'Front', 'Rear elevation': 'Rear',
+                     'Left elevation': 'Left', 'Right elevation': 'Right', 'Plan': 'Top'}
 SKY_LOOKS = {
     'day': ('#8eb6d6', '#d7e4ee'),
     'dusk': ('#241628', '#c46a48'),
@@ -268,6 +272,19 @@ FLOOR_VIEWS = (
 )
 
 ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard', 'aframe')
+# Duplex walk bug 6: the 3D window's Foliage switch hides these plan-drawn site plants
+# in every renderer (DennGL also drops its yard trees / shrubs through veg_lib.toggles).
+FOLIAGE_MATS = frozenset(('tree', 'shrub', 'trunk'))
+
+
+def foliage_on() -> bool:
+    """The owner's Foliage switch (veg_lib.toggles); True when it cannot be read."""
+    try:
+        from denngl_passes.veg_lib import toggles as _veg_sw
+        return bool(_veg_sw.foliage_enabled())
+    except Exception:
+        _crash_log.note_swallowed('viewer3d.foliage_on')
+        return True
 
 _ENTRY_ACCESS = ('porch', 'stoop', 'steps', 'landing')
 
@@ -10832,6 +10849,46 @@ def _clip_wing_projections(wings, rooms):
     return out, proj
 
 
+_OPEN_BOX_WING_STYLES = ('shed', 'flat', 'gambrel', 'mansard')
+OPEN_BOX_FILL = 0.97        # wing pieces covering less of the plan box than this: roof per wing
+
+
+def _wings_leave_open_box(pieces, fill=OPEN_BOX_FILL):
+    """Duplex walk bug 4: True when there is more than one wing / bay piece and together
+    they leave part of their bounding box open (a U around a courtyard, an L, a front bay
+    off a wing), so one roof over the box would cover open ground."""
+    rects = []
+    for q in pieces or ():
+        try:
+            x, y, w, h = (float(q.get(k, 0) or 0) for k in ('x', 'y', 'w', 'h'))
+        except (TypeError, ValueError):
+            continue
+        if w >= 1.0 and h >= 1.0:
+            rects.append((x, y, x + w, y + h))
+    if len(rects) < 3:
+        # a plain L (two pieces) keeps the one roof it had (its frame and takeoff are
+        # pinned by the rend-frame / L-plan tests); U / courtyard / wings with bays split
+        return False
+    bx0 = min(r[0] for r in rects)
+    by0 = min(r[1] for r in rects)
+    bx1 = max(r[2] for r in rects)
+    by1 = max(r[3] for r in rects)
+    box = (bx1 - bx0) * (by1 - by0)
+    if box <= 1e-6:
+        return False
+    # union area on the grid of piece edges (pieces may overlap)
+    xs = sorted({v for r in rects for v in (r[0], r[2])})
+    ys = sorted({v for r in rects for v in (r[1], r[3])})
+    area = 0.0
+    for i in range(len(xs) - 1):
+        cx = (xs[i] + xs[i + 1]) / 2.0
+        for j in range(len(ys) - 1):
+            cy = (ys[j] + ys[j + 1]) / 2.0
+            if any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in rects):
+                area += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+    return area < fill * box
+
+
 def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
     """Roof pieces (drawn-roof dicts for _elev_roof_faces) for a building drawn with
     rooms only: one gable per wing so an L or T meets in valleys (the R1 cross-gable
@@ -11366,13 +11423,21 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # the way gable already does, instead of one roof over the plan box at the
         # top plate (it floated over the 1-story part and left upper rooms open).
         wing_shape = False
+        _wing_frame_pieces = None
         if (not shape_raw and not piece_lay and not explicit
                 and roof_style in _SHAPE_ROOF_STYLES + ('hip',)):
             _wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
-            if len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1:
+            # Duplex walk bug 4: a one-level U / L / courtyard plan (or a plan with ridged
+            # bays) got one shed / flat / gambrel / mansard over the plan box: it roofed
+            # the open courtyard and left the bays with no roof of their own. When the wing
+            # pieces do not fill the plan box, each wing and bay gets the picked roof.
+            _open_box = (roof_style in _OPEN_BOX_WING_STYLES and _wings_leave_open_box(_wp))
+            if (len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1 or _open_box):
                 shape_raw = _drawn_shape_roof_faces(_wp, wall_h, roof_pitch, eave_in,
                                                     roof_style, n_stories)
                 wing_shape = bool(shape_raw)
+                if wing_shape and _open_box:
+                    _wing_frame_pieces = _wp      # Duplex walk bug 4: framed per wing
         if shape_raw:
             piece_lay = None
             explicit = []
@@ -11462,10 +11527,23 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 # kyle2's joists floated outside the building).
                 piece_cj = (_piece_ceiling_lines_for_3d(items, kind)
                             if explicit and not hip_groups else None)
-                _build_plane_frame(faces, raw, bb, plate_z, rects,
-                                   pitch=roof_pitch, eave_in=eave_in,
-                                   roof_style=style, rafters=not hip_groups,
-                                   chords=piece_cj is None)
+                if _wing_frame_pieces:
+                    # Duplex walk bug 4: each wing / bay roof framed under its own planes
+                    # (one frame over the plan box poked through where wing roofs meet)
+                    for _q in _wing_frame_pieces:
+                        _qx, _qy = float(_q.get('x', 0)), float(_q.get('y', 0))
+                        _qb = (_qx, _qy, _qx + float(_q.get('w', 0)), _qy + float(_q.get('h', 0)))
+                        _qraw = _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in,
+                                                        roof_style, n_stories, pieces=[_q])
+                        _build_plane_frame(faces, _qraw, _qb,
+                                           float(_q.get('plate_in') or plate_z), None,
+                                           pitch=roof_pitch, eave_in=eave_in,
+                                           roof_style=style, rafters=True, chords=True)
+                else:
+                    _build_plane_frame(faces, raw, bb, plate_z, rects,
+                                       pitch=roof_pitch, eave_in=eave_in,
+                                       roof_style=style, rafters=not hip_groups,
+                                       chords=piece_cj is None)
                 for _ln in piece_cj or ():
                     _draw_ceiling_joists(faces, [_ln],
                                          _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
@@ -12994,6 +13072,8 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
             continue
         if filters.get('roof_off') and mat in _ROOF_LID:
             continue
+        if filters.get('foliage') is False and mat in FOLIAGE_MATS:
+            continue                    # Duplex walk bug 6: Foliage off hides plan trees
         lift = fc.get('lift', 1)
         if not _story_keeps(mat, lift, story, top_lift):
             continue
@@ -13547,7 +13627,8 @@ class Viewer3DWidget(QWidget):
                 'style': self._style, 'edges': self._edges,
                 'ghost': max(self._ghost, 0.62) if gh else self._ghost,
                 'hour': self._hour, 'story': self._story, 'sky': self._sky,
-                'section': self._section, 'roof_off': self._roof_off}
+                'section': self._section, 'roof_off': self._roof_off,
+                'foliage': foliage_on()}
 
     def _hud(self):
         levels = _storey_count(self._faces, getattr(self, '_story_items', None) or None)
@@ -15372,8 +15453,14 @@ class Viewer3DDialog(QDialog):
             act = sub.addAction(name)
             act.setCheckable(True)
             act.setChecked(name == current)
-            act.triggered.connect(lambda _on=False, n=name: self._view.set_elevation(n))
+            act.triggered.connect(lambda _on=False, n=name: self._on_elevation(n))
         return sub
+
+    def _on_elevation(self, name):
+        """Duplex walk bug 1: an Elevation pick (right-click menu) also shows in the View
+        list (it kept the old view's name)."""
+        self._view.set_elevation(name)
+        self._sync_view_combo(ELEVATION_TO_VIEW.get(name, 'Corner'))
 
     def _menu_display(self, menu):
         sub = menu.addMenu('Display')
@@ -15713,6 +15800,16 @@ class Viewer3DDialog(QDialog):
 
     def _on_roof(self, style):
         self._roof_style = style
+        # Duplex walk bug 5: the pick is the plan's roof style before the rebuild, so F3 /
+        # Refresh 3D (which rebuild from the plan) keep it.
+        hook = getattr(self, 'on_roof_picked', None)
+        if hook is not None:
+            try:
+                hook(style)
+            except RuntimeError:
+                pass
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._on_roof')
         self._view.set_roof_style(style)
         self._refresh()
 

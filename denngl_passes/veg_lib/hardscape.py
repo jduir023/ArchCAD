@@ -198,7 +198,7 @@ def _side_walk(rects, f, s, sgn, d, n, drive, street):
     return legs
 
 
-def _front(hb, blockers, rects=(), doors=()):
+def _front(hb, blockers, rects=(), doors=(), paved=None):
     """Toward the street (Colonial walk bug 9: the walk went to the rear patio): the face
     with the widest garage door; else the biggest blocker touching the house that no door
     opens onto (a drawn drive; a patio or deck outside a door is the back yard); else the
@@ -216,6 +216,13 @@ def _front(hb, blockers, rects=(), doors=()):
             return best[1]
     near = [b for b in blockers if _gap(b, hb) <= TOUCH
             and not any(onto(d, b) for d in doors)]
+    if paved is not None and doors:
+        # Duplex walk bug 2: only a flat paved blocker can be a drawn drive. A raised rear
+        # deck no door opens onto (a U-plan's deck off the back units) turned the street
+        # side to the rear: the mailbox and sidewalk landed in the Rear elevation.
+        flat = [tuple(map(float, p)) for p in paved]
+        near = [b for b in near if any(max(abs(b[k] - p[k]) for k in range(4)) <= 3.0
+                                       for p in flat)]
     if near:
         big = max(near, key=lambda r: ((r[2] - r[0]) * (r[3] - r[1]), r))
         cx, cy = (hb[0] + hb[2]) / 2, (hb[1] + hb[3]) / 2
@@ -233,7 +240,9 @@ def _front(hb, blockers, rects=(), doors=()):
             # front_doors gives lateral spans; a door onto a blocker is a patio / deck door
             on_face = [d for d in doors if any(abs(_span(d, s)[0] - e[0]) < 0.5 and abs(_span(d, s)[1] - e[1]) < 0.5 for e in fd)]
             free = [d for d in on_face if not any(onto(d, b) for b in blockers)]
-            score = (1 if free else 0, max(e[2] for e in fd))
+            # Duplex walk bug 2: equal widths -> the face with more free entries (a duplex's
+            # two front doors beat one side door)
+            score = (1 if free else 0, max(e[2] for e in fd), len(free))
             if best is None or score > best[0]:
                 best = (score, f)
         if best is not None:
@@ -259,7 +268,8 @@ def plan(layout, lawn):
     blockers = [tuple(map(float, r)) for r in layout.get('blockers') or []]
     doors = [tuple(map(float, r)) for r in layout.get('doors') or []]
     hb = _union(rects)
-    f = _front(hb, blockers, rects, doors)
+    f = _front(hb, blockers, rects, doors,
+               paved=layout.get('paved') if 'paved' in layout else None)
     s = (-f[1], f[0])
     seed = seed_of(hb)
     rng = np.random.default_rng(seed)

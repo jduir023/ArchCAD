@@ -7389,10 +7389,12 @@ class MainWindow(QMainWindow):
                 pass
             dlg.setWindowTitle('DennCad 3D')
             dlg.setWindowOpacity(1.0)
-            dlg.resize(1180, 820)
-            g = self.frameGeometry()
-            dlg.move(g.center().x() - dlg.width() // 2,
-                     g.center().y() - dlg.height() // 2)
+            # Duplex walk bug 7: a minimized window comes back where (and as big as) it was
+            if not self._unminimize_3d(dlg):
+                dlg.resize(1180, 820)
+                g = self.frameGeometry()
+                dlg.move(g.center().x() - dlg.width() // 2,
+                         g.center().y() - dlg.height() // 2)
             try:
                 _visible_window_styles(int(dlg.winId()))
             except Exception:
@@ -7980,12 +7982,36 @@ class MainWindow(QMainWindow):
         except Exception:
             logging.getLogger('denncad.3d').exception('3D refresh after edit failed')
 
+    @staticmethod
+    def _unminimize_3d(dlg) -> bool:
+        """Duplex walk bug 7: F3 / View > 3D View / Refresh 3D bring a minimized 3D window
+        back (it stayed on the taskbar). A maximized window comes back maximized."""
+        try:
+            st = dlg.windowState()
+            if not (st & Qt.WindowState.WindowMinimized):
+                return False
+            keep = st & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+            dlg.setWindowState((st & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+            if keep & Qt.WindowState.WindowFullScreen:
+                dlg.showFullScreen()
+            elif keep & Qt.WindowState.WindowMaximized:
+                dlg.showMaximized()
+            else:
+                dlg.showNormal()
+            return True
+        except RuntimeError:
+            return False
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._unminimize_3d')
+            return False
+
     def _raise_3d_window(self, dlg):
         """A-frame walk bug 7: after Refresh 3D the 3D window stays in front of the plan
         (it dropped behind the main window). A tucked (closed) window is left alone."""
         try:
             if dlg is None or getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible():
                 return
+            self._unminimize_3d(dlg)
             dlg.raise_()
             dlg.activateWindow()
         except RuntimeError:
@@ -8042,7 +8068,35 @@ class MainWindow(QMainWindow):
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_house_colors')
 
+    def _roof_style_picked_in_3d(self, style):
+        """Duplex walk bug 5 (owner rule: the 3D roof pick drives the roof style): a Roof
+        pick in the 3D window (toolbar list or right-click > Roof) is saved as the plan's
+        building roof style at once, so F3 and Refresh 3D rebuild with it instead of the
+        2D plan's old style. Drawn Roof-tool pieces take Gable / Hip the Materials way."""
+        if getattr(self, '_3d_rebuilding', False):
+            return
+        key = str(style or '').lower()
+        if key not in {k for k, _l in ROOF_STYLE_CHOICES}:
+            return
+        try:
+            has_drawn = any(getattr(it, 'item_type', None) == 'roof'
+                            for it in self._canvas.scene().items())
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._roof_style_picked_in_3d')
+            has_drawn = False
+        if key in ('gable', 'hip') and has_drawn:
+            self._roof_style_from_3d(key)
+            self._plan_bldg_set('roof_style_3d', 'hip' if key == 'hip' else None)
+            self._fill_prop_bldg()
+            return
+        if self._plan_roof_style() != key or key in _SHAPE_ROOF_KEYS:
+            self._set_plan_roof_style(key, rebuild_3d=False)
+
     def _bind_3d_signals(self, dlg):
+        try:
+            dlg.on_roof_picked = self._roof_style_picked_in_3d      # Duplex walk bug 5
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals.roof')
         view = getattr(dlg, '_view', None)
         hints = getattr(view, 'set_site_hints', None)
         if hints is not None:
@@ -8104,6 +8158,8 @@ class MainWindow(QMainWindow):
             # kept (stealth or hidden) dialog re-reads the plan into its combos and
             # story items first; the geometry swap follows in the paths below.
             self._viewer3d_dialog = dlg
+            if not getattr(dlg, '_denncad_prewarm', False):
+                self._unminimize_3d(dlg)          # Duplex walk bug 7: F3 brings it back
             try:
                 dlg.reset_for_open()     # Colonial walk bug 5: F3 opens on the outside
             except Exception:
@@ -8264,6 +8320,7 @@ class MainWindow(QMainWindow):
         if getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible() or dlg.windowOpacity() < 0.5:
             self._reveal_3d_dialog(dlg)
         else:
+            self._unminimize_3d(dlg)             # Duplex walk bug 7
             dlg.show()
             dlg.raise_()
         try:
@@ -13074,17 +13131,11 @@ class MainWindow(QMainWindow):
                 spans.append((min(t0, t1), max(t0, t1)))
         if not spans:
             return None
-        spans.sort()
-        merged = [list(spans[0])]
-        for s0, s1 in spans[1:]:
-            if s0 <= merged[-1][1] + 1.0:
-                merged[-1][1] = max(merged[-1][1], s1)
-            else:
-                merged.append([s0, s1])
-        for s0, s1 in merged:
-            if s0 - 1.0 <= 0.0 <= s1 + 1.0:
-                return s1 - s0
-        return None
+        # Duplex walk bug 3: the wall is the room edge the opening sits on. Joining
+        # collinear edges made a U-plan wing's 22 ft side one 34 ft run with the rear
+        # unit's, so a 25 ft door fitted that and quoted the 20 ft cap instead.
+        on = [s1 - s0 for s0, s1 in spans if s0 - 1.0 <= 0.0 <= s1 + 1.0]
+        return max(on) if on else None
 
     def _opening_fit_problem(self, item, new_w, kind='Door'):
         """Why a typed opening width cannot be used ('' when it fits)."""

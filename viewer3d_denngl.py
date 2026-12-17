@@ -394,7 +394,7 @@ class DennGLWidget(v3.Viewer3DWidget):
     FRAME_W = 0.60
     FRAME_H = 0.80
     FRAME_DIST = 1.5
-    LOW_VIEWS = {'Corner': 0.36, 'Front': 0.16, 'Left': 0.18, 'Rear': 0.18}
+    LOW_VIEWS = {'Corner': 0.36, 'Front': 0.16, 'Left': 0.18, 'Right': 0.18, 'Rear': 0.18}
     _SITE_MATS = frozenset(('ground', 'tree', 'shrub', 'trunk', 'vehicle'))
 
     def __init__(self, parent=None, tier=None):
@@ -912,7 +912,7 @@ class DennGLWidget(v3.Viewer3DWidget):
                f.get('framing'), f.get('framing_ghost'), f.get('subfloor', True), f.get('sel_mats'), repr(f.get('deck_look')), f.get('fixtures'), f.get('stage'), f.get('style'),
                round(float(f.get('ghost') or 0), 3), f.get('story'),
                repr(sorted(sec.items())) if isinstance(sec, dict) else None,
-               f.get('roof_off'), round(float(cam.get('explode', 0) or 0), 2),
+               f.get('roof_off'), f.get('foliage'), round(float(cam.get('explode', 0) or 0), 2),
                repr(sorted(self._paint_colors().items())), self._wall_hex]
         if self._mode == 'interior' or f.get('cutaway'):
             key += list(self._cut_cam_key())     # held while an orbit drag is live (CQ-22)

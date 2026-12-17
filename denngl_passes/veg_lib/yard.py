@@ -483,6 +483,19 @@ def _rect_poly(r):
 
 
 ANGLED_FILL = 0.6           # a wall body filling less of its plan AABB than this is angled
+SOLID_FILL = 0.9            # a solid wall body the first-floor tiles fill less than this is open
+
+
+def _cover_frac(r, tiles):
+    """Share of rect r covered by the (non-overlapping) floor tiles."""
+    a = max((r[2] - r[0]) * (r[3] - r[1]), 1e-6)
+    c = 0.0
+    for t in tiles:
+        w = min(r[2], t[2]) - max(r[0], t[0])
+        h = min(r[3], t[3]) - max(r[1], t[1])
+        if w > 0 and h > 0:
+            c += w * h
+    return c / a
 
 
 # -- plan layout (walls + rooms from the plan items, not mesh bounds) --------------------
@@ -607,7 +620,18 @@ def plan_layout(scene, ground_z):
                     r, _z0, _z1 = plan_rect(m)
                     ft = [_r4(r)] if r[2] - r[0] > 1.0 and r[3] - r[1] > 1.0 else []
                 tiles.extend(ft)
-        rooms = rooms + _merge_tiles(sorted(set(tiles)))
+        merged = _merge_tiles(sorted(set(tiles)))
+        if solids and merged:
+            # Duplex walk bug 2: one merged wall mesh round a U / courtyard / L plan (Room-tool
+            # walls carry no item uid) is not a solid block: its box covered the courtyard and
+            # put the house face at the bays, so the entry doors behind them were on no face
+            # and a rear deck won the street side.  A body the first-floor tiles do not fill
+            # gives way to the tiles.
+            keep = [r for r in solids if _cover_frac(r, merged) >= SOLID_FILL]
+            if len(keep) != len(solids):
+                rooms = [r for r in rooms if r in keep]
+                solids = sorted(set(keep))
+        rooms = rooms + merged
     rooms = sorted(set(rooms))
     if not wl and not rooms and not wpolys:
         return None

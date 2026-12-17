@@ -24,6 +24,14 @@ STATIC_FLOOR = 1.0 / 32  # running mean over the last ~32 frames at most (4 jitt
 STATIC_SETTLE = 48       # frames of progressive refinement the widget asks for after a stop
 
 
+def _veg_generation():
+    try:
+        from .veg_lib.toggles import generation
+        return generation()
+    except Exception:
+        return None
+
+
 class TAAPass(Pass):
     name = 'taa'
     budget_ms = 0.5
@@ -60,6 +68,12 @@ class TAAPass(Pass):
         T = frame.targets
         still = bool(T.get('still'))
         si = int(T.get('still_index', 0) or 0) if still else 0
+        # Duplex walk bug 6: a Foliage / Yard props switch removes geometry the camera
+        # never moved off; the still-camera history kept the trees on screen. Start over.
+        gen = _veg_generation()
+        if gen != getattr(self, '_veg_gen', None):
+            self._veg_gen = gen
+            self.valid = False
         if still and si == 0:              # render_image: no history from the screen
             self.valid = False
         dst, src = self.i, 1 - self.i
