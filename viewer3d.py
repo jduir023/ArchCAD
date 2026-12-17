@@ -9852,7 +9852,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
     access_plans = []
-    if _RICH and not _has_basement(items):
+    # Cape Cod walk bug 12: a house with a basement keeps its front porch, stoop and
+    # steps (1st-floor outside doors only; the ground stays at the same grade).
+    if _RICH:
         import door_access3d as _da
         access_plans = _da.plan_door_access(sys.modules[__name__], framed, bb,
                                             _grade_z(kind), structure)
