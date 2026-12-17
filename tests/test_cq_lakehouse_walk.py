@@ -528,3 +528,17 @@ def test_f3_f3_opens_3d_and_ctrl3_still_works(win, monkeypatch):
     assert hit
     assert 'F3' in a.toolTip()
 
+
+def test_n6_door_shape_does_not_recurse_through_scene_queries(win, tmp_path):
+    # the door shape asks which side its room is on; that scene query must not ask the
+    # door for its shape again (it recursed and crashed Wren's lakehouse file on open)
+    cv = _open(win, tmp_path)
+    d = cv.add_opening_at(QPointF(72, 360), 'door')
+    sc = cv.scene()
+    assert not d.shape().isEmpty()
+    hits = sc.items(d.sceneBoundingRect())
+    assert d in hits
+    assert sc.items(d.mapToScene(d.boundingRect().center()))
+    from PySide6.QtWidgets import QApplication
+    cv.viewport().repaint()
+    QApplication.processEvents()

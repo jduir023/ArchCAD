@@ -13980,15 +13980,13 @@ class MainWindow(QMainWindow):
     def _after_project_open(self):
         """Lake house walk carry-over 1 / N8: after a drawing opens, upper floors stand on
         the rooms below them and the whole plan is fitted in the view (it reopened zoomed
-        into one corner). Run again once the window has settled its size."""
-        def _go():
-            try:
-                self._restack_upper_floors_on_open()
-                self._canvas.zoom_fit()
-            except Exception:
-                _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
-        _go()
-        QTimer.singleShot(0, _go)
+        into one corner). Fit once more after the window settles its size."""
+        try:
+            self._restack_upper_floors_on_open()
+            self._canvas.zoom_fit()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
+        QTimer.singleShot(0, self._canvas, self._canvas.zoom_fit)
 
     def _plan_story_dicts(self):
         """(item, dict) for the top-level rooms and walls of the plan."""

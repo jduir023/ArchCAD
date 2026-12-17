@@ -60,7 +60,7 @@ def test_rotation_field_keeps_a_hosted_opening_on_its_wall(win, kind):
     w, it = _hosted(win, DoorItem if kind == 'door' else WindowItem, 36)
     off = it.offset_in
     _select(win, it)
-    assert not win._prop_rotation.isEnabled()          # follows the wall
+    assert win._prop_rotation.isEnabled()              # N5: takes input; only 180 flips it on the wall
     win._prop_rotation.setValue(0.0)
     win._prop_commit_rotation()                         # even a typed 0
     win._prop_rotation.setValue(45.0)

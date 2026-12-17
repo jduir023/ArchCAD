@@ -33,8 +33,10 @@ def _win(tmp_path, rel='samples/garage.acad'):
     dst = tmp_path / os.path.basename(rel)
     shutil.copyfile(os.path.join(HERE, rel), dst)
     w = MainWindow()
+    t0 = w._canvas.transform()
     assert w._canvas.open_project(str(dst))
     app.processEvents()
+    w._canvas.setTransform(t0)          # N8 zoom-to-fit on open; these tests drag at the start zoom
     return w
 
 

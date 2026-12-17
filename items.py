@@ -1650,11 +1650,17 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         side it is drawn, its tags, any access pad, and the rotation handle."""
         w = float(self.door_width)
         path = QPainterPath()
+        if getattr(self, '_in_shape', False):         # a scene query from inside shape()
+            path.addRect(self.boundingRect())
+            return path
         path.addRect(QRectF(-10.0, -24.0, w + 20.0, 48.0))        # opening + both tags
+        self._in_shape = True
         try:
             side = 1.0 if self._swing_drawn_plus_y() else -1.0
         except Exception:
             side = 1.0
+        finally:
+            self._in_shape = False
         style = getattr(self, 'door_style', DEFAULT_STYLE)
         if style == 'overhead':
             run = min(w, 96.0)
@@ -1718,7 +1724,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         reach = 14.0
         st = parse_story(getattr(self, 'story', 1), 1)
         boxes = []
-        for it in sc.items(QRectF(mid.x() - reach, mid.y() - reach, 2 * reach, 2 * reach)):
+        for it in sc.items(QRectF(mid.x() - reach, mid.y() - reach, 2 * reach, 2 * reach),
+                           Qt.ItemSelectionMode.IntersectsItemBoundingRect):
             if getattr(it, 'item_type', '') != 'room':
                 continue
             if parse_story(getattr(it, 'story', 1), 1) != st:
@@ -1752,7 +1759,7 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         xs = [p.x() for p in pts]
         ys = [p.y() for p in pts]
         box = QRectF(min(xs) - 2, min(ys) - 2, max(xs) - min(xs) + 4, max(ys) - min(ys) + 4)
-        for it in sc.items(box):
+        for it in sc.items(box, Qt.ItemSelectionMode.IntersectsItemBoundingRect):
             if getattr(it, 'item_type', '') != 'room' or not hasattr(it, 'rect'):
                 continue
             if parse_story(getattr(it, 'story', 1), 1) != st:
