@@ -1781,6 +1781,43 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                         inside[i] = True
         return all(inside) and not any(outside)
 
+    def on_exterior_wall(self) -> bool:
+        """A-frame walk bug 2: True for a door on an outside wall: its host wall is an
+        Exterior wall type, or one side of it is inside a room (a garage counts) and the
+        other side is outdoors (no room, or only a deck, porch or patio)."""
+        sc = self.scene()
+        if sc is None or getattr(self, 'door_style', '') == 'overhead':
+            return False
+        wall = self.host_wall() if getattr(self, 'wall_id', None) else None
+        if wall is not None:
+            wt = str(getattr(wall, 'wall_type', '') or '').strip().lower()
+            if wt:
+                return wt.startswith('exterior')
+        w = float(self.door_width)
+        st = parse_story(getattr(self, 'story', 1), 1)
+        pts = [self.mapToScene(w / 2.0, s) for s in (-14.0, 14.0)]
+        xs = [p.x() for p in pts]
+        ys = [p.y() for p in pts]
+        box = QRectF(min(xs) - 2, min(ys) - 2, max(xs) - min(xs) + 4, max(ys) - min(ys) + 4)
+        sides = [set(), set()]
+        for it in sc.items(box, Qt.ItemSelectionMode.IntersectsItemBoundingRect):
+            if getattr(it, 'item_type', '') != 'room' or not hasattr(it, 'rect'):
+                continue
+            if parse_story(getattr(it, 'story', 1), 1) != st:
+                continue
+            r = it.mapRectToScene(it.rect())
+            kind = str(getattr(it, 'kind', '') or '').lower()
+            low = str(getattr(it, 'label', '') or '').lower()
+            if kind in ('deck', 'porch', 'patio') or any(k in low for k in ('deck', 'porch', 'patio')):
+                what = 'open'
+            else:
+                what = 'inside'               # a room or a garage
+            for i, p in enumerate(pts):
+                if r.contains(p):
+                    sides[i].add(what)
+        a, b = sides
+        return (('inside' in a and 'inside' not in b) or ('inside' in b and 'inside' not in a))
+
     def garage_to_house(self) -> bool:
         """Colonial walk bug 8: True for the door between a Garage room and the living space
         (one side in a garage, the other inside an enclosed room on its floor). IRC R302.5.1

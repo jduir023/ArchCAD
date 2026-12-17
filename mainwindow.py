@@ -85,19 +85,21 @@ _EST_MANAGED_KEYS = frozenset((
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
     'include_siding', 'siding_color', 'trim_color',
     'siding_pick', 'siding_3d', 'stone_accent', 'walkout', 'roof_style_3d',
+    'glass_gable',
 ))
 
 # Hillside walk (Dec 16): building-wide picks saved with the plan (.acad estimator
 # block). None = the default; keys are written only when set, so old files stay
 # byte-identical. siding_3d is a 3D-only siding look over an estimator siding choice.
 _PLAN_BLDG_DEFAULT = {'siding_pick': None, 'siding_3d': None, 'stone_accent': None,
-                      'walkout': None, 'roof_style_3d': None}
+                      'walkout': None, 'roof_style_3d': None, 'glass_gable': None}
 # Bug 5: roof style picker. Gable / Hip are the Materials stick (or truss) roof style;
 # the others are saved as roof_style_3d and drive the 3D roof.
 ROOF_STYLE_CHOICES = (('gable', 'Gable'), ('hip', 'Hip'), ('shed', 'Shed (low slope)'),
                       ('flat', 'Flat (low slope)'), ('gambrel', 'Gambrel'),
-                      ('mansard', 'Mansard'))
-_SHAPE_ROOF_KEYS = ('shed', 'flat', 'gambrel', 'mansard')
+                      ('mansard', 'Mansard'), ('aframe', 'A-frame'))
+# A-frame walk bug 5: A-frame is a 3D roof shape (the takeoff frames it as a gable).
+_SHAPE_ROOF_KEYS = ('shed', 'flat', 'gambrel', 'mansard', 'aframe')
 # Cape Cod walk bug 10: a building Hip pick is saved too (drawn roof pieces follow it).
 _BLDG_ROOF_PICK_KEYS = _SHAPE_ROOF_KEYS + ('hip',)
 STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
@@ -134,6 +136,8 @@ def _read_plan_bldg(path):
         out['stone_accent'] = 'lower'
     if est.get('roof_style_3d') in _BLDG_ROOF_PICK_KEYS:
         out['roof_style_3d'] = est['roof_style_3d']
+    if est.get('glass_gable') in ('front', 'both'):
+        out['glass_gable'] = est['glass_gable']      # A-frame walk bug 8
     from viewer3d import WALKOUT_CHOICES
     if est.get('walkout') in {k for k, _l in WALKOUT_CHOICES} - {'auto'}:
         out['walkout'] = est['walkout']
@@ -3709,6 +3713,17 @@ class MainWindow(QMainWindow):
         bfm.addRow('Siding:', self._prop_bldg_siding)
         bfm.addRow('Stone accent:', self._prop_bldg_stone)
         bfm.addRow('Walkout:', self._prop_bldg_walkout)
+        # A-frame walk bug 8: a window wall (glass gable end) on the front or both gables.
+        from viewer3d import GLASS_GABLE_CHOICES as _GGC
+        self._prop_bldg_glass = QComboBox()
+        for _k, _l in _GGC:
+            self._prop_bldg_glass.addItem(_l, _k)
+        self._prop_bldg_glass.setToolTip(
+            'Window wall: the gable triangle over the walls is glass with mullions (an '
+            'A-frame or gable roof). Front gable is the end with the front entry.')
+        self._prop_bldg_glass.activated.connect(
+            lambda i: self._set_plan_glass_gable(self._prop_bldg_glass.itemData(i)))
+        bfm.addRow('Glass gable:', self._prop_bldg_glass)
         bfl.addLayout(bfm)
         pvl.addWidget(self._prop_bldg_frame)
         self._prop_bldg_frame.setVisible(False)
@@ -6904,6 +6919,8 @@ class MainWindow(QMainWindow):
                         deck_surface={'material': self._deck_opt('material')})
         if self._plan_bldg_get('stone_accent') == 'lower':
             pole = dict(pole or {}, lower_stone=True)
+        if self._plan_bldg_get('glass_gable') in ('front', 'both'):
+            pole = dict(pole or {}, glass_gable=self._plan_bldg_get('glass_gable'))
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
             roof_style=style, eave_in=eave, foundation=foundation,
@@ -7834,6 +7851,8 @@ class MainWindow(QMainWindow):
     def _refresh_3d_now(self):
         """Refresh 3D: rebuild the open 3D view from the plan now (Save / F5 / button)."""
         self._refresh_3d_from_plan(throttle=False, force=True)
+        if not getattr(self, '_refresh_3d_quiet', False):
+            self._raise_3d_window(getattr(self, '_viewer3d_dialog', None))
 
     def _install_3d_refresh_ui(self, dlg):
         """Refresh 3D button + F5 and an 'out of date' badge on the 3D dialog (once per dialog)."""
@@ -7926,6 +7945,19 @@ class MainWindow(QMainWindow):
             self._apply_3d_drawing(dlg, faces, kw, key)
         except Exception:
             logging.getLogger('denncad.3d').exception('3D refresh after edit failed')
+
+    def _raise_3d_window(self, dlg):
+        """A-frame walk bug 7: after Refresh 3D the 3D window stays in front of the plan
+        (it dropped behind the main window). A tucked (closed) window is left alone."""
+        try:
+            if dlg is None or getattr(dlg, '_denncad_prewarm', False) or not dlg.isVisible():
+                return
+            dlg.raise_()
+            dlg.activateWindow()
+        except RuntimeError:
+            return
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._raise_3d_window')
 
     def _undo_from_3d(self):
         self._canvas._undo_stack.undo()
@@ -8041,7 +8073,9 @@ class MainWindow(QMainWindow):
                 dlg.reset_for_open()     # Colonial walk bug 5: F3 opens on the outside
             except Exception:
                 _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
-            self._sync_open_3d(reset=False, force=True, even_hidden=True)
+            # A-frame walk bug 4: and on the default outside camera (Corner), not the
+            # Interior / walk / custom angle the window was left on.
+            self._sync_open_3d(reset=True, force=True, even_hidden=True)
         if dlg is not None and self._3d_house_ready(dlg, key):
             self._viewer3d_dialog = dlg
             try:
@@ -10881,6 +10915,15 @@ class MainWindow(QMainWindow):
         self._plan_bldg_set('walkout', None if key == 'auto' else key)
         self._sync_open_3d(reset=False)
 
+    def _set_plan_glass_gable(self, key):
+        """A-frame walk bug 8: glass gable end (window wall) on none / front / both gables."""
+        key = str(key or 'none')
+        if key not in ('none', 'front', 'both'):
+            return
+        self._plan_bldg_set('glass_gable', None if key == 'none' else key)
+        self._fill_prop_bldg()
+        self._sync_open_3d(reset=False)
+
     def _sync_scene_roof_style(self):
         """Cape Cod walk bug 10: drawn roof pieces that follow the building show its
         style on the plan (hip lines, shed high wall ...)."""
@@ -10902,7 +10945,8 @@ class MainWindow(QMainWindow):
         for cmb, val in ((self._prop_bldg_siding, self._est_viewer_siding()),
                          (self._prop_bldg_roof, self._plan_roof_style()),
                          (self._prop_bldg_stone, self._plan_stone_accent()),
-                         (self._prop_bldg_walkout, self._plan_bldg_get('walkout') or 'auto')):
+                         (self._prop_bldg_walkout, self._plan_bldg_get('walkout') or 'auto'),
+                         (self._prop_bldg_glass, self._plan_bldg_get('glass_gable') or 'none')):
             j = cmb.findData(val)
             if j >= 0 and j != cmb.currentIndex():
                 cmb.blockSignals(True)
@@ -13062,8 +13106,18 @@ class MainWindow(QMainWindow):
         return r == QMessageBox.StandardButton.Yes
 
     def _prop_commit_rotation(self):
-        if self._props_updating:
+        # A-frame walk bug 1: the Detach question steals focus from the Angle box, and
+        # that focus-out fires editingFinished again while the first question is still
+        # open, so one Enter asked twice (No had to be clicked twice). One at a time.
+        if self._props_updating or getattr(self, '_rotation_committing', False):
             return
+        self._rotation_committing = True
+        try:
+            self._prop_commit_rotation_once()
+        finally:
+            self._rotation_committing = False
+
+    def _prop_commit_rotation_once(self):
         import math as _math
         from items    import DoorItem as _DoorItem, WindowItem as _WinItem, CasedOpeningItem as _CasedItem
         from fixtures import FixtureItem as _FixItem
@@ -15606,7 +15660,13 @@ class MainWindow(QMainWindow):
             return
         try:
             if dlg.isVisible():
-                self._refresh_3d_now()
+                # A-frame walk bug 7: Save rebuilds the 3D window but leaves the plan in
+                # front (only Refresh 3D / F5 raises the 3D window).
+                self._refresh_3d_quiet = True
+                try:
+                    self._refresh_3d_now()
+                finally:
+                    self._refresh_3d_quiet = False
         except RuntimeError:
             pass
 

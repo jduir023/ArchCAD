@@ -645,6 +645,20 @@ class _NoticeUndoStack(QUndoStack):
         return self._push_depth > 0 or self._macro_depth > 0
 
 
+def exterior_door_default(item, user_pick=False) -> bool:
+    """A-frame walk bug 2: a plain Interior door the tool stamped on an outside wall (front,
+    side or rear entry) is a Solid exterior door. A style picked in the Door tool is kept.
+    True when changed."""
+    try:
+        if (isinstance(item, DoorItem) and not user_pick and item.door_style == 'interior'
+                and not getattr(item, '_style_user', False) and item.on_exterior_wall()):
+            item.set_style('entry')
+            return True
+    except Exception:
+        _log.debug('exterior door default skipped', exc_info=True)
+    return False
+
+
 def fire_rate_garage_door(item) -> bool:
     """Colonial walk bug 8: a plain interior (or glass) door between a Garage room and the
     living space becomes a solid exterior-grade door (IRC R302.5.1). True when changed."""
@@ -926,6 +940,8 @@ class CADCanvas(QGraphicsView):
             if (isinstance(item, DoorItem) and not getattr(self, '_door_style_user', False)
                     and item.door_style == 'entry' and item.on_interior_partition()):
                 item.set_style('interior')
+            elif exterior_door_default(item, getattr(self, '_door_style_user', False)):
+                pass
             if fire_rate_garage_door(item):
                 self.status_notice.emit(
                     'Garage to house door: a solid exterior-grade door (IRC R302.5.1: solid '
