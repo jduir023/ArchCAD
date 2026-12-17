@@ -1805,6 +1805,10 @@ class CADCanvas(QGraphicsView):
             pass
 
     def mouseReleaseEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self._tool == TOOL_SELECT):
+            # Cape Cod walk bug 14: a click on empty plan with nothing selected
+            # (no selection change, so no signal) still shows Building properties.
+            QTimer.singleShot(0, self._emit_if_nothing_selected)
         if getattr(self, '_resize_handles', None) is not None and self._resize_handles.release(event):
             return
         self._restore_stack_raise()
@@ -2263,6 +2267,13 @@ class CADCanvas(QGraphicsView):
         else:
             super().keyPressEvent(event)
 
+    def _emit_if_nothing_selected(self):
+        try:
+            if not self.scene().selectedItems():
+                self.selection_changed.emit([])
+        except RuntimeError:
+            pass
+
     def _esc_to_select(self):
         win = self.window()
         if hasattr(win, '_set_tool'):
@@ -2637,6 +2648,13 @@ class CADCanvas(QGraphicsView):
         if want is None or not getattr(self, '_ghost_below', True) or not hasattr(item, 'story'):
             return False
         below = self._BELOW.get(int(want))
+        if int(want) == 0:
+            # Cape Cod walk bug 13: on Basement the 1st floor's rooms and walls show
+            # as faded outlines (no names) to line the basement up under the house;
+            # its doors, windows, roofs and notes stay hidden.
+            if getattr(item, 'item_type', '') not in ('room', 'wall'):
+                return False
+            below = 1
         return below is not None and parse_story(getattr(item, 'story', 1), 1) == below
 
     def _set_item_ghost(self, item, on: bool):

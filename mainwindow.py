@@ -10149,6 +10149,7 @@ class MainWindow(QMainWindow):
                 self._est_refresh_preset_blurb()
                 self._schedule_stealth_reprime()
                 self._sync_title()
+                self._after_plan_loaded(opened=True)
             return ok
 
         def new_project(*args, **kwargs):
@@ -10183,12 +10184,37 @@ class MainWindow(QMainWindow):
             self._est_refresh_preset_blurb()
             self._schedule_stealth_reprime()
             self._sync_title()
+            self._after_plan_loaded(opened=False)
             return result
 
         canvas.save_project = save_project
         canvas.open_project = open_project
         canvas.new_project = new_project
         canvas._int4_est_io = True
+
+    def _after_plan_loaded(self, opened: bool) -> None:
+        """Cape Cod walk bugs 13 / 14: after Open or New the plan shows the 1st floor
+        when the file has more than one floor (All floors stacks every floor's names on
+        top of each other; the basement used to come up), and the properties panel shows
+        the Building properties of the plan just loaded (it kept the last file's state,
+        hidden, until something was picked and dropped)."""
+        try:
+            if hasattr(self, '_cmb_plan_floor'):
+                stories = set()
+                if opened:
+                    from items import parse_story
+                    for it in self._canvas.scene().items():
+                        if hasattr(it, 'story') and hasattr(it, 'to_dict'):
+                            stories.add(parse_story(getattr(it, 'story', 1), 1))
+                if len(stories) > 1:
+                    for st in sorted(stories):
+                        self._ensure_tb_floor(st)
+                    self._set_work_floor(1 if 1 in stories else min(stories))
+                else:
+                    self._cmb_plan_floor.setCurrentIndex(0)
+            self._on_selection_changed(self._canvas.scene().selectedItems())
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._after_plan_loaded')
 
     def _est_set_roof_framing(self, framing: str) -> None:
         """Set the Roof system combo from a stick/truss value."""
