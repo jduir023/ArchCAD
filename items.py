@@ -1560,9 +1560,11 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         extra = self._ROT_OFFSET + self._ROT_R + 4
         # left=-8 covers hinge jamb; right=w+12 covers labels; bottom=28 covers jamb+labels
         r = QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
-        # The swing can be drawn on either side of the wall (Opens out, or a door whose
-        # room is on its +y side, Cape Cod walk bug 4).
-        r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        # The swing can be drawn on either side of the wall: Opens out, or (in a plan)
+        # a door whose room is on its +y side (Cape Cod walk bug 4; moving the door can
+        # change the side, so a placed door covers both).
+        if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out' or self.scene() is not None:
+            r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
         al = self._access_layout()
         if al:
             t0, t1, _d0, d1 = al[1]['foot']
