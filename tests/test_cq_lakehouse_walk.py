@@ -257,10 +257,12 @@ def test_n6_empty_click_ten_feet_from_the_ohd_misses_it(win, tmp_path):
         sc.clearSelection()
         _click(cv, QPointF(mid.x(), mid.y() + off))
         assert not ohd.isSelected(), off
-    # the track it draws (inside the garage) still picks it
+    # Colonial walk carry-over 2: the dashed track inside the garage is empty floor (it
+    # no longer picks the OHD); the opening itself still does
     local_side = 1.0 if ohd._swing_drawn_plus_y() else -1.0
     p = ohd.mapToScene(ohd.door_width / 2.0, local_side * 60.0)
-    assert ohd.shape().contains(ohd.mapFromScene(p))
+    assert not ohd.shape().contains(ohd.mapFromScene(p))
+    assert ohd.shape().contains(ohd.mapFromScene(mid))
     assert not ohd.shape().contains(ohd.mapFromScene(QPointF(mid.x(), mid.y() + 120.0)))
 
 
