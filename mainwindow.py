@@ -2335,7 +2335,11 @@ class MainWindow(QMainWindow):
         vm.addAction(self._act_room_dims)
         vm.addSeparator()
         a3d = QAction('🧊  &3D View…', self)
-        a3d.setShortcut('Ctrl+3')
+        # Lake house walk findability 3: ZoomIt takes Ctrl+3 on the owner's PC, so F3 is
+        # the 3D shortcut (Ctrl+3 still works where it is free).
+        a3d.setShortcuts([QKeySequence('F3'), QKeySequence('Ctrl+3')])
+        a3d.setToolTip('Open the 3D view  (F3)')
+        self._act_3d_view = a3d
         a3d.triggered.connect(self._act_show_3d)
         vm.addAction(a3d)
         # Renderer: Quick 3D by default; Classic 3D stays selectable.
@@ -2536,6 +2540,12 @@ class MainWindow(QMainWindow):
             tbgrp.addButton(b)
             self._tool_btns[tool] = b
             tool_widgets.append(b)
+            # Lake house walk findability 2: Garage door and Dormer sit with the main
+            # tools (they were only on the House toolbar's 2nd row).
+            if tool == TOOL_DOOR:
+                tool_widgets.append(self._mk_ribbon_garage_btn())
+            elif tool == TOOL_ROOF:
+                tool_widgets.append(self._mk_ribbon_dormer_btn())
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(lambda t=tool: self._set_tool(t))
         self._tool_btns[TOOL_SELECT].setChecked(True)
@@ -13617,6 +13627,24 @@ class MainWindow(QMainWindow):
         if self._canvas.rename_room(item):
             self._on_selection_changed(self._canvas.scene().selectedItems())
 
+    def _mk_ribbon_garage_btn(self):
+        b = _rbtn('🚗 Garage door', 'Garage overhead door (16 x 7; the arrow has 9 x 7). '
+                  'Click a garage wall or room edge to place it.')
+        menu = QMenu(b)
+        menu.aboutToShow.connect(lambda m=menu: self._fill_garage_door_menu(m))
+        b.setMenu(menu)
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        b.clicked.connect(lambda _=False: self._act_garage_door(192, 84))
+        self._rb_btn_garage = b
+        return b
+
+    def _mk_ribbon_dormer_btn(self):
+        b = _rbtn('🏠 Dormer', 'Dormer tool: drag a rectangle on a roof (front on the eave '
+                  'side); 3D builds a gable dormer with a window there.')
+        b.clicked.connect(lambda _=False: self._act_dormer_tool())
+        self._rb_btn_dormer = b
+        return b
+
     def _fill_garage_door_menu(self, sub):
         sub.clear()
         for label, w, h in GARAGE_DOOR_PRESETS:
@@ -14158,6 +14186,17 @@ class MainWindow(QMainWindow):
             b.setObjectName('sheet_btn')
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             lay.addWidget(b)
+        # Lake house walk findability 1: recent drawings, one click each (File > Open
+        # Recent's list; opening one does not touch the Open folder setting).
+        self._sheet_recent_title = QLabel('Recent')
+        self._sheet_recent_title.setObjectName('sheet_sub')
+        lay.addWidget(self._sheet_recent_title)
+        self._sheet_recent_box = QWidget()
+        self._sheet_recent_box.setStyleSheet('background: transparent;')
+        rl = QVBoxLayout(self._sheet_recent_box)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+        lay.addWidget(self._sheet_recent_box)
         box.setFixedWidth(300)
         box.adjustSize()
         self._sheet_start = box
@@ -14167,6 +14206,43 @@ class MainWindow(QMainWindow):
         self._canvas.scene().changed.connect(self._refresh_sheet_start)
         self._place_sheet_start()
         self._refresh_sheet_start()
+
+    _SHEET_RECENT_MAX = 5
+
+    def _fill_sheet_recent(self):
+        """Lake house walk findability 1: up to five recent .acad drawings on the Start
+        card (only files that still exist)."""
+        box = getattr(self, '_sheet_recent_box', None)
+        if box is None:
+            return
+        try:
+            paths = [p for p in self._recent_paths() if os.path.isfile(p)][:self._SHEET_RECENT_MAX]
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._fill_sheet_recent')
+            paths = []
+        if getattr(self, '_sheet_recent_shown', None) == paths:
+            return
+        self._sheet_recent_shown = list(paths)
+        lay = box.layout()
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        self._sheet_recent_btns = []
+        for p in paths:
+            b = QPushButton(_qt_amp(Path(p).name))
+            b.setObjectName('sheet_btn')
+            b.setToolTip(p)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, path=p: self._open_recent(path))
+            lay.addWidget(b)
+            self._sheet_recent_btns.append(b)
+        self._sheet_recent_title.setVisible(bool(paths))
+        box.setVisible(bool(paths))
+        sb = getattr(self, '_sheet_start', None)
+        if sb is not None:
+            sb.adjustSize()
 
     def _place_sheet_start(self):
         box = getattr(self, '_sheet_start', None)
@@ -14190,6 +14266,8 @@ class MainWindow(QMainWindow):
         if box is None:
             return
         show = (not self._sheet_blank) and (not self._sheet_has_structure())
+        if show:
+            self._fill_sheet_recent()
         # isHidden tracks the card itself. isVisible also depends on the
         # main window, which is still closed while the app is starting.
         if box.isHidden() == show:
@@ -15399,7 +15477,7 @@ class MainWindow(QMainWindow):
             '  Drag on empty space (Select)   box-select\n'
             '  Middle-drag or Space+drag      pan\n'
             '  Mouse wheel                    zoom\n'
-            '  Ctrl+0   fit all      Ctrl+3   3D view\n\n'
+            '  Ctrl+0   fit all      F3 (or Ctrl+3)   3D view\n\n'
             'File\n'
             '  Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+P print, '
             'Ctrl+Shift+P export PDF, Ctrl+E estimate')
