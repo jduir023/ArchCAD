@@ -239,8 +239,9 @@ def test_swing_hand_and_direction_move_the_hinges():
     rx, _ry = _hinge_xy(f_r, 10)
     _ox, oy = _hinge_xy(f_o, 10)
     assert lx < 110 and rx > 126            # left hinges at x=100, right at x=136
-    # 'in' swings to plan -y of the door (2D arc side); 'out' to +y.
-    assert ly < 0 < oy
+    # 'in' swings into the room the door opens off (Cape Cod walk bug 4: this front-wall
+    # door's room is at plan +y, so 'in' is +y and 'out' is -y; the 2D arc agrees).
+    assert oy < 0 < ly
 
 
 # ── scene, camera, textures ───────────────────────────────────────────────
