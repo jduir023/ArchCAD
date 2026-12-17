@@ -2473,6 +2473,11 @@ class MainWindow(QMainWindow):
         # CP-UI-056: H picks Pan (Space + drag also pans in Select).
         sc = QShortcut(QKeySequence('H'), self)
         sc.activated.connect(lambda: self._set_tool(TOOL_PAN))
+        # Cape Cod walk bug 17: F5 on the plan window refreshes the 3D view, or
+        # reopens it after it was closed (the 3D window has its own F5).
+        self._sc_refresh_3d = QShortcut(QKeySequence('F5'), self)
+        self._sc_refresh_3d.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._sc_refresh_3d.activated.connect(self._tb_refresh_3d)
         lay.addWidget(_grp('Tools', *tool_widgets))
         lay.addStretch()
         return w
@@ -12993,7 +12998,10 @@ class MainWindow(QMainWindow):
         """Refresh 3D (F5): rebuild an open 3D view now, else open it."""
         dlg = getattr(self, '_viewer3d_dialog', None)
         try:
-            shown = dlg is not None and dlg.isVisible()
+            # Cape Cod walk bug 17: a closed 3D view is tucked away (prewarm, still
+            # "visible" to Qt), so it counts as closed and Refresh 3D reopens it.
+            shown = (dlg is not None and dlg.isVisible()
+                     and not getattr(dlg, '_denncad_prewarm', False))
         except RuntimeError:
             shown = False
         if shown:
