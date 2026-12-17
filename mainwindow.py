@@ -11341,17 +11341,19 @@ class MainWindow(QMainWindow):
                     self._prop_rotation_frame.setVisible(True)
                 else:
                     self._prop_rotation_frame.setVisible(False)
-                # A door or window on a wall takes its angle from that wall.
-                _hosted = bool(getattr(item, 'wall_id', None))
+                # A door or window on a wall (or a Room-tool room edge, Colonial walk
+                # carry-over 1) takes its angle from that wall.
+                _hosted = (self._opening_host_angle(item) is not None
+                           if isinstance(item, (_DoorItem, _WinItem)) else False)
                 # Lake house walk N5: the box always takes clicks and typing (it was
                 # disabled for a window on a wall). On a wall, 180 deg turns the opening to
                 # face the other way; the arrows step a half turn there.
                 self._prop_rotation.setEnabled(True)
                 self._prop_rotation.setSingleStep(180.0 if _hosted else 15.0)
                 self._prop_rotation.setToolTip(
-                    'This opening sits on a wall and follows its angle: type or step 180° to '
-                    'turn it to face the other way. Detach it from the wall to turn it to '
-                    'any other angle.' if _hosted else '')
+                    'This opening sits on a wall and follows its angle: step the arrows (a '
+                    '180° half turn) to turn it around in place. Typing another angle asks '
+                    'to Detach it from the wall first.' if _hosted else '')
 
                 # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
@@ -12868,6 +12870,58 @@ class MainWindow(QMainWindow):
 
     # ── helpers ───────────────────────────────────────────────────────────────
 
+    def _opening_host_angle(self, item):
+        """Colonial walk carry-over 1: ('wall' | 'edge', angle of the wall or Room-tool room
+        edge a door / window sits on, in degrees) or None for a free opening."""
+        import math as _m
+        from items import DoorItem as _D, WindowItem as _W
+        if not isinstance(item, (_D, _W)):
+            return None
+        if getattr(item, 'wall_id', None):
+            wall = item.host_wall() if hasattr(item, 'host_wall') else None
+            if wall is not None:
+                try:
+                    return 'wall', float(wall.host_geom().angle_deg)
+                except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._opening_host_angle')
+            return 'wall', float(item._host_angle())
+        try:
+            if isinstance(item, _D):
+                mid = item.mapToScene(float(item.door_width) / 2.0, 0.0)
+            else:
+                mid = item.mapToScene(float(item.dx) / 2.0, float(item.dy) / 2.0)
+            from items import parse_story as _ps
+            hit = self._canvas._nearest_room_edge_hit(mid, 3.0, _ps(getattr(item, 'story', 1), 1))
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._opening_host_angle')
+            hit = None
+        if hit is None or len(hit) < 9 or hit[8] is None:
+            return None
+        return 'edge', _m.degrees(_m.atan2(hit[3], hit[2]))
+
+    @staticmethod
+    def _opening_angle(item):
+        import math as _m
+        from items import WindowItem as _W
+        if isinstance(item, _W):
+            return _m.degrees(_m.atan2(item.dy, item.dx))
+        return float(item.rotation())
+
+    def _ask_detach_to_rotate(self, item, angle, flip):
+        """Colonial walk carry-over 1: True when the owner wants the opening off its wall
+        and turned to angle. QMessageBox.question so tests and headless runs can answer it."""
+        from items import DoorItem as _D
+        kind = 'door' if isinstance(item, _D) else 'window'
+        r = QMessageBox.question(
+            self, 'Turn off the wall?',
+            f'This {kind} sits on a wall and lines up with it.\n\n'
+            f'Type {flip:g}° to turn it around on the wall (a half turn, 180°: it stays '
+            f'where it is and faces the other way).\n\n'
+            f'Detach it from the wall and turn it to {angle:g}°?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return r == QMessageBox.StandardButton.Yes
+
     def _prop_commit_rotation(self):
         if self._props_updating:
             return
@@ -12880,42 +12934,33 @@ class MainWindow(QMainWindow):
         item  = items[0]
         if self._locked_edit_blocked(item):
             return
-        angle = self._prop_rotation.value()
-        if getattr(item, 'wall_id', None) and hasattr(item, 'host_state'):
-            # Lake house walk N5: a half turn flips the opening on its wall (one undo step).
-            cur = (_math.degrees(_math.atan2(item.dy, item.dx)) if isinstance(item, _WinItem)
-                   else float(item.rotation()))
-            turn = (float(angle) - cur) % 360.0
+        angle = float(self._prop_rotation.value())
+        host = self._opening_host_angle(item)
+        if host is not None:
+            # Colonial walk carry-over 1 / bug 4: a door or window on a wall or a Room-tool
+            # room edge never silently leaves it. A half turn flips it in place (same
+            # stretch of wall, faces the other way, one undo step); any other angle asks
+            # to Detach and turns it about its own centre (no 2.5 ft slide).
+            cur = self._opening_angle(item)
+            turn = (angle - cur) % 360.0
+            if min(turn, 360.0 - turn) < 1.0:
+                self._show_opening_angle(item)
+                return
             if abs(turn - 180.0) < 1.0:
-                old = item.host_state()
-                item._host_flip = not bool(item._host_flip)
-                item.apply_host_pose()
-                new = item.host_state()
-
-                def _a(it=item, st=new):
-                    it.restore_host_state(st)
-                    it.update()
-
-                def _r(it=item, st=old):
-                    it.restore_host_state(st)
-                    it.update()
-                self._canvas._undo_stack.push(_PropCmd('Turn on wall', _a, _r))
-                self._sync_open_3d(reset=False)
-            elif min(turn, 360.0 - turn) >= 1.0 and hasattr(self, '_status'):
+                self._turn_opening_on_host(item, host[0])
+                self._show_opening_angle(item)
+                return
+            flip = round(((cur + 180.0) + 180.0) % 360.0 - 180.0, 1)
+            if flip == -180.0:
+                flip = 180.0
+            if self._ask_detach_to_rotate(item, angle, flip):
+                self._detach_and_rotate(item, angle)
+            elif hasattr(self, '_status'):
                 self._status.showMessage(
-                    'This opening follows its wall: 180° turns it around. Detach it from the '
-                    'wall to turn it to another angle.', 8000)
-        if getattr(item, 'wall_id', None):
-            # Hosted on a wall: its angle is the wall's. Typing one (even 0) used to
-            # detach it, so keep it on its wall and show the real angle again.
-            self._props_updating = True
-            try:
-                if isinstance(item, _WinItem):
-                    self._prop_rotation.setValue(round(_math.degrees(_math.atan2(item.dy, item.dx)), 1))
-                else:
-                    self._prop_rotation.setValue(item.rotation())
-            finally:
-                self._props_updating = False
+                    f'Kept on its wall. It follows the wall: {flip:g}° (a 180° half turn) turns '
+                    'it around in place; Detach it from the wall to turn it to another angle.',
+                    10000)
+            self._show_opening_angle(item)
             return
         if isinstance(item, (_DoorItem, _FixItem, _CasedItem)):
             old = item.rotation()
@@ -12938,6 +12983,104 @@ class MainWindow(QMainWindow):
                     it.prepareGeometryChange(); it.dx = dx; it.dy = dy; it.update()
                 _a()
                 self._canvas._undo_stack.push(_PropCmd('Rotate', _a, _r))
+
+    def _show_opening_angle(self, item):
+        self._props_updating = True
+        try:
+            self._prop_rotation.setValue(round(self._opening_angle(item), 1))
+        finally:
+            self._props_updating = False
+
+    @staticmethod
+    def _opening_pose(item):
+        from items import WindowItem as _W
+        if isinstance(item, _W):
+            return (QPointF(item.pos()), float(item.dx), float(item.dy), None)
+        return (QPointF(item.pos()), None, None, float(item.rotation()))
+
+    @staticmethod
+    def _set_opening_pose(item, pose):
+        p, dx, dy, rot = pose
+        item.prepareGeometryChange()
+        if dx is not None:
+            item.dx, item.dy = dx, dy
+        if rot is not None:
+            item.setRotation(rot)
+        item.setPos(p)
+        item.update()
+
+    def _turn_opening_on_host(self, item, kind):
+        """A half turn on its wall / room edge: same stretch of wall, faces the other way."""
+        from items import WindowItem as _W
+        if kind == 'wall':
+            old = item.host_state()
+            item._host_flip = not bool(item._host_flip)
+            item.apply_host_pose()
+            new = item.host_state()
+
+            def _a(it=item, st=new):
+                it.restore_host_state(st)
+                it.update()
+
+            def _r(it=item, st=old):
+                it.restore_host_state(st)
+                it.update()
+        else:
+            old = self._opening_pose(item)
+            if isinstance(item, _W):
+                end = item.mapToScene(item.dx, item.dy)
+                new = (QPointF(end), -float(item.dx), -float(item.dy), None)
+            else:
+                end = item.mapToScene(float(item.door_width), 0.0)
+                rot = ((float(item.rotation()) + 180.0) + 180.0) % 360.0 - 180.0
+                if rot == -180.0:
+                    rot = 180.0
+                new = (QPointF(end), None, None, rot)
+
+            def _a(it=item, st=new):
+                self._set_opening_pose(it, st)
+
+            def _r(it=item, st=old):
+                self._set_opening_pose(it, st)
+            _a()
+        self._canvas._undo_stack.push(_PropCmd('Turn on wall', _a, _r))
+        self._sync_open_3d(reset=False)
+
+    def _detach_and_rotate(self, item, angle):
+        """Off the wall (when on one) and turned to angle about the opening's centre."""
+        import math as _m
+        from items import WindowItem as _W
+        old_host = item.host_state() if getattr(item, 'wall_id', None) else None
+        old_pose = self._opening_pose(item)
+        old_edge = bool(getattr(item, '_room_edge', False))
+        if isinstance(item, _W):
+            c = item.mapToScene(item.dx / 2.0, item.dy / 2.0)
+            L = _m.hypot(item.dx, item.dy)
+            dx, dy = L * _m.cos(_m.radians(angle)), L * _m.sin(_m.radians(angle))
+            new_pose = (QPointF(c.x() - dx / 2.0, c.y() - dy / 2.0), dx, dy, None)
+        else:
+            w = float(item.door_width)
+            c = item.mapToScene(w / 2.0, 0.0)
+            ox = w / 2.0 * _m.cos(_m.radians(angle))
+            oy = w / 2.0 * _m.sin(_m.radians(angle))
+            new_pose = (QPointF(c.x() - ox, c.y() - oy), None, None, float(angle))
+
+        def _a(it=item, st=new_pose):
+            if getattr(it, 'wall_id', None):
+                it.detach_from_wall()
+            it._room_edge = False
+            self._set_opening_pose(it, st)
+
+        def _r(it=item, st=old_pose, hs=old_host, edge=old_edge):
+            if hs is not None:
+                it.restore_host_state(hs)
+            else:
+                self._set_opening_pose(it, st)
+            it._room_edge = edge
+            it.update()
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Detach and rotate', _a, _r))
+        self._sync_open_3d(reset=False)
 
     def _prop_commit_lock(self):
         """Toggle lock/unlock on all selected items (undoable)."""

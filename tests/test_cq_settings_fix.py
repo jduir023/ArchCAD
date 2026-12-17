@@ -14,6 +14,9 @@ def win(monkeypatch, tmp_path):
     monkeypatch.setenv('DENNCAD_DEFAULTS', str(tmp_path / 'defaults.json'))
     for n in ('information', 'warning', 'critical'):
         monkeypatch.setattr(QMessageBox, n, staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+    # Colonial walk carry-over 1: an odd angle on a hosted opening asks to Detach (No keeps it).
+    monkeypatch.setattr(QMessageBox, 'question',
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
     from mainwindow import MainWindow
     w = MainWindow()
     w.resize(1600, 900)
