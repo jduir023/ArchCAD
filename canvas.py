@@ -1429,7 +1429,7 @@ class CADCanvas(QGraphicsView):
                                      | Qt.KeyboardModifier.ShiftModifier))
                 if not multi:
                     stack = self._selectable_stack(event.pos())
-                    pick = self._pick_stacked_item(stack)
+                    pick = self._pick_stacked_item(stack, event.pos())
                     if pick is not None:
                         self._stack_raise = (pick, pick.zValue())
                         pick.setZValue(1_000_000.0)
@@ -1727,8 +1727,11 @@ class CADCanvas(QGraphicsView):
                 out.append(it)
         return out
 
-    def _pick_stacked_item(self, stack):
+    def _pick_stacked_item(self, stack, view_pos=None):
         """Prefer the room on the shown floor; on All floors, topmost then cycle."""
+        roof = self._roof_over_pad(stack, view_pos)
+        if roof is not None:
+            return roof
         rooms = [it for it in stack if isinstance(it, (RoomItem, RoofItem))]
         if len(rooms) < 2:
             return None
@@ -1754,6 +1757,29 @@ class CADCanvas(QGraphicsView):
         if len(selected) == 1 and selected[0] in rooms:
             return rooms[(rooms.index(selected[0]) + 1) % len(rooms)]
         return None
+
+    def _roof_over_pad(self, stack, view_pos):
+        """Barndo walk bug 12: a click on a drawn roof picks the roof, not the porch /
+        stoop / deck pad of a door (or a Deck / Porch / Patio room) that lies under it.
+        A repeat click on the selected roof, Tab and Alt-click still reach the item below."""
+        if not stack or view_pos is None or isinstance(stack[0], RoofItem):
+            return None
+        top = stack[0]
+        if isinstance(top, DoorItem):
+            hit = getattr(top, 'opening_hit', None)
+            if hit is None or hit(self.mapToScene(view_pos)):
+                return None                 # on the door itself: the door wins
+        elif not (isinstance(top, RoomItem)
+                  and str(getattr(top, 'kind', '') or '') in ('Deck', 'Porch', 'Patio')):
+            return None
+        roofs = [it for it in stack if isinstance(it, RoofItem)]
+        want = getattr(self, '_plan_floor', None)
+        if want is not None:
+            want = parse_story(want, 1)
+            roofs = [it for it in roofs if parse_story(getattr(it, 'story', 1), 1) == want] or roofs
+        if not roofs or any(r.isSelected() for r in roofs):
+            return None
+        return roofs[0]
 
     def cycle_pick(self, view_pos, reverse=False):
         """Tab / Alt-click: select the next selectable item under view_pos (topmost

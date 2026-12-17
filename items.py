@@ -1589,6 +1589,20 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             r = r.united(QRectF(w / 2.0 - tm, -d1 - 24, 2 * tm, 2 * d1 + 48))
         return r
 
+    def opening_hit(self, scene_pt) -> bool:
+        """Barndo walk bug 12: True on the door itself (jambs, leaf, swing either side),
+        False out on its porch / stoop / deck pad, which a roof drawn over it wins."""
+        p = self.mapFromScene(scene_pt)
+        w = float(self.door_width)
+        if QRectF(-10.0, -8.0, w + 20.0, 16.0).contains(p):
+            return True                     # jambs and the opening in the wall
+        try:
+            plus = self._swing_drawn_plus_y()
+        except Exception:               # no scene / rooms yet: the default side
+            plus = True
+        swing = QRectF(-4.0, 0.0, w + 8.0, w + 6.0) if plus else QRectF(-4.0, -w - 6.0, w + 8.0, w + 6.0)
+        return swing.contains(p)
+
     # ── exterior access symbols in the plan ───────────────────────────────────
 
     def _access_layout(self):
