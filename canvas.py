@@ -2254,8 +2254,21 @@ class CADCanvas(QGraphicsView):
                 self.scene().removeItem(self._preview)
                 self._preview = None
                 self._drawing = False
+            elif self._tool not in (TOOL_SELECT, TOOL_PAN):
+                # Cape Cod walk bug 16: Esc with nothing being drawn drops the
+                # placement tool (Window, Door, Room ...) back to Select.
+                self._esc_to_select()
+            event.accept()
+            return
         else:
             super().keyPressEvent(event)
+
+    def _esc_to_select(self):
+        win = self.window()
+        if hasattr(win, '_set_tool'):
+            win._set_tool(TOOL_SELECT)
+        else:
+            self.set_tool(TOOL_SELECT)
 
     def keyReleaseEvent(self, event):
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
