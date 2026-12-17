@@ -9582,13 +9582,16 @@ class MaterialEstimator:
             # merge: a drawn stair is listed from the drawing instead.
             self._add_deck_stair_lines(report, sched, cat, pre, label,
                                        height_ft * 12.0, ledger_in, settings)
-        if framing and ledger_axis and getattr(settings, 'deck_cover', 'none') != 'none':
+        # H-plan walk bug 4: a deck / porch with its own cover lists that one.
+        _own_cov = room.get('deck_cover') if isinstance(room.get('deck_cover'), dict) else None
+        _cov_cfg = (_own_cov if _own_cov and _own_cov.get('style') else
+                    {'style': getattr(settings, 'deck_cover', 'none'),
+                     'roofing': getattr(settings, 'deck_cover_roofing', 'metal'),
+                     'pitch': getattr(settings, 'deck_cover_pitch', 2.0)})
+        if framing and ledger_axis and _cov_cfg.get('style', 'none') != 'none':
             # Attached awning / pergola over the deck (owner t815u): same plan as 3D.
             import deck_cover as _dc
-            _cp = _dc.plan(ledger_in, span_in,
-                           {'style': settings.deck_cover,
-                            'roofing': getattr(settings, 'deck_cover_roofing', 'metal'),
-                            'pitch': getattr(settings, 'deck_cover_pitch', 2.0)},
+            _cp = _dc.plan(ledger_in, span_in, _cov_cfg,
                            self._wall_height_in({}, settings), height_ft * 12.0)
             for _d, _q, _u, _n in _dc.lines(_cp, waste):
                 report.add(cat, f'{pre}{_d}', _q, _u, _n)

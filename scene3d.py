@@ -1507,6 +1507,9 @@ class Scene:
     # QB-5b A23: read-only site hints for the yard's planting region (veg_lib.region), e.g. the
     # estimator's ground snow / frost depth.  Runtime only, never saved.
     site_hints: dict = field(default_factory=dict)
+    # H-plan walk bug 1: the plan's street side (x, y) from the front entry door (the ground
+    # face's 'front_dir', viewer3d.front_direction); None = the yard works it out.
+    front_hint: tuple | None = None
 
     @property
     def triangles(self):
@@ -2119,6 +2122,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     garages = {}          # garage door uid -> points -> driveway
     plant_recs = {}       # id(plant record) -> record (plants=True)
     entries = {}          # entry door uid -> points -> front walk
+    openings = []         # glass / door face boxes: downspouts keep off them
 
     FM.annotate_faces(faces, res.style)           # CP r12b: member axis / origin / pid on frame3 faces
     shaded = res.style == 'shaded'
@@ -2216,13 +2220,19 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         drawn += 1
         if mat == 'fascia' and _is_eave_fascia(fc):
             zs = [p[2] for p in vs]
-            if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3:
+            # H-plan walk bug 5: a sloped board (a bay gable's lower trim) is no eave, so
+            # it gets no gutter and no downspouts hung down across the bay window.
+            if max(zs) - min(zs) < 14.0 and abs(n[2]) < 0.3 and _fascia_level(vs, n):
                 fascias.append((vs, n))
         elif mat == 'soffit' and abs(n[2]) > 0.9 and fc.get('part') != 'eave_soffit':
             # Drawn-roof soffits (t933u) keep the gutter / downspout layout
             # those roofs already had; only plain-gable soffits move it.
             soffits.append(vs)
-        elif mat == 'door':
+        if mat in ('glass', 'door') and len(openings) < 4000:
+            openings.append((min(p[0] for p in vs), max(p[0] for p in vs),
+                             min(p[1] for p in vs), max(p[1] for p in vs),
+                             min(p[2] for p in vs), max(p[2] for p in vs)))
+        if mat == 'door':
             det = fc.get('detail') or ''
             if det in ('garage', 'garage_panel'):
                 garages.setdefault(uid, []).extend(vs)
@@ -2296,7 +2306,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
-    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits)
+    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits, openings)
     if res.style in ('clay', 'lines'):
         # Clay / Hidden lines are one look: trim, gutters, fascia and fixtures built from their own
         # paint keys fall back to it too (glass stays glass).
@@ -2311,7 +2321,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     if ground is not None:
         keys.add(ground['key'])
     mats = {k: res.spec(k) if k not in res.specs else res.specs[k] for k in keys}
-    return Scene(meshes, mats, c, r, len(faces), drawn, ground, plants=list(plant_recs.values()))
+    hint = next((tuple(float(v) for v in f['front_dir']) for f in faces or ()
+                 if f.get('m') == 'ground' and f.get('front_dir')), None)
+    return Scene(meshes, mats, c, r, len(faces), drawn, ground, plants=list(plant_recs.values()),
+                 front_hint=hint)
 
 
 def _prism(bucket, pts_lo, z0, z1, tile, mat):
@@ -2330,7 +2343,51 @@ def _prism(bucket, pts_lo, z0, z1, tile, mat):
             _emit(bucket, side, nn, tile, mat)
 
 
-def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=()):
+def _fascia_level(vs, n) -> bool:
+    """True when a fascia board's top edge is level along its run (an eave), not a
+    sloped rake / gable trim board."""
+    h = math.hypot(n[0], n[1]) or 1.0
+    tx, ty = -n[1] / h, n[0] / h
+    ss = [p[0] * tx + p[1] * ty for p in vs]
+    s0, s1 = min(ss), max(ss)
+    if s1 - s0 < 1.0:
+        return True
+    top0 = max(p[2] for p, s in zip(vs, ss) if s - s0 < 0.5)
+    top1 = max(p[2] for p, s in zip(vs, ss) if s1 - s < 0.5)
+    return abs(top0 - top1) <= 1.5
+
+
+def _clear_of_openings(box, z0, z1, openings, pad=3.0):
+    """True when a plan box (x0, y0, x1, y1) over z0..z1 misses every glass / door box."""
+    x0, y0, x1, y1 = box
+    for ox0, ox1, oy0, oy1, oz0, oz1 in openings:
+        if (x1 > ox0 - pad and x0 < ox1 + pad and y1 > oy0 - pad and y0 < oy1 + pad
+                and z1 > oz0 and z0 < oz1):
+            return False
+    return True
+
+
+def _downspout_spot(s, lo_s, hi_s, dw, zbot, ztop, P, openings):
+    """The run position nearest s (within lo_s..hi_s, at most 48 in away) where a 3 x 2 in
+    downspout misses every opening; None when there is none."""
+    if not openings:
+        return s
+    def clear(q):
+        pts = [P(q, dw), P(q + 3.0, dw), P(q + 3.0, dw + 2.0), P(q, dw + 2.0)]
+        box = (min(p[0] for p in pts), min(p[1] for p in pts),
+               max(p[0] for p in pts), max(p[1] for p in pts))
+        return _clear_of_openings(box, zbot, ztop, openings)
+    if clear(s):
+        return s
+    for k in range(1, 33):
+        for q in (s - 1.5 * k, s + 1.5 * k):
+            if lo_s <= q <= hi_s and clear(q):
+                return q
+    return None
+
+
+def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=(),
+                 openings=()):
     """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
     on eave fascias, a driveway in front of garage doors and a walk in front
     of entry doors."""
@@ -2410,7 +2467,15 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
             # a few inches low in a lawn cutout; dropping to gz hung
             # black legs under the corners (owner t792u review).
             zbot = max(0.0, float(gz))
+            lo_s, hi_s = (ws0 + 1.0, ws1 - 4.0) if e >= 4.0 else (s0 + 1.0, s1 - 4.0)
+            spots = []
             for s in ((ws0 + 4.5, ws1 - 7.5) if e >= 4.0 else (s0 + 3.0, s1 - 6.0)):
+                # H-plan walk bug 5: a downspout never runs down across a window or door;
+                # it slides along the wall to the nearest clear spot, else it is left off.
+                s = _downspout_spot(s, lo_s, hi_s, dw, zbot, ztop, P, openings)
+                if s is None or any(abs(s - q) < 6.0 for q in spots):
+                    continue
+                spots.append(s)
                 _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, dw + 2.0), P(s, dw + 2.0)],
                        zbot, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
                 if e >= 4.0:

@@ -924,6 +924,11 @@ class CADCanvas(QGraphicsView):
         item.setPos(QPointF(hit[0], hit[1]))
         self.scene().addItem(item)
         self._place_opening_on_wall(item, hit, float(width))
+        if not self._opening_fits_wall(item, hit):
+            if isinstance(item, (DoorItem, WindowItem)):
+                item.detach_from_wall()
+            self.scene().removeItem(item)
+            return None
         item._layer_idx = self._active_layer
         if isinstance(item, CasedOpeningItem):
             item._refresh_host_walls()
@@ -1051,6 +1056,44 @@ class CADCanvas(QGraphicsView):
             self._snap_marker = marker
             self.viewport().update()
         return best
+
+    def _opening_fits_wall(self, item, hit=None) -> bool:
+        """H-plan walk bug 2: a door / window / opening wider than the wall or room edge it
+        lands on is refused at its first placement (it went in overhanging a 5 ft bay wall
+        with no message). The same wall-fit rule and message as typing a width in
+        Properties (items.opening_run_in). True when it fits or no wall length is known."""
+        from items import opening_run_in, opening_width_in, opening_fit_text, opening_kind_name
+        if item is None:
+            return True
+        width = opening_width_in(item)
+        try:
+            run = opening_run_in(item, [i for i in self.scene().items() if i is not item])
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            run = None
+        if run is None:
+            if hit is None:
+                c = self._opening_center(item)
+                hit = self._opening_hit(c, 2.0) if c is not None else None
+            if hit is not None and len(hit) > 4:
+                try:
+                    run = float(hit[4])
+                except (TypeError, ValueError):
+                    run = None
+        if run is None or width <= run + 0.5:
+            return True
+        self.status_notice.emit(opening_fit_text(opening_kind_name(item), width, run)
+                                + '. Nothing was added; pick a narrower size or a longer wall.')
+        return False
+
+    @staticmethod
+    def _opening_center(item):
+        from items import opening_width_in
+        w = opening_width_in(item)
+        if isinstance(item, WindowItem):
+            return item.mapToScene(float(item.dx) / 2.0, float(item.dy) / 2.0)
+        if w > 0:
+            return item.mapToScene(w / 2.0, 0.0)
+        return item.pos()
 
     def _opening_on_wall(self, item) -> bool:
         """True when a door, window or cased opening sits on a wall."""
@@ -1937,6 +1980,8 @@ class CADCanvas(QGraphicsView):
                         self.status_notice.emit(
                             'Click on a wall or room edge to place a door or opening '
                             '(within 3 ft of the line). Nothing was added.')
+                    else:
+                        keep = self._opening_fits_wall(self._preview)
 
                 elif self._tool == TOOL_WINDOW:
                     keep = self._opening_on_wall(self._preview)
@@ -1944,6 +1989,8 @@ class CADCanvas(QGraphicsView):
                         self.status_notice.emit(
                             'Click on a wall or room edge to place a window '
                             '(within 3 ft of the line). Nothing was added.')
+                    else:
+                        keep = self._opening_fits_wall(self._preview)
 
                 elif self._tool == TOOL_DIMENSION:
                     keep = math.hypot(

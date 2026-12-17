@@ -359,6 +359,16 @@ DECK_OPTION_KEYS = ('joist_dir', 'joist_spacing', 'decking', 'decking_dir',
 DECK_RAIL_MATERIALS = ('vinyl', 'wood', 'composite', 'aluminum', 'cable')
 
 
+def room_deck_cover(cfg):
+    """H-plan walk bug 4: a deck / porch room's own cover as a deck_cover.norm dict
+    ({'style', 'roofing', 'pitch'}), or None when the room has none of its own (it then
+    follows the plan-wide Deck cover). 'No cover' picked on the room is kept as style none."""
+    if not isinstance(cfg, dict) or not cfg.get('style'):
+        return None
+    import deck_cover as _dcv
+    return _dcv.norm(cfg)
+
+
 class RoomItem(_SelectableMixin, QGraphicsRectItem):
     item_type = 'room'
 
@@ -380,6 +390,9 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.decking = None            # '5/4 wood' | '2x' | 'composite'
         self.decking_dir = None        # 'perp' | 'diagonal'
         self.attachment = None         # 'auto' | 'attached' | 'freestanding'
+        # H-plan walk bug 4: this deck / porch's own cover (awning / pergola) as a
+        # deck_cover.norm dict; None follows the plan-wide Deck cover setting.
+        self.deck_cover = None
         self.height_in = None          # wall height of this room; None = building walls
         self.fill_color = None         # '#rrggbb' from Style...; None = default room fill
         self.border_color = None       # '#rrggbb' from Style...; None = default border
@@ -429,6 +442,9 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             v = getattr(self, k, None)
             if v not in (None, ''):
                 d[k] = v
+        own_cover = room_deck_cover(getattr(self, 'deck_cover', None))
+        if own_cover is not None:
+            d['deck_cover'] = own_cover
         if getattr(self, 'height_in', None):
             d['height_in'] = float(self.height_in)
         if getattr(self, 'fill_color', None):
@@ -469,6 +485,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         item.kind = d.get('kind') or None
         for k in DECK_OPTION_KEYS:
             setattr(item, k, d.get(k) if d.get(k) not in ('',) else None)
+        item.deck_cover = room_deck_cover(d.get('deck_cover'))
         try:
             hv = d.get('height_in')
             item.height_in = float(hv) if hv not in (None, '', 0, 0.0) and float(hv) > 1.0 else None
@@ -3318,6 +3335,89 @@ class GroupItem(QGraphicsItemGroup):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def opening_width_in(item) -> float:
+    """Width in inches of a door, cased opening or window item (0 when unknown)."""
+    import math as _m
+    for attr in ('door_width', 'width_in'):
+        v = getattr(item, attr, None)
+        if v:
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                pass
+    try:
+        return float(_m.hypot(float(item.dx), float(item.dy)))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def opening_run_in(item, scene_items):
+    """Inches of wall an opening can use: its host wall's length, else the Room-tool room
+    edge it sits on. None off a wall. One rule for typing a width (Properties) and for the
+    Door / Window tools' first placement (H-plan walk bug 2).
+
+    Duplex walk bug 3: the wall is the room edge the opening sits on. Joining collinear
+    edges made a U-plan wing's 22 ft side one 34 ft run with the rear unit's."""
+    import math as _m
+    wall = item.host_wall() if getattr(item, 'wall_id', None) and hasattr(item, 'host_wall') else None
+    if wall is not None:
+        try:
+            return float(wall.host_geom().length)
+        except (AttributeError, TypeError, ValueError):
+            return None
+    w = opening_width_in(item)
+    if w <= 1e-6:
+        return None
+    if hasattr(item, 'dx') and not hasattr(item, 'door_width') and not hasattr(item, 'width_in'):
+        a = item.mapToScene(0.0, 0.0)
+        b = item.mapToScene(float(item.dx), float(item.dy))
+    else:
+        a = item.mapToScene(0.0, 0.0)
+        b = item.mapToScene(w, 0.0)
+    ln = _m.hypot(b.x() - a.x(), b.y() - a.y())
+    if ln < 1e-6:
+        return None
+    ux, uy = (b.x() - a.x()) / ln, (b.y() - a.y()) / ln
+    st = parse_story(getattr(item, 'story', 1), 1)
+    spans = []
+    for r in scene_items:
+        if not isinstance(r, RoomItem) or getattr(r, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+            continue
+        if r is item or getattr(r, '_plan_ghost', False):
+            continue
+        if parse_story(getattr(r, 'story', 1), 1) != st:
+            continue
+        rc = r.rect()
+        pts = [r.mapToScene(rc.topLeft()), r.mapToScene(rc.topRight()),
+               r.mapToScene(rc.bottomRight()), r.mapToScene(rc.bottomLeft())]
+        for i in range(4):
+            p, q = pts[i], pts[(i + 1) % 4]
+            ex, ey = q.x() - p.x(), q.y() - p.y()
+            el = _m.hypot(ex, ey)
+            if el < 6.0 or abs(abs((ex * ux + ey * uy) / el) - 1.0) > 1e-3:
+                continue
+            if abs((p.x() - a.x()) * uy - (p.y() - a.y()) * ux) > 4.0:      # off the line
+                continue
+            t0 = (p.x() - a.x()) * ux + (p.y() - a.y()) * uy
+            t1 = (q.x() - a.x()) * ux + (q.y() - a.y()) * uy
+            spans.append((min(t0, t1), max(t0, t1)))
+    if not spans:
+        return None
+    on = [s1 - s0 for s0, s1 in spans if s0 - 1.0 <= 0.0 <= s1 + 1.0]
+    return max(on) if on else None
+
+
+def opening_kind_name(item) -> str:
+    n = type(item).__name__
+    return 'Window' if 'Window' in n else ('Opening' if 'Cased' in n else 'Door')
+
+
+def opening_fit_text(kind, width_in, run_in) -> str:
+    """'Door width 16'-0" does not fit its 5'-0" wall' (the shared wall-fit message)."""
+    return (f'{kind} width {_ft(float(width_in) / 12.0)} does not fit its '
+            f'{_ft(float(run_in) / 12.0)} wall')
+
 
 def _ft(feet: float) -> str:
     """Format to nearest 1/8": e.g. 12' 6 1/4"  |  6 3/8"  |  22'"""

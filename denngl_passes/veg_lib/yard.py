@@ -685,7 +685,19 @@ def plan_layout(scene, ground_z):
             'access': [list(r) for r in access_rects(meshes)],
             'wall_polys': [[list(p) for p in P] for P in wpolys],
             'stems': [list(sg) for sg in stems],
-            'grade': [list(r) for r in sorted(grade)]}
+            'grade': [list(r) for r in sorted(grade)],
+            # H-plan walk bug 1: the plan's street side from its front entry (or None)
+            'front': _front_hint(scene)}
+
+
+def _front_hint(scene):
+    h = getattr(scene, 'front_hint', None)
+    try:
+        if h is not None and len(h) == 2 and abs(float(h[0])) + abs(float(h[1])) > 0.5:
+            return [float(h[0]), float(h[1])]
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
 SPOUT_FOOT = 2.0       # downspout verts within this of grade are its foot

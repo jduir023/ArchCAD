@@ -2404,6 +2404,11 @@ class MainWindow(QMainWindow):
         # Lake house walk findability 3: ZoomIt takes Ctrl+3 on the owner's PC, so F3 is
         # the 3D shortcut (Ctrl+3 still works where it is free).
         a3d.setShortcuts([QKeySequence('F3'), QKeySequence('Ctrl+3')])
+        # H-plan walk bug 3: F3 did nothing once the 3D window was minimized (the View menu
+        # and Refresh 3D still brought it back). A window shortcut only fires while Qt counts
+        # the plan window as the active window, which it did not after the minimize, so F3
+        # is an application shortcut: same action, same slot as View > 3D View.
+        a3d.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         a3d.setToolTip('Open the 3D view  (F3)')
         self._act_3d_view = a3d
         a3d.triggered.connect(self._act_show_3d)
@@ -3557,8 +3562,7 @@ class MainWindow(QMainWindow):
         self._prop_deck_cover.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._prop_deck_cover_lbl = QLabel('Cover:')
         evf.addRow(self._prop_deck_cover_lbl, self._prop_deck_cover)
-        self._prop_deck_cover.activated.connect(
-            lambda i: self._set_deck_opts(**_dcv.choice_kw(i)))
+        self._prop_deck_cover.activated.connect(self._prop_commit_deck_cover)
         # Room wall height preset (the Height field below holds the number)
         self._prop_room_preset = QComboBox()
         self._prop_room_preset.addItem('Custom / as typed', None)
@@ -8177,6 +8181,7 @@ class MainWindow(QMainWindow):
             self._hide_lightweight_3d_loading()
             self._reveal_3d_dialog(dlg)
             self._bind_3d_signals(dlg)
+            self._raise_3d_window(dlg)           # H-plan walk bug 3: restore + raise + activate
             self._3d_stale = False
             self._update_3d_stale_ui()
             return
@@ -12578,7 +12583,7 @@ class MainWindow(QMainWindow):
         if cov is not None:
             self._prop_deck_cover_lbl.setVisible(deckish)
             cov.setVisible(deckish)
-            self._fill_prop_deck_cover()
+            self._fill_prop_deck_cover(item if deckish else None)
         for key, (lbl, c) in self._prop_deck_opts.items():
             lbl.setVisible(deckish)
             c.setVisible(deckish)
@@ -12587,15 +12592,64 @@ class MainWindow(QMainWindow):
             c.setCurrentText(str(int(v)) if key == 'joist_spacing' and v else (str(v) if v else c.itemText(0)))
             c.blockSignals(False)
 
-    def _fill_prop_deck_cover(self):
+    def _room_cover_cfg(self, item):
+        """H-plan walk bug 4: the cover a deck / porch room shows and gets in 3D and the
+        estimate: its own cover when it has one, else the plan-wide Deck cover."""
+        from items import room_deck_cover
+        own = room_deck_cover(getattr(item, 'deck_cover', None)) if item is not None else None
+        if own is not None:
+            return own
+        return {'style': self._deck_opt('cover'), 'roofing': self._deck_opt('cover_roofing'),
+                'pitch': float(self._deck_opt('cover_pitch'))}
+
+    def _fill_prop_deck_cover(self, item=None):
         cov = getattr(self, '_prop_deck_cover', None)
         if cov is None:
             return
         import deck_cover as _dcv
+        # H-plan walk bug 4: the field shows the selected deck / porch's own cover (a Deck
+        # cover set on the deck showed up on the porch: one plan-wide value for both).
+        if item is None or getattr(item, 'kind', None) not in ('Deck', 'Porch'):
+            item = self._prop_selected_deckish()
+        cfg = self._room_cover_cfg(item)
         cov.blockSignals(True)
-        cov.setCurrentIndex(_dcv.choice_index(self._deck_opt('cover'),
-                                              self._deck_opt('cover_roofing')))
+        cov.setCurrentIndex(_dcv.choice_index(cfg['style'], cfg['roofing']))
         cov.blockSignals(False)
+
+    def _deckish_room_count(self):
+        from items import RoomItem
+        return sum(1 for r in self._canvas.scene().items()
+                   if isinstance(r, RoomItem) and getattr(r, 'kind', None) in ('Deck', 'Porch')
+                   and not getattr(r, '_plan_ghost', False))
+
+    def _prop_selected_deckish(self):
+        item = self._prop_selected_room()
+        if item is not None and getattr(item, 'kind', None) in ('Deck', 'Porch'):
+            return item
+        return None
+
+    def _prop_commit_deck_cover(self, index):
+        """Properties > Cover on a selected Deck / Porch sets that room's own cover (one
+        undo step) when the plan has more than one deck / porch, so a cover picked on the
+        deck no longer shows up on the porch. With one deck / porch (or none selected) it is
+        the plan-wide Deck cover as before (the right-click Deck cover menu stays plan-wide)."""
+        import deck_cover as _dcv
+        from items import room_deck_cover
+        item = self._prop_selected_deckish()
+        if item is None or (room_deck_cover(getattr(item, 'deck_cover', None)) is None
+                            and self._deckish_room_count() <= 1):
+            self._set_deck_opts(**_dcv.choice_kw(index))
+            return
+        kw = _dcv.choice_kw(index)
+        cur = self._room_cover_cfg(item)
+        new = _dcv.norm({'style': kw['cover'], 'roofing': kw.get('cover_roofing', cur['roofing']),
+                         'pitch': cur['pitch']})
+        if room_deck_cover(getattr(item, 'deck_cover', None)) == new:
+            return
+        self._prop_set_room_attr(item, 'deck_cover', new, 'Cover')
+        self._est_on_materials_option_edited()
+        self._refresh_3d_from_plan(throttle=False, force=True)
+        self._fill_prop_deck_cover()
 
     def _add_deck_cover_menu(self, menu):
         """Plan right-click: Deck cover submenu (same choices and data as the 3D menu)."""
@@ -13088,63 +13142,19 @@ class MainWindow(QMainWindow):
 
     def _opening_run_in(self, item):
         """Inches of wall the opening can use: its host wall's length, else the
-        Room-tool room edge it sits on (collinear room edges joined). None off a wall."""
-        import math as _m
-        from items import DoorItem as _D, RoomItem as _R, parse_story as _ps
-        wall = item.host_wall() if getattr(item, 'wall_id', None) else None
-        if wall is not None:
-            try:
-                return float(wall.host_geom().length)
-            except (AttributeError, TypeError, ValueError):
-                return None
-        if isinstance(item, _D):
-            a = item.mapToScene(0.0, 0.0)
-            b = item.mapToScene(float(item.door_width), 0.0)
-        else:
-            a = item.mapToScene(0.0, 0.0)
-            b = item.mapToScene(float(item.dx), float(item.dy))
-        ln = _m.hypot(b.x() - a.x(), b.y() - a.y())
-        if ln < 1e-6:
-            return None
-        ux, uy = (b.x() - a.x()) / ln, (b.y() - a.y()) / ln
-        st = _ps(getattr(item, 'story', 1), 1)
-        spans = []
-        for r in self._canvas.scene().items():
-            if not isinstance(r, _R) or getattr(r, 'kind', None) in ('Deck', 'Porch', 'Patio'):
-                continue
-            if _ps(getattr(r, 'story', 1), 1) != st:
-                continue
-            rc = r.rect()
-            pts = [r.mapToScene(rc.topLeft()), r.mapToScene(rc.topRight()),
-                   r.mapToScene(rc.bottomRight()), r.mapToScene(rc.bottomLeft())]
-            for i in range(4):
-                p, q = pts[i], pts[(i + 1) % 4]
-                ex, ey = q.x() - p.x(), q.y() - p.y()
-                el = _m.hypot(ex, ey)
-                if el < 6.0 or abs(abs((ex * ux + ey * uy) / el) - 1.0) > 1e-3:
-                    continue
-                # off the door's line?
-                if abs((p.x() - a.x()) * uy - (p.y() - a.y()) * ux) > 4.0:
-                    continue
-                t0 = (p.x() - a.x()) * ux + (p.y() - a.y()) * uy
-                t1 = (q.x() - a.x()) * ux + (q.y() - a.y()) * uy
-                spans.append((min(t0, t1), max(t0, t1)))
-        if not spans:
-            return None
-        # Duplex walk bug 3: the wall is the room edge the opening sits on. Joining
-        # collinear edges made a U-plan wing's 22 ft side one 34 ft run with the rear
-        # unit's, so a 25 ft door fitted that and quoted the 20 ft cap instead.
-        on = [s1 - s0 for s0, s1 in spans if s0 - 1.0 <= 0.0 <= s1 + 1.0]
-        return max(on) if on else None
+        Room-tool room edge it sits on. None off a wall (items.opening_run_in, shared
+        with the Door / Window tools' first placement)."""
+        from items import opening_run_in
+        return opening_run_in(item, self._canvas.scene().items())
 
     def _opening_fit_problem(self, item, new_w, kind='Door'):
         """Why a typed opening width cannot be used ('' when it fits)."""
         from items import _ft
+        from items import opening_fit_text
         run = self._opening_run_in(item)
         if run is not None and new_w > run + 0.5:
             # Victorian walk bug 4: name the wall it does not fit, not the 20 ft cap
-            return (f'{kind} width {_ft(new_w / 12.0)} does not fit its {_ft(run / 12.0)} wall; '
-                    'the width was not changed.')
+            return opening_fit_text(kind, new_w, run) + '; the width was not changed.'
         if new_w > OPENING_MAX_W_IN + 1e-6:
             return (f'{kind} width {_ft(new_w / 12.0)} is more than {_ft(OPENING_MAX_W_IN / 12.0)}. '
                     'Type inches (36 = 3\'-0") or feet with a mark (3\').')

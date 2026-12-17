@@ -198,11 +198,24 @@ def _side_walk(rects, f, s, sgn, d, n, drive, street):
     return legs
 
 
-def _front(hb, blockers, rects=(), doors=(), paved=None):
+def _hint_dir(hint):
+    """The plan's street-side hint snapped to one of DIRS (None when there is none)."""
+    try:
+        hx, hy = float(hint[0]), float(hint[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if abs(hx) + abs(hy) < 0.5:
+        return None
+    return max(DIRS, key=lambda f: f[0] * hx + f[1] * hy)
+
+
+def _front(hb, blockers, rects=(), doors=(), paved=None, hint=None):
     """Toward the street (Colonial walk bug 9: the walk went to the rear patio): the face
     with the widest garage door; else the biggest blocker touching the house that no door
     opens onto (a drawn drive; a patio or deck outside a door is the back yard); else the
-    face with an entry door, a door not onto a patio / deck first; else (0, -1)."""
+    plan's front entry side (hint, H-plan walk bug 1: a rear deck and a front porch both had
+    doors onto them and the deck side won); else the face with an entry door, a door not
+    onto a patio / deck first; else (0, -1)."""
     def onto(d, b):
         return _gap(d, b) <= DOOR_ON_FACE
 
@@ -230,6 +243,9 @@ def _front(hb, blockers, rects=(), doors=(), paved=None):
         if abs(dx) > abs(dy):
             return (1.0 if dx > 0 else -1.0, 0.0)
         return (0.0, 1.0 if dy > 0 else -1.0)
+    hd = _hint_dir(hint) if hint is not None else None
+    if hd is not None:
+        return hd
     if doors:
         best = None
         for f in DIRS:
@@ -269,7 +285,8 @@ def plan(layout, lawn):
     doors = [tuple(map(float, r)) for r in layout.get('doors') or []]
     hb = _union(rects)
     f = _front(hb, blockers, rects, doors,
-               paved=layout.get('paved') if 'paved' in layout else None)
+               paved=layout.get('paved') if 'paved' in layout else None,
+               hint=layout.get('front'))
     s = (-f[1], f[0])
     seed = seed_of(hb)
     rng = np.random.default_rng(seed)

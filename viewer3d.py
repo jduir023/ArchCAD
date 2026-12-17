@@ -429,10 +429,10 @@ def _opens_onto_courtyard(pt, rooms, patios):
     return sides >= 3
 
 
-def front_azimuth(items) -> float:
+def front_entry_azimuth(items):
     """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
     the house: the outside wall with the front entry (a door with a porch / stoop / steps,
-    else an entry-style door). 0 when that is the plan's top edge (or no entry is found),
+    else an entry-style door). 0 when that is the plan's top edge (None: no entry found),
     pi for the bottom edge, +pi/2 for the left (-x) edge and -pi/2 for the right edge.
 
     Victorian walk bug 3: the door's side comes from the room edge it sits on, so an
@@ -441,8 +441,9 @@ def front_azimuth(items) -> float:
     one opening onto a porch or deck is the front."""
     rooms, porches = _front_room_rects(items)
     patios = _patio_rects(items)
+    porch_only = _porch_only_rects(items)
     if not rooms:
-        return 0.0
+        return None
     bx0, by0 = min(r[0] for r in rooms), min(r[1] for r in rooms)
     bx1, by1 = max(r[2] for r in rooms), max(r[3] for r in rooms)
     best = None
@@ -466,8 +467,15 @@ def front_azimuth(items) -> float:
         side = _door_wall_side(mx, my, rooms)
         if side is not None:
             dist, az, out_pt = side
-            porch = 1 if (d.get('_porch_side')
-                          or _in_rects(out_pt[0], out_pt[1], porches, pad=12.0)) else 0
+            # H-plan walk bug 1: a door onto a covered front Porch beats a patio door onto a
+            # rear Deck (both were "porch side" and the tie fell to scene order, so Front
+            # showed the deck side with the mailbox).
+            if _in_rects(out_pt[0], out_pt[1], porch_only, pad=12.0):
+                porch = 2
+            elif d.get('_porch_side') or _in_rects(out_pt[0], out_pt[1], porches, pad=12.0):
+                porch = 1
+            else:
+                porch = 0
         else:
             edges = ((abs(my - by0), 0.0), (abs(my - by1), math.pi),
                      (abs(mx - bx0), math.pi / 2.0), (abs(mx - bx1), -math.pi / 2.0))
@@ -485,7 +493,39 @@ def front_azimuth(items) -> float:
         key = (score, porch, entry, -court, -dist)
         if best is None or key > best[0]:
             best = (key, az)
-    return best[1] if best else 0.0
+    return best[1] if best else None
+
+
+def front_azimuth(items) -> float:
+    """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
+    the house (see front_entry_azimuth). 0 when no entry door is found."""
+    az = front_entry_azimuth(items)
+    return 0.0 if az is None else az
+
+
+def front_direction(items):
+    """H-plan walk bug 1: the plan's street-side unit vector (x, y) from the front entry
+    (the same side View > Front looks at), or None when the plan has no entry door. The
+    yard dressing (mailbox, sidewalk, front walk) follows it."""
+    az = front_entry_azimuth(items)
+    if az is None:
+        return None
+    return (round(-math.sin(az), 6) + 0.0, round(-math.cos(az), 6) + 0.0)
+
+
+def _porch_only_rects(items):
+    """Story-1 rooms with Kind Porch (or a porch name): the covered front porch."""
+    out = []
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'room' or _item_story(d) != 1:
+            continue
+        kind = str(d.get('kind') or '').lower()
+        lab = str(d.get('label') or '').lower()
+        if kind == 'porch' or (not kind and 'porch' in lab):
+            r = _rect_of(d)
+            if r:
+                out.append(r)
+    return out
 
 
 def camera_view(name, front_az=0.0):
@@ -2945,7 +2985,7 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
     return raw + extra
 
 
-def _roof_faces(bb, h, pitch, style, eave, lift):
+def _roof_faces(bb, h, pitch, style, eave, lift, ridge=None):
     minx, miny, maxx, maxy = bb
     W, D = max(maxx - minx, 1.0), max(maxy - miny, 1.0)
     e = max(0.0, float(eave))
@@ -2958,7 +2998,8 @@ def _roof_faces(bb, h, pitch, style, eave, lift):
     elif style == 'hip':
         raw = _roof_hip(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'gambrel':
-        raw = _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+        raw = _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift,
+                            along_y=(ridge != 'x'))
     elif style == 'mansard':
         raw = _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'aframe':
@@ -4629,24 +4670,29 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
     for spec in specs:
         cap0 = not _shares(spec, spec['a0'])
         cap1 = not _shares(spec, spec['a1'])
-        tie = _cross_gable_tie(spec, specs)
-        if tie is not None:
+        ties = _cross_gable_ties(spec, specs)
+        if ties:
             # Cross gable: the ridge runs on up the other roof's slope until it meets
             # it, and the two slopes meet in valleys that run down to the eaves.
             # The takeoff still sees the piece as drawn (rec); it models the valleys.
+            # H-plan walk: every tied end (both wings of an H) gets its valleys.
             _span_gable(spec['x0'], spec['y0'], spec['x1'], spec['y1'],
                         spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
                         spec['axis'], spec['ridge_at'], spec['peak'],
                         cap0, cap1, cap0, cap1, spec['kit0'], spec['kit1'], rec)
-            ex = _tied_rect(spec, tie)
+            ex = (spec['x0'], spec['y0'], spec['x1'], spec['y1'])
+            for tie in ties:
+                ex = _tied_rect(dict(spec, x0=ex[0], y0=ex[1], x1=ex[2], y1=ex[3]), tie)
+            ends = {t['end'] for t in ties}
+            c0, c1 = cap0 and 'a0' not in ends, cap1 and 'a1' not in ends
             fs = _span_gable(
                 ex[0], ex[1], ex[2], ex[3],
                 spec['plate'], spec['pitch'], spec['eave'], spec['lift'],
                 spec['axis'], spec['ridge_at'], spec['peak'],
-                cap0 and tie['end'] != 'a0', cap1 and tie['end'] != 'a1',
-                cap0 and tie['end'] != 'a0', cap1 and tie['end'] != 'a1',
-                spec['kit0'], spec['kit1'], None)
-            faces.extend(_clip_faces_above_plane(fs, tie['plane']))
+                c0, c1, c0, c1, spec['kit0'], spec['kit1'], None)
+            for tie in ties:
+                fs = _clip_faces_above_plane(fs, tie['plane'])
+            faces.extend(fs)
             continue
         faces.extend(_span_gable(
             spec['x0'], spec['y0'], spec['x1'], spec['y1'],
@@ -5021,7 +5067,12 @@ def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_st
         eave = _num_or_none(d.get('overhang_in'))
         if eave is None:
             eave = eave_default
-        out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, st, eave, story + 1))
+        # H-plan walk: a wing piece's gambrel runs its ridge the way the wing's does (the
+        # duplex's rear unit was a gambrel across its 12 ft depth with its end wall
+        # standing in the courtyard), so the wings can tie into it in valleys.
+        ridge = d.get('ridge') if d.get('_wing') and d.get('ridge') in ('x', 'y') else None
+        out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, st, eave, story + 1,
+                               ridge=ridge))
     return out
 
 
@@ -5099,7 +5150,29 @@ def _gable_profile(spec):
 
 
 def _cross_gable_tie(a, specs, tol=1.5, same_plate=True):
-    """How gable piece a ties into a taller roof whose eave side it butts, or None.
+    """The first tie of gable piece a (see _cross_gable_ties), or None."""
+    ties = _cross_gable_ties(a, specs, tol=tol, same_plate=same_plate, strict=True)
+    return ties[0] if ties else None
+
+
+def _cross_gable_ties(a, specs, tol=1.5, same_plate=True, strict=False):
+    """Every tie of gable piece a into a roof whose eave side one of its ridge ends butts
+    (at most one per end), as dicts like _cross_gable_tie's.
+
+    H-plan walk / owner roof tie-in standard: a center block between two wings ties into
+    BOTH wings (only the first tie was used, so the other end stopped in a butt joint with
+    its gable end wall poking up through the wing's slope), and a wing whose ridge is as
+    high as the roof it meets (a U-plan's front wings and rear units) runs its ridge back
+    to that roof's ridge with valleys (strict=True keeps the old rule: a lower ridge only)."""
+    out = []
+    for t in _cross_gable_tie_iter(a, specs, tol, same_plate, strict):
+        if all(o['end'] != t['end'] for o in out):
+            out.append(t)
+    return out
+
+
+def _cross_gable_tie_iter(a, specs, tol=1.5, same_plate=True, strict=True):
+    """How gable piece a ties into a taller roof whose eave side it butts.
 
     a's ridge end sits on the other piece b's eave edge (b's ridge runs across a's), a's
     span is inside b's length, both stand on the same plate, and a's ridge peak is lower
@@ -5126,12 +5199,11 @@ def _cross_gable_tie(a, specs, tol=1.5, same_plate=True):
             k, heel, edge = (pb - hhi) / rhi, hhi, b['s1']
         else:
             k, heel, edge = (pb - hlo) / rlo, hlo, b['s0']
-        if k <= 1e-6 or pa >= pb - 2.0:
+        if k <= 1e-6 or (pa >= pb - 2.0 if strict else pa > pb + 0.5):
             continue
         reach = (pa - heel) / k + 6.0      # plan distance from b's eave edge to a's ridge peak
         plane = (1 if a['axis'] == 'y' else 0, edge, heel, k, 1.0 if side == 'hi' else -1.0)
-        return {'end': end, 'reach': reach, 'plane': plane}
-    return None
+        yield {'end': end, 'reach': reach, 'plane': plane}
 
 
 def _tied_rect(spec, tie):
@@ -6277,12 +6349,13 @@ def _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     return faces
 
 
-def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
-    """Steep lower slope, shallow upper slope. The gable spans the width."""
+def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True):
+    """Steep lower slope, shallow upper slope. The gable spans the width (ridge along y)
+    unless along_y is False (ridge along x: a wing piece whose ridge runs that way)."""
     faces = []
     steep = min(16.0, pitch + 6.0) / 12.0
     shallow = max(3.0, pitch * 0.55) / 12.0
-    along_y = True  # gambrel spans the width, same as the gable
+    along_y = bool(along_y)
     if along_y:
         run = W / 2
         b = run * 0.42
@@ -7765,6 +7838,15 @@ def _drawn_deck_frame(house_bb, bb, tol=30.0):
         return None
     fr['side'] = side
     return fr
+
+
+def _room_cover(room, plan_cover):
+    """H-plan walk bug 4: a deck / porch room's own cover (its 'deck_cover'), else the
+    plan-wide Deck cover."""
+    own = room.get('deck_cover') if isinstance(room, dict) else None
+    if isinstance(own, dict) and own.get('style'):
+        return own
+    return plan_cover
 
 
 def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
@@ -10926,6 +11008,222 @@ def _aframe_court_sides(pieces, over=AFRAME_COURT_OVER):
     return out
 
 
+def _poly_side(vs, hfun, sign):
+    """The part of polygon vs where sign * hfun(p) >= 0 (None when empty)."""
+    h = [sign * hfun(p) for p in vs]
+    if min(h) >= -1e-6:
+        return list(vs)
+    if max(h) <= 1e-6:
+        return None
+    out = []
+    n = len(vs)
+    for i in range(n):
+        p, q = vs[i], vs[(i + 1) % n]
+        hp, hq = h[i], h[(i + 1) % n]
+        if hp >= 0:
+            out.append(tuple(p))
+        if (hp >= 0) != (hq >= 0):
+            t = hp / (hp - hq)
+            out.append(tuple(p[k] + (q[k] - p[k]) * t for k in range(3)))
+    return out if len(out) >= 3 else None
+
+
+def _roof_planes(faces):
+    """Upward-facing roof planes of one convex roof: [(nx, ny, nz, d)] with n.p = d, nz > 0."""
+    out = []
+    for f in faces:
+        if f.get('m') != 'roof':
+            continue
+        vs = f.get('v') or ()
+        if len(vs) < 3:
+            continue
+        nx = ny = nz = 0.0
+        for i in range(len(vs)):
+            x1, y1, z1 = vs[i]
+            x2, y2, z2 = vs[(i + 1) % len(vs)]
+            nx += (y1 - y2) * (z1 + z2)
+            ny += (z1 - z2) * (x1 + x2)
+            nz += (x1 - x2) * (y1 + y2)
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if ln < 1e-9:
+            continue
+        nx, ny, nz = nx / ln, ny / ln, nz / ln
+        if nz < 0:
+            nx, ny, nz = -nx, -ny, -nz
+        if nz < 0.05:
+            continue
+        d = sum(nx * p[0] + ny * p[1] + nz * p[2] for p in vs) / len(vs)
+        if not any(abs(nx - a) < 1e-4 and abs(ny - b) < 1e-4 and abs(d - e) < 0.5
+                   for a, b, _c, e in out):
+            out.append((nx, ny, nz, d))
+    return out
+
+
+def _split_by_box(vs, box):
+    """(inside, [outside pieces]) of polygon vs against the plan box (x0, y0, x1, y1)."""
+    sides = ((lambda p: p[0] - box[0]), (lambda p: box[2] - p[0]),
+             (lambda p: p[1] - box[1]), (lambda p: box[3] - p[1]))
+    outside, rest = [], vs
+    for fn in sides:
+        o = _poly_side(rest, fn, -1.0)
+        if o:
+            outside.append(o)
+        rest = _poly_side(rest, fn, 1.0)
+        if not rest:
+            break
+    return rest, outside
+
+
+def _clip_faces_above_roof(faces, planes, box=None):
+    """Keep the part of each face on or above a convex roof (z >= the lowest of its planes),
+    so a wing roof run into that roof stops on it in valleys. Only the part of a face over
+    the plan box (x0, y0, x1, y1) of that roof is cut; the rest is kept as it is."""
+    if not planes:
+        return list(faces)
+    funcs = [(lambda p, pl=pl: p[2] - (pl[3] - pl[0] * p[0] - pl[1] * p[1]) / pl[2])
+             for pl in planes]
+    out = []
+    for f in faces:
+        vs = [tuple(v) for v in (f.get('v') or ())]
+        if len(vs) < 3:
+            out.append(f)
+            continue
+        if box is not None:
+            if (max(v[0] for v in vs) <= box[0] or min(v[0] for v in vs) >= box[2]
+                    or max(v[1] for v in vs) <= box[1] or min(v[1] for v in vs) >= box[3]):
+                out.append(f)
+                continue
+            inside, outside = _split_by_box(vs, box)
+            if outside:
+                for poly in outside:
+                    g = dict(f)
+                    g['v'] = poly
+                    out.append(g)
+                if not inside:
+                    continue
+                f = dict(f)
+                f['v'] = inside
+                vs = inside
+        if any(min(fn(v) for v in vs) >= -1e-6 for fn in funcs):
+            out.append(f)
+            continue
+        if all(max(fn(v) for v in vs) <= 1e-6 for fn in funcs):
+            continue                                  # buried under the other roof
+        rest, kept = [vs], []
+        for fn in funcs:
+            nxt = []
+            for poly in rest:
+                a = _poly_side(poly, fn, 1.0)
+                b = _poly_side(poly, fn, -1.0)
+                if a:
+                    kept.append(a)
+                if b:
+                    nxt.append(b)
+            rest = nxt
+            if not rest:
+                break
+        for poly in kept:
+            g = dict(f)
+            g['v'] = poly
+            out.append(g)
+    return out
+
+
+def _roof_axis_of_faces(faces):
+    """'y' when a roof's slopes face +-x (its ridge runs along y), else 'x'."""
+    sx = sy = 0.0
+    for f in faces:
+        if f.get('m') != 'roof' or len(f.get('v') or ()) < 3:
+            continue
+        vs = f['v']
+        nx = ny = nz = 0.0
+        for i in range(len(vs)):
+            x1, y1, z1 = vs[i]
+            x2, y2, z2 = vs[(i + 1) % len(vs)]
+            nx += (y1 - y2) * (z1 + z2)
+            ny += (z1 - z2) * (x1 + x2)
+            nz += (x1 - x2) * (y1 + y2)
+        sx += abs(nx)
+        sy += abs(ny)
+    return 'y' if sx >= sy else 'x'
+
+
+def _tied_shape_wing_faces(pieces, wall_h, roof_pitch, eave_in, style, n_stories=1):
+    """Shed / flat / gambrel / mansard / A-frame (and the other picks) on each wing piece,
+    with the owner's roof tie-in standard: a wing whose ridge end butts another wing's
+    eave side (same plate, its roof no taller) runs on into that roof up to its ridge and
+    is cut off on that roof's slopes, so the two roofs meet in valleys instead of a butt
+    joint with the wing's end wall standing up through the other roof."""
+    pieces = [q for q in pieces or () if q.get('type') == 'roof']
+
+    def rect(q):
+        x, y = float(q.get('x', 0)), float(q.get('y', 0))
+        return (x, y, x + float(q.get('w', 0)), y + float(q.get('h', 0)))
+
+    def build(q, r=None):
+        if r is not None:
+            q = dict(q, x=r[0], y=r[1], w=r[2] - r[0], h=r[3] - r[1])
+        return _drawn_shape_roof_faces(pieces, wall_h, roof_pitch, eave_in, style,
+                                       n_stories, pieces=[q]) or []
+
+    built = [build(q) for q in pieces]
+    info = []
+    for q, fs in zip(pieces, built):
+        roof = [f for f in fs if f.get('m') == 'roof']
+        top = max((v[2] for f in roof for v in f['v']), default=None)
+        info.append({'r': rect(q), 'axis': _roof_axis_of_faces(fs) if roof else None,
+                     'top': top, 'plate': float(q.get('plate_in') or 0.0), 'faces': fs,
+                     'ridge': [v for f in roof for v in f['v'] if top is not None
+                               and v[2] >= top - 0.5]})
+    out = []
+    for i, (q, a) in enumerate(zip(pieces, info)):
+        if a['axis'] is None:
+            out.extend(a['faces'])
+            continue
+        ra = a['r']
+        ext = list(ra)
+        partners = []
+        for j, b in enumerate(info):
+            if j == i or b['axis'] is None or b['axis'] == a['axis'] or not b['ridge']:
+                continue
+            if abs(b['plate'] - a['plate']) > 1.5 or b['top'] < a['top'] - 0.5:
+                continue
+            rb = b['r']
+            if a['axis'] == 'y':
+                lo, hi, cross = 1, 3, (0, 2)
+            else:
+                lo, hi, cross = 0, 2, (1, 3)
+            if ra[cross[0]] < rb[cross[0]] - 1.5 or ra[cross[1]] > rb[cross[1]] + 1.5:
+                continue
+            k = 1 if a['axis'] == 'y' else 0
+            ridge_at = sum(v[k] for v in b['ridge']) / len(b['ridge'])
+            # b's high line has to sit about mid-way across it (a shed whose low eave a
+            # butts would carry a's roof on across all of b): no tie then.
+            half = (rb[hi] - rb[lo]) / 2.0 + float(eave_in or 0.0) + 1.0
+            if abs(ra[lo] - rb[hi]) <= 1.5 and rb[hi] - ridge_at > half:
+                continue
+            if abs(ra[hi] - rb[lo]) <= 1.5 and ridge_at - rb[lo] > half:
+                continue
+            if abs(ra[lo] - rb[hi]) <= 1.5:              # b lies before a's low end
+                ext[lo] = min(ext[lo], min(ridge_at, rb[hi]))
+            elif abs(ra[hi] - rb[lo]) <= 1.5:            # b lies past a's high end
+                ext[hi] = max(ext[hi], max(ridge_at, rb[lo]))
+            else:
+                continue
+            partners.append(b)
+        if not partners:
+            out.extend(a['faces'])
+            continue
+        fs = build(q, tuple(ext))
+        for b in partners:
+            rb = b['r']
+            e = float(eave_in or 0.0) + 1.0
+            fs = _clip_faces_above_roof(fs, _roof_planes(b['faces']),
+                                        (rb[0] - e, rb[1] - e, rb[2] + e, rb[3] + e))
+        out.extend(fs)
+    return out
+
+
 def _clip_aframe_court(faces, pieces, over=AFRAME_COURT_OVER):
     """Clip each wing / bay A-frame's roof, end wings, side walls and fascia back to
     over past the wall on every side that faces open ground inside the plan box."""
@@ -11548,8 +11846,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             # gets the picked roof (a plain L keeps its one roof).
             _open_box = (roof_style in _OPEN_BOX_WING_STYLES and _wings_leave_open_box(_wp))
             if (len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1 or _open_box):
-                shape_raw = _drawn_shape_roof_faces(_wp, wall_h, roof_pitch, eave_in,
-                                                    roof_style, n_stories)
+                # Owner roof tie-in standard: each wing runs back into the roof it meets
+                # with valleys (no butt joints, no end walls poking through its slope).
+                shape_raw = _tied_shape_wing_faces(_wp, wall_h, roof_pitch, eave_in,
+                                                   roof_style, n_stories)
                 if shape_raw and roof_style == 'aframe' and _open_box:
                     # Duplex A-frame follow-up: keep the long A-frame eaves off the courtyard
                     shape_raw = _clip_aframe_court(shape_raw, _wp)
@@ -11914,6 +12214,13 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     if ground and ground_bb:
         _ground(faces, ground_bb, kind,
                 walkout_plan(items, walkout, kind, wall_h) if kind == 'basement' else None)
+        # H-plan walk bug 1: the ground carries the plan's street side (the front entry's
+        # side, the one View > Front shows) so the yard dressing does not guess it again.
+        _fd = front_direction(items)
+        if _fd is not None:
+            for _gf in faces:
+                if _gf.get('m') == 'ground':
+                    _gf['front_dir'] = _fd
     _dcov = (pole or {}).get('deck_cover') if structure != 'pole' else None
     _dsurf = (pole or {}).get('deck_surface') if structure != 'pole' else None
     for g in groups:
@@ -11936,10 +12243,12 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     _add_kind_deck(faces, g, kind, _house, _lay)
                     # Deck cover (awning / pergola) on a Deck-tool deck against the house:
                     # it was only drawn for old label decks, so a checked awning never showed.
-                    if _dcov and primary and _lay and not _lay.get('patio') and not _has_roof:
+                    # H-plan walk bug 4: a deck / porch with its own cover uses it.
+                    _cv = _room_cover(_dr, _dcov)
+                    if _cv and primary and _lay and not _lay.get('patio') and not _has_roof:
                         _frk = _drawn_deck_frame(primary['bb'], _lay['bb'])
                         if _frk:
-                            _add_deck_cover(faces, _frk, _dcov, wall_h, _grade_z(kind),
+                            _add_deck_cover(faces, _frk, _cv, wall_h, _grade_z(kind),
                                             deck_h_in=float(_lay['height_in']))
                 # A porch roof that is drawn (a roof item over the porch) is kept.
                 # It follows the house roof: the 3D Gable/Hip pick and the house
@@ -11987,8 +12296,9 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                    and _fl._est()._post_at_room(d, _room)]
             _add_drawn_deck(faces, g['bb'], kind, surface=_dsurf, frame=_fr,
                             house_rooms=_hr, spacing=_sp, drawn_posts=_dp)
-            if _fr and _dcov:
-                _add_deck_cover(faces, _fr, _dcov, wall_h, _grade_z(kind))
+            _cv = _room_cover(_room, _dcov)
+            if _fr and _cv:
+                _add_deck_cover(faces, _fr, _cv, wall_h, _grade_z(kind))
             continue
         # A-frame walk bug 5: a loft tucked inside the roof is not a story of its own
         # (the roof stands on the floor below's plate, over it).
