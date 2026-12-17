@@ -1962,6 +1962,8 @@ class _FeetBox(QLineEdit):
             return 0.0
         if self._zero_text and text.lower() == self._zero_text.lower():
             return 0.0
+        if text.lower() == 'auto':          # Colonial walk bug 2: Auto is typed as 0
+            return 0.0
         sign = -1.0 if text.startswith('-') else 1.0
         body = text[1:].strip() if sign < 0 else text
         parsed = parse_user_length_in(body, allow_zero=True)
@@ -2181,6 +2183,8 @@ class MainWindow(QMainWindow):
         self._canvas = CADCanvas(self)
         self._canvas._upper_floor_elev_hook = self._upper_floor_elev_on_draw
         self._canvas._after_open_hook = self._after_project_open
+        # Colonial walk bug 1: upper floors at Auto follow the room below after every change.
+        self._canvas._undo_stack.indexChanged.connect(self._resync_auto_upper_floors)
 
         self._build_menu()
         self._build_ribbon()       # sets up _tab_stack, all combos/buttons
@@ -12656,7 +12660,23 @@ class MainWindow(QMainWindow):
                 height if height > 1.0 else None,      # room wall height (None = building)
                 None, None, 'y', None, None,
             )
-        if new == old:
+        # Colonial walk bug 2: on an upper floor, 0 / Auto / an empty Floor box goes back
+        # to Auto (stands on the room below) instead of a typed 0 in; a new height typed
+        # is a typed (fixed) floor. Room and wall only.
+        old_auto = getattr(item, '_elev_auto', None)
+        new_auto = old_auto
+        if not isinstance(item, RoofItem):
+            if story >= 2 and elev < 0.5:
+                new_auto = True
+                if new[1] is not None and new[1] < 0.5:
+                    new = (new[0], None) + tuple(new[2:])
+            elif story >= 2:
+                own = getattr(item, 'elev_in', None)
+                if own is None or abs(float(own) - float(elev)) > 0.5 or old[0] != story:
+                    new_auto = False
+            else:
+                new_auto = None
+        if new == old and new_auto == old_auto:
             return
         # Lake house walk carry-over 1: rooms / walls on the floor above that stand on
         # this room (Auto) move with its new top (a 9 ft Living lifts the 2nd floor to 9 ft).
@@ -12689,17 +12709,21 @@ class MainWindow(QMainWindow):
                 finally:
                     self._props_updating = False
 
-        def _a(it=item, state=new):
+        def _a(it=item, state=new, au=new_auto):
+            it._elev_auto = au
             _write(it, state)
             for u, _oz, nz in ups:
                 u.elev_in = nz
                 u.update()
+            self._resync_auto_upper_floors()
 
-        def _r(it=item, state=old):
+        def _r(it=item, state=old, au=old_auto):
+            it._elev_auto = au
             _write(it, state)
             for u, oz, _nz in ups:
                 u.elev_in = oz
                 u.update()
+            self._resync_auto_upper_floors()
 
         def _apply():
             try:
@@ -14128,6 +14152,7 @@ class MainWindow(QMainWindow):
         into one corner). Fit once more after the window settles its size."""
         try:
             self._restack_upper_floors_on_open()
+            self._resync_auto_upper_floors()
             self._canvas.zoom_fit()
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
@@ -14209,6 +14234,76 @@ class MainWindow(QMainWindow):
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._restack_upper_floors_on_open')
 
+    def _auto_floor_flag(self, item, z, wall_h):
+        """Colonial walk bug 1: True when an upper-floor room / wall is at Auto (stands on
+        the room below). Set once from what it holds (no elevation, the story default, or
+        already the height of the room below), then kept until a height is typed."""
+        flag = getattr(item, '_elev_auto', None)
+        if flag is not None:
+            return bool(flag)
+        from items import parse_story
+        from viewer3d import _auto_upper_elev
+        own = getattr(item, 'elev_in', None)
+        st = parse_story(getattr(item, 'story', 1), 1)
+        auto = (own is None or _auto_upper_elev(own, st, wall_h)
+                or (z is not None and abs(float(own) - float(z)) < 0.5))
+        item._elev_auto = bool(auto)
+        return item._elev_auto
+
+    def _resync_auto_upper_floors(self, *_):
+        """Colonial walk bug 1: after every plan change (draw, resize, move, undo / redo,
+        a wall height below) an upper floor at Auto stands on the room below it again, so
+        resizing a 2nd-floor room never freezes it at 8 ft. Typed heights are left alone."""
+        if getattr(self, '_auto_floor_busy', False):
+            return
+        try:
+            from items import parse_story
+            sc = self._canvas.scene()
+            if not any(getattr(it, 'item_type', '') in ('room', 'wall')
+                       and parse_story(getattr(it, 'story', 1), 1) >= 2
+                       and it.parentItem() is None for it in sc.items()):
+                return
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._resync_auto_upper_floors')
+            return
+        self._auto_floor_busy = True
+        changed = []
+        try:
+            from viewer3d import floor_elevation_below, _story_z0
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            pairs = self._plan_story_dicts()
+            dicts = [d for _i, d in pairs]
+            ups = [(it, d) for it, d in pairs if parse_story(getattr(it, 'story', 1), 1) >= 2]
+            for it, d in sorted(ups, key=lambda p: parse_story(getattr(p[0], 'story', 1), 1)):
+                st = parse_story(getattr(it, 'story', 1), 1)
+                z = floor_elevation_below(d, dicts, wall_h)
+                if z is None:
+                    z = _story_z0(st, wall_h)
+                if not self._auto_floor_flag(it, z, wall_h):
+                    continue
+                own = getattr(it, 'elev_in', None)
+                if own is None or abs(float(own) - float(z)) > 0.5:
+                    it.elev_in = float(z)
+                    d['elev_in'] = float(z)
+                    it.update()
+                    changed.append(it)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._resync_auto_upper_floors')
+        finally:
+            self._auto_floor_busy = False
+        if changed:
+            try:
+                sel = self._canvas.scene().selectedItems()
+                if len(sel) == 1 and sel[0] in changed:
+                    prev = self._props_updating
+                    self._props_updating = True
+                    try:
+                        self._fill_prop_elev(sel[0])
+                    finally:
+                        self._props_updating = prev
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._resync_auto_upper_floors')
+
     def _upper_floor_hint(self, item):
         """Lake house walk N9: the Properties line under Floor for an upper-floor room or
         wall: which room below it stands on and that the height follows it."""
@@ -14229,11 +14324,13 @@ class MainWindow(QMainWindow):
             if z is None or below is None:
                 return 'No room below on the floor under this one.'
             name = str(below.get('label') or '').strip() or 'the room'
-            own = getattr(item, 'elev_in', None)
-            if own is None or abs(float(own) - z) < 0.5:
+            # Colonial walk bugs 1-2: Auto is a setting (it follows the room below through
+            # resizes and moves), not whatever number happens to match.
+            if self._auto_floor_flag(item, z, wall_h):
                 return (f"Auto ({_ft(z / 12.0)}): stands on {name} below and "
                         f"follows its wall height.")
-            return (f"Typed. {name} below tops out at {_ft(z / 12.0)}; type 0 for Auto.")
+            return (f"Typed. {name} below tops out at {_ft(z / 12.0)}; clear the box or "
+                    f"type Auto (or 0) to go back to Auto.")
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._upper_floor_hint')
             return ''
