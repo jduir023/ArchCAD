@@ -294,6 +294,11 @@ def door_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
         _hinges(faces, P, s1 - 0.25, -1.0, za, zb, y_face, side, lift, style)
         return
     color = INTERIOR_LEAF if style == 'interior' else None
+    dtype = op.get('dtype') or 'single'
+    if dtype in ('double', 'slider', 'pocket', 'bifold'):
+        _typed_leaves(faces, P, s0, s1, za, zb, y0, y1, y_face, side, half, t, style, lift,
+                      color, dtype)
+        return
     a0, a1 = s0 + 0.25, s1 - 0.25
     _leaf(faces, P, a0, a1, za, zb, y0, y1, style, lift, color)
     if hinge == s0:
@@ -303,6 +308,53 @@ def door_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
         latch, toward_latch = a0, 1.0
         _hinges(faces, P, a1, -1.0, za, zb, y_face, side, lift, style)
     _hardware(faces, P, latch, toward_latch, za, y0, y1, lift, style)
+
+
+def _typed_leaves(faces, P, s0, s1, za, zb, y0, y1, y_face, side, half, t, style, lift, color, dtype):
+    """Barndo walk bug 6: a pair of hinged leaves, a two-panel slider (panels on two tracks),
+    a pocket door (one leaf, pull cups, no hinges) or a bifold (folding panels)."""
+    hw = HARDWARE_DARK if style in ('entry', 'storefront') else HARDWARE_NICKEL
+    a0, a1 = s0 + 0.25, s1 - 0.25
+    mid = (a0 + a1) / 2.0
+    if dtype == 'double':
+        _leaf(faces, P, a0, mid - 0.1, za, zb, y0, y1, style, lift, color)
+        _leaf(faces, P, mid + 0.1, a1, za, zb, y0, y1, style, lift, color)
+        _hardware(faces, P, mid - 0.1, -1.0, za, y0, y1, lift, style)
+        _hardware(faces, P, mid + 0.1, 1.0, za, y0, y1, lift, style)
+        _hinges(faces, P, a0, 1.0, za, zb, y_face, side, lift, style)
+        _hinges(faces, P, a1, -1.0, za, zb, y_face, side, lift, style)
+        return
+    if dtype == 'slider':
+        tt = min(t, max(0.6, half - 0.2))
+        ov = min(2.0, (a1 - a0) * 0.04)
+        sty = style if style in ('glass', 'storefront') else ('glass' if style == 'entry' else style)
+        _leaf(faces, P, a0, mid + ov, za, zb, -tt - 0.05, -0.05, sty, lift, color)
+        _leaf(faces, P, mid - ov, a1, za, zb, 0.05, tt + 0.05, sty, lift, color)
+        for s, ya, yb in ((a0 + 2.5, -tt - 1.2, -tt - 0.05), (a1 - 2.5, tt + 0.05, tt + 1.2)):
+            box(faces, P, s - 0.5, s + 0.5, ya, yb, za + 30.0, za + 46.0, 'trim', lift, 'hardware', hw)
+        return
+    if dtype == 'pocket':
+        ym = (y0 + y1) / 2.0
+        tt = min(t, 1.375)
+        _leaf(faces, P, a0, a1, za, zb, ym - tt / 2.0, ym + tt / 2.0, style, lift, color)
+        s = a1 - 2.0
+        for ya, yb in ((ym + tt / 2.0, ym + tt / 2.0 + 0.3), (ym - tt / 2.0 - 0.3, ym - tt / 2.0)):
+            box(faces, P, s - 1.0, s + 1.0, ya, yb, za + 34.0, za + 38.0, 'trim', lift, 'hardware', hw)
+        return
+    # bifold: panels folding in pairs, every other one set back a little so the folds read
+    n = 4 if (a1 - a0) >= 30.0 else 2
+    pw = (a1 - a0) / n
+    tt = min(t, 1.125)
+    for i in range(n):
+        p0 = a0 + i * pw + (0.1 if i else 0.0)
+        p1 = a0 + (i + 1) * pw - (0.1 if i < n - 1 else 0.0)
+        off = side * (0.4 if i % 2 else 0.0)
+        yc = y_face - side * tt / 2.0 + off
+        _leaf(faces, P, p0, p1, za, zb, yc - tt / 2.0, yc + tt / 2.0, style, lift, color)
+    for i in (n // 2 - 1, n // 2):
+        s = a0 + (i + (1 if i < n // 2 else 0)) * pw + (-1.5 if i < n // 2 else 1.5)
+        box(faces, P, s - 0.6, s + 0.6, y_face, y_face + side * 1.6, za + 34.0, za + 37.0,
+            'trim', lift, 'hardware', hw)
 
 
 def _overhead(faces, P, s0, s1, oz0, oz1, ext, half, lift, open_frac=0.0):

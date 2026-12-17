@@ -1751,6 +1751,8 @@ def _rich_opening(op, d, p0, p1, out_sign=None):
         op['open_frac'] = d.get('open_frac')      # UX1: overhead doors roll up (0 closed .. 1 open)
     op['swing'] = ds.swing
     op['direction'] = ds.direction
+    from door_styles import door_type_of
+    op['dtype'] = door_type_of(d)                 # Barndo walk bug 6: double / slider / pocket / bifold
     rot = math.radians(float(d.get('rotation', 0)))
     side = 1.0 if ds.direction == 'out' else -1.0
     if out_sign is not None:

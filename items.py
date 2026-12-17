@@ -17,7 +17,8 @@ from PySide6.QtGui     import (QPen, QBrush, QColor, QPainterPath,
 from door_styles import GARAGE_MIN_W_BARN_IN as _GARAGE_MIN_W_BARN_IN
 from door_styles import (DOOR_STYLES, SWINGS, DIRECTIONS, DEFAULT_STYLE,
                          DEFAULT_SWING, DEFAULT_DIRECTION, DoorStyle,
-                         validate_door_style, preset_for)
+                         validate_door_style, preset_for, DOOR_TYPES,
+                         DEFAULT_DOOR_TYPE)
 from metal_palette import (WallFinish, color_name, CLADDING, WAINSCOT_TYPES,
                           is_json_int, json_keep_num,
                            STONE_STYLES)
@@ -1482,6 +1483,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         self.direction  = DEFAULT_DIRECTION
         # Overhead doors: how far the door is rolled up in 3D, 0 closed .. 1 open (omitted from the file at 0)
         self.open_frac  = 0.0
+        # Barndo walk bug 6: single / double / slider / pocket / bifold (overhead is a style).
+        self.door_type  = DEFAULT_DOOR_TYPE
         # Exterior access in the 3D view (t798u / t799u). Defaults are not saved.
         self.access     = dict(DOOR_ACCESS_DEFAULT)
 
@@ -1519,6 +1522,36 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
 
     def style_state(self):
         return (self.door_style, self.swing, self.direction)
+
+    def kind_of_door(self) -> str:
+        """Barndo walk bug 6: the type shown in the Door tool and Properties."""
+        if self.door_style == 'overhead':
+            return 'overhead'
+        return self.door_type if self.door_type in DOOR_TYPES else DEFAULT_DOOR_TYPE
+
+    def set_door_type(self, kind) -> None:
+        """Barndo walk bug 6: pick the door type. Overhead switches the style to the overhead
+        garage door; any other type on an overhead door makes it a solid exterior door."""
+        kind = kind if kind in DOOR_TYPES else DEFAULT_DOOR_TYPE
+        if kind == 'overhead':
+            if self.door_style != 'overhead':
+                self.set_style('overhead')
+            self.door_type = DEFAULT_DOOR_TYPE
+        else:
+            if self.door_style == 'overhead':
+                self.set_style('entry')
+            self.prepareGeometryChange()
+            self.door_type = kind
+        self.update()
+
+    def type_state(self):
+        return (self.door_style, self.door_type)
+
+    def restore_type_state(self, st) -> None:
+        self.set_style(st[0])
+        self.prepareGeometryChange()
+        self.door_type = st[1] if st[1] in DOOR_TYPES else DEFAULT_DOOR_TYPE
+        self.update()
 
     def set_open_frac(self, frac) -> None:
         """Overhead door position, 0 (closed) .. 1 (fully open); anything else is clamped."""
@@ -1582,6 +1615,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         # change the side, so a placed door covers both).
         if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out' or self.scene() is not None:
             r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        if getattr(self, 'door_type', '') == 'pocket':
+            r = r.united(QRectF(-w - 2.0, -m - 4, w + 4.0, 2 * m + 8))   # Barndo walk bug 6: the pocket
         al = self._access_layout()
         if al:
             t0, t1, _d0, d1 = al[1]['foot']
@@ -1765,6 +1800,10 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             # Open passage: jambs only, no leaf.
             _lbl(painter, ft_str, w / 2, side * (depth / 2 + 12))
             _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
+        elif self.kind_of_door() in ('slider', 'pocket', 'bifold'):
+            self._paint_door_type(painter, pen, col, w, depth, side)
+            _lbl(painter, ft_str, w / 2, side * (depth / 2 + 14))
+            _lbl(painter, in_str, w / 2, -side * (depth / 2 + 12))
         else:
             painter.save()
             # Right-hand swing mirrors the hinge to the far jamb; 'out'
@@ -1774,7 +1813,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                 painter.scale(-1, 1)
             if out:
                 painter.scale(1, -1)
-            leaves = ((0.0, w),) if style != 'storefront' else ((0.0, w / 2), (w, -w / 2))
+            pair = style == 'storefront' or self.kind_of_door() == 'double'
+            leaves = ((0.0, w / 2), (w, -w / 2)) if pair else ((0.0, w),)
             for hx, lw in leaves:
                 # Closed swing: leaf drawn to the open (90°) position + full
                 # quarter arc back to the latch jamb.
@@ -1823,6 +1863,41 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         # Rotation handle (only when selected)
         self._draw_rot_handle(painter)
 
+    def _paint_door_type(self, painter, pen, col, w, depth, side) -> None:
+        """Barndo walk bug 6: plan symbols for a slider (two offset panels), a pocket door
+        (leaf plus the dashed pocket in the wall) and a bifold (folding panel zigzag)."""
+        kind = self.kind_of_door()
+        thin = QPen(col, 1)
+        thin.setCosmetic(True)
+        dash = QPen(col, 1, Qt.PenStyle.DashLine)
+        dash.setCosmetic(True)
+        if kind == 'slider':
+            ov = min(4.0, w * 0.06)
+            painter.drawRect(QRectF(0.0, -1.75, w / 2.0 + ov, 1.5))
+            painter.drawRect(QRectF(w / 2.0 - ov, 0.25, w / 2.0 + ov, 1.5))
+            painter.setPen(thin)
+            a = side * (depth / 2.0 + 4.0)
+            painter.drawLine(QLineF(w * 0.3, a, w * 0.7, a))
+            painter.drawLine(QLineF(w * 0.7, a, w * 0.64, a - 2.5))
+            painter.drawLine(QLineF(w * 0.7, a, w * 0.64, a + 2.5))
+            painter.setPen(pen)
+        elif kind == 'pocket':
+            painter.drawRect(QRectF(0.0, -0.75, w, 1.5))
+            painter.setPen(dash)
+            painter.drawRect(QRectF(-w, -depth / 2.0 + 1.0, w, depth - 2.0))
+            painter.setPen(pen)
+        else:                                       # bifold
+            n = 4 if w >= 30.0 else 2
+            pw = w / n
+            fold = side * min(pw * 0.8, 10.0)
+            path = QPainterPath()
+            path.moveTo(0.0, 0.0)
+            for i in range(n):
+                x0 = i * pw
+                path.lineTo(x0 + pw / 2.0, fold)
+                path.lineTo(x0 + pw, 0.0)
+            painter.drawPath(path)
+
     def to_dict(self) -> dict:
         p = self.pos()
         d = {
@@ -1841,6 +1916,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                 wide = False
             if wide:   # UX1-fix: a wide door keeps its style on re-open (no re-inference)
                 d['door_style'] = self.door_style or DEFAULT_STYLE
+        if self.kind_of_door() not in (DEFAULT_DOOR_TYPE, 'overhead'):
+            d['door_type'] = self.door_type    # Barndo walk bug 6 (single is not saved)
         if self.open_frac > 0.0:               # BUG-6f760a3-3: saved so the 3D overhead door stays open
             d['open_frac'] = round(float(self.open_frac), 4)
         for k, v in self.access.items():       # omits defaults, so old files stay as they were
@@ -1857,6 +1934,8 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         s = validate_door_style(d)
         item.door_style, item.swing, item.direction = s.style, s.swing, s.direction
         item._style_explicit = True   # resolved once at load (saved, or inferred for an old file)
+        if d.get('door_type') in DOOR_TYPES and d.get('door_type') != 'overhead':
+            item.door_type = d['door_type']
         if d.get('open_frac') is not None:
             item.set_open_frac(d.get('open_frac'))
         for k, dv in DOOR_ACCESS_DEFAULT.items():
@@ -1874,6 +1953,9 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         head = 'Door'
         if self.door_style != DEFAULT_STYLE:
             head = DOOR_STYLES.get(self.door_style, 'Door')
+        kind = self.kind_of_door()
+        if kind not in (DEFAULT_DOOR_TYPE, 'overhead'):
+            head += f' — {DOOR_TYPES[kind]}'     # Barndo walk bug 6
         # CP-UI-067: the width shows once here; Properties W has it in ft-in.
         return (f"{head}\n  {int(self.door_width)}\" \u00d7 {int(self.door_height)}\" (W\u00d7H)\n"
                 f"  Angle: {self.rotation():.0f}\u00b0")

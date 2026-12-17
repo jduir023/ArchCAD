@@ -2579,6 +2579,16 @@ class MainWindow(QMainWindow):
         # Picking the style that is already showing (the first Interior pick)
         # should still offer its size.
         self._cmb_door_style.activated.connect(self._on_door_style_changed)
+        # Barndo walk bug 6: door type (single / double / slider / pocket / bifold / overhead).
+        from door_styles import DOOR_TYPES as _DT
+        self._cmb_door_type = QComboBox()
+        for _k, _lab in _DT.items():
+            self._cmb_door_type.addItem(_lab, _k)
+        self._cmb_door_type.setFixedWidth(170)
+        self._cmb_door_type.setToolTip(
+            'Door type: single hinged, double pair, sliding, pocket, bifold or overhead. '
+            'Every type cuts its opening in the wall and builds in 3D.')
+        self._cmb_door_type.currentIndexChanged.connect(self._on_door_type_changed)
         self._cmb_cased = QComboBox()
         self._cmb_cased.addItems([
             "2'-0\"  (24\")", "2'-6\"  (30\")", "2'-8\"  (32\")", "3'-0\"  (36\")",
@@ -2597,7 +2607,7 @@ class MainWindow(QMainWindow):
         self._spn_cased.setVisible(False)
         self._spn_cased.valueChanged.connect(self._on_cased_custom_changed)
         self._grp_door = _grp(
-            'Opening', self._cmb_opening_kind, self._cmb_door_style, self._cmb_door,
+            'Opening', self._cmb_opening_kind, self._cmb_door_type, self._cmb_door_style, self._cmb_door,
             self._cmb_cased, self._spn_cased)
         lay.addWidget(self._grp_door)
         lay.addWidget(_sep())
@@ -3138,6 +3148,14 @@ class MainWindow(QMainWindow):
         for _c in (self._prop_dstyle, self._prop_dswing, self._prop_ddir):
             _c.setFixedWidth(170)
         self._prop_dstyle.setToolTip('Style only. The door size stays as set.')
+        # Barndo walk bug 6: door type in Properties (same list as the Door tool).
+        from door_styles import DOOR_TYPES as _DT2
+        self._prop_dtype = QComboBox()
+        for _k, _lab in _DT2.items():
+            self._prop_dtype.addItem(_lab, _k)
+        self._prop_dtype.setFixedWidth(170)
+        self._prop_dtype.setToolTip('Single, double, sliding, pocket, bifold or overhead.')
+        dsf.addRow('Type:', self._prop_dtype)
         self._prop_dswing_lbl = QLabel('Swing:')
         self._prop_ddir_lbl = QLabel('Opens:')
         dsf.addRow('Style:', self._prop_dstyle)
@@ -3625,6 +3643,7 @@ class MainWindow(QMainWindow):
         self._prop_host_offset.editingFinished.connect(self._prop_commit_host_offset)
         self._prop_host_detach.clicked.connect(self._prop_host_detach_clicked)
         self._prop_dstyle.currentIndexChanged.connect(self._prop_commit_door_style)
+        self._prop_dtype.currentIndexChanged.connect(self._prop_commit_door_type)
         self._prop_dswing.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_ddir.currentIndexChanged.connect(self._prop_commit_door_style)
         self._prop_dopen.valueChanged.connect(self._prop_commit_door_open)
@@ -11566,6 +11585,7 @@ class MainWindow(QMainWindow):
         self._props_updating = True
         try:
             for combo, val in ((self._prop_dstyle, item.door_style),
+                               (self._prop_dtype, item.kind_of_door()),
                                (self._prop_dswing, item.swing),
                                (self._prop_ddir, item.direction)):
                 i = combo.findData(val)
@@ -11695,6 +11715,33 @@ class MainWindow(QMainWindow):
         item = items[0]
         if self._door_access_apply(item, self._prop_dacc_panel.values(), 'Door access'):
             self._fill_prop_door_access(item)
+
+    def _prop_commit_door_type(self, *_):
+        """Barndo walk bug 6: Properties door type, one undo step."""
+        if self._props_updating:
+            return
+        from items import DoorItem as _D
+        items = self._canvas.scene().selectedItems()
+        if len(items) != 1 or not isinstance(items[0], _D):
+            return
+        self._set_door_type([items[0]], self._prop_dtype.currentData() or 'single')
+        self._fill_prop_door_style(items[0])
+
+    def _set_door_type(self, doors, kind):
+        """Set the type on doors as one undo step (Properties and Style…)."""
+        olds = [(d, d.type_state()) for d in doors]
+
+        def _a(ds=tuple(doors), k=kind):
+            for d in ds:
+                d.set_door_type(k)
+
+        def _r(st=tuple(olds)):
+            for d, s in st:
+                d.restore_type_state(s)
+
+        _a()
+        if any(d.type_state() != s for d, s in olds):
+            self._canvas._undo_stack.push(_PropCmd('Door type', _a, _r))
 
     def _prop_commit_door_style(self, *_):
         if self._props_updating:
@@ -12887,6 +12934,22 @@ class MainWindow(QMainWindow):
             from items import WindowItem as _Win, RoofItem as _Roof, WINDOW_TYPES
             wins = [i for i in sel if isinstance(i, _Win)]
             roofs = [i for i in sel if isinstance(i, _Roof)]
+            # Barndo walk bug 6: a selected door gets its door type here (it said
+            # "nothing selected" before).
+            from items import DoorItem as _Door
+            from door_styles import DOOR_TYPES as _DT3
+            doors = [i for i in sel if isinstance(i, _Door)]
+            if doors:
+                labels = list(_DT3.values())
+                keys = list(_DT3)
+                cur = doors[0].kind_of_door()
+                pick, ok = QInputDialog.getItem(self, 'Door type', 'Door type:', labels,
+                                                keys.index(cur) if cur in keys else 0, False)
+                if ok:
+                    self._set_door_type(doors, keys[labels.index(pick)])
+                    if len(sel) == 1:
+                        self._fill_prop_door_style(doors[0])
+                return
             if wins:
                 labels = [l for _k, l in WINDOW_TYPES]
                 cur = dict(WINDOW_TYPES).get(getattr(wins[0], 'win_type', 'auto'), labels[0])
@@ -12908,7 +12971,7 @@ class MainWindow(QMainWindow):
                                          'Roof style')
                 return
             QMessageBox.information(
-                self, 'Style', 'Select a Room, Deck, Roof, Window, Shape, Line, or Text first.')
+                self, 'Style', 'Select a Room, Deck, Roof, Window, Door, Shape, Line, or Text first.')
             return
 
         dlg = QDialog(self)
@@ -13889,10 +13952,30 @@ class MainWindow(QMainWindow):
         else:
             self._canvas._door_width = w
 
+    def _on_door_type_changed(self, idx: int):
+        """Barndo walk bug 6: the Door tool's type. Overhead picks the overhead style (and
+        its size); double / slider start at a pair-sized opening."""
+        kind = self._cmb_door_type.itemData(idx) or 'single'
+        self._canvas._door_type = 'single' if kind == 'overhead' else kind
+        cur = self._cmb_door_style.currentData()
+        if kind == 'overhead' and cur != 'overhead':
+            j = self._cmb_door_style.findData('overhead')
+            if j >= 0:
+                self._cmb_door_style.setCurrentIndex(j)
+            return
+        if kind != 'overhead' and cur == 'overhead':
+            j = self._cmb_door_style.findData('entry')
+            if j >= 0:
+                self._cmb_door_style.setCurrentIndex(j)
+        want = {'double': 60, 'slider': 72}.get(kind)
+        if want and float(self._canvas._door_width) < 48 and want in _DOOR_W_IN:
+            self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(want))
+
     def _on_opening_kind_changed(self, idx: int):
         cased = idx == 1
         self._canvas._opening_kind = 'cased' if cased else 'door'
         self._cmb_door.setVisible(not cased)
+        self._cmb_door_type.setVisible(not cased)
         self._cmb_door_style.setVisible(not cased)
         self._cmb_cased.setVisible(cased)
         if cased:

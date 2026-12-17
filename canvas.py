@@ -673,6 +673,7 @@ class CADCanvas(QGraphicsView):
         self._door_width      = 32    # inches (Interior default)
         self._door_height     = 80    # inches (style presets may change it)
         self._door_style      = 'interior'   # port item 6
+        self._door_type       = 'single'     # Barndo walk bug 6
         self._show_room_dims  = False   # port item 2: detected-room overlay (off)
         self._room_cache      = None    # (signature, rooms)
         self._door_swing      = 'left'
@@ -887,6 +888,8 @@ class CADCanvas(QGraphicsView):
                 item.set_style(getattr(self, '_door_style', 'interior'),
                                getattr(self, '_door_swing', 'left'),
                                getattr(self, '_door_direction', 'in'))
+                if item.door_style != 'overhead':
+                    item.set_door_type(getattr(self, '_door_type', 'single'))
                 width = item.door_width
         else:
             item = WindowItem(self._window_width, 0)
@@ -1493,6 +1496,8 @@ class CADCanvas(QGraphicsView):
                         getattr(self, '_door_style', 'interior'),
                         getattr(self, '_door_swing', 'left'),
                         getattr(self, '_door_direction', 'in'))
+                    if self._preview.door_style != 'overhead':
+                        self._preview.set_door_type(getattr(self, '_door_type', 'single'))
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)

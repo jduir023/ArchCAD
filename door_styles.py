@@ -59,6 +59,27 @@ DEFAULT_STYLE = "interior"
 DEFAULT_SWING = "left"
 DEFAULT_DIRECTION = "in"
 
+# Barndo walk bug 6: how a wall / room-edge door operates (separate from its style, which
+# is the slab: interior, solid, glass...). Overhead is the overhead garage door style.
+DOOR_TYPES = {
+    "single": "Single (hinged)",
+    "double": "Double (pair)",
+    "slider": "Sliding / slider",
+    "pocket": "Pocket",
+    "bifold": "Bifold",
+    "overhead": "Overhead",
+}
+DEFAULT_DOOR_TYPE = "single"
+
+
+def door_type_of(d: dict) -> str:
+    """Barndo walk bug 6: the door's type key; an overhead-style door is 'overhead'."""
+    style = (d.get("door_style") or "") if isinstance(d, dict) else ""
+    if style == "overhead":
+        return "overhead"
+    t = d.get("door_type") if isinstance(d, dict) else None
+    return t if t in DOOR_TYPES and t != "overhead" else DEFAULT_DOOR_TYPE
+
 
 @dataclass
 class DoorStyle:
