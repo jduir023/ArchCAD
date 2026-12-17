@@ -13967,7 +13967,7 @@ class MainWindow(QMainWindow):
             j = self._cmb_door_style.findData('entry')
             if j >= 0:
                 self._cmb_door_style.setCurrentIndex(j)
-        want = {'double': 60, 'slider': 72}.get(kind)
+        want = {'double': 72, 'slider': 72}.get(kind)
         if want and float(self._canvas._door_width) < 48 and want in _DOOR_W_IN:
             self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(want))
 
