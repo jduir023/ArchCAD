@@ -1966,6 +1966,12 @@ class _FeetBox(QLineEdit):
             return 0.0
         sign = -1.0 if text.startswith('-') else 1.0
         body = text[1:].strip() if sign < 0 else text
+        if getattr(self, '_bare_inches', False) and _BARE_NUM_RE.match(body):
+            # Colonial walk bug 3: a field measured in inches (window sill): 30 is 30 in.
+            try:
+                return sign * float(body)
+            except ValueError:
+                return None
         parsed = parse_user_length_in(body, allow_zero=True)
         return None if parsed is None else sign * parsed
 
@@ -3236,9 +3242,14 @@ class MainWindow(QMainWindow):
         self._prop_wsill = _FeetBox()
         self._prop_wsill.set_zero_text('Auto')
         self._prop_wsill.set_limits(0.0, PROP_MAX_WALL_HEIGHT_IN, 'Sill height')
-        self._prop_wsill.setToolTip('Sill height above the floor. Auto puts the head at '
-                                    '6\'-8" (or 18 in over the window). 3D and the plan '
-                                    'use it; it is saved in the drawing.')
+        # Colonial walk bug 3: sills are said in inches, so a bare 30 is 30 in (2'-6"),
+        # never 30 ft; feet still work typed with a foot mark (2' 6").
+        self._prop_wsill._bare_inches = True
+        self._prop_wsill.setToolTip('Sill height above the floor, in inches (30 = 2\'-6"; '
+                                    'type 2\' 6" for feet). Auto puts the head at '
+                                    '6\'-8" (or 18 in over the window). The window has to '
+                                    'fit under the top of its wall. 3D and the plan use it; '
+                                    'it is saved in the drawing.')
         wnf.addRow('Sill:', self._prop_wsill)
         self._prop_wsill_hint = QLabel('')
         self._prop_wsill_hint.setStyleSheet('color:#9a9a9a; font-size:8pt;')
@@ -14103,6 +14114,11 @@ class MainWindow(QMainWindow):
             sill = getattr(item, 'sill_in', None)
             self._prop_wsill.setValue(float(sill) if sill is not None else 0.0)
             wall_h = float(self._est_ceil_ht.value()) * 12.0
+            # Colonial walk bug 3: the head must stay under the top of the window's wall.
+            plate = self._window_plate_in(item, wall_h)
+            self._prop_wsill.set_limits(
+                0.0, max(0.0, plate - float(item.win_height)),
+                f'Sill height (a {item.win_height:g} in window under a {plate / 12.0:g} ft wall)')
             from items import _ft
             if sill is None:
                 a = window_auto_sill(item.win_height, wall_h)
@@ -14114,6 +14130,20 @@ class MainWindow(QMainWindow):
         finally:
             self._props_updating = prev
         self._prop_win_frame.setVisible(True)
+
+    def _window_plate_in(self, item, wall_h):
+        """Colonial walk bug 3: the top of the wall a window sits in (its wall's height, the
+        Room-tool room's wall height, else the building wall height), inches."""
+        try:
+            wall = item.host_wall() if getattr(item, 'wall_id', None) else None
+            if wall is not None and getattr(wall, 'height_in', None):
+                return float(wall.height_in)
+            edge = self._opening_room_edge(item)
+            if edge is not None and getattr(edge[0], 'height_in', None):
+                return float(edge[0].height_in)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._window_plate_in')
+        return float(wall_h or 96.0)
 
     def _prop_commit_window_type(self, *_):
         if self._props_updating:
