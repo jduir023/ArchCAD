@@ -102,6 +102,10 @@ STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
                  ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
 
 
+# Cape Cod walk bug 8: a 3D / Building siding look's own estimator siding.
+_VIEWER_SIDING_PREF = {'shake': 'wood_shake'}
+
+
 def _room_item_is_garage(item) -> bool:
     """A Room is a garage when its Kind is Garage or its name says garage."""
     if str(getattr(item, 'kind', '') or '').lower() == 'garage':
@@ -10385,6 +10389,11 @@ class MainWindow(QMainWindow):
             return False
         cur = str(self._est_siding_type.currentData() or '')
         match = [c['id'] for c in SIDING_CHOICES if c.get('viewer') == sid]
+        # Cape Cod walk bug 8: the look's own material first (Cedar shake is wood
+        # shingles; vinyl shake stays a pick in Materials and is kept if chosen there).
+        pref = _VIEWER_SIDING_PREF.get(sid)
+        if pref in match:
+            match = [pref] + [m for m in match if m != pref]
         if match:
             if cur not in match:
                 self._est_pick_data(self._est_siding_type, match[0])

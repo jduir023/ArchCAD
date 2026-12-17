@@ -2999,6 +2999,11 @@ SIDING_CHOICES = (
     {'id': 'wood_batten', 'family': 'wood', 'viewer': 'batten',
      'label': 'Wood board and batten',
      'tip': 'Wood board and batten.'},
+    # Cape Cod walk bug 8: real cedar shake (wood shingles). The 3D / Building
+    # "Cedar shake" saves as this, not as the vinyl cedar-shake profile.
+    {'id': 'wood_shake', 'family': 'wood', 'viewer': 'shake',
+     'label': 'Wood — Cedar shake',
+     'tip': 'Cedar shingle siding (shakes). Staggered butts, about 7 in courses.'},
     {'id': 'brick', 'family': 'masonry', 'viewer': 'brick',
      'label': 'Brick',
      'tip': 'Brick veneer, running bond.'},
