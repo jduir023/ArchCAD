@@ -3565,8 +3565,14 @@ class MainWindow(QMainWindow):
         # Cape Cod walk want 4: fields keep their width as a cap but shrink with the panel,
         # so no field (deck Railing / Stairs) runs past the right edge at the default
         # Properties width (the panel never scrolls sideways).
+        # Barndo walk bug 9: spin boxes too (the overhead door's Open % box was fixed at
+        # 170 px and cut the Door style rows off at the default width), and every form
+        # puts a field under its label when the row still cannot fit.
+        from PySide6.QtWidgets import QAbstractSpinBox as _QASB
+        for _fl in pw.findChildren(QFormLayout):
+            _fl.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         for _w in pw.findChildren(QWidget):
-            if not isinstance(_w, (QComboBox, QLineEdit)):
+            if not isinstance(_w, (QComboBox, QLineEdit, _QASB)):
                 continue
             fw = _w.maximumWidth() if _w.minimumWidth() == _w.maximumWidth() else 0
             if isinstance(_w, QComboBox):
