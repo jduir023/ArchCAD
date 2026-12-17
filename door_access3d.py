@@ -84,7 +84,8 @@ MATS = ('wood', 'cedar', 'composite', 'pvc', 'concrete', 'precast')
 ROOFS = ('none', 'gable', 'lean_to')
 DIRS = ('out', 'left', 'right', 'none')
 SIDES = ('both', 'left', 'right', 'none')
-BALS = ('wood', 'metal_sq', 'metal_round', 'cable')
+BALS = ('wood', 'metal_sq', 'metal_round', 'cable', 'composite')
+COMP_BAL_W = 1.25     # Barndo walk bug 10: composite square baluster, 1-1/4 in
 RAIL_MATS = ('wood', 'composite', 'metal')
 CAPS = ('pyramid', 'flat', 'none')
 FOOTINGS = ('sonotube', 'pier', 'helical')
@@ -108,6 +109,14 @@ ACCESS_DEFAULTS = {
     'awning_h': 0.0, 'awning_support': 'knee', 'awning_roofing': 'house',
 }
 DOOR_KEYS = tuple(ACCESS_DEFAULTS)
+
+
+def _bal_for(raw, rail_mat, bal):
+    """Barndo walk bug 10: a composite railing comes with composite balusters, so the
+    stock '2x2 wood' default (or no pick) under a composite rail means composite."""
+    if rail_mat == 'composite' and bal == 'wood':
+        return 'composite'
+    return bal
 
 
 def normalize(raw):
@@ -175,7 +184,7 @@ def normalize(raw):
         'stringers': int(num('stair_stringers', 2, 8) or 0) or None,
         'rail_side': pick('rail_side', SIDES, 'both'),
         'rail_mat': pick('rail_mat', RAIL_MATS, 'wood'),
-        'bal': pick('rail_bal', BALS, 'wood'),
+        'bal': _bal_for(raw, pick('rail_mat', RAIL_MATS, 'wood'), pick('rail_bal', BALS, 'wood')),
         'cap': pick('rail_cap', CAPS, 'pyramid'),
         'lattice': flag('lattice', 1),
         'joist': jsz if jsz in JOIST_DEPTH else '',
@@ -401,7 +410,7 @@ def palette(cfg):
         rail = RAIL_COMPOSITE
     else:
         rail = RAIL_CEDAR if mat == 'cedar' else (RAIL_PAINT if mat in ('concrete', 'precast') else RAIL_WOOD)
-    bal = rail if cfg['bal'] == 'wood' else (STEEL if cfg['bal'] == 'cable' else RAIL_METAL)
+    bal = rail if cfg['bal'] in ('wood', 'composite') else (STEEL if cfg['bal'] == 'cable' else RAIL_METAL)
     if cfg['bal'] == 'cable':
         bal = '#9a9ca0'
     return {'deck': deck, 'fascia': fascia, 'tread': tread, 'rail': rail, 'bal': bal}
@@ -576,7 +585,7 @@ def baluster_centers(a0, a1, bw=BAL_W):
 
 
 def _bal_w(style):
-    return {'wood': BAL_W, 'metal_sq': 0.75, 'metal_round': 0.75}.get(style, 0.0)
+    return {'wood': BAL_W, 'composite': COMP_BAL_W, 'metal_sq': 0.75, 'metal_round': 0.75}.get(style, 0.0)
 
 
 def _bal_box(b, t, d, z0, z1):

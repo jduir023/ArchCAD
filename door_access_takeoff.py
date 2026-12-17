@@ -237,6 +237,10 @@ def plan_lines(p: dict, roofing: str = 'shingles') -> list[tuple]:
             if bal == 'wood':
                 bd = '2x2x36 cedar baluster (3-3/4 in max gap)' if mat == 'cedar' else '2x2x36 treated baluster (3-3/4 in max gap)'
                 add('Walls', bd, int(ceil_qty(lf * 12.0 / (da.BAL_W + da.BAL_CLEAR_MAX))), 'pcs', f'{lf:.1f} lf')
+            elif bal == 'composite':
+                # Barndo walk bug 10: composite rail kits use composite balusters, not 2x2 wood.
+                add('Walls', 'Composite baluster 1-1/4 in sq x 32 in, color-matched (3-3/4 in max gap)',
+                    int(ceil_qty(lf * 12.0 / (da.COMP_BAL_W + da.BAL_CLEAR_MAX))), 'pcs', f'{lf:.1f} lf')
             elif bal in ('metal_sq', 'metal_round'):
                 nb = int(ceil_qty(lf * 12.0 / (0.75 + da.BAL_CLEAR_MAX)))
                 bd = 'Metal square baluster 3/4 in x 32 in, black' if bal == 'metal_sq' \

@@ -27,8 +27,8 @@ COLOR_OPTS = tuple((k.capitalize(), k) for k in da.COMP_COLORS)
 DIR_OPTS = (('Straight out', 'out'), ('To the left', 'left'), ('To the right', 'right'),
             ('No stairs', 'none'))
 SIDE_OPTS = (('Both sides', 'both'), ('Left', 'left'), ('Right', 'right'), ('None', 'none'))
-BAL_OPTS = (('2x2 wood', 'wood'), ('Square metal', 'metal_sq'), ('Round metal', 'metal_round'),
-            ('Cable', 'cable'))
+BAL_OPTS = (('2x2 wood', 'wood'), ('Composite', 'composite'), ('Square metal', 'metal_sq'),
+            ('Round metal', 'metal_round'), ('Cable', 'cable'))
 RAILM_OPTS = (('Wood', 'wood'), ('Composite', 'composite'), ('Metal', 'metal'))
 CAP_OPTS = (('Dark pyramid', 'pyramid'), ('Flat', 'flat'), ('None', 'none'))
 JOIST_OPTS = (('Auto', ''), ('2x6', '2x6'), ('2x8', '2x8'), ('2x10', '2x10'), ('2x12', '2x12'))
@@ -235,6 +235,13 @@ class DoorAccessPanel(QWidget):
                 else:
                     w.setChecked(bool(int(v)))
             cfg = da.normalize(a)
+            # Barndo walk bug 10: show the balusters the takeoff and 3D use (composite
+            # under a composite rail), not the stored '2x2 wood' default.
+            bw = self._widgets['rail_bal']
+            if bw.currentData() != cfg['bal']:
+                i = bw.findData(cfg['bal'])
+                if i >= 0:
+                    bw.setCurrentIndex(i)
             self._awn_on = cfg['awning'] != 'none'
             L = da.layout(cfg, float(door_w), 3.0, float(thr_above), out_swing)
             kind = cfg['kind']
