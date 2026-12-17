@@ -13421,7 +13421,11 @@ class Viewer3DDialog(QDialog):
         self._upper = QCheckBox('Upper floor')
         self._upper.setChecked(self._stories >= 2)
         self._upper.setEnabled(rebuild is not None and self._stories >= 2)
-        self._upper.toggled.connect(lambda _on: self._refresh())
+        self._upper_user_off = False     # Colonial walk bug 5: the owner turned it off
+        self._upper_auto_off = False     # Interior turned it off (back on when it ends)
+        self._upper.setToolTip('Show the upper floor. Interior turns it off so the rooms '
+                               'and doors below show; it comes back when Interior ends.')
+        self._upper.toggled.connect(self._on_upper)
         bar2.addWidget(self._upper)
         self._walk = QCheckBox('Walk')
         self._walk.toggled.connect(self._on_walk)
@@ -14655,8 +14659,38 @@ class Viewer3DDialog(QDialog):
         if picked.isValid():
             self._apply_shutter_color(picked.name(), 'Custom')
 
+    def _on_upper(self, on):
+        """Colonial walk bug 5: Upper floor off hides the upper floor's walls and slab."""
+        self._upper_user_off = not on
+        if on:
+            self._upper_auto_off = False
+        self._refresh()
+
     def _on_mode(self, on):
         self._view.set_mode('interior' if on else 'exterior')
+        # Colonial walk bug 5: Interior looks into the first floor, so the upper floor
+        # (its walls and its slab over the rooms) steps aside while Interior is on.
+        up = getattr(self, '_upper', None)
+        if up is None:
+            return
+        if on and up.isEnabled() and up.isChecked():
+            self._upper_auto_off = True
+            up.setChecked(False)
+        elif not on and getattr(self, '_upper_auto_off', False):
+            self._upper_auto_off = False
+            up.setChecked(True)
+
+    def reset_for_open(self):
+        """Colonial walk bug 5: opening 3D again (F3) starts outside with every floor,
+        not stuck in Interior with the upper slab floating."""
+        it = getattr(self, '_interior', None)
+        if it is not None and it.isChecked():
+            it.blockSignals(True)
+            it.setChecked(False)
+            it.blockSignals(False)
+            self._view.set_mode('exterior')
+        self._upper_auto_off = False
+        self._upper_user_off = False
 
     def _on_roof(self, style):
         self._roof_style = style

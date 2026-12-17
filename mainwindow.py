@@ -6729,7 +6729,7 @@ class MainWindow(QMainWindow):
 
     def _build_3d_faces(self, style='gable', foundation=None, stories=None,
                         shutters=None, deck='none', deck_depth_in=144,
-                        rich=None):
+                        rich=None, hide_upper=None):
         """Build the 3D model from the drawing as it is right now.
 
         ``rich`` (Quick 3D) adds runtime pick ids, per-wall finishes and real
@@ -6839,7 +6839,19 @@ class MainWindow(QMainWindow):
                 or has_upper or item_stories >= 2
             ) else 1
         else:
-            stories = max(int(stories), item_stories)
+            want = int(stories)
+            stories = max(want, item_stories)
+            if hide_upper is None:
+                # Colonial walk bug 5: the 3D window's Upper floor box turned off by the
+                # owner really hides the upper floor (it used to come straight back).
+                dlg3 = getattr(self, '_viewer3d_dialog', None)
+                hide_upper = want < stories and bool(getattr(dlg3, '_upper_user_off', False))
+        full_stories = int(stories)
+        if hide_upper and full_stories >= 2:
+            from items import parse_story as _ps_hide
+            dicts = [d for d in dicts if not d.get('_upper_ref')
+                     and _ps_hide(d.get('_story', 1), 1) < 2]
+            stories = 1
         # Pole barns use the pole roof-cladding combo (default Metal panels
         # / Mac-D rib). The house Shingles/Metal combo must not silently
         # re-roof a pole barn. An explicit Shingles pick on the pole combo
@@ -6902,7 +6914,7 @@ class MainWindow(QMainWindow):
             floor_system=self._est_floor_system_value(),
             plate_count=ps.plate_count, est_settings=est_settings,
             walkout=self._plan_bldg_get('walkout') or 'auto')
-        return faces, int(stories), foundation, wall_h, pitch
+        return faces, full_stories, foundation, wall_h, pitch
 
     def _sync_open_3d(self, reset=False, force=False, even_hidden=False):
         """If the 3D window is open, rebuild it from the current drawing (force), else mark it
@@ -6932,7 +6944,7 @@ class MainWindow(QMainWindow):
         dlg._stories = stories
         dlg._upper.blockSignals(True)
         dlg._upper.setEnabled(dlg._rebuild is not None and stories >= 2)
-        dlg._upper.setChecked(stories >= 2)
+        dlg._upper.setChecked(stories >= 2 and not getattr(dlg, '_upper_user_off', False))
         dlg._upper.blockSignals(False)
         # A deck drawn on the plan drives the Deck menu. A deck picked only
         # in the 3D window stays put when the plan has none.
@@ -8024,6 +8036,10 @@ class MainWindow(QMainWindow):
             # kept (stealth or hidden) dialog re-reads the plan into its combos and
             # story items first; the geometry swap follows in the paths below.
             self._viewer3d_dialog = dlg
+            try:
+                dlg.reset_for_open()     # Colonial walk bug 5: F3 opens on the outside
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._act_show_3d')
             self._sync_open_3d(reset=False, force=True, even_hidden=True)
         if dlg is not None and self._3d_house_ready(dlg, key):
             self._viewer3d_dialog = dlg
