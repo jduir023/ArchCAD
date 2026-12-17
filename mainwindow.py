@@ -3291,6 +3291,9 @@ class MainWindow(QMainWindow):
         evf = QFormLayout()
         evf.setSpacing(3)
         evf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        # A row that does not fit the panel puts its field under the label instead of
+        # pushing the panel wider than the dock (the right side was cut off).
+        evf.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._prop_story = QComboBox()
         self._prop_story.setFixedWidth(148)
         from items import STORY_LABELS as _STORY_LABELS_PROP
@@ -3352,6 +3355,12 @@ class MainWindow(QMainWindow):
         self._prop_deck_cover.setToolTip(
             'Awning or pergola over decks drawn against the house. Same setting as the '
             '3D right-click Deck cover menu; listed in the estimate.')
+        # Cape Cod walk want 4: the long cover names made this the widest field and
+        # pushed Railing / Stairs past the right edge of the panel.
+        self._prop_deck_cover.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._prop_deck_cover.setMinimumContentsLength(8)
+        self._prop_deck_cover.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._prop_deck_cover_lbl = QLabel('Cover:')
         evf.addRow(self._prop_deck_cover_lbl, self._prop_deck_cover)
         self._prop_deck_cover.activated.connect(
@@ -3549,6 +3558,21 @@ class MainWindow(QMainWindow):
             _lw = min(120, max(l.sizeHint().width() for l in _plabels))
             for l in _plabels:
                 l.setMinimumWidth(_lw)
+        # Cape Cod walk want 4: fields keep their width as a cap but shrink with the panel,
+        # so no field (deck Railing / Stairs) runs past the right edge at the default
+        # Properties width (the panel never scrolls sideways).
+        for _w in pw.findChildren(QWidget):
+            if not isinstance(_w, (QComboBox, QLineEdit)):
+                continue
+            fw = _w.maximumWidth() if _w.minimumWidth() == _w.maximumWidth() else 0
+            if isinstance(_w, QComboBox):
+                _w.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                _w.setMinimumContentsLength(min(_w.minimumContentsLength() or 6, 6))
+            if 0 < fw < 1000:
+                _w.setMinimumWidth(min(fw, 72))
+                _w.setMaximumWidth(fw)
+                _w.setSizePolicy(QSizePolicy.Policy.Expanding, _w.sizePolicy().verticalPolicy())
 
         scroll.setWidget(pw)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # CP-UI-021: Tab skips the frame

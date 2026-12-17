@@ -498,12 +498,17 @@ def test_want4_deck_fields_fit_the_panel(win):
     r.kind = 'Deck'
     win._canvas.scene().addItem(r)
     _select(win, r)
-    dock = win._prop_room_preset.window() if False else None
+    from PySide6.QtWidgets import QScrollArea
+    app().processEvents()
     for key in ('rail_material', 'stairs_to_grade'):
         lbl, cmb = win._prop_deck_opts[key]
         assert cmb.isVisibleTo(win), key
-        par = cmb.parentWidget()
-        cmb.minimumSizeHint()
-        assert cmb.minimumSizeHint().width() + lbl.sizeHint().width() < 190 - 20, key
+        sa = cmb.parentWidget()
+        while sa is not None and not isinstance(sa, QScrollArea):
+            sa = sa.parentWidget()
+        assert sa is not None
+        right = cmb.mapTo(sa.viewport(), QPoint(cmb.width(), 0)).x()
+        assert right <= sa.viewport().width() + 1, (key, right, sa.viewport().width())
+        assert cmb.width() >= 60, key
     assert win._prop_deck_opts['stairs_to_grade'][0].text() == 'Stairs:'
 
