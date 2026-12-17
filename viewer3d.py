@@ -372,6 +372,46 @@ def _door_wall_side(mx, my, rooms):
     return best
 
 
+_FRONT_ENTRY_STYLES = ('entry', 'front', 'craftsman')
+
+
+def _patio_rects(items):
+    out = []
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'room' or _item_story(d) != 1:
+            continue
+        kind = str(d.get('kind') or '').lower()
+        lab = str(d.get('label') or '').lower()
+        if (kind == 'patio' or 'patio' in lab) and not (kind in ('deck', 'porch')
+                                                        or 'porch' in lab or 'deck' in lab):
+            r = _rect_of(d)
+            if r:
+                out.append(r)
+    return out
+
+
+def _opens_onto_courtyard(pt, rooms, patios):
+    """Mediterranean walk bug 1: the outside point of a door lies in a patio that is
+    hemmed in by rooms on three or more sides (a courtyard), not an open rear patio."""
+    px, py = pt
+    court = None
+    for r in patios:
+        if r[0] - 12.0 <= px <= r[2] + 12.0 and r[1] - 12.0 <= py <= r[3] + 12.0:
+            court = r
+            break
+    if court is None:
+        return False
+    x0, y0, x1, y1 = court
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    sides = 0
+    for qx, qy in ((x0 - 6.0, my), (x1 + 6.0, my), (mx, y0 - 6.0), (mx, y1 + 6.0)):
+        if _in_rects(qx, qy, rooms, pad=0.0) or _in_rects(qx, qy, [
+                q for q in patios if q is not court], pad=0.0):
+            sides += 1
+    # a porch / loggia closing the fourth side also counts
+    return sides >= 3
+
+
 def front_azimuth(items) -> float:
     """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
     the house: the outside wall with the front entry (a door with a porch / stoop / steps,
@@ -383,6 +423,7 @@ def front_azimuth(items) -> float:
     left the rear patio door as the only "front" door). When two entry doors tie, the
     one opening onto a porch or deck is the front."""
     rooms, porches = _front_room_rects(items)
+    patios = _patio_rects(items)
     if not rooms:
         return 0.0
     bx0, by0 = min(r[0] for r in rooms), min(r[1] for r in rooms)
@@ -417,7 +458,14 @@ def front_azimuth(items) -> float:
             if dist > 24.0:
                 continue                    # an inside door
             porch = 0
-        key = (score, porch, -dist)
+        # Mediterranean walk bug 1: doors that tie (a patio glass door in the courtyard
+        # and the entry door) were split by scene order, so Front could land on the
+        # courtyard door's side. A tie goes to the door with an entry style, then to a
+        # door that opens to the outside, not into a courtyard patio between wings.
+        entry = 1 if style in _FRONT_ENTRY_STYLES else 0
+        out_pt2 = side[2] if side is not None else (mx, my)
+        court = 1 if _opens_onto_courtyard(out_pt2, rooms, patios) else 0
+        key = (score, porch, entry, -court, -dist)
         if best is None or key > best[0]:
             best = (key, az)
     return best[1] if best else 0.0
@@ -3131,6 +3179,59 @@ def _plane_z_at(planes, x, y):
     return best
 
 
+def _hip_with_ridged_bays(raw, items, rects, wall_h, roof_pitch, eave_in, plate_z,
+                         n_stories):
+    """Mediterranean walk bug 2: on a Hip roof a small room with its own Ridge that sticks
+    out past the end of its wing got a small hip. Build the hip without that bay and give
+    the bay its own gable (ridge as set on the room), the way Gable does."""
+    try:
+        wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._hip_with_ridged_bays')
+        return raw
+    bays = [q for q in wp if q.get('_bay')]
+    if not bays:
+        return raw
+    wings = [q for q in wp if not q.get('_bay') and int(q.get('_story', 1) or 1) == 1]
+    keep = []
+    for r in rects:
+        rr = (r[0], r[1], r[2], r[3])
+        area = max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+        if any(_rect_overlap_area(rr, (b['x'], b['y'], b['x'] + b['w'], b['y'] + b['h']))
+               >= 0.9 * area for b in bays):
+            continue
+        keep.append(r)
+    if not keep or not wings:
+        return raw
+    wrects = [(float(q['x']), float(q['y']), float(q['x']) + float(q['w']),
+               float(q['y']) + float(q['h']), float(q.get('pitch') or roof_pitch or 4))
+              for q in wings]
+    hip = _hip_roof_faces(wrects, plate_z, eave_in, n_stories + 1)
+    if not any(f.get('m') == 'roof' for f in hip):
+        return raw
+    gb = _elev_roof_faces(bays, wall_h, roof_pitch, eave_in, n_stories)
+    return list(hip) + list(gb)
+
+
+def _bay_outer_gables(items):
+    """Outer gable-end lines (axis, coordinate, span) of ridged projecting bays."""
+    out = []
+    try:
+        rooms = _roofed_rooms(items)
+        wings = _wing_rects([r for _d, r in rooms]) or []
+        proj = _ridged_projections(wings, rooms)
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._bay_outer_gables')
+        return out
+    for lst in proj.values():
+        for bay, rd, _p, side, _base in lst:
+            if rd == 'y' and side[0] == 'y':
+                out.append((1, bay[3] if side == 'y1' else bay[1], bay[0], bay[2]))
+            elif rd == 'x' and side[0] == 'x':
+                out.append((0, bay[2] if side == 'x1' else bay[0], bay[1], bay[3]))
+    return out
+
+
 def _glass_gable_ends(raw, items, which, bb=None):
     """A-frame walk bug 8: a window wall (glass gable end). The gable triangles over the
     plate on the front end (the end nearest the front entry), or on both ends, become
@@ -3153,8 +3254,23 @@ def _glass_gable_ends(raw, items, which, bb=None):
         tris.append((f, axis, at))
     # Tudor walk bug 3: a low-slope wing's few-inch gable (the garage at 1/12) is no
     # window wall; it was picked as the front gable and the glass showed nowhere.
-    tris = [t for t in tris if max(float(v[2]) for v in t[0]['v'])
-            - min(float(v[2]) for v in t[0]['v']) >= GLASS_GABLE_MIN_RISE]
+    # Mediterranean walk bug 2: a small 6 ft front bay's own gable rises only ~1 ft at
+    # 6/12; its outer gable end may still be the front window wall (rise >= 9 in).
+    bay_lines = _bay_outer_gables(items or ())
+
+    def _is_bay_end(t):
+        _f, axis, at = t
+        vs = _f['v']
+        oi = 1 - axis
+        lo = min(float(v[oi]) for v in vs)
+        hi = max(float(v[oi]) for v in vs)
+        return any(a == axis and abs(c - at) <= 8.0 and lo >= b0 - 8.0 and hi <= b1 + 8.0
+                   for a, c, b0, b1 in bay_lines)
+
+    def _rise(t):
+        return max(float(v[2]) for v in t[0]['v']) - min(float(v[2]) for v in t[0]['v'])
+    tris = [t for t in tris if _rise(t) >= GLASS_GABLE_MIN_RISE
+            or (_rise(t) >= 9.0 and _is_bay_end(t))]
     if not tris:
         return raw
     if bb is None:
@@ -3184,6 +3300,10 @@ def _glass_gable_ends(raw, items, which, bb=None):
             pick = [t for t in tris if t[1] == best_t[1] and abs(t[2] - best_t[2]) < 1.0]
         else:
             pick = [t for t in tris if score(t) > best - 1e-6]
+            if len(pick) > 1 and any(_is_bay_end(t) for t in pick):
+                # Mediterranean walk bug 2: several gables face the front; the front
+                # bay's own gable (the one toward the street) is the front gable.
+                pick = [t for t in pick if _is_bay_end(t)]
     else:
         # Tudor walk: Both gables are the ends of the main roof, not a smaller cross gable.
         rise = lambda t: (max(float(v[2]) for v in t[0]['v'])
@@ -10643,6 +10763,75 @@ def _rect_overlap_area(a, b):
     return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
+def _ridged_projections(wings, rooms):
+    """Mediterranean walk bug 2: a small room with its own Ridge that sticks out past the
+    end of the wing it is drawn on (a front bay off a wing's gable end) was swallowed by
+    the wing rectangle (fill >= 88%), so it got no roof of its own. Returns
+    {wing index: [(bay rect, ridge, pitch or None, side)]} and the bays' story."""
+    out = {}
+    for d, r in rooms or ():
+        rd = (d or {}).get('ridge_dir')
+        if rd not in ('x', 'y') or _item_story(d) != 1:
+            continue
+        for wi, w in enumerate(wings):
+            if _rect_overlap_area(w, r) < 0.9 * max(1.0, (r[2] - r[0]) * (r[3] - r[1])):
+                continue
+            others = [q for _e, q in rooms if q != r and _rect_overlap_area(w, q) > 1.0]
+            if not others:
+                break
+            ux0 = min(q[0] for q in others); uy0 = min(q[1] for q in others)
+            ux1 = max(q[2] for q in others); uy1 = max(q[3] for q in others)
+            side = None
+            if r[3] > uy1 + 6.0 and r[1] >= uy1 - 6.0:
+                side = 'y1'
+            elif r[1] < uy0 - 6.0 and r[3] <= uy0 + 6.0:
+                side = 'y0'
+            elif r[2] > ux1 + 6.0 and r[0] >= ux1 - 6.0:
+                side = 'x1'
+            elif r[0] < ux0 - 6.0 and r[2] <= ux0 + 6.0:
+                side = 'x0'
+            if side is None:
+                break
+            across = (r[2] - r[0]) if side[0] == 'y' else (r[3] - r[1])
+            wing_across = (w[2] - w[0]) if side[0] == 'y' else (w[3] - w[1])
+            if across > wing_across - 12.0:
+                break                        # as wide as the wing: a plain extension
+            wax = _wing_ridge_override(w, rooms) or _wing_axis(w, [])
+            if rd != wax:
+                break        # ridge across the wing: the eave-side cross gable rule handles it
+            base = {'y1': uy1, 'y0': uy0, 'x1': ux1, 'x0': ux0}[side]
+            if side == 'y1':
+                bay = (r[0], base, r[2], r[3])
+            elif side == 'y0':
+                bay = (r[0], r[1], r[2], base)
+            elif side == 'x1':
+                bay = (base, r[1], r[2], r[3])
+            else:
+                bay = (r[0], r[1], base, r[3])
+            out.setdefault(wi, []).append((bay, rd, _num_or_none(d.get('roof_pitch')), side, base))
+            break
+    return out
+
+
+def _clip_wing_projections(wings, rooms):
+    """Wings pulled back off their ridged projecting bays (see _ridged_projections)."""
+    proj = _ridged_projections(wings, rooms)
+    out = []
+    for wi, w in enumerate(wings):
+        w = list(w)
+        for _bay, _rd, _p, side, base in proj.get(wi, ()):
+            if side == 'y1':
+                w[3] = min(w[3], base)
+            elif side == 'y0':
+                w[1] = max(w[1], base)
+            elif side == 'x1':
+                w[2] = min(w[2], base)
+            else:
+                w[0] = max(w[0], base)
+        out.append(tuple(w))
+    return out, proj
+
+
 def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
     """Roof pieces (drawn-roof dicts for _elev_roof_faces) for a building drawn with
     rooms only: one gable per wing so an L or T meets in valleys (the R1 cross-gable
@@ -10677,8 +10866,10 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
         wings = _wing_rects([r for _d, r in zr])
         if not wings:
             return None
+        wings, _proj = _clip_wing_projections(wings, zr)   # Mediterranean walk bug 2
         plans.append({'story': story, 'plate': z0 + hgt, 'wings': wings, 'rooms': zr,
-                      'area': sum((r[2] - r[0]) * (r[3] - r[1]) for _d, r in zr)})
+                      'area': sum((r[2] - r[0]) * (r[3] - r[1]) for _d, r in zr),
+                      'proj': _proj})
     # A floor all but covered by the floor above it needs no roof of its own.
     keep = []
     for p in plans:
@@ -10695,7 +10886,7 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
     out = []
     for p in keep:
         done = []
-        for rect in p['wings']:
+        for wi, rect in enumerate(p['wings']):
             axis = _wing_ridge_override(rect, p.get('rooms')) or _wing_axis(rect, done)
             done.append((rect, axis))
             pitch = _wing_room_pitch(rect, p.get('rooms'), roof_pitch)
@@ -10705,6 +10896,13 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
                         'pitch': pitch,
                         'overhang_in': float(eave_in), 'ridge': axis,
                         '_story': p['story'], '_wing': True})
+            for bay, brd, bp, _side, _base in (p.get('proj') or {}).get(wi, ()):
+                out.append({'type': 'roof', 'x': bay[0], 'y': bay[1],
+                            'w': bay[2] - bay[0], 'h': bay[3] - bay[1],
+                            'plate_in': float(p['plate']), 'pitch': bp or pitch,
+                            'overhang_in': float(eave_in), 'ridge': brd,
+                            '_story': p['story'], '_wing': True, '_cross': True,
+                            '_bay': True})
             for cr, cax, cp in _cross_gable_rects(rect, axis, p.get('rooms'), pitch):
                 out.append({'type': 'roof', 'x': cr[0], 'y': cr[1],
                             'w': cr[2] - cr[0], 'h': cr[3] - cr[1],
@@ -11202,6 +11400,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     raw = _hip_roof_faces(rects, plate_z, eave_in, n_stories + 1)
                     if not any(f.get('m') == 'roof' for f in raw):
                         raw = None
+                    elif not _hip_drawn_rects(items, roof_pitch):
+                        raw = _hip_with_ridged_bays(raw, items, rects, wall_h, roof_pitch,
+                                                    eave_in, plate_z, n_stories)
             if raw is None:
                 raw = _roof_faces(bb, plate_z, roof_pitch, roof_style,
                                   eave_in, n_stories + 1)
