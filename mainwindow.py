@@ -7186,6 +7186,20 @@ class MainWindow(QMainWindow):
             _crash_log.note_swallowed('mainwindow.MainWindow._on_3d_user_close')
             pass
         self._tuck_3d_stealth(dlg, first=False)
+        self._focus_plan_after_3d()
+
+    def _focus_plan_after_3d(self):
+        """Barndo walk bug 11: closing 3D hands the keyboard back to the plan, so F5
+        (and every other plan shortcut) works without clicking the plan first."""
+        def _go():
+            try:
+                self.raise_()
+                self.activateWindow()
+                self._canvas.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+            except RuntimeError:
+                pass
+        _go()
+        QTimer.singleShot(0, _go)
 
     def _retire_3d_dialog(self):
         """Close and delete the previous 3D window before a new one opens.
@@ -7652,7 +7666,9 @@ class MainWindow(QMainWindow):
                 lay.insertWidget(0, row)
             sc = QShortcut(QKeySequence('F5'), dlg)
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
-            sc.activated.connect(self._refresh_3d_now)
+            # Barndo walk bug 11: a tucked (closed) 3D window that still holds the
+            # keyboard reopens on F5 instead of silently refreshing out of sight.
+            sc.activated.connect(self._tb_refresh_3d)
             dlg._denncad_stale_label = lab
             dlg._denncad_refresh_btn = btn
         except Exception:

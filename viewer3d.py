@@ -217,8 +217,14 @@ CAMERA_VIEWS = {
     'Left':   (1.5708, 0.34),
     'Rear':   (3.1416, 0.34),
     'Aerial': (0.85, 1.02),
-    'Top':    (0.0, 1.52),
+    # Barndo walk bug 3: Top looks down with the plan's top edge at the top of the
+    # screen and +x to the right, the way the 2D plan reads (az 0 showed it upside down).
+    'Top':    (3.1416, 1.52),
 }
+# Barndo walk bug 3: the azimuths above are for a house whose front faces the top of the
+# plan. camera_view() turns them so Front looks at the side the front entry is on (the
+# door with the porch / stoop, or the entry door), Rear at the opposite side, and so on.
+_FIXED_VIEWS = ('Top',)
 # Orthographic sheets. Azimuth matches the perspective cameras above:
 # 0 looks at the front (+Y), +pi/2 looks at the left side, pi looks at the rear.
 ELEV_LIMIT = 1.55
@@ -227,7 +233,7 @@ ELEVATION_VIEWS = {
     'Rear elevation': ('ortho', math.pi, 0.0),
     'Left elevation': ('ortho', math.pi / 2.0, 0.0),
     'Right elevation': ('ortho', -math.pi / 2.0, 0.0),
-    'Plan': ('ortho', 0.0, ELEV_LIMIT),
+    'Plan': ('ortho', math.pi, ELEV_LIMIT),
 }
 SKY_LOOKS = {
     'day': ('#8eb6d6', '#d7e4ee'),
@@ -262,6 +268,69 @@ FLOOR_VIEWS = (
 )
 
 ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
+
+_ENTRY_ACCESS = ('porch', 'stoop', 'steps', 'landing')
+_ENTRY_STYLES = ('entry', 'glass', 'front', 'craftsman', 'french')
+
+
+def front_azimuth(items) -> float:
+    """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
+    the house: the outside wall with the front entry (a door with a porch / stoop / steps,
+    else an entry-style door). 0 when that is the plan's top edge (or no entry is found),
+    pi for the bottom edge, +pi/2 for the left (-x) edge and -pi/2 for the right edge."""
+    rooms = []
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'room' or _item_story(d) != 1:
+            continue
+        kind = str(d.get('kind') or '').lower()
+        lab = str(d.get('label') or '').lower()
+        if kind in ('deck', 'porch', 'patio') or any(k in lab for k in ('deck', 'porch', 'patio')):
+            continue
+        r = _rect_of(d)
+        if r:
+            rooms.append(r)
+    if not rooms:
+        return 0.0
+    bx0, by0 = min(r[0] for r in rooms), min(r[1] for r in rooms)
+    bx1, by1 = max(r[2] for r in rooms), max(r[3] for r in rooms)
+    best = None
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'door' or _item_story(d) != 1:
+            continue
+        style = str(d.get('door_style') or '').lower()
+        if style == 'overhead':
+            continue
+        acc = str(d.get('access') or '').lower()
+        score = 2 if acc in _ENTRY_ACCESS else (1 if style in _ENTRY_STYLES else 0)
+        if score == 0:
+            continue
+        try:
+            wdt = float(d.get('width_in', d.get('width', 36)) or 36)
+            rot = math.radians(float(d.get('rotation', 0) or 0))
+            mx = float(d.get('x', 0)) + wdt / 2.0 * math.cos(rot)
+            my = float(d.get('y', 0)) + wdt / 2.0 * math.sin(rot)
+        except (TypeError, ValueError):
+            continue
+        edges = ((abs(my - by0), 0.0), (abs(my - by1), math.pi),
+                 (abs(mx - bx0), math.pi / 2.0), (abs(mx - bx1), -math.pi / 2.0))
+        dist, az = min(edges, key=lambda e: e[0])
+        if dist > 24.0:
+            continue                        # an inside door
+        key = (score, -dist)
+        if best is None or key > best[0]:
+            best = (key, az)
+    return best[1] if best else 0.0
+
+
+def camera_view(name, front_az=0.0):
+    """(azimuth, elevation) of a camera preset turned to the house's front (see
+    front_azimuth). Top stays oriented like the 2D plan."""
+    az, el = CAMERA_VIEWS.get(name, CAMERA_VIEWS['Corner'])
+    if name in _FIXED_VIEWS:
+        return az, el
+    return az + float(front_az or 0.0), el
+
+
 FOUNDATIONS = (
     ('Slab', 'slab'),
     ('Block (CMU) crawlspace', 'crawl'),    # cq-walk9: Footer & CMU Block on the Materials page
@@ -12136,6 +12205,24 @@ class Viewer3DWidget(QWidget):
         self._story_items = list(items or ())
         self.update()
 
+    def front_az(self) -> float:
+        """Barndo walk bug 3: the preset turn for this drawing's front entry."""
+        try:
+            return front_azimuth(getattr(self, '_story_items', None) or ())
+        except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DWidget.front_az')
+            return 0.0
+
+    def _view_was_reset(self):
+        """Barndo walk bug 4: the camera went back to Corner; the window's View list
+        follows (it kept showing Rear / Front after a reopen)."""
+        cb = getattr(self, 'on_view_reset', None)
+        if cb is not None:
+            try:
+                cb()
+            except RuntimeError:
+                pass
+
     def set_colors(self, colors):
         self._colors = dict(colors)
         self.update()
@@ -12212,6 +12299,8 @@ class Viewer3DWidget(QWidget):
         if not spec:
             return
         proj, az, el = spec
+        if name != 'Plan':
+            az = az + self.front_az()          # Barndo walk bug 3
         self._cam['proj'] = proj
         self._cam['az'] = az
         self._cam['el'] = el
@@ -12481,10 +12570,12 @@ class Viewer3DWidget(QWidget):
         w = max(1, self.width())
         hh = max(1, self.height())
         center, diag = _model_bounds(self._faces, self._cam.get('explode', 0))
-        self._cam.update({'az': 0.85, 'el': 0.58, 'center': center,
+        self._cam.update({'az': camera_view('Corner', self.front_az())[0], 'el': 0.58,
+                          'center': center,
                           'scale': 0.60 * min(w, hh) / diag, 'dist': 2.6 * diag,
                           'panx': 0.0, 'pany': 0.0, 'proj': 'persp', 'fov': 1.0})
         self.update()
+        self._view_was_reset()
 
     def _paint_view_chrome(self, painter):
         """Compass, sizes, and the corner shade over a depth-buffer picture."""
@@ -13359,6 +13450,7 @@ class Viewer3DDialog(QDialog):
             host.hide()
 
         self._view = self._make_view(renderer)
+        self._view.on_view_reset = self._sync_view_combo
         self._view.menu_requested.connect(self._show_menu)
         self._story_items = list(items or ())
         self._view.set_model(faces, items=self._story_items)
@@ -14185,6 +14277,8 @@ class Viewer3DDialog(QDialog):
         if cam.get('proj') != 'ortho':
             return ''
         for name, (_proj, az, el) in ELEVATION_VIEWS.items():
+            if name != 'Plan':
+                az = az + self._view.front_az()
             if abs(cam['az'] - az) < 0.02 and abs(cam['el'] - el) < 0.02:
                 return name
         return ''
@@ -14495,8 +14589,17 @@ class Viewer3DDialog(QDialog):
         self._refresh()
 
     def _on_view(self, name):
-        az, el = CAMERA_VIEWS.get(name, (0.85, 0.58))
+        az, el = camera_view(name, self._view.front_az())
         self._view.set_view(az, el)
+
+    def _sync_view_combo(self, name='Corner'):
+        """Barndo walk bug 4: the View list shows the camera the view really has."""
+        cmb = getattr(self, '_camview', None)
+        if cmb is None or cmb.currentText() == name:
+            return
+        cmb.blockSignals(True)
+        cmb.setCurrentText(name)
+        cmb.blockSignals(False)
 
     def _on_walk(self, on):
         self._view.set_walk(on)

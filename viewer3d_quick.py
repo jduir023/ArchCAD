@@ -1406,7 +1406,9 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
     def _quick_el(self, az, el):
         for name, low in self.LOW_VIEWS.items():
             a, e = v3.CAMERA_VIEWS.get(name, (None, None))
-            if a is not None and abs(a - az) < 1e-3 and abs(e - el) < 1e-3:
+            # Barndo walk bug 3: presets are turned to the front entry, so match the
+            # preset by its elevation (each low view has its own; Left / Rear share one).
+            if e is not None and abs(e - el) < 1e-3:
                 return low
         return el
 
@@ -1472,9 +1474,10 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         # Auto-frame on the building bounds (walls and roof, not the ground or
         # trees) at ~60% of the width; it follows the widget's real size until
         # the user touches the camera.
-        self._fit(0.85, self.LOW_VIEWS['Corner'])
+        self._fit(v3.camera_view('Corner', self.front_az())[0], self.LOW_VIEWS['Corner'])
         self._autoframe = (max(1, self.width()), max(1, self.height()))
         self.update()
+        self._view_was_reset()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
