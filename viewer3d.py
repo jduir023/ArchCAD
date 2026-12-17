@@ -1579,7 +1579,8 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
             'kind': kind,
         })
         if _RICH:
-            _rich_opening(walls[best_i]['ops'][-1], d, p0, p1)
+            _rich_opening(walls[best_i]['ops'][-1], d, p0, p1,
+                          _door_room_out_sign(d, items) if kind == 'door' else None)
     if _RICH:
         for (wid, s_end), _o in _outside_corner_ends(walls, cx, cy).items():
             for wall in walls:
@@ -1641,9 +1642,33 @@ def _rich_wall(wall, d, wt):
         wall['t'] = max(2.0, float(fin.thickness_in))
 
 
-def _rich_opening(op, d, p0, p1):
+def _door_room_out_sign(d, items):
+    """door_styles.door_outside_sign from the plan's room dicts on the door's floor."""
+    from door_styles import door_outside_sign, room_is_enclosed
+    st = _item_story(d)
+    rooms = []
+    for r in items or ():
+        if r.get('type') != 'room' or _item_story(r) != st or not room_is_enclosed(r):
+            continue
+        try:
+            x, y, w, h = (float(r.get(k, 0)) for k in ('x', 'y', 'w', 'h'))
+        except (TypeError, ValueError):
+            continue
+        rooms.append((x, y, x + w, y + h))
+    try:
+        return door_outside_sign(d.get('x', 0), d.get('y', 0), d.get('rotation', 0),
+                                 d.get('width', 36), rooms)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rich_opening(op, d, p0, p1, out_sign=None):
     """Quick 3D only: id, door style, hinge end, and the side the leaf swings to."""
     op['uid'] = d.get('_uid3d')
+    if op['kind'] == 'window':
+        if d.get('win_type'):
+            op['wtype'] = str(d.get('win_type'))     # Cape Cod walk bug 3: window type
+        return
     if op['kind'] != 'door':
         return
     import door_access3d as _da
@@ -1659,6 +1684,8 @@ def _rich_opening(op, d, p0, p1):
     op['direction'] = ds.direction
     rot = math.radians(float(d.get('rotation', 0)))
     side = 1.0 if ds.direction == 'out' else -1.0
+    if out_sign is not None:
+        side *= float(out_sign)          # Cape Cod walk bug 4: in / out follow the room
     # Plan swing side: local (0, side) turned by the item rotation (items.py).
     op['swing_vec'] = (-side * math.sin(rot), side * math.cos(rot))
     op['hinge_xy'] = p1 if ds.swing == 'right' else p0

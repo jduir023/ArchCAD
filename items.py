@@ -1455,9 +1455,9 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         extra = self._ROT_OFFSET + self._ROT_R + 4
         # left=-8 covers hinge jamb; right=w+12 covers labels; bottom=28 covers jamb+labels
         r = QRectF(-jl, -w - m - extra, w + jl + m + 8, w + m * 2 + extra + 20)
-        if getattr(self, 'direction', DEFAULT_DIRECTION) == 'out':
-            # Swing drawn on the other side of the wall.
-            r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
+        # The swing can be drawn on either side of the wall (Opens out, or a door whose
+        # room is on its +y side, Cape Cod walk bug 4).
+        r = r.united(QRectF(-jl, -m, w + jl + m + 8, w + m * 2 + 20))
         al = self._access_layout()
         if al:
             t0, t1, _d0, d1 = al[1]['foot']
@@ -1476,11 +1476,50 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         thr = -_da3.grade_for(ACCESS_FOUNDATION)           # threshold above grade (floor top is z = 0)
         return cfg, _da3.layout(cfg, float(self.door_width), 3.0, thr, self.direction == 'out')
 
+    def _room_out_sign(self):
+        """door_styles.door_outside_sign from the enclosed Room-tool rooms on this door's
+        floor at the door (Cape Cod walk bug 4); None when undecided."""
+        sc = self.scene()
+        if sc is None:
+            return None
+        from door_styles import door_outside_sign
+        w = float(self.door_width)
+        mid = self.mapToScene(w / 2.0, 0.0)
+        reach = 14.0
+        st = parse_story(getattr(self, 'story', 1), 1)
+        boxes = []
+        for it in sc.items(QRectF(mid.x() - reach, mid.y() - reach, 2 * reach, 2 * reach)):
+            if getattr(it, 'item_type', '') != 'room':
+                continue
+            if parse_story(getattr(it, 'story', 1), 1) != st:
+                continue
+            kind = str(getattr(it, 'kind', '') or '').lower()
+            low = str(getattr(it, 'label', '') or '').lower()
+            if kind in ('deck', 'porch', 'patio') or any(k in low for k in ('deck', 'porch', 'patio')):
+                continue
+            r = it.mapRectToScene(it.rect()) if hasattr(it, 'rect') else it.sceneBoundingRect()
+            boxes.append((r.left(), r.top(), r.right(), r.bottom()))
+        p = self.pos()
+        return door_outside_sign(p.x(), p.y(), self.rotation(), w, boxes)
+
+    def _swing_drawn_plus_y(self) -> bool:
+        """True when the leaf is drawn on the local +y side. Opens out swings to the
+        outside and Opens in to the inside of the room the door is on; with no room
+        to tell (walls, interior doors) out is +y as before."""
+        out = getattr(self, 'direction', DEFAULT_DIRECTION) == 'out'
+        e = self._room_out_sign()
+        if e is not None and e < 0:
+            return not out
+        return out
+
     def _access_ext_sign(self) -> float:
         """+1 when the plan's local +y side of the door is the outside (away from the walls' centre)."""
         sc = self.scene()
         if sc is None:
             return 1.0
+        e = self._room_out_sign()
+        if e is not None:
+            return float(e)
         rect = None
         for it in sc.items():
             if getattr(it, 'item_type', '') == 'wall':
@@ -1568,7 +1607,7 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         painter.drawLine(QLineF(w, -depth / 2, w,  depth / 2))
 
         style = getattr(self, 'door_style', DEFAULT_STYLE)
-        out = getattr(self, 'direction', DEFAULT_DIRECTION) == 'out'
+        out = self._swing_drawn_plus_y()     # Cape Cod walk bug 4: in / out follow the room
         side = 1.0 if out else -1.0          # -1 = swing above the wall line
         in_str = f'{int(w)}"'
         ft_str = _ft(w / 12)

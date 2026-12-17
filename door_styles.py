@@ -239,3 +239,47 @@ def swing_sign(swing: str, direction: str) -> int:
     if direction == "out":
         sign *= -1
     return sign
+
+
+# Cape Cod walk bug 4: Opens in / Opens out follow the room the door is on, not the
+# door's drawn turn. A door on a Room-tool room edge with the room on its local +y
+# side swung "out" into the room (the porch landed inside until it was turned 180).
+
+_OPEN_AIR = ('deck', 'porch', 'patio')
+
+
+def room_is_enclosed(d) -> bool:
+    """A room dict that has walls (not a Deck / Porch / Patio Kind or name)."""
+    if not isinstance(d, dict) or d.get('type', 'room') != 'room':
+        return False
+    if str(d.get('kind') or '').strip().lower() in _OPEN_AIR:
+        return False
+    low = str(d.get('label') or '').lower()
+    return not any(w in low for w in _OPEN_AIR)
+
+
+def door_outside_sign(x, y, rot_deg, width, rooms, probe=12.0) -> Optional[int]:
+    """+1 when the door's local +y side is outside, -1 when its local -y side is,
+    None when both or neither side is inside a room (an interior door, no rooms).
+
+    rooms: (x0, y0, x1, y1) boxes of the enclosed rooms on the door's floor."""
+    import math
+    r = math.radians(float(rot_deg or 0.0))
+    ux, uy = math.cos(r), math.sin(r)
+    nx, ny = -uy, ux                       # local +y in plan coordinates
+    w = float(width or 0.0)
+    mx, my = float(x) + ux * w / 2.0, float(y) + uy * w / 2.0
+
+    def inside(px, py):
+        for x0, y0, x1, y1 in rooms:
+            if min(x0, x1) + 0.5 < px < max(x0, x1) - 0.5 and min(y0, y1) + 0.5 < py < max(y0, y1) - 0.5:
+                return True
+        return False
+
+    a = inside(mx + nx * probe, my + ny * probe)
+    b = inside(mx - nx * probe, my - ny * probe)
+    if a and not b:
+        return -1
+    if b and not a:
+        return 1
+    return None
