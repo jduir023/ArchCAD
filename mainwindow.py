@@ -1881,6 +1881,56 @@ class _TabCommitFilter(QObject):
         return False
 
 
+class _PropUndoFilter(QObject):
+    """Colonial walk bug 11: Ctrl+Z / Ctrl+Y in a Properties number box (Angle, sizes,
+    heights) undoes / redoes the plan instead of being swallowed by the text box. A value
+    typed but not yet committed is committed first, so Ctrl+Z then takes it back."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._owner = owner
+
+    @staticmethod
+    def _which(event):
+        try:
+            if event.matches(QKeySequence.StandardKey.Undo):
+                return 'undo'
+            if event.matches(QKeySequence.StandardKey.Redo):
+                return 'redo'
+        except Exception:
+            return None
+        return None
+
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        if not isinstance(obj, QLineEdit):
+            return False
+        which = self._which(event)
+        if which is None:
+            return False
+        if t == QEvent.Type.ShortcutOverride:
+            event.accept()                # keep the key: handled on the KeyPress below
+            return True
+        from PySide6.QtWidgets import QAbstractSpinBox as _QASB
+        committed = obj.isModified()
+        if committed:
+            obj.setModified(False)
+            sb = obj.parent() if isinstance(obj.parent(), _QASB) else None
+            if sb is not None:
+                sb.interpretText()
+                sb.editingFinished.emit()
+            else:
+                obj.editingFinished.emit()
+        if committed:
+            # Some commits are queued (QTimer 0): undo after them, in order.
+            QTimer.singleShot(0, lambda w=which: self._owner._prop_plan_undo(w))
+        else:
+            self._owner._prop_plan_undo(which)
+        return True
+
+
 class _RoomFocusFilter(QObject):
     """Selects the drawn room when its size row is edited."""
 
@@ -3718,6 +3768,12 @@ class MainWindow(QMainWindow):
         self._prop_tab_commit = _TabCommitFilter(self)
         for _le in pw.findChildren(QLineEdit):
             _le.installEventFilter(self._prop_tab_commit)
+        # Colonial walk bug 11: Ctrl+Z / Ctrl+Y in a number box is the plan's undo / redo.
+        from PySide6.QtWidgets import QAbstractSpinBox as _QASB_U
+        self._prop_undo_filter = _PropUndoFilter(self)
+        for _le in pw.findChildren(QLineEdit):
+            if isinstance(_le, _FeetBox) or isinstance(_le.parent(), _QASB_U):
+                _le.installEventFilter(self._prop_undo_filter)
         tabs = QTabWidget()
         tabs.addTab(scroll, 'Properties')
         tabs.addTab(self._build_layers_page(), 'Layers')
@@ -12919,6 +12975,20 @@ class MainWindow(QMainWindow):
             self._canvas._undo_stack.push(_PropCmd('Font Size', _a, _r))
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _prop_plan_undo(self, which='undo'):
+        """Colonial walk bug 11: undo / redo the plan from a Properties box and show the
+        selection's values again."""
+        st = self._canvas._undo_stack
+        if which == 'redo':
+            if st.canRedo():
+                st.redo()
+        elif st.canUndo():
+            st.undo()
+        try:
+            self._on_selection_changed(self._canvas.scene().selectedItems())
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._prop_plan_undo')
 
     def _opening_host_angle(self, item):
         """Colonial walk carry-over 1: ('wall' | 'edge', angle of the wall or Room-tool room
