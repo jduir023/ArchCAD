@@ -824,7 +824,7 @@ class CADCanvas(QGraphicsView):
                 best = (qx, qy, dx / length, dy / length, length, x1, y1, item)
         return best
 
-    def _nearest_room_edge_hit(self, pt: QPointF, reach: float = 36.0):
+    def _nearest_room_edge_hit(self, pt: QPointF, reach: float = 36.0, story=None):
         """Closest point on a Room-tool room's edge within reach inches, or None.
 
         Hillside walk bug 1: a plan drawn with the Room tool has no wall items, so
@@ -841,6 +841,8 @@ class CADCanvas(QGraphicsView):
             if not item.isVisible() or getattr(item, '_plan_ghost', False):
                 continue
             if getattr(item, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+                continue
+            if story is not None and parse_story(getattr(item, 'story', 1), 1) != story:
                 continue
             r = item.rect()
             pts = [item.mapToScene(r.topLeft()), item.mapToScene(r.topRight()),

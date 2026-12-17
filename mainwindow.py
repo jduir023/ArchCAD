@@ -11555,6 +11555,17 @@ class MainWindow(QMainWindow):
             self._prop_host_offset.setValue(float(item.offset_in))
             self._prop_host_offset.setEnabled(True)
             self._prop_host_detach.setEnabled(True)
+        elif self._opening_room_edge(item) is not None:
+            # Cape Cod walk bug 5: a door or window on a Room-tool room edge is on a wall
+            # (the room's wall); it was reported as "Not on a wall".
+            room, length = self._opening_room_edge(item)
+            name = (getattr(room, 'label', '') or '').strip() or 'room'
+            self._prop_host_info.setText(
+                f'On the {name} wall ({_ft_fn(length / 12)} room edge). '
+                'Room edges are walls in 3D and the takeoff.')
+            self._prop_host_offset.setValue(0.0)
+            self._prop_host_offset.setEnabled(False)
+            self._prop_host_detach.setEnabled(False)
         else:
             self._prop_host_info.setText(
                 'Not on a wall. Place it on a wall to make it follow the wall.')
@@ -11562,6 +11573,19 @@ class MainWindow(QMainWindow):
             self._prop_host_offset.setEnabled(False)
             self._prop_host_detach.setEnabled(False)
         self._prop_host_frame.setVisible(True)
+
+    def _opening_room_edge(self, item):
+        """(room, edge length) when a door or window sits on a Room-tool room edge."""
+        from items import DoorItem as _D
+        if isinstance(item, _D):
+            mid = item.mapToScene(float(item.door_width) / 2.0, 0.0)
+        else:
+            mid = item.mapToScene(float(item.dx) / 2.0, float(item.dy) / 2.0)
+        from items import parse_story as _ps
+        hit = self._canvas._nearest_room_edge_hit(mid, 3.0, _ps(getattr(item, 'story', 1), 1))
+        if hit is None or hit[8] is None:
+            return None
+        return hit[8], float(hit[4])
 
     def _selected_hosted_opening(self):
         from items import DoorItem as _D, WindowItem as _W
