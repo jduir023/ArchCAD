@@ -631,6 +631,21 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             d['dormer'] = True
         return d
 
+    def plan_tag(self) -> str:
+        """The roof tag on the plan (Barndo walk bug 7): the same pitch Properties shows,
+        no pitch on a flat roof ("Flat 4/12" read as a contradiction), and a dormer says
+        which dormer it builds (Gable / Shed dormer)."""
+        pitch = f'{int(round(float(self.pitch)))}/12'
+        if getattr(self, 'dormer', False):
+            kind = 'Shed' if str(getattr(self, 'roof_style', '') or '') == 'shed' else 'Gable'
+            return f'{kind} dormer {pitch}'
+        style = self.effective_style()
+        if style == 'flat':
+            return 'Flat'
+        if style != 'gable':
+            return f'{style.capitalize()} {pitch}'
+        return pitch
+
     def effective_style(self) -> str:
         """The piece's own style, else the building's (set on the scene by the main
         window), else gable."""
@@ -679,7 +694,10 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
     def _paint_roof_lines(self, painter, r):
         """Cape Cod walk bug 10: the plan shows the roof's ridge, and for a hip its four
         hips (mansard / gambrel: the break lines; shed: a heavy line on the high wall)."""
-        style = 'gable' if getattr(self, 'dormer', False) else self.effective_style()
+        style = self.effective_style()
+        if getattr(self, 'dormer', False):
+            # Barndo walk bug 7: a shed dormer shows its shed line, a gable one its ridge.
+            style = 'shed' if str(getattr(self, 'roof_style', '') or '') == 'shed' else 'gable'
         x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
         w, h = x1 - x0, y1 - y0
         if w < 2 or h < 2:
@@ -756,6 +774,10 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         w = r.width()  / 12
         h = r.height() / 12
         lines = [f"Roof", f"  {_ft(w)} × {_ft(h)}", f"  Pitch {int(self.pitch)}/12"]
+        if getattr(self, 'dormer', False):
+            lines[0] = self.plan_tag().rsplit(' ', 1)[0].capitalize()
+        elif self.effective_style() == 'flat':
+            lines[2] = "  Flat (low slope)"      # Barndo walk bug 7: no 'Flat 4/12'
         stamp = story_stamp(self.story)
         if stamp:
             lines.append(f"  {stamp}")
@@ -817,12 +839,7 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         font.setPixelSize(11)
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected(), '#e8a040'), 0))
-        style = self.effective_style()
-        tag = f'{int(self.pitch)}/12'
-        if getattr(self, 'dormer', False):
-            tag = f'Dormer {tag}'
-        elif style != 'gable':
-            tag = f'{style.capitalize()} {tag}'
+        tag = self.plan_tag()
         painter.drawText(
             QRectF(4, 4, max(1.0, rw - 8), max(1.0, rh - 18)),
             Qt.AlignmentFlag.AlignCenter,

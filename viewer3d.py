@@ -4022,11 +4022,10 @@ def _shed_dormer(d, host, at, hz, W, D, z_b, pitch, lift):
     top = host.top
     if top is not None and z_f > top - 6.0:
         z_f = max(z_b + 30.0, top - 6.0)
-    host_k = max(0.0, (hz(W / 2.0, 25.0) - hz(W / 2.0, 1.0)) / 24.0)
-    if host_k > 0.02:
-        k = min(float(pitch) / 12.0, host_k * 0.5)
-    else:
-        k = min(float(pitch), 2.0) / 12.0
+    # Barndo walk bug 7: the shed roof is built at the dormer's own pitch (the pitch the
+    # plan tag and Properties show); one that is not lower than the host roof cannot
+    # die into it and gets a closed back wall at the drawn depth.
+    k = max(0.0, float(pitch)) / 12.0
     t_max = max(D, 1.0) * 6.0
 
     def zr(t):
