@@ -376,7 +376,7 @@ def test_bug5_roof_style_picker_saved_and_drives_3d(win, tmp_path):
     win._on_selection_changed([])
     cmb = win._prop_bldg_roof
     keys = [cmb.itemData(i) for i in range(cmb.count())]
-    assert keys == ['gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard']
+    assert keys == ['gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard', 'aframe']   # A-frame walk bug 5
     i = cmb.findData('flat'); cmb.setCurrentIndex(i); cmb.activated.emit(i)
     assert win._plan_roof_style() == 'flat'
     kw = win._prepare_3d_payload()[1]

@@ -278,7 +278,11 @@ def test_qb_veg_clutter_switches_gate_clutter_and_litter():
     from denngl_passes.veg_lib.common import veg_tier
     site, _ss = _site_ok('gen:house_garage')
     _v, on = lot.build_props(site, veg_tier('high'))
-    assert {'splash_blocks', 'hose', 'pots'} <= set(on)
+    # A-frame walk bug 6: this plan has only the garage door, so there is no front walk
+    # (no stub into a blank wall) and no entry for pots; with an entry they come back.
+    from denngl_passes.veg_lib import clutter
+    want = {'splash_blocks', 'hose'} | ({'pots'} if clutter.entry(site) else set())
+    assert want <= set(on)
     n_on = len(_v)
     toggles.set_yard_props_enabled(False, save=False)
     v2, off = lot.build_props(site, veg_tier('high'))
