@@ -567,7 +567,10 @@ def plan_layout(scene, ground_z):
             walls.setdefault(k, []).append((r, z0, z1, m))
         elif part == 'floor' or key.startswith('floor'):
             floors.append((z0, m))
-        elif part == 'opening' and key.startswith('doorpaint') and z1 - z0 >= DOOR_MIN_H:
+        elif (part == 'opening' and key.startswith(('doorpaint', 'garage:'))
+              and z1 - z0 >= DOOR_MIN_H):
+            # Colonial walk bug 9: the overhead (garage) door counts too, so the front is
+            # the garage side and the drive lands in front of it.
             doors.append((r, z0))
         elif part == 'gutter':
             gutters.append(m)

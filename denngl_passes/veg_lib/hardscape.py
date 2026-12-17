@@ -9,8 +9,10 @@ ground the grass breakup cuts under them always agree.  The seed comes from the 
 never from Site.seed (that differs between the two Sites).
 
 Plan inches, Z up; every rect is axis-aligned (x0, y0, x1, y1).  plan() -> dict:
-  front   (fx, fy) unit vector toward the street: the biggest blocker touching the house,
-          else the face with a garage door, else one with an entry door, else (0, -1)
+  front   (fx, fy) unit vector toward the street: the face with the widest garage door,
+          else the biggest blocker touching the house that no door opens onto (a patio
+          or deck outside a door is the back yard), else the face with an entry door
+          (one not onto a patio / deck first), else (0, -1)
   street  plan coordinate along front where the slabs stop (setback, clipped to the lawn)
   drive   rect or None: the drawn drive/slab extended to the street, else one in front of
           the garage door, else 12 ft at one end of the front (skipped when nothing fits)
@@ -120,9 +122,23 @@ def front_doors(rects, doors, f):
 
 
 def _front(hb, blockers, rects=(), doors=()):
-    """Toward the street: the biggest blocker touching the house (as the scene Site's paved
-    rule), else the face with a garage door, else one with an entry door, else (0, -1)."""
-    near = [b for b in blockers if _gap(b, hb) <= TOUCH]
+    """Toward the street (Colonial walk bug 9: the walk went to the rear patio): the face
+    with the widest garage door; else the biggest blocker touching the house that no door
+    opens onto (a drawn drive; a patio or deck outside a door is the back yard); else the
+    face with an entry door, a door not onto a patio / deck first; else (0, -1)."""
+    def onto(d, b):
+        return _gap(d, b) <= DOOR_ON_FACE
+
+    if doors:
+        best = None
+        for f in DIRS:
+            ds = [d for d in front_doors(rects, doors, f) if d[2] >= GARAGE_DOOR_W]
+            if ds and (best is None or max(d[2] for d in ds) > best[0]):
+                best = (max(d[2] for d in ds), f)
+        if best is not None:
+            return best[1]
+    near = [b for b in blockers if _gap(b, hb) <= TOUCH
+            and not any(onto(d, b) for d in doors)]
     if near:
         big = max(near, key=lambda r: ((r[2] - r[0]) * (r[3] - r[1]), r))
         cx, cy = (hb[0] + hb[2]) / 2, (hb[1] + hb[3]) / 2
@@ -131,14 +147,20 @@ def _front(hb, blockers, rects=(), doors=()):
             return (1.0 if dx > 0 else -1.0, 0.0)
         return (0.0, 1.0 if dy > 0 else -1.0)
     if doors:
-        for wide in (True, False):
-            best = None
-            for f in DIRS:
-                ds = [d for d in front_doors(rects, doors, f) if (d[2] >= GARAGE_DOOR_W) == wide]
-                if ds and (best is None or max(d[2] for d in ds) > best[0]):
-                    best = (max(d[2] for d in ds), f)
-            if best is not None:
-                return best[1]
+        best = None
+        for f in DIRS:
+            fd = front_doors(rects, doors, f)
+            if not fd:
+                continue
+            s = (-f[1], f[0])
+            # front_doors gives lateral spans; a door onto a blocker is a patio / deck door
+            on_face = [d for d in doors if any(abs(_span(d, s)[0] - e[0]) < 0.5 and abs(_span(d, s)[1] - e[1]) < 0.5 for e in fd)]
+            free = [d for d in on_face if not any(onto(d, b) for b in blockers)]
+            score = (1 if free else 0, max(e[2] for e in fd))
+            if best is None or score > best[0]:
+                best = (score, f)
+        if best is not None:
+            return best[1]
     return (0.0, -1.0)
 
 
@@ -186,7 +208,11 @@ def plan(layout, lawn):
     # street; a raised porch / deck (not paved) never counts.  Else one in front of the
     # garage door, else 12 ft at one end of the front.
     paved = [tuple(map(float, r)) for r in layout.get('paved') or []]
-    near = [b for b in paved if _gap(b, hb) <= TOUCH]
+    # Colonial walk bug 9: a patio a door opens onto, or a slab behind the house, is not
+    # the drive (the walk and drive went to the rear patio).
+    near = [b for b in paved if _gap(b, hb) <= TOUCH
+            and not any(_gap(d, b) <= DOOR_ON_FACE for d in doors)
+            and sum(_span(b, f)) > hf0 + hf1]
     big = max(near, key=lambda r: ((r[2] - r[0]) * (r[3] - r[1]), r)) if near else None
     drive = None
     if big is not None and not out.get('skip'):
