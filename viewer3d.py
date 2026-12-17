@@ -10849,12 +10849,126 @@ def _clip_wing_projections(wings, rooms):
     return out, proj
 
 
-_OPEN_BOX_WING_STYLES = ('shed', 'flat', 'gambrel', 'mansard')
+
+AFRAME_COURT_OVER = 12.0     # A-frame eave kept on a side that faces the open courtyard
+
+
+def _clip_poly_half(vs, axis, limit, keep_ge):
+    """Sutherland-Hodgman clip of a polygon to axis >= limit (keep_ge) or axis <= limit."""
+    out = []
+    n = len(vs)
+    if n < 3:
+        return []
+
+    def inside(p):
+        return p[axis] >= limit - 1e-6 if keep_ge else p[axis] <= limit + 1e-6
+    for i in range(n):
+        p, q = vs[i], vs[(i + 1) % n]
+        ip, iq = inside(p), inside(q)
+        if ip:
+            out.append(p)
+        if ip != iq:
+            d = q[axis] - p[axis]
+            t = (limit - p[axis]) / d if abs(d) > 1e-12 else 0.0
+            out.append(tuple(p[k] + (q[k] - p[k]) * t for k in range(3)))
+    return out if len(out) >= 3 else []
+
+
+def _aframe_court_sides(pieces, over=AFRAME_COURT_OVER):
+    """Duplex A-frame follow-up: for each wing / bay piece, the clip limits on sides that
+    face open ground inside the pieces' bounding box (the courtyard, the gap between the
+    front bays). An A-frame's eaves run out to where the slope reaches 6 in over the floor
+    (about 7.5 ft), so on those sides they met over the courtyard and roofed it.
+
+    Returns [(rect, [(axis, limit, keep_ge), ...]), ...]."""
+    rects = []
+    for q in pieces or ():
+        try:
+            x, y, w, h = (float(q.get(k, 0) or 0) for k in ('x', 'y', 'w', 'h'))
+        except (TypeError, ValueError):
+            continue
+        if w >= 1.0 and h >= 1.0:
+            rects.append((x, y, x + w, y + h))
+    if len(rects) < 3:
+        return []
+    bx0 = min(r[0] for r in rects)
+    by0 = min(r[1] for r in rects)
+    bx1 = max(r[2] for r in rects)
+    by1 = max(r[3] for r in rects)
+
+    def covered(px, py):
+        return any(r[0] - 0.5 <= px <= r[2] + 0.5 and r[1] - 0.5 <= py <= r[3] + 0.5
+                   for r in rects)
+    out = []
+    for r in rects:
+        lims = []
+        # (axis, side coord, outward sign, span on the other axis)
+        for axis, coord, sg, s0, s1 in ((0, r[0], -1.0, r[1], r[3]), (0, r[2], 1.0, r[1], r[3]),
+                                       (1, r[1], -1.0, r[0], r[2]), (1, r[3], 1.0, r[0], r[2])):
+            probe = coord + sg * 3.0
+            if axis == 0 and not (bx0 < probe < bx1):
+                continue
+            if axis == 1 and not (by0 < probe < by1):
+                continue
+            n = max(2, int((s1 - s0) / 12.0))
+            opens = 0
+            for i in range(n):
+                s = s0 + (s1 - s0) * (i + 0.5) / n
+                px, py = (probe, s) if axis == 0 else (s, probe)
+                if not covered(px, py):
+                    opens += 1
+            if opens * 4 >= n:          # at least a quarter of the side faces open ground
+                if sg < 0:
+                    lims.append((axis, coord - over, True))
+                else:
+                    lims.append((axis, coord + over, False))
+        out.append((r, lims))
+    return out
+
+
+def _clip_aframe_court(faces, pieces, over=AFRAME_COURT_OVER):
+    """Clip each wing / bay A-frame's roof, end wings, side walls and fascia back to
+    over past the wall on every side that faces open ground inside the plan box."""
+    sides = _aframe_court_sides(pieces, over)
+    if not sides or not faces:
+        return faces
+    groups = {}
+    for f in faces:
+        vs = f.get('v') or ()
+        if not vs:
+            continue
+        cx = sum(p[0] for p in vs) / len(vs)
+        cy = sum(p[1] for p in vs) / len(vs)
+        best, bd = None, None
+        for k, (r, _l) in enumerate(sides):
+            dx = max(r[0] - cx, 0.0, cx - r[2])
+            dy = max(r[1] - cy, 0.0, cy - r[3])
+            d = dx * dx + dy * dy
+            if bd is None or d < bd:
+                best, bd = k, d
+        groups.setdefault(best, []).append(f)
+    out = []
+    for k, fs in groups.items():
+        for f in fs:
+            vs = [tuple(map(float, p)) for p in f['v']]
+            for axis, limit, keep_ge in sides[k][1]:
+                vs = _clip_poly_half(vs, axis, limit, keep_ge)
+                if not vs:
+                    break
+            if vs:
+                g = dict(f)
+                g['v'] = vs
+                out.append(g)
+    return out
+
+
+_OPEN_BOX_WING_STYLES = ('shed', 'flat', 'gambrel', 'mansard', 'aframe')
 OPEN_BOX_FILL = 0.97        # wing pieces covering less of the plan box than this: roof per wing
 
 
 def _wings_leave_open_box(pieces, fill=OPEN_BOX_FILL):
-    """Duplex walk bug 4: True when there is more than one wing / bay piece and together
+    """Duplex walk bug 4 (+ A-frame follow-up): True when there are 3 or more wing / bay
+    pieces and together
     they leave part of their bounding box open (a U around a courtyard, an L, a front bay
     off a wing), so one roof over the box would cover open ground."""
     rects = []
@@ -11427,14 +11541,18 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         if (not shape_raw and not piece_lay and not explicit
                 and roof_style in _SHAPE_ROOF_STYLES + ('hip',)):
             _wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
-            # Duplex walk bug 4: a one-level U / L / courtyard plan (or a plan with ridged
-            # bays) got one shed / flat / gambrel / mansard over the plan box: it roofed
-            # the open courtyard and left the bays with no roof of their own. When the wing
-            # pieces do not fill the plan box, each wing and bay gets the picked roof.
+            # Duplex walk bug 4 (+ A-frame follow-up): a one-level U / courtyard plan (or
+            # wings with ridged bays) got one shed / flat / gambrel / mansard / A-frame over
+            # the plan box: it roofed the open courtyard and left the bays with no roof of
+            # their own. When 3+ wing pieces do not fill the plan box, each wing and bay
+            # gets the picked roof (a plain L keeps its one roof).
             _open_box = (roof_style in _OPEN_BOX_WING_STYLES and _wings_leave_open_box(_wp))
             if (len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1 or _open_box):
                 shape_raw = _drawn_shape_roof_faces(_wp, wall_h, roof_pitch, eave_in,
                                                     roof_style, n_stories)
+                if shape_raw and roof_style == 'aframe' and _open_box:
+                    # Duplex A-frame follow-up: keep the long A-frame eaves off the courtyard
+                    shape_raw = _clip_aframe_court(shape_raw, _wp)
                 wing_shape = bool(shape_raw)
                 if wing_shape and _open_box:
                     _wing_frame_pieces = _wp      # Duplex walk bug 4: framed per wing
@@ -11535,6 +11653,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                         _qb = (_qx, _qy, _qx + float(_q.get('w', 0)), _qy + float(_q.get('h', 0)))
                         _qraw = _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in,
                                                         roof_style, n_stories, pieces=[_q])
+                        if roof_style == 'aframe':
+                            _qraw = _clip_aframe_court(_qraw, _wing_frame_pieces)
                         _build_plane_frame(faces, _qraw, _qb,
                                            float(_q.get('plate_in') or plate_z), None,
                                            pitch=roof_pitch, eave_in=eave_in,

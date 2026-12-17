@@ -365,6 +365,40 @@ def test_b4_gable_and_hip_unchanged(win, tmp_path):
             assert _cover(faces, b) == 1.0
 
 
+# ── A-frame follow-up: A-frame follows the U like Shed / Flat / Gambrel / Mansard ──
+
+@pytest.mark.parametrize('rich', [True, False])
+def test_af_aframe_follows_the_u(win, tmp_path, rich):
+    _open(win, tmp_path)
+    faces, *_ = win._build_3d_faces('aframe', rich=rich)
+    assert _cover(faces, COURT) == 0.0                         # the courtyard stays open
+    for w in WINGS:
+        assert _cover(faces, w) > 0.9, w
+    for b in BAYS:
+        # the bay's A-frame ridge runs across it; the ridge cap strip is not a 'roof' face
+        assert _cover(faces, b) + _cover(faces, b, mat='ridge') > 0.9, b
+        assert _cover(faces, b) > 0.6, b
+    # no roof face lies over the middle of the courtyard
+    roofs = [f for f in faces if f.get('m') == 'roof']
+    assert roofs
+    assert not any(_pip(0.0, 60.0, f['v']) for f in roofs)
+    # each wing / bay A-frame is its own (not one roof across the plan box)
+    assert len(roofs) >= 5 * 2
+
+
+def test_af_aframe_is_a_split_style():
+    assert 'aframe' in v3._OPEN_BOX_WING_STYLES
+
+
+def test_af_aframe_plain_box_keeps_one_roof(win, tmp_path):
+    items = [{'type': 'room', 'x': 0.0, 'y': 0.0, 'w': 360.0, 'h': 288.0, 'label': 'Living'},
+             {'type': 'door', 'x': 160.0, 'y': 288.0, 'width': 36.0, 'height': 80.0,
+              'rotation': 180.0, 'door_style': 'entry'}]
+    _open(win, tmp_path, items, {'building_type': 'building', 'ceiling_ht_ft': 8.0}, 'box.acad')
+    faces, *_ = win._build_3d_faces('aframe', rich=False)
+    assert _cover(faces, (0.0, 0.0, 360.0, 288.0)) == 1.0
+
+
 # ── bug 5: a 3D roof pick sticks through F3 and Refresh 3D ──
 
 @pytest.mark.parametrize('style', SHAPES + ('hip', 'aframe'))
