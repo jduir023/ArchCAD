@@ -6765,7 +6765,9 @@ def _diagonal_boards(faces, bb, bw, gap, z0, z1):
 
 # Hillside walk want 1: railing looks per material (rail faces of a Kind deck).
 DECK_RAIL_LOOKS = {'vinyl': (None, None), 'wood': ('wood', '#8d6239'),
-                   'composite': (None, '#5e4b3c'), 'aluminum': (None, '#2b2b2b'),
+                   # Cape Cod walk bug 7: composite rail is a crisp light grey, not a
+                   # brown that read as stained wood next to a wood deck.
+                   'composite': (None, '#a7a49d'), 'aluminum': (None, '#2b2b2b'),
                    'cable': (None, '#3a3a3a')}
 
 
