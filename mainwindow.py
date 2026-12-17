@@ -13786,9 +13786,10 @@ class MainWindow(QMainWindow):
 
     def _on_door_width_changed(self, idx: int):
         self._canvas._door_width = _DOOR_W_IN[idx] if idx < len(_DOOR_W_IN) else 36
-        # Cape Cod walk bug 6: an OHD width is an overhead garage door 7 ft tall, not a
-        # 9 ft wide swing door 6' 8" tall.
-        if 'OHD' in self._cmb_door.itemText(idx):
+        # Cape Cod walk bug 6: an OHD width picked on a swing style is an overhead garage
+        # door 7 ft tall, not a 9 ft wide swing door 6' 8" tall (an overhead pick keeps
+        # its own height).
+        if 'OHD' in self._cmb_door.itemText(idx) and self._canvas._door_style != 'overhead':
             j = self._cmb_door_style.findData('overhead')
             if j >= 0 and self._cmb_door_style.currentIndex() != j:
                 self._cmb_door_style.blockSignals(True)
