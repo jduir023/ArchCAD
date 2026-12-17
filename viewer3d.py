@@ -11158,6 +11158,28 @@ def _draw_glass(painter, pts, base, colors):
         painter.drawLine(_lerp(pts[3], pts[1], 0.12), _lerp(pts[3], pts[1], 0.46))
 
 
+MEMBRANE_COLOR = '#b9bab5'      # light gray single-ply (TPO / EPDM) on a flat roof
+MEMBRANE_MAX_PITCH = 2.0        # in 12: below this a roof gets membrane, not shingles
+
+
+def low_slope_membrane(verts, detail=None):
+    """Colonial walk bug 6: a flat or near-flat roof face (under 2 in 12) is a membrane
+    roof, not shingles (shingles need 2 in 12 or more, IRC R905.2.2). Metal stays metal."""
+    if not verts or len(verts) < 3 or (detail or '') in ('metal', 'mac_d', 'macd'):
+        return False
+    nx = ny = nz = 0.0
+    n = len(verts)
+    for i in range(n):
+        a, b = verts[i], verts[(i + 1) % n]
+        nx += (float(a[1]) - float(b[1])) * (float(a[2]) + float(b[2]))
+        ny += (float(a[2]) - float(b[2])) * (float(a[0]) + float(b[0]))
+        nz += (float(a[0]) - float(b[0])) * (float(a[1]) + float(b[1]))
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln < 1e-9:
+        return False
+    return abs(nz) / ln > 12.0 / math.hypot(12.0, MEMBRANE_MAX_PITCH)
+
+
 def _courses_read(verts):
     """Shingle lines only help on a near-rectangle. On a hip they converge
     into a web, so those slopes stay a solid plane."""
@@ -11681,6 +11703,9 @@ def _draw_face(painter, rec, colors):
         base = QColor(colors.get('roof', '#888888'))     # ridge cap = roof material (owner rule)
     else:
         base = QColor(colors.get(mat, '#888888'))
+    membrane = mat == 'roof' and low_slope_membrane(rec.get('verts'), rec.get('detail'))
+    if membrane:
+        base = QColor(MEMBRANE_COLOR)            # Colonial walk bug 6: no shingle courses
     # A dim face used to pull white siding down to gray. Course shadows
     # carry the relief, so the field color stays close to the swatch.
     if mat in ('wall_ext', 'gable', 'shutter', 'rail'):
@@ -11758,7 +11783,7 @@ def _draw_face(painter, rec, colors):
     else:
         painter.setPen(QPen(_mul(base, sh * 0.45), 0))
     painter.drawPolygon(poly)
-    if style == 'shaded' and mat == 'roof' and _courses_read(rec['verts']):
+    if style == 'shaded' and mat == 'roof' and not membrane and _courses_read(rec['verts']):
         det = rec.get('detail') or ''
         metal = det in ('metal', 'mac_d')
         if metal:

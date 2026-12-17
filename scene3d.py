@@ -279,6 +279,9 @@ class MaterialResolver:
             if det in ('mac_d', 'macd'):
                 col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
                 return f'macdroof:{col}'
+            if v3.low_slope_membrane(f.get('v'), det):
+                # Colonial walk bug 6: a flat roof is a membrane, not shingles.
+                return f'membrane:{v3.MEMBRANE_COLOR}'
             col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
             return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
         if m == 'ridge' and det in ('mac_d', 'macd'):
@@ -497,6 +500,9 @@ class MaterialResolver:
             return MaterialSpec(key, _tone_white(arg), roughness=0.62, specular=0.28)
         if kind == 'drywall':
             return MaterialSpec(key, arg, roughness=0.9, specular=0.25)
+        if kind == 'membrane':
+            # Single-ply roof membrane: smooth, slightly satin, no courses.
+            return MaterialSpec(key, arg, roughness=0.72, specular=0.32)
         if kind == 'shingle':
             return MaterialSpec(key, arg, roughness=0.82, albedo='shingle', normal='shingle',
                                 roughness_map='shingle', normal_strength=2.8,

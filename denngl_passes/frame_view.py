@@ -575,7 +575,7 @@ def site_metrics(sc):
         lo, hi = np.asarray(m.bmin, 'f8'), np.asarray(m.bmax, 'f8')
         if not np.all(np.isfinite(lo)) or not np.any(hi - lo):
             continue
-        roof = roof or kind in ('shingle', 'metalroof')
+        roof = roof or kind in ('shingle', 'metalroof', 'membrane')
         boxes.append((lo, hi))
         v = getattr(m, 'verts', None)
         ix = getattr(m, 'index', None)
