@@ -3929,6 +3929,11 @@ def _dormer_faces(d, host, wall_h, roof_pitch, items, n_stories=1):
         return plate if z is None else z
 
     z_b = hz(W / 2.0, 1.0)
+    if str(d.get('roof_style') or '').lower() == 'shed':
+        # Barndo walk bug 2: Roof = Shed on a dormer piece builds a shed dormer: a front
+        # wall with a window, one roof plane rising back at a lower pitch than the host
+        # until it dies into the host roof, and cheeks down to the host.
+        return _shed_dormer(d, host, at, hz, W, D, z_b, pitch, lift)
     z_dp = z_b + DORMER_WALL_IN
     rise = (W / 2.0) * float(pitch) / 12.0
     top = host.top if host.top is not None else z_dp + rise + 24.0
@@ -4006,6 +4011,83 @@ def _dormer_faces(d, host, wall_h, roof_pitch, items, n_stories=1):
                P(-so, -ov, z_dp - drop)], 'fascia', lift)
     _add(out, [P(W / 2.0, -ov, z_dr - 6), P(W + so, -ov, z_dp - drop - 6),
                P(W + so, -ov, z_dp - drop), P(W / 2.0, -ov, z_dr)], 'fascia', lift)
+    for f in out:
+        f['part'] = 'dormer'
+    return out
+
+
+def _shed_dormer(d, host, at, hz, W, D, z_b, pitch, lift):
+    """Barndo walk bug 2: a shed dormer seated on the host roof (see _dormer_faces)."""
+    z_f = z_b + DORMER_WALL_IN
+    top = host.top
+    if top is not None and z_f > top - 6.0:
+        z_f = max(z_b + 30.0, top - 6.0)
+    host_k = max(0.0, (hz(W / 2.0, 25.0) - hz(W / 2.0, 1.0)) / 24.0)
+    if host_k > 0.02:
+        k = min(float(pitch) / 12.0, host_k * 0.5)
+    else:
+        k = min(float(pitch), 2.0) / 12.0
+    t_max = max(D, 1.0) * 6.0
+
+    def zr(t):
+        return z_f + t * k
+
+    def meet(s):
+        t = 0.0
+        while t < t_max:
+            if hz(s, t) >= zr(t) - 1e-6:
+                return max(t, 1.0)
+            t += 1.0
+        return None
+
+    t0, t1 = meet(0.0), meet(W)
+    closed = t0 is None or t1 is None
+    if closed:
+        t0 = t1 = max(D, 12.0)
+    out = []
+
+    def P(s, t, z):
+        x, y = at(s, t)
+        return (x, y, z)
+
+    gw = min(W - 16.0, 48.0)
+    gh = min(DORMER_WALL_IN - 14.0, z_f - z_b - 14.0)
+    s_g0, s_g1 = (W - gw) / 2.0, (W + gw) / 2.0
+    z_g0 = z_b + 8.0
+    z_g1 = z_g0 + gh
+    if gw > 6 and gh > 6:
+        _add(out, [P(0, 0, z_b), P(s_g0, 0, z_b), P(s_g0, 0, z_f), P(0, 0, z_f)], 'wall_ext', lift)
+        _add(out, [P(s_g1, 0, z_b), P(W, 0, z_b), P(W, 0, z_f), P(s_g1, 0, z_f)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 0, z_b), P(s_g1, 0, z_b), P(s_g1, 0, z_g0), P(s_g0, 0, z_g0)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 0, z_g1), P(s_g1, 0, z_g1), P(s_g1, 0, z_f), P(s_g0, 0, z_f)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 1.0, z_g0), P(s_g1, 1.0, z_g0), P(s_g1, 1.0, z_g1), P(s_g0, 1.0, z_g1)],
+             'glass', lift)
+        trim = 3.0
+        for a, b, c_, e in ((s_g0 - trim, s_g0, z_g0 - trim, z_g1 + trim),
+                            (s_g1, s_g1 + trim, z_g0 - trim, z_g1 + trim),
+                            (s_g0, s_g1, z_g1, z_g1 + trim),
+                            (s_g0, s_g1, z_g0 - trim, z_g0)):
+            _add(out, [P(a, -0.75, c_), P(b, -0.75, c_), P(b, -0.75, e), P(a, -0.75, e)], 'trim', lift)
+        sm = (s_g0 + s_g1) / 2.0     # two sashes side by side
+        _add(out, [P(sm - 1, -0.5, z_g0), P(sm + 1, -0.5, z_g0), P(sm + 1, -0.5, z_g1),
+                   P(sm - 1, -0.5, z_g1)], 'trim', lift)
+    else:
+        _add(out, [P(0, 0, z_b), P(W, 0, z_b), P(W, 0, z_f), P(0, 0, z_f)], 'wall_ext', lift)
+    if closed:
+        _add(out, [P(0, 0, z_b), P(0, t0, hz(0, t0)), P(0, t0, zr(t0)), P(0, 0, z_f)],
+             'wall_ext', lift)
+        _add(out, [P(W, 0, z_b), P(W, 0, z_f), P(W, t1, zr(t1)), P(W, t1, hz(W, t1))],
+             'wall_ext', lift)
+        _add(out, [P(0, t0, hz(0, t0)), P(W, t1, hz(W, t1)), P(W, t1, zr(t1)), P(0, t0, zr(t0))],
+             'wall_ext', lift)
+    else:
+        _add(out, [P(0, 0, z_b), P(0, t0, zr(t0)), P(0, 0, z_f)], 'wall_ext', lift)
+        _add(out, [P(W, 0, z_b), P(W, 0, z_f), P(W, t1, zr(t1))], 'wall_ext', lift)
+    ov, so = 6.0, 3.0
+    _add(out, [P(-so, -ov, zr(-ov)), P(-so, t0, zr(t0)), P(W + so, t1, zr(t1)),
+               P(W + so, -ov, zr(-ov))], 'roof', lift)
+    _add(out, [P(-so, -ov, zr(-ov) - 6), P(W + so, -ov, zr(-ov) - 6), P(W + so, -ov, zr(-ov)),
+               P(-so, -ov, zr(-ov))], 'fascia', lift)
     for f in out:
         f['part'] = 'dormer'
     return out
