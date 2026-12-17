@@ -3057,6 +3057,14 @@ class CADCanvas(QGraphicsView):
         self._auto_posts = _auto_posts_clean((data or {}).get('auto_posts'))
         self.project_path = path
         remember_file_dir(path)
+        hook = getattr(self, '_after_open_hook', None)
+        if hook is not None:              # Lake house walk carry-over 1 / N8
+            try:
+                hook()
+            except Exception:
+                _log.debug('after-open hook failed', exc_info=True)
+        else:
+            self.zoom_fit()
         return True
 
     def _apply_loaded_project(self, data, built):

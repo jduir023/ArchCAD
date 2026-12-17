@@ -10099,6 +10099,29 @@ def floor_elevation_below(d, items, wall_h):
     return _item_z0(o, wall_h) + _item_height(o, wall_h)
 
 
+def room_below(d, items, wall_h):
+    """Lake house walk carry-over 1: the room on the story below that an upper-story
+    room or wall stands on (the one floor_elevation_below uses), else None."""
+    z = floor_elevation_below(d, items, wall_h)
+    if z is None:
+        return None
+    story = _item_story(d)
+    r = _plan_rect(d)
+    best = None
+    for o in items or ():
+        if o is d or o.get('type') != 'room' or _item_story(o) != story - 1:
+            continue
+        if any(k in str(o.get('label', '')).lower() for k in _OPEN_AIR_WORDS):
+            continue
+        q = _plan_rect(o)
+        if q is None:
+            continue
+        ov = _rect_overlap_area(r, q)
+        if ov > 1.0 and (best is None or ov > best[0]):
+            best = (ov, o)
+    return None if best is None else best[1]
+
+
 def _upper_floor_elevations(items, wall_h):
     """Upper-story rooms and walls with no elev_in stand on the room below them.
 

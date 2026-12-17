@@ -303,7 +303,11 @@ def main():
     if opened and w._canvas.open_project(opened):
         w._sync_title()
         w._refresh_sheet_start()
-    w.show()
+    # Lake house walk N8: reopen maximized / where it was closed.
+    if w.restore_window_geometry():
+        w.showMaximized()
+    else:
+        w.show()
     showed_disclaimer = _first_launch_note(w)
     from store_license import maybe_ask_review
     maybe_ask_review(w, showed_disclaimer=showed_disclaimer)

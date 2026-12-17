@@ -2180,6 +2180,7 @@ class MainWindow(QMainWindow):
 
         self._canvas = CADCanvas(self)
         self._canvas._upper_floor_elev_hook = self._upper_floor_elev_on_draw
+        self._canvas._after_open_hook = self._after_project_open
 
         self._build_menu()
         self._build_ribbon()       # sets up _tab_stack, all combos/buttons
@@ -3353,6 +3354,12 @@ class MainWindow(QMainWindow):
         self._prop_elev_h_lbl = QLabel('Height:')
         evf.addRow('Story:', self._prop_story)
         evf.addRow(self._prop_elev_lbl, self._prop_elev)
+        # Lake house walk N9: an upper floor says what it stands on (Auto follows it).
+        self._prop_floor_hint = QLabel('')
+        self._prop_floor_hint.setWordWrap(True)
+        self._prop_floor_hint.setStyleSheet('color:#9a9a9a; font-size:8pt;')
+        self._prop_floor_hint.setVisible(False)
+        evf.addRow(self._prop_floor_hint)
         self._prop_deck_height = QLineEdit()
         self._prop_deck_height.setFixedWidth(108)
         self._prop_deck_height.setPlaceholderText(_DECK_HEIGHT_HINT)
@@ -12070,6 +12077,9 @@ class MainWindow(QMainWindow):
         self._prop_story.setCurrentIndex(story_to_index(story))
         self._prop_room_preset_lbl.setVisible(False)
         self._prop_room_preset.setVisible(False)
+        hint = self._upper_floor_hint(item) if not isinstance(item, RoofItem) else ''
+        self._prop_floor_hint.setText(hint)
+        self._prop_floor_hint.setVisible(bool(hint))
         if isinstance(item, RoomItem):
             self._prop_elev_lbl.setText('Floor:')
             self._prop_elev.setValue(float(item.elev_in or 0))
@@ -12574,6 +12584,9 @@ class MainWindow(QMainWindow):
             )
         if new == old:
             return
+        # Lake house walk carry-over 1: rooms / walls on the floor above that stand on
+        # this room (Auto) move with its new top (a 9 ft Living lifts the 2nd floor to 9 ft).
+        ups = self._upper_floor_restack(item, new) if isinstance(item, RoomItem) else []
 
         def _write(it, state):
             (st, ev, ht, plate, peak, rd, at, oh) = state
@@ -12604,9 +12617,15 @@ class MainWindow(QMainWindow):
 
         def _a(it=item, state=new):
             _write(it, state)
+            for u, _oz, nz in ups:
+                u.elev_in = nz
+                u.update()
 
         def _r(it=item, state=old):
             _write(it, state)
+            for u, oz, _nz in ups:
+                u.elev_in = oz
+                u.update()
 
         def _apply():
             try:
@@ -13758,6 +13777,154 @@ class MainWindow(QMainWindow):
             _QT.singleShot(0, self._save_house_toolbar_pos)
         else:
             self._save_house_toolbar_pos()
+
+    _GEOM_KEY = 'main_window_geometry'
+    _MAX_KEY = 'main_window_maximized'
+
+    def _save_window_geometry(self):
+        """Lake house walk N8: the main window comes back the way it was closed
+        (maximized, on the same monitor). Not from headless runs."""
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
+            return
+        try:
+            from PySide6.QtCore import QSettings
+            s = QSettings()
+            s.setValue(self._GEOM_KEY, self.saveGeometry())
+            s.setValue(self._MAX_KEY, bool(self.isMaximized()))
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._save_window_geometry')
+
+    def restore_window_geometry(self) -> bool:
+        """Put the saved size / monitor back before show(); True when it was maximized
+        (main() then shows it maximized). A first launch keeps the default size."""
+        try:
+            from PySide6.QtCore import QSettings
+            s = QSettings()
+            g = s.value(self._GEOM_KEY)
+            if g:
+                self.restoreGeometry(g)
+            return str(s.value(self._MAX_KEY, False)).lower() in ('true', '1')
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow.restore_window_geometry')
+            return False
+
+    def _after_project_open(self):
+        """Lake house walk carry-over 1 / N8: after a drawing opens, upper floors stand on
+        the rooms below them and the whole plan is fitted in the view (it reopened zoomed
+        into one corner). Run again once the window has settled its size."""
+        def _go():
+            try:
+                self._restack_upper_floors_on_open()
+                self._canvas.zoom_fit()
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
+        _go()
+        QTimer.singleShot(0, _go)
+
+    def _plan_story_dicts(self):
+        """(item, dict) for the top-level rooms and walls of the plan."""
+        out = []
+        for it in self._canvas.scene().items():
+            if (getattr(it, 'item_type', '') in ('room', 'wall') and hasattr(it, 'to_dict')
+                    and it.parentItem() is None):
+                try:
+                    out.append((it, it.to_dict()))
+                except Exception:
+                    _crash_log.note_swallowed('mainwindow.MainWindow._plan_story_dicts')
+        return out
+
+    def _upper_floor_restack(self, room, new_state):
+        """Lake house walk carry-over 1: [(item, old elev, new elev)] for the rooms and
+        walls on the floor above that stand on room (their elevation is Auto, the story
+        default, or the room's old top) once room takes new_state (story, elev, height...)."""
+        try:
+            from items import parse_story, write_story
+            from viewer3d import floor_elevation_below, _auto_upper_elev
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            pairs = self._plan_story_dicts()
+            rd = next((d for i, d in pairs if i is room), None)
+            if rd is None:
+                return []
+            st_new, ev, ht = new_state[0], new_state[1], new_state[2]
+            nd = dict(rd)
+            nd.pop('_story', None)
+            write_story(nd, st_new)
+            for k, v in (('elev_in', ev), ('height_in', ht)):
+                if v is None:
+                    nd.pop(k, None)
+                else:
+                    nd[k] = float(v)
+            dicts = [d for _i, d in pairs]
+            new_dicts = [nd if d is rd else d for d in dicts]
+            st = parse_story(getattr(room, 'story', 1), 1)
+            out = []
+            for it, d in pairs:
+                if it is room or parse_story(getattr(it, 'story', 1), 1) != st + 1:
+                    continue
+                oz = floor_elevation_below(d, dicts, wall_h)
+                nz = floor_elevation_below(d, new_dicts, wall_h)
+                if oz is None or nz is None or abs(nz - oz) < 0.5:
+                    continue
+                own = getattr(it, 'elev_in', None)
+                if (own is None or abs(float(own) - oz) < 0.5
+                        or _auto_upper_elev(own, st + 1, wall_h)):
+                    out.append((it, own, float(nz)))
+            return out
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._upper_floor_restack')
+            return []
+
+    def _restack_upper_floors_on_open(self):
+        """Lake house walk carry-over 1: an upper floor saved at the story default over a
+        taller room below (the walk's 2nd floor at 8 ft over the 9 ft Living) opens standing
+        on that room, the same height 3D builds it at, so Properties shows 9 ft too."""
+        try:
+            from items import parse_story
+            from viewer3d import floor_elevation_below, _auto_upper_elev
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            pairs = self._plan_story_dicts()
+            dicts = [d for _i, d in pairs]
+            for it, d in sorted(pairs, key=lambda p: parse_story(getattr(p[0], 'story', 1), 1)):
+                st = parse_story(getattr(it, 'story', 1), 1)
+                own = getattr(it, 'elev_in', None)
+                if st < 2 or own is None or not _auto_upper_elev(own, st, wall_h):
+                    continue
+                z = floor_elevation_below(d, dicts, wall_h)
+                if z is not None and z > float(own) + 0.5:
+                    it.elev_in = float(z)
+                    d['elev_in'] = float(z)
+                    it.update()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._restack_upper_floors_on_open')
+
+    def _upper_floor_hint(self, item):
+        """Lake house walk N9: the Properties line under Floor for an upper-floor room or
+        wall: which room below it stands on and that the height follows it."""
+        try:
+            from items import parse_story, _ft
+            from viewer3d import floor_elevation_below, room_below
+            st = parse_story(getattr(item, 'story', 1), 1)
+            if st < 2:
+                return ''
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            pairs = self._plan_story_dicts()
+            d = next((dd for i, dd in pairs if i is item), None)
+            if d is None:
+                return ''
+            dicts = [dd for _i, dd in pairs]
+            z = floor_elevation_below(d, dicts, wall_h)
+            below = room_below(d, dicts, wall_h)
+            if z is None or below is None:
+                return 'No room below on the floor under this one.'
+            name = str(below.get('label') or '').strip() or 'the room'
+            own = getattr(item, 'elev_in', None)
+            if own is None or abs(float(own) - z) < 0.5:
+                return (f"Auto ({_ft(z / 12.0)}): stands on {name} below and "
+                        f"follows its wall height.")
+            return (f"Typed. {name} below tops out at {_ft(z / 12.0)}; type 0 for Auto.")
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._upper_floor_hint')
+            return ''
 
     def _upper_floor_elev_on_draw(self, item):
         """Barndo walk bug 8: a room or wall drawn on an upper floor at the story default
@@ -14956,6 +15123,7 @@ class MainWindow(QMainWindow):
             return
         self._denncad_exiting = True
         self._save_house_toolbar_pos()
+        self._save_window_geometry()
         self._drop_3d_on_exit()
         event.accept()
         # A posted QCloseEvent (Wren's window-X test) is not QWidget.close():
