@@ -10307,13 +10307,16 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # Barndo walk bug 5: a stone (or other) wainscot picked for the building shows on a
     # pole barn / barndominium too (the metal pole wainscot keeps its own path).
     wain_cfg = _building_wainscot_cfg(pole)
-    if wain_cfg is not None and _RICH:
+    if wain_cfg is not None and _RICH and structure != 'pole':
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
     if access_plans:
         for _plan in access_plans:
             _da.build_access(sys.modules[__name__], faces, _plan, roofing)
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
+        if wain_cfg is not None and _RICH:
+            # After the pole finishes, which would re-skin it as the metal wall.
+            _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
         spec = pole or {}
         face = float(spec.get('face', 5.5) or 5.5)
         from metal_palette import (
