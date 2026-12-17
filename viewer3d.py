@@ -10478,8 +10478,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             _da.build_access(sys.modules[__name__], faces, _plan, roofing)
     if structure == 'pole':
         _apply_pole_finishes(faces, roofing, pole)
-        if wain_cfg is not None and _RICH:
-            # After the pole finishes, which would re-skin it as the metal wall.
+        if (wain_cfg is not None and _RICH
+                and ((pole or {}).get('wainscot_cfg') or {}).get('pole_ok')):
+            # After the pole finishes, which would re-skin it as the metal wall. Only the
+            # Building Stone accent asks for it on a pole barn (pole_ok); the house
+            # wainscot setting alone still leaves the pole barn's own metal wainscot.
             _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
         spec = pole or {}
         face = float(spec.get('face', 5.5) or 5.5)

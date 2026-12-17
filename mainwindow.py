@@ -6707,7 +6707,8 @@ class MainWindow(QMainWindow):
                 # reads it for non-pole buildings only.
                 pole = dict(pole or {}, wainscot_cfg={
                     'material': wst['material'], 'color': wst['color'],
-                    'height_in': wst['height_ft'] * 12.0})
+                    'height_in': wst['height_ft'] * 12.0,
+                    'pole_ok': structure == 'pole'})
         if structure != 'pole' and (self._deck_opt('cover') != 'none'
                                     or self._deck_opt('material') == 'composite'):
             # Deck cover + composite fascia for decks drawn against the house (t815u).
