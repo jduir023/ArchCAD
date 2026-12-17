@@ -74,7 +74,7 @@ def _depth(ext, half):
 
 # ── windows ──────────────────────────────────────────────────────────────────
 
-def window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):
+def window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift, wtype=None):
     Y = _depth(ext, half)
     thick = 2.0 * half
     w = s1 - s0
@@ -109,14 +109,28 @@ def window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):
     a0, a1 = s0 + fw, s1 - fw
     b0, b1 = oz0 + fw, oz1 - fw
     sw = min(1.5, (a1 - a0) / 6.0)
-    double = h >= 30.0 and h >= 0.8 * w
+    # Cape Cod walk bug 3: the window type (Style... / Properties) picks the sash:
+    # double hung = a meeting rail across, slider / casement = a stile up the middle,
+    # picture / awning = one light. Auto keeps the old rule (tall ones double hung).
+    wt = str(wtype or 'auto')
+    if wt == 'auto':
+        double = h >= 30.0 and h >= 0.8 * w
+    else:
+        double = wt == 'double_hung'
+    stile = wt in ('slider', 'casement') and (a1 - a0) > 8.0
     rails = [(b0, b0 + sw * 1.6), (b1 - sw, b1)]
     if double:
         mid = (b0 + b1) / 2.0
         rails.append((mid - sw, mid + sw))
+    if wt == 'awning':
+        rails.append((b1 - (b1 - b0) * 0.35 - sw, b1 - (b1 - b0) * 0.35 + sw))
     for za, zb in rails:
         box(faces, P, a0, a1, Y(gd - 0.7), Y(gd + 0.7), za, zb, 'frame', lift, 'win_sash')
-    for sa, sb in ((a0, a0 + sw), (a1 - sw, a1)):
+    stiles = [(a0, a0 + sw), (a1 - sw, a1)]
+    if stile:
+        cm = (a0 + a1) / 2.0
+        stiles.append((cm - sw, cm + sw))
+    for sa, sb in stiles:
         box(faces, P, sa, sb, Y(gd - 0.7), Y(gd + 0.7), b0, b1, 'frame', lift, 'win_sash')
     pane(faces, P, a0 + sw * 0.5, a1 - sw * 0.5, Y(gd), b0 + sw * 0.5, b1 - sw * 0.5, lift)
     # Inside: stool, apron, casing (not on slim pole-metal openings).
@@ -339,7 +353,7 @@ def cased_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift):
 def opening_unit_rich(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
     kind = op.get('kind')
     if kind == 'window':
-        window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift)
+        window_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift, op.get('wtype'))
     elif kind == 'cased_opening':
         cased_unit(faces, P, s0, s1, oz0, oz1, ext, half, lift)
     else:

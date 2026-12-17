@@ -698,6 +698,7 @@ class CADCanvas(QGraphicsView):
         self._snap_marker     = None      # QPointF of the wall end being snapped to
         self._grow_pending    = False     # scene-rect grow queued (CP-UI-027)
         self._plan_floor      = None      # None = all floors; else 0/1/2
+        self._roof_dormer     = False     # Cape Cod walk want 5: Roof tool draws dormers
         self._ghost_below     = True      # one floor shown: the floor below shows faded
         self._project_foundation = None   # 3D foundation key saved in the .acad
         self._auto_posts = None           # Tools > Auto-fill Posts settings saved in the .acad
@@ -773,6 +774,7 @@ class CADCanvas(QGraphicsView):
         if self._wall_chain:
             self._end_wall_chain()
         self._tool = tool
+        self._roof_dormer = False
         if tool == TOOL_SELECT:
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -1467,6 +1469,8 @@ class CADCanvas(QGraphicsView):
 
             elif self._tool == TOOL_ROOF:
                 self._preview = RoofItem(0, 0, self._roof_pitch)
+                if getattr(self, '_roof_dormer', False):
+                    self._preview.dormer = True
                 self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.70)

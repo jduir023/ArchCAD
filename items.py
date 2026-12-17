@@ -551,6 +551,9 @@ def _pitch_num(raw, default=4):
 
 # ── Roof piece (axis-aligned rectangle the user drags) ───────────────────────
 
+ROOF_PIECE_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
+
+
 class RoofItem(_SelectableMixin, QGraphicsRectItem):
     """One roof rectangle. Touching pieces share hips and valleys in 3D."""
     item_type = 'roof'
@@ -571,6 +574,11 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         self._ridge_saved = True
         self.ridge_at = None          # 0–1 from the low edge; None is the center
         self.overhang_in = None       # None uses the building overhang
+        # Cape Cod walk bug 10 / want 1: the piece's own roof style ('' follows the
+        # building's Roof style) and want 5 / bug 11: a dormer piece, built on the roof
+        # under it in 3D.
+        self.roof_style = ''
+        self.dormer = False
         pen = QPen(QColor('#e8a040'), ROOM_BW)
         pen.setCosmetic(True)
         pen.setStyle(Qt.PenStyle.DashLine)
@@ -601,7 +609,21 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             d['ridge_at'] = float(self.ridge_at)
         if self.overhang_in:
             d['overhang_in'] = float(self.overhang_in)
+        if getattr(self, 'roof_style', ''):
+            d['roof_style'] = str(self.roof_style)
+        if getattr(self, 'dormer', False):
+            d['dormer'] = True
         return d
+
+    def effective_style(self) -> str:
+        """The piece's own style, else the building's (set on the scene by the main
+        window), else gable."""
+        own = str(getattr(self, 'roof_style', '') or '')
+        if own in ROOF_PIECE_STYLES:
+            return own
+        sc = self.scene()
+        b = str(getattr(sc, '_denncad_roof_style', '') or '') if sc is not None else ''
+        return b if b in ROOF_PIECE_STYLES else 'gable'
 
     @classmethod
     def from_dict(cls, d: dict) -> 'RoofItem':
@@ -632,8 +654,68 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             item.ridge_at = float(raw) if raw not in (None, '') else None
         except (TypeError, ValueError):
             item.ridge_at = None
+        rs = str(d.get('roof_style') or '').lower()
+        item.roof_style = rs if rs in ROOF_PIECE_STYLES else ''
+        item.dormer = bool(d.get('dormer'))
         item.setPos(d['x'], d['y'])
         return item
+
+    def _paint_roof_lines(self, painter, r):
+        """Cape Cod walk bug 10: the plan shows the roof's ridge, and for a hip its four
+        hips (mansard / gambrel: the break lines; shed: a heavy line on the high wall)."""
+        style = 'gable' if getattr(self, 'dormer', False) else self.effective_style()
+        x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
+        w, h = x1 - x0, y1 - y0
+        if w < 2 or h < 2:
+            return
+        painter.save()
+        pen = QPen(QColor('#5a3a14') if PRINT_MODE else QColor('#f0b050'), 1.6)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        along_x = (self.ridge == 'x') if style == 'gable' else (w >= h)
+        if style == 'gable':
+            if along_x:
+                painter.drawLine(QLineF(x0, (y0 + y1) / 2, x1, (y0 + y1) / 2))
+            else:
+                painter.drawLine(QLineF((x0 + x1) / 2, y0, (x0 + x1) / 2, y1))
+        elif style == 'hip':
+            if w >= h:
+                cy, a = (y0 + y1) / 2, h / 2
+                p0, p1 = QPointF(x0 + a, cy), QPointF(x1 - a, cy)
+            else:
+                cx, a = (x0 + x1) / 2, w / 2
+                p0, p1 = QPointF(cx, y0 + a), QPointF(cx, y1 - a)
+            painter.drawLine(QLineF(p0, p1))
+            near0 = (QPointF(x0, y0), QPointF(x0, y1)) if w >= h else (QPointF(x0, y0), QPointF(x1, y0))
+            near1 = (QPointF(x1, y0), QPointF(x1, y1)) if w >= h else (QPointF(x0, y1), QPointF(x1, y1))
+            for c in near0:
+                painter.drawLine(QLineF(c, p0))
+            for c in near1:
+                painter.drawLine(QLineF(c, p1))
+        elif style in ('mansard', 'gambrel'):
+            k = min(w, h) * 0.2
+            if style == 'mansard':
+                painter.drawRect(QRectF(x0 + k, y0 + k, w - 2 * k, h - 2 * k))
+                for a, b in ((QPointF(x0, y0), QPointF(x0 + k, y0 + k)),
+                             (QPointF(x1, y0), QPointF(x1 - k, y0 + k)),
+                             (QPointF(x0, y1), QPointF(x0 + k, y1 - k)),
+                             (QPointF(x1, y1), QPointF(x1 - k, y1 - k))):
+                    painter.drawLine(QLineF(a, b))
+            elif w >= h:
+                for yy in (y0 + k, (y0 + y1) / 2, y1 - k):
+                    painter.drawLine(QLineF(x0, yy, x1, yy))
+            else:
+                for xx in (x0 + k, (x0 + x1) / 2, x1 - k):
+                    painter.drawLine(QLineF(xx, y0, xx, y1))
+        elif style == 'shed':
+            pen.setWidthF(3.0)
+            painter.setPen(pen)
+            # the high wall (the slope rises across the short side, as in 3D)
+            if w <= h:
+                painter.drawLine(QLineF(x1, y0, x1, y1))
+            else:
+                painter.drawLine(QLineF(x0, y1, x1, y1))
+        painter.restore()
 
     def peak_inches(self):
         """Ridge height. A locked peak wins. Otherwise both slopes hold the
@@ -714,14 +796,21 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             t += step
         painter.restore()
         rw, rh = r.width(), r.height()
+        self._paint_roof_lines(painter, r)
         font = QFont('Arial')
         font.setPixelSize(11)
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected(), '#e8a040'), 0))
+        style = self.effective_style()
+        tag = f'{int(self.pitch)}/12'
+        if getattr(self, 'dormer', False):
+            tag = f'Dormer {tag}'
+        elif style != 'gable':
+            tag = f'{style.capitalize()} {tag}'
         painter.drawText(
             QRectF(4, 4, max(1.0, rw - 8), max(1.0, rh - 18)),
             Qt.AlignmentFlag.AlignCenter,
-            f'{int(self.pitch)}/12')
+            tag)
         _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
 
 # ── Wall (thick line) ─────────────────────────────────────────────────────────
@@ -1927,6 +2016,12 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
 
 # ── Window ────────────────────────────────────────────────────────────────────
 
+# Cape Cod walk bug 3: window types (Style... / Properties); 'auto' is the old look.
+WINDOW_TYPES = (('auto', 'Auto (by size)'), ('double_hung', 'Double hung'),
+                ('slider', 'Slider'), ('casement', 'Casement'), ('picture', 'Picture'),
+                ('awning', 'Awning'))
+
+
 class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
     item_type = 'window'
     DEPTH     = 6    # wall thickness (inches)
@@ -1938,6 +2033,7 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
         self.dx = float(dx)
         self.dy = float(dy)
         self.win_height = float(height)   # rough-opening height (in)
+        self.win_type = 'auto'            # Cape Cod walk bug 3: WINDOW_TYPES key
         self._host_init()
 
     # ── wall hosting ──────────────────────────────────────────────────────────
@@ -2064,19 +2160,27 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
             'x2':   p.x() + self.dx, 'y2': p.y() + self.dy,
             'height': self.win_height,
         }
+        if getattr(self, 'win_type', 'auto') not in ('auto', '', None):
+            d['win_type'] = str(self.win_type)
         return self.host_to_dict(d)
 
     @classmethod
     def from_dict(cls, d: dict) -> 'WindowItem':
         item = cls(d['x2'] - d['x1'], d['y2'] - d['y1'], d.get('height', 36))
         item.item_id = d['id']
+        wt = str(d.get('win_type') or 'auto')
+        item.win_type = wt if wt in dict(WINDOW_TYPES) else 'auto'
         item.setPos(d['x1'], d['y1'])
         item.host_from_dict(d)
         return item
 
     def info_str(self) -> str:
         w_in = math.hypot(self.dx, self.dy)
-        return f"Window\n  {int(round(w_in))}\" × {int(self.win_height)}\" (W×H)"
+        s = f"Window\n  {int(round(w_in))}\" × {int(self.win_height)}\" (W×H)"
+        wt = getattr(self, 'win_type', 'auto')
+        if wt not in ('auto', '', None):
+            s += f"\n  {dict(WINDOW_TYPES).get(wt, wt)}"
+        return s
 
 
 # ── Shared resize handles (Post, JoistFill, Dimension) ────────────────────────

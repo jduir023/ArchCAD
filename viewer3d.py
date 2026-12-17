@@ -3758,13 +3758,268 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
 _SHAPE_ROOF_STYLES = ('shed', 'flat', 'gambrel', 'mansard')
 
 
-def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_stories=1):
-    """Each drawn roof piece built as a shed, flat, gambrel or mansard roof at its own
-    plate, pitch and overhang. [] / None when the drawing has no drawn roof pieces."""
+def _roof_piece_style(d, building_style='gable'):
+    """Cape Cod walk bug 10: a drawn roof piece's own style (Roof properties / Roof
+    style menu), else the building's roof style, else gable."""
+    s = str((d or {}).get('roof_style') or '').strip().lower()
+    if s in ROOF_STYLES:
+        return s
+    b = str(building_style or '').strip().lower()
+    return b if b in ROOF_STYLES else 'gable'
+
+
+def _rect_of(d):
+    try:
+        x, y = float(d.get('x', 0)), float(d.get('y', 0))
+        w, h = float(d.get('w', 0)), float(d.get('h', 0))
+    except (TypeError, ValueError):
+        return None
+    if w < 1.0 or h < 1.0:
+        return None
+    return (x, y, x + w, y + h)
+
+
+DORMER_AREA_MAX = 0.35      # a piece inside a bigger one, under 35% of its area
+
+
+def _dormer_pieces(items):
+    """Cape Cod walk bug 11: the roof pieces that are dormers. A piece marked dormer
+    (Dormer tool / Roof properties), or a small piece drawn inside a bigger roof piece
+    on the same floor (Wren drew an 84 x 72 dormer inside the 32 x 30 main roof)."""
+    roofs = [(d, _rect_of(d)) for d in (items or ()) if d.get('type') == 'roof']
+    roofs = [(d, r) for d, r in roofs if r]
     out = []
+    for d, r in roofs:
+        flag = d.get('dormer')
+        if flag is False:
+            continue
+        if flag:
+            out.append(d)
+            continue
+        a = (r[2] - r[0]) * (r[3] - r[1])
+        for h, hr in roofs:
+            if h is d or _item_story(h) != _item_story(d) or h.get('dormer'):
+                continue
+            ha = (hr[2] - hr[0]) * (hr[3] - hr[1])
+            if (hr[0] - 1 <= r[0] and hr[1] - 1 <= r[1] and r[2] <= hr[2] + 1
+                    and r[3] <= hr[3] + 1 and a < DORMER_AREA_MAX * ha):
+                out.append(d)
+                break
+    return out
+
+
+def _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_default, building_style,
+                            n_stories=1):
+    """Cape Cod walk bug 10: every drawn roof piece in its own style (or the building's):
+    gable pieces keep the drawn ridge / ridge position / peak (_elev_roof_faces); hip,
+    shed, flat, gambrel and mansard pieces are built at the piece's own plate, pitch and
+    overhang, upper-floor pieces included."""
+    gables, out = [], []
     for d in items or ():
         if d.get('type') != 'roof':
             continue
+        st = _roof_piece_style(d, building_style)
+        if st == 'gable':
+            gables.append(dict(d, ridge=d.get('ridge') or 'y'))
+        else:
+            out.extend(_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, st,
+                                               n_stories, pieces=[d]) or [])
+    if gables:
+        out.extend(_elev_roof_faces(gables, wall_h, roof_pitch, eave_default, n_stories) or [])
+    return out
+
+
+class _RoofSurface:
+    """Height of the top roof surface over a plan point (the host roof a dormer sits on)."""
+
+    def __init__(self, faces):
+        self.planes = []
+        for f in faces or ():
+            if f.get('m') != 'roof':
+                continue
+            v = f.get('v') or ()
+            if len(v) < 3:
+                continue
+            p0 = v[0]
+            n = None
+            for i in range(1, len(v) - 1):
+                ax, ay, az = (v[i][0] - p0[0], v[i][1] - p0[1], v[i][2] - p0[2])
+                bx, by, bz = (v[i + 1][0] - p0[0], v[i + 1][1] - p0[1], v[i + 1][2] - p0[2])
+                nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+                if abs(nz) > 1e-6 and math.sqrt(nx * nx + ny * ny + nz * nz) > 1e-4:
+                    n = (nx, ny, nz)
+                    break
+            if n is None:
+                continue
+            poly = [(float(p[0]), float(p[1])) for p in v]
+            xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+            self.planes.append((poly, (min(xs), min(ys), max(xs), max(ys)), n,
+                                tuple(map(float, p0))))
+        self.top = max((max(float(p[2]) for p in f['v']) for f in faces or ()
+                        if f.get('m') == 'roof' and f.get('v')), default=None)
+
+    @staticmethod
+    def _inside(poly, x, y):
+        c = False
+        j = len(poly) - 1
+        for i in range(len(poly)):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            if (yi > y) != (yj > y):
+                xc = (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi
+                if x < xc:
+                    c = not c
+            j = i
+        return c
+
+    def z(self, x, y):
+        best = None
+        for poly, (x0, y0, x1, y1), (nx, ny, nz), p0 in self.planes:
+            if x < x0 - 1e-6 or x > x1 + 1e-6 or y < y0 - 1e-6 or y > y1 + 1e-6:
+                continue
+            if not self._inside(poly, x, y):
+                continue
+            z = p0[2] - (nx * (x - p0[0]) + ny * (y - p0[1])) / nz
+            if best is None or z > best:
+                best = z
+        return best
+
+
+DORMER_WALL_IN = 48.0       # front wall: window height above the host roof
+
+
+def _dormer_faces(d, host, wall_h, roof_pitch, items, n_stories=1):
+    """Cape Cod walk bug 11: a gable dormer seated on the host roof under it, whatever
+    the host style: a front wall with a window at the low (eave) side of the drawn
+    piece, two cheek walls down to the roof, and two roof planes that run back until
+    they meet the host roof (valleys on the host plane). The front wall stands on the
+    host roof and its gable rises to the dormer ridge, kept under the host ridge."""
+    r = _rect_of(d)
+    if not r:
+        return []
+    x0, y0, x1, y1 = r
+    story = _item_story(d)
+    lift = story + 1
+    pitch = _num_or_none(d.get('pitch', d.get('roof_pitch')))
+    if pitch is None or pitch < 0.01:
+        pitch = float(roof_pitch or 8)
+    plate = _num_or_none(d.get('plate_in'))
+    if plate is None:
+        plate = 0.0 if story == 0 else max(1, story) * float(wall_h)
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    # front = the drawn edge where the host roof is lowest; the dormer runs up-slope
+    edges = []
+    for name, (fx, fy), (ux, uy), (dx, dy), width, depth in (
+            ('y0', (x0, y0), (1, 0), (0, 1), x1 - x0, y1 - y0),
+            ('y1', (x1, y1), (-1, 0), (0, -1), x1 - x0, y1 - y0),
+            ('x0', (x0, y1), (0, -1), (1, 0), y1 - y0, x1 - x0),
+            ('x1', (x1, y0), (0, 1), (-1, 0), y1 - y0, x1 - x0)):
+        mx, my = fx + ux * width / 2.0 + dx * 2.0, fy + uy * width / 2.0 + dy * 2.0
+        z = host.z(mx, my)
+        edges.append((z if z is not None else float('inf'), name, (fx, fy), (ux, uy),
+                      (dx, dy), width, depth))
+    edges.sort(key=lambda e: e[0])
+    _zf, _n, (fx, fy), (ux, uy), (dx, dy), W, D = edges[0]
+
+    def at(s, t):            # s along the front (0..W), t into the roof (0..)
+        return fx + ux * s + dx * t, fy + uy * s + dy * t
+
+    def hz(s, t):
+        z = host.z(*at(s, t))
+        return plate if z is None else z
+
+    z_b = hz(W / 2.0, 1.0)
+    z_dp = z_b + DORMER_WALL_IN
+    rise = (W / 2.0) * float(pitch) / 12.0
+    top = host.top if host.top is not None else z_dp + rise + 24.0
+    if z_dp + rise > top - 4.0:
+        z_dp = max(z_b + 30.0, top - 4.0 - rise)
+    z_dr = z_dp + rise
+    t_max = max(D, 1.0) * 6.0
+
+    def reach(s, z):         # how far back the host roof climbs to z along line s
+        t = 0.0
+        while t < t_max:
+            if hz(s, t) >= z - 1e-6:
+                return max(t, 1.0)
+            t += 1.0
+        return None
+
+    t_l, t_rr, t_r = reach(0.0, z_dp), reach(W, z_dp), reach(W / 2.0, z_dr)
+    back = None
+    if t_l is None or t_rr is None or t_r is None:
+        back = max(D, 12.0)              # host never climbs that high: close the back
+        t_l = t_rr = t_r = back
+    out = []
+
+    def P(s, t, z):
+        x, y = at(s, t)
+        return (x, y, z)
+
+    # front wall and its gable (the window is cut as glass set just proud of it)
+    gw = min(W - 16.0, 36.0)
+    gh = min(DORMER_WALL_IN - 14.0, z_dp - z_b - 14.0)
+    s_g0, s_g1 = (W - gw) / 2.0, (W + gw) / 2.0
+    z_g0 = z_b + 8.0
+    z_g1 = z_g0 + gh
+    if gw > 6 and gh > 6:
+        _add(out, [P(0, 0, z_b), P(s_g0, 0, z_b), P(s_g0, 0, z_dp), P(0, 0, z_dp)], 'wall_ext', lift)
+        _add(out, [P(s_g1, 0, z_b), P(W, 0, z_b), P(W, 0, z_dp), P(s_g1, 0, z_dp)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 0, z_b), P(s_g1, 0, z_b), P(s_g1, 0, z_g0), P(s_g0, 0, z_g0)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 0, z_g1), P(s_g1, 0, z_g1), P(s_g1, 0, z_dp), P(s_g0, 0, z_dp)], 'wall_ext', lift)
+        _add(out, [P(s_g0, 1.0, z_g0), P(s_g1, 1.0, z_g0), P(s_g1, 1.0, z_g1), P(s_g0, 1.0, z_g1)],
+             'glass', lift)
+        trim = 3.0
+        for a, b, c_, e in ((s_g0 - trim, s_g0, z_g0 - trim, z_g1 + trim),
+                            (s_g1, s_g1 + trim, z_g0 - trim, z_g1 + trim),
+                            (s_g0, s_g1, z_g1, z_g1 + trim),
+                            (s_g0, s_g1, z_g0 - trim, z_g0)):
+            _add(out, [P(a, -0.75, c_), P(b, -0.75, c_), P(b, -0.75, e), P(a, -0.75, e)], 'trim', lift)
+        # meeting rail of a double-hung sash
+        zm = (z_g0 + z_g1) / 2.0
+        _add(out, [P(s_g0, -0.5, zm - 1), P(s_g1, -0.5, zm - 1), P(s_g1, -0.5, zm + 1),
+                   P(s_g0, -0.5, zm + 1)], 'trim', lift)
+    else:
+        _add(out, [P(0, 0, z_b), P(W, 0, z_b), P(W, 0, z_dp), P(0, 0, z_dp)], 'wall_ext', lift)
+    _add(out, [P(0, 0, z_dp), P(W, 0, z_dp), P(W / 2.0, 0, z_dr)], 'gable', lift)
+    # cheeks: down to the host roof
+    if back is None:
+        _add(out, [P(0, 0, z_b), P(0, t_l, z_dp), P(0, 0, z_dp)], 'wall_ext', lift)
+        _add(out, [P(W, 0, z_b), P(W, 0, z_dp), P(W, t_rr, z_dp)], 'wall_ext', lift)
+    else:
+        _add(out, [P(0, 0, z_b), P(0, back, hz(0, back)), P(0, back, z_dp), P(0, 0, z_dp)],
+             'wall_ext', lift)
+        _add(out, [P(W, 0, z_b), P(W, 0, z_dp), P(W, back, z_dp), P(W, back, hz(W, back))],
+             'wall_ext', lift)
+    if back is not None:
+        _add(out, [P(0, back, hz(0, back)), P(W, back, hz(W, back)), P(W, back, z_dp),
+                   P(0, back, z_dp)], 'wall_ext', lift)
+        _add(out, [P(0, back, z_dp), P(W, back, z_dp), P(W / 2.0, back, z_dr)], 'gable', lift)
+    # roof planes, 6 in past the front wall and 3 in past the cheeks
+    ov, so = 6.0, 3.0
+    drop = so * float(pitch) / 12.0
+    _add(out, [P(-so, -ov, z_dp - drop), P(-so, t_l, z_dp - drop), P(W / 2.0, t_r, z_dr),
+               P(W / 2.0, -ov, z_dr)], 'roof', lift)
+    _add(out, [P(W / 2.0, -ov, z_dr), P(W / 2.0, t_r, z_dr), P(W + so, t_rr, z_dp - drop),
+               P(W + so, -ov, z_dp - drop)], 'roof', lift)
+    _add(out, [P(-so, -ov, z_dp - drop - 6), P(W / 2.0, -ov, z_dr - 6), P(W / 2.0, -ov, z_dr),
+               P(-so, -ov, z_dp - drop)], 'fascia', lift)
+    _add(out, [P(W / 2.0, -ov, z_dr - 6), P(W + so, -ov, z_dp - drop - 6),
+               P(W + so, -ov, z_dp - drop), P(W / 2.0, -ov, z_dr)], 'fascia', lift)
+    for f in out:
+        f['part'] = 'dormer'
+    return out
+
+
+def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_stories=1,
+                            pieces=None):
+    """Each drawn roof piece built as a shed, flat, gambrel or mansard roof at its own
+    plate, pitch and overhang. [] / None when the drawing has no drawn roof pieces."""
+    out = []
+    for d in (pieces if pieces is not None else (items or ())):
+        if d.get('type') != 'roof':
+            continue
+        st = _roof_piece_style(d, style) if d.get('roof_style') else style
         try:
             x, y = float(d.get('x', 0)), float(d.get('y', 0))
             w, h = float(d.get('w', 0)), float(d.get('h', 0))
@@ -3784,7 +4039,7 @@ def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_st
         eave = _num_or_none(d.get('overhang_in'))
         if eave is None:
             eave = eave_default
-        out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, style, eave, story + 1))
+        out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, st, eave, story + 1))
     return out
 
 
@@ -9879,6 +10134,14 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories)
     _fixtures(faces, items, wall_h, grade=_grade_z(kind))
     _shapes(faces, items, wall_h)
+    _items_all, _dormers, _mixed = items, [], False
+    if include_roof and structure != 'pole':
+        # Cape Cod walk bug 11: dormer pieces are built on the finished host roof below,
+        # not as a flat roof patch inside it.
+        _dormers = _dormer_pieces(items)
+        if _dormers:
+            _dids = {id(d) for d in _dormers}
+            items = [d for d in items if id(d) not in _dids]
     if include_roof:
         # Pole barns default to exposed-fastener Mac-D rib (t787u). House
         # metal stays the existing 12 in rib profile. Explicit roofing= wins.
@@ -9903,6 +10166,15 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         shape_raw = (_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                              n_stories)
                      if structure != 'pole' and roof_style in _SHAPE_ROOF_STYLES else None)
+        # Cape Cod walk bug 10: a Hip pick, or a piece with its own style, builds each
+        # drawn piece in its style (a saved ridge used to force every piece to gable).
+        _pcs = [d for d in items if d.get('type') == 'roof'] if structure != 'pole' else []
+        if _pcs and (roof_style == 'hip' or any(
+                str(d.get('roof_style') or '') in ROOF_STYLES for d in _pcs)):
+            _mx = _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
+                                          n_stories)
+            if any(f.get('m') == 'roof' for f in _mx):
+                shape_raw, _mixed = _mx, True
         # Hillside walk (Dec 16): a rooms-only plan on more than one level (a 1-story
         # wing beside a 2-story mass, a bonus room over the garage) gets the picked
         # hip / shed / flat / gambrel / mansard on each wing at that wing's own plate,
@@ -9974,14 +10246,14 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                          _roof_piece_plate_z(_ln['rf'], wall_h, items, n_stories))
                 for f in faces[n0:]:
                     f['nofit'] = True
-            elif style == 'gable' and not explicit:
+            elif style == 'gable' and not explicit and not _mixed:
                 _build_roof_frame(faces, bb, plate_z, roof_pitch, eave_in,
                                   roof_framing=_ROOF_FRAMING,
                                   ceiling=_ceiling_lines_for_3d(items, kind),
                                   eave_len=_takeoff_eave_in(items, kind))
             else:
                 rects = None
-                if style == 'hip' and not explicit and not wing_shape:
+                if style == 'hip' and not explicit and not wing_shape and not _mixed:
                     rects = ([r[:4] for r in _hip_drawn_rects(items, roof_pitch)]
                              or [r[:4] for r in _hip_room_rects(items, roof_pitch)] or None)
                 n0 = len(faces)
@@ -9989,7 +10261,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 # commons, kings, hips and jacks (CQ-21 B4b); other roofs keep the
                 # plane frame.
                 hip_groups = None
-                if style == 'hip' and not explicit and not wing_shape:
+                if style == 'hip' and not explicit and not wing_shape and not _mixed:
                     hip_groups = _hip_groups_for_3d(
                         items, _hip_drawn_rects(items, roof_pitch)
                         or _hip_room_rects(items, roof_pitch), kind)
@@ -10020,6 +10292,15 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # Before the tuck, so trim tops drop under the roof slopes like the siding.
         _add_house_siding_trim(faces, framed, bb)
     _tuck_shell_under_roof(faces)
+    if _dormers:
+        items = _items_all
+        _host = _RoofSurface(faces)
+        for _d in _dormers:
+            try:
+                faces.extend(_dormer_faces(_d, _host, wall_h, roof_pitch, items, n_stories))
+            except Exception:
+                _crash_log.note_swallowed('viewer3d._build_one.dormer')
+    items = _items_all
     wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')

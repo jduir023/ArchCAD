@@ -3355,6 +3355,21 @@ class MainWindow(QMainWindow):
         self._prop_h.set_limits(0.0, PROP_MAX_SIZE_IN, 'Size')
         self._prop_x.set_limits(-PROP_MAX_POS_IN, PROP_MAX_POS_IN, 'Position')
         self._prop_y.set_limits(-PROP_MAX_POS_IN, PROP_MAX_POS_IN, 'Position')
+        # Cape Cod walk bug 10 / want 1: this piece's roof style, and want 5: dormer.
+        self._prop_roof_style = QComboBox()
+        self._prop_roof_style.setFixedWidth(148)
+        self._prop_roof_style.addItem('Same as building', '')
+        for _k, _l in ROOF_STYLE_CHOICES:
+            self._prop_roof_style.addItem(_l.split(' (')[0], _k)
+        self._prop_roof_style.setToolTip(
+            'Roof style of this piece. Same as building follows the Building '
+            'properties / House toolbar Roof style.')
+        self._prop_roof_dormer = QCheckBox('Dormer')
+        self._prop_roof_dormer.setToolTip(
+            'Build this piece as a gable dormer (front wall with a window, cheeks and its '
+            'own little roof) on the roof under it.')
+        rform.addRow('Roof:', self._prop_roof_style)
+        rform.addRow('', self._prop_roof_dormer)
         rform.addRow('Ridge:', self._prop_ridge)
         rform.addRow('Ridge at:', self._prop_ridge_at)
         rform.addRow('Overhang:', self._prop_overhang)
@@ -3512,6 +3527,13 @@ class MainWindow(QMainWindow):
         self._prop_elev_h.editingFinished.connect(self._prop_commit_elev)
         self._prop_deck_height.editingFinished.connect(self._prop_commit_deck_height)
         self._prop_ridge.currentIndexChanged.connect(self._prop_commit_elev)
+        self._prop_roof_style.activated.connect(
+            lambda i: self._set_roof_piece_attr(
+                self._prop_selected_roofs(), 'roof_style',
+                self._prop_roof_style.itemData(i) or '', 'Roof style'))
+        self._prop_roof_dormer.clicked.connect(
+            lambda on: self._set_roof_piece_attr(
+                self._prop_selected_roofs(), 'dormer', bool(on), 'Dormer'))
         self._prop_ridge_at.editingFinished.connect(self._prop_commit_elev)
         self._prop_overhang.editingFinished.connect(self._prop_commit_elev)
         self._prop_show_header.toggled.connect(self._prop_commit_cased_header)
@@ -7204,7 +7226,24 @@ class MainWindow(QMainWindow):
         # roof pieces draw as drawn; otherwise the estimator's own hip rule
         # (stick: Hip style or a bare drawn roof piece; truss: Hip truss type).
         if set_roof:
+            # Cape Cod walk bug 10: drawn (ridge-saved) pieces follow the building's
+            # Hip pick as well (each piece hipped at its own plate), as the takeoff does;
+            # a piece's own Roof style still wins in the 3D build.
             open_style = 'gable'
+            try:
+                if self._est_stick_style.currentText().startswith('Hip'):
+                    open_style = 'hip'
+                else:
+                    sysc = getattr(self, '_est_roof_system', None)
+                    tt = getattr(self, '_est_truss_type', None)
+                    if (sysc is not None and tt is not None
+                            and sysc.currentText().startswith('Truss')
+                            and tt.currentText() == 'Hip'):
+                        open_style = 'hip'
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload.hip')
+            if self._plan_bldg_get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+                open_style = self._plan_bldg_get('roof_style_3d')
         else:
             try:
                 from estimator import MaterialEstimator as _ME
@@ -10227,6 +10266,8 @@ class MainWindow(QMainWindow):
         """Set the stick Gable/Hip combo. Does not touch truss type."""
         key = normalize_stick_roof_style(style)
         self._est_stick_style.setCurrentText('Hip' if key == 'hip' else 'Gable')
+        if hasattr(self, '_canvas'):
+            self._sync_scene_roof_style()
 
     def _est_sync_overhang_preset(self) -> None:
         """Point the 1/2/3 ft combo at the spinbox, or Custom."""
@@ -10519,7 +10560,20 @@ class MainWindow(QMainWindow):
         self._plan_bldg_set('walkout', None if key == 'auto' else key)
         self._sync_open_3d(reset=False)
 
+    def _sync_scene_roof_style(self):
+        """Cape Cod walk bug 10: drawn roof pieces that follow the building show its
+        style on the plan (hip lines, shed high wall ...)."""
+        try:
+            sc = self._canvas.scene()
+            st = self._plan_roof_style()
+            if getattr(sc, '_denncad_roof_style', None) != st:
+                sc._denncad_roof_style = st
+                sc.update()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow._sync_scene_roof_style')
+
     def _fill_prop_bldg(self):
+        self._sync_scene_roof_style()
         fr = getattr(self, '_prop_bldg_frame', None)
         if fr is None:
             return
@@ -11856,6 +11910,13 @@ class MainWindow(QMainWindow):
                 0.0, max(1.0, span) * PROP_MAX_RIDGE_SPAN_FACTOR, 'Ridge position')
             self._prop_ridge_at.setValue(at)
             self._prop_overhang.setValue(float(item.overhang_in or 0))
+            j = self._prop_roof_style.findData(getattr(item, 'roof_style', '') or '')
+            self._prop_roof_style.blockSignals(True)
+            self._prop_roof_style.setCurrentIndex(max(0, j))
+            self._prop_roof_style.blockSignals(False)
+            self._prop_roof_dormer.blockSignals(True)
+            self._prop_roof_dormer.setChecked(bool(getattr(item, 'dormer', False)))
+            self._prop_roof_dormer.blockSignals(False)
             self._prop_h_row.setVisible(True)
             self._prop_ridge_row.setVisible(True)
             self._fill_prop_deck_height(None)
@@ -11954,6 +12015,79 @@ class MainWindow(QMainWindow):
         if len(items) == 1 and isinstance(items[0], RoomItem):
             return items[0]
         return None
+
+    def _prop_selected_roofs(self):
+        from items import RoofItem
+        return [i for i in self._canvas.scene().selectedItems() if isinstance(i, RoofItem)]
+
+    def _set_items_attr(self, items, key, value, name):
+        """One undo step setting key on every item (Cape Cod walk: roof style, dormer,
+        window type)."""
+        items = [i for i in items if getattr(i, key, None) != value]
+        if not items:
+            return False
+        olds = [(i, getattr(i, key, None)) for i in items]
+
+        def _apply(pairs):
+            for it, v in pairs:
+                setattr(it, key, v)
+                it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) == 1:
+                self._on_selection_changed(sel)
+
+        new_pairs = [(i, value) for i in items]
+        _apply(new_pairs)
+        self._canvas._undo_stack.push(_PropCmd(name, lambda p=new_pairs: _apply(p),
+                                               lambda p=olds: _apply(p)))
+        self._sync_open_3d(reset=False)
+        return True
+
+    def _set_roof_piece_attr(self, roofs, key, value, name):
+        if getattr(self, '_props_updating', False):
+            return False
+        return self._set_items_attr(roofs, key, value, name)
+
+    def _act_roof_style_pick(self, key):
+        """Cape Cod walk want 1 (House toolbar / plan menu Roof style): the selected
+        roof pieces get the style; with no roof piece selected it is the building's."""
+        roofs = self._prop_selected_roofs()
+        if roofs:
+            self._set_items_attr(roofs, 'roof_style', key or '', 'Roof style')
+            self._status.showMessage(
+                f'Roof style {key or "same as building"} on {len(roofs)} roof piece(s).', 6000)
+            return True
+        if key:
+            self._set_plan_roof_style(key)
+            self._status.showMessage(f'Building roof style: {key}.', 6000)
+            return True
+        return False
+
+    def _fill_roof_style_menu(self, sub):
+        sub.clear()
+        roofs = self._prop_selected_roofs()
+        cur = (getattr(roofs[0], 'roof_style', '') if roofs else self._plan_roof_style())
+        if roofs:
+            a = sub.addAction('Same as building')
+            a.setCheckable(True)
+            a.setChecked(not cur)
+            a.triggered.connect(lambda _v=False: self._act_roof_style_pick(''))
+        for k, lab in ROOF_STYLE_CHOICES:
+            a = sub.addAction(lab)
+            a.setCheckable(True)
+            a.setChecked(cur == k)
+            a.triggered.connect(lambda _v=False, k=k: self._act_roof_style_pick(k))
+        sub.addSeparator()
+        sub.addAction('Dormer tool (drag on a roof)', self._act_dormer_tool)
+
+    def _act_dormer_tool(self):
+        """Cape Cod walk want 5: the Roof tool drawing dormers. Drag a small rectangle
+        on a roof with its front on the eave side; 3D builds the dormer on that roof."""
+        self._set_tool(TOOL_ROOF)
+        self._canvas._roof_dormer = True
+        self._status.showMessage(
+            'Dormer: drag a rectangle on the roof, front edge on the eave side. 3D builds '
+            'a gable dormer with a window on that roof. Esc ends the tool.', 8000)
 
     def _prop_set_room_attr(self, item, key, new, name):
         old = getattr(item, key, None)
@@ -12618,8 +12752,32 @@ class MainWindow(QMainWindow):
         texts  = [i for i in sel if isinstance(i, TextItem)]
         rooms  = [i for i in sel if isinstance(i, RoomItem)]
         if not (shapes or lines_ or texts or rooms):
+            # Cape Cod walk bug 3: windows get a window type, roof pieces a roof style.
+            from items import WindowItem as _Win, RoofItem as _Roof, WINDOW_TYPES
+            wins = [i for i in sel if isinstance(i, _Win)]
+            roofs = [i for i in sel if isinstance(i, _Roof)]
+            if wins:
+                labels = [l for _k, l in WINDOW_TYPES]
+                cur = dict(WINDOW_TYPES).get(getattr(wins[0], 'win_type', 'auto'), labels[0])
+                pick, ok = QInputDialog.getItem(self, 'Window type', 'Window type:', labels,
+                                                labels.index(cur), False)
+                if ok:
+                    key = {l: k for k, l in WINDOW_TYPES}[pick]
+                    self._set_items_attr(wins, 'win_type', key, 'Window type')
+                return
+            if roofs:
+                choices = [('', 'Same as building')] + list(ROOF_STYLE_CHOICES)
+                labels = [l for _k, l in choices]
+                keys = [k for k, _l in choices]
+                cur = getattr(roofs[0], 'roof_style', '') or ''
+                pick, ok = QInputDialog.getItem(self, 'Roof style', 'Roof style:', labels,
+                                                keys.index(cur) if cur in keys else 0, False)
+                if ok:
+                    self._set_items_attr(roofs, 'roof_style', keys[labels.index(pick)],
+                                         'Roof style')
+                return
             QMessageBox.information(
-                self, 'Style', 'Select a Room, Deck, Shape, Line, or Text first.')
+                self, 'Style', 'Select a Room, Deck, Roof, Window, Shape, Line, or Text first.')
             return
 
         dlg = QDialog(self)
@@ -13162,6 +13320,11 @@ class MainWindow(QMainWindow):
         gd = QMenu('Garage overhead door', menu)
         menu.addMenu(gd)
         self._fill_garage_door_menu(gd)
+        rs = QMenu('Roof style', menu)
+        menu.addMenu(rs)
+        menu._roof_style_sub = rs
+        self._fill_roof_style_menu(rs)
+        menu.addAction('Dormer tool', self._act_dormer_tool)
         fl = QMenu('Floor', menu)
         menu.addMenu(fl)
         menu._floor_sub = fl
@@ -13293,6 +13456,14 @@ class MainWindow(QMainWindow):
             tb, 'Garage door', 'Garage overhead door: 16 x 7 or 9 x 7. Click a garage wall '
             'or room edge to place it; resize it in Properties.',
             filler=self._fill_garage_door_menu)
+        # Cape Cod walk wants 1 + 5: Roof style and Dormer outside the 3D menu.
+        self._tb_btn_roof_style = self._tool_btn(
+            tb, 'Roof style', 'Gable, Hip, Shed, Flat, Gambrel or Mansard: the selected roof '
+            'pieces, or the whole building when no roof piece is selected.',
+            filler=self._fill_roof_style_menu)
+        self._tb_btn_dormer = self._tool_btn(
+            tb, 'Dormer', 'Dormer tool: drag a rectangle on a roof (front on the eave side); '
+            '3D builds a gable dormer with a window there.', slot=self._act_dormer_tool)
         self._tb_btn_starter = self._tool_btn(
             tb, 'Starter house', 'Beds, baths, stories and garage -> editable rooms.',
             slot=self._act_starter_house)
