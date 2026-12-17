@@ -1877,6 +1877,36 @@ class _RoomFocusFilter(QObject):
 # Feet and inches editor. The sheet is stored in inches.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Cape Cod walk want 2: a bare number typed in a length field is feet (22 -> 22'),
+# the way builders say lengths; View > "Bare numbers are inches" switches back.
+# 22", 22 in, 10' 6, 10 6 and fractions are read as before.
+_BARE_NUM_RE = re.compile(r'^\s*\d+(?:\.\d*)?\s*$|^\s*\.\d+\s*$')
+
+
+def bare_length_unit() -> str:
+    try:
+        v = str(QSettings().value('units/bare_length', 'ft') or 'ft')
+    except Exception:
+        v = 'ft'
+    return 'in' if v == 'in' else 'ft'
+
+
+def parse_user_length_in(text, allow_zero=False):
+    """Inches for a length typed in a field: a bare number is feet unless the
+    setting says inches; anything else as rulers.parse_length_in."""
+    from rulers import parse_length_in
+    s = (text or '').strip()
+    if _BARE_NUM_RE.match(s) and bare_length_unit() == 'ft':
+        try:
+            v = float(s) * 12.0
+        except ValueError:
+            return None
+        if v < 0 or (v == 0 and not allow_zero):
+            return None
+        return v
+    return parse_length_in(s, allow_zero=allow_zero)
+
+
 class _FeetBox(QLineEdit):
     """Shows a length as feet and inches. value() is inches."""
 
@@ -1907,7 +1937,7 @@ class _FeetBox(QLineEdit):
             return 0.0
         sign = -1.0 if text.startswith('-') else 1.0
         body = text[1:].strip() if sign < 0 else text
-        parsed = parse_length_in(body, allow_zero=True)
+        parsed = parse_user_length_in(body, allow_zero=True)
         return None if parsed is None else sign * parsed
 
     def set_limits(self, min_in=None, max_in=None, what=''):
@@ -2291,6 +2321,16 @@ class MainWindow(QMainWindow):
             'it falls back to Classic by itself when the GPU cannot run it.')
         self._act_classic_3d.toggled.connect(self._on_classic_3d_toggled)
         vm.addAction(self._act_classic_3d)
+        # Cape Cod walk want 2: bare numbers in length fields are feet by default.
+        self._act_bare_inches = QAction('Bare numbers are inches (22 = 22")', self)
+        self._act_bare_inches.setCheckable(True)
+        self._act_bare_inches.setChecked(bare_length_unit() == 'in')
+        self._act_bare_inches.setToolTip(
+            'Off (default): a plain number typed in a length field is feet (22 = 22\'). '
+            'Inches always work with a " mark (22").')
+        self._act_bare_inches.toggled.connect(
+            lambda on: QSettings().setValue('units/bare_length', 'in' if on else 'ft'))
+        vm.addAction(self._act_bare_inches)
 
         tm = mb.addMenu('&Tools')
         a = QAction('Auto-fill &Posts…', self)
@@ -3250,6 +3290,7 @@ class MainWindow(QMainWindow):
         evl.addWidget(_sec('Elevation'))
         evf = QFormLayout()
         evf.setSpacing(3)
+        evf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._prop_story = QComboBox()
         self._prop_story.setFixedWidth(148)
         from items import STORY_LABELS as _STORY_LABELS_PROP
@@ -3278,16 +3319,26 @@ class MainWindow(QMainWindow):
         evf.addRow(self._prop_kind_lbl, self._prop_kind)
         self._prop_deck_opts = {}
         for _key, _lbl, _vals in (
-                ('joist_dir', 'Joist dir:', ['auto', 'x', 'y']),
-                ('joist_spacing', 'Joist spacing:', ['16', '12', '24']),
+                ('joist_dir', 'Joists:', ['auto', 'x', 'y']),
+                ('joist_spacing', 'Spacing:', ['16', '12', '24']),
                 ('decking', 'Decking:', ['5/4 wood', '2x', 'composite']),
-                ('decking_dir', 'Decking dir:', ['perp', 'diagonal']),
-                ('attachment', 'Attachment:', ['auto', 'attached', 'freestanding']),
+                ('decking_dir', 'Boards:', ['perp', 'diagonal']),
+                ('attachment', 'Attach:', ['auto', 'attached', 'freestanding']),
                 # Hillside walk want 1 (the stair side rule is unchanged).
                 ('rail_material', 'Railing:', ['vinyl', 'wood', 'composite', 'aluminum', 'cable']),
-                ('stairs_to_grade', 'Stairs to grade:', ['auto', 'none'])):
+                ('stairs_to_grade', 'Stairs:', ['auto', 'none'])):
             _c = QComboBox()
             _c.addItems(_vals)
+            # Cape Cod walk want 4: short labels and combos that shrink to the panel, so
+            # Railing and Stairs show at the default Properties width.
+            _c.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            _c.setMinimumContentsLength(6)
+            _c.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            _c.setToolTip({'joist_dir': 'Joist direction', 'joist_spacing': 'Joist spacing (in)',
+                           'decking_dir': 'Decking direction', 'attachment': 'Ledger attachment',
+                           'rail_material': 'Railing material',
+                           'stairs_to_grade': 'Stairs to grade'}.get(_key, _lbl.rstrip(':')))
             _l = QLabel(_lbl)
             evf.addRow(_l, _c)
             self._prop_deck_opts[_key] = (_l, _c)
@@ -12691,7 +12742,7 @@ class MainWindow(QMainWindow):
         if self._locked_edit_blocked(item):
             return
         text  = self._prop_line_length.text().strip()
-        new_inches = self._parse_length_to_inches(text)
+        new_inches = parse_user_length_in(text)      # Cape Cod walk want 2: bare = feet
         from rulers import mark_length_field
         too_long = new_inches is not None and new_inches > PROP_MAX_LINE_LENGTH_IN
         mark_length_field(self._prop_line_length,

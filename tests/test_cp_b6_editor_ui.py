@@ -734,7 +734,7 @@ def test_cp_ui_039_wall_shows_start_and_end(win):
     assert win._prop_x.value() == 10.0 and win._prop_y.value() == 20.0
     assert win._prop_pos_form.labelForField(win._prop_x).text() == 'Start X:'
     assert "10' 10\"" in win._prop_end_lbl.text()
-    win._prop_x.setText('22')
+    win._prop_x.setText('22"')
     win._prop_x.editingFinished.emit()
     assert abs(w.mapToScene(w.line().p1()).x() - 22.0) < 1e-6
     p = _post(c, 30, 40)
