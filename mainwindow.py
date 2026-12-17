@@ -13089,13 +13089,14 @@ class MainWindow(QMainWindow):
     def _opening_fit_problem(self, item, new_w, kind='Door'):
         """Why a typed opening width cannot be used ('' when it fits)."""
         from items import _ft
+        run = self._opening_run_in(item)
+        if run is not None and new_w > run + 0.5:
+            # Victorian walk bug 4: name the wall it does not fit, not the 20 ft cap
+            return (f'{kind} width {_ft(new_w / 12.0)} does not fit its {_ft(run / 12.0)} wall; '
+                    'the width was not changed.')
         if new_w > OPENING_MAX_W_IN + 1e-6:
             return (f'{kind} width {_ft(new_w / 12.0)} is more than {_ft(OPENING_MAX_W_IN / 12.0)}. '
                     'Type inches (36 = 3\'-0") or feet with a mark (3\').')
-        run = self._opening_run_in(item)
-        if run is not None and new_w > run + 0.5:
-            return (f'{kind} width {_ft(new_w / 12.0)} does not fit its {_ft(run / 12.0)} wall; '
-                    'the width was not changed.')
         return ''
 
     def _refuse_opening_size(self, problem, ow, oh):

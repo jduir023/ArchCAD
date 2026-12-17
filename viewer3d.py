@@ -292,22 +292,97 @@ def wheel_zoom_delta(e):
 _ENTRY_STYLES = ('entry', 'glass', 'front', 'craftsman', 'french')
 
 
-def front_azimuth(items) -> float:
-    """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
-    the house: the outside wall with the front entry (a door with a porch / stoop / steps,
-    else an entry-style door). 0 when that is the plan's top edge (or no entry is found),
-    pi for the bottom edge, +pi/2 for the left (-x) edge and -pi/2 for the right edge."""
-    rooms = []
+def _mark_porch_side_doors(items):
+    """Victorian walk bug 3: runtime flag _porch_side on a story-1 door that opens onto
+    a drawn porch or deck. The 3D build splits porches into their own group, so the
+    roof / glass step no longer sees them; the flag travels with the door."""
+    rooms, porches = _front_room_rects(items)
+    if not rooms or not porches:
+        return
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'door' or _item_story(d) != 1:
+            continue
+        try:
+            wdt = float(d.get('width_in', d.get('width', 36)) or 36)
+            rot = math.radians(float(d.get('rotation', 0) or 0))
+            mx = float(d.get('x', 0)) + wdt / 2.0 * math.cos(rot)
+            my = float(d.get('y', 0)) + wdt / 2.0 * math.sin(rot)
+        except (TypeError, ValueError):
+            continue
+        side = _door_wall_side(mx, my, rooms)
+        if side is None:
+            # fall back to the door's own facing: a point just off the door line
+            nx, ny = -math.sin(rot), math.cos(rot)
+            pts = [(mx + nx * 12.0, my + ny * 12.0), (mx - nx * 12.0, my - ny * 12.0)]
+        else:
+            pts = [side[2]]
+        if any(_in_rects(px, py, porches, pad=12.0) for px, py in pts):
+            d['_porch_side'] = True
+
+
+def _front_room_rects(items):
+    """Story-1 enclosed rooms (no deck / porch / patio) and the porch / deck rects."""
+    rooms, porches = [], []
     for d in items or ():
         if not isinstance(d, dict) or d.get('type') != 'room' or _item_story(d) != 1:
             continue
         kind = str(d.get('kind') or '').lower()
         lab = str(d.get('label') or '').lower()
-        if kind in ('deck', 'porch', 'patio') or any(k in lab for k in ('deck', 'porch', 'patio')):
-            continue
         r = _rect_of(d)
-        if r:
-            rooms.append(r)
+        if not r:
+            continue
+        if kind in ('deck', 'porch', 'patio') or any(k in lab for k in ('deck', 'porch', 'patio')):
+            if kind in ('deck', 'porch') or 'porch' in lab or 'deck' in lab:
+                porches.append(r)
+            continue
+        rooms.append(r)
+    return rooms, porches
+
+
+def _in_rects(x, y, rects, pad=1.0):
+    return any(r[0] - pad <= x <= r[2] + pad and r[1] - pad <= y <= r[3] + pad for r in rects)
+
+
+def _door_wall_side(mx, my, rooms):
+    """Victorian walk bug 3: (distance, azimuth, outside point) of the room edge a door
+    sits on, when that edge is an outside wall (rooms on one side only). The plan box
+    misses a door on a wall that a projecting bay or wing pushes in from the box edge."""
+    best = None
+    for x0, y0, x1, y1 in rooms:
+        # (distance, along-coordinate, edge span, outward normal, azimuth)
+        for dist, along, lo, hi, n, az in (
+                (abs(my - y0), mx, x0, x1, (0.0, -1.0), 0.0),
+                (abs(my - y1), mx, x0, x1, (0.0, 1.0), math.pi),
+                (abs(mx - x0), my, y0, y1, (-1.0, 0.0), math.pi / 2.0),
+                (abs(mx - x1), my, y0, y1, (1.0, 0.0), -math.pi / 2.0)):
+            if dist > 12.0 or along < lo - 6.0 or along > hi + 6.0:
+                continue
+            if n[0] == 0.0:
+                edge = y0 if n[1] < 0 else y1
+                out_pt = (mx, edge + n[1] * 8.0)
+                in_pt = (mx, edge - n[1] * 8.0)
+            else:
+                edge = x0 if n[0] < 0 else x1
+                out_pt = (edge + n[0] * 8.0, my)
+                in_pt = (edge - n[0] * 8.0, my)
+            if _in_rects(out_pt[0], out_pt[1], rooms) or not _in_rects(in_pt[0], in_pt[1], rooms):
+                continue                    # a shared (inside) wall, or not this room
+            if best is None or dist < best[0]:
+                best = (dist, az, out_pt)
+    return best
+
+
+def front_azimuth(items) -> float:
+    """Barndo walk bug 3: how far to turn the camera presets so Front shows the front of
+    the house: the outside wall with the front entry (a door with a porch / stoop / steps,
+    else an entry-style door). 0 when that is the plan's top edge (or no entry is found),
+    pi for the bottom edge, +pi/2 for the left (-x) edge and -pi/2 for the right edge.
+
+    Victorian walk bug 3: the door's side comes from the room edge it sits on, so an
+    entry on a wall set back by a projecting bay is not taken for an inside door (that
+    left the rear patio door as the only "front" door). When two entry doors tie, the
+    one opening onto a porch or deck is the front."""
+    rooms, porches = _front_room_rects(items)
     if not rooms:
         return 0.0
     bx0, by0 = min(r[0] for r in rooms), min(r[1] for r in rooms)
@@ -330,12 +405,19 @@ def front_azimuth(items) -> float:
             my = float(d.get('y', 0)) + wdt / 2.0 * math.sin(rot)
         except (TypeError, ValueError):
             continue
-        edges = ((abs(my - by0), 0.0), (abs(my - by1), math.pi),
-                 (abs(mx - bx0), math.pi / 2.0), (abs(mx - bx1), -math.pi / 2.0))
-        dist, az = min(edges, key=lambda e: e[0])
-        if dist > 24.0:
-            continue                        # an inside door
-        key = (score, -dist)
+        side = _door_wall_side(mx, my, rooms)
+        if side is not None:
+            dist, az, out_pt = side
+            porch = 1 if (d.get('_porch_side')
+                          or _in_rects(out_pt[0], out_pt[1], porches, pad=12.0)) else 0
+        else:
+            edges = ((abs(my - by0), 0.0), (abs(my - by1), math.pi),
+                     (abs(mx - bx0), math.pi / 2.0), (abs(mx - bx1), -math.pi / 2.0))
+            dist, az = min(edges, key=lambda e: e[0])
+            if dist > 24.0:
+                continue                    # an inside door
+            porch = 0
+        key = (score, porch, -dist)
         if best is None or key > best[0]:
             best = (key, az)
     return best[1] if best else 0.0
@@ -2903,6 +2985,152 @@ def _entry_door_points(items):
     return out
 
 
+_BURIED_ROOF_MATS = ('roof', 'ridge', 'gable', 'glass', 'fascia', 'soffit')
+
+
+def _roof_axis_of(f):
+    """0 when a roof slope's ridge runs along x (its top edge is a line of constant y),
+    1 when it runs along y, None when it is not a plain slope."""
+    vs = f.get('v') or ()
+    if len(vs) < 3:
+        return None
+    top = max(float(v[2]) for v in vs)
+    hi = [v for v in vs if float(v[2]) >= top - 0.5]
+    if len(hi) < 2:
+        return None
+    dx = max(float(v[0]) for v in hi) - min(float(v[0]) for v in hi)
+    dy = max(float(v[1]) for v in hi) - min(float(v[1]) for v in hi)
+    if dx > 12.0 and dy < 1.0:
+        return 0
+    if dy > 12.0 and dx < 1.0:
+        return 1
+    return None
+
+
+def _drop_buried_lower_roof(faces):
+    """Victorian walk bug 2: a 2-story whose Story-2 bonus room over a front bay is an
+    attic room keeps the 1st-floor roof piece (main roof over the bay, plus the cross
+    gable). That lower main roof continues the upper roof's front slope down over the
+    bay. Drop the
+    ridge cap of a lower main roof when the roof of the floor above covers it in plan,
+    has a parallel ridge and stands at or above it everywhere. The cross gable (ridge
+    the other way) and a lower wing roof beside the upper floor stay."""
+    roofs = [f for f in faces if isinstance(f, dict) and f.get('m') == 'roof' and f.get('v')]
+    if len(roofs) < 2:
+        return faces
+    boxes = []
+    eaves = []
+    for lo in roofs:
+        ax = _roof_axis_of(lo)
+        if ax is None:
+            continue
+        ll = int(lo.get('lift') or 0)
+        lx = [float(v[0]) for v in lo['v']]
+        ly = [float(v[1]) for v in lo['v']]
+        l_along = (max(lx) - min(lx)) if ax == 0 else (max(ly) - min(ly))
+        l_top = max(float(v[2]) for v in lo['v'])
+        lb = (min(lx), min(ly), max(lx), max(ly))
+        for up in roofs:
+            if up is lo or int(up.get('lift') or 0) <= ll or _roof_axis_of(up) != ax:
+                continue
+            ux = [float(v[0]) for v in up['v']]
+            uy = [float(v[1]) for v in up['v']]
+            u_along = (max(ux) - min(ux)) if ax == 0 else (max(uy) - min(uy))
+            if l_along < 0.8 * u_along:
+                continue
+            if max(float(v[2]) for v in up['v']) <= l_top + 1.0:
+                continue
+            ub = (min(ux), min(uy), max(ux), max(uy))
+            if _rect_overlap_area(ub, lb) < 0.6 * max(1.0, (lb[2] - lb[0]) * (lb[3] - lb[1])):
+                continue
+            up_pl = _attic_planes([up], ub, -1e9)
+            lo_pl = _attic_planes([lo], lb, -1e9)
+            if not up_pl or not lo_pl:
+                continue
+            ok = True
+            for i in range(5):
+                for j in range(5):
+                    px = max(lb[0], ub[0]) + (min(lb[2], ub[2]) - max(lb[0], ub[0])) * i / 4.0
+                    py = max(lb[1], ub[1]) + (min(lb[3], ub[3]) - max(lb[1], ub[1])) * j / 4.0
+                    zu = _plane_z_at(up_pl, px, py)
+                    zl = _plane_z_at(lo_pl, px, py)
+                    if zu is not None and zl is not None and zu < zl - 1.0:
+                        ok = False
+            if ok:
+                boxes.append((lb, ax, ll, l_top))
+                # the upper slope's eave on the side where the lower slope runs on
+                # past it: its fascia board lies on the lower slope (white stripe)
+                pc = 1 - ax
+                up_lo = min(float(v[pc]) for v in up['v'])
+                up_hi = max(float(v[pc]) for v in up['v'])
+                lo_lo = min(float(v[pc]) for v in lo['v'])
+                lo_hi = max(float(v[pc]) for v in lo['v'])
+                top_c = [float(v[pc]) for v in up['v']
+                         if float(v[2]) >= max(float(q[2]) for q in up['v']) - 0.5]
+                ridge_c = sum(top_c) / len(top_c)
+                ub_al = (min(ux), max(ux)) if ax == 0 else (min(uy), max(uy))
+                if ridge_c - up_lo > 1.0 and up_lo - lo_lo > 6.0:
+                    eaves.append((ax, up_lo, int(up.get('lift') or 0), ub_al))
+                if up_hi - ridge_c > 1.0 and lo_hi - up_hi > 6.0:
+                    eaves.append((ax, up_hi, int(up.get('lift') or 0), ub_al))
+                break
+    if not boxes:
+        return faces
+    keep = []
+    for f in faces:
+        vs = f.get('v') if isinstance(f, dict) else None
+        gone = False
+        if vs and f.get('m') == 'ridge':
+            fl = int(f.get('lift') or 0)
+            for (bx0, by0, bx1, by1), ax, bl, l_top in boxes:
+                if fl != bl:
+                    continue
+                if not all(bx0 - 2.0 <= float(p[0]) <= bx1 + 2.0
+                           and by0 - 2.0 <= float(p[1]) <= by1 + 2.0 for p in vs):
+                    continue
+                if min(float(p[2]) for p in vs) < l_top - 12.0:
+                    continue                    # not this roof's ridge cap
+                along = [float(p[ax]) for p in vs]
+                full = (bx1 - bx0) if ax == 0 else (by1 - by0)
+                if max(along) - min(along) < 0.8 * full:
+                    continue                    # a cross gable ridge runs the other way
+                gone = True
+                break
+        if not gone and vs and f.get('m') == 'fascia' and eaves:
+            fl = int(f.get('lift') or 0)
+            for ax, ec, ul, (a0, a1) in eaves:
+                if fl != ul:
+                    continue
+                pc = 1 - ax
+                if not all(abs(float(p[pc]) - ec) <= 2.5 for p in vs):
+                    continue                    # not on that eave line
+                along = [float(p[ax]) for p in vs]
+                if min(along) < a0 - 2.0 or max(along) > a1 + 2.0:
+                    continue
+                gone = True
+                break
+        if not gone:
+            keep.append(f)
+    faces[:] = keep
+    return faces
+
+
+def _plane_z_at(planes, x, y):
+    """Roof surface height at (x, y) from _attic_planes planes (lowest plane covering
+    the point), or None."""
+    best = None
+    for pl in planes:
+        try:
+            ox, oy, oz, nx, ny, nz = pl[:6]
+            if abs(nz) < 1e-9:
+                continue
+            z = oz - (nx * (x - ox) + ny * (y - oy)) / nz
+        except (TypeError, ValueError, IndexError):
+            continue
+        best = z if best is None else min(best, z)
+    return best
+
+
 def _glass_gable_ends(raw, items, which, bb=None):
     """A-frame walk bug 8: a window wall (glass gable end). The gable triangles over the
     plate on the front end (the end nearest the front entry), or on both ends, become
@@ -3238,6 +3466,7 @@ def _clip_attic_rooms(faces, items, pad=8.0):
         for f in faces:
             vs = f.get('v') if isinstance(f, dict) else None
             if (not vs or len(vs) < 3 or f.get('m') in _ATTIC_NOCLIP
+                    or f.get('glass_gable')          # Victorian walk bug 1: a glass gable end is roof shell
                     or max(float(p[2]) for p in vs) <= z0 + 0.5
                     or not all(x0 <= float(p[0]) <= x1 and y0 <= float(p[1]) <= y1 for p in vs)):
                 keep.append(f)
@@ -11117,6 +11346,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     faces, framed, bb,
                     _clamp_wainscot_height_in(raw_h, wall_h * n_stories),
                     trim_c)
+    _drop_buried_lower_roof(faces)           # Victorian walk bug 2
     return faces
 
 
@@ -11251,6 +11481,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     _mark_lofts(items, roof_style, roof_pitch)
     for _ad in _mark_attic_rooms(items, roof_style, roof_pitch, wall_h):
         _ad['_attic_z0'] = _item_z0(_ad, wall_h)     # Tudor walk bug 1
+    _mark_porch_side_doors(items)                  # Victorian walk bug 3
     groups = _plan_groups(items)
     if not groups:
         bb = _bbox_of(items)
