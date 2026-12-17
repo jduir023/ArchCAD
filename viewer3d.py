@@ -10166,11 +10166,12 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         shape_raw = (_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                              n_stories)
                      if structure != 'pole' and roof_style in _SHAPE_ROOF_STYLES else None)
-        # Cape Cod walk bug 10: a Hip pick, or a piece with its own style, builds each
-        # drawn piece in its style (a saved ridge used to force every piece to gable).
+        # Cape Cod walk bug 10: a piece with its own style (mainwindow stamps a building
+        # Hip pick onto the drawn pieces) builds each drawn piece in its style (a saved
+        # ridge used to force every piece to gable). roof_style='hip' alone keeps the
+        # takeoff's framing of drawn pieces.
         _pcs = [d for d in items if d.get('type') == 'roof'] if structure != 'pole' else []
-        if _pcs and (roof_style == 'hip' or any(
-                str(d.get('roof_style') or '') in ROOF_STYLES for d in _pcs)):
+        if _pcs and any(str(d.get('roof_style') or '') in ROOF_STYLES for d in _pcs):
             _mx = _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                           n_stories)
             if any(f.get('m') == 'roof' for f in _mx):

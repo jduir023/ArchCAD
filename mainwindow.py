@@ -98,6 +98,8 @@ ROOF_STYLE_CHOICES = (('gable', 'Gable'), ('hip', 'Hip'), ('shed', 'Shed (low sl
                       ('flat', 'Flat (low slope)'), ('gambrel', 'Gambrel'),
                       ('mansard', 'Mansard'))
 _SHAPE_ROOF_KEYS = ('shed', 'flat', 'gambrel', 'mansard')
+# Cape Cod walk bug 10: a building Hip pick is saved too (drawn roof pieces follow it).
+_BLDG_ROOF_PICK_KEYS = _SHAPE_ROOF_KEYS + ('hip',)
 STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
                  ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
 
@@ -130,7 +132,7 @@ def _read_plan_bldg(path):
         out['siding_3d'] = {'viewer': str(sd['viewer']), 'over': str(sd.get('over') or '')}
     if est.get('stone_accent') == 'lower':
         out['stone_accent'] = 'lower'
-    if est.get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+    if est.get('roof_style_3d') in _BLDG_ROOF_PICK_KEYS:
         out['roof_style_3d'] = est['roof_style_3d']
     from viewer3d import WALKOUT_CHOICES
     if est.get('walkout') in {k for k, _l in WALKOUT_CHOICES} - {'auto'}:
@@ -6539,6 +6541,13 @@ class MainWindow(QMainWindow):
             dlg = getattr(self, '_viewer3d_dialog', None)
             rich = getattr(dlg, 'renderer_kind', 'classic') in ('quick', 'denngl')
         dicts = self._scene_dicts_for_3d(uids=bool(rich))
+        if style == 'hip' and self._plan_bldg_get('roof_style_3d') == 'hip':
+            # Cape Cod walk bug 10: a building Hip pick reaches drawn roof pieces (each
+            # hipped at its own plate); a piece's own Roof style still wins.
+            dicts = [dict(d, roof_style='hip')
+                     if (d.get('type') == 'roof' and not d.get('roof_style')
+                         and not d.get('dormer')) else d
+                     for d in dicts]
         bkey = _PROJECT_TYPE_KEY.get(self._est_bldg_type.currentText(), 'building')
         wall_h = float(self._est_ceil_ht.value()) * 12.0
         structure = 'stick'
@@ -6762,6 +6771,11 @@ class MainWindow(QMainWindow):
                 return False
             want = 'Hip' if key == 'hip' else 'Gable'
             changed = False
+            # Cape Cod walk bug 10: the 3D Hip pick is the building's pick (drawn pieces
+            # build hipped); Gable clears it.
+            if self._plan_bldg_get('roof_style_3d') != ('hip' if key == 'hip' else None):
+                self._plan_bldg_set('roof_style_3d', 'hip' if key == 'hip' else None)
+                changed = True
             if cmb.currentText() != want:
                 self._est_set_stick_roof_style(key)
                 changed = True
@@ -7301,23 +7315,12 @@ class MainWindow(QMainWindow):
         # roof pieces draw as drawn; otherwise the estimator's own hip rule
         # (stick: Hip style or a bare drawn roof piece; truss: Hip truss type).
         if set_roof:
-            # Cape Cod walk bug 10: drawn (ridge-saved) pieces follow the building's
-            # Hip pick as well (each piece hipped at its own plate), as the takeoff does;
-            # a piece's own Roof style still wins in the 3D build.
+            # Cape Cod walk bug 10: drawn (ridge-saved) pieces follow a Roof style the
+            # user picked for the building (Hip builds each piece hipped at its own
+            # plate; shed / flat / gambrel / mansard as before); a piece's own Roof
+            # style still wins in the 3D build. Without a pick they draw as drawn.
             open_style = 'gable'
-            try:
-                if self._est_stick_style.currentText().startswith('Hip'):
-                    open_style = 'hip'
-                else:
-                    sysc = getattr(self, '_est_roof_system', None)
-                    tt = getattr(self, '_est_truss_type', None)
-                    if (sysc is not None and tt is not None
-                            and sysc.currentText().startswith('Truss')
-                            and tt.currentText() == 'Hip'):
-                        open_style = 'hip'
-            except Exception:
-                _crash_log.note_swallowed('mainwindow.MainWindow._prepare_3d_payload.hip')
-            if self._plan_bldg_get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+            if self._plan_bldg_get('roof_style_3d') in _BLDG_ROOF_PICK_KEYS:
                 open_style = self._plan_bldg_get('roof_style_3d')
         else:
             try:
@@ -7330,8 +7333,8 @@ class MainWindow(QMainWindow):
                 open_style = ('hip' if any(d.get('type') == 'roof' for d in item_dicts)
                               else 'gable')
             # Hillside walk bug 5: the saved building roof style (Shed / Flat /
-            # Gambrel / Mansard) opens the 3D on that roof.
-            if self._plan_bldg_get('roof_style_3d') in _SHAPE_ROOF_KEYS:
+            # Gambrel / Mansard, Cape Cod walk: or a Hip pick) opens the 3D on that roof.
+            if self._plan_bldg_get('roof_style_3d') in _BLDG_ROOF_PICK_KEYS:
                 open_style = self._plan_bldg_get('roof_style_3d')
         renderer = self._3d_renderer_pref()
         rich = False
@@ -10584,7 +10587,7 @@ class MainWindow(QMainWindow):
 
     def _plan_roof_style(self) -> str:
         rs = self._plan_bldg_get('roof_style_3d')
-        if rs in _SHAPE_ROOF_KEYS:
+        if rs in _BLDG_ROOF_PICK_KEYS:
             return rs
         return 'hip' if self._est_stick_style.currentText().startswith('Hip') else 'gable'
 
@@ -10616,7 +10619,9 @@ class MainWindow(QMainWindow):
         if key not in {k for k, _l in ROOF_STYLE_CHOICES}:
             return False
         if key in ('gable', 'hip'):
-            self._plan_bldg_set('roof_style_3d', None)
+            # Cape Cod walk bug 10: Hip is remembered as the building's pick so drawn
+            # roof pieces build hipped in 3D; Gable clears it.
+            self._plan_bldg_set('roof_style_3d', 'hip' if key == 'hip' else None)
             if self._takeoff_gable_hip(key):
                 self._est_mark_settings_dirty()
                 self._est_on_materials_changed()
@@ -10640,7 +10645,8 @@ class MainWindow(QMainWindow):
         style on the plan (hip lines, shed high wall ...)."""
         try:
             sc = self._canvas.scene()
-            st = self._plan_roof_style()
+            # drawn pieces follow only a picked building style (as in 3D)
+            st = self._plan_bldg_get('roof_style_3d') or 'gable'
             if getattr(sc, '_denncad_roof_style', None) != st:
                 sc._denncad_roof_style = st
                 sc.update()

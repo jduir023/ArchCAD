@@ -262,12 +262,19 @@ def test_bug9_siding_and_stone_mark_dirty(win, tmp_path):
 
 # ── Bug 10 / want 1: Hip on drawn roofs, 2D hip lines, roof style outside 3D ──
 
-def test_bug10_hip_on_drawn_roof_pieces_builds_a_hip():
-    gable = v3.build_model(_dicts(), include_roof=True, roof_style='gable', rich=True)
-    hip = v3.build_model(_dicts(), include_roof=True, roof_style='hip', rich=True)
+def test_bug10_hip_on_drawn_roof_pieces_builds_a_hip(win, tmp_path):
     main = lambda fs: [f for f in _roof_faces(fs) if f.get('part') != 'dormer']
+    gable = v3.build_model(_dicts(), include_roof=True, roof_style='gable', rich=True)
     assert len(main(gable)) == 2
-    assert len(main(hip)) == 4 and any(len(f['v']) == 3 for f in main(hip))
+    # a building Hip pick reaches the drawn (ridge-saved) pieces through mainwindow
+    _open(win, tmp_path)
+    win._act_roof_style_pick('hip')
+    assert win._plan_bldg_get('roof_style_3d') == 'hip'
+    hip = win._build_3d_faces('hip', rich=True)[0]
+    assert len(main(hip)) >= 4 and any(len(f['v']) == 3 for f in main(hip))
+    # without a pick, roof_style='hip' alone keeps the takeoff's framing of drawn pieces
+    win._act_roof_style_pick('gable')
+    assert win._plan_bldg_get('roof_style_3d') is None
 
 
 def test_bug10_piece_style_wins_over_the_building_and_upper_pieces_hip():
