@@ -10048,6 +10048,18 @@ def _upper_floor_elevations(items, wall_h):
             z = _story_z0(_item_story(d), wall_h)
         if own < float(z) - max(12.0, float(wall_h or 96.0) / 2.0):
             d['elev_in'] = float(z)
+        elif own < float(z) - 0.5 and _auto_upper_elev(own, _item_story(d), wall_h):
+            # Barndo walk bug 8: a 2nd floor left at the story default (8 ft, Add floor /
+            # Design tab) over a taller room below (a 9 ft Great Room) stands on that
+            # room's walls instead of sinking into it. A typed drop is kept as above.
+            d['elev_in'] = float(z)
+
+
+def _auto_upper_elev(own, story, wall_h):
+    """True when an upper floor's elevation is only the story default stamped when it
+    was drawn (story x 8 ft or story x the wall height), not a height the user typed."""
+    n = max(1, int(story) - 1)
+    return any(abs(float(own) - n * float(h)) < 0.5 for h in (96.0, float(wall_h or 96.0)))
 
 
 def _auto_garage_doors(items, walls=None):

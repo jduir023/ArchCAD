@@ -1886,6 +1886,9 @@ class CADCanvas(QGraphicsView):
                 if keep:
                     self._preview._layer_idx = self._active_layer
                     self._preview.setOpacity(1.0)
+                    hook = getattr(self, '_upper_floor_elev_hook', None)
+                    if hook is not None:        # Barndo walk bug 8
+                        hook(self._preview)
                     if isinstance(self._preview, CasedOpeningItem):
                         self._preview._refresh_host_walls()
                     self._apply_layer_state(self._preview, notify=True)

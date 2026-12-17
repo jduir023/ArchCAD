@@ -2154,6 +2154,7 @@ class MainWindow(QMainWindow):
         self.resize(1440, 880)
 
         self._canvas = CADCanvas(self)
+        self._canvas._upper_floor_elev_hook = self._upper_floor_elev_on_draw
 
         self._build_menu()
         self._build_ribbon()       # sets up _tab_stack, all combos/buttons
@@ -13625,6 +13626,31 @@ class MainWindow(QMainWindow):
             _QT.singleShot(0, self._save_house_toolbar_pos)
         else:
             self._save_house_toolbar_pos()
+
+    def _upper_floor_elev_on_draw(self, item):
+        """Barndo walk bug 8: a room or wall drawn on an upper floor at the story default
+        stands on the room below it (the top of a 9 ft Great Room, not 8 ft into it), so
+        Properties and 3D show the same floor height. Only ever raised."""
+        try:
+            from items import parse_story
+            story = parse_story(getattr(item, 'story', 1), 1)
+            if story < 2 or getattr(item, 'item_type', '') not in ('room', 'wall'):
+                return
+            from viewer3d import floor_elevation_below, _auto_upper_elev
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            own = getattr(item, 'elev_in', None)
+            if own is not None and not _auto_upper_elev(own, story, wall_h):
+                return
+            d = item.to_dict()
+            dicts = [it.to_dict() for it in self._canvas.scene().items()
+                     if getattr(it, 'item_type', '') == 'room' and it is not item
+                     and hasattr(it, 'to_dict')]
+            z = floor_elevation_below(d, dicts, wall_h)
+            if z is not None and z > float(own or 0.0) + 0.5:
+                item.elev_in = float(z)
+                item.update()
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._upper_floor_elev_on_draw')
 
     def _on_elev_story_changed(self, idx: int):
         if idx == 1 and self._elev_floor.value() < 1.0:
