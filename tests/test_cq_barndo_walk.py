@@ -435,7 +435,7 @@ def test_bug6_properties_and_style_button_set_the_type(win, monkeypatch):
     # Style… with a door selected picks the type (it said "nothing selected")
     said = []
     monkeypatch.setattr(QMessageBox, 'information', staticmethod(lambda *a, **k: said.append(a)))
-    monkeypatch.setattr(QInputDialog, 'getItem', staticmethod(lambda *a, **k: ('Bifold', True)))
+    monkeypatch.setattr('mainwindow._pick_list_item', lambda *a, **k: ('Bifold', True))
     win._act_style_dialog()
     assert not said
     assert d.kind_of_door() == 'bifold'

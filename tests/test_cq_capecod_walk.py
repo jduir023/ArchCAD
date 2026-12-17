@@ -149,7 +149,7 @@ def test_bug3_style_dialog_window_type_and_roof_style(win, tmp_path, monkeypatch
     win._set_work_floor('all')
     w = _of(cv, WindowItem)[0]
     _select(win, w)
-    monkeypatch.setattr(QInputDialog, 'getItem', staticmethod(lambda *a, **k: ('Slider', True)))
+    monkeypatch.setattr('mainwindow._pick_list_item', lambda *a, **k: ('Slider', True))
     win._act_style_dialog()
     assert w.win_type == 'slider' and w.to_dict()['win_type'] == 'slider'
     assert WindowItem.from_dict(dict(w.to_dict())).win_type == 'slider'
@@ -157,7 +157,7 @@ def test_bug3_style_dialog_window_type_and_roof_style(win, tmp_path, monkeypatch
     assert w.win_type == 'auto' and 'win_type' not in w.to_dict()
     roof = max(_of(cv, RoofItem), key=lambda r: r.rect().width())
     _select(win, roof)
-    monkeypatch.setattr(QInputDialog, 'getItem', staticmethod(lambda *a, **k: ('Hip', True)))
+    monkeypatch.setattr('mainwindow._pick_list_item', lambda *a, **k: ('Hip', True))
     win._act_style_dialog()
     assert roof.roof_style == 'hip' and roof.to_dict()['roof_style'] == 'hip'
 

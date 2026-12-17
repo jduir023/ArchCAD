@@ -1264,6 +1264,31 @@ QLabel#grp_lbl {
 
 # ── Ribbon helpers ────────────────────────────────────────────────────────────
 
+def _run_pick_dialog(dlg):
+    """Modal run of a Style… pick list (a seam headless tests replace)."""
+    return dlg.exec()
+
+
+def _pick_list_item(parent, title: str, label: str, labels, current: int = 0):
+    """Lake house walk N2: Style… choices (door type, window type, roof style) as a
+    plain list in the dialog, one click per row, instead of a drop-down whose popup
+    opens shifted to the current row (Bifold picked in the popup came back Double).
+    Returns (text, ok) like QInputDialog.getItem."""
+    labels = [str(x) for x in labels]
+    dlg = QInputDialog(parent)
+    dlg.setWindowTitle(title)
+    dlg.setLabelText(label)
+    dlg.setOption(QInputDialog.InputDialogOption.UseListViewForComboBoxItems, True)
+    dlg.setComboBoxEditable(False)
+    dlg.setComboBoxItems(labels)
+    if labels:
+        dlg.setTextValue(labels[current if 0 <= current < len(labels) else 0])
+    ok = _run_pick_dialog(dlg) == QDialog.DialogCode.Accepted
+    text = dlg.textValue()
+    dlg.deleteLater()
+    return text, bool(ok and text in labels)
+
+
 def _rbtn(text: str, tip: str = '', checkable: bool = False) -> QToolButton:
     b = QToolButton()
     b.setText(text)
@@ -12956,8 +12981,8 @@ class MainWindow(QMainWindow):
                 labels = list(_DT3.values())
                 keys = list(_DT3)
                 cur = doors[0].kind_of_door()
-                pick, ok = QInputDialog.getItem(self, 'Door type', 'Door type:', labels,
-                                                keys.index(cur) if cur in keys else 0, False)
+                pick, ok = _pick_list_item(self, 'Door type', 'Door type:', labels,
+                                           keys.index(cur) if cur in keys else 0)
                 if ok:
                     self._set_door_type(doors, keys[labels.index(pick)])
                     if len(sel) == 1:
@@ -12966,8 +12991,8 @@ class MainWindow(QMainWindow):
             if wins:
                 labels = [l for _k, l in WINDOW_TYPES]
                 cur = dict(WINDOW_TYPES).get(getattr(wins[0], 'win_type', 'auto'), labels[0])
-                pick, ok = QInputDialog.getItem(self, 'Window type', 'Window type:', labels,
-                                                labels.index(cur), False)
+                pick, ok = _pick_list_item(self, 'Window type', 'Window type:', labels,
+                                           labels.index(cur))
                 if ok:
                     key = {l: k for k, l in WINDOW_TYPES}[pick]
                     self._set_items_attr(wins, 'win_type', key, 'Window type')
@@ -12977,8 +13002,8 @@ class MainWindow(QMainWindow):
                 labels = [l for _k, l in choices]
                 keys = [k for k, _l in choices]
                 cur = getattr(roofs[0], 'roof_style', '') or ''
-                pick, ok = QInputDialog.getItem(self, 'Roof style', 'Roof style:', labels,
-                                                keys.index(cur) if cur in keys else 0, False)
+                pick, ok = _pick_list_item(self, 'Roof style', 'Roof style:', labels,
+                                           keys.index(cur) if cur in keys else 0)
                 if ok:
                     self._set_items_attr(roofs, 'roof_style', keys[labels.index(pick)],
                                          'Roof style')
