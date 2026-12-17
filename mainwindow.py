@@ -10310,24 +10310,22 @@ class MainWindow(QMainWindow):
         canvas._int4_est_io = True
 
     def _after_plan_loaded(self, opened: bool) -> None:
-        """Cape Cod walk bugs 13 / 14: after Open or New the plan shows the 1st floor
-        when the file has more than one floor (All floors stacks every floor's names on
-        top of each other; the basement used to come up), and the properties panel shows
-        the Building properties of the plan just loaded (it kept the last file's state,
-        hidden, until something was picked and dropped)."""
+        """Cape Cod walk bugs 13 / 14: Open and New start on All floors (the floor left
+        picked from the last drawing, e.g. Basement, used to come up); the floors the file
+        has are in the floor switcher; in All floors each floor's room names sit in their
+        own band so stacked rooms do not print over each other (items.RoomItem); and the
+        properties panel shows the Building properties of the plan just loaded (it kept
+        the last file's state, hidden, until something was picked and dropped)."""
         try:
             if hasattr(self, '_cmb_plan_floor'):
-                stories = set()
                 if opened:
                     from items import parse_story
-                    for it in self._canvas.scene().items():
-                        if hasattr(it, 'story') and hasattr(it, 'to_dict'):
-                            stories.add(parse_story(getattr(it, 'story', 1), 1))
-                if len(stories) > 1:
+                    stories = {parse_story(getattr(it, 'story', 1), 1)
+                               for it in self._canvas.scene().items()
+                               if hasattr(it, 'story') and hasattr(it, 'to_dict')}
                     for st in sorted(stories):
                         self._ensure_tb_floor(st)
-                    self._set_work_floor(1 if 1 in stories else min(stories))
-                else:
+                if self._cmb_plan_floor.currentIndex() != 0:
                     self._cmb_plan_floor.setCurrentIndex(0)
             self._on_selection_changed(self._canvas.scene().selectedItems())
         except Exception:

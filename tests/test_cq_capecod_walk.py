@@ -386,12 +386,22 @@ def test_bug12_porch_builds_on_a_house_with_a_basement():
     assert any(f.get('m') == 'porch' for f in faces)
 
 
-# ── Bug 13: Basement shows the 1st floor faded; reopen shows the 1st floor ──
+# ── Bug 13: Basement shows the 1st floor faded; reopen on All floors, banded ──
 
 def test_bug13_basement_ghosts_the_first_floor_and_reopen_defaults(win, tmp_path):
     from items import RoomItem, DoorItem
     cv = _open(win, tmp_path)
-    assert win._cmb_plan_floor.currentData() == 1
+    # reopen comes up on All floors (not the floor left from the last file) ...
+    assert win._cmb_plan_floor.currentIndex() == 0 and cv._plan_floor is None
+    # ... with every floor of the file in the switcher, and each floor's room tags in
+    # their own band so stacked names do not overprint
+    floors = {win._cmb_plan_floor.itemData(i) for i in range(win._cmb_plan_floor.count())}
+    assert {0, 1, 2} <= floors
+    bands = {r.story: r._all_floors_band() for r in _of(cv, RoomItem)}
+    assert bands.get(1) == 0 and bands.get(0, 12.0) > 0 and bands.get(2, -12.0) < 0
+    assert len(set(bands.values())) == len(bands)
+    win._set_work_floor(1)
+    assert all(r._all_floors_band() == 0 for r in _of(cv, RoomItem))
     win._set_work_floor(0)
     app().processEvents()
     first = [r for r in _of(cv, RoomItem) if r.story == 1]

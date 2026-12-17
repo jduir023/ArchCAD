@@ -523,21 +523,37 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         font = QFont('Arial'); font.setPixelSize(9)
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected()), 0))
+        # Cape Cod walk bug 13: with All floors shown, each floor's tags sit in their own
+        # band (basement lower, 2nd floor higher), so rooms stacked on the same footprint
+        # do not print their names and sizes over each other.
+        band = self._all_floors_band()
         stamp = story_stamp(self.story)
         if stamp:
             painter.drawText(
-                QRectF(4, 4, rw - 8, 16),
+                QRectF(4, 4 + (12 if band < 0 else 0), rw - 8, 16),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, stamp)
         if self.label:
             painter.drawText(
-                QRectF(4, 4, rw - 8, rh - 8),
+                QRectF(4, 4 + band, rw - 8, rh - 8),
                 Qt.AlignmentFlag.AlignCenter, self.label)
         elif getattr(self, 'kind', None) in ('Deck', 'Porch', 'Patio', 'Garage'):
             # Deck feature: an unnamed Deck / Porch / Patio (or Garage) shows its Kind.
             painter.drawText(
-                QRectF(4, 4, rw - 8, rh - 8),
+                QRectF(4, 4 + band, rw - 8, rh - 8),
                 Qt.AlignmentFlag.AlignCenter, str(self.kind).upper())
-        _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
+        _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2,
+             rh - 4 - (12 if band > 0 else 24 if band < 0 else 0))
+
+    def _all_floors_band(self) -> float:
+        """Name offset (in) for this room's floor when every floor is shown."""
+        st = parse_story(self.story, 1)
+        if st == 1:
+            return 0.0
+        sc = self.scene()
+        views = sc.views() if sc is not None else []
+        if not views or getattr(views[0], '_plan_floor', None) is not None:
+            return 0.0
+        return 12.0 if st == 0 else -12.0
 
 
 def _pitch_num(raw, default=4):
