@@ -287,6 +287,9 @@ class MaterialResolver:
         if m == 'ridge' and det in ('mac_d', 'macd'):
             col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
             return f'macdroof:{col}'
+        if m == 'ridge' and det in ('shingles', 'shingle') and v3.low_slope_cap(f, det):
+            # A-frame walk bug 3: a low-slope wing (garage at 1/12) has no shingle ridge cap.
+            return f'membrane:{v3.MEMBRANE_COLOR}'
         if m == 'ridge' and det in ('metal', 'shingles', 'shingle'):
             # The ridge cap is the roof's own material on every building type
             # (owner rule): shingle cap on a shingled roof, metal cap on metal,

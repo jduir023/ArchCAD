@@ -267,7 +267,7 @@ FLOOR_VIEWS = (
     ('Second floor', 2),
 )
 
-ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard')
+ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard', 'aframe')
 
 _ENTRY_ACCESS = ('porch', 'stoop', 'steps', 'landing')
 _ENTRY_STYLES = ('entry', 'glass', 'front', 'craftsman', 'french')
@@ -2795,9 +2795,227 @@ def _roof_faces(bb, h, pitch, style, eave, lift):
         raw = _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'mansard':
         raw = _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+    elif style == 'aframe':
+        raw = _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     else:
         raw = _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     return raw
+
+
+AFRAME_MIN_PITCH = 12.0      # in 12: an A-frame is at least 45 degrees
+AFRAME_EAVE_Z = 6.0          # its eaves come down to 6 in over the floor
+LOFT_MIN_PITCH = 8.0         # a loft tucks inside a gable at least this steep
+LOFT_RAIL_H = 36.0           # guard on the open side of a loft (IRC R312.1.2)
+
+
+def _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+    """A-frame walk bug 5: a true A-frame. Two steep slopes (12 in 12 or steeper) run from
+    the ridge down past the walls to 6 in over the floor; each end is one triangle (the
+    gable over the plate plus a wing each side, down to the floor) and the long sides are
+    closed under the eaves. The walls stand inside it; a loft tucks under the slopes."""
+    faces = []
+    p = max(float(pitch or 0.0), AFRAME_MIN_PITCH)
+    r = _rake_overhang(e)
+    ze = min(AFRAME_EAVE_Z, h)
+    eo = max((h - ze) * 12.0 / p, 0.0)
+    along_y = framing_layout.ridge_along_y(W, D)
+
+    def P(a, b, z):
+        # (across, along, z) -> plan; across runs over the span, along the ridge
+        return (a, b, z) if along_y else (b, a, z)
+    if along_y:
+        a0, a1, b0, b1 = minx, maxx, miny, maxy
+    else:
+        a0, a1, b0, b1 = miny, maxy, minx, maxx
+    mid = (a0 + a1) / 2.0
+    rz = h + (a1 - a0) / 2.0 * p / 12.0
+    slope_l = [P(a0 - eo, b0 - r, ze), P(a0 - eo, b1 + r, ze), P(mid, b1 + r, rz), P(mid, b0 - r, rz)]
+    slope_r = [P(a1 + eo, b0 - r, ze), P(mid, b0 - r, rz), P(mid, b1 + r, rz), P(a1 + eo, b1 + r, ze)]
+    _add(faces, slope_l, 'roof', lift)
+    _add(faces, slope_r, 'roof', lift)
+    for b, flip in ((b0, False), (b1, True)):
+        parts = ([P(a0, b, h), P(mid, b, rz), P(a1, b, h)],
+                 [P(a0 - eo, b, 0.0), P(a0 - eo, b, ze), P(a0, b, h), P(a0, b, 0.0)],
+                 [P(a1, b, 0.0), P(a1, b, h), P(a1 + eo, b, ze), P(a1 + eo, b, 0.0)])
+        for i, vs in enumerate(parts):
+            if flip:
+                vs = vs[::-1]
+            _add(faces, vs, 'gable', lift)
+            if i:
+                faces[-1]['aframe_wing'] = True
+    for a, sg in ((a0 - eo, -1.0), (a1 + eo, 1.0)):
+        # the low side under each eave, floor to eave, and the soffit back to the wall
+        vs = [P(a, b0, 0.0), P(a, b1, 0.0), P(a, b1, ze), P(a, b0, ze)]
+        _add(faces, vs if (sg < 0) == along_y else vs[::-1], 'gable', lift)
+        faces[-1]['aframe_wing'] = True
+        _add(faces, [P(a, b0 - r, ze - 5.5), P(a, b1 + r, ze - 5.5), P(a, b1 + r, ze),
+                     P(a, b0 - r, ze)], 'fascia', lift)
+    _ridge_cap(faces, 'y' if along_y else 'x', b0 - r, b1 + r, mid, rz, p, p, lift)
+    for f in faces:
+        if f.get('m') == 'roof':
+            f['pitch'] = p
+    return faces
+
+
+GLASS_GABLE_CHOICES = (('none', 'None'), ('front', 'Front gable'), ('both', 'Both gables'))
+
+
+def _glass_gable_ends(raw, items, which, bb=None):
+    """A-frame walk bug 8: a window wall (glass gable end). The gable triangles over the
+    plate on the front end (the end nearest the front entry), or on both ends, become
+    glass with mullions and a transom bar on the plate line. Siding wings stay siding."""
+    if which not in ('front', 'both'):
+        return raw
+    tris = []
+    for f in raw:
+        vs = f.get('v') or ()
+        if f.get('m') != 'gable' or len(vs) != 3 or f.get('aframe_wing'):
+            continue
+        xs = [float(v[0]) for v in vs]
+        ys = [float(v[1]) for v in vs]
+        if max(xs) - min(xs) < 0.5:
+            axis, at = 0, xs[0]
+        elif max(ys) - min(ys) < 0.5:
+            axis, at = 1, ys[0]
+        else:
+            continue
+        tris.append((f, axis, at))
+    if not tris:
+        return raw
+    if bb is None:
+        pts = [v for f in raw for v in f.get('v', ())]
+        bb = (min(p[0] for p in pts), min(p[1] for p in pts),
+              max(p[0] for p in pts), max(p[1] for p in pts))
+    cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
+    pick = tris
+    if which == 'front':
+        az = front_azimuth(items or ())
+        fv = (-math.sin(az), -math.cos(az))          # 0: top edge (-y), pi/2: left (-x)
+        def score(t):
+            _f, axis, at = t
+            out = (1.0 if at > (cx if axis == 0 else cy) else -1.0)
+            n = (out, 0.0) if axis == 0 else (0.0, out)
+            return n[0] * fv[0] + n[1] * fv[1]
+        best = max(score(t) for t in tris)
+        if best < 0.5:
+            # the front is a long side: the end with the lower plan coordinate
+            best_t = min(tris, key=lambda t: (t[1], t[2]))
+            pick = [t for t in tris if t[1] == best_t[1] and abs(t[2] - best_t[2]) < 1.0]
+        else:
+            pick = [t for t in tris if score(t) > best - 1e-6]
+    extra = []
+    for f, axis, at in pick:
+        f['m'] = 'glass'
+        f['glass_gable'] = True
+        vs = [tuple(map(float, v)) for v in f['v']]
+        base = min(v[2] for v in vs)
+        top = max(vs, key=lambda v: v[2])
+        lo = [v for v in vs if v[2] < base + 0.5]
+        if len(lo) != 2:
+            continue
+        other = 1 - axis
+        c = cx if axis == 0 else cy
+        out = 1.0 if at > c else -1.0
+        u0, u1 = sorted((lo[0][other], lo[1][other]))
+        um, zt = top[other], top[2]
+
+        def roof_z(u):
+            if u <= um:
+                return base + (zt - base) * (u - u0) / max(um - u0, 1e-6)
+            return base + (zt - base) * (u1 - u) / max(u1 - um, 1e-6)
+
+        def bar(ua, ub, za, zb):
+            o0, o1 = at, at + out * 1.5
+            q = []
+            for (uu, zz) in ((ua, za), (ub, za), (ub, zb), (ua, zb)):
+                q.append((o1, uu, zz) if axis == 0 else (uu, o1, zz))
+            _add(extra, q if out > 0 else q[::-1], 'trim', f.get('lift', 1))
+        bar(u0, u1, base - 1.5, base + 2.0)                     # transom on the plate line
+        span = u1 - u0
+        n = max(1, int(span // 36.0))
+        for i in range(1, n):
+            u = u0 + span * i / n
+            zt_u = roof_z(u)
+            if zt_u - base > 6.0:
+                bar(u - 1.0, u + 1.0, base, zt_u - 1.0)           # mullions every ~3 ft
+    return raw + extra
+
+
+def _is_loft_room(d):
+    """An upper-story room named or kinded Loft (a sleeping / bonus loft)."""
+    if not isinstance(d, dict) or d.get('type') != 'room' or _item_story(d) < 2:
+        return False
+    kind = str(d.get('kind') or '').strip().lower()
+    return kind == 'loft' or 'loft' in str(d.get('label') or '').lower()
+
+
+def _mark_lofts(items, roof_style, roof_pitch):
+    """A-frame walk bug 5: a loft under an A-frame, or under a gable 8 in 12 or steeper,
+    is a floor tucked inside the roof (its deck, an edge band and a guard rail on the open
+    side), not a box with walls and a roof of its own. A loft under a low roof keeps its
+    walls as before. Returns the loft dicts."""
+    style = str(roof_style or 'gable')
+    try:
+        p = float(roof_pitch or 0.0)
+    except (TypeError, ValueError):
+        p = 0.0
+    if not (style == 'aframe' or (style in ('gable', 'gambrel') and p >= LOFT_MIN_PITCH)):
+        return []
+    out = []
+    for d in items or ():
+        if _is_loft_room(d) and not any(o.get('type') == 'roof' for o in items):
+            d['_loft'] = True
+            out.append(d)
+    return out
+
+
+def _loft_edges(faces, lofts, items, wall_h):
+    """Edge band and guard rail along every side of a tucked loft that is open to the
+    floor below (not on an outside wall of the floor below)."""
+    below = [r for d, r in _roofed_rooms(items) if _item_story(d) == 1]
+    if not below:
+        return
+    bx0, by0 = min(r[0] for r in below), min(r[1] for r in below)
+    bx1, by1 = max(r[2] for r in below), max(r[3] for r in below)
+    for d in lofts:
+        try:
+            x, y, w, l = float(d['x']), float(d['y']), float(d['w']), float(d['h'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        z = _item_z0(d, wall_h)
+        st = max(2, _item_story(d))
+        x1, y1 = x + w, y + l
+        edges = ((x, y, x1, y, (0.0, -1.0), abs(y - by0) < 8.0),
+                 (x1, y, x1, y1, (1.0, 0.0), abs(x1 - bx1) < 8.0),
+                 (x1, y1, x, y1, (0.0, 1.0), abs(y1 - by1) < 8.0),
+                 (x, y1, x, y, (-1.0, 0.0), abs(x - bx0) < 8.0))
+        for ax, ay, bx, by, (nx, ny), on_wall in edges:
+            if on_wall:
+                continue
+            _add(faces, [(ax, ay, z - 11.25), (bx, by, z - 11.25), (bx, by, z), (ax, ay, z)],
+                 'trim', st)
+            n0 = len(faces)
+            ln = math.hypot(bx - ax, by - ay)
+            if ln < 6.0:
+                continue
+            ux, uy = (bx - ax) / ln, (by - ay) / ln
+            ix, iy = -nx * 2.0, -ny * 2.0                       # 2 in in from the edge
+            for z0, z1 in ((z + LOFT_RAIL_H - 3.5, z + LOFT_RAIL_H), (z + 3.0, z + 4.5)):
+                p0 = (ax + ix, ay + iy)
+                p1 = (bx + ix, by + iy)
+                q = [(p0[0] - nx * 0.75, p0[1] - ny * 0.75), (p1[0] - nx * 0.75, p1[1] - ny * 0.75),
+                     (p1[0] + nx * 0.75, p1[1] + ny * 0.75), (p0[0] + nx * 0.75, p0[1] + ny * 0.75)]
+                _prism(faces, q, z0, z1, 'rail', st)
+            k = max(2, int(ln // 4.0))
+            for i in range(k + 1):
+                t = ln * i / k
+                px, py = ax + ux * t + ix, ay + uy * t + iy
+                big = i in (0, k)
+                hw = 1.75 if big else 0.75
+                _prism(faces, [(px - hw, py - hw), (px + hw, py - hw), (px + hw, py + hw),
+                               (px - hw, py + hw)], z, z + LOFT_RAIL_H - (0 if big else 3.5),
+                       'rail', st)
+            _mark_part(faces, n0, 'loft_rail')
 
 
 def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
@@ -3263,7 +3481,10 @@ def _ridge_cap(faces, axis, a0, a1, ridge, peak_z, p_lo, p_hi, lift, c=5.0):
             q = [(a0, se, ze), (a1, se, ze), (a1, ridge, zr), (a0, ridge, zr)]
         else:
             q = [(se, a0, ze), (se, a1, ze), (ridge, a1, zr), (ridge, a0, zr)]
+        n0 = len(faces)
         _add(faces, q, 'ridge', lift)
+        if len(faces) > n0 and float(p_) < MEMBRANE_MAX_PITCH:
+            faces[-1]['pitch'] = float(p_)     # A-frame walk bug 3: low-slope cap = membrane
 
 
 def _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
@@ -3826,7 +4047,7 @@ def _elev_roof_faces(items, wall_h, roof_pitch, eave_default, n_stories=1, rec=N
     return faces
 
 
-_SHAPE_ROOF_STYLES = ('shed', 'flat', 'gambrel', 'mansard')
+_SHAPE_ROOF_STYLES = ('shed', 'flat', 'gambrel', 'mansard', 'aframe')
 
 
 def _roof_piece_style(d, building_style='gable'):
@@ -6280,7 +6501,7 @@ def _floors(faces, rooms, wall_h, framed=()):
              'floor', story)
         for tile in chunk:
             faces.extend(_grid_quad(tile, 48.0))
-        if story in framed:
+        if story in framed or d.get('_loft'):
             zb = z - SUBFLOOR_IN
             for quad in ([(x, y, zb), (x, y + l, zb), (x + w, y + l, zb), (x + w, y, zb)],
                          [(x, y, zb), (x + w, y, zb), (x + w, y, z), (x, y, z)],
@@ -6288,6 +6509,8 @@ def _floors(faces, rooms, wall_h, framed=()):
                          [(x + w, y + l, zb), (x, y + l, zb), (x, y + l, z), (x + w, y + l, z)],
                          [(x, y + l, zb), (x, y, zb), (x, y, z), (x, y + l, z)]):
                 _add(faces, quad, 'floor', story)
+        if d.get('_loft'):
+            continue                     # A-frame walk bug 5: open to the roof above
         inset = 4.0
         _add(faces, [(x + inset, y + inset, z + ht - 0.6),
                      (x + w - inset, y + inset, z + ht - 0.6),
@@ -9827,7 +10050,7 @@ def _roofed_rooms(items):
     import takeoff_rules
     out = []
     for d in items or ():
-        if d.get('type') != 'room' or _item_story(d) < 1:
+        if d.get('type') != 'room' or _item_story(d) < 1 or d.get('_loft'):
             continue
         if takeoff_rules.stored_kind(d) in ('Deck', 'Porch', 'Patio'):
             continue
@@ -9982,7 +10205,7 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
         wings = _wing_rects([r for _d, r in zr])
         if not wings:
             return None
-        plans.append({'story': story, 'plate': z0 + hgt, 'wings': wings,
+        plans.append({'story': story, 'plate': z0 + hgt, 'wings': wings, 'rooms': zr,
                       'area': sum((r[2] - r[0]) * (r[3] - r[1]) for _d, r in zr)})
     # A floor all but covered by the floor above it needs no roof of its own.
     keep = []
@@ -10004,10 +10227,26 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
             done.append((rect, axis))
             out.append({'type': 'roof', 'x': rect[0], 'y': rect[1],
                         'w': rect[2] - rect[0], 'h': rect[3] - rect[1],
-                        'plate_in': float(p['plate']), 'pitch': float(roof_pitch or 4),
+                        'plate_in': float(p['plate']),
+                        'pitch': _wing_room_pitch(rect, p.get('rooms'), roof_pitch),
                         'overhang_in': float(eave_in), 'ridge': axis,
                         '_story': p['story'], '_wing': True})
     return out
+
+
+def _wing_room_pitch(rect, rooms, roof_pitch):
+    """A-frame walk bug 3: a wing's roof keeps the Roof pitch typed on its room (a garage
+    at 1/12 is a low-slope membrane roof, not a 6/12 shingle roof): the room covering the
+    most of the wing that has a pitch of its own, else the building pitch."""
+    best = None
+    for d, r in rooms or ():
+        p = _num_or_none((d or {}).get('roof_pitch'))
+        if p is None or p < 0.01:
+            continue
+        ov = _rect_overlap_area(rect, r)
+        if ov > 1.0 and (best is None or ov > best[0]):
+            best = (ov, p)
+    return float(best[1]) if best is not None else float(roof_pitch or 4)
 
 
 def _dress_wing_gables(raw, pieces, ht):
@@ -10310,7 +10549,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         else:
             _add(faces, [(bb[0], bb[1], 0), (bb[2], bb[1], 0),
                          (bb[2], bb[3], 0), (bb[0], bb[3], 0)], 'floor', 1)
-    framed = _build_walls(faces, items, wall_h, cx, cy, shutters or 'none')
+    _lofts = [d for d in items if d.get('_loft')]
+    framed = _build_walls(faces, [d for d in items if not d.get('_loft')] if _lofts else items,
+                          wall_h, cx, cy, shutters or 'none')
+    if _lofts:
+        _loft_edges(faces, _lofts, items, wall_h)
     _clad_partition_ends_on_outside(faces)
     _clad_exposed_interior_faces(faces, items, wall_h)
     if house_fdn and not _has_basement(items):
@@ -10434,6 +10677,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     _ext_t = [w['t'] for w in framed if w.get('ext')]
                     raw = _house_gable_dress(
                         raw, bb, (max(_ext_t) / 2.0) if _ext_t else 0.0)
+        _gg = (pole or {}).get('glass_gable')
+        if _gg in ('front', 'both') and structure != 'pole':
+            raw = _glass_gable_ends(raw, items, _gg, bb)     # A-frame walk bug 8
         if structure != 'pole':
             _ext_t2 = [float(w['t']) for w in framed if w.get('ext') and w.get('t')]
             _snap_soffits_to_walls(raw, (max(_ext_t2) / 2.0) if _ext_t2 else 0.0)
@@ -10698,6 +10944,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     items, _n_stories = _prepare([dict(d) for d in item_dicts], int(stories))
     wall_h = max(72.0, float(wall_height_in))
     _upper_floor_elevations(items, wall_h)
+    _mark_lofts(items, roof_style, roof_pitch)
     groups = _plan_groups(items)
     if not groups:
         bb = _bbox_of(items)
@@ -10807,7 +11054,9 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             if _fr and _dcov:
                 _add_deck_cover(faces, _fr, _dcov, wall_h, _grade_z(kind))
             continue
-        levels = max((_item_story(d) for d in g['items']), default=1)
+        # A-frame walk bug 5: a loft tucked inside the roof is not a story of its own
+        # (the roof stands on the floor below's plate, over it).
+        levels = max((_item_story(d) for d in g['items'] if not d.get('_loft')), default=1)
         levels = max(1, levels)
         faces.extend(_build_one(
             g['items'], g['bb'], _group_wall_h(g['items'], wall_h), roof_pitch,
@@ -11178,6 +11427,18 @@ def low_slope_membrane(verts, detail=None):
     if ln < 1e-9:
         return False
     return abs(nz) / ln > 12.0 / math.hypot(12.0, MEMBRANE_MAX_PITCH)
+
+
+def low_slope_cap(rec, detail=None):
+    """A-frame walk bug 3: the ridge cap of a low-slope (under 2 in 12) shingle roof is
+    membrane too (the cap strip itself is tilted, so its pitch comes from the roof)."""
+    if (detail or '') in ('metal', 'mac_d', 'macd'):
+        return False
+    try:
+        p = float((rec or {}).get('pitch'))
+    except (TypeError, ValueError):
+        return False
+    return p < MEMBRANE_MAX_PITCH
 
 
 def _courses_read(verts):
@@ -11703,7 +11964,8 @@ def _draw_face(painter, rec, colors):
         base = QColor(colors.get('roof', '#888888'))     # ridge cap = roof material (owner rule)
     else:
         base = QColor(colors.get(mat, '#888888'))
-    membrane = mat == 'roof' and low_slope_membrane(rec.get('verts'), rec.get('detail'))
+    membrane = ((mat == 'roof' and low_slope_membrane(rec.get('verts'), rec.get('detail')))
+                or (mat == 'ridge' and low_slope_cap(rec, rec.get('detail'))))
     if membrane:
         base = QColor(MEMBRANE_COLOR)            # Colonial walk bug 6: no shingle courses
     # A dim face used to pull white siding down to gray. Course shadows
@@ -12041,7 +12303,7 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
         rec = {'depth': depth, 'pts': pts, 'mat': mat, 'shade': shade,
                'verts': verts, 'detail': fc.get('detail'), 'rgb': rgb,
                'stage': stage, 'style': style, 'edges': edges,
-               'ghost': ghost, 'cuts': cuts}
+               'ghost': ghost, 'cuts': cuts, 'pitch': fc.get('pitch')}
         if mat == 'ground':
             ground.append(rec)
         else:
@@ -14691,6 +14953,22 @@ class Viewer3DDialog(QDialog):
             self._view.set_mode('exterior')
         self._upper_auto_off = False
         self._upper_user_off = False
+        # A-frame walk bug 4: F3 also puts the camera back on the default outside view.
+        wk = getattr(self, '_walk', None)
+        if wk is not None and wk.isChecked():
+            wk.blockSignals(True)
+            wk.setChecked(False)
+            wk.blockSignals(False)
+            try:
+                self._view.set_walk(False)
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog.reset_for_open')
+        try:
+            self._view.set_mode('exterior')
+            self._view.reset_view()
+            self._sync_view_combo('Corner')
+        except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.reset_for_open')
 
     def _on_roof(self, style):
         self._roof_style = style
