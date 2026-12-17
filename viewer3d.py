@@ -1615,9 +1615,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
         elif d.get('type') == 'window':
             p0 = (float(d['x1']), float(d['y1']))
             p1 = (float(d['x2']), float(d['y2']))
-            wh = float(d.get('height', 48))
-            head = min(wall_h - 8.0, max(wh + 18.0, 80.0))
-            z_lo, z_hi = max(8.0, head - wh), head
+            z_lo, z_hi = window_z_range(d, wall_h)    # Lake house walk N4: sill height
             kind = 'window'
         else:
             continue
@@ -1682,9 +1680,7 @@ def _build_walls(faces, items, wall_h, cx, cy, shutters='none'):
                          (x + dx, y + dy, zbase + dh), (x, y, zbase + dh)],
                  'door', story, detail='panel')
         elif d.get('type') == 'window':
-            wh = float(d.get('height', 48))
-            head = min(wall_h - 8.0, max(wh + 18.0, 80.0))
-            sill = max(8.0, head - wh)
+            sill, head = window_z_range(d, wall_h)
             _add(faces, [(d['x1'], d['y1'], zbase + sill),
                          (d['x2'], d['y2'], zbase + sill),
                          (d['x2'], d['y2'], zbase + head),
@@ -10097,6 +10093,28 @@ def floor_elevation_below(d, items, wall_h):
         return None
     o = best[1]
     return _item_z0(o, wall_h) + _item_height(o, wall_h)
+
+
+def window_auto_sill(height_in, wall_h):
+    """Sill of a window with no sill height of its own: head at 6'-8" (80 in) or 18 in
+    over its height, under the plate, and never below 8 in."""
+    wh = float(height_in or 48.0)
+    head = min(float(wall_h or 96.0) - 8.0, max(wh + 18.0, 80.0))
+    return max(8.0, head - wh)
+
+
+def window_z_range(d, wall_h):
+    """Lake house walk N4: (sill, head) of a window above its floor. A typed sill_in
+    wins (head = sill + height); else the automatic sill above."""
+    try:
+        wh = float(d.get('height', 48))
+    except (TypeError, ValueError):
+        wh = 48.0
+    sill = _num_or_none(d.get('sill_in'))
+    if sill is not None and sill >= 0.0:
+        return float(sill), float(sill) + wh
+    s = window_auto_sill(wh, wall_h)
+    return s, min(float(wall_h or 96.0) - 8.0, max(wh + 18.0, 80.0))
 
 
 def room_below(d, items, wall_h):

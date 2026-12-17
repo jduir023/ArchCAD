@@ -2260,6 +2260,7 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
         self.dy = float(dy)
         self.win_height = float(height)   # rough-opening height (in)
         self.win_type = 'auto'            # Cape Cod walk bug 3: WINDOW_TYPES key
+        self.sill_in = None               # Lake house walk N4: sill above the floor; None = auto
         self._host_init()
 
     # ── wall hosting ──────────────────────────────────────────────────────────
@@ -2388,6 +2389,8 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
         }
         if getattr(self, 'win_type', 'auto') not in ('auto', '', None):
             d['win_type'] = str(self.win_type)
+        if getattr(self, 'sill_in', None) is not None:
+            d['sill_in'] = float(self.sill_in)       # Lake house walk N4
         return self.host_to_dict(d)
 
     @classmethod
@@ -2396,6 +2399,11 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
         item.item_id = d['id']
         wt = str(d.get('win_type') or 'auto')
         item.win_type = wt if wt in dict(WINDOW_TYPES) else 'auto'
+        try:
+            s = d.get('sill_in')
+            item.sill_in = None if s in (None, '') else max(0.0, float(s))
+        except (TypeError, ValueError):
+            item.sill_in = None
         item.setPos(d['x1'], d['y1'])
         item.host_from_dict(d)
         return item
@@ -2406,6 +2414,8 @@ class WindowItem(_HostedOpeningMixin, _SelectableMixin, QGraphicsItem):
         wt = getattr(self, 'win_type', 'auto')
         if wt not in ('auto', '', None):
             s += f"\n  {dict(WINDOW_TYPES).get(wt, wt)}"
+        if getattr(self, 'sill_in', None) is not None:
+            s += f"\n  Sill {_ft(float(self.sill_in) / 12)}"
         return s
 
 
