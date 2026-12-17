@@ -2241,6 +2241,7 @@ class MainWindow(QMainWindow):
         self._canvas._after_open_hook = self._after_project_open
         # Colonial walk bug 1: upper floors at Auto follow the room below after every change.
         self._canvas._undo_stack.indexChanged.connect(self._resync_auto_upper_floors)
+        self._canvas._undo_stack.indexChanged.connect(self._warn_dormers_on_flat_roof)
 
         self._build_menu()
         self._build_ribbon()       # sets up _tab_stack, all combos/buttons
@@ -10763,6 +10764,8 @@ class MainWindow(QMainWindow):
             self._sync_title()
         except RuntimeError:
             pass
+        if key == 'roof_style_3d':
+            self._warn_dormers_on_flat_roof()    # Colonial walk bug 7
         return True
 
     def _siding_from_3d(self, sid):
@@ -14285,10 +14288,53 @@ class MainWindow(QMainWindow):
             self._restack_upper_floors_on_open()
             self._resync_auto_upper_floors()
             self._fire_rate_garage_doors_on_open()
+            # after the building block (roof style) is read from the file
+            QTimer.singleShot(0, self._warn_dormers_on_flat_roof)
             self._canvas.zoom_fit()
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
         QTimer.singleShot(0, self._canvas, self._canvas.zoom_fit)
+
+    def _dormer_host_style(self, dormer):
+        """Roof style under a dormer piece: the drawn roof piece under its centre (its own
+        style, or the building's), else the building's roof style."""
+        from items import parse_story
+        c = dormer.sceneBoundingRect().center()
+        st = parse_story(getattr(dormer, 'story', 1), 1)
+        bldg = self._plan_roof_style()
+        for it in self._canvas.scene().items():
+            if (it is dormer or getattr(it, 'item_type', None) != 'roof'
+                    or getattr(it, 'dormer', False)
+                    or parse_story(getattr(it, 'story', 1), 1) != st):
+                continue
+            if it.sceneBoundingRect().contains(c):
+                return getattr(it, 'roof_style', '') or bldg
+        return bldg
+
+    def _warn_dormers_on_flat_roof(self, *_):
+        """Colonial walk bug 7: a dormer on a flat roof gets a warning in the status bar
+        (non-blocking, once per dormer until it moves onto a sloped roof)."""
+        if getattr(self, '_dormer_warn_busy', False):
+            return
+        self._dormer_warn_busy = True
+        try:
+            for it in self._canvas.scene().items():
+                if getattr(it, 'item_type', None) != 'roof' or not getattr(it, 'dormer', False):
+                    continue
+                flat = self._dormer_host_style(it) == 'flat'
+                if flat and not getattr(it, '_flat_warned', False):
+                    it._flat_warned = True
+                    self._last_dormer_warning = (
+                        'Dormer on a flat roof: a dormer sits in a sloped roof (it has no '
+                        'slope here to tie its cheeks and valleys into). Change the roof '
+                        'under it to Gable, Hip or Shed, or remove the dormer.')
+                    self.statusBar().showMessage(self._last_dormer_warning, 15000)
+                elif not flat:
+                    it._flat_warned = False
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._warn_dormers_on_flat_roof')
+        finally:
+            self._dormer_warn_busy = False
 
     def _fire_rate_garage_doors_on_open(self):
         """Colonial walk bug 8: a drawing saved with a plain interior door between the garage
