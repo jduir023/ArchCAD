@@ -13778,13 +13778,50 @@ class MainWindow(QMainWindow):
 
     # ── Context menus ──────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _pickable(it) -> bool:
+        """A plan item a click can select: shown, selectable, not a faded other floor."""
+        from PySide6.QtWidgets import QGraphicsItem as _QGI
+        if not hasattr(it, 'to_dict') or not it.isVisible():
+            return False
+        if getattr(it, '_plan_ghost', False):
+            return False
+        return bool(it.flags() & _QGI.GraphicsItemFlag.ItemIsSelectable)
+
+    def _context_pick(self, scene_pos):
+        """The item a right-click targets (Cape Cod walk bug 2).
+
+        Faded rooms of the floor below and hidden floors are skipped (on the 2nd floor
+        the 1st-floor room under the cursor took the click, could not be selected, and
+        the menu lost the room). An item already selected under the cursor keeps the
+        selection. Inside a room, a roof piece drawn over it gives way to the room
+        unless the click is on the roof's outline (12 in)."""
+        from items import RoofItem, RoomItem
+        cands = [it for it in self._canvas.scene().items(scene_pos) if self._pickable(it)]
+        if not cands:
+            near = self._pick_near(scene_pos)
+            return near if near is not None and self._pickable(near) else None
+        for it in cands:
+            if it.isSelected():
+                return it
+        top = cands[0]
+        if isinstance(top, RoofItem):
+            rooms = [it for it in cands if isinstance(it, RoomItem)]
+            if rooms:
+                r = top.sceneBoundingRect()
+                edge = min(scene_pos.x() - r.left(), r.right() - scene_pos.x(),
+                           scene_pos.y() - r.top(), r.bottom() - scene_pos.y())
+                if edge > 12.0:
+                    return rooms[0]
+        return top
+
     def _pick_near(self, scene_pt, radius: float = 8.0):
         """Return the topmost CAD item within a small radius of a scene point."""
         from PySide6.QtCore import QRectF
         r = QRectF(scene_pt.x() - radius, scene_pt.y() - radius,
                    radius * 2, radius * 2)
         for it in self._canvas.scene().items(r):
-            if hasattr(it, 'to_dict'):
+            if self._pickable(it):
                 return it
         return None
 
@@ -13825,9 +13862,7 @@ class MainWindow(QMainWindow):
         # Auto-select the item under (or very near) the cursor if it isn't
         # already selected, so the context menu always targets it.
         scene_pos = self._canvas.mapToScene(pos)
-        hit = self._canvas.scene().itemAt(scene_pos, self._canvas.transform())
-        if not (hit is not None and hasattr(hit, 'to_dict')):
-            hit = self._pick_near(scene_pos)          # widen search for thin items
+        hit = self._context_pick(scene_pos)
         if hit is not None and hasattr(hit, 'to_dict') and not hit.isSelected():
             self._canvas.scene().clearSelection()
             hit.setSelected(True)
