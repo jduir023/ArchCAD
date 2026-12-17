@@ -11702,9 +11702,11 @@ class MainWindow(QMainWindow):
         swing = item.style_obj().has_swing and item.kind_of_door() not in ('pocket', 'slider')
         for w in (self._prop_dswing, self._prop_dswing_lbl):
             w.setVisible(swing)
-        # Overhead has a track side (in/out) but no hinge hand.
+        # Overhead has a track side (in/out) but no hinge hand. Colonial walk bug 10:
+        # pocket and sliding doors slide in the wall, so they have no Opens in / out either.
+        opens = item.door_style != 'open' and item.kind_of_door() not in ('pocket', 'slider')
         for w in (self._prop_ddir, self._prop_ddir_lbl):
-            w.setVisible(item.door_style != 'open')
+            w.setVisible(opens)
         overhead = item.door_style == 'overhead'
         for w in (self._prop_dopen, self._prop_dopen_lbl):
             w.setVisible(overhead)

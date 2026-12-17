@@ -1663,15 +1663,19 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             self._in_shape = False
         style = getattr(self, 'door_style', DEFAULT_STYLE)
         if style == 'overhead':
-            run = min(w, 96.0)
+            # Colonial walk carry-over 2: the dashed overhead track inside the garage is
+            # empty floor, not the door, so it is not clickable; the opening, its tags
+            # and the rotation handle still pick the door.
+            run = 0.0
         elif style == 'open' or self.kind_of_door() in ('slider', 'pocket', 'bifold'):
             run = 30.0
         elif style == 'storefront' or self.kind_of_door() == 'double':
             run = w / 2.0 + 6.0
         else:
             run = w + 6.0
-        y0 = 0.0 if side > 0 else -run
-        path.addRect(QRectF(-4.0, y0, w + 8.0, run))
+        if run > 0.0:
+            y0 = 0.0 if side > 0 else -run
+            path.addRect(QRectF(-4.0, y0, w + 8.0, run))
         if getattr(self, 'door_type', '') == 'pocket':
             path.addRect(QRectF(-w - 2.0, -8.0, w + 4.0, 16.0))
         al = self._access_layout()
