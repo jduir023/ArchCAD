@@ -1781,6 +1781,41 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
                         inside[i] = True
         return all(inside) and not any(outside)
 
+    def garage_to_house(self) -> bool:
+        """Colonial walk bug 8: True for the door between a Garage room and the living space
+        (one side in a garage, the other inside an enclosed room on its floor). IRC R302.5.1
+        wants a solid or 20-minute fire-rated door there, and it opens into the garage, not
+        outdoors, so it gets no porch / stoop access."""
+        sc = self.scene()
+        if sc is None or getattr(self, 'door_style', '') == 'overhead':
+            return False
+        w = float(self.door_width)
+        st = parse_story(getattr(self, 'story', 1), 1)
+        pts = [self.mapToScene(w / 2.0, s) for s in (-14.0, 14.0)]
+        xs = [p.x() for p in pts]
+        ys = [p.y() for p in pts]
+        box = QRectF(min(xs) - 2, min(ys) - 2, max(xs) - min(xs) + 4, max(ys) - min(ys) + 4)
+        sides = [set(), set()]
+        for it in sc.items(box, Qt.ItemSelectionMode.IntersectsItemBoundingRect):
+            if getattr(it, 'item_type', '') != 'room' or not hasattr(it, 'rect'):
+                continue
+            if parse_story(getattr(it, 'story', 1), 1) != st:
+                continue
+            r = it.mapRectToScene(it.rect())
+            kind = str(getattr(it, 'kind', '') or '').lower()
+            low = str(getattr(it, 'label', '') or '').lower()
+            if kind == 'garage' or (not kind and 'garage' in low):
+                what = 'garage'
+            elif kind in ('deck', 'porch', 'patio') or any(k in low for k in ('deck', 'porch', 'patio')):
+                what = 'open'
+            else:
+                what = 'inside'
+            for i, p in enumerate(pts):
+                if r.contains(p):
+                    sides[i].add(what)
+        a, b = sides
+        return (('garage' in a and b == {'inside'}) or ('garage' in b and a == {'inside'}))
+
     def _swing_drawn_plus_y(self) -> bool:
         """True when the leaf is drawn on the local +y side. Opens out swings to the
         outside and Opens in to the inside of the room the door is on; with no room

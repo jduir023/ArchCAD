@@ -6660,6 +6660,11 @@ class MainWindow(QMainWindow):
             # marks it estimate-only. 3D stacks that plan on top of the first.
             if getattr(i, '_estimate_ignore', False):
                 d['_upper_ref'] = True
+            try:
+                if getattr(i, 'item_type', '') == 'door' and i.garage_to_house():
+                    d['_garage_house'] = True      # Colonial walk bug 8: no front walk to it
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._scene_dicts_for_3d')
             if uids:
                 d['_uid3d'] = len(self._3d_uid_items)
                 self._3d_uid_items[d['_uid3d']] = i
@@ -11767,9 +11772,11 @@ class MainWindow(QMainWindow):
             self._props_updating = prev
         # Lake house walk N3: an interior door (rooms on both sides) has no exterior
         # access block, unless access was already added to it (so it can be removed).
+        # Colonial walk bug 8: nor does the garage-to-house door (it opens into the garage).
         show = True
         try:
-            if item.on_interior_partition() and item._access_layout() is None:
+            if ((item.on_interior_partition() or item.garage_to_house())
+                    and item._access_layout() is None):
                 show = False
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._fill_prop_door_access')
@@ -11958,6 +11965,14 @@ class MainWindow(QMainWindow):
             self._prop_host_offset.setValue(0.0)
             self._prop_host_offset.setEnabled(False)
             self._prop_host_detach.setEnabled(False)
+        try:
+            if isinstance(item, _D) and item.garage_to_house():
+                # Colonial walk bug 8: say why it is a solid exterior-grade door.
+                self._prop_host_info.setText(
+                    self._prop_host_info.text() + ' Garage to house: solid or 20-minute '
+                    'fire-rated, self-closing door (IRC R302.5.1); no porch or stoop.')
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._fill_prop_host')
         self._prop_host_frame.setVisible(True)
 
     def _opening_room_edge(self, item):
@@ -14183,10 +14198,23 @@ class MainWindow(QMainWindow):
         try:
             self._restack_upper_floors_on_open()
             self._resync_auto_upper_floors()
+            self._fire_rate_garage_doors_on_open()
             self._canvas.zoom_fit()
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._after_project_open')
         QTimer.singleShot(0, self._canvas, self._canvas.zoom_fit)
+
+    def _fire_rate_garage_doors_on_open(self):
+        """Colonial walk bug 8: a drawing saved with a plain interior door between the garage
+        and the house opens with it as a solid exterior-grade door (IRC R302.5.1)."""
+        try:
+            from canvas import fire_rate_garage_door
+            from items import DoorItem as _D
+            for it in self._canvas.scene().items():
+                if isinstance(it, _D):
+                    fire_rate_garage_door(it)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._fire_rate_garage_doors_on_open')
 
     def _plan_story_dicts(self):
         """(item, dict) for the top-level rooms and walls of the plan."""

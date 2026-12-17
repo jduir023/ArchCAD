@@ -645,6 +645,19 @@ class _NoticeUndoStack(QUndoStack):
         return self._push_depth > 0 or self._macro_depth > 0
 
 
+def fire_rate_garage_door(item) -> bool:
+    """Colonial walk bug 8: a plain interior (or glass) door between a Garage room and the
+    living space becomes a solid exterior-grade door (IRC R302.5.1). True when changed."""
+    try:
+        if (isinstance(item, DoorItem) and item.door_style in ('interior', 'glass')
+                and item.garage_to_house()):
+            item.set_style('entry')
+            return True
+    except Exception:
+        _log.debug('garage-to-house door style skipped', exc_info=True)
+    return False
+
+
 class CADCanvas(QGraphicsView):
     status_notice = Signal(str)   # short message for the status bar
 
@@ -913,6 +926,11 @@ class CADCanvas(QGraphicsView):
             if (isinstance(item, DoorItem) and not getattr(self, '_door_style_user', False)
                     and item.door_style == 'entry' and item.on_interior_partition()):
                 item.set_style('interior')
+            if fire_rate_garage_door(item):
+                self.status_notice.emit(
+                    'Garage to house door: a solid exterior-grade door (IRC R302.5.1: solid '
+                    'wood or steel 1-3/8 in, or 20-minute fire-rated, self-closing). It opens '
+                    'into the garage, so it has no porch or stoop.')
         except Exception:
             _log.debug('interior door default skipped', exc_info=True)
 

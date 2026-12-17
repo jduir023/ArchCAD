@@ -2215,7 +2215,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             det = fc.get('detail') or ''
             if det in ('garage', 'garage_panel'):
                 garages.setdefault(uid, []).extend(vs)
-            elif det.startswith('leaf_entry'):
+            elif det.startswith('leaf_entry') and not fc.get('no_walk'):
+                # Colonial walk bug 8: the garage-to-house door gets no front walk.
                 entries.setdefault(uid, []).extend(vs)
         if mat != 'ground':
             for p in vs:

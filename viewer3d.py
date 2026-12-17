@@ -1110,6 +1110,8 @@ def _opening_unit(faces, P, s0, s1, oz0, oz1, ext, half, op, lift):
         global _STAMP
         prev = _STAMP
         _STAMP = {'uid': op.get('uid'), 'part': 'opening'}
+        if op.get('no_walk'):
+            _STAMP['no_walk'] = True
         try:
             opening_unit_rich(faces, P, s0, s1, oz0, oz1, ext, half, op, lift)
         finally:
@@ -1730,6 +1732,8 @@ def _door_room_out_sign(d, items):
 def _rich_opening(op, d, p0, p1, out_sign=None):
     """Quick 3D only: id, door style, hinge end, and the side the leaf swings to."""
     op['uid'] = d.get('_uid3d')
+    if d.get('_garage_house'):
+        op['no_walk'] = True                  # Colonial walk bug 8: opens into the garage
     if op['kind'] == 'window':
         if d.get('win_type'):
             op['wtype'] = str(d.get('win_type'))     # Cape Cod walk bug 3: window type
