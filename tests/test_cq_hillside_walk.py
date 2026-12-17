@@ -395,9 +395,11 @@ def test_bug5_hip_sets_the_takeoff_roof_style_and_3d(win):
     _add_room(win, 0, 0, 360, 240, label='House')
     win._set_plan_roof_style('hip')
     assert win._est_stick_style.currentText().startswith('Hip')
-    assert win._plan_bldg_get('roof_style_3d') is None
+    # Cape Cod walk bug 10: a building Hip pick is stored as roof_style_3d 'hip' so drawn roof pieces hip.
+    assert win._plan_bldg_get('roof_style_3d') == 'hip'
     assert win._prepare_3d_payload()[1]['roof_style'] == 'hip'
     win._set_plan_roof_style('gable')
+    assert win._plan_bldg_get('roof_style_3d') is None
     assert win._prepare_3d_payload()[1]['roof_style'] == 'gable'
 
 
@@ -407,7 +409,8 @@ def test_bug5_3d_roof_pick_saves_back_to_the_plan(win):
     faces = kw['rebuild']('mansard')
     assert faces and win._plan_roof_style() == 'mansard'
     faces = kw['rebuild']('hip')
-    assert win._plan_roof_style() == 'hip' and win._plan_bldg_get('roof_style_3d') is None
+    # Cape Cod walk bug 10: the 3D Hip pick is saved as the building's Hip pick.
+    assert win._plan_roof_style() == 'hip' and win._plan_bldg_get('roof_style_3d') == 'hip'
 
 
 @pytest.mark.parametrize('style', ['gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard'])
