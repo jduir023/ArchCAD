@@ -270,6 +270,25 @@ FLOOR_VIEWS = (
 ROOF_STYLES = ('gable', 'hip', 'shed', 'flat', 'gambrel', 'mansard', 'aframe')
 
 _ENTRY_ACCESS = ('porch', 'stoop', 'steps', 'landing')
+
+
+def wheel_zoom_delta(e):
+    """Tudor walk bug 7: the wheel turn to zoom by, in angleDelta units (120 a notch).
+    A plain wheel gives angleDelta y; Qt hands a wheel turned with Alt held (and some
+    mice / tilt wheels) the x delta instead, and a touchpad may give only pixelDelta.
+    Reading y alone left those turns at 0, so the zoom did nothing."""
+    try:
+        ad = e.angleDelta()
+        d = float(ad.y() or ad.x())
+    except (AttributeError, TypeError, ValueError):
+        d = 0.0
+    if not d:
+        try:
+            pd = e.pixelDelta()
+            d = float(pd.y() or pd.x()) * 4.0
+        except (AttributeError, TypeError, ValueError):
+            d = 0.0
+    return d
 _ENTRY_STYLES = ('entry', 'glass', 'front', 'craftsman', 'french')
 
 
@@ -2858,6 +2877,30 @@ def _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
 
 
 GLASS_GABLE_CHOICES = (('none', 'None'), ('front', 'Front gable'), ('both', 'Both gables'))
+GLASS_GABLE_MIN_RISE = 24.0      # a gable triangle at least 2 ft tall can be a window wall
+
+
+def _entry_door_points(items):
+    """Plan points (door middles) of the outside entry doors: a door with a porch / stoop /
+    steps or an entry-style door (not an overhead door), on story 1."""
+    out = []
+    for d in items or ():
+        if not isinstance(d, dict) or d.get('type') != 'door' or _item_story(d) != 1:
+            continue
+        style = str(d.get('door_style') or '').lower()
+        if style == 'overhead':
+            continue
+        acc = str(d.get('access') or '').lower()
+        if acc not in _ENTRY_ACCESS and style not in _ENTRY_STYLES:
+            continue
+        try:
+            wdt = float(d.get('width_in', d.get('width', 36)) or 36)
+            rot = math.radians(float(d.get('rotation', 0) or 0))
+            out.append((float(d.get('x', 0)) + wdt / 2.0 * math.cos(rot),
+                        float(d.get('y', 0)) + wdt / 2.0 * math.sin(rot)))
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def _glass_gable_ends(raw, items, which, bb=None):
@@ -2880,6 +2923,10 @@ def _glass_gable_ends(raw, items, which, bb=None):
         else:
             continue
         tris.append((f, axis, at))
+    # Tudor walk bug 3: a low-slope wing's few-inch gable (the garage at 1/12) is no
+    # window wall; it was picked as the front gable and the glass showed nowhere.
+    tris = [t for t in tris if max(float(v[2]) for v in t[0]['v'])
+            - min(float(v[2]) for v in t[0]['v']) >= GLASS_GABLE_MIN_RISE]
     if not tris:
         return raw
     if bb is None:
@@ -2898,11 +2945,23 @@ def _glass_gable_ends(raw, items, which, bb=None):
             return n[0] * fv[0] + n[1] * fv[1]
         best = max(score(t) for t in tris)
         if best < 0.5:
-            # the front is a long side: the end with the lower plan coordinate
-            best_t = min(tris, key=lambda t: (t[1], t[2]))
+            # Tudor walk bug 3: the front is a long eave wall: the gable end nearest the
+            # front entry door (a side entry), else the end with the lower plan coordinate.
+            ent = _entry_door_points(items or ())
+            if ent:
+                best_t = min(tris, key=lambda t: (
+                    min(abs(t[2] - (e[0] if t[1] == 0 else e[1])) for e in ent), t[1], t[2]))
+            else:
+                best_t = min(tris, key=lambda t: (t[1], t[2]))
             pick = [t for t in tris if t[1] == best_t[1] and abs(t[2] - best_t[2]) < 1.0]
         else:
             pick = [t for t in tris if score(t) > best - 1e-6]
+    else:
+        # Tudor walk: Both gables are the ends of the main roof, not a smaller cross gable.
+        rise = lambda t: (max(float(v[2]) for v in t[0]['v'])
+                          - min(float(v[2]) for v in t[0]['v']))
+        top = max(rise(t) for t in tris)
+        pick = [t for t in tris if rise(t) >= 0.75 * top]
     extra = []
     for f, axis, at in pick:
         f['m'] = 'glass'
@@ -3016,6 +3075,190 @@ def _loft_edges(faces, lofts, items, wall_h):
                                (px - hw, py + hw)], z, z + LOFT_RAIL_H - (0 if big else 3.5),
                        'rail', st)
             _mark_part(faces, n0, 'loft_rail')
+
+
+ATTIC_ROOF_DEPTH = 8.0       # rafter + sheathing under the shingles, square to the slope
+_ATTIC_NOCLIP = ('roof', 'ridge', 'gable', 'fascia', 'soffit', 'roof_frame', 'hurricane')
+
+
+def _inside_rect(r, b, tol=6.0):
+    return (r[0] >= b[0] - tol and r[1] >= b[1] - tol
+            and r[2] <= b[2] + tol and r[3] <= b[3] + tol)
+
+
+def _mark_attic_rooms(items, roof_style, roof_pitch, wall_h):
+    """Tudor walk bug 1 (A-frame B5 carry-over): a room whose floor sits on the 1st-floor
+    plate inside a gable 8 in 12 or steeper (an A-frame, or a house wing whose own Roof
+    pitch is 12/12) is a room in the attic whatever its name (Bedroom, Bonus, blank): no
+    roof of its own and its walls / ceiling stop under the slopes (_clip_attic_rooms),
+    not a box through the roof with a low lid. A Loft keeps its open deck and rail
+    (_mark_lofts). A true 2nd floor (one that covers the floor below, the Colonial) and
+    an upper room with its own Roof pitch keep their walls and their own roof.
+    Returns the attic room dicts."""
+    style = str(roof_style or 'gable')
+    if style not in ('gable', 'aframe') or any(d.get('type') == 'roof' for d in items or ()):
+        return []
+    roofed = _roofed_rooms(items)
+    base = [(d, r) for d, r in roofed
+            if _item_story(d) == 1 and not _room_is_garage(d) and _item_z0(d, wall_h) < 1.0]
+    if not base:
+        return []
+    plate = _weighted_height(base, wall_h)
+    wings = _wing_rects([r for _d, r in base]) or [r for _d, r in base]
+    base_area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in wings)
+    cands = []
+    for d, r in roofed:
+        if _room_is_garage(d) or d.get('_loft') or _num_or_none(d.get('roof_pitch')):
+            continue
+        z0 = _item_z0(d, wall_h)
+        if z0 < plate - 6.0 or not any(_inside_rect(r, b) for b in wings):
+            continue
+        cands.append((d, r))
+    if not cands:
+        return []
+    over = sum(_rect_overlap_area(r, b) for _d, r in cands for b in wings)
+    if over >= 0.9 * base_area:
+        return []                      # a 2nd floor over the whole house: roof on top of it
+    for d, _r in cands:
+        d['_attic'] = True
+    pieces = _wing_roof_pieces(items, wall_h, roof_pitch, 0.0)
+    out = []
+    for d, r in cands:
+        p = None
+        if pieces:
+            for q in pieces:
+                if int(q.get('_story', 1) or 1) != 1:
+                    continue
+                qr = (float(q['x']), float(q['y']), float(q['x']) + float(q['w']),
+                      float(q['y']) + float(q['h']))
+                if _inside_rect(r, qr):
+                    p = float(q.get('pitch') or 0.0)
+                    break
+        else:
+            p = _num_or_none(roof_pitch) or 0.0   # one gable over the plan on the 1st floor
+        if p is not None and style == 'aframe':
+            p = max(p, AFRAME_MIN_PITCH)
+        if p is None or p < LOFT_MIN_PITCH:
+            d.pop('_attic', None)
+            continue
+        if _is_loft_room(d):
+            d.pop('_attic', None)      # a Loft under a steep room pitch: open deck and rail
+            d['_loft'] = True
+            continue
+        out.append(d)
+    return out
+
+
+def _attic_planes(faces, rect, z0):
+    """Roof planes (origin, unit normal up) over a plan rectangle, above a floor."""
+    out = []
+    seen = set()
+    for f in faces:
+        if f.get('m') != 'roof':
+            continue
+        vs = f.get('v') or ()
+        if len(vs) < 3:
+            continue
+        xs = [float(p[0]) for p in vs]
+        ys = [float(p[1]) for p in vs]
+        if max(float(p[2]) for p in vs) < z0:
+            continue
+        if _rect_overlap_area(rect, (min(xs), min(ys), max(xs), max(ys))) < 1.0:
+            continue
+        o = [float(c) for c in vs[0]]
+        nrm = None
+        for i in range(1, len(vs) - 1):
+            b = [float(vs[i][k]) - o[k] for k in range(3)]
+            c = [float(vs[i + 1][k]) - o[k] for k in range(3)]
+            cr = (b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0])
+            ln = math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2)
+            if ln > 1e-4:
+                nrm = [cr[0] / ln, cr[1] / ln, cr[2] / ln]
+                break
+        if nrm is None:
+            continue
+        if nrm[2] < 0.0:
+            nrm = [-nrm[0], -nrm[1], -nrm[2]]
+        if nrm[2] < 0.15 or nrm[2] > 0.995:
+            continue                   # a wall-like edge, or a flat piece
+        key = (round(nrm[0], 2), round(nrm[1], 2),
+               round(nrm[0] * o[0] + nrm[1] * o[1] + nrm[2] * o[2], 0))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((o[0], o[1], o[2], nrm[0], nrm[1], nrm[2]))
+    return out
+
+
+def _clip_under_planes(vs, planes, depth=ATTIC_ROOF_DEPTH):
+    """Sutherland-Hodgman: the part of a polygon under every roof plane (less the roof's
+    own depth). A gable's two slopes bound a convex space, so the cut is exact."""
+    poly = [tuple(map(float, p)) for p in vs]
+    for ox, oy, oz, nx, ny, nz in planes:
+        drop = depth / nz
+
+        def g(p):
+            return oz - (nx * (p[0] - ox) + ny * (p[1] - oy)) / nz - drop - p[2]
+        new = []
+        n = len(poly)
+        for i in range(n):
+            a, b = poly[i], poly[(i + 1) % n]
+            ga, gb = g(a), g(b)
+            if ga >= 0.0:
+                new.append(a)
+            if (ga >= 0.0) != (gb >= 0.0):
+                t = ga / (ga - gb)
+                new.append(tuple(a[k] + (b[k] - a[k]) * t for k in range(3)))
+        poly = new
+        if len(poly) < 3:
+            return []
+    return poly
+
+
+def _clip_attic_rooms(faces, items, pad=8.0):
+    """Tudor walk bug 1: walls, trim and ceiling of a room in the attic stop under the
+    roof slopes (knee walls and a flat ceiling where there is headroom). Nothing of it
+    stands through the roof. Returns the number of faces cut or dropped."""
+    attics = [d for d in items or () if d.get('_attic')]
+    if not attics:
+        return 0
+    n_cut = 0
+    for d in attics:
+        try:
+            x, y, w, l = float(d['x']), float(d['y']), float(d['w']), float(d['h'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        z0 = float(d.get('_attic_z0') or 0.0)
+        rect = (x, y, x + w, y + l)
+        planes = _attic_planes(faces, rect, z0)
+        if not planes:
+            continue
+        x0, y0, x1, y1 = x - pad, y - pad, x + w + pad, y + l + pad
+        keep = []
+        for f in faces:
+            vs = f.get('v') if isinstance(f, dict) else None
+            if (not vs or len(vs) < 3 or f.get('m') in _ATTIC_NOCLIP
+                    or max(float(p[2]) for p in vs) <= z0 + 0.5
+                    or not all(x0 <= float(p[0]) <= x1 and y0 <= float(p[1]) <= y1 for p in vs)):
+                keep.append(f)
+                continue
+            cut = _clip_under_planes(vs, planes)
+            if len(cut) == len(vs) and all(abs(float(a[k]) - b[k]) < 1e-6
+                                           for a, b in zip(vs, cut) for k in range(3)):
+                keep.append(f)
+                continue
+            n_cut += 1
+            if len(cut) < 3:
+                continue
+            probe = []
+            _add(probe, cut, 'x')
+            if not probe:
+                continue
+            f['v'] = probe[0]['v']
+            f['attic_cut'] = True
+            keep.append(f)
+        faces[:] = keep
+    return n_cut
 
 
 def _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, along_y):
@@ -10050,7 +10293,7 @@ def _roofed_rooms(items):
     import takeoff_rules
     out = []
     for d in items or ():
-        if d.get('type') != 'room' or _item_story(d) < 1 or d.get('_loft'):
+        if d.get('type') != 'room' or _item_story(d) < 1 or d.get('_loft') or d.get('_attic'):
             continue
         if takeoff_rules.stored_kind(d) in ('Deck', 'Porch', 'Patio'):
             continue
@@ -10217,20 +10460,79 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
         keep.append(p)
     if not keep:
         return None
-    if len(keep) == 1 and len(keep[0]['wings']) == 1:
+    ridged = any((d or {}).get('ridge_dir') in ('x', 'y') for p in keep for d, _r in p['rooms'])
+    if len(keep) == 1 and len(keep[0]['wings']) == 1 and not ridged:
         return None
     out = []
     for p in keep:
         done = []
         for rect in p['wings']:
-            axis = _wing_axis(rect, done)
+            axis = _wing_ridge_override(rect, p.get('rooms')) or _wing_axis(rect, done)
             done.append((rect, axis))
+            pitch = _wing_room_pitch(rect, p.get('rooms'), roof_pitch)
             out.append({'type': 'roof', 'x': rect[0], 'y': rect[1],
                         'w': rect[2] - rect[0], 'h': rect[3] - rect[1],
                         'plate_in': float(p['plate']),
-                        'pitch': _wing_room_pitch(rect, p.get('rooms'), roof_pitch),
+                        'pitch': pitch,
                         'overhang_in': float(eave_in), 'ridge': axis,
                         '_story': p['story'], '_wing': True})
+            for cr, cax, cp in _cross_gable_rects(rect, axis, p.get('rooms'), pitch):
+                out.append({'type': 'roof', 'x': cr[0], 'y': cr[1],
+                            'w': cr[2] - cr[0], 'h': cr[3] - cr[1],
+                            'plate_in': float(p['plate']), 'pitch': cp,
+                            'overhang_in': float(eave_in), 'ridge': cax,
+                            '_story': p['story'], '_wing': True, '_cross': True})
+    return out
+
+
+def _wing_ridge_override(rect, rooms):
+    """Tudor walk gap: a room covering most of a wing with its own Ridge (left-right 'x' /
+    top-bottom 'y') turns that wing's ridge."""
+    area = max(1.0, (rect[2] - rect[0]) * (rect[3] - rect[1]))
+    best = None
+    for d, r in rooms or ():
+        rd = (d or {}).get('ridge_dir')
+        if rd not in ('x', 'y'):
+            continue
+        ov = _rect_overlap_area(rect, r)
+        if ov >= 0.6 * area and (best is None or ov > best[0]):
+            best = (ov, rd)
+    return best[1] if best else None
+
+
+def _cross_gable_rects(rect, axis, rooms, pitch):
+    """Tudor walk gap: a cross gable. A room on the eave side of a wing whose Ridge runs
+    the other way gets a gable of its own from that eave wall back to the main ridge,
+    so a front-facing gable meets the main roof in two valleys. Returns
+    [(rect, ridge axis, pitch)]; a room wider than the wing's span (its ridge would stand
+    over the main ridge) or one not on an eave wall gets none."""
+    out = []
+    x0, y0, x1, y1 = rect
+    area = max(1.0, (x1 - x0) * (y1 - y0))
+    for d, r in rooms or ():
+        rd = (d or {}).get('ridge_dir')
+        if rd not in ('x', 'y') or rd == axis:
+            continue
+        ra = max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+        if _rect_overlap_area(rect, r) < 0.9 * ra or ra >= 0.6 * area:
+            continue
+        p = _num_or_none(d.get('roof_pitch')) or pitch
+        if axis == 'x':                     # main ridge left-right: eaves top and bottom
+            if r[2] - r[0] > (y1 - y0) + 1.0:
+                continue
+            mid = (y0 + y1) / 2.0
+            if abs(r[1] - y0) <= 6.0:
+                out.append(((r[0], y0, r[2], mid), 'y', p))
+            elif abs(r[3] - y1) <= 6.0:
+                out.append(((r[0], mid, r[2], y1), 'y', p))
+        else:                               # main ridge top-bottom: eaves left and right
+            if r[3] - r[1] > (x1 - x0) + 1.0:
+                continue
+            mid = (x0 + x1) / 2.0
+            if abs(r[0] - x0) <= 6.0:
+                out.append(((x0, r[1], mid, r[3]), 'x', p))
+            elif abs(r[2] - x1) <= 6.0:
+                out.append(((mid, r[1], x1, r[3]), 'x', p))
     return out
 
 
@@ -10564,7 +10866,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     if _RICH:
         import door_access3d as _da
         access_plans = _da.plan_door_access(sys.modules[__name__], framed, bb,
-                                            _grade_z(kind), structure)
+                                            _grade_z(kind), structure,
+                                            patio_boxes=list(_PATIO_BOXES))
         if access_plans:
             _da.clear_landscaping(sys.modules[__name__], items, access_plans)
     if structure == 'pole':
@@ -10750,6 +11053,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # Before the tuck, so trim tops drop under the roof slopes like the siding.
         _add_house_siding_trim(faces, framed, bb)
     _tuck_shell_under_roof(faces)
+    _clip_attic_rooms(faces, items)          # Tudor walk bug 1: rooms in the attic
     if _dormers:
         items = _items_all
         _host = _RoofSurface(faces)
@@ -10945,6 +11249,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     wall_h = max(72.0, float(wall_height_in))
     _upper_floor_elevations(items, wall_h)
     _mark_lofts(items, roof_style, roof_pitch)
+    for _ad in _mark_attic_rooms(items, roof_style, roof_pitch, wall_h):
+        _ad['_attic_z0'] = _item_z0(_ad, wall_h)     # Tudor walk bug 1
     groups = _plan_groups(items)
     if not groups:
         bb = _bbox_of(items)
@@ -11056,7 +11362,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             continue
         # A-frame walk bug 5: a loft tucked inside the roof is not a story of its own
         # (the roof stands on the floor below's plate, over it).
-        levels = max((_item_story(d) for d in g['items'] if not d.get('_loft')), default=1)
+        levels = max((_item_story(d) for d in g['items']
+                      if not d.get('_loft') and not d.get('_attic')), default=1)
         levels = max(1, levels)
         faces.extend(_build_one(
             g['items'], g['bb'], _group_wall_h(g['items'], wall_h), roof_pitch,
@@ -13004,16 +13311,13 @@ class Viewer3DWidget(QWidget):
             self._cam['pany'] += dy
         self.update()
 
-    # Orbit speed, radians per physical screen pixel (ranch walk: 0.01 per logical pixel
-    # barely turned the house on a scaled monitor). About 0.86 degrees per pixel.
-    ORBIT_RAD_PER_PX = 0.015
+    # Orbit speed, radians per screen (logical) pixel. Tudor walk bug 8: 0.015 x the
+    # display scale turned about 150 degrees for a 90 px drag on a scaled monitor; a CAD
+    # feel is about 0.45 degrees per pixel (90 px ~ 40 degrees) on every monitor.
+    ORBIT_RAD_PER_PX = math.radians(0.45)
 
     def _orbit_rate(self):
-        try:
-            dpr = float(self.devicePixelRatioF())
-        except (RuntimeError, TypeError, ValueError):
-            dpr = 1.0
-        return self.ORBIT_RAD_PER_PX * max(1.0, dpr)
+        return self.ORBIT_RAD_PER_PX
 
     def mouseReleaseEvent(self, e):
         show_menu = (
@@ -13044,7 +13348,12 @@ class Viewer3DWidget(QWidget):
         return cur
 
     def wheelEvent(self, e):
-        self._zoom_by(1.0015 ** e.angleDelta().y())
+        steps = wheel_zoom_delta(e)
+        if not steps:
+            e.ignore()
+            return
+        e.accept()
+        self._zoom_by(1.0015 ** steps)
         self.update()
 
     # Orbit / zoom limits (QB-A11, QB-A12), from this model's own size and grade.

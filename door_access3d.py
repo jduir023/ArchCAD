@@ -416,8 +416,21 @@ def palette(cfg):
     return {'deck': deck, 'fascia': fascia, 'tread': tread, 'rail': rail, 'bal': bal}
 
 
-def plan_door_access(v, walls, bb, grade_z, structure='stick'):
-    """One plan per door the user gave access (stairs, porch, deck or awning)."""
+PATIO_SLAB = 4.0            # a drawn Patio is a 4 in slab on grade
+
+
+def _over_patio(pt, boxes, tol=6.0):
+    return any(b[0] - tol <= pt[0] <= b[2] + tol and b[1] - tol <= pt[1] <= b[3] + tol
+               for b in boxes or ())
+
+
+def plan_door_access(v, walls, bb, grade_z, structure='stick', patio_boxes=None):
+    """One plan per door the user gave access (stairs, porch, deck or awning).
+
+    Tudor walk bug 5: a door that opens onto a drawn Patio more than 8 in above the
+    slab gets a concrete landing and steps down to the slab, as part of that patio
+    (patio_steps). Door access itself stays added, never automatic: a door with no
+    patio outside it still gets nothing it was not given."""
     cx, cy = (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0
     plans = []
     for wall in walls:
@@ -431,13 +444,29 @@ def plan_door_access(v, walls, bb, grade_z, structure='stick'):
             cfg = normalize(op.get('acc'))
             kind = cfg['kind']
             awning = cfg['awning']
+            g_z = grade_z
+            patio = False
             if kind == 'none' and awning == 'none':
-                continue
+                if not patio_boxes or op.get('no_walk') or is_drawn(op.get('acc')):
+                    continue
+                ext0 = v._wall_ext_sign(wall, cx, cy)
+                s_m = (float(op['s0']) + float(op['s1'])) / 2.0
+                bx, by = v._wall_xy(wall, s_m, 0.0)
+                reach = float(wall.get('t') or 4.0) / 2.0 + 12.0
+                out_pt = (bx + ext0 * nx * reach, by + ext0 * ny * reach)
+                if not _over_patio(out_pt, patio_boxes):
+                    continue
+                g_z = grade_z + PATIO_SLAB
+                if float(op['z0']) - g_z <= RAISED_MIN:
+                    continue
+                cfg = normalize({'access': 'stairs', 'access_mat': 'concrete'})
+                kind = 'stairs'
+                patio = True
             z_thr = float(op['z0'])
             dw = float(op['s1']) - float(op['s0'])
             s_c = (float(op['s0']) + float(op['s1'])) / 2.0
             half = float(wall.get('t') or 4.0) / 2.0
-            L = layout(cfg, dw, half, z_thr - grade_z, op.get('direction') == 'out')
+            L = layout(cfg, dw, half, z_thr - g_z, op.get('direction') == 'out')
             o = (ext * nx, ext * ny)
             plan = dict(L)
             plan.update({
@@ -445,10 +474,11 @@ def plan_door_access(v, walls, bb, grade_z, structure='stick'):
                 'u': (-o[1], o[0]), 'o': o,       # +t is the right of a person outside facing the house, as the 3D view shows it
                 'base': v._wall_xy(wall, s_c, 0.0),
                 'kind': kind, 'cfg': cfg, 'awning': awning,
-                'z_thr': z_thr, 'z_head': float(op['z1']), 'z_land': grade_z + L['h'],
-                'grade': grade_z, 'rise': L['h'], 'raised': z_thr - grade_z > RAISED_MIN,
+                'z_thr': z_thr, 'z_head': float(op['z1']), 'z_land': g_z + L['h'],
+                'grade': g_z, 'rise': L['h'], 'raised': z_thr - g_z > RAISED_MIN,
                 'door_h': float(op['z1']) - z_thr,
                 'drawn': is_drawn(op.get('acc')),
+                'patio_steps': patio,
             })
             if kind == 'porch' and cfg['roof'] != 'none':
                 plan['awning'] = 'none'          # the porch roof already covers the door
@@ -866,8 +896,9 @@ def _platform_and_stairs(b):
                     b.board((pa[0], pa[1], line(-2.0) - riser + 1.0), (pb[0], pb[1], gz + 2.0),
                             1.5, 11.25, gz + 0.15, 'deck', pal['fascia'])
         s_last = (n - 1) * run
-        t0_, t1_, d0_, d1_ = rect2(-sw / 2 - 6, sw / 2 + 6, s_last, s_last + 48.0)
-        b.box(t0_, t1_, d0_, d1_, gz, gz + 0.5, 'porch')
+        if not p.get('patio_steps'):          # Tudor walk bug 5: the patio slab is the pad
+            t0_, t1_, d0_, d1_ = rect2(-sw / 2 - 6, sw / 2 + 6, s_last, s_last + 48.0)
+            b.box(t0_, t1_, d0_, d1_, gz, gz + 0.5, 'porch')
         info['stair_run'] = s_last
     # ---- guards and handrails -----------------------------------------------
     roofed = p['kind'] == 'porch' and cfg['roof'] != 'none'

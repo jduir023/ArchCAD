@@ -368,6 +368,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         self.setZValue(-10)          # floor area stays behind walls / doors / fixtures
         self.label = ''
         self.roof_pitch = None        # None follows the building pitch
+        self.ridge_dir = None         # Tudor walk gap: 'x' / 'y' ridge (a cross gable); None auto
         self.story = 1
         self.elev_in = None           # floor elevation; None is story × ceiling
         self.deck_height_in = None    # walking-surface height; None/blank = unknown
@@ -414,6 +415,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
         }
         if self.roof_pitch:
             d['roof_pitch'] = self.roof_pitch
+        if getattr(self, 'ridge_dir', None) in ('x', 'y'):
+            d['ridge_dir'] = self.ridge_dir
         write_story(d, self.story)
         if self.elev_in:
             d['elev_in'] = float(self.elev_in)
@@ -444,6 +447,7 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             item.roof_pitch = float(raw) if raw not in (None, '', 0, 0.0) else None
         except (TypeError, ValueError):
             item.roof_pitch = None
+        item.ridge_dir = d.get('ridge_dir') if d.get('ridge_dir') in ('x', 'y') else None
         try:
             item.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):

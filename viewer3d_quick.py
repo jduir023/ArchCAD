@@ -1254,7 +1254,13 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
         w, h = max(1, self.width()), max(1, self.height())
         px = e.position().x() - w / 2.0
         py = e.position().y() - h / 2.0
-        f = self._zoom_by(1.0015 ** e.angleDelta().y())     # clamped (QB-A12)
+        from viewer3d import wheel_zoom_delta
+        steps = wheel_zoom_delta(e)              # Tudor walk bug 7: x / pixel deltas too
+        if not steps:
+            e.ignore()
+            return
+        e.accept()
+        f = self._zoom_by(1.0015 ** steps)       # clamped (QB-A12)
         self._cam['panx'] = px - (px - self._cam.get('panx', 0.0)) * f
         self._cam['pany'] = py - (py - self._cam.get('pany', 0.0)) * f
         self.update()

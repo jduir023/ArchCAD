@@ -394,6 +394,7 @@ _DECK_HEIGHT_HINT = 'e.g. 4\'6" or 54"; bare number = feet'
 DECK_HEIGHT_MAX_IN = 240.0
 # Properties limits (inches). Typing past one is refused and the stored value comes back.
 PROP_MAX_WALL_HEIGHT_IN = 360.0    # 30 ft wall
+OPENING_MAX_W_IN = 240.0           # Tudor walk bug 4: widest door / window (a 20 ft overhead)
 # Garage preset on Room Properties (owner walk Dec 16): 9-15 ft walls, 10 ft default.
 # Shared with the starter wizard (floorplan), so the note and the preset agree.
 from floorplan import GARAGE_HEIGHTS_FT, GARAGE_DEFAULT_FT, garage_note as _garage_note
@@ -3220,8 +3221,12 @@ class MainWindow(QMainWindow):
         hform.setSpacing(3)
         self._prop_host_offset = _FeetBox()
         self._prop_host_offset.setToolTip(
-            'Distance from the start of the wall to the near edge of the opening. '
-            'Dragging the opening slides it along the wall.')
+            'Distance from the start of the wall (or room edge) to the near edge of the '
+            'opening. Type a distance to slide it along the wall; dragging works too. '
+            'Grayed out when the opening is not on a wall.')
+        # Tudor walk bug 6: a box that cannot take an edit looks it (it read as editable).
+        self._prop_host_offset.setStyleSheet(
+            'QLineEdit:disabled{color:#7a7a7a;background:#2b2b2b;border:1px solid #3a3a3a;}')
         hform.addRow('Offset:', self._prop_host_offset)
         hfl.addLayout(hform)
         self._prop_host_detach = QPushButton('Detach from wall')
@@ -3432,6 +3437,19 @@ class MainWindow(QMainWindow):
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
         pifm.addRow('Pitch:', self._prop_pitch)
+        # Tudor walk gap: a room's own ridge direction (a cross gable from the Room tool).
+        self._prop_room_ridge = QComboBox()
+        self._prop_room_ridge.setFixedWidth(148)
+        for _lab, _key in (('Auto', None), ('Left-right (E-W)', 'x'), ('Top-bottom (N-S)', 'y')):
+            self._prop_room_ridge.addItem(_lab, _key)
+        self._prop_room_ridge.setToolTip(
+            'Which way this room\'s roof ridge runs. Auto follows the house. A room on an '
+            'eave wall set the other way gets its own gable (a cross gable, as on a Tudor) '
+            'that runs back into the main roof; a room covering a whole wing turns that '
+            'wing\'s ridge.')
+        self._prop_room_ridge_lbl = QLabel('Ridge:')
+        pifm.addRow(self._prop_room_ridge_lbl, self._prop_room_ridge)
+        self._prop_room_ridge.activated.connect(self._prop_commit_ridge)
         # Lake house walk carry-over 4: a flat roof shows no pitch (it read 4/12).
         self._prop_pitch_flat = QLabel('Flat (low slope, no pitch)')
         self._prop_pitch_flat.setStyleSheet('color:#cfcfcf;')
@@ -3720,7 +3738,9 @@ class MainWindow(QMainWindow):
             self._prop_bldg_glass.addItem(_l, _k)
         self._prop_bldg_glass.setToolTip(
             'Window wall: the gable triangle over the walls is glass with mullions (an '
-            'A-frame or gable roof). Front gable is the end with the front entry.')
+            'A-frame or gable roof). Front gable is the gable facing the front (a front cross '
+            'gable too); when the front is a long eave wall it is the gable end nearest the '
+            'entry door. Both gables are the two ends of the main roof.')
         self._prop_bldg_glass.activated.connect(
             lambda i: self._set_plan_glass_gable(self._prop_bldg_glass.itemData(i)))
         bfm.addRow('Glass gable:', self._prop_bldg_glass)
@@ -6984,9 +7004,17 @@ class MainWindow(QMainWindow):
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._sync_open_3d')
             pass
-        dlg._refresh()
-        if reset:
-            dlg._view.reset_view()
+        self._3d_rebuilding = True
+        try:
+            dlg._refresh()
+            if reset:
+                dlg._view.reset_view()
+        finally:
+            self._3d_rebuilding = False
+        # Tudor walk bug 2: a forced rebuild (F3 on an open window, Refresh 3D, Save)
+        # shows the plan, so the out-of-date banner goes away.
+        self._3d_stale = False
+        self._update_3d_stale_ui()
 
     def _roof_style_from_3d(self, style) -> bool:
         """A 3D Roof pick on a drawing with drawn roofs (Roof tool pieces) sets the
@@ -7779,10 +7807,14 @@ class MainWindow(QMainWindow):
     def _apply_3d_drawing(self, dlg, faces, kw, key):
         """Swap the model on the kept dialog without rebuilding the HWND."""
         apply = getattr(dlg, 'apply_drawing', None)
-        if apply is not None:
-            apply(faces, **kw)
-        else:
-            dlg.reload(faces, **kw)
+        self._3d_rebuilding = True
+        try:
+            if apply is not None:
+                apply(faces, **kw)
+            else:
+                dlg.reload(faces, **kw)
+        finally:
+            self._3d_rebuilding = False
         dlg._on_user_close = self._on_3d_user_close
         if key is not None:
             dlg._denncad_primed_key = key
@@ -7800,6 +7832,8 @@ class MainWindow(QMainWindow):
         return bool(getattr(self, '_3d_stale', False))
 
     def _mark_3d_stale(self, *_):
+        if getattr(self, '_3d_rebuilding', False):
+            return                  # Tudor walk bug 2: the rebuild itself is not a plan edit
         self._3d_stale = True
         self._update_3d_stale_ui()
 
@@ -8063,6 +8097,7 @@ class MainWindow(QMainWindow):
             return
         faces, kw, key = payload
         self._3d_stale = False                   # UX2-1: opening the 3D view builds from the plan
+        self._update_3d_stale_ui()               # Tudor walk bug 2: F3 clears the banner too
         dlg = self._reusable_3d_dialog()
         if dlg is not None:
             # UX2-1c: an estimator / foundation change is a plan change. Opening the
@@ -11406,6 +11441,7 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 0)
                     self._prop_pitch_frame.setVisible(True)
+                    self._fill_prop_ridge(item)
                     vis, ceil_val = room_ceiling_combo_state(item)
                     self._prop_ceiling.blockSignals(True)
                     self._prop_ceiling.setCurrentText(
@@ -11426,6 +11462,7 @@ class MainWindow(QMainWindow):
                                           and item.effective_style() == 'flat')
                     self._prop_ceiling_lbl.setVisible(False)
                     self._prop_ceiling.setVisible(False)
+                    self._fill_prop_ridge(item)              # hidden on a drawn roof
                 elif isinstance(item, ShapeItem):
                     self._prop_w.setValue(item.w)
                     self._prop_h.setValue(item.h)
@@ -11464,6 +11501,7 @@ class MainWindow(QMainWindow):
                     self._prop_cased_frame.setVisible(True)
                 else:
                     self._prop_size_frame.setVisible(False)
+                self._set_size_fields_inches(isinstance(item, (_DoorItem, _WinItem, _CasedItem)))
 
                 self._fill_port_frames(item)
                 self._fill_prop_elev(item)
@@ -12075,8 +12113,10 @@ class MainWindow(QMainWindow):
             self._prop_host_info.setText(
                 f'On the {name} wall ({_ft_fn(length / 12)} room edge). '
                 'Room edges are walls in 3D and the takeoff.')
-            self._prop_host_offset.setValue(0.0)
-            self._prop_host_offset.setEnabled(False)
+            # Tudor walk bug 6: the Offset slides it along the room wall (it ignored edits).
+            off = self._room_edge_offset(item)
+            self._prop_host_offset.setValue(off[0] if off else 0.0)
+            self._prop_host_offset.setEnabled(off is not None)
             self._prop_host_detach.setEnabled(False)
         else:
             self._prop_host_info.setText(
@@ -12107,6 +12147,56 @@ class MainWindow(QMainWindow):
             return None
         return hit[8], float(hit[4])
 
+    def _opening_ends(self, item):
+        from items import DoorItem as _D
+        if isinstance(item, _D):
+            return item.mapToScene(0.0, 0.0), item.mapToScene(float(item.door_width), 0.0)
+        return item.mapToScene(0.0, 0.0), item.mapToScene(float(item.dx), float(item.dy))
+
+    def _room_edge_offset(self, item):
+        """Tudor walk bug 6: (offset, edge length, width, ux, uy) of a door / window on a
+        Room-tool room edge: inches from the edge's start to the opening's near edge."""
+        from items import parse_story as _ps
+        a, b = self._opening_ends(item)
+        mid = (a + b) / 2.0
+        hit = self._canvas._nearest_room_edge_hit(mid, 3.0, _ps(getattr(item, 'story', 1), 1))
+        if hit is None or hit[8] is None:
+            return None
+        ux, uy, length, x1, y1 = float(hit[2]), float(hit[3]), float(hit[4]), float(hit[5]), float(hit[6])
+        ta = (a.x() - x1) * ux + (a.y() - y1) * uy
+        tb = (b.x() - x1) * ux + (b.y() - y1) * uy
+        return (min(ta, tb), length, abs(tb - ta), ux, uy)
+
+    def _commit_room_edge_offset(self, item):
+        """Slide a door / window along its room edge to the typed Offset (one undo)."""
+        off = self._room_edge_offset(item)
+        if off is None:
+            return
+        cur, length, width, ux, uy = off
+        new = float(self._prop_host_offset.value())
+        new = max(0.0, min(new, max(0.0, length - width)))
+        if abs(new - cur) < 1e-6:
+            self._props_updating = True
+            self._prop_host_offset.setValue(cur)
+            self._props_updating = False
+            return
+        old_pos = item.pos()
+        new_pos = old_pos + QPointF(ux * (new - cur), uy * (new - cur))
+
+        def _a(it=item, p=new_pos):
+            it.setPos(p)
+            it.update()
+
+        def _r(it=item, p=old_pos):
+            it.setPos(p)
+            it.update()
+
+        _a()
+        self._canvas._undo_stack.push(_PropCmd('Slide opening', _a, _r))
+        self._props_updating = True
+        self._prop_host_offset.setValue(new)
+        self._props_updating = False
+
     def _selected_hosted_opening(self):
         from items import DoorItem as _D, WindowItem as _W
         items = self._canvas.scene().selectedItems()
@@ -12119,6 +12209,11 @@ class MainWindow(QMainWindow):
             return
         item = self._selected_hosted_opening()
         if item is None:
+            from items import DoorItem as _D, WindowItem as _W
+            sel = self._canvas.scene().selectedItems()
+            if (len(sel) == 1 and isinstance(sel[0], (_D, _W))
+                    and not self._locked_edit_blocked(sel[0])):
+                self._commit_room_edge_offset(sel[0])     # Tudor walk bug 6
             return
         if self._locked_edit_blocked(item):
             return
@@ -12250,6 +12345,43 @@ class MainWindow(QMainWindow):
 
         _a()
         self._canvas._undo_stack.push(_PropCmd('Roof pitch', _a, _r))
+        self._sync_open_3d(reset=False)
+
+    def _fill_prop_ridge(self, item):
+        """Tudor walk gap: the Ridge row shows for an enclosed story-1 room."""
+        from items import RoomItem as _R
+        show = (isinstance(item, _R)
+                and getattr(item, 'kind', None) not in ('Deck', 'Porch', 'Patio'))
+        self._prop_room_ridge.blockSignals(True)
+        i = self._prop_room_ridge.findData(getattr(item, 'ridge_dir', None) if show else None)
+        self._prop_room_ridge.setCurrentIndex(i if i >= 0 else 0)
+        self._prop_room_ridge.blockSignals(False)
+        self._prop_room_ridge.setVisible(show)
+        self._prop_room_ridge_lbl.setVisible(show)
+
+    def _prop_commit_ridge(self, *_):
+        """Tudor walk gap: set a room's ridge direction (one undo step; 3D goes stale)."""
+        if self._props_updating:
+            return
+        from items import RoomItem as _R
+        sel = self._canvas.scene().selectedItems()
+        if len(sel) != 1 or not isinstance(sel[0], _R) or self._locked_edit_blocked(sel[0]):
+            return
+        item = sel[0]
+        new = self._prop_room_ridge.currentData()
+        old = getattr(item, 'ridge_dir', None)
+        if new == old:
+            return
+
+        def _w(it, v):
+            it.ridge_dir = v
+            it.update()
+            if self._canvas.scene().selectedItems() == [it]:
+                self._fill_prop_ridge(it)
+
+        _w(item, new)
+        self._canvas._undo_stack.push(_PropCmd('Roof ridge', lambda it=item, v=new: _w(it, v),
+                                               lambda it=item, v=old: _w(it, v)))
         self._sync_open_3d(reset=False)
 
     def _prop_commit_ceiling(self, *_):
@@ -12885,6 +13017,101 @@ class MainWindow(QMainWindow):
         # the item or rebuilding 3D (cq-r3 A).
         QTimer.singleShot(0, _apply)
 
+    def _set_size_fields_inches(self, opening):
+        """Tudor walk bug 4: a door / window / cased opening is sized in inches, like its
+        Sill: a bare 36 in W is 36 in (3'-0"), never 36 ft. Rooms, roofs and the rest keep
+        the feet default (View > Bare numbers are inches)."""
+        for box, what in ((self._prop_w, 'Width'), (self._prop_h, 'Height')):
+            box._bare_inches = bool(opening)
+            if opening:
+                box.setToolTip(f'{what} in inches (36 = 3\'-0"); type 3\' for feet. '
+                               'It has to fit its wall.')
+            else:
+                box.setToolTip('')
+
+    def _opening_run_in(self, item):
+        """Inches of wall the opening can use: its host wall's length, else the
+        Room-tool room edge it sits on (collinear room edges joined). None off a wall."""
+        import math as _m
+        from items import DoorItem as _D, RoomItem as _R, parse_story as _ps
+        wall = item.host_wall() if getattr(item, 'wall_id', None) else None
+        if wall is not None:
+            try:
+                return float(wall.host_geom().length)
+            except (AttributeError, TypeError, ValueError):
+                return None
+        if isinstance(item, _D):
+            a = item.mapToScene(0.0, 0.0)
+            b = item.mapToScene(float(item.door_width), 0.0)
+        else:
+            a = item.mapToScene(0.0, 0.0)
+            b = item.mapToScene(float(item.dx), float(item.dy))
+        ln = _m.hypot(b.x() - a.x(), b.y() - a.y())
+        if ln < 1e-6:
+            return None
+        ux, uy = (b.x() - a.x()) / ln, (b.y() - a.y()) / ln
+        st = _ps(getattr(item, 'story', 1), 1)
+        spans = []
+        for r in self._canvas.scene().items():
+            if not isinstance(r, _R) or getattr(r, 'kind', None) in ('Deck', 'Porch', 'Patio'):
+                continue
+            if _ps(getattr(r, 'story', 1), 1) != st:
+                continue
+            rc = r.rect()
+            pts = [r.mapToScene(rc.topLeft()), r.mapToScene(rc.topRight()),
+                   r.mapToScene(rc.bottomRight()), r.mapToScene(rc.bottomLeft())]
+            for i in range(4):
+                p, q = pts[i], pts[(i + 1) % 4]
+                ex, ey = q.x() - p.x(), q.y() - p.y()
+                el = _m.hypot(ex, ey)
+                if el < 6.0 or abs(abs((ex * ux + ey * uy) / el) - 1.0) > 1e-3:
+                    continue
+                # off the door's line?
+                if abs((p.x() - a.x()) * uy - (p.y() - a.y()) * ux) > 4.0:
+                    continue
+                t0 = (p.x() - a.x()) * ux + (p.y() - a.y()) * uy
+                t1 = (q.x() - a.x()) * ux + (q.y() - a.y()) * uy
+                spans.append((min(t0, t1), max(t0, t1)))
+        if not spans:
+            return None
+        spans.sort()
+        merged = [list(spans[0])]
+        for s0, s1 in spans[1:]:
+            if s0 <= merged[-1][1] + 1.0:
+                merged[-1][1] = max(merged[-1][1], s1)
+            else:
+                merged.append([s0, s1])
+        for s0, s1 in merged:
+            if s0 - 1.0 <= 0.0 <= s1 + 1.0:
+                return s1 - s0
+        return None
+
+    def _opening_fit_problem(self, item, new_w, kind='Door'):
+        """Why a typed opening width cannot be used ('' when it fits)."""
+        from items import _ft
+        if new_w > OPENING_MAX_W_IN + 1e-6:
+            return (f'{kind} width {_ft(new_w / 12.0)} is more than {_ft(OPENING_MAX_W_IN / 12.0)}. '
+                    'Type inches (36 = 3\'-0") or feet with a mark (3\').')
+        run = self._opening_run_in(item)
+        if run is not None and new_w > run + 0.5:
+            return (f'{kind} width {_ft(new_w / 12.0)} does not fit its {_ft(run / 12.0)} wall; '
+                    'the width was not changed.')
+        return ''
+
+    def _refuse_opening_size(self, problem, ow, oh):
+        self._props_updating = True
+        try:
+            self._prop_w.setValue(ow)
+            self._prop_h.setValue(oh)
+        finally:
+            self._props_updating = False
+        try:
+            from rulers import mark_length_field
+            mark_length_field(self._prop_w, False, self._prop_w.text(), problem)
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._refuse_opening_size')
+        self._status.showMessage(problem, 9000)
+
     def _prop_commit_wh(self):
         if self._props_updating:
             return
@@ -12929,6 +13156,10 @@ class MainWindow(QMainWindow):
                 self._canvas._undo_stack.push(_PropCmd('Resize', _a, _r))
         elif isinstance(item, _DoorItem):
             ow, oh = item.door_width, item.door_height
+            prob = self._opening_fit_problem(item, nw, 'Door') if abs(nw - ow) > 1e-6 else ''
+            if prob:
+                self._refuse_opening_size(prob, ow, oh)       # Tudor walk bug 4
+                return
             if ow != nw or oh != nh:
                 host = item.host_state()
                 def _a(it=item, nw=nw, nh=nh):
@@ -12958,6 +13189,11 @@ class MainWindow(QMainWindow):
             import math as _mw
             old_len = _mw.hypot(item.dx, item.dy)
             oh = item.win_height
+            prob = (self._opening_fit_problem(item, nw, 'Window')
+                    if abs(old_len - nw) > 1e-6 else '')
+            if prob:
+                self._refuse_opening_size(prob, old_len, oh)  # Tudor walk bug 4
+                return
             if abs(old_len - nw) > 1e-6 or oh != nh:
                 if old_len < 0.1:
                     ndx, ndy = nw, 0.0

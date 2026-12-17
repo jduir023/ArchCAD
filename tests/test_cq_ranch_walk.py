@@ -266,8 +266,10 @@ def test_item6_orbit_drag_turns_at_a_normal_rate():
     w.mouseReleaseEvent(ev(QEvent.Type.MouseButtonRelease, 300, 200))
     turned = abs(float(w._cam['az']) - az0)
     import math
-    assert math.degrees(turned) >= 150.0, math.degrees(turned)   # 200 px drag: about half a turn
-    assert w.ORBIT_RAD_PER_PX > 0.01
+    # Tudor walk bug 8 (Dec 17) supersedes the ranch walk's half turn: a CAD feel of about
+    # 0.45 degrees per pixel, so a 200 px drag turns about 90 degrees (still a real turn).
+    assert 75.0 <= math.degrees(turned) <= 105.0, math.degrees(turned)
+    assert 0.0061 <= w.ORBIT_RAD_PER_PX <= 0.0088
     w.deleteLater()
 
 
