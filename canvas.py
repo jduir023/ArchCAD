@@ -901,8 +901,20 @@ class CADCanvas(QGraphicsView):
         if isinstance(item, CasedOpeningItem):
             item._refresh_host_walls()
         self._apply_layer_state(item, notify=True)
+        self._interior_door_default(item)
         self._undo_stack.push(_AddCmd(self.scene(), item))
         return item
+
+    def _interior_door_default(self, item):
+        """Lake house walk N3: a door the tool stamped Solid exterior (the style left
+        over from an overhead / exterior pick) that lands between two rooms is an
+        interior door. A style the user picked in the Door tool is kept."""
+        try:
+            if (isinstance(item, DoorItem) and not getattr(self, '_door_style_user', False)
+                    and item.door_style == 'entry' and item.on_interior_partition()):
+                item.set_style('interior')
+        except Exception:
+            _log.debug('interior door default skipped', exc_info=True)
 
     def _place_opening_on_wall(self, item, hit, width: float):
         """Sit an opening on the wall, centered on the closest point."""
@@ -1923,6 +1935,7 @@ class CADCanvas(QGraphicsView):
                     if isinstance(self._preview, CasedOpeningItem):
                         self._preview._refresh_host_walls()
                     self._apply_layer_state(self._preview, notify=True)
+                    self._interior_door_default(self._preview)
                     self._undo_stack.push(_AddCmd(self.scene(), self._preview))
                     # CP-UI-023: the Line tool stays active like the others.
                 else:

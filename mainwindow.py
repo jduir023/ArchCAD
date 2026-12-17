@@ -2579,6 +2579,9 @@ class MainWindow(QMainWindow):
         # Picking the style that is already showing (the first Interior pick)
         # should still offer its size.
         self._cmb_door_style.activated.connect(self._on_door_style_changed)
+        # Lake house walk N3: a style the user picks is kept on interior walls too.
+        self._cmb_door_style.activated.connect(
+            lambda _i: setattr(self._canvas, '_door_style_user', True))
         # Barndo walk bug 6: door type (single / double / slider / pocket / bifold / overhead).
         from door_styles import DOOR_TYPES as _DT
         self._cmb_door_type = QComboBox()
@@ -11593,7 +11596,8 @@ class MainWindow(QMainWindow):
                 combo.setCurrentIndex(max(0, i))
         finally:
             self._props_updating = prev
-        swing = item.style_obj().has_swing
+        # Lake house walk N3: pocket and sliding doors (and overhead) have no hinge hand.
+        swing = item.style_obj().has_swing and item.kind_of_door() not in ('pocket', 'slider')
         for w in (self._prop_dswing, self._prop_dswing_lbl):
             w.setVisible(swing)
         # Overhead has a track side (in/out) but no hinge hand.
@@ -11640,7 +11644,15 @@ class MainWindow(QMainWindow):
             self._prop_dacc_panel.load(item.access, item.door_width, thr, item.direction == 'out')
         finally:
             self._props_updating = prev
-        self._prop_dacc_frame.setVisible(True)
+        # Lake house walk N3: an interior door (rooms on both sides) has no exterior
+        # access block, unless access was already added to it (so it can be removed).
+        show = True
+        try:
+            if item.on_interior_partition() and item._access_layout() is None:
+                show = False
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._fill_prop_door_access')
+        self._prop_dacc_frame.setVisible(show)
 
     def _door_access_apply(self, item, changes, label):
         """One undoable edit of a door's access keys."""
@@ -13098,6 +13110,11 @@ class MainWindow(QMainWindow):
     # ── Tool switching ────────────────────────────────────────────────────────
 
     def _set_tool(self, tool: str):
+        # Lake house walk N1: the plain Door tool after a Garage door (OHD) is a standard
+        # door again; only the Garage door button arms the overhead door.
+        if (tool == TOOL_DOOR and not getattr(self, '_garage_door_arming', False)
+                and getattr(self._canvas, '_door_style', '') == 'overhead'):
+            self._reset_door_tool_from_overhead()
         self._canvas.set_tool(tool)
         if tool not in (TOOL_SELECT, TOOL_PAN):
             self._last_draw_tool = tool          # for "Repeat Last Tool"
@@ -13492,7 +13509,11 @@ class MainWindow(QMainWindow):
             self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(w))
         self._canvas._door_width = w
         self._canvas._door_height = int(height_in)
-        self._set_tool(TOOL_DOOR)
+        self._garage_door_arming = True
+        try:
+            self._set_tool(TOOL_DOOR)
+        finally:
+            self._garage_door_arming = False
         self._status.showMessage(
             f'Garage door {w // 12} x {int(height_in) // 12} ft: click a garage wall or '
             'room edge to place it.', 8000)
@@ -13952,6 +13973,28 @@ class MainWindow(QMainWindow):
                 self._cmb_door.setCurrentIndex(_DOOR_W_IN.index(int(w)))
         else:
             self._canvas._door_width = w
+
+    def _reset_door_tool_from_overhead(self):
+        """Lake house walk N1: the Door tool after a Garage door (OHD) placement is a
+        standard interior door again (Single, Interior, 2'-8"), not stuck on Overhead."""
+        try:
+            if self._cmb_opening_kind.currentIndex() != 0:
+                self._cmb_opening_kind.setCurrentIndex(0)
+            k = self._cmb_door_type.findData('single')
+            if k >= 0 and self._cmb_door_type.currentIndex() != k:
+                self._cmb_door_type.blockSignals(True)
+                self._cmb_door_type.setCurrentIndex(k)
+                self._cmb_door_type.blockSignals(False)
+            self._canvas._door_type = 'single'
+            j = self._cmb_door_style.findData('interior')
+            if j >= 0:
+                self._cmb_door_style.blockSignals(True)
+                self._cmb_door_style.setCurrentIndex(j)
+                self._cmb_door_style.blockSignals(False)
+                self._on_door_style_changed(j)          # Interior 2'-8" x 6'-8"
+            self._canvas._door_style_user = False
+        except Exception:
+            _crash_log.note_swallowed('mainwindow.MainWindow._reset_door_tool_from_overhead')
 
     def _on_door_type_changed(self, idx: int):
         """Barndo walk bug 6: the Door tool's type. Overhead picks the overhead style (and

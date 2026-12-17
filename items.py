@@ -1675,6 +1675,44 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
         p = self.pos()
         return door_outside_sign(p.x(), p.y(), self.rotation(), w, boxes)
 
+    def on_interior_partition(self) -> bool:
+        """Lake house walk N3: True for an interior door: it sits on an interior wall, or
+        both sides of it are inside enclosed Room-tool rooms on its floor (a garage, deck,
+        porch or patio on either side makes it an outside door)."""
+        sc = self.scene()
+        if sc is None:
+            return False
+        wall = self.host_wall() if getattr(self, 'wall_id', None) else None
+        if wall is not None:
+            wt = str(getattr(wall, 'wall_type', '') or '').strip().lower()
+            if wt:
+                return not wt.startswith('exterior')
+        w = float(self.door_width)
+        st = parse_story(getattr(self, 'story', 1), 1)
+        pts = [self.mapToScene(w / 2.0, s) for s in (-14.0, 14.0)]
+        inside = [False, False]
+        outside = [False, False]
+        xs = [p.x() for p in pts]
+        ys = [p.y() for p in pts]
+        box = QRectF(min(xs) - 2, min(ys) - 2, max(xs) - min(xs) + 4, max(ys) - min(ys) + 4)
+        for it in sc.items(box):
+            if getattr(it, 'item_type', '') != 'room' or not hasattr(it, 'rect'):
+                continue
+            if parse_story(getattr(it, 'story', 1), 1) != st:
+                continue
+            r = it.mapRectToScene(it.rect())
+            kind = str(getattr(it, 'kind', '') or '').lower()
+            low = str(getattr(it, 'label', '') or '').lower()
+            open_or_garage = (kind in ('deck', 'porch', 'patio', 'garage')
+                              or any(k in low for k in ('deck', 'porch', 'patio', 'garage')))
+            for i, p in enumerate(pts):
+                if r.contains(p):
+                    if open_or_garage:
+                        outside[i] = True
+                    else:
+                        inside[i] = True
+        return all(inside) and not any(outside)
+
     def _swing_drawn_plus_y(self) -> bool:
         """True when the leaf is drawn on the local +y side. Opens out swings to the
         outside and Opens in to the inside of the room the door is on; with no room
