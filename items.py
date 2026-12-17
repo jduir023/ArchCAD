@@ -1624,6 +1624,44 @@ class DoorItem(_HostedOpeningMixin, _SelectableMixin, _RotatableMixin, QGraphics
             r = r.united(QRectF(w / 2.0 - tm, -d1 - 24, 2 * tm, 2 * d1 + 48))
         return r
 
+    def shape(self) -> QPainterPath:
+        """Lake house walk N6: what a click picks is what is drawn, not the whole
+        bounding box (a 16 ft overhead door's box reached 16 ft both sides of the wall,
+        so an empty click 10 ft out selected it): the opening, the swing / track on the
+        side it is drawn, its tags, any access pad, and the rotation handle."""
+        w = float(self.door_width)
+        path = QPainterPath()
+        path.addRect(QRectF(-10.0, -24.0, w + 20.0, 48.0))        # opening + both tags
+        try:
+            side = 1.0 if self._swing_drawn_plus_y() else -1.0
+        except Exception:
+            side = 1.0
+        style = getattr(self, 'door_style', DEFAULT_STYLE)
+        if style == 'overhead':
+            run = min(w, 96.0)
+        elif style == 'open' or self.kind_of_door() in ('slider', 'pocket', 'bifold'):
+            run = 30.0
+        elif style == 'storefront' or self.kind_of_door() == 'double':
+            run = w / 2.0 + 6.0
+        else:
+            run = w + 6.0
+        y0 = 0.0 if side > 0 else -run
+        path.addRect(QRectF(-4.0, y0, w + 8.0, run))
+        if getattr(self, 'door_type', '') == 'pocket':
+            path.addRect(QRectF(-w - 2.0, -8.0, w + 4.0, 16.0))
+        al = self._access_layout()
+        if al:
+            t0, t1, _d0, d1 = al[1]['foot']
+            tm = max(abs(t0), abs(t1)) + 14
+            path.addRect(QRectF(w / 2.0 - tm, -d1 - 24, 2 * tm, 2 * d1 + 48))
+        if self.isSelected():
+            h = self._rot_handle_local()
+            rr = float(getattr(self, '_ROT_R', 6)) + 6.0
+            path.addEllipse(h, rr, rr)
+            path.addRect(QRectF(w / 2.0 - 3.0, min(0.0, h.y()), 6.0, abs(h.y())))
+        path.setFillRule(Qt.FillRule.WindingFill)
+        return path
+
     def opening_hit(self, scene_pt) -> bool:
         """Barndo walk bug 12: True on the door itself (jambs, leaf, swing either side),
         False out on its porch / stoop / deck pad, which a roof drawn over it wins."""
