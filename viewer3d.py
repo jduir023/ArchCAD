@@ -9381,6 +9381,8 @@ _OPEN_AIR_WORDS = ('porch', 'deck', 'patio', 'balcony', 'carport', 'pergola')
 
 
 def _room_is_garage(d):
+    if str(d.get('kind') or '').strip().lower() == 'garage':      # Cape Cod walk want 3
+        return True
     return 'garage' in str(d.get('label') or d.get('name') or '').lower()
 
 

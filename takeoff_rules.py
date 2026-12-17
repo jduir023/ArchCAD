@@ -853,7 +853,7 @@ def ice_barrier_exempt(building_type: str, conditioned: bool = False,
 import code_tables as _DDT
 import irc2024_tables as _DDI
 
-KINDS = ('Room', 'Deck', 'Porch', 'Patio')
+KINDS = ('Room', 'Deck', 'Porch', 'Patio', 'Garage')   # Garage: Cape Cod walk want 3
 DECKING = ('5/4 wood', '2x', 'composite')
 PRELIM = 'preliminary, not engineered'
 JOIST_ORDER = ('2x6', '2x8', '2x10', '2x12')

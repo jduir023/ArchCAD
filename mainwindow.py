@@ -102,6 +102,13 @@ STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
                  ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
 
 
+def _room_item_is_garage(item) -> bool:
+    """A Room is a garage when its Kind is Garage or its name says garage."""
+    if str(getattr(item, 'kind', '') or '').lower() == 'garage':
+        return True
+    return 'garage' in str(getattr(item, 'label', '') or '').lower()
+
+
 def _read_plan_bldg(path):
     out = dict(_PLAN_BLDG_DEFAULT)
     try:
@@ -3254,7 +3261,10 @@ class MainWindow(QMainWindow):
         evf.addRow(self._prop_deck_height_lbl, self._prop_deck_height)
         # Deck feature: Kind and deck options
         self._prop_kind = QComboBox()
-        self._prop_kind.addItems(['Room', 'Deck', 'Porch', 'Patio'])
+        self._prop_kind.addItems(['Room', 'Deck', 'Porch', 'Patio', 'Garage'])
+        self._prop_kind.setToolTip('Room, Deck, Porch, Patio or Garage. Garage is an enclosed, '
+                                   'unheated room on a 4 in slab with garage walls '
+                                   f'({GARAGE_DEFAULT_FT} ft default) and an overhead door.')
         self._prop_kind_lbl = QLabel('Kind:')
         evf.addRow(self._prop_kind_lbl, self._prop_kind)
         self._prop_deck_opts = {}
@@ -11901,7 +11911,33 @@ class MainWindow(QMainWindow):
         item = self._prop_selected_room()
         if item is None or getattr(self, '_props_updating', False):
             return
-        self._prop_set_room_attr(item, 'kind', self._prop_kind.currentText(), 'Kind')
+        kind = self._prop_kind.currentText()
+        if kind == 'Garage':
+            self._prop_set_room_garage(item)
+            return
+        self._prop_set_room_attr(item, 'kind', kind, 'Kind')
+
+    def _prop_set_room_garage(self, item):
+        """Cape Cod walk want 3: Kind Garage. One undo step sets the Kind, the garage wall
+        height (10 ft default) when the room has none, and the name Garage when it has none."""
+        old = (getattr(item, 'kind', None), getattr(item, 'height_in', None), item.label)
+        new_h = old[1] if old[1] else float(GARAGE_DEFAULT_FT * 12)
+        new_label = item.label if (item.label or '').strip() else 'Garage'
+        new = ('Garage', new_h, new_label)
+        if new == old:
+            return
+
+        def _w(it, st):
+            it.kind, it.height_in, it.label = st
+            it.update()
+            sel = self._canvas.scene().selectedItems()
+            if len(sel) == 1 and sel[0] is it:
+                self._on_selection_changed(sel)
+
+        _w(item, new)
+        self._canvas._undo_stack.push(_PropCmd('Kind', lambda it=item, st=new: _w(it, st),
+                                               lambda it=item, st=old: _w(it, st)))
+        self._sync_open_3d(reset=False)
 
     def _prop_commit_deck_opt(self, key):
         item = self._prop_selected_room()
@@ -12020,7 +12056,9 @@ class MainWindow(QMainWindow):
         idx = 0
         if not h:
             idx = 1
-        else:
+        elif _room_item_is_garage(item):
+            # Cape Cod walk bug 1: only a garage room shows a Garage preset. A living
+            # room typed at 9 ft is a 9 ft room (Custom / as typed), not "Garage 9 ft".
             j = c.findData(float(h))
             idx = j if j >= 2 else 0
         c.blockSignals(True)

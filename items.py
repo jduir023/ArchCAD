@@ -532,8 +532,8 @@ class RoomItem(_SelectableMixin, QGraphicsRectItem):
             painter.drawText(
                 QRectF(4, 4, rw - 8, rh - 8),
                 Qt.AlignmentFlag.AlignCenter, self.label)
-        elif getattr(self, 'kind', None) in ('Deck', 'Porch', 'Patio'):
-            # Deck feature: an unnamed Deck / Porch / Patio shows its Kind.
+        elif getattr(self, 'kind', None) in ('Deck', 'Porch', 'Patio', 'Garage'):
+            # Deck feature: an unnamed Deck / Porch / Patio (or Garage) shows its Kind.
             painter.drawText(
                 QRectF(4, 4, rw - 8, rh - 8),
                 Qt.AlignmentFlag.AlignCenter, str(self.kind).upper())
