@@ -3165,6 +3165,7 @@ class MainWindow(QMainWindow):
         dsl.addWidget(_sec('Door style'))
         dsf = QFormLayout()
         dsf.setSpacing(3)
+        self._prop_dstyle_form = dsf
         self._prop_dstyle = QComboBox()
         for _k, _lab in _DS2.items():
             self._prop_dstyle.addItem(_lab, _k)
@@ -3320,6 +3321,14 @@ class MainWindow(QMainWindow):
         self._prop_pitch.setToolTip(
             'Same as building follows the pitch on the estimator.')
         pifm.addRow('Pitch:', self._prop_pitch)
+        # Lake house walk carry-over 4: a flat roof shows no pitch (it read 4/12).
+        self._prop_pitch_flat = QLabel('Flat (low slope, no pitch)')
+        self._prop_pitch_flat.setStyleSheet('color:#cfcfcf;')
+        self._prop_pitch_flat.setToolTip('A flat roof has no pitch. Pick another roof '
+                                         'style to set one.')
+        self._prop_pitch_flat.setVisible(False)
+        pifm.addRow(self._prop_pitch_flat)
+        self._prop_pitch_form = pifm
         self._prop_ceiling = QComboBox()
         self._prop_ceiling.setFixedWidth(148)
         self._prop_ceiling.addItems(['Flat', 'Cathedral'])
@@ -3637,6 +3646,17 @@ class MainWindow(QMainWindow):
                 _w.setMaximumWidth(fw)
                 _w.setSizePolicy(QSizePolicy.Policy.Expanding, _w.sizePolicy().verticalPolicy())
 
+        # Lake house walk carry-over 2: the Door style rows put each field under its
+        # label at the full panel width, so "Overhead garage door" (and the long type /
+        # swing names) are never cut to "Overhead garag…" at the default width.
+        self._prop_dstyle_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        for _c in (self._prop_dtype, self._prop_dstyle, self._prop_dswing, self._prop_ddir,
+                   self._prop_dopen):
+            _c.setMinimumWidth(0)
+            _c.setMaximumWidth(16777215)
+            _c.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            if isinstance(_c, QComboBox):
+                _c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         scroll.setWidget(pw)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # CP-UI-021: Tab skips the frame
         self._prop_tab_commit = _TabCommitFilter(self)
@@ -11200,6 +11220,7 @@ class MainWindow(QMainWindow):
                     self._prop_w.setValue(r.width())
                     self._prop_h.setValue(r.height())
                     self._prop_size_frame.setVisible(True)
+                    self._show_flat_pitch(False)
                     rp = getattr(item, 'roof_pitch', None)
                     label = f'{int(round(float(rp)))}/12' if rp else 'Same as building'
                     idx = self._prop_pitch.findText(label)
@@ -11221,6 +11242,8 @@ class MainWindow(QMainWindow):
                     idx = self._prop_pitch.findText(label)
                     self._prop_pitch.setCurrentIndex(idx if idx >= 0 else 1)
                     self._prop_pitch_frame.setVisible(True)
+                    self._show_flat_pitch(not getattr(item, 'dormer', False)
+                                          and item.effective_style() == 'flat')
                     self._prop_ceiling_lbl.setVisible(False)
                     self._prop_ceiling.setVisible(False)
                 elif isinstance(item, ShapeItem):
@@ -13807,6 +13830,15 @@ class MainWindow(QMainWindow):
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow.restore_window_geometry')
             return False
+
+    def _show_flat_pitch(self, flat: bool):
+        """Lake house walk carry-over 4: 'Flat (low slope, no pitch)' in place of the
+        pitch list on a flat roof piece."""
+        lab = self._prop_pitch_form.labelForField(self._prop_pitch)
+        for w in (self._prop_pitch, lab):
+            if w is not None:
+                w.setVisible(not flat)
+        self._prop_pitch_flat.setVisible(bool(flat))
 
     def _after_project_open(self):
         """Lake house walk carry-over 1 / N8: after a drawing opens, upper floors stand on

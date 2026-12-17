@@ -647,6 +647,25 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
             return f'{style.capitalize()} {pitch}'
         return pitch
 
+    def plan_tag_fit(self, painter, font):
+        """Lake house walk carry-over 4: (box, font) that fit the plan tag inside a small
+        roof piece (a 6 x 4 ft dormer cut "Gable dormer 6/12" off): wrap onto two lines,
+        then shrink the font, never below 5 px."""
+        from PySide6.QtGui import QFontMetricsF
+        r = self.rect()
+        box = QRectF(4, 4, max(1.0, r.width() - 8), max(1.0, r.height() - 18))
+        tag = self.plan_tag()
+        f = QFont(font)
+        px = max(5, f.pixelSize() if f.pixelSize() > 0 else 11)
+        flags = int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap)
+        while True:
+            f.setPixelSize(px)
+            fm = QFontMetricsF(f)
+            need = fm.boundingRect(box, flags, tag)
+            if (need.width() <= box.width() + 0.5 and need.height() <= box.height() + 0.5) or px <= 5:
+                return box, f
+            px -= 1
+
     def effective_style(self) -> str:
         """The piece's own style, else the building's (set on the scene by the main
         window), else gable."""
@@ -841,10 +860,10 @@ class RoofItem(_SelectableMixin, QGraphicsRectItem):
         painter.setFont(font)
         painter.setPen(QPen(_ink(self.isSelected(), '#e8a040'), 0))
         tag = self.plan_tag()
-        painter.drawText(
-            QRectF(4, 4, max(1.0, rw - 8), max(1.0, rh - 18)),
-            Qt.AlignmentFlag.AlignCenter,
-            tag)
+        box, font = self.plan_tag_fit(painter, font)
+        painter.setFont(font)
+        painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter) | int(Qt.TextFlag.TextWordWrap),
+                         tag)
         _lbl(painter, f'{_ft(rw / 12)} \u00d7 {_ft(rh / 12)}', rw / 2, rh - 4)
 
 # ── Wall (thick line) ─────────────────────────────────────────────────────────
