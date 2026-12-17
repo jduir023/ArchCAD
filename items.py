@@ -2995,6 +2995,14 @@ def _lbl(painter, text: str, cx: float, cy: float) -> None:
     if _lbl_collides(painter, QRectF(cx - tw / 2 - 2, cy - th, tw + 4, th + 2)):
         painter.restore()
         return
+    t = painter.worldTransform()
+    if t.m11() < -1e-6 or (abs(t.m11()) <= 1e-6 and t.m12() < 0):
+        # Cape Cod walk bug 15: an item turned past 90 deg (a door at 180) would draw its
+        # tags upside down. Turn the tag half a turn about its own centre.
+        mx, my = cx, cy - th / 2.0 + 1.0
+        painter.translate(mx, my)
+        painter.rotate(180.0)
+        painter.translate(-mx, -my)
     painter.fillRect(QRectF(cx - tw / 2 - 2, cy - th, tw + 4, th + 2), _LBL_BG)
     painter.setPen(_LBL_PEN)
     painter.drawText(QPointF(cx - tw / 2, cy), text)
