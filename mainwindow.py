@@ -3205,6 +3205,37 @@ class MainWindow(QMainWindow):
         pvl.addWidget(self._prop_dstyle_frame)
         self._port_prop_frames.append(self._prop_dstyle_frame)
 
+        # — Window: type and sill height (Lake house walk N4) —
+        from items import WINDOW_TYPES as _WT_P
+        self._prop_win_frame = QFrame()
+        wnl = QVBoxLayout(self._prop_win_frame)
+        wnl.setContentsMargins(0, 0, 0, 0)
+        wnl.setSpacing(3)
+        wnl.addWidget(_sec('Window'))
+        wnf = QFormLayout()
+        wnf.setSpacing(3)
+        self._prop_wtype = QComboBox()
+        for _k, _lab in _WT_P:
+            self._prop_wtype.addItem(_lab, _k)
+        self._prop_wtype.setToolTip('Window type (the same list as Style…).')
+        wnf.addRow('Type:', self._prop_wtype)
+        self._prop_wsill = _FeetBox()
+        self._prop_wsill.set_zero_text('Auto')
+        self._prop_wsill.set_limits(0.0, PROP_MAX_WALL_HEIGHT_IN, 'Sill height')
+        self._prop_wsill.setToolTip('Sill height above the floor. Auto puts the head at '
+                                    '6\'-8" (or 18 in over the window). 3D and the plan '
+                                    'use it; it is saved in the drawing.')
+        wnf.addRow('Sill:', self._prop_wsill)
+        self._prop_wsill_hint = QLabel('')
+        self._prop_wsill_hint.setStyleSheet('color:#9a9a9a; font-size:8pt;')
+        self._prop_wsill_hint.setWordWrap(True)
+        wnf.addRow(self._prop_wsill_hint)
+        wnl.addLayout(wnf)
+        pvl.addWidget(self._prop_win_frame)
+        self._port_prop_frames.append(self._prop_win_frame)
+        self._prop_wtype.activated.connect(self._prop_commit_window_type)
+        self._prop_wsill.editingFinished.connect(self._prop_commit_window_sill)
+
         # — Exterior access: stairs / porch / deck / awning (plan, 3D and estimate) —
         from door_access_panel import DoorAccessPanel
         self._prop_dacc_frame = QFrame()
@@ -11302,10 +11333,15 @@ class MainWindow(QMainWindow):
                     self._prop_rotation_frame.setVisible(False)
                 # A door or window on a wall takes its angle from that wall.
                 _hosted = bool(getattr(item, 'wall_id', None))
-                self._prop_rotation.setEnabled(not _hosted)
+                # Lake house walk N5: the box always takes clicks and typing (it was
+                # disabled for a window on a wall). On a wall, 180 deg turns the opening to
+                # face the other way; the arrows step a half turn there.
+                self._prop_rotation.setEnabled(True)
+                self._prop_rotation.setSingleStep(180.0 if _hosted else 15.0)
                 self._prop_rotation.setToolTip(
-                    'This opening sits on a wall and follows its angle. Move it off the '
-                    'wall first to rotate it freely.' if _hosted else '')
+                    'This opening sits on a wall and follows its angle: type or step 180° to '
+                    'turn it to face the other way. Detach it from the wall to turn it to '
+                    'any other angle.' if _hosted else '')
 
                 # Line / wall length
                 from items import LineItem as _LineItem, _ft as _ft_fn
@@ -11414,6 +11450,7 @@ class MainWindow(QMainWindow):
         self._hide_port_frames()
         self._fill_prop_host(item)
         self._fill_prop_door_style(item)
+        self._fill_prop_window(item)
         self._fill_prop_wall_finish(item)
         self._fill_prop_joist(item)
 
@@ -12832,6 +12869,30 @@ class MainWindow(QMainWindow):
         if self._locked_edit_blocked(item):
             return
         angle = self._prop_rotation.value()
+        if getattr(item, 'wall_id', None) and hasattr(item, 'host_state'):
+            # Lake house walk N5: a half turn flips the opening on its wall (one undo step).
+            cur = (_math.degrees(_math.atan2(item.dy, item.dx)) if isinstance(item, _WinItem)
+                   else float(item.rotation()))
+            turn = (float(angle) - cur) % 360.0
+            if abs(turn - 180.0) < 1.0:
+                old = item.host_state()
+                item._host_flip = not bool(item._host_flip)
+                item.apply_host_pose()
+                new = item.host_state()
+
+                def _a(it=item, st=new):
+                    it.restore_host_state(st)
+                    it.update()
+
+                def _r(it=item, st=old):
+                    it.restore_host_state(st)
+                    it.update()
+                self._canvas._undo_stack.push(_PropCmd('Turn on wall', _a, _r))
+                self._sync_open_3d(reset=False)
+            elif min(turn, 360.0 - turn) >= 1.0 and hasattr(self, '_status'):
+                self._status.showMessage(
+                    'This opening follows its wall: 180° turns it around. Detach it from the '
+                    'wall to turn it to another angle.', 8000)
         if getattr(item, 'wall_id', None):
             # Hosted on a wall: its angle is the wall's. Typing one (even 0) used to
             # detach it, so keep it on its wall and show the real angle again.
@@ -13830,6 +13891,54 @@ class MainWindow(QMainWindow):
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow.restore_window_geometry')
             return False
+
+    def _fill_prop_window(self, item):
+        """Lake house walk N4: window type and sill height in Properties."""
+        from items import WindowItem as _W
+        if not isinstance(item, _W):
+            return
+        from viewer3d import window_auto_sill
+        prev = self._props_updating
+        self._props_updating = True
+        try:
+            i = self._prop_wtype.findData(getattr(item, 'win_type', 'auto') or 'auto')
+            self._prop_wtype.setCurrentIndex(max(0, i))
+            sill = getattr(item, 'sill_in', None)
+            self._prop_wsill.setValue(float(sill) if sill is not None else 0.0)
+            wall_h = float(self._est_ceil_ht.value()) * 12.0
+            from items import _ft
+            if sill is None:
+                a = window_auto_sill(item.win_height, wall_h)
+                self._prop_wsill_hint.setText(
+                    f"Auto: sill {_ft(a / 12.0)}, head {_ft((a + item.win_height) / 12.0)}")
+            else:
+                self._prop_wsill_hint.setText(
+                    f"Head {_ft((float(sill) + item.win_height) / 12.0)}. Type 0 for Auto.")
+        finally:
+            self._props_updating = prev
+        self._prop_win_frame.setVisible(True)
+
+    def _prop_commit_window_type(self, *_):
+        if self._props_updating:
+            return
+        from items import WindowItem as _W
+        wins = [i for i in self._canvas.scene().selectedItems() if isinstance(i, _W)]
+        if wins:
+            self._set_items_attr(wins, 'win_type', self._prop_wtype.currentData() or 'auto',
+                                 'Window type')
+
+    def _prop_commit_window_sill(self, *_):
+        """Lake house walk N4: one undo step; 0 / Auto clears the typed sill."""
+        if self._props_updating:
+            return
+        from items import WindowItem as _W
+        wins = [i for i in self._canvas.scene().selectedItems() if isinstance(i, _W)]
+        if not wins:
+            return
+        v = float(self._prop_wsill.value())
+        self._set_items_attr(wins, 'sill_in', None if v < 0.5 else v, 'Window sill')
+        if len(wins) == 1:
+            self._fill_prop_window(wins[0])
 
     def _show_flat_pitch(self, flat: bool):
         """Lake house walk carry-over 4: 'Flat (low slope, no pitch)' in place of the
