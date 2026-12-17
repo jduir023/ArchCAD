@@ -15144,7 +15144,8 @@ class MainWindow(QMainWindow):
         # Cape Cod walk bug 6: an OHD width picked on a swing style is an overhead garage
         # door 7 ft tall, not a 9 ft wide swing door 6' 8" tall (an overhead pick keeps
         # its own height).
-        if 'OHD' in self._cmb_door.itemText(idx) and self._canvas._door_style != 'overhead':
+        txt = self._cmb_door.itemText(idx)
+        if 'OHD' in txt and self._canvas._door_style != 'overhead':
             j = self._cmb_door_style.findData('overhead')
             if j >= 0 and self._cmb_door_style.currentIndex() != j:
                 self._cmb_door_style.blockSignals(True)
@@ -15152,6 +15153,15 @@ class MainWindow(QMainWindow):
                 self._cmb_door_style.blockSignals(False)
             self._canvas._door_style = 'overhead'
             self._canvas._door_height = 84
+        elif 'OHD' not in txt and self._canvas._door_style == 'overhead':
+            want = 'entry' if 'entry' in txt.lower() else 'interior'
+            j = self._cmb_door_style.findData(want)
+            if j >= 0 and self._cmb_door_style.currentIndex() != j:
+                self._cmb_door_style.blockSignals(True)
+                self._cmb_door_style.setCurrentIndex(j)
+                self._cmb_door_style.blockSignals(False)
+            self._canvas._door_style = want
+            self._canvas._door_height = 80
 
     def _on_door_style_changed(self, idx: int):
         from door_styles import preset_for

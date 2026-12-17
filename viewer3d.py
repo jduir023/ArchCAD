@@ -314,6 +314,7 @@ def _mark_porch_side_doors(items):
     a drawn porch or deck. The 3D build splits porches into their own group, so the
     roof / glass step no longer sees them; the flag travels with the door."""
     rooms, porches = _front_room_rects(items)
+    porch_only = _porch_only_rects(items)
     if not rooms or not porches:
         return
     for d in items or ():
@@ -335,6 +336,8 @@ def _mark_porch_side_doors(items):
             pts = [side[2]]
         if any(_in_rects(px, py, porches, pad=12.0) for px, py in pts):
             d['_porch_side'] = True
+        if porch_only and any(_in_rects(px, py, porch_only, pad=12.0) for px, py in pts):
+            d['_front_porch_side'] = True
 
 
 def _front_room_rects(items):
@@ -470,7 +473,7 @@ def front_entry_azimuth(items):
             # H-plan walk bug 1: a door onto a covered front Porch beats a patio door onto a
             # rear Deck (both were "porch side" and the tie fell to scene order, so Front
             # showed the deck side with the mailbox).
-            if _in_rects(out_pt[0], out_pt[1], porch_only, pad=12.0):
+            if d.get('_front_porch_side') or _in_rects(out_pt[0], out_pt[1], porch_only, pad=12.0):
                 porch = 2
             elif d.get('_porch_side') or _in_rects(out_pt[0], out_pt[1], porches, pad=12.0):
                 porch = 1
@@ -493,6 +496,29 @@ def front_entry_azimuth(items):
         key = (score, porch, entry, -court, -dist)
         if best is None or key > best[0]:
             best = (key, az)
+    if best is None and (porch_only or any(isinstance(d, dict) and d.get('_front_porch_side') for d in items or ())):
+        # French Country walk bug 1: a plan with a door opening onto a covered Porch
+        # (even if door_style was saved as 'overhead' or blank) still faces the porch side.
+        for d in items or ():
+            if not isinstance(d, dict) or d.get('type') != 'door' or _item_story(d) != 1:
+                continue
+            try:
+                wdt = float(d.get('width_in', d.get('width', 36)) or 36)
+                rot = math.radians(float(d.get('rotation', 0) or 0))
+                mx = float(d.get('x', 0)) + wdt / 2.0 * math.cos(rot)
+                my = float(d.get('y', 0)) + wdt / 2.0 * math.sin(rot)
+            except (TypeError, ValueError):
+                continue
+            side = _door_wall_side(mx, my, rooms)
+            if side is None:
+                continue
+            dist, az, out_pt = side
+            if not (d.get('_front_porch_side') or _in_rects(out_pt[0], out_pt[1], porch_only, pad=12.0)):
+                continue
+            court = 1 if _opens_onto_courtyard(out_pt, rooms, patios) else 0
+            key = (1 if wdt <= 48.0 else 0, -court, -dist)
+            if best is None or key > best[0]:
+                best = (key, az)
     return best[1] if best else None
 
 
@@ -1421,18 +1447,21 @@ def _add_shutters(faces, P, s0, s1, z0, z1, ext, half, lift, style, cuts, length
     if next_start >= length - 0.4:
         next_open = False
 
+    # French Country walk minor note (B5): stop shutters clear of the 4 in outside
+    # corner trim board so a shutter near a bay corner never tucks behind corner trim.
+    corner_clear = HOUSE_CORNER_REVEAL_IN + 0.6
     our_left = s0 - casing
     if prev_open:
         outer_min = max((prev_end + casing + our_left) / 2.0, prev_end + casing + gap)
     else:
-        outer_min = 0.4
+        outer_min = corner_clear
     left_w = min(want, (our_left - gap) - outer_min)
 
     our_right = s1 + casing
     if next_open:
         outer_max = min((our_right + next_start - casing) / 2.0, next_start - casing - gap)
     else:
-        outer_max = length - 0.4
+        outer_max = length - corner_clear
     right_w = min(want, outer_max - (our_right + gap))
 
     if left_w >= 9.0:
@@ -3003,7 +3032,7 @@ def _roof_faces(bb, h, pitch, style, eave, lift, ridge=None):
     elif style == 'mansard':
         raw = _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'aframe':
-        raw = _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
+        raw = _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, ridge=ridge)
     else:
         raw = _roof_gable(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     return raw
@@ -3015,7 +3044,7 @@ LOFT_MIN_PITCH = 8.0         # a loft tucks inside a gable at least this steep
 LOFT_RAIL_H = 36.0           # guard on the open side of a loft (IRC R312.1.2)
 
 
-def _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
+def _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, ridge=None):
     """A-frame walk bug 5: a true A-frame. Two steep slopes (12 in 12 or steeper) run from
     the ridge down past the walls to 6 in over the floor; each end is one triangle (the
     gable over the plate plus a wing each side, down to the floor) and the long sides are
@@ -3025,7 +3054,7 @@ def _roof_aframe(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     r = _rake_overhang(e)
     ze = min(AFRAME_EAVE_Z, h)
     eo = max((h - ze) * 12.0 / p, 0.0)
-    along_y = framing_layout.ridge_along_y(W, D)
+    along_y = (ridge == 'y') if ridge in ('x', 'y') else framing_layout.ridge_along_y(W, D)
 
     def P(a, b, z):
         # (across, along, z) -> plan; across runs over the span, along the ridge
@@ -3287,6 +3316,31 @@ def _bay_outer_gables(items):
                 out.append((1, bay[3] if side == 'y1' else bay[1], bay[0], bay[2]))
             elif rd == 'x' and side[0] == 'x':
                 out.append((0, bay[2] if side == 'x1' else bay[0], bay[1], bay[3]))
+    # Also check separate ridged bays kept by _wing_rects
+    for wi, r in enumerate(wings):
+        ov = _wing_ridge_override(r, rooms)
+        if not ov:
+            continue
+        x0, y0, x1, y1 = r
+        for er in wings[:wi]:
+            ea = _wing_ridge_override(er, rooms) or _wing_axis(er, [])
+            if ov != ea:
+                continue
+            ex0, ey0, ex1, ey1 = er
+            if ov == 'y' and x0 >= ex0 - 1.5 and x1 <= ex1 + 1.5 and (x1 - x0) <= (ex1 - ex0) - 12.0:
+                if abs(y0 - ey1) <= 1.5:
+                    out.append((1, y1, x0, x1))
+                    break
+                if abs(y1 - ey0) <= 1.5:
+                    out.append((1, y0, x0, x1))
+                    break
+            elif ov == 'x' and y0 >= ey0 - 1.5 and y1 <= ey1 + 1.5 and (y1 - y0) <= (ey1 - ey0) - 12.0:
+                if abs(x0 - ex1) <= 1.5:
+                    out.append((0, x1, y0, y1))
+                    break
+                if abs(x1 - ex0) <= 1.5:
+                    out.append((0, x0, y0, y1))
+                    break
     return out
 
 
@@ -6131,6 +6185,267 @@ def _roofs_of(planes, clip):
     return roofs
 
 
+
+def _straight_skeleton_roofs(ring, plate, drop):
+    """Exact weighted wavefront straight skeleton for a simple CCW offset ring
+    [(x, y, pitch), ...]. Emits convex swept quads/triangles per eave edge so
+    multi-wing Hip roofs form crisp diagonal valleys with no stray slabs or gaps."""
+    n0 = len(ring)
+    if n0 < 3:
+        return None
+    planes = []
+    edges_spec = []
+    for k in range(n0):
+        x0, y0, pitch = ring[k]
+        x1, y1, _ = ring[(k + 1) % n0]
+        dx, dy = x1 - x0, y1 - y0
+        L = math.hypot(dx, dy)
+        if L < 1e-6 or pitch is None:
+            return None
+        inx, iny = -dy / L, dx / L
+        slope = float(pitch) / 12.0
+        if slope < 1e-6:
+            return None
+        ze = plate - slope * float(drop or 0.0)
+        pl = _P(x0, y0, inx, iny, x0, y0, slope, float(pitch), ze)
+        planes.append(pl)
+        c0 = inx * x0 + iny * y0
+        inv_s = 1.0 / slope
+        edges_spec.append((inx, iny, c0 - inv_s * ze, inv_s, pl))
+
+    def _xline(k1, k2, z):
+        nx1, ny1, a1, b1, _ = edges_spec[k1]
+        nx2, ny2, a2, b2, _ = edges_spec[k2]
+        det = nx1 * ny2 - ny1 * nx2
+        if abs(det) < 1e-9:
+            return None
+        r1, r2 = a1 + b1 * z, a2 + b2 * z
+        return ((r1 * ny2 - r2 * ny1) / det, (nx1 * r2 - nx2 * r1) / det)
+
+    def _vel(k1, k2):
+        nx1, ny1, _a1, b1, _ = edges_spec[k1]
+        nx2, ny2, _a2, b2, _ = edges_spec[k2]
+        det = nx1 * ny2 - ny1 * nx2
+        if abs(det) < 1e-9:
+            return None
+        return ((b1 * ny2 - b2 * ny1) / det, (nx1 * b2 - nx2 * b1) / det)
+
+    def _lverts(lp, z):
+        m = len(lp)
+        vs = []
+        for i in range(m):
+            pt = _xline(lp[(i - 1) % m], lp[i], z)
+            if pt is None:
+                return None
+            vs.append(pt)
+        return vs
+
+    z_cur = min(pl.ze for pl in planes)
+    loops = [list(range(n0))]
+    quads = {k: [] for k in range(n0)}
+    EPS = 1e-5
+
+    for _step in range(4 * n0 + 24):
+        loops = [lp for lp in loops if len(lp) >= 3]
+        if not loops:
+            break
+        cur_vs = []
+        cur_vels = []
+        for lp in loops:
+            vs = _lverts(lp, z_cur)
+            if vs is None:
+                return None
+            m = len(lp)
+            vels = []
+            for i in range(m):
+                vl = _vel(lp[(i - 1) % m], lp[i])
+                if vl is None:
+                    return None
+                vels.append(vl)
+            cur_vs.append(vs)
+            cur_vels.append(vels)
+
+        best_dz = None
+        best_ev = None
+        for li, lp in enumerate(loops):
+            m = len(lp)
+            vs, vels = cur_vs[li], cur_vels[li]
+            for i in range(m):
+                nx, ny, *_ = edges_spec[lp[i]]
+                tx, ty = ny, -nx
+                p0, p1 = vs[i], vs[(i + 1) % m]
+                v0, v1 = vels[i], vels[(i + 1) % m]
+                L0 = (p1[0] - p0[0]) * tx + (p1[1] - p0[1]) * ty
+                dL = (v1[0] - v0[0]) * tx + (v1[1] - v0[1]) * ty
+                if L0 <= EPS:
+                    dz = 0.0
+                elif dL < -1e-9:
+                    dz = -L0 / dL
+                else:
+                    continue
+                if dz >= -EPS and (best_dz is None or dz < best_dz - 1e-7):
+                    best_dz = max(0.0, dz)
+                    best_ev = ('edge', li, i)
+
+            for vi in range(m):
+                p_prev, p_cur, p_next = vs[(vi - 1) % m], vs[vi], vs[(vi + 1) % m]
+                cross = ((p_cur[0] - p_prev[0]) * (p_next[1] - p_cur[1])
+                         - (p_cur[1] - p_prev[1]) * (p_next[0] - p_cur[0]))
+                if cross >= -1e-5:
+                    continue
+                vvx, vvy = vels[vi]
+                kp, kn = lp[(vi - 1) % m], lp[vi]
+                for tj, tlp in enumerate(loops):
+                    tm = len(tlp)
+                    tvs, tvels = cur_vs[tj], cur_vels[tj]
+                    for ej in range(tm):
+                        if tj == li and (ej == vi or ej == (vi - 1) % m):
+                            continue
+                        ke = tlp[ej]
+                        if ke == kp or ke == kn:
+                            continue
+                        nx, ny, a, b, _ = edges_spec[ke]
+                        f0 = (nx * p_cur[0] + ny * p_cur[1]) - (a + b * z_cur)
+                        df = (nx * vvx + ny * vvy) - b
+                        if f0 <= -EPS or df >= -1e-9:
+                            continue
+                        dz = -f0 / df
+                        if dz < -EPS or (best_dz is not None and dz > best_dz + 1e-7):
+                            continue
+                        dz_c = max(0.0, dz)
+                        hx = p_cur[0] + vvx * dz_c
+                        hy = p_cur[1] + vvy * dz_c
+                        e0 = (tvs[ej][0] + tvels[ej][0] * dz_c,
+                              tvs[ej][1] + tvels[ej][1] * dz_c)
+                        e1 = (tvs[(ej + 1) % tm][0] + tvels[(ej + 1) % tm][0] * dz_c,
+                              tvs[(ej + 1) % tm][1] + tvels[(ej + 1) % tm][1] * dz_c)
+                        tx, ty = ny, -nx
+                        seg_len = (e1[0] - e0[0]) * tx + (e1[1] - e0[1]) * ty
+                        if seg_len < -1e-4:
+                            continue
+                        proj = (hx - e0[0]) * tx + (hy - e0[1]) * ty
+                        if -1e-3 <= proj <= seg_len + 1e-3:
+                            if best_dz is None or dz_c < best_dz - 1e-7:
+                                best_dz = dz_c
+                                best_ev = ('split', li, vi, tj, ej)
+
+        if best_ev is None:
+            break
+        z_next = z_cur + best_dz
+        if best_dz > 1e-6:
+            for li, lp in enumerate(loops):
+                m = len(lp)
+                v0s = cur_vs[li]
+                v1s = _lverts(lp, z_next)
+                if v1s is None:
+                    return None
+                for i in range(m):
+                    a0, b0 = v0s[i], v0s[(i + 1) % m]
+                    a1, b1 = v1s[i], v1s[(i + 1) % m]
+                    poly = [a0, b0]
+                    if math.hypot(b1[0] - b0[0], b1[1] - b0[1]) > 1e-4:
+                        poly.append(b1)
+                    if (math.hypot(a1[0] - poly[-1][0], a1[1] - poly[-1][1]) > 1e-4
+                            and math.hypot(a1[0] - a0[0], a1[1] - a0[1]) > 1e-4):
+                        poly.append(a1)
+                    if len(poly) >= 3 and _shoelace(poly) > 1e-2:
+                        quads[lp[i]].append(poly)
+        z_cur = z_next
+
+        if best_ev[0] == 'split':
+            _, li, vi, tj, ej = best_ev
+            if li == tj:
+                lp = loops[li]
+                m = len(lp)
+                s1, s2 = [], []
+                idx = vi
+                while True:
+                    s1.append(lp[idx])
+                    if idx == ej:
+                        break
+                    idx = (idx + 1) % m
+                idx = ej
+                while True:
+                    s2.append(lp[idx])
+                    if idx == (vi - 1) % m:
+                        break
+                    idx = (idx + 1) % m
+                loops.pop(li)
+                if len(s1) >= 3:
+                    loops.append(s1)
+                if len(s2) >= 3:
+                    loops.append(s2)
+            else:
+                lp1, lp2 = loops[li], loops[tj]
+                m1, m2 = len(lp1), len(lp2)
+                merged = ([lp1[(vi + d) % m1] for d in range(m1)]
+                          + [lp2[(ej + d) % m2] for d in range(m2)] + [lp2[ej]])
+                for rem in sorted((li, tj), reverse=True):
+                    loops.pop(rem)
+                loops.append(merged)
+
+        new_loops = []
+        for lp in loops:
+            changed = True
+            while changed and len(lp) >= 3:
+                changed = False
+                m = len(lp)
+                merged_pair = False
+                for i in range(m):
+                    ip = (i - 1) % m
+                    nx1, ny1, *_ = edges_spec[lp[ip]]
+                    nx2, ny2, *_ = edges_spec[lp[i]]
+                    if abs(nx1 * ny2 - ny1 * nx2) < 1e-7:
+                        if nx1 * nx2 + ny1 * ny2 < 0:
+                            for rem in sorted((ip, i), reverse=True):
+                                lp.pop(rem)
+                        else:
+                            lp.pop(i)
+                        merged_pair = True
+                        changed = True
+                        break
+                if merged_pair:
+                    continue
+                vs = _lverts(lp, z_cur)
+                if vs is None:
+                    lp = []
+                    break
+                keep = []
+                for i in range(m):
+                    nx, ny, *_ = edges_spec[lp[i]]
+                    tx, ty = ny, -nx
+                    p0, p1 = vs[i], vs[(i + 1) % m]
+                    if (p1[0] - p0[0]) * tx + (p1[1] - p0[1]) * ty > 1e-3:
+                        keep.append(lp[i])
+                if len(keep) < len(lp):
+                    lp = keep
+                    changed = True
+            if len(lp) >= 3:
+                dedup = []
+                for k in lp:
+                    if not dedup or dedup[-1] != k:
+                        dedup.append(k)
+                if len(dedup) >= 2 and dedup[0] == dedup[-1]:
+                    dedup.pop()
+                if len(dedup) >= 3:
+                    new_loops.append(dedup)
+        loops = new_loops
+
+    roofs = []
+    tot_area = 0.0
+    for k in range(n0):
+        pl = planes[k]
+        for poly in quads[k]:
+            a = abs(_shoelace(poly))
+            if a > 2.0:
+                tot_area += a
+                roofs.append((pl, poly))
+    ring_area = abs(_shoelace([(p[0], p[1]) for p in ring]))
+    if not roofs or ring_area < 1.0 or abs(tot_area - ring_area) > 0.02 * ring_area:
+        return None
+    return roofs
+
+
 def _solve_loop(loop, plate, eave):
     ring = _ring_from_loop(loop)
     roofs, pieces = [], []
@@ -6145,6 +6460,9 @@ def _solve_loop(loop, plate, eave):
             roofs.extend(_roofs_of(planes, clip))
         return roofs, pieces
     ring, drop = _safe_offset_ring(ring, eave)
+    skel = _straight_skeleton_roofs(ring, plate, drop)
+    if skel:
+        return skel, pieces
     for cell in _convex_cells(ring):
         planes = _planes_from_ring(cell, plate, drop)
         clip = [(v[0], v[1]) for v in cell]
@@ -10793,7 +11111,7 @@ def _wing_rects(rects, fill_min=0.88, min_side=48.0, max_cells=1600):
 
     wings = []
     left = total
-    while left > 0.02 * total:
+    while left > 1.0:
         cell = lambda i, j: (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
         Pf = prefix(lambda i, j: cell(i, j) if fill[i][j] and not taken[i][j] else 0.0)
         Pt = prefix(lambda i, j: 1.0 if taken[i][j] else 0.0)
@@ -10812,6 +11130,14 @@ def _wing_rects(rects, fill_min=0.88, min_side=48.0, max_cells=1600):
                             continue
                         got = area(Pf, i0, i1, j0, j1)
                         if got < fill_min * w * h:
+                            continue
+                        # French Country walk bug 4/6: never let a mostly-empty border
+                        # strip (e.g. an open porch between projecting wings, or empty
+                        # air beside a rear wing) piggyback on a large room's fill %.
+                        if (area(Pf, i0, i1, j0, j0 + 1) < 0.45 * w * (ys[j0 + 1] - ys[j0])
+                                or area(Pf, i0, i1, j1 - 1, j1) < 0.45 * w * (ys[j1] - ys[j1 - 1])
+                                or area(Pf, i0, i0 + 1, j0, j1) < 0.45 * (xs[i0 + 1] - xs[i0]) * h
+                                or area(Pf, i1 - 1, i1, j0, j1) < 0.45 * (xs[i1] - xs[i1 - 1]) * h):
                             continue
                         # Widest span first (the tallest roof, so the wings
                         # tie in below its ridge), then the most rooms covered.
@@ -11175,51 +11501,83 @@ def _tied_shape_wing_faces(pieces, wall_h, roof_pitch, eave_in, style, n_stories
                      'top': top, 'plate': float(q.get('plate_in') or 0.0), 'faces': fs,
                      'ridge': [v for f in roof for v in f['v'] if top is not None
                                and v[2] >= top - 0.5]})
+    def _roof_xy_box(b):
+        pts = [v for f in b['faces'] if f.get('m') == 'roof' for v in (f.get('v') or ())]
+        if pts:
+            return (min(p[0] for p in pts) - 0.5, min(p[1] for p in pts) - 0.5,
+                    max(p[0] for p in pts) + 0.5, max(p[1] for p in pts) + 0.5)
+        rb = b['r']
+        e = float(eave_in or 0.0) + 1.0
+        return (rb[0] - e, rb[1] - e, rb[2] + e, rb[3] + e)
+
     out = []
     for i, (q, a) in enumerate(zip(pieces, info)):
-        if a['axis'] is None:
-            out.extend(a['faces'])
-            continue
         ra = a['r']
         ext = list(ra)
         partners = []
-        for j, b in enumerate(info):
-            if j == i or b['axis'] is None or b['axis'] == a['axis'] or not b['ridge']:
-                continue
-            if abs(b['plate'] - a['plate']) > 1.5 or b['top'] < a['top'] - 0.5:
-                continue
-            rb = b['r']
-            if a['axis'] == 'y':
-                lo, hi, cross = 1, 3, (0, 2)
-            else:
-                lo, hi, cross = 0, 2, (1, 3)
-            if ra[cross[0]] < rb[cross[0]] - 1.5 or ra[cross[1]] > rb[cross[1]] + 1.5:
-                continue
-            k = 1 if a['axis'] == 'y' else 0
-            ridge_at = sum(v[k] for v in b['ridge']) / len(b['ridge'])
-            # b's high line has to sit about mid-way across it (a shed whose low eave a
-            # butts would carry a's roof on across all of b): no tie then.
-            half = (rb[hi] - rb[lo]) / 2.0 + float(eave_in or 0.0) + 1.0
-            if abs(ra[lo] - rb[hi]) <= 1.5 and rb[hi] - ridge_at > half:
-                continue
-            if abs(ra[hi] - rb[lo]) <= 1.5 and ridge_at - rb[lo] > half:
-                continue
-            if abs(ra[lo] - rb[hi]) <= 1.5:              # b lies before a's low end
-                ext[lo] = min(ext[lo], min(ridge_at, rb[hi]))
-            elif abs(ra[hi] - rb[lo]) <= 1.5:            # b lies past a's high end
-                ext[hi] = max(ext[hi], max(ridge_at, rb[lo]))
-            else:
-                continue
-            partners.append(b)
+        if style == 'mansard':
+            # Mansard has steep skirts on all 4 sides: any shorter/equal wing or bay
+            # abutting a taller mansard extends into it and clips against its planes.
+            for j, b in enumerate(info):
+                if j == i or b['top'] is None or a['top'] is None:
+                    continue
+                if abs(b['plate'] - a['plate']) > 1.5 or b['top'] < a['top'] - 0.5:
+                    continue
+                if abs(b['top'] - a['top']) <= 0.5 and j > i:
+                    continue
+                rb = b['r']
+                tied = False
+                for lo, hi, cross in ((1, 3, (0, 2)), (0, 2, (1, 3))):
+                    if ra[cross[0]] < rb[cross[0]] - 1.5 or ra[cross[1]] > rb[cross[1]] + 1.5:
+                        continue
+                    mid = (rb[lo] + rb[hi]) / 2.0
+                    if abs(ra[lo] - rb[hi]) <= 1.5:
+                        ext[lo] = min(ext[lo], mid)
+                        tied = True
+                    elif abs(ra[hi] - rb[lo]) <= 1.5:
+                        ext[hi] = max(ext[hi], mid)
+                        tied = True
+                if tied:
+                    partners.append(b)
+        elif a['axis'] is not None:
+            for j, b in enumerate(info):
+                if j == i or b['axis'] is None or b['axis'] == a['axis'] or not b['ridge']:
+                    continue
+                if abs(b['plate'] - a['plate']) > 1.5 or b['top'] < a['top'] - 0.5:
+                    continue
+                rb = b['r']
+                if a['axis'] == 'y':
+                    lo, hi, cross = 1, 3, (0, 2)
+                else:
+                    lo, hi, cross = 0, 2, (1, 3)
+                if ra[cross[0]] < rb[cross[0]] - 1.5 or ra[cross[1]] > rb[cross[1]] + 1.5:
+                    continue
+                k = 1 if a['axis'] == 'y' else 0
+                ridge_at = sum(v[k] for v in b['ridge']) / len(b['ridge'])
+                # b's high line has to sit about mid-way across it (a shed whose low eave a
+                # butts would carry a's roof on across all of b): no tie then.
+                half = (rb[hi] - rb[lo]) / 2.0 + float(eave_in or 0.0) + 1.0
+                if abs(ra[lo] - rb[hi]) <= 1.5 and rb[hi] - ridge_at > half:
+                    continue
+                if abs(ra[hi] - rb[lo]) <= 1.5 and ridge_at - rb[lo] > half:
+                    continue
+                if abs(ra[lo] - rb[hi]) <= 1.5:              # b lies before a's low end
+                    ext[lo] = min(ext[lo], min(ridge_at, rb[hi]))
+                elif abs(ra[hi] - rb[lo]) <= 1.5:            # b lies past a's high end
+                    ext[hi] = max(ext[hi], max(ridge_at, rb[lo]))
+                else:
+                    continue
+                partners.append(b)
         if not partners:
+            for f in a['faces']:
+                f['_piece_idx'] = i
             out.extend(a['faces'])
             continue
         fs = build(q, tuple(ext))
         for b in partners:
-            rb = b['r']
-            e = float(eave_in or 0.0) + 1.0
-            fs = _clip_faces_above_roof(fs, _roof_planes(b['faces']),
-                                        (rb[0] - e, rb[1] - e, rb[2] + e, rb[3] + e))
+            fs = _clip_faces_above_roof(fs, _roof_planes(b['faces']), _roof_xy_box(b))
+        for f in fs:
+            f['_piece_idx'] = i
         out.extend(fs)
     return out
 
@@ -11235,15 +11593,19 @@ def _clip_aframe_court(faces, pieces, over=AFRAME_COURT_OVER):
         vs = f.get('v') or ()
         if not vs:
             continue
-        cx = sum(p[0] for p in vs) / len(vs)
-        cy = sum(p[1] for p in vs) / len(vs)
-        best, bd = None, None
-        for k, (r, _l) in enumerate(sides):
-            dx = max(r[0] - cx, 0.0, cx - r[2])
-            dy = max(r[1] - cy, 0.0, cy - r[3])
-            d = dx * dx + dy * dy
-            if bd is None or d < bd:
-                best, bd = k, d
+        pidx = f.get('_piece_idx')
+        if pidx is not None and 0 <= pidx < len(sides):
+            best = pidx
+        else:
+            cx = sum(p[0] for p in vs) / len(vs)
+            cy = sum(p[1] for p in vs) / len(vs)
+            best, bd = None, None
+            for k, (r, _l) in enumerate(sides):
+                dx = max(r[0] - cx, 0.0, cx - r[2])
+                dy = max(r[1] - cy, 0.0, cy - r[3])
+                d = dx * dx + dy * dy
+                if bd is None or d < bd:
+                    best, bd = k, d
         groups.setdefault(best, []).append(f)
     out = []
     for k, fs in groups.items():
@@ -11356,15 +11718,37 @@ def _wing_roof_pieces(items, wall_h, roof_pitch, eave_in):
     for p in keep:
         done = []
         for wi, rect in enumerate(p['wings']):
-            axis = _wing_ridge_override(rect, p.get('rooms')) or _wing_axis(rect, done)
+            ov = _wing_ridge_override(rect, p.get('rooms'))
+            axis = ov or _wing_axis(rect, done)
+            # Detect a small ridged bay sticking out past an earlier wing's gable/eave edge
+            # (now that _wing_rects keeps bays separate instead of swallowing them).
+            is_bay = False
+            if ov and p['story'] == 1:
+                x0, y0, x1, y1 = rect
+                for er, ea in done:
+                    if ov != ea:
+                        continue
+                    ex0, ey0, ex1, ey1 = er
+                    if ov == 'y' and (abs(y0 - ey1) <= 1.5 or abs(y1 - ey0) <= 1.5):
+                        if x0 >= ex0 - 1.5 and x1 <= ex1 + 1.5 and (x1 - x0) <= (ex1 - ex0) - 12.0:
+                            is_bay = True
+                            break
+                    if ov == 'x' and (abs(x0 - ex1) <= 1.5 or abs(x1 - ex0) <= 1.5):
+                        if y0 >= ey0 - 1.5 and y1 <= ey1 + 1.5 and (y1 - y0) <= (ey1 - ey0) - 12.0:
+                            is_bay = True
+                            break
             done.append((rect, axis))
             pitch = _wing_room_pitch(rect, p.get('rooms'), roof_pitch)
-            out.append({'type': 'roof', 'x': rect[0], 'y': rect[1],
-                        'w': rect[2] - rect[0], 'h': rect[3] - rect[1],
-                        'plate_in': float(p['plate']),
-                        'pitch': pitch,
-                        'overhang_in': float(eave_in), 'ridge': axis,
-                        '_story': p['story'], '_wing': True})
+            piece = {'type': 'roof', 'x': rect[0], 'y': rect[1],
+                     'w': rect[2] - rect[0], 'h': rect[3] - rect[1],
+                     'plate_in': float(p['plate']),
+                     'pitch': pitch,
+                     'overhang_in': float(eave_in), 'ridge': axis,
+                     '_story': p['story'], '_wing': True}
+            if is_bay:
+                piece['_bay'] = True
+                piece['_cross'] = True
+            out.append(piece)
             for bay, brd, bp, _side, _base in (p.get('proj') or {}).get(wi, ()):
                 out.append({'type': 'roof', 'x': bay[0], 'y': bay[1],
                             'w': bay[2] - bay[0], 'h': bay[3] - bay[1],
