@@ -3533,7 +3533,8 @@ class MainWindow(QMainWindow):
             'set the Materials roof style; Shed and Flat are low-slope roofs; L and T '
             'plans get a roof per wing.')
         self._prop_bldg_roof.activated.connect(
-            lambda i: self._set_plan_roof_style(self._prop_bldg_roof.itemData(i)))
+            lambda i: (self._set_plan_roof_style(self._prop_bldg_roof.itemData(i)),
+                       self._clear_piece_roof_styles()))
         bfm.addRow('Roof style:', self._prop_bldg_roof)
         bfm.addRow('Siding:', self._prop_bldg_siding)
         bfm.addRow('Stone accent:', self._prop_bldg_stone)
@@ -6541,10 +6542,13 @@ class MainWindow(QMainWindow):
             dlg = getattr(self, '_viewer3d_dialog', None)
             rich = getattr(dlg, 'renderer_kind', 'classic') in ('quick', 'denngl')
         dicts = self._scene_dicts_for_3d(uids=bool(rich))
-        if style == 'hip' and self._plan_bldg_get('roof_style_3d') == 'hip':
+        _bpick = self._plan_bldg_get('roof_style_3d')
+        if _bpick in _BLDG_ROOF_PICK_KEYS and style == _bpick:
             # Cape Cod walk bug 10: a building Hip pick reaches drawn roof pieces (each
             # hipped at its own plate); a piece's own Roof style still wins.
-            dicts = [dict(d, roof_style='hip')
+            # Barndo walk bug 1: every building pick (Shed, Flat, Gambrel, Mansard too)
+            # reaches the drawn pieces the way the plan draws them (RoofItem.effective_style).
+            dicts = [dict(d, roof_style=_bpick)
                      if (d.get('type') == 'roof' and not d.get('roof_style')
                          and not d.get('dormer')) else d
                      for d in dicts]
@@ -6665,7 +6669,12 @@ class MainWindow(QMainWindow):
             # to pick crawl or slab) 3D also draws the takeoff's post grid
             # inside the wall so sub_post matches (Wren b9d4d18 walk).
             pole = {'house_foundation': True}
-        if structure != 'pole' and bkey in _ENCLOSED_KEYS and hasattr(self, '_est_wain_on'):
+        if hasattr(self, '_est_wain_on') and (
+                (structure != 'pole' and bkey in _ENCLOSED_KEYS)
+                or (structure == 'pole'
+                    and self._plan_stone_accent() in ('wainscot', 'both'))):
+            # Barndo walk bug 5: a barndominium (pole barn) shows the Stone accent
+            # wainscot picked in Building properties too.
             wst = self._est_wain_state()
             if wst['on']:
                 # Rides in the (otherwise pole-only) spec dict; build_model
@@ -6681,7 +6690,7 @@ class MainWindow(QMainWindow):
                                     'roofing': self._deck_opt('cover_roofing'),
                                     'pitch': float(self._deck_opt('cover_pitch'))},
                         deck_surface={'material': self._deck_opt('material')})
-        if structure != 'pole' and self._plan_bldg_get('stone_accent') == 'lower':
+        if self._plan_bldg_get('stone_accent') == 'lower':
             pole = dict(pole or {}, lower_stone=True)
         faces = build_model(
             dicts, wall_height_in=wall_h, roof_pitch=pitch,
@@ -12138,9 +12147,29 @@ class MainWindow(QMainWindow):
             return True
         if key:
             self._set_plan_roof_style(key)
-            self._status.showMessage(f'Building roof style: {key}.', 6000)
+            n = self._clear_piece_roof_styles()
+            self._status.showMessage(
+                f'Building roof style: {key}.'
+                + (f' {n} roof piece(s) now follow it.' if n else ''), 6000)
             return True
         return False
+
+    def _clear_piece_roof_styles(self) -> int:
+        """Barndo walk bug 1: a building roof style picked with no roof piece selected
+        (House toolbar, plan right-click, Building properties) is the whole building's:
+        drawn pieces that carried their own style go back to Same as building (one undo
+        step), so the plan and 3D both show the pick. Dormers keep their own style."""
+        try:
+            pcs = [it for it in self._canvas.scene().items()
+                   if getattr(it, 'item_type', None) == 'roof'
+                   and not getattr(it, 'dormer', False)
+                   and getattr(it, 'roof_style', '')]
+        except RuntimeError:
+            return 0
+        if not pcs:
+            return 0
+        self._set_items_attr(pcs, 'roof_style', '', 'Roof style')
+        return len(pcs)
 
     def _fill_roof_style_menu(self, sub):
         sub.clear()

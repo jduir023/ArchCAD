@@ -10135,7 +10135,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     _fixtures(faces, items, wall_h, grade=_grade_z(kind))
     _shapes(faces, items, wall_h)
     _items_all, _dormers, _mixed = items, [], False
-    if include_roof and structure != 'pole':
+    # Barndo walk bugs 1 + 2: a pole barn (barndominium) builds its drawn roof pieces in
+    # their roof style and its dormers the same way a house does (they were skipped).
+    if include_roof:
         # Cape Cod walk bug 11: dormer pieces are built on the finished host roof below,
         # not as a flat roof patch inside it.
         _dormers = _dormer_pieces(items)
@@ -10165,12 +10167,12 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # (it used to fall back to the gable or hip the takeoff frames).
         shape_raw = (_drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                              n_stories)
-                     if structure != 'pole' and roof_style in _SHAPE_ROOF_STYLES else None)
+                     if roof_style in _SHAPE_ROOF_STYLES else None)
         # Cape Cod walk bug 10: a piece with its own style (mainwindow stamps a building
         # Hip pick onto the drawn pieces) builds each drawn piece in its style (a saved
         # ridge used to force every piece to gable). roof_style='hip' alone keeps the
         # takeoff's framing of drawn pieces.
-        _pcs = [d for d in items if d.get('type') == 'roof'] if structure != 'pole' else []
+        _pcs = [d for d in items if d.get('type') == 'roof']
         if _pcs and any(str(d.get('roof_style') or '') in ROOF_STYLES for d in _pcs):
             _mx = _mixed_style_roof_faces(items, wall_h, roof_pitch, eave_in, roof_style,
                                           n_stories)
@@ -10182,7 +10184,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # the way gable already does, instead of one roof over the plan box at the
         # top plate (it floated over the 1-story part and left upper rooms open).
         wing_shape = False
-        if (not shape_raw and not piece_lay and not explicit and structure != 'pole'
+        if (not shape_raw and not piece_lay and not explicit
                 and roof_style in _SHAPE_ROOF_STYLES + ('hip',)):
             _wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
             if len({round(float(q.get('plate_in', 0))) for q in _wp}) > 1:
@@ -10302,7 +10304,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
             except Exception:
                 _crash_log.note_swallowed('viewer3d._build_one.dormer')
     items = _items_all
-    wain_cfg = None if structure == 'pole' else _building_wainscot_cfg(pole)
+    # Barndo walk bug 5: a stone (or other) wainscot picked for the building shows on a
+    # pole barn / barndominium too (the metal pole wainscot keeps its own path).
+    wain_cfg = _building_wainscot_cfg(pole)
     if wain_cfg is not None and _RICH:
         _add_building_wainscot(faces, framed, bb, wain_cfg, shutters or 'none')
     if access_plans:
@@ -10320,8 +10324,10 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         roof_c = normalize_metal_color(
             spec.get('roof_color') or spec.get('pb_roof_color'), DEFAULT_ROOF_COLOR)
         _add_pole_corner_trim(faces, bb, wall_h * n_stories, face, trim_c)
-        if include_roof and roofing == 'metal':
-            # Replace the thin 5 in flush cap with a proud Mac-D ridge cap.
+        _styled = bool(include_roof and (shape_raw or _mixed or _dormers))
+        if include_roof and roofing == 'metal' and not _styled:
+            # Replace the thin 5 in flush cap with a proud Mac-D ridge cap. A styled roof
+            # (barndo walk bug 1: hip, shed, flat ...) keeps its own ridge pieces.
             faces[:] = [f for f in faces if f.get('m') != 'ridge']
             _add_metal_ridge_cap(faces, bb, wall_h * n_stories, roof_pitch,
                                  eave_in, roof_c)
@@ -10594,7 +10600,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             eave_in, kind, levels, roofing, shutters, structure, pole))
     if primary and synthetic:
         _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)
-    if structure != 'pole' and (pole or {}).get('lower_stone'):
+    if (pole or {}).get('lower_stone'):
         _lower_level_stone(faces)
     return _finish_trees(faces, items, wall_h)
 
