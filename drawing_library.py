@@ -685,6 +685,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Mid-Century Shed Courtyard', 'midcentury-shed-courtyard.acad'),
     ('Metal Wainscot Farmhouse', 'metal-wainscot-farmhouse.acad'),
     ('Pole Barn Shop', 'pole-barn-shop.acad'),
+    ('Prairie Hip Ranch', 'prairie-hip-ranch.acad'),
     ('Modern Contemporary', 'modern-contemporary.acad'),
     ('Mountain Cabin Loft', 'mountain-cabin-loft.acad'),
     ('Southern Veranda Hip', 'southern-veranda-hip.acad'),
