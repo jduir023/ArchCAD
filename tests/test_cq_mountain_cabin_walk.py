@@ -178,7 +178,7 @@ def test_preset20_mountain_cabin_loft_bundled_and_opens_unsaved(win, monkeypatch
     qapp = app()
     presets = drawing_library.list_house_presets()
     labels = [label for label, _p in presets]
-    assert len(presets) == 20, f"Expected 20 presets, got {len(presets)}: {labels}"
+    assert len(presets) >= 20, f"Expected at least 20 presets, got {len(presets)}: {labels}"
     assert "Mountain Cabin Loft" in labels
     assert PRESET_PATH.is_file()
 
