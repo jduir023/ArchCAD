@@ -3026,7 +3026,7 @@ def _house_gable_dress(raw, bb, ht, frieze_h=3.5, proud=0.3):
     return raw + extra
 
 
-def _roof_faces(bb, h, pitch, style, eave, lift, ridge=None):
+def _roof_faces(bb, h, pitch, style, eave, lift, ridge=None, rakes=(True, True)):
     minx, miny, maxx, maxy = bb
     W, D = max(maxx - minx, 1.0), max(maxy - miny, 1.0)
     e = max(0.0, float(eave))
@@ -3040,7 +3040,7 @@ def _roof_faces(bb, h, pitch, style, eave, lift, ridge=None):
         raw = _roof_hip(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'gambrel':
         raw = _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift,
-                            along_y=(ridge != 'x'))
+                            along_y=(ridge != 'x'), rakes=rakes)
     elif style == 'mansard':
         raw = _roof_mansard(minx, miny, maxx, maxy, W, D, h, pitch, e, lift)
     elif style == 'aframe':
@@ -5137,8 +5137,11 @@ def _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_default, style, n_st
         # duplex's rear unit was a gambrel across its 12 ft depth with its end wall
         # standing in the courtyard), so the wings can tie into it in valleys.
         ridge = d.get('ridge') if d.get('_wing') and d.get('ridge') in ('x', 'y') else None
+        # Dutch Colonial owner catch: a gambrel wing end tied into another roof gets no
+        # rake overhang / fly rafter (it would poke past the partner ridge).
+        rakes = tuple(d.get('_gambrel_rakes', (True, True)))
         out.extend(_roof_faces((x, y, x + w, y + h), plate, pitch, st, eave, story + 1,
-                               ridge=ridge))
+                               ridge=ridge, rakes=rakes))
     return out
 
 
@@ -6679,13 +6682,67 @@ def _roof_shed(minx, miny, maxx, maxy, W, D, h, pitch, e, lift):
     return faces
 
 
-def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True):
+def _gambrel_rake_kit(faces, ends, prof, eave_edges, e, ze, lift, along_y):
+    """Dutch Colonial owner catch (Dec 17, 2026): gambrel gable ends get the gable rake
+    kit -- the roof runs past the end wall by the rake overhang, with a fly-rafter rake
+    board (fascia) following the two-slope gambrel profile (steep lower slope and shallow
+    upper slope, both sides), a sloped soffit back to the wall under it, and the eave
+    fascia / corner returns closed across the rake overhang. ends: [(a_wall, a_out)]."""
+    fascia_h = FASCIA_H
+
+    def P(sv, a, z):
+        return (sv, a, z) if along_y else (a, sv, z)
+
+    for a_wall, a_out in ends:
+        if abs(a_out - a_wall) < 0.5:
+            continue
+        for (sa, za), (sb, zb) in zip(prof, prof[1:]):
+            if abs(sb - sa) < 0.5:
+                continue
+            _add(faces, [P(sa, a_out, za - fascia_h), P(sb, a_out, zb - fascia_h),
+                         P(sb, a_out, zb), P(sa, a_out, za)], 'fascia', lift)
+            faces[-1]['part'] = 'rake_fascia'
+            faces[-1]['fly_rafter'] = True
+            _add(faces, [P(sa, a_wall, za - fascia_h), P(sb, a_wall, zb - fascia_h),
+                         P(sb, a_out, zb - fascia_h), P(sa, a_out, za - fascia_h)],
+                 'soffit', lift)
+            faces[-1]['part'] = 'rake_soffit'
+        # Eave fascia returns across the rake overhang, and the cheek on the wall line
+        # that closes the step between the flat eave soffit and the sloped rake soffit.
+        for s_e, s_w in eave_edges:
+            lo_a, hi_a = min(a_wall, a_out), max(a_wall, a_out)
+            _add(faces, [P(s_e, lo_a, ze - fascia_h), P(s_e, hi_a, ze - fascia_h),
+                         P(s_e, hi_a, ze), P(s_e, lo_a, ze)], 'fascia', lift)
+            faces[-1]['part'] = 'rake_fascia'
+            # rake soffit height over the wall line, under the lower slope
+            run = abs(s_e - s_w)
+            k = (prof[1][1] - prof[0][1]) / max(abs(prof[1][0] - prof[0][0]), 1e-6)
+            z_w = ze + k * run - fascia_h
+            if z_w <= ze:
+                cheek = [P(s_e, a_wall, ze - fascia_h), P(s_w, a_wall, z_w),
+                         P(s_w, a_wall, ze), P(s_e, a_wall, ze)]
+            else:
+                sc = s_e + (s_w - s_e) * fascia_h / max(z_w - (ze - fascia_h), 1e-6)
+                cheek = [P(s_e, a_wall, ze - fascia_h), P(sc, a_wall, ze),
+                         P(s_e, a_wall, ze)]
+            _add(faces, cheek, 'fascia', lift)
+            faces[-1]['part'] = 'rake_fascia'
+
+
+def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True,
+                  rakes=(True, True)):
     """Steep lower slope, shallow upper slope. The gable spans the width (ridge along y)
-    unless along_y is False (ridge along x: a wing piece whose ridge runs that way)."""
+    unless along_y is False (ridge along x: a wing piece whose ridge runs that way).
+    rakes: (low end, high end) along the ridge -- gable ends get the gable-style rake
+    overhang with fly rafters and two-slope rake boards (off on an end tied into
+    another roof)."""
     faces = []
     steep = min(16.0, pitch + 6.0) / 12.0
     shallow = max(3.0, pitch * 0.55) / 12.0
     along_y = bool(along_y)
+    r = _rake_overhang(e) if e >= 1 else 0.0
+    rk0 = r if (rakes is None or rakes[0]) else 0.0
+    rk1 = r if (rakes is None or rakes[1]) else 0.0
     if along_y:
         run = W / 2
         b = run * 0.42
@@ -6694,19 +6751,24 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True)
         midx = (minx + maxx) / 2
         xl, xr = minx + b, maxx - b
         ze = h - e * steep
-        _add(faces, [(minx - e, miny, ze), (minx - e, maxy, ze),
-                     (xl, maxy, z_b), (xl, miny, z_b)], 'roof', lift)
-        _add(faces, [(xl, miny, z_b), (xl, maxy, z_b),
-                     (midx, maxy, rz), (midx, miny, rz)], 'roof', lift)
-        _add(faces, [(maxx + e, miny, ze), (maxx + e, maxy, ze),
-                     (xr, maxy, z_b), (xr, miny, z_b)], 'roof', lift)
-        _add(faces, [(xr, miny, z_b), (xr, maxy, z_b),
-                     (midx, maxy, rz), (midx, miny, rz)], 'roof', lift)
+        y0, y1 = miny - rk0, maxy + rk1
+        _add(faces, [(minx - e, y0, ze), (minx - e, y1, ze),
+                     (xl, y1, z_b), (xl, y0, z_b)], 'roof', lift)
+        _add(faces, [(xl, y0, z_b), (xl, y1, z_b),
+                     (midx, y1, rz), (midx, y0, rz)], 'roof', lift)
+        _add(faces, [(maxx + e, y0, ze), (maxx + e, y1, ze),
+                     (xr, y1, z_b), (xr, y0, z_b)], 'roof', lift)
+        _add(faces, [(xr, y0, z_b), (xr, y1, z_b),
+                     (midx, y1, rz), (midx, y0, rz)], 'roof', lift)
         _add(faces, [(minx, miny, h), (xl, miny, z_b), (midx, miny, rz),
                      (xr, miny, z_b), (maxx, miny, h)], 'gable', lift)
         _add(faces, [(minx, maxy, h), (maxx, maxy, h), (xr, maxy, z_b),
                      (midx, maxy, rz), (xl, maxy, z_b)], 'gable', lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, True)
+        ends = ([(miny, y0)] if rk0 >= 0.5 else []) + ([(maxy, y1)] if rk1 >= 0.5 else [])
+        _gambrel_rake_kit(faces, ends,
+                          [(minx - e, ze), (xl, z_b), (midx, rz), (xr, z_b), (maxx + e, ze)],
+                          [(minx - e, minx), (maxx + e, maxx)], e, ze, lift, True)
     else:
         run = D / 2
         b = run * 0.42
@@ -6715,19 +6777,24 @@ def _roof_gambrel(minx, miny, maxx, maxy, W, D, h, pitch, e, lift, along_y=True)
         midy = (miny + maxy) / 2
         yb, yt = miny + b, maxy - b
         ze = h - e * steep
-        _add(faces, [(minx, miny - e, ze), (maxx, miny - e, ze),
-                     (maxx, yb, z_b), (minx, yb, z_b)], 'roof', lift)
-        _add(faces, [(minx, yb, z_b), (maxx, yb, z_b),
-                     (maxx, midy, rz), (minx, midy, rz)], 'roof', lift)
-        _add(faces, [(minx, maxy + e, ze), (maxx, maxy + e, ze),
-                     (maxx, yt, z_b), (minx, yt, z_b)], 'roof', lift)
-        _add(faces, [(minx, yt, z_b), (minx, midy, rz),
-                     (maxx, midy, rz), (maxx, yt, z_b)], 'roof', lift)
+        x0, x1 = minx - rk0, maxx + rk1
+        _add(faces, [(x0, miny - e, ze), (x1, miny - e, ze),
+                     (x1, yb, z_b), (x0, yb, z_b)], 'roof', lift)
+        _add(faces, [(x0, yb, z_b), (x1, yb, z_b),
+                     (x1, midy, rz), (x0, midy, rz)], 'roof', lift)
+        _add(faces, [(x0, maxy + e, ze), (x1, maxy + e, ze),
+                     (x1, yt, z_b), (x0, yt, z_b)], 'roof', lift)
+        _add(faces, [(x0, yt, z_b), (x0, midy, rz),
+                     (x1, midy, rz), (x1, yt, z_b)], 'roof', lift)
         _add(faces, [(minx, miny, h), (minx, yb, z_b), (minx, midy, rz),
                      (minx, yt, z_b), (minx, maxy, h)], 'gable', lift)
         _add(faces, [(maxx, miny, h), (maxx, maxy, h), (maxx, yt, z_b),
                      (maxx, midy, rz), (maxx, yb, z_b)], 'gable', lift)
         _eave_kit(faces, minx, miny, maxx, maxy, e, ze, h, lift, False)
+        ends = ([(minx, x0)] if rk0 >= 0.5 else []) + ([(maxx, x1)] if rk1 >= 0.5 else [])
+        _gambrel_rake_kit(faces, ends,
+                          [(miny - e, ze), (yb, z_b), (midy, rz), (yt, z_b), (maxy + e, ze)],
+                          [(miny - e, miny), (maxy + e, maxy)], e, ze, lift, False)
     return faces
 
 
@@ -11670,9 +11737,11 @@ def _tied_shape_wing_faces(pieces, wall_h, roof_pitch, eave_in, style, n_stories
         x, y = float(q.get('x', 0)), float(q.get('y', 0))
         return (x, y, x + float(q.get('w', 0)), y + float(q.get('h', 0)))
 
-    def build(q, r=None):
+    def build(q, r=None, rakes=None):
         if r is not None:
             q = dict(q, x=r[0], y=r[1], w=r[2] - r[0], h=r[3] - r[1])
+        if rakes is not None:
+            q = dict(q, _gambrel_rakes=tuple(rakes))
         return _drawn_shape_roof_faces(pieces, wall_h, roof_pitch, eave_in, style,
                                        n_stories, pieces=[q]) or []
 
@@ -11757,7 +11826,11 @@ def _tied_shape_wing_faces(pieces, wall_h, roof_pitch, eave_in, style, n_stories
                 f['_piece_idx'] = i
             out.extend(a['faces'])
             continue
-        fs = build(q, tuple(ext))
+        rk = None
+        if style == 'gambrel':
+            k_lo, k_hi = (1, 3) if a['axis'] == 'y' else (0, 2)
+            rk = (ext[k_lo] >= ra[k_lo] - 0.5, ext[k_hi] <= ra[k_hi] + 0.5)
+        fs = build(q, tuple(ext), rk)
         for b in partners:
             fs = _clip_faces_above_roof(fs, _roof_planes(b['faces']), _roof_xy_box(b))
         for f in fs:

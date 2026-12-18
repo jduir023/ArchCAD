@@ -10704,6 +10704,8 @@ class MainWindow(QMainWindow):
                         self._ensure_tb_floor(st)
                 if self._cmb_plan_floor.currentIndex() != 0:
                     self._cmb_plan_floor.setCurrentIndex(0)
+                else:
+                    self._sync_draw_elev_to_floor(None)
             self._on_selection_changed(self._canvas.scene().selectedItems())
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._after_plan_loaded')
@@ -14016,6 +14018,7 @@ class MainWindow(QMainWindow):
         else:
             want = int(want)
         self._canvas.set_plan_floor(want)
+        self._sync_draw_elev_to_floor(want)
         self._ensure_tb_floor(want)
         tb = getattr(self, '_tb_floor', None)
         if tb is not None:
@@ -14026,6 +14029,31 @@ class MainWindow(QMainWindow):
                 tb.blockSignals(False)
 
     ADD_FLOOR_CHOICES = (('Basement (below the 1st floor)', 0), ('2nd floor (upper)', 2))
+
+    def _sync_draw_elev_to_floor(self, story):
+        """Dutch Colonial walk bug: the Room tool's floor (Design tab Elevation story and
+        Floor box) follows the floor shown. 2nd floor draws at that floor's height;
+        Basement, 1st floor, and All floors draw at 0, so a Basement added after the 2nd
+        floor (and a Porch / Deck drawn in All floors) no longer keeps the 2nd floor's
+        8 ft and floats in 3D. All floors draws on the 1st floor."""
+        if not hasattr(self, '_cmb_elev_story') or not hasattr(self, '_elev_floor'):
+            return
+        from items import story_to_index
+        if story in (None, '', 'all'):
+            story = 1
+        story = int(story)
+        k = story_to_index(story)
+        if self._cmb_elev_story.currentIndex() != k:
+            self._cmb_elev_story.setCurrentIndex(k)   # 2nd floor fills the story height
+        if story >= 2:
+            if self._elev_floor.value() < 1.0:
+                ceil = 9.0
+                if hasattr(self, '_est_ceil_ht'):
+                    ceil = float(self._est_ceil_ht.value()) or 9.0
+                self._elev_floor.setValue((story - 1) * ceil * 12.0)
+        elif abs(self._elev_floor.value()) > 0.01:
+            self._elev_floor.setValue(0.0)
+        self._on_elev_changed()
 
     def _ensure_tb_floor(self, story):
         # Floor switcher entry for a floor (Basement shows once it is added or drawn).
@@ -14913,6 +14941,10 @@ class MainWindow(QMainWindow):
             if hasattr(self, '_est_ceil_ht'):
                 ceil = float(self._est_ceil_ht.value()) or 9.0
             self._elev_floor.setValue(ceil * 12.0)
+        elif idx != 1 and self._elev_floor.value() > 0.5:
+            # Dutch Colonial walk bug: picking 1st floor or Basement in the Design tab
+            # drops the 2nd floor's height, the same as the floor switcher.
+            self._elev_floor.setValue(0.0)
         self._on_elev_changed()
 
     def _on_elev_changed(self, *_):
