@@ -662,7 +662,7 @@ def plan_layout(scene, ground_z):
     # door leaves near the first floor (entry and garage doors); hardscape keeps the ones on the
     # front face
     fl = min([z0 for _r, z0, _p in body.values()] + [z for z, _m in floors]) if (body or floors) else ground_z
-    dl = sorted({_r4(r) for r, z0 in doors if z0 <= fl + 24.0})
+    dl = sorted({_r4(r) for r, z0 in doors if z0 <= max(fl, 0.0) + 24.0})
     dz = {}
     for r, z0 in doors:
         if _r4(r) in dl:

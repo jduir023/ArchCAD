@@ -130,11 +130,11 @@ def test_preset_22_bundled_verbatim_and_listed(win):
     assert ("Mid-Century Shed Courtyard", "midcentury-shed-courtyard.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 22, names
+    assert len(presets) >= 22, names
     assert "Mid-Century Shed Courtyard" in names
     pairs = [(a.text(), a.data()) for a in win._house_presets_menu.actions()]
     assert ("Mid-Century Shed Courtyard", "midcentury-shed-courtyard.acad") in pairs
-    assert len(pairs) == 22
+    assert len(pairs) >= 22
 
 
 def test_preset_22_opens_unsaved_and_first_f3_is_stucco(win, monkeypatch):

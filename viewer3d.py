@@ -2386,10 +2386,15 @@ def _implied_walls_from_rooms(items, wall_h, drawn=None):
                     continue
                 interior = (_inside(mx + nx, my + ny, story)
                             and _inside(mx - nx, my - ny, story))
+                wz0, wh = key0[1], key0[2]
+                if not interior and d.get('_garage_slab_z') is not None:
+                    _slab_z = float(d['_garage_slab_z'])
+                    wh = (wz0 + wh) - _slab_z
+                    wz0 = _slab_z
                 walls.append({
                     'x1': px1, 'y1': py1, 'x2': px2, 'y2': py2,
                     'seg': seg, 't': 3.5, 'ext': not interior, 'story': story,
-                    'z0': key0[1], 'height': key0[2], 'ops': [],
+                    'z0': wz0, 'height': wh, 'ops': [],
                 })
     return walls
 
@@ -7584,6 +7589,21 @@ def _floors(faces, rooms, wall_h, framed=()):
         x, y, w, l = d['x'], d['y'], d['w'], d['h']
         if w < 2 or l < 2:
             continue
+        if d.get('_garage_slab_z') is not None:
+            _sz = float(d['_garage_slab_z'])
+            _gz = float(d.get('_garage_grade_z', _sz - 4.0))
+            _st = len(faces)
+            _prism(faces, [(x, y), (x + w, y), (x + w, y + l), (x, y + l)],
+                   _gz, _sz, 'foundation', 0)
+            _mark_part(faces, _st, 'garage_slab')
+            if not d.get('_loft'):
+                inset = 4.0
+                _add(faces, [(x + inset, y + inset, z + ht - 0.6),
+                             (x + w - inset, y + inset, z + ht - 0.6),
+                             (x + w - inset, y + l - inset, z + ht - 0.6),
+                             (x + inset, y + l - inset, z + ht - 0.6)],
+                     'ceiling', story)
+            continue
         # Floor tiles let a cutaway open half a room. The ceiling stays one
         # quad so it doesn't turn into a grid of seams.
         chunk = []
@@ -9753,42 +9773,54 @@ def _flat_joists(faces, poly, z_top, bb):
 
 
 def _clip_wing_frame_to_shown(qraw, qb, shown):
-    """Clip one wing's framing roof planes to the displayed roof piece of that wing."""
+    """Clip one wing's framing roof planes to the displayed roof faces of that wing.
+    Matches each uncut wing slope in qraw against coplanar overlapping 'roof' faces
+    in shown so multi-slope roofs (Gambrel, Mansard, A-frame) keep every slope while
+    tied/clipped wings (e.g. U-shape Shed) stay strictly inside the displayed roof."""
     if not qraw or not shown:
         return qraw
-    cx = (float(qb[0]) + float(qb[2])) / 2.0
-    cy = (float(qb[1]) + float(qb[3])) / 2.0
-    best = None
-    best_d = None
-    for f in shown:
-        if f.get('m') != 'roof' or len(f.get('v') or []) < 3:
+    shown_planes = []
+    for sf in shown:
+        if sf.get('m') != 'roof' or len(sf.get('v') or []) < 3:
             continue
-        vs = f['v']
-        fx = (min(p[0] for p in vs) + max(p[0] for p in vs)) / 2.0
-        fy = (min(p[1] for p in vs) + max(p[1] for p in vs)) / 2.0
-        d = (fx - cx) ** 2 + (fy - cy) ** 2
-        if best_d is None or d < best_d:
-            best_d = d
-            best = (min(p[0] for p in vs), min(p[1] for p in vs),
-                    max(p[0] for p in vs), max(p[1] for p in vs))
-    if best is None:
+        svs = [tuple(map(float, p)) for p in sf['v']]
+        spl = _plane_of(svs)
+        if spl is None:
+            continue
+        so, sn = spl
+        sxs = [p[0] for p in svs]; sys_ = [p[1] for p in svs]
+        shown_planes.append((sf, svs, so, sn, min(sxs), min(sys_), max(sxs), max(sys_)))
+    if not shown_planes:
         return qraw
-    x0, y0, x1, y1 = (float(v) for v in best)
     out = []
     for f in qraw:
         if f.get('m') != 'roof' or len(f.get('v') or []) < 3:
             out.append(f)
             continue
         vs = [tuple(map(float, p)) for p in f['v']]
-        for axis, limit, keep_ge in ((0, x0, True), (0, x1, False),
-                                     (1, y0, True), (1, y1, False)):
-            vs = _clip_poly_half(vs, axis, limit, keep_ge)
-            if len(vs) < 3:
-                break
-        if len(vs) >= 3:
-            g = dict(f)
-            g['v'] = vs
-            out.append(g)
+        pl = _plane_of(vs)
+        if pl is None:
+            continue
+        o, nrm = pl
+        fx0 = min(p[0] for p in vs); fx1 = max(p[0] for p in vs)
+        fy0 = min(p[1] for p in vs); fy1 = max(p[1] for p in vs)
+        for sf, svs, so, sn, sx0, sy0, sx1, sy1 in shown_planes:
+            if sx1 <= fx0 + 1.0 or sx0 >= fx1 - 1.0 or sy1 <= fy0 + 1.0 or sy0 >= fy1 - 1.0:
+                continue
+            if abs(float(np.dot(sn, nrm))) < 0.999:
+                continue
+            if abs(float(np.dot(so - o, nrm))) > 1.5:
+                continue
+            clipped = svs
+            for axis, limit, keep_ge in ((0, fx0, True), (0, fx1, False),
+                                         (1, fy0, True), (1, fy1, False)):
+                clipped = _clip_poly_half(clipped, axis, limit, keep_ge)
+                if len(clipped) < 3:
+                    break
+            if len(clipped) >= 3 and abs(_shoelace([(p[0], p[1]) for p in clipped])) >= 4.0:
+                g = dict(sf)
+                g['v'] = clipped
+                out.append(g)
     return out
 
 
@@ -11216,16 +11248,33 @@ def _add_house_foundation(faces, walls, bb, grade_z):
         _len = float(wall['seg'][0])
         e0 = _FDN_PROUD if (id(wall), 0.0) in oc else 0.0
         e1 = _FDN_PROUD if (id(wall), _len) in oc else 0.0
-        _wall_strip(faces, wall, -half - e0, _len + half + e1,
-                    ext * (half - _FDN_T), ext * (half + _FDN_PROUD),
-                    grade_z, top, material='foundation')
-        for f in faces[start:]:
-            f['part'] = 'foundation_wall'
-            if _RICH:
-                f['m'] = 'wall_ext'
-                f['side'] = 'ext'
-                f['finish'] = {'wainscot': 'material', 'wainscot_material': 'split_face_block',
-                               'wainscot_color': _FDN_RGB, 'foundation_solid': True}
+        ohds = sorted((float(op['s0']), float(op['s1']))
+                      for op in (wall.get('ops') or ())
+                      if op.get('style') == 'overhead' or op.get('kind') == 'overhead')
+        if top - grade_z > 0.5:
+            segs = [(-half - e0, _len + half + e1)]
+            for a, b in ohds:
+                nxt = []
+                for u0, u1 in segs:
+                    if b <= u0 or a >= u1:
+                        nxt.append((u0, u1))
+                    else:
+                        if a > u0 + 0.5:
+                            nxt.append((u0, a))
+                        if b < u1 - 0.5:
+                            nxt.append((b, u1))
+                segs = nxt
+            for u0, u1 in segs:
+                _wall_strip(faces, wall, u0, u1,
+                            ext * (half - _FDN_T), ext * (half + _FDN_PROUD),
+                            grade_z, top, material='foundation')
+            for f in faces[start:]:
+                f['part'] = 'foundation_wall'
+                if _RICH:
+                    f['m'] = 'wall_ext'
+                    f['side'] = 'ext'
+                    f['finish'] = {'wainscot': 'material', 'wainscot_material': 'split_face_block',
+                                   'wainscot_color': _FDN_RGB, 'foundation_solid': True}
     # Cantilevered upper walls: a post where nothing below carries the wall line.
     def _dist(px, py, w):
         length, ux, uy, _nx, _ny = w['seg']
@@ -11367,7 +11416,8 @@ def _build_floor_framing(faces, items, rooms, bb, wall_h, kind, n_stories):
     shared = None
     first_z = None
     if kind in ('crawl', 'poured', 'piers'):
-        house_jf, deck_jf = _fl.house_floor_regions(items, _fl_settings(kind))
+        _ff_items = [d for d in items if d.get('_garage_slab_z') is None]
+        house_jf, deck_jf = _fl.house_floor_regions(_ff_items, _fl_settings(kind))
         regions = house_jf + deck_jf
         if not regions and bb and not rooms:
             minx, miny, maxx, maxy = bb
@@ -12448,6 +12498,29 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     faces: list[dict] = []
     cx = (bb[0] + bb[2]) / 2
     cy = (bb[1] + bb[3]) / 2
+    _attached_gar_ids = set()
+    if (structure != 'pole' and kind in ('crawl', 'poured')
+            and not _has_basement(items)):
+        _gz_gar = float(_grade_z(kind))
+        if _gz_gar < -8.0:
+            _s1_enc = [d for d in items if d.get('type') == 'room'
+                       and _item_story(d) == 1 and not _is_open_air_room(d)]
+            _s1_gar = [d for d in _s1_enc if _room_is_garage(d)]
+            _s1_hse = [d for d in _s1_enc if not _room_is_garage(d)]
+            if _s1_gar and _s1_hse:
+                _slab_z = _gz_gar + 4.0
+                _gar_set = {id(d) for d in _s1_gar}
+                _new_items = []
+                for d in items:
+                    if id(d) in _gar_set:
+                        nd = dict(d)
+                        nd['_garage_slab_z'] = _slab_z
+                        nd['_garage_grade_z'] = _gz_gar
+                        _new_items.append(nd)
+                        _attached_gar_ids.add(id(nd))
+                    else:
+                        _new_items.append(d)
+                items = _new_items
     rooms = [d for d in items if d.get('type') == 'room']
     # A drawn basement already forms the below-grade box; a grade-level
     # slab or crawl wall would sit inside it.
@@ -12459,8 +12532,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # gets its CMU wall under the real outside walls (_add_house_foundation at
     # the crawl grade), not four bands round the plan box (odd-angle plans).
     if (structure != 'pole' and kind == 'crawl'
-            and bool((pole or {}).get('house_foundation'))
-            and any(d.get('type') == 'wall' for d in items)):
+            and (bool((pole or {}).get('house_foundation')) or bool(_attached_gar_ids))
+            and any(d.get('type') in ('wall', 'room') for d in items)):
         house_fdn = True
     if not _has_basement(items) and structure != 'pole':
         pier_pts = None
@@ -12514,6 +12587,25 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     _clad_exposed_interior_faces(faces, items, wall_h)
     if house_fdn and not _has_basement(items):
         _add_house_foundation(faces, framed, bb, _grade_z(kind))
+        if _attached_gar_ids:
+            _gz_s = float(_grade_z(kind))
+            _gar_rects = [(float(d['x']), float(d['y']),
+                           float(d['x']) + float(d['w']), float(d['y']) + float(d['h']))
+                          for d in rooms if id(d) in _attached_gar_ids]
+            for _w in framed:
+                if _w.get('ext') or _w.get('story') != 1 or float(_w.get('z0', 0.0) or 0.0) < -1.0:
+                    continue
+                _mx = (_w['x1'] + _w['x2']) / 2.0
+                _my = (_w['y1'] + _w['y2']) / 2.0
+                if any((gx0 - 3.0 <= _mx <= gx1 + 3.0 and gy0 - 3.0 <= _my <= gy1 + 3.0
+                        and (abs(_mx - gx0) <= 3.0 or abs(_mx - gx1) <= 3.0
+                             or abs(_my - gy0) <= 3.0 or abs(_my - gy1) <= 3.0))
+                       for gx0, gy0, gx1, gy1 in _gar_rects):
+                    _hlf = float(_w.get('t') or 4.0) / 2.0
+                    _st_s = len(faces)
+                    _wall_strip(faces, _w, -_hlf, float(_w['seg'][0]) + _hlf,
+                                -_hlf, _hlf, _gz_s, 0.0, material='foundation')
+                    _mark_part(faces, _st_s, 'foundation_wall')
     access_plans = []
     # Cape Cod walk bug 12: a house with a basement keeps its front porch, stoop and
     # steps (1st-floor outside doors only; the ground stays at the same grade).
@@ -12717,7 +12809,22 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     # (one frame over the plan box poked through where wing roofs meet)
                     for _q in _wing_frame_pieces:
                         _qx, _qy = float(_q.get('x', 0)), float(_q.get('y', 0))
-                        _qb = (_qx, _qy, _qx + float(_q.get('w', 0)), _qy + float(_q.get('h', 0)))
+                        _qw, _qh = float(_q.get('w', 0)), float(_q.get('h', 0))
+                        _qb = (_qx, _qy, _qx + _qw, _qy + _qh)
+                        _qplate = float(_q.get('plate_in') or plate_z)
+                        _qarea = max(1.0, _qw * _qh)
+                        _cov_hi = sum(
+                            _rect_overlap_area(
+                                _qb,
+                                (float(_o.get('x', 0)), float(_o.get('y', 0)),
+                                 float(_o.get('x', 0)) + float(_o.get('w', 0)),
+                                 float(_o.get('y', 0)) + float(_o.get('h', 0))),
+                            )
+                            for _o in _wing_frame_pieces
+                            if float(_o.get('plate_in') or plate_z) > _qplate + 12.0
+                        )
+                        if _cov_hi >= 0.95 * _qarea:
+                            continue
                         _qraw = _drawn_shape_roof_faces(items, wall_h, roof_pitch, eave_in,
                                                         roof_style, n_stories, pieces=[_q])
                         if roof_style == 'aframe':
@@ -14501,7 +14608,7 @@ def _storey_count(faces=None, items=None) -> int:
             continue
         lift = int(f.get('lift', 1) or 0)
         zs = [pt[2] for pt in f.get('v') or ()]
-        if zs and min(zs) < -12.0:
+        if zs and min(zs) < -12.0 and lift == 0:
             has_basement = True
             continue
         if lift >= 1:
