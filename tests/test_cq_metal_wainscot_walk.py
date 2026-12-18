@@ -275,7 +275,7 @@ def test_roof_material_ribbed_metal_siding_and_metal_wainscot_roundtrip(win, tmp
 def test_preset_17_metal_wainscot_farmhouse_listed_and_opens_unsaved(win, monkeypatch):
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 17, f"Expected 17 bundled house presets, got {len(presets)}: {names}"
+    assert len(presets) >= 17, f"Expected at least 17 bundled house presets, got {len(presets)}: {names}"
     assert "Metal Wainscot Farmhouse" in names
     assert PRESET_PATH.is_file()
 

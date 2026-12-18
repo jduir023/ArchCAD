@@ -15501,6 +15501,14 @@ class Viewer3DDialog(QDialog):
         _set_combo('_fdn', foundation, by_data=True)
         if siding:
             _set_combo('_siding', siding, by_data=True)
+        # Pole Barn walk bug 1: the kept (pre-warmed) view kept its previous siding
+        # (default lap) because the combo above is set with signals blocked, so a
+        # reopened .acad / House preset showed horizontal lap siding on the first
+        # 3D open. Push the combo's siding into the view before the model swap.
+        try:
+            view.set_siding(self._siding.currentData())
+        except Exception:
+            _crash_log.note_swallowed('viewer3d.Viewer3DDialog.apply_drawing.siding')
         if shutters is not None:
             _set_combo('_shutters', shutters, by_data=True)
         view.set_model(faces, reset=True, items=items)
