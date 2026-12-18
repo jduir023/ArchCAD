@@ -3170,6 +3170,109 @@ def _roof_axis_of(f):
     return None
 
 
+
+_STEPPED_ROOF_MATS = ('roof', 'fascia', 'soffit', 'gable', 'ridge')
+
+
+def _stepped_lower_roof_clips(items, wall_h, roof_pitch, eave_in):
+    """Brick Saltbox walk (#27) bug 2: clip lines for a lower-story gable roof that
+    runs under the story above and out past a flush shared exterior wall.
+
+    A rooms-only stepped plan (Floor 2 over the front part of Floor 1, both sharing
+    the front wall) got its lower roof over the whole Floor 1 footprint: its far
+    eave, fascia and soffit poked out of the flush 2-story wall and its rafters ran
+    through the upper story. When the upper-story wing sits inside a lower wing,
+    spans it fully across one axis and is flush with it on exactly one side of the
+    other axis, the lower roof only belongs on the uncovered projection: clip it at
+    the upper wing's wall facing that projection. Returns
+    [(lower_rect, axis, limit, keep_ge, lower_plate, upper_plate), ...]."""
+    if any(d.get('type') == 'roof' for d in items or ()):
+        return []
+    pieces = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
+    def _rect(q):
+        x, y = float(q.get('x', 0)), float(q.get('y', 0))
+        return (x, y, x + float(q.get('w', 0)), y + float(q.get('h', 0)))
+    lows = [q for q in pieces if int(q.get('_story', 1) or 1) == 1 and not q.get('_cross')]
+    ups = [q for q in pieces if int(q.get('_story', 1) or 1) >= 2 and not q.get('_cross')]
+    out = []
+    tol = 2.0
+    for lq in lows:
+        L = _rect(lq)
+        for uq in ups:
+            U = _rect(uq)
+            if float(uq.get('plate_in', 0)) <= float(lq.get('plate_in', 0)) + 12.0:
+                continue
+            if _rect_overlap_area(L, U) < 0.98 * max(1.0, (U[2] - U[0]) * (U[3] - U[1])):
+                continue
+            found = []
+            for ax in (0, 1):
+                pc = 1 - ax
+                # upper wing spans the lower wing across the ridge-side axis
+                if U[pc] > L[pc] + tol or U[pc + 2] < L[pc + 2] - tol:
+                    continue
+                lo_flush = abs(U[ax] - L[ax]) <= tol
+                hi_flush = abs(U[ax + 2] - L[ax + 2]) <= tol
+                if lo_flush and U[ax + 2] < L[ax + 2] - 24.0:
+                    found.append((ax, U[ax + 2], True))
+                elif hi_flush and U[ax] > L[ax] + 24.0:
+                    found.append((ax, U[ax], False))
+            # Only a lower roof whose slopes face the flush wall and the projection
+            # (ridge parallel to the flush wall) becomes a clean lean-to; a lower
+            # ridge running into the upper wall (Metal Wainscot Farmhouse) keeps
+            # its roof.
+            if len(found) == 1 and (('x' if found[0][0] == 0 else 'y')
+                                    != str(lq.get('ridge') or 'x')):
+                ax, limit, keep_ge = found[0]
+                out.append((L, ax, float(limit), keep_ge, float(lq.get('plate_in', 0)),
+                            float(uq.get('plate_in', 0))))
+                break
+    return out
+
+
+def _clip_stepped_lower_roof(faces, items, wall_h, roof_pitch, eave_in, roof_style):
+    """Apply _stepped_lower_roof_clips to the lower roof shell and its framing."""
+    if str(roof_style or 'gable') != 'gable':
+        return faces
+    clips = _stepped_lower_roof_clips(items, wall_h, roof_pitch, eave_in)
+    if not clips:
+        return faces
+    for L, ax, limit, keep_ge, lo_plate, up_plate in clips:
+        z_lo = lo_plate - 16.0
+        z_hi = up_plate - 6.0
+        kept = []
+        for f in faces:
+            vs = f.get('v') if isinstance(f, dict) else None
+            m = f.get('m') if vs else None
+            if not vs or len(vs) < 3 or not (
+                    (m in _STEPPED_ROOF_MATS and int(f.get('lift') or 0) == 2)
+                    or m in ('roof_frame', 'hurricane')):
+                kept.append(f)
+                continue
+            zs = [float(v[2]) for v in vs]
+            if min(zs) < z_lo or max(zs) > z_hi:
+                kept.append(f)
+                continue
+            pc = 1 - ax
+            cs = [float(v[pc]) for v in vs]
+            if min(cs) < L[pc] - 40.0 or max(cs) > L[pc + 2] + 40.0:
+                kept.append(f)
+                continue
+            a_s = [float(v[ax]) for v in vs]
+            # only this lower roof: stay within its own footprint + overhangs
+            if min(a_s) < L[ax] - 40.0 or max(a_s) > L[ax + 2] + 40.0:
+                kept.append(f)
+                continue
+            nv = _clip_poly_half([tuple(float(c) for c in v) for v in vs], ax, limit, keep_ge)
+            if len(nv) < 3:
+                continue
+            if len(nv) != len(vs) or any(tuple(float(c) for c in a) != b for a, b in zip(vs, nv)):
+                f = dict(f)
+                f['v'] = nv
+            kept.append(f)
+        faces[:] = kept
+    return faces
+
+
 def _drop_buried_lower_roof(faces):
     """Victorian walk bug 2: a 2-story whose Story-2 bonus room over a front bay is an
     attic room keeps the 1st-floor roof piece (main roof over the bay, plus the cross
@@ -8532,7 +8635,9 @@ def _slab_threshold_deck(lay, deck, foundation, house_items=None):
     above the floor and across the lower part of the 1st-floor exterior doors.
     Only 3D is adjusted, so saved plans render cleanly without being rewritten and
     the takeoff / Code Check keep reading the entered height."""
-    if foundation != 'slab' or not lay or lay.get('patio'):
+    # Brick Saltbox walk (#27) bug 1: a basement foundation (first floor at z = 0,
+    # grade -6.15) gets the same threshold treatment as a slab.
+    if foundation not in ('slab', 'basement') or not lay or lay.get('patio'):
         return lay
     # A slab house never takes a ledger (takeoff_rules.ledger_allowed), so an
     # attached-looking slab deck is designed 'freestanding'; go by the deck
@@ -8559,7 +8664,7 @@ def _slab_threshold_deck(lay, deck, foundation, house_items=None):
                 return lay
         except (TypeError, ValueError):
             return lay
-    grade = _grade_z('slab')
+    grade = _grade_z(foundation)
     h = float(lay.get('height_in') or 0.0)
     if grade + h <= 0.5:          # already at (or below) the slab threshold
         return lay
@@ -8568,6 +8673,8 @@ def _slab_threshold_deck(lay, deck, foundation, house_items=None):
     out = dict(lay)
     out['height_in'] = new_h
     out['slab_threshold'] = True
+    if foundation == 'basement':
+        out['basement_threshold'] = True
     if str(deck.get('stairs_to_grade') or 'auto') == 'none':
         out['stairs'] = _tr.stair_design(0)
     else:
@@ -8682,6 +8789,31 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_
                 _axis_box(faces, px, py, ps, ps, pg + 2.0, bz0, 'porch', 1)
                 _tag_faces(faces, s0, 'woodpost')
                 _tally('deck_post')
+    # Brick Saltbox walk (#27) bug 1: a basement deck lowered to the 1st-floor
+    # threshold is only ~6 in over the high grade, but on the walkout side the
+    # ground falls to the basement grade. Size its auto stairs and guard from the
+    # drop to the ground actually under the deck's outer edge (Batch 16 walkout
+    # deck posts / stairs), so the stair opening is cut in the railing and the
+    # guard stays where the drop is over 30 in.
+    if lay.get('basement_threshold') and terrain_z is not None:
+        import takeoff_rules as _ddw
+        _cx, _cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        _side_w = _deck_stair_side(lay, house_items)
+        _ex, _ey = {'y0': (_cx, y0), 'y1': (_cx, y1),
+                    'x0': (x0, _cy), 'x1': (x1, _cy)}.get(_side_w, (_cx, _cy))
+        _gz_w = min(float(terrain_z(_ex, _ey)), float(terrain_z(_cx, _cy)))
+        if _gz_w < grade - 1.0 and str(lay.get('stairs_to_grade') or 'auto') != 'none':
+            _drop_w = top - _gz_w
+            _stw = dict(lay.get('stairs') or {})
+            _n_r = _ddw.deck_stair_risers(_drop_w)
+            _stw['risers'] = _n_r
+            _stw['treads'] = max(1, _n_r - 1)
+            _stw['riser_in'] = _drop_w / max(1, _n_r)
+            _stw['run_in'] = _stw['treads'] * float(_stw.get('tread_in') or 10.0)
+            lay = dict(lay)
+            lay['stairs'] = _stw
+            if _drop_w > 30.0:
+                lay['guard'] = True
     # guards on the open sides when the surface is more than 30 in above grade
     if lay['guard']:
         gh = lay['guard_height_in']
@@ -13023,6 +13155,11 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     _clamp_wainscot_height_in(raw_h, wall_h * n_stories),
                     trim_c)
     _drop_buried_lower_roof(faces)           # Victorian walk bug 2
+    try:
+        _clip_stepped_lower_roof(faces, _items_all, wall_h, roof_pitch, eave_in,
+                                 roof_style)   # Brick Saltbox walk (#27) bug 2
+    except Exception:
+        _crash_log.note_swallowed('viewer3d._clip_stepped_lower_roof')
     return faces
 
 
