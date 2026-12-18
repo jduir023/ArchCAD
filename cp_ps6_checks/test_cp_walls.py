@@ -25,9 +25,11 @@ def test_siding_and_stucco_get_normal_ao_and_weathering():
     stucco = pm.resolve({'key': 'stucco:#e8e0d0', 'base': '#e8e0d0'})
     assert stucco['set'] == 'WhiteStucco02' and {'normal', 'ao'} <= set(stucco['maps'])
     assert stucco['weather'] == 1.0 and stucco['tint_mode'] == 1
-    for alb in ('batten:#ffffff', 'shake:#ffffff', 'stucco:#ffffff'):
+    for alb in ('shake:#ffffff', 'stucco:#ffffff'):
         m = pm.resolve({'key': 'siding:x', 'albedo': alb, 'base': '#ffffff'})
         assert m['weather'] > 0.0 and 'normal' in m['maps'] and 'ao' in m['maps'], alb
+    mb = pm.resolve({'key': 'siding:x', 'albedo': 'batten:12:2.5', 'base': '#ffffff'})
+    assert mb['weather'] > 0.0 and 'normal' in mb['maps'] and mb['set'] is None
     # CP r9: lap siding is procedural vinyl - flat colour, no maps (no grain / nails / seams), light weathering
     m = pm.resolve({'key': 'siding:x', 'albedo': 'lap:#ffffff', 'base': '#ffffff'})
     assert m['set'] == 'proc:vinyl_lap' and m['maps'] == {} and 0.0 < m['weather'] <= 0.5

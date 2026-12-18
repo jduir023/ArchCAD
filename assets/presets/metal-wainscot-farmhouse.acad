@@ -1,0 +1,186 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "b694c934-610a-4c70-a30a-e5a1cd78a1ad",
+      "x": -360.0,
+      "y": -168.0,
+      "w": 480.0,
+      "h": 336.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "08ee762f-8c74-4c2a-9594-9e6e5267e5f1",
+      "x": -360.0,
+      "y": -168.0,
+      "w": 288.0,
+      "h": 336.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "8ff71b7f-b9a1-496c-955e-4c475fbfa0e5",
+      "x": -360.0,
+      "y": -168.0,
+      "w": 480.0,
+      "h": 336.0,
+      "label": "",
+      "_story": 0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "60fb32a5-8ec0-452b-8c19-43239a34cc8b",
+      "x": 120.0,
+      "y": -120.0,
+      "w": 240.0,
+      "h": 288.0,
+      "label": "Garage",
+      "kind": "Garage",
+      "height_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "41c663db-d82f-4f7a-b315-8ffa3317e7b6",
+      "x": -288.0,
+      "y": 168.0,
+      "w": 336.0,
+      "h": 96.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Porch",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "e8e1e1d1-a824-4946-8659-02b202862ea0",
+      "x": -216.0,
+      "y": -300.0,
+      "w": 192.0,
+      "h": 132.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Deck",
+      "deck_cover": {
+        "style": "none",
+        "roofing": "metal",
+        "pitch": 2.0
+      },
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "60468023-0e76-4001-892e-1a13dbbc2abc",
+      "x": 336.0,
+      "y": 168.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 180.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "cf3c5d32-1c6e-437b-8241-52b720017693",
+      "x": -102.0,
+      "y": 168.0,
+      "width": 36.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "e9183345-25f0-449b-b0a5-c8e6bf179ea8",
+      "x": -156.0,
+      "y": -168.0,
+      "width": 72.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "door_style": "entry",
+      "door_type": "slider",
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "f0290605-20ad-4b42-840b-7c5a3a0ec4a5",
+      "x1": 18.0,
+      "y1": -168.0,
+      "x2": 54.0,
+      "y2": -168.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "9f07013f-2bb9-44ac-a462-ad60ad165b40",
+      "x1": -210.0,
+      "y1": 168.0,
+      "x2": -246.0,
+      "y2": 168.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "ba2d47d4-dc21-403e-9839-e6b62bf811dc",
+      "x1": 30.0,
+      "y1": 168.0,
+      "x2": -6.0,
+      "y2": 168.0,
+      "height": 36.0,
+      "layer_idx": 0
+    }
+  ],
+  "foundation": "basement",
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "wainscot_on": true,
+    "wainscot_height_ft": 3.0,
+    "wainscot_material": "stone_veneer",
+    "wainscot_color": "Ashfall",
+    "deck_cover": {
+      "style": "awning",
+      "roofing": "metal",
+      "pitch": 2.0
+    },
+    "siding_pick": "vinyl_channel"
+  }
+}

@@ -85,14 +85,15 @@ _EST_MANAGED_KEYS = frozenset((
     'roof_pitch', 'floor_system', 'crawl_space_ht_in', 'plate_count', 'joist_size',
     'include_siding', 'siding_color', 'trim_color',
     'siding_pick', 'siding_3d', 'stone_accent', 'walkout', 'roof_style_3d',
-    'glass_gable',
+    'roof_material', 'glass_gable',
 ))
 
 # Hillside walk (Dec 16): building-wide picks saved with the plan (.acad estimator
 # block). None = the default; keys are written only when set, so old files stay
 # byte-identical. siding_3d is a 3D-only siding look over an estimator siding choice.
 _PLAN_BLDG_DEFAULT = {'siding_pick': None, 'siding_3d': None, 'stone_accent': None,
-                      'walkout': None, 'roof_style_3d': None, 'glass_gable': None}
+                      'walkout': None, 'roof_style_3d': None, 'roof_material': None,
+                      'glass_gable': None}
 # Bug 5: roof style picker. Gable / Hip are the Materials stick (or truss) roof style;
 # the others are saved as roof_style_3d and drive the 3D roof.
 ROOF_STYLE_CHOICES = (('gable', 'Gable'), ('hip', 'Hip'), ('shed', 'Shed (low slope)'),
@@ -103,6 +104,7 @@ _SHAPE_ROOF_KEYS = ('shed', 'flat', 'gambrel', 'mansard', 'aframe')
 # Cape Cod walk bug 10: a building Hip pick is saved too (drawn roof pieces follow it).
 _BLDG_ROOF_PICK_KEYS = _SHAPE_ROOF_KEYS + ('hip',)
 STONE_ACCENTS = (('none', 'None'), ('wainscot', 'Stone wainscot'),
+                 ('metal_wainscot', 'Metal wainscot'),
                  ('lower', 'Lower-level stone'), ('both', 'Wainscot + lower level'))
 
 
@@ -136,6 +138,9 @@ def _read_plan_bldg(path):
         out['stone_accent'] = 'lower'
     if est.get('roof_style_3d') in _BLDG_ROOF_PICK_KEYS:
         out['roof_style_3d'] = est['roof_style_3d']
+    from viewer3d import ROOF_MATERIAL_IDS as _RMIDS
+    if est.get('roof_material') in _RMIDS:
+        out['roof_material'] = est['roof_material']
     if est.get('glass_gable') in ('front', 'both'):
         out['glass_gable'] = est['glass_gable']      # A-frame walk bug 8
     from viewer3d import WALKOUT_CHOICES
@@ -3736,7 +3741,16 @@ class MainWindow(QMainWindow):
         self._prop_bldg_roof.activated.connect(
             lambda i: (self._set_plan_roof_style(self._prop_bldg_roof.itemData(i)),
                        self._clear_piece_roof_styles()))
+        from viewer3d import ROOF_MATERIAL_CHOICES as _RMC
+        self._prop_bldg_roof_mat = QComboBox()
+        for _k, _l in _RMC:
+            self._prop_bldg_roof_mat.addItem(_l, _k)
+        self._prop_bldg_roof_mat.setToolTip(
+            'Roof material for main, garage, wing and dormer roofs. Saved with the plan.')
+        self._prop_bldg_roof_mat.activated.connect(
+            lambda i: self._set_plan_roof_material(self._prop_bldg_roof_mat.itemData(i)))
         bfm.addRow('Roof style:', self._prop_bldg_roof)
+        bfm.addRow('Roof material:', self._prop_bldg_roof_mat)
         bfm.addRow('Siding:', self._prop_bldg_siding)
         bfm.addRow('Stone accent:', self._prop_bldg_stone)
         bfm.addRow('Walkout:', self._prop_bldg_walkout)
@@ -6913,6 +6927,9 @@ class MainWindow(QMainWindow):
         else:
             roofing = ('metal' if 'Metal' in self._est_roofing_type.currentText()
                        else 'shingles')
+        _rm_pick = self._plan_bldg_get('roof_material')
+        if _rm_pick in ('shingles', 'ribbed_metal', 'standing_seam'):
+            roofing = _rm_pick
         # Roof system combo holds the document's estimator.roof_framing
         # (roof_framing_from_acad on open: missing = stick). Same aliases.
         roof_sys = getattr(self, '_est_roof_system', None)
@@ -6927,7 +6944,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_est_wain_on') and (
                 (structure != 'pole' and bkey in _ENCLOSED_KEYS)
                 or (structure == 'pole'
-                    and self._plan_stone_accent() in ('wainscot', 'both'))):
+                    and self._plan_stone_accent() in ('wainscot', 'metal_wainscot', 'both'))):
             # Barndo walk bug 5: a barndominium (pole barn) shows the Stone accent
             # wainscot picked in Building properties too.
             wst = self._est_wain_state()
@@ -6988,6 +7005,8 @@ class MainWindow(QMainWindow):
         sidx = dlg._siding.findData(sid)
         if sidx >= 0 and dlg._siding.currentIndex() != sidx:
             dlg._siding.setCurrentIndex(sidx)
+        if hasattr(dlg, 'set_roof_material'):
+            dlg.set_roof_material(self._plan_roof_material())
         dlg._stories = stories
         dlg._upper.blockSignals(True)
         dlg._upper.setEnabled(dlg._rebuild is not None and stories >= 2)
@@ -8104,6 +8123,9 @@ class MainWindow(QMainWindow):
     def _bind_3d_signals(self, dlg):
         try:
             dlg.on_roof_picked = self._roof_style_picked_in_3d      # Duplex walk bug 5
+            dlg.on_roof_material_picked = self._roof_material_picked_in_3d
+            if hasattr(dlg, 'set_roof_material'):
+                dlg.set_roof_material(self._plan_roof_material())
         except Exception:
             _crash_log.note_swallowed('mainwindow.MainWindow._bind_3d_signals.roof')
         view = getattr(dlg, '_view', None)
@@ -10937,14 +10959,18 @@ class MainWindow(QMainWindow):
     def _plan_stone_accent(self) -> str:
         import wainscot_catalog as wc
         wst = self._est_wain_state() if hasattr(self, '_est_wain_on') else {'on': False}
-        stone_wain = bool(wst.get('on')) and 'stone' in str(wc.material(wst.get('material'))['id'])
+        mat_id = str(wc.material(wst.get('material'))['id']) if wst.get('on') else ''
+        stone_wain = bool(wst.get('on')) and 'stone' in mat_id
+        metal_wain = bool(wst.get('on')) and mat_id == 'metal_panel'
         lower = self._plan_bldg_get('stone_accent') == 'lower'
         if stone_wain and lower:
             return 'both'
+        if metal_wain and not lower:
+            return 'metal_wainscot'
         return 'lower' if lower else ('wainscot' if stone_wain else 'none')
 
     def _set_plan_stone_accent(self, key):
-        """Want 3: stone accent. Wainscot = the Materials wainscot in stone veneer
+        """Want 3: wainscot / stone accent. Wainscot = stone veneer or metal panel
         (takeoff + 3D); lower level = stone on exposed basement walls (3D)."""
         key = str(key or 'none')
         if key not in {k for k, _l in STONE_ACCENTS}:
@@ -10957,12 +10983,45 @@ class MainWindow(QMainWindow):
                     self._est_set_wain(True, wst['height_ft'] or 3.0, 'stone_veneer')
                     self._est_mark_settings_dirty()
                     self._est_on_materials_changed()
-            elif wst['on'] and 'stone' in str(wst['material']):
+            elif key == 'metal_wainscot':
+                if not (wst['on'] and str(wst['material']) == 'metal_panel'):
+                    self._est_set_wain(True, wst['height_ft'] or 3.0, 'metal_panel', 'Charcoal Gray')
+                    self._est_mark_settings_dirty()
+                    self._est_on_materials_changed()
+            elif wst['on'] and ('stone' in str(wst['material']) or str(wst['material']) == 'metal_panel'):
                 self._est_set_wain(False, wst['height_ft'], wst['material'], wst['color'])
                 self._est_mark_settings_dirty()
                 self._est_on_materials_changed()
         self._fill_prop_bldg()
         self._sync_open_3d(reset=False)
+
+    def _plan_roof_material(self) -> str:
+        from viewer3d import ROOF_MATERIAL_IDS as _RMIDS, DEFAULT_ROOF_MATERIAL as _DRM
+        rm = self._plan_bldg_get('roof_material')
+        if rm in _RMIDS:
+            return rm
+        return _DRM
+
+    def _set_plan_roof_material(self, key, rebuild_3d=True):
+        from viewer3d import ROOF_MATERIAL_IDS as _RMIDS, DEFAULT_ROOF_MATERIAL as _DRM
+        key = str(key or _DRM)
+        if key not in _RMIDS:
+            return
+        self._plan_bldg_set('roof_material', None if key == _DRM else key)
+        self._fill_prop_bldg()
+        dlg = getattr(self, '_viewer3d_dialog', None)
+        if dlg is not None and hasattr(dlg, 'set_roof_material'):
+            try:
+                dlg.set_roof_material(key)
+            except RuntimeError:
+                pass
+        if rebuild_3d:
+            self._sync_open_3d(reset=False)
+
+    def _roof_material_picked_in_3d(self, key):
+        if getattr(self, '_3d_rebuilding', False):
+            return
+        self._set_plan_roof_material(key, rebuild_3d=False)
 
     def _plan_roof_style(self) -> str:
         rs = self._plan_bldg_get('roof_style_3d')
@@ -11048,6 +11107,7 @@ class MainWindow(QMainWindow):
             return
         for cmb, val in ((self._prop_bldg_siding, self._est_viewer_siding()),
                          (self._prop_bldg_roof, self._plan_roof_style()),
+                         (self._prop_bldg_roof_mat, self._plan_roof_material()),
                          (self._prop_bldg_stone, self._plan_stone_accent()),
                          (self._prop_bldg_walkout, self._plan_bldg_get('walkout') or 'auto'),
                          (self._prop_bldg_glass, self._plan_bldg_get('glass_gable') or 'none')):

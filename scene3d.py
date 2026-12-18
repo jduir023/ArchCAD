@@ -148,6 +148,8 @@ def siding_texture(sid):
         n = max(1, int(round(48.0 / e)))
         name = f"lap:{e:g}:{sid.get('joint', 'bottom')}"
         return name, name, (48.0, e * n)
+    if kind == 'macdrib':
+        return ('macdrib', 'macdrib', (METAL_COVER_IN, METAL_COVER_IN))
     if kind == 'batten':
         sp = float(sid.get('spacing', 12.0) or 12.0)
         bw = float(sid.get('batten', 2.5) or 2.5)
@@ -277,16 +279,22 @@ class MaterialResolver:
             return f"drywall:{_hexn(rgb or self.pal.get('wall_int'))}"
         if m == 'roof':
             if det in ('mac_d', 'macd'):
-                col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+                col = _hexn(rgb or self.pal.get('roof') or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
                 return f'macdroof:{col}'
+            if det == 'standing_seam':
+                col = _hexn(rgb or self.pal.get('roof') or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+                return f'standingseam:{col}'
             if v3.low_slope_membrane(f.get('v'), det):
                 # Colonial walk bug 6: a flat roof is a membrane, not shingles.
                 return f'membrane:{v3.MEMBRANE_COLOR}'
             col = _hexn(rgb or self.pal.get('roof'), DEFAULT_ROOF_COLOR)
             return f"{'metalroof' if det == 'metal' else 'shingle'}:{col}"
         if m == 'ridge' and det in ('mac_d', 'macd'):
-            col = _hexn(rgb or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+            col = _hexn(rgb or self.pal.get('roof') or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
             return f'macdroof:{col}'
+        if m == 'ridge' and det == 'standing_seam':
+            col = _hexn(rgb or self.pal.get('roof') or DEFAULT_ROOF_COLOR, DEFAULT_ROOF_COLOR)
+            return f'standingseam:{col}'
         if m == 'ridge' and det in ('shingles', 'shingle') and v3.low_slope_cap(f, det):
             # A-frame walk bug 3: a low-slope wing (garage at 1/12) has no shingle ridge cap.
             return f'membrane:{v3.MEMBRANE_COLOR}'
@@ -481,6 +489,15 @@ class MaterialResolver:
                                 normal_strength=2.8,
                                 tile=(METAL_COVER_IN, METAL_COVER_IN),
                                 specular=0.78, clearcoat=0.45)
+        if kind == 'standingseam':
+            # Architectural standing-seam metal roof: crisp narrow vertical
+            # lock seams at 16 in o.c. running eave-to-ridge.
+            return MaterialSpec(key, arg, roughness=0.25, metalness=0.12,
+                                albedo='standingseam', normal='standingseam',
+                                roughness_map='standingseam',
+                                normal_strength=2.6,
+                                tile=(48.0, 48.0),
+                                specular=0.75, clearcoat=0.40)
         if kind == 'wain':
             return self._make_wain(key, arg)
         if kind == 'stone':
@@ -492,6 +509,11 @@ class MaterialResolver:
             sid_id, _, col = arg.partition(':')
             sid = v3.SIDING_BY_ID.get(sid_id, v3.SIDING_BY_ID[v3.DEFAULT_SIDING])
             alb, nrm, tile = siding_texture(sid)
+            if sid.get('kind') == 'macdrib':
+                return MaterialSpec(key, _tone_white(col), roughness=0.24, metalness=0.10,
+                                    albedo=alb, normal=nrm, roughness_map=alb,
+                                    normal_strength=2.8, tile=tile,
+                                    specular=0.75, clearcoat=0.42)
             masonry = sid.get('kind') == 'masonry'
             return MaterialSpec(key, '#ffffff' if masonry else _tone_white(col),
                                 roughness=0.9 if masonry else 0.62, albedo=alb, normal=nrm,
@@ -986,12 +1008,20 @@ def texture_maps(name, n=None):
         lum *= 0.96 + 0.06 * fine
     elif kind == 'batten':
         sp_s, _, bw_s = arg.partition(':')
-        sp, bw = float(sp_s), float(bw_s)
+        try:
+            sp, bw = float(sp_s), float(bw_s)
+        except (TypeError, ValueError):
+            sp, bw = 12.0, 2.5
         cols = max(1, int(round(48.0 / sp)))
         x = (uu * cols) % 1.0 * sp
         on = np.abs(x - sp / 2.0) < bw / 2.0
-        height = np.where(on, 1.0, 0.0)
-        lum = np.where(on, 1.0, 0.94) * (0.97 + 0.05 * fine)
+        if bw < 1.2:
+            # Vertical channel: recessed narrow vertical groove every sp inches.
+            height = np.where(on, 0.0, 1.0)
+            lum = np.where(on, 0.80, 1.0) * (0.98 + 0.04 * fine)
+        else:
+            height = np.where(on, 1.0, 0.0)
+            lum = np.where(on, 1.0, 0.93) * (0.98 + 0.04 * fine)
     elif kind == 'shake':
         rows = 6
         t = (vv * rows) % 1.0
@@ -1028,6 +1058,16 @@ def texture_maps(name, n=None):
         height = (1.0 - t) * 1.15 + 0.35 * grit
         height = np.where(np.abs(x - 0.5) > 0.49, height * 0.25, height)
         height = np.where(t < 0.07, height * 0.3, height)
+    elif kind == 'standingseam':
+        # Standing seam metal roof: 3 vertical lock seams across 48 in (16 in o.c.).
+        per = 16.0
+        x = (uu * 48.0) % per
+        d = np.abs(x - per / 2.0)
+        seam = np.clip(1.0 - np.maximum(d - 0.22, 0.0) / 0.35, 0.0, 1.0)
+        height = seam
+        sidewall = (d > 0.22) & (d < 0.70)
+        lum = np.where(sidewall, 0.82, np.where(d <= 0.22, 1.05, 1.0)) * (0.99 + 0.02 * fine)
+        rough_override = np.where(seam > 0.4, 0.20, 0.28).astype(np.float32)
     elif kind == 'metalrib':
         ribs = METAL_COVER_IN / METAL_RIB_OC_IN       # tile = one 3' sheet
         x = (uu * ribs) % 1.0 * METAL_RIB_OC_IN       # major rib every 12 in

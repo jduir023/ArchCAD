@@ -54,7 +54,7 @@ def test_r9_lap_siding_resolves_to_procedural_vinyl():
         assert b['set'] == 'proc:vinyl_lap' and b['lap'] == (0.0, 0.0, 0.0, 0.0)
     # shake / batten / brick unchanged
     assert pm.resolve(_siding('shake:7', (48.0, 42.0)))['set'] == 'WoodSiding008'
-    assert pm.resolve(_siding('batten:12:2.5', (48.0, 48.0)))['set'] == 'WoodSiding008'
+    assert pm.resolve(_siding('batten:12:2.5', (48.0, 48.0)))['set'] is None  # vertical procedural batten
     assert pm.resolve(_siding('brick', (32.0, 32.0), '#ffffff'))['set'] == 'Bricks076C'
     # asphalt shingles still proc 1 with no laps
     sh = pm.resolve({'key': 'shingle:#333333', 'base': '#333333', 'tile': (36.0, 33.75)})

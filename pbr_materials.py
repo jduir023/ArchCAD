@@ -54,7 +54,6 @@ SIDING_SET = {
     # r9: lap siding is vinyl: procedural flat colour (no wood grain, nails or panel seams), u_lap draws
     # the courses; light weathering only (vinyl does not streak like painted wood)
     'lap': ('proc:vinyl_lap', 'tint', 1.0, {'weather': VINYL_WEATHER}),
-    'batten': ('WoodSiding008', 'tint', 0.8, {'weather': 1.0}),
     'shake': ('WoodSiding008', 'tint', 0.6, {'weather': 1.0}),   # r8: 1.2 -> 0.6 (as lap)
     'brick': ('Bricks076C', 'texture', 1.0, {'pom': 0.04, 'weather': 0.6}),
     'stucco': ('WhiteStucco02', 'tint', 1.0, {'weather': 1.0}),
@@ -112,7 +111,7 @@ VINYL_ROUGH = (0.45, 0.75)  # r9: vinyl satin roughness range (the spec's 0.62 s
 # Roofs get a dark sheen, walls only damp (r5: roof / deck stronger).
 WET_KIND = {
     'concrete': 1.0, 'stone': 0.9, 'cutstone': 0.9, 'lines_ground': 1.0, 'clay': 0.8,
-    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.12, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
+    'shingle': 0.95, 'metalroof': 0.8, 'macdroof': 0.12, 'standingseam': 0.14, 'deckwood': 0.9, 'lumber': 0.5, 'gutter': 0.6,
     'grass': 0.5, 'soil': 0.85, 'dirt': 0.85,   # r6: lawn ground / soil read wet at eye level too (r5: 0.2 / 0.6)
     'mulch': 0.85, 'foliage': 0.5,              # r7 (QB ask 1): bark mulch / potting soil wets like soil, leaves like grass
 }
@@ -363,8 +362,10 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
         # they now bind the same procedural board maps Quick uses (5.5 in boards, 1/8 in gaps).
         # Hillside walk (Dec 16): stone cladding (lower-level / walkout stone, stone
         # walls) had no set and no baked maps either, so DennGL drew it flat white.
-        if kind in ('macdroof', 'wain', 'stone') or kind in DECK_KINDS:
-            alb = str(_get(spec, 'albedo', '') or 'macdrib')
+        if kind in ('macdroof', 'standingseam', 'wain', 'stone', 'siding') or kind in DECK_KINDS:
+            alb = str(_get(spec, 'albedo', '') or ('macdrib' if kind == 'macdroof' else ''))
+            if not alb:
+                return out
             try:
                 maps = _procedural_map_paths(alb, size=1024)
             except Exception as e:
@@ -384,6 +385,7 @@ def resolve(spec, tier_texture_res: int = 2048) -> dict:
                 'tint_ref': 1.0,
                 'uv_scale': (1.0, 1.0),
                 'stochastic': False,
+                'weather': 0.5 if kind == 'siding' else out['weather'],
             })
             if colored:
                 out['base'] = (1.0, 1.0, 1.0)

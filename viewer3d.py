@@ -163,12 +163,23 @@ SIDING_STYLES = (
     {'id': 'stone', 'label': 'Cut stone',
      'tip': 'Cut stone courses with staggered, varied lengths.',
      'kind': 'masonry', 'exposure': 6.0, 'bond': 'stone'},
+    {'id': 'ribbed_metal', 'label': 'Ribbed metal (Mac-D)',
+     'tip': 'Pole-barn / Mac-D exposed-fastener ribbed steel panels, 9 in o.c.',
+     'kind': 'macdrib', 'spacing': 9.0, 'batten': 1.2},
     {'id': 'stucco', 'label': 'Smooth stucco',
      'tip': 'Smooth stucco field. No courses.',
      'kind': 'smooth'},
 )
 SIDING_BY_ID = {s['id']: s for s in SIDING_STYLES}
 DEFAULT_SIDING = 'lap4'
+
+ROOF_MATERIAL_CHOICES = (
+    ('shingles', 'Architectural shingles'),
+    ('ribbed_metal', 'Ribbed metal (Mac-D)'),
+    ('standing_seam', 'Standing seam metal'),
+)
+ROOF_MATERIAL_IDS = tuple(k for k, _ in ROOF_MATERIAL_CHOICES)
+DEFAULT_ROOF_MATERIAL = 'shingles'
 
 # Approximate vinyl deck colors (colonial white through charcoal and barn tones).
 WALL_COLORS = (
@@ -8489,9 +8500,9 @@ DECK_RAIL_LOOKS = {'vinyl': (None, None), 'wood': ('wood', '#8d6239'),
                    'cable': (None, '#3a3a3a')}
 
 
-def _add_kind_deck(faces, g, foundation, house_items, design=None):
+def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=None):
     start = len(faces)
-    _add_kind_deck_body(faces, g, foundation, house_items, design)
+    _add_kind_deck_body(faces, g, foundation, house_items, design, terrain_z=terrain_z)
     det, rgb = DECK_RAIL_LOOKS.get(str((design or {}).get('rail_material') or 'vinyl'),
                                    (None, None))
     if rgb:
@@ -8503,7 +8514,7 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
                     f['detail'] = det
 
 
-def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
+def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_z=None):
     """Deck feature: a Deck / Porch room with a saved Kind. Framing comes from
     takeoff_rules.design_deck (the same design the estimator and Code Check read)."""
     import takeoff_rules as dd
@@ -8582,10 +8593,12 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
             a = min(max(a, ps / 2.0), lay['ledger_in'] - ps / 2.0)
             px, py = (x0 + a, y0 + s_) if lx else (x0 + s_, y0 + a)
             fd = float(lay.get('footing_dia_in') or 12)
-            _axis_box(faces, px, py, fd, fd, grade, grade + 2.0, 'foundation', 1)
-            if bz0 - (grade + 2.0) > 0.5:
+            pg = float(terrain_z(px, py)) if terrain_z is not None else grade
+            fbot = (pg - 4.0) if pg < grade - 0.5 else pg
+            _axis_box(faces, px, py, fd, fd, fbot, pg + 2.0, 'foundation', 1)
+            if bz0 - (pg + 2.0) > 0.5:
                 s0 = len(faces)
-                _axis_box(faces, px, py, ps, ps, grade + 2.0, bz0, 'porch', 1)
+                _axis_box(faces, px, py, ps, ps, pg + 2.0, bz0, 'porch', 1)
                 _tag_faces(faces, s0, 'woodpost')
                 _tally('deck_post')
     # guards on the open sides when the surface is more than 30 in above grade
@@ -8684,46 +8697,101 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
                     _axis_box(faces, cx, cy, 1.5, 1.5, top + 3.5, top + gh - 2.0, 'rail', 1)
                     k += lay['baluster_gap_in'] + 1.5
     # stairs on the open side opposite the ledger (or the far side)
-    st = lay['stairs']
+    st = dict(lay['stairs'])
     if st['risers'] >= 1:
         side = _deck_stair_side(lay, house_items)
-        rise = st['riser_in']
-        tr = st['tread_in']
-        w = st['width_in']
-        for i in range(st['treads']):
+        rise = float(st['riser_in'])
+        tr = float(st['tread_in'])
+        w = float(st['width_in'])
+        ld = float(st['landing_in'])
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        pw = w + 12.0                   # the takeoff's pad: (width + 12 in) x 36 in x 4 in
+
+        def _pad_pts(run_v):
+            if side == 'y1':
+                return [(cx - pw / 2, y1 + run_v), (cx + pw / 2, y1 + run_v), (cx + pw / 2, y1 + run_v + ld), (cx - pw / 2, y1 + run_v + ld)]
+            if side == 'y0':
+                return [(cx - pw / 2, y0 - run_v - ld), (cx + pw / 2, y0 - run_v - ld), (cx + pw / 2, y0 - run_v), (cx - pw / 2, y0 - run_v)]
+            if side == 'x1':
+                return [(x1 + run_v, cy - pw / 2), (x1 + run_v + ld, cy - pw / 2), (x1 + run_v + ld, cy + pw / 2), (x1 + run_v, cy + pw / 2)]
+            return [(x0 - run_v - ld, cy - pw / 2), (x0 - run_v, cy - pw / 2), (x0 - run_v, cy + pw / 2), (x0 - run_v - ld, cy + pw / 2)]
+
+        # Metal-wainscot walk bug 1: on a walkout basement grade, extend the stair flight
+        # and concrete landing pad down to the actual terrain elevation at the stair foot.
+        stair_grade = grade
+        pad_bot = grade
+        pad_top = grade + 4.0
+        if terrain_z is not None:
+            run_est = float(st['run_in'])
+            lz = grade
+            pad_lo = grade
+            for _it in range(4):
+                cpts = _pad_pts(run_est)
+                lcx = sum(p[0] for p in cpts) / 4.0
+                lcy = sum(p[1] for p in cpts) / 4.0
+                lz = float(terrain_z(lcx, lcy))
+                pad_lo = min(float(terrain_z(p[0], p[1])) for p in cpts)
+                drop = top - lz
+                if lz < grade - 1.0 and drop > 1.0:
+                    n_risers = dd.deck_stair_risers(drop)
+                    n_treads = max(1, n_risers - 1)
+                    rise = drop / n_risers
+                    run_est = n_treads * tr
+                else:
+                    break
+            if lz < grade - 1.0 and (top - lz) > 1.0:
+                n_risers = dd.deck_stair_risers(top - lz)
+                n_treads = max(1, n_risers - 1)
+                rise = (top - lz) / n_risers
+                st['risers'] = n_risers
+                st['treads'] = n_treads
+                st['riser_in'] = rise
+                st['run_in'] = n_treads * tr
+                st['handrail'] = (n_risers >= 4)
+                stair_grade = lz
+                pad_bot = min(pad_lo, lz) - 4.0
+                pad_top = lz + 4.0
+        for i in range(int(st['treads'])):
             z1 = top - rise * (i + 1)
             d0 = tr * i
             if side == 'y1':
-                pts = [(x0 + (x1 - x0) / 2 - w / 2, y1 + d0), (x0 + (x1 - x0) / 2 + w / 2, y1 + d0),
-                       (x0 + (x1 - x0) / 2 + w / 2, y1 + d0 + tr), (x0 + (x1 - x0) / 2 - w / 2, y1 + d0 + tr)]
+                pts = [(cx - w / 2, y1 + d0), (cx + w / 2, y1 + d0),
+                       (cx + w / 2, y1 + d0 + tr), (cx - w / 2, y1 + d0 + tr)]
             elif side == 'y0':
-                pts = [(x0 + (x1 - x0) / 2 - w / 2, y0 - d0 - tr), (x0 + (x1 - x0) / 2 + w / 2, y0 - d0 - tr),
-                       (x0 + (x1 - x0) / 2 + w / 2, y0 - d0), (x0 + (x1 - x0) / 2 - w / 2, y0 - d0)]
+                pts = [(cx - w / 2, y0 - d0 - tr), (cx + w / 2, y0 - d0 - tr),
+                       (cx + w / 2, y0 - d0), (cx - w / 2, y0 - d0)]
             elif side == 'x1':
-                pts = [(x1 + d0, y0 + (y1 - y0) / 2 - w / 2), (x1 + d0 + tr, y0 + (y1 - y0) / 2 - w / 2),
-                       (x1 + d0 + tr, y0 + (y1 - y0) / 2 + w / 2), (x1 + d0, y0 + (y1 - y0) / 2 + w / 2)]
+                pts = [(x1 + d0, cy - w / 2), (x1 + d0 + tr, cy - w / 2),
+                       (x1 + d0 + tr, cy + w / 2), (x1 + d0, cy + w / 2)]
             else:
-                pts = [(x0 - d0 - tr, y0 + (y1 - y0) / 2 - w / 2), (x0 - d0, y0 + (y1 - y0) / 2 - w / 2),
-                       (x0 - d0, y0 + (y1 - y0) / 2 + w / 2), (x0 - d0 - tr, y0 + (y1 - y0) / 2 + w / 2)]
-            _prism(faces, pts, max(grade, z1 - board), z1, 'deck', 1)
+                pts = [(x0 - d0 - tr, cy - w / 2), (x0 - d0, cy - w / 2),
+                       (x0 - d0, cy + w / 2), (x0 - d0 - tr, cy + w / 2)]
+            _prism(faces, pts, max(stair_grade, z1 - board), z1, 'deck', 1)
         # bottom landing, 36 in
-        run = st['run_in']
-        ld = st['landing_in']
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        pw = w + 12.0                   # the takeoff's pad: (width + 12 in) x 36 in x 4 in
-        if side == 'y1':
-            pts = [(cx - pw / 2, y1 + run), (cx + pw / 2, y1 + run), (cx + pw / 2, y1 + run + ld), (cx - pw / 2, y1 + run + ld)]
-        elif side == 'y0':
-            pts = [(cx - pw / 2, y0 - run - ld), (cx + pw / 2, y0 - run - ld), (cx + pw / 2, y0 - run), (cx - pw / 2, y0 - run)]
-        elif side == 'x1':
-            pts = [(x1 + run, cy - pw / 2), (x1 + run + ld, cy - pw / 2), (x1 + run + ld, cy + pw / 2), (x1 + run, cy + pw / 2)]
-        else:
-            pts = [(x0 - run - ld, cy - pw / 2), (x0 - run, cy - pw / 2), (x0 - run, cy + pw / 2), (x0 - run - ld, cy + pw / 2)]
-        _prism(faces, pts, grade, grade + 4.0, 'foundation', 1)
-        _add_kind_deck_stair_rails(faces, lay, side, top, grade)
+        run = float(st['run_in'])
+        if stair_grade < grade - 1.0 and run > 1.0:
+            # Sloped stair stringers under tall walkout stair flights
+            if side == 'y1':
+                s_org, s_o, s_a = (cx, y1), (0.0, 1.0), (1.0, 0.0)
+            elif side == 'y0':
+                s_org, s_o, s_a = (cx, y0), (0.0, -1.0), (1.0, 0.0)
+            elif side == 'x1':
+                s_org, s_o, s_a = (x1, cy), (1.0, 0.0), (0.0, 1.0)
+            else:
+                s_org, s_o, s_a = (x0, cy), (-1.0, 0.0), (0.0, 1.0)
+            for sgn in (-1.0, 1.0):
+                off = sgn * (w / 2.0 - 1.5)
+                sp0 = (s_org[0] + s_a[0] * off, s_org[1] + s_a[1] * off, top - board - 4.5)
+                sp1 = (s_org[0] + s_o[0] * run + s_a[0] * off, s_org[1] + s_o[1] * run + s_a[1] * off, stair_grade + 3.0)
+                _sloped_board(faces, sp0, sp1, 1.75, 9.25, stair_grade, 'deck_frame')
+        pts = _pad_pts(run)
+        _prism(faces, pts, pad_bot, pad_top, 'foundation', 1)
+        lay_st = dict(lay, stairs=st, guard=bool(lay.get('guard') or (top - stair_grade > 30.0)))
+        _add_kind_deck_stair_rails(faces, lay_st, side, top, stair_grade,
+                                   top_post_bot=(frame_bot if stair_grade < grade - 1.0 else stair_grade))
 
 
-def _add_kind_deck_stair_rails(faces, lay, side, top, grade):
+def _add_kind_deck_stair_rails(faces, lay, side, top, grade, top_post_bot=None):
     """Handrails (4+ risers, R311.7.8) and guards (surface over 30 in, R312) on
     both sides of a Kind deck's stair flight, plus the posts, so 3D shows what
     the takeoff lists (handrail, stair guard posts and balusters)."""
@@ -8785,9 +8853,10 @@ def _add_kind_deck_stair_rails(faces, lay, side, top, grade):
         # newel posts at the deck edge and at the bottom of the flight
         if not (st.get('handrail', st['risers'] >= 4) or lay.get('guard')):
             continue
-        for d, z_hi in ((0.0, top + hold + 2.0), (run, line_z(run) + hold + 2.0)):
+        p0_bot = grade if top_post_bot is None else float(top_post_bot)
+        for d, z_lo, z_hi in ((0.0, p0_bot, top + hold + 2.0), (run, grade, line_z(run) + hold + 2.0)):
             px, py = pt(d, off)
-            _axis_box(faces, px, py, 3.5, 3.5, grade, z_hi, 'rail', 1)
+            _axis_box(faces, px, py, 3.5, 3.5, z_lo, z_hi, 'rail', 1)
 
 
 _STAIR_HOUSE_TOL_IN = 12.5      # an edge this close to the house is not a free side
@@ -12439,12 +12508,18 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     if include_roof:
         # Pole barns default to exposed-fastener Mac-D rib (t787u). House
         # metal stays the existing 12 in rib profile. Explicit roofing= wins.
-        if structure == 'pole' and roofing == 'metal':
+        if roofing == 'ribbed_metal' or (structure == 'pole' and roofing == 'metal'):
             detail = 'mac_d'
-            from metal_palette import DEFAULT_ROOF_COLOR, normalize_metal_color
-            mac_rgb = normalize_metal_color(
-                (pole or {}).get('roof_color') or (pole or {}).get('pb_roof_color'),
-                DEFAULT_ROOF_COLOR)
+            if structure == 'pole':
+                from metal_palette import DEFAULT_ROOF_COLOR, normalize_metal_color
+                mac_rgb = normalize_metal_color(
+                    (pole or {}).get('roof_color') or (pole or {}).get('pb_roof_color'),
+                    DEFAULT_ROOF_COLOR)
+            else:
+                mac_rgb = None
+        elif roofing == 'standing_seam':
+            detail = 'standing_seam'
+            mac_rgb = None
         elif roofing == 'metal':
             detail = 'metal'
             mac_rgb = None
@@ -12628,7 +12703,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         _host = _RoofSurface(faces)
         for _d in _dormers:
             try:
-                faces.extend(_dormer_faces(_d, _host, wall_h, roof_pitch, items, n_stories))
+                _dfaces = _dormer_faces(_d, _host, wall_h, roof_pitch, items, n_stories)
+                for _df in _dfaces:
+                    if _df.get('m') in ('roof', 'ridge'):
+                        _df['detail'] = detail
+                        if mac_rgb and not _df.get('rgb'):
+                            _df['rgb'] = mac_rgb
+                faces.extend(_dfaces)
             except Exception:
                 _crash_log.note_swallowed('viewer3d._build_one.dormer')
     items = _items_all
@@ -12852,9 +12933,10 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     if synthetic and ground_bb:
         ground_bb = _union_box(ground_bb, synthetic)
     faces: list[dict] = []
+    _wo = walkout_plan(items, walkout, kind, wall_h) if kind == 'basement' else None
+    _terrain_z_at = (lambda x, y, _w=_wo, _bb=ground_bb: walkout_terrain_z(_w, _bb, x, y)) if (_wo and ground_bb) else None
     if ground and ground_bb:
-        _ground(faces, ground_bb, kind,
-                walkout_plan(items, walkout, kind, wall_h) if kind == 'basement' else None)
+        _ground(faces, ground_bb, kind, _wo)
         # H-plan walk bug 1: the ground carries the plan's street side (the front entry's
         # side, the one View > Front shows) so the yard dressing does not guess it again.
         _fd = front_direction(items)
@@ -12869,7 +12951,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             import takeoff_rules as _dd
             for _pr in g['items']:
                 if _pr.get('type') == 'room':
-                    _add_kind_deck(faces, g, kind, [], _dd.design_deck(_pr))
+                    _add_kind_deck(faces, g, kind, [], _dd.design_deck(_pr), terrain_z=_terrain_z_at)
             continue
         if g['kind'] == 'deck':
             import takeoff_rules as _dd
@@ -12882,7 +12964,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                 _has_roof = any(d.get('type') == 'roof' for d in g['items'])
                 for _dr in _kr:
                     _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
-                    _add_kind_deck(faces, g, kind, _house, _lay)
+                    _add_kind_deck(faces, g, kind, _house, _lay, terrain_z=_terrain_z_at)
                     # Deck cover (awning / pergola) on a Deck-tool deck against the house:
                     # it was only drawn for old label decks, so a checked awning never showed.
                     # H-plan walk bug 4: a deck / porch with its own cover uses it.
@@ -12903,10 +12985,15 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                         _pst = roof_style if roof_style in ROOF_STYLES else 'gable'
                         _hg = (roof_style == 'gable' and primary is not None
                                and not any(_roof_is_explicit(d) for d in items))
+                        _pr_det = ('mac_d' if roofing == 'ribbed_metal' else
+                                   'standing_seam' if roofing == 'standing_seam' else
+                                   'metal' if roofing == 'metal' else 'shingles')
                         for _f in _porch_roof_faces(
                                 _rb, _rz, roof_pitch, _pst, eave_in,
                                 (primary or {}).get('bb'),
                                 wall_h * max(1, int(_n_stories)), _hg):
+                            if _f.get('m') in ('roof', 'ridge'):
+                                _f['detail'] = _pr_det
                             faces.append(_f)
                 continue
             _fr = _drawn_deck_frame(primary['bb'], g['bb']) if primary else None
@@ -13755,7 +13842,7 @@ def _draw_siding(painter, rec, base, sh, colors):
         # The wall is already one flat color. A screen gradient on each
         # slice restarts and leaves a vertical band.
         return
-    if kind == 'batten':
+    if kind in ('batten', 'macdrib'):
         _paint_batten(painter, verts, pts, base, sh, style)
         return
     if kind == 'masonry':
@@ -15623,6 +15710,14 @@ class Viewer3DDialog(QDialog):
         self._trim_btn.clicked.connect(self._popup_trim_colors)
         self.on_colors_changed = None
         self.on_siding_changed = None
+        self.on_roof_material_picked = None
+        self._roof_mat = QComboBox()
+        for _rmk, _rml in ROOF_MATERIAL_CHOICES:
+            self._roof_mat.addItem(_rml, _rmk)
+        self._roof_mat.setMinimumWidth(148)
+        self._roof_mat.setToolTip(
+            'Roof material for main, garage, wing and dormer roofs. Saved with the drawing.')
+        self._roof_mat.currentIndexChanged.connect(self._on_roof_material)
         bar3.addWidget(QLabel('Shutters'))
         self._shutters = QComboBox()
         for label, key in SHUTTER_STYLES:
@@ -15663,6 +15758,8 @@ class Viewer3DDialog(QDialog):
         shown.addWidget(self._stage)
         shown.addWidget(QLabel('View'))
         shown.addWidget(self._camview)
+        shown.addWidget(QLabel('Roof'))
+        shown.addWidget(self._roof_mat)
         shown.addWidget(QLabel('Siding'))
         shown.addWidget(self._siding)
         shown.addWidget(QLabel('Wall'))
@@ -16869,6 +16966,28 @@ class Viewer3DDialog(QDialog):
             self._sync_view_combo('Corner')
         except Exception:
             _crash_log.note_swallowed('viewer3d.Viewer3DDialog.reset_for_open')
+
+    def set_roof_material(self, key):
+        cmb = getattr(self, '_roof_mat', None)
+        if cmb is None:
+            return
+        idx = cmb.findData(str(key or DEFAULT_ROOF_MATERIAL))
+        if idx >= 0 and idx != cmb.currentIndex():
+            cmb.blockSignals(True)
+            cmb.setCurrentIndex(idx)
+            cmb.blockSignals(False)
+
+    def _on_roof_material(self, _index):
+        key = self._roof_mat.currentData() or DEFAULT_ROOF_MATERIAL
+        hook = getattr(self, 'on_roof_material_picked', None)
+        if hook is not None:
+            try:
+                hook(key)
+            except RuntimeError:
+                pass
+            except Exception:
+                _crash_log.note_swallowed('viewer3d.Viewer3DDialog._on_roof_material')
+        self._refresh()
 
     def _on_roof(self, style):
         self._roof_style = style
