@@ -8511,7 +8511,10 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
     # guards on the open sides when the surface is more than 30 in above grade
     if lay['guard']:
         gh = lay['guard_height_in']
+        door_gaps = _deck_door_gaps(lay['bb'], house_items)
         for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            if _in_door_gap(door_gaps, x, y):
+                continue
             _axis_box(faces, x, y, 3.5, 3.5, top, top + gh, 'rail', 1)
         edges = [(x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)]
         names = ['y0', 'y1', 'x0', 'x1']
@@ -8522,14 +8525,46 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
                 continue
             horiz = b0 == b1
             L = (a1 - a0) if horiz else (b1 - b0)
-            rp = ([(a0, b0 - 0.75), (a1, b0 - 0.75), (a1, b0 + 0.75), (a0, b0 + 0.75)] if horiz
-                  else [(a0 - 0.75, b0), (a0 + 0.75, b0), (a0 + 0.75, b1), (a0 - 0.75, b1)])
-            _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
-            _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
+            gaps = []
+            for (gx0, gy0, gx1, gy1) in door_gaps:
+                if horiz and gy0 - 0.1 <= b0 <= gy1 + 0.1:
+                    lo_, hi_ = max(0.0, gx0 - a0), min(L, gx1 - a0)
+                elif not horiz and gx0 - 0.1 <= a0 <= gx1 + 0.1:
+                    lo_, hi_ = max(0.0, gy0 - b0), min(L, gy1 - b0)
+                else:
+                    continue
+                if hi_ - lo_ > 0.5:
+                    gaps.append((lo_, hi_))
+            if not gaps:
+                rp = ([(a0, b0 - 0.75), (a1, b0 - 0.75), (a1, b0 + 0.75), (a0, b0 + 0.75)] if horiz
+                      else [(a0 - 0.75, b0), (a0 + 0.75, b0), (a0 + 0.75, b1), (a0 - 0.75, b1)])
+                _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
+                _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
+            else:
+                # Walkout ranch walk bug 2: top and bottom rails stop at a door that opens
+                # onto the deck; a post stands at each jamb.
+                for p_, q_ in _rail_runs(L, gaps):
+                    if q_ - p_ < 0.5:
+                        continue
+                    if horiz:
+                        rp = [(a0 + p_, b0 - 0.75), (a0 + q_, b0 - 0.75), (a0 + q_, b0 + 0.75), (a0 + p_, b0 + 0.75)]
+                    else:
+                        rp = [(a0 - 0.75, b0 + p_), (a0 + 0.75, b0 + p_), (a0 + 0.75, b0 + q_), (a0 - 0.75, b0 + q_)]
+                    _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
+                    _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
+                for lo_, hi_ in gaps:
+                    for jp in (lo_ - 1.75, hi_ + 1.75):
+                        if 1.75 <= jp <= L - 1.75 and not any(g0 < jp < g1 for g0, g1 in gaps):
+                            jx, jy = (a0 + jp, b0) if horiz else (a0, b0 + jp)
+                            if min(abs(jp), abs(jp - L)) > 2.0:
+                                _axis_box(faces, jx, jy, 3.5, 3.5, top, top + gh, 'rail', 1)
             gap_c = stair['width_in'] if nm == stair_side else 0.0
             k = 4.0
             while k < L - 2.0:
                 if gap_c and abs(k - L / 2.0) < gap_c / 2.0 + 1.0:
+                    k += lay['baluster_gap_in'] + 1.5
+                    continue
+                if any(g0 - 0.75 < k < g1 + 0.75 for g0, g1 in gaps):
                     k += lay['baluster_gap_in'] + 1.5
                     continue
                 cx, cy = (a0 + k, b0) if horiz else (a0, b0 + k)
@@ -8649,6 +8684,69 @@ def _house_rects(house_items):
     return out
 
 
+
+def _deck_door_gaps(bb, house_items, tol=14.0):
+    """Walkout ranch walk bug 2: plan boxes (x0, y0, x1, y1) of door openings that open
+    onto a deck / porch edge (a patio / sliding / French / entry door in a house wall
+    along a deck edge, or a door set on the deck edge). Each box spans the door width
+    along the edge and reaches tol across it."""
+    x0, y0, x1, y1 = bb
+    edges = [('h', y0, x0, x1), ('h', y1, x0, x1), ('v', x0, y0, y1), ('v', x1, y0, y1)]
+    out = []
+    for d in house_items or ():
+        if not isinstance(d, dict) or d.get('type') != 'door':
+            continue
+        if _item_story(d) not in (1, None):
+            continue
+        try:
+            wdt = float(d.get('width_in', d.get('width', 36)) or 36)
+            rot = math.radians(float(d.get('rotation', 0) or 0))
+            dx0, dy0 = float(d.get('x', 0)), float(d.get('y', 0))
+        except (TypeError, ValueError):
+            continue
+        dx1, dy1 = dx0 + wdt * math.cos(rot), dy0 + wdt * math.sin(rot)
+        horiz_door = abs(dy1 - dy0) < abs(dx1 - dx0)
+        for kind_, c, lo_, hi_ in edges:
+            if (kind_ == 'h') != horiz_door:
+                continue
+            if kind_ == 'h':
+                if abs((dy0 + dy1) / 2.0 - c) > tol:
+                    continue
+                a, b = sorted((dx0, dx1))
+                a, b = max(a, lo_), min(b, hi_)
+                if b - a > 6.0:
+                    out.append((a, c - tol, b, c + tol))
+            else:
+                if abs((dx0 + dx1) / 2.0 - c) > tol:
+                    continue
+                a, b = sorted((dy0, dy1))
+                a, b = max(a, lo_), min(b, hi_)
+                if b - a > 6.0:
+                    out.append((c - tol, a, c + tol, b))
+    return out
+
+
+def _in_door_gap(gaps, x, y):
+    return any(gx0 - 1.0 <= x <= gx1 + 1.0 and gy0 - 1.0 <= y <= gy1 + 1.0
+               for gx0, gy0, gx1, gy1 in gaps)
+
+
+def _rail_runs(L, gaps):
+    runs = [(0.0, L)]
+    for g0, g1 in gaps:
+        new = []
+        for a, b in runs:
+            if g1 <= a or g0 >= b:
+                new.append((a, b))
+                continue
+            if g0 > a:
+                new.append((a, g0))
+            if g1 < b:
+                new.append((g1, b))
+        runs = new
+    return runs
+
+
 def _deck_stair_side(lay, house_items=None):
     """Edge of the deck the stairs go on: a free side (not the ledger, not
     against the house), the one farthest from the house; with no house
@@ -8717,8 +8815,35 @@ def walkout_plan(items, setting='auto', kind='basement', wall_h=96.0):
     x0 = min(r[0] for r in rects); y0 = min(r[1] for r in rects)
     x1 = max(r[2] for r in rects); y1 = max(r[3] for r in rects)
     side = setting if setting in WALKOUT_SIDES else 'rear'
+    # Walkout ranch walk bug 1: Front / Rear / Left / Right are the plan's own sides
+    # (the front entry's side, the one View > Front shows), not the plan's top / bottom.
+    side = _walkout_plan_side(items, side)
     z_lo = min(_item_z0(d, wall_h) for d in base) - 4.0
     return {'side': side, 'bb': (x0, y0, x1, y1), 'z_hi': _grade_z(kind), 'z_lo': z_lo}
+
+
+_WALKOUT_LOW_DIR = {'front': (0.0, -1.0), 'rear': (0.0, 1.0),
+                    'left': (-1.0, 0.0), 'right': (1.0, 0.0)}
+
+
+def _walkout_plan_side(items, side):
+    """Plan side (top / bottom / left / right of the sheet, as _walkout_local reads it)
+    that the named walkout side falls on. The named Front is the plan's front (the
+    front entry side); with no entry door the sheet's top stays the front."""
+    fd = front_direction(items)
+    if fd is None:
+        return side
+    fx, fy = fd
+    if abs(fx) < 0.5 and abs(fy) < 0.5:
+        return side
+    # sheet frame with the front at the top: front = F, rear = -F, and Left / Right are
+    # the sheet's left / right when the front is at the top (they turn with the front).
+    want = {'front': (fx, fy), 'rear': (-fx, -fy),
+            'left': (-fy, fx), 'right': (fy, -fx)}.get(side)
+    if want is None:
+        return side
+    return max(_WALKOUT_LOW_DIR, key=lambda k: (_WALKOUT_LOW_DIR[k][0] * want[0]
+                                                + _WALKOUT_LOW_DIR[k][1] * want[1]))
 
 
 def _is_open_air_room(d):
@@ -12619,7 +12744,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             _kr = [d for d in g['items'] if d.get('type') == 'room'
                    and _dd.stored_kind(d) in ('Deck', 'Porch')]
             if _kr:
-                _house = [d for d in items if d.get('type') in ('room', 'wall') and d not in g['items']]
+                # Walkout ranch walk bug 2: doors too, so a deck railing gets a gap at a door.
+                _house = [d for d in items if d.get('type') in ('room', 'wall', 'door') and d not in g['items']]
                 _fx = [d for d in items if d.get('type') == 'fixture']
                 _has_roof = any(d.get('type') == 'roof' for d in g['items'])
                 for _dr in _kr:

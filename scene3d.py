@@ -2367,13 +2367,20 @@ def _clear_of_openings(box, z0, z1, openings, pad=3.0):
     return True
 
 
+DOWNSPOUT_WALL_REACH_IN = 30.0   # eave overhang a downspout may hang out past the wall
+
+
 def _downspout_spot(s, lo_s, hi_s, dw, zbot, ztop, P, openings):
     """The run position nearest s (within lo_s..hi_s, at most 48 in away) where a 3 x 2 in
     downspout misses every opening; None when there is none."""
     if not openings:
         return s
     def clear(q):
-        pts = [P(q, dw), P(q + 3.0, dw), P(q + 3.0, dw + 2.0), P(q, dw + 2.0)]
+        # Walkout ranch walk bug 3: a downspout hung at the eave (no soffit found, so it
+        # is not set back to the wall) stands up to ~18 in out from the wall; test the
+        # strip from the downspout back to the wall so it cannot cross a window there.
+        pts = [P(q, dw - DOWNSPOUT_WALL_REACH_IN), P(q + 3.0, dw - DOWNSPOUT_WALL_REACH_IN),
+               P(q + 3.0, dw + 2.0), P(q, dw + 2.0)]
         box = (min(p[0] for p in pts), min(p[1] for p in pts),
                max(p[0] for p in pts), max(p[1] for p in pts))
         return _clear_of_openings(box, zbot, ztop, openings)
