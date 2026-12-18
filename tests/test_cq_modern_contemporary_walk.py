@@ -212,7 +212,9 @@ def test_b3_wood_deck_stair_opening_also_cut():
     items = [
         {"type": "room", "x": 0.0, "y": 0.0, "w": 240.0, "h": 180.0},
         {"type": "room", "x": 48.0, "y": -96.0, "w": 144.0, "h": 96.0,
-         "kind": "Deck", "deck_height_in": 36.0, "rail_material": "wood"},
+         # Flat-coastal walk bug 1: a default 3' deck against a slab house now meets
+         # the slab floor (no stair flight), so this stair-opening check uses a raised 4' deck.
+         "kind": "Deck", "deck_height_in": 48.0, "rail_material": "wood"},
     ]
     faces = v3.build_model(items, wall_height_in=96.0, roof_pitch=4,
                            roof_style="gable", foundation="slab", stories=1, rich=True)

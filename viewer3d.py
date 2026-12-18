@@ -8520,6 +8520,67 @@ DECK_RAIL_LOOKS = {'vinyl': (None, None), 'wood': ('wood', '#8d6239'),
                    'cable': (None, '#3a3a3a')}
 
 
+def _tr_default():
+    import takeoff_rules as _tr
+    return float(_tr.DECK_DEFAULT_HEIGHT_IN)
+
+
+def _slab_threshold_deck(lay, deck, foundation, house_items=None):
+    """Flat-coastal walk bug 1: a 1st-floor Deck / Porch attached to a house on a
+    Concrete Pad (Slab) meets the slab floor (door sill at z = 0), not the saved
+    crawl-height default (Deck height 3' above grade), which put the deck ~29 in
+    above the floor and across the lower part of the 1st-floor exterior doors.
+    Only 3D is adjusted, so saved plans render cleanly without being rewritten and
+    the takeoff / Code Check keep reading the entered height."""
+    if foundation != 'slab' or not lay or lay.get('patio'):
+        return lay
+    # A slab house never takes a ledger (takeoff_rules.ledger_allowed), so an
+    # attached-looking slab deck is designed 'freestanding'; go by the deck
+    # actually touching a 1st-floor house room / wall edge instead.
+    if not isinstance(deck, dict):
+        return lay
+    import takeoff_rules as _tr0
+    if lay.get('attachment') != 'attached' and not _tr0.touching_edges(
+            lay['bb'], [h for h in (house_items or []) if _item_story(h) == 1]):
+        return lay
+    if _item_story(deck) != 1:
+        return lay
+    try:
+        if float(deck.get('elev_in') or 0.0) > 1.0:
+            return lay
+    except (TypeError, ValueError):
+        pass
+    # Only the untouched default (Deck height 3', or blank) drops to the slab;
+    # a height the user typed (e.g. a raised 5' deck) is kept as entered.
+    raw = deck.get('deck_height_in')
+    if raw not in (None, ''):
+        try:
+            if abs(float(raw) - _tr_default()) > 0.01:
+                return lay
+        except (TypeError, ValueError):
+            return lay
+    grade = _grade_z('slab')
+    h = float(lay.get('height_in') or 0.0)
+    if grade + h <= 0.5:          # already at (or below) the slab threshold
+        return lay
+    import takeoff_rules as _tr
+    new_h = max(0.0, -float(grade))   # deck surface at the finished floor, z = 0
+    out = dict(lay)
+    out['height_in'] = new_h
+    out['slab_threshold'] = True
+    if str(deck.get('stairs_to_grade') or 'auto') == 'none':
+        out['stairs'] = _tr.stair_design(0)
+    else:
+        out['stairs'] = _tr.stair_design(new_h)
+    # A railing the user picked stays, sitting on the lowered deck surface;
+    # otherwise IRC R312.1.1 (guard only when the drop is over 30 in).
+    if deck.get('rail_material'):
+        out['guard'] = True
+    else:
+        out['guard'] = _tr.guard_required(new_h)
+    return out
+
+
 def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=None):
     start = len(faces)
     _add_kind_deck_body(faces, g, foundation, house_items, design, terrain_z=terrain_z)
@@ -13141,6 +13202,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                 _has_roof = any(d.get('type') == 'roof' for d in g['items'])
                 for _dr in _kr:
                     _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
+                    _lay = _slab_threshold_deck(_lay, _dr, kind, _house)
                     _add_kind_deck(faces, g, kind, _house, _lay, terrain_z=_terrain_z_at)
                     # Deck cover (awning / pergola) on a Deck-tool deck against the house:
                     # it was only drawn for old label decks, so a checked awning never showed.
