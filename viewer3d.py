@@ -8688,6 +8688,39 @@ def _slab_threshold_deck(lay, deck, foundation, house_items=None):
     return out
 
 
+def _upper_story_deck(lay, deck, foundation, wall_h):
+    """Timber-Frame Mountain Lodge walk (#29) bug 1: a Deck / Porch drawn on an
+    upper story (_story >= 2, e.g. a 2nd-story balcony with elev_in 96) sat at the
+    saved ground-deck height (Deck height 3' above grade) with a short ground stair
+    flight, across the 1st-floor windows below and under a floating upper door.
+    Its surface now sits at its story floor level: elev_in when set, else the story
+    stack. Support posts run from the raised framing down to grade. No ground stair
+    flight is drawn from an upper balcony (Stairs only offers auto / none).
+    Decks on story 1 keep their height even when they carry an elev_in (the
+    Hillside rear deck and Modern Contemporary south porch store elev_in 96)."""
+    if not lay or lay.get('patio') or not isinstance(deck, dict):
+        return lay
+    story = _item_story(deck)
+    if story < 2:
+        return lay
+    elev = _num_or_none(deck.get('elev_in'))
+    if elev is None or elev <= 1.0:
+        elev = _story_z0(story, wall_h)
+    grade = _grade_z(foundation)
+    new_h = float(elev) - float(grade)
+    if new_h <= float(lay.get('height_in') or 0.0) + 0.5:
+        return lay
+    import takeoff_rules as _tr
+    out = dict(lay)
+    out['height_in'] = new_h
+    out['upper_story_deck'] = True
+    out['guard'] = True
+    if str(deck.get('stairs_to_grade') or 'auto') != 'yes':
+        out['stairs'] = _tr.stair_design(0)
+        out['stairs_off'] = True
+    return out
+
+
 def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=None):
     start = len(faces)
     _add_kind_deck_body(faces, g, foundation, house_items, design, terrain_z=terrain_z)
@@ -13357,6 +13390,7 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                 for _dr in _kr:
                     _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
                     _lay = _slab_threshold_deck(_lay, _dr, kind, _house)
+                    _lay = _upper_story_deck(_lay, _dr, kind, wall_h)
                     _add_kind_deck(faces, g, kind, _house, _lay, terrain_z=_terrain_z_at)
                     # Deck cover (awning / pergola) on a Deck-tool deck against the house:
                     # it was only drawn for old label decks, so a checked awning never showed.

@@ -146,9 +146,12 @@ def test_nonregression_crawl_and_pier_decks_keep_height():
 
 
 def test_nonregression_upper_story_and_elevated_slab_decks_keep_height():
+    # Timber-Frame Mountain Lodge walk (#29) bug 1: a deck drawn on story 2 now
+    # sits at its story floor (elev_in 96), not the saved 3' ground-deck height.
     house, deck = _house_and_deck(_story=2, elev_in=96.0)
     top = _deck_top([house, deck], "slab", _settings("slab"))
-    assert top == pytest.approx(float(viewer3d._grade_z("slab")) + 36.0, abs=0.1)
+    assert top == pytest.approx(96.0, abs=0.1)
+    # A story-1 deck that merely stores elev_in (Hillside rear deck) keeps its height.
     house, deck = _house_and_deck(elev_in=96.0)
     top = _deck_top([house, deck], "slab", _settings("slab"))
     assert top == pytest.approx(float(viewer3d._grade_z("slab")) + 36.0, abs=0.1)

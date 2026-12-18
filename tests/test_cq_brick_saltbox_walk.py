@@ -187,8 +187,10 @@ def test_bug1_user_raised_basement_deck_keeps_entered_height():
 
 
 def test_bug1_upper_and_freestanding_basement_decks_keep_height():
+    # Timber-Frame Mountain Lodge walk (#29) bug 1: a story-2 deck sits at its
+    # story floor (elev_in 96) instead of the saved 3' ground-deck height.
     top, _ = _deck_top(_house_and_deck(_story=2, elev_in=96.0), "basement")
-    assert top == pytest.approx(float(viewer3d._grade_z("basement")) + 36.0, abs=0.1)
+    assert top == pytest.approx(96.0, abs=0.1)
     items = _house_and_deck(y=600.0)
     faces = viewer3d.build_model(items, foundation="basement", rich=True)
     boards = [f for f in faces if f.get("m") == "deck" and _bb(f)[1] >= 599.0
