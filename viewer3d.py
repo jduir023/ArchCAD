@@ -454,10 +454,22 @@ def front_entry_azimuth(items):
         if not isinstance(d, dict) or d.get('type') != 'door' or _item_story(d) != 1:
             continue
         style = str(d.get('door_style') or '').lower()
-        if style == 'overhead':
+        dtype = str(d.get('door_type') or '').lower()
+        if style == 'overhead' or dtype == 'overhead':
             continue
         acc = str(d.get('access') or '').lower()
-        score = 2 if acc in _ENTRY_ACCESS else (1 if style in _ENTRY_STYLES else 0)
+        # Modern Contemporary walk bug 2: a default swing entry door placed by the Door
+        # tool omits door_style when saved (style == ''). Treat an exterior default swing
+        # door as an entry candidate (and do not treat a sliding patio door as a front
+        # entry over a swing/porch entry door).
+        if acc in _ENTRY_ACCESS:
+            score = 2
+        elif style in _ENTRY_STYLES:
+            score = 1
+        elif not style and dtype not in ('pocket', 'bifold'):
+            score = 1
+        else:
+            score = 0
         if score == 0:
             continue
         try:
@@ -490,7 +502,7 @@ def front_entry_azimuth(items):
         # and the entry door) were split by scene order, so Front could land on the
         # courtyard door's side. A tie goes to the door with an entry style, then to a
         # door that opens to the outside, not into a courtyard patio between wings.
-        entry = 1 if style in _FRONT_ENTRY_STYLES else 0
+        entry = 1 if (style in _FRONT_ENTRY_STYLES or not style) and dtype != 'slider' else 0
         out_pt2 = side[2] if side is not None else (mx, my)
         court = 1 if _opens_onto_courtyard(out_pt2, rooms, patios) else 0
         key = (score, porch, entry, -court, -dist)
@@ -8418,8 +8430,9 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None):
     if rgb:
         for f in faces[start:]:
             if f.get('m') == 'rail':
-                f['rgb'] = rgb
-                if det:
+                if 'rgb' not in f:
+                    f['rgb'] = rgb
+                if det and not f.get('cable'):
                     f['detail'] = det
 
 
@@ -8511,6 +8524,7 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
     # guards on the open sides when the surface is more than 30 in above grade
     if lay['guard']:
         gh = lay['guard_height_in']
+        is_cable = str(lay.get('rail_material') or '').lower() == 'cable'
         door_gaps = _deck_door_gaps(lay['bb'], house_items)
         for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
             if _in_door_gap(door_gaps, x, y):
@@ -8520,12 +8534,13 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
         names = ['y0', 'y1', 'x0', 'x1']
         stair = lay['stairs']
         stair_side = _deck_stair_side(lay, house_items)
+        has_stairs = int(stair.get('risers', 0) or 0) >= 1 and int(stair.get('treads', 0) or 0) >= 1
         for (a0, b0, a1, b1), nm in zip(edges, names):
             if nm == led:
                 continue
             horiz = b0 == b1
             L = (a1 - a0) if horiz else (b1 - b0)
-            gaps = []
+            door_edge_gaps = []
             for (gx0, gy0, gx1, gy1) in door_gaps:
                 if horiz and gy0 - 0.1 <= b0 <= gy1 + 0.1:
                     lo_, hi_ = max(0.0, gx0 - a0), min(L, gx1 - a0)
@@ -8534,42 +8549,73 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None):
                 else:
                     continue
                 if hi_ - lo_ > 0.5:
-                    gaps.append((lo_, hi_))
-            if not gaps:
-                rp = ([(a0, b0 - 0.75), (a1, b0 - 0.75), (a1, b0 + 0.75), (a0, b0 + 0.75)] if horiz
-                      else [(a0 - 0.75, b0), (a0 + 0.75, b0), (a0 + 0.75, b1), (a0 - 0.75, b1)])
+                    door_edge_gaps.append((lo_, hi_))
+            # Modern Contemporary walk bug 3 (owner check): cut top rail, bottom rail, and
+            # infill cleanly across the deck stair opening between the two stair-head posts.
+            all_gaps = list(door_edge_gaps)
+            if has_stairs and nm == stair_side:
+                gap_c = float(stair['width_in'])
+                s_lo, s_hi = max(0.0, L / 2.0 - gap_c / 2.0), min(L, L / 2.0 + gap_c / 2.0)
+                if s_hi - s_lo > 0.5:
+                    all_gaps.append((s_lo, s_hi))
+            runs = _rail_runs(L, all_gaps) if all_gaps else [(0.0, L)]
+            for p_, q_ in runs:
+                if q_ - p_ < 0.5:
+                    continue
+                if horiz:
+                    rp = [(a0 + p_, b0 - 0.75), (a0 + q_, b0 - 0.75), (a0 + q_, b0 + 0.75), (a0 + p_, b0 + 0.75)]
+                else:
+                    rp = [(a0 - 0.75, b0 + p_), (a0 + 0.75, b0 + p_), (a0 + 0.75, b0 + q_), (a0 - 0.75, b0 + q_)]
                 _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
                 _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
-            else:
-                # Walkout ranch walk bug 2: top and bottom rails stop at a door that opens
-                # onto the deck; a post stands at each jamb.
-                for p_, q_ in _rail_runs(L, gaps):
-                    if q_ - p_ < 0.5:
+            # Walkout ranch walk bug 2: a post stands at each door jamb (stair-head newel
+            # posts are placed by _add_kind_deck_stair_rails).
+            for lo_, hi_ in door_edge_gaps:
+                for jp in (lo_ - 1.75, hi_ + 1.75):
+                    if 1.75 <= jp <= L - 1.75 and not any(g0 < jp < g1 for g0, g1 in all_gaps):
+                        jx, jy = (a0 + jp, b0) if horiz else (a0, b0 + jp)
+                        if min(abs(jp), abs(jp - L)) > 2.0:
+                            _axis_box(faces, jx, jy, 3.5, 3.5, top, top + gh, 'rail', 1)
+            if is_cable:
+                # Modern Contemporary walk bug 4: horizontal stainless-steel cable runs
+                # (spaced < 4 in per IRC R312.1.3) instead of vertical balusters.
+                z_bot = top + 4.0
+                z_top = top + gh - 3.0
+                span_z = max(1.0, z_top - z_bot)
+                n_cables = max(2, int(math.ceil(span_z / 3.25)) + 1)
+                half_c = 0.2
+                for p_, q_ in runs:
+                    run_len = q_ - p_
+                    if run_len < 0.5:
                         continue
+                    if run_len > 60.0:
+                        n_seg = int(math.ceil(run_len / 60.0))
+                        for si in range(1, n_seg):
+                            ip = p_ + run_len * si / n_seg
+                            ix, iy = (a0 + ip, b0) if horiz else (a0, b0 + ip)
+                            _axis_box(faces, ix, iy, 3.5, 3.5, top, top + gh, 'rail', 1)
                     if horiz:
-                        rp = [(a0 + p_, b0 - 0.75), (a0 + q_, b0 - 0.75), (a0 + q_, b0 + 0.75), (a0 + p_, b0 + 0.75)]
+                        cp = [(a0 + p_, b0 - half_c), (a0 + q_, b0 - half_c),
+                              (a0 + q_, b0 + half_c), (a0 + p_, b0 + half_c)]
                     else:
-                        rp = [(a0 - 0.75, b0 + p_), (a0 + 0.75, b0 + p_), (a0 + 0.75, b0 + q_), (a0 - 0.75, b0 + q_)]
-                    _prism(faces, rp, top + gh - 2.0, top + gh, 'rail', 1)
-                    _prism(faces, rp, top + 2.0, top + 3.5, 'rail', 1)
-                for lo_, hi_ in gaps:
-                    for jp in (lo_ - 1.75, hi_ + 1.75):
-                        if 1.75 <= jp <= L - 1.75 and not any(g0 < jp < g1 for g0, g1 in gaps):
-                            jx, jy = (a0 + jp, b0) if horiz else (a0, b0 + jp)
-                            if min(abs(jp), abs(jp - L)) > 2.0:
-                                _axis_box(faces, jx, jy, 3.5, 3.5, top, top + gh, 'rail', 1)
-            gap_c = stair['width_in'] if nm == stair_side else 0.0
-            k = 4.0
-            while k < L - 2.0:
-                if gap_c and abs(k - L / 2.0) < gap_c / 2.0 + 1.0:
+                        cp = [(a0 - half_c, b0 + p_), (a0 + half_c, b0 + p_),
+                              (a0 + half_c, b0 + q_), (a0 - half_c, b0 + q_)]
+                    for ci in range(n_cables):
+                        zc = z_bot + span_z * ci / (n_cables - 1)
+                        c_start = len(faces)
+                        _prism(faces, cp, zc - half_c, zc + half_c, 'rail', 1)
+                        for _cf in faces[c_start:]:
+                            _cf['rgb'] = '#b8c0c8'
+                            _cf['cable'] = True
+            else:
+                k = 4.0
+                while k < L - 2.0:
+                    if any(g0 - 0.75 < k < g1 + 0.75 for g0, g1 in all_gaps):
+                        k += lay['baluster_gap_in'] + 1.5
+                        continue
+                    cx, cy = (a0 + k, b0) if horiz else (a0, b0 + k)
+                    _axis_box(faces, cx, cy, 1.5, 1.5, top + 3.5, top + gh - 2.0, 'rail', 1)
                     k += lay['baluster_gap_in'] + 1.5
-                    continue
-                if any(g0 - 0.75 < k < g1 + 0.75 for g0, g1 in gaps):
-                    k += lay['baluster_gap_in'] + 1.5
-                    continue
-                cx, cy = (a0 + k, b0) if horiz else (a0, b0 + k)
-                _axis_box(faces, cx, cy, 1.5, 1.5, top + 3.5, top + gh - 2.0, 'rail', 1)
-                k += lay['baluster_gap_in'] + 1.5
     # stairs on the open side opposite the ledger (or the far side)
     st = lay['stairs']
     if st['risers'] >= 1:
@@ -8648,14 +8694,27 @@ def _add_kind_deck_stair_rails(faces, lay, side, top, grade):
         if lay.get('guard'):
             _sloped_board(faces, (p0[0], p0[1], line_z(0.0) + 4.0),
                           (p1[0], p1[1], line_z(run) + 4.0), 1.5, 3.5, grade, 'rail')
-            gap = float(lay['baluster_gap_in']) + 1.5
-            d = gap
-            while d < run - 2.0:
-                bx, by = pt(d, off)
-                tread_top = top - rise * (int(d // tr) + 1)
-                _axis_box(faces, bx, by, 1.5, 1.5, max(grade, tread_top),
-                          line_z(d) + hold - 2.0, 'rail', 1)
-                d += gap
+            if str(lay.get('rail_material') or '').lower() == 'cable':
+                h_bot, h_top = 6.5, hold - 3.0
+                span_h = max(1.0, h_top - h_bot)
+                n_cables = max(2, int(math.ceil(span_h / 3.25)) + 1)
+                for ci in range(n_cables):
+                    hc = h_bot + span_h * ci / (n_cables - 1)
+                    c_start = len(faces)
+                    _sloped_board(faces, (p0[0], p0[1], line_z(0.0) + hc),
+                                  (p1[0], p1[1], line_z(run) + hc), 0.4, 0.4, grade, 'rail')
+                    for _cf in faces[c_start:]:
+                        _cf['rgb'] = '#b8c0c8'
+                        _cf['cable'] = True
+            else:
+                gap = float(lay['baluster_gap_in']) + 1.5
+                d = gap
+                while d < run - 2.0:
+                    bx, by = pt(d, off)
+                    tread_top = top - rise * (int(d // tr) + 1)
+                    _axis_box(faces, bx, by, 1.5, 1.5, max(grade, tread_top),
+                              line_z(d) + hold - 2.0, 'rail', 1)
+                    d += gap
         # newel posts at the deck edge and at the bottom of the flight
         if not (st.get('handrail', st['risers'] >= 4) or lay.get('guard')):
             continue

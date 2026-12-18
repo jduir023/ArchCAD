@@ -1,0 +1,191 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "e1c74a8e-1c40-4a2f-a8da-511ce1e1964e",
+      "x": -228.0,
+      "y": -156.0,
+      "w": 288.0,
+      "h": 336.0,
+      "label": "",
+      "roof_pitch": 12,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "abca2201-50ff-4705-825e-7bfd5f4911db",
+      "x": 60.0,
+      "y": -84.0,
+      "w": 144.0,
+      "h": 264.0,
+      "label": "Garage",
+      "roof_pitch": 1,
+      "kind": "Garage",
+      "height_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "8d83ad94-71d1-474b-bec2-f79bce2ac263",
+      "x": -228.0,
+      "y": -252.0,
+      "w": 288.0,
+      "h": 96.0,
+      "label": "",
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "b17230dd-0581-438b-aff3-bc9f9b736583",
+      "x": -228.0,
+      "y": -156.0,
+      "w": 288.0,
+      "h": 168.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "717813c9-8823-4b1a-a32d-f73856e23451",
+      "x": -168.0,
+      "y": 84.0,
+      "w": 72.0,
+      "h": 60.0,
+      "label": "",
+      "pitch": 4,
+      "ridge": "y",
+      "dormer": true,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "993ac7a9-9d84-48ef-ae15-eebe559900d2",
+      "x1": -174.0,
+      "y1": 180.0,
+      "x2": -210.0,
+      "y2": 180.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "67c6d50c-1e59-41f2-90ad-87e06ad2897e",
+      "x1": -126.0,
+      "y1": 180.0,
+      "x2": -162.0,
+      "y2": 180.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "5bab2899-335f-4cd4-bb23-bd73005ffb03",
+      "x1": -6.0,
+      "y1": 180.0,
+      "x2": -42.0,
+      "y2": 180.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "c1c09f7f-fb5d-446c-a429-5fd110f5cc74",
+      "x1": 30.0,
+      "y1": 180.0,
+      "x2": -6.0,
+      "y2": 180.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "b00b545c-d17b-4a78-8d64-f2acac805500",
+      "x1": -228.0,
+      "y1": -18.00000000000003,
+      "x2": -228.0,
+      "y2": -54.00000000000003,
+      "height": 36.0,
+      "sill_in": 30.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "7c05a2aa-6c2a-478f-8c25-224d68d7cab0",
+      "x": -228.0,
+      "y": 124.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_type": "pocket",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "a7b4b1ea-c7bd-448d-ba83-3c34cc6ca53d",
+      "x": 60.0,
+      "y": 16.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "7da66eaf-8159-48b0-a208-b81a24345cb5",
+      "x": -100.0,
+      "y": -156.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "door_type": "slider",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "808ad5b6-7390-4f24-85af-e2b97fab1447",
+      "x": 186.0,
+      "y": 180.0,
+      "width": 108.0,
+      "height": 84.0,
+      "rotation": 180.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "14daa002-9b0f-4f7d-bc3e-9aff5c0bd59d",
+      "x": -252.0,
+      "y": -120.0,
+      "w": 336.0,
+      "h": 288.0,
+      "label": "",
+      "roof_pitch": 12,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "79d5f7ea-da2b-4dc6-ac99-077296eb5ea7",
+      "x": 84.0,
+      "y": -96.0,
+      "w": 144.0,
+      "h": 264.0,
+      "label": "Garage",
+      "roof_pitch": 1,
+      "kind": "Garage",
+      "height_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "e1eaddf6-3812-469e-8cbe-af39267b940f",
+      "x": -252.0,
+      "y": -216.0,
+      "w": 240.0,
+      "h": 96.0,
+      "label": "",
+      "kind": "Patio",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "edfbdc8d-5532-41b6-997b-934d514a9a2c",
+      "x": -204.0,
+      "y": -48.0,
+      "w": 240.0,
+      "h": 144.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "309051b3-a54b-434e-9236-deab2c67b6a4",
+      "x": 0.0,
+      "y": 84.0,
+      "w": 84.0,
+      "h": 84.0,
+      "label": "",
+      "elev_in": 96.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "2493407b-6e46-49a5-a4ae-0234b58cfb8d",
+      "x": -252.0,
+      "y": 124.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "24ca512f-1758-41ab-9c93-812c37655417",
+      "x": -148.0,
+      "y": -120.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "1b22b13d-db04-435b-9fe5-7fafbd22a06e",
+      "x": 84.0,
+      "y": -20.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "32d5aa7b-0676-48fe-a89e-c4a77217dd5b",
+      "x": 0.0,
+      "y": 148.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "e924044b-11e7-4196-9827-a5496dee5710",
+      "x1": -126.0,
+      "y1": 168.0,
+      "x2": -162.0,
+      "y2": 168.0,
+      "height": 36.0,
+      "win_type": "picture",
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "glass_gable": "both"
+  }
+}

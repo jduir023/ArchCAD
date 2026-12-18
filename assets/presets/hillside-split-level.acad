@@ -1,0 +1,271 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "1539dca8-8315-46cd-81c2-7ef8f5dbd769",
+      "x": -384.0,
+      "y": -156.0,
+      "w": 288.0,
+      "h": 288.0,
+      "label": "Garage",
+      "height_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "21aa567a-7d33-4c9b-8be5-9cbd7a97bf10",
+      "x": -96.0,
+      "y": -156.0,
+      "w": 96.0,
+      "h": 120.0,
+      "label": "Mudroom",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "d8bff9b4-89e8-47e0-9c8d-302f48656f82",
+      "x": -96.0,
+      "y": -36.0,
+      "w": 96.0,
+      "h": 72.0,
+      "label": "Half Bath",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "1e4a9556-ca38-4239-b3cd-c6427b71c98d",
+      "x": -96.0,
+      "y": 36.0,
+      "w": 96.0,
+      "h": 96.0,
+      "label": "Foyer",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "7283841e-983d-4b94-980e-8c9910d83803",
+      "x": 0.0,
+      "y": -156.0,
+      "w": 192.0,
+      "h": 168.0,
+      "label": "Kitchen",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "a6798a2b-1543-4c89-b897-c2741a9b912e",
+      "x": 192.0,
+      "y": -156.0,
+      "w": 168.0,
+      "h": 168.0,
+      "label": "Dining",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "36457b45-9374-4a8f-b33f-3bd5713cb90b",
+      "x": 0.0,
+      "y": 12.0,
+      "w": 360.0,
+      "h": 168.0,
+      "label": "Living",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "2e311532-cd22-43d5-b770-b43ba9cae743",
+      "x": 0.0,
+      "y": 12.0,
+      "w": 216.0,
+      "h": 168.0,
+      "label": "Rec Room",
+      "_story": 0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "f97274f1-7ed1-441c-85ba-abd9f3b037b6",
+      "x": 216.0,
+      "y": 12.0,
+      "w": 144.0,
+      "h": 168.0,
+      "label": "Guest Bed",
+      "_story": 0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "b375a909-9703-47e8-96c7-dcc0fedf5f0b",
+      "x": 0.0,
+      "y": -156.0,
+      "w": 96.0,
+      "h": 96.0,
+      "label": "Full Bath",
+      "_story": 0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "a967bcd8-4c3d-41c1-b217-7c68153e53a8",
+      "x": 96.0,
+      "y": -156.0,
+      "w": 96.0,
+      "h": 96.0,
+      "label": "Mech",
+      "_story": 0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "1c179656-2933-4b32-bb97-eb0150872652",
+      "x": -384.0,
+      "y": -156.0,
+      "w": 168.0,
+      "h": 168.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "f69b4faf-ae33-47ef-a09b-476f7c70c17d",
+      "x": -216.0,
+      "y": -156.0,
+      "w": 120.0,
+      "h": 96.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "75b2a1b8-1665-45c3-9cee-8de23c5f59bd",
+      "x": -216.0,
+      "y": -60.0,
+      "w": 120.0,
+      "h": 72.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "ace10d1f-06e0-443b-9581-a986368ef9cd",
+      "x": -96.0,
+      "y": -156.0,
+      "w": 96.0,
+      "h": 96.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "3cb2eb12-7fce-4b5e-b45d-2b9f6b34b6ad",
+      "x": -384.0,
+      "y": 12.0,
+      "w": 144.0,
+      "h": 120.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "7d965a1e-323b-487e-9407-89f8b73d3e43",
+      "x": -240.0,
+      "y": 12.0,
+      "w": 144.0,
+      "h": 120.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 10.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "8074e80b-866e-4f98-965b-f66ebc9f667c",
+      "x": 192.0,
+      "y": -216.0,
+      "w": 168.0,
+      "h": 60.0,
+      "label": "",
+      "elev_in": 96.0,
+      "deck_height_in": 36.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "e9a37007-2df0-4da1-9388-c20bcad509d7",
+      "fixture_type": "w_dh_24",
+      "x": 108.0,
+      "y": 180.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "558160f7-6a11-4894-822b-82900ca7765c",
+      "fixture_type": "w_dh_24",
+      "x": 276.0,
+      "y": -156.0,
+      "w": 24.0,
+      "h": 6.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "c3bf7e15-8c42-4927-975c-cd26b2e1fa32",
+      "fixture_type": "d_single_24",
+      "x": -48.0,
+      "y": 132.0,
+      "w": 24.0,
+      "h": 24.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "roof_pitch": 6
+  }
+}

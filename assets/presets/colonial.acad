@@ -1,0 +1,190 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "c9c29e14-809d-47aa-b259-9bdd2126cf89",
+      "x": -228.0,
+      "y": -180.0,
+      "w": 132.0,
+      "h": 264.0,
+      "label": "",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "da683ec6-f496-449b-a5fa-1a7aff838102",
+      "x": -96.0,
+      "y": -180.0,
+      "w": 96.0,
+      "h": 264.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "d099a966-b61d-4f32-b1f7-a7f3e86e3bb5",
+      "x": 0.0,
+      "y": -180.0,
+      "w": 132.0,
+      "h": 264.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "82735c9c-f75b-42fd-9fcd-7431034e6e37",
+      "x": 132.0,
+      "y": -180.0,
+      "w": 240.0,
+      "h": 264.0,
+      "label": "Garage",
+      "kind": "Garage",
+      "height_in": 120.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "61f08b10-1fed-4be7-9e7d-11b713a2298d",
+      "x": -168.0,
+      "y": 84.0,
+      "w": 240.0,
+      "h": 96.0,
+      "label": "",
+      "kind": "Patio",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "d40e7457-f0c7-427d-9b8b-a2bdfc52f03b",
+      "x": -228.0,
+      "y": -180.0,
+      "w": 132.0,
+      "h": 264.0,
+      "label": "",
+      "_story": 2,
+      "elev_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "roof",
+      "id": "ee98fdbd-bc30-489d-9e6d-7c0e569b6db6",
+      "x": 192.0,
+      "y": -180.0,
+      "w": 48.0,
+      "h": 36.0,
+      "label": "",
+      "pitch": 4,
+      "ridge": "y",
+      "dormer": true,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "509e4732-3b23-4b34-95d7-780e1c94eb5a",
+      "x": 156.0,
+      "y": -180.0,
+      "width": 192.0,
+      "height": 84.0,
+      "rotation": 0.0,
+      "door_style": "overhead",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "2d2f981c-2ae6-4379-8dc8-8dcfcaef4dd8",
+      "x": 132.0,
+      "y": 16.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "15535ecf-7d39-451c-a8cd-94381ed43cdc",
+      "x": -96.0,
+      "y": -80.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "door_type": "bifold",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "49be5939-d417-4546-9623-dccd1facb9b2",
+      "x": 0.0,
+      "y": -81.0,
+      "width": 30.0,
+      "height": 80.0,
+      "rotation": 90.0,
+      "door_type": "pocket",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "af9be0e3-7b85-4eb2-90ce-2ccabfcf1a8b",
+      "x": -63.0,
+      "y": -180.0,
+      "width": 30.0,
+      "height": 80.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "6e8395d5-10d8-4ffa-9427-83a78df36ea5",
+      "x": 51.0,
+      "y": 84.0,
+      "width": 30.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "bf7dd722-0703-4203-ad4b-70d8a4c30384",
+      "x1": -186.0,
+      "y1": -180.0,
+      "x2": -150.0,
+      "y2": -180.0,
+      "height": 36.0,
+      "sill_in": 30.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "roof_style_3d": "flat"
+  }
+}

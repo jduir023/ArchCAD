@@ -2461,10 +2461,15 @@ class MainWindow(QMainWindow):
             act = QAction(label, self)
             act.triggered.connect(lambda _checked=False, name=filename: self._open_sample(name))
             samples.addAction(act)
-        # File menu was already built. Move the sample menu up, above Exit.
+        presets_menu = fm.addMenu('House &presets')
+        self._populate_house_presets_menu(presets_menu)
+        self._house_presets_menu = presets_menu
+        # File menu was already built. Move the sample and preset menus up, above Exit.
         fm.removeAction(samples.menuAction())
+        fm.removeAction(presets_menu.menuAction())
         exit_action = fm.actions()[-1]
         fm.insertMenu(exit_action, samples)
+        fm.insertMenu(exit_action, presets_menu)
         fm.insertSeparator(exit_action)
 
         hm = mb.addMenu('&Help')
@@ -10614,8 +10619,8 @@ class MainWindow(QMainWindow):
                 self._sync_title()
             return ok
 
-        def open_project(path=None):
-            ok = orig_open(path)
+        def open_project(path=None, *, as_template=False):
+            ok = orig_open(path, as_template=as_template)
             if ok:
                 # Drop leftover pole-barn / type settings from the previous
                 # drawing, then apply any estimator block saved in this file.
@@ -10633,8 +10638,8 @@ class MainWindow(QMainWindow):
                     self._est_foundation.setCurrentText(_old)
                     self._est_foundation.blockSignals(False)
                 self._est_settings_dirty = False
-                self._est_read_settings_from_file(canvas.project_path)
-                self._deck_opts_read(canvas.project_path)
+                _read_p = path if as_template else canvas.project_path; self._est_read_settings_from_file(_read_p)
+                self._deck_opts_read(_read_p)
                 self._est_refresh_preset_blurb()
                 self._schedule_stealth_reprime()
                 self._sync_title()
@@ -15913,6 +15918,33 @@ class MainWindow(QMainWindow):
             self._sheet_blank = False
             self._sync_title()
             self._refresh_sheet_start()
+
+    def _populate_house_presets_menu(self, menu):
+        from drawing_library import list_house_presets
+        menu.clear()
+        for label, path in list_house_presets():
+            act = QAction(label, self)
+            act.setData(path.name)
+            act.triggered.connect(lambda _checked=False, name=path.name: self._open_preset(name))
+            menu.addAction(act)
+
+    def _open_preset(self, filename: str) -> bool:
+        from drawing_library import house_preset_path
+        path = house_preset_path(filename)
+        if not path.is_file():
+            QMessageBox.information(
+                self, 'House presets',
+                f'{filename} is not in the assets/presets folder next to DennCad.')
+            return False
+        if not self._confirm_save_discard_cancel('opening a house preset'):
+            return False
+        if self._canvas.open_project(str(path), as_template=True):
+            self._clear_estimate_results()
+            self._sheet_blank = False
+            self._sync_title()
+            self._refresh_sheet_start()
+            return True
+        return False
 
     def _act_settings(self):
         from settings_dialog import SettingsDialog

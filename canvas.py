@@ -3080,7 +3080,7 @@ class CADCanvas(QGraphicsView):
         self.scale_changed.emit(self.scale_ratio)
         self.layers_changed.emit()
 
-    def open_project(self, path=None) -> bool:
+    def open_project(self, path=None, *, as_template: bool = False) -> bool:
         if not path:
             path = choose_file_path(
                 self, 'Open Project',
@@ -3136,8 +3136,11 @@ class CADCanvas(QGraphicsView):
 
         self._project_foundation = _foundation_from_project(data)
         self._auto_posts = _auto_posts_clean((data or {}).get('auto_posts'))
-        self.project_path = path
-        remember_file_dir(path)
+        if as_template:
+            self.project_path = None
+        else:
+            self.project_path = path
+            remember_file_dir(path)
         hook = getattr(self, '_after_open_hook', None)
         if hook is not None:              # Lake house walk carry-over 1 / N8
             try:

@@ -39,7 +39,7 @@ LAWN_MARGIN = 10 * 12.0     # R6: lawn must run at least 10 ft past the outermos
 FOOT_MATS = {'foundation', 'floor', 'porch', 'deck', 'slab'}
 WALL_MATS = {'wall_ext', 'wall_int', 'foundation'}   # any wall face, plus stem walls
 FIXTURES = sorted(str(p.relative_to(ROOT)).replace('\\', '/') for p in ROOT.rglob('*.acad')
-                  if not any(part.startswith('.') or part in ('build', 'dist') for part in p.relative_to(ROOT).parts))
+                  if not any(part.startswith('.') or part in ('build', 'dist', 'presets') for part in p.relative_to(ROOT).parts))
 
 
 def _app():

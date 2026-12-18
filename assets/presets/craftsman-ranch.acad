@@ -1,0 +1,158 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "5c264501-0d55-412d-a229-58487d00adaf",
+      "x": -372.0,
+      "y": -132.0,
+      "w": 204.0,
+      "h": 204.0,
+      "label": "Living",
+      "height_in": 108.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "0ef41430-ccc1-4145-a3bc-fc0cf0968103",
+      "x": -168.0,
+      "y": -132.0,
+      "w": 168.0,
+      "h": 204.0,
+      "label": "Kitchen/Dining",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "f40b07eb-545c-4ff8-a26f-e5f5390f3bca",
+      "x": 0.0,
+      "y": -60.0,
+      "w": 84.0,
+      "h": 132.0,
+      "label": "Laundry",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "4b6b26ff-5a23-4f7d-bff4-aa8ae2423299",
+      "x": 84.0,
+      "y": -204.0,
+      "w": 396.0,
+      "h": 276.0,
+      "label": "Garage",
+      "height_in": 144.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "7660792d-184f-464c-a981-926aeb6fff15",
+      "x": -372.0,
+      "y": 72.0,
+      "w": 168.0,
+      "h": 144.0,
+      "label": "Master Bedroom",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "9455075a-e927-415d-9b62-3f542d780b6e",
+      "x": -204.0,
+      "y": 72.0,
+      "w": 96.0,
+      "h": 144.0,
+      "label": "Master Bath",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "38e84711-9d07-4e98-a76f-ead1f4b471a3",
+      "x": -108.0,
+      "y": 72.0,
+      "w": 84.0,
+      "h": 144.0,
+      "label": "Bath 2",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "163a6bc5-a2c7-420e-9ee2-e9115f7d3c7e",
+      "x": -372.0,
+      "y": 216.0,
+      "w": 156.0,
+      "h": 144.0,
+      "label": "Bedroom 2",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "ad185f79-ea08-4835-9d8e-1f00d0a5982c",
+      "x": -216.0,
+      "y": 216.0,
+      "w": 156.0,
+      "h": 144.0,
+      "label": "Bedroom 3",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "1f32633a-2825-4243-8ac9-fe2e70769ab6",
+      "x": -372.0,
+      "y": -204.0,
+      "w": 372.0,
+      "h": 72.0,
+      "label": "Front Porch",
+      "kind": "Porch",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "717eb7aa-521c-4b4a-b11a-462065436fb2",
+      "x": 144.0,
+      "y": -192.0,
+      "w": 288.0,
+      "h": 252.0,
+      "label": "Bonus Room",
+      "_story": 2,
+      "elev_in": 144.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "gable",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Footer & CMU Block",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "deck_cover": {
+      "style": "awning",
+      "roofing": "shingles",
+      "pitch": 2.0
+    },
+    "roof_pitch": 6
+  }
+}

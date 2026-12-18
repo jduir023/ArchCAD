@@ -16,6 +16,7 @@ No Qt import here: the app, the tests and the oracle all read it.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 FT = 12.0
 FOUNDATIONS = {
@@ -659,3 +660,60 @@ def preset_groups():
     """Groups for mainwindow._EST_PRESET_GROUPS (owner t886u: the four drawn
     owner test drawings only)."""
     return owner_preset_groups()
+
+
+# ── Bundled house preset drawings (assets/presets/*.acad) ────────────────────
+# assets/ is recursively packaged in both build_msi.ps1 and build_msix.ps1.
+HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
+    ('4-Bed 2-Story', '4bed-2story.acad'),
+    ('A-Frame', 'a-frame.acad'),
+    ('Barndominium', 'barndominium.acad'),
+    ('Cape Cod', 'cape-cod.acad'),
+    ('Colonial', 'colonial.acad'),
+    ('Craftsman Ranch', 'craftsman-ranch.acad'),
+    ('French Country', 'french-country.acad'),
+    ('Hillside Split-Level', 'hillside-split-level.acad'),
+    ('H-Plan Farmhouse', 'hplan-farmhouse.acad'),
+    ('Lake House', 'lake-house.acad'),
+    ('Mediterranean Courtyard', 'mediterranean-courtyard.acad'),
+    ('Modern Contemporary', 'modern-contemporary.acad'),
+    ('Tudor', 'tudor.acad'),
+    ('Victorian', 'victorian.acad'),
+    ('Walkout Ranch', 'walkout-ranch.acad'),
+)
+
+
+def house_presets_dir(base_dir: Path | None = None) -> Path:
+    """Folder holding the bundled house preset .acad files."""
+    root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent
+    return root / 'assets' / 'presets'
+
+
+def list_house_presets(base_dir: Path | None = None) -> list[tuple[str, Path]]:
+    """Return (display_name, path) for every bundled house preset present on disk.
+
+    Known styles keep their curated names in alphabetical order; any additional
+    .acad files placed in assets/presets/ are included automatically.
+    """
+    pdir = house_presets_dir(base_dir)
+    if not pdir.is_dir():
+        return []
+    known = {fn.lower(): label for label, fn in HOUSE_PRESETS}
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for label, fn in HOUSE_PRESETS:
+        p = pdir / fn
+        if p.is_file():
+            found.append((label, p))
+            seen.add(fn.lower())
+    for p in sorted(pdir.glob('*.acad'), key=lambda q: q.name.lower()):
+        if p.name.lower() in seen:
+            continue
+        label = known.get(p.name.lower()) or p.stem.replace('-', ' ').replace('_', ' ').title()
+        found.append((label, p))
+    return found
+
+
+def house_preset_path(filename: str, base_dir: Path | None = None) -> Path:
+    """Resolve a preset filename inside assets/presets/."""
+    return house_presets_dir(base_dir) / filename
