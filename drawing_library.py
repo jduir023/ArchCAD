@@ -675,6 +675,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('French Country', 'french-country.acad'),
     ('Hillside Split-Level', 'hillside-split-level.acad'),
     ('H-Plan Farmhouse', 'hplan-farmhouse.acad'),
+    ('L-Shape Barndominium', 'barndominium-lshape.acad'),
     ('Lake House', 'lake-house.acad'),
     ('Mediterranean Courtyard', 'mediterranean-courtyard.acad'),
     ('Metal Wainscot Farmhouse', 'metal-wainscot-farmhouse.acad'),
