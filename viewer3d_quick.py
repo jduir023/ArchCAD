@@ -1502,7 +1502,8 @@ class QuickViewer3DWidget(v3.Viewer3DWidget):
                round(float(f.get('ghost') or 0), 3), f.get('story'),
                repr(sorted(sec.items())) if isinstance(sec, dict) else None,
                f.get('roof_off'), f.get('foliage'), round(float(cam.get('explode', 0) or 0), 2),
-               repr(sorted(self._paint_colors().items())), self._wall_hex]
+               repr(sorted(self._paint_colors().items())), self._wall_hex,
+               self._siding_id]
         if self._mode == 'interior' or f.get('cutaway'):
             key += list(self._cut_cam_key())     # held while an orbit drag is live (CQ-22)
         return tuple(key)

@@ -9831,8 +9831,10 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
                       min(za, zb) - PLANE_HIP[1] - 1.0, 'roof_frame')
         _tally('plane_hip_valley')   # hips and valleys of a drawn roof
     # a flat roof's joists are its ceiling joists; sloped roofs get the chords
-    for r in ((rects or [tuple(bb)]) if sloped and chords else ()):
+    _chord_rects = (rects or [tuple(bb)]) if sloped else ()
+    for r in (_chord_rects if chords else ()):
         x0, y0, x1, y1 = (float(v) for v in r[:4])
+        pz = float(r[4]) if len(r) >= 5 and r[4] is not None else plate_z
         if x1 - x0 < 24 or y1 - y0 < 24:
             continue
         if x1 - x0 <= y1 - y0:                     # chords span x, stations along y
@@ -9840,29 +9842,34 @@ def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
             for i in range(nst):
                 y = y0 + i * (y1 - y0) / (nst - 1)
                 _prism(faces, [(x0, y - 0.75), (x1, y - 0.75), (x1, y + 0.75), (x0, y + 0.75)],
-                       plate_z, plate_z + 3.5, 'roof_frame', 1)
+                       pz, pz + 3.5, 'roof_frame', 1)
         else:
             nst = max(2, int(math.ceil((x1 - x0) / PLANE_RAFTER_OC)) + 1)
             for i in range(nst):
                 x = x0 + i * (x1 - x0) / (nst - 1)
                 _prism(faces, [(x - 0.75, y0), (x + 0.75, y0), (x + 0.75, y1), (x - 0.75, y1)],
-                       plate_z, plate_z + 3.5, 'roof_frame', 1)
-    # Hurricane ties on hip / drawn roofs. Ties only: laterals, gable braces and
-    # rake overhangs are a gable-truss layout and would cut through a shed or hip.
+                       pz, pz + 3.5, 'roof_frame', 1)
+    # Hurricane ties on hip / drawn / stepped-story roofs. Ties only: laterals, gable
+    # braces and rake overhangs are a gable-truss layout and would cut through a shed or hip.
     if sloped and bb:
-        minx, miny, maxx, maxy = bb
-        along_y = (maxx - minx) <= (maxy - miny)
-        run = (maxy - miny) if along_y else (maxx - minx)
-        nst = max(2, int(math.ceil(run / PLANE_RAFTER_OC)) + 1)
-        if along_y:
-            stations = [miny + i * run / (nst - 1) for i in range(nst)]
-        else:
-            stations = [minx + i * run / (nst - 1) for i in range(nst)]
-        spec = _roof_hw.resolve_roof_hardware(
-            bb, plate_z, pitch, eave_in, stations,
-            along_y=along_y, roof_style=roof_style or 'hip')
-        for t in spec.get('ties') or []:
-            _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, bb)
+        for r in _chord_rects:
+            minx, miny, maxx, maxy = (float(v) for v in r[:4])
+            pz = float(r[4]) if len(r) >= 5 and r[4] is not None else plate_z
+            if maxx - minx < 24 or maxy - miny < 24:
+                continue
+            rbb = (minx, miny, maxx, maxy)
+            along_y = (maxx - minx) <= (maxy - miny)
+            run = (maxy - miny) if along_y else (maxx - minx)
+            nst = max(2, int(math.ceil(run / PLANE_RAFTER_OC)) + 1)
+            if along_y:
+                stations = [miny + i * run / (nst - 1) for i in range(nst)]
+            else:
+                stations = [minx + i * run / (nst - 1) for i in range(nst)]
+            spec = _roof_hw.resolve_roof_hardware(
+                rbb, pz, pitch, eave_in, stations,
+                along_y=along_y, roof_style=roof_style or 'hip')
+            for t in spec.get('ties') or []:
+                _draw_hurricane_tie(faces, t['x'], t['y'], t['z'], along_y, rbb)
     return len(faces) - start
 
 
@@ -12552,6 +12559,7 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
         # top plate (it floated over the 1-story part and left upper rooms open).
         wing_shape = False
         _wing_frame_pieces = None
+        _wing_chord_pieces = None
         if (not shape_raw and not piece_lay and not explicit
                 and roof_style in _SHAPE_ROOF_STYLES + ('hip',)):
             _wp = _wing_roof_pieces(items, wall_h, roof_pitch, eave_in) or []
@@ -12570,6 +12578,8 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                     # Duplex A-frame follow-up: keep the long A-frame eaves off the courtyard
                     shape_raw = _clip_aframe_court(shape_raw, _wp)
                 wing_shape = bool(shape_raw)
+                if wing_shape:
+                    _wing_chord_pieces = _wp
                 if wing_shape and _open_box:
                     _wing_frame_pieces = _wp      # Duplex walk bug 4: framed per wing
         if shape_raw:
@@ -12676,7 +12686,19 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                            pitch=roof_pitch, eave_in=eave_in,
                                            roof_style=style, rafters=True, chords=True)
                 else:
-                    _build_plane_frame(faces, raw, bb, plate_z, rects,
+                    _pf_rects = rects
+                    if _pf_rects is None:
+                        _wsrc = (explicit if (explicit and all(d.get('_wing') for d in explicit))
+                                 else _wing_chord_pieces)
+                        if _wsrc and len({round(float(q.get('plate_in') or plate_z)) for q in _wsrc}) > 1:
+                            _pf_rects = [
+                                (float(q.get('x', 0)), float(q.get('y', 0)),
+                                 float(q.get('x', 0)) + float(q.get('w', 0)),
+                                 float(q.get('y', 0)) + float(q.get('h', 0)),
+                                 float(q.get('plate_in') or plate_z))
+                                for q in _wsrc
+                            ]
+                    _build_plane_frame(faces, raw, bb, plate_z, _pf_rects,
                                        pitch=roof_pitch, eave_in=eave_in,
                                        roof_style=style, rafters=not hip_groups,
                                        chords=piece_cj is None)

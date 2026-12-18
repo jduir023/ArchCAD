@@ -921,6 +921,7 @@ class CADCanvas(QGraphicsView):
         else:
             item = WindowItem(self._window_width, 0)
             width = float(self._window_width)
+        self._apply_draw_elev(item)
         item.setPos(QPointF(hit[0], hit[1]))
         self.scene().addItem(item)
         self._place_opening_on_wall(item, hit, float(width))
@@ -984,6 +985,16 @@ class CADCanvas(QGraphicsView):
         wall = hit[7] if len(hit) > 7 else None
         # On a Room-tool edge (no wall item): free, but counts as placed.
         item._room_edge = wall is None and len(hit) > 8 and hit[8] is not None
+        host = wall if wall is not None else (hit[8] if len(hit) > 8 else None)
+        if host is not None:
+            if hasattr(item, 'story'):
+                item.story = parse_story(getattr(host, 'story', 1), 1)
+            if hasattr(item, 'elev_in'):
+                he = getattr(host, 'elev_in', None)
+                if he not in (None, '', 0, 0.0):
+                    item.elev_in = float(he)
+                elif parse_story(getattr(host, 'story', 1), 1) == 1:
+                    item.elev_in = None
         if hosted and wall is not None:
             # Wall-hosted (wall_hosting.py): the opening now follows this wall.
             item.bind_to_wall(wall, start, False)
@@ -1587,6 +1598,7 @@ class CADCanvas(QGraphicsView):
                         getattr(self, '_door_direction', 'in'))
                     if self._preview.door_style != 'overhead':
                         self._preview.set_door_type(getattr(self, '_door_type', 'single'))
+                self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)
@@ -1599,6 +1611,7 @@ class CADCanvas(QGraphicsView):
 
             elif self._tool == TOOL_WINDOW:
                 self._preview = WindowItem(self._window_width, 0)
+                self._apply_draw_elev(self._preview)
                 self._preview.setPos(pt)
                 self._preview.setOpacity(0.60)
                 self.scene().addItem(self._preview)

@@ -1324,6 +1324,7 @@ class _HostedOpeningMixin:
         self.wall_id = None
         self.offset_in = 0.0
         self.story = 1
+        self.elev_in = None
         self._host_flip = False
         self._host_syncing = False
         self._host_rigid = False      # True while a move command carries it with its wall
@@ -1358,6 +1359,8 @@ class _HostedOpeningMixin:
 
     def host_to_dict(self, d: dict) -> dict:
         write_story(d, getattr(self, 'story', 1))
+        if getattr(self, 'elev_in', None):
+            d['elev_in'] = float(self.elev_in)
         if self.wall_id:
             d['wall_id'] = self.wall_id
             d['offset_in'] = float(self.offset_in)
@@ -1374,6 +1377,11 @@ class _HostedOpeningMixin:
             self.story = parse_story(d.get('_story', 1), 1)
         except (TypeError, ValueError):
             self.story = 1
+        try:
+            elev = d.get('elev_in')
+            self.elev_in = float(elev) if elev not in (None, '', 0, 0.0) else None
+        except (TypeError, ValueError):
+            self.elev_in = None
 
     def bind_to_wall(self, wall, offset_in: float, flipped: bool = False) -> None:
         self.wall_id = wall.item_id
