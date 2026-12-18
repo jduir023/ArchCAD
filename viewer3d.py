@@ -9751,6 +9751,47 @@ def _flat_joists(faces, poly, z_top, bb):
         s += PLANE_RAFTER_OC
 
 
+
+def _clip_wing_frame_to_shown(qraw, qb, shown):
+    """Clip one wing's framing roof planes to the displayed roof piece of that wing."""
+    if not qraw or not shown:
+        return qraw
+    cx = (float(qb[0]) + float(qb[2])) / 2.0
+    cy = (float(qb[1]) + float(qb[3])) / 2.0
+    best = None
+    best_d = None
+    for f in shown:
+        if f.get('m') != 'roof' or len(f.get('v') or []) < 3:
+            continue
+        vs = f['v']
+        fx = (min(p[0] for p in vs) + max(p[0] for p in vs)) / 2.0
+        fy = (min(p[1] for p in vs) + max(p[1] for p in vs)) / 2.0
+        d = (fx - cx) ** 2 + (fy - cy) ** 2
+        if best_d is None or d < best_d:
+            best_d = d
+            best = (min(p[0] for p in vs), min(p[1] for p in vs),
+                    max(p[0] for p in vs), max(p[1] for p in vs))
+    if best is None:
+        return qraw
+    x0, y0, x1, y1 = (float(v) for v in best)
+    out = []
+    for f in qraw:
+        if f.get('m') != 'roof' or len(f.get('v') or []) < 3:
+            out.append(f)
+            continue
+        vs = [tuple(map(float, p)) for p in f['v']]
+        for axis, limit, keep_ge in ((0, x0, True), (0, x1, False),
+                                     (1, y0, True), (1, y1, False)):
+            vs = _clip_poly_half(vs, axis, limit, keep_ge)
+            if len(vs) < 3:
+                break
+        if len(vs) >= 3:
+            g = dict(f)
+            g['v'] = vs
+            out.append(g)
+    return out
+
+
 def _build_plane_frame(faces, roof_faces, bb, plate_z, rects=None,
                        pitch=6, eave_in=0.0, roof_style=None, rafters=True,
                        chords=True):
@@ -12681,6 +12722,13 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                                                         roof_style, n_stories, pieces=[_q])
                         if roof_style == 'aframe':
                             _qraw = _clip_aframe_court(_qraw, _wing_frame_pieces)
+                        # Mid-Century Shed walk bug 1: each wing is framed from its own
+                        # uncut shed planes, but the displayed tied roof cuts the wing
+                        # back where it runs into the roof it meets. Clip the wing's
+                        # framing planes to that wing's displayed roof piece so rafters
+                        # stop at the displayed roof edge instead of running on under
+                        # the neighbouring roof.
+                        _qraw = _clip_wing_frame_to_shown(_qraw, _qb, raw)
                         _build_plane_frame(faces, _qraw, _qb,
                                            float(_q.get('plate_in') or plate_z), None,
                                            pitch=roof_pitch, eave_in=eave_in,

@@ -7440,8 +7440,37 @@ class MainWindow(QMainWindow):
             except Exception:
                 _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog')
                 pass
+            # Mid-Century Shed walk bug 2: a fresh relaunch + Recent open could
+            # reveal the pre-warmed view with the previous (default lap) siding
+            # still on the walls even though the Siding combo already said the
+            # saved style. Push the combo's siding and rebuild the scene before
+            # the first visible frame.
+            try:
+                self._sync_revealed_3d_siding(dlg)
+            except Exception:
+                _crash_log.note_swallowed('mainwindow.MainWindow._reveal_3d_dialog.siding')
         except RuntimeError:
             return
+
+    def _sync_revealed_3d_siding(self, dlg):
+        view = getattr(dlg, '_view', None)
+        combo = getattr(dlg, '_siding', None)
+        if view is None or combo is None:
+            return
+        sid = combo.currentData()
+        if not sid:
+            return
+        if getattr(view, '_siding_id', None) != sid:
+            view.set_siding(sid)
+        view._geo_key = None
+        sync = getattr(view, '_sync', None)
+        if sync is not None:
+            if hasattr(view, '_build_armed'):
+                view._build_armed = True
+            sync()
+        req = getattr(view, '_request_frame', None)
+        if req is not None:
+            req()
 
     def _reposition_stealth_3d(self):
         dlg = getattr(self, '_viewer3d_dialog', None)
