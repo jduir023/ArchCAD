@@ -12553,6 +12553,12 @@ def _auto_garage_doors(items, walls=None):
     return out
 
 
+def _posts_6x6():
+    """The estimator's post size is 6x6 (Materials page 'Posts (6x6)')."""
+    s = _EST_SETTINGS
+    return s is not None and str(getattr(s, 'post_size', '') or '') == '6x6'
+
+
 def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                eave_in, kind, n_stories, roofing, shutters, structure, pole):
     """One building: its own walls, frame, and roof, at its drawn box."""
@@ -12589,6 +12595,17 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
     # the embedded posts and buried footings actually go into the grade.
     house_fdn = (structure != 'pole' and kind == 'piers'
                  and bool((pole or {}).get('house_foundation')))
+    # Coastal Pier walk (#26): a house drawn with the Room tool only (enclosed
+    # rooms, no Wall items) on Posts (6x6) stands on its open post grid, not on
+    # the solid CMU perimeter wall, so the raised floor meets an attached 3 ft
+    # deck and the posts show under the house. Joist-fill-only plans (decks)
+    # keep their old drawing.
+    pier_rooms_only = (house_fdn and _posts_6x6()
+                       and not any(d.get('type') == 'wall' for d in items)
+                       and any(d.get('type') == 'room' and not _is_open_air_room(d)
+                               for d in items))
+    if pier_rooms_only:
+        house_fdn = False
     # cq-fix-b4b (owner 10:25, new houses on a block crawl): a house on a crawl
     # gets its CMU wall under the real outside walls (_add_house_foundation at
     # the crawl grade), not four bands round the plan box (odd-angle plans).

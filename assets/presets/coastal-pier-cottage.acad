@@ -1,0 +1,277 @@
+{
+  "version": 3,
+  "schema": "denncad-v3-hosted-openings",
+  "scale_ratio": 48.0,
+  "paper_w": 8.5,
+  "paper_h": 11.0,
+  "layers": [
+    {
+      "name": "Layer 0",
+      "visible": true,
+      "locked": false
+    }
+  ],
+  "items": [
+    {
+      "type": "room",
+      "id": "71226776-89e8-4230-9bb7-223bbef24262",
+      "x": -264.0,
+      "y": -60.0,
+      "w": 288.0,
+      "h": 192.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "00ec3b77-a6aa-44f9-a868-a3310bf2eae6",
+      "x": 24.0,
+      "y": -60.0,
+      "w": 240.0,
+      "h": 192.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "063986a3-2f00-4743-82ca-f25ecf6bf163",
+      "x": -264.0,
+      "y": -264.0,
+      "w": 216.0,
+      "h": 204.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "47247a62-bdd8-43d4-92ac-16d499765f56",
+      "x": -48.0,
+      "y": -264.0,
+      "w": 120.0,
+      "h": 204.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "750471a3-1ba4-45d5-860c-fdd179e0640c",
+      "x": 72.0,
+      "y": -264.0,
+      "w": 192.0,
+      "h": 204.0,
+      "label": "",
+      "layer_idx": 0
+    },
+    {
+      "type": "room",
+      "id": "05899265-3d18-4aec-9cf9-fe53905ce7c6",
+      "x": -216.0,
+      "y": 132.0,
+      "w": 432.0,
+      "h": 120.0,
+      "label": "",
+      "deck_height_in": 36.0,
+      "kind": "Deck",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "561442b9-4356-4c97-a24e-6a2e22392939",
+      "x": -104.0,
+      "y": -60.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "05d110b0-86e9-4780-bf4d-0e019ac8377a",
+      "x": 4.0,
+      "y": -60.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "fa2e0a08-3ab4-4261-aa38-c272c899f68e",
+      "x": 148.0,
+      "y": -60.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "b86ff803-dc09-4326-a8fc-36d1bea306ed",
+      "x": 24.0,
+      "y": 52.0,
+      "width": 32.0,
+      "height": 80.0,
+      "rotation": -90.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "8b9d5bed-ea8d-4eac-bced-2e621f1054fd",
+      "x": 138.0,
+      "y": 132.0,
+      "width": 36.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "door",
+      "id": "be0f6f3b-e22c-46a1-94ac-1b661df4b9f7",
+      "x": -84.0,
+      "y": 132.0,
+      "width": 72.0,
+      "height": 80.0,
+      "rotation": 180.0,
+      "door_style": "entry",
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "90e95687-4f0f-467d-9b68-3033930bc183",
+      "x1": 210.0,
+      "y1": 132.0,
+      "x2": 174.0,
+      "y2": 132.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "9a0e02d1-e3a0-453e-b2b7-ae507f99b8dc",
+      "x1": -264.0,
+      "y1": 54.0,
+      "x2": -264.0,
+      "y2": 18.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "3225e8d7-167b-4dea-a85e-e7eafbdadf32",
+      "x1": -264.0,
+      "y1": -150.0,
+      "x2": -264.0,
+      "y2": -186.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "0ee36261-a9c4-461a-8bf6-edd529e1b7b4",
+      "x1": -174.0,
+      "y1": -264.0,
+      "x2": -138.0,
+      "y2": -264.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "e448f025-1712-4b7a-817a-61a924fe4699",
+      "x1": -6.0,
+      "y1": -264.0,
+      "x2": 30.0,
+      "y2": -264.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "ffbc6192-f434-4ae6-8ba3-ec1e5e331c5c",
+      "x1": 150.0,
+      "y1": -264.0,
+      "x2": 186.0,
+      "y2": -264.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "d0aedc85-4800-42d0-97fb-028b444c788b",
+      "x1": 264.0,
+      "y1": -186.0,
+      "x2": 264.0,
+      "y2": -150.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "window",
+      "id": "f25294f4-41a1-4542-bda5-fe26454c26c9",
+      "x1": 264.0,
+      "y1": 18.0,
+      "x2": 264.0,
+      "y2": 54.0,
+      "height": 36.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "2b631d42-a27d-4be8-a7db-4cd3f0c000ce",
+      "fixture_type": "sink_single",
+      "x": 240.0,
+      "y": 36.0,
+      "w": 21.0,
+      "h": 21.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "d4a151a8-8dbd-42cd-a969-0f25464f4d07",
+      "fixture_type": "range_4b",
+      "x": 240.0,
+      "y": -24.0,
+      "w": 30.0,
+      "h": 26.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    },
+    {
+      "type": "fixture",
+      "id": "babe2c18-e077-43c6-8023-6644484e78f4",
+      "fixture_type": "fridge_std",
+      "x": 240.0,
+      "y": 84.0,
+      "w": 30.0,
+      "h": 30.0,
+      "rotation": 0.0,
+      "layer_idx": 0
+    }
+  ],
+  "estimator": {
+    "concrete_supply": "auto",
+    "truss_source": "bought",
+    "wind_speed_mph": 115,
+    "wind_exposure": "B",
+    "ground_snow_psf": 30,
+    "prefer_2ply_beams": false,
+    "lumber_species": "SP",
+    "roof_framing": "truss",
+    "stick_roof_style": "hip",
+    "rafter_overhang_ft": 1.5,
+    "include_siding": true,
+    "foundation_label": "Posts (6x6)",
+    "pb_band_size": "",
+    "pb_hole_dia_in": 0.0,
+    "pb_bags_per_hole": 0.0,
+    "building_type": "building",
+    "building_type_label": "House - Single Story",
+    "ceiling_ht_ft": 8.0,
+    "pb_col_height_ft": 12.0,
+    "roof_style_3d": "hip",
+    "roof_material": "ribbed_metal",
+    "siding_pick": "wood_shake"
+  }
+}
