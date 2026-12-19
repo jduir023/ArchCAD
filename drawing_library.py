@@ -670,6 +670,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Barndominium', 'barndominium.acad'),
     ('Brick Saltbox Colonial', 'brick-saltbox-colonial.acad'),
     ('Cape Cod', 'cape-cod.acad'),
+    ('Carriage House ADU', 'carriage-house-adu.acad'),
     ('Colonial', 'colonial.acad'),
     ('Coastal Pier Cottage', 'coastal-pier-cottage.acad'),
     ('Craftsman Ranch', 'craftsman-ranch.acad'),

@@ -8665,6 +8665,17 @@ class MainWindow(QMainWindow):
             l_ft = round(rd.get('h', 288) / 12, 1)
             self._est_add_section_row(name, w_ft, l_ft, source_id=rd.get('id'))
 
+    def _est_job_roof_label(self, base: str) -> str:
+        """Carriage House ADU walk (#30): the Results summary names the 3D roof
+        material (Standing seam / Ribbed metal) instead of the estimator
+        Shingles / Metal combo, which the 3D roof material pick does not change."""
+        pick = self._plan_bldg_get('roof_material')
+        if pick == 'standing_seam':
+            return 'standing seam metal roofing'
+        if pick == 'ribbed_metal':
+            return 'ribbed metal roofing'
+        return base
+
     def _est_refresh_job_blurb(self):
         """Name the building, openings, rooms, and exterior finishes on the list."""
         if not hasattr(self, '_est_job'):
@@ -8729,24 +8740,24 @@ class MainWindow(QMainWindow):
                     'LP SmartSide': 'panel siding',
                 }.get(self._est_pb_siding.currentText(), 'exterior siding'))
             if self._est_chk_roofing.isChecked():
-                finishes.append(
+                finishes.append(self._est_job_roof_label(
                     'roof metal' if 'Metal' in self._est_pb_roof_type.currentText()
-                    else 'roof shingles')
+                    else 'roof shingles'))
         elif key == 'carport':
             finishes.append('roof metal')
         elif key == 'gazebo':
             finishes.append('roof shingles')
         elif key in ('porch', 'lean_to'):
-            finishes.append(
+            finishes.append(self._est_job_roof_label(
                 'roof metal' if 'Metal' in self._est_roofing_type.currentText()
-                else 'roof shingles')
+                else 'roof shingles'))
         elif key != 'pergola':
             if self._est_chk_siding.isChecked():
                 finishes.append('exterior siding')
             if self._est_chk_roofing.isChecked():
-                finishes.append(
+                finishes.append(self._est_job_roof_label(
                     'roof metal' if 'Metal' in self._est_roofing_type.currentText()
-                    else 'roof shingles')
+                    else 'roof shingles'))
         room_dicts = [it.to_dict() for it in self._est_plan_items()
                       if isinstance(it, RoomItem)]
         if kind == 'house' and any(
@@ -11046,6 +11057,10 @@ class MainWindow(QMainWindow):
                 pass
         if rebuild_3d:
             self._sync_open_3d(reset=False)
+        try:
+            self._est_refresh_job_blurb()
+        except (RuntimeError, AttributeError):
+            pass
 
     def _roof_material_picked_in_3d(self, key):
         if getattr(self, '_3d_rebuilding', False):
