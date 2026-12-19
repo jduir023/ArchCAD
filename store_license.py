@@ -205,7 +205,15 @@ def review_due(launches, prompts, snooze_until, done) -> bool:
 
 
 def _review_settings():
+    import os
     from PySide6.QtCore import QSettings
+    # The org/app form is always NativeFormat (HKCU). With the optional
+    # DENNCAD_SETTINGS_INI profile (main.apply_settings_ini_override) keep it
+    # in that INI folder too, so an isolated run never writes HKCU.
+    if (os.environ.get("DENNCAD_SETTINGS_INI") or "").strip() \
+            and QSettings.defaultFormat() == QSettings.Format.IniFormat:
+        return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                         "DennTech", "DennCad")
     return QSettings("DennTech", "DennCad")
 
 

@@ -3,6 +3,7 @@ DennCad — Entry point
 Phase 1: Core canvas (grid, rooms, walls, select/move, zoom/pan, save/load)
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,40 @@ def _per_monitor_v2() -> None:
         return
 
 
+def settings_ini_dir(value=None):
+    """Folder for the optional DENNCAD_SETTINGS_INI settings profile, or None.
+
+    The value may be a folder or a path to a .ini file (its folder is used)."""
+    if value is None:
+        value = os.environ.get("DENNCAD_SETTINGS_INI", "")
+    value = (value or "").strip().strip('"')
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if path.suffix.lower() == ".ini":
+        path = path.parent
+    return path
+
+
+def apply_settings_ini_override():
+    """Optional QSettings isolation (Wren walks): when DENNCAD_SETTINGS_INI is
+    set, every default-format QSettings goes to an INI file under that folder
+    instead of HKCU. Unset or empty: nothing changes."""
+    folder = settings_ini_dir()
+    if folder is None:
+        return None
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        from PySide6.QtCore import QSettings
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(folder))
+    except Exception:
+        return None
+    return folder
+
+
 _per_monitor_v2()
+apply_settings_ini_override()
 
 import qt_compat  # noqa: F401  PySide6 shims; load before any item code
 from PySide6.QtWidgets import QApplication

@@ -2159,6 +2159,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     ground = None
     fascias = []          # eave fascia faces -> gutters + downspouts
     soffits = []          # flat soffit faces -> wall line under each eave
+    ext_walls = []        # exterior wall faces -> wall line under a hip eave (no soffit)
+    eave_soffits = []     # drawn-roof eave soffits: mark an eave that keeps its old layout
     garages = {}          # garage door uid -> points -> driveway
     plant_recs = {}       # id(plant record) -> record (plants=True)
     entries = {}          # entry door uid -> points -> front walk
@@ -2268,6 +2270,10 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             # Drawn-roof soffits (t933u) keep the gutter / downspout layout
             # those roofs already had; only plain-gable soffits move it.
             soffits.append(vs)
+        elif mat == 'soffit' and abs(n[2]) > 0.9:
+            eave_soffits.append(vs)
+        elif mat == 'wall_ext' and abs(n[2]) < 0.3 and fc.get('side') in ('ext', None):
+            ext_walls.append(vs)
         if mat in ('glass', 'door') and len(openings) < 4000:
             openings.append((min(p[0] for p in vs), max(p[0] for p in vs),
                              min(p[1] for p in vs), max(p[1] for p in vs),
@@ -2346,7 +2352,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
         lo, hi = [0, 0, 0], [1, 1, 1]
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
-    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits, openings)
+    _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits, openings,
+                 ext_walls, eave_soffits)
     if res.style in ('clay', 'lines'):
         # Clay / Hidden lines are one look: trim, gutters, fascia and fixtures built from their own
         # paint keys fall back to it too (glass stays glass).
@@ -2433,8 +2440,48 @@ def _downspout_spot(s, lo_s, hi_s, dw, zbot, ztop, P, openings):
     return None
 
 
+def _soffit_under_fascia(sv, ux, uy, tx, ty, off, s0, s1, z1):
+    """True when a drawn-roof eave soffit lies under this fascia (same test as
+    the plain-gable soffit match in _site_extras)."""
+    if abs(sv[0][2] - z1) > 2.0:
+        return False
+    ds = [p[0] * ux + p[1] * uy - off for p in sv]
+    if max(ds) < -2.0 or max(ds) > 2.0 or min(ds) > -1.0:
+        return False
+    ss = [p[0] * tx + p[1] * ty for p in sv]
+    return not (max(ss) < s0 or min(ss) > s1)
+
+
+def _wall_line_under_eave(walls, ux, uy, tx, ty, off, s0, s1, z1):
+    """Spanish Mission walk bug 1: a hip roof builds no eave soffit, so find the
+    exterior wall face under this eave fascia instead. Returns (e, ws0, ws1):
+    the distance from the fascia face back to the outermost wall face behind it
+    and that wall's run, or None when no wall stands behind the eave."""
+    spans = []
+    for wv in walls:
+        zs = [p[2] for p in wv]
+        # The top-storey wall under the eave reaches up to about the fascia.
+        if max(zs) < z1 - 36.0 or min(zs) > z1:
+            continue
+        ds = [p[0] * ux + p[1] * uy - off for p in wv]
+        if max(ds) - min(ds) > 1.0:
+            continue                      # not parallel to this fascia
+        d = sum(ds) / len(ds)
+        if d > -4.0 or d < -DOWNSPOUT_WALL_REACH_IN - 18.0:
+            continue                      # not behind the fascia / too far back
+        ss = [p[0] * tx + p[1] * ty for p in wv]
+        if max(ss) < s0 + 1.0 or min(ss) > s1 - 1.0:
+            continue
+        spans.append((d, min(ss), max(ss)))
+    if not spans:
+        return None
+    outer = max(d for d, _a, _b in spans)
+    on = [(a, b) for d, a, b in spans if abs(d - outer) < 0.75]
+    return -outer, min(a for a, _b in on), max(b for _a, b in on)
+
+
 def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=(),
-                 openings=()):
+                 openings=(), ext_walls=(), eave_soffits=()):
     """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
     on eave fascias, a driveway in front of garage doors and a walk in front
     of entry doors."""
@@ -2496,6 +2543,16 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
             e = -min(ds)
             ws0, ws1 = max(s0, min(inner)), min(s1, max(inner))
             break
+        if e < 4.0 and ext_walls and not any(
+                _soffit_under_fascia(sv, ux, uy, tx, ty, off, s0, s1, z1)
+                for sv in eave_soffits):
+            # Hip eave (Spanish Mission walk bug 1): no soffit at all under this
+            # roof, so the downspouts used to hang at the fascia, straight down
+            # in mid-air past a wide overhang. Set them back to the wall line.
+            wl = _wall_line_under_eave(ext_walls, ux, uy, tx, ty, off, s0, s1, z1)
+            if wl is not None and wl[0] >= 4.0 and wl[2] - wl[1] > 24.0:
+                e = wl[0]
+                ws0, ws1 = max(s0, wl[1]), min(s1, wl[2])
         if e >= 4.0 and ws1 - ws0 > 24.0:
             # Frieze board on the wall under the soffit, and a vent strip.
             _prism(fb, [P(ws0, -e), P(ws1, -e), P(ws1, -e + 1.0), P(ws0, -e + 1.0)],
