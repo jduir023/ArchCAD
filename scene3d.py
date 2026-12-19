@@ -2272,7 +2272,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             soffits.append(vs)
         elif mat == 'soffit' and abs(n[2]) > 0.9:
             eave_soffits.append(vs)
-        elif mat == 'wall_ext' and abs(n[2]) < 0.3 and fc.get('side') in ('ext', None):
+        elif (mat == 'wall_ext' and abs(n[2]) < 0.3 and fc.get('side') in ('ext', None)
+              and fc.get('part') != 'lower_stone'):
             ext_walls.append(vs)
         if mat in ('glass', 'door') and len(openings) < 4000:
             openings.append((min(p[0] for p in vs), max(p[0] for p in vs),
@@ -2480,6 +2481,33 @@ def _wall_line_under_eave(walls, ux, uy, tx, ty, off, s0, s1, z1):
     return -outer, min(a for a, _b in on), max(b for _a, b in on)
 
 
+DOWNSPOUT_STEP_REACH_IN = 84.0   # stepped footprint: recessed wall behind a protruding part
+DOWNSPOUT_WALL_GAP_IN = 1.0      # downspout inner face stands this far off the siding
+
+
+def _wall_d_behind_spot(walls, ux, uy, tx, ty, off, s, width=3.0):
+    """Split-foyer walk bug 1: outward-axis offset (from the fascia face,
+    negative = behind it) of the exterior wall face directly behind the
+    downspout spot s..s+width. The face nearest the fascia wins, so a
+    protruding foyer / bay is used only where it really stands behind the
+    spot; at a recessed end of the eave the recessed wall is found. None when
+    no wall stands behind the spot."""
+    best = None
+    for wv in walls:
+        ds = [p[0] * ux + p[1] * uy - off for p in wv]
+        if max(ds) - min(ds) > 1.0:
+            continue                      # not parallel to this fascia
+        d = sum(ds) / len(ds)
+        if d > -1.0 or d < -DOWNSPOUT_STEP_REACH_IN:
+            continue
+        ss = [p[0] * tx + p[1] * ty for p in wv]
+        if max(ss) < s + 0.5 or min(ss) > s + width - 0.5:
+            continue                      # not behind this spot
+        if best is None or d > best:
+            best = d
+    return best
+
+
 def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=(),
                  openings=(), ext_walls=(), eave_soffits=()):
     """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
@@ -2580,10 +2608,22 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
                 if s is None or any(abs(s - q) < 6.0 for q in spots):
                     continue
                 spots.append(s)
-                _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, dw + 2.0), P(s, dw + 2.0)],
-                       zbot, ztop - (5.0 if e >= 4.0 else 0.0), (48.0, 48.0), 'trim')
-                if e >= 4.0:
-                    _prism(gb, [P(s, dw), P(s + 3.0, dw), P(s + 3.0, 3.0), P(s, 3.0)],
+                # Split-foyer walk bug 1: on a stepped footprint the soffit's
+                # inner edge follows the protruding part (foyer / bay), so a
+                # corner downspout at a recessed end hung out at that line in
+                # mid-air. Put each shaft back on the wall face behind it.
+                dw_s, lead = dw, e >= 4.0
+                if ext_walls and e >= 4.0:
+                    # Only eaves whose downspouts are already set back to a
+                    # wall line (soffit inner edge / hip wall line).
+                    wd = _wall_d_behind_spot(ext_walls, ux, uy, tx, ty, off, s)
+                    if wd is not None and dw - (wd + DOWNSPOUT_WALL_GAP_IN) > 4.0:
+                        dw_s = wd + DOWNSPOUT_WALL_GAP_IN
+                        lead = True
+                _prism(gb, [P(s, dw_s), P(s + 3.0, dw_s), P(s + 3.0, dw_s + 2.0), P(s, dw_s + 2.0)],
+                       zbot, ztop - (5.0 if lead else 0.0), (48.0, 48.0), 'trim')
+                if lead:
+                    _prism(gb, [P(s, dw_s), P(s + 3.0, dw_s), P(s + 3.0, 3.0), P(s, 3.0)],
                            ztop - 5.0, ztop - 2.0, (48.0, 48.0), 'trim')
     add(gkey, 'gutter', gb)
     add(gkey, 'trim', fb)

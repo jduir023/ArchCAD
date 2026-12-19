@@ -691,6 +691,7 @@ HOUSE_PRESETS: tuple[tuple[str, str], ...] = (
     ('Mountain Cabin Loft', 'mountain-cabin-loft.acad'),
     ('Southern Veranda Hip', 'southern-veranda-hip.acad'),
     ('Spanish Mission Stucco Villa', 'spanish-mission-villa.acad'),
+    ('Split-Foyer Bi-Level', 'split-foyer-bilevel.acad'),
     ('Timber-Frame Mountain Lodge', 'timber-mountain-lodge.acad'),
     ('Tudor', 'tudor.acad'),
     ('Victorian', 'victorian.acad'),

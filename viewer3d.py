@@ -13468,7 +13468,11 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
     if primary and synthetic:
         _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)
     if (pole or {}).get('lower_stone'):
-        _lower_level_stone(faces)
+        if not _lower_level_stone(faces):
+            # Split-foyer walk bug 2: with no exposed basement walls (slab /
+            # crawl) "Lower-level stone" showed nothing; dress the lower band
+            # of the ground-floor outside walls instead.
+            _lower_level_stone_band(faces)
     return _finish_trees(faces, items, wall_h)
 
 
@@ -13483,6 +13487,111 @@ def _lower_level_stone(faces):
             f['finish'] = dict(f.get('finish') or {}, cladding='stone')
             n += 1
     return n
+
+
+LOWER_STONE_BAND_IN = 36.0      # band height on the ground-floor outside walls
+_LOWER_STONE_IN = 0.15          # band back face, just off the siding face
+_LOWER_STONE_OUT = 1.25         # band front face, proud of the 3/4 in base band
+LOWER_STONE_RGB = '#9a8f80'     # fieldstone tone (classic 3D fill)
+
+
+def _lower_level_stone_band(faces):
+    """Split-foyer walk bug 2: a solid stone band (3 ft) on the ground-floor
+    outside walls when "Lower-level stone" is picked and the building has no
+    exposed basement walls. Built from the outside wall faces themselves, so
+    door gaps and the wall pieces under windows are respected; own geometry
+    proud of the siding (no z-fighting). 3D only."""
+    ext = []
+    for f in faces:
+        if f.get('m') != 'wall_ext' or f.get('side') not in ('ext', None) or not f.get('v'):
+            continue
+        if f.get('part') not in (None, 'wall'):
+            continue
+        vs = f['v']
+        z0 = min(p[2] for p in vs)
+        z1 = max(p[2] for p in vs)
+        if z0 > 6.0 or z1 - z0 < 3.0:
+            continue
+        xs = [p[0] for p in vs]
+        ys = [p[1] for p in vs]
+        if min(max(xs) - min(xs), max(ys) - min(ys)) > 1.0:
+            continue                      # not a vertical axis-aligned face
+        ext.append(f)
+    if not ext:
+        return 0
+    allp = [p for f in ext for p in f['v']]
+    cx = (min(p[0] for p in allp) + max(p[0] for p in allp)) / 2.0
+    cy = (min(p[1] for p in allp) + max(p[1] for p in allp)) / 2.0
+    def _plane(f):
+        vs = f['v']
+        xs = [p[0] for p in vs]
+        ys = [p[1] for p in vs]
+        if max(xs) - min(xs) <= 1.0:
+            return 'x', sum(xs) / len(xs), min(ys), max(ys)
+        return 'y', sum(ys) / len(ys), min(xs), max(xs)
+
+    planes = [_plane(f) for f in ext]
+
+    def _skin(axis, c, a0, a1, sgn):
+        # The inside face of an outside wall has the outside skin just beyond
+        # it (a wall thickness away): only the outside skin gets the band.
+        for ax, cc, b0, b1 in planes:
+            if ax != axis:
+                continue
+            d = (cc - c) * sgn
+            if 0.5 < d <= 12.0 and min(a1, b1) - max(a0, b0) > 1.0:
+                return False
+        return True
+
+    seen = set()
+    out_faces = []
+    for f in ext:
+        vs = f['v']
+        z0 = min(p[2] for p in vs)
+        top = min(max(p[2] for p in vs), z0 + LOWER_STONE_BAND_IN)
+        if top - z0 < 3.0:
+            continue
+        axis, c, a0, a1 = _plane(f)
+        sgn = (1.0 if c >= cx else -1.0) if axis == 'x' else (1.0 if c >= cy else -1.0)
+        if not _skin(axis, c, a0, a1, sgn):
+            continue
+        key = (axis, round(c, 1), round(a0, 1), round(a1, 1), round(z0, 1), round(top, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        i0, i1 = c + sgn * _LOWER_STONE_IN, c + sgn * _LOWER_STONE_OUT
+        lo, hi = min(i0, i1), max(i0, i1)
+        if axis == 'x':
+            box = _stone_box(lo, hi, a0, a1, z0, top)
+            n_out = (sgn, 0.0)
+        else:
+            box = _stone_box(a0, a1, lo, hi, z0, top)
+            n_out = (0.0, sgn)
+        for q in box:
+            out_faces.append({
+                'v': q, 'm': 'wall_ext', 'lift': f.get('lift', 1),
+                'part': 'lower_stone', 'side': 'ext', 'ext_wall': True,
+                'out': n_out, 'rgb': LOWER_STONE_RGB,
+                'finish': {'wainscot': 'material', 'wainscot_material': 'stone_veneer',
+                           'wainscot_color': LOWER_STONE_RGB,
+                           'wainscot_height_in': LOWER_STONE_BAND_IN,
+                           'wainscot_proud': _LOWER_STONE_OUT,
+                           'wainscot_solid': True, 'lower_stone_band': True}})
+    faces.extend(out_faces)
+    return len(out_faces)
+
+
+def _stone_box(x0, x1, y0, y1, z0, z1):
+    """Six quads of an axis-aligned box."""
+    p = lambda x, y, z: (x, y, z)
+    return [
+        [p(x0, y0, z0), p(x1, y0, z0), p(x1, y0, z1), p(x0, y0, z1)],
+        [p(x1, y1, z0), p(x0, y1, z0), p(x0, y1, z1), p(x1, y1, z1)],
+        [p(x0, y1, z0), p(x0, y0, z0), p(x0, y0, z1), p(x0, y1, z1)],
+        [p(x1, y0, z0), p(x1, y1, z0), p(x1, y1, z1), p(x1, y0, z1)],
+        [p(x0, y0, z1), p(x1, y0, z1), p(x1, y1, z1), p(x0, y1, z1)],
+        [p(x0, y1, z0), p(x1, y1, z0), p(x1, y0, z0), p(x0, y0, z0)],
+    ]
 
 
 def _finish_trees(faces, items, wall_h):
@@ -14248,6 +14357,11 @@ def _draw_siding(painter, rec, base, sh, colors):
         return
     fin = rec.get('finish') or {}
     det = rec.get('detail') or ''
+    if fin.get('lower_stone_band'):
+        # Split-foyer walk bug 2: the lower-level stone band reads as stone,
+        # not as the wall's siding courses.
+        _paint_masonry(painter, rec, base, sh, {'bond': 'stone', 'exposure': 6.0})
+        return
     if (fin.get('cladding') == 'metal' or det in ('metal', 'mac_d', 'macd')):
         oc = 9.0 if (det in ('mac_d', 'macd')
                      or (fin.get('profile') or '') in ('mac_d', 'macd')) else 12.0
@@ -14707,6 +14821,7 @@ def paint_faces(painter: QPainter, faces, w, h, cam, colors,
             rgb = '#f7f4ee'
         rec = {'depth': depth, 'pts': pts, 'mat': mat, 'shade': shade,
                'verts': verts, 'detail': fc.get('detail'), 'rgb': rgb,
+               'finish': fc.get('finish'),
                'stage': stage, 'style': style, 'edges': edges,
                'ghost': ghost, 'cuts': cuts, 'pitch': fc.get('pitch')}
         if mat == 'ground':
