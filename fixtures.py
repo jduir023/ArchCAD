@@ -1812,6 +1812,10 @@ class FixtureItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         self._setup_base()
         self._rot_setup()
         self._ftype = fixture_type
+        # Wrap-Around Porch Farmhouse walk (#33) bug 1: a fixture / symbol placed
+        # on an upper floor keeps that floor (_story, elev_in), like rooms do.
+        self.story = 1
+        self.elev_in = None
         spec = FIXTURE_SPECS.get(fixture_type)
         self._w = float(w) if w is not None else float(spec[2] if spec else 24)
         self._h = float(h) if h is not None else float(spec[3] if spec else 24)
@@ -1868,7 +1872,7 @@ class FixtureItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
 
     def to_dict(self) -> dict:
         p = self.pos()
-        return {
+        d = {
             'type':         self.item_type,
             'id':           self.item_id,
             'fixture_type': self._ftype,
@@ -1876,6 +1880,10 @@ class FixtureItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
             'w': self._w, 'h': self._h,
             'rotation':     self.rotation(),
         }
+        _items.write_story(d, getattr(self, 'story', 1))
+        if getattr(self, 'elev_in', None):
+            d['elev_in'] = float(self.elev_in)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'FixtureItem':
@@ -1884,6 +1892,12 @@ class FixtureItem(_SelectableMixin, _RotatableMixin, QGraphicsItem):
         item.setPos(d.get('x', 0), d.get('y', 0))
         item.setRotation(d.get('rotation', 0))
         item._layer_idx = d.get('layer_idx', 0)
+        item.story = _items.parse_story(d.get('_story', 1), 1)
+        try:
+            elev = d.get('elev_in')
+            item.elev_in = float(elev) if elev not in (None, '', 0, 0.0) else None
+        except (TypeError, ValueError):
+            item.elev_in = None
         return item
 
 

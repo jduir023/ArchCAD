@@ -2220,6 +2220,8 @@ class CasedOpeningItem(_SelectableMixin, QGraphicsItem):
         self.show_header = bool(show_header)
         self.height_in = float(height_in) or self.DEFAULT_HEIGHT
         self.setZValue(1)
+        # Walk #33 bug 1: cased openings take the active floor like doors / windows.
+        self.story = 1
 
     def sync_host_thickness(self) -> None:
         """Refresh wall_thickness_in from the nearest host wall, if any."""

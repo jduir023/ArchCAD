@@ -8380,6 +8380,274 @@ def _room_cover(room, plan_cover):
     return plan_cover
 
 
+# -- Wrap-Around Porch Farmhouse walk (#33) bug 2 -----------------------------
+_WRAP_TOL = 4.0          # edges within 4 in count as touching
+
+
+def _wrap_deck_level(deck, lay, foundation):
+    """Walking-surface height of a Kind deck as drawn (story-aware)."""
+    try:
+        return round(float(lay.get('height_in') or 0.0), 1)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _wrap_shared_seams(decks, tol=_WRAP_TOL):
+    """Shared interior seams between Kind decks / porches at the same story and
+    the same surface height that touch edge to edge (an L-shaped wrap-around
+    porch built from two Deck-tool decks).
+
+    decks: [(room dict, design dict)]. Returns {id(room): {edge: [(lo, hi)]}}
+    with the shared stretch of each deck edge in inches along that edge from
+    its low end (x0 for y edges, y0 for x edges), plus the seam list.
+    """
+    out = {}
+    seams = []
+    info = []
+    for room, lay in decks:
+        if not lay or lay.get('patio'):
+            continue
+        bb = lay.get('bb')
+        if not bb:
+            continue
+        info.append((room, lay, tuple(float(v) for v in bb),
+                     _item_story(room), _wrap_deck_level(room, lay, None)))
+    for i in range(len(info)):
+        for j in range(i + 1, len(info)):
+            ra, la, a, sa, ha = info[i]
+            rb, lb, b, sb, hb = info[j]
+            if sa != sb or abs(ha - hb) > 1.0:
+                continue
+            ax0, ay0, ax1, ay1 = a
+            bx0, by0, bx1, by1 = b
+            # vertical seam (constant x): A's right edge against B's left edge or vice versa
+            for ea, eb, xa, xb in (('x1', 'x0', ax1, bx0), ('x0', 'x1', ax0, bx1)):
+                if abs(xa - xb) <= tol:
+                    lo, hi = max(ay0, by0), min(ay1, by1)
+                    if hi - lo > 6.0:
+                        out.setdefault(id(ra), {}).setdefault(ea, []).append((lo, hi))
+                        out.setdefault(id(rb), {}).setdefault(eb, []).append((lo, hi))
+                        seams.append({'axis': 'x', 'at': (xa + xb) / 2.0, 'lo': lo, 'hi': hi,
+                                      'a': ra, 'b': rb, 'ea': ea, 'eb': eb,
+                                      'abb': a, 'bbb': b, 'la': la, 'lb': lb})
+            # horizontal seam (constant y)
+            for ea, eb, ya, yb in (('y1', 'y0', ay1, by0), ('y0', 'y1', ay0, by1)):
+                if abs(ya - yb) <= tol:
+                    lo, hi = max(ax0, bx0), min(ax1, bx1)
+                    if hi - lo > 6.0:
+                        out.setdefault(id(ra), {}).setdefault(ea, []).append((lo, hi))
+                        out.setdefault(id(rb), {}).setdefault(eb, []).append((lo, hi))
+                        seams.append({'axis': 'y', 'at': (ya + yb) / 2.0, 'lo': lo, 'hi': hi,
+                                      'a': ra, 'b': rb, 'ea': ea, 'eb': eb,
+                                      'abb': a, 'bbb': b, 'la': la, 'lb': lb})
+    return out, seams
+
+
+def _wrap_edge_gaps(shared, room, bb):
+    """{edge: [(p0, p1)]} shared stretches as offsets along each edge."""
+    got = shared.get(id(room)) or {}
+    x0, y0, x1, y1 = [float(v) for v in bb]
+    res = {}
+    for e, spans in got.items():
+        base = x0 if e in ('y0', 'y1') else y0
+        res[e] = [(max(0.0, lo - base), hi - base) for lo, hi in spans]
+    return res
+
+
+def _clip_poly_halfplane(pts, fn):
+    """Sutherland-Hodgman clip of a 3D polygon to fn(p) >= 0 (z follows the edge)."""
+    out = []
+    n = len(pts)
+    for i in range(n):
+        a = pts[i]
+        b = pts[(i + 1) % n]
+        fa, fb = fn(a), fn(b)
+        if fa >= -1e-9:
+            out.append(a)
+        if (fa >= -1e-9) != (fb >= -1e-9):
+            t = fa / (fa - fb)
+            out.append(tuple(a[k] + (b[k] - a[k]) * t for k in range(3)))
+    return out if len(out) >= 3 else []
+
+
+def _wrap_cover_slot(covers, room, faces_len):
+    covers[id(room)] = [faces_len, None, None, None]
+
+
+def _wrap_cover_done(covers, room, faces, fr, cv):
+    c = covers.get(id(room))
+    if c is None:
+        return
+    c[1] = len(faces)
+    c[2] = dict(fr)
+    c[3] = str((cv or {}).get('style') or '')
+
+
+def _poly_area_xy(pts):
+    a = 0.0
+    for i in range(len(pts)):
+        x0, y0 = pts[i][0], pts[i][1]
+        x1, y1 = pts[(i + 1) % len(pts)][0], pts[(i + 1) % len(pts)][1]
+        a += x0 * y1 - x1 * y0
+    return abs(a) / 2.0
+
+
+def _wrap_split(vs, tests):
+    """(inside, [outside pieces]) for the convex region where every test(p) >= 0."""
+    inside = list(vs)
+    outside = []
+    for t in tests:
+        if not inside:
+            break
+        o = _clip_poly_halfplane(inside, lambda p, t=t: -t(p))
+        if o and _poly_area_xy(o) > 0.01:
+            outside.append(o)
+        inside = _clip_poly_halfplane(inside, t)
+        if inside and _poly_area_xy(inside) <= 0.01:
+            inside = []
+    return inside, outside
+
+
+def _wrap_miter_covers(faces, seams, covers):
+    """Wrap-Around Porch Farmhouse walk (#33) bug 2b.
+
+    Two covered decks meeting at an L corner each carry a shed roof falling away
+    from its own house wall. In the corner square (past the shared seam, on the
+    deck that runs along the seam) one roof is at its wall height while the other
+    has risen toward its eave, so they meet with a vertical step. Each awning is
+    mitred on the 45-degree line from the inside corner: the roof of the deck
+    beside the corner square is extended into it (its plane is constant along its
+    wall) and each roof keeps only the part on its own side of the mitre, so the
+    roofs meet on one line at the same height.
+    covers: {id(room): [start, end, frame, style]}
+    """
+    owner = {}
+    for key, c in covers.items():
+        if c[1] is None:
+            continue
+        for i in range(c[0], c[1]):
+            if isinstance(faces[i], dict):
+                owner[id(faces[i])] = key
+    # cuts[key] = list of (corner-region tests, keep test)
+    cuts = {}
+    extras = {}
+    for sm in seams:
+        for room, other, e_self in ((sm['a'], sm['b'], sm['ea']), (sm['b'], sm['a'], sm['eb'])):
+            cov = covers.get(id(room))
+            ocov = covers.get(id(other))
+            if not cov or not ocov or cov[1] is None or ocov[1] is None:
+                continue
+            if cov[3] != 'awning' or ocov[3] != 'awning':
+                continue
+            fr, ofr = cov[2], ocov[2]
+            if bool(fr['side_x']) == bool(ofr['side_x']):
+                continue
+            k = 0 if fr['side_x'] else 1        # across this deck (house -> outer)
+            m = 1 - k                          # along this deck
+            seam_along_deck = (sm['axis'] == 'x') == bool(fr['side_x'])
+            if not seam_along_deck:
+                continue                       # the corner square is on the other deck
+            seam_at = float(sm['at'])
+            hs, ow = float(fr['house']), float(fr['outward'])
+            ohs, oow = float(ofr['house']), float(ofr['outward'])
+            # this deck (runs along the seam): mitre inside the seam stretch
+            region = [lambda p, m=m, lo=sm['lo']: p[m] - lo,
+                      lambda p, m=m, hi=sm['hi']: hi - p[m]]
+            cuts.setdefault(id(room), []).append((
+                region, lambda p, k=k, m=m, hs=hs, ow=ow, ohs=ohs, oow=oow:
+                (p[k] - hs) * ow - (p[m] - ohs) * oow))
+            # the other deck: its roof (+ framing) extends past the seam into the
+            # corner square and keeps its side of the mitre
+            ok = 0 if ofr['side_x'] else 1
+            side_other = -1.0 if e_self in ('x1', 'y1') else 1.0   # this deck's side of the seam
+            o_lo = o_hi = None
+            for i in range(cov[0], cov[1]):
+                f = faces[i]
+                if not isinstance(f, dict) or 'v' not in f:
+                    continue
+                vals = [v[k] for v in f['v']]
+                o_lo = min(vals) if o_lo is None else min(o_lo, min(vals))
+                o_hi = max(vals) if o_hi is None else max(o_hi, max(vals))
+            far = o_lo if side_other < 0 else o_hi
+            new_faces = []
+            for i in range(ocov[0], ocov[1]):
+                f = faces[i]
+                if not isinstance(f, dict) or 'v' not in f:
+                    continue
+                vs = [tuple(float(q) for q in v[:3]) for v in f['v']]
+                if not any((v[k] - seam_at) * side_other < -0.5 for v in vs):
+                    continue
+                nv = []
+                for v in vs:
+                    if (v[k] - seam_at) * side_other < -0.5:
+                        v = tuple(far if kk == k else v[kk] for kk in range(3))
+                    nv.append(v)
+                nv = _clip_poly_halfplane(nv, lambda p, k=k, seam_at=seam_at, side_other=side_other:
+                                          (p[k] - seam_at) * side_other)
+                if nv:
+                    nv = _clip_poly_halfplane(nv, lambda p, m=m, lo=sm['lo']: p[m] - lo)
+                if nv:
+                    nv = _clip_poly_halfplane(nv, lambda p, m=m, hi=sm['hi']: hi - p[m])
+                if nv:
+                    # keep the other roof's side of the mitre: dist_other >= dist_self
+                    nv = _clip_poly_halfplane(nv, lambda p, k=k, m=m, hs=hs, ow=ow, ohs=ohs, oow=oow:
+                                              (p[m] - ohs) * oow - (p[k] - hs) * ow)
+                if nv and _poly_area_xy(nv) > 0.05:
+                    g = dict(f)
+                    g['v'] = [tuple(q) for q in nv]
+                    new_faces.append(g)
+            extras.setdefault(id(other), []).extend(new_faces)
+            # the other deck's own overhang crossing the seam inside the corner
+            # stretch is trimmed back to the seam so it does not poke past the mitre
+            cuts.setdefault(id(other), []).append((
+                [lambda p, k=k, seam_at=seam_at, side_other=side_other: (p[k] - seam_at) * side_other,
+                 lambda p, m=m, lo=sm['lo']: p[m] - lo,
+                 lambda p, m=m, hi=sm['hi']: hi - p[m]],
+                lambda p: 1.0))
+    if not cuts and not extras:
+        return
+    out = []
+    n = len(faces)
+    i = 0
+    while i < n:
+        f = faces[i]
+        key = owner.get(id(f)) if isinstance(f, dict) else None
+        if key is None:
+            out.append(f)
+            i += 1
+            continue
+        block = []
+        while i < n and isinstance(faces[i], dict) and owner.get(id(faces[i])) == key:
+            block.append(faces[i])
+            i += 1
+        for f in block:
+            pieces = [[tuple(float(q) for q in v[:3]) for v in f['v']]]
+            changed = False
+            for region, keep in cuts.get(key, []):
+                nxt = []
+                for piece in pieces:
+                    inside, outside = _wrap_split(piece, region)
+                    nxt.extend(outside)
+                    if inside:
+                        kept = _clip_poly_halfplane(inside, keep)
+                        if kept and _poly_area_xy(kept) > 0.01:
+                            nxt.append(kept)
+                        if len(kept or []) != len(inside) or kept != inside:
+                            changed = True
+                    if outside and inside:
+                        changed = True
+                pieces = nxt
+            if not changed:
+                out.append(f)
+                continue
+            for piece in pieces:
+                g = dict(f)
+                g['v'] = [tuple(q) for q in piece]
+                out.append(g)
+        out.extend(extras.get(key, []))
+    faces[:] = out
+
+
 def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
     """Attached awning / pergola over a drawn deck (owner t815u). The counts come from
     deck_cover.plan, the same plan the take-off lists. A deck with its own Kind and
@@ -8721,9 +8989,30 @@ def _upper_story_deck(lay, deck, foundation, wall_h):
     return out
 
 
-def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=None):
+
+def _wrap_post_inside_seam(shared, bb, x, y, end_tol=3.0):
+    """True when a corner post at (x, y) stands strictly inside a shared seam."""
+    if not shared:
+        return False
+    x0, y0, x1, y1 = bb
+    for e, spans in shared.items():
+        if e == 'x0' and abs(x - x0) < 0.5 or e == 'x1' and abs(x - x1) < 0.5:
+            p, base = y, y0
+        elif e == 'y0' and abs(y - y0) < 0.5 or e == 'y1' and abs(y - y1) < 0.5:
+            p, base = x, x0
+        else:
+            continue
+        for lo, hi in spans:
+            if lo + end_tol < p - base < hi - end_tol:
+                return True
+    return False
+
+
+def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=None,
+                   shared_edges=None):
     start = len(faces)
-    _add_kind_deck_body(faces, g, foundation, house_items, design, terrain_z=terrain_z)
+    _add_kind_deck_body(faces, g, foundation, house_items, design, terrain_z=terrain_z,
+                        shared_edges=shared_edges)
     det, rgb = DECK_RAIL_LOOKS.get(str((design or {}).get('rail_material') or 'vinyl'),
                                    (None, None))
     if rgb:
@@ -8735,7 +9024,8 @@ def _add_kind_deck(faces, g, foundation, house_items, design=None, terrain_z=Non
                     f['detail'] = det
 
 
-def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_z=None):
+def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_z=None,
+                        shared_edges=None):
     """Deck feature: a Deck / Porch room with a saved Kind. Framing comes from
     takeoff_rules.design_deck (the same design the estimator and Code Check read)."""
     import takeoff_rules as dd
@@ -8852,8 +9142,13 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_
         gh = lay['guard_height_in']
         is_cable = str(lay.get('rail_material') or '').lower() == 'cable'
         door_gaps = _deck_door_gaps(lay['bb'], house_items)
+        _shared = shared_edges or {}
         for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
             if _in_door_gap(door_gaps, x, y):
+                continue
+            # Walk #33 bug 2: no railing post strictly inside a shared seam with
+            # the neighbouring deck (the seam ends keep their corner posts).
+            if _wrap_post_inside_seam(_shared, (x0, y0, x1, y1), x, y):
                 continue
             _axis_box(faces, x, y, 3.5, 3.5, top, top + gh, 'rail', 1)
         edges = [(x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)]
@@ -8879,6 +9174,9 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_
             # Modern Contemporary walk bug 3 (owner check): cut top rail, bottom rail, and
             # infill cleanly across the deck stair opening between the two stair-head posts.
             all_gaps = list(door_edge_gaps)
+            # Walk #33 bug 2: the stretch shared with an adjoining deck at the
+            # same level is open (wrap-around porch corner), no railing.
+            all_gaps.extend(_shared.get(nm) or ())
             if has_stairs and nm == stair_side:
                 gap_c = float(stair['width_in'])
                 s_lo, s_hi = max(0.0, L / 2.0 - gap_c / 2.0), min(L, L / 2.0 + gap_c / 2.0)
@@ -8946,6 +9244,11 @@ def _add_kind_deck_body(faces, g, foundation, house_items, design=None, terrain_
     st = dict(lay['stairs'])
     if st['risers'] >= 1:
         side = _deck_stair_side(lay, house_items)
+        # Walk #33 bug 2: stairs that would land on the adjoining deck of a
+        # wrap-around porch (shared seam) are left off so the corner is walkable.
+        if side in (shared_edges or {}):
+            st['risers'] = 0
+            st['treads'] = 0
         rise = float(st['riser_in'])
         tr = float(st['tread_in'])
         w = float(st['width_in'])
@@ -13370,6 +13673,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                 if _gf.get('m') == 'ground':
                     _gf['front_dir'] = _fd
     _dcov = (pole or {}).get('deck_cover') if structure != 'pole' else None
+    _wrap_covers: dict = {}      # Walk #33 bug 2b: cover face ranges per deck
+    _wrap_seams_all: list = []
     _dsurf = (pole or {}).get('deck_surface') if structure != 'pole' else None
     for g in groups:
         if g['kind'] == 'patio':
@@ -13387,11 +13692,34 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                 _house = [d for d in items if d.get('type') in ('room', 'wall', 'door') and d not in g['items']]
                 _fx = [d for d in items if d.get('type') == 'fixture']
                 _has_roof = any(d.get('type') == 'roof' for d in g['items'])
+                _lays = []
                 for _dr in _kr:
                     _lay = _dd.design_deck(_dr, _house, _EST_SETTINGS, _fx)
                     _lay = _slab_threshold_deck(_lay, _dr, kind, _house)
                     _lay = _upper_story_deck(_lay, _dr, kind, wall_h)
-                    _add_kind_deck(faces, g, kind, _house, _lay, terrain_z=_terrain_z_at)
+                    _lays.append((_dr, _lay))
+                # Walk #33 bug 2: seams shared with adjoining decks at the same level.
+                _all_kd = []
+                for _g2 in groups:
+                    if _g2['kind'] != 'deck':
+                        continue
+                    for _d2 in _g2['items']:
+                        if _d2.get('type') == 'room' and _dd.stored_kind(_d2) in ('Deck', 'Porch'):
+                            _h2 = [d for d in items if d.get('type') in ('room', 'wall', 'door')
+                                   and d not in _g2['items']]
+                            _l2 = _dd.design_deck(_d2, _h2, _EST_SETTINGS,
+                                                  [d for d in items if d.get('type') == 'fixture'])
+                            _l2 = _slab_threshold_deck(_l2, _d2, kind, _h2)
+                            _l2 = _upper_story_deck(_l2, _d2, kind, wall_h)
+                            _all_kd.append((_d2, _l2))
+                _shared_all, _seams = _wrap_shared_seams(_all_kd)
+                for _sm in _seams:
+                    if not any(_sm['a'] is q['a'] and _sm['b'] is q['b'] for q in _wrap_seams_all):
+                        _wrap_seams_all.append(_sm)
+                for _dr, _lay in _lays:
+                    _sh = _wrap_edge_gaps(_shared_all, _dr, _lay['bb']) if _lay else {}
+                    _add_kind_deck(faces, g, kind, _house, _lay, terrain_z=_terrain_z_at,
+                                   shared_edges=_sh)
                     # Deck cover (awning / pergola) on a Deck-tool deck against the house:
                     # it was only drawn for old label decks, so a checked awning never showed.
                     # H-plan walk bug 4: a deck / porch with its own cover uses it.
@@ -13399,8 +13727,10 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                     if _cv and primary and _lay and not _lay.get('patio') and not _has_roof:
                         _frk = _drawn_deck_frame(primary['bb'], _lay['bb'])
                         if _frk:
+                            _wrap_cover_slot(_wrap_covers, _dr, len(faces))
                             _add_deck_cover(faces, _frk, _cv, wall_h, _grade_z(kind),
                                             deck_h_in=float(_lay['height_in']))
+                            _wrap_cover_done(_wrap_covers, _dr, faces, _frk, _cv)
                 # A porch roof that is drawn (a roof item over the porch) is kept.
                 # It follows the house roof: the 3D Gable/Hip pick and the house
                 # pitch, with the house eave, not a flat slab.
@@ -13465,6 +13795,8 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
             g['items'], g['bb'], _group_wall_h(g['items'], wall_h), roof_pitch,
             include_roof, roof_style,
             eave_in, kind, levels, roofing, shutters, structure, pole))
+    if _wrap_seams_all and _wrap_covers:
+        _wrap_miter_covers(faces, _wrap_seams_all, _wrap_covers)
     if primary and synthetic:
         _add_deck(faces, primary['bb'], deck, deck_depth_in, kind)
     if (pole or {}).get('lower_stone'):

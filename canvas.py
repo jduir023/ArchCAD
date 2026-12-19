@@ -1669,6 +1669,7 @@ class CADCanvas(QGraphicsView):
                     width = cased_width_from_catalog(
                         self._fixture_type, self._door_width)
                     self._preview = CasedOpeningItem(width)
+                    self._apply_draw_elev(self._preview)   # Walk #33 bug 1
                     self._preview.setPos(pt)
                     self._preview.setOpacity(0.60)
                     self.scene().addItem(self._preview)
@@ -1680,6 +1681,10 @@ class CADCanvas(QGraphicsView):
                 else:
                     item = FixtureItem(self._fixture_type)
                     item.setPos(pt)
+                    # Walk #33 bug 1: stamp the active floor (Floor switcher /
+                    # Design tab) on fixtures, windows and doors from the
+                    # Elements panel, the same as rooms, decks and walls.
+                    self._apply_draw_elev(item)
                     item._layer_idx = self._active_layer
                     self.scene().addItem(item)
                     self._apply_layer_state(item, notify=True)
