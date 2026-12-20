@@ -84,7 +84,38 @@ def _even(a: float, b: float, n: int) -> list:
     return [a + (b - a) * i / (n - 1) for i in range(n)]
 
 
-def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: float = 36.0):
+def _clear_stair_posts(posts: list, L_in: float, stair_gap) -> list:
+    """Walk #42 (New Orleans Shotgun): keep cover posts out of an outer-edge stair
+    opening. Any post landing inside the stair opening (+ stair newel clearance) is
+    replaced by flanking posts on both sides, keeping every span <= POST_SP_IN."""
+    if not stair_gap or len(posts) < 2:
+        return posts
+    g0, g1 = float(stair_gap[0]), float(stair_gap[1])
+    if g1 <= g0:
+        return posts
+    margin = 3.0 + POST_IN / 2.0
+    lo_c, hi_c = g0 - margin, g1 + margin
+    if not any(lo_c < p < hi_c for p in posts):
+        return posts
+    end_lo, end_hi = POST_IN / 2.0, L_in - POST_IN / 2.0
+    kept = [p for p in posts if not (lo_c < p < hi_c)]
+    for flank in (lo_c, hi_c):
+        if end_lo + 12.0 <= flank <= end_hi - 12.0:
+            kept.append(flank)
+    kept.sort()
+    out = [kept[0]]
+    for b in kept[1:]:
+        a = out[-1]
+        if b - a > POST_SP_IN + 1e-6:
+            n_seg = int(ceil_qty((b - a) / POST_SP_IN))
+            for k in range(1, n_seg):
+                out.append(a + (b - a) * k / n_seg)
+        out.append(b)
+    return out
+
+
+def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: float = 36.0,
+         stair_gap=None):
     """Layout in deck-local inches: 'along' runs the ledger (0..L), 'span' runs away from the
     house (0 at the wall, D at the outer deck edge).  z is above the deck surface."""
     c = norm(cfg)
@@ -109,6 +140,8 @@ def plan(L_in: float, D_in: float, cfg, wall_h_in: float = 96.0, deck_h_in: floa
         z_ledger = z_beam
     n_posts = int(ceil_qty(L_in / POST_SP_IN)) + 1
     posts = _even(POST_IN / 2.0, L_in - POST_IN / 2.0, n_posts)
+    if stair_gap is not None:
+        posts = _clear_stair_posts(posts, L_in, stair_gap)
     oc = 24.0 if awning else 16.0
     # Rafter size by the run from the ledger to the beam (light roof, 20 psf): up to 10 ft
     # 2x6, up to 14 ft 2x8, longer 2x10 (pergola rafters at least 2x8).

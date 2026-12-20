@@ -121,7 +121,7 @@ def test_preset_35_bundled_and_listed(win):
     assert ("American Foursquare", "american-foursquare.acad") in drawing_library.HOUSE_PRESETS
     presets = drawing_library.list_house_presets()
     names = [n for n, _p in presets]
-    assert len(presets) == 40, names
+    assert len(presets) == 41, names
     assert "American Foursquare" in names
 
 

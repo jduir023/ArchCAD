@@ -2161,6 +2161,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     soffits = []          # flat soffit faces -> wall line under each eave
     ext_walls = []        # exterior wall faces -> wall line under a hip eave (no soffit)
     eave_soffits = []     # drawn-roof eave soffits: mark an eave that keeps its old layout
+    wing_eave_soffits = []  # rooms-only auto wing-roof eave soffits
     garages = {}          # garage door uid -> points -> driveway
     plant_recs = {}       # id(plant record) -> record (plants=True)
     entries = {}          # entry door uid -> points -> front walk
@@ -2272,6 +2273,8 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
             soffits.append(vs)
         elif mat == 'soffit' and abs(n[2]) > 0.9:
             eave_soffits.append(vs)
+            if fc.get('_wing_eave'):
+                wing_eave_soffits.append(vs)
         elif (mat == 'wall_ext' and abs(n[2]) < 0.3 and fc.get('side') in ('ext', None)
               and fc.get('part') != 'lower_stone'):
             ext_walls.append(vs)
@@ -2354,7 +2357,7 @@ def build_scene(faces, cam=None, mode='exterior', filters=None, colors=None,
     c = tuple((a + b) / 2.0 for a, b in zip(lo, hi))
     r = max(24.0, 0.5 * math.dist(lo, hi))
     _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits, openings,
-                 ext_walls, eave_soffits)
+                 ext_walls, eave_soffits, wing_eave_soffits)
     if res.style in ('clay', 'lines'):
         # Clay / Hidden lines are one look: trim, gutters, fascia and fixtures built from their own
         # paint keys fall back to it too (glass stays glass).
@@ -2509,7 +2512,7 @@ def _wall_d_behind_spot(walls, ux, uy, tx, ty, off, s, width=3.0):
 
 
 def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits=(),
-                 openings=(), ext_walls=(), eave_soffits=()):
+                 openings=(), ext_walls=(), eave_soffits=(), wing_eave_soffits=()):
     """Quick 3D only (never saved, never in takeoffs): gutters and downspouts
     on eave fascias, a driveway in front of garage doors and a walk in front
     of entry doors."""
@@ -2642,6 +2645,18 @@ def _site_extras(meshes, fascias, garages, entries, lo, hi, ground, res, soffits
                     # wall line (soffit inner edge / hip wall line).
                     wd = _wall_d_behind_spot(ext_walls, ux, uy, tx, ty, off, s)
                     if wd is not None and dw - (wd + DOWNSPOUT_WALL_GAP_IN) > 4.0:
+                        dw_s = wd + DOWNSPOUT_WALL_GAP_IN
+                        lead = True
+                elif (ext_walls and e < 4.0 and not flipped and wing_eave_soffits
+                      and any(_soffit_under_fascia(sv, ux, uy, tx, ty, off, s0, s1, z1)
+                              for sv in wing_eave_soffits)):
+                    # Walk #42 / Shouse Preset #40: rooms-only auto wing-roof eaves keep
+                    # e < 4.0 so frieze/vent stay unchanged, while downspouts with an
+                    # exterior wall directly behind the eave overhang hug that wall with
+                    # a leader back to the gutter instead of hanging in mid-air. Drawn
+                    # roofs (t933u eave soffits) keep their downspout line.
+                    wd = _wall_d_behind_spot(ext_walls, ux, uy, tx, ty, off, s)
+                    if wd is not None and -DOWNSPOUT_WALL_REACH_IN <= wd <= -4.0:
                         dw_s = wd + DOWNSPOUT_WALL_GAP_IN
                         lead = True
                 # Shouse walk bug 2: a downspout hanging from an upper eave (not

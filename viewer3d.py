@@ -9183,7 +9183,7 @@ def _wrap_miter_covers(faces, seams, covers):
     faces[:] = out
 
 
-def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
+def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None, stair_gap=None):
     """Attached awning / pergola over a drawn deck (owner t815u). The counts come from
     deck_cover.plan, the same plan the take-off lists. A deck with its own Kind and
     height (deck_h_in) stands its cover posts on the real grade."""
@@ -9195,7 +9195,7 @@ def _add_deck_cover(faces, fr, cfg, wall_h, grade, deck_h_in=None):
     # (post_height_ft); the 3D cover uses the same number, so post lengths match.
     _fl = framing_layout
     deck_h = _fl.deck_height_in(_EST_SETTINGS) if deck_h_in is None else float(deck_h_in)
-    cp = dc.plan(L, D, cfg, wall_h, deck_h)
+    cp = dc.plan(L, D, cfg, wall_h, deck_h, stair_gap=stair_gap)
     if not cp:
         return None
     if deck_h_in is None:
@@ -13845,6 +13845,9 @@ def _build_one(items, bb, wall_h, roof_pitch, include_roof, roof_style,
                 _ext_t = [w['t'] for w in framed if w.get('ext')]
                 raw = _dress_wing_gables(raw, explicit,
                                          (max(_ext_t) / 2.0) if _ext_t else 0.0)
+                for _wf in raw:
+                    if _wf.get('part') == 'eave_soffit':
+                        _wf['_wing_eave'] = True
         else:
             raw = None
             if roof_style == 'hip':
@@ -14345,8 +14348,17 @@ def _build_model_body(item_dicts, wall_height_in, roof_pitch, include_roof,
                             if _deck_outer_enclosed(_frk, _house):
                                 _frk['enclosed_outer'] = True
                             _wrap_cover_slot(_wrap_covers, _dr, len(faces))
+                            _sg = None
+                            _st = _lay.get('stairs') or {}
+                            if _st.get('risers', 0) >= 1 and _st.get('treads', 0) >= 1:
+                                _os = (('x1' if _frk['outward'] > 0 else 'x0') if _frk['side_x']
+                                       else ('y1' if _frk['outward'] > 0 else 'y0'))
+                                if _deck_stair_side(_lay, _house) == _os:
+                                    _Lcov = abs(_frk['along1'] - _frk['along0'])
+                                    _sw = float(_st.get('width_in') or 36.0)
+                                    _sg = (_Lcov / 2.0 - _sw / 2.0, _Lcov / 2.0 + _sw / 2.0)
                             _add_deck_cover(faces, _frk, _cv, wall_h, _grade_z(kind),
-                                            deck_h_in=float(_lay['height_in']))
+                                            deck_h_in=float(_lay['height_in']), stair_gap=_sg)
                             _wrap_cover_done(_wrap_covers, _dr, faces, _frk, _cv)
                 # A porch roof that is drawn (a roof item over the porch) is kept.
                 # It follows the house roof: the 3D Gable/Hip pick and the house
