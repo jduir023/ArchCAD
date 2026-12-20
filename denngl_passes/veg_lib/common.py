@@ -323,6 +323,8 @@ class Site:
     plants: list = field(default_factory=list)      # plan-drawn trees / shrubs (scene3d.Scene.plants)
     region: str | None = None           # QB-5b A23 planting region (veg_lib.region; None = default)
     deck_tris: object = None            # (N, 3, 2) plan triangles of decks / porches / rails / deck stairs (service-drop keep-out)
+    ext_wall_runs: list = field(default_factory=list)   # merged plan runs of the exterior wall cladding faces (mast on-wall check)
+    drop_openings: list = field(default_factory=list)   # plan rects of door / window openings (mast keep-off)
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -440,6 +442,92 @@ def deck_triangles(meshes):
             out.append(p2[idx])
     return np.concatenate(out) if out else np.zeros((0, 3, 2))
 
+# -- service mast on a real exterior wall (Foursquare follow-up) --------------------------
+# site.walls comes from plan rects of ground-reaching meshes, so a foundation / porch
+# bounding box (or the lawn mesh) can stretch a "wall" past the house corners.  The real
+# exterior wall faces are the vertical triangles of the cladding meshes; their plan
+# segments, merged into collinear runs, are stored on the Site for the mast check.
+EXT_WALL_CLADDING = (('wall', 'siding'), ('wall', 'macdroof'), ('wall', 'stucco'), ('wall', 'brick'),
+                     ('wall', 'stone'), ('wall', 'log'), ('wall', 'metal'), ('wainscot', ''),
+                     ('foundation_wall', ''), ('lower_stone', ''))
+
+
+def exterior_wall_runs(meshes):
+    """Merged plan runs [(ax, ay, bx, by), ...] of the exterior wall cladding faces."""
+    import quick_frame as _qf
+    groups = {}
+    for m in meshes or ():
+        if getattr(m, 'pick_only', False):
+            continue
+        part = str(getattr(m, 'part', '') or '').lower()
+        mat = str(getattr(m, 'material', '') or '').lower()
+        if not any(part == p and mat.startswith(mm) for p, mm in EXT_WALL_CLADDING):
+            continue
+        v = getattr(m, 'verts', None)
+        if v is None or not len(v):
+            continue
+        v = np.asarray(v, 'f8')
+        if v.ndim == 1:
+            if len(v) % 3:
+                continue
+            v = v.reshape(-1, 3)
+        if v.shape[1] < 3:
+            continue
+        p = _qf.world_to_plan_np(np.asarray(v, 'f8')[:, :3])
+        idx = np.asarray(getattr(m, 'index', None) if getattr(m, 'index', None) is not None else [], 'i8')
+        idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+        for tri in idx:
+            t = p[tri]
+            if t[:, 2].max() - t[:, 2].min() < 1.0:
+                continue                      # horizontal face: top / bottom, not a wall face
+            xy = t[:, :2]
+            d = [float(np.linalg.norm(xy[i] - xy[j])) for i, j in ((0, 1), (1, 2), (2, 0))]
+            k = int(np.argmax(d))
+            if d[k] < 0.5:
+                continue
+            i, j = ((0, 1), (1, 2), (2, 0))[k]
+            a, b = xy[i], xy[j]
+            u = (b - a) / d[k]
+            if u[0] < -1e-9 or (abs(u[0]) <= 1e-9 and u[1] < 0):
+                u = -u
+            n = np.array((-u[1], u[0]))
+            off = float(n @ a)
+            key = (round(float(math.atan2(u[1], u[0])), 2), round(off, 0))
+            groups.setdefault(key, (u, n, off, []))[3].append(sorted((float(u @ a), float(u @ b))))
+    runs = []
+    for u, n, off, iv in groups.values():
+        merged = []
+        for lo, hi in sorted(iv):
+            if merged and lo <= merged[-1][1] + 2.0:
+                merged[-1][1] = max(merged[-1][1], hi)
+            else:
+                merged.append([lo, hi])
+        for lo, hi in merged:
+            if hi - lo < 12.0:
+                continue
+            a = u * lo + n * off
+            b = u * hi + n * off
+            runs.append((float(a[0]), float(a[1]), float(b[0]), float(b[1])))
+    return runs
+
+
+# door / window / garage leaves (trim, hardware and thresholds are left out)
+OPENING_LEAF_MATS = ('glass', 'door', 'garage', 'alu')
+
+
+def opening_plan_rects(meshes):
+    """Plan rects of door / window / garage door leaves (service mast keep-off)."""
+    out = []
+    for m in meshes or ():
+        if getattr(m, 'pick_only', False):
+            continue
+        if str(getattr(m, 'part', '') or '').lower() == 'opening' and \
+                str(getattr(m, 'material', '') or '').lower().startswith(OPENING_LEAF_MATS):
+            r = plan_rect(m)[0]
+            out.append(tuple(float(v) for v in r))
+    return out
+
+
 def site_from_scene(scene, scatter=None) -> Site | None:
     """Plan-space site summary for a scene3d.Scene (read only).  None when the scene
     has no ground-reaching geometry."""
@@ -525,7 +613,8 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                                             else yard.access_rects(meshes)) or []],
                 plants=list(getattr(scene, 'plants', None) or []),
                 region=_region_of(scene),
-                deck_tris=deck_triangles(meshes))
+                deck_tris=deck_triangles(meshes),
+                ext_wall_runs=exterior_wall_runs(meshes), drop_openings=opening_plan_rects(meshes))
 
 
 def _region_of(scene):

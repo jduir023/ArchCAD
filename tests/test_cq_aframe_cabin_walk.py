@@ -137,11 +137,15 @@ def test_every_preset_service_mast_clear_of_decks(win, fn):
     assert not L.drop_on_deck(site, drop), (fn, tuple(round(v, 1) for v in f), L.deck_dist(site, f[0], f[1]))
 
 
-def test_wrap_around_porch_drop_unchanged(win):
+def test_wrap_around_porch_drop_on_rear_wall(win):
     from denngl_passes.veg_lib import lot as L
     _sc, site = _scene(win, "wrap-around-porch-farmhouse.acad")
     drop = L.service_drop(site)
     assert drop is not None
     f = drop["face"]
-    # its pick sits 5.2 in off the porch, on the rear foundation: left as it was
-    assert abs(f[0] - (-243.8)) < 1.0 and abs(f[1] - (-174.0)) < 1.0, tuple(f)
+    # was (-243.8, -174.0): 5.2 in off the porch but 72 in past the rear wall's west
+    # corner (the porch bounding box stretched the site wall). Now on the real rear
+    # wall face, between its corners, clear of the porch.
+    assert f[1] < 0.0 and f[3] < -0.5, tuple(f)
+    assert L.ext_wall_dist(site, f[0], f[1]) <= L.EXT_WALL_NEAR, tuple(f)
+    assert L.deck_dist(site, f[0], f[1]) > L.DECK_DROP_CLEAR, tuple(f)

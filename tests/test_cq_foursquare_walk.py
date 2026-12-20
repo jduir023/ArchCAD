@@ -214,9 +214,46 @@ def test_foursquare_service_mast_off_porch(win):
     assert L.deck_dist(site, f[0], f[1]) > L.DECK_DROP_CLEAR
     # was (138, 279.8) on the porch-roof front edge; now on the rear wall, clear of the porch
     assert f[1] < 0.0, tuple(f)
-    # on the rear (street-side) wall line, past the NW corner like Wrap-Around Porch
-    # Farmhouse's own pick (-243.8, -174.0); 344 in from the porch
-    assert abs(f[1] - (-176.0)) < 1.0, tuple(f)
+    # was (-208, -176): on the rear foundation line but 37 in past the NW corner.
+    # Now on the real rear wall face, between its corners.
+    assert abs(f[1] - (-171.0)) < 3.0 and f[3] < -0.5, tuple(f)
+    assert -169.8 < f[0] < 169.8, tuple(f)
+    assert L.ext_wall_dist(site, f[0], f[1]) <= L.EXT_WALL_NEAR, tuple(f)
+    assert L.drop_on_ext_wall(site, drop)
+    m = drop["meter"]
+    assert L.ext_wall_dist(site, float(m[0]), float(m[1])) <= L.EXT_WALL_NEAR + 3.0
+
+
+def _wall_span_ok(site, f):
+    from denngl_passes.veg_lib import lot as L
+    # within EXT_WALL_NEAR of a real exterior wall face and inside that face's span
+    # (the distance is clamped to the face ends)
+    return L.ext_wall_dist(site, f[0], f[1]) <= L.EXT_WALL_NEAR
+
+
+def test_aframe_cabin_service_mast_on_east_wall_span(win):
+    from denngl_passes.veg_lib import lot as L
+    _sc, site = _scene(win, "modern-aframe-cabin.acad")
+    drop = L.service_drop(site)
+    f = drop["face"]
+    assert _wall_span_ok(site, f), (tuple(f), L.ext_wall_dist(site, f[0], f[1]))
+
+
+@pytest.mark.parametrize("fn", [fn for _n, fn in drawing_library.HOUSE_PRESETS])
+def test_every_preset_service_mast_on_exterior_wall_within_span(win, fn):
+    from denngl_passes.veg_lib import lot as L
+    _sc, site = _scene(win, fn)
+    if site is None:
+        pytest.skip("no site")
+    drop = L.service_drop(site)
+    if drop is None:
+        pytest.skip("no service drop")
+    f = drop["face"]
+    assert site.ext_wall_runs, fn
+    d = L.ext_wall_dist(site, f[0], f[1])
+    assert d <= L.EXT_WALL_NEAR, (fn, tuple(round(v, 1) for v in f), round(d, 1))
+    assert L.deck_dist(site, f[0], f[1]) > L.DECK_DROP_CLEAR, (fn, tuple(round(v, 1) for v in f))
+    assert L._opening_dist(site, f[0], f[1]) >= L.DROP_ON_OPENING, (fn, tuple(round(v, 1) for v in f))
 
 
 def test_aframe_service_mast_still_off_front_deck(win):

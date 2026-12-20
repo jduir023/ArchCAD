@@ -920,6 +920,143 @@ def service_drop(site):
                 best = alt
                 break
     _key, w, p, n = best
+    if getattr(site, 'ext_wall_runs', None) and \
+            (ext_wall_dist(site, float(p[0]), float(p[1])) > EXT_WALL_NEAR
+             or _opening_dist(site, float(p[0]), float(p[1])) < DROP_ON_OPENING):
+        # not on a real exterior wall face / past its corner: pick on the real walls
+        alt = _pick_on_ext_walls(site, pole)
+        if alt is not None:
+            w, p, n = alt
+    return _make_drop(site, pole, w, p, n)
+
+
+
+# -- service mast on a real exterior wall, between its corners ---------------------------
+# The site's wall list is built from plan rects, so a foundation / porch bounding box or
+# the lawn mesh can stretch an "exterior wall" past the house corners (American Foursquare:
+# mast at (-208, -176), on the rear wall line but 37 in past the NW corner).  When the
+# picked wall point is not within EXT_WALL_NEAR of a real exterior wall face and inside
+# that face's span, pick again on the real exterior wall runs (site.ext_wall_runs),
+# between the run ends, clear of decks / porches / porch roofs / railings, doors and
+# windows, and off door access areas.  A pick that already sits on a real wall is kept.
+EXT_WALL_NEAR = 6.0       # mast wall point this close (plan inches) to a real exterior wall face
+EXT_WALL_INSET = 12.0     # keep the mast this far from the ends (corners) of a wall run
+DROP_ON_OPENING = 6.0     # re-pick when the mast wall point is on (this close to) a door / window leaf
+
+
+def _seg_proj(p, a, b):
+    """(distance, along-distance from a, length) of plan point p to segment a-b."""
+    a = np.asarray(a, 'f8')[:2]
+    b = np.asarray(b, 'f8')[:2]
+    p = np.asarray(p, 'f8')[:2]
+    ab = b - a
+    Ln = float(np.linalg.norm(ab))
+    if Ln < 1e-9:
+        return float(np.linalg.norm(p - a)), 0.0, 0.0
+    s = float(np.dot(p - a, ab)) / Ln
+    q = a + ab * (min(max(s, 0.0), Ln) / Ln)
+    return float(np.linalg.norm(p - q)), s, Ln
+
+
+def ext_wall_dist(site, x, y):
+    """Plan distance from (x, y) to the nearest real exterior wall face, clamped to the
+    face's ends (1e9 when the site has no cladding runs)."""
+    runs = getattr(site, 'ext_wall_runs', None) or ()
+    if not runs:
+        return 1e9
+    return min(_seg_proj((x, y), r[:2], r[2:])[0] for r in runs)
+
+
+def drop_on_ext_wall(site, drop):
+    """True when the drop's wall point is within EXT_WALL_NEAR of a real exterior wall
+    face and within that face's span (or the site carries no cladding runs)."""
+    if drop is None or not (getattr(site, 'ext_wall_runs', None) or ()):
+        return True
+    f = drop['face']
+    return ext_wall_dist(site, f[0], f[1]) <= EXT_WALL_NEAR
+
+
+def _seg_cross(p0, p1, a, b):
+    r = np.asarray(p1, 'f8') - np.asarray(p0, 'f8')
+    s = np.asarray(b, 'f8') - np.asarray(a, 'f8')
+    den = float(r[0] * s[1] - r[1] * s[0])
+    if abs(den) < 1e-9:
+        return False
+    c = np.asarray(a, 'f8') - np.asarray(p0, 'f8')
+    t = float(c[0] * s[1] - c[1] * s[0]) / den
+    u = float(c[0] * r[1] - c[1] * r[0]) / den
+    return 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0
+
+
+def _face_exposed(runs, p, n, reach=72.0):
+    """No other wall face stands in front of p along n within reach (exterior side)."""
+    q0 = p + n * 1.5
+    q1 = p + n * reach
+    for r in runs:
+        if _seg_cross(q0, q1, r[:2], r[2:]):
+            return False
+    return True
+
+
+def _ext_wall_candidates(site, pole):
+    """Candidate (key, wall, point, normal) spots on the real exterior wall runs, best first:
+    facing the pole and 12 in off doors / windows first, then without those preferences."""
+    from .yard import access_dist, ACCESS_CLEAR
+    from .common import Eave
+    runs = [tuple(float(v) for v in r) for r in (getattr(site, 'ext_wall_runs', None) or ())]
+    pole = np.asarray(pole, 'f8')[:2]
+    out = []
+    seen = set()
+    for pass_i in range(4):
+        facing = pass_i < 2
+        openings = pass_i % 2 == 0
+        found = []
+        for r in runs:
+            a = np.array(r[:2], 'f8')
+            b = np.array(r[2:], 'f8')
+            ab = b - a
+            Ln = float(np.linalg.norm(ab))
+            if Ln < 24.0:
+                continue
+            u = ab / Ln
+            inset = min(EXT_WALL_INSET, 0.25 * Ln)
+            lo, hi = inset, Ln - inset
+            ss = [float(c) for c in np.linspace(lo, hi, max(2, int((hi - lo) / 6.0) + 1))]
+            for n in (np.array((-u[1], u[0])), np.array((u[1], -u[0]))):
+                for s in ss:
+                    p = a + u * s
+                    x, y = float(p[0]), float(p[1])
+                    outward = float(np.dot(pole - p, n))
+                    if facing and outward <= 6.0:
+                        continue
+                    if not _face_exposed(runs, p, n):
+                        continue
+                    if deck_dist(site, x, y) <= DECK_DROP_CLEAR:
+                        continue
+                    if openings and _opening_dist(site, x, y) < DROP_OPENING_CLEAR:
+                        continue
+                    if access_dist(site, x, y) < ACCESS_CLEAR:
+                        continue
+                    d = float(np.linalg.norm(pole - p))
+                    key = (d, -outward / max(d, 1e-9))
+                    w = Eave(a=(float(a[0]), float(a[1])), b=(float(b[0]), float(b[1])),
+                             n=(float(n[0]), float(n[1])), z=None, z0=float(site.ground_z),
+                             z1=float(site.house_top))
+                    found.append((key, w, p, n))
+        found.sort(key=lambda c: c[0])
+        for c in found:
+            k = (round(float(c[2][0]), 1), round(float(c[2][1]), 1),
+                 round(float(c[3][0]), 1), round(float(c[3][1]), 1))
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(c)
+    return out
+
+
+def _make_drop(site, pole, w, p, n):
+    gz = float(site.ground_z)
+    pole = np.asarray(pole, 'f8')[:2]
     eave_z = _eave_z(site, w, p)
     att = np.array((p[0] + n[0] * EAVE_OUT, p[1] + n[1] * EAVE_OUT,
                     _weatherhead_z(eave_z, gz)))
@@ -932,6 +1069,18 @@ def service_drop(site):
             'pts': drop_pts(low, att, sag),
             'face': (float(p[0]), float(p[1]), float(n[0]), float(n[1]))}
 
+
+def _pick_on_ext_walls(site, pole):
+    """Best real-wall spot whose service wire does not cross the building or a gable face
+    (falls back to the best real-wall spot, then None)."""
+    first = None
+    for _key, w, p, n in _ext_wall_candidates(site, pole)[:400]:
+        if first is None:
+            first = (w, p, n)
+        d = _make_drop(site, pole, w, p, n)
+        if not drop_hits_building(site, d) and not drop_crosses_gable(site, d):
+            return w, p, n
+    return first
 
 def drop_crosses_gable(site, drop, inset=GABLE_INSET, end_in=DROP_END):
     """True if the drop span runs in front of a gable face (not just past a corner)."""
