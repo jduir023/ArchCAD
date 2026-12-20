@@ -325,6 +325,8 @@ class Site:
     deck_tris: object = None            # (N, 3, 2) plan triangles of decks / porches / rails / deck stairs (service-drop keep-out)
     ext_wall_runs: list = field(default_factory=list)   # merged plan runs of the exterior wall cladding faces (mast on-wall check)
     drop_openings: list = field(default_factory=list)   # plan rects of door / window openings (mast keep-off)
+    drop_shutters: list = field(default_factory=list)   # plan rects of window shutters (mast keep-off)
+    parapet: bool = False               # flat / parapet roof: shutter clearance applies to the mast
 
     def rng(self, salt: str):
         return np.random.default_rng((self.seed ^ zlib.crc32(salt.encode())) & 0xFFFFFFFF)
@@ -528,6 +530,54 @@ def opening_plan_rects(meshes):
     return out
 
 
+
+def shutter_plan_rects(meshes):
+    """Plan rects of window shutters (service mast keep-off).  Shutters are merged into the
+    dark wall-trim mesh, so the rects come from its vertical triangles, merged when they touch."""
+    boxes = []
+    for m in meshes or ():
+        if getattr(m, 'pick_only', False):
+            continue
+        mat = str(getattr(m, 'material', '') or '').lower()
+        part = str(getattr(m, 'part', '') or '').lower()
+        if part != 'wall' or '2a3138' not in mat:
+            continue
+        v = getattr(m, 'verts', None)
+        if v is None or not len(v):
+            continue
+        v = np.asarray(v, 'f8')
+        v = v.reshape(-1, 3) if v.ndim == 1 else v[:, :3]
+        p = _qf_world(v)
+        idx = np.asarray(getattr(m, 'index', None) if getattr(m, 'index', None) is not None else [], 'i8')
+        idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+        for t in idx:
+            q = p[t]
+            if q[:, 2].max() < 1.0:
+                continue
+            boxes.append([float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())])
+    merged = []
+    for b in boxes:
+        hit = True
+        while hit:
+            hit = False
+            rest = []
+            for o in merged:
+                if b[0] <= o[2] + 0.5 and o[0] <= b[2] + 0.5 and b[1] <= o[3] + 0.5 and o[1] <= b[3] + 0.5:
+                    b = [min(b[0], o[0]), min(b[1], o[1]), max(b[2], o[2]), max(b[3], o[3])]
+                    hit = True
+                else:
+                    rest.append(o)
+            merged = rest
+        merged.append(b)
+    # a shutter is a narrow panel; merged runs wider than 80 in are something else
+    return [tuple(b) for b in merged if max(b[2] - b[0], b[3] - b[1]) < 80.0]
+
+
+def _qf_world(v):
+    import quick_frame as _qf
+    return _qf.world_to_plan_np(np.asarray(v, 'f8')[:, :3])
+
+
 def site_from_scene(scene, scatter=None) -> Site | None:
     """Plan-space site summary for a scene3d.Scene (read only).  None when the scene
     has no ground-reaching geometry."""
@@ -614,7 +664,9 @@ def site_from_scene(scene, scatter=None) -> Site | None:
                 plants=list(getattr(scene, 'plants', None) or []),
                 region=_region_of(scene),
                 deck_tris=deck_triangles(meshes),
-                ext_wall_runs=exterior_wall_runs(meshes), drop_openings=opening_plan_rects(meshes))
+                ext_wall_runs=exterior_wall_runs(meshes), drop_openings=opening_plan_rects(meshes),
+                drop_shutters=shutter_plan_rects(meshes),
+                parapet=any(str(getattr(m, 'part', '') or '').lower() == 'parapet' for m in meshes))
 
 
 def _region_of(scene):

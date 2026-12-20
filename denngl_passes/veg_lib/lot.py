@@ -927,7 +927,43 @@ def service_drop(site):
         alt = _pick_on_ext_walls(site, pole)
         if alt is not None:
             w, p, n = alt
+    # Pueblo Revival Adobe: the mast sat beside a window shutter and the drop ran past the
+    # window.  Only when the kept pick is beside a shutter, move it to a real wall face
+    # clear of shutters, openings, decks and porches.
+    if getattr(site, 'parapet', False) and getattr(site, 'drop_shutters', None) and \
+            SHUTTER_NEAR < _shutter_dist(site, float(p[0]), float(p[1])) < SHUTTER_CLEAR:
+        alt = _pick_clear_of_shutters(site, pole)
+        if alt is not None:
+            w, p, n = alt
     return _make_drop(site, pole, w, p, n)
+
+
+SHUTTER_CLEAR = 36.0   # mast wall point this far (plan inches) from any shutter
+SHUTTER_NEAR = 18.0    # a mast already on a shutter (closer than this) is left to the opening checks
+
+
+def _shutter_dist(site, x, y):
+    best = 1e9
+    for r in getattr(site, 'drop_shutters', None) or ():
+        dx = max(r[0] - x, 0.0, x - r[2])
+        dy = max(r[1] - y, 0.0, y - r[3])
+        best = min(best, math.hypot(dx, dy))
+    return best
+
+
+def _pick_clear_of_shutters(site, pole):
+    """Best real-wall spot at least SHUTTER_CLEAR from shutters and DROP_OPENING_CLEAR from
+    openings, whose wire does not cross the building or a gable.  None if none qualifies."""
+    for _key, w, p, n in _ext_wall_candidates(site, pole)[:400]:
+        x, y = float(p[0]), float(p[1])
+        if _shutter_dist(site, x, y) < SHUTTER_CLEAR:
+            continue
+        if _opening_dist(site, x, y) < DROP_OPENING_CLEAR:
+            continue
+        d = _make_drop(site, pole, w, p, n)
+        if not drop_hits_building(site, d) and not drop_crosses_gable(site, d):
+            return w, p, n
+    return None
 
 
 
